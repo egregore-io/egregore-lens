@@ -1,9 +1,9 @@
 "use strict";
 
 class PendingInvokeRegistry {
-  constructor({ timeoutMs = 35_000, maxPending = 96 } = {}) {
+  constructor({ timeoutMs = 35_000, maxPending = 256 } = {}) {
     this.timeoutMs = positiveInteger(timeoutMs, 35_000);
-    this.maxPending = positiveInteger(maxPending, 96);
+    this.maxPending = positiveInteger(maxPending, 256);
     this.entries = new Map();
   }
 

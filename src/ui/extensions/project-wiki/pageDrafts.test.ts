@@ -115,3 +115,36 @@ describe("the edit base cannot cycle (hold 7)", () => {
     expect(pageEditRevision(outside, restore)).toBe(outside);
   });
 });
+
+describe("persisted page review drafts", () => {
+  function memoryStorage() {
+    const backing = new Map<string, string>();
+    return {
+      getItem: (key: string) => backing.get(key) ?? null,
+      setItem: (key: string, value: string) => { backing.set(key, value); },
+      removeItem: (key: string) => { backing.delete(key); },
+      backing,
+    };
+  }
+
+  it("restores staged or failed review notes across store reload without sticking busy", () => {
+    const storage = memoryStorage();
+    const first = createPageDraftStore({ storage });
+    const note = {
+      body: "Do not lose this inline review note",
+      source: "# Page\n\nBody",
+      placement: { startLine: 3, endLine: 3, block: "paragraph" as const, anchor: "Body" },
+      recipient: "local",
+      recipients: [],
+      error: "Lens is busy right now. Please try again in a moment.",
+    };
+    first.setReview(KEY, { notes: [note], busy: true });
+
+    const reloaded = createPageDraftStore({ storage });
+    expect(reloaded.review(KEY)).toEqual({ notes: [note], busy: false });
+
+    reloaded.setReview(KEY, { notes: [], busy: false });
+    expect(storage.backing.size).toBe(0);
+    expect(createPageDraftStore({ storage }).review(KEY)).toBeUndefined();
+  });
+});

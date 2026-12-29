@@ -18,11 +18,13 @@ test("settling an invoke clears it before its deadline", async () => {
   assert.equal(registry.size, 0);
 });
 
-test("expired invokes reject and are removed", async () => {
+test("expired invokes reject and are removed", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const registry = new PendingInvokeRegistry({ timeoutMs: 10, maxPending: 2 });
   const result = new Promise((resolve, reject) => {
     registry.register(2, "nexus.observe_tail", resolve, reject);
   });
+  t.mock.timers.tick(10);
 
   await assert.rejects(result, (err) => {
     assert.match(err.message, /nexus\.observe_tail timed out after 10ms/);
@@ -61,4 +63,9 @@ test("only agent launch outlasts the Python cold-start deadline", (t) => {
   t.mock.timers.tick(5000);
   assert.deepEqual(expired[1], ["nexus.agent_launch", 110_000]);
   assert.equal(registry.size, 0);
+});
+
+test("default pending invoke capacity aligns with Python bridge queue capacity", () => {
+  const registry = new PendingInvokeRegistry();
+  assert.equal(registry.maxPending, 256);
 });

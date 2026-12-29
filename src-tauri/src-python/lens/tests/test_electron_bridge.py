@@ -106,6 +106,86 @@ def test_invoke_scheduler_rejects_queue_overflow(monkeypatch) -> None:
     assert "queue capacity exceeded" in overflow[0]["error"]
 
 
+def test_invoke_scheduler_reserves_headroom_and_prioritizes_writes_over_reads_and_telemetry(monkeypatch) -> None:
+    responses: list[dict[str, Any]] = []
+    executed: list[tuple[int, str]] = []
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def handler(message, _app_handle):
+        executed.append((message["id"], message["command"]))
+        if message["id"] == 1:
+            entered.set()
+            await release.wait()
+        return {"type": "response", "id": message["id"], "ok": True, "result": None}
+
+    async def exercise() -> None:
+        # max_queue=8 -> telemetry cap = 4, write reserve = 4 (read cap = 4), total cap = 8.
+        scheduler = electron_bridge.InvokeScheduler(
+            electron_bridge.ElectronAppHandle(),
+            max_concurrency=1,
+            max_queue=8,
+            timeout_seconds=5,
+            handler=handler,
+        )
+        scheduler.start()
+        try:
+            assert scheduler.submit({"id": 1, "command": "projects.list_projects"})
+            await asyncio.wait_for(entered.wait(), timeout=1)
+
+            # Queue 2 telemetry entries and 2 reads (total queued = 4 == telemetry & read cap).
+            assert scheduler.submit({"id": 2, "command": "logs.append_nexus_events"})
+            assert scheduler.submit({"id": 3, "command": "logs.append_renderer_events"})
+            assert scheduler.submit({"id": 4, "command": "projects.project_docs_list"})
+            assert scheduler.submit({"id": 5, "command": "comments.threads_list"})
+
+            # Further telemetry and reads are shed once non-write headroom is full,
+            # leaving the reserved write slots open for interactive mutations.
+            assert not scheduler.submit({"id": 6, "command": "logs.append_nexus_events"})
+            assert not scheduler.submit({"id": 7, "command": "projects.project_doc_read"})
+
+            # Interactive inline-comment and page writes are admitted into reserved slots.
+            assert scheduler.submit({"id": 8, "command": "comments.thread_open"})
+            assert scheduler.submit({"id": 9, "command": "comments.entry_append"})
+            assert scheduler.submit({"id": 10, "command": "projects.plan_comments_add"})
+            assert scheduler.submit({"id": 11, "command": "projects.project_doc_write"})
+
+            # Total capacity (8) is still strictly bounded.
+            assert not scheduler.submit({"id": 12, "command": "board.item_create"})
+
+            release.set()
+            await asyncio.wait_for(scheduler._queue.join(), timeout=2)
+        finally:
+            await scheduler.close()
+
+    monkeypatch.setattr(electron_bridge, "write_line", responses.append)
+    _run(exercise())
+
+    # Writes execute FIFO ahead of queued reads, which execute FIFO ahead of telemetry.
+    assert executed == [
+        (1, "projects.list_projects"),
+        (8, "comments.thread_open"),
+        (9, "comments.entry_append"),
+        (10, "projects.plan_comments_add"),
+        (11, "projects.project_doc_write"),
+        (4, "projects.project_docs_list"),
+        (5, "comments.threads_list"),
+        (2, "logs.append_nexus_events"),
+        (3, "logs.append_renderer_events"),
+    ]
+    rejected_ids = sorted(r["id"] for r in responses if not r["ok"])
+    assert rejected_ids == [6, 7, 12]
+
+
+def test_construct_services_fast_warms_plugins_aggregate_last() -> None:
+    from lens.runtime.app import construct_services_fast
+
+    warmup_domains, _lazy_plugins = construct_services_fast()
+    assert warmup_domains[-1] == "plugins"
+    assert warmup_domains.index("projects") < warmup_domains.index("plugins")
+    assert warmup_domains.index("comments") < warmup_domains.index("plugins")
+
+
 def test_invoke_scheduler_times_out_with_terminal_response(monkeypatch) -> None:
     responses: list[dict[str, Any]] = []
 
@@ -304,7 +384,8 @@ def test_default_invoke_concurrency_and_primitive_serialization_fast_paths() -> 
         label: str
         empty: None = None
 
-    assert electron_bridge.MAX_INVOKE_CONCURRENCY >= 8
+    assert electron_bridge.MAX_INVOKE_CONCURRENCY >= 16
+    assert electron_bridge.MAX_INVOKE_QUEUE >= 256
 
     payload = {
         "none": None,

@@ -83,10 +83,92 @@ export type PageDraftStore = Readonly<{
 
 const NO_RECEIPTS: readonly PageSaveReceipt[] = [];
 const RECEIPTS_KEPT = 8;
+const REVIEW_DRAFTS_STORAGE_KEY = "lens:page-review-drafts";
 
-export function createPageDraftStore(): PageDraftStore {
+export type ReviewDraftStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
+
+export type PageDraftStoreOptions = Readonly<{
+  storage?: ReviewDraftStorage | null;
+  storageKey?: string;
+}>;
+
+function safeBrowserStorage(): ReviewDraftStorage | null {
+  try {
+    if (typeof window !== "undefined" && window.localStorage) {
+      return window.localStorage;
+    }
+  } catch {
+    // Storage unavailable in restricted environments.
+  }
+  return null;
+}
+
+function isPersistedReviewNote(value: unknown): boolean {
+  if (!value || typeof value !== "object") return false;
+  const note = value as Record<string, unknown>;
+  return (
+    typeof note.body === "string" &&
+    typeof note.source === "string" &&
+    typeof note.recipient === "string" &&
+    Array.isArray(note.recipients) &&
+    Boolean(note.placement && typeof note.placement === "object")
+  );
+}
+
+function loadPersistedReviews(
+  storage: ReviewDraftStorage | null | undefined,
+  storageKey: string,
+): Map<string, NoteReview> {
+  const loaded = new Map<string, NoteReview>();
+  if (!storage) return loaded;
+  try {
+    const raw = storage.getItem(storageKey);
+    if (!raw) return loaded;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return loaded;
+    for (const [key, entry] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!entry || typeof entry !== "object") continue;
+      const notes = (entry as { notes?: unknown }).notes;
+      if (!Array.isArray(notes)) continue;
+      const valid = notes.filter(isPersistedReviewNote) as NoteReview["notes"];
+      if (valid.length > 0) {
+        loaded.set(key, { notes: valid, busy: false });
+      }
+    }
+  } catch {
+    // Ignore malformed persisted review drafts.
+  }
+  return loaded;
+}
+
+function persistReviews(
+  storage: ReviewDraftStorage | null | undefined,
+  storageKey: string,
+  reviews: Map<string, NoteReview>,
+): void {
+  if (!storage) return;
+  try {
+    const serialized: Record<string, { notes: NoteReview["notes"] }> = {};
+    for (const [key, value] of reviews.entries()) {
+      if (value.notes.length > 0) {
+        serialized[key] = { notes: value.notes };
+      }
+    }
+    if (Object.keys(serialized).length === 0) {
+      storage.removeItem(storageKey);
+    } else {
+      storage.setItem(storageKey, JSON.stringify(serialized));
+    }
+  } catch {
+    // Best-effort persistence: never block editing on storage quota errors.
+  }
+}
+
+export function createPageDraftStore(options?: PageDraftStoreOptions): PageDraftStore {
+  const storage = options?.storage ?? null;
+  const storageKey = options?.storageKey ?? REVIEW_DRAFTS_STORAGE_KEY;
   const drafts = new Map<string, PageDraft>();
-  const reviews = new Map<string, NoteReview>();
+  const reviews = loadPersistedReviews(storage, storageKey);
   const fences = new Map<string, PageSaveFence>();
   const editors = new Map<string, PageEditorClaim>();
   const receipts = new Map<string, readonly PageSaveReceipt[]>();
@@ -101,6 +183,7 @@ export function createPageDraftStore(): PageDraftStore {
     setReview: (key, next) => {
       if (next.notes.length || next.busy) reviews.set(key, next);
       else reviews.delete(key);
+      persistReviews(storage, storageKey, reviews);
       notify();
     },
     set: (key, next) => {
@@ -172,7 +255,9 @@ const PageDraftsContext = createContext<PageDraftStore | null>(null);
  * The app's page drafts: one store above every page host, outliving any host's
  * mount (a sibling tab in the same leaf unmounts the host). Keyed per page.
  */
-export const APP_PAGE_DRAFTS: PageDraftStore = createPageDraftStore();
+export const APP_PAGE_DRAFTS: PageDraftStore = createPageDraftStore({
+  storage: safeBrowserStorage(),
+});
 
 /**
  * Gives page hosts their drafts: the given store (tests), else an outer

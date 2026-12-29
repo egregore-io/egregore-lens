@@ -24,6 +24,7 @@ import threading
 import time
 import traceback
 import uuid
+from collections import deque
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -151,9 +152,307 @@ def _positive_float_env(name: str, default: float) -> float:
         return default
 
 
-MAX_INVOKE_CONCURRENCY = _positive_int_env("LENS_BRIDGE_MAX_INVOKE_CONCURRENCY", 8)
-MAX_INVOKE_QUEUE = _positive_int_env("LENS_BRIDGE_MAX_INVOKE_QUEUE", 64)
+MAX_INVOKE_CONCURRENCY = _positive_int_env("LENS_BRIDGE_MAX_INVOKE_CONCURRENCY", 16)
+MAX_INVOKE_QUEUE = _positive_int_env("LENS_BRIDGE_MAX_INVOKE_QUEUE", 256)
 INVOKE_TIMEOUT_SECONDS = _positive_float_env("LENS_BRIDGE_INVOKE_TIMEOUT_SECONDS", 30.0)
+
+_READ_ONLY_DOMAINS = frozenset({
+    "analytics",
+    "context",
+    "display_shape",
+    "health",
+    "lanes",
+    "logs",
+    "usage",
+})
+
+_READ_BARE_COMMANDS = frozenset({
+    "get_context",
+    "get_context_explorer_snapshot",
+    "get_display_window",
+    "get_profile",
+    "hydrate_pact_viewport",
+    "index_display_shape",
+    "list_profiles",
+    "list_providers",
+    "list_rewind_snapshots",
+    "list_scaffolds",
+    "list_themes",
+    "read_snippet_css",
+    "read_theme_css",
+    "record_layout_measurements",
+})
+
+_READ_METHODS = frozenset({
+    "cli_context",
+    "discover",
+    "entries",
+    "find",
+    "get",
+    "health",
+    "history",
+    "hydrate",
+    "index",
+    "list",
+    "live",
+    "members",
+    "model_registry",
+    "models",
+    "overview",
+    "ping",
+    "providers",
+    "read",
+    "recipients",
+    "rewinds",
+    "roster",
+    "search",
+    "snapshot",
+    "status",
+    "subscribe",
+    "summaries",
+    "summary",
+    "threads",
+    "unsubscribe",
+})
+
+_READ_SUFFIXES = (
+    "_backlinks",
+    "_check",
+    "_count",
+    "_counts",
+    "_coverage",
+    "_diff",
+    "_discover",
+    "_facets",
+    "_get",
+    "_history",
+    "_index",
+    "_inventory",
+    "_list",
+    "_observe",
+    "_overview",
+    "_probe",
+    "_read",
+    "_search",
+    "_sources",
+    "_statistics",
+    "_stats",
+    "_status",
+    "_summaries",
+    "_summary",
+    "_tail",
+    "_window",
+)
+
+_WRITE_TOKENS = frozenset({
+    "abort",
+    "ack",
+    "add",
+    "address",
+    "answer",
+    "append",
+    "apply",
+    "archive",
+    "assign",
+    "branch",
+    "cancel",
+    "clear",
+    "close",
+    "commit",
+    "continue",
+    "create",
+    "delegate",
+    "delete",
+    "disable",
+    "dismiss",
+    "dm",
+    "edit",
+    "enable",
+    "export",
+    "grant",
+    "import",
+    "inject",
+    "install",
+    "interrupt",
+    "keep",
+    "kill",
+    "label",
+    "launch",
+    "link",
+    "lock",
+    "mark",
+    "mint",
+    "move",
+    "nudge",
+    "open",
+    "pin",
+    "post",
+    "promote",
+    "put",
+    "receipt",
+    "record",
+    "register",
+    "reject",
+    "relink",
+    "remove",
+    "rename",
+    "reopen",
+    "reply",
+    "reset",
+    "resolve",
+    "restart",
+    "restore",
+    "resume",
+    "revert",
+    "revoke",
+    "save",
+    "select",
+    "send",
+    "set",
+    "sign",
+    "start",
+    "stop",
+    "submit",
+    "switch",
+    "take",
+    "unassign",
+    "undo",
+    "uninstall",
+    "unlink",
+    "unlock",
+    "unpin",
+    "unregister",
+    "update",
+    "write",
+})
+
+
+def _invoke_lane(message: dict[str, Any]) -> str:
+    """Classify an invoke into ``write``, ``read``, or ``telemetry``."""
+    if message.get("cancellableRead") is True:
+        return "read"
+    command = str(message.get("command") or "").strip()
+    if not command:
+        return "read"
+    domain, sep, method = command.partition(".")
+    if not sep:
+        domain, method = "", command
+    if domain == "logs" and method.startswith("append_"):
+        return "telemetry"
+    if domain in _READ_ONLY_DOMAINS or command in _READ_BARE_COMMANDS:
+        return "read"
+    if method in _READ_METHODS or method.endswith(_READ_SUFFIXES):
+        return "read"
+    if set(method.split("_")) & _WRITE_TOKENS:
+        return "write"
+    return "read"
+
+
+class _PriorityInvokeQueue:
+    """Bounded FIFO-per-lane queue giving interactive writes priority and reserved headroom.
+
+    Total queued items never exceed ``maxsize``. When ``maxsize >= 8``, telemetry
+    is capped at half capacity and reads leave a 25% reserve (at least 4 slots)
+    so cold-boot read or log bursts cannot crowd out interactive saves.
+    """
+
+    def __init__(self, maxsize: int) -> None:
+        self._maxsize = max(1, int(maxsize))
+        self._lanes: dict[str, deque[tuple[dict[str, Any], float]]] = {
+            "write": deque(),
+            "read": deque(),
+            "telemetry": deque(),
+        }
+        self._getters: deque[asyncio.Future[None]] = deque()
+        self._unfinished_tasks = 0
+        self._finished: asyncio.Event | None = None
+
+    def qsize(self) -> int:
+        return len(self._lanes["write"]) + len(self._lanes["read"]) + len(self._lanes["telemetry"])
+
+    def lane_sizes(self) -> dict[str, int]:
+        return {lane: len(items) for lane, items in self._lanes.items()}
+
+    def _wakeup_next(self) -> None:
+        while self._getters:
+            waiter = self._getters.popleft()
+            if not waiter.done():
+                waiter.set_result(None)
+                return
+
+    def put_nowait(self, item: tuple[dict[str, Any], float]) -> None:
+        message, _deadline = item
+        lane = _invoke_lane(message)
+        total = self.qsize()
+        if total >= self._maxsize:
+            raise asyncio.QueueFull
+        if self._maxsize >= 8:
+            write_reserve = max(4, self._maxsize // 4)
+            telemetry_cap = self._maxsize // 2
+            if lane == "telemetry" and total >= telemetry_cap:
+                raise asyncio.QueueFull
+            if lane == "read" and total >= self._maxsize - write_reserve:
+                raise asyncio.QueueFull
+        self._lanes[lane].append(item)
+        self._unfinished_tasks += 1
+        if self._finished is not None:
+            self._finished.clear()
+        self._wakeup_next()
+
+    def get_nowait(self) -> tuple[dict[str, Any], float]:
+        for lane in ("write", "read", "telemetry"):
+            items = self._lanes[lane]
+            if items:
+                return items.popleft()
+        raise asyncio.QueueEmpty
+
+    async def get(self) -> tuple[dict[str, Any], float]:
+        while self.qsize() == 0:
+            getter = asyncio.get_running_loop().create_future()
+            self._getters.append(getter)
+            try:
+                await getter
+            except BaseException:
+                getter.cancel()
+                try:
+                    self._getters.remove(getter)
+                except ValueError:
+                    pass
+                if self.qsize() > 0 and not getter.cancelled():
+                    self._wakeup_next()
+                raise
+        return self.get_nowait()
+
+    def cancel_read(self, request_id: int) -> list[dict[str, Any]]:
+        reads = self._lanes["read"]
+        if not reads:
+            return []
+        cancelled: list[dict[str, Any]] = []
+        kept: deque[tuple[dict[str, Any], float]] = deque()
+        while reads:
+            item = reads.popleft()
+            message, _deadline = item
+            if message.get("id") == request_id and message.get("cancellableRead") is True:
+                cancelled.append(message)
+                self.task_done()
+            else:
+                kept.append(item)
+        self._lanes["read"] = kept
+        return cancelled
+
+    def task_done(self) -> None:
+        if self._unfinished_tasks <= 0:
+            raise ValueError("task_done() called too many times")
+        self._unfinished_tasks -= 1
+        if self._unfinished_tasks == 0 and self._finished is not None:
+            self._finished.set()
+
+    async def join(self) -> None:
+        if self._unfinished_tasks <= 0:
+            return
+        if self._finished is None:
+            self._finished = asyncio.Event()
+        await self._finished.wait()
 
 
 class ElectronAppHandle:
@@ -331,9 +630,7 @@ class InvokeScheduler:
     ) -> None:
         self._app_handle = app_handle
         self._max_concurrency = max(1, int(max_concurrency))
-        self._queue: asyncio.Queue[tuple[dict[str, Any], float]] = asyncio.Queue(
-            maxsize=max(1, int(max_queue))
-        )
+        self._queue = _PriorityInvokeQueue(maxsize=max(1, int(max_queue)))
         self._timeout_seconds = max(0.001, float(timeout_seconds))
         self._handler = handler
         self._workers: list[asyncio.Task[None]] = []
@@ -364,11 +661,15 @@ class InvokeScheduler:
         try:
             self._queue.put_nowait((message, deadline))
         except asyncio.QueueFull:
+            lane = _invoke_lane(message)
+            lanes = self._queue.lane_sizes()
             logger.error(
-                "Electron bridge invoke queue full: command=%s active=%d queued=%d",
+                "Electron bridge invoke queue full: command=%s lane=%s active=%d queued=%d lanes=%s",
                 message.get("command"),
+                lane,
                 self._max_concurrency,
                 self._queue.qsize(),
+                lanes,
             )
             emit_lens_nexus_event(
                 event="lens.bridge.queue_full",
@@ -384,8 +685,10 @@ class InvokeScheduler:
                 },
                 data={
                     "command": str(message.get("command") or ""),
+                    "lane": lane,
                     "active": self._max_concurrency,
                     "queued": self._queue.qsize(),
+                    "lanes": lanes,
                 },
             )
             write_line(
@@ -406,16 +709,8 @@ class InvokeScheduler:
             # The worker still owns its slot and terminal response until exit.
             task.cancel()
             return
-        # Rotate the bounded FIFO once without yielding. Reclaim the queued
-        # slot immediately, retaining order and original deadlines for others.
-        for _ in range(self._queue.qsize()):
-            item = self._queue.get_nowait()
-            message, _deadline = item
-            if message.get("id") == request_id and message.get("cancellableRead") is True:
-                write_line(_error_response(message, "Electron bridge invoke was cancelled"))
-            else:
-                self._queue.put_nowait(item)
-            self._queue.task_done()
+        for message in self._queue.cancel_read(request_id):
+            write_line(_error_response(message, "Electron bridge invoke was cancelled"))
 
     async def close(self) -> None:
         if self._closed:

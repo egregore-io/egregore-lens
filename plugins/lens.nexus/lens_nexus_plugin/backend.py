@@ -12559,8 +12559,6 @@ class NexusBackend:
         """Persist per-agent/per-harness memory limits on the connected Gateway.
         wire: nexus.agent_memory_settings_set -> PUT /api/v1/admin/settings/agent-memory"""
         self._check_lifecycle_source_fence(body.expected_source_generation)
-        # Admin-scoped link client, as in agent_memory_settings_get.
-        client = await self._link_client(body.expected_gateway_url)
         request_body = {
             "global": body.global_settings.model_dump(by_alias=True),
             "harnesses": {
@@ -12572,6 +12570,35 @@ class NexusBackend:
                 for key, val in body.agents.items()
             },
         }
+        expected_gw = (body.expected_gateway_url or "").strip()
+        if expected_gw == "bridge://local" or (
+            not expected_gw
+            and getattr(self, "_local_bridge_mode", False)
+            and not self._is_remote_gateway_override()
+        ):
+            start_gen = self._ensure_local_bridge_read_source()
+
+            def _guard_write() -> None:
+                self._check_lifecycle_source_fence(body.expected_source_generation)
+                self._ensure_local_bridge_read_source(start_gen=start_gen)
+
+            try:
+                payload = await _daemon_ipc.set_agent_memory_settings(
+                    request_body,
+                    before_write=_guard_write,
+                )
+            except _daemon_ipc.DaemonIpcUnavailable as error:
+                raise PluginCommandError(str(error), kind="unavailable") from None
+            except _daemon_ipc.DaemonIpcCommandRefused as error:
+                raise PluginCommandError(str(error), kind="user") from None
+            except _daemon_ipc.DaemonIpcCommandUncertain as error:
+                raise PluginCommandError(str(error), kind="upstream") from None
+            try:
+                return NexusAgentMemorySettingsResult.model_validate(payload)
+            except ValueError as error:
+                raise PluginCommandError("Invalid Nexus agent memory settings response", kind="upstream") from error
+        # Admin-scoped link client, as in agent_memory_settings_get.
+        client = await self._link_client(body.expected_gateway_url)
         try:
             payload = await (await client._transport()).put(
                 "/api/v1/admin/settings/agent-memory", request_body

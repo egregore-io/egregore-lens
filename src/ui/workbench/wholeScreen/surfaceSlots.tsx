@@ -145,6 +145,7 @@ function createWholeScreenSlotsStore() {
   const rightSnapshots = new Map<string, readonly WholeScreenRightTabSpec[]>();
   const rightTargets = new Map<string, HTMLElement>();
   const rightStateByOwner = new Map<string, WholeScreenRightState>();
+  const shownRightTabByOwner = new Map<string, string>();
 
   const listeners = new Set<() => void>();
 
@@ -275,6 +276,23 @@ function createWholeScreenSlotsStore() {
       return rightTargets.get(targetKey(owner, tabId));
     },
 
+    shownRightTab(owner: string | null): string | null {
+      if (!owner) return null;
+      return shownRightTabByOwner.get(owner) ?? null;
+    },
+
+    setShownRightTab(owner: string, tabId: string) {
+      if (shownRightTabByOwner.get(owner) === tabId) return;
+      shownRightTabByOwner.set(owner, tabId);
+      publish();
+    },
+
+    clearShownRightTab(owner: string, tabId: string) {
+      if (shownRightTabByOwner.get(owner) !== tabId) return;
+      shownRightTabByOwner.delete(owner);
+      publish();
+    },
+
     mountLeftTarget(owner: string, tabId: string, node: HTMLElement) {
       const key = targetKey(owner, tabId);
       leftTargets.set(key, node);
@@ -383,6 +401,12 @@ function createWholeScreenSlotsStore() {
         open: true,
         activeTabId: wholeScreenRightSurfaceTabId(surfaceId),
       }));
+    },
+
+    reconcileRightActiveTab(owner: string, activeTabId: string | null) {
+      updateRightState(owner, (prev) =>
+        prev.activeTabId === activeTabId ? prev : { ...prev, activeTabId },
+      );
     },
 
     closeRightDrawer(owner: string) {
@@ -591,6 +615,13 @@ export function useWholeScreenRightControls() {
   const state = useSurfaceRightState(owner?.ownsRightDrawer ? owner.surfaceId : null);
   const tabs = useSurfaceRightTabs(owner?.ownsRightDrawer ? owner.surfaceId : null);
   const surfaceId = owner?.ownsRightDrawer ? owner.surfaceId : null;
+  const shownRightTab = useSyncExternalStore(
+    store?.subscribe ?? noop,
+    () => (store && surfaceId ? store.shownRightTab(surfaceId) : null),
+    () => null,
+  );
+  const effectiveActiveTabId =
+    state.open && shownRightTab !== null ? shownRightTab : state.activeTabId;
 
   const toggle = useCallback(() => {
     if (store && surfaceId) store.toggleRightDrawer(surfaceId);
@@ -611,12 +642,12 @@ export function useWholeScreenRightControls() {
     () => ({
       available: Boolean(store && surfaceId && (tabs.length > 0 || state.dockedChat)),
       open: state.open,
-      activeTabId: state.activeTabId,
+      activeTabId: effectiveActiveTabId,
       toggle,
       openTab,
       close,
     }),
-    [store, surfaceId, tabs.length, state.dockedChat, state.open, state.activeTabId, toggle, openTab, close],
+    [store, surfaceId, tabs.length, state.dockedChat, state.open, effectiveActiveTabId, toggle, openTab, close],
   );
 }
 
@@ -715,6 +746,17 @@ export function WholeScreenRightTarget({
   useLayoutEffect(() => {
     if (node) node.inert = !shown;
   }, [node, shown]);
+  useLayoutEffect(() => {
+    if (!store) return undefined;
+    if (shown) {
+      store.setShownRightTab(owner, tabId);
+      return () => {
+        store.clearShownRightTab(owner, tabId);
+      };
+    }
+    store.clearShownRightTab(owner, tabId);
+    return undefined;
+  }, [owner, shown, store, tabId]);
   return (
     <div
       ref={setNode}

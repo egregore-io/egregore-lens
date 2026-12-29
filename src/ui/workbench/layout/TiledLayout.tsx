@@ -3,10 +3,12 @@ import type { LayoutPort } from "@/ports";
 import { surfaceIdsInTree, wholeScreenRightSizeKey } from "@/ui/workbench/protocol";
 import {
   canTakeWholeScreen,
+  parseWholeScreenRightSurfaceTabId,
   resolveWholeScreenRightSelection,
   useSurfaceRightState,
   useSurfaceRightTabs,
   useWholeScreenSlotsStore,
+  wholeScreenRightSurfaceTabId,
   WholeScreenRightTarget,
 } from "@/ui/workbench/wholeScreen";
 import {
@@ -375,6 +377,33 @@ export function TiledLayout({
       wholeScreenRightState.open &&
       wholeScreenRightSelection.kind !== "none",
   );
+  useLayoutEffect(() => {
+    if (!slotsStore || !wholeScreenOwnerId) return;
+    const activeSurfaceId = parseWholeScreenRightSurfaceTabId(
+      wholeScreenRightState.activeTabId,
+    );
+    const activeSurfaceClosed =
+      activeSurfaceId !== null && !wholeScreenDockedIds.includes(activeSurfaceId);
+    if (!wholeScreenRightOpen && !activeSurfaceClosed) return;
+    const resolvedTabId =
+      wholeScreenRightSelection.kind === "own"
+        ? wholeScreenRightSelection.tabId
+        : wholeScreenRightSelection.kind === "chat"
+          ? "@chat"
+          : wholeScreenRightSelection.kind === "surface"
+            ? wholeScreenRightSurfaceTabId(wholeScreenRightSelection.surfaceId)
+            : null;
+    if (wholeScreenRightState.activeTabId !== resolvedTabId) {
+      slotsStore.reconcileRightActiveTab(wholeScreenOwnerId, resolvedTabId);
+    }
+  }, [
+    slotsStore,
+    wholeScreenDockedIds,
+    wholeScreenOwnerId,
+    wholeScreenRightOpen,
+    wholeScreenRightSelection,
+    wholeScreenRightState.activeTabId,
+  ]);
   const wholeScreenRightSize = useMemo(() => {
     if (!wholeScreenOwnerId || !maximizedSurface) return right.size;
     const saved = right.kindSizes?.[wholeScreenRightSizeKey(maximizedSurface)];

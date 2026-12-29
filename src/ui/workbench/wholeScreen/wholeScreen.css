@@ -56,6 +56,7 @@
   flex: 1 1 0%;
   min-height: 0;
   max-height: none;
+  padding-block-start: 12px;
 }
 
 .lens-ws-right-slot > .lens-access-chat.is-docked .lens-access-bar {
@@ -63,8 +64,44 @@
   border-top: 1px solid var(--lens-border-subtle);
 }
 
+.lens-ws-right-slot > .lens-access-chat.is-docked .lens-access-bar .lens-access-gap {
+  display: none;
+}
+
+.lens-ws-right-slot > .lens-access-chat.is-docked .lens-access-field {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+
+.lens-ws-right-slot > .lens-access-chat.is-docked .lens-access-field > textarea {
+  width: 100%;
+}
+
+.lens-ws-right-slot > .lens-access-chat.is-docked .lens-access-field > textarea:placeholder-shown {
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.lens-ws-right-slot > .lens-access-chat.is-docked .lens-access-field > textarea::placeholder {
+  color: transparent;
+}
+
+.lens-ws-right-slot > .lens-access-chat.is-docked .lens-access-hint {
+  position: absolute;
+  inset-inline: 8px;
+  pointer-events: none;
+  color: var(--lens-text-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.45;
+}
+
 :root[data-lens-access] .lens-ws-right-slot > .lens-access-chat.is-docked .lens-access-bar {
-  padding-inline-end: 58px;
+  padding-inline-end: 74px;
 }
 
 /* Hairline divider between a whole-screen surface's own right tabs and user-docked tabs. */

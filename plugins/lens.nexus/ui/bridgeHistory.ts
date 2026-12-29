@@ -7,6 +7,7 @@
 // or turns for closed chats.
 
 import type { NexusConversationRow } from "./chatContract";
+import type { NexusCompactionEpisode, NexusCompactionTrigger } from "./sessionStreamStore";
 import { sayStopped, saysStopped } from "./refusal";
 import {
   BRIDGE_TURN_TABLE_DEFAULT_LIMIT,
@@ -31,7 +32,7 @@ export const DEFAULT_BRIDGE_HISTORY_LIMIT = 20;
 
 export type BridgeHistoryBlock = Readonly<{
   blockId: string;
-  type: "text" | "thinking" | "tool_call" | "plan" | "turn_error" | string;
+  type: "text" | "thinking" | "tool_call" | "plan" | "turn_error" | "compaction" | string;
   stepNumber: number | null;
   stepId: string | null;
   pieceSeq?: number | null;
@@ -47,6 +48,7 @@ export type BridgeHistoryBlock = Readonly<{
   input: string;
   output: string;
   status: string | null;
+  compaction?: NexusCompactionEpisode | null;
   turnOrigin?: string | null;
   isMeta?: boolean;
   wakeupSource?: string | null;
@@ -120,6 +122,49 @@ function asNullableNumber(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
+function parseCompactionEpisode(
+  obj: Record<string, unknown>,
+  blockId: string,
+  finished: boolean,
+  createdAt: number,
+): NexusCompactionEpisode {
+  const raw = asRecord(obj.compaction) ?? obj;
+  const rawTrigger = asNullableString(raw.trigger ?? obj.trigger)?.toLowerCase();
+  const trigger: NexusCompactionTrigger | null =
+    rawTrigger === "auto" || rawTrigger === "manual" ? rawTrigger : null;
+  const rawPhase = asNullableString(raw.phase ?? obj.phase)?.toLowerCase();
+  const phase: "started" | "ended" =
+    rawPhase === "started" ? "started" : rawPhase === "ended" || finished ? "ended" : "started";
+  const operationId =
+    asNullableString(raw.operationId ?? raw.operation_id ?? obj.operationId ?? obj.operation_id) ??
+    blockId;
+  const source = asNullableString(raw.source ?? obj.source);
+  const vendorVersion = asNullableString(
+    raw.vendorVersion ?? raw.vendor_version ?? obj.vendorVersion ?? obj.vendor_version,
+  );
+  const clientMessageId = asNullableString(
+    raw.clientMessageId ?? raw.client_message_id ?? obj.clientMessageId ?? obj.client_message_id,
+  );
+  const startedAt =
+    asNullableNumber(raw.startedAt ?? raw.started_at ?? obj.startedAt ?? obj.started_at) ??
+    (createdAt > 0 ? createdAt : null);
+  const endedAt = asNullableNumber(raw.endedAt ?? raw.ended_at ?? obj.endedAt ?? obj.ended_at);
+  const durationMs = asNullableNumber(
+    raw.durationMs ?? raw.duration_ms ?? obj.durationMs ?? obj.duration_ms,
+  );
+  return {
+    operationId,
+    phase,
+    ...(source !== null ? { source } : {}),
+    ...(trigger !== null ? { trigger } : {}),
+    ...(vendorVersion !== null ? { vendorVersion } : {}),
+    ...(clientMessageId !== null ? { clientMessageId } : {}),
+    ...(startedAt !== null ? { startedAt } : {}),
+    ...(endedAt !== null ? { endedAt } : {}),
+    ...(durationMs !== null ? { durationMs } : {}),
+  };
+}
+
 export function parseBridgeHistoryBlock(raw: unknown): BridgeHistoryBlock | null {
   const obj = asRecord(raw);
   if (!obj) return null;
@@ -162,6 +207,11 @@ export function parseBridgeHistoryBlock(raw: unknown): BridgeHistoryBlock | null
         .filter((p): p is { pieceSeq: number; text: string } => p !== null)
     : undefined;
 
+  const createdAt = asNumber(obj.createdAt, 0);
+  const finished = obj.finished === true;
+  const compaction =
+    type === "compaction" ? parseCompactionEpisode(obj, blockId, finished, createdAt) : undefined;
+
   return {
     blockId,
     type,
@@ -172,7 +222,7 @@ export function parseBridgeHistoryBlock(raw: unknown): BridgeHistoryBlock | null
     ...(pieceParts && pieceParts.length > 0 ? { pieceParts } : {}),
     helperId: helperIdOf(obj),
     callId,
-    finished: obj.finished === true,
+    finished,
     truncated: obj.truncated === true,
     ...(fullBytes !== null ? { fullBytes } : {}),
     text,
@@ -180,10 +230,11 @@ export function parseBridgeHistoryBlock(raw: unknown): BridgeHistoryBlock | null
     input,
     output,
     status,
+    ...(compaction ? { compaction } : {}),
     ...(turnOrigin ? { turnOrigin } : {}),
     ...(isMeta ? { isMeta: true } : {}),
     ...(wakeupSource ? { wakeupSource } : {}),
-    createdAt: asNumber(obj.createdAt, 0),
+    createdAt,
   };
 }
 
@@ -337,8 +388,9 @@ export function bridgeHistoryTurnsToRows(
 
         const isTool = block.type === "tool_call";
         const isThinking = block.type === "thinking";
+        const isCompaction = block.type === "compaction";
         const isError = block.type === "turn_error";
-        if (!isTool && !isError && !block.truncated && block.text.trim().length === 0) {
+        if (!isTool && !isError && !isCompaction && !block.truncated && block.text.trim().length === 0) {
           continue;
         }
         const isStoppedError = isError && saysStopped(block.text);
@@ -348,7 +400,11 @@ export function bridgeHistoryTurnsToRows(
           const prev = rows.at(-1);
           if (prev && isStoppedMarkerRow(prev)) continue;
         }
-        const channel: NexusConversationRow["channel"] = isThinking ? "reasoning" : null;
+        const channel: NexusConversationRow["channel"] = isThinking
+          ? "reasoning"
+          : isCompaction
+            ? "compaction"
+            : null;
         const callId = isTool ? (block.callId ?? block.blockId) : null;
         const rawToolStatus = isTool
           ? normalizeToolStatus(
@@ -465,6 +521,7 @@ export function bridgeHistoryTurnsToRows(
           ...(isStoppedError ? { systemLine: true } : {}),
           ...(isUser ? { messageId: message.id } : {}),
           ...(message.clientMessageId ? { clientMessageId: message.clientMessageId } : {}),
+          ...(block.compaction ? { compaction: block.compaction } : {}),
           ...(block.turnOrigin ? { turnOrigin: block.turnOrigin } : {}),
           ...(block.isMeta === true ? { isMeta: true } : {}),
           ...(block.wakeupSource ? { wakeupSource: block.wakeupSource } : {}),

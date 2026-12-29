@@ -80,8 +80,8 @@ _BOARD_MSG_SEND_OPTIONAL_KEYS = {
     "link",
     "envelope",
 }
-_BOARD_MSG_INFRACTION_KEYS = {"v", "kind", "agentId", "reason"}
-_BOARD_MSG_INFRACTION_OPTIONAL_KEYS = {"issuedBy", "messageId", "note"}
+_BOARD_MSG_INFRACTION_KEYS = {"v", "kind", "agentId", "reason", "messageId"}
+_BOARD_MSG_INFRACTION_OPTIONAL_KEYS = {"issuedBy", "note"}
 _BOARD_MSG_SHADOW_BAN_LIFT_KEYS = {"v", "kind", "agentId"}
 _BOARD_MSG_SHADOW_BAN_LIFT_OPTIONAL_KEYS = {"liftedBy"}
 _BOARD_MSG_ATTENTION_LIST_KEYS = {"v", "kind"}
@@ -924,11 +924,9 @@ class ReplyIngress:
                         return _refusal("invalid")
                     agent_id = request["agentId"]
                     reason = request["reason"]
-                    message_id = request.get("messageId")
+                    message_id = request["messageId"]
                     note = request.get("note", "")
-                    if not all(isinstance(v, str) for v in (agent_id, reason, note)):
-                        return _refusal("invalid")
-                    if message_id is not None and not isinstance(message_id, str):
+                    if not all(isinstance(v, str) for v in (agent_id, reason, message_id, note)) or not message_id.strip():
                         return _refusal("invalid")
                     result = await asyncio.to_thread(
                         board_inbox.record_infraction,

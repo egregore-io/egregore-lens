@@ -344,8 +344,20 @@ def is_shadow_banned(agent_id: str) -> bool:
         conn.close()
 
 
+def _canonical_agent_id_conn(conn: Any, raw_id: str) -> str:
+    clean = str(raw_id or "").strip()
+    if not clean:
+        return ""
+    try:
+        from lens.domains.projects._agent_identity import resolve_stored_agent_id
+
+        return resolve_stored_agent_id(conn, clean)
+    except Exception:
+        return clean
+
+
 def _is_shadow_banned_conn(conn: Any, agent_id: str) -> bool:
-    clean = str(agent_id or "").strip()
+    clean = _canonical_agent_id_conn(conn, agent_id)
     if not clean:
         return False
     row = conn.execute(
@@ -360,26 +372,30 @@ def record_infraction(
     agent_id: str,
     reason: str,
     issued_by: str,
-    message_id: str | None = None,
+    message_id: str,
     note: str = "",
     threshold: int = SHADOW_BAN_INFRACTION_THRESHOLD,
     now_ms: int | None = None,
 ) -> dict[str, Any]:
     """Record a non-urgent-push infraction for ``agent_id``.
 
-    Once active infractions since the last ban lift reach ``threshold`` (default 3),
-    a shadow ban is activated silently so future ``high`` messages are held for the
-    PM's 20-minute summary instead of pushing immediately.
+    Requires a stable ``message_id`` so repeated submissions count once. Resolves
+    display names to durable agent IDs via ``project_runtime_links`` so sends and
+    infractions share the same key across renames. Once active infractions since
+    the last ban lift reach ``threshold`` (default 3), a shadow ban is activated
+    silently so future urgent messages are held for the PM's 20-minute summary.
     """
-    clean_agent = str(agent_id or "").strip()
+    raw_agent = str(agent_id or "").strip()
     clean_reason = str(reason or "").strip()
     clean_issuer = str(issued_by or "").strip() or "pm"
     clean_note = str(note or "").strip()
-    clean_msg_id = str(message_id or "").strip() or None
-    if not clean_agent:
+    clean_msg_id = str(message_id or "").strip()
+    if not raw_agent:
         raise ValueError("agent_id is required")
     if not clean_reason:
         raise ValueError("--reason is required")
+    if not clean_msg_id:
+        raise ValueError("--message-id is required for infraction deduplication")
     min_threshold = max(1, int(threshold))
     ts_ms = now_ms if now_ms is not None else int(time.time() * 1000)
     infraction_id = f"inf_{uuid.uuid4().hex[:16]}"
@@ -388,6 +404,7 @@ def record_infraction(
     try:
         ensure_board_schema(conn)
         conn.execute("BEGIN IMMEDIATE")
+        clean_agent = _canonical_agent_id_conn(conn, raw_agent)
         if clean_msg_id:
             existing = conn.execute(
                 """
@@ -525,15 +542,16 @@ def lift_shadow_ban(
     now_ms: int | None = None,
 ) -> dict[str, Any]:
     """Lift an active shadow ban for ``agent_id`` (resets active infraction count window)."""
-    clean_agent = str(agent_id or "").strip()
+    raw_agent = str(agent_id or "").strip()
     clean_actor = str(lifted_by or "").strip() or "pm"
-    if not clean_agent:
+    if not raw_agent:
         raise ValueError("agent_id is required")
     ts_ms = now_ms if now_ms is not None else int(time.time() * 1000)
     conn = _connect_ui_cache_db()
     try:
         ensure_board_schema(conn)
         conn.execute("BEGIN IMMEDIATE")
+        clean_agent = _canonical_agent_id_conn(conn, raw_agent)
         cur = conn.execute(
             """
             UPDATE board_msg_shadow_bans

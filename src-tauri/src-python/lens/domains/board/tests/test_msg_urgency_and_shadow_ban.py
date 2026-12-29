@@ -119,10 +119,10 @@ def test_infractions_activate_silent_shadow_ban_and_lift_resets_window(temp_boar
         return f"m_{len(sent)}"
 
     # First two infractions do NOT activate shadow ban.
-    inf1 = board_inbox.record_infraction(agent_id="noisy", reason="routine ping", issued_by="pm", now_ms=100)
+    inf1 = board_inbox.record_infraction(agent_id="noisy", message_id="m_inf_1", reason="routine ping", issued_by="pm", now_ms=100)
     assert inf1["activeInfractions"] == 1
     assert inf1["shadowBanned"] is False
-    inf2 = board_inbox.record_infraction(agent_id="noisy", reason="another routine ping", issued_by="pm", now_ms=200)
+    inf2 = board_inbox.record_infraction(agent_id="noisy", message_id="m_inf_2", reason="another routine ping", issued_by="pm", now_ms=200)
     assert inf2["activeInfractions"] == 2
     assert inf2["shadowBanned"] is False
 
@@ -141,7 +141,7 @@ def test_infractions_activate_silent_shadow_ban_and_lift_resets_window(temp_boar
     assert len(sent) == 1
 
     # Third infraction activates silent shadow ban.
-    inf3 = board_inbox.record_infraction(agent_id="noisy", reason="third non-urgent push", issued_by="pm", now_ms=300)
+    inf3 = board_inbox.record_infraction(agent_id="noisy", message_id="m_inf_3", reason="third non-urgent push", issued_by="pm", now_ms=300)
     assert inf3["activeInfractions"] == 3
     assert inf3["shadowBanned"] is True
     assert board_inbox.is_shadow_banned("noisy") is True
@@ -184,7 +184,7 @@ def test_infractions_activate_silent_shadow_ban_and_lift_resets_window(temp_boar
     assert lift["lifted"] is True
     assert board_inbox.is_shadow_banned("noisy") is False
 
-    inf4 = board_inbox.record_infraction(agent_id="noisy", reason="post-lift slip", issued_by="pm", now_ms=700)
+    inf4 = board_inbox.record_infraction(agent_id="noisy", message_id="m_inf_4", reason="post-lift slip", issued_by="pm", now_ms=700)
     assert inf4["activeInfractions"] == 1
     assert inf4["shadowBanned"] is False
 
@@ -259,7 +259,7 @@ def test_ticket_mention_points_to_ticket_and_never_refuses_send(temp_board_db: P
     # Shadow-banned agent still gets the same non-blocking hint and no refusal/leak,
     # including on legacy --priority urgent sends.
     for i in range(3):
-        board_inbox.record_infraction(agent_id="builder", reason=f"inf {i}", issued_by="pm", now_ms=3000 + i)
+        board_inbox.record_infraction(agent_id="builder", message_id=f"m_h_{i}", reason=f"inf {i}", issued_by="pm", now_ms=3000 + i)
     res_banned = board_inbox.send_message(
         to="pm",
         topic="Status",
@@ -302,7 +302,12 @@ def test_one_infraction_per_message_id_and_pm_authorization(temp_board_db: Path,
         {"pm": "a_s_pm", "members": {"a_s_pm": {"roles": ["pm"]}, "a_s_worker": {"roles": ["builder"]}}},
     )
 
-    # Repeated message_id counts only ONCE.
+    # Missing message_id is refused; repeated message_id counts only ONCE.
+    with pytest.raises(ValueError, match="--message-id is required"):
+        board_inbox.record_infraction(
+            agent_id="a_s_worker", message_id="  ", reason="missing id", issued_by="a_s_pm", now_ms=50
+        )
+
     first = board_inbox.record_infraction(
         agent_id="a_s_worker", message_id="m_dup", reason="not urgent", issued_by="a_s_pm", now_ms=100
     )
@@ -318,7 +323,7 @@ def test_one_infraction_per_message_id_and_pm_authorization(temp_board_db: Path,
     ingress = ReplyIngress(SimpleNamespace(emit=lambda *a, **k: None))
     monkeypatch.setattr(ticket_caller, "identify", lambda pid, service: ("a_s_worker", "agent"))
     for req in (
-        {"v": PROTOCOL_VERSION, "kind": "board_msg_infraction_record", "agentId": "a_s_worker", "reason": "self"},
+        {"v": PROTOCOL_VERSION, "kind": "board_msg_infraction_record", "agentId": "a_s_worker", "messageId": "m_x", "reason": "self"},
         {"v": PROTOCOL_VERSION, "kind": "board_msg_shadow_ban_lift", "agentId": "a_s_worker"},
         {"v": PROTOCOL_VERSION, "kind": "board_msg_attention_list"},
         {"v": PROTOCOL_VERSION, "kind": "board_msg_attention_mark_reported", "ids": ["att_1"]},
@@ -356,6 +361,7 @@ def test_one_infraction_per_message_id_and_pm_authorization(temp_board_db: Path,
                 "v": PROTOCOL_VERSION,
                 "kind": "board_msg_infraction_record",
                 "agentId": "a_s_worker",
+                "messageId": "m_pm_1",
                 "reason": "weak reason",
                 "issuedBy": "spoofed_name",
             },
@@ -365,6 +371,54 @@ def test_one_infraction_per_message_id_and_pm_authorization(temp_board_db: Path,
     assert pm_inf["ok"] is True
     assert pm_inf["issuedBy"] == "a_s_pm"
     assert pm_inf["activeInfractions"] == 2
+
+    # Service methods refuse unauthenticated calls (no trusted peer set in ticket_caller.caller).
+    from lens.domains.board.service import BoardService
+
+    class _Args:
+        def __init__(self, data: dict) -> None:
+            self._data = data
+        def model_dump(self) -> dict:
+            return dict(self._data)
+
+    svc = BoardService()
+    handle = SimpleNamespace(emit=lambda *a, **k: None)
+    for fn, payload in (
+        (svc.msg_send, {"to": "a_s_pm", "topic": "t", "body": "b", "sender": "spoofed"}),
+        (svc.msg_infraction_record, {"agentId": "a_s_worker", "messageId": "m_svc", "reason": "r", "issuedBy": "a_s_pm"}),
+        (svc.msg_shadow_ban_lift, {"agentId": "a_s_worker", "liftedBy": "a_s_pm"}),
+        (svc.msg_attention_list, {"actorId": "a_s_pm"}),
+        (svc.msg_attention_mark_reported, {"ids": ["att_1"], "actorId": "a_s_pm"}),
+    ):
+        with pytest.raises(PermissionError):
+            asyncio.run(fn(_Args(payload), handle))
+
+
+def test_renamed_target_resolves_to_durable_agent_id(temp_board_db: Path) -> None:
+    conn = scaffold_cache._connect_ui_cache_db()
+    try:
+        conn.execute(
+            """
+            INSERT INTO project_runtime_links
+            (id, project_id, kind, source, target_id, metadata_json, created_at, updated_at)
+            VALUES ('lnk_scout', 'proj_r', 'nexus-agent', 'nexus', 'a_s_scout', ?, 1.0, 1.0)
+            """,
+            (json.dumps({"name": "ScoutRenamed", "displayName": "ScoutRenamed"}),),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    inf = board_inbox.record_infraction(
+        agent_id="ScoutRenamed",
+        message_id="m_ren_1",
+        reason="routine ping",
+        issued_by="a_s_pm",
+        now_ms=100,
+    )
+    assert inf["agentId"] == "a_s_scout"
+    lift = board_inbox.lift_shadow_ban(agent_id="ScoutRenamed", lifted_by="a_s_pm", now_ms=200)
+    assert lift["agentId"] == "a_s_scout"
 
 
 def test_existing_db_without_msg_urgency_tables_auto_migrates(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -382,5 +436,5 @@ def test_existing_db_without_msg_urgency_tables_auto_migrates(tmp_path: Path, mo
 
     assert board_inbox.is_shadow_banned("anyone") is False
     assert board_inbox.list_attention_items() == []
-    inf = board_inbox.record_infraction(agent_id="anyone", reason="test", issued_by="pm", now_ms=10)
+    inf = board_inbox.record_infraction(agent_id="anyone", message_id="m_mig_1", reason="test", issued_by="pm", now_ms=10)
     assert inf["activeInfractions"] == 1

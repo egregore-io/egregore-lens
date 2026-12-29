@@ -1876,8 +1876,13 @@ class BoardService(CommandService):
     async def msg_send(self, body: _AnyArgs, app_handle: "AppHandle") -> dict[str, Any]:
         """wire: board.msg_send"""
         from lens.domains.board import inbox as board_inbox
+        from lens.domains.projects.ticket_caller import caller as ticket_caller_var
         from lens.stores.blocking import run_blocking
 
+        peer = ticket_caller_var.get()
+        if not isinstance(peer, tuple) or len(peer) != 2 or not peer[0] or peer[1] not in ("agent", "operator"):
+            raise PermissionError("Verified local caller identity is required")
+        actor_id, _actor_kind = peer
         d = body.model_dump()
         sender = board_delivery.make_nexus_sender(
             app_handle,
@@ -1895,7 +1900,7 @@ class BoardService(CommandService):
             reply_with=str(d.get("replyWith") or ""),
             link=str(d.get("link") or ""),
             envelope=bool(d.get("envelope", False)),
-            sender_id=str(d.get("sender") or d.get("from") or "user"),
+            sender_id=str(actor_id),
             sender=sender,
         )
 
@@ -1906,16 +1911,18 @@ class BoardService(CommandService):
         from lens.domains.projects.ticket_caller import caller as ticket_caller_var
         from lens.stores.blocking import run_blocking
 
-        d = body.model_dump()
         peer = ticket_caller_var.get()
-        actor_id, actor_kind = peer if isinstance(peer, tuple) else (str(d.get("issuedBy") or d.get("who") or ""), "agent")
-        await run_blocking(board_inbox.require_pm_or_operator, actor_id, actor_kind=actor_kind)
+        if not isinstance(peer, tuple) or len(peer) != 2 or not peer[0] or peer[1] not in ("agent", "operator"):
+            raise PermissionError("Verified PM or operator identity is required")
+        actor_id, actor_kind = peer
+        await run_blocking(board_inbox.require_pm_or_operator, str(actor_id), actor_kind=str(actor_kind))
+        d = body.model_dump()
         return await run_blocking(
             board_inbox.record_infraction,
             agent_id=str(d.get("agentId") or d.get("agent") or ""),
             reason=str(d.get("reason") or ""),
-            issued_by=actor_id,
-            message_id=str(d["messageId"]) if d.get("messageId") is not None else None,
+            issued_by=str(actor_id),
+            message_id=str(d.get("messageId") or ""),
             note=str(d.get("note") or ""),
         )
 
@@ -1926,14 +1933,16 @@ class BoardService(CommandService):
         from lens.domains.projects.ticket_caller import caller as ticket_caller_var
         from lens.stores.blocking import run_blocking
 
-        d = body.model_dump()
         peer = ticket_caller_var.get()
-        actor_id, actor_kind = peer if isinstance(peer, tuple) else (str(d.get("liftedBy") or d.get("who") or ""), "agent")
-        await run_blocking(board_inbox.require_pm_or_operator, actor_id, actor_kind=actor_kind)
+        if not isinstance(peer, tuple) or len(peer) != 2 or not peer[0] or peer[1] not in ("agent", "operator"):
+            raise PermissionError("Verified PM or operator identity is required")
+        actor_id, actor_kind = peer
+        await run_blocking(board_inbox.require_pm_or_operator, str(actor_id), actor_kind=str(actor_kind))
+        d = body.model_dump()
         return await run_blocking(
             board_inbox.lift_shadow_ban,
             agent_id=str(d.get("agentId") or d.get("agent") or ""),
-            lifted_by=actor_id,
+            lifted_by=str(actor_id),
         )
 
     @register_command
@@ -1943,10 +1952,12 @@ class BoardService(CommandService):
         from lens.domains.projects.ticket_caller import caller as ticket_caller_var
         from lens.stores.blocking import run_blocking
 
-        d = body.model_dump()
         peer = ticket_caller_var.get()
-        actor_id, actor_kind = peer if isinstance(peer, tuple) else (str(d.get("actorId") or d.get("who") or ""), "agent")
-        await run_blocking(board_inbox.require_pm_or_operator, actor_id, actor_kind=actor_kind)
+        if not isinstance(peer, tuple) or len(peer) != 2 or not peer[0] or peer[1] not in ("agent", "operator"):
+            raise PermissionError("Verified PM or operator identity is required")
+        actor_id, actor_kind = peer
+        await run_blocking(board_inbox.require_pm_or_operator, str(actor_id), actor_kind=str(actor_kind))
+        d = body.model_dump()
         items = await run_blocking(
             board_inbox.list_attention_items,
             recipient_id=str(d["recipient"]) if d.get("recipient") is not None else None,
@@ -1962,10 +1973,12 @@ class BoardService(CommandService):
         from lens.domains.projects.ticket_caller import caller as ticket_caller_var
         from lens.stores.blocking import run_blocking
 
-        d = body.model_dump()
         peer = ticket_caller_var.get()
-        actor_id, actor_kind = peer if isinstance(peer, tuple) else (str(d.get("actorId") or d.get("who") or ""), "agent")
-        await run_blocking(board_inbox.require_pm_or_operator, actor_id, actor_kind=actor_kind)
+        if not isinstance(peer, tuple) or len(peer) != 2 or not peer[0] or peer[1] not in ("agent", "operator"):
+            raise PermissionError("Verified PM or operator identity is required")
+        actor_id, actor_kind = peer
+        await run_blocking(board_inbox.require_pm_or_operator, str(actor_id), actor_kind=str(actor_kind))
+        d = body.model_dump()
         raw_ids = d.get("ids") or []
         count = await run_blocking(
             board_inbox.mark_attention_reported,

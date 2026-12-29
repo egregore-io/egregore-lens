@@ -279,11 +279,11 @@ def _register_core(registry: CommandRegistry) -> None:
             params=(
                 ParamSpec("agent", "string", "Agent name or id.", required=True),
                 ParamSpec("--reason", "string", "Why the message did not warrant a push.", required=True),
-                ParamSpec("--message-id", "string", "Optional offending message id."),
+                ParamSpec("--message-id", "string", "Stable offending message id (required for dedupe).", required=True),
                 ParamSpec("--note", "string", "Optional note for the PM record."),
             ),
             roles=(OP, PM),
-            example='lens-cmd msg infraction scout --reason "Routine update did not need a push"',
+            example='lens-cmd msg infraction scout --message-id m_abc --reason "Routine update did not need a push"',
         ),
         CommandSpec(
             name="msg shadow-ban lift",

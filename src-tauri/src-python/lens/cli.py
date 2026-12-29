@@ -1754,7 +1754,7 @@ def parser() -> argparse.ArgumentParser:
     msg_inf = msg_admin_cmds.add_parser("infraction")
     msg_inf.add_argument("agent", type=nonempty)
     msg_inf.add_argument("--reason", required=True, type=nonempty)
-    msg_inf.add_argument("--message-id", default=None)
+    msg_inf.add_argument("--message-id", required=True, type=nonempty)
     msg_inf.add_argument("--note", default="")
     msg_lift = msg_admin_cmds.add_parser("shadow-ban-lift")
     msg_lift.add_argument("agent", type=nonempty)

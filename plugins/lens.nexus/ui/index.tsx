@@ -64,7 +64,13 @@ import { makeNexusUsageStrip } from "./components/NexusUsageStrip";
 import { makeRailSection } from "./components/RailSection";
 import { conversationTitle, NexusUi } from "./runtime";
 import { normalizeNexusChatBindingTarget } from "./exactAgentSideChat";
-import { createNexusTerminalProvider } from "./terminalProvider";
+import {
+  createNexusTerminalProvider,
+  listOpenSessionTerminalEndpoints,
+  subscribeOpenSessionTerminalEndpoints,
+} from "./terminalProvider";
+import { attachTerminalLifecycleSync } from "./terminalLifecycleSync";
+import { retryTerminalConnection } from "@/ui/terminal/terminalSessionRegistry";
 import { SIGNIN_TERMINAL_PROVIDER_ID, createSignInTerminalProvider } from "./accountSignIn";
 import { createProjectNexusIntegrationBinding } from "./ProjectNexusIntegration";
 import { bindNexusChat } from "./interop";
@@ -112,6 +118,7 @@ function deferredSurface(load: () => Promise<ComponentType<SurfaceRenderProps>>)
 }
 
 let unregisterTerminalProvider: (() => void) | null = null;
+let disposeTerminalLifecycleSync: (() => void) | null = null;
 let unregisterBriefLane: (() => void) | null = null;
 let unregisterOperatorProfile: (() => void) | null = null;
 let unregisterProfileAccountsSection: (() => void) | null = null;
@@ -438,6 +445,13 @@ const plugin: LensPlugin = {
         unregisterNexus?.();
         unregisterSignIn();
       };
+      disposeTerminalLifecycleSync?.();
+      disposeTerminalLifecycleSync = attachTerminalLifecycleSync({
+        store: ui.store,
+        listOpenEndpoints: listOpenSessionTerminalEndpoints,
+        subscribeOpenEndpoints: subscribeOpenSessionTerminalEndpoints,
+        retry: retryTerminalConnection,
+      });
     }
 
     // Provider seam (session-brief Track D): claim agent-name brief targets
@@ -689,6 +703,8 @@ const plugin: LensPlugin = {
     unregisterConversationResolver = null;
     unlistenOpenLane?.();
     unlistenOpenLane = null;
+    disposeTerminalLifecycleSync?.();
+    disposeTerminalLifecycleSync = null;
     unregisterTerminalProvider?.();
     unregisterTerminalProvider = null;
     unregisterBriefLane?.();

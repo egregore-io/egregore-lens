@@ -144,7 +144,7 @@ def test_update_accepts_500_normalized_characters_with_author_and_project():
     assert calls == [
         ("projects.ref_lookup", {"ref": "T-12"}),
         ("projects.action_item_update_add", {"item_id": "item-12", "body": "x" * 500,
-         "kind": "started", "author": "Tester", "source": "cli", "expected_project_id": "project-1"}),
+         "kind": "started", "author": "a_builder", "source": "cli", "expected_project_id": "project-1"}),
     ]
 
 

@@ -569,6 +569,7 @@ async def test_published_commands_across_caller_and_service_changes(run, monkeyp
         "activity change list": "activity__changes_list",
         "activity change template": "activity__change_plan_template",
         "activity change approve-architecture": "activity__change_architecture_approval",
+        "activity change approve-all": "activity__change_approve_all",
         **{f"activity change {verb}": f"activity__change_{verb}"
            for verb in ("explain", "verdict", "assign", "resolve")},
     }

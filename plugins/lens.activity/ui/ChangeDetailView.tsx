@@ -43,6 +43,7 @@ import { type PlacedCodeThread } from "./changeCodeAnchors";
 import { changeSubject } from "./changeSubject";
 import { useChangeCodeComments } from "./useChangeCodeComments";
 import { ChangeCommentsPanel, type ChangeCommentFocus } from "./ChangeCommentsPanel";
+import { MergeApprovalLine } from "./ChangesMergeView";
 import {
   orderedFilesByDir,
   requestDiffFile,
@@ -1825,6 +1826,7 @@ function ExplainedPane({
               {verdictError}
             </p>
           ) : null}
+          {detail.mergeApproval ? <MergeApprovalLine approval={detail.mergeApproval} /> : null}
 
           {detail.mergedAnotherWay ? (
             <div className="chg-res-note" role="status">

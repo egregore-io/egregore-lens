@@ -5523,9 +5523,10 @@ def test_agents_can_list_changes_with_a_finished_merge_in_them(world: ChangesWor
     assert repo["outer_merge"] in {merge["oid"] for merge in listed["merges"]}
 
 
-def test_every_agent_tool_answers_within_what_it_declares(world: ChangesWorld, tmp_path: Path):
+def test_every_agent_tool_answers_within_what_it_declares(world: ChangesWorld, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """An answer with a field its tool does not declare is refused, so each one is called with everything filled in."""
     from lens.domains.projects import role_policies
+    from lens.runtime.command import _REGISTRY
 
     repo = init_sample_repo(tmp_path / "answers-repo")
     project_id, repo_id = world.create_project_with_repo(repo["root"])
@@ -5541,6 +5542,30 @@ def test_every_agent_tool_answers_within_what_it_declares(world: ChangesWorld, t
     def call(name: str, who: PluginToolCaller, **arguments: Any) -> Any:
         called.add(name)
         return world.tool(f"activity__{name}", who, **arguments)
+
+    async def _stub_members(body: Any = None, app_handle: Any = None) -> dict[str, Any]:
+        return {
+            "members": [
+                {"name": "operator-human", "kind": "human"},
+                {"agentId": MAKER.agent_id, "name": MAKER.name, "kind": "agent"},
+                {"agentId": REVIEWER.agent_id, "name": REVIEWER.name, "kind": "agent"},
+            ]
+        }
+
+    async def _stub_read_message(body: Any = None, app_handle: Any = None) -> dict[str, Any] | None:
+        if isinstance(body, dict) and body.get("id") == "m_proof_all":
+            return {
+                "id": "m_proof_all",
+                "from": "operator-human",
+                "scope": "dm",
+                "thread": f"dm:{MAKER.agent_id}",
+                "body": "approve everything",
+                "createdAt": int(time.time() * 1000) + 60_000,
+            }
+        return None
+
+    monkeypatch.setitem(_REGISTRY, "nexus.members", _stub_members)
+    monkeypatch.setitem(_REGISTRY, "nexus.read_message", _stub_read_message)
 
     build = {"ticket": ticket.ref, "source": "test.queue", "kind": "build", "key": "run-1"}
     call("set", MAKER, **build, state="running", label="Tests")
@@ -5583,6 +5608,18 @@ def test_every_agent_tool_answers_within_what_it_declares(world: ChangesWorld, t
     assert listed["merges"] and repo["wip_branch"] in {branch["branch"] for branch in listed["branches"]}
     call("change_resolve", REVIEWER, **change, resolution="merged", via=repo["outer_merge"], reason="Landed in outer merge.")
     call("change_resolve", REVIEWER, **change, resolution="clear")
+    call("set", MAKER, **build, state="passed", label="Tests", commit=repo["wip_oid"], durationS=18)
+    approve_res = call(
+        "change_approve_all",
+        MAKER,
+        projectId=project_id,
+        repoId=repo_id,
+        targetBranch="main",
+        expectedTargetOid=git(repo["root"], "rev-parse", "refs/heads/main"),
+        changes=[{"changeKey": change["changeKey"], "expectedHeadOid": repo["wip_oid"]}],
+        proofMessageId="m_proof_all",
+    )
+    assert approve_res["status"] in ("merged", "empty", "not_ready")
 
     declared = json.loads((Path(__file__).resolve().parents[1] / "lens-plugin.json").read_text(encoding="utf-8"))
     assert called == {tool["id"] for tool in declared["contributes"]["agentTools"]}
@@ -10279,3 +10316,824 @@ def test_pm_architecture_gate_shared_reviewer_checklist_and_detail_wire_fields(
     )
     assert ns_vd.expected_plan_revision == plan_rev_2
     assert ns_vd.checklist == ["right_way=yes", "architecture_claim=yes"]
+
+
+def test_target_branch_merge_queue_walkthrough_conflict_moved_dirty_undo_and_pm_proof(
+    world: ChangesWorld,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """End-to-end real-Git coverage for target-branch queues, walkthrough merge, conflict/moved/dirty guards, CAS undo, and verified PM approve-all proof."""
+    from lens.domains.projects import role_policies
+    from lens.plugin.tools import PluginToolError
+    from lens.runtime.command import _REGISTRY
+
+    repo_root = tmp_path / "merge-target-repo"
+    repo_root.mkdir()
+    git(repo_root, "init", "-q", "-b", "main")
+    (repo_root / "shared.txt").write_text("line1\nline2\n", encoding="utf-8")
+    (repo_root / "other.txt").write_text("other\n", encoding="utf-8")
+    git(repo_root, "add", "shared.txt", "other.txt")
+    git(repo_root, "commit", "-q", "-m", "Base commit", at=1_700_000_000)
+    base_oid = git(repo_root, "rev-parse", "HEAD")
+
+    # Create a second integration target branch `nightly` and park main checkout on a neutral branch so nightly is non-checked-out.
+    git(repo_root, "branch", "nightly", "main")
+
+    # Feature A (critical): edits shared.txt
+    git(repo_root, "checkout", "-q", "-b", "feat/alpha", "nightly")
+    (repo_root / "shared.txt").write_text("alpha-line1\nline2\n", encoding="utf-8")
+    git(repo_root, "add", "shared.txt")
+    git(repo_root, "commit", "-q", "-m", "Alpha critical fix", at=1_700_000_100)
+    alpha_oid = git(repo_root, "rev-parse", "HEAD")
+
+    # Feature B (normal): edits other.txt (clean alongside alpha)
+    git(repo_root, "checkout", "-q", "-b", "feat/beta", "nightly")
+    (repo_root / "other.txt").write_text("beta-other\n", encoding="utf-8")
+    git(repo_root, "add", "other.txt")
+    git(repo_root, "commit", "-q", "-m", "Beta normal change", at=1_700_000_200)
+    beta_oid = git(repo_root, "rev-parse", "HEAD")
+
+    # Feature C (light): conflicts with Feature A on shared.txt
+    git(repo_root, "checkout", "-q", "-b", "feat/conflict", "nightly")
+    (repo_root / "shared.txt").write_text("conflict-line1\nline2\n", encoding="utf-8")
+    git(repo_root, "add", "shared.txt")
+    git(repo_root, "commit", "-q", "-m", "Conflicting light change", at=1_700_000_300)
+    conflict_oid = git(repo_root, "rev-parse", "HEAD")
+
+    # Feature D (stopped in review): must NEVER be merged by Approve all
+    git(repo_root, "checkout", "-q", "-b", "feat/stopped", "nightly")
+    (repo_root / "stopped.txt").write_text("stopped\n", encoding="utf-8")
+    git(repo_root, "add", "stopped.txt")
+    git(repo_root, "commit", "-q", "-m", "Stopped change", at=1_700_000_400)
+
+    # Check out main in the primary worktree so nightly is NOT checked out and main IS checked out.
+    git(repo_root, "checkout", "-q", "main")
+
+    project_id, repo_id = world.create_project_with_repo(repo_root, label="merge-demo")
+    world.run("activity.change_config_set", projectId=project_id, enabledAt=1_699_000_000_000)
+    world.run("activity.change_line_set", projectId=project_id, repoId=repo_id, ref="nightly")
+
+    pm_agent = PluginToolCaller(agent_id="a_pm_agent", name="Coordinator")
+    world.live_agents.update({
+        MAKER.agent_id: (MAKER.name, "seed-m"),
+        REVIEWER.agent_id: (REVIEWER.name, "seed-r"),
+        pm_agent.agent_id: (pm_agent.name, "seed-p"),
+    })
+    role_policies.set_policy(
+        project_id,
+        {
+            "pm": pm_agent.agent_id,
+            "members": {
+                pm_agent.agent_id: {"roles": ["pm"]},
+                MAKER.agent_id: {"roles": ["builder"]},
+                REVIEWER.agent_id: {"roles": ["reviewer"]},
+            },
+        },
+    )
+
+    ck_alpha = f"{repo_id}:branch:feat/alpha"
+    ck_beta = f"{repo_id}:branch:feat/beta"
+    ck_conflict = f"{repo_id}:branch:feat/conflict"
+    ck_stopped = f"{repo_id}:branch:feat/stopped"
+
+    # Explain and pass alpha (critical), beta (normal), conflict (light); stop feat/stopped.
+    for ck, br, title, imp, tags in (
+        (ck_alpha, "feat/alpha", "Alpha critical fix", "critical", ["Storage"]),
+        (ck_beta, "feat/beta", "Beta normal change", "normal", ["UI"]),
+        (ck_conflict, "feat/conflict", "Conflicting light change", "light", ["Storage"]),
+    ):
+        explained = world.tool(
+            "activity__change_explain",
+            REVIEWER,
+            projectId=project_id,
+            changeKey=ck,
+            repoId=repo_id,
+            branch=br,
+            title=title,
+            summary=f"Summary for {title}",
+            before="Old behavior",
+            now="New behavior",
+            importance=imp,
+            tags=tags,
+        )
+        world.tool(
+            "activity__change_verdict",
+            REVIEWER,
+            projectId=project_id,
+            changeKey=ck,
+            verdict="pass",
+            reason="Checked",
+            expectedPlanRevision=explained["note"]["planRevision"],
+            checklist=_ALL_PASS_CHECKLIST,
+        )
+
+    world.run("activity.change_ready_for_review", projectId=project_id, changeKey=ck_stopped, ready=True)
+    world.tool("activity__change_verdict", REVIEWER, projectId=project_id, changeKey=ck_stopped, verdict="stop", reason="Needs fix")
+
+    # 1. Queue for nightly lists alpha, beta, conflict in importance order (critical -> normal -> light); stopped is excluded.
+    q_nightly = world.run("activity.changes_merge_queue", projectId=project_id, repoId=repo_id, targetBranch="nightly")
+    assert q_nightly["targetBranch"] == "nightly"
+    assert q_nightly["targetOid"] == base_oid
+    assert [c["changeKey"] for c in q_nightly["ready"]] == [ck_alpha, ck_beta, ck_conflict]
+    by_name = {b["name"]: b for b in q_nightly["targetBranches"]}
+    assert by_name["nightly"]["readyCount"] == 3
+    assert by_name["main"]["readyCount"] == 3
+
+    # 2. Conflict on 3rd change aborts all-or-nothing with ZERO ref changes and returns exact conflicting change + file.
+    conflict_res = world.run(
+        "activity.changes_merge",
+        projectId=project_id,
+        repoId=repo_id,
+        targetBranch="nightly",
+        expectedTargetOid=base_oid,
+        changeKeys=[ck_alpha, ck_beta, ck_conflict],
+        expectedHeadOids={ck_alpha: alpha_oid, ck_beta: beta_oid, ck_conflict: conflict_oid},
+        checkedKeys=[ck_alpha],
+        mode="walkthrough",
+    )
+    assert conflict_res["status"] == "conflict"
+    assert conflict_res["conflictingChangeKey"] == ck_conflict
+    assert "shared.txt" in conflict_res["conflictingFiles"]
+    assert git(repo_root, "rev-parse", "refs/heads/nightly") == base_oid
+
+    # 3. Leaving out the conflicting change merges alpha (Checked by you) + beta (Approved, no further review) into nightly.
+    merge_res = world.run(
+        "activity.changes_merge",
+        projectId=project_id,
+        repoId=repo_id,
+        targetBranch="nightly",
+        expectedTargetOid=base_oid,
+        changeKeys=[ck_alpha, ck_beta],
+        expectedHeadOids={ck_alpha: alpha_oid, ck_beta: beta_oid},
+        checkedKeys=[ck_alpha],
+        mode="walkthrough",
+    )
+    assert merge_res["status"] == "merged"
+    assert merge_res["mergedCount"] == 2
+    batch_id = merge_res["batch"]["batchId"]
+    after_oid = merge_res["batch"]["afterOid"]
+    assert git(repo_root, "rev-parse", "refs/heads/nightly") == after_oid
+    assert git(repo_root, "rev-parse", "refs/heads/main") == base_oid
+
+    approvals_by_oid = {a["mergeOid"]: a for a in merge_res["approvals"]}
+    alpha_merge_oid = merge_res["batch"]["mergeCommitOids"][ck_alpha]
+    beta_merge_oid = merge_res["batch"]["mergeCommitOids"][ck_beta]
+    assert approvals_by_oid[alpha_merge_oid]["label"] == "Checked by you"
+    assert approvals_by_oid[beta_merge_oid]["label"] == "Approved, no further review"
+
+    # Detail view exposes plain-grey mergeApproval on the merge commit.
+    alpha_detail = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, oid=alpha_merge_oid)
+    assert alpha_detail["mergeApproval"]["label"] == "Checked by you"
+
+    # Target branches have independent queues: nightly now has only conflict (1), while main still has all 3 ready!
+    q_nightly_after = world.run("activity.changes_merge_queue", projectId=project_id, repoId=repo_id, targetBranch="nightly")
+    assert [c["changeKey"] for c in q_nightly_after["ready"]] == [ck_conflict]
+    assert q_nightly_after["recentBatches"][0]["canUndo"] is True
+    q_main = world.run("activity.changes_merge_queue", projectId=project_id, repoId=repo_id, targetBranch="main")
+    assert [c["changeKey"] for c in q_main["ready"]] == [ck_alpha, ck_beta, ck_conflict]
+
+    # 4. Branch-moved CAS refusal: stale expectedTargetOid is refused without touching nightly.
+    moved_res = world.run(
+        "activity.changes_merge",
+        projectId=project_id,
+        repoId=repo_id,
+        targetBranch="nightly",
+        expectedTargetOid=base_oid,
+        changeKeys=[ck_conflict],
+        expectedHeadOids={ck_conflict: conflict_oid},
+        mode="walkthrough",
+    )
+    assert moved_res["status"] == "branch_moved"
+    assert git(repo_root, "rev-parse", "refs/heads/nightly") == after_oid
+
+    # 5. Dirty checked-out worktree refusal: main is checked out; dirtying a file refuses merge before writing.
+    (repo_root / "other.txt").write_text("uncommitted local edit\n", encoding="utf-8")
+    dirty_res = world.run(
+        "activity.changes_merge",
+        projectId=project_id,
+        repoId=repo_id,
+        targetBranch="main",
+        expectedTargetOid=base_oid,
+        changeKeys=[ck_alpha],
+        expectedHeadOids={ck_alpha: alpha_oid},
+        mode="walkthrough",
+    )
+    assert dirty_res["status"] == "worktree_dirty"
+    assert git(repo_root, "rev-parse", "refs/heads/main") == base_oid
+    git(repo_root, "checkout", "--", "other.txt")
+
+    # 6. Safe CAS undo restores nightly back to base_oid and returns alpha + beta to Merge.
+    undo_res = world.run("activity.changes_merge_undo", projectId=project_id, batchId=batch_id)
+    assert undo_res["status"] == "undone"
+    assert git(repo_root, "rev-parse", "refs/heads/nightly") == base_oid
+    q_nightly_restored = world.run("activity.changes_merge_queue", projectId=project_id, repoId=repo_id, targetBranch="nightly")
+    assert [c["changeKey"] for c in q_nightly_restored["ready"]] == [ck_alpha, ck_beta, ck_conflict]
+
+    # 7. Undo refuses destructive reset if newer commits landed on top of after_oid.
+    merge_again = world.run(
+        "activity.changes_merge",
+        projectId=project_id,
+        repoId=repo_id,
+        targetBranch="nightly",
+        expectedTargetOid=base_oid,
+        changeKeys=[ck_beta],
+        expectedHeadOids={ck_beta: beta_oid},
+        mode="walkthrough",
+    )
+    assert merge_again["status"] == "merged"
+    second_batch_id = merge_again["batch"]["batchId"]
+    second_after_oid = merge_again["batch"]["afterOid"]
+    # Simulate an external commit landing on top of nightly.
+    git(repo_root, "checkout", "-q", "nightly")
+    (repo_root / "external.txt").write_text("external\n", encoding="utf-8")
+    git(repo_root, "add", "external.txt")
+    git(repo_root, "commit", "-q", "-m", "External commit on nightly", at=1_700_000_500)
+    ext_oid = git(repo_root, "rev-parse", "HEAD")
+    git(repo_root, "checkout", "-q", "main")
+
+    undo_refused = world.run("activity.changes_merge_undo", projectId=project_id, batchId=second_batch_id)
+    assert undo_refused["status"] == "branch_moved"
+    assert git(repo_root, "rev-parse", "refs/heads/nightly") == ext_oid
+    assert second_after_oid != ext_oid
+
+    # 8. PM approve-all requires PM role + verified human operator Nexus message proof; leaves stopped changes untouched.
+    proof_now_ms = int(time.time() * 1000) + 60_000
+    pinned_main_changes = [
+        {"changeKey": ck_alpha, "expectedHeadOid": alpha_oid},
+        {"changeKey": ck_beta, "expectedHeadOid": beta_oid},
+    ]
+    messages: dict[str, dict[str, Any]] = {
+        "m_op_ok": {
+            "id": "m_op_ok",
+            "from": "operator-human",
+            "scope": "dm",
+            "thread": f"dm:{pm_agent.agent_id}",
+            "body": "approve everything for main",
+            "createdAt": proof_now_ms,
+        },
+        "m_from_agent": {
+            "id": "m_from_agent",
+            "from": MAKER.name,
+            "scope": "dm",
+            "thread": f"dm:{pm_agent.agent_id}",
+            "body": "approve everything",
+            "createdAt": proof_now_ms + 1_000,
+        },
+        "m_wrong_recipient": {
+            "id": "m_wrong_recipient",
+            "from": "operator-human",
+            "scope": "dm",
+            "thread": f"dm:{REVIEWER.agent_id}",
+            "body": "approve everything",
+            "createdAt": proof_now_ms + 2_000,
+        },
+    }
+
+    async def _stub_members(body: Any = None, app_handle: Any = None) -> dict[str, Any]:
+        return {
+            "members": [
+                {"name": "operator-human", "kind": "human"},
+                {"agentId": pm_agent.agent_id, "name": pm_agent.name, "kind": "agent"},
+                {"agentId": MAKER.agent_id, "name": MAKER.name, "kind": "agent"},
+                {"agentId": REVIEWER.agent_id, "name": REVIEWER.name, "kind": "agent"},
+            ]
+        }
+
+    async def _stub_read_message(body: Any = None, app_handle: Any = None) -> dict[str, Any] | None:
+        return messages.get(str(body.get("id") or "")) if isinstance(body, dict) else None
+
+    monkeypatch.setitem(_REGISTRY, "nexus.members", _stub_members)
+    monkeypatch.setitem(_REGISTRY, "nexus.read_message", _stub_read_message)
+
+    # Non-PM agent refused.
+    with pytest.raises(PluginToolError, match="Only the project PM"):
+        world.tool(
+            "activity__change_approve_all",
+            MAKER,
+            projectId=project_id,
+            repoId=repo_id,
+            targetBranch="main",
+            expectedTargetOid=base_oid,
+            changes=pinned_main_changes,
+            proofMessageId="m_op_ok",
+        )
+
+    # Agent-sent message refused.
+    with pytest.raises(PluginToolError, match="human operator"):
+        world.tool(
+            "activity__change_approve_all",
+            pm_agent,
+            projectId=project_id,
+            repoId=repo_id,
+            targetBranch="main",
+            expectedTargetOid=base_oid,
+            changes=pinned_main_changes,
+            proofMessageId="m_from_agent",
+        )
+
+    # DM addressed to a different agent refused.
+    with pytest.raises(PluginToolError, match="different recipient"):
+        world.tool(
+            "activity__change_approve_all",
+            pm_agent,
+            projectId=project_id,
+            repoId=repo_id,
+            targetBranch="main",
+            expectedTargetOid=base_oid,
+            changes=pinned_main_changes,
+            proofMessageId="m_wrong_recipient",
+        )
+
+    # Missing message refused.
+    with pytest.raises(PluginToolError, match="not found"):
+        world.tool(
+            "activity__change_approve_all",
+            pm_agent,
+            projectId=project_id,
+            repoId=repo_id,
+            targetBranch="main",
+            expectedTargetOid=base_oid,
+            changes=pinned_main_changes,
+            proofMessageId="m_missing",
+        )
+
+    # Valid PM approve-all on main (explicitly pinned) succeeds, updates clean main worktree, and attaches verbatim proof.
+    pm_res = world.tool(
+        "activity__change_approve_all",
+        pm_agent,
+        projectId=project_id,
+        repoId=repo_id,
+        targetBranch="main",
+        expectedTargetOid=base_oid,
+        changes=pinned_main_changes,
+        proofMessageId="m_op_ok",
+    )
+    assert pm_res["status"] == "merged"
+    assert pm_res["mergedCount"] == 2
+    assert (repo_root / "shared.txt").read_text(encoding="utf-8") == "alpha-line1\nline2\n"
+    assert (repo_root / "other.txt").read_text(encoding="utf-8") == "beta-other\n"
+    assert not (repo_root / "stopped.txt").exists()
+    pm_approval = pm_res["approvals"][0]
+    assert pm_approval["label"] == "Approved by you through Coordinator, no further review"
+    assert pm_approval["proof"]["messageId"] == "m_op_ok"
+    assert pm_approval["proof"]["text"] == "approve everything for main"
+
+
+def test_merge_safety_guards_recovery_proof_verification_and_queue_ordering(
+    world: ChangesWorld,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Covers fail-closed worktree inspection, branch switch / target checkout / concurrent edits during staging, write-ahead store failure recovery, pinning, strict proof checks, 21+ target branches, and readyAt ordering."""
+    import subprocess
+
+    from lens.domains.projects import role_policies
+    from lens.plugin.tools import PluginToolError
+    from lens.runtime.command import _REGISTRY
+    from lens_activity import backend as activity_backend
+    from lens_activity import git_merge
+
+    repo_root = tmp_path / "merge-safety-repo"
+    repo_root.mkdir()
+    git(repo_root, "init", "-q", "-b", "main")
+    (repo_root / "a.txt").write_text("base-a\n", encoding="utf-8")
+    (repo_root / "b.txt").write_text("base-b\n", encoding="utf-8")
+    (repo_root / "untouched.txt").write_text("keep-me\n", encoding="utf-8")
+    git(repo_root, "add", "a.txt", "b.txt", "untouched.txt")
+    git(repo_root, "commit", "-q", "-m", "Base commit", at=1_700_000_000)
+    base_oid = git(repo_root, "rev-parse", "HEAD")
+
+    # Create nightly, side (at the EXACT same commit as nightly), and 22 extra target branches (total > 20).
+    git(repo_root, "branch", "nightly", "main")
+    git(repo_root, "branch", "side", "nightly")
+    for idx in range(1, 23):
+        git(repo_root, "branch", f"release-{idx:02d}", "main")
+
+    # Change early_started: started FIRST (at=1_700_000_100), but will receive its passing verdict SECOND.
+    git(repo_root, "checkout", "-q", "-b", "feat/early-started", "nightly")
+    (repo_root / "a.txt").write_text("early-a\n", encoding="utf-8")
+    git(repo_root, "add", "a.txt")
+    git(repo_root, "commit", "-q", "-m", "Early started change", at=1_700_000_100)
+    early_oid = git(repo_root, "rev-parse", "HEAD")
+
+    # Change late_started: started LATER (at=1_700_000_200), but receives its passing verdict FIRST.
+    git(repo_root, "checkout", "-q", "-b", "feat/late-started", "nightly")
+    (repo_root / "b.txt").write_text("late-b\n", encoding="utf-8")
+    git(repo_root, "add", "b.txt")
+    git(repo_root, "commit", "-q", "-m", "Late started change", at=1_700_000_200)
+    late_oid = git(repo_root, "rev-parse", "HEAD")
+
+    # Park primary worktree on nightly.
+    git(repo_root, "checkout", "-q", "nightly")
+
+    project_id, repo_id = world.create_project_with_repo(repo_root, label="safety-demo")
+    world.run("activity.change_config_set", projectId=project_id, enabledAt=1_699_000_000_000)
+    world.run("activity.change_line_set", projectId=project_id, repoId=repo_id, ref="nightly")
+
+    pm_agent = PluginToolCaller(agent_id="a_pm_safety", name="Coordinator")
+    world.live_agents.update({
+        MAKER.agent_id: (MAKER.name, "seed-m"),
+        REVIEWER.agent_id: (REVIEWER.name, "seed-r"),
+        pm_agent.agent_id: (pm_agent.name, "seed-p"),
+    })
+    role_policies.set_policy(
+        project_id,
+        {
+            "pm": pm_agent.agent_id,
+            "members": {
+                pm_agent.agent_id: {"roles": ["pm"]},
+                MAKER.agent_id: {"roles": ["builder"]},
+                REVIEWER.agent_id: {"roles": ["reviewer"]},
+            },
+        },
+    )
+
+    ck_early = f"{repo_id}:branch:feat/early-started"
+    ck_late = f"{repo_id}:branch:feat/late-started"
+
+    plan_revs: dict[str, int] = {}
+    for ck, br, title in (
+        (ck_early, "feat/early-started", "Early started change"),
+        (ck_late, "feat/late-started", "Late started change"),
+    ):
+        explained = world.tool(
+            "activity__change_explain",
+            REVIEWER,
+            projectId=project_id,
+            changeKey=ck,
+            repoId=repo_id,
+            branch=br,
+            title=title,
+            summary=f"Summary for {title}",
+            before="Old",
+            now="New",
+            importance="normal",
+            tags=["Safety"],
+        )
+        plan_revs[ck] = explained["note"]["planRevision"]
+
+    # Pass late_started BEFORE early_started so readyAt reverses startedAt!
+    world.tool(
+        "activity__change_verdict",
+        REVIEWER,
+        projectId=project_id,
+        changeKey=ck_late,
+        verdict="pass",
+        reason="First ready",
+        expectedPlanRevision=plan_revs[ck_late],
+        checklist=_ALL_PASS_CHECKLIST,
+    )
+    time.sleep(0.02)
+    world.tool(
+        "activity__change_verdict",
+        REVIEWER,
+        projectId=project_id,
+        changeKey=ck_early,
+        verdict="pass",
+        reason="Second ready",
+        expectedPlanRevision=plan_revs[ck_early],
+        checklist=_ALL_PASS_CHECKLIST,
+    )
+
+    # 1. Queue orders equal-importance items by readyAt (late_started first) and reports accurate readyCount on branch 21+.
+    q_init = world.run("activity.changes_merge_queue", projectId=project_id, repoId=repo_id, targetBranch="nightly")
+    assert [c["changeKey"] for c in q_init["ready"]] == [ck_late, ck_early]
+    branches_by_name = {row["name"]: row for row in q_init["targetBranches"]}
+    assert len(branches_by_name) >= 24
+    assert branches_by_name["release-22"]["readyCount"] == 2
+    assert branches_by_name["release-21"]["readyCount"] == 2
+
+    # 2. Fail closed on worktree inspection error: zero ref writes.
+    real_run_git_raw = git_merge._run_git_raw
+
+    def _fail_worktree_list(exe: str, cwd: str, args: Any, **kwargs: Any) -> Any:
+        if len(args) >= 2 and args[0] == "worktree" and args[1] == "list":
+            return subprocess.CompletedProcess([exe, *args], 128, b"", b"fatal: worktree list failed")
+        return real_run_git_raw(exe, cwd, args, **kwargs)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(git_merge, "_run_git_raw", _fail_worktree_list)
+        err_res = world.run(
+            "activity.changes_merge",
+            projectId=project_id,
+            repoId=repo_id,
+            targetBranch="nightly",
+            expectedTargetOid=base_oid,
+            changeKeys=[ck_late],
+            expectedHeadOids={ck_late: late_oid},
+            mode="walkthrough",
+        )
+    assert err_res["status"] == "error"
+    assert git(repo_root, "rev-parse", "refs/heads/nightly") == base_oid
+
+    # 3. Switching nightly worktree to `side` at the SAME commit during staging refuses without advancing `side` or `nightly`.
+    switched_during_stage = {"done": False}
+    real_apply = git_merge._apply_guarded_ref_transition
+
+    def _switch_to_side_before_apply(*args: Any, **kwargs: Any) -> Any:
+        if not switched_during_stage["done"]:
+            switched_during_stage["done"] = True
+            git(repo_root, "checkout", "-q", "side")
+        return real_apply(*args, **kwargs)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(git_merge, "_apply_guarded_ref_transition", _switch_to_side_before_apply)
+        sw_res = world.run(
+            "activity.changes_merge",
+            projectId=project_id,
+            repoId=repo_id,
+            targetBranch="nightly",
+            expectedTargetOid=base_oid,
+            changeKeys=[ck_late],
+            expectedHeadOids={ck_late: late_oid},
+            mode="walkthrough",
+        )
+    assert sw_res["status"] == "branch_moved"
+    assert git(repo_root, "rev-parse", "refs/heads/side") == base_oid
+    assert git(repo_root, "rev-parse", "refs/heads/nightly") == base_oid
+    assert git(repo_root, "symbolic-ref", "--quiet", "HEAD") == "refs/heads/side"
+
+    # 4. Target checked out into a worktree during staging:
+    #    (a) Dirty checkout during staging -> refused without discarding edits.
+    extra_wt = tmp_path / "nightly-extra-wt"
+    checkout_dirty = {"done": False}
+
+    def _checkout_dirty_during_stage(*args: Any, **kwargs: Any) -> Any:
+        if not checkout_dirty["done"]:
+            checkout_dirty["done"] = True
+            git(repo_root, "worktree", "add", "-q", str(extra_wt), "nightly")
+            (extra_wt / "b.txt").write_text("my-local-edit\n", encoding="utf-8")
+        return real_apply(*args, **kwargs)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(git_merge, "_apply_guarded_ref_transition", _checkout_dirty_during_stage)
+        dirty_wt_res = world.run(
+            "activity.changes_merge",
+            projectId=project_id,
+            repoId=repo_id,
+            targetBranch="nightly",
+            expectedTargetOid=base_oid,
+            changeKeys=[ck_late],
+            expectedHeadOids={ck_late: late_oid},
+            mode="walkthrough",
+        )
+    assert dirty_wt_res["status"] == "worktree_dirty"
+    assert git(repo_root, "rev-parse", "refs/heads/nightly") == base_oid
+    assert (extra_wt / "b.txt").read_text(encoding="utf-8") == "my-local-edit\n"
+    git(repo_root, "worktree", "remove", "--force", str(extra_wt))
+
+    #    (b) Clean checkout during staging -> safely updates BOTH refs/heads/nightly and the new worktree.
+    clean_wt = tmp_path / "nightly-clean-wt"
+    checkout_clean = {"done": False}
+
+    def _checkout_clean_during_stage(*args: Any, **kwargs: Any) -> Any:
+        if not checkout_clean["done"]:
+            checkout_clean["done"] = True
+            git(repo_root, "worktree", "add", "-q", str(clean_wt), "nightly")
+        return real_apply(*args, **kwargs)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(git_merge, "_apply_guarded_ref_transition", _checkout_clean_during_stage)
+        clean_wt_res = world.run(
+            "activity.changes_merge",
+            projectId=project_id,
+            repoId=repo_id,
+            targetBranch="nightly",
+            expectedTargetOid=base_oid,
+            changeKeys=[ck_late],
+            expectedHeadOids={ck_late: late_oid},
+            mode="walkthrough",
+        )
+    assert clean_wt_res["status"] == "merged"
+    assert (clean_wt / "b.txt").read_text(encoding="utf-8") == "late-b\n"
+    assert git(clean_wt, "status", "--porcelain") == ""
+
+    # 5. Concurrent tracked edit during undo -> refused WITHOUT discarding the user's edit!
+    clean_batch_id = clean_wt_res["batch"]["batchId"]
+    edit_on_undo = {"done": False}
+
+    def _edit_tracked_before_undo_apply(*args: Any, **kwargs: Any) -> Any:
+        if not edit_on_undo["done"]:
+            edit_on_undo["done"] = True
+            (clean_wt / "untouched.txt").write_text("user-unsaved-work\n", encoding="utf-8")
+        return real_apply(*args, **kwargs)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(git_merge, "_apply_guarded_ref_transition", _edit_tracked_before_undo_apply)
+        undo_dirty = world.run("activity.changes_merge_undo", projectId=project_id, batchId=clean_batch_id)
+    assert undo_dirty["status"] == "worktree_dirty"
+    assert (clean_wt / "untouched.txt").read_text(encoding="utf-8") == "user-unsaved-work\n"
+    assert git(repo_root, "rev-parse", "refs/heads/nightly") == clean_wt_res["batch"]["afterOid"]
+
+    # Clean up the local edit and undo cleanly; remove clean_wt.
+    (clean_wt / "untouched.txt").write_text("keep-me\n", encoding="utf-8")
+    undo_ok = world.run("activity.changes_merge_undo", projectId=project_id, batchId=clean_batch_id)
+    assert undo_ok["status"] == "undone"
+    assert (clean_wt / "b.txt").read_text(encoding="utf-8") == "base-b\n"
+    git(repo_root, "worktree", "remove", str(clean_wt))
+
+    # 6. Write-ahead intent:
+    #    (a) Store failure BEFORE Git move aborts cleanly with zero ref movement.
+    svc = activity_backend._ACTIVE_CHANGES_SERVICE
+    assert svc is not None
+
+    def _fail_create_pending(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("disk full before write")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(svc.store, "create_pending_merge_batch", _fail_create_pending)
+        pre_fail = world.run(
+            "activity.changes_merge",
+            projectId=project_id,
+            repoId=repo_id,
+            targetBranch="nightly",
+            expectedTargetOid=base_oid,
+            changeKeys=[ck_late],
+            expectedHeadOids={ck_late: late_oid},
+            mode="walkthrough",
+        )
+    assert pre_fail["status"] == "error"
+    assert git(repo_root, "rev-parse", "refs/heads/nightly") == base_oid
+
+    #    (b) Store finalize failure / crash AFTER Git move recovers both attribution AND undo on next read!
+    real_finalize = svc.store.finalize_merge_batch
+    fail_once = {"fired": False}
+
+    def _fail_finalize_once(*args: Any, **kwargs: Any) -> Any:
+        if not fail_once["fired"]:
+            fail_once["fired"] = True
+            raise RuntimeError("simulated crash after git ref update")
+        return real_finalize(*args, **kwargs)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(svc.store, "finalize_merge_batch", _fail_finalize_once)
+        with pytest.raises(RuntimeError, match="simulated crash after git ref update"):
+            world.run(
+                "activity.changes_merge",
+                projectId=project_id,
+                repoId=repo_id,
+                targetBranch="nightly",
+                expectedTargetOid=base_oid,
+                changeKeys=[ck_late],
+                expectedHeadOids={ck_late: late_oid},
+                checkedKeys=[ck_late],
+                mode="walkthrough",
+            )
+    # Git moved, pending batch persisted in store.
+    moved_oid = git(repo_root, "rev-parse", "refs/heads/nightly")
+    assert moved_oid != base_oid
+    assert len(svc.store.list_pending_merge_batches(project_id, repo_id=repo_id)) == 1
+
+    # Next read reconciles the pending batch -> committed, attribution visible, and undo works!
+    q_recovered = world.run("activity.changes_merge_queue", projectId=project_id, repoId=repo_id, targetBranch="nightly")
+    assert svc.store.list_pending_merge_batches(project_id, repo_id=repo_id) == []
+    assert len(q_recovered["recentBatches"]) == 1
+    recovered_batch = q_recovered["recentBatches"][0]
+    assert recovered_batch["canUndo"] is True
+    assert recovered_batch["afterOid"] == moved_oid
+    recovered_merge_oid = recovered_batch["mergeCommitOids"][ck_late]
+    recovered_detail = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, oid=recovered_merge_oid)
+    assert recovered_detail["mergeApproval"]["label"] == "Checked by you"
+
+    undo_recovered = world.run("activity.changes_merge_undo", projectId=project_id, batchId=recovered_batch["batchId"])
+    assert undo_recovered["status"] == "undone"
+    assert git(repo_root, "rev-parse", "refs/heads/nightly") == base_oid
+
+    # 7. Missing pins refused; stopping a change right before ref update is caught by live revalidation.
+    missing_pin = svc.execute_merge(
+        project_id,
+        repo_id=repo_id,
+        target_branch="nightly",
+        expected_target_oid=base_oid,
+        change_keys=[ck_late],
+        expected_head_oids={},
+    )
+    assert missing_pin["status"] == "pin_required"
+
+    real_exec = git_merge.execute_branch_merges
+
+    def _stop_change_during_stage(*args: Any, **kwargs: Any) -> Any:
+        # Stop ck_late right before the inner before_ref_update revalidation runs.
+        orig_cb = kwargs.get("before_ref_update")
+
+        def _wrapped_cb(b_oid: str, a_oid: str, cmap: dict[str, str]) -> None:
+            world.tool("activity__change_verdict", REVIEWER, projectId=project_id, changeKey=ck_late, verdict="stop", reason="Hold")
+            if orig_cb is not None:
+                orig_cb(b_oid, a_oid, cmap)
+
+        kwargs["before_ref_update"] = _wrapped_cb
+        return real_exec(*args, **kwargs)
+
+    with monkeypatch.context() as mp:
+        mp.setattr("lens_activity.changes_service.execute_branch_merges", _stop_change_during_stage)
+        stopped_res = world.run(
+            "activity.changes_merge",
+            projectId=project_id,
+            repoId=repo_id,
+            targetBranch="nightly",
+            expectedTargetOid=base_oid,
+            changeKeys=[ck_late],
+            expectedHeadOids={ck_late: late_oid},
+            mode="walkthrough",
+        )
+    assert stopped_res["status"] == "not_ready"
+    assert ck_late in stopped_res["notReadyChangeKeys"]
+    assert git(repo_root, "rev-parse", "refs/heads/nightly") == base_oid
+    # Restore passing verdict on ck_late for proof tests below.
+    world.tool(
+        "activity__change_verdict",
+        REVIEWER,
+        projectId=project_id,
+        changeKey=ck_late,
+        verdict="pass",
+        reason="Restored",
+        expectedPlanRevision=plan_revs[ck_late],
+        checklist=_ALL_PASS_CHECKLIST,
+    )
+
+    # 8. Strict PM proof verification: negation, unrelated text, missing scope, missing recipient, wrong thread, wrong branch, stale proof, oversize, reuse, and verbatim preservation.
+    future_ms = int(time.time() * 1000) + 120_000
+    long_verbatim = "Please approve all ready changes for main now. " + ("detail " * 120)
+    assert 600 < len(long_verbatim) <= 1200
+    oversize_body = "Please approve all ready changes for main. " + ("x" * 1300)
+
+    messages: dict[str, dict[str, Any]] = {
+        "m_neg": {"id": "m_neg", "from": "operator-human", "scope": "dm", "thread": f"dm:{pm_agent.agent_id}", "body": "do not merge everything", "createdAt": future_ms},
+        "m_unrel": {"id": "m_unrel", "from": "operator-human", "scope": "dm", "thread": f"dm:{pm_agent.agent_id}", "body": "looks good, thanks", "createdAt": future_ms},
+        "m_no_scope": {"id": "m_no_scope", "from": "operator-human", "thread": f"dm:{pm_agent.agent_id}", "body": "approve everything", "createdAt": future_ms},
+        "m_no_recip": {"id": "m_no_recip", "from": "operator-human", "scope": "dm", "thread": "", "body": "approve everything", "createdAt": future_ms},
+        "m_bad_thread": {"id": "m_bad_thread", "from": "operator-human", "scope": "thread", "thread": "unlinked-thread-99", "body": "approve everything", "createdAt": future_ms},
+        "m_wrong_branch": {"id": "m_wrong_branch", "from": "operator-human", "scope": "dm", "thread": f"dm:{pm_agent.agent_id}", "body": "approve everything for nightly", "createdAt": future_ms},
+        "m_stale": {"id": "m_stale", "from": "operator-human", "scope": "dm", "thread": f"dm:{pm_agent.agent_id}", "body": "approve everything for main", "createdAt": 1_700_000_001_000},
+        "m_oversize": {"id": "m_oversize", "from": "operator-human", "scope": "dm", "thread": f"dm:{pm_agent.agent_id}", "body": oversize_body, "createdAt": future_ms},
+        "m_verbatim_ok": {"id": "m_verbatim_ok", "from": "operator-human", "scope": "thread", "thread": "proj-thread-1", "projectId": project_id, "body": long_verbatim, "createdAt": future_ms},
+    }
+
+    async def _stub_members(body: Any = None, app_handle: Any = None) -> dict[str, Any]:
+        return {
+            "members": [
+                {"name": "operator-human", "kind": "human"},
+                {"agentId": pm_agent.agent_id, "name": pm_agent.name, "kind": "agent"},
+            ]
+        }
+
+    async def _stub_read_message(body: Any = None, app_handle: Any = None) -> dict[str, Any] | None:
+        return messages.get(str(body.get("id") or "")) if isinstance(body, dict) else None
+
+    monkeypatch.setitem(_REGISTRY, "nexus.members", _stub_members)
+    monkeypatch.setitem(_REGISTRY, "nexus.read_message", _stub_read_message)
+
+    pinned_only_late = [{"changeKey": ck_late, "expectedHeadOid": late_oid}]
+    for bad_id, pattern in (
+        ("m_neg", "refusal or hold"),
+        ("m_unrel", "explicit approve-all"),
+        ("m_no_scope", "verified 'dm' or 'thread' scope"),
+        ("m_no_recip", "missing its verified recipient"),
+        ("m_bad_thread", "not linked to this project"),
+        ("m_wrong_branch", "targets 'nightly', not 'main'"),
+        ("m_stale", "predates the readiness"),
+        ("m_oversize", "exceeds maximum length"),
+    ):
+        with pytest.raises(PluginToolError, match=pattern):
+            world.tool(
+                "activity__change_approve_all",
+                pm_agent,
+                projectId=project_id,
+                repoId=repo_id,
+                targetBranch="main",
+                expectedTargetOid=base_oid,
+                changes=pinned_only_late,
+                proofMessageId=bad_id,
+            )
+    assert git(repo_root, "rev-parse", "refs/heads/main") == base_oid
+
+    # Valid project-scoped thread approval with >600 char verbatim text succeeds (merges ONLY pinned ck_late, not ck_early) and preserves exact text.
+    pm_ok = world.tool(
+        "activity__change_approve_all",
+        pm_agent,
+        projectId=project_id,
+        repoId=repo_id,
+        targetBranch="main",
+        expectedTargetOid=base_oid,
+        changes=pinned_only_late,
+        proofMessageId="m_verbatim_ok",
+    )
+    assert pm_ok["status"] == "merged"
+    assert pm_ok["mergedCount"] == 1
+    assert pm_ok["approvals"][0]["proof"]["text"] == long_verbatim
+    assert pm_ok["approvals"][0]["proof"]["recipient"] == "proj-thread-1"
+
+    # Reusing the same proofMessageId for another merge is rejected.
+    main_after_late = git(repo_root, "rev-parse", "refs/heads/main")
+    with pytest.raises(PluginToolError, match="already used"):
+        world.tool(
+            "activity__change_approve_all",
+            pm_agent,
+            projectId=project_id,
+            repoId=repo_id,
+            targetBranch="main",
+            expectedTargetOid=main_after_late,
+            changes=[{"changeKey": ck_early, "expectedHeadOid": early_oid}],
+            proofMessageId="m_verbatim_ok",
+        )

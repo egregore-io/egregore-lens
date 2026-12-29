@@ -850,3 +850,431 @@ it("shows a quiet checking-if-merged status while a branch merge check is pendin
   });
   expect(screen.getByText("Branch feat/check-status")).toBeTruthy();
 });
+
+it("lets the user pick a target branch, walk through by importance and tags, tick, leave one out, merge, undo, and view verified PM words", async () => {
+  const readyNightly = [
+    makeChange("aaaa111", {
+      kind: "branch",
+      changeKey: "repo-1:branch:feat/critical-fix",
+      branch: "feat/critical-fix",
+      merged: false,
+      title: "Critical storage fix",
+      importance: "critical",
+      tag: "critical",
+      tags: ["Storage"],
+      summary: "Fixes crash on reopen.",
+      before: "Crashed on reopen.",
+      now: "Reopens cleanly.",
+      verdicts: [
+        {
+          actorId: "a_rev",
+          actorName: "Reviewer",
+          verdict: "pass",
+          reason: "Verified",
+          commentId: null,
+          commentCount: 0,
+          updatedAt: NOW - 10_000,
+        },
+      ],
+      gate: {
+        gateId: "install",
+        gateName: "Merge",
+        stopped: false,
+        stoppedBy: null,
+        reason: "Ready to go in",
+        turn: "",
+        passedGateIds: ["review", "tests"],
+      },
+    }),
+    makeChange("bbbb222", {
+      kind: "branch",
+      changeKey: "repo-1:branch:feat/ui-polish",
+      branch: "feat/ui-polish",
+      merged: false,
+      title: "Calm button spacing",
+      importance: "normal",
+      tag: "normal",
+      tags: ["UI"],
+      summary: "Tightens button alignment.",
+      verdicts: [
+        {
+          actorId: "a_rev",
+          actorName: "Reviewer",
+          verdict: "pass",
+          reason: "Verified",
+          commentId: null,
+          commentCount: 0,
+          updatedAt: NOW - 5_000,
+        },
+      ],
+      gate: {
+        gateId: "install",
+        gateName: "Merge",
+        stopped: false,
+        stoppedBy: null,
+        reason: "Ready to go in",
+        turn: "",
+        passedGateIds: ["review", "tests"],
+      },
+    }),
+  ];
+  const mergedMain = [
+    makeChange("cccc333", {
+      kind: "merge",
+      changeKey: "repo-1:merge:cccc333",
+      merged: true,
+      title: "PM approved release change",
+      importance: "normal",
+      tag: "normal",
+      tags: ["Release"],
+      mergeApproval: {
+        kind: "approved_via_agent",
+        label: "Approved by you through Coordinator, no further review",
+        batchId: "batch-main-1",
+        repoId: "repo-1",
+        targetBranch: "main",
+        mergeOid: "cccc333",
+        actorName: "Coordinator",
+        createdAt: NOW - 1_000,
+        proof: {
+          messageId: "m_proof_1",
+          text: "approve everything",
+          sender: "You",
+          recipient: "Coordinator",
+          at: NOW - 2_000,
+        },
+      },
+    }),
+  ];
+
+  let mergedNightly = false;
+  const mergeCalls: Array<Record<string, unknown>> = [];
+  const undoCalls: Array<Record<string, unknown>> = [];
+
+  const queueFor = (branch: string) => {
+    if (branch === "main") {
+      return {
+        projectId: "proj-1",
+        repoId: "repo-1",
+        repoLabel: "demo",
+        targetBranch: "main",
+        targetOid: "mainoid1111",
+        targetBranches: [
+          { name: "nightly", oid: "nightoid111", readyCount: mergedNightly ? 0 : 2 },
+          { name: "main", oid: "mainoid1111", readyCount: 0 },
+        ],
+        ready: [],
+        recentBatches: [
+          {
+            batchId: "batch-main-1",
+            projectId: "proj-1",
+            repoId: "repo-1",
+            targetBranch: "main",
+            beforeOid: "mainoid0000",
+            afterOid: "mainoid1111",
+            mode: "agent_approve_all",
+            actorName: "Coordinator",
+            changeKeys: ["repo-1:branch:feat/release"],
+            checkedKeys: [],
+            mergeCommitOids: { "repo-1:branch:feat/release": "cccc333" },
+            createdAt: NOW - 1_000,
+            undoneAt: null,
+            canUndo: true,
+            proof: mergedMain[0]!.mergeApproval!.proof,
+          },
+        ],
+        recentMerged: mergedMain,
+      };
+    }
+    return {
+      projectId: "proj-1",
+      repoId: "repo-1",
+      repoLabel: "demo",
+      targetBranch: "nightly",
+      targetOid: mergedNightly ? "nightoid222" : "nightoid111",
+      targetBranches: [
+        { name: "nightly", oid: mergedNightly ? "nightoid222" : "nightoid111", readyCount: mergedNightly ? 0 : 2 },
+        { name: "main", oid: "mainoid1111", readyCount: 0 },
+      ],
+      ready: mergedNightly ? [] : readyNightly,
+      recentBatches: mergedNightly
+        ? [
+            {
+              batchId: "batch-nightly-1",
+              projectId: "proj-1",
+              repoId: "repo-1",
+              targetBranch: "nightly",
+              beforeOid: "nightoid111",
+              afterOid: "nightoid222",
+              mode: "walkthrough",
+              actorName: "You",
+              changeKeys: ["repo-1:branch:feat/critical-fix"],
+              checkedKeys: ["repo-1:branch:feat/critical-fix"],
+              mergeCommitOids: { "repo-1:branch:feat/critical-fix": "dddd444" },
+              createdAt: NOW,
+              undoneAt: null,
+              canUndo: true,
+              proof: null,
+            },
+          ]
+        : [],
+      recentMerged: mergedNightly
+        ? [
+            makeChange("dddd444", {
+              kind: "merge",
+              changeKey: "repo-1:merge:dddd444",
+              merged: true,
+              title: "Critical storage fix",
+              importance: "critical",
+              tag: "critical",
+              tags: ["Storage"],
+              mergeApproval: {
+                kind: "checked_by_you",
+                label: "Checked by you",
+                batchId: "batch-nightly-1",
+                repoId: "repo-1",
+                targetBranch: "nightly",
+                mergeOid: "dddd444",
+                actorName: "You",
+                createdAt: NOW,
+                proof: null,
+              },
+            }),
+          ]
+        : [],
+    };
+  };
+
+  const harness = createHarness((verb, args) => {
+    if (verb === "changes_list") {
+      return makeResponse({ branches: mergedNightly ? [] : readyNightly, totalBranches: mergedNightly ? 0 : 2 });
+    }
+    if (verb === "changes_merge_queue") {
+      const requested = String((args as { targetBranch?: string } | undefined)?.targetBranch || "nightly");
+      return queueFor(requested);
+    }
+    if (verb === "changes_merge") {
+      mergeCalls.push((args ?? {}) as Record<string, unknown>);
+      mergedNightly = true;
+      return {
+        status: "merged",
+        targetBranch: "nightly",
+        mergedCount: 1,
+        batch: queueFor("nightly").recentBatches[0],
+        queue: queueFor("nightly"),
+      };
+    }
+    if (verb === "changes_merge_undo") {
+      undoCalls.push((args ?? {}) as Record<string, unknown>);
+      mergedNightly = false;
+      return {
+        status: "undone",
+        targetBranch: "nightly",
+        queue: queueFor("nightly"),
+      };
+    }
+    return { ok: true };
+  });
+
+  render(<ChangesTab store={harness.store} projectId="proj-1" />);
+  await screen.findByRole("heading", { name: "2 changes ready to merge" });
+  expect(screen.getByRole("button", { name: "Approve all" })).toBeTruthy();
+
+  // Open the Merge walkthrough.
+  fireEvent.click(screen.getByRole("button", { name: /Go through them/ }));
+  await screen.findByRole("heading", { name: "2 changes ready" });
+
+  // Filter by Critical tag chip narrows list to the critical change.
+  const filterGroup = screen.getByRole("group", { name: "Show only" });
+  const criticalChip = within(filterGroup).getByRole("button", { name: /Critical/ });
+  fireEvent.click(criticalChip);
+  expect(screen.getByText("Critical storage fix")).toBeTruthy();
+  expect(screen.queryByText("Calm button spacing")).toBeNull();
+  fireEvent.click(criticalChip);
+  expect(screen.getByText("Calm button spacing")).toBeTruthy();
+
+  // Tick the critical change and leave out the normal change.
+  fireEvent.click(screen.getByRole("button", { name: "Checked: Critical storage fix" }));
+  fireEvent.click(screen.getByText("Calm button spacing").closest("button")!);
+  fireEvent.click(screen.getByRole("button", { name: "Leave it out" }));
+
+  expect(screen.getByText(/1 checked by you/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Merge 1 into nightly" }));
+
+  await waitFor(() => expect(mergeCalls).toHaveLength(1));
+  expect(mergeCalls[0]?.targetBranch).toBe("nightly");
+  expect(mergeCalls[0]?.expectedTargetOid).toBe("nightoid111");
+  expect(mergeCalls[0]?.changeKeys).toEqual(["repo-1:branch:feat/critical-fix"]);
+  expect(mergeCalls[0]?.expectedHeadOids).toEqual({
+    "repo-1:branch:feat/critical-fix": readyNightly[0]!.oid,
+  });
+  expect(mergeCalls[0]?.checkedKeys).toEqual(["repo-1:branch:feat/critical-fix"]);
+
+  await screen.findByText("Checked by you.");
+  expect(screen.getByRole("button", { name: /Undo merge/ })).toBeTruthy();
+
+  // Switch target branch to main and expand "Your words" proof on the PM-approved change.
+  fireEvent.click(screen.getByRole("button", { name: /into nightly/ }));
+  fireEvent.click(screen.getByRole("menuitemradio", { name: /main/ }));
+  await screen.findByText("Approved by you through Coordinator, no further review.");
+  fireEvent.click(screen.getByRole("button", { name: "Your words" }));
+  expect(screen.getByText(/“approve everything”/)).toBeTruthy();
+
+  // Switch back to nightly and undo the merge.
+  fireEvent.click(screen.getByRole("button", { name: /into main/ }));
+  fireEvent.click(screen.getByRole("menuitemradio", { name: /nightly/ }));
+  await screen.findByRole("button", { name: /Undo merge/ });
+  fireEvent.click(screen.getByRole("button", { name: /Undo merge/ }));
+  await waitFor(() => expect(undoCalls).toHaveLength(1));
+  expect(undoCalls[0]?.batchId).toBe("batch-nightly-1");
+  await screen.findByRole("heading", { name: "2 changes ready" });
+});
+
+it("pins Approve all to displayed keys and OIDs, clears checked marks on head or target move, and disables stale actions during pending or failed branch switches", async () => {
+  let changeOid = "aaaa111";
+  let targetOid = "nightoid111";
+  const mergeCalls: Array<Record<string, unknown>> = [];
+  let pendingMain: { resolve?: (v: unknown) => void; reject?: (err: unknown) => void } | null = null;
+  let mainCalls = 0;
+
+  const currentChange = () =>
+    makeChange(changeOid, {
+      kind: "branch",
+      changeKey: "repo-1:branch:feat/pinned-work",
+      branch: "feat/pinned-work",
+      branchTipOid: changeOid,
+      merged: false,
+      title: "Pinned merge item",
+      importance: "normal",
+      tag: "normal",
+      tags: ["Core"],
+      gate: {
+        gateId: "install",
+        gateName: "Merge",
+        stopped: false,
+        stoppedBy: null,
+        reason: "Ready to go in",
+        turn: "",
+        passedGateIds: ["review", "tests"],
+      },
+    });
+
+  const nightlyQueue = () => ({
+    projectId: "proj-1",
+    repoId: "repo-1",
+    repoLabel: "demo",
+    targetBranch: "nightly",
+    targetOid,
+    targetBranches: [
+      { name: "nightly", oid: targetOid, readyCount: 1 },
+      { name: "main", oid: "mainoid1111", readyCount: 1 },
+    ],
+    ready: [currentChange()],
+    recentBatches: [],
+    recentMerged: [],
+  });
+
+  const mainQueue = () => ({
+    projectId: "proj-1",
+    repoId: "repo-1",
+    repoLabel: "demo",
+    targetBranch: "main",
+    targetOid: "mainoid1111",
+    targetBranches: [
+      { name: "nightly", oid: targetOid, readyCount: 1 },
+      { name: "main", oid: "mainoid1111", readyCount: 1 },
+    ],
+    ready: [currentChange()],
+    recentBatches: [],
+    recentMerged: [],
+  });
+
+  const harness = createHarness((verb, args) => {
+    if (verb === "changes_list") {
+      return makeResponse({ branches: [currentChange()], totalBranches: 1 });
+    }
+    if (verb === "changes_merge_queue") {
+      const requested = String((args as { targetBranch?: string } | undefined)?.targetBranch || "nightly");
+      if (requested === "main") {
+        mainCalls += 1;
+        if (mainCalls === 1) {
+          return new Promise((resolve, reject) => {
+            pendingMain = { resolve, reject };
+          });
+        }
+        return mainQueue();
+      }
+      return nightlyQueue();
+    }
+    if (verb === "changes_merge") {
+      mergeCalls.push((args ?? {}) as Record<string, unknown>);
+      return {
+        status: "merged",
+        targetBranch: String((args as { targetBranch?: string } | undefined)?.targetBranch || "nightly"),
+        mergedCount: 1,
+        queue: nightlyQueue(),
+      };
+    }
+    return { ok: true };
+  });
+
+  render(<ChangesTab store={harness.store} projectId="proj-1" />);
+  await screen.findByRole("heading", { name: "1 change ready to merge" });
+
+  // Approve all from Gates sends exact changeKeys, expectedTargetOid, and expectedHeadOids.
+  fireEvent.click(screen.getByRole("button", { name: "Approve all" }));
+  await waitFor(() => expect(mergeCalls).toHaveLength(1));
+  expect(mergeCalls[0]?.mode).toBe("approve_all");
+  expect(mergeCalls[0]?.expectedTargetOid).toBe("nightoid111");
+  expect(mergeCalls[0]?.changeKeys).toEqual(["repo-1:branch:feat/pinned-work"]);
+  expect(mergeCalls[0]?.expectedHeadOids).toEqual({ "repo-1:branch:feat/pinned-work": "aaaa111" });
+
+  // Enter Merge walkthrough and tick "I checked this" at H1 (aaaa111).
+  fireEvent.click(screen.getByRole("button", { name: /Go through them/ }));
+  await screen.findByRole("heading", { name: "1 change ready" });
+  const checkBtn = screen.getByRole("button", { name: "Checked: Pinned merge item" });
+  fireEvent.click(checkBtn);
+  expect(checkBtn.getAttribute("aria-pressed")).toBe("true");
+  expect(screen.getByText(/1 checked by you/)).toBeTruthy();
+
+  // Refresh with the same branch pushed to H2 (bbbb222): checked mark clears automatically!
+  changeOid = "bbbb222";
+  harness.emit({ projectId: "proj-1", reason: "refs" });
+  await waitFor(() => {
+    expect(screen.getByRole("button", { name: "Checked: Pinned merge item" }).getAttribute("aria-pressed")).toBe("false");
+  });
+
+  // Tick again at H2, then refresh with targetOid moved: checked mark clears automatically!
+  fireEvent.click(screen.getByRole("button", { name: "Checked: Pinned merge item" }));
+  expect(screen.getByRole("button", { name: "Checked: Pinned merge item" }).getAttribute("aria-pressed")).toBe("true");
+  targetOid = "nightoid222";
+  harness.emit({ projectId: "proj-1", reason: "refs" });
+  await waitFor(() => {
+    expect(screen.getByRole("button", { name: "Checked: Pinned merge item" }).getAttribute("aria-pressed")).toBe("false");
+  });
+
+  // Switch to main while the queue request is pending: stale nightly items and actions are withheld!
+  fireEvent.click(screen.getByRole("button", { name: /^into nightly$/ }));
+  fireEvent.click(screen.getByRole("menuitemradio", { name: /main/ }));
+  await waitFor(() => expect(pendingMain).not.toBeNull());
+  expect(screen.getByRole("heading", { name: "Reading main…" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /Merge 1 into/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Leave it out" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Checked: Pinned merge item" })).toBeNull();
+
+  // Reject the main queue read: error alert + Try again appear, and stale nightly actions stay withheld.
+  await act(async () => {
+    pendingMain?.reject?.(new Error("Could not read branch queue"));
+  });
+  await screen.findByText(/Could not read branch queue/);
+  expect(screen.getByRole("heading", { name: "Could not read main" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /Merge 1 into/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Leave it out" })).toBeNull();
+
+  // Pressing Try again loads main cleanly and shows actions targeting main.
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await waitFor(() => {
+    expect((screen.getByRole("button", { name: "Merge 1 into main" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+  expect(screen.queryByText(/Could not read branch queue/)).toBeNull();
+});

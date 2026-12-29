@@ -732,6 +732,17 @@ def default_registry() -> CommandRegistry:
     return _DEFAULT_REGISTRY
 
 
+_URGENCY_CHOICES = ("later", "next", "now")
+
+
+def _urgency_to_priority(value: str) -> str:
+    if value not in _URGENCY_CHOICES:
+        raise ValueError(
+            f"Invalid --urgency value {value!r}. Choose one of: later, next, now."
+        )
+    return "urgent" if value == "now" else "normal"
+
+
 def translate_plugin_first_argv(argv: list[str]) -> list[str]:
     """Translate plugin-first CLI forms to existing handler argv.
 
@@ -751,14 +762,14 @@ def translate_plugin_first_argv(argv: list[str]) -> list[str]:
             idx = 0
             while idx < len(rest):
                 token = rest[idx]
-                if token == "--urgency" and idx + 1 < len(rest):
-                    urgency = rest[idx + 1]
-                    out.extend(["--priority", "urgent" if urgency == "now" else "normal"])
+                if token == "--urgency":
+                    if idx + 1 >= len(rest):
+                        raise ValueError("Missing value for --urgency. Choose one of: later, next, now.")
+                    out.extend(["--priority", _urgency_to_priority(rest[idx + 1])])
                     idx += 2
                     continue
                 if token.startswith("--urgency="):
-                    urgency = token.split("=", 1)[1]
-                    out.extend(["--priority", "urgent" if urgency == "now" else "normal"])
+                    out.extend(["--priority", _urgency_to_priority(token.split("=", 1)[1])])
                     idx += 1
                     continue
                 out.append(token)

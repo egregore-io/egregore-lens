@@ -193,6 +193,55 @@ class CommandRegistryTests(unittest.TestCase):
         )
         self.assertEqual(next_args.priority, "normal")
 
+        later_args = ap.parse_args(
+            translate_plugin_first_argv(
+                ["msg", "send", "scout", "--topic", "release", "--urgency=later", "-m", "Later"]
+            )
+        )
+        self.assertEqual(later_args.priority, "normal")
+
+    def test_invalid_urgency_rejected_before_dispatch(self) -> None:
+        called = []
+
+        async def fake_execute(args, _client, _stdin):
+            called.append(args)
+
+        with (
+            mock.patch.object(cli, "resolve_caller"),
+            mock.patch.object(cli, "execute", side_effect=fake_execute),
+        ):
+            for bad in (
+                ["msg", "send", "scout", "--topic", "release", "--urgency", "urgent", "-m", "Hi"],
+                ["msg", "send", "scout", "--topic", "release", "--urgency=typo", "-m", "Hi"],
+                ["msg", "send", "scout", "--topic", "release", "-m", "Hi", "--urgency"],
+            ):
+                err = io.StringIO()
+                with self.subTest(argv=bad), redirect_stderr(err):
+                    rc = cli.main(bad)
+                self.assertEqual(rc, 2)
+                self.assertIn("--urgency", err.getvalue())
+        self.assertEqual(called, [])
+
+    def test_legacy_msg_recipient_named_send_ask_or_inbox_preserved(self) -> None:
+        caller = cli.Caller(id="a_test", name="tester", session_id="s_test", kind="agent")
+        recipients: list[str] = []
+
+        async def fake_execute(args, _client, _stdin):
+            recipients.append(args.to)
+
+        with (
+            mock.patch.object(cli, "resolve_caller", return_value=caller),
+            mock.patch.object(cli, "_command_home", return_value=Path("/tmp/synthetic-lens-home")),
+            mock.patch.object(cli, "_supports_local_peer_transport", return_value=True),
+            mock.patch.object(cli, "UnixSocketBoardClient", side_effect=lambda home: object()),
+            mock.patch.object(cli, "execute", side_effect=fake_execute),
+        ):
+            for name in ("send", "ask", "inbox"):
+                with self.subTest(recipient=name):
+                    rc = cli.main(["msg", name, "--topic", "status", "-m", "Hi"])
+                    self.assertEqual(rc, 0)
+        self.assertEqual(recipients, ["send", "ask", "inbox"])
+
     def test_suggest_and_tool_search_cli(self) -> None:
         self.assertEqual(self.registry.suggest("proj tickets get", limit=1)[0].name, "proj tickets show")
         self.assertEqual(self.registry.suggest("proj tckets shw", limit=1)[0].name, "proj tickets show")

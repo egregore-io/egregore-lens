@@ -1819,10 +1819,23 @@ def main(argv: list[str] | None = None) -> int:
     if words[:1] == ["tool-search"]:
         from lens.command_registry import run_tool_search
         return run_tool_search(words[1:])
-    if len(words) >= 2 and words[0] == "msg" and words[1] in ("send", "ask", "inbox"):
-        from lens.command_registry import translate_plugin_first_argv
-        words = translate_plugin_first_argv(words)
-        argv = words
+    if len(words) >= 2 and words[0] == "msg":
+        sub = words[1]
+        tail = words[2:]
+        has_topic_flag = any(tok == "--topic" or tok.startswith("--topic=") for tok in tail)
+        is_plugin_msg = (
+            (sub == "send" and bool(tail) and not tail[0].startswith("-"))
+            or (sub == "inbox" and bool(tail) and tail[0] in ("list", "read", "-h", "--help"))
+            or (sub == "ask" and not has_topic_flag)
+        )
+        if is_plugin_msg:
+            from lens.command_registry import translate_plugin_first_argv
+            try:
+                words = translate_plugin_first_argv(words)
+            except ValueError as exc:
+                print(f"lens-cmd: {exc} Try lens-cmd msg send --help.", file=sys.stderr)
+                return 2
+            argv = words
     if words[:2] == ["proj", "tickets"]:
         from lens.command_registry import default_registry, translate_plugin_first_argv
         if len(words) == 2 or words[2] in ("-h", "--help"):

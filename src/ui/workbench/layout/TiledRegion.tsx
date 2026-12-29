@@ -28,6 +28,8 @@ import { placementForRegion, usesRailStripSeat } from "@/ui/workbench/frame/surf
 import type { SurfaceFramePanel } from "@/ui/workbench/frame/SurfaceFrame";
 import { useGrowsInPlace, useRoomToGrow } from "@/ui/workbench/frame/useGrowsInPlace";
 import { surfaceForDisplay } from "@/ui/workbench/surfaces/surfaceForDisplay";
+import { useRailShell } from "@/stores/workbench/railShell";
+import { canTakeWholeScreen, useWholeScreenSlotsStore } from "@/ui/workbench/wholeScreen";
 
 import { SplitHandle } from "./SplitHandle";
 import { TileFrame } from "./TileFrame";
@@ -170,18 +172,39 @@ function TiledLeafView({
   const [localRegistry] = useState(createWarmTabRegistry);
   const registry = sharedRegistry ?? localRegistry;
 
-  const tabSurfaceIds = leafSurfaceIds(node);
+  const slotsStore = useWholeScreenSlotsStore();
+  const railShell = useRailShell();
+  const rawTabSurfaceIds = leafSurfaceIds(node);
+  const dockedRightIds =
+    renderContext.regionId === "right" && port.state.maximized
+      ? port.state.maximized.wholeScreenRestore?.dockedRightSurfaceIds
+      : undefined;
+  const tabSurfaceIds =
+    dockedRightIds && dockedRightIds.length > 0
+      ? rawTabSurfaceIds.filter((id) => !dockedRightIds.includes(id))
+      : rawTabSurfaceIds;
   const tabIdsKey = tabSurfaceIds.join("\0");
   const maximizedSurfaceId = port.state.maximized?.surfaceId;
+  const stashedRightActiveId =
+    renderContext.regionId === "right" &&
+    port.state.maximized &&
+    port.state.maximized.regionId !== "right"
+      ? port.state.maximized.wholeScreenRestore?.rightActiveSurfaceId ?? null
+      : null;
   // Keep the maximized surface pinned as the leaf's mounted child even if
   // another background tab in this leaf becomes active while expanded, so
   // switching rail tabs never unmounts the expanded pane or drops its draft.
+  // When right is stashed behind a whole-screen main surface, keep it pinned
+  // on its pre-expand tab so newly docked whole-screen tabs are never mounted
+  // twice and the stashed tab keeps its scroll offset.
   const visibleSurfaceId =
     maximizedSurfaceId && tabSurfaceIds.includes(maximizedSurfaceId)
       ? maximizedSurfaceId
-      : activeSurfaceId && tabSurfaceIds.includes(activeSurfaceId)
-        ? activeSurfaceId
-        : node.surfaceId;
+      : stashedRightActiveId && tabSurfaceIds.includes(stashedRightActiveId)
+        ? stashedRightActiveId
+        : activeSurfaceId && tabSurfaceIds.includes(activeSurfaceId)
+          ? activeSurfaceId
+          : tabSurfaceIds[0] ?? node.surfaceId;
   const surface = surfaceForDisplay(port.state.surfaces[visibleSurfaceId]);
 
   const limits = useMemo(() => defaultWarmTabLimits(phone), [phone]);
@@ -243,11 +266,24 @@ function TiledLeafView({
   const stood = useRef<{ id: string; page: ReactNode } | null>(null);
   const placement = placementForRegion(renderContext.regionId, isRoot);
   const isMaximized = surface !== null && port.state.maximized?.surfaceId === surface.id;
+  const wholeScreenExpanded =
+    isMaximized &&
+    slotsStore != null &&
+    !phone &&
+    railShell.narrow !== true &&
+    canTakeWholeScreen(surface);
   const slot = useRef<HTMLDivElement>(null);
   const asksToGrow = useGrowsInPlace(surface?.id);
   // Large, every side pane is drawn the same way: over the centre, under the
   // rail's tab strip, which carries its row. A closed rail has no strip.
-  const largeInPlace = useRoomToGrow() && isMaximized && port.state.regions.right.mode === "open";
+  // Whole-screen panes draw their own row on the main plate so the regular
+  // right rail's header strip belongs to their own tools and docked tabs.
+  const roomToGrow = useRoomToGrow();
+  const largeInPlace =
+    !wholeScreenExpanded &&
+    roomToGrow &&
+    isMaximized &&
+    port.state.regions.right.mode === "open";
   const growsInPlace = !inDrawer && placement === "rail" &&
     (isMaximized ? largeInPlace : asksToGrow && isRoot);
   useGrowInPlace(slot, growsInPlace, isMaximized);

@@ -6,7 +6,7 @@ import {
   useRef,
   type CSSProperties,
 } from "react";
-import { ArrowLeft, Info, Plus } from "lucide-react";
+import { ArrowLeft, Info, Plus, X } from "lucide-react";
 import {
   Button,
   IconButton,
@@ -63,6 +63,15 @@ import "./header/header-controls.css";
 import { setBriefButtonSeat } from "./WorkbenchTileRowExtras";
 import { requestNarrowRightRailHide, useNarrowRightRailStashed } from "@/stores/workbench/layout/narrowRightRail";
 import { notifySurfaceOpenRequested } from "@/stores/workbench/layout/surfaceReveal";
+import {
+  canTakeWholeScreen,
+  resolveWholeScreenRightSelection,
+  useSurfaceRightState,
+  useSurfaceRightTabs,
+  useWholeScreenSlotsStore,
+  type DockedWholeScreenChat,
+  type WholeScreenRightTabSpec,
+} from "@/ui/workbench/wholeScreen";
 
 // Window-spanning top bar at the Shell level (above the layout tree). One
 // continuous strip across rail + content + side, so the rail controls
@@ -87,13 +96,77 @@ export function AppHeader() {
     () => buildChromeContract({ layout: layout.state }),
     [layout.state],
   );
+  const phone = usePhoneLayout();
+  const railShell = useRailShell();
+  const narrowShell = railShell.narrow === true;
+  const slotsStore = useWholeScreenSlotsStore();
+  const maximizedSurface = layout.state.maximized
+    ? surfaceForDisplay(layout.state.surfaces[layout.state.maximized.surfaceId])
+    : null;
+  const wholeScreenOwnerId =
+    slotsStore != null &&
+    !phone &&
+    !narrowShell &&
+    maximizedSurface != null &&
+    layout.state.maximized?.regionId !== "bottom" &&
+    canTakeWholeScreen(maximizedSurface)
+      ? maximizedSurface.id
+      : null;
+  const wholeScreenOwnRightTabs = useSurfaceRightTabs(wholeScreenOwnerId);
+  const wholeScreenRightState = useSurfaceRightState(wholeScreenOwnerId);
+  const wholeScreenDockedIds = useMemo(() => {
+    if (!wholeScreenOwnerId) return [] as string[];
+    const ids = layout.state.maximized?.wholeScreenRestore?.dockedRightSurfaceIds ?? [];
+    return ids.filter((id) => Boolean(layout.state.surfaces[id]));
+  }, [layout.state.maximized?.wholeScreenRestore?.dockedRightSurfaceIds, layout.state.surfaces, wholeScreenOwnerId]);
+  const wholeScreenDockedSurfaces = useMemo(
+    () =>
+      wholeScreenDockedIds
+        .map((id) => surfaceForDisplay(layout.state.surfaces[id]))
+        .filter((surface): surface is NonNullable<typeof surface> => Boolean(surface)),
+    [layout.state.surfaces, wholeScreenDockedIds],
+  );
+  const wholeScreenDockedInspector = useMemo(
+    () => wholeScreenDockedSurfaces.find((surface) => surface.presentation === "inspector") ?? null,
+    [wholeScreenDockedSurfaces],
+  );
+  const wholeScreenDockedTabs = useMemo(
+    () => wholeScreenDockedSurfaces.filter((surface) => surface.presentation !== "inspector"),
+    [wholeScreenDockedSurfaces],
+  );
+  const wholeScreenSelection = useMemo(
+    () =>
+      wholeScreenOwnerId
+        ? resolveWholeScreenRightSelection(
+            wholeScreenOwnRightTabs,
+            wholeScreenRightState,
+            wholeScreenDockedTabs.map((surface) => surface.id),
+            wholeScreenDockedInspector?.id ?? null,
+          )
+        : null,
+    [
+      wholeScreenDockedInspector?.id,
+      wholeScreenDockedTabs,
+      wholeScreenOwnRightTabs,
+      wholeScreenOwnerId,
+      wholeScreenRightState,
+    ],
+  );
+  const wholeScreenRightOpen = Boolean(
+    wholeScreenOwnerId &&
+      wholeScreenRightState.open &&
+      wholeScreenSelection != null &&
+      wholeScreenSelection.kind !== "none",
+  );
   const railOpen = leftRegion.mode === "open";
   // A rail stepped aside by the narrow form reads as closed here: its toggle
   // reveals it and no seated control acts on a pane that is not on screen.
   const rightStashed = useNarrowRightRailStashed();
   // So does one that a large pane of the centre covers.
   const rightCovered = layout.state.maximized != null && layout.state.maximized.regionId !== "right";
-  const sideOpen = rightRegion.mode === "open" && rightRegion.tree != null && !rightStashed && !rightCovered;
+  const sideOpen = wholeScreenOwnerId
+    ? wholeScreenRightOpen
+    : rightRegion.mode === "open" && rightRegion.tree != null && !rightStashed && !rightCovered;
 
   // THE header contract: title + right-zone items follow the active MAIN
   // surface's contribution. Settings/picker/etc. declare nothing, so the
@@ -133,13 +206,32 @@ export function AppHeader() {
   }, [layout, mainSurface]);
   // Tiled regions are the single source of truth; consult slot locks before
   // opening or closing a region.
-  const narrowShell = useRailShell().narrow === true;
   // Large in a narrow window, a side pane draws its own row over the whole width.
   const stripShown = sideOpen && !(narrowShell && layout.state.maximized != null);
   const agentChat = mainSurface?.extensionId === "lens.nexus" &&
     mainContributionId === "nexus-conversation" &&
     (mainSurface.chatBinding?.target.mode ?? mainSurface.params?.mode) === "session";
   const onToggleSide = () => {
+    if (wholeScreenOwnerId && slotsStore) {
+      if (wholeScreenRightOpen) {
+        slotsStore.closeRightDrawer(wholeScreenOwnerId);
+        return;
+      }
+      if (
+        wholeScreenOwnRightTabs.length > 0 ||
+        wholeScreenRightState.dockedChat != null ||
+        wholeScreenDockedSurfaces.length > 0
+      ) {
+        slotsStore.toggleRightDrawer(wholeScreenOwnerId);
+        return;
+      }
+      const createdId = layout.openSurface({
+        ...newPanePickerOpenInput(maximizedSurface ?? mainSurface),
+        wholeScreenRight: true,
+      });
+      if (createdId) slotsStore.openRightSurface(wholeScreenOwnerId, createdId);
+      return;
+    }
     // Hide puts the panel away in every width, so a large pane of it is small first.
     const endLargeSide = () => {
       if (layout.state.maximized?.regionId === "right") layout.restoreMaximizedSurface();
@@ -229,7 +321,6 @@ export function AppHeader() {
     }
   };
   const slotLocks = useWorkbenchViewSlotLocks();
-  const railShell = useRailShell();
   const leftRailLocked = isLeftRailToggleLocked(slotLocks, layout.state);
   const railPanelExpanded = leftRailLocked
     ? railOpen
@@ -359,7 +450,6 @@ export function AppHeader() {
   ]);
   // Right tabs do not enter main navigation history. Remember the tab the
   // review displaced, including when a link (rather than a tab click) opened it.
-  const phone = usePhoneLayout();
   const previousRight = useRef<string | null>(null);
   const reviewing = !phone && sideOpen && rightRegion.tree?.type === "leaf" &&
     !layout.state.maximized && activeRightSurface?.kind === "mockups";
@@ -447,67 +537,129 @@ export function AppHeader() {
   // rail header: a lone rail pane's row sits at the end of the tab strip
   // (TiledRegion seats it there, so the pane draws no row of its own).
   const roomToGrow = useRoomToGrow();
-  const railSeatSurface = sideOpen ? railStripSeatSurface(layout, roomToGrow) : null;
+  const railSeatSurface =
+    wholeScreenOwnerId != null
+      ? null
+      : sideOpen
+        ? railStripSeatSurface(layout, roomToGrow)
+        : null;
   // ⓘ must be reachable on a session even when the right region is closed
   // (its default state); it stays absent on non-session views with no panes.
   const rightPaneTabs =
-    headerContract.sideStrip.kind !== "suppressed" &&
-    (rightPaneSurfaces.length > 0 ||
-      inspectorSurface != null ||
-      inspectAvailable) ? (
-      <HeaderEditorTabs
-        activeId={
-          headerContract.sideStrip.kind === "tabs"
-            ? headerContract.sideStrip.activePaneId
-            : rightRegion.activeSurfaceId
-        }
-        exclusive={rightHeldExclusive}
-        onAddPane={() =>
-          layout.openSurface(newPanePickerOpenInput(mainSurface))
-        }
-        onClosePane={(pane) => layout.closeSurface(pane.surfaceId ?? pane.id)}
-        onOpenSession={pressBrief}
-        sessionActive={inspectorActive}
-        sessionSurfaceId={inspectorSurface?.id ?? null}
-        sessionAvailable={inspectAvailable}
-        onSelect={(id) => {
-          // Choosing a rail tab is an explicit reveal (the narrow form brings
-          // a stepped-aside rail back), unlike incidental focus.
-          notifySurfaceOpenRequested({ surfaceId: id });
-          // Re-clicking the ALREADY-ACTIVE tab of an extension pane is an
-          // INSPECT gesture (the side-panel tab chip drills into the pane's
-          // subject, e.g. an agent brief). Generic contract — the event
-          // names no plugin; the owning extension decides what "inspect"
-          // means for its surface, unhandled events are inert.
-          const surface = rightPaneSurfaces.find(
-            (candidate) => candidate.id === id,
-          );
-          if (
-            id === rightRegion.activeSurfaceId &&
-            surface?.kind === "extension" &&
-            surface.extensionId &&
-            surface.extensionSurfaceId
-          ) {
-            window.dispatchEvent(
-              new CustomEvent("lens:pane-tab-inspect", {
-                detail: {
-                  extensionId: surface.extensionId,
-                  extensionSurfaceId: surface.extensionSurfaceId,
-                  params: surface.params ?? {},
-                },
-              }),
-            );
-            return;
-          }
-          layout.focusSurface(id);
-        }}
-        panes={rightPaneSurfaces.map((surface) =>
-          surfaceToPane(surface, surface.id === rightRegion.activeSurfaceId),
-        )}
-        surfaces={rightPaneSurfaces}
-        port={layout}
-      />
-    ) : null;
+    headerContract.sideStrip.kind === "suppressed"
+      ? null
+      : wholeScreenOwnerId && slotsStore
+        ? (
+          <HeaderEditorTabs
+            activeId={
+              wholeScreenSelection?.kind === "surface"
+                ? wholeScreenSelection.surfaceId
+                : null
+            }
+            ownTabs={wholeScreenOwnRightTabs}
+            activeOwnTabId={
+              wholeScreenSelection?.kind === "own"
+                ? wholeScreenSelection.tabId
+                : null
+            }
+            onSelectOwnTab={(tabId) => slotsStore.openRightTab(wholeScreenOwnerId, tabId)}
+            dockedChat={wholeScreenRightState.dockedChat}
+            dockedChatActive={wholeScreenSelection?.kind === "chat"}
+            onSelectDockedChat={() => slotsStore.openRightTab(wholeScreenOwnerId, "@chat")}
+            onCloseDockedChat={() => slotsStore.returnDockedChat(wholeScreenOwnerId)}
+            onAddPane={() => {
+              const createdId = layout.openSurface({
+                ...newPanePickerOpenInput(maximizedSurface ?? mainSurface),
+                wholeScreenRight: true,
+              });
+              if (createdId) slotsStore.openRightSurface(wholeScreenOwnerId, createdId);
+            }}
+            onClosePane={(pane) => layout.closeSurface(pane.surfaceId ?? pane.id)}
+            onOpenSession={() => {
+              if (!wholeScreenDockedInspector) return;
+              slotsStore.openRightSurface(wholeScreenOwnerId, wholeScreenDockedInspector.id);
+              layout.focusSurface(wholeScreenDockedInspector.id);
+            }}
+            sessionActive={Boolean(
+              wholeScreenDockedInspector &&
+                wholeScreenSelection?.kind === "surface" &&
+                wholeScreenSelection.surfaceId === wholeScreenDockedInspector.id,
+            )}
+            sessionSurfaceId={wholeScreenDockedInspector?.id ?? null}
+            sessionAvailable={Boolean(wholeScreenDockedInspector)}
+            onSelect={(id) => {
+              slotsStore.openRightSurface(wholeScreenOwnerId, id);
+              layout.focusSurface(id);
+            }}
+            panes={wholeScreenDockedTabs.map((surface) =>
+              surfaceToPane(
+                surface,
+                wholeScreenSelection?.kind === "surface" &&
+                  wholeScreenSelection.surfaceId === surface.id,
+              ),
+            )}
+            surfaces={wholeScreenDockedTabs}
+            port={layout}
+          />
+        )
+        : rightPaneSurfaces.length > 0 ||
+            inspectorSurface != null ||
+            inspectAvailable
+          ? (
+            <HeaderEditorTabs
+              activeId={
+                headerContract.sideStrip.kind === "tabs"
+                  ? headerContract.sideStrip.activePaneId
+                  : rightRegion.activeSurfaceId
+              }
+              exclusive={rightHeldExclusive}
+              onAddPane={() =>
+                layout.openSurface(newPanePickerOpenInput(mainSurface))
+              }
+              onClosePane={(pane) => layout.closeSurface(pane.surfaceId ?? pane.id)}
+              onOpenSession={pressBrief}
+              sessionActive={inspectorActive}
+              sessionSurfaceId={inspectorSurface?.id ?? null}
+              sessionAvailable={inspectAvailable}
+              onSelect={(id) => {
+                // Choosing a rail tab is an explicit reveal (the narrow form brings
+                // a stepped-aside rail back), unlike incidental focus.
+                notifySurfaceOpenRequested({ surfaceId: id });
+                // Re-clicking the ALREADY-ACTIVE tab of an extension pane is an
+                // INSPECT gesture (the side-panel tab chip drills into the pane's
+                // subject, e.g. an agent brief). Generic contract — the event
+                // names no plugin; the owning extension decides what "inspect"
+                // means for its surface, unhandled events are inert.
+                const surface = rightPaneSurfaces.find(
+                  (candidate) => candidate.id === id,
+                );
+                if (
+                  id === rightRegion.activeSurfaceId &&
+                  surface?.kind === "extension" &&
+                  surface.extensionId &&
+                  surface.extensionSurfaceId
+                ) {
+                  window.dispatchEvent(
+                    new CustomEvent("lens:pane-tab-inspect", {
+                      detail: {
+                        extensionId: surface.extensionId,
+                        extensionSurfaceId: surface.extensionSurfaceId,
+                        params: surface.params ?? {},
+                      },
+                    }),
+                  );
+                  return;
+                }
+                layout.focusSurface(id);
+              }}
+              panes={rightPaneSurfaces.map((surface) =>
+                surfaceToPane(surface, surface.id === rightRegion.activeSurfaceId),
+              )}
+              surfaces={rightPaneSurfaces}
+              port={layout}
+            />
+          )
+          : null;
 
   if (headerContract.branch === "rail-only") {
     return (
@@ -662,6 +814,13 @@ function HeaderEditorTabs({
   sessionAvailable = false,
   surfaces = [],
   port,
+  ownTabs = [],
+  activeOwnTabId = null,
+  onSelectOwnTab,
+  dockedChat = null,
+  dockedChatActive = false,
+  onSelectDockedChat,
+  onCloseDockedChat,
 }: {
   /** The rail's surfaces, for each tab's right-click menu (the frame's ⋯ rows). */
   surfaces?: readonly SurfaceInstance[];
@@ -680,14 +839,26 @@ function HeaderEditorTabs({
   sessionSurfaceId: string | null;
   /** ⓘ is selectable only while a session owns the main region. */
   sessionAvailable?: boolean;
+  /** Unclosable tool tabs owned by the active whole-screen surface. */
+  ownTabs?: readonly WholeScreenRightTabSpec[];
+  activeOwnTabId?: string | null;
+  onSelectOwnTab?: (tabId: string) => void;
+  /** Corner small chat docked into the regular right rail during whole-screen. */
+  dockedChat?: DockedWholeScreenChat | null;
+  dockedChatActive?: boolean;
+  onSelectDockedChat?: () => void;
+  onCloseDockedChat?: () => void;
 }) {
   // The active tab is always in view: a tab opened past the strip's edge
   // (a ticket opened from the board) is scrolled to, never hidden.
   const strip = useRef<HTMLDivElement>(null);
+  const hasOwnTabs = ownTabs.length > 0;
+  const hasDockedItems =
+    Boolean(dockedChat) || panes.length > 0 || sessionAvailable || sessionActive;
   useEffect(() => {
     strip.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
       ?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-  }, [activeId, sessionActive, panes.length]);
+  }, [activeId, activeOwnTabId, dockedChatActive, sessionActive, panes.length, ownTabs.length]);
   return (
     <div
       className="u-row u-flex-1 u-min-w-0 u-h-full u-items-center u-gap-1"
@@ -706,6 +877,34 @@ function HeaderEditorTabs({
           ref={strip}
           className="lens-header-side-tabs"
         >
+          {ownTabs.map((tab) => {
+            const isActive = activeOwnTabId === tab.id;
+            return (
+              <Button
+                key={tab.id}
+                role="tab"
+                aria-selected={isActive}
+                data-active={isActive ? "true" : undefined}
+                data-whole-screen-own-tab={tab.id}
+                className="lens-pane-tab"
+                size="xs"
+                variant="ghost"
+                onClick={() => onSelectOwnTab?.(tab.id)}
+              >
+                <span className="lens-header-pane-tab-label">{tab.label}</span>
+                {typeof tab.badge === "number" && tab.badge > 0 ? (
+                  <span className="lens-ws-right-badge">{tab.badge}</span>
+                ) : null}
+              </Button>
+            );
+          })}
+          {hasOwnTabs && hasDockedItems ? (
+            <span
+              className="lens-ws-right-tab-sep"
+              role="separator"
+              aria-orientation="vertical"
+            />
+          ) : null}
           {/* Brief mini tab (B-077): ⓘ only, first, never closable. It is
               offered only while the main window is a chat (or the Brief is
               already showing); on other screens it is not in the strip. */}
@@ -729,6 +928,42 @@ function HeaderEditorTabs({
               </span>
             </Button>
           ) : null}
+          {dockedChat ? (
+            <div
+              role="tab"
+              tabIndex={0}
+              aria-selected={dockedChatActive}
+              data-active={dockedChatActive ? "true" : undefined}
+              data-whole-screen-docked-chat=""
+              className="lens-pane-tab"
+              onClick={() => onSelectDockedChat?.()}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" || event.key === " ") {
+                  event.preventDefault();
+                  onSelectDockedChat?.();
+                }
+              }}
+            >
+              {dockedChat.avatar ? (
+                <span className="lens-ws-docked-chat-avatar" aria-hidden="true">
+                  {dockedChat.avatar}
+                </span>
+              ) : null}
+              <span className="lens-header-pane-tab-label">{dockedChat.title}</span>
+              <button
+                type="button"
+                className="lens-ws-docked-chat-undock"
+                aria-label={`Return ${dockedChat.title} to corner`}
+                title="Return chat to corner"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onCloseDockedChat?.();
+                }}
+              >
+                <X aria-hidden="true" />
+              </button>
+            </div>
+          ) : null}
           {panes.map((pane) => {
             const surface = surfaces.find(
               (candidate) => candidate.id === (pane.surfaceId ?? pane.id),
@@ -741,7 +976,7 @@ function HeaderEditorTabs({
                 surface={surface}
                 port={port}
                 exclusive={exclusive}
-                isActive={!sessionActive && pane.id === activeId}
+                isActive={!sessionActive && !activeOwnTabId && !dockedChatActive && pane.id === activeId}
                 onClose={onClosePane}
                 onSelect={onSelect}
               />

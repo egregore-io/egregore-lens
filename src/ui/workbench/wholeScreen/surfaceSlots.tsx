@@ -47,6 +47,64 @@ export type WholeScreenRightState = Readonly<{
   dockedChat: DockedWholeScreenChat | null;
 }>;
 
+/** Prefix for selecting a real docked right-rail surface in whole-screen mode. */
+const SURFACE_TAB_PREFIX = "surface:";
+
+export function wholeScreenRightSurfaceTabId(surfaceId: string): string {
+  return `${SURFACE_TAB_PREFIX}${surfaceId}`;
+}
+
+export function parseWholeScreenRightSurfaceTabId(tabId: string | null): string | null {
+  if (!tabId || !tabId.startsWith(SURFACE_TAB_PREFIX)) return null;
+  const id = tabId.slice(SURFACE_TAB_PREFIX.length);
+  return id.length > 0 ? id : null;
+}
+
+export type WholeScreenRightSelection =
+  | { kind: "own"; tabId: string }
+  | { kind: "chat" }
+  | { kind: "surface"; surfaceId: string }
+  | { kind: "none" };
+
+/**
+ * Single source of truth for which tab is active in the regular right rail
+ * while a surface is expanded into whole-screen mode.
+ */
+export function resolveWholeScreenRightSelection(
+  ownTabs: readonly WholeScreenRightTabSpec[],
+  state: WholeScreenRightState,
+  dockedSurfaceIds: readonly string[],
+  dockedInspectorId: string | null = null,
+): WholeScreenRightSelection {
+  const hasChat = Boolean(state.dockedChat);
+  const dockedSet = new Set(dockedSurfaceIds);
+  if (dockedInspectorId) dockedSet.add(dockedInspectorId);
+
+  if (state.activeTabId === "@chat" && hasChat) {
+    return { kind: "chat" };
+  }
+  const activeSurface = parseWholeScreenRightSurfaceTabId(state.activeTabId);
+  if (activeSurface && dockedSet.has(activeSurface)) {
+    return { kind: "surface", surfaceId: activeSurface };
+  }
+  if (state.activeTabId && ownTabs.some((t) => t.id === state.activeTabId)) {
+    return { kind: "own", tabId: state.activeTabId };
+  }
+  if (ownTabs.length > 0) {
+    return { kind: "own", tabId: ownTabs[0]!.id };
+  }
+  if (hasChat) {
+    return { kind: "chat" };
+  }
+  if (dockedSurfaceIds.length > 0) {
+    return { kind: "surface", surfaceId: dockedSurfaceIds[0]! };
+  }
+  if (dockedInspectorId) {
+    return { kind: "surface", surfaceId: dockedInspectorId };
+  }
+  return { kind: "none" };
+}
+
 export type WholeScreenOwnerValue = Readonly<{
   surfaceId: string;
   wholeScreen: boolean;
@@ -251,7 +309,9 @@ function createWholeScreenSlotsStore() {
         const validActive =
           prev.activeTabId === "@chat"
             ? Boolean(prev.dockedChat)
-            : tabs.some((t) => t.id === prev.activeTabId);
+            : parseWholeScreenRightSurfaceTabId(prev.activeTabId) !== null
+              ? true
+              : tabs.some((t) => t.id === prev.activeTabId);
         return {
           ...prev,
           open: true,
@@ -265,6 +325,14 @@ function createWholeScreenSlotsStore() {
         ...prev,
         open: true,
         activeTabId: tabId,
+      }));
+    },
+
+    openRightSurface(owner: string, surfaceId: string) {
+      updateRightState(owner, (prev) => ({
+        ...prev,
+        open: true,
+        activeTabId: wholeScreenRightSurfaceTabId(surfaceId),
       }));
     },
 
@@ -531,7 +599,7 @@ export function WholeScreenRightTab({
   return target ? createPortal(children, target) : null;
 }
 
-/** Portal host rendered inside WholeScreenRightDrawer for one right tool tab. */
+/** Portal host rendered inside the regular right rail for one whole-screen tool tab. */
 export function WholeScreenRightTarget({
   owner,
   tabId,

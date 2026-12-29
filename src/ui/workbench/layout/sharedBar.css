@@ -36,8 +36,9 @@
   box-shadow: none;
 }
 
-/* A large pane is placed by the whole work area, so the row steps back for it. */
-.lens-tiled-root[data-shared-bar] .lens-tiled-content:not([data-has-maximized]) > .lens-tiled-content-row { position: relative; }
+/* A large pane is placed by the whole work area, so the row steps back for it,
+   unless whole-screen keeps the regular right rail beside it in the row. */
+.lens-tiled-root[data-shared-bar] .lens-tiled-content:is(:not([data-has-maximized]), [data-whole-screen-layout="true"]) > .lens-tiled-content-row { position: relative; }
 
 .lens-tiled-root[data-shared-bar] .lens-tile-maximized-layer,
 .lens-tiled-root[data-shared-bar] .lens-tiled-content .lens-tile-slot.lens-tile-maximized-layer[data-in-place] {

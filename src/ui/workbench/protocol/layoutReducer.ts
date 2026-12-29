@@ -869,6 +869,82 @@ function kindOfTab(surface: SurfaceInstance): string {
   return surface.kind;
 }
 
+/** Key in `regions.right.kindSizes` for a whole-screen surface's remembered right-rail width. */
+export function wholeScreenRightSizeKey(surface: SurfaceInstance): string {
+  return `whole-screen:${kindOfTab(surface)}`;
+}
+
+function isWholeScreenDockedRightSurface(
+  state: WorkbenchLayoutState,
+  surfaceId: string,
+): boolean {
+  return (
+    state.maximized?.wholeScreenRestore?.dockedRightSurfaceIds?.includes(surfaceId) === true
+  );
+}
+
+function withWholeScreenDockedRightSurface(
+  state: WorkbenchLayoutState,
+  surfaceId: string,
+): WorkbenchLayoutState {
+  const max = state.maximized;
+  if (!max || surfaceId === max.surfaceId) return state;
+  const prev = max.wholeScreenRestore?.dockedRightSurfaceIds ?? [];
+  if (prev.includes(surfaceId)) return state;
+  return {
+    ...state,
+    maximized: {
+      ...max,
+      wholeScreenRestore: {
+        ...max.wholeScreenRestore,
+        dockedRightSurfaceIds: [...prev, surfaceId],
+      },
+    },
+  };
+}
+
+function withoutWholeScreenDockedRightSurface(
+  state: WorkbenchLayoutState,
+  surfaceId: string,
+): WorkbenchLayoutState {
+  const max = state.maximized;
+  const prev = max?.wholeScreenRestore?.dockedRightSurfaceIds;
+  if (!max || !prev || !prev.includes(surfaceId)) return state;
+  return {
+    ...state,
+    maximized: {
+      ...max,
+      wholeScreenRestore: {
+        ...max.wholeScreenRestore,
+        dockedRightSurfaceIds: prev.filter((id) => id !== surfaceId),
+      },
+    },
+  };
+}
+
+function replaceWholeScreenDockedRightSurface(
+  state: WorkbenchLayoutState,
+  oldId: string,
+  newId: string,
+): WorkbenchLayoutState {
+  const max = state.maximized;
+  const prev = max?.wholeScreenRestore?.dockedRightSurfaceIds;
+  if (!max || !prev || !prev.includes(oldId)) return state;
+  const nextIds = prev
+    .filter((id) => id !== oldId && id !== newId)
+    .concat(newId === max.surfaceId ? [] : [newId]);
+  return {
+    ...state,
+    maximized: {
+      ...max,
+      wholeScreenRestore: {
+        ...max.wholeScreenRestore,
+        dockedRightSurfaceIds: nextIds,
+      },
+    },
+  };
+}
+
 /** The kind whose width the rail has now. A brief has a width of its own and is none. */
 function sizedKind(state: WorkbenchLayoutState, surfaceId: string | null): string | null {
   const surface = surfaceId ? state.surfaces[surfaceId] : undefined;
@@ -1159,17 +1235,21 @@ export function openSurface(
   const regionId = input.regionAffinity ?? defaultRegionForKind(input.kind);
   assertNavProvenance(regionId, input.navProvenance ?? { kind: "direct" });
   if (input.behind) return openBehind(state, regionId, input, ids);
+  const keepWholeScreenRight =
+    regionId === "right" && input.wholeScreenRight === true && state.maximized != null;
   let region = cloneRegion(state.regions[regionId]);
-  let next = uncoverSide(state, regionId);
+  let next = keepWholeScreenRight ? state : uncoverSide(state, regionId);
 
-  const cardinal = cardinalOccupant(next, regionId, input);
-  if (cardinal) {
-    return focusExistingSurface(next, regionId, cardinal, input, ids);
-  }
+  if (!keepWholeScreenRight) {
+    const cardinal = cardinalOccupant(next, regionId, input);
+    if (cardinal) {
+      return focusExistingSurface(next, regionId, cardinal, input, ids);
+    }
 
-  const crossRegion = findCrossRegionMatch(next, input);
-  if (crossRegion) {
-    return focusExistingSurface(next, crossRegion.regionId, crossRegion.surface, input, ids);
+    const crossRegion = findCrossRegionMatch(next, input);
+    if (crossRegion) {
+      return focusExistingSurface(next, crossRegion.regionId, crossRegion.surface, input, ids);
+    }
   }
 
   // Reopen a closed optional region (restoring its preserved tree if any).
@@ -1177,15 +1257,32 @@ export function openSurface(
   // stack (Explorer) — the arriving surface is the region's content; the
   // default tree is only for a user opening an empty rail by hand.
   if (regionId !== "main" && region.mode !== "open") {
-    next =
-      region.tree || region.previousTree
-        ? restoreRegion(next, regionId as OptionalRegionId, ids)
-        : withRegion(next, regionId, { ...region, mode: "open" });
+    if (keepWholeScreenRight) {
+      next =
+        region.tree || region.previousTree
+          ? {
+              ...restoreRegion({ ...next, maximized: null }, regionId as OptionalRegionId, ids),
+              maximized: next.maximized,
+            }
+          : withRegion(next, regionId, { ...region, mode: "open" });
+    } else {
+      next =
+        region.tree || region.previousTree
+          ? restoreRegion(next, regionId as OptionalRegionId, ids)
+          : withRegion(next, regionId, { ...region, mode: "open" });
+    }
     region = cloneRegion(next.regions[regionId]);
   }
 
   const existing = matchingSurface(next.surfaces, region.tree, input);
   if (existing) {
+    if (keepWholeScreenRight) {
+      const docked = withWholeScreenDockedRightSurface(next, existing.id);
+      return {
+        state: refreshOpenedSurface(focusSurface(docked, existing.id), existing.id, input),
+        surfaceId: existing.id,
+      };
+    }
     // A maximized surface is presentation state for its owner, not a
     // permanent cover for the region. Opening a different surface there must
     // reveal the requested surface; reopening the owner preserves maximize.
@@ -1201,14 +1298,14 @@ export function openSurface(
     };
   }
 
-  if (next.maximized?.regionId === regionId) {
+  if (!keepWholeScreenRight && next.maximized?.regionId === regionId) {
     next = clearMaximizedState(next);
   }
 
   // Region-claim contract: exclusive surfaces own the whole region, and any
   // other open into a region currently held by an exclusive surface takes the
   // region over instead of tabbing into the takeover.
-  if (regionId !== "left") {
+  if (regionId !== "left" && !keepWholeScreenRight) {
     const claimedRegion = regionId as Exclude<RegionId, "left">;
     if (input.regionClaim === "exclusive") {
       return replaceRegionSurface(next, claimedRegion, input, ids);
@@ -1232,7 +1329,7 @@ export function openSurface(
   let tree: TileNode = leaf;
   if (region.tree) {
     const anchor = region.activeSurfaceId ?? firstSurfaceId(region.tree);
-    if (anchor && input.placement === "tab") {
+    if (anchor && (input.placement === "tab" || keepWholeScreenRight)) {
       tree = activateSurfaceInTree(addTabToLeaf(region.tree, anchor, surface.id), surface.id);
     } else if (anchor) {
       ({ tree, surfaces } = placeBeside(regionId, region.tree, anchor, "right", leaf, surfaces, ids));
@@ -1242,6 +1339,9 @@ export function openSurface(
   region = { ...region, mode: "open", tree, activeSurfaceId: surface.id };
   // What it is has to be known before it takes its place: the width goes with the kind.
   next = withRegion({ ...next, surfaces }, regionId, region);
+  if (keepWholeScreenRight) {
+    next = withWholeScreenDockedRightSurface(next, surface.id);
+  }
   next = {
     ...next,
     activeRegionId: regionId,
@@ -1868,11 +1968,24 @@ export function convertSurface(
   input = enforceSurfaceOpenInputPolicy(normalizeSurfaceOpenInput(input));
   const regionId = current.regionAffinity;
   const region = cloneRegion(state.regions[regionId]);
+  const wasWholeScreenDocked = isWholeScreenDockedRightSurface(state, surfaceId);
   const existing =
     cardinalOccupant(state, regionId, input, surfaceId) ??
     matchingSurface(state.surfaces, region.tree, input);
   if (existing && existing.id !== surfaceId) {
     const withoutPicker = closeSurface(state, surfaceId, ids);
+    if (wasWholeScreenDocked && regionId === "right" && withoutPicker.maximized) {
+      const docked = withWholeScreenDockedRightSurface(withoutPicker, existing.id);
+      const { title: _entryTitle, ...refocusInput } = input;
+      return {
+        state: refreshOpenedSurface(
+          focusSurface(docked, existing.id),
+          existing.id,
+          opensDifferentSubject(existing, input) ? input : refocusInput,
+        ),
+        surfaceId: existing.id,
+      };
+    }
     // C14 I9: a genuine refocus (the entry names no other subject than the
     // pane already shows) keeps the pane's own title, e.g. the agent a
     // generic "Nexus" entry lands on. An entry that retargets the pane takes
@@ -1915,6 +2028,9 @@ export function convertSurface(
     activeSurfaceId:
       next.activeSurfaceId === surfaceId ? surface.id : next.activeSurfaceId,
   };
+  if (wasWholeScreenDocked) {
+    next = replaceWholeScreenDockedRightSurface(next, surfaceId, surface.id);
+  }
   return { state: next, surfaceId: surface.id };
 }
 
@@ -2348,6 +2464,7 @@ export function closeSurface(
     });
   }
 
+  next = withoutWholeScreenDockedRightSurface(next, surfaceId);
   next = refocusAfterRemoval(next, surfaceId);
   next = ensureMainInvariant(next, ids);
   return clearOrphanMaximized(purgeSurfaceFromPreservedTrees(next, surfaceId));
@@ -2615,14 +2732,22 @@ export function focusSurface(
 ): WorkbenchLayoutState {
   const regionId = findSurfaceRegion(state, surfaceId);
   if (!regionId) return state;
-  state = uncoverSide(state, regionId);
+  const dockedInWholeScreenRight =
+    regionId === "right" && isWholeScreenDockedRightSurface(state, surfaceId);
+  if (!dockedInWholeScreenRight) {
+    state = uncoverSide(state, regionId);
+  }
   const currentRegion = state.regions[regionId];
   const tree = currentRegion.tree ? activateSurfaceInTree(currentRegion.tree, surfaceId) : currentRegion.tree;
   // The tabs of the right rail are one group, also when it shows a pair. In
   // the work area a group is one pane's tabs.
   const large = state.maximized;
-  const takesOver = large?.regionId === regionId && large.surfaceId !== surfaceId && (regionId === "right" ||
-    findLeaf(currentRegion.tree, surfaceId)?.tabSurfaceIds?.includes(large.surfaceId) === true);
+  const takesOver =
+    !dockedInWholeScreenRight &&
+    large?.regionId === regionId &&
+    large.surfaceId !== surfaceId &&
+    (regionId === "right" ||
+      findLeaf(currentRegion.tree, surfaceId)?.tabSurfaceIds?.includes(large.surfaceId) === true);
   if (
     !takesOver &&
     tree === currentRegion.tree &&
@@ -2666,6 +2791,9 @@ export function maximizeSurface(
   const regionId = findSurfaceRegion(state, surfaceId);
   if (!regionId || regionId === "left") return state;
   const region = state.regions[regionId];
+  const stashedRightSurfaceIds = surfaceIdsInTree(
+    state.regions.right.tree ?? state.regions.right.previousTree ?? null,
+  );
   const maximized: MaximizedSurface = {
     surfaceId,
     regionId,
@@ -2674,6 +2802,8 @@ export function maximizeSurface(
       ...(state.regions.left.chromeMode ? { leftChromeMode: state.regions.left.chromeMode } : {}),
       rightMode: state.regions.right.mode,
       rightSize: state.regions.right.size,
+      rightActiveSurfaceId: state.regions.right.activeSurfaceId,
+      stashedRightSurfaceIds,
       previousActiveRegionId: state.activeRegionId,
       previousActiveSurfaceId: state.activeSurfaceId,
     },
@@ -2696,25 +2826,78 @@ function applyWholeScreenRestore(
       chromeMode: snap.leftChromeMode,
     });
   }
+  // Drop transient New-pane picker tabs opened during whole-screen so leaving
+  // never strands an empty picker in the restored right rail.
+  if (snap.dockedRightSurfaceIds && snap.dockedRightSurfaceIds.length > 0 && next.regions.right.tree) {
+    let cleanedTree: TileNode | null = next.regions.right.tree;
+    for (const id of snap.dockedRightSurfaceIds) {
+      if (cleanedTree && next.surfaces[id]?.kind === "picker") {
+        cleanedTree = closeLeaf(cleanedTree, id);
+      }
+    }
+    if (cleanedTree !== next.regions.right.tree) {
+      next = withRegion(next, "right", {
+        ...cloneRegion(next.regions.right),
+        tree: cleanedTree,
+        activeSurfaceId: survivingSelection(cleanedTree, next.regions.right.activeSurfaceId),
+      });
+    }
+  }
+  const currentRight = next.regions.right;
   const targetRightMode =
     preserveRegion === "right"
-      ? next.regions.right.mode
-      : snap.rightMode === "open" && next.regions.right.tree === null
+      ? currentRight.mode
+      : snap.rightMode === "open" && currentRight.tree === null
         ? "closed"
         : snap.rightMode;
-  if (
-    (targetRightMode && next.regions.right.mode !== targetRightMode) ||
-    (typeof snap.rightSize === "number" &&
-      Number.isFinite(snap.rightSize) &&
-      next.regions.right.size !== snap.rightSize)
-  ) {
+  const restoredSize =
+    typeof snap.rightSize === "number" && Number.isFinite(snap.rightSize)
+      ? snap.rightSize
+      : currentRight.size;
+  if (targetRightMode === "closed" && currentRight.mode !== "closed") {
+    const savedTree =
+      currentRight.tree && snap.rightActiveSurfaceId && findLeaf(currentRight.tree, snap.rightActiveSurfaceId)
+        ? activateSurfaceInTree(currentRight.tree, snap.rightActiveSurfaceId)
+        : currentRight.tree ?? currentRight.previousTree ?? null;
+    const savedActive =
+      snap.rightActiveSurfaceId && savedTree && findLeaf(savedTree, snap.rightActiveSurfaceId)
+        ? snap.rightActiveSurfaceId
+        : survivingSelection(savedTree, currentRight.activeSurfaceId);
     next = withRegion(next, "right", {
-      ...cloneRegion(next.regions.right),
-      ...(targetRightMode ? { mode: targetRightMode } : {}),
-      ...(typeof snap.rightSize === "number" && Number.isFinite(snap.rightSize)
-        ? { size: snap.rightSize }
-        : {}),
+      ...cloneRegion(currentRight),
+      mode: "closed",
+      size: restoredSize,
+      previousTree: savedTree,
+      previousActiveSurfaceId: savedActive,
+      tree: null,
+      activeSurfaceId: null,
     });
+  } else {
+    let nextTree = currentRight.tree;
+    let nextActive = currentRight.activeSurfaceId;
+    if (
+      preserveRegion !== "right" &&
+      snap.rightActiveSurfaceId &&
+      nextTree &&
+      findLeaf(nextTree, snap.rightActiveSurfaceId)
+    ) {
+      nextTree = activateSurfaceInTree(nextTree, snap.rightActiveSurfaceId);
+      nextActive = snap.rightActiveSurfaceId;
+    }
+    if (
+      (targetRightMode && currentRight.mode !== targetRightMode) ||
+      currentRight.size !== restoredSize ||
+      nextTree !== currentRight.tree ||
+      nextActive !== currentRight.activeSurfaceId
+    ) {
+      next = withRegion(next, "right", {
+        ...cloneRegion(currentRight),
+        ...(targetRightMode ? { mode: targetRightMode } : {}),
+        size: restoredSize,
+        tree: nextTree,
+        activeSurfaceId: nextActive,
+      });
+    }
   }
   return next;
 }
@@ -3686,10 +3869,29 @@ export function resizeRegion(
 ): WorkbenchLayoutState {
   const clamped = Number.isFinite(size) ? Math.min(0.9, Math.max(0.05, size)) : state.regions[regionId].size;
   const region = cloneRegion(state.regions[regionId]);
-  if (region.size === clamped) return state;
-  const kind = regionId === "right" ? sizedKind(state, region.activeSurfaceId) : null;
+  const maxSurface =
+    regionId === "right" && state.maximized
+      ? state.surfaces[state.maximized.surfaceId]
+      : undefined;
+  const wholeScreenKey =
+    maxSurface &&
+    maxSurface.kind !== "chat" &&
+    maxSurface.presentation !== "chat" &&
+    maxSurface.kind !== "context" &&
+    maxSurface.presentation !== "inspector"
+      ? wholeScreenRightSizeKey(maxSurface)
+      : null;
+  if (region.size === clamped && (!wholeScreenKey || region.kindSizes?.[wholeScreenKey] === clamped)) {
+    return state;
+  }
+  const kind =
+    regionId === "right"
+      ? wholeScreenKey ?? sizedKind(state, region.activeSurfaceId)
+      : null;
   return withRegion(state, regionId, {
-    ...region, size: clamped, ...(kind ? { kindSizes: { ...region.kindSizes, [kind]: clamped } } : {}),
+    ...region,
+    size: clamped,
+    ...(kind ? { kindSizes: { ...region.kindSizes, [kind]: clamped } } : {}),
   });
 }
 

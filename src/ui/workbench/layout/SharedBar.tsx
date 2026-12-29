@@ -7,8 +7,8 @@ import { heldAway } from "./heldPanes";
 import { barLines, lineStrength, paneOutline, type Box } from "./sharedBarShape";
 import "./sharedBar.css";
 
-const MAIN = ":scope > .lens-tiled-main:not([hidden])";
-const SIDE = ":scope > .lens-tiled-side:not([hidden], [data-narrow-overlay], [data-leaves])";
+const MAIN = ":scope > .lens-tiled-main:not([hidden], [data-behind-maximized])";
+const SIDE = ":scope > .lens-tiled-side:not([hidden], [data-narrow-overlay], [data-leaves], [data-behind-maximized])";
 /** A pane of the center that was made large lies over everything beside it. */
 const LARGE = ".lens-tile-maximized-layer";
 const SIDE_STRIP = ".lens-header-side-slot";
@@ -61,10 +61,11 @@ function lookUp(row: HTMLElement): Things | null {
   if (!own.width || !own.height) return null;
   const center = row.querySelector<HTMLElement>(MAIN);
   const sideRegion = row.querySelector<HTMLElement>(SIDE);
+  const wholeScreenSide = sideRegion?.hasAttribute("data-whole-screen-side") ?? false;
   const largeMain = center?.querySelector<HTMLElement>(LARGE) ?? null;
-  const largeSide = sideRegion?.querySelector<HTMLElement>(LARGE) ?? null;
+  const largeSide = !wholeScreenSide ? (sideRegion?.querySelector<HTMLElement>(LARGE) ?? null) : null;
   const main = largeMain ?? (largeSide ? null : center);
-  const side = largeMain ? null : largeSide ?? sideRegion;
+  const side = largeMain && !wholeScreenSide ? null : largeSide ?? sideRegion;
   const active = row.ownerDocument.activeElement;
   const sideStrip = largeSide
     ? (largeSide.querySelector<HTMLElement>(".lens-surface-frame-row:not([data-corner])") ??

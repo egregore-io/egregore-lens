@@ -25,6 +25,7 @@ import {
 } from "@/stores/workbench/navigation/NavigationProvider";
 import { WireDevHook } from "@/testing/wire/WireDevHook";
 import { TiledWorkbench } from "@/ui/workbench";
+import { WholeScreenSlotsProvider } from "@/ui/workbench/wholeScreen";
 import {
   activeWorkbenchViewIdFromSnapshot,
   requestWorkbenchViewDeactivation,
@@ -107,20 +108,22 @@ function WorkbenchShellContent({
 
   return (
     <LayoutStoreProvider windowId={windowId}>
-      <SettingsProvider>
-        <NavigationProvider>
-          <PluginNavBridge />
-          <SettingsLinkBridge />
-          {import.meta.env.DEV ? <WireDevHook /> : null}
-          <WorkbenchShellFrame
-            activeProfileName={activeProfileName}
-            episode={episode}
-            sessionTitle={sessionTitle}
-            mobileNotices={document.documentElement.dataset.lensMobile ? toasts : null}
-          />
-          {!document.documentElement.dataset.lensMobile && toasts}
-        </NavigationProvider>
-      </SettingsProvider>
+      <WholeScreenSlotsProvider>
+        <SettingsProvider>
+          <NavigationProvider>
+            <PluginNavBridge />
+            <SettingsLinkBridge />
+            {import.meta.env.DEV ? <WireDevHook /> : null}
+            <WorkbenchShellFrame
+              activeProfileName={activeProfileName}
+              episode={episode}
+              sessionTitle={sessionTitle}
+              mobileNotices={document.documentElement.dataset.lensMobile ? toasts : null}
+            />
+            {!document.documentElement.dataset.lensMobile && toasts}
+          </NavigationProvider>
+        </SettingsProvider>
+      </WholeScreenSlotsProvider>
     </LayoutStoreProvider>
   );
 }

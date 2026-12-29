@@ -1,39 +1,4 @@
-/* Workbench whole-screen frame grid and right-side tool drawer. */
-
-.lens-surface-frame[data-whole-screen="true"] {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  grid-template-rows: auto minmax(0, 1fr);
-  position: relative;
-}
-
-.lens-surface-frame[data-whole-screen="true"] > .lens-surface-frame-row {
-  grid-column: 1 / -1;
-  grid-row: 1;
-}
-
-.lens-surface-frame[data-whole-screen="true"] > .lens-surface-frame-body,
-.lens-surface-frame[data-whole-screen="true"] > .lens-surface-frame-body-warm {
-  grid-column: 1;
-  grid-row: 2;
-  min-width: 0;
-  min-height: 0;
-}
-
-.lens-surface-frame[data-whole-screen="true"] > .lens-ws-right {
-  grid-column: 2;
-  grid-row: 2;
-}
-
-.lens-surface-frame[data-whole-screen="true"][data-frame-seat="header"] {
-  grid-template-rows: minmax(0, 1fr);
-}
-
-.lens-surface-frame[data-whole-screen="true"][data-frame-seat="header"] > .lens-surface-frame-body,
-.lens-surface-frame[data-whole-screen="true"][data-frame-seat="header"] > .lens-surface-frame-body-warm,
-.lens-surface-frame[data-whole-screen="true"][data-frame-seat="header"] > .lens-ws-right {
-  grid-row: 1;
-}
+/* Whole-screen left-rail slots and regular right-rail hosted tabs/content. */
 
 .lens-ws-left-slot {
   display: flex;
@@ -42,127 +7,20 @@
   min-height: 100%;
 }
 
-.lens-ws-right {
-  width: 276px;
-  flex: none;
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  border-left: 1px solid var(--lens-border-subtle);
-  background: var(--lens-bg-secondary, var(--lens-bg-primary));
-  contain: layout paint;
-}
-
-.lens-ws-right[data-wide="true"] {
-  width: 384px;
-}
-
-.lens-ws-right-tabs {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  height: 40px;
-  padding: 0 10px;
-  border-bottom: 1px solid var(--lens-border-subtle);
-}
-
-.lens-ws-right-tab {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 28px;
-  padding: 0 10px;
-  border: 0;
-  border-radius: var(--lens-radius-md, 9px);
-  background: none;
-  color: var(--lens-text-secondary);
-  font: 400 0.84375rem/1 var(--lens-font-ui);
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.lens-ws-right-tab:hover {
-  color: var(--lens-text-primary);
-  background: var(--lens-ws-hover);
-}
-
-.lens-ws-right-tab[aria-pressed="true"] {
-  background: var(--lens-bg-tertiary, var(--lens-surface-raised));
-  color: var(--lens-text-primary);
-}
-
-.lens-ws-right-badge {
-  font-size: 0.75rem;
-  color: var(--lens-text-muted);
-  font-variant-numeric: tabular-nums;
-}
-
-.lens-ws-right-sep {
-  flex: none;
-  width: 1px;
-  height: 18px;
-  margin: 0 6px;
-  border: 0;
-  background: var(--lens-border-default);
-}
-
-.lens-ws-right-who {
-  min-width: 44px;
-  flex: 0 1 auto;
-  overflow: hidden;
-}
-
-.lens-ws-right-who > svg {
-  width: 18px;
-  height: 18px;
-  flex: none;
-}
-
-.lens-ws-right-who > span:last-child {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.lens-ws-right-spacer {
-  flex: 1 1 0;
-}
-
-.lens-ws-right-action {
-  display: grid;
-  place-items: center;
-  width: 26px;
-  height: 26px;
-  border: 0;
-  border-radius: var(--lens-radius-md, 8px);
-  background: none;
-  color: var(--lens-text-secondary);
-  cursor: pointer;
-}
-
-.lens-ws-right-action:hover {
-  background: var(--lens-ws-hover);
-  color: var(--lens-text-primary);
-}
-
-.lens-ws-right-action svg {
-  width: 14px;
-  height: 14px;
-}
-
+/* Regular right-rail content host while a surface is in whole-screen mode. */
 .lens-ws-right-body {
-  flex: 1;
+  flex: 1 1 0%;
+  min-width: 0;
   min-height: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  padding-block-start: var(--lens-header-height);
 }
 
 .lens-ws-right-slot {
-  flex: 1;
+  flex: 1 1 0%;
+  min-width: 0;
   min-height: 0;
   display: flex;
   flex-direction: column;
@@ -174,20 +32,20 @@
 }
 
 .lens-ws-right-slot > .lens-access-chat.is-docked {
-  flex: 1;
+  flex: 1 1 0%;
   min-height: 0;
   width: 100%;
   max-height: none;
   border: 0;
   border-radius: 0;
-  background: var(--lens-bg-secondary, var(--lens-bg-primary));
+  background: transparent;
   box-shadow: none;
   display: flex;
   flex-direction: column;
 }
 
 .lens-ws-right-slot > .lens-access-chat.is-docked .lens-access-said {
-  flex: 1;
+  flex: 1 1 0%;
   min-height: 0;
   max-height: none;
 }
@@ -197,69 +55,58 @@
   border-top: 1px solid var(--lens-border-subtle);
 }
 
-/* Keep the corner EaseOfAccess button out of the way of an open right drawer. */
-:root[data-lens-whole-screen-right="open"] .lens-access[data-face="button"] {
-  right: calc(276px + 22px);
+:root[data-lens-access] .lens-ws-right-slot > .lens-access-chat.is-docked .lens-access-bar {
+  padding-inline-end: 58px;
 }
 
-:root[data-lens-whole-screen-right="wide"] .lens-access[data-face="button"] {
-  right: calc(384px + 22px);
+/* Hairline divider between a whole-screen surface's own right tabs and user-docked tabs. */
+.lens-ws-right-tab-sep {
+  flex: 0 0 auto;
+  width: 1px;
+  height: 16px;
+  margin: 0 4px;
+  background: var(--lens-border-default);
+  align-self: center;
 }
 
-@media (max-width: 1100px) {
-  :root[data-lens-whole-screen-right="wide"] .lens-access[data-face="button"] {
-    right: calc(340px + 22px);
-  }
+.lens-ws-right-badge {
+  font-size: 0.75rem;
+  color: var(--lens-text-muted);
+  font-variant-numeric: tabular-nums;
 }
 
-.lens-ws-right-toggle {
-  display: grid;
-  place-items: center;
-  width: 26px;
-  height: 26px;
+.lens-ws-docked-chat-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+}
+
+.lens-ws-docked-chat-avatar > svg {
+  width: 16px;
+  height: 16px;
+}
+
+.lens-ws-docked-chat-undock {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
   border: 0;
-  border-radius: var(--lens-radius-md, 8px);
-  background: none;
-  color: var(--lens-text-secondary);
+  border-radius: var(--lens-radius-xs, 6px);
+  background: transparent;
+  color: var(--lens-text-muted);
   cursor: pointer;
+  flex: 0 0 auto;
 }
 
-.lens-ws-right-toggle:hover {
-  background: var(--lens-ws-hover);
+.lens-ws-docked-chat-undock:hover {
+  background: var(--lens-bg-hover);
   color: var(--lens-text-primary);
 }
 
-.lens-ws-right-toggle[aria-pressed="true"] {
-  background: var(--lens-bg-tertiary, var(--lens-surface-raised));
-  color: var(--lens-text-primary);
-  box-shadow: inset 0 0 0 1px var(--lens-border-default);
-}
-
-.lens-ws-right-toggle svg {
-  width: 15px;
-  height: 15px;
-}
-
-@media (max-width: 1100px) {
-  .lens-ws-right[data-wide="true"] {
-    width: 340px;
-  }
-}
-
-@media (max-width: 900px) {
-  .lens-ws-right {
-    position: absolute;
-    right: 0;
-    top: 0;
-    bottom: 0;
-    z-index: 4;
-    box-shadow: -18px 0 36px rgba(0, 0, 0, 0.45);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .lens-ws-right {
-    transition: none;
-    animation: none;
-  }
+.lens-ws-docked-chat-undock svg {
+  width: 14px;
+  height: 14px;
 }

@@ -61,6 +61,13 @@ export interface PaneContribution {
   TabMark?: ComponentType<{ pane: WorkbenchPane; fallback: ReactNode }>;
   /** Optional live tab activity indicator rendered even while the tab is inactive/unmounted. */
   TabStatus?: ComponentType<{ pane: WorkbenchPane }>;
+  /** Optional dynamic tab title bridge used when a surface takes the whole screen. */
+  TabTitle?: ComponentType<{
+    pane: WorkbenchPane;
+    fallbackTitle: string;
+    fallbackTooltip?: string;
+    children: (resolved: { title: string; tooltip?: string }) => ReactNode;
+  }>;
   associations?: SurfaceAssociation[];
   defaultPane?: PaneContributionDefault;
   /** Default slot declared by an extension surface when it has no defaultPane. */

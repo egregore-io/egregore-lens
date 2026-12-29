@@ -132,6 +132,29 @@ function resolveExtensionPaneContribution(
         </span>
       );
     } : undefined,
+    TabTitle: SurfaceHeaderFactory ? function DescriptorTabTitle({
+      pane,
+      fallbackTitle,
+      fallbackTooltip,
+      children,
+    }) {
+      const descriptor = useSurfaceHeaderDescriptor(
+        SurfaceHeaderFactory, pane.surfaceId ?? pane.id, pane.params, headerRegistration,
+      );
+      const title = descriptor?.title?.trim() ?? "";
+      const subtitle = (descriptor?.subtitle ?? descriptor?.subtitleMark?.label)?.trim() ?? "";
+      if (!title) {
+        return <>{children({ title: fallbackTitle, tooltip: fallbackTooltip })}</>;
+      }
+      return (
+        <>
+          {children({
+            title,
+            tooltip: subtitle ? `${title} · ${subtitle}` : title,
+          })}
+        </>
+      );
+    } : undefined,
     id: extensionPaneContributionId(match.extension.id, match.surface.id),
     kind: "extension",
     title: label,

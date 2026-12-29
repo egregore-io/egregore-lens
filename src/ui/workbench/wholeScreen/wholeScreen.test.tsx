@@ -939,6 +939,131 @@ describe("folded left rail and whole-screen tab title", () => {
     const seatedTitles = document.querySelectorAll('[data-seat="rail-strip"] .lens-surface-frame-title');
     expect(seatedTitles.length).toBe(0);
   });
+
+  it("uses a plugin header descriptor title on the whole-screen tab and updates live", () => {
+    const extensionId = "lens.descriptor-whole-screen-test";
+    let currentTitle = "Opening reel";
+    let currentSubtitle = "01:24";
+    const listeners = new Set<() => void>();
+    registerBundledExtension(
+      {
+        id: extensionId,
+        name: "Video",
+        description: "Video",
+        status: "installed",
+        Icon: LayoutGrid,
+      },
+      (host) => {
+        host.surfaces.register({
+          id: "studio",
+          label: "Video",
+          description: "Video",
+          preferredChrome: "main",
+          preferredSlot: "main",
+          headerInset: "offset",
+          header: "descriptor",
+          headerFactory: () => ({
+            getSnapshot: () => ({
+              title: currentTitle,
+              subtitle: currentSubtitle,
+            }),
+            subscribe: (listener: () => void) => {
+              listeners.add(listener);
+              return () => {
+                listeners.delete(listener);
+              };
+            },
+          }),
+          Render: () => <div>Video studio</div>,
+        });
+      },
+      { source: "manifest" },
+    );
+
+    try {
+      const ids = createIdFactory();
+      const base = createDefaultLayout(ids);
+      const opened = openSurface(
+        base,
+        {
+          kind: "extension",
+          extensionId,
+          extensionSurfaceId: "studio",
+          title: "Video",
+          regionAffinity: "main",
+          placement: "tab",
+        },
+        ids,
+      );
+      const expanded = maximizeSurface(opened.state, opened.surfaceId);
+
+      function DescriptorTabHarness() {
+        const port = useLayoutPort();
+        const surface = port.state.surfaces[opened.surfaceId]!;
+        return (
+          <div>
+            <PaneTab
+              pane={{
+                id: surface.id,
+                surfaceId: surface.id,
+                kind: "extension",
+                extensionId,
+                extensionSurfaceId: "studio",
+                title: surface.title,
+                slot: "main",
+                chrome: "main",
+                closable: true,
+                active: true,
+              }}
+              surface={surface}
+              port={port}
+              isActive
+              onClose={() => {}}
+              onSelect={() => {}}
+            />
+            <button type="button" onClick={() => port.restoreMaximizedSurface()}>
+              Restore
+            </button>
+          </div>
+        );
+      }
+
+      const runtime = createTestRuntime();
+      render(
+        <LensRuntimeProvider runtime={runtime}>
+          <WorkbenchEngineProvider>
+            <LayoutStoreProvider ephemeral initialLayout={expanded}>
+              <WholeScreenSlotsProvider>
+                <DescriptorTabHarness />
+              </WholeScreenSlotsProvider>
+            </LayoutStoreProvider>
+          </WorkbenchEngineProvider>
+        </LensRuntimeProvider>,
+      );
+
+      const tab = screen.getByRole("tab");
+      expect(tab.textContent).toContain("Opening reel");
+      expect(tab.getAttribute("title")).toBe("Opening reel · 01:24");
+      expect(tab.getAttribute("data-whole-screen-tab")).toBe("true");
+      expect(screen.getByRole("button", { name: "Close Opening reel" })).toBeTruthy();
+
+      act(() => {
+        currentTitle = "Final cut";
+        currentSubtitle = "02:10";
+        for (const listener of listeners) listener();
+      });
+
+      expect(tab.textContent).toContain("Final cut");
+      expect(tab.getAttribute("title")).toBe("Final cut · 02:10");
+
+      fireEvent.click(screen.getByRole("button", { name: "Restore" }));
+      expect(tab.textContent).toContain("Video");
+      expect(tab.textContent).not.toContain("Final cut");
+      expect(tab.getAttribute("data-whole-screen-tab")).toBeNull();
+    } finally {
+      unregisterExtension(extensionId);
+    }
+  });
 });
 
 describe("docked small chat live session replacement and scroll follow", () => {

@@ -21,6 +21,7 @@ import {
   paneContributionIdForPane,
   resolvePaneContribution,
   subscribePaneContribution,
+  type PaneContribution,
   type SurfaceInstance,
   type WorkbenchPane,
 } from "@/ui/workbench/protocol";
@@ -50,6 +51,21 @@ export const PaneTab = forwardRef<HTMLButtonElement, PaneTabProps>(function Pane
 ) {
   const keepOpen = useRailTabKeepOpen(surface, port);
   const decl = useSurfaceHeaderDeclaration(surface?.id ?? "");
+  const paneContributionId = paneContributionIdForPane(pane);
+  const subscribeContribution = useCallback(
+    (listener: () => void) =>
+      subscribePaneContribution(paneContributionId, listener),
+    [paneContributionId],
+  );
+  const getContributionSnapshot = useCallback(
+    () => resolvePaneContribution(pane) ?? null,
+    [pane],
+  );
+  const contribution = useSyncExternalStore(
+    subscribeContribution,
+    getContributionSnapshot,
+    getContributionSnapshot,
+  );
   const phone = usePhoneLayout();
   const railShell = useRailShell();
   const wholeScreenEligible = useCanTakeWholeScreen(surface);
@@ -73,10 +89,11 @@ export const PaneTab = forwardRef<HTMLButtonElement, PaneTabProps>(function Pane
   // story 2: what the surface marks for its tab (a chat's presence dot),
   // drawn exactly as its own row draws it.
   const tabItems = decl?.items?.filter((item) => item.tab) ?? [];
-  return (
+
+  const renderButton = (resolvedTitle: string, resolvedTooltip: string | undefined) => (
     <Button
       {...buttonProps}
-      title={tabTooltip}
+      title={resolvedTooltip}
       ref={ref}
       {...paneTabShortcutTarget(pane.surfaceId ?? pane.id)}
       data-frame-shortcut-owner={surface?.id ?? pane.surfaceId ?? pane.id}
@@ -93,39 +110,41 @@ export const PaneTab = forwardRef<HTMLButtonElement, PaneTabProps>(function Pane
     >
       <PaneTabLabel
         pane={pane}
-        displayTitle={displayTitle}
+        contribution={contribution}
+        displayTitle={resolvedTitle}
         onClose={onClose}
         kept={kept}
         tabItems={tabItems}
       />
     </Button>
   );
+
+  const TabTitle = wholeScreen && !identityTitle ? contribution?.TabTitle : undefined;
+  if (TabTitle) {
+    return (
+      <TabTitle pane={pane} fallbackTitle={pane.title} fallbackTooltip={buttonProps.title}>
+        {({ title, tooltip }) => renderButton(title, tooltip)}
+      </TabTitle>
+    );
+  }
+  return renderButton(displayTitle, tabTooltip);
 });
 
 function PaneTabLabel({
   pane,
+  contribution,
   displayTitle,
   onClose,
   kept = false,
   tabItems = [],
 }: {
   pane: WorkbenchPane;
+  contribution: PaneContribution | null;
   displayTitle: string;
   onClose: (pane: WorkbenchPane) => void;
   kept?: boolean;
   tabItems?: readonly SurfaceHeaderItem[];
 }) {
-  const paneContributionId = paneContributionIdForPane(pane);
-  const subscribe = useCallback(
-    (listener: () => void) =>
-      subscribePaneContribution(paneContributionId, listener),
-    [paneContributionId],
-  );
-  const getSnapshot = useCallback(
-    () => resolvePaneContribution(pane) ?? null,
-    [pane],
-  );
-  const contribution = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   const Icon = paneTabIcon(contribution?.id, contribution?.Icon);
   const TabMark = contribution?.TabMark;
   const TabStatus = contribution?.TabStatus;

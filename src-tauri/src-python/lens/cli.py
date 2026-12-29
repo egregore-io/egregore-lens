@@ -1331,7 +1331,7 @@ async def execute(args, client, stdin) -> None:
         body = update_body(args.text)
         check_manual_entry("update", args.text)
         result = await client.invoke("projects.action_item_update_add", {
-            "item_id": item["id"], "body": body, "kind": args.kind, "author": args.caller.name, "source": "cli",
+            "item_id": item["id"], "body": body, "kind": args.kind, "author": args.caller.id or args.caller.name, "source": "cli",
             "expected_project_id": item.get("egregoreProjectId") or "",
         })
     elif verb == "archive":

@@ -149,7 +149,7 @@ def test_discussion_reply_notifies_only_counterparty_without_duplicates(temp_boa
     ]
     assert len(disc_2) == 1
 
-    # 3. Builder explicitly @mentions someone else -> ONLY that single @mention is notified (never 2).
+    # 3. Multiple @mentions on a discussion note notify strictly ONE recipient (first non-self mention).
     board_hooks.process_event(
         {
             "id": "ev_disc_3",
@@ -160,9 +160,9 @@ def test_discussion_reply_notifies_only_counterparty_without_duplicates(temp_boa
                 "projectId": "proj_d",
                 "actor": "builder_d",
                 "actorId": "builder_d",
-                "body": "@other_agent addressed line 42",
+                "body": "@other_agent @second_agent addressed line 42",
                 "after": {"owner": "builder_d"},
-                "mentions": ["other_agent"],
+                "mentions": ["other_agent", "second_agent"],
             },
         },
         now_ms=22_000,
@@ -273,17 +273,47 @@ def test_real_note_path_routes_with_durable_ids(temp_board_db: Path, monkeypatch
     async def _no_live(_app_handle):
         return None
 
+    from unittest import mock
+    from lens import cli
+    from lens.command_registry import translate_plugin_first_argv
     from lens.domains.projects import _agent_identity
     monkeypatch.setattr(_agent_identity, "fetch_live_nexus_agents", _no_live)
-    args = ActionItemUpdateAddArgs(
-        item_id=ticket["id"],
-        body="Ready for re-check on updated head.",
-        kind="note",
-        author="a_s_builder",
-        source="cli",
-        expected_project_id="proj_real",
-    )
-    asyncio.run(action_item_updates.action_item_update_add_impl(args, SimpleNamespace(emit=lambda *a, **k: None)))
+
+    captured_calls: list[tuple[str, dict]] = []
+
+    class _FakeClient:
+        async def invoke(self, method: str, payload: dict):
+            captured_calls.append((method, payload))
+            if method == "projects.ref_lookup":
+                return {
+                    "task": {
+                        "id": ticket["id"],
+                        "ref": "T-1",
+                        "kind": "ticket",
+                        "egregoreProjectId": "proj_real",
+                        "updatedAt": 1.0,
+                    }
+                }
+            if method == "projects.action_item_update_add":
+                args = ActionItemUpdateAddArgs(**payload)
+                created = await action_item_updates.action_item_update_add_impl(
+                    args, SimpleNamespace(emit=lambda *a, **k: None)
+                )
+                return created.model_dump()
+            raise AssertionError(f"unexpected method {method}")
+
+    # Different durable ID and display name: CLI must send durable ID so hooks match owner.
+    caller = cli.Caller(id="a_s_builder", name="FriendlyBuilder", session_id="s_b", kind="agent")
+    with (
+        mock.patch.object(cli, "resolve_caller", return_value=caller),
+        mock.patch.object(cli, "_command_home", return_value=temp_board_db.parent),
+        mock.patch.object(cli, "_supports_local_peer_transport", return_value=True),
+        mock.patch.object(cli, "UnixSocketBoardClient", return_value=_FakeClient()),
+    ):
+        rc = cli.main(translate_plugin_first_argv(["proj", "tickets", "note", "T-1", "Ready for re-check."]))
+    assert rc == 0
+    update_payload = next(p for m, p in captured_calls if m == "projects.action_item_update_add")
+    assert update_payload["author"] == "a_s_builder"
 
     intents = [
         i for i in board_hooks.list_hook_intents(item_id=ticket["id"])
@@ -353,17 +383,32 @@ def test_non_reviewer_pm_refused_and_code_verdict_requires_commit(temp_board_db:
         with pytest.raises(ValueError, match="require --commit"):
             done_check._review(conn, missing_commit, item, "a_s_reviewer_only")
 
-        ok_args = SimpleNamespace(
+        mismatch_args = SimpleNamespace(
             item_id=ticket["id"],
             expected_project_id="proj_strict",
             verdict="pass",
             round_ref=None,
             commit="deadbeef" * 5,
             merge_commit=None,
+            note="Wrong sha",
+        )
+        with pytest.raises(ValueError, match="does not match the pinned round version"):
+            done_check._review(conn, mismatch_args, item, "a_s_reviewer_only")
+
+        matching_sha = "abc1234" + "0" * 33
+        ok_args = SimpleNamespace(
+            item_id=ticket["id"],
+            expected_project_id="proj_strict",
+            verdict="pass",
+            round_ref=None,
+            commit=matching_sha,
+            merge_commit=None,
             note="Exact commit verified",
         )
         status, _ = done_check._review(conn, ok_args, item, "a_s_reviewer_only")
         conn.commit()
         assert status == "in_review"
+        active = board_store.project_active_review_conn(conn, ticket["id"])
+        assert active is not None and active["receipt"] == matching_sha
     finally:
         conn.close()

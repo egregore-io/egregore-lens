@@ -935,14 +935,24 @@ def process_event(event: dict[str, Any], *, now_ms: int | None = None) -> None:
                 )
 
         # 6. Explicit @mentions -> mentioned agent (Normal; independent of PASS exclusion).
+        # On PASS verdicts, only the merger (or PM fallback) is notified — never fan out extra @mentions.
+        # On discussion notes, route to at most one recipient (the first explicit non-self @mention).
         # Untrusted external imports (e.g. Jira) are data, never agent triggers.
         ev_cause = str(event.get("cause") or "").strip().lower()
+        is_pass_verdict = (
+            ev_type == "review.verdict"
+            and str(payload.get("verdict") or "").strip().upper() == "PASS"
+        )
+        is_discussion = ev_type in ("item.note", "item.commented")
         mentioned_recipients: set[str] = set()
-        if actor != "jira-sync" and ev_cause != "jira.poll":
+        if not is_pass_verdict and actor != "jira-sync" and ev_cause != "jira.poll":
             mentions = payload.get("mentions") if isinstance(payload.get("mentions"), list) else []
+            author_keys = {k for k in (actor_id.strip(), actor.strip()) if k}
             for mentioned in mentions:
                 handle = str(mentioned).strip()
-                if not handle:
+                if not handle or handle in mentioned_recipients:
+                    continue
+                if is_discussion and handle in author_keys:
                     continue
                 mentioned_recipients.add(handle)
                 mention_text = str(payload.get("body") or payload.get("title") or "").strip()
@@ -959,6 +969,8 @@ def process_event(event: dict[str, Any], *, now_ms: int | None = None) -> None:
                     now_ms=ts_ms,
                     extra={"topic": f"Mentioned on {item_label}"},
                 )
+                if is_discussion:
+                    break
 
         # 7. Ticket discussion entries (item.note / item.commented):
         # Notify ONLY the single counterparty who has to answer or act (never broadcast,

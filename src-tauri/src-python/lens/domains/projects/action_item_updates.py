@@ -609,10 +609,14 @@ async def action_item_update_add_impl(
         resolve_agent_display_name,
     )
 
+    from lens.domains.projects.ticket_caller import caller as ticket_caller_var
+
     item_id = str(body.item_id or "").strip()
     if not item_id:
         raise RuntimeError("item_id cannot be empty")
-    raw_author = (body.author or "").strip() or "user"
+    peer = ticket_caller_var.get()
+    verified_peer_id = peer[0] if isinstance(peer, tuple) and peer[1] == "agent" and peer[0] else ""
+    raw_author = verified_peer_id or (body.author or "").strip() or "user"
     author_id = raw_author
     author = raw_author
     source = (body.source or "ui").strip()

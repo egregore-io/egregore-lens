@@ -585,7 +585,7 @@ def test_unlinked_idea_isolation_missing_links_coalescing_mention_and_retry(tmp_
     pm_msgs = [m for m in delivered if m["to"] == "pm_open"]
     builder_msgs = [m for m in delivered if m["to"] == "builder_1"]
     assert len(pm_msgs) == 1 and "PASS" in pm_msgs[0]["body"]
-    assert len(builder_msgs) == 1 and "Mentioned" in builder_msgs[0]["body"]
+    assert builder_msgs == []
 
 
 def test_d5_inbox_rules_lens_msg_turn_end_15m_digest_and_overflow(tmp_path: Path):

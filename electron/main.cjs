@@ -2125,6 +2125,7 @@ function openLens(readyAt, dataHomeNotice) {
       return startMobileServer({
         dist: path.join(rootDir, "dist"),
         phoneDiscussions: discussions.phone,
+        storedMockup,
         tempRoot: lensTempRoot(),
         sessionsRoot: lensSessionsRoot(),
         dataHome: resolveLensDataHome(),

@@ -26,3 +26,26 @@ test("mock-up bytes stay scoped to a live mobile owner and its asset root", asyn
   other.close();
   assert.equal((await read("index.html")).status, 404);
 });
+
+test("a phone opens a stored version from the reviews the desktop shows", async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "lens-mockups-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const filePath = path.join(dir, "index.html");
+  await fs.writeFile(filePath, "<p>newest</p>");
+  const review = { version: 1, sourceHash: "a".repeat(64), fileId: "file_" + "b".repeat(32), projectId: null };
+  const asked = [];
+  const phone = createMobileDesktop({
+    invoke: async () => { throw new Error("Unknown file review version"); },
+    storedMockup: async (file, wanted) => { asked.push([file, wanted]); return "<p>first</p>"; },
+  }, () => {});
+  t.after(() => phone.close());
+  const { url } = await phone.invoke("mockupOpen", { filePath, review });
+  assert.equal((await mobileMockups.handle({ method: "GET", url })).body.toString(), "<p>first</p>");
+  assert.deepEqual(asked, [[await fs.realpath(filePath), review]]);
+});
+
+test("the phone server hands the desktop's stored versions to every phone", async () => {
+  const main = await fs.readFile(path.join(__dirname, "main.cjs"), "utf8");
+  const server = main.slice(main.indexOf("return startMobileServer({"));
+  assert.match(server.slice(0, server.indexOf("});")), /^\s+storedMockup,$/m);
+});

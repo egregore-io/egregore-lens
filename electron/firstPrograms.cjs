@@ -89,6 +89,9 @@ function userHarnessDirs(kind, home, env, isWin, pathMod) {
     }
     const localAppData = envGet(env, "LOCALAPPDATA", true)?.trim();
     if (localAppData && pathMod.isAbsolute(localAppData)) {
+      if (kind === "agy") {
+        pushUnique(pathMod.join(localAppData, "agy", "bin"));
+      }
       const programDir = {
         opencode: "opencode",
         claude: "claude-code",
@@ -96,8 +99,28 @@ function userHarnessDirs(kind, home, env, isWin, pathMod) {
         agy: "Antigravity",
       }[kind];
       if (programDir) pushUnique(pathMod.join(localAppData, "Programs", programDir));
+      // Winget creates portable/CLI links here (often absent from an already-running process PATH).
+      pushUnique(pathMod.join(localAppData, "Microsoft", "WinGet", "Links"));
     } else {
       complete = false;
+    }
+    const scoop = envGet(env, "SCOOP", true)?.trim();
+    if (scoop && pathMod.isAbsolute(scoop)) {
+      pushUnique(pathMod.join(scoop, "shims"));
+    }
+    pushUnique(pathMod.join(home, "scoop", "shims"));
+    const scoopGlobal = envGet(env, "SCOOP_GLOBAL", true)?.trim();
+    if (scoopGlobal && pathMod.isAbsolute(scoopGlobal)) {
+      pushUnique(pathMod.join(scoopGlobal, "shims"));
+    }
+    const choco = envGet(env, "ChocolateyInstall", true)?.trim();
+    if (choco && pathMod.isAbsolute(choco)) {
+      pushUnique(pathMod.join(choco, "bin"));
+    }
+    const programData = (envGet(env, "ProgramData", true) ?? envGet(env, "ALLUSERSPROFILE", true))?.trim();
+    if (programData && pathMod.isAbsolute(programData)) {
+      pushUnique(pathMod.join(programData, "chocolatey", "bin"));
+      pushUnique(pathMod.join(programData, "scoop", "shims"));
     }
   }
   return { dirs, complete };
@@ -118,6 +141,8 @@ function opencodePackageCandidates(dir, platform, arch, pathMod) {
   const suffix =
     platform === "win32" && arch === "x64" ? "windows-x64"
     : platform === "win32" && arch === "arm64" ? "windows-arm64"
+    : platform === "darwin" && arch === "x64" ? "darwin-x64"
+    : platform === "darwin" && arch === "arm64" ? "darwin-arm64"
     : platform === "linux" && arch === "x64" ? "linux-x64"
     : platform === "linux" && arch === "arm64" ? "linux-arm64"
     : null;

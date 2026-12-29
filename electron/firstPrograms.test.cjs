@@ -143,7 +143,37 @@ test("win32 path parsing handles drive letters, quotes, trailing semicolons, and
   assert.equal(user.complete, true);
   assert.ok(user.dirs.includes("C:\\Users\\user\\AppData\\Roaming\\npm"));
   assert.ok(user.dirs.includes("C:\\Users\\user\\AppData\\Local\\Programs\\opencode"));
+  assert.ok(user.dirs.includes("C:\\Users\\user\\AppData\\Local\\Microsoft\\WinGet\\Links"));
+  assert.ok(user.dirs.includes("C:\\Users\\user\\scoop\\shims"));
   assert.ok(user.dirs.includes("C:\\Users\\user\\.opencode\\bin"));
+
+  const agyUser = _internal.userHarnessDirs(
+    "agy",
+    "C:\\Users\\user",
+    {
+      AppData: "C:\\Users\\user\\AppData\\Roaming",
+      LocalAppData: "C:\\Users\\user\\AppData\\Local",
+      SCOOP: "D:\\scoop",
+      SCOOP_GLOBAL: "D:\\scoop-global",
+      ChocolateyInstall: "C:\\ProgramData\\chocolatey",
+      ProgramData: "C:\\ProgramData",
+    },
+    true,
+    path.win32,
+  );
+  assert.ok(agyUser.dirs.includes("C:\\Users\\user\\AppData\\Local\\agy\\bin"));
+  assert.ok(agyUser.dirs.includes("D:\\scoop\\shims"));
+  assert.ok(agyUser.dirs.includes("D:\\scoop-global\\shims"));
+  assert.ok(agyUser.dirs.includes("C:\\ProgramData\\chocolatey\\bin"));
+  assert.ok(agyUser.dirs.includes("C:\\ProgramData\\scoop\\shims"));
+
+  const macPkgs = _internal.opencodePackageCandidates(
+    "/opt/homebrew/bin",
+    "darwin",
+    "arm64",
+    path.posix,
+  );
+  assert.ok(macPkgs.includes("/opt/homebrew/lib/node_modules/@opencode/cli-darwin-arm64/bin/opencode"));
 
   const pkgs = _internal.opencodePackageCandidates(
     "C:\\Users\\user\\AppData\\Roaming\\npm",

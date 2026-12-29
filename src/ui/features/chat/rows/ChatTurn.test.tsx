@@ -451,7 +451,8 @@ describe("ChatTurn", () => {
     );
 
     expect(screen.getByText("Interrupted prompt text")).toBeTruthy();
-    expect(screen.getByText(/Not delivered · Interrupted before reply/)).toBeTruthy();
+    expect(screen.getByText("Interrupted before reply")).toBeTruthy();
+    expect(screen.queryByText(/Not delivered/)).toBeNull();
 
     const resendBtn = screen.getByRole("button", { name: "Resend" });
     fireEvent.click(resendBtn);

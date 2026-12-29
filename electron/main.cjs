@@ -452,6 +452,10 @@ const discussions = createSharedDiscussions({
     dataHome: resolveLensDataHome(),
     commentFiles,
     get boardManifest() { return require("../plugins/lens.action-board/lens-plugin.json"); },
+    deliveryStatesEnabled: () => {
+      const caps = bridgeLiveHost.getStatus?.()?.capabilities;
+      return Array.isArray(caps) && caps.includes("delivery_states");
+    },
   },
   warn(event) {
     void invokePython("logs.append_nexus_events", { entries: [{ event, summary: event, level: "warn", component: "lens.electron" }] }).catch(() => {});
@@ -1907,6 +1911,7 @@ ipcMain.on("lens:preload-boot", async (event) => {
   if (!isMainFrame) {
     event.returnValue = {
       discussionOperations: null,
+      deliveryStates: false,
       projectOperations: null,
       coreSettingsOperations: null,
       pluginRegistryEnabled: false,
@@ -1926,8 +1931,12 @@ ipcMain.on("lens:preload-boot", async (event) => {
     isWorkbench = false;
   }
   const discussionOperations = isWorkbench ? await discussions.operationsWhenReady() : null;
+  const deliveryStates = isWorkbench && Array.isArray(discussionOperations)
+    ? await discussions.deliveryStatesWhenReady()
+    : false;
   event.returnValue = {
     discussionOperations,
+    deliveryStates,
     projectOperations: isWorkbench ? sharedProjects.currentOperations() : null,
     coreSettingsOperations: isWorkbench ? coreSettings.currentOperations() : null,
     pluginRegistryEnabled: Boolean(coreSwitches.pluginRegistry),

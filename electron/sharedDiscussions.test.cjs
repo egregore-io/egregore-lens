@@ -352,6 +352,12 @@ test("a paired owner uses the same commands and gets pushes until the phone disc
   const caps = await invoke("comments.capabilities");
   assert.ok(caps.operations.includes("listThreads"));
   assert.equal(caps.deliveryStates, false);
+  assert.equal(await discussions.deliveryStatesWhenReady(), false);
+  live.deliveryStates = () => true;
+  const enabledCaps = await invoke("comments.capabilities");
+  assert.equal(enabledCaps.deliveryStates, true);
+  assert.equal(await discussions.deliveryStatesWhenReady(), true);
+  live.deliveryStates = () => false;
   const event = "lens:phone-discussions";
   send({ type: "subscribe", event });
   assert.equal(host.listeners.size, 1);

@@ -309,8 +309,12 @@ function createSharedDiscussions({ invoke, load, parts, warn }) {
     const started = await ready;
     return started && operations(started);
   };
+  const deliveryStatesWhenReady = async () => {
+    const started = await ready;
+    return Boolean(started?.deliveryStates?.());
+  };
 
-  return (discussions = { admit, connect, start, on, operationsWhenReady, phone, heard, reviewContent, reviewOf, host: () => host, stop: () => { stopped = true; host?.stop(); } });
+  return (discussions = { admit, connect, start, on, operationsWhenReady, deliveryStatesWhenReady, phone, heard, reviewContent, reviewOf, host: () => host, stop: () => { stopped = true; host?.stop(); } });
 }
 
 /** A private frame that Python's reply door hands on. Always an answer, never a throw. */

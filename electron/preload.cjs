@@ -61,7 +61,7 @@ contextBridge.exposeInMainWorld("lensElectron", {
   // Only there when the shared discussions are on (electron/sharedDiscussions.cjs).
   discussions: Array.isArray(discussionOperations) ? {
     localAgentRepliesOnly: process.platform === "win32",
-    deliveryStates: false,
+    deliveryStates: Boolean(preloadBoot && preloadBoot.deliveryStates === true),
     operations: discussionOperations,
     call: (operation, args) => ipcRenderer.invoke("lens:discussions", operation, args),
     watch(subject, changed) {

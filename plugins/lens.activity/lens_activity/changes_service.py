@@ -22,6 +22,8 @@ from lens_activity.attribution_read import (
 logger = logging.getLogger(__name__)
 from lens_activity.changes_store import (
     ChangesStore,
+    MergeEligibilityChangedError,
+    _verdict_revision_signature,
     effective_manual_resolution,
     evaluate_gate,
     matches_named_reviewer,
@@ -4225,18 +4227,14 @@ class ChangesService:
         # Capture exact pre-staging readiness and verdict revision signatures so a same-head
         # stop + reapproval during staging is caught before any Git ref moves.
         initial_verdicts = self.store.list_verdicts(project_id)
+        initial_verdict_sigs = {
+            item["changeKey"]: _verdict_revision_signature(initial_verdicts.get(item["changeKey"], ()))
+            for item in selected_items
+        }
         initial_freshness = {
             item["changeKey"]: (
                 int(item.get("readyAt") or item.get("startedAt") or 0),
-                tuple(
-                    (
-                        str(v.id),
-                        int(v.revision),
-                        str(v.verdict),
-                        int(v.updated_ms),
-                    )
-                    for v in initial_verdicts.get(item["changeKey"], ())
-                ),
+                initial_verdict_sigs[item["changeKey"]],
             )
             for item in selected_items
         }
@@ -4361,15 +4359,7 @@ class ChangesService:
                     or fresh_by_key[c.change_key].get("startedAt")
                     or 0
                 )
-                fresh_verdict_sig = tuple(
-                    (
-                        str(v.id),
-                        int(v.revision),
-                        str(v.verdict),
-                        int(v.updated_ms),
-                    )
-                    for v in fresh_verdicts.get(c.change_key, ())
-                )
+                fresh_verdict_sig = _verdict_revision_signature(fresh_verdicts.get(c.change_key, ()))
                 if fresh_ready_at != init_ready_at or fresh_verdict_sig != init_verdict_sig:
                     churned.append(c.change_key)
             if churned:
@@ -4377,24 +4367,29 @@ class ChangesService:
                 pending_holder["reapproved"] = True
                 raise RuntimeError("freshness_changed")
 
-            pending_holder["batch"] = self.store.create_pending_merge_batch(
-                project_id,
-                repo_id=repo.id,
-                target_branch=queue["targetBranch"],
-                before_oid=before_oid,
-                after_oid=after_oid,
-                mode=mode,
-                actor_id=actor_id,
-                actor_name=actor_name,
-                change_keys=ordered_selected_keys,
-                checked_keys=checked_keys,
-                merge_commit_oids=commit_map,
-                proof_message_id=proof_message_id,
-                proof_text=proof_text,
-                proof_sender=proof_sender,
-                proof_recipient=proof_recipient,
-                proof_at=proof_at,
-            )
+            try:
+                pending_holder["batch"] = self.store.create_pending_merge_batch(
+                    project_id,
+                    repo_id=repo.id,
+                    target_branch=queue["targetBranch"],
+                    before_oid=before_oid,
+                    after_oid=after_oid,
+                    mode=mode,
+                    actor_id=actor_id,
+                    actor_name=actor_name,
+                    change_keys=ordered_selected_keys,
+                    checked_keys=checked_keys,
+                    merge_commit_oids=commit_map,
+                    proof_message_id=proof_message_id,
+                    proof_text=proof_text,
+                    proof_sender=proof_sender,
+                    proof_recipient=proof_recipient,
+                    proof_at=proof_at,
+                    expected_verdict_revisions=initial_verdict_sigs,
+                )
+            except MergeEligibilityChangedError as exc:
+                pending_holder["not_ready"] = list(exc.change_keys)
+                raise RuntimeError("eligibility_lost") from exc
 
         exec_res = execute_branch_merges(
             repo.real,

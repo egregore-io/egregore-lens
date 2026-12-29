@@ -11056,14 +11056,20 @@ def test_merge_safety_guards_recovery_proof_verification_and_queue_ordering(
         checklist=_ALL_PASS_CHECKLIST,
     )
 
-    # 8. Strict PM proof verification: negation, unrelated text, missing scope, missing recipient, wrong thread, wrong branch, stale proof, oversize, reuse, and verbatim preservation.
+    # 8. Strict PM proof verification: whole-command affirmative queue consent, exact-case target, negation/condition/single-item/question rejection, missing scope/recipient, wrong thread/branch/project, stale proof, oversize, reuse, and verbatim preservation.
     future_ms = int(time.time() * 1000) + 120_000
-    long_verbatim = "Please approve all ready changes for main now. " + ("detail " * 120)
+    exact_consent = "Please approve all ready changes for main now."
+    long_verbatim = "Please approve all ready changes for main. " + ("detail " * 120)
     assert 600 < len(long_verbatim) <= 1200
     oversize_body = "Please approve all ready changes for main. " + ("x" * 1300)
 
     messages: dict[str, dict[str, Any]] = {
         "m_neg": {"id": "m_neg", "from": "operator-human", "scope": "dm", "projectId": project_id, "thread": f"dm:{pm_agent.agent_id}", "body": "do not merge everything for main", "createdAt": future_ms},
+        "m_will_not": {"id": "m_will_not", "from": "operator-human", "scope": "dm", "projectId": project_id, "thread": f"dm:{pm_agent.agent_id}", "body": "I will not merge all into main", "createdAt": future_ms},
+        "m_single_item": {"id": "m_single_item", "from": "operator-human", "scope": "dm", "projectId": project_id, "thread": f"dm:{pm_agent.agent_id}", "body": "Go ahead and merge PR 12 into main", "createdAt": future_ms},
+        "m_single_branch": {"id": "m_single_branch", "from": "operator-human", "scope": "dm", "projectId": project_id, "thread": f"dm:{pm_agent.agent_id}", "body": "Go ahead and merge feat/alpha into main", "createdAt": future_ms},
+        "m_if_ci": {"id": "m_if_ci", "from": "operator-human", "scope": "dm", "projectId": project_id, "thread": f"dm:{pm_agent.agent_id}", "body": "Merge all into main if CI passes", "createdAt": future_ms},
+        "m_wrong_case": {"id": "m_wrong_case", "from": "operator-human", "scope": "dm", "projectId": project_id, "thread": f"dm:{pm_agent.agent_id}", "body": "Merge all into Main", "createdAt": future_ms},
         "m_question": {"id": "m_question", "from": "operator-human", "scope": "dm", "projectId": project_id, "thread": f"dm:{pm_agent.agent_id}", "body": "Should I merge all for main?", "createdAt": future_ms},
         "m_except": {"id": "m_except", "from": "operator-human", "scope": "dm", "projectId": project_id, "thread": f"dm:{pm_agent.agent_id}", "body": "Merge all except X for main", "createdAt": future_ms},
         "m_no_branch": {"id": "m_no_branch", "from": "operator-human", "scope": "dm", "projectId": project_id, "thread": f"dm:{pm_agent.agent_id}", "body": "approve everything", "createdAt": future_ms},
@@ -11076,7 +11082,7 @@ def test_merge_safety_guards_recovery_proof_verification_and_queue_ordering(
         "m_wrong_branch": {"id": "m_wrong_branch", "from": "operator-human", "scope": "dm", "projectId": project_id, "thread": f"dm:{pm_agent.agent_id}", "body": "approve everything for nightly", "createdAt": future_ms},
         "m_stale": {"id": "m_stale", "from": "operator-human", "scope": "dm", "projectId": project_id, "thread": f"dm:{pm_agent.agent_id}", "body": "approve everything for main", "createdAt": 1_700_000_001_000},
         "m_oversize": {"id": "m_oversize", "from": "operator-human", "scope": "dm", "projectId": project_id, "thread": f"dm:{pm_agent.agent_id}", "body": oversize_body, "createdAt": future_ms},
-        "m_verbatim_ok": {"id": "m_verbatim_ok", "from": "operator-human", "scope": "thread", "thread": "proj-thread-1", "projectId": project_id, "body": long_verbatim, "createdAt": future_ms},
+        "m_verbatim_ok": {"id": "m_verbatim_ok", "from": "operator-human", "scope": "thread", "thread": "proj-thread-1", "projectId": project_id, "body": exact_consent, "createdAt": future_ms},
         "m_reapprove_check": {"id": "m_reapprove_check", "from": "operator-human", "scope": "thread", "thread": "proj-thread-1", "projectId": project_id, "body": "approve all ready changes for main", "createdAt": int(time.time() * 1000) + 50},
     }
 
@@ -11096,17 +11102,22 @@ def test_merge_safety_guards_recovery_proof_verification_and_queue_ordering(
 
     pinned_only_late = [{"changeKey": ck_late, "expectedHeadOid": late_oid}]
     for bad_id, pattern in (
-        ("m_neg", "refusal or hold"),
+        ("m_neg", "refusal, condition, or exclusion"),
+        ("m_will_not", "refusal, condition, or exclusion"),
+        ("m_single_item", "individual item"),
+        ("m_single_branch", "whole-command approve-all"),
+        ("m_if_ci", "refusal, condition, or exclusion"),
+        ("m_wrong_case", "not exact branch 'main'"),
         ("m_question", "question"),
-        ("m_except", "exclusion or condition"),
-        ("m_no_branch", "explicitly name target branch"),
+        ("m_except", "refusal, condition, or exclusion"),
+        ("m_no_branch", "explicitly name exact target branch"),
         ("m_no_proj", "scoped to this project"),
         ("m_wrong_proj", "different project"),
-        ("m_unrel", "explicit approve-all"),
+        ("m_unrel", "whole-command approve-all"),
         ("m_no_scope", "verified 'dm' or 'thread' scope"),
         ("m_no_recip", "missing its verified recipient"),
         ("m_bad_thread", "not linked to this project"),
-        ("m_wrong_branch", "targets 'nightly', not 'main'"),
+        ("m_wrong_branch", "targets 'nightly', not exact branch 'main'"),
         ("m_stale", "predates the readiness"),
         ("m_oversize", "exceeds maximum length"),
     ):
@@ -11123,7 +11134,28 @@ def test_merge_safety_guards_recovery_proof_verification_and_queue_ordering(
             )
     assert git(repo_root, "rev-parse", "refs/heads/main") == base_oid
 
-    # Valid project-scoped thread approval with >600 char verbatim text succeeds (merges ONLY pinned ck_late, not ck_early) and preserves exact text.
+    # Store preserves exact verbatim proof text >600 chars up to MAX_PROOF_TEXT_CHARS without truncation and rejects oversize.
+    long_pending = svc.store.create_pending_merge_batch(
+        project_id,
+        repo_id=repo_id,
+        target_branch="main",
+        before_oid=base_oid,
+        after_oid=base_oid,
+        mode="agent_approve_all",
+        actor_id=pm_agent.agent_id,
+        actor_name=pm_agent.name,
+        change_keys=[ck_late],
+        merge_commit_oids={ck_late: base_oid},
+        proof_message_id="m_store_long_verbatim",
+        proof_text=long_verbatim,
+        proof_sender="operator-human",
+        proof_recipient="proj-thread-1",
+        proof_at=future_ms,
+    )
+    assert long_pending.proof_text == long_verbatim
+    svc.store.abort_pending_merge_batch(project_id, long_pending.id)
+
+    # Valid project-scoped thread whole-command approval succeeds (merges ONLY pinned ck_late, not ck_early) and preserves exact text.
     pm_ok = world.tool(
         "activity__change_approve_all",
         pm_agent,
@@ -11136,7 +11168,7 @@ def test_merge_safety_guards_recovery_proof_verification_and_queue_ordering(
     )
     assert pm_ok["status"] == "merged"
     assert pm_ok["mergedCount"] == 1
-    assert pm_ok["approvals"][0]["proof"]["text"] == long_verbatim
+    assert pm_ok["approvals"][0]["proof"]["text"] == exact_consent
     assert pm_ok["approvals"][0]["proof"]["recipient"] == "proj-thread-1"
 
     # Reusing the same proofMessageId for another merge is rejected.
@@ -11261,6 +11293,70 @@ def test_merge_safety_guards_recovery_proof_verification_and_queue_ordering(
     assert walk_stale["status"] == "not_ready"
     assert ck_early in walk_stale["notReadyChangeKeys"]
     assert git(repo_root, "rev-parse", "refs/heads/main") == base_oid
+
+    # 9b. Stop written DURING the final _ready_changes_for_target scan (AFTER list_verdicts read)
+    #     must be caught atomically inside create_pending_merge_batch's transaction before any Git move!
+    real_ready_scan = svc._ready_changes_for_target
+    in_final_scan = {"active": False, "fired": False}
+
+    def _mark_final_revalidation(*args: Any, **kwargs: Any) -> Any:
+        orig_cb = kwargs.get("before_ref_update")
+
+        def _wrapped_cb(b_oid: str, a_oid: str, cmap: dict[str, str]) -> None:
+            in_final_scan["active"] = True
+            try:
+                if orig_cb is not None:
+                    orig_cb(b_oid, a_oid, cmap)
+            finally:
+                in_final_scan["active"] = False
+
+        kwargs["before_ref_update"] = _wrapped_cb
+        return real_exec(*args, **kwargs)
+
+    def _stop_during_final_ready_scan(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        result = real_ready_scan(*args, **kwargs)
+        if in_final_scan["active"] and not in_final_scan["fired"]:
+            in_final_scan["fired"] = True
+            world.tool(
+                "activity__change_verdict",
+                REVIEWER,
+                projectId=project_id,
+                changeKey=ck_early,
+                verdict="stop",
+                reason="Stopped mid-final-scan",
+            )
+        return result
+
+    with monkeypatch.context() as mp_mid_scan:
+        mp_mid_scan.setattr("lens_activity.changes_service.execute_branch_merges", _mark_final_revalidation)
+        mp_mid_scan.setattr(svc, "_ready_changes_for_target", _stop_during_final_ready_scan)
+        mid_scan_res = world.run(
+            "activity.changes_merge",
+            projectId=project_id,
+            repoId=repo_id,
+            targetBranch="main",
+            expectedTargetOid=base_oid,
+            changeKeys=[ck_early],
+            expectedHeadOids={ck_early: early_oid},
+            checkedKeys=[ck_early],
+            mode="walkthrough",
+        )
+    assert in_final_scan["fired"] is True
+    assert mid_scan_res["status"] == "not_ready"
+    assert ck_early in mid_scan_res["notReadyChangeKeys"]
+    assert git(repo_root, "rev-parse", "refs/heads/main") == base_oid
+    assert svc.store.list_pending_merge_batches(project_id, repo_id=repo_id) == []
+    # Restore passing verdict on ck_early for concurrent CAS test below.
+    world.tool(
+        "activity__change_verdict",
+        REVIEWER,
+        projectId=project_id,
+        changeKey=ck_early,
+        verdict="pass",
+        reason="Restored after mid-scan stop",
+        expectedPlanRevision=plan_revs[ck_early],
+        checklist=_ALL_PASS_CHECKLIST,
+    )
 
     # 10. Concurrent target advance to to_oid right before CAS (both merge and undo):
     #     rollback MUST inspect actual HEAD & index and NEVER stage old files against the new HEAD.

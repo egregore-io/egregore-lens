@@ -1201,6 +1201,25 @@ def evaluate_gate(
     }
 
 
+class MergeEligibilityChangedError(ValueError):
+    """Raised inside the merge-batch write transaction when verdict revisions drifted."""
+
+    def __init__(self, change_keys: Iterable[str], message: str | None = None) -> None:
+        self.change_keys = tuple(change_keys)
+        super().__init__(
+            message
+            or "One or more selected changes changed verdict before the merge batch could be committed."
+        )
+
+
+def _verdict_revision_signature(verdicts: Iterable[ChangeVerdict]) -> tuple[tuple[str, int, str, int], ...]:
+    ordered = sorted(verdicts, key=lambda item: (int(item.updated_ms or 0), str(item.id)))
+    return tuple(
+        (str(v.id), int(v.revision), str(v.verdict), int(v.updated_ms or 0))
+        for v in ordered
+    )
+
+
 class ChangesStore:
     """Host-data-backed persistence for change annotations, verdicts, and project gates."""
 
@@ -2579,6 +2598,7 @@ class ChangesStore:
         proof_sender: str | None = None,
         proof_recipient: str | None = None,
         proof_at: int = 0,
+        expected_verdict_revisions: Mapping[str, tuple[tuple[str, int, str, int], ...]] | None = None,
     ) -> ChangeMergeBatch:
         """Persist durable write-ahead intent BEFORE Git moves any ref or worktree."""
         if mode not in VALID_MERGE_BATCH_MODES:
@@ -2597,6 +2617,20 @@ class ChangesStore:
         commit_map = {str(k): str(v).lower() for k, v in merge_commit_oids.items()}
 
         with self._data.transaction(store=CHANGES_STORE) as tx:
+            if expected_verdict_revisions is not None:
+                verdict_col = tx.collection(ChangeVerdict)
+                tx_verdicts = verdict_col.query(filters=[Filter("project_id", "eq", project_id)])
+                grouped: dict[str, list[ChangeVerdict]] = {}
+                for row in tx_verdicts:
+                    grouped.setdefault(row.change_key, []).append(row)
+                drifted = [
+                    ck
+                    for ck in ordered_keys
+                    if _verdict_revision_signature(grouped.get(ck, ()))
+                    != tuple(expected_verdict_revisions.get(ck, ()))
+                ]
+                if drifted:
+                    raise MergeEligibilityChangedError(drifted)
             batch_col = tx.collection(ChangeMergeBatch)
             if clean_proof_msg:
                 existing = batch_col.query(

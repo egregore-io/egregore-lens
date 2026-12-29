@@ -477,26 +477,26 @@ def _is_project_pm_agent(project_id: str, actor_id: str, actor_name: str) -> boo
     return False
 
 
-_PROOF_NEGATION_RE = re.compile(
-    r"\b(?:do\s+not|don['’]t|dont|never|stop|hold|wait|cancel|abort|refuse|no\s+merge|not\s+yet|not\s+ready)\b",
+_PROOF_FORBIDDEN_WORD_RE = re.compile(
+    r"\b(?:not|no|never|won['’]?t|can['’]?t|couldn['’]?t|shouldn['’]?t|wouldn['’]?t|"
+    r"don['’]?t|doesn['’]?t|didn['’]?t|stop|hold|wait|cancel|abort|refuse|"
+    r"except|excluding|exclude|without|other\s+than|leave\s+out|skip|skipping|omit|omitting|"
+    r"unless|if|when|whether|maybe|might|perhaps|later|after|once|before|but|only|however|just|"
+    r"should|can|could|shall|would|may)\b",
     re.IGNORECASE,
 )
-_PROOF_QUESTION_RE = re.compile(
-    r"\b(?:should\s+(?:i|we|you)|can\s+(?:i|we|you)|could\s+(?:i|we|you)|shall\s+(?:i|we)|"
-    r"would\s+you|do\s+you\s+want|may\s+(?:i|we)|is\s+it\s+ok(?:ay)?|are\s+we\s+ready)\b",
+_PROOF_SINGLE_ITEM_RE = re.compile(
+    r"(?:\bT-\d+\b|#\d+\b|\bPR\s*\d+\b)",
     re.IGNORECASE,
 )
-_PROOF_EXCLUSION_OR_CONDITION_RE = re.compile(
-    r"\b(?:except|excluding|exclude|without|other\s+than|leave\s+out|skip|skipping|omit|omitting|"
-    r"but\s+not|not\s+including|only\s+if|unless|whether|maybe|might|perhaps|not\s+sure|"
-    r"later|after\s+you|once\s+you|before\s+you|if\s+(?:you|it|the|that|all))\b",
-    re.IGNORECASE,
-)
-_PROOF_APPROVAL_RE = re.compile(
-    r"\b(?:approve\s+(?:all|everything|them|the\s+(?:queue|changes|merges|ready\s+changes))"
-    r"|merge\s+(?:all|everything|them|the\s+(?:queue|changes|ready\s+changes))"
-    r"|go\s+ahead\s+(?:and\s+)?(?:approve|merge)"
-    r"|ship\s+(?:all|everything))\b",
+_WHOLE_QUEUE_CONSENT_RE = re.compile(
+    r"^(?:(?:please|ok(?:ay)?|yes|sure)[\s,]+)*"
+    r"(?:go\s+ahead\s+(?:and\s+)?)?"
+    r"(?:approve|merge|ship)\s+"
+    r"(?:all(?:\s+ready)?(?:\s+changes)?|everything|the\s+(?:ready\s+)?(?:queue|changes|merges))"
+    r"(?:\s+(?:into|for|onto|to|on|in)\s+(?:project\s+)?[A-Za-z0-9._/@:-]{1,128})*"
+    r"(?:\s+(?:now|today|tonight|please))*"
+    r"[.!]*$",
     re.IGNORECASE,
 )
 _PROOF_BRANCH_HINT_RE = re.compile(
@@ -511,13 +511,13 @@ _PROOF_NON_BRANCH_WORDS = frozenset({
 
 
 def _project_scope_tokens(project_id: str) -> set[str]:
-    """Return case-folded identifiers (project_id and display name) that name ``project_id``."""
+    """Return identifiers (project_id and display name) that name ``project_id``."""
     from lens.stores.scaffold_cache import _connect_ui_cache_db
 
     tokens: set[str] = set()
     clean_pid = (project_id or "").strip()
     if clean_pid:
-        tokens.add(clean_pid.lower())
+        tokens.add(clean_pid)
     if not clean_pid:
         return tokens
     try:
@@ -527,7 +527,7 @@ def _project_scope_tokens(project_id: str) -> set[str]:
                 (clean_pid,),
             ).fetchone()
             if row and row[0]:
-                name = str(row[0]).strip().lower()
+                name = str(row[0]).strip()
                 if name:
                     tokens.add(name)
     except Exception:
@@ -535,13 +535,14 @@ def _project_scope_tokens(project_id: str) -> set[str]:
     return tokens
 
 
-def _body_mentions_token(body: str, token: str) -> bool:
+def _body_mentions_token(body: str, token: str, *, case_sensitive: bool = False) -> bool:
     clean = (token or "").strip()
     if not clean:
         return False
+    flags = 0 if case_sensitive else re.IGNORECASE
     pattern = re.compile(
         rf"(?<![A-Za-z0-9._/-]){re.escape(clean)}(?![A-Za-z0-9._/-])",
-        re.IGNORECASE,
+        flags,
     )
     return bool(pattern.search(body))
 
@@ -616,37 +617,41 @@ async def _verify_operator_approval_proof(
             f"Approval proof message exceeds maximum length ({MAX_PROOF_TEXT_CHARS} characters)"
         )
 
-    # Require unambiguous affirmative consent: reject questions, negations, exclusions, or conditions.
-    if "?" in raw_body or _PROOF_QUESTION_RE.search(raw_body):
+    # Require an unambiguous whole-command affirmative queue consent — reject questions,
+    # negations, conditions, exclusions, single-item instructions, or trailing caveats.
+    normalized_body = " ".join(raw_body.split())
+    if "?" in normalized_body:
         raise ToolInvalidInputError(
             "Approval proof message is a question, not unambiguous merge consent"
         )
-    if _PROOF_NEGATION_RE.search(raw_body):
-        raise ToolInvalidInputError("Approval proof message contains a refusal or hold instruction")
-    if _PROOF_EXCLUSION_OR_CONDITION_RE.search(raw_body):
+    if _PROOF_FORBIDDEN_WORD_RE.search(normalized_body):
         raise ToolInvalidInputError(
-            "Approval proof message contains an exclusion or condition; approve-all requires unconditional consent"
+            "Approval proof message contains a refusal, condition, or exclusion; approve-all requires unconditional queue consent"
         )
-    if not _PROOF_APPROVAL_RE.search(raw_body):
+    if _PROOF_SINGLE_ITEM_RE.search(normalized_body):
         raise ToolInvalidInputError(
-            "Approval proof message does not contain an explicit approve-all or merge-all instruction"
+            "Approval proof message refers to an individual item, not an unambiguous approve-all queue command"
+        )
+    if not _WHOLE_QUEUE_CONSENT_RE.fullmatch(normalized_body):
+        raise ToolInvalidInputError(
+            "Approval proof message must be an unambiguous whole-command approve-all or merge-all instruction"
         )
 
-    # Require explicit target-branch scoping and reject any conflicting branch target.
+    # Require exact-case target-branch scoping and reject any conflicting branch target.
     clean_target = (target_branch or "").strip()
-    clean_target_l = clean_target.lower()
     project_tokens = _project_scope_tokens(project_id)
-    for match in _PROOF_BRANCH_HINT_RE.finditer(raw_body):
-        hint = match.group(1).strip().rstrip(".,;:!?").lower()
-        if hint in _PROOF_NON_BRANCH_WORDS or hint in project_tokens:
+    project_tokens_lower = {tok.lower() for tok in project_tokens}
+    for match in _PROOF_BRANCH_HINT_RE.finditer(normalized_body):
+        hint = match.group(1).strip().rstrip(".,;:!?")
+        if hint.lower() in _PROOF_NON_BRANCH_WORDS or hint.lower() in project_tokens_lower:
             continue
-        if clean_target_l and hint != clean_target_l:
+        if clean_target and hint != clean_target:
             raise ToolInvalidInputError(
-                f"Approval proof message targets '{hint}', not '{target_branch}'"
+                f"Approval proof message targets '{hint}', not exact branch '{target_branch}'"
             )
-    if not clean_target or not _body_mentions_token(raw_body, clean_target):
+    if not clean_target or not _body_mentions_token(normalized_body, clean_target, case_sensitive=True):
         raise ToolInvalidInputError(
-            f"Approval proof message must explicitly name target branch '{target_branch}'"
+            f"Approval proof message must explicitly name exact target branch '{target_branch}'"
         )
 
     sender = str(raw_msg.get("from") or "").strip()

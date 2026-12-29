@@ -429,6 +429,7 @@ class UnixSocketBoardClient:
         "projects.ref_lookup",
         "projects.action_items_list",
         "projects.action_items_archived_list",
+        "projects.search_content",
         "projects.action_items_search",
         "projects.action_items_search_rebuild",
         "projects.action_item_create",
@@ -689,6 +690,24 @@ async def _execute_thread_command(args: argparse.Namespace, client: Any, stdin: 
 
 async def execute(args, client, stdin) -> None:
     verb = getattr(args, "verb", None)
+    if args.plugin == "search":
+        if args.caller.kind == "script":
+            raise CliError("Search requires a verified agent or operator. Run nexus --json whoami.")
+        if not 1 <= args.limit <= 50 or not 1 <= len(args.query.strip()) <= 200:
+            raise CliError("Use 1–200 search characters and --limit 1–50. Try lens-cmd search --help.")
+        result = await client.invoke("projects.search_content", {
+            "query": args.query.strip(), "limit": args.limit, "expectedActor": args.caller.id,
+        })
+        if args.json:
+            print(json.dumps(result, ensure_ascii=False))
+        else:
+            for hit in result["matches"]:
+                print(f'{hit["kind"]}  {hit["title"]}  {hit["link"]}')
+                if hit["snippet"]:
+                    print(f'  {hit["snippet"]}')
+            if not result["matches"]:
+                print("No matching project content.")
+        return
     if args.plugin == "task-board":
         from lens import cli_task_board
         return await cli_task_board.execute(args, client)
@@ -1445,6 +1464,10 @@ def parser() -> argparse.ArgumentParser:
     root = CommandParser(prog="lens-cmd", description=__doc__)
     root.add_argument("--home", type=Path, help="Lens data home (must match the running Lens)")
     plugins = root.add_subparsers(dest="plugin", required=True)
+    content = plugins.add_parser("search", help="Find readable tickets, pages, decisions, comments, mockups and changes")
+    content.add_argument("query", type=nonempty)
+    content.add_argument("--limit", type=int, default=20)
+    content.add_argument("--json", action="store_true")
     from lens import cli_task_board
     cli_task_board.add_parser(plugins)
     from lens import cli_activity
@@ -1868,7 +1891,7 @@ def main(argv: list[str] | None = None) -> int:
         args.caller = resolve_caller()
         home = _command_home(args.home)
 
-        if args.plugin in ("inbox", "msg", "attention", "task-board", "activity"):
+        if args.plugin in ("search", "inbox", "msg", "attention", "task-board", "activity"):
             # Pure-stdlib path over the running Lens's 0600 Unix socket: works on Python 3.10+
             # with zero third-party deps (no aiohttp, no pydantic, no CDP port needed).
             board_client = UnixSocketBoardClient(home)

@@ -413,3 +413,67 @@ async def test_release_launchers_use_selected_profile_and_warn_on_override(
     error = await run("list", refused=True)
     assert error.startswith("lens-cmd:")
     assert str(other) in error and str(home) in error
+
+
+@pytest.mark.asyncio
+async def test_search_only_returns_projects_proven_for_the_socket_peer(run, monkeypatch):
+    from lens.domains.projects import ticket_caller
+
+    ref = await _create(run, "Coral exporter")
+    await run("assign", ref, "a_s_sender")
+    ticket = await _read(run, ref)
+    project = ticket["egregoreProjectId"]
+    home = _helpers._project_internal_workspace_dir(project)
+    for folder in ("docs", "mockups"):
+        (home / folder).mkdir(parents=True, exist_ok=True)
+    (home / "docs/reef.md").write_text("# Reef\nCoral notes")
+    (home / "mockups/design.html").write_text("<main>Coral design</main>")
+    (home / "unshared.md").write_text("Coral unshared")
+    (home / "docs/linked.md").symlink_to(home / "unshared.md")
+    await dispatch("projects.action_decision_create", {
+        "project_id": project, "title": "Coral decision",
+    }, None)
+    with scaffold_cache._connect_ui_cache_db() as conn:
+        conn.execute("""INSERT INTO comment_threads
+            (id, ref_number, subject_kind, subject_version, subject_key, subject_json, project_id, state, created_at)
+            VALUES ('thread', 1, 'task', 1, ?, '{}', ?, 'open', 1)""", (ticket["id"], project))
+        conn.execute("""INSERT INTO comment_entries
+            (id, thread_id, number, kind, author_type, author_id, author_label, source, body, created_at)
+            VALUES ('entry', 'thread', 1, 'note', 'user', 'operator', 'User', 'local_user', 'Coral comment', 1)""")
+        conn.commit()
+    from lens.domains.projects.crud import add_project_runtime_link_impl
+    from lens.schemas import AddProjectRuntimeLinkArgs
+
+    hidden = await run("create", "--title", "Coral unshared", "--project", "Tools",
+                       "--type", "feature", stdin="Coral private notes")
+    other = (await _read(run, re.search(r"T-\d+", hidden).group()))["egregoreProjectId"]
+    remote = "http://127.0.0.1:4100"
+    await add_project_runtime_link_impl(AddProjectRuntimeLinkArgs(
+        project_id=other, source=remote, kind="nexus-agent", target_id="a_s_sender",
+    ), None)
+
+    async def roster(method, body, handle):
+        if method == "nexus.status":
+            return {"connected": True, "gatewayUrl": remote}
+        if method == "nexus.members":
+            return {"members": [{"agentId": "a_s_sender", "name": "Sender"}]}
+        return await dispatch(method, body, handle)
+
+    monkeypatch.setattr("lens.runtime.command.dispatch", roster)
+    from lens.domains.projects import search
+    original = search.search_for_peer
+
+    async def with_handle(pid, args, app_handle):
+        return await original(pid, args, object())
+
+    monkeypatch.setattr(search, "search_for_peer", with_handle)
+    monkeypatch.setattr(ticket_caller, "identify", lambda pid, service: ("a_s_sender", "agent"))
+    result = json.loads(await run("search", "coral", "--json", ticket=False))
+    links = {hit["kind"]: hit["link"] for hit in result["matches"]}
+    assert set(links) == {"ticket", "page", "decision", "mockup", "comment"}
+    assert links["ticket"].endswith("/" + ref)
+    assert links["page"] == f"lens://project/{project}/docs/reef"
+    assert all(hit["projectId"] == project for hit in result["matches"])
+    assert "unshared" not in json.dumps(result).lower()
+    monkeypatch.setattr(ticket_caller, "identify", lambda pid, service: ("a_s_other", "agent"))
+    await run("search", "coral", "--json", ticket=False, refused=True)

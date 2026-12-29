@@ -51,6 +51,7 @@ class TicketChangesBody(_Body):
 
 
 class ChangesListBody(_Body):
+    readOnly: bool = False
     projectId: str = Field(min_length=1, max_length=128)
     repoId: str | None = Field(default=None, max_length=128)
     limit: int = Field(default=30, ge=1, le=100)
@@ -631,9 +632,10 @@ def register(host: Any) -> None:
 
         _capture_watch_runtime(app_handle)
         live_agents = await _live_nexus_agents(app_handle)
-        await reconcile_merged_ticket_closing(
-            changes_service, app_handle, body.projectId, live_agents=live_agents
-        )
+        if not body.readOnly:
+            await reconcile_merged_ticket_closing(
+                changes_service, app_handle, body.projectId, live_agents=live_agents
+            )
         return await run_blocking(
             lambda: changes_service.list_changes(
                 body.projectId,
@@ -644,7 +646,8 @@ def register(host: Any) -> None:
                 include_unmerged=body.includeUnmerged,
                 include_older_branches=body.includeOlderBranches,
                 older_branches_cursor=body.olderBranchesCursor,
-                watch=body.watch,
+                watch=body.watch and not body.readOnly,
+                read_only=body.readOnly,
                 live_agents=live_agents,
             )
         )

@@ -885,6 +885,11 @@ class ChangesStore:
     def now_ms(self) -> int:
         return int(self._clock() * 1000)
 
+    def read_config(self, project_id: str) -> ProjectConfig:
+        """Use transient defaults until Activity itself is opened."""
+        key = _record_key("config", project_id)
+        return self._data.collection(ProjectConfig).get(key) or ProjectConfig(id=key, project_id=project_id)
+
     def ensure_config(self, project_id: str, *, enabled_at: int | None = None) -> ProjectConfig:
         """Return project config, noting enabledAt and mergeCloseSince once per project."""
         rec_id = _record_key("config", project_id)

@@ -153,9 +153,14 @@ def test_explicit_bridge_authority_selector_reads_roster_even_when_mode_flag_off
                 ]
             },
         ) as mock_roster:
-            members = await backend.members(
-                NexusMembersArgs(expectedGatewayUrl="bridge://local"), None  # type: ignore[arg-type]
-            )
+            with patch("lens_nexus_plugin.backend._gateway_discovery",
+                       return_value={"url": "http://127.0.0.1:4200", "pid": 123}), patch(
+                "lens_nexus_plugin.backend._pid_alive", return_value=True
+            ):
+                members = await backend.members(
+                    NexusMembersArgs(expectedGatewayUrl="bridge://local"), None  # type: ignore[arg-type]
+                )
+            assert members.local_gateway_origin == "http://127.0.0.1:4200"
             assert [m.agent_id for m in members.members] == ["agt_scout"]
             mock_roster.assert_awaited_once()
 

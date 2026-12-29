@@ -1194,3 +1194,60 @@ def test_project_theme_save_cannot_overwrite_concurrent_cover_change(tmp_path, m
         save(initial, appearance={"layout": "library"})
     saved = save(other_window, appearance={"layout": "library"})
     assert saved.metadata["cover"] == "Forest"
+
+
+def test_search_access_tracks_team_ticket_owner_and_current_reviewer(tmp_path, monkeypatch):
+    _wire_db(tmp_path, monkeypatch)
+    from lens.domains.board import store
+    from lens.domains.projects.crud import add_project_runtime_link_impl, create_project_impl
+    from lens.domains.projects.search_access import readable_project_ids
+    from lens.schemas import AddProjectRuntimeLinkArgs, CreateProjectArgs
+
+    handle = _FakeHandle()
+    team, work, other = [
+        _run(create_project_impl(CreateProjectArgs(name=title), handle)).id
+        for title in ("Team", "Work", "Other")
+    ]
+    gateway = "bridge://local"
+    member = "agt_member"
+    reviewer = "agt_reviewer"
+    for project_id, source in ((team, gateway), (other, "http://127.0.0.1:4100")):
+        _run(add_project_runtime_link_impl(AddProjectRuntimeLinkArgs(
+            project_id=project_id, source=source, kind="nexus-agent", target_id=member,
+        ), handle))
+    ticket = store.create_item(title="Update project guide", project_id=work, owner=member)
+    store.start_review_round(item_id=ticket["id"], reviewer_id=reviewer)
+    store.create_item(title="General reminder", project_id=other, owner=member,
+                      metadata={"workShape": "general"})
+
+    origin = "http://127.0.0.1:4200"
+    _run(add_project_runtime_link_impl(AddProjectRuntimeLinkArgs(
+        project_id=other, source=origin, kind="nexus-agent", target_id=member,
+    ), handle))
+    roster = {"members": [{"agentId": member}], "localGatewayOrigin": origin}
+
+    async def members(method, args, app):
+        if method != "nexus.members" or args != {"expectedGatewayUrl": "bridge://local"}:
+            raise ValueError("wrong source")
+        if not roster:
+            raise RuntimeError("offline")
+        return roster
+
+    monkeypatch.setattr("lens.runtime.command.dispatch", members)
+
+    def visible(kind, actor):
+        return _run(readable_project_ids(kind, actor, handle))
+
+    assert visible("user", "operator") == {team, work, other}
+    assert visible("agent", member) == {team, work, other}
+    roster["members"][0]["remote"] = True
+    assert visible("agent", member) == {work}
+    roster.clear()
+    assert visible("agent", member) == {work}
+    assert visible("agent", reviewer) == {work}
+    for kind in ("script", "foreign", "unknown"):
+        assert not visible(kind, member)
+
+    store.start_review_round(item_id=ticket["id"], reviewer_id="agt_peer")
+    assert not visible("agent", reviewer)
+    assert visible("agent", "agt_peer") == {work}

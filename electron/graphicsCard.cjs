@@ -322,8 +322,125 @@ function readNvidiaProcModel(pciBusId, fsMod = fs) {
   return "";
 }
 
+const DEFAULT_LINUX_VULKAN_ICD_DIRS = ["/etc/vulkan/icd.d", "/usr/share/vulkan/icd.d"];
+const LINUX_VULKAN_ENABLE_FEATURES = ["Vulkan", "DefaultANGLEVulkan", "VulkanFromANGLE"];
+
+function isSafeGpuLauncherPath(filePath) {
+  return (
+    typeof filePath === "string" &&
+    filePath.length > 0 &&
+    filePath.startsWith("/") &&
+    !/[\s"'\0\r\n]/.test(filePath)
+  );
+}
+
+function findLinuxVulkanIcdPath(
+  vendor,
+  { icdDirs = DEFAULT_LINUX_VULKAN_ICD_DIRS, fsMod = fs } = {},
+) {
+  const safeVendor = String(vendor || "").trim().toLowerCase();
+  let preferredNames = [];
+  let fallbackPattern = null;
+  if (safeVendor === VENDOR_NVIDIA) {
+    preferredNames = ["nvidia_icd.json", "nvidia_icd.x86_64.json", "nvidia_icd.aarch64.json"];
+    fallbackPattern = /^nvidia_icd(?:\.[A-Za-z0-9_-]+)?\.json$/;
+  } else if (safeVendor === VENDOR_AMD) {
+    preferredNames = ["radeon_icd.json", "radeon_icd.x86_64.json", "radeon_icd.aarch64.json"];
+    fallbackPattern = /^radeon_icd(?:\.[A-Za-z0-9_-]+)?\.json$/;
+  } else if (safeVendor === VENDOR_INTEL) {
+    preferredNames = [
+      "intel_icd.json",
+      "intel_icd.x86_64.json",
+      "intel_hasvk_icd.json",
+      "intel_hasvk_icd.x86_64.json",
+    ];
+    fallbackPattern = /^intel(?:_hasvk)?_icd(?:\.[A-Za-z0-9_-]+)?\.json$/;
+  } else {
+    return null;
+  }
+
+  const dirs = Array.isArray(icdDirs) ? icdDirs : DEFAULT_LINUX_VULKAN_ICD_DIRS;
+  const isRegularFile = (candidatePath) => {
+    if (!isSafeGpuLauncherPath(candidatePath)) return false;
+    try {
+      return Boolean(fsMod?.statSync?.(candidatePath)?.isFile?.());
+    } catch {
+      return false;
+    }
+  };
+
+  for (const dir of dirs) {
+    if (typeof dir !== "string" || !dir.trim()) continue;
+    for (const fileName of preferredNames) {
+      const candidate = path.join(dir, fileName);
+      if (isRegularFile(candidate)) return candidate;
+    }
+    let entries = [];
+    try {
+      entries = fsMod.readdirSync(dir);
+    } catch {
+      continue;
+    }
+    const matched = entries
+      .filter(
+        (name) =>
+          typeof name === "string" &&
+          fallbackPattern.test(name) &&
+          !/(?:i686|i386|32)\.json$/i.test(name),
+      )
+      .sort();
+    for (const fileName of matched) {
+      const candidate = path.join(dir, fileName);
+      if (isRegularFile(candidate)) return candidate;
+    }
+  }
+  return null;
+}
+
+function mergeChromiumFeatures(existing, additions) {
+  const out = [];
+  const seen = new Set();
+  for (const raw of String(existing || "").split(",")) {
+    const trimmed = raw.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+  }
+  for (const add of Array.isArray(additions) ? additions : []) {
+    const trimmed = String(add || "").trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+  }
+  return out.join(",");
+}
+
+function applyChromiumSwitches(directives, { getSwitchValue = null, appendSwitch = null } = {}) {
+  if (!directives || typeof appendSwitch !== "function") return;
+  for (const sw of Array.isArray(directives.chromiumSwitches) ? directives.chromiumSwitches : []) {
+    if (typeof sw === "string" && sw) {
+      appendSwitch(sw);
+    } else if (sw && typeof sw === "object" && typeof sw.name === "string" && sw.name) {
+      if (sw.value === undefined) {
+        appendSwitch(sw.name);
+      } else {
+        appendSwitch(sw.name, String(sw.value));
+      }
+    }
+  }
+  const features = Array.isArray(directives.chromiumFeatures) ? directives.chromiumFeatures : [];
+  if (features.length > 0) {
+    const existing = typeof getSwitchValue === "function" ? getSwitchValue("enable-features") || "" : "";
+    const merged = mergeChromiumFeatures(existing, features);
+    if (merged) {
+      appendSwitch("enable-features", merged);
+    }
+  }
+}
+
 function detectLinuxGraphicsCards({
   drmRoot = "/sys/class/drm",
+  icdDirs = DEFAULT_LINUX_VULKAN_ICD_DIRS,
   fsMod = fs,
   execFileSyncFn = defaultExecFileSync,
 } = {}) {
@@ -427,6 +544,7 @@ function detectLinuxGraphicsCards({
       integrated,
       vramBytes,
       name,
+      vulkanIcdPath: findLinuxVulkanIcdPath(vendor, { icdDirs, fsMod }),
     };
     card.shortName = formatCardShortName(card);
     card.label = formatCardChoiceLabel(card);
@@ -538,11 +656,12 @@ function detectWindowsGraphicsCards({ execFileSyncFn = defaultExecFileSync } = {
 function detectGraphicsCards({
   platform = process.platform,
   drmRoot = "/sys/class/drm",
+  icdDirs = DEFAULT_LINUX_VULKAN_ICD_DIRS,
   fsMod = fs,
   execFileSyncFn = defaultExecFileSync,
 } = {}) {
   if (platform === "darwin") return [];
-  if (platform === "linux") return detectLinuxGraphicsCards({ drmRoot, fsMod, execFileSyncFn });
+  if (platform === "linux") return detectLinuxGraphicsCards({ drmRoot, icdDirs, fsMod, execFileSyncFn });
   if (platform === "win32") return detectWindowsGraphicsCards({ execFileSyncFn });
   return [];
 }
@@ -565,24 +684,44 @@ function isHardwareCompositingEnabled(gpuFeatureStatus) {
   return comp === "enabled" || comp === "enabled_on" || comp === "enabled_force";
 }
 
-function computeLaunchDirectives(card, { platform = process.platform } = {}) {
+function computeLaunchDirectives(
+  card,
+  {
+    platform = process.platform,
+    icdDirs = DEFAULT_LINUX_VULKAN_ICD_DIRS,
+    fsMod = fs,
+  } = {},
+) {
   const envSet = {};
   const envDelete = [];
   const chromiumSwitches = [];
-  if (!card) return { envSet, envDelete, chromiumSwitches };
+  const chromiumFeatures = [];
+  if (!card) return { envSet, envDelete, chromiumSwitches, chromiumFeatures };
 
   if (platform === "linux") {
-    if (card.vendor === VENDOR_NVIDIA) {
-      envSet.__NV_PRIME_RENDER_OFFLOAD = "1";
-      envSet.__GLX_VENDOR_LIBRARY_NAME = "nvidia";
-      envSet.__VK_LAYER_NV_optimus = "NVIDIA_only";
-      envDelete.push("DRI_PRIME");
-    } else {
-      envDelete.push("__NV_PRIME_RENDER_OFFLOAD", "__GLX_VENDOR_LIBRARY_NAME", "__VK_LAYER_NV_optimus");
-      if (card.pciBusId) {
-        envSet.DRI_PRIME = `pci-${card.pciBusId.replace(/[:.]/g, "_")}`;
-      }
+    // On Linux, the display card (boot_vga = 1) is what Chromium uses by itself, so choosing it
+    // needs no switches. Switching to the discrete GPU uses ANGLE on Vulkan (Chromium's Vulkan
+    // backend selects the discrete GPU); the Vulkan ICD file check verifies Vulkan is installed
+    // for that card before offering it. Main's process.env stays untouched.
+    if (card.bootVga === true) {
+      return { envSet, envDelete, chromiumSwitches, chromiumFeatures, linuxSystemDefault: true };
     }
+    if (card.integrated) {
+      return { envSet, envDelete, chromiumSwitches, chromiumFeatures };
+    }
+    const icdPath =
+      card.vulkanIcdPath !== undefined
+        ? card.vulkanIcdPath
+        : findLinuxVulkanIcdPath(card.vendor, { icdDirs, fsMod });
+    if (!icdPath) {
+      return { envSet, envDelete, chromiumSwitches, chromiumFeatures };
+    }
+    chromiumSwitches.push(
+      { name: "use-gl", value: "angle" },
+      { name: "use-angle", value: "vulkan" },
+      { name: "ignore-gpu-blocklist" },
+    );
+    chromiumFeatures.push(...LINUX_VULKAN_ENABLE_FEATURES);
   } else if (platform === "win32") {
     if (card.integrated) {
       chromiumSwitches.push("force_low_power_gpu");
@@ -590,33 +729,87 @@ function computeLaunchDirectives(card, { platform = process.platform } = {}) {
       chromiumSwitches.push("force_high_performance_gpu");
     }
   }
-  return { envSet, envDelete, chromiumSwitches };
+  return { envSet, envDelete, chromiumSwitches, chromiumFeatures };
+}
+
+function normalizeSwitchSignatureEntry(sw) {
+  if (typeof sw === "string") return sw;
+  if (sw && typeof sw === "object" && typeof sw.name === "string") {
+    return sw.value === undefined ? sw.name : `${sw.name}=${sw.value}`;
+  }
+  return "";
 }
 
 function directiveSignature(directives) {
   if (!directives || typeof directives !== "object") return "";
+  if (directives.linuxSystemDefault === true) {
+    return JSON.stringify({ linuxSystemDefault: true });
+  }
   const envSetEntries = Object.entries(directives.envSet || {}).sort(([a], [b]) => a.localeCompare(b));
-  const switches = [...(directives.chromiumSwitches || [])].sort();
-  if (envSetEntries.length === 0 && switches.length === 0) return "";
+  const switches = (directives.chromiumSwitches || [])
+    .map(normalizeSwitchSignatureEntry)
+    .filter(Boolean)
+    .sort();
+  const features = [...(directives.chromiumFeatures || [])].sort();
+  if (envSetEntries.length === 0 && switches.length === 0 && features.length === 0) return "";
   const envDelete = [...(directives.envDelete || [])].sort();
-  return JSON.stringify({ envSet: envSetEntries, envDelete, chromiumSwitches: switches });
+  return JSON.stringify({
+    envSet: envSetEntries,
+    envDelete,
+    chromiumSwitches: switches,
+    chromiumFeatures: features,
+  });
 }
 
 /**
- * Collapse detected hardware adapters into selectable choices with strictly distinct launch
- * directives. Two cards that would emit identical directives (for example, two discrete GPUs
- * on Windows that both map to `force_high_performance_gpu`, or two NVIDIA GPUs on Linux that
- * both map to generic PRIME render offload) are represented by a single class choice rather
- * than presenting indistinguishable entries.
+ * Resolve detected hardware adapters into selectable choices that Lens can genuinely steer:
+ * - On Linux, ANGLE-on-Vulkan always picks the discrete GPU while the display card (boot_vga=1)
+ *   runs with no switches. Therefore only offer a choice when the displays are on the integrated
+ *   card (boot_vga=1, integrated=true) AND there is exactly one discrete card with an installed
+ *   Vulkan driver file. When displays are already on a discrete card or multiple discrete cards
+ *   are present (so we cannot steer between them), offer nothing.
+ * - On Windows, collapse same-class GPUs that emit identical Chromium switches into one class choice.
  */
-function buildSelectableChoices(cards, { platform = process.platform } = {}) {
+function buildSelectableChoices(
+  cards,
+  {
+    platform = process.platform,
+    icdDirs = DEFAULT_LINUX_VULKAN_ICD_DIRS,
+    fsMod = fs,
+  } = {},
+) {
   if (platform === "darwin" || !Array.isArray(cards) || cards.length === 0) {
     return [];
   }
+
+  if (platform === "linux") {
+    const validCards = cards.filter((c) => c && typeof c === "object" && c.id);
+    const discreteCards = validCards.filter((c) => !c.integrated);
+    const bootCards = validCards.filter((c) => c.bootVga === true);
+    // If displays already hang on a discrete card, or there isn't exactly one discrete card beside
+    // the integrated display card, we cannot steer reliably -> offer nothing.
+    if (bootCards.length !== 1 || !bootCards[0].integrated) {
+      return [];
+    }
+    if (discreteCards.length !== 1) {
+      return [];
+    }
+    const discreteCard = discreteCards[0];
+    const displayCard = bootCards[0];
+    const discreteDir = computeLaunchDirectives(discreteCard, { platform, icdDirs, fsMod });
+    if (!directiveSignature(discreteDir)) {
+      return [];
+    }
+    return [
+      { ...discreteCard, matchedCardIds: [discreteCard.id] },
+      { ...displayCard, matchedCardIds: [displayCard.id] },
+    ];
+  }
+
   const bySignature = new Map();
   for (const card of cards) {
     if (!card || typeof card !== "object" || !card.id) continue;
-    const directives = computeLaunchDirectives(card, { platform });
+    const directives = computeLaunchDirectives(card, { platform, icdDirs, fsMod });
     const sig = directiveSignature(directives);
     if (!sig) continue;
     if (!bySignature.has(sig)) bySignature.set(sig, []);
@@ -646,23 +839,6 @@ function buildSelectableChoices(cards, { platform = process.platform } = {}) {
         nvidiaIndex: null,
         bootVga: integrated,
         integrated,
-        vramBytes: null,
-        name: label,
-        shortName: label,
-        label,
-        matchedCardIds: group.map((c) => c.id),
-      });
-    } else if (platform === "linux" && group.every((c) => c.vendor === VENDOR_NVIDIA)) {
-      const label = "NVIDIA graphics";
-      choices.push({
-        id: "linux:class:nvidia",
-        vendor: VENDOR_NVIDIA,
-        device: "",
-        pciBusId: "",
-        renderNode: null,
-        nvidiaIndex: null,
-        bootVga: false,
-        integrated: false,
         vramBytes: null,
         name: label,
         shortName: label,
@@ -699,12 +875,21 @@ function prepareStartupGraphicsSelection({
   cards,
   platform = process.platform,
   env = process.env,
+  getSwitchValue = null,
   appendSwitch = null,
+  icdDirs = DEFAULT_LINUX_VULKAN_ICD_DIRS,
+  fsMod = fs,
   now = Date.now,
 } = {}) {
   const state = stateStore ? stateStore.load() : defaultGraphicsState();
   const detectedCards = Array.isArray(cards) ? cards : [];
-  const selectableChoices = buildSelectableChoices(detectedCards, { platform });
+  const selectableChoices = buildSelectableChoices(detectedCards, { platform, icdDirs, fsMod });
+  const emptyDirectives = () => ({
+    envSet: {},
+    envDelete: [],
+    chromiumSwitches: [],
+    chromiumFeatures: [],
+  });
 
   if (platform === "darwin") {
     clearAppliedGraphicsEnv(env);
@@ -713,7 +898,7 @@ function prepareStartupGraphicsSelection({
       cards: [],
       detectedCards: [],
       appliedCard: null,
-      directives: { envSet: {}, envDelete: [], chromiumSwitches: [] },
+      directives: emptyDirectives(),
       revertedOnStartup: false,
       state,
     };
@@ -745,7 +930,7 @@ function prepareStartupGraphicsSelection({
       cards: selectableChoices,
       detectedCards,
       appliedCard: null,
-      directives: { envSet: {}, envDelete: [], chromiumSwitches: [] },
+      directives: emptyDirectives(),
       revertedOnStartup: true,
       state: nextState,
     };
@@ -766,7 +951,7 @@ function prepareStartupGraphicsSelection({
       cards: selectableChoices,
       detectedCards,
       appliedCard: null,
-      directives: { envSet: {}, envDelete: [], chromiumSwitches: [] },
+      directives: emptyDirectives(),
       revertedOnStartup: false,
       state: nextState,
     };
@@ -797,7 +982,7 @@ function prepareStartupGraphicsSelection({
       cards: selectableChoices,
       detectedCards,
       appliedCard: null,
-      directives: { envSet: {}, envDelete: [], chromiumSwitches: [] },
+      directives: emptyDirectives(),
       revertedOnStartup: true,
       state: nextState,
     };
@@ -822,16 +1007,16 @@ function prepareStartupGraphicsSelection({
       cards: selectableChoices,
       detectedCards,
       appliedCard: null,
-      directives: { envSet: {}, envDelete: [], chromiumSwitches: [] },
+      directives: emptyDirectives(),
       revertedOnStartup: false,
       state,
     };
   }
 
-  const directives = computeLaunchDirectives(matched, { platform });
+  const directives = computeLaunchDirectives(matched, { platform, icdDirs, fsMod });
   if (env && typeof env === "object") {
-    // Restore original user-inherited values before capturing the baseline snapshot so
-    // chained relaunches across different choices never lose inherited user variables.
+    // Restore original user-inherited values before applying any directives so chained
+    // relaunches never leak or lose inherited user variables.
     clearAppliedGraphicsEnv(env);
     const shouldMutateEnv =
       Object.keys(directives.envSet).length > 0 || directives.envDelete.length > 0;
@@ -847,11 +1032,7 @@ function prepareStartupGraphicsSelection({
       env[LENS_GRAPHICS_ENV_SNAPSHOT] = JSON.stringify(snapshot);
     }
   }
-  if (typeof appendSwitch === "function") {
-    for (const sw of directives.chromiumSwitches) {
-      appendSwitch(sw);
-    }
-  }
+  applyChromiumSwitches(directives, { getSwitchValue, appendSwitch });
 
   return {
     supported: selectableChoices.length >= 2,
@@ -1770,14 +1951,17 @@ async function handleGraphicsPainted(graphicsController, { renderer = null, tell
 
 module.exports = {
   AUTO_CARD_ID,
+  DEFAULT_LINUX_VULKAN_ICD_DIRS,
   GRAPHICS_STATE_FILE,
   LENS_GRAPHICS_ENV_APPLIED,
   LENS_GRAPHICS_ENV_SNAPSHOT,
+  LINUX_VULKAN_ENABLE_FEATURES,
   STARTUP_CRASH_THRESHOLD,
   STARTUP_CRASH_WINDOW_MS,
   VENDOR_AMD,
   VENDOR_INTEL,
   VENDOR_NVIDIA,
+  applyChromiumSwitches,
   buildSelectableChoices,
   captureGraphicsEnvSnapshot,
   clearAppliedGraphicsEnv,
@@ -1787,6 +1971,7 @@ module.exports = {
   detectCanSelfRestart,
   detectGraphicsCards,
   detectLinuxGraphicsCards,
+  findLinuxVulkanIcdPath,
   formatCardChoiceLabel,
   formatFallbackMessage,
   formatGigabytes,
@@ -1797,8 +1982,10 @@ module.exports = {
   inferActiveCardFromOpenDeviceFiles,
   isConfirmedAdapterMismatch,
   isHardwareCompositingEnabled,
+  isSafeGpuLauncherPath,
   isSoftwareCompositingStatus,
   matchCardFromRendererSignal,
+  mergeChromiumFeatures,
   normalizePciBusId,
   parseNvidiaPmonByGpuForPids,
   parseNvidiaPmonMbForPids,

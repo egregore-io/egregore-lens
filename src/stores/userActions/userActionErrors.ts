@@ -31,6 +31,14 @@ export function surfaceUserActionError(
   error: unknown,
   options: UserActionErrorOptions,
 ): string {
+  const rawError = error instanceof Error ? error.message : typeof error === "string" ? error : String(error ?? "");
+  const hasFoldablePayload = /PAYLOAD:\s*[\[{]|\[lens:[a-z0-9_.:-]+\]|Traceback \(most recent call last\):/i.test(rawError);
+  const technicalDetail =
+    options.technicalDetail !== undefined
+      ? options.technicalDetail
+      : hasFoldablePayload
+        ? rawError
+        : undefined;
   const message = options.technicalDetail !== undefined
     ? (typeof options.message === "function" ? options.message(error) : options.message)
     : formatUserActionMessage(error, options.message);
@@ -43,10 +51,10 @@ export function surfaceUserActionError(
     const id = showToast({
       kind: "error",
       message,
-      ...(options.technicalDetail ? { details: options.technicalDetail } : {}),
+      ...(technicalDetail ? { details: technicalDetail } : {}),
       ...(options.toastDedupeKey ? { dedupeKey: options.toastDedupeKey } : {}),
       ...(options.actionLabel ? { actionLabel: options.actionLabel, onAction: options.onAction } : {}),
-      ...(options.technicalDetail || options.actionLabel ? { durationMs: 8000 } : {}),
+      ...(technicalDetail || options.actionLabel ? { durationMs: 8000 } : {}),
     });
     options.onToastId?.(id);
   }

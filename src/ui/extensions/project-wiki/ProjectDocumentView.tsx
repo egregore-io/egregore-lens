@@ -35,12 +35,8 @@ import {
   ReferenceAnchor,
   ReferenceScope,
   readProjectDoc,
-  boardIntentCurrent,
-  captureBoardIntent,
   referenceFor,
   referenceFromHref,
-  useActionColumnScopes,
-  useActionColumnsRevision,
   useNeedsYouQueue,
   useProjectReferenceScope,
   referenceMark,
@@ -51,10 +47,6 @@ import {
   type ProjectPlanComment,
   type ProjectPlanCommentsResult,
 } from "@/ui/extensions/host";
-import {
-  planCommentActionId,
-  syncPlanCommentActionItem,
-} from "./planCommentStore";
 import { markdownWithWikiLinks, nerveSectionOfDoc, normalizeWikiTarget, type ProjectWikiKind } from "./projectWikiModel";
 import { ProjectDocumentHeader } from "./ProjectDocumentHeader";
 import {
@@ -423,44 +415,6 @@ export function ProjectDocumentView({
   useEffect(() => {
     if (mode === "edit" && editingElsewhere) setMode("read");
   }, [editingElsewhere, mode]);
-
-  // The plan-comment ticket follows its project's board by column KIND (see
-  // syncPlanCommentActionItem). The board's columns are read for it; the sync
-  // runs again once they arrive, and it is bound to the project and visit it
-  // started on: a newer render (another project or document) or another
-  // runtime makes it write nothing.
-  useActionColumnScopes(doc?.kind === "plans" ? [projectId] : []);
-  const columnsRevision = useActionColumnsRevision();
-  useEffect(() => {
-    if (!doc || doc.kind !== "plans" || !commentState.result) return;
-    // Only a result for THIS document drives its Board sync (a late result
-    // for another plan must never write this plan's count).
-    if (commentState.result.slug !== doc.slug || commentState.result.project_id !== projectId) return;
-    const openCount = commentState.result.open_count;
-    const startedOn = captureBoardIntent(projectId, planCommentActionId(projectId, doc.slug));
-    let current = true;
-    void syncPlanCommentActionItem({
-      doc,
-      openCount,
-      projectId,
-      live: () => current && boardIntentCurrent(startedOn),
-    }).catch((err) => {
-      if (!current || !boardIntentCurrent(startedOn)) return;
-      surfaceUserActionError(err, {
-        action: "plan-comment.action-sync",
-        area: "project-wiki",
-        details: {
-          open_count: openCount,
-          project_id: projectId,
-          slug: doc.slug,
-        },
-        message: "Could not sync plan comments to Action Board.",
-      });
-    });
-    return () => {
-      current = false;
-    };
-  }, [commentState.result, doc, projectId, columnsRevision]);
 
   const markdownComponents: AssistantMarkdownComponents = {
     ...commitMarkdownComponents,

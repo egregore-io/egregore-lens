@@ -519,30 +519,13 @@ describe("ProjectWikiSurface silent-failure surfacing", () => {
     expect(screen.getByText("No documents match this search.")).toBeTruthy();
   });
 
-  it("surfaces Action Board sync failures instead of logging only to debug", async () => {
-    // Adapted (board successor 2): the sync runs once the project's board is read.
+  it("does not auto-create Action Board tasks for plan comments", async () => {
     const { __actionColumnsTest, builtInActionColumns } = await import("@/ui/extensions/host");
     __actionColumnsTest.publish(builtInActionColumns("project-1"));
-    listActionItemsMock.mockRejectedValueOnce(new Error("action board down"));
 
     renderDocument();
-
-    await waitFor(() => {
-      expect(listActionItemsMock).toHaveBeenCalled();
-    });
-    await waitFor(() => {
-      expect(toastMock).toHaveBeenCalledWith({
-        kind: "error",
-        message: "Could not sync plan comments to Action Board. action board down",
-      });
-    });
-    expect(logInteractionMock).toHaveBeenCalledWith(
-      "project-wiki",
-      "plan-comment.action-sync:error",
-      expect.objectContaining({
-        error: "Error: action board down",
-        slug: "roadmap",
-      }),
-    );
+    await screen.findByText("Roadmap");
+    expect(listActionItemsMock).not.toHaveBeenCalled();
+    expect(toastMock).not.toHaveBeenCalled();
   });
 });

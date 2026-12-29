@@ -633,6 +633,155 @@ def test_code_comment_notification_routes_to_explicit_session(monkeypatch):
     assert "plan_comment_reply" not in calls[0][1]
 
 
+def test_plan_comment_notification_delivers_via_nexus_agent_id_when_app_handle_present(monkeypatch):
+    import asyncio
+    from lens.domains.board import delivery as board_delivery
+    from lens.domains.projects import plan_comments as pc_mod
+    from lens.schemas import ProjectPlanComment
+
+    sent = []
+    runtime_calls = []
+
+    async def fake_deliver(app_handle, recipient, message, *, priority="normal", idempotency_key):
+        sent.append((app_handle, recipient, message, priority, idempotency_key))
+        return "m_test"
+
+    monkeypatch.setattr(board_delivery, "deliver_via_lens_nexus_async", fake_deliver)
+    monkeypatch.setattr(
+        "lens.runtime.egregore_adapter.agent_factory.notify_runtime_session",
+        lambda *a, **k: runtime_calls.append((a, k)) or False,
+    )
+
+    handle = object()
+    delivered = asyncio.run(
+        pc_mod._deliver_project_plan_comment_notification_async(
+            project_id="p1",
+            kind="plans",
+            slug="one-door",
+            owner="writer",
+            event="created",
+            comment=ProjectPlanComment(id="c9", body="check owner delivery", created_at=1, updated_at=1),
+            app_handle=handle,
+        )
+    )
+    assert delivered is True
+    assert runtime_calls == []
+    assert len(sent) == 1
+    assert sent[0][0] is handle
+    assert sent[0][1] == "writer"
+    assert "check owner delivery" in sent[0][2]
+    assert len(sent[0][4]) == 32
+
+
+def test_plan_comment_replies_use_distinct_keys_and_stable_retry_key(tmp_path, monkeypatch):
+    import asyncio
+    from lens.domains.board import delivery as board_delivery
+    from lens.domains.projects import docs as docs_mod, plan_comments as pc_mod
+    from lens.schemas import ProjectPlanCommentAddArgs, ProjectPlanCommentReplyArgs
+
+    project_id, slug = _make_comment_env(tmp_path, monkeypatch, defer=True)
+    monkeypatch.setattr(docs_mod, "_project_doc_path", lambda pid, kind, s: tmp_path / f"{s}.md")
+    monkeypatch.setattr(
+        docs_mod,
+        "_project_doc_from_path",
+        lambda pid, kind, path: type("Doc", (), {"owner": "writer"})(),
+    )
+
+    sent = []
+
+    async def fake_deliver(app_handle, recipient, message, *, priority="normal", idempotency_key):
+        sent.append((recipient, idempotency_key, message))
+        return f"m_{len(sent)}"
+
+    monkeypatch.setattr(board_delivery, "deliver_via_lens_nexus_async", fake_deliver)
+    handle = _FakeHandle()
+
+    added = asyncio.run(
+        pc_mod.plan_comments_add_impl(
+            ProjectPlanCommentAddArgs(project_id=project_id, kind="plans", slug=slug, body="Initial"),
+            handle,
+        )
+    )
+    parent = added.comments[0]
+    first = asyncio.run(
+        pc_mod.plan_comments_reply_impl(
+            ProjectPlanCommentReplyArgs(
+                project_id=project_id, kind="plans", slug=slug, comment_id=parent.id, body="First reply"
+            ),
+            handle,
+        )
+    )
+    first_reply_id = first.comments[0].replies[-1].id
+    second = asyncio.run(
+        pc_mod.plan_comments_reply_impl(
+            ProjectPlanCommentReplyArgs(
+                project_id=project_id, kind="plans", slug=slug, comment_id=parent.id, body="Second reply"
+            ),
+            handle,
+        )
+    )
+    second_reply_id = second.comments[0].replies[-1].id
+
+    assert len(sent) == 3
+    created_key, first_key, second_key = (row[1] for row in sent)
+    created_msg, first_msg, second_msg = (row[2] for row in sent)
+    assert first_reply_id != second_reply_id
+    assert len({created_key, first_key, second_key}) == 3
+    assert "Comment: Initial" in created_msg
+    assert "Reply: First reply" in first_msg
+    assert first_reply_id in first_msg
+    assert "Initial" not in first_msg
+    assert "Second reply" not in first_msg
+    assert "Reply: Second reply" in second_msg
+    assert second_reply_id in second_msg
+    assert "Initial" not in second_msg
+    assert "First reply" not in second_msg
+
+    # Retrying the first reply against the latest snapshot (which includes both
+    # replies) produces the exact same idempotency key and message body.
+    retried = asyncio.run(
+        pc_mod._deliver_project_plan_comment_notification_async(
+            project_id=project_id,
+            kind="plans",
+            slug=slug,
+            owner="writer",
+            event="reply",
+            comment=second.comments[0],
+            reply_id=first_reply_id,
+            app_handle=handle,
+        )
+    )
+    assert retried is True
+    assert sent[-1][1] == first_key
+    assert sent[-1][2] == first_msg
+
+    # Code comment replies also format the resolved reply body (not parent body).
+    from lens.schemas import ProjectPlanComment, ProjectPlanCommentReply
+    code_msg = pc_mod._project_plan_comment_notification_message(
+        event="reply",
+        kind="code",
+        project_id=project_id,
+        slug="src/app.py",
+        owner="session-code",
+        comment=ProjectPlanComment(
+            id="c-code",
+            body="Parent code note",
+            anchor='{"file":"src/app.py","line":12}',
+            created_at=1,
+            updated_at=2,
+            replies=[
+                ProjectPlanCommentReply(id="r1", body="First code reply", created_at=2),
+                ProjectPlanCommentReply(id="r2", body="Second code reply", created_at=3),
+            ],
+        ),
+        reply_id="r1",
+    )
+    assert "Reply id: r1." in code_msg
+    assert "Reply: First code reply" in code_msg
+    assert "Parent code note" not in code_msg
+    assert "Second code reply" not in code_msg
+
+
 @pytest.mark.parametrize("initial", [None, {}, {"notifications": None}])
 def test_first_deferred_plan_comment_and_reply(tmp_path, monkeypatch, initial):
     from lens.domains.projects import plan_comments as pc

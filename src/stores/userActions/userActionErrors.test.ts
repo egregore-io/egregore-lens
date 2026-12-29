@@ -94,6 +94,26 @@ describe("user action error surfacing", () => {
     expect(toastMock).not.toHaveBeenCalled();
   });
 
+  it("folds structured PAYLOAD errors into toast details with a calm message", () => {
+    const raw =
+      '[lens:duplicate_ticket_blocked] Possible duplicate of T-12; choose create_distinct. PAYLOAD:{"code":"duplicate_ticket_blocked","matches":[{"ref":"T-12"}]}';
+    const message = surfaceUserActionError(new Error(raw), {
+      action: "plan-comment.action-sync",
+      area: "project-wiki",
+      message: "Could not save task.",
+    });
+
+    expect(message).toBe("Could not save task. A similar task already exists on the board.");
+    expect(message).not.toContain("PAYLOAD");
+    expect(message).not.toContain("T-12");
+    expect(toastMock).toHaveBeenCalledWith({
+      kind: "error",
+      message: "Could not save task. A similar task already exists on the board.",
+      details: raw,
+      durationMs: 8000,
+    });
+  });
+
   it("does not turn generic background error handling into human action facts", async () => {
     const facts: unknown[] = [];
     const unsubscribe = subscribeUserActions((fact) => facts.push(fact));

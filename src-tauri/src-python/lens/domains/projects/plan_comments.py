@@ -1,6 +1,7 @@
 """Project plan comment helpers and command implementations."""
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -206,7 +207,18 @@ def _project_plan_comment_notification_message(
     slug: str,
     owner: str,
     comment: ProjectPlanComment,
+    reply_id: str | None = None,
 ) -> str:
+    body_label = "Comment"
+    body_text = comment.body
+    reply_meta = ""
+    if event == "reply" and reply_id:
+        reply = next((item for item in comment.replies if item.id == reply_id), None)
+        if reply is None:
+            raise ValueError(f"reply {reply_id!r} not found on comment {comment.id!r}")
+        body_label = "Reply"
+        body_text = reply.body
+        reply_meta = f" Reply id: {reply_id}."
     if kind == "code":
         try:
             details = json.loads(comment.anchor or "{}") if comment.anchor else {}
@@ -219,15 +231,15 @@ def _project_plan_comment_notification_message(
         quote = f"\nQuote: {comment.quote}" if comment.quote else ""
         return (
             f"{verb} for {file_path}{line_text}. Project: {project_id}. "
-            f"Comment id: {comment.id}. Session: {owner}.{quote}\n"
-            f"Comment: {comment.body}"
+            f"Comment id: {comment.id}.{reply_meta} Session: {owner}.{quote}\n"
+            f"{body_label}: {body_text}"
         )
     verb = "New plan comment" if event == "created" else "Plan comment reply"
     quote = f"\nQuote: {comment.quote}" if comment.quote else ""
     return (
         f"{verb} for {slug}. Project: {project_id}. "
-        f"Comment id: {comment.id}. Owner: {owner}.{quote}\n"
-        f"Comment: {comment.body}"
+        f"Comment id: {comment.id}.{reply_meta} Owner: {owner}.{quote}\n"
+        f"{body_label}: {body_text}"
     )
 
 
@@ -299,6 +311,7 @@ def _deliver_project_plan_comment_notification(
     owner: str,
     event: str,
     comment: ProjectPlanComment,
+    reply_id: str | None = None,
     app_handle: "AppHandle | None" = None,
 ) -> bool:
     """Deliver a live runtime notification, or persist it for later delivery."""
@@ -309,6 +322,7 @@ def _deliver_project_plan_comment_notification(
         slug=slug,
         owner=owner,
         comment=comment,
+        reply_id=reply_id,
     )
     try:
         from lens.runtime.egregore_adapter import agent_factory
@@ -349,6 +363,150 @@ def _deliver_project_plan_comment_notification(
             project_id, comment.id, event,
         )
     return False
+
+
+async def _deliver_project_plan_comment_notification_async(
+    *,
+    project_id: str,
+    kind: str = "plans",
+    slug: str,
+    owner: str,
+    event: str,
+    comment: ProjectPlanComment,
+    reply_id: str | None = None,
+    app_handle: "AppHandle | None" = None,
+) -> bool:
+    """Deliver a comment notice through Nexus by durable agent ID.
+
+    Only falls back to the pending file (with a loud warning) when Nexus
+    delivery itself fails or the owner cannot be resolved to a live agent ID.
+    """
+    message = _project_plan_comment_notification_message(
+        event=event,
+        kind=kind,
+        project_id=project_id,
+        slug=slug,
+        owner=owner,
+        comment=comment,
+        reply_id=reply_id,
+    )
+    if app_handle is not None and owner.strip():
+        key_parts = f"plan-comment|{project_id}|{kind}|{slug}|{comment.id}|{event}"
+        if reply_id:
+            key_parts += f"|{reply_id}"
+        idempotency_key = hashlib.sha256(key_parts.encode("utf-8")).hexdigest()[:32]
+        try:
+            from lens.domains.board import delivery as board_delivery
+
+            await board_delivery.deliver_via_lens_nexus_async(
+                app_handle,
+                owner,
+                message,
+                priority="normal",
+                idempotency_key=idempotency_key,
+            )
+            return True
+        except Exception as exc:
+            logger.warning(
+                "[projects.plan-comments] Nexus delivery failed project_id=%s kind=%s slug=%s owner=%s event=%s: %s",
+                project_id,
+                kind,
+                slug,
+                owner,
+                event,
+                exc,
+            )
+    try:
+        from lens.runtime.egregore_adapter import agent_factory
+
+        delivered = agent_factory.notify_runtime_session(
+            owner,
+            message,
+            source="lens.project_code_comments" if kind == "code" else "lens.project_plan_comments",
+            level="info",
+            app_handle=app_handle,
+        )
+    except Exception:
+        logger.exception(
+            "[projects.plan-comments] runtime notification failed project_id=%s kind=%s slug=%s owner=%s event=%s",
+            project_id,
+            kind,
+            slug,
+            owner,
+            event,
+        )
+        delivered = False
+    if delivered:
+        return True
+    logger.warning(
+        "[projects.plan-comments] queued undelivered notification project_id=%s kind=%s slug=%s owner=%s event=%s",
+        project_id,
+        kind,
+        slug,
+        owner,
+        event,
+    )
+    try:
+        _enqueue_project_plan_comment_notification(
+            project_id=project_id,
+            kind=kind,
+            slug=slug,
+            owner=owner,
+            event=event,
+            comment=comment,
+            message=message,
+        )
+    except Exception:
+        logger.exception(
+            "[projects.plan-comments] could not queue notification project_id=%s comment_id=%s event=%s",
+            project_id, comment.id, event,
+        )
+    return False
+
+
+async def _route_project_plan_comment_notification_async(
+    result: ProjectPlanCommentsResult,
+    comment: ProjectPlanComment,
+    event: str,
+    session_id: str | None = None,
+    reply_id: str | None = None,
+    app_handle: "AppHandle | None" = None,
+) -> None:
+    """Async router: delivers plan/code comment notices through Nexus by agent ID."""
+    if result.kind == "code":
+        await _deliver_project_plan_comment_notification_async(
+            project_id=result.project_id,
+            kind=result.kind,
+            slug=result.slug,
+            owner=str(session_id or ""),
+            event=event,
+            comment=comment,
+            reply_id=reply_id,
+            app_handle=app_handle,
+        )
+        return
+    if result.kind != "plans":
+        return
+    try:
+        from lens.domains.projects.docs import _project_doc_path, _project_doc_from_path
+        path = _project_doc_path(result.project_id, "plans", result.slug)
+        doc = _project_doc_from_path(result.project_id, "plans", path)
+    except Exception:
+        logger.debug("[projects] cannot route comment for missing plan %s", result.slug)
+        return
+    owner = str(doc.owner or "").strip()
+    if not owner:
+        return
+    await _deliver_project_plan_comment_notification_async(
+        project_id=result.project_id,
+        kind=result.kind,
+        slug=result.slug,
+        owner=owner,
+        event=event,
+        comment=comment,
+        reply_id=reply_id,
+        app_handle=app_handle,
+    )
 
 
 def _route_project_plan_comment_notification(
@@ -546,7 +704,7 @@ async def plan_comments_add_impl(
         )
         result.round = max(result.round, round_value)
         written = _write_project_plan_comments_payload(result)
-    _route_project_plan_comment_notification(
+    await _route_project_plan_comment_notification_async(
         written,
         written.comments[-1],
         "created",
@@ -579,9 +737,10 @@ async def plan_comments_reply_impl(
         comment = _find_project_plan_comment(result.comments, body.comment_id)
         now = int(time.time() * 1000)
         round_value = _comment_round(body.round, result.round)
+        new_reply_id = uuid.uuid4().hex
         comment.replies.append(
             ProjectPlanCommentReply(
-                id=uuid.uuid4().hex,
+                id=new_reply_id,
                 author=body.author,
                 body=str(body.body or ""),
                 round=round_value,
@@ -591,11 +750,12 @@ async def plan_comments_reply_impl(
         comment.updated_at = now
         result.round = max(result.round, round_value)
         written = _write_project_plan_comments_payload(result)
-    _route_project_plan_comment_notification(
+    await _route_project_plan_comment_notification_async(
         written,
         _find_project_plan_comment(written.comments, body.comment_id),
         "reply",
         session_id=body.session_id,
+        reply_id=new_reply_id,
         app_handle=app_handle,
     )
     from lens.domains.projects.docs import _emit_project_doc_bus_fact

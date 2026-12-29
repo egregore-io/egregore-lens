@@ -52,6 +52,20 @@ describe("humanErrorMessage", () => {
     ].join("\n");
     expect(humanErrorMessage(traceback)).toBe("Project title cannot be empty.");
   });
+
+  it("hides duplicate-ticket wire codes, ticket IDs, and PAYLOAD JSON blobs", () => {
+    const raw =
+      '[lens:duplicate_ticket_blocked] Possible duplicate of T-12, T-34; choose add_update, link_and_create, or create_distinct with a reason. PAYLOAD:{"code":"duplicate_ticket_blocked","matches":[{"item_id":"comment:p1:plans:demo","ref":"T-12"}]}';
+    const shown = humanErrorMessage(raw, "Could not save task.");
+    expect(shown).toBe("A similar task already exists on the board.");
+    expect(shown).not.toContain("PAYLOAD");
+    expect(shown).not.toContain("T-12");
+    expect(shown).not.toContain("{");
+
+    const otherPayload =
+      '[lens:storage_busy] The database is busy. PAYLOAD:{"detail":"raw internal"}';
+    expect(humanErrorMessage(otherPayload)).toBe("The database is busy.");
+  });
 });
 
 describe("RegionErrorBoundary", () => {

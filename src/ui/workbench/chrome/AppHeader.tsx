@@ -6,7 +6,7 @@ import {
   useRef,
   type CSSProperties,
 } from "react";
-import { ArrowLeft, Info, Plus, X } from "lucide-react";
+import { ArrowLeft, Info, Plus } from "lucide-react";
 import {
   Button,
   IconButton,
@@ -39,7 +39,7 @@ import {
 import { SurfaceFrameRailSeat, railStripSeatSurface } from "@/ui/workbench/frame/SurfaceFrameRailSeat";
 import { useRoomToGrow } from "@/ui/workbench/frame/useGrowsInPlace";
 import { SurfaceTabStripMenu } from "@/ui/workbench/frame/SurfaceTabMenu";
-import { PaneTab } from "@/ui/workbench/frame/PaneTab";
+import { PaneTab, PaneTabButton } from "@/ui/workbench/frame/PaneTab";
 import { runSurfaceFrameAction } from "@/ui/workbench/frame/useSurfaceFrameHotkeys";
 import { paneTabShortcutTarget, paneTabStripShortcuts } from "@/ui/design/patterns/navigation/tabShortcuts";
 import type { LayoutPort } from "@/ports";
@@ -863,9 +863,19 @@ function HeaderEditorTabs({
     <div
       className="u-row u-flex-1 u-min-w-0 u-h-full u-items-center u-gap-1"
       role={exclusive ? undefined : "tablist"}
-      {...paneTabStripShortcuts(sessionActive ? sessionSurfaceId : activeId, (id) => {
-        if (port) runSurfaceFrameAction(port, "close", id);
-      }, (id, step) => { if (port) stepTab(port, id, step); })}
+      {...paneTabStripShortcuts(
+        dockedChatActive ? "@chat" : sessionActive ? sessionSurfaceId : activeOwnTabId ? null : activeId,
+        (id) => {
+          if (id === "@chat") {
+            onCloseDockedChat?.();
+            return;
+          }
+          if (port) runSurfaceFrameAction(port, "close", id);
+        },
+        (id, step) => {
+          if (id !== "@chat" && port) stepTab(port, id, step);
+        },
+      )}
     >
       <SurfaceTabStripMenu
         surfaces={surfaces}
@@ -880,22 +890,21 @@ function HeaderEditorTabs({
           {ownTabs.map((tab) => {
             const isActive = activeOwnTabId === tab.id;
             return (
-              <Button
+              <PaneTabButton
                 key={tab.id}
-                role="tab"
-                aria-selected={isActive}
-                data-active={isActive ? "true" : undefined}
+                {...paneTabShortcutTarget("")}
+                label={tab.label}
+                isActive={isActive}
+                exclusive={exclusive}
+                closable={false}
                 data-whole-screen-own-tab={tab.id}
-                className="lens-pane-tab"
-                size="xs"
-                variant="ghost"
-                onClick={() => onSelectOwnTab?.(tab.id)}
-              >
-                <span className="lens-header-pane-tab-label">{tab.label}</span>
-                {typeof tab.badge === "number" && tab.badge > 0 ? (
-                  <span className="lens-ws-right-badge">{tab.badge}</span>
-                ) : null}
-              </Button>
+                trailing={
+                  typeof tab.badge === "number" && tab.badge > 0 ? (
+                    <span className="lens-ws-right-badge">{tab.badge}</span>
+                  ) : null
+                }
+                onSelect={() => onSelectOwnTab?.(tab.id)}
+              />
             );
           })}
           {hasOwnTabs && hasDockedItems ? (
@@ -929,40 +938,19 @@ function HeaderEditorTabs({
             </Button>
           ) : null}
           {dockedChat ? (
-            <div
-              role="tab"
-              tabIndex={0}
-              aria-selected={dockedChatActive}
-              data-active={dockedChatActive ? "true" : undefined}
+            <PaneTabButton
+              {...paneTabShortcutTarget("@chat")}
+              label={dockedChat.title}
+              isActive={dockedChatActive}
+              exclusive={exclusive}
+              leading={dockedChat.avatar}
+              closable
+              closeLabel={`Return ${dockedChat.title} to corner`}
+              closeTitle="Return chat to corner"
               data-whole-screen-docked-chat=""
-              className="lens-pane-tab"
-              onClick={() => onSelectDockedChat?.()}
-              onKeyDown={(event) => {
-                if (event.key === "Enter" || event.key === " ") {
-                  event.preventDefault();
-                  onSelectDockedChat?.();
-                }
-              }}
-            >
-              {dockedChat.avatar ? (
-                <span className="lens-ws-docked-chat-avatar" aria-hidden="true">
-                  {dockedChat.avatar}
-                </span>
-              ) : null}
-              <span className="lens-header-pane-tab-label">{dockedChat.title}</span>
-              <button
-                type="button"
-                className="lens-ws-docked-chat-undock"
-                aria-label={`Return ${dockedChat.title} to corner`}
-                title="Return chat to corner"
-                onClick={(event) => {
-                  event.stopPropagation();
-                  onCloseDockedChat?.();
-                }}
-              >
-                <X aria-hidden="true" />
-              </button>
-            </div>
+              onSelect={() => onSelectDockedChat?.()}
+              onClose={() => onCloseDockedChat?.()}
+            />
           ) : null}
           {panes.map((pane) => {
             const surface = surfaces.find(

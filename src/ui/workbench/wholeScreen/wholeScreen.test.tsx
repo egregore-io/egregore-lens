@@ -680,6 +680,100 @@ describe("whole-screen slots, left rail multi-tab, right drawer, docked chat, an
     fireEvent.keyDown(document.body, { key: "Escape" });
     expect(wb.layout().state.maximized).toBeNull();
   });
+
+  it("renders whole-screen own tabs, docked corner chat, and regular panes through the shared tab button and offsets the right body like a regular right rail", () => {
+    const wb = mountWorkbench();
+    act(() => wb.layout().maximizeSurface(wb.surfaceId));
+
+    let undocked = 0;
+    act(() => {
+      wb.slots().dockChat(wb.surfaceId, {
+        id: "peer-1",
+        title: "Peer",
+        avatar: <svg className="lens-pane-tab-avatar u-shrink-0" data-testid="docked-avatar" />,
+        content: <div data-testid="docked-chat-body">Docked reply</div>,
+        onUndock: () => {
+          undocked += 1;
+        },
+      });
+    });
+
+    // Add a regular docked pane beside the own tabs and docked chat.
+    fireEvent.click(screen.getByTestId("header-add-pane"));
+
+    const sideStrip = document.querySelector<HTMLElement>(".lens-header-side-tabs");
+    expect(sideStrip).not.toBeNull();
+
+    const ownTab = sideStrip!.querySelector<HTMLElement>('[data-whole-screen-own-tab="notes"]');
+    const chatTab = sideStrip!.querySelector<HTMLElement>("[data-whole-screen-docked-chat]");
+    expect(ownTab?.tagName).toBe("BUTTON");
+    expect(chatTab?.tagName).toBe("BUTTON");
+    expect(ownTab?.classList.contains("lens-button")).toBe(true);
+    expect(chatTab?.classList.contains("lens-button")).toBe(true);
+    expect(ownTab?.getAttribute("role")).toBe("tab");
+    expect(chatTab?.getAttribute("role")).toBe("tab");
+    expect(ownTab?.querySelector(".lens-header-pane-tab-label")).not.toBeNull();
+    expect(chatTab?.querySelector(".lens-header-pane-tab-label")).not.toBeNull();
+    expect(chatTab?.querySelector('[data-testid="docked-avatar"]')).not.toBeNull();
+
+    // Own tabs cannot be closed; docked chat close returns it to the corner.
+    expect(ownTab?.querySelector(".lens-tab-close")).toBeNull();
+    const undockBtn = within(chatTab!).getByRole("button", { name: "Return Peer to corner" });
+    expect(undockBtn.classList.contains("lens-tab-close")).toBe(true);
+
+    // Whole-screen right body uses the same header-offset contract as regular right RegionFrame.
+    const wsRightBody = document.querySelector<HTMLElement>(".lens-ws-right-body");
+    expect(wsRightBody).not.toBeNull();
+    expect(wsRightBody?.classList.contains("lens-region-header-offset")).toBe(true);
+    expect(wsRightBody?.style.getPropertyValue("--lens-contract-header-inset-block-start")).not.toBe("");
+
+    // Clicking the docked chat tab activates it; keyboard Delete or Ctrl+W returns it to the corner,
+    // while unclosable own tabs ignore Delete/Ctrl+W.
+    fireEvent.click(ownTab!);
+    fireEvent.keyDown(ownTab!, { key: "Delete" });
+    fireEvent.keyDown(ownTab!, { key: "w", ctrlKey: true });
+    expect(undocked).toBe(0);
+    expect(sideStrip!.querySelector("[data-whole-screen-docked-chat]")).not.toBeNull();
+
+    fireEvent.click(chatTab!);
+    expect(chatTab?.getAttribute("aria-selected")).toBe("true");
+    fireEvent.keyDown(chatTab!, { key: "Delete" });
+    expect(undocked).toBe(1);
+    expect(sideStrip!.querySelector("[data-whole-screen-docked-chat]")).toBeNull();
+
+    // Re-dock and verify both Ctrl+W and pointer click on Return to corner undock it.
+    act(() => {
+      wb.slots().dockChat(wb.surfaceId, {
+        id: "peer-1",
+        title: "Peer",
+        avatar: <svg className="lens-pane-tab-avatar u-shrink-0" data-testid="docked-avatar" />,
+        content: <div data-testid="docked-chat-body">Docked reply</div>,
+        onUndock: () => {
+          undocked += 1;
+        },
+      });
+    });
+    const redockedTab = sideStrip!.querySelector<HTMLElement>("[data-whole-screen-docked-chat]")!;
+    fireEvent.keyDown(redockedTab, { key: "w", ctrlKey: true });
+    expect(undocked).toBe(2);
+    expect(sideStrip!.querySelector("[data-whole-screen-docked-chat]")).toBeNull();
+
+    act(() => {
+      wb.slots().dockChat(wb.surfaceId, {
+        id: "peer-1",
+        title: "Peer",
+        avatar: <svg className="lens-pane-tab-avatar u-shrink-0" data-testid="docked-avatar" />,
+        content: <div data-testid="docked-chat-body">Docked reply</div>,
+        onUndock: () => {
+          undocked += 1;
+        },
+      });
+    });
+    const thirdTab = sideStrip!.querySelector<HTMLElement>("[data-whole-screen-docked-chat]")!;
+    fireEvent.click(within(thirdTab).getByRole("button", { name: "Return Peer to corner" }));
+    expect(undocked).toBe(3);
+    expect(sideStrip!.querySelector("[data-whole-screen-docked-chat]")).toBeNull();
+  });
 });
 
 describe("DesignRunView whole-screen integration", () => {

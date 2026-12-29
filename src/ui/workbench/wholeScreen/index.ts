@@ -1,3 +1,5 @@
+import "./wholeScreen.css";
+
 export {
   canTakeWholeScreen,
   getSurfaceActiveFilePath,
@@ -7,6 +9,7 @@ export {
   useWholeScreenSurface,
   wholeScreenSurfaceOf,
 } from "./eligibility";
+
 export {
   MAX_WHOLE_SCREEN_LEFT_TABS,
   MAX_WHOLE_SCREEN_RIGHT_TABS,

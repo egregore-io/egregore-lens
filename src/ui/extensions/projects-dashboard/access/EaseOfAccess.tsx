@@ -422,7 +422,7 @@ function Corner({ requests, limits, reach, layout, cover, agents, recent }: Prop
             slotsStore.dockChat(wholeScreenOwner.id, {
               id: partnerKey,
               title: fallbackPartner.name,
-              avatar: <Identicon seed={fallbackPartner.seed} />,
+              avatar: <Identicon seed={fallbackPartner.seed} className="lens-pane-tab-avatar u-shrink-0" />,
               content: (
                 <DockedSmallChat
                   ownerId={wholeScreenOwner.id}

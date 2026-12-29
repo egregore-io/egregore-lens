@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from lens.appspace import SESSIONS_ROOT
+from lens.recording_root import configured_recording_root
 from lens.context_artifact_reader import pact_projection as pp
 from lens.domains.board import attribution as board_attribution
 from lens.stores.board_schema import ensure_board_schema
@@ -137,6 +138,12 @@ def parse_since_to_ms(since: str | int | float | None, *, now_ms: int | None = N
 
 def default_pact_recording_roots() -> list[Path]:
     """Return candidate PACT recording roots (overridable via ``LENS_PACT_RECORDINGS_DIRS``)."""
+    home = Path.home()
+    nexus_home_env = os.environ.get("NEXUS_HOME")
+    nexus_home = Path(nexus_home_env).expanduser() if nexus_home_env and nexus_home_env.strip() else home / ".nexus"
+    configured = configured_recording_root(nexus_home)
+    if configured is not None:
+        return [configured / "hooks", nexus_home / "identities/agents", SESSIONS_ROOT]
     override = os.environ.get("LENS_PACT_RECORDINGS_DIRS")
     if override is not None:
         roots: list[Path] = []
@@ -146,10 +153,8 @@ def default_pact_recording_roots() -> list[Path]:
                 roots.append(Path(clean).expanduser())
         return roots
 
-    home = Path.home()
-    nexus_home_env = os.environ.get("NEXUS_HOME")
-    nexus_home = Path(nexus_home_env).expanduser() if nexus_home_env and nexus_home_env.strip() else home / ".nexus"
     candidates = [
+        nexus_home / "recordings/hooks",
         home / ".local/share/nexus/recordings-sdk-20261006/hooks",
         nexus_home / "identities/agents",
         SESSIONS_ROOT,

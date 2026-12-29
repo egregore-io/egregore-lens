@@ -23,6 +23,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from lens.recording_root import configured_recording_root
 from lens_nexus_plugin.gateway_recording import project_history
 
 RECORDING_CAPABILITY = "recording.pact"
@@ -67,21 +68,23 @@ def _nexus_home() -> Path:
     return Path(configured).expanduser() if configured else Path.home() / ".nexus"
 
 
-def _root_candidates() -> list[Path]:
-    out: list[Path] = []
-    for name in ("LENS_NEXUS_RECORDING_ROOT", "NEXUS_RECORDING_ROOT"):
-        raw = os.environ.get(name, "").strip()
-        if raw:
-            out.append(Path(raw).expanduser())
-    out.append(_nexus_home() / "recordings")
-    out.append(Path.home() / LEGACY_DESKTOP_ROOT)
-    return out
-
-
 def discover_hook_root(gateway: str) -> Path | None:
-    """The hook recording root this Gateway writes, proved by its own manifest."""
+    """Only the active Nexus archive can prove this Gateway's identity."""
+    home = _nexus_home()
+    try:
+        configured = configured_recording_root(home)
+    except (ValueError, OSError) as exc:
+        raise RecordingFallbackUnavailable("The configured PACT recording folder is unavailable") from exc
+    if configured is not None:
+        hooks = configured / "hooks"
+        if not _private_dir(configured) or not _private_dir(hooks):
+            raise RecordingFallbackUnavailable("The configured PACT hooks folder is unavailable")
+        manifest = _small_json(hooks / ".gateway-recording.json", _MAX_MANIFEST_BYTES)
+        return hooks if isinstance(manifest, dict) and manifest.get("version") == 1 and manifest.get("gateway") == gateway else None
+
+    # Older Nexus installations have no recording setting.
     seen: set[str] = set()
-    for candidate in _root_candidates():
+    for candidate in (home / "recordings", Path.home() / LEGACY_DESKTOP_ROOT):
         for root in (candidate / "hooks", candidate) if candidate.name != "hooks" else (candidate,):
             key = str(root)
             if key in seen:

@@ -1,6 +1,7 @@
 """Regression tests for PACT trace fallback cap, allocator trim, and ONNX idle worker."""
 from __future__ import annotations
 
+import json
 import os
 import sys
 from pathlib import Path
@@ -173,3 +174,13 @@ def test_local_onnx_provider_prefers_idle_worker_over_in_process_by_default(
     wenv = embeddings._worker_subprocess_env()
     assert wenv["MALLOC_ARENA_MAX"] == "2"
     assert wenv["MALLOC_MMAP_THRESHOLD_"] == "131072"
+
+def test_git_reader_uses_only_the_selected_nexus_archive(tmp_path, monkeypatch):
+    archive = tmp_path / "existing archive"
+    (archive / "hooks").mkdir(parents=True)
+    (tmp_path / "nexus.toml").write_text(f"[recording]\nroot = {json.dumps(str(archive))}\n")
+    monkeypatch.setenv("NEXUS_HOME", str(tmp_path))
+    monkeypatch.setenv("LENS_PACT_RECORDINGS_DIRS", str(tmp_path / "obsolete"))
+    roots = pgr.default_pact_recording_roots()
+    assert roots[0] == archive / "hooks"
+    assert tmp_path / "obsolete" not in roots

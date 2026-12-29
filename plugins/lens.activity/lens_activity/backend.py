@@ -152,6 +152,7 @@ class ChangeLineSetBody(_Body):
     repoId: str = Field(min_length=1, max_length=128)
     ref: str | None = Field(default=None, max_length=256)
     oid: str | None = Field(default=None, max_length=64)
+    formerRefs: list[str] | None = Field(default=None, max_length=16)
 
 
 class ChangeConfigSetBody(_Body):
@@ -414,13 +415,18 @@ async def _live_nexus_agents(app_handle: Any) -> dict[str, tuple[str, str]]:
     return out
 
 
+_ACTIVE_CHANGES_SERVICE: ChangesService | None = None
+
+
 def register(host: Any) -> None:
+    global _ACTIVE_CHANGES_SERVICE
     host.lanes.bind_data_store(LANE, "entries")
     host.lanes.bind_data_store(CHANGES_LANE, CHANGES_STORE)
     entries_store = Entries(host.data, host.lanes)
     activity = Activity(entries_store)
     changes_store = ChangesStore(host.data, host.lanes)
     changes_service = ChangesService(changes_store, entries_store)
+    _ACTIVE_CHANGES_SERVICE = changes_service
     watch_runtime: dict[str, Any] = {"loop": None, "app_handle": None}
 
     def _capture_watch_runtime(app_handle: Any) -> None:
@@ -577,6 +583,7 @@ def register(host: Any) -> None:
     )
 
     async def _shutdown() -> None:
+        global _ACTIVE_CHANGES_SERVICE
         for task in list(reconcile_tasks.values()):
             if not task.done():
                 task.cancel()
@@ -585,6 +592,8 @@ def register(host: Any) -> None:
         board_hooks.unregister_review_message_enricher("lens.activity")
         board_hooks.unregister_review_state_observer("lens.activity")
         changes_service.close()
+        if _ACTIVE_CHANGES_SERVICE is changes_service:
+            _ACTIVE_CHANGES_SERVICE = None
 
     host.on_shutdown(_shutdown)
 
@@ -831,6 +840,7 @@ def register(host: Any) -> None:
                 body.repoId,
                 ref=body.ref,
                 oid=body.oid,
+                former_refs=body.formerRefs,
             )
         )
         await run_blocking(

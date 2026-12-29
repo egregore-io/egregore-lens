@@ -59,7 +59,12 @@ function rowSubtitle(change: ChangeSummary): { text: string; stopped: boolean } 
     return { text: change.merged ? "Earlier merge" : "Earlier branch", stopped: false };
   }
   if (!change.merged && change.branch) {
-    return { text: `Branch ${change.branch}`, stopped: false };
+    return {
+      text: change.mergeCheckStatus === "pending"
+        ? `Branch ${change.branch} · checking if merged`
+        : `Branch ${change.branch}`,
+      stopped: false,
+    };
   }
   return { text: change.explained ? "" : "Not explained yet", stopped: false };
 }
@@ -81,9 +86,17 @@ function historySubtitle(change: ChangeSummary): string {
   } else if (change.gate?.gateName && !change.historical) {
     parts.push(change.gate.reason || change.gate.gateName);
   } else if (change.inProgress && change.branch) {
-    parts.push(`in progress · ${change.branch}`);
+    parts.push(
+      change.mergeCheckStatus === "pending"
+        ? `in progress · ${change.branch} · checking if merged`
+        : `in progress · ${change.branch}`,
+    );
   } else if (!change.merged && change.branch) {
-    parts.push(`branch ${change.branch}`);
+    parts.push(
+      change.mergeCheckStatus === "pending"
+        ? `branch ${change.branch} · checking if merged`
+        : `branch ${change.branch}`,
+    );
   } else if (!change.explained) {
     parts.push("not explained yet");
   }

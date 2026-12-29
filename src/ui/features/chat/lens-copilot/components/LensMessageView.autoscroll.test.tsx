@@ -168,6 +168,11 @@ describe("LensMessageView autoscroll", () => {
     });
     await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
     expect(loadBefore).not.toHaveBeenCalled();
+    if (height > 0) {
+      // Seed lastScroll with the overflowing geometry before shrinking without a scroll event.
+      fireEvent.scroll(scroller);
+      expect(loadBefore).not.toHaveBeenCalled();
+    }
     geometry.scrollHeight = geometry.clientHeight = 600;
     geometry.scrollTop = 0;
     act(() => fireResize(scroller));

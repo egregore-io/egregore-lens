@@ -128,6 +128,16 @@ function PlayMessage({ ui, text }: { ui: NexusUi; text: string }) {
     return () => stop.current?.();
   }, [ui, text]);
   useEffect(() => {
+    const host = playButton.current?.closest(".lens-chat-action-row, .nxw-actions");
+    if (!host) return;
+    if (phase === "idle") {
+      host.removeAttribute("data-voice-active");
+      return;
+    }
+    host.setAttribute("data-voice-active", "");
+    return () => host.removeAttribute("data-voice-active");
+  }, [phase]);
+  useEffect(() => {
     if (phase !== "error") return;
     const timer = window.setTimeout(() => setPhase("idle"), 3500);
     return () => window.clearTimeout(timer);

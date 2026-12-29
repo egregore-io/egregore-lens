@@ -379,3 +379,115 @@ def test_existing_project_sweep_and_plain_git_history_reads(tmp_path: Path):
     diff = project_git.read_page_diff(p1, "docs/guide.md", entry.commit)
     assert diff.content == "# Guide\n\nLine one\n"
     assert diff.added == 3 and diff.removed == 0
+
+
+def test_reopen_after_cache_reset_does_not_recommit_dirty_working_tree(tmp_path: Path):
+    home = tmp_path / "persisted-adoption"
+    (home / "docs").mkdir(parents=True)
+    doc = home / "docs" / "a.md"
+    doc.write_text("# Baseline\n", encoding="utf-8")
+
+    first = project_git.ensure_project_git_repo(home)
+    assert first.status == "initialized" and first.commit is not None
+    baseline_head = _git(home, "rev-parse", "HEAD").strip()
+
+    # Edit docs/a.md in working tree, then simulate full process restart via cache reset.
+    doc.write_text("# Uncommitted local edit\n", encoding="utf-8")
+    project_git.reset_initialized_cache()
+
+    reopen = project_git.ensure_project_git_repo(home)
+    assert reopen.status == "already_ready"
+    assert reopen.commit is None
+    assert _git(home, "rev-parse", "HEAD").strip() == baseline_head
+    assert _git(home, "show", "HEAD:docs/a.md") == "# Baseline\n"
+    assert " M docs/a.md" in _git(home, "status", "--porcelain")
+    assert doc.read_text(encoding="utf-8") == "# Uncommitted local edit\n"
+
+    # Also verify startup sweep does not re-commit dirty edits across restarts.
+    project_git.reset_initialized_cache()
+    swept = project_git.ensure_existing_project_repos(tmp_path)
+    assert len(swept) == 1 and swept[0].status == "already_ready"
+    assert _git(home, "rev-parse", "HEAD").strip() == baseline_head
+
+
+def test_concurrent_staging_before_lock_and_during_ref_update_is_preserved(tmp_path: Path, monkeypatch):
+    home = tmp_path / "race-stage"
+    (home / "docs").mkdir(parents=True)
+    _git(home, "init", "-b", "main")
+    (home / "docs" / "base.md").write_text("# Base\n", encoding="utf-8")
+    _git(home, "add", "docs/base.md")
+    _git(home, "commit", "-m", "Base")
+    base_oid = _git(home, "rev-parse", "HEAD").strip()
+
+    # Two new unstaged files: docs/a.md will be raced by a concurrent `git add`
+    # with a distinct blob right after initial blob hashing (before index.lock).
+    (home / "docs" / "a.md").write_text("# Working copy A\n", encoding="utf-8")
+    (home / "docs" / "b.md").write_text("# Clean B\n", encoding="utf-8")
+
+    real_run_git = project_git._run_git
+    raced = {"done": False, "saw_lock_on_update_ref": False}
+
+    def racing_run_git(git_bin, project_dir, args, **kwargs):
+        # Verify that during `update-ref`, `.git/index.lock` is exclusively held so no
+        # external `git add` can race between ref CAS and index publication.
+        if args and args[0] == "update-ref":
+            raced["saw_lock_on_update_ref"] = (home / ".git" / "index.lock").is_file()
+            blocked = subprocess.run(
+                ["git", "add", "docs/b.md"],
+                cwd=str(home),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert blocked.returncode != 0
+        res = real_run_git(git_bin, project_dir, args, **kwargs)
+        # Immediately after hashing docs/b.md (just before index.lock acquisition),
+        # simulate a concurrent user staging a distinct blob for docs/a.md.
+        if args and args[0] == "hash-object" and not raced["done"] and kwargs.get("stdin_bytes") == b"# Clean B\n":
+            raced["done"] = True
+            (home / "docs" / "a.md").write_text("# Distinct user staged A\n", encoding="utf-8")
+            _git(home, "add", "docs/a.md")
+            (home / "docs" / "a.md").write_text("# Working copy A\n", encoding="utf-8")
+        return res
+
+    monkeypatch.setattr(project_git, "_run_git", racing_run_git)
+
+    result = project_git.ensure_project_git_repo(home)
+    assert raced["done"] and raced["saw_lock_on_update_ref"]
+    assert result.status == "taken_over", result
+    assert result.committed_paths == ("docs/b.md",)
+    assert result.deferred_paths == ("docs/a.md",)
+
+    # HEAD advanced for docs/b.md ONLY; docs/a.md is NOT in HEAD and retains the
+    # distinct user-staged blob in .git/index!
+    assert _git(home, "rev-parse", "HEAD^").strip() == base_oid
+    assert _commit_files(home) == {"docs/base.md", "docs/b.md"}
+    assert _git(home, "show", ":docs/a.md") == "# Distinct user staged A\n"
+    assert (home / "docs" / "a.md").read_text(encoding="utf-8") == "# Working copy A\n"
+    assert not (home / ".git" / "index.lock").exists()
+
+
+def test_partial_failure_reported_when_index_publication_fails_after_ref_cas(tmp_path: Path, monkeypatch):
+    home = tmp_path / "partial-fail"
+    (home / "docs").mkdir(parents=True)
+    (home / "docs" / "a.md").write_text("# Partial\n", encoding="utf-8")
+
+    def fail_publish(lock_path: Path, real_index_path: Path) -> None:
+        raise OSError("simulated index publish failure")
+
+    monkeypatch.setattr(project_git, "_publish_locked_index", fail_publish)
+
+    result = project_git.ensure_project_git_repo(home)
+    assert result.status == "partial_failure", result
+    assert result.commit is not None
+    assert result.committed_paths == ("docs/a.md",)
+    assert result.reason and "real index sync failed" in result.reason
+    # Lock file cleaned up; adoption marker NOT persisted so retry is not suppressed.
+    assert not (home / ".git" / "index.lock").exists()
+    cfg = subprocess.run(
+        ["git", "-C", str(home), "config", "--local", "--bool", "--get", project_git._ADOPTED_CONFIG_KEY],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert cfg.returncode != 0

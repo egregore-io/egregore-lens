@@ -1467,12 +1467,20 @@ ordinary `.git` repository on by default (`project_git.py`):
   `git status`. Any legacy `# lens-nerve-center:begin` ...
   `# lens-nerve-center:end` block is migrated in place while preserving all
   surrounding user rules. Lens never writes `.gitignore`.
-- **Staging isolation and deferral**: baseline/adoption commits build a
-  private temporary `GIT_INDEX_FILE` seeded from `HEAD`, skip git-ignored
-  pages (`git check-ignore`), defer same-path user-staged conflicts, advance
-  only the checked-out branch via compare-and-swap, and sync only the
-  committed paths into `.git/index`. Detached `HEAD`, unmerged index entries,
-  bare repositories, `index.lock`, and active git operations defer cleanly.
+- **Staging isolation, locking, and persistence**: baseline/adoption commits
+  hold `.git/index.lock` exclusively across the final staged recheck,
+  private temporary `GIT_INDEX_FILE` tree/commit build, prepared real-index
+  write, branch compare-and-swap (`update-ref`), and atomic `.git/index`
+  publication (`os.replace`), skipping git-ignored pages
+  (`git check-ignore --no-index`) and deferring same-path user-staged
+  conflicts (including entries staged concurrently before lock acquisition).
+  If branch compare-and-swap succeeds but atomic index publication fails,
+  Lens reports `partial_failure` explicitly without marking adoption done.
+  Successful one-time initialization/adoption persists
+  `lens.projectGitInitialized = true` in local `.git/config` so subsequent
+  restarts or workspace reopens never re-run baseline adoption against dirty
+  working-tree edits. Detached `HEAD`, unmerged index entries, bare
+  repositories, `index.lock`, and active git operations defer cleanly.
 - **Non-blocking failure**: a missing or failing `git` executable never
   blocks project creation or opening. Plain-git history and diff readers
   serve ordinary project `.git` repositories directly alongside legacy

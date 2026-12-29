@@ -159,12 +159,16 @@ _GIT_OPERATION_MARKERS = (
     "rebase-apply",
 )
 
+_ADOPTED_CONFIG_KEY = "lens.projectGitInitialized"
+
 _GIT_SAFE_CONFIG_ARGS: tuple[str, ...] = (
     "-c", "core.hooksPath=/dev/null",
     "-c", "commit.gpgsign=false",
     "-c", "tag.gpgsign=false",
     "-c", "core.fsmonitor=false",
     "-c", "core.autocrlf=false",
+    "-c", "core.splitIndex=false",
+    "-c", "core.untrackedCache=false",
     "-c", "gc.auto=0",
     "-c", "core.quotepath=false",
 )
@@ -180,6 +184,7 @@ RepoInitStatus = Literal[
     "taken_over",
     "already_ready",
     "deferred_git_operation",
+    "partial_failure",
     "git_unavailable",
     "failed",
 ]
@@ -682,6 +687,75 @@ def _read_head_blob_oids(
     return blobs
 
 
+def _is_repo_adopted(
+    git_bin: str,
+    project_dir: Path,
+    git_dir: Path,
+    path_env: str | None = None,
+) -> bool:
+    """Return True if one-time Lens initialization/adoption was already persisted in local git config."""
+    res = _run_git(
+        git_bin,
+        project_dir,
+        ["config", "--local", "--bool", "--get", _ADOPTED_CONFIG_KEY],
+        git_dir=git_dir,
+        path_env=path_env,
+    )
+    return res.returncode == 0 and res.stdout.decode("utf-8", errors="replace").strip().lower() == "true"
+
+
+def _mark_repo_adopted(
+    git_bin: str,
+    project_dir: Path,
+    git_dir: Path,
+    path_env: str | None = None,
+) -> bool:
+    """Persist one-time initialization/adoption completion in local git config."""
+    res = _run_git(
+        git_bin,
+        project_dir,
+        ["config", "--local", _ADOPTED_CONFIG_KEY, "true"],
+        git_dir=git_dir,
+        path_env=path_env,
+    )
+    return res.returncode == 0
+
+
+def _same_file_identity(path: Path, expected_id: tuple[int, int]) -> bool:
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISREG(st.st_mode) and (st.st_dev, st.st_ino) == expected_id
+
+
+def _write_all_fd(fd: int, data: bytes) -> None:
+    os.lseek(fd, 0, os.SEEK_SET)
+    os.ftruncate(fd, 0)
+    view = memoryview(data)
+    written = 0
+    while written < len(view):
+        chunk = os.write(fd, view[written:])
+        if chunk <= 0:
+            raise OSError("short write to index.lock")
+        written += chunk
+    os.fsync(fd)
+
+
+def _publish_locked_index(lock_path: Path, real_index_path: Path) -> None:
+    """Atomically replace `.git/index` with our prepared `index.lock`."""
+    os.replace(lock_path, real_index_path)
+
+
+@dataclass(frozen=True)
+class _PrivateCommitOutcome:
+    status: Literal["committed", "noop", "deferred", "partial_failure", "failed"]
+    commit: str | None = None
+    committed_paths: tuple[str, ...] = ()
+    newly_deferred: tuple[str, ...] = ()
+    reason: str | None = None
+
+
 def _commit_paths_with_private_index(
     git_bin: str,
     project_dir: Path,
@@ -694,13 +768,26 @@ def _commit_paths_with_private_index(
     author_name: str = LENS_AUTHOR_NAME,
     author_email: str = LENS_AUTHOR_EMAIL,
     path_env: str | None = None,
-) -> tuple[str | None, list[str], str | None]:
-    """Stage and commit ONLY `file_bytes` on a private temp index, then sync only those
-    committed paths into `.git/index` without disturbing unrelated user index entries."""
-    if not file_bytes:
-        return None, [], None
+) -> _PrivateCommitOutcome:
+    """Stage and commit ONLY `file_bytes` safely without clobbering concurrent user staging.
 
-    # Hash objects and skip files whose blob already matches HEAD.
+    Protocol:
+    1. Hash candidate blobs and skip paths matching HEAD.
+    2. Acquire `.git/index.lock` exclusively (`O_CREAT | O_EXCL | O_NOFOLLOW`).
+    3. Under `index.lock`: recheck active git operations, branch/HEAD, unmerged
+       entries, and the real `.git/index` staged paths (deferring any path newly
+       staged by the user).
+    4. Build the commit on a private temp index, then prepare the updated real
+       index (preserving every unrelated and deferred entry) and write + fsync
+       it into our held `index.lock`.
+    5. Compare-and-swap `branch_ref` via `git update-ref`.
+    6. Atomically replace `.git/index` with our prepared `index.lock`. If step 5
+       succeeded but step 6 fails, report `partial_failure` explicitly.
+    """
+    if not file_bytes:
+        return _PrivateCommitOutcome(status="noop")
+
+    # 1. Hash objects and skip files whose blob already matches HEAD.
     head_blobs = _read_head_blob_oids(git_bin, project_dir, git_dir, head_oid, sorted(file_bytes), path_env=path_env)
     to_commit: dict[str, str] = {}
     for rel in sorted(file_bytes):
@@ -713,21 +800,78 @@ def _commit_paths_with_private_index(
             path_env=path_env,
         )
         if hashed.returncode != 0:
-            return None, [], f"hash-object failed for {rel}"
+            return _PrivateCommitOutcome(status="failed", reason=f"hash-object failed for {rel}")
         oid = hashed.stdout.decode("utf-8", errors="replace").strip()
         if head_blobs.get(rel) == oid:
             continue
         to_commit[rel] = oid
 
     if not to_commit:
-        return None, [], None
+        return _PrivateCommitOutcome(status="noop")
 
-    fd, tmp_index_str = tempfile.mkstemp(prefix="lens-index-", dir=str(git_dir))
-    os.close(fd)
-    # Remove the empty 0-byte placeholder so git initializes a valid index format.
-    os.unlink(tmp_index_str)
-    tmp_index = Path(tmp_index_str)
+    # 2. Exclusively lock `.git/index.lock` before final staged recheck & ref/index publication.
+    lock_path = git_dir / "index.lock"
+    real_index_path = git_dir / "index"
+    open_flags = os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
     try:
+        lock_fd: int | None = os.open(lock_path, open_flags, 0o600)
+    except FileExistsError:
+        return _PrivateCommitOutcome(
+            status="deferred",
+            reason="index.lock held by another process; baseline deferred",
+        )
+    except OSError as exc:
+        return _PrivateCommitOutcome(status="failed", reason=f"could not lock .git/index.lock: {exc}")
+
+    lock_st = os.fstat(lock_fd)
+    lock_id = (lock_st.st_dev, lock_st.st_ino)
+    published = False
+    tmp_index: Path | None = None
+    staged_real_index: Path | None = None
+    try:
+        # 3a. Recheck active git ops, branch, HEAD, and unmerged entries under the lock.
+        if any((git_dir / marker).exists() for marker in _GIT_OPERATION_MARKERS):
+            return _PrivateCommitOutcome(
+                status="deferred",
+                reason="active git operation started before publication; baseline deferred",
+            )
+        cur_branch = _read_head_branch_ref(git_bin, project_dir, git_dir, path_env=path_env)
+        if cur_branch != branch_ref:
+            return _PrivateCommitOutcome(
+                status="deferred",
+                reason="HEAD changed before publication; baseline deferred",
+            )
+        cur_head = _read_ref_oid(git_bin, project_dir, git_dir, branch_ref, path_env=path_env)
+        if cur_head != head_oid:
+            return _PrivateCommitOutcome(
+                status="failed",
+                reason="branch moved concurrently before publication",
+            )
+        if _has_unmerged_index_entries(git_bin, project_dir, git_dir, path_env=path_env):
+            return _PrivateCommitOutcome(
+                status="deferred",
+                reason="unmerged index entries present; baseline deferred",
+            )
+
+        # 3b. Final staged recheck on real `.git/index` while holding `index.lock`.
+        staged_now = _read_user_staged_paths(git_bin, project_dir, git_dir, cur_head, path_env=path_env)
+        if staged_now is None:
+            return _PrivateCommitOutcome(
+                status="failed",
+                reason="could not recheck staged index entries under index.lock",
+            )
+        newly_deferred = sorted(rel for rel in to_commit if rel in staged_now)
+        for rel in newly_deferred:
+            to_commit.pop(rel, None)
+        if not to_commit:
+            return _PrivateCommitOutcome(status="noop", newly_deferred=tuple(newly_deferred))
+
+        # 4a. Build the new tree and commit on a private temp index seeded from HEAD.
+        fd, tmp_index_str = tempfile.mkstemp(prefix="lens-index-", dir=str(git_dir))
+        os.close(fd)
+        os.unlink(tmp_index_str)
+        tmp_index = Path(tmp_index_str)
+
         if head_oid is not None:
             rt = _run_git(
                 git_bin,
@@ -738,7 +882,11 @@ def _commit_paths_with_private_index(
                 path_env=path_env,
             )
             if rt.returncode != 0:
-                return None, [], "read-tree failed on private index"
+                return _PrivateCommitOutcome(
+                    status="failed",
+                    newly_deferred=tuple(newly_deferred),
+                    reason="read-tree failed on private index",
+                )
 
         index_info = b"".join(
             f"100644 blob {oid}\t{rel}\0".encode("utf-8") for rel, oid in to_commit.items()
@@ -753,7 +901,11 @@ def _commit_paths_with_private_index(
             path_env=path_env,
         )
         if upd.returncode != 0:
-            return None, [], "update-index failed on private index"
+            return _PrivateCommitOutcome(
+                status="failed",
+                newly_deferred=tuple(newly_deferred),
+                reason="update-index failed on private index",
+            )
 
         wt = _run_git(
             git_bin,
@@ -764,7 +916,11 @@ def _commit_paths_with_private_index(
             path_env=path_env,
         )
         if wt.returncode != 0:
-            return None, [], "write-tree failed on private index"
+            return _PrivateCommitOutcome(
+                status="failed",
+                newly_deferred=tuple(newly_deferred),
+                reason="write-tree failed on private index",
+            )
         tree_oid = wt.stdout.decode("utf-8", errors="replace").strip()
 
         commit_args = ["commit-tree", tree_oid]
@@ -781,10 +937,57 @@ def _commit_paths_with_private_index(
             path_env=path_env,
         )
         if ct.returncode != 0:
-            return None, [], "commit-tree failed"
+            return _PrivateCommitOutcome(
+                status="failed",
+                newly_deferred=tuple(newly_deferred),
+                reason="commit-tree failed",
+            )
         new_commit = ct.stdout.decode("utf-8", errors="replace").strip()
 
-        # Compare-and-swap the checked-out branch ref so concurrent commits are never clobbered.
+        # 4b. Prepare the updated real `.git/index` in a temp file and write it into `index.lock`
+        # BEFORE advancing the branch ref, preserving every unrelated and deferred index entry.
+        if real_index_path.is_symlink():
+            return _PrivateCommitOutcome(
+                status="failed",
+                newly_deferred=tuple(newly_deferred),
+                reason="real .git/index is a symlink",
+            )
+        sfd, staged_real_str = tempfile.mkstemp(prefix="lens-real-index-", dir=str(git_dir))
+        os.close(sfd)
+        staged_real_index = Path(staged_real_str)
+        if real_index_path.is_file():
+            shutil.copyfile(real_index_path, staged_real_index)
+        else:
+            staged_real_index.unlink(missing_ok=True)
+
+        sync_prep = _run_git(
+            git_bin,
+            project_dir,
+            ["update-index", "-z", "--index-info"],
+            git_dir=git_dir,
+            index_file=staged_real_index,
+            stdin_bytes=index_info,
+            path_env=path_env,
+        )
+        if sync_prep.returncode != 0 or not staged_real_index.is_file():
+            return _PrivateCommitOutcome(
+                status="failed",
+                newly_deferred=tuple(newly_deferred),
+                reason="failed to prepare updated real index",
+            )
+        prepared_bytes = staged_real_index.read_bytes()
+        _write_all_fd(lock_fd, prepared_bytes)
+        os.close(lock_fd)
+        lock_fd = None
+
+        if not _same_file_identity(lock_path, lock_id):
+            return _PrivateCommitOutcome(
+                status="failed",
+                newly_deferred=tuple(newly_deferred),
+                reason="index.lock was replaced before branch ref update",
+            )
+
+        # 5. Compare-and-swap the checked-out branch ref while holding `index.lock`.
         zero_oid = "0" * len(new_commit)
         expected_old = head_oid if head_oid is not None else zero_oid
         ur = _run_git(
@@ -795,27 +998,68 @@ def _commit_paths_with_private_index(
             path_env=path_env,
         )
         if ur.returncode != 0:
-            return None, [], "update-ref CAS rejected (concurrent branch move)"
+            return _PrivateCommitOutcome(
+                status="failed",
+                newly_deferred=tuple(newly_deferred),
+                reason="update-ref CAS rejected (concurrent branch move)",
+            )
 
-        # Sync ONLY the committed paths into the real `.git/index` so git status
-        # shows them clean while preserving every unrelated or deferred staged entry.
-        sync_real = _run_git(
-            git_bin,
-            project_dir,
-            ["update-index", "-z", "--index-info"],
-            git_dir=git_dir,
-            stdin_bytes=index_info,
-            path_env=path_env,
-        )
-        if sync_real.returncode != 0:
-            logger.warning("[project_git] committed %s in %s but could not sync real index", new_commit, project_dir)
-
-        return new_commit, sorted(to_commit), None
-    finally:
+        # 6. Atomically publish our prepared `index.lock` over `.git/index`.
+        committed_sorted = tuple(sorted(to_commit))
+        if not _same_file_identity(lock_path, lock_id):
+            logger.warning(
+                "[project_git] partial failure in %s: commit %s published but index.lock was replaced",
+                project_dir,
+                new_commit,
+            )
+            return _PrivateCommitOutcome(
+                status="partial_failure",
+                commit=new_commit,
+                committed_paths=committed_sorted,
+                newly_deferred=tuple(newly_deferred),
+                reason="commit published to branch but index.lock was replaced before index publication",
+            )
         try:
-            tmp_index.unlink(missing_ok=True)
-        except OSError:
-            pass
+            _publish_locked_index(lock_path, real_index_path)
+            published = True
+        except OSError as exc:
+            logger.warning(
+                "[project_git] partial failure in %s: commit %s published but index sync failed: %s",
+                project_dir,
+                new_commit,
+                exc,
+            )
+            return _PrivateCommitOutcome(
+                status="partial_failure",
+                commit=new_commit,
+                committed_paths=committed_sorted,
+                newly_deferred=tuple(newly_deferred),
+                reason=f"commit published to branch but real index sync failed: {exc}",
+            )
+
+        return _PrivateCommitOutcome(
+            status="committed",
+            commit=new_commit,
+            committed_paths=committed_sorted,
+            newly_deferred=tuple(newly_deferred),
+        )
+    finally:
+        if lock_fd is not None:
+            try:
+                os.close(lock_fd)
+            except OSError:
+                pass
+        if not published and _same_file_identity(lock_path, lock_id):
+            try:
+                lock_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        for leftover in (tmp_index, staged_real_index):
+            if leftover is not None:
+                try:
+                    leftover.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
 
 def ensure_project_git_repo(
@@ -893,6 +1137,15 @@ def ensure_project_git_repo(
                 reason=f"could not update .git/info/exclude: {exc}",
             )
 
+        # Persist one-time initialization/adoption across restarts so reopening a
+        # previously adopted project never re-commits dirty working-tree edits.
+        if preexisting and not force and _is_repo_adopted(git_bin, home, git_dir, path_env=path_env):
+            with _INITIALIZED_REPOS_GUARD:
+                if len(_INITIALIZED_REPOS) >= _INITIALIZED_REPOS_MAX:
+                    _INITIALIZED_REPOS.clear()
+                _INITIALIZED_REPOS.add(home_key)
+            return ProjectGitInitResult(status="already_ready", project_dir=home_key)
+
         if _has_active_git_operation(git_dir):
             return ProjectGitInitResult(
                 status="deferred_git_operation",
@@ -938,14 +1191,14 @@ def ensure_project_git_repo(
                 file_bytes[rel] = data
 
         commit_oid: str | None = None
-        committed: list[str] = []
+        committed: tuple[str, ...] = ()
         if file_bytes:
             commit_msg = (
                 "Initial project snapshot"
                 if head_oid is None
                 else "Adopt existing project files into Lens history"
             )
-            commit_oid, committed, err = _commit_paths_with_private_index(
+            outcome = _commit_paths_with_private_index(
                 git_bin,
                 home,
                 git_dir,
@@ -955,13 +1208,43 @@ def ensure_project_git_repo(
                 message=commit_msg,
                 path_env=path_env,
             )
-            if err is not None:
+            deferred.extend(outcome.newly_deferred)
+            deferred_tuple = tuple(sorted(set(deferred)))
+            if outcome.status == "deferred":
+                return ProjectGitInitResult(
+                    status="deferred_git_operation",
+                    project_dir=home_key,
+                    deferred_paths=deferred_tuple,
+                    reason=outcome.reason,
+                )
+            if outcome.status == "partial_failure":
+                return ProjectGitInitResult(
+                    status="partial_failure",
+                    project_dir=home_key,
+                    commit=outcome.commit,
+                    committed_paths=outcome.committed_paths,
+                    deferred_paths=deferred_tuple,
+                    reason=outcome.reason,
+                )
+            if outcome.status == "failed":
                 return ProjectGitInitResult(
                     status="failed",
                     project_dir=home_key,
-                    deferred_paths=tuple(sorted(deferred)),
-                    reason=err,
+                    deferred_paths=deferred_tuple,
+                    reason=outcome.reason,
                 )
+            commit_oid = outcome.commit
+            committed = outcome.committed_paths
+
+        if not _mark_repo_adopted(git_bin, home, git_dir, path_env=path_env):
+            return ProjectGitInitResult(
+                status="failed",
+                project_dir=home_key,
+                commit=commit_oid,
+                committed_paths=committed,
+                deferred_paths=tuple(sorted(set(deferred))),
+                reason="could not persist adoption marker in local git config",
+            )
 
         with _INITIALIZED_REPOS_GUARD:
             if len(_INITIALIZED_REPOS) >= _INITIALIZED_REPOS_MAX:
@@ -973,8 +1256,8 @@ def ensure_project_git_repo(
             status=status,
             project_dir=home_key,
             commit=commit_oid,
-            committed_paths=tuple(committed),
-            deferred_paths=tuple(sorted(deferred)),
+            committed_paths=committed,
+            deferred_paths=tuple(sorted(set(deferred))),
         )
 
 

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert/strict";
 import test from "node:test";
+import { selectChecks } from "./select-checks.mjs";
 import {
   assertBaselineSubset,
   evaluateBaselineGate,
@@ -362,4 +363,25 @@ test("real Vitest unhandled errors block even a fully known assertion failure", 
     assert.equal(gate.status, mixed ? 1 : 0, gate.stderr + gate.stdout);
     if (mixed) assert.match(gate.stderr, /unhandled/i);
   }
+});
+
+test("suite selection includes every affected domain and runs all checks on pushes or setup changes", () => {
+  const pr = (...paths) => selectChecks("pull_request", paths);
+  const all = ["ui", "python", "rust", "recorder"];
+  for (const path of ["src/ui/view.tsx", "electron/main.cjs", "plugins/lens.nexus/ui/runtime.ts"]) {
+    assert.deepEqual(pr(path), ["ui"]);
+  }
+  assert.deepEqual(pr("plugins/lens.nexus/lens_nexus_plugin/backend.py"), ["python"]);
+  assert.deepEqual(pr("plugins/nexus-lens/src/lib.rs"), ["rust"]);
+  assert.deepEqual(pr("nexus-pact-recorder/integrations/pact-recorder/src/reader.py"), ["recorder"]);
+  assert.deepEqual(pr("docs/guide.md"), []);
+  assert.deepEqual(pr("src/old.ts", "src-tauri/src-python/lens/new.py"), ["ui", "python"]);
+  assert.deepEqual(pr("plugins/lens.nexus/lens-plugin.json"), ["ui", "python"]);
+  for (const path of [
+    "package-lock.json", "uv.lock", "plugins/nexus-lens/Cargo.lock", "nexus-version-lock.json",
+    "scripts/test-python", "plugins/lens.nexus/tests/conftest.py", ".github/workflows/required-checks.yml",
+    "vitest.config.ts", "src/tests/setup.ts", "scripts/pytest_ci_shard.py", ".github/ci-known-failures.json",
+  ]) assert.deepEqual(pr("src/main.ts", path), all, path);
+  assert.deepEqual(selectChecks("push", ["docs/guide.md"]), all);
+  assert.deepEqual(pr(), all);
 });

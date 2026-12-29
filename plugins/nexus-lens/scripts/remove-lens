@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# This command deliberately has no purge option.
+set -euo pipefail
+if (($#)); then echo 'Usage: remove-lens' >&2; exit 2; fi
+echo 'Removing the Lens plugin keeps its data in lens-bridge/lens.db under the Nexus home. Reinstalling reuses that file.'
+nexus plugins remove lens >/dev/null
+remaining=$(nexus plugins list)
+if grep -Eq '^lens[[:space:]]' <<<"$remaining"; then echo 'Lens is still installed.' >&2; exit 1; fi
+echo 'Lens removed. Its stored data were retained.'

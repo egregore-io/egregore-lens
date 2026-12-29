@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Build nexus-lens + a sibling Nexus checkout and run end-to-end verification
+# in an isolated NEXUS_HOME. Pass the Nexus worktree path as the first argument.
+set -euo pipefail
+nexus_wt=${1:?pass path to Nexus worktree}
+if [ ! -d "$nexus_wt/core" ]; then
+  echo "missing Nexus worktree core/ at $nexus_wt" >&2
+  exit 1
+fi
+cargo build --release --locked
+bin="${CARGO_TARGET_DIR:-target}/release/nexus-lens"
+./scripts/package-linux dist "$bin"
+
+cargo build --manifest-path "$nexus_wt/core/Cargo.toml" --locked --bin nexus
+nexus_bin="${CARGO_TARGET_DIR:-$nexus_wt/core/target}/debug/nexus"
+if [ ! -x "$nexus_bin" ]; then
+  nexus_bin="$nexus_wt/core/target/debug/nexus"
+fi
+pkg=$(ls -1 dist/nexus-lens-*-linux-x64.tar.gz | head -n 1)
+NEXUS_BIN="$nexus_bin" PKG_022="$pkg" python3 ./scripts/verify-with-nexus.py

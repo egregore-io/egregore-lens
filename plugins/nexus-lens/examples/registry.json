@@ -1,0 +1,332 @@
+{
+  "subject": "kernel.registry.schema",
+  "mutationId": "kernel.registry.schema.v1",
+  "expectedRevision": 0,
+  "tables": [
+    {
+      "name": "stores",
+      "columns": [
+        {
+          "name": "store_id",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "owner_plugin",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "slug",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "path",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "schema_version",
+          "type": "INTEGER",
+          "notNull": true,
+          "default": 1
+        },
+        {
+          "name": "durability",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "datatypes_json",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "indexes_json",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "exports_json",
+          "type": "TEXT",
+          "notNull": true,
+          "default": "[]"
+        },
+        {
+          "name": "collections_meta_json",
+          "type": "TEXT",
+          "notNull": true,
+          "default": "[]"
+        },
+        {
+          "name": "state",
+          "type": "TEXT",
+          "notNull": true,
+          "default": "active"
+        },
+        {
+          "name": "registered_at",
+          "type": "REAL",
+          "notNull": true
+        },
+        {
+          "name": "updated_at",
+          "type": "REAL",
+          "notNull": true
+        },
+        {
+          "name": "manifest_hash",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "storage_class",
+          "type": "TEXT",
+          "notNull": true,
+          "default": "durable"
+        },
+        {
+          "name": "retention",
+          "type": "TEXT",
+          "notNull": true,
+          "default": "keep"
+        },
+        {
+          "name": "shared_access",
+          "type": "TEXT",
+          "notNull": true,
+          "default": "none"
+        },
+        {
+          "name": "backend_kind",
+          "type": "TEXT",
+          "notNull": true,
+          "default": "sqlite"
+        },
+        {
+          "name": "kernel_range",
+          "type": "TEXT",
+          "notNull": true,
+          "default": ""
+        },
+        {
+          "name": "tables_json",
+          "type": "TEXT",
+          "notNull": true,
+          "default": "[]"
+        }
+      ],
+      "unique": [
+        [
+          "store_id"
+        ]
+      ]
+    },
+    {
+      "name": "audit_log",
+      "columns": [
+        {
+          "name": "id",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "at",
+          "type": "REAL",
+          "notNull": true
+        },
+        {
+          "name": "caller_plugin",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "actor",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "store_id",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "collection",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "op",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "entity_ids_json",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "detail",
+          "type": "TEXT",
+          "notNull": true,
+          "default": ""
+        }
+      ],
+      "unique": [
+        [
+          "id"
+        ]
+      ]
+    },
+    {
+      "name": "grants",
+      "columns": [
+        {
+          "name": "caller_plugin",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "store_id",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "mode",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "allowed",
+          "type": "INTEGER",
+          "notNull": true
+        },
+        {
+          "name": "updated_at",
+          "type": "REAL",
+          "notNull": true
+        }
+      ],
+      "unique": [
+        [
+          "caller_plugin",
+          "store_id",
+          "mode"
+        ]
+      ]
+    },
+    {
+      "name": "storage_collections",
+      "columns": [
+        {
+          "name": "store_id",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "owner_plugin",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "collection",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "base",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "retention",
+          "type": "TEXT",
+          "notNull": true,
+          "default": "keep"
+        },
+        {
+          "name": "shared_access",
+          "type": "TEXT",
+          "notNull": true,
+          "default": "none"
+        },
+        {
+          "name": "vector_dim",
+          "type": "INTEGER"
+        },
+        {
+          "name": "schema_version",
+          "type": "INTEGER",
+          "notNull": true,
+          "default": 1
+        },
+        {
+          "name": "updated_at",
+          "type": "REAL",
+          "notNull": true
+        }
+      ],
+      "unique": [
+        [
+          "store_id",
+          "collection"
+        ]
+      ]
+    },
+    {
+      "name": "storage_files",
+      "columns": [
+        {
+          "name": "owner_plugin",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "name",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "storage_class",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "retention",
+          "type": "TEXT",
+          "notNull": true,
+          "default": "keep"
+        },
+        {
+          "name": "description",
+          "type": "TEXT",
+          "notNull": true,
+          "default": ""
+        },
+        {
+          "name": "state",
+          "type": "TEXT",
+          "notNull": true,
+          "default": "active"
+        },
+        {
+          "name": "registered_at",
+          "type": "REAL",
+          "notNull": true
+        },
+        {
+          "name": "updated_at",
+          "type": "REAL",
+          "notNull": true
+        }
+      ],
+      "unique": [
+        [
+          "owner_plugin",
+          "name"
+        ]
+      ]
+    }
+  ]
+}

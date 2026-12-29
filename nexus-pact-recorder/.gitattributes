@@ -1,0 +1,2 @@
+# Preserve exact LF byte content for hashed fixtures and cross-repo contracts on Windows.
+*.json text eol=lf

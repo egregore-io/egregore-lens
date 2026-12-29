@@ -1193,24 +1193,22 @@ def test_board_delivery_uses_automation_notification_identity_never_operator_dm(
     backend = NexusBackend.__new__(NexusBackend)
     backend._login_in_progress = 0
     fake_notify = AsyncMock(return_value=SimpleNamespace(message_id="m_board_1"))
-    fake_client = SimpleNamespace(messages=SimpleNamespace(notify_agent=fake_notify))
+    backend._notify_as_program = fake_notify
 
     async def _fake_resolve():
         return ("http://127.0.0.1:4100", "test")
 
-    async def _fake_captured(_url, **_kw):
-        return (fake_client, "http://127.0.0.1:4100", None)
-
     backend._resolve_gateway = _fake_resolve
-    backend._captured_source = _fake_captured
-    backend._require_csrf_for_cookie_writes = lambda _gw: None
 
     args = NexusBoardNotificationArgs.model_validate(
         {"agentId": "a_target", "message": "Real board notice", "idempotencyKey": "board-1"}
     )
     res = asyncio.run(backend.notify_board_agent(args, app_handle=None))
     assert res.status == "accepted" and res.message_id == "m_board_1"
-    assert fake_notify.call_args.kwargs["source"] == "lens.action-board"
+    fake_notify.assert_awaited_once_with(
+        "http://127.0.0.1:4100", "a_target", "Real board notice",
+        source="lens.action-board", child="lens.action-board", idempotency_key="board-1",
+    )
 
 
 def test_blocked_reminder_fires_once_then_pauses_daily_and_owner_note_acknowledges(tmp_path: Path):

@@ -1389,16 +1389,28 @@ const inspectLensPart = require("./bundledPlugins.cjs").lensPluginControl({
     return result.response === 0;
   },
 });
-ipcMain.handle("lens:local-plugin", async (event, requested) => {
-  if (!workbenchWindows.has(event.sender) || event.senderFrame !== event.sender.mainFrame) return null;
-  try {
-    return await inspectLensPart(requested);
-  } catch {
-    if (requested) throw new Error("Could not change the Lens part in Nexus.");
-    // The window may open before the local daemon publishes its endpoint.
-    await new Promise(resolve => setTimeout(resolve, 1000));
-    return inspectLensPart().catch(() => { throw new Error("Could not check Nexus."); });
+ipcMain.on("lens:local-plugin", (event, requested) => {
+  const port = event.ports[0];
+  if (!port) return;
+  const frame = event.senderFrame;
+  const current = () => !event.sender.isDestroyed() && frame && frame === event.sender.mainFrame;
+  if (!workbenchWindows.has(event.sender) || !current() ||
+      (requested !== undefined && !["missing", "disabled", "old"].includes(requested))) {
+    port.postMessage({ state: "refused" });
+    port.close();
+    return;
   }
+  port.postMessage({ state: "accepted" });
+  void inspectLensPart(requested).then(issue => {
+    if (current()) port.postMessage({ state: "done", issue });
+  }, error => {
+    // Only send a bounded diagnostic, never CLI stderr, local paths or tokens.
+    const reason = typeof error?.kind === "string" ? error.kind :
+      error?.code !== undefined ? "CLI " + String(error.code) :
+      error?.message === "Nexus changed" ? "daemon changed" :
+      error?.message === "Unknown Nexus boot" ? "missing boot identity" : "invalid plugin response";
+    if (current()) port.postMessage({ state: "failed", reason });
+  }).finally(() => port.close());
 });
 
 ipcMain.handle("lens:get-user-home-path", () => app.getPath("home"));

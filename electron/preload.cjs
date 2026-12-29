@@ -148,7 +148,17 @@ contextBridge.exposeInMainWorld("lensElectron", {
     },
   } : undefined,
   // Bridge live stream over the local bridge socket (electron/bridgeLiveHost.cjs).
-  localPlugin: process.isMainFrame ? reason => ipcRenderer.invoke("lens:local-plugin", reason) : undefined,
+  localPlugin: process.isMainFrame ? (reason, accepted) => new Promise((resolve, reject) => {
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = ({ data }) => {
+      if (data.state === "accepted") return accepted();
+      if (data.state === "done") resolve(data.issue);
+      else reject(new Error(data.reason || "Nexus refused the plugin check"));
+      port1.close();
+    };
+    port1.onclose = port1.onmessageerror = () => reject(new Error("Plugin check interrupted"));
+    ipcRenderer.postMessage("lens:local-plugin", reason, [port2]);
+  }) : undefined,
   bridgeLive: process.isMainFrame ? {
     status: () => ipcRenderer.invoke("lens:bridge-live-status"),
     request: (method, params) => ipcRenderer.invoke("lens:bridge-live-request", { method, params }),

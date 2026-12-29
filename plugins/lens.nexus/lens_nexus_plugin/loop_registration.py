@@ -40,6 +40,23 @@ class Authority:
 UNKNOWN = Authority("unknown", "Nexus is not available")
 
 
+class ProgramRevisionChanged(RuntimeError):
+    """The loop's program changed before registration could finish."""
+
+
+def _assert_revision_unchanged(state_dir, loop_id: str, expected: dict[str, str]) -> None:
+    try:
+        current = fingerprint(state_dir, loop_id)
+    except OSError:
+        raise ProgramRevisionChanged(
+            "Loop changed before registration could finish; nothing was registered"
+        ) from None
+    if current != expected:
+        raise ProgramRevisionChanged(
+            "Loop changed before registration could finish; nothing was registered"
+        )
+
+
 async def _proved(action: str, target: dict[str, Any]) -> dict[str, Any] | None:
     """The daemon socket takes the proof itself; the signer returns its header form."""
     header = await asyncio.to_thread(program_authority.operator_proof, target, "", action)
@@ -72,25 +89,50 @@ async def authorities() -> dict[str, Authority] | None:
     return found
 
 
-async def register(state_dir, record: dict[str, Any]) -> None:
-    """Give this exact program the operator's authority."""
-    mark = await asyncio.to_thread(fingerprint, state_dir, record["id"])
-    unit, name = unit_name(record["id"]), record["program_name"]
+async def register(
+    state_dir,
+    record: dict[str, Any],
+    *,
+    expected_fingerprint: dict[str, str] | None = None,
+) -> None:
+    """Give this exact saved program revision the operator's authority."""
+    loop_id = record["id"]
+    mark = (
+        dict(expected_fingerprint)
+        if expected_fingerprint is not None
+        else await asyncio.to_thread(fingerprint, state_dir, loop_id)
+    )
+    await asyncio.to_thread(_assert_revision_unchanged, state_dir, loop_id, mark)
+    unit, name = unit_name(loop_id), record["program_name"]
     proof = await _proved("program_register", {
         "delegationScope": FULL_OPERATOR, "name": name, "path": mark["path"],
         "sha256": mark["sha256"], "systemdUnit": unit})
+    await asyncio.to_thread(_assert_revision_unchanged, state_dir, loop_id, mark)
     payload: dict[str, Any] = {
         "name": name, "fingerprint": mark, "systemdUnit": unit,
         "delegationScope": FULL_OPERATOR,
     }
     if proof is not None:
         payload["operatorProof"] = proof
-    await daemon_ipc.system_call("register", payload)
+    await daemon_ipc.system_call(
+        "register",
+        payload,
+        before_write=lambda: _assert_revision_unchanged(state_dir, loop_id, mark),
+    )
 
 
-async def drop(state_dir, record: dict[str, Any]) -> None:
-    """Back to a plain system program, under the hash it has now."""
-    mark = await asyncio.to_thread(fingerprint, state_dir, record["id"])
+async def drop(
+    state_dir,
+    record: dict[str, Any],
+    *,
+    expected_fingerprint: dict[str, str] | None = None,
+) -> None:
+    """Back to a plain system program, under the saved hash."""
+    mark = (
+        dict(expected_fingerprint)
+        if expected_fingerprint is not None
+        else await asyncio.to_thread(fingerprint, state_dir, record["id"])
+    )
     await daemon_ipc.system_call("refresh", {
         "name": record["program_name"], "fingerprint": mark, "clearDelegation": True})
 

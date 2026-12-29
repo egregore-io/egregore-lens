@@ -23,7 +23,7 @@ from .nexus_loops import (
     ID, _validate, atomic_write, authorship, belongs_to_project, creator_from, merge_preserved_fields, now,
 )
 from .loop_programs import (
-    program_name, program_path, remove_program, unit_command, unit_name, user_units_available, write_program,
+    fingerprint, program_name, program_path, remove_program, unit_command, unit_name, user_units_available, write_program,
 )
 from .nexus_loops_runner import bus_context
 from .nexus_loops_systemd import change_source, run_quietly
@@ -175,6 +175,12 @@ class FallbackLoopService:
             record = dict(**data, id=key, source=f"lens-loop-{key}", bus=bus_context(old), changed_at=now(),
                           scheduler="in-process", **authorship(old, creator or creator_from(actor)))
             record["program_name"] = program_name({**record, "program_name": (old or {}).get("program_name")})
+            before_sha256: str | None = None
+            if not new:
+                try:
+                    before_sha256 = fingerprint(self.state_dir, key)["sha256"]
+                except OSError:
+                    before_sha256 = None
             if new:
                 change_source(record, "register", self.runner)
             try:
@@ -183,6 +189,7 @@ class FallbackLoopService:
                     requested=0, revision=revision+1""", (key, int(bool(initial_enabled)), following))
                 atomic_write(path, json.dumps(record).encode())
                 write_program(self.state_dir, record)
+                saved_fp = fingerprint(self.state_dir, key)
                 db.commit()
             except BaseException:
                 if new:
@@ -193,7 +200,13 @@ class FallbackLoopService:
                     atomic_write(path, json.dumps(old).encode())
                     write_program(self.state_dir, old)
                 raise
-        return {"id": key}
+        return {
+            "id": key,
+            "program_name": record["program_name"],
+            "fingerprint": saved_fp,
+            "before_sha256": before_sha256,
+            "state_dir": str(self.state_dir),
+        }
 
     def snapshot(self, project=None, targets=(), *, actor=None):
         rows = []

@@ -13,7 +13,7 @@ import sys
 import tempfile
 import uuid
 
-from .loop_programs import program_name, program_path, program_source
+from .loop_programs import fingerprint, program_name, program_path, program_source
 from .nexus_loops_runner import bus_context
 from .nexus_loops_systemd import SystemdAdapter, change_source, status
 from .nexus_sdk_jobs import (
@@ -406,6 +406,12 @@ class LoopService:
                 for target in (self.state_dir / "nexus_cli.py", program_path(self.state_dir, loop_id).parent / "nexus_cli.py"):
                     if not target.exists() or target.read_bytes() != cli_code:
                         atomic_write(target, cli_code)
+            before_sha256: str | None = None
+            if old is not None:
+                try:
+                    before_sha256 = fingerprint(self.state_dir, loop_id)["sha256"]
+                except OSError:
+                    before_sha256 = None
             registered = False
             try:
                 if old and enabled:
@@ -421,7 +427,14 @@ class LoopService:
                 if registered or old:
                     self._rollback(before, after, record, old, enabled, registered)
                 raise
-            return {"id": loop_id}
+            saved_fp = fingerprint(self.state_dir, loop_id)
+            return {
+                "id": loop_id,
+                "program_name": record["program_name"],
+                "fingerprint": saved_fp,
+                "before_sha256": before_sha256,
+                "state_dir": str(self.state_dir),
+            }
 
     def _rollback(self, before, after, record, old, enabled, registered):
         _, activation = self._units(record)

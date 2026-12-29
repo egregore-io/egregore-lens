@@ -283,21 +283,53 @@ class LoopCommands:
         """Lens's own window sends no actor."""
         return actor is None or actor.kind == "person"
 
-    async def _register(self, loop_id: str) -> loop_registration.Authority:
-        state_dir, record = await _call(self.service.program, loop_id)
+    async def _register(
+        self,
+        loop_id: str,
+        *,
+        state_dir: Any = None,
+        record: dict[str, Any] | None = None,
+        expected_fingerprint: dict[str, str] | None = None,
+    ) -> loop_registration.Authority:
+        if state_dir is None or record is None:
+            state_dir, record = await _call(self.service.program, loop_id)
         try:
-            await loop_registration.register(state_dir, record)
-        except (OperatorKeyLocked, ProgramUnavailable, DaemonIpcUnavailable) as error:
+            await loop_registration.register(
+                state_dir,
+                record,
+                expected_fingerprint=expected_fingerprint,
+            )
+        except (
+            loop_registration.ProgramRevisionChanged,
+            OperatorKeyLocked,
+            ProgramUnavailable,
+            DaemonIpcUnavailable,
+        ) as error:
             return loop_registration.Authority("plain", f"Not registered: {error}")
         return loop_registration.Authority("registered")
 
-    async def _drop(self, loop_id: str) -> None:
-        state_dir, record = await _call(self.service.program, loop_id)
+    async def _drop(
+        self,
+        loop_id: str,
+        *,
+        state_dir: Any = None,
+        record: dict[str, Any] | None = None,
+        expected_fingerprint: dict[str, str] | None = None,
+    ) -> bool:
+        if state_dir is None or record is None:
+            state_dir, record = await _call(self.service.program, loop_id)
         try:
-            await loop_registration.drop(state_dir, record)
+            await loop_registration.drop(
+                state_dir,
+                record,
+                expected_fingerprint=expected_fingerprint,
+            )
         except DaemonIpcUnavailable:
-            # Nexus compares the program itself, so the edit still ends its authority.
+            # Nexus compares the program itself, so the edit still ends its authority,
+            # but its state remains unknown until Nexus confirms it.
             logger.warning("Could not tell Nexus that loop %s was edited", loop_id)
+            return False
+        return True
 
     async def _state(self, loop_id: str) -> str:
         return self._authority(await loop_registration.authorities(), loop_id).state
@@ -331,21 +363,47 @@ class LoopCommands:
         actor = _actor_dict(body.actor)
         kwargs = {"actor": actor} if actor is not None else {}
         operator = self._is_operator(body.actor)
-        before = await self._program_hash(body.loop_id) if body.loop_id is not None else None
+        before_fallback = await self._program_hash(body.loop_id) if body.loop_id is not None else None
         state = await self._state(body.loop_id) if body.loop_id is not None else "plain"
         saved = await _call(self.service.save, body.draft.model_dump(exclude_unset=True), body.loop_id, **kwargs)
+        saved_fp = saved.get("fingerprint") if isinstance(saved.get("fingerprint"), dict) else None
+        saved_state_dir = saved.get("state_dir")
+        saved_record = (
+            {"id": saved["id"], "program_name": saved["program_name"]}
+            if isinstance(saved.get("program_name"), str)
+            else None
+        )
+        before = saved["before_sha256"] if "before_sha256" in saved else before_fallback
+        saved_sha = saved_fp["sha256"] if saved_fp is not None else await self._program_hash(saved["id"])
         authority = loop_registration.Authority("plain")
         if body.loop_id is None:
             if operator:
-                authority = await self._register(saved["id"])
-        elif await self._program_hash(saved["id"]) == before:
+                authority = await self._register(
+                    saved["id"],
+                    state_dir=saved_state_dir,
+                    record=saved_record,
+                    expected_fingerprint=saved_fp,
+                )
+        elif saved_sha == before:
             authority = loop_registration.UNKNOWN if state == "unknown" else loop_registration.Authority(state)
         elif state != "plain":
-            await self._drop(saved["id"])
-            # Editing never adds authority: it only comes back where Nexus had
-            # confirmed it and the operator made this edit.
-            if operator and state == "registered":
-                authority = await self._register(saved["id"])
+            dropped = await self._drop(
+                saved["id"],
+                state_dir=saved_state_dir,
+                record=saved_record,
+                expected_fingerprint=saved_fp,
+            )
+            if not dropped:
+                authority = loop_registration.UNKNOWN
+            elif operator and state == "registered":
+                # Editing never adds authority: it only comes back where Nexus had
+                # confirmed it and the operator made this edit.
+                authority = await self._register(
+                    saved["id"],
+                    state_dir=saved_state_dir,
+                    record=saved_record,
+                    expected_fingerprint=saved_fp,
+                )
         self._emit_changed(app_handle, saved["id"])
         return LoopReceipt(id=saved["id"], **authority.fields())
 
@@ -360,7 +418,23 @@ class LoopCommands:
         """The operator gives one loop, exactly as it is now, their authority."""
         if not self._is_operator(body.actor):
             raise PluginCommandError("Only the operator can register a loop.")
-        authority = await self._register(body.loop_id)
+        state_dir, record = await _call(self.service.program, body.loop_id)
+        try:
+            expected_fp = await asyncio.to_thread(fingerprint, state_dir, record["id"])
+        except OSError as error:
+            raise PluginCommandError("Loop program file is missing.") from error
+        try:
+            await loop_registration.register(
+                state_dir,
+                record,
+                expected_fingerprint=expected_fp,
+            )
+        except loop_registration.ProgramRevisionChanged as error:
+            raise PluginCommandError(str(error), kind="user") from None
+        except (OperatorKeyLocked, ProgramUnavailable, DaemonIpcUnavailable) as error:
+            authority = loop_registration.Authority("plain", f"Not registered: {error}")
+        else:
+            authority = loop_registration.Authority("registered")
         self._emit_changed(app_handle, body.loop_id)
         return LoopReceipt(id=body.loop_id, **authority.fields())
 

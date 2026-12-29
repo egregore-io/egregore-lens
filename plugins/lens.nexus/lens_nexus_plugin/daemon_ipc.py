@@ -258,12 +258,15 @@ async def _call_daemon(
     timeout: float,
     expected: type = dict,
     not_found_returns_none: bool = False,
+    before_write: Callable[[], None] | None = None,
 ) -> Any:
     endpoint = read_daemon_ipc_endpoint(nexus_home)
     try:
         caller = await program_authority.daemon_caller(nexus_home)
     except ProgramUnavailable as error:
         raise DaemonIpcUnavailable(str(error)) from None
+    if before_write is not None:
+        before_write()
     request_id = str(uuid.uuid4())
     request_payload = {
         "version": 1,
@@ -281,11 +284,15 @@ async def _call_daemon(
                 endpoint.path,
                 frame,
                 timeout,
+                None,
+                before_write,
             )
         else:
             writer: asyncio.StreamWriter | None = None
             try:
                 reader, writer = await asyncio.open_unix_connection(endpoint.path)
+                if before_write is not None:
+                    before_write()
                 writer.write(frame)
                 await writer.drain()
                 response = await _read_ipc_frame(reader)
@@ -393,6 +400,7 @@ async def system_call(
     params: dict | None = None,
     *,
     nexus_home: Path | None = None,
+    before_write: Callable[[], None] | None = None,
     timeout: float = DEFAULT_IPC_TIMEOUT_S,
 ) -> Any:
     """One `local.system.*` query about registered programs, made as Lens."""
@@ -402,6 +410,7 @@ async def system_call(
         nexus_home=nexus_home,
         timeout=timeout,
         expected=list if verb == "list" else dict,
+        before_write=before_write,
     )
 
 

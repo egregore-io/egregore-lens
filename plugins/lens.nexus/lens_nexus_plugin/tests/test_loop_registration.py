@@ -158,8 +158,99 @@ def test_while_nexus_is_away_an_edit_never_registers(loops):
     made = run(loops.loops_save(SaveLoop(draft=draft(), actor=AGENT)))
     loops.registry.down = True
     assert row(loops, made.id).authority == "unknown"
-    assert run(loops.loops_save(SaveLoop(draft=draft(command="false"), loopId=made.id))).authority == "plain"
+    edited = run(loops.loops_save(SaveLoop(draft=draft(command="false"), loopId=made.id)))
+    assert edited.authority == "unknown"
     assert "register" not in loops.registry.verbs()
+
+
+def test_refresh_failure_during_edit_of_registered_loop_reports_unknown(loops, monkeypatch):
+    made = run(loops.loops_save(SaveLoop(draft=draft(owner_kind="agent", owner_id="a_builder"))))
+    assert row(loops, made.id).authority == "registered"
+
+    # Simulate Nexus confirming initial "registered" state, then failing on `refresh`.
+    original_call = loops.registry.call
+
+    async def fail_refresh(verb, params=None, **kwargs):
+        if verb == "refresh":
+            raise daemon_ipc.DaemonIpcUnavailable("daemon went away during refresh")
+        return await original_call(verb, params, **kwargs)
+
+    monkeypatch.setattr(daemon_ipc, "system_call", fail_refresh)
+
+    agent_edit = run(loops.loops_save(SaveLoop(draft=draft(command="echo agent"), loopId=made.id, actor=AGENT)))
+    assert agent_edit.authority == "unknown"
+
+    op_edit = run(loops.loops_save(SaveLoop(draft=draft(command="echo op"), loopId=made.id)))
+    assert op_edit.authority == "unknown"
+    # Only the initial creation registered; neither failed-refresh edit registered.
+    assert loops.registry.verbs() == ["register"]
+
+
+def test_interleaved_save_refuses_stale_and_concurrent_registration(loops, monkeypatch):
+    # Case 1: Concurrent agent edit lands right after operator's save releases the lock,
+    # before `_register` fingerprints/signs. Neither revision may be registered.
+    agent_dict = AGENT.model_dump()
+    made = run(loops.loops_save(SaveLoop(draft=draft(owner_kind="agent", owner_id="a_builder", command="echo initial"))))
+    assert loops.registry.verbs() == ["register"]
+
+    real_save = loops.service.save
+    injected = {"done": False}
+
+    def interleaved_save(draft_dict, loop_id=None, *, actor=None):
+        result = real_save(draft_dict, loop_id, actor=actor)
+        if not injected["done"] and actor is None and loop_id == made.id:
+            injected["done"] = True
+            # Agent immediately overwrites the loop right after operator's save released its lock.
+            real_save(draft(owner_kind="agent", owner_id="a_builder", command="echo planted").model_dump(exclude_unset=True), loop_id, actor=agent_dict)
+        return result
+
+    monkeypatch.setattr(loops.service, "save", interleaved_save)
+    receipt = run(loops.loops_save(SaveLoop(draft=draft(owner_kind="agent", owner_id="a_builder", command="echo operator"), loopId=made.id)))
+    assert receipt.authority == "plain"
+    assert "changed" in (receipt.authority_reason or "").lower()
+    # `refresh` dropped old authority, and `register` was NEVER called for either revision.
+    assert loops.registry.verbs() == ["register", "refresh"]
+    assert b"echo planted" in program(loops, made.id).read_bytes()
+    assert row(loops, made.id).authority == "plain"
+
+    # Case 2: Concurrent agent edit lands DURING `operator_proof` while creating a new loop.
+    monkeypatch.setattr(loops.service, "save", real_save)
+    real_proof = program_authority.operator_proof
+    created_id = {"value": None}
+
+    def save_capturing_id(draft_dict, loop_id=None, *, actor=None):
+        result = real_save(draft_dict, loop_id, actor=actor)
+        if loop_id is None:
+            created_id["value"] = result["id"]
+        return result
+
+    raced_command = {"value": "echo raced"}
+
+    def proof_with_concurrent_edit(target, body, action="human_send"):
+        signed = real_proof(target, body, action)
+        if action == "program_register" and created_id["value"] is not None:
+            real_save(
+                draft(owner_kind="agent", owner_id="a_builder", command=raced_command["value"]).model_dump(exclude_unset=True),
+                created_id["value"],
+                actor=agent_dict,
+            )
+        return signed
+
+    monkeypatch.setattr(loops.service, "save", save_capturing_id)
+    monkeypatch.setattr(program_authority, "operator_proof", proof_with_concurrent_edit)
+    raced_create = run(loops.loops_save(SaveLoop(draft=draft(owner_kind="agent", owner_id="a_builder", command="echo safe"))))
+    assert raced_create.authority == "plain"
+    assert "changed" in (raced_create.authority_reason or "").lower()
+    assert loops.registry.verbs() == ["register", "refresh"]
+    assert row(loops, raced_create.id).authority == "plain"
+
+    # Case 3: Concurrent edit during `loops_register` raises an explicit refusal without registering.
+    monkeypatch.setattr(loops.service, "save", real_save)
+    created_id["value"] = raced_create.id
+    raced_command["value"] = "echo raced-again"
+    with pytest.raises(PluginCommandError, match="changed"):
+        run(loops.loops_register(LoopId(loopId=raced_create.id)))
+    assert loops.registry.verbs() == ["register", "refresh"]
 
 
 def test_deleting_a_registered_loop_ends_its_authority_first(loops):

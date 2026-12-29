@@ -544,6 +544,9 @@ class NexusMember(_Camel):
 
 class NexusMembersResult(_Camel):
     members: list[NexusMember]
+    local_gateway_origin: str | None = Field(
+        default=None, alias="localGatewayOrigin", exclude_if=lambda value: value is None,
+    )
 
 
 class NexusAgentArgs(_Camel):

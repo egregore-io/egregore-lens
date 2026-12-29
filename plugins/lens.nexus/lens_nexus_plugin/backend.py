@@ -4566,7 +4566,9 @@ class NexusBackend:
             if isinstance(bg_tasks, int) and not isinstance(bg_tasks, bool):
                 member_payload["backgroundTasks"] = bg_tasks
             members.append(NexusMember.model_validate(member_payload))
-        return NexusMembersResult(members=members)
+        from lens_nexus_plugin.recording_auth import current_local_gateway_origin
+
+        return NexusMembersResult(members=members, localGatewayOrigin=current_local_gateway_origin())
 
     def _is_warm_local_restart_awaiting_proof(self, url: str) -> bool:
         """True when a warm local-operator viewer is bound to `url` with no active

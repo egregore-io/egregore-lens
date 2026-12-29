@@ -1871,6 +1871,7 @@ class ChangesService:
         include_older_branches: bool = False,
         older_branches_cursor: str | None = None,
         watch: bool = False,
+        read_only: bool = False,
         live_agents: Mapping[str, tuple[str, str]] | None = None,
     ) -> dict[str, Any]:
         bounded = max(1, min(MAX_PAGE_LIMIT, int(limit)))
@@ -1881,7 +1882,7 @@ class ChangesService:
         before_ts = (parsed_merges_cursor[0] // 1000) if parsed_merges_cursor else None
         merge_fetch_limit = bounded
 
-        config = self.store.ensure_config(project_id)
+        config = self.store.read_config(project_id) if read_only else self.store.ensure_config(project_id)
         enabled_at = int(config.enabled_at or 0)
         merge_close_since = int(config.merge_close_since or 0)
         repos = _linked_repos(project_id, repo_id)
@@ -2040,7 +2041,7 @@ class ChangesService:
             if stage == "in_progress":
                 total_in_progress += 1
 
-        if pending_bg_checks:
+        if pending_bg_checks and not read_only:
             self._enqueue_branch_merge_checks(pending_bg_checks)
 
         if total_merges is not None:

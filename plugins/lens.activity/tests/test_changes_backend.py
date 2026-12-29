@@ -5724,6 +5724,13 @@ def test_merge_autocloses_core_and_children_once_respecting_stops_cutoff_and_oth
         ticketRef=related.ref,
     )
 
+    from lens.domains.projects.search import _changes
+
+    hits = asyncio.run(_changes(project_id, core_merge_oid, 5, world.app))
+    assert [hit["link"] for hit in hits] == [f"lens://project/{project_id}/change/{repo_id}/merge/{core_merge_oid}"]
+    assert _read_ticket_status_and_latest_author(core.id)[0] == "in_review"
+    assert _read_ticket_status_and_latest_author(child.id)[0] == "in_progress"
+
     # First read (as when Lens starts after an offline merge) closes core + child, leaves pre_ticket and related open.
     listing = world.run("activity.changes_list", projectId=project_id)
     assert _read_ticket_status_and_latest_author(pre_ticket.id)[0] == "in_review"
@@ -5940,7 +5947,13 @@ def test_merge_close_since_skips_preexisting_merges_and_closes_only_arriving_out
 
     # Simulate an existing project upgraded from an earlier version: enabledAt is set in the past,
     # while merge_close_since is still 0 (never noted yet).
+    from lens.domains.projects.search import _changes
+
     rec_id = _record_key("config", project_id)
+    configs = world.data.collection(ProjectConfig)
+    assert configs.get(rec_id) is None
+    asyncio.run(_changes(project_id, "base", 5, world.app))
+    assert configs.get(rec_id) is None
     with world.data.transaction(store=CHANGES_STORE) as tx:
         tx.collection(ProjectConfig).create(
             ProjectConfig(
@@ -5952,6 +5965,10 @@ def test_merge_close_since_skips_preexisting_merges_and_closes_only_arriving_out
                 updated_ms=1_700_000_000_000,
             )
         )
+
+    before = configs.get(rec_id)
+    asyncio.run(_changes(project_id, "base", 5, world.app))
+    assert configs.get(rec_id) == before
 
     # 1. Existing merges already on main AFTER enabledAt (but BEFORE first read by this version).
     old_ticket = world.create_ticket(project_id, title="Preexisting merged ticket", status="in_review")

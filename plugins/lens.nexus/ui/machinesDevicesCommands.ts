@@ -57,13 +57,45 @@ export class DeviceApprovalRollbackError extends Error {
   }
 }
 
+export function isRelayConsentRequiredError(error: unknown): boolean {
+  const raw =
+    error instanceof Error
+      ? error.message
+      : typeof error === "string"
+        ? error
+        : typeof error === "object" && error !== null
+          ? JSON.stringify(error)
+          : "";
+  return /relay_consent_required|relayConsentAccepted/i.test(raw);
+}
+
+const RAW_CODE_OR_FIELD_PATTERNS: readonly RegExp[] = [
+  /validation error|input_type=|Traceback|pydantic/i,
+  /\[[A-Za-z][A-Za-z0-9_.:-]*\]/,
+  /\b(?:relayConsentAccepted|relayConsentAt|relayConsentHost|carrierMode|relayUrl|publicUrl|effectivePublicUrl|policyRevision|enrollmentId|deviceId|ownerName|confirmationCode|inviteCode|inviteId|peerNode|sharedThreads)\b/,
+  /\b[a-z]+[A-Z][A-Za-z0-9]*\s*=/,
+  /\b[a-z]+_[a-z0-9]+_[a-z0-9_]+\b/,
+];
+
 export function sanitizeReachError(
   error: unknown,
   fallback = "Could not complete that action. Try again.",
 ): string {
+  if (isRelayConsentRequiredError(error)) {
+    return "Confirm that you want to use the Egregore relay before turning it on.";
+  }
   const cleaned = accountErrorText(error, fallback);
-  // An answer Lens could not read is told in words, never with what stood in it.
-  if (/validation error|input_type=|Traceback|pydantic/i.test(cleaned)) return fallback;
+  if (/relay_url_required|\brelayUrl\b/i.test(cleaned)) {
+    return "Enter a relay address before turning on relay mode.";
+  }
+  if (/public_url_required|\bpublicUrl\b/i.test(cleaned)) {
+    return "Enter an address before turning on remote access.";
+  }
+  // Never expose raw error codes, protocol field names, or stack traces on the page.
+  const withoutHidden = cleaned.replace(/\[hidden\]/gi, "");
+  if (RAW_CODE_OR_FIELD_PATTERNS.some((pattern) => pattern.test(withoutHidden))) {
+    return fallback;
+  }
   return withoutSecrets(
     cleaned.replace(
       /\b(?:inv|nxs|enr|tok|pair)_[A-Za-z0-9_-]{6,}\b/gi,
@@ -140,7 +172,13 @@ export async function saveRemoteAccessWayCommand(
     if (!/^(https?|wss?):\/\/\S+$/i.test(trimmed)) {
       throw new Error("Start the relay address with https:// or wss://");
     }
-    payload = { enabled, carrierMode: "relay", publicUrl: null, relayUrl: trimmed };
+    payload = {
+      enabled,
+      carrierMode: "relay",
+      publicUrl: null,
+      relayUrl: trimmed,
+      ...(relayConsentAccepted ? { relayConsentAccepted: true } : {}),
+    };
   } else if (way === "proxy") {
     if (!/^https?:\/\/\S+$/i.test(trimmed)) {
       throw new Error("Start the address with https://");

@@ -19,6 +19,7 @@ import {
   createPeerInviteCommand,
   declinePendingDeviceCommand,
   DeviceApprovalRollbackError,
+  isRelayConsentRequiredError,
   linkPeerByTokenCommand,
   openRemoteAgentChatCommand,
   removePeerLinkCommand,
@@ -59,6 +60,7 @@ export type MachinesDevicesSelectionKey =
 export type MachinesDevicesSheet =
   | Readonly<{ kind: "none" }>
   | Readonly<{ kind: "detail"; key: MachinesDevicesSelectionKey }>
+  | Readonly<{ kind: "open_way"; consentRequired?: boolean }>
   | Readonly<{ kind: "add"; step?: "phone" | "mine" | "talk" | "join" | null }>
   | Readonly<{ kind: "removed" }>;
 
@@ -91,6 +93,7 @@ export type MachinesDevicesHookActions = Readonly<{
   openAdd: (step?: "phone" | "mine" | "talk" | "join" | null) => void;
   openRemoved: () => void;
   closeSheet: () => void;
+  completeOpenWay: () => void;
   toggleWayIn: (enabled: boolean) => Promise<void>;
   saveWayIn: (input: SaveRemoteAccessWayInput) => Promise<void>;
   updateDeviceScopes: (deviceId: string, scopes: DeviceScope[]) => Promise<void>;
@@ -279,6 +282,8 @@ export function useMachinesDevices(
 
   const machinesRef = useRef(model.machines);
   machinesRef.current = model.machines;
+  const wayInRef = useRef(model.wayIn);
+  wayInRef.current = model.wayIn;
   const viewRef = useRef(view);
   viewRef.current = view;
 
@@ -337,14 +342,42 @@ export function useMachinesDevices(
       openAdd: (step = null) => setSheet({ kind: "add", step }),
       openRemoved: () => setSheet({ kind: "removed" }),
       closeSheet: () => setSheet({ kind: "none" }),
-      toggleWayIn: (enabled) =>
-        runMutation(
-          "way:toggle",
-          enabled
-            ? "The way in is open."
-            : "Closed. Phones and browsers are cut off.",
-          () => toggleRemoteAccessCommand(ui, enabled),
-        ),
+      completeOpenWay: () => {
+        setSheet({ kind: "none" });
+        setNotice({ tone: "good", text: "The way in is open for phones and browsers." });
+      },
+      toggleWayIn: async (enabled) => {
+        const current = wayInRef.current;
+        if (enabled && current.enabled) return;
+        if (!enabled && !current.enabled) return;
+        if (enabled && current.needsRelayConsent) {
+          setNotice(null);
+          setSheet({ kind: "open_way", consentRequired: true });
+          return;
+        }
+        setBusyKey("way:toggle");
+        setNotice(null);
+        try {
+          await toggleRemoteAccessCommand(ui, enabled);
+          setNotice({
+            tone: "good",
+            text: enabled
+              ? "The way in is open for phones and browsers."
+              : "Closed. Phones and browsers cannot reach this computer.",
+          });
+        } catch (error) {
+          if (enabled && isRelayConsentRequiredError(error)) {
+            setSheet({ kind: "open_way", consentRequired: true });
+            return;
+          }
+          setNotice({
+            tone: "error",
+            text: sanitizeReachError(error),
+          });
+        } finally {
+          setBusyKey(null);
+        }
+      },
       saveWayIn: (input) =>
         runMutation("way:save", "Way in saved.", () =>
           saveRemoteAccessWayCommand(ui, input),

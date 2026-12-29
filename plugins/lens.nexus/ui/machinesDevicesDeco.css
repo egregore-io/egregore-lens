@@ -431,6 +431,12 @@
   white-space: nowrap;
 }
 
+.nx-md-door-sub {
+  font-size: 0.75rem;
+  color: var(--lens-reach-muted);
+  white-space: nowrap;
+}
+
 .nx-md-node {
   position: absolute;
   transform: translate(-50%, -50%);

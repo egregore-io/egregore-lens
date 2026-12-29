@@ -1,10 +1,11 @@
 // @vitest-environment node
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { createServer, type Server } from "node:net";
+import { createServer, Socket, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { askNexus, nexusEndpoint } from "./nexusSocket";
 import { lensPluginIpc } from "./lensPluginIpc";
 
 let home: string;
@@ -104,4 +105,24 @@ it("refuses an answer crossing a restart and sends no more writes on that bindin
 it("distinguishes a missing or disabled plugin from an offline daemon", async () => {
   respond = requestId => ({ requestId, version: 1, error: { code: -32003, message: "missing tool" } });
   await expect(lensPluginIpc(home)("tables", {})).rejects.toMatchObject({ kind: "plugin_required" });
+});
+
+it.each(["ENOENT", "EBUSY"])("reports a Windows plugin inspection fault once on %s", async code => {
+  const endpoint = await nexusEndpoint(home);
+  const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+  const connect = vi.spyOn(Socket.prototype, "connect").mockImplementation(function (this: Socket) {
+    queueMicrotask(() => this.destroy(Object.assign(new Error(code), { code })));
+    return this;
+  });
+  try {
+    Object.defineProperty(process, "platform", { value: "win32" });
+    const inspect = () => askNexus(endpoint, { mode: "query", method: "plugin.list", params: {} });
+    await expect(inspect()).rejects.toMatchObject({ kind: "not_sent" });
+    expect(connect).toHaveBeenCalledTimes(1);
+    await expect(inspect()).rejects.toMatchObject({ kind: "not_sent" });
+    expect(connect).toHaveBeenCalledTimes(2);
+  } finally {
+    Object.defineProperty(process, "platform", platform);
+    connect.mockRestore();
+  }
 });

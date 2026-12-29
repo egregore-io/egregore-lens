@@ -60,7 +60,7 @@ export function requestFrame({ token }: Endpoint, call: NexusCall, name = "opera
   return { requestId, frame: Buffer.concat([header, body]) };
 }
 
-function exchange(path: string, frame: Buffer): Promise<unknown> {
+function exchange(path: string, frame: Buffer, retryPipe: boolean): Promise<unknown> {
   return new Promise((resolve, reject) => {
     const deadlineAt = Date.now() + WAIT_MS;
     let settled = false;
@@ -98,7 +98,7 @@ function exchange(path: string, frame: Buffer): Promise<unknown> {
 
       const onError = (err: NodeJS.ErrnoException) => {
         if (settled || currentAttempt !== attempt) return;
-        const retryable = process.platform === "win32" && !written && (err?.code === "EBUSY" || err?.code === "ENOENT");
+        const retryable = retryPipe && process.platform === "win32" && !written && (err?.code === "EBUSY" || err?.code === "ENOENT");
         if (retryable) {
           const remaining = deadlineAt - Date.now();
           if (remaining > 0) {
@@ -163,7 +163,8 @@ function exchange(path: string, frame: Buffer): Promise<unknown> {
 export async function askNexus(endpoint: Endpoint, call: NexusCall, name?: string):
   Promise<{ result: unknown; error?: undefined } | { error: { code: number; message: string }; result?: undefined }> {
   const { requestId, frame } = requestFrame(endpoint, call, name);
-  const answer = await exchange(endpoint.path, frame);
+  const inspection = call.mode === "query" && call.method === "plugin.list";
+  const answer = await exchange(endpoint.path, frame, !inspection);
   if (!object(answer) || answer.version !== 1 || answer.requestId !== requestId) throw malformed();
   if (object(answer.error)) return { error: { code: Number(answer.error.code), message: String(answer.error.message ?? "") } };
   if ("error" in answer || !("result" in answer)) throw malformed();

@@ -247,6 +247,10 @@ class LoopService:
 
     def _managed(self, record, *, actor=None):
         service, activation = self._units(record)
+        try:
+            program_sha256 = fingerprint(self.state_dir, record["id"])["sha256"]
+        except OSError:
+            program_sha256 = None
         return {**{key: record[key] for key in FIELDS},
                 "owner_kind": record["owner_kind"],
                 "owner_id": record["owner_id"],
@@ -255,7 +259,7 @@ class LoopService:
                 "adopted_from": record.get("adopted_from"),
                 "can_manage": can_manage_job(record, actor),
                 "id": record["id"], "made_by": record["made_by"], "created_by": record.get("created_by"),
-                "program_name": program_name(record), "origin": "managed",
+                "program_name": program_name(record), "program_sha256": program_sha256, "origin": "managed",
                 "scheduler": "systemd", "unit": activation, "changed_at": record["changed_at"], "_service": service}
 
     def snapshot(self, project=None, targets=(), *, actor=None):

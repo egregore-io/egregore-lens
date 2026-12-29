@@ -226,9 +226,14 @@ class FallbackLoopService:
                 elif following is not None and following < self.clock() - 60:
                     attention = "Scheduled run is overdue"
                 can_manage = can_manage_job(row, actor)
+                try:
+                    program_sha256 = fingerprint(self.state_dir, row["id"])["sha256"]
+                except OSError:
+                    program_sha256 = None
                 row.pop("source")
                 row.pop("bus")
                 rows.append(dict(**row, origin="managed", unit=None, enabled=enabled,
+                                 program_sha256=program_sha256,
                                  next_run=_stamp(following), last_run=_stamp(job["last_run"]),
                                  result=job["result"], attention=attention, can_manage=can_manage))
         return {"loops": rows, "candidates": []}

@@ -84,6 +84,7 @@ class ManagedLoop(LoopDraft, RunState):
     made_by: str
     created_by: LoopCreator | None = None
     program_name: str
+    program_sha256: str | None = None
     authority: Literal["registered", "plain", "unknown"] = "unknown"
     authority_reason: str | None = None
     changed_at: str | None
@@ -149,6 +150,10 @@ class SaveLoop(LoopModel):
 class LoopId(LoopModel):
     loop_id: str = Field(alias="loopId")
     actor: LoopActor | None = None
+
+
+class RegisterLoop(LoopId):
+    expected_sha256: str = Field(alias="expectedSha256")
 
 
 class ToggleLoop(LoopId):
@@ -414,20 +419,28 @@ class LoopCommands:
         except OSError:
             return None
 
-    async def loops_register(self, body: LoopId, app_handle: Any = None) -> LoopReceipt:
-        """The operator gives one loop, exactly as it is now, their authority."""
+    async def loops_register(self, body: RegisterLoop, app_handle: Any = None) -> LoopReceipt:
+        """The operator gives one loop, pinned to the displayed revision, their authority."""
         if not self._is_operator(body.actor):
             raise PluginCommandError("Only the operator can register a loop.")
+        expected_sha = body.expected_sha256.strip().lower()
+        if len(expected_sha) != 64 or any(ch not in "0123456789abcdef" for ch in expected_sha):
+            raise PluginCommandError("Loop revision is required to register.", kind="user")
         state_dir, record = await _call(self.service.program, body.loop_id)
         try:
-            expected_fp = await asyncio.to_thread(fingerprint, state_dir, record["id"])
+            current_fp = await asyncio.to_thread(fingerprint, state_dir, record["id"])
         except OSError as error:
             raise PluginCommandError("Loop program file is missing.") from error
+        if current_fp["sha256"] != expected_sha:
+            raise PluginCommandError(
+                "Loop changed since it was shown; reload and review before registering.",
+                kind="user",
+            )
         try:
             await loop_registration.register(
                 state_dir,
                 record,
-                expected_fingerprint=expected_fp,
+                expected_fingerprint=current_fp,
             )
         except loop_registration.ProgramRevisionChanged as error:
             raise PluginCommandError(str(error), kind="user") from None

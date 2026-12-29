@@ -56,6 +56,7 @@ export type LoopRow = LoopDraft & {
   /** Who really made it. Null for a loop from before Lens recorded this. */
   created_by?: { kind: LoopOwnerKind | "unknown"; id: string; name?: string | null } | null;
   program_name?: string;
+  program_sha256?: string | null;
   /** Registered loops act with the operator's authority; plain ones only as themselves. */
   authority?: LoopAuthority;
   authority_reason?: string | null;

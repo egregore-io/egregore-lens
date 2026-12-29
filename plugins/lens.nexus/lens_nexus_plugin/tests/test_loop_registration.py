@@ -12,7 +12,7 @@ import pytest
 
 from lens.plugin import PluginCommandError
 from lens_nexus_plugin import daemon_ipc, loop_programs, program_authority
-from lens_nexus_plugin.loop_commands import LoopActor, LoopCommands, LoopDraft, LoopId, LoopScope, SaveLoop
+from lens_nexus_plugin.loop_commands import LoopActor, LoopCommands, LoopDraft, LoopId, LoopScope, RegisterLoop, SaveLoop
 from lens_nexus_plugin.loop_platform import PlatformLoops
 from lens_nexus_plugin.nexus_loops_fallback import FallbackLoopService
 
@@ -114,11 +114,44 @@ def test_an_agents_loop_is_accepted_and_runs_as_a_plain_system(loops):
 
 def test_only_the_operator_can_register(loops):
     made = run(loops.loops_save(SaveLoop(draft=draft(), actor=AGENT)))
+    sha = row(loops, made.id).program_sha256
+    assert sha is not None and len(sha) == 64
     with pytest.raises(PluginCommandError, match="Only the operator"):
-        run(loops.loops_register(LoopId(loopId=made.id, actor=AGENT)))
+        run(loops.loops_register(RegisterLoop(loopId=made.id, expectedSha256=sha, actor=AGENT)))
     assert loops.registry.verbs() == []
-    assert run(loops.loops_register(LoopId(loopId=made.id))).authority == "registered"
+    assert run(loops.loops_register(RegisterLoop(loopId=made.id, expectedSha256=sha))).authority == "registered"
     assert row(loops, made.id).made_by == "builder"
+
+
+def test_explicit_register_refuses_stale_displayed_revision_before_signing(loops, monkeypatch):
+    made = run(loops.loops_save(SaveLoop(draft=draft(owner_kind="agent", owner_id="a_builder", command="echo revision-a"), actor=AGENT)))
+    displayed = row(loops, made.id)
+    sha_a = displayed.program_sha256
+    assert sha_a is not None and len(sha_a) == 64
+
+    # Revision B is saved after the inspector snapshot was read, before Register is clicked.
+    run(loops.loops_save(SaveLoop(draft=draft(owner_kind="agent", owner_id="a_builder", command="echo revision-b"), loopId=made.id, actor=AGENT)))
+    sha_b = row(loops, made.id).program_sha256
+    assert sha_b is not None and sha_b != sha_a
+
+    real_proof = program_authority.operator_proof
+    proof_calls = []
+
+    def spy_proof(*args, **kwargs):
+        proof_calls.append(args)
+        return real_proof(*args, **kwargs)
+
+    monkeypatch.setattr(program_authority, "operator_proof", spy_proof)
+    with pytest.raises(PluginCommandError, match="changed"):
+        run(loops.loops_register(RegisterLoop(loopId=made.id, expectedSha256=sha_a)))
+    assert proof_calls == []
+    assert loops.registry.verbs() == []
+    assert row(loops, made.id).authority == "plain"
+
+    # Registering after reloading the current revision B succeeds.
+    assert run(loops.loops_register(RegisterLoop(loopId=made.id, expectedSha256=sha_b))).authority == "registered"
+    assert len(proof_calls) == 1
+    assert loops.registry.verbs() == ["register"]
 
 
 def test_an_agents_edit_ends_the_authority_and_an_operators_edit_renews_it(loops):
@@ -131,7 +164,7 @@ def test_an_agents_edit_ends_the_authority_and_an_operators_edit_renews_it(loops
     # The operator changing a plain loop is not a registration.
     again = run(loops.loops_save(SaveLoop(draft=draft(command="echo one"), loopId=made.id)))
     assert again.authority == "plain"
-    run(loops.loops_register(LoopId(loopId=made.id)))
+    run(loops.loops_register(RegisterLoop(loopId=made.id, expectedSha256=row(loops, made.id).program_sha256)))
     assert run(loops.loops_save(SaveLoop(draft=draft(command="echo two"), loopId=made.id))).authority == "registered"
     assert loops.registry.verbs() == ["register", "refresh", "register", "refresh", "register"]
 
@@ -248,8 +281,9 @@ def test_interleaved_save_refuses_stale_and_concurrent_registration(loops, monke
     monkeypatch.setattr(loops.service, "save", real_save)
     created_id["value"] = raced_create.id
     raced_command["value"] = "echo raced-again"
+    current_sha = row(loops, raced_create.id).program_sha256
     with pytest.raises(PluginCommandError, match="changed"):
-        run(loops.loops_register(LoopId(loopId=raced_create.id)))
+        run(loops.loops_register(RegisterLoop(loopId=raced_create.id, expectedSha256=current_sha)))
     assert loops.registry.verbs() == ["register", "refresh"]
 
 

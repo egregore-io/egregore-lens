@@ -348,11 +348,19 @@ function LoopsView({ backend, projectId, projectName, targets = [], targetLabels
       if (action === "delete") setDeletion(null);
       return;
     }
+    if (action === "register" && !row.program_sha256) {
+      setFeedback({ text: `Could not register ${row.name}: reload to read its current program first.`, failed: true });
+      return;
+    }
     writing.current = true;
     setBusy(true);
     setFeedback({ text: "", failed: false });
     try {
-      const receipt = await backend.invoke<LoopReceipt>(`loops_${action}`, { loopId: row.id, ...(action === "set_enabled" ? { enabled: !row.enabled } : {}) });
+      const receipt = await backend.invoke<LoopReceipt>(`loops_${action}`, {
+        loopId: row.id,
+        ...(action === "set_enabled" ? { enabled: !row.enabled } : {}),
+        ...(action === "register" ? { expectedSha256: row.program_sha256 } : {}),
+      });
       if (action === "delete") {
         setDeletion(null);
         if (inspector?.id === row.id) closeInspector();
@@ -366,8 +374,15 @@ function LoopsView({ backend, projectId, projectName, targets = [], targetLabels
       });
       setVersion(n => n + 1);
       await refresh();
-    } catch {
-      setFeedback({ text: `Could not ${action === "set_enabled" ? "change the state of" : action} ${row.name}.`, failed: true });
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : typeof err === "string" ? err : "";
+      setFeedback({
+        text: action === "register" && detail.toLowerCase().includes("changed")
+          ? detail
+          : `Could not ${action === "set_enabled" ? "change the state of" : action} ${row.name}.`,
+        failed: true,
+      });
+      if (action === "register") await refresh();
     } finally {
       writing.current = false;
       setBusy(false);

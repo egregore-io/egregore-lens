@@ -4,10 +4,13 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { LoopsPage } from "./LoopsPage";
 import { resetLoopsCacheForTest, type LoopRow } from "./loopsApi";
 
+const SAMPLE_SHA = "a".repeat(64);
+
 const loop = (changes: Partial<LoopRow>): LoopRow => ({
   name: "Nightly check", id: "nightly", kind: "script", command: "true", target: null, delivery: "quiet",
   schedule: "hourly", enabled: true, made_by: "builder", project: null, scheduler: "in-process", unit: null,
   origin: "managed", result: null, last_run: null, next_run: null, attention: null, changed_at: null,
+  program_sha256: SAMPLE_SHA,
   authority: "plain", authority_reason: "It was edited after it was registered", ...changes,
 });
 
@@ -25,15 +28,24 @@ function open(row: LoopRow, receipt: Record<string, unknown>) {
 beforeEach(() => resetLoopsCacheForTest());
 afterEach(cleanup);
 
-it("shows who made a loop, why it has no authority, and registers it in one action", async () => {
+it("shows who made a loop, why it has no authority, and registers it pinned to the displayed revision", async () => {
   const invoke = open(loop({}), { id: "nightly", authority: "registered" });
   expect((await screen.findAllByText("Plain system")).length).toBeGreaterThan(0);
   fireEvent.click(screen.getByRole("button", { name: "Inspect Nightly check" }));
   expect(await screen.findByText("builder")).toBeTruthy();
   expect(screen.getByText(/It was edited after it was registered/)).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Register with my authority" }));
-  await waitFor(() => expect(invoke).toHaveBeenCalledWith("loops_register", { loopId: "nightly" }));
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("loops_register", { loopId: "nightly", expectedSha256: SAMPLE_SHA }));
   expect(await screen.findByText("Nightly check now runs with your authority.")).toBeTruthy();
+});
+
+it("disables registration when the displayed loop has no program revision hash", async () => {
+  const invoke = open(loop({ program_sha256: null }), { id: "nightly", authority: "registered" });
+  fireEvent.click(await screen.findByRole("button", { name: "Inspect Nightly check" }));
+  const btn = await screen.findByRole("button", { name: "Register with my authority" });
+  expect((btn as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(btn);
+  expect(invoke).not.toHaveBeenCalledWith("loops_register", expect.anything());
 });
 
 it("says why registering did not work", async () => {

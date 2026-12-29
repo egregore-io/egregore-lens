@@ -115,3 +115,125 @@ describe("the edit base cannot cycle (hold 7)", () => {
     expect(pageEditRevision(outside, restore)).toBe(outside);
   });
 });
+
+describe("persisted page review drafts", () => {
+  function memoryStorage() {
+    const backing = new Map<string, string>();
+    return {
+      getItem: (key: string) => backing.get(key) ?? null,
+      setItem: (key: string, value: string) => { backing.set(key, value); },
+      removeItem: (key: string) => { backing.delete(key); },
+      backing,
+    };
+  }
+
+  it("restores staged or failed review notes across store reload without sticking busy", () => {
+    const storage = memoryStorage();
+    const first = createPageDraftStore({ storage });
+    const note = {
+      body: "Do not lose this inline review note",
+      source: "# Page\n\nBody",
+      placement: { startLine: 3, endLine: 3, block: "paragraph" as const, anchor: "Body" },
+      recipient: "local",
+      recipients: [],
+      error: "Lens is busy right now. Please try again in a moment.",
+    };
+    first.setReview(KEY, { notes: [note], busy: true });
+
+    const reloaded = createPageDraftStore({ storage });
+    expect(reloaded.review(KEY)).toEqual({ notes: [note], busy: false });
+
+    reloaded.setReview(KEY, { notes: [], busy: false });
+    expect(storage.backing.size).toBe(0);
+    expect(createPageDraftStore({ storage }).review(KEY)).toBeUndefined();
+  });
+
+  it("persists review drafts separately per page across concurrent stores for save and removal", () => {
+    const storage = memoryStorage();
+    const keyA = pageDraftKey("proj-1", "docs/page-a.md");
+    const keyB = pageDraftKey("proj-1", "docs/page-b.md");
+    const noteA = {
+      body: "Note on page A",
+      source: "# Page A\n\nAlpha",
+      placement: { startLine: 3, endLine: 3, block: "paragraph" as const, anchor: "Alpha" },
+      recipient: "local",
+      recipients: [],
+      error: "Busy",
+    };
+    const noteB = {
+      body: "Note on page B",
+      source: "# Page B\n\nBeta",
+      placement: { startLine: 3, endLine: 3, block: "paragraph" as const, anchor: "Beta" },
+      recipient: "local",
+      recipients: [],
+      error: "Busy",
+    };
+
+    // Both windows create their stores before either saves.
+    const storeA = createPageDraftStore({ storage });
+    const storeB = createPageDraftStore({ storage });
+
+    storeA.setReview(keyA, { notes: [noteA], busy: false });
+    storeB.setReview(keyB, { notes: [noteB], busy: false });
+
+    // Reloading sees both pages intact (storeB never clobbered storeA's save).
+    const reloadedAfterSave = createPageDraftStore({ storage });
+    expect(reloadedAfterSave.review(keyA)).toEqual({ notes: [noteA], busy: false });
+    expect(reloadedAfterSave.review(keyB)).toEqual({ notes: [noteB], busy: false });
+
+    // Removing page A from storeA leaves page B intact in both storeB and a fresh store.
+    storeA.setReview(keyA, { notes: [], busy: false });
+    expect(storeB.review(keyA)).toBeUndefined();
+    expect(storeB.review(keyB)).toEqual({ notes: [noteB], busy: false });
+
+    const reloadedAfterRemove = createPageDraftStore({ storage });
+    expect(reloadedAfterRemove.review(keyA)).toBeUndefined();
+    expect(reloadedAfterRemove.review(keyB)).toEqual({ notes: [noteB], busy: false });
+  });
+
+  it("retains in-memory edits and removals when storage setItem or removeItem fails", () => {
+    const backing = new Map<string, string>();
+    let failSet = false;
+    let failRemove = false;
+    const flakyStorage = {
+      getItem: (key: string) => backing.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        if (failSet) throw new DOMException("Quota exceeded", "QuotaExceededError");
+        backing.set(key, value);
+      },
+      removeItem: (key: string) => {
+        if (failRemove) throw new Error("Storage unavailable");
+        backing.delete(key);
+      },
+    };
+    const firstNote = {
+      body: "first",
+      source: "# Page\n\nBody",
+      placement: { startLine: 3, endLine: 3, block: "paragraph" as const, anchor: "Body" },
+      recipient: "local",
+      recipients: [],
+    };
+    const editedNote = { ...firstNote, body: "edited" };
+
+    const store = createPageDraftStore({ storage: flakyStorage });
+    store.setReview(KEY, { notes: [firstNote], busy: false });
+    expect(store.review(KEY)).toEqual({ notes: [firstNote], busy: false });
+
+    // Overwrite failure: must keep the newer in-memory edit instead of reverting to stale storage.
+    failSet = true;
+    store.setReview(KEY, { notes: [editedNote], busy: false });
+    expect(store.review(KEY)).toEqual({ notes: [editedNote], busy: false });
+
+    // Removal failure: must keep the removal in memory instead of resurrecting stale storage.
+    failSet = false;
+    failRemove = true;
+    store.setReview(KEY, { notes: [], busy: false });
+    expect(store.review(KEY)).toBeUndefined();
+
+    // Even when a fresh store had never read the page before a failed write, in-memory state holds.
+    const freshStore = createPageDraftStore({ storage: flakyStorage });
+    failSet = true;
+    freshStore.setReview(KEY, { notes: [editedNote], busy: false });
+    expect(freshStore.review(KEY)).toEqual({ notes: [editedNote], busy: false });
+  });
+});

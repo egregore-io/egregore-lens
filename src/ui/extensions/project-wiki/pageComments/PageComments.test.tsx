@@ -475,6 +475,34 @@ describe("page review notes", () => {
     fireEvent.click(screen.getByRole("button",{name:"Discard"}));
     expect(screen.queryByText("On this part")).toBeNull();
   });
+
+  it("keeps a staged inline note with humanized copy and retries after a bridge busy failure", async () => {
+    const readRevision = vi.fn()
+      .mockRejectedValueOnce(new Error("Electron bridge is busy (invoke queue capacity exceeded)"))
+      .mockResolvedValueOnce(SOURCE);
+    const {port} = setup({author:null, readRevision});
+    const thread = threadOn("TH-55", 5, 7);
+    const entry = draft(thread, "Keep this inline note across busy boot");
+    vi.mocked(port.openThread).mockResolvedValueOnce(thread);
+    vi.mocked(port.appendComment).mockResolvedValueOnce(entry);
+
+    fireEvent.click(screen.getAllByRole("button",{name:"Comment here"})[0]!);
+    fireEvent.change(await screen.findByLabelText("Review note"), {target:{value:entry.body}});
+    fireEvent.click(screen.getByRole("button", { name: "Recipient" }));
+    fireEvent.click(await screen.findByRole("option", { name: "Save here only" }));
+    fireEvent.click(screen.getByRole("button",{name:"Add to review"}));
+    fireEvent.click(screen.getByRole("button",{name:"Save here"}));
+
+    await screen.findByText("Lens is busy right now. Please try again in a moment.");
+    expect(screen.queryByText(/invoke queue capacity exceeded/i)).toBeNull();
+    expect(screen.getByText(entry.body)).toBeTruthy();
+    expect(port.openThread).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button",{name:"Retry unsent"}));
+    await waitFor(() => expect(port.openThread).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(port.appendComment).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.queryByRole("button",{name:"Retry unsent"})).toBeNull());
+  });
 });
 
 describe("reading saved local page notes", () => {

@@ -3,6 +3,7 @@ import type { ProjectMeta, SessionMeta } from "@/ports";
 import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import { useSubscribe } from "@/lib/useSubscribe";
 import { isBackendTimeoutError } from "@/lib/backendTimeout";
+import { humanErrorMessage } from "@/lib/humanErrors";
 import { useSessionArchivePort } from "@/stores/session/sessionArchive";
 import { useLensRuntimeOptional } from "@/runtime";
 import type { InventoryWitness } from "@/ui/extensions/projects-dashboard/projectWaitingRequests";
@@ -235,7 +236,7 @@ export function useProjectRailData(_ready: boolean) {
       traceProjectsRail("projects:refresh:error", {
         error: String(error),
       });
-      setProjectsError(String(error));
+      setProjectsError(humanErrorMessage(error, "Could not load projects."));
       setProjectsLoading(false);
     }
   }, [archivePort, reads, clearProjectsRetryTimer]);

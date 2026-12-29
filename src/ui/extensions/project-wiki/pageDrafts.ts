@@ -83,10 +83,100 @@ export type PageDraftStore = Readonly<{
 
 const NO_RECEIPTS: readonly PageSaveReceipt[] = [];
 const RECEIPTS_KEPT = 8;
+const REVIEW_DRAFTS_STORAGE_KEY = "lens:page-review-drafts";
 
-export function createPageDraftStore(): PageDraftStore {
+export type ReviewDraftStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
+
+export type PageDraftStoreOptions = Readonly<{
+  storage?: ReviewDraftStorage | null;
+  storageKey?: string;
+}>;
+
+function safeBrowserStorage(): ReviewDraftStorage | null {
+  try {
+    if (typeof window !== "undefined" && window.localStorage) {
+      return window.localStorage;
+    }
+  } catch {
+    // Storage unavailable in restricted environments.
+  }
+  return null;
+}
+
+function isPersistedReviewNote(value: unknown): boolean {
+  if (!value || typeof value !== "object") return false;
+  const note = value as Record<string, unknown>;
+  return (
+    typeof note.body === "string" &&
+    typeof note.source === "string" &&
+    typeof note.recipient === "string" &&
+    Array.isArray(note.recipients) &&
+    Boolean(note.placement && typeof note.placement === "object")
+  );
+}
+
+function reviewStorageKey(storagePrefix: string, pageKey: string): string {
+  return `${storagePrefix}:${encodeURIComponent(pageKey)}`;
+}
+
+function parsePersistedReview(raw: string | null): NoteReview | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
+    const notes = (parsed as { notes?: unknown }).notes;
+    if (!Array.isArray(notes)) return undefined;
+    const valid = notes.filter(isPersistedReviewNote) as NoteReview["notes"];
+    return valid.length > 0 ? { notes: valid, busy: false } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+type ReadRawResult = { ok: true; raw: string | null } | { ok: false };
+type PersistResult = { ok: true; raw: string | null } | { ok: false };
+
+function readRawPersistedReview(
+  storage: ReviewDraftStorage | null | undefined,
+  storagePrefix: string,
+  pageKey: string,
+): ReadRawResult {
+  if (!storage) return { ok: true, raw: null };
+  try {
+    return { ok: true, raw: storage.getItem(reviewStorageKey(storagePrefix, pageKey)) };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function persistPageReview(
+  storage: ReviewDraftStorage | null | undefined,
+  storagePrefix: string,
+  pageKey: string,
+  next: NoteReview,
+): PersistResult {
+  if (!storage) return { ok: true, raw: null };
+  const itemKey = reviewStorageKey(storagePrefix, pageKey);
+  try {
+    if (next.notes.length === 0) {
+      storage.removeItem(itemKey);
+      return { ok: true, raw: null };
+    }
+    const serialized = JSON.stringify({ notes: next.notes });
+    storage.setItem(itemKey, serialized);
+    return { ok: true, raw: serialized };
+  } catch {
+    // Best-effort persistence: never block editing or revert in-memory edits on storage I/O errors.
+    return { ok: false };
+  }
+}
+
+export function createPageDraftStore(options?: PageDraftStoreOptions): PageDraftStore {
+  const storage = options?.storage ?? null;
+  const storageKey = options?.storageKey ?? REVIEW_DRAFTS_STORAGE_KEY;
   const drafts = new Map<string, PageDraft>();
   const reviews = new Map<string, NoteReview>();
+  const persistedRawByPage = new Map<string, string | null>();
   const fences = new Map<string, PageSaveFence>();
   const editors = new Map<string, PageEditorClaim>();
   const receipts = new Map<string, readonly PageSaveReceipt[]>();
@@ -97,10 +187,31 @@ export function createPageDraftStore(): PageDraftStore {
   };
   return {
     get: (key) => drafts.get(key),
-    review: (key) => reviews.get(key),
+    review: (key) => {
+      if (!storage) return reviews.get(key);
+      const read = readRawPersistedReview(storage, storageKey, key);
+      if (!read.ok) return reviews.get(key);
+      if (persistedRawByPage.has(key) && persistedRawByPage.get(key) === read.raw) {
+        return reviews.get(key);
+      }
+      persistedRawByPage.set(key, read.raw);
+      const loaded = parsePersistedReview(read.raw);
+      if (loaded) reviews.set(key, loaded);
+      else reviews.delete(key);
+      return loaded;
+    },
     setReview: (key, next) => {
       if (next.notes.length || next.busy) reviews.set(key, next);
       else reviews.delete(key);
+      if (storage) {
+        const result = persistPageReview(storage, storageKey, key, next);
+        if (result.ok) {
+          persistedRawByPage.set(key, result.raw);
+        } else {
+          const current = readRawPersistedReview(storage, storageKey, key);
+          if (current.ok) persistedRawByPage.set(key, current.raw);
+        }
+      }
       notify();
     },
     set: (key, next) => {
@@ -172,7 +283,9 @@ const PageDraftsContext = createContext<PageDraftStore | null>(null);
  * The app's page drafts: one store above every page host, outliving any host's
  * mount (a sibling tab in the same leaf unmounts the host). Keyed per page.
  */
-export const APP_PAGE_DRAFTS: PageDraftStore = createPageDraftStore();
+export const APP_PAGE_DRAFTS: PageDraftStore = createPageDraftStore({
+  storage: safeBrowserStorage(),
+});
 
 /**
  * Gives page hosts their drafts: the given store (tests), else an outer

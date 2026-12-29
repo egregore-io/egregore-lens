@@ -1,6 +1,7 @@
 // Drafts live with the page editor until a person submits a review. Each submitted
 // note becomes a normal file comment. Each recipient gets the normal C40 receipt.
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { humanErrorMessage } from "@/lib/humanErrors";
 import type { AttachmentRef } from "@/ports/attachments/AttachmentStore";
 import type { CommentFilePlacement } from "@/ports/comments/CommentsPort";
 import type { CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
@@ -223,7 +224,7 @@ export function ReviewTray({controller:c}:{controller:PageCommentsController}) {
     for (const original of notes) {
       const note = {...original};
       try { await submit(note,()=>current.current); }
-      catch (e) { failed.push({...note,error:e instanceof Error ? e.message : "Unable to send comment."}); }
+      catch (e) { failed.push({...note,error:humanErrorMessage(e, "Unable to send comment.")}); }
     }
     update({notes:failed,busy:false});
   }

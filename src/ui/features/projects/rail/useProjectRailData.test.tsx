@@ -209,3 +209,12 @@ it("coalesces a burst while retiring the inventory witness immediately", async (
   await waitFor(() => expect(result.current.projects[0]?.id).toBe("latest"));
   expect(port.listProjects).toHaveBeenCalledTimes(2);
 });
+
+it("humanizes bridge queue overflow errors in the projects rail", async () => {
+  port.listProjects.mockReset();
+  port.listProjects.mockRejectedValueOnce(new Error("Electron bridge is busy (invoke queue capacity exceeded)"));
+  const { result } = renderHook(() => useProjectRailData(true));
+  await waitFor(() =>
+    expect(result.current.projectsError).toBe("Lens is busy right now. Please try again in a moment."),
+  );
+});

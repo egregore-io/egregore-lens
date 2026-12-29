@@ -92,16 +92,16 @@ surface supplies only its INDIVIDUAL items, as data. One row, about 36 px:
    | Split right | row | row | row | – | – |
    | Split down | menu | menu | menu | – | – |
    | Move to center | – | menu | menu | – | – |
-   | Move to right rail | menu | menu | – | – | – |
-   | Pop out | row | row | row | here | – |
+   | Move to the right side | menu | menu | – | – | – |
+   | Open in its own window | row | row | row | here | – |
    | Move to … window (one row per other OS window) | menu | menu | menu | – | – |
    | Copy link | menu | menu | menu | – | – |
    | Keep tab open | – | – | menu | – | – |
    | Close | row | row | row | row (puts it back) | OS |
-   | Close others | menu | menu | menu | – | – |
+   | Close the others | menu | menu | menu | – | – |
 
    "row" = drawn in the corner capsule as well as listed in ⋯. The v23
-   capsule order is the same everywhere: Split right, Expand, Pop out, ⋯,
+   capsule order is the same everywhere: Split right, Expand, Open in its own window, ⋯,
    Close; an action that cannot apply here is left out of the capsule.
 
    Builds do not split panes (`paneSplittingEnabled`, on in the dev server or
@@ -109,14 +109,15 @@ surface supplies only its INDIVIDUAL items, as data. One row, about 36 px:
    keys are not offered then, and whatever asks for a second pane gets a tab in
    the pane that is there. Only the terminals keep a pane at the bottom of main.
 
-   A row that cannot apply stays in the menu, greyed, with the reason in
-   place of the key ("main lane stays open", "one ticket per rail", "no
-   link for this surface"); its row icon is not drawn.
+   What cannot apply now is not in the menu and its row icon is not drawn;
+   `surfaceFrameActions` still carries the reason ("main lane stays open",
+   "one ticket per rail"). The menu has no heading: the surface's title is
+   its accessible name.
 3. **No dock.** No action, label or control is a dock. A popped-out
    surface only closes, and closing (or Esc) puts it back in the region it
    came from: into the right rail as a tab of the rail again, into main or
    bottom beside the active tile. A surface reaches the rail by opening
-   there or via Move to right rail from main/split (disabled and refused for
+   there or via Move to the right side from main/split (disabled and refused for
    exclusive surfaces, exclusive destination claims, or views that lock the
    right rail closed); dragging is a later step. Moving an expanded pane
    restores it into its destination region, and moving the selected center
@@ -126,11 +127,11 @@ surface supplies only its INDIVIDUAL items, as data. One row, about 36 px:
    parked a second singleton in the origin, a spare region takes the
    displaced tile. At full capacity it stays open as an extra popup; its
    explicit Close dismisses it. A locked occupant keeps its slot.
-   Pop out makes the floating pane active and focuses its frame. Escape
+   Open in its own window makes the floating pane active and focuses its frame. Escape
    or Ctrl+W there returns the pane and focuses its frame in the origin.
 
-   ** (Operator 2026-12-09: Pop out means a real OS window).** In the
-   desktop app, Pop out (the capsule, ⋯ › Pop out, the tab's right-click
+   ** (Operator 2026-12-09: popping out means a real OS window).** In the
+   desktop app, Open in its own window (the capsule, ⋯, the tab's right-click
    menu, Ctrl+K Ctrl+F) and dragging a tab out of the window move the tab,
    with its state (draft, queue, scroll, surface state, unsaved file edits
    as kept drafts), to a new OS window; "Move to … window" moves it to
@@ -351,7 +352,7 @@ its native-window action until the host supports returning the pane.
 ## Tests
 
 - `src/ui/workbench/frame/__tests__/surfaceFrameActions.test.ts`: the
-  policy table, no dock, keys, greyed rows with reasons.
+  policy table, no dock, keys, reasons for what cannot apply.
 - `src/ui/workbench/frame/__tests__/surfaceFrame.test.tsx`: the same
   general controls by policy in split, main seat, rail, expand layer,
   overlay and window; declared items in every placement; overlay close and

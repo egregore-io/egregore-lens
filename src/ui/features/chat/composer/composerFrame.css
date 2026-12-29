@@ -350,6 +350,16 @@
     .lens-composer-model-option-copy small { color: var(--lens-text-faint); font-size: var(--lens-text-xs); }
     .lens-composer-model-plan.lens-menu-item { flex-direction: row-reverse; justify-content: space-between; min-height: 38px; padding: 4px 11px; color: var(--lens-text-secondary); font-size: calc(var(--lens-text-sm) * 1.03); }
   }
+  /* The plate and corners every menu has under Obsidian Deco. */
+  :root[data-lens-theme="obsidian-deco"] .lens-composer-pop {
+    border: var(--lens-border-width) solid var(--lens-border-default);
+    border-radius: var(--lens-radius-xl);
+    background: var(--lens-surface-raised);
+    box-shadow: none;
+
+    .lens-menu-item, .lens-composer-model-search { border-radius: var(--lens-radius-control); }
+    > .lens-composer-model-options-reason { padding: 8px 10px; color: var(--lens-text-secondary); font-size: var(--lens-text-sm); }
+  }
   .lens-composer-usage-popover.lens-composer-pop { padding: 14px 16px; outline: 0; }
   .lens-composer-limits-anchor { width: 0; height: 30px; }
 

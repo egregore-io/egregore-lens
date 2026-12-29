@@ -33,7 +33,7 @@
   background: var(--lens-cover, linear-gradient(115deg in srgb,color-mix(in srgb, var(--lens-text-primary) 7%, transparent),transparent 34%),color-mix(in srgb, var(--lens-text-primary) 9.5%, var(--lens-sink-ink)));
   box-shadow: var(--lens-top-edge, inset 0 1px color-mix(in srgb, var(--lens-text-primary) 15%, transparent)),inset 0 0 0 1px var(--line),0 24px 60px -16px var(--lens-shade);
 }
-.nx-program-menu[data-inline] { width: min(440px, calc(100cqw - 32px)); }
+.nx-program-menu[data-inline] { width: min(330px, calc(100cqw - 32px)); }
 .nx-program-menu button.nx-program-option {
   display: grid;
   width: 100%;
@@ -43,20 +43,19 @@
   background: transparent;
   color: inherit;
   font: inherit;
-  grid-template-columns: 20px minmax(0, auto) minmax(0, 1fr);
+  grid-template-columns: 20px minmax(0, 1fr) 16px;
   overflow-wrap: anywhere;
   gap: clamp(6px, 2.5cqw, 12px);
   align-items: center;
-  min-height: 42px;
+  min-height: 48px;
   padding: 5px clamp(6px, 2.5cqw, 13px);
   border-radius: 12px;
+  line-height: 1.25;
   cursor: pointer;
 }
 .nx-program-option b { color: var(--ink); font-weight: 560; }
-.nx-program-option b svg { margin-left: 5px; vertical-align: -.12em; }
-.nx-program-option small { display: block; font-size: 0.75rem; }
-.nx-program-option > span:last-child { text-align: right; font-size: 0.875rem; }
-.nx-program-menu button.nx-program-option[data-highlighted] { background: var(--line); outline: none; color: var(--ink); }
+.nx-program-option small { display: block; font-size: 0.8125rem; }
+.nx-program-menu button.nx-program-option:is([data-highlighted], [aria-current=true]) { background: var(--line); outline: none; color: var(--ink); }
 .nx-program-option .nx-harness-glyph { font-size: 1.3125rem; color: var(--ink); }
 .nx-program-bar { overflow: hidden; height: 2px; background: var(--line); }
 .nx-program-bar i { display: block; height: 100%; background: var(--ink); transform-origin: left; }
@@ -107,6 +106,16 @@
 [data-theme=light] :is(.nx-program-menu,.nx-program-drop) {
   background: var(--lens-paper-face);
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--lens-sink-ink) 12%, transparent),0 4px 18px color-mix(in srgb, var(--lens-sink-ink) 15%, transparent);
+}
+/* The plate and rows every menu has under Obsidian Deco. */
+:root[data-lens-theme="obsidian-deco"] .nx-program-menu {
+  border: var(--lens-border-width) solid var(--lens-border-default);
+  border-radius: var(--lens-radius-xl);
+  background: var(--lens-surface-raised);
+  box-shadow: none;
+
+  & button.nx-program-option { border-radius: var(--lens-radius-control); }
+  & button.nx-program-option:is([data-highlighted], [aria-current=true]) { background: var(--lens-bg-active); }
 }
 @media (prefers-reduced-motion:no-preference) {
   .nx-program-bar .nx-program-wait { animation: nx-program-progress 1.35s ease-in-out infinite; }

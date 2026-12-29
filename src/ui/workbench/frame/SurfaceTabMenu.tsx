@@ -188,7 +188,6 @@ function RailSurfaceContextMenuContent({
     <SurfaceFrameContextMenuContent
       surfaceId={surface.id}
       title={decl?.identity?.title ?? surface.title}
-      placement={placement}
       actions={menuActions}
       items={decl?.items}
     />

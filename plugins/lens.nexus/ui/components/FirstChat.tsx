@@ -1252,7 +1252,7 @@ export function FirstChat({ ui, landing = false, install, onInstall }: {
   const program = formatHarnessLabel(kind) ?? kind;
   const noModels = loading || !ready ? "Lens is still finding out what is on this computer."
     : !choices.includes(kind) || installation || pendingInventory ? "Choose a program first. Its models come with it."
-      : snapshot.status?.launchModelAvailable !== true ? `This Nexus can’t list models yet. ${program} uses its own default.`
+      : snapshot.status?.launchModelAvailable !== true ? `${program} uses its own model. There is no list to choose from yet.`
         : model === null ? `Lens could not read the models. ${program} uses its own default.`
           : `Lens is still asking ${program} for its models.`;
   const refusedNow = !!error && !busy && !running && !pending;

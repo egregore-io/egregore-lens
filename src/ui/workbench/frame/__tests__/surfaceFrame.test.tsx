@@ -12,10 +12,11 @@
 import { RailStripSeat } from "@/ui/workbench/frame/SurfaceFrameRailSeat";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { X } from "lucide-react";
 import postcss, { type Rule } from "postcss";
 import { useMemo } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { LayoutPort } from "@/ports";
 import {
   createDefaultLayout,
@@ -26,18 +27,22 @@ import {
   splitSurface,
   type WorkbenchLayoutState,
 } from "@/ui/workbench/protocol";
+import { ContextMenu, ContextMenuTrigger } from "@/ui/design/primitives";
 import { DEFAULT_HEADER_CHROME, buildChromeContract } from "@/ui/workbench/contracts";
 import { TiledRegion } from "@/ui/workbench/layout/TiledRegion";
 import { FloatingSurfaceLayer } from "@/ui/workbench/layout/FloatingSurfaceLayer";
 import { RailRegion } from "@/ui/workbench/layout/RailRegion";
 import { SurfaceFrameRailSeat } from "../SurfaceFrameRailSeat";
 import { SurfaceFrame } from "../SurfaceFrame";
+import { SurfaceFrameContextMenuContent, SurfaceFrameRow } from "../SurfaceFrameRow";
+import type { SurfaceFrameAction } from "../surfaceFrameActions";
 import { TileRowExtrasContext } from "../tileRowExtras";
 import { buildEscapeCoordinator } from "@/ui/workbench/overlays/escapeCoordinator";
 import {
   resetSurfaceHeadersForTest,
   useSurfaceHeader,
   type SurfaceHeaderDeclaration,
+  type SurfaceHeaderItem,
 } from "../surfaceHeader";
 
 afterEach(() => {
@@ -132,7 +137,7 @@ describe("the general header: same controls in every placement, by policy", () =
     );
     const rows = [...document.querySelectorAll<HTMLElement>('[data-surface-frame-row="split"]')];
     expect(rows).toHaveLength(2);
-    // The root chat is locked (close greyed in the menu, not drawn); its copy closes.
+    // The root chat is locked (no close in the menu, none drawn); its copy closes.
     // capsule order: split right, expand, pop out, ⋯, close.
     // The locked main lane cannot float (no Pop out) and has no Close.
     expect(rows.map(generalLabels)).toEqual([["split-right", "expand", "more"], ["split-right", "expand", "pop-out", "more", "close"]]);
@@ -161,7 +166,7 @@ describe("the general header: same controls in every placement, by policy", () =
     expect(strip).toBeNull();
     expect(row).not.toBeNull();
     expect(row!.dataset.surfaceFrameRow).toBe("main");
-    // The main lane is locked: close is not drawn; the menu greys it.
+    // The main lane is locked: close is neither drawn nor in the menu.
     // The last centre tile cannot float, so Pop out is left out of its capsule.
     expect(generalLabels(row!)).toEqual(["split-right", "expand", "more"]);
   });
@@ -435,10 +440,83 @@ describe("keyboard reachability", () => {
     for (const key of ["Ctrl+K Ctrl+M", "Ctrl+\\", "Ctrl+Shift+\\", "Ctrl+K Ctrl+T", "Ctrl+K Ctrl+F", "Ctrl+K Ctrl+L", "Ctrl+W"]) {
       expect(text, key).toContain(key);
     }
-    expect(within(menu).queryByRole("menuitem", { name: /Pop out to its own window/ })).toBeNull();
-    expect(within(menu).getByRole("menuitem", { name: /Pop out/ })).toBeTruthy();
-    expect(text).toMatch(/in the right rail/i);
+    expect(within(menu).getByRole("menuitem", { name: /Open in its own window/ })).toBeTruthy();
     expect(text).not.toMatch(/dock/i);
+    // The button, which holds the title, names the menu; no row of it repeats the title.
+    expect(screen.getByRole("menu", { name: /^More for Declared / })).toBe(menu);
+    expect(text).not.toContain("Declared");
+  });
+});
+
+describe("the menu says only what can be done now", () => {
+  const action = (id: SurfaceFrameAction["id"], group: SurfaceFrameAction["group"], enabled: boolean): SurfaceFrameAction => ({
+    id, key: id, label: `Do ${id}`, icon: X, enabled, inRow: false, group, run: vi.fn(),
+    ...(enabled ? {} : { reason: `why not ${id}` }),
+  });
+  const openMenu = async (actions: SurfaceFrameAction[], items: SurfaceHeaderItem[] = []) => {
+    render(
+      <ContextMenu>
+        <ContextMenuTrigger>the tab</ContextMenuTrigger>
+        <SurfaceFrameContextMenuContent surfaceId="s1" title="Harbour" actions={actions} items={items} />
+      </ContextMenu>,
+    );
+    fireEvent.contextMenu(screen.getByText("the tab"));
+    return screen.queryByRole("menu");
+  };
+  /** The rows in order, a separator as "-". */
+  const rowsOf = (menu: HTMLElement) =>
+    [...menu.querySelectorAll('[role="menuitem"], [role="separator"]')].map((row) =>
+      row.getAttribute("role") === "separator" ? "-" : row.getAttribute("data-frame-action") ?? row.getAttribute("data-frame-menu-item"));
+
+  it("leaves out an action that is not enabled, and its reason", async () => {
+    const menu = (await openMenu([action("expand", 0, true), action("copy-link", 2, false), action("close", 3, true)]))!;
+    expect(rowsOf(menu)).toEqual(["expand", "-", "close"]);
+    expect(menu.textContent).not.toMatch(/why not/);
+    expect(menu.getAttribute("aria-label")).toBe("Harbour");
+  });
+
+  it("draws no separator first, last or twice, whichever groups are left out", async () => {
+    const groups = [action("expand", 0, true), action("move-to-main", 1, true), action("copy-link", 2, true), action("close", 3, true)];
+    for (let mask = 1; mask < 16; mask += 1) {
+      const menu = (await openMenu(groups.map((one, at) => ({ ...one, enabled: Boolean(mask & (1 << at)) }))))!;
+      const rows = rowsOf(menu);
+      const kept = groups.filter((_, at) => mask & (1 << at)).map((one) => one.id);
+      expect(rows, String(mask)).toEqual(kept.flatMap((id, at) => (at ? ["-", id] : [id])));
+      cleanup();
+    }
+  });
+
+  it("leaves out the surface's own item that cannot be used now, without a separator in its place", async () => {
+    const item = (id: string, disabled?: string): SurfaceHeaderItem => ({ id, label: id, tabMenu: true, onSelect: () => {}, disabled });
+    const menu = (await openMenu([action("close", 3, true)], [item("rename", "not yours")]))!;
+    expect(rowsOf(menu)).toEqual(["close"]);
+    cleanup();
+    expect(rowsOf((await openMenu([action("close", 3, true)], [item("rename")]))!)).toEqual(["rename", "-", "close"]);
+  });
+
+  it("opens no empty plate when nothing can be done", async () => {
+    expect(await openMenu([action("close", 3, false)])).toBeNull();
+  });
+
+  const drawRow = (actions: SurfaceFrameAction[]) => {
+    render(<SurfaceFrameRow surfaceId="s1" placement="main" title="Harbour" decl={null} actions={actions} menuActions={actions} />);
+    return screen.queryByRole("button", { name: "More for Harbour" });
+  };
+
+  it("shows no More when the menu would be empty", () => {
+    expect(drawRow([action("expand", 0, false), action("close", 3, false)])).toBeNull();
+  });
+
+  it("gives the focus back to More after Escape", async () => {
+    const more = drawRow([action("expand", 0, false), action("close", 3, true)])!;
+    more.focus();
+    fireEvent.keyDown(more, { key: "Enter" });
+    expect(rowsOf(await screen.findByRole("menu"))).toEqual(["close"]);
+    expect(more.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    await waitFor(() => expect(document.activeElement).toBe(more));
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(more.getAttribute("aria-expanded")).toBe("false");
   });
 });
 
@@ -532,7 +610,7 @@ describe("general controls: the v23 corner capsule (folded dots at rest, opened 
     }
   });
 
-  it("menu layout keeps fixed action labels legible while ellipsising dynamic folded items and long reasons", () => {
+  it("menu layout keeps fixed action labels legible while ellipsising dynamic folded items, with keys in the normal font", () => {
     const menu = rules().find((r) => r.media === null && r.selectors.includes(".lens-surface-frame-menu"))!;
     const text = rules().find((r) => r.media === null && r.selectors.includes(".lens-surface-frame-menu-text"))!;
     const actionText = rules().find((r) => r.media === null && r.selectors.includes("[data-frame-action] > .lens-surface-frame-menu-text"))!;
@@ -544,6 +622,7 @@ describe("general controls: the v23 corner capsule (folded dots at rest, opened 
     expect(actionText.decls.get("flex")).toBe("1 0 auto");
     expect(key.decls.get("flex")).toBe("0 1 auto");
     expect(key.decls.get("text-overflow")).toBe("ellipsis");
+    expect(key.decls.has("font-family")).toBe(false);
   });
 });
 

@@ -1,7 +1,6 @@
 {
   "vitest": [
     "plugins/lens.activity/ui/ChangesTab.test.tsx::shows a quiet checking-if-merged status while a branch merge check is pending and clears it on refresh",
-    "plugins/lens.nexus/ui/bridgeHistory.test.ts::bridgeHistory merges split-turn tool_result patches by callId without spawning a ghost 'tool' or duplicate Stopped.",
     "plugins/lens.nexus/ui/components/MessageVoice.test.tsx::includes indented code in the assistant reply",
     "plugins/lens.nexus/ui/conversationSource.test.tsx::linked session pane on its captured Gateway replaces a display-only assistant preview with one actionable message in the same paint",
     "plugins/lens.nexus/ui/deliveryStatusRepro.test.tsx::a sent bubble shows delivered only once the harness accepts it PACT user_input + PACT turn_end(interrupted) flips bubble to Not delivered with Resend and never vanishes",

@@ -3908,3 +3908,162 @@ def test_jira_assignee_unknown_payloads_stale_link_conflicts_and_foreign_people(
             conn_chk.close()
     finally:
         server.shutdown()
+
+
+@pytest.mark.loopback
+def test_existing_pre_assignee_board_db_migrates_missing_columns_and_tables_on_poll(
+    isolated_board_env: Path,
+) -> None:
+    """Existing board DBs with board_jira_inbound_sync='1' must not short-circuit schema migration."""
+    tok = "FAKE-jira-test-token-pre-assignee-upgrade"
+    state = MockJiraState(valid_email="operator@example.com", valid_token=tok)
+    server, base_url = _start_mock_jira(state)
+    svc = BoardService()
+    pid = "proj-pre-assignee-upgrade"
+    _seed_test_projects(pid)
+
+    try:
+        cid = asyncio.run(
+            svc.jira_connect(_AnyArgs(siteUrl=base_url, email="operator@example.com", token=tok), None)
+        )["connectionId"]
+        assert asyncio.run(
+            svc.jira_link_project(
+                _AnyArgs(projectId=pid, connectionId=cid, jiraProjectKey="DEMO", inboundEnabled=True),
+                None,
+            )
+        )["ok"] is True
+
+        created = board_store.create_item(
+            item_type="ticket",
+            title="Pre-upgrade synced ticket",
+            description="Created before Jira person-assignee columns existed",
+            status="todo",
+            project_id=pid,
+            actor="operator",
+        )
+        item_id = created["id"]
+        assert jira_sync.push_item(item_id)["ok"] is True
+
+        # Downgrade the DB in-place to the exact pre-assignee schema while keeping all earlier
+        # board_meta keys set to '1' (including board_jira_inbound_sync='1') and existing link data.
+        from lens.stores import board_schema, scaffold_cache as sc
+
+        conn = sc._connect_ui_cache_db()
+        try:
+            existing_row = conn.execute(
+                """
+                SELECT item_id, project_id, connection_id, issue_key, issue_id, issue_url,
+                       sync_state, pending_push, remote_status, remote_status_id, remote_updated,
+                       remote_title, remote_description_md, remote_description_adf_hash,
+                       remote_description_lossy, remote_priority, base_title, base_description,
+                       base_priority, conflict_json, external_reporter_json,
+                       last_synced_at_ms, last_pushed_hash, last_error, updated_at_ms
+                FROM jira_issue_links WHERE item_id = ?
+                """,
+                (item_id,),
+            ).fetchone()
+            assert existing_row is not None
+            issue_key = str(existing_row[3])
+
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("DROP TABLE project_people")
+            conn.execute("DROP TABLE jira_person_links")
+            conn.execute("DROP TABLE jira_issue_links")
+            conn.execute(
+                """
+                CREATE TABLE jira_issue_links (
+                    item_id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL DEFAULT '',
+                    connection_id TEXT NOT NULL DEFAULT '',
+                    issue_key TEXT NOT NULL DEFAULT '',
+                    issue_id TEXT NOT NULL DEFAULT '',
+                    issue_url TEXT NOT NULL DEFAULT '',
+                    sync_state TEXT NOT NULL DEFAULT 'pending' CHECK (sync_state IN ('synced', 'pending', 'error')),
+                    pending_push INTEGER NOT NULL DEFAULT 0 CHECK (pending_push IN (0, 1)),
+                    remote_status TEXT NOT NULL DEFAULT '',
+                    remote_status_id TEXT NOT NULL DEFAULT '',
+                    remote_updated TEXT NOT NULL DEFAULT '',
+                    remote_title TEXT NOT NULL DEFAULT '',
+                    remote_description_md TEXT NOT NULL DEFAULT '',
+                    remote_description_adf_hash TEXT NOT NULL DEFAULT '',
+                    remote_description_lossy INTEGER NOT NULL DEFAULT 0 CHECK (remote_description_lossy IN (0, 1)),
+                    remote_priority TEXT NOT NULL DEFAULT '',
+                    base_title TEXT NOT NULL DEFAULT '',
+                    base_description TEXT NOT NULL DEFAULT '',
+                    base_priority TEXT NOT NULL DEFAULT '',
+                    conflict_json TEXT NOT NULL DEFAULT '',
+                    external_reporter_json TEXT NOT NULL DEFAULT '',
+                    last_synced_at_ms INTEGER,
+                    last_pushed_hash TEXT NOT NULL DEFAULT '',
+                    last_error TEXT,
+                    updated_at_ms INTEGER NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO jira_issue_links (
+                    item_id, project_id, connection_id, issue_key, issue_id, issue_url,
+                    sync_state, pending_push, remote_status, remote_status_id, remote_updated,
+                    remote_title, remote_description_md, remote_description_adf_hash,
+                    remote_description_lossy, remote_priority, base_title, base_description,
+                    base_priority, conflict_json, external_reporter_json,
+                    last_synced_at_ms, last_pushed_hash, last_error, updated_at_ms
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                existing_row,
+            )
+            conn.execute("DELETE FROM board_meta WHERE key = 'board_jira_person_assignee'")
+            conn.commit()
+            # Pre-seed both schema caches with the downgraded DB's schema_version to prove
+            # neither cache short-circuits when board_jira_person_assignee is absent.
+            downgraded_sv = int(conn.execute("PRAGMA schema_version").fetchone()[0])
+            file_key = board_schema._conn_file_key(conn)
+            if file_key is not None:
+                with board_schema._BOARD_SCHEMA_CACHE_LOCK:
+                    board_schema._BOARD_SCHEMA_READY[file_key] = downgraded_sv
+            sc_key = sc._ui_cache_file_key(sc.UI_CACHE_DB_PATH)
+            if sc_key is not None:
+                with sc._UI_CACHE_SCHEMA_LOCK:
+                    sc._UI_CACHE_INITIALIZED[sc_key] = (downgraded_sv, sc._ui_cache_schema_fingerprint())
+        finally:
+            conn.close()
+
+        # Simulate Jira poll running against the pre-upgrade DB: must auto-migrate without
+        # "no such column: remote_assignee_account_id" and sync the remote assignee.
+        state.issues[issue_key]["fields"]["assignee"] = {
+            "accountId": "acc-collab-1",
+            "displayName": "Collaborator Demo",
+        }
+        state.issues[issue_key]["fields"]["updated"] = "2026-12-29T12:15:00.000+0000"
+        poll_res = jira_sync.poll_project(pid)
+        assert poll_res["ok"] is True
+
+        conn_after = sc._connect_ui_cache_db()
+        try:
+            cols = {row[1] for row in conn_after.execute("PRAGMA table_info(jira_issue_links)").fetchall()}
+            assert {
+                "remote_assignee_account_id",
+                "remote_assignee_name",
+                "remote_assignee_avatar_url",
+                "base_assignee_account_id",
+                "base_owner",
+            }.issubset(cols)
+            assert board_schema._table_exists(conn_after, "project_people")
+            assert board_schema._table_exists(conn_after, "jira_person_links")
+            meta_val = conn_after.execute(
+                "SELECT value FROM board_meta WHERE key = 'board_jira_person_assignee'"
+            ).fetchone()
+            assert meta_val is not None and str(meta_val[0]) == "1"
+            link_row = conn_after.execute(
+                "SELECT issue_key, remote_assignee_account_id, remote_assignee_name FROM jira_issue_links WHERE item_id = ?",
+                (item_id,),
+            ).fetchone()
+            assert link_row == (issue_key, "acc-collab-1", "Collaborator Demo")
+        finally:
+            conn_after.close()
+
+        people_view = jira_sync.list_project_people(pid)
+        assert people_view["ok"] is True
+    finally:
+        server.shutdown()

@@ -1183,6 +1183,8 @@ _BOARD_REQUIRED_META_KEYS = (
     "board_v2_jira_v4_check_ts",
     "board_v2_perf_indexes_v1",
     "board_v2_perf_indexes_v2",
+    "board_jira_inbound_sync",
+    "board_jira_person_assignee",
 )
 _BOARD_REQUIRED_META_SQL = (
     "SELECT COUNT(*) FROM board_meta WHERE value = '1' AND key IN ("
@@ -1233,26 +1235,11 @@ def ensure_board_schema(conn: Any) -> None:
         and _table_exists(conn, "jira_project_links")
         and _table_exists(conn, "jira_issue_links")
         and _table_exists(conn, "jira_seen_issues")
+        and _table_exists(conn, "project_people")
+        and _table_exists(conn, "jira_person_links")
     ):
-        meta = dict(
-            conn.execute(
-                "SELECT key, value FROM board_meta WHERE key IN ('board_v2_migrated', 'board_v2_ts_repaired', 'board_v2_git_provenance', 'board_v2_pact_ext_cursor', 'board_v2_doc_links_synced', 'board_v2_brief_links_backfilled', 'board_v2_jira_v2_cols', 'board_v2_jira_v3_multi', 'board_v2_jira_v4_check_ts', 'board_v2_perf_indexes_v1', 'board_v2_perf_indexes_v2', 'board_jira_inbound_sync')"
-            ).fetchall()
-        )
-        if (
-            meta.get("board_v2_migrated") == "1"
-            and meta.get("board_v2_ts_repaired") == "1"
-            and meta.get("board_v2_git_provenance") == "1"
-            and meta.get("board_v2_pact_ext_cursor") == "1"
-            and meta.get("board_v2_doc_links_synced") == "1"
-            and meta.get("board_v2_brief_links_backfilled") == "1"
-            and meta.get("board_v2_jira_v2_cols") == "1"
-            and meta.get("board_v2_jira_v3_multi") == "1"
-            and meta.get("board_v2_jira_v4_check_ts") == "1"
-            and meta.get("board_v2_perf_indexes_v1") == "1"
-            and meta.get("board_v2_perf_indexes_v2") == "1"
-            and meta.get("board_jira_inbound_sync") == "1"
-        ):
+        cnt_row = conn.execute(_BOARD_REQUIRED_META_SQL).fetchone()
+        if cnt_row is not None and int(cnt_row[0]) == len(_BOARD_REQUIRED_META_KEYS):
             if file_key is not None:
                 try:
                     sv_row = conn.execute("PRAGMA schema_version").fetchone()
@@ -1401,6 +1388,10 @@ def ensure_board_schema(conn: Any) -> None:
         )
         conn.execute(
             "INSERT OR REPLACE INTO board_meta (key, value, updated_at) VALUES ('board_jira_inbound_sync', '1', ?)",
+            (now_ts,),
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO board_meta (key, value, updated_at) VALUES ('board_jira_person_assignee', '1', ?)",
             (now_ts,),
         )
         if not in_tx:

@@ -1,3 +1,7 @@
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
@@ -262,4 +266,39 @@ test("rejects missing or malformed CLI flag values", () => {
   assert.throws(() => parseArgs(["--suite", "--report", "r.json"]), /Missing value for --suite/);
   assert.throws(() => parseArgs(["--baseline"]), /Missing value for --baseline/);
   assert.throws(() => parseArgs(["--exit-code", "abc"]), /Invalid integer for --exit-code/);
+});
+
+test("each pytest shard reports every collection failure it observes", (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), "shard-report-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  writeFileSync(join(cwd, "test_import.py"), 'raise ImportError("missing dependency")\n');
+  writeFileSync(join(cwd, "test_alpha.py"), "def test_pass(): pass\n");
+  writeFileSync(join(cwd, "test_beta.py"), "def test_pass(): pass\n");
+  for (const index of [1, 2]) {
+    const report = join(cwd, `report-${index}.json`);
+    const run = spawnSync(process.env.LENS_TEST_PYTHON || "python3", [
+      "-m", "pytest", "-p", "pytest_ci_shard", "--continue-on-collection-errors",
+      "--ci-shard-index", String(index), "--ci-shard-total", "2", "--ci-json-report", report,
+    ], {
+      cwd, encoding: "utf8",
+      env: { ...process.env, PYTHONPATH: import.meta.dirname, PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1" },
+    });
+    assert.equal(run.status, 1, run.stderr + run.stdout);
+    const results = extractPytestResults(JSON.parse(readFileSync(report, "utf8")));
+    assert.equal(results.executed, 1);
+    assert.deepEqual(results.collectionErrors, ["collect::test_import.py"]);
+  }
+});
+
+test("rejects interrupted and empty pytest shards even with known collection errors", () => {
+  for (const [collected, runnerExitCode] of [[1, 2], [0, 1], [undefined, 1]]) {
+    const results = extractPytestResults({
+      collected, passed: collected ? ["test_ok.py::test_ok"] : [],
+      skipped: [], failed: [], collectionErrors: ["collect::test_import.py"], internalErrors: [],
+    });
+    const verdict = evaluateBaselineGate({
+      suite: "pytest", results, baselineEntries: ["collect::test_import.py"], runnerExitCode,
+    });
+    assert.equal(verdict.ok, false);
+  }
 });

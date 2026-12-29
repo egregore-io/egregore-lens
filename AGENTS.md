@@ -73,7 +73,7 @@ node --test electron/*.test.cjs  # Electron shell tests
 
 ## Working practices
 
-- One concern per branch on GitHub (`<type>/<slug>`, for example `fix/composer-typing`). Never push directly to `main`.
+- One concern per branch on GitHub (`<type>/<slug>`, for example `fix/composer-typing`), targeting `nightly`. Never push directly to `main` or `nightly`.
 - Never include internal tracker IDs or references in GitHub branch names, pull request titles or descriptions, commit messages, comments, code, or file names (tests for chip rendering may use small synthetic numbers 1–99 only).
 - Preserve unrelated dirty worktree changes. Do not commit `dist/`, `target/`, `node_modules/`, `__pycache__/`, `.pytest_cache/`, or local data dirs.
 - Never launch dev or test builds against live `LENS_DATA_HOME`, live `NEXUS_HOME`, or port `4100`.

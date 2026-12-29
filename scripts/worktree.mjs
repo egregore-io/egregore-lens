@@ -15,11 +15,11 @@
 // LENS_PYTHON from the main worktree, and the backend does not change per frontend
 // branch, so we do not duplicate a multi-GB venv per worktree.
 //
-// Usage:  node scripts/worktree.mjs <name> [base-branch]      (base default: main)
+// Usage:  node scripts/worktree.mjs <name> [base-branch]      (base default: origin/nightly)
 //
 // House rules (see memory: no-worktrees-without-permission):
-//   - core bugfixing happens in `main`, not here;
-//   - a feature worktree is fine AS LONG AS it merges back into `main`.
+//   - core bugfixing happens in `nightly`, not here;
+//   - a feature worktree is fine AS LONG AS it merges back into `nightly`.
 
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -27,7 +27,9 @@ import os from "node:os";
 import path from "node:path";
 import process from "node:process";
 
-const [name, base = "main"] = process.argv.slice(2);
+const [name, explicitBase] = process.argv.slice(2);
+const useDefaultBase = !explicitBase;
+const base = explicitBase || "origin/nightly";
 if (!name || name.startsWith("-")) {
   console.error("usage: node scripts/worktree.mjs <name> [base-branch]");
   process.exit(1);
@@ -52,7 +54,10 @@ if (fs.existsSync(wtDir)) {
   process.exit(1);
 }
 
-// 1. New branch off `base`, in its own worktree.
+// 1. Refresh origin/nightly for the default base, then create the branch in its own worktree.
+if (useDefaultBase) {
+  sh("git", ["-C", root, "fetch", "origin", "nightly"]);
+}
 sh("git", ["-C", root, "worktree", "add", "-b", name, wtDir, base]);
 
 // 2. Its OWN node_modules - a real install, never shared/symlinked with main.
@@ -95,5 +100,5 @@ if (fs.existsSync(nmPretext) && fs.lstatSync(nmPretext).isSymbolicLink()) {
 console.log(`\nworktree ready: ${wtDir}`);
 console.log(`   branch:  ${name}  (from ${base})`);
 console.log(`   launch:  ( cd ${wtDir} && LENS_DEV_PORT=<port> npm run electron:dev )`);
-console.log(`   finish:  merge ${name} into main, then`);
+console.log(`   finish:  open a PR from ${name} into nightly, then after merge:`);
 console.log(`            git worktree remove ${wtDir} && git branch -d ${name}`);

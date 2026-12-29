@@ -494,4 +494,254 @@ describe("MachinesDevicesDeco", () => {
     expect(screen.getByRole("button", { name: "Remove link" })).toBeTruthy();
     expect(consumePendingMachinesSettingsIntent()).toBeNull();
   });
+
+  it("asks for Egregore relay consent on first switch-on, skips consent on second switch-on, handles refusal and already-open state, and hides raw errors", async () => {
+    const { OPT_IN_EGREGORE_RELAY_URL } = await import("./ownerAuthPolicy");
+    const relayHost = new URL(OPT_IN_EGREGORE_RELAY_URL).host;
+    const now = Date.now();
+
+    function setupRelayCase(opts: {
+      enabled: boolean;
+      relayUrl?: string;
+      relayConsentAt?: number | null;
+      relayConsentHost?: string | null;
+      connectedMachine?: boolean;
+      invokeImpl?: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+    }) {
+      const { ui, invoke } = makeMockUi(opts.invokeImpl);
+      setDevicesStoreForTest(
+        ui,
+        new DevicesStore({
+          readDevices: async () => ({
+            overview: {
+              nodeId: "n_local",
+              keyEpoch: 1,
+              signingFingerprint: "abcd1234efgh5678ijkl",
+              publicKeySpkiB64: "pk",
+              remoteAccess: {
+                enabled: opts.enabled,
+                carrierMode: "relay",
+                publicUrl: null,
+                relayUrl: opts.relayUrl ?? OPT_IN_EGREGORE_RELAY_URL,
+                relayConsentAt: opts.relayConsentAt ?? null,
+                relayConsentHost: opts.relayConsentHost ?? null,
+                policyRevision: 1,
+                updatedAt: now - 60_000,
+              },
+              devices: [],
+              enrollments: [],
+            } as never,
+            ownerAuth: { ownerEnrolled: false } as never,
+          }),
+          subscribeInvalidation: () => () => {},
+        }),
+      );
+      setPeerLinksStoreForTest(
+        ui,
+        new PeerLinksStore({
+          readLinksAndInvites: async () => ({
+            localNode: "workstation",
+            ownerName: "Operator",
+            fingerprint: "abcd1234efgh5678",
+            localNexusVersion: "0.3.9",
+            links: (opts.connectedMachine
+              ? [
+                  {
+                    node: "builder-1",
+                    mode: "owner",
+                    status: "connected",
+                    remoteAgentCount: 2,
+                    queuedDmCount: 0,
+                    lastConnectedAt: now - 10_000,
+                    remoteNexusVersion: "0.3.9",
+                  },
+                ]
+              : []) as never,
+            invites: [],
+          }),
+          readLinkDetail: async () => ({ sharedThreads: [] }) as never,
+          subscribeInvalidation: () => () => {},
+        }),
+      );
+      cleanups.push(() => {
+        setDevicesStoreForTest(ui, null);
+        setPeerLinksStoreForTest(ui, null);
+      });
+      return { ui, invoke };
+    }
+
+    // 1. First time: switch is OFF without prior consent, linked computer IS connected.
+    //    Header separates linked computers from phones/browsers (never "0 connected").
+    //    Flipping the switch opens the shared OpenTheWay sheet, and "Not now" refuses cleanly.
+    const firstCase = setupRelayCase({ enabled: false, connectedMachine: true });
+    await act(async () => {
+      render(<MachinesDevicesDeco ui={firstCase.ui} />);
+      await Promise.resolve();
+    });
+    const statusText = screen.getByTestId("reach-status-summary").textContent ?? "";
+    expect(statusText).toContain("1 linked computer");
+    expect(statusText).toContain("Phones and browsers closed");
+    expect(statusText).not.toMatch(/\b0 connected\b/i);
+    expect(screen.getByText("Phones & browsers")).toBeTruthy();
+
+    const firstSwitch = screen.getByRole("switch", { name: "Toggle the way in" });
+    await act(async () => {
+      fireEvent.click(firstSwitch);
+    });
+    expect(firstCase.invoke).not.toHaveBeenCalled();
+    const consentSheet = screen.getByTestId("reach-open-way");
+    expect(consentSheet.textContent).toContain("This goes through the Egregore relay");
+    expect(consentSheet.textContent).toContain("We do not read your data");
+
+    // Refused ("Not now"): sheet closes, no network call made, switch stays off.
+    await act(async () => {
+      fireEvent.click(within(consentSheet).getByRole("button", { name: "Not now" }));
+    });
+    expect(screen.queryByTestId("reach-open-way")).toBeNull();
+    expect(firstCase.invoke).not.toHaveBeenCalled();
+    expect(firstSwitch.getAttribute("aria-checked")).toBe("false");
+
+    // Re-open and click "Continue": sends explicit relayConsentAccepted=true and closes sheet.
+    await act(async () => {
+      fireEvent.click(firstSwitch);
+    });
+    await act(async () => {
+      fireEvent.click(
+        within(screen.getByTestId("reach-open-way")).getByRole("button", { name: "Continue" }),
+      );
+    });
+    expect(firstCase.invoke).toHaveBeenCalledWith(
+      "remote_access_update",
+      expect.objectContaining({
+        enabled: true,
+        carrierMode: "relay",
+        relayConsentAccepted: true,
+      }),
+    );
+    expect(screen.queryByTestId("reach-open-way")).toBeNull();
+    cleanup();
+
+    // 2. Second time: prior consent already stored for this relay host -> switches directly without asking.
+    const secondCase = setupRelayCase({
+      enabled: false,
+      relayConsentAt: now - 10_000,
+      relayConsentHost: relayHost,
+    });
+    await act(async () => {
+      render(<MachinesDevicesDeco ui={secondCase.ui} />);
+      await Promise.resolve();
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("switch", { name: "Toggle the way in" }));
+    });
+    expect(screen.queryByTestId("reach-open-way")).toBeNull();
+    expect(secondCase.invoke).toHaveBeenCalledWith(
+      "remote_access_update",
+      expect.objectContaining({ enabled: true }),
+    );
+    cleanup();
+
+    // 3. Already open: switch toggles off directly without prompting.
+    const openCase = setupRelayCase({
+      enabled: true,
+      relayConsentAt: now - 10_000,
+      relayConsentHost: relayHost,
+    });
+    await act(async () => {
+      render(<MachinesDevicesDeco ui={openCase.ui} />);
+      await Promise.resolve();
+    });
+    const openSwitch = screen.getByRole("switch", { name: "Toggle the way in" });
+    expect(openSwitch.getAttribute("aria-checked")).toBe("true");
+    await act(async () => {
+      fireEvent.click(openSwitch);
+    });
+    expect(screen.queryByTestId("reach-open-way")).toBeNull();
+    expect(openCase.invoke).toHaveBeenCalledWith(
+      "remote_access_update",
+      expect.objectContaining({ enabled: false }),
+    );
+    cleanup();
+
+    // 4. Raw backend error: never shows bracketed error code or field name on the page.
+    const errorCase = setupRelayCase({
+      enabled: false,
+      relayConsentAt: now - 10_000,
+      relayConsentHost: relayHost,
+      invokeImpl: async () => {
+        throw new Error("[remote_access_sync_failed] carrierMode=relay failed");
+      },
+    });
+    await act(async () => {
+      render(<MachinesDevicesDeco ui={errorCase.ui} />);
+      await Promise.resolve();
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("switch", { name: "Toggle the way in" }));
+    });
+    const noticeText = screen.getByTestId("reach-notice").textContent ?? "";
+    expect(noticeText).not.toContain("remote_access_sync_failed");
+    expect(noticeText).not.toContain("carrierMode");
+    expect(noticeText).toContain("Could not complete that action");
+    cleanup();
+
+    // 5. Stale overview fallback on a self-hosted relay: Nexus rejects toggle with
+    //    relay_consent_required even though cached state thought consent existed.
+    //    OpenTheWay must show consent for the selected host with "Continue" and
+    //    submit relayConsentAccepted=true while retaining the exact relay address.
+    const selfHostedUrl = "https://relay.company.example";
+    let selfHostedCalls = 0;
+    const fallbackCase = setupRelayCase({
+      enabled: false,
+      relayUrl: selfHostedUrl,
+      relayConsentAt: now - 10_000,
+      relayConsentHost: "relay.company.example",
+      invokeImpl: async (cmd, args) => {
+        if (cmd === "remote_access_update") {
+          selfHostedCalls += 1;
+          if (selfHostedCalls === 1) {
+            throw new Error(
+              "[relay_consent_required] explicit relayConsentAccepted=true is required to enable relay mode",
+            );
+          }
+          expect(args).toEqual(
+            expect.objectContaining({
+              enabled: true,
+              carrierMode: "relay",
+              relayUrl: selfHostedUrl,
+              relayConsentAccepted: true,
+            }),
+          );
+        }
+        return { ok: true };
+      },
+    });
+    await act(async () => {
+      render(<MachinesDevicesDeco ui={fallbackCase.ui} />);
+      await Promise.resolve();
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("switch", { name: "Toggle the way in" }));
+    });
+    const staleSheet = screen.getByTestId("reach-open-way");
+    expect(screen.queryByTestId("reach-notice")).toBeNull();
+    expect(staleSheet.textContent).toContain("This goes through your relay");
+    expect(staleSheet.textContent).toContain("relay.company.example");
+    expect(within(staleSheet).queryByRole("button", { name: "Open it" })).toBeNull();
+
+    await act(async () => {
+      fireEvent.click(within(staleSheet).getByRole("button", { name: "Continue" }));
+    });
+    expect(selfHostedCalls).toBe(2);
+    expect(fallbackCase.invoke).toHaveBeenLastCalledWith(
+      "remote_access_update",
+      expect.objectContaining({
+        enabled: true,
+        carrierMode: "relay",
+        relayUrl: selfHostedUrl,
+        relayConsentAccepted: true,
+      }),
+    );
+    expect(screen.queryByTestId("reach-open-way")).toBeNull();
+  });
 });

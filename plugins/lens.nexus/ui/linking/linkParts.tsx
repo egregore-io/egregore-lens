@@ -1,8 +1,9 @@
 // What pairing a phone, inviting and joining have in common.
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { displayHost } from "../devicesApi";
 import { notifyDevicesChanged } from "../devicesStore";
 import type { PeerVisibility } from "../linksApi";
-import { sanitizeReachError, saveRemoteAccessWayCommand, toggleRemoteAccessCommand } from "../machinesDevicesCommands";
+import { isRelayConsentRequiredError, sanitizeReachError, saveRemoteAccessWayCommand, toggleRemoteAccessCommand } from "../machinesDevicesCommands";
 import type { LocalAgentModel, MachinesDevicesViewModel } from "../machinesDevicesModel";
 import { OPT_IN_EGREGORE_RELAY_URL } from "../ownerAuthPolicy";
 import type { NexusUi } from "../runtime";
@@ -142,22 +143,52 @@ export function RelayWords() {
 export const wayClosed = (wayIn: WayIn): boolean => !wayIn.enabled || wayIn.way === "none";
 
 /** Opens the way in: the Egregore relay, or what the person had set up before. */
-export function OpenTheWay({ ui, wayIn, onOtherWay, onCancel }: {
+export function OpenTheWay({ ui, wayIn, consentRequired = false, onOtherWay, onCancel, onOpened }: {
   ui: NexusUi;
   wayIn: WayIn;
+  consentRequired?: boolean;
   onOtherWay(): void;
   onCancel(): void;
+  onOpened?(): void;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [forcedConsent, setForcedConsent] = useState(false);
   const relay = wayIn.way === "none" || wayIn.way === "egregore_relay";
+  const selfHostedRelay = wayIn.way === "self_hosted_relay";
+  const selfHostedNeedsConsent =
+    selfHostedRelay && (wayIn.needsRelayConsent || consentRequired || forcedConsent);
+  const selfHostedHost = selfHostedRelay
+    ? displayHost(wayIn.address) || wayIn.address
+    : "";
   const open = async () => {
     setBusy(true);
     setError(null);
     try {
-      if (relay) await saveRemoteAccessWayCommand(ui, { way: "egregore_relay", address: "", enabled: true, relayConsentAccepted: true });
-      else await toggleRemoteAccessCommand(ui, true);
+      if (relay) {
+        await saveRemoteAccessWayCommand(ui, {
+          way: "egregore_relay",
+          address: "",
+          enabled: true,
+          relayConsentAccepted: true,
+        });
+      } else if (selfHostedNeedsConsent) {
+        await saveRemoteAccessWayCommand(ui, {
+          way: "self_hosted_relay",
+          address: wayIn.address,
+          enabled: true,
+          relayConsentAccepted: true,
+        });
+      } else {
+        await toggleRemoteAccessCommand(ui, true);
+      }
+      onOpened?.();
     } catch (failure) {
+      if (selfHostedRelay && isRelayConsentRequiredError(failure)) {
+        setForcedConsent(true);
+        notifyDevicesChanged();
+        return;
+      }
       setError(sanitizeReachError(failure, "The way in could not be opened. Try again."));
       // It may be open all the same: look once.
       notifyDevicesChanged();
@@ -167,12 +198,31 @@ export function OpenTheWay({ ui, wayIn, onOtherWay, onCancel }: {
   };
   return (
     <div data-testid="reach-open-way">
-      <PanelHead title={relay ? "This goes through the Egregore relay" : "The way in is closed"} />
-      {relay ? <RelayWords /> : <p className="nx-md-sheet-sub">You chose {wayIn.wayName.toLowerCase()}. Open it, so that the other side can reach this computer.</p>}
+      <PanelHead
+        title={
+          relay
+            ? "This goes through the Egregore relay"
+            : selfHostedNeedsConsent
+              ? "This goes through your relay"
+              : "The way in is closed"
+        }
+      />
+      {relay ? (
+        <RelayWords />
+      ) : selfHostedNeedsConsent ? (
+        <p className="nx-md-sheet-sub">
+          Traffic between your phones or browsers and this computer will run through your relay
+          {selfHostedHost ? ` (${selfHostedHost})` : ""}.
+        </p>
+      ) : (
+        <p className="nx-md-sheet-sub">
+          You chose {wayIn.wayName.toLowerCase()}. Open it, so that the other side can reach this computer.
+        </p>
+      )}
       {error ? <p className="nx-md-sheet-sub" role="alert">{error}</p> : null}
       <div className="nx-md-actions">
         <button type="button" className="nx-md-btn" data-tone="key" disabled={busy} onClick={() => void open()}>
-          {busy ? "Connecting…" : relay ? "Continue" : "Open it"}
+          {busy ? "Connecting…" : relay || selfHostedNeedsConsent ? "Continue" : "Open it"}
         </button>
         <button type="button" className="nx-md-btn" disabled={busy} onClick={onCancel}>Not now</button>
         <button type="button" className="nx-md-btn" data-tone="quiet" disabled={busy} onClick={onOtherWay}>Use another way</button>

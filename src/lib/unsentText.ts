@@ -38,12 +38,13 @@ function syncRestartVeto() {
 
 // The browser writes its storage to disk seconds later, and a crash would lose them.
 const TO_DISK_MS = 250;
-let toDisk: ReturnType<typeof setTimeout> | undefined;
+let toDisk: number | undefined;
 let flushSeq = 0;
 function writeToDisk() {
-  toDisk ??= setTimeout(() => {
+  const owner = window;
+  toDisk ??= owner.setTimeout(() => {
     toDisk = undefined;
-    const flush = window.lensElectron?.flushStorage;
+    const flush = owner.lensElectron?.flushStorage;
     if (typeof flush !== "function") return;
     const seq = ++flushSeq;
     void Promise.resolve(flush())

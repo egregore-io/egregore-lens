@@ -284,8 +284,10 @@ raise SystemExit(0)
         }
     )["id"]
 
-    deployed_runner = state_dir / "loop-runner.py"
-    deployed_resolver = state_dir / "nexus_cli.py"
+    from lens_nexus_plugin.loop_programs import program_path
+
+    deployed_runner = program_path(state_dir, loop_id)
+    deployed_resolver = deployed_runner.parent / "nexus_cli.py"
     manifest_path = service._manifest(loop_id)
     assert deployed_runner.is_file()
     assert deployed_resolver.is_file()
@@ -303,7 +305,7 @@ raise SystemExit(0)
 
     # Execute in isolated mode (-I), matching the deployed systemd unit's ExecStart.
     result = subprocess.run(
-        [sys.executable, "-I", str(deployed_runner), str(manifest_path)],
+        [sys.executable, "-I", str(deployed_runner)],
         env=env,
         capture_output=True,
         text=True,
@@ -332,7 +334,7 @@ raise SystemExit(0)
     )
     env["PATH"] = str(good_dir)
     ok_result = subprocess.run(
-        [sys.executable, "-I", str(deployed_runner), str(manifest_path)],
+        [sys.executable, "-I", str(deployed_runner)],
         env=env,
         capture_output=True,
         text=True,

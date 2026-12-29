@@ -420,7 +420,7 @@ fn concurrent_queries_respect_bounded_parallelism_cap() {
     std::thread::sleep(Duration::from_millis(60));
     let peak = auth.peak_in_flight.load(Ordering::SeqCst);
     assert!(
-        peak >= 2 && peak <= 16,
+        (2..=16).contains(&peak),
         "expected bounded concurrency in 2..=16, observed peak={peak}"
     );
 

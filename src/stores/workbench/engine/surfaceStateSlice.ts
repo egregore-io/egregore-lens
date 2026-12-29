@@ -23,6 +23,19 @@ function syncFilesActivePath(
   setSurfaceActiveFilePath(surfaceId, activePath);
 }
 
+function syncCurrentFilesActivePath(
+  records: Record<string, SurfaceStateRecord>,
+  surfaceId: string,
+  fallbackSurfaceKey: string,
+): void {
+  const live = records[surfaceId];
+  if (live) {
+    syncFilesActivePath(surfaceId, live.surfaceKey, live.snapshot);
+  } else {
+    syncFilesActivePath(surfaceId, fallbackSurfaceKey, null);
+  }
+}
+
 export const SURFACE_STATE_STORAGE_KEY = "egregore-lens.surface-instance-state.v1";
 
 /** Singleton right-drawer surface definition keys whose state persists across
@@ -251,6 +264,7 @@ export function createSurfaceStateStore(): SurfaceStateStore {
       const nextRetainedByKey = { ...state.retainedByKey };
       const nextHydratedById = { ...state.hydratedById };
       const provisionalIds: string[] = [];
+      const pendingFilesSync: Array<[string, string]> = [];
       let changed = false;
 
       // Validate every prospective record before disposing or publishing
@@ -287,7 +301,7 @@ export function createSurfaceStateStore(): SurfaceStateStore {
             snapshot,
             surfaceKey,
           };
-          syncFilesActivePath(surface.id, surfaceKey, snapshot);
+          pendingFilesSync.push([surface.id, surfaceKey]);
           if (PERSISTED_SINGLETON_SURFACE_KEYS.has(surfaceKey) && !hasExistingOfSameKey) {
             nextRetainedByKey[surfaceKey] = snapshot;
           }
@@ -304,17 +318,22 @@ export function createSurfaceStateStore(): SurfaceStateStore {
       const removed = Object.keys(current).filter(
         (surfaceId) => layout.surfaces[surfaceId] === undefined,
       );
+      const removedRecords: Array<[string, SurfaceStateRecord]> = [];
       for (const surfaceId of removed) {
         const record = current[surfaceId]!;
         if (PERSISTED_SINGLETON_SURFACE_KEYS.has(record.surfaceKey)) {
           nextRetainedByKey[record.surfaceKey] = record.snapshot;
         }
-        disposeRecord(surfaceId, record);
-        syncFilesActivePath(surfaceId, record.surfaceKey, null);
+        removedRecords.push([surfaceId, record]);
+        pendingFilesSync.push([surfaceId, record.surfaceKey]);
         delete next[surfaceId];
         changed = true;
       }
 
+      // Publish the reconciled layout and records atomically BEFORE running
+      // disposal callbacks or notifying external-store listeners (such as
+      // active file-path eligibility), so no subscriber can ever observe a
+      // half-reconciled store or overwrite a re-entrant reconcile.
       if (changed || state.layout !== layout) {
         set({
           layout,
@@ -322,6 +341,16 @@ export function createSurfaceStateStore(): SurfaceStateStore {
           retainedByKey: nextRetainedByKey,
           hydratedById: nextHydratedById,
         });
+      }
+
+      for (const [surfaceId, record] of removedRecords) {
+        disposeRecord(surfaceId, record);
+      }
+      // Read get().records per entry so a file-path listener triggered for one
+      // surface that re-entrantly patches or removes a later surface is never
+      // overwritten by a stale records reference captured before the loop.
+      for (const [surfaceId, surfaceKey] of pendingFilesSync) {
+        syncCurrentFilesActivePath(get().records, surfaceId, surfaceKey);
       }
     },
 
@@ -340,7 +369,6 @@ export function createSurfaceStateStore(): SurfaceStateStore {
       const nextRetainedByKey = PERSISTED_SINGLETON_SURFACE_KEYS.has(record.surfaceKey)
         ? { ...state.retainedByKey, [record.surfaceKey]: snapshot }
         : state.retainedByKey;
-      syncFilesActivePath(surfaceId, record.surfaceKey, snapshot);
       set({
         records: {
           ...current,
@@ -348,6 +376,7 @@ export function createSurfaceStateStore(): SurfaceStateStore {
         },
         retainedByKey: nextRetainedByKey,
       });
+      syncCurrentFilesActivePath(get().records, surfaceId, record.surfaceKey);
     },
 
     reset(surfaceId) {
@@ -361,7 +390,6 @@ export function createSurfaceStateStore(): SurfaceStateStore {
       const nextRetainedByKey = PERSISTED_SINGLETON_SURFACE_KEYS.has(record.surfaceKey)
         ? { ...state.retainedByKey, [record.surfaceKey]: record.initial }
         : state.retainedByKey;
-      syncFilesActivePath(surfaceId, record.surfaceKey, record.initial);
       set({
         records: {
           ...current,
@@ -369,6 +397,7 @@ export function createSurfaceStateStore(): SurfaceStateStore {
         },
         retainedByKey: nextRetainedByKey,
       });
+      syncCurrentFilesActivePath(get().records, surfaceId, record.surfaceKey);
     },
 
     hydrate(surfaceId, value) {
@@ -380,11 +409,11 @@ export function createSurfaceStateStore(): SurfaceStateStore {
       const nextRetainedByKey = PERSISTED_SINGLETON_SURFACE_KEYS.has(record.surfaceKey)
         ? { ...state.retainedByKey, [record.surfaceKey]: snapshot }
         : state.retainedByKey;
-      syncFilesActivePath(surfaceId, record.surfaceKey, snapshot);
       set({
         records: { ...current, [surfaceId]: { ...record, snapshot } },
         retainedByKey: nextRetainedByKey,
       });
+      syncCurrentFilesActivePath(get().records, surfaceId, record.surfaceKey);
     },
 
     loadPersistedSnapshots(raw) {

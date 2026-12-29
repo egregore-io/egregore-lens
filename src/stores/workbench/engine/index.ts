@@ -4,6 +4,7 @@ export {
 } from "./createWorkbenchEngine";
 export {
   WorkbenchEngineProvider,
+  useOptionalSurfaceInstanceStateContract,
   useSurfaceInstanceStateContract,
   useWorkbenchEngine,
 } from "./react";

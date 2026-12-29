@@ -341,6 +341,13 @@ function isRegionLayout(value: unknown): value is RegionLayout {
   const region = value as Partial<RegionLayout>;
   if (typeof region.id !== "string") return false;
   if (region.tree !== null && !isTileNode(region.tree)) return false;
+  if (
+    region.previousTree !== undefined &&
+    region.previousTree !== null &&
+    !isTileNode(region.previousTree)
+  ) {
+    return false;
+  }
   return true;
 }
 
@@ -376,15 +383,34 @@ export function deserializeLayout(
   const main = candidate.regions.main;
   if (!main.tree || !isTileNode(main.tree)) return null;
 
-  // Every referenced surface must exist. Main must hold a valid surface, but it
-  // need not be a chat: takeover views such as Settings and Coding Mode
-  // intentionally replace main with non-chat surfaces across reload.
+  // Every referenced surface must exist and match its map key so a crash-saved
+  // layout can never pair a tree leaf id with a mismatched surface.id record.
   const surfaces = candidate.surfaces as WorkbenchLayoutState["surfaces"];
+  for (const [surfaceKey, surface] of Object.entries(surfaces)) {
+    if (!surface || typeof surface !== "object" || surface.id !== surfaceKey) {
+      return null;
+    }
+  }
   for (const regionId of REGION_IDS) {
     const region = candidate.regions[regionId] as RegionLayout;
     for (const surfaceId of surfaceIdsInTree(region.tree)) {
       const surface = surfaces[surfaceId];
       if (!surface) return null;
+    }
+    if (region.previousTree) {
+      let pruned: TileNode | null = region.previousTree;
+      for (const surfaceId of surfaceIdsInTree(pruned)) {
+        if (pruned && !surfaces[surfaceId]) pruned = closeLeaf(pruned, surfaceId);
+      }
+      if (pruned !== region.previousTree) {
+        region.previousTree = pruned;
+        if (
+          region.previousActiveSurfaceId &&
+          (!pruned || !surfaceIdsInTree(pruned).includes(region.previousActiveSurfaceId))
+        ) {
+          region.previousActiveSurfaceId = pruned ? leaves(pruned)[0]?.surfaceId ?? null : null;
+        }
+      }
     }
   }
 

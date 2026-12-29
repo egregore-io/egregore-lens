@@ -13,7 +13,7 @@ import sys
 import tempfile
 import uuid
 
-from .loop_programs import fingerprint, program_name, program_path, program_source
+from .loop_programs import fingerprint, program_name, program_path, program_source, verified_program_sha256
 from .nexus_loops_runner import bus_context
 from .nexus_loops_systemd import SystemdAdapter, change_source, status
 from .nexus_sdk_jobs import (
@@ -247,10 +247,7 @@ class LoopService:
 
     def _managed(self, record, *, actor=None):
         service, activation = self._units(record)
-        try:
-            program_sha256 = fingerprint(self.state_dir, record["id"])["sha256"]
-        except OSError:
-            program_sha256 = None
+        program_sha256 = verified_program_sha256(self.state_dir, record)
         return {**{key: record[key] for key in FIELDS},
                 "owner_kind": record["owner_kind"],
                 "owner_id": record["owner_id"],

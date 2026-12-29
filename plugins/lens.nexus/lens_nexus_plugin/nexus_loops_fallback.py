@@ -23,7 +23,8 @@ from .nexus_loops import (
     ID, _validate, atomic_write, authorship, belongs_to_project, creator_from, merge_preserved_fields, now,
 )
 from .loop_programs import (
-    fingerprint, program_name, program_path, remove_program, unit_command, unit_name, user_units_available, write_program,
+    fingerprint, program_name, program_path, remove_program, unit_command, unit_name, user_units_available,
+    verified_program_sha256, write_program,
 )
 from .nexus_loops_runner import bus_context
 from .nexus_loops_systemd import change_source, run_quietly
@@ -226,10 +227,7 @@ class FallbackLoopService:
                 elif following is not None and following < self.clock() - 60:
                     attention = "Scheduled run is overdue"
                 can_manage = can_manage_job(row, actor)
-                try:
-                    program_sha256 = fingerprint(self.state_dir, row["id"])["sha256"]
-                except OSError:
-                    program_sha256 = None
+                program_sha256 = verified_program_sha256(self.state_dir, row)
                 row.pop("source")
                 row.pop("bus")
                 rows.append(dict(**row, origin="managed", unit=None, enabled=enabled,

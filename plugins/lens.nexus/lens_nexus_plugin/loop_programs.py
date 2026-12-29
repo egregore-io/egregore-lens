@@ -47,7 +47,23 @@ def program_source(record: dict) -> bytes:
 
 def fingerprint(state_dir: Path, loop_id: str) -> dict[str, str]:
     path = program_path(state_dir, loop_id)
+    if path.is_symlink():
+        raise ValueError("The loop program is not a regular file.")
     return {"path": str(path.resolve()), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+
+
+def expected_program_sha256(record: dict) -> str:
+    """Exact SHA-256 of the executable that corresponds to ``record``."""
+    return hashlib.sha256(program_source(record)).hexdigest()
+
+
+def verified_program_sha256(state_dir: Path, record: dict) -> str | None:
+    """Return the executable's SHA-256 only when the on-disk program matches ``record``."""
+    try:
+        actual = fingerprint(state_dir, record["id"])["sha256"]
+    except (OSError, ValueError):
+        return None
+    return actual if actual == expected_program_sha256(record) else None
 
 
 def write_program(state_dir: Path, record: dict) -> bool:

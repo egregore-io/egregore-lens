@@ -13,7 +13,7 @@ import json
 from typing import Any
 
 from lens_nexus_plugin import daemon_ipc, program_authority
-from lens_nexus_plugin.loop_programs import fingerprint, unit_name
+from lens_nexus_plugin.loop_programs import fingerprint, unit_name, verified_program_sha256
 
 FULL_OPERATOR = "full_operator"
 
@@ -44,16 +44,20 @@ class ProgramRevisionChanged(RuntimeError):
     """The loop's program changed before registration could finish."""
 
 
-def _assert_revision_unchanged(state_dir, loop_id: str, expected: dict[str, str]) -> None:
+def _assert_revision_unchanged(state_dir, record: dict[str, Any], expected: dict[str, str]) -> None:
     try:
-        current = fingerprint(state_dir, loop_id)
-    except OSError:
+        current = fingerprint(state_dir, record["id"])
+    except (OSError, ValueError):
         raise ProgramRevisionChanged(
             "Loop changed before registration could finish; nothing was registered"
         ) from None
     if current != expected:
         raise ProgramRevisionChanged(
             "Loop changed before registration could finish; nothing was registered"
+        )
+    if "command" in record and verified_program_sha256(state_dir, record) != expected["sha256"]:
+        raise ProgramRevisionChanged(
+            "Loop program on disk does not match its saved settings; nothing was registered"
         )
 
 
@@ -102,12 +106,12 @@ async def register(
         if expected_fingerprint is not None
         else await asyncio.to_thread(fingerprint, state_dir, loop_id)
     )
-    await asyncio.to_thread(_assert_revision_unchanged, state_dir, loop_id, mark)
+    await asyncio.to_thread(_assert_revision_unchanged, state_dir, record, mark)
     unit, name = unit_name(loop_id), record["program_name"]
     proof = await _proved("program_register", {
         "delegationScope": FULL_OPERATOR, "name": name, "path": mark["path"],
         "sha256": mark["sha256"], "systemdUnit": unit})
-    await asyncio.to_thread(_assert_revision_unchanged, state_dir, loop_id, mark)
+    await asyncio.to_thread(_assert_revision_unchanged, state_dir, record, mark)
     payload: dict[str, Any] = {
         "name": name, "fingerprint": mark, "systemdUnit": unit,
         "delegationScope": FULL_OPERATOR,
@@ -117,7 +121,7 @@ async def register(
     await daemon_ipc.system_call(
         "register",
         payload,
-        before_write=lambda: _assert_revision_unchanged(state_dir, loop_id, mark),
+        before_write=lambda: _assert_revision_unchanged(state_dir, record, mark),
     )
 
 

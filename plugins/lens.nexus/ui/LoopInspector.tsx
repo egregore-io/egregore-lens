@@ -171,6 +171,7 @@ export function LoopAuthorityRows({ row, busy, register }: { row: LoopRow; busy:
     <KeyValueRow label="In Nexus"><AuthorityMark row={row} /></KeyValueRow>
     <KeyValueRow label="Made by">{humanMadeBy(row.made_by)}</KeyValueRow>
     <p className="nxj-muted">{words.meaning}{row.authority_reason && row.authority !== "unknown" ? ` ${row.authority_reason}.` : ""}</p>
+    {row.authority === "plain" && !row.program_sha256 && <p className="nxj-muted">Its program file does not match its saved settings. Save it again before registering.</p>}
     {row.authority === "plain" && register && <Button variant="outline" disabled={busy || !row.program_sha256} onClick={register}>
       <ShieldCheck size={15} aria-hidden="true" />Register with my authority</Button>}
   </>;

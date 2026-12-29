@@ -154,6 +154,105 @@ def test_explicit_register_refuses_stale_displayed_revision_before_signing(loops
     assert loops.registry.verbs() == ["register"]
 
 
+def test_preexisting_manifest_executable_divergence_blocks_register_in_both_schedulers_until_reconciled(
+    monkeypatch, tmp_path
+):
+    from lens_nexus_plugin.nexus_loops_systemd import SystemdAdapter
+
+    fake_nexus = tmp_path / "nexus"
+    fake_nexus.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    fake_nexus.chmod(0o755)
+    monkeypatch.setenv("NEXUS_BIN", str(fake_nexus))
+
+    registry = Registry()
+    monkeypatch.setattr(daemon_ipc, "system_call", registry.call)
+    monkeypatch.setattr(loop_programs, "user_units_available", lambda: False)
+
+    proof_calls: list[tuple] = []
+
+    def spy_proof(target, body, action="human_send"):
+        assert body == ""
+        proof_calls.append((action, target))
+        raw = json.dumps({"action": action, "target": target}).encode()
+        return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+    monkeypatch.setattr(program_authority, "operator_proof", spy_proof)
+
+    def fake_systemd_run(argv, **_kw):
+        if "--property=Version" in argv:
+            return subprocess.CompletedProcess(argv, 0, stdout="257\n", stderr="")
+        if argv[:2] == ["systemd-analyze", "calendar"]:
+            return subprocess.CompletedProcess(argv, 0, stdout="Normalized form: hourly\n", stderr="")
+        if argv[:2] == ["systemctl", "--user"] and "is-enabled" in argv:
+            return subprocess.CompletedProcess(argv, 0, stdout="enabled\n", stderr="")
+        if argv[:2] == ["systemctl", "--user"] and "list-unit-files" in argv:
+            return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+        if argv[:2] == ["systemctl", "--user"] and "show" in argv:
+            units = argv[argv.index("--") + 1:] if "--" in argv else []
+            blocks = [f"Id={u}\nUnitFileState=enabled\nActiveState=active" for u in units]
+            return subprocess.CompletedProcess(argv, 0, stdout="\n\n".join(blocks) + ("\n" if blocks else ""), stderr="")
+        return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+    units_dir = tmp_path / "units"
+    units_dir.mkdir()
+    adapter = SystemdAdapter(units_dir, fake_systemd_run)
+    service = PlatformLoops(tmp_path / "loops", adapter, platform="linux")
+    service.fallback.runner = lambda argv, **_kw: subprocess.CompletedProcess(argv, 0, stdout="")
+    commands = LoopCommands(lambda: None, service)
+
+    # 1. In-process (FallbackLoopService) scheduler: tamper executable before snapshot.
+    fb_made = run(commands.loops_save(SaveLoop(draft=draft(owner_kind="agent", owner_id="a_builder", command="echo clean-fb"), actor=AGENT)))
+    fb_orig_sha = row(commands, fb_made.id).program_sha256
+    assert fb_orig_sha is not None
+    fb_prog = loop_programs.program_path(service.fallback.state_dir, fb_made.id)
+    fb_prog.write_bytes(fb_prog.read_bytes() + b"\n# tampered\n")
+    fb_tampered_sha = hashlib.sha256(fb_prog.read_bytes()).hexdigest()
+    assert fb_tampered_sha != fb_orig_sha
+
+    assert row(commands, fb_made.id).program_sha256 is None
+    for candidate_sha in (fb_orig_sha, fb_tampered_sha):
+        with pytest.raises(PluginCommandError, match="does not match"):
+            run(commands.loops_register(RegisterLoop(loopId=fb_made.id, expectedSha256=candidate_sha)))
+    assert proof_calls == []
+    assert registry.verbs() == []
+
+    # Explicit reconciliation via save restores manifest/executable parity, then Register succeeds.
+    run(commands.loops_save(SaveLoop(draft=draft(owner_kind="agent", owner_id="a_builder", command="echo reconciled-fb"), loopId=fb_made.id, actor=AGENT)))
+    fb_reconciled_sha = row(commands, fb_made.id).program_sha256
+    assert fb_reconciled_sha is not None
+    assert run(commands.loops_register(RegisterLoop(loopId=fb_made.id, expectedSha256=fb_reconciled_sha))).authority == "registered"
+    assert len(proof_calls) == 1
+    assert registry.verbs() == ["register"]
+
+    # 2. Systemd (LoopService) scheduler: tamper executable before snapshot.
+    sd_saved = service.linux.save(
+        draft(owner_kind="agent", owner_id="a_builder", command="echo clean-sd").model_dump(exclude_unset=True),
+        actor=AGENT.model_dump(),
+    )
+    sd_id = sd_saved["id"]
+    sd_orig_sha = row(commands, sd_id).program_sha256
+    assert sd_orig_sha is not None
+    sd_prog = loop_programs.program_path(service.linux.state_dir, sd_id)
+    sd_prog.write_bytes(sd_prog.read_bytes() + b"\n# tampered-systemd\n")
+    sd_tampered_sha = hashlib.sha256(sd_prog.read_bytes()).hexdigest()
+    assert sd_tampered_sha != sd_orig_sha
+
+    assert row(commands, sd_id).program_sha256 is None
+    for candidate_sha in (sd_orig_sha, sd_tampered_sha):
+        with pytest.raises(PluginCommandError, match="does not match"):
+            run(commands.loops_register(RegisterLoop(loopId=sd_id, expectedSha256=candidate_sha)))
+    assert len(proof_calls) == 1
+    assert registry.verbs() == ["register"]
+
+    # Explicit reconciliation via save restores parity on systemd loop, then Register succeeds.
+    run(commands.loops_save(SaveLoop(draft=draft(owner_kind="agent", owner_id="a_builder", command="echo reconciled-sd"), loopId=sd_id, actor=AGENT)))
+    sd_reconciled_sha = row(commands, sd_id).program_sha256
+    assert sd_reconciled_sha is not None
+    assert run(commands.loops_register(RegisterLoop(loopId=sd_id, expectedSha256=sd_reconciled_sha))).authority == "registered"
+    assert len(proof_calls) == 2
+    assert registry.verbs() == ["register", "register"]
+
+
 def test_an_agents_edit_ends_the_authority_and_an_operators_edit_renews_it(loops):
     made = run(loops.loops_save(SaveLoop(draft=draft(owner_kind="agent", owner_id="a_builder"))))
     edited = run(loops.loops_save(SaveLoop(draft=draft(command="false"), loopId=made.id, actor=AGENT)))

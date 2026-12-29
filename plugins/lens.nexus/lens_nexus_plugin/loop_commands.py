@@ -12,7 +12,7 @@ from . import loop_registration
 from .daemon_ipc import DaemonIpcUnavailable
 from .job_facts import attach_messages
 from .loop_platform import PlatformLoops
-from .loop_programs import fingerprint, unit_name
+from .loop_programs import fingerprint, unit_name, verified_program_sha256
 from .nexus_loops_systemd import adopted_program_listens
 from .nexus_sdk_jobs import is_durable_agent_id, require_manage_job
 from .pending_installs import ensure_pending_installs_job
@@ -427,11 +427,17 @@ class LoopCommands:
         if len(expected_sha) != 64 or any(ch not in "0123456789abcdef" for ch in expected_sha):
             raise PluginCommandError("Loop revision is required to register.", kind="user")
         state_dir, record = await _call(self.service.program, body.loop_id)
+        verified_sha = await asyncio.to_thread(verified_program_sha256, state_dir, record)
+        if verified_sha is None:
+            raise PluginCommandError(
+                "Loop program on disk does not match its saved settings; save again before registering.",
+                kind="user",
+            )
         try:
             current_fp = await asyncio.to_thread(fingerprint, state_dir, record["id"])
-        except OSError as error:
+        except (OSError, ValueError) as error:
             raise PluginCommandError("Loop program file is missing.") from error
-        if current_fp["sha256"] != expected_sha:
+        if current_fp["sha256"] != verified_sha or current_fp["sha256"] != expected_sha:
             raise PluginCommandError(
                 "Loop changed since it was shown; reload and review before registering.",
                 kind="user",

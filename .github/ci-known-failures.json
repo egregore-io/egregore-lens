@@ -32,8 +32,7 @@
     "src/ui/features/comments/FileCommentPanel.test.tsx::file comment panel (Operator 12-10): the file owner leads the composer as its chip, with no draft owner pill or picker, and Save works in both new & reply composers for code and markdown files",
     "src/ui/features/comments/commentDelivery.test.tsx::CommentThreads: sending to an agent saves, then sends the owner and each mentioned agent ONE Nexus send of the comment's envelope, owner first",
     "src/ui/features/comments/commentsBoundary.test.ts::core comments boundary is the only place that draws a comment or a box for one",
-    "src/ui/features/comments/endedConnection.test.tsx::keeps the discussion and the unsent text, says that the connection changed, and goes on afterwards",
-    "src/ui/features/references/chips/ChannelPeekCard.test.tsx::ChannelPeekCard (reply in place) shows messages and posts in place with Enter, keeping Shift+Enter as newline"
+    "src/ui/features/comments/endedConnection.test.tsx::keeps the discussion and the unsent text, says that the connection changed, and goes on afterwards"
   ],
   "pytest": [
     "plugins/lens.activity/tests/test_changes_backend.py::test_change_verdicts_sync_to_ticket_review_round_and_ticket_show",
@@ -106,7 +105,6 @@
     "plugins/lens.nexus/lens_nexus_plugin/tests/test_terminal.py::test_attach_handshake_output_exit",
     "plugins/lens.nexus/lens_nexus_plugin/tests/test_terminal.py::test_attach_input_and_resize_reach_daemon",
     "plugins/lens.nexus/lens_nexus_plugin/tests/test_terminal.py::test_large_output_frame_chunks_below_bridge_string_limit",
-    "plugins/lens.nexus/tests/test_agent_skills.py::test_symlink_escape_loops_and_size_and_entry_bounds",
     "plugins/lens.nexus/tests/test_package_boundaries.py::test_lens_production_defines_no_harness_model_authority",
     "plugins/lens.slides/tests/test_slides_backend.py::test_ambiguous_deletion_between_bold_and_linked_text_keeps_stage[0]",
     "plugins/lens.slides/tests/test_slides_backend.py::test_ambiguous_deletion_between_bold_and_linked_text_keeps_stage[1]",

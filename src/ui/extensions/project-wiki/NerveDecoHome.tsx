@@ -162,6 +162,7 @@ export function NerveDecoHome({
   sections,
   readPages,
   tools,
+  halves,
   onOpenSection,
   onOpenDocument,
   onOpenTemplates,
@@ -175,6 +176,8 @@ export function NerveDecoHome({
   sections: readonly NerveSectionRecord[];
   readPages?: ReadonlyMap<string, NervePageReadState> | null;
   tools?: ReactNode;
+  /** Between the two halves of the Nerve Center. */
+  halves?: ReactNode;
   onOpenSection(id: string): void;
   onOpenDocument(ref: NerveDocRef): void;
   onOpenTemplates?: () => void;
@@ -351,6 +354,7 @@ export function NerveDecoHome({
     <div className="lens-nerve-home nerve-deco-home">
       <header className="nerve-deco-head">
         <h1 className="lens-project-wiki-title">Nerve Center</h1>
+        {halves}
         <label className="nerve-deco-find">
           <Search aria-hidden="true" className="lens-nerve-button-icon" />
           <input

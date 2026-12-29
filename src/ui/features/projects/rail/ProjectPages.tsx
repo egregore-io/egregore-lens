@@ -3,6 +3,7 @@ import { RailLine, RailLines } from "@/plugin/railLines";
 import { listRegisteredProjectIntegrations } from "@/stores/extensions";
 import { projectPluginPages } from "@/ui/extensions/projects-dashboard/projectDashboardTabs";
 import type { DashboardPlace } from "@/ui/extensions/projects-dashboard/projectsDashboardSubView";
+import { guidesOf, isKnowledgePlace, knowledgePlace, knowledgeSection } from "@/ui/extensions/project-wiki/knowledge/guides";
 import type { ProjectWikiKind } from "@/ui/extensions/project-wiki/projectWikiModel";
 import type { ProjectNerveIndex } from "./projectNerveIndex";
 
@@ -27,6 +28,10 @@ export function ProjectPages({ projectId, projectName, place, windowOwner, nerve
   useEffect(() => setUnfolded(null), [projectId]);
   const page = place?.tab === "nerve-center" ? place.page : null;
   const section = place?.tab === "nerve-center" && !page ? place.section ?? null : null;
+  const guides = guidesOf(projectName);
+  const reading = isKnowledgePlace(section) ? knowledgePlace(section!, guides) : null;
+  const opened = reading?.guide ?? (guides.length === 1 ? guides[0] : null);
+  const read = (guide?: string, chapter?: string) => open({ tab: "nerve-center", page: null, section: knowledgeSection(guide, chapter) });
   const documents = (kind: ProjectWikiKind, label: string) => {
     const docs = nerve.kinds.find((entry) => entry.kind === kind)?.docs ?? null;
     const shown = unfolded === kind || page?.kind === kind;
@@ -48,6 +53,15 @@ export function ProjectPages({ projectId, projectName, place, windowOwner, nerve
         {documents("docs", "Docs")}
         <RailLine label="Mock-ups" onOpen={onMockups} />
         {documents("reports", "Reports")}
+        {guides.length ? <RailLine label="Knowledge Base" current={Boolean(reading && !opened)} onOpen={() => read()} /> : null}
+        {reading ? guides.map((guide) => (
+          <div key={guide.id}>
+            <RailLine indented label={guide.name} onOpen={() => read(guide.id)} />
+            {opened === guide ? <div className="lens-rail-chapters">{guide.chapters.map((chapter, at) => (
+              <RailLine key={chapter.id} indented label={chapter.name} current={at === reading.chapter} onOpen={() => read(guide.id, chapter.id)} />
+            ))}</div> : null}
+          </div>
+        )) : null}
         {projectPluginPages(listRegisteredProjectIntegrations()).map(({ id, label, owned }) => (
           <RailLine key={id} label={label} current={place ? place.tab === id : windowOwner === owned.extension.id} onOpen={() => open({ tab: id, page: null })} />
         ))}

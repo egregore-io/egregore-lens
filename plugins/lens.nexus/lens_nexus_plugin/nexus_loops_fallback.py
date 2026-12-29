@@ -20,7 +20,7 @@ import time
 import uuid
 
 from .nexus_loops import (
-    ID, _validate, atomic_write, authorship, belongs_to_project, creator_from, merge_preserved_fields, now,
+    ID, _validate, atomic_write, authorship, note_script_revision, belongs_to_project, creator_from, merge_preserved_fields, now,
 )
 from .loop_programs import (
     fingerprint, program_name, program_path, remove_program, unit_command, unit_name, user_units_available,
@@ -153,7 +153,8 @@ class FallbackLoopService:
         return {**_validate(record), "id": loop_id, "source": record["source"], "bus": bus_context(record),
                 "scheduler": "in-process", "changed_at": record.get("changed_at"),
                 "made_by": record.get("made_by") or "Unknown",
-                "created_by": record.get("created_by"), "program_name": program_name(record)}
+                "created_by": record.get("created_by"), "script_revision": record.get("script_revision"),
+                "program_name": program_name(record)}
 
     def save(self, draft, loop_id=None, *, actor=None, initial_enabled=True, creator=None):
         data = _validate(draft)
@@ -176,6 +177,7 @@ class FallbackLoopService:
             record = dict(**data, id=key, source=f"lens-loop-{key}", bus=bus_context(old), changed_at=now(),
                           scheduler="in-process", **authorship(old, creator or creator_from(actor)))
             record["program_name"] = program_name({**record, "program_name": (old or {}).get("program_name")})
+            note_script_revision(record, old, creator or creator_from(actor))
             before_sha256: str | None = None
             if not new:
                 try:
@@ -228,6 +230,7 @@ class FallbackLoopService:
                     attention = "Scheduled run is overdue"
                 can_manage = can_manage_job(row, actor)
                 program_sha256 = verified_program_sha256(self.state_dir, row)
+                row.pop("script_revision", None)
                 row.pop("source")
                 row.pop("bus")
                 rows.append(dict(**row, origin="managed", unit=None, enabled=enabled,

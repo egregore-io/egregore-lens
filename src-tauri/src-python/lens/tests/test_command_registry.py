@@ -89,7 +89,7 @@ class CommandRegistryTests(unittest.TestCase):
             "tasks": "list show create edit note link",
             "tasks status": "done",
             "activity": "show",
-            "activity change": "list note explain verdict assign resolve",
+            "activity change": "list note explain verdict assign resolve approve-all",
         }
         for prefix, verbs in groups.items():
             for verb in verbs.split():

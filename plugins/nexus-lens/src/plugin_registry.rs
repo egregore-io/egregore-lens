@@ -990,7 +990,7 @@ mod tests {
             sync_manifest(db.conn(), dir.path(), &json!({"manifest": manifest})).unwrap()
         };
         assert_eq!(res["plugin"], "lens.activity");
-        assert_eq!(res["tables"].as_array().unwrap().len(), 8);
+        assert_eq!(res["tables"].as_array().unwrap().len(), 10);
 
         let entries_file = store_file_path(dir.path(), "lens.activity", "entries").unwrap();
         let changes_file = store_file_path(dir.path(), "lens.activity", "changes").unwrap();
@@ -1001,7 +1001,7 @@ mod tests {
             let db = store.lock().unwrap();
             list_tables(db.conn(), &json!({})).unwrap()
         };
-        assert_eq!(listed["tables"].as_array().unwrap().len(), 8);
+        assert_eq!(listed["tables"].as_array().unwrap().len(), 10);
         assert!(listed["tables"]
             .as_array()
             .unwrap()

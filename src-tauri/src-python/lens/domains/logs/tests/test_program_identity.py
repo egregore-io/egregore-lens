@@ -253,3 +253,89 @@ def test_who_lens_is_now_is_never_answered_from_memory(program):
     assert asked_afresh() is False
     api.gateway_token(ORIGIN, force_refresh=True, denied_token="nx_sys_test")
     assert asked_afresh() is True
+
+
+def test_trace_refusal_is_logged_once_and_records_stay_queued(tmp_path, monkeypatch, caplog):
+    import threading
+
+    queued = []
+    monkeypatch.setattr(logs, "_TRACE_IDENTITY_WARNING", threading.Event())
+    monkeypatch.setattr(logs, "_append_records_to_spool", lambda home, records: queued.extend(records))
+    monkeypatch.setattr(logs, "gateway_token", Mock(side_effect=api.ProgramIdentityError("sdk_missing")))
+    with caplog.at_level("WARNING", logger=logs.__name__):
+        for n in range(2):
+            logs._deliver_records_to_nexus(tmp_path, [{"n": n}], gateway_url=ORIGIN)
+    assert queued == [{"n": 0}, {"n": 1}]
+    assert len([r for r in caplog.records if r.name == logs.__name__]) == 1
+
+
+def test_no_new_direct_program_identity_clients():
+    """Keep SDK and token acquisition inside the reviewed identity boundaries."""
+    import ast
+    from pathlib import Path
+
+    host = Path(api.__file__).resolve().parent
+    plugins = host.parents[2] / "plugins"
+    allowed = {
+        host / "program_identity.py": {"connect_program_sync", "gateway_token_sync"},
+        host / "trace_context.py": {"gateway_token"},
+        host / "bus/nexus_transport.py": {"gateway_token", "ipc_auth"},
+        plugins / "lens.nexus/lens_nexus_plugin/program_authority.py": {
+            "program_token", "gateway_token", "ipc_auth", "program_info", "probe_program_info",
+        },
+        plugins / "lens.nexus/lens_nexus_plugin/backend.py": {"program_token"},
+        plugins / "lens.nexus/lens_nexus_plugin/recording_auth.py": {"program_token"},
+    }
+    guarded = {"connect_program"}.union(*allowed.values())
+    violations = []
+    for root in (host, plugins):
+        for path in root.rglob("*.py"):
+            if "tests" in path.parts or path.name.startswith("test_"):
+                continue
+            source = path.read_text(encoding="utf-8")
+            if not any(name in source for name in guarded):
+                continue
+            tree = ast.parse(source)
+            aliases = {n.asname: n.name for n in ast.walk(tree) if isinstance(n, ast.alias) and n.asname}
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Call):
+                    continue
+                name = getattr(node.func, "attr", getattr(node.func, "id", None))
+                name = aliases.get(name, name)
+                if name in guarded and name not in allowed.get(path, ()):
+                    violations.append((str(path), node.lineno, name))
+    assert not violations
+
+
+@pytest.mark.parametrize("layout", ["regular", "namespace", "absent"])
+def test_private_sdk_import_with_different_framework_layouts(tmp_path, layout):
+    import shutil
+    import subprocess
+    import sys
+
+    host = tmp_path / "src-tauri" / "src-python" / "lens"
+    host.mkdir(parents=True)
+    shutil.copyfile(api.__file__, host / "program_identity.py")
+    sdk = tmp_path / ".lens-sdk" / "egregore" / "nexus"
+    sdk.mkdir(parents=True)
+    (sdk / "__init__.py").touch()
+    (sdk / "program.py").write_text("def connect_program_sync(): return 'snapshot'")
+    if layout != "absent":
+        package = tmp_path / "installed" / "egregore"
+        package.mkdir(parents=True)
+        (package / "other.py").touch()
+        if layout == "regular":
+            (package / "__init__.py").touch()
+    subprocess.run(
+        [sys.executable, "-I", "-S", "-c", """
+import sys
+sys.path[:0] = ["src-tauri/src-python", "installed"]
+before = sys.path.copy()
+from lens import program_identity
+assert program_identity._connect() == "snapshot"
+assert sys.path == before
+if sys.argv[1] != "absent":
+    import egregore.other
+""", layout],
+        cwd=tmp_path, check=True,
+    )

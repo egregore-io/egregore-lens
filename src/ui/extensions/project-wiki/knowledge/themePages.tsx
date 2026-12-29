@@ -4,7 +4,9 @@ import { Table, TokenReference, TokenSamples } from "./TokenTables";
 import { MEASURES, THEME_TOKENS } from "./tokenFacts";
 
 export type GuidePage = Readonly<{
-  id: string; name: string; lead: string; wide?: boolean;
+  id: string; name: string; lead: ReactNode;
+  /** Without the list of its parts at the side. */ wide?: boolean;
+  /** Fills the whole space, with nothing beside it. */ whole?: boolean;
   parts: readonly Readonly<{ id: string; title: string | null; body: ReactNode }>[];
 }>;
 /** Opens another page of the same chapter from within a text. */

@@ -596,7 +596,7 @@ export function TimelinePane({
           {layer.kind === "sound" ? (
             <button
               type="button"
-              className="lv-lab-btn"
+              className="lv-lab-btn lv-lab-vis"
               data-active={layer.muted ? "true" : undefined}
               aria-label={layer.muted ? `Unmute ${layer.name}` : `Mute ${layer.name}`}
               aria-pressed={Boolean(layer.muted)}
@@ -611,7 +611,7 @@ export function TimelinePane({
           ) : (
             <button
               type="button"
-              className="lv-lab-btn"
+              className="lv-lab-btn lv-lab-vis"
               data-active={layer.hidden ? "true" : undefined}
               aria-label={layer.hidden ? `Show ${layer.name}` : `Hide ${layer.name}`}
               aria-pressed={Boolean(layer.hidden)}

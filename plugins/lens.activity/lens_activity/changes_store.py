@@ -25,6 +25,10 @@ VALID_RESOLUTIONS = frozenset({"merged", "not_needed"})
 VALID_ARCHITECTURE_DECISIONS = frozenset({"approved", "rejected"})
 VALID_PROOF_KINDS = frozenset({"test_flip", "metric", "run", "picture"})
 VALID_GATE_KINDS = frozenset({"review", "tests", "install", "done", "custom"})
+VALID_MERGE_BATCH_MODES = frozenset({"walkthrough", "approve_all", "agent_approve_all"})
+VALID_MERGE_APPROVAL_KINDS = frozenset({"checked_by_you", "approved_no_review", "approved_via_agent"})
+VALID_MERGE_BATCH_STATES = frozenset({"pending", "committed", "aborted", "undo_pending", "undone"})
+MAX_PROOF_TEXT_CHARS = 1200
 
 _GATE_ID_RE = re.compile(r"^[a-z][a-z0-9_-]{0,39}$")
 _TICKET_REF_RE = re.compile(r"^T-[1-9][0-9]{0,15}$")
@@ -191,6 +195,121 @@ class BranchMergeCheck(LensRecord):
     via_oid: str | None = None
     via_subject: str | None = None
     checked_ms: int = 0
+
+
+class ChangeMergeBatch(LensRecord):
+    """Recorded local branch merge batch with exact before/after commits for safe CAS undo."""
+
+    __store__ = CHANGES_STORE
+    __collection__ = "change_merge_batches"
+
+    project_id: str
+    repo_id: str
+    target_branch: str
+    before_oid: str
+    after_oid: str
+    state: str = "committed"
+    mode: str = "walkthrough"
+    actor_id: str = "operator"
+    actor_name: str = "You"
+    change_keys: list[str] = Field(default_factory=list)
+    checked_keys: list[str] = Field(default_factory=list)
+    merge_commit_oids: dict[str, str] = Field(default_factory=dict)
+    proof_message_id: str | None = None
+    proof_text: str | None = None
+    proof_sender: str | None = None
+    proof_recipient: str | None = None
+    proof_at: int = 0
+    created_ms: int = 0
+    undone_ms: int = 0
+    undone_by: str | None = None
+
+
+class ChangeMergeApproval(LensRecord):
+    """Plain-grey provenance recording how a change entered a target branch."""
+
+    __store__ = CHANGES_STORE
+    __collection__ = "change_merge_approvals"
+
+    project_id: str
+    batch_id: str
+    repo_id: str
+    change_key: str
+    merge_oid: str
+    target_branch: str
+    kind: str
+    actor_id: str = "operator"
+    actor_name: str = "You"
+    proof_message_id: str | None = None
+    proof_text: str | None = None
+    proof_sender: str | None = None
+    proof_recipient: str | None = None
+    proof_at: int = 0
+    created_ms: int = 0
+    undone_ms: int = 0
+
+
+def merge_approval_label(kind: str, actor_name: str | None, actor_id: str | None) -> str:
+    if kind == "checked_by_you":
+        return "Checked by you"
+    if kind == "approved_via_agent":
+        agent = _safe_actor_name(actor_name, actor_id)
+        return f"Approved by you through {agent}, no further review"
+    return "Approved, no further review"
+
+
+def merge_approval_to_wire(rec: ChangeMergeApproval | None) -> dict[str, Any] | None:
+    if rec is None or rec.undone_ms:
+        return None
+    proof: dict[str, Any] | None = None
+    if rec.proof_message_id:
+        proof = {
+            "messageId": rec.proof_message_id,
+            "text": rec.proof_text or "",
+            "sender": rec.proof_sender or "You",
+            "recipient": rec.proof_recipient or _safe_actor_name(rec.actor_name, rec.actor_id),
+            "at": rec.proof_at or None,
+        }
+    return {
+        "kind": rec.kind,
+        "label": merge_approval_label(rec.kind, rec.actor_name, rec.actor_id),
+        "batchId": rec.batch_id,
+        "repoId": rec.repo_id,
+        "targetBranch": rec.target_branch,
+        "mergeOid": rec.merge_oid,
+        "actorName": _safe_actor_name(rec.actor_name, rec.actor_id),
+        "createdAt": rec.created_ms or None,
+        "proof": proof,
+    }
+
+
+def merge_batch_to_wire(rec: ChangeMergeBatch) -> dict[str, Any]:
+    proof: dict[str, Any] | None = None
+    if rec.proof_message_id:
+        proof = {
+            "messageId": rec.proof_message_id,
+            "text": rec.proof_text or "",
+            "sender": rec.proof_sender or "You",
+            "recipient": rec.proof_recipient or _safe_actor_name(rec.actor_name, rec.actor_id),
+            "at": rec.proof_at or None,
+        }
+    return {
+        "batchId": rec.id,
+        "projectId": rec.project_id,
+        "repoId": rec.repo_id,
+        "targetBranch": rec.target_branch,
+        "beforeOid": rec.before_oid,
+        "afterOid": rec.after_oid,
+        "state": rec.state,
+        "mode": rec.mode,
+        "actorName": _safe_actor_name(rec.actor_name, rec.actor_id),
+        "changeKeys": list(rec.change_keys),
+        "checkedKeys": list(rec.checked_keys),
+        "mergeCommitOids": dict(rec.merge_commit_oids),
+        "createdAt": rec.created_ms or None,
+        "undoneAt": rec.undone_ms or None,
+        "proof": proof,
+    }
 
 
 def _record_key(*parts: str) -> str:
@@ -1080,6 +1199,25 @@ def evaluate_gate(
         "turn": "",
         "passedGateIds": passed_ids,
     }
+
+
+class MergeEligibilityChangedError(ValueError):
+    """Raised inside the merge-batch write transaction when verdict revisions drifted."""
+
+    def __init__(self, change_keys: Iterable[str], message: str | None = None) -> None:
+        self.change_keys = tuple(change_keys)
+        super().__init__(
+            message
+            or "One or more selected changes changed verdict before the merge batch could be committed."
+        )
+
+
+def _verdict_revision_signature(verdicts: Iterable[ChangeVerdict]) -> tuple[tuple[str, int, str, int], ...]:
+    ordered = sorted(verdicts, key=lambda item: (int(item.updated_ms or 0), str(item.id)))
+    return tuple(
+        (str(v.id), int(v.revision), str(v.verdict), int(v.updated_ms or 0))
+        for v in ordered
+    )
 
 
 class ChangesStore:
@@ -2421,3 +2559,350 @@ class ChangesStore:
                     sent_ms=now,
                 )
             )
+
+    def _validate_exact_proof_text(self, proof_text: str | None) -> str | None:
+        if proof_text is None:
+            return None
+        if len(proof_text) > MAX_PROOF_TEXT_CHARS:
+            raise ValueError(f"Approval proof message exceeds maximum length ({MAX_PROOF_TEXT_CHARS} characters)")
+        return proof_text
+
+    _CONSUMED_PROOF_STATES = frozenset({"pending", "committed", "undo_pending", "undone"})
+
+    def has_used_proof_message(self, project_id: str | None, proof_message_id: str) -> bool:
+        """Return True if ``proof_message_id`` was consumed by any merge batch (including undone or other projects)."""
+        clean_id = (proof_message_id or "").strip()
+        if not clean_id:
+            return False
+        rows = self._data.collection(ChangeMergeBatch).query(
+            filters=[Filter("proof_message_id", "eq", clean_id)]
+        )
+        return any(row.state in self._CONSUMED_PROOF_STATES for row in rows)
+
+    def create_pending_merge_batch(
+        self,
+        project_id: str,
+        *,
+        repo_id: str,
+        target_branch: str,
+        before_oid: str,
+        after_oid: str,
+        mode: str,
+        actor_id: str,
+        actor_name: str,
+        change_keys: Iterable[str],
+        checked_keys: Iterable[str] = (),
+        merge_commit_oids: Mapping[str, str],
+        proof_message_id: str | None = None,
+        proof_text: str | None = None,
+        proof_sender: str | None = None,
+        proof_recipient: str | None = None,
+        proof_at: int = 0,
+        expected_verdict_revisions: Mapping[str, tuple[tuple[str, int, str, int], ...]] | None = None,
+    ) -> ChangeMergeBatch:
+        """Persist durable write-ahead intent BEFORE Git moves any ref or worktree."""
+        if mode not in VALID_MERGE_BATCH_MODES:
+            raise ValueError("invalid merge batch mode")
+        ordered_keys = [str(k).strip() for k in change_keys if str(k).strip()]
+        if not ordered_keys:
+            raise ValueError("merge batch requires at least one change")
+        checked_set = {str(k).strip() for k in checked_keys if str(k).strip()}
+        now = self.now_ms()
+        batch_id = _record_key("merge_batch", project_id, repo_id, target_branch, before_oid, after_oid, str(now))
+        clean_actor_name = _safe_actor_name(actor_name, actor_id)
+        exact_proof_text = self._validate_exact_proof_text(proof_text)
+        clean_proof_msg = _clean_line(proof_message_id, name="proofMessageId", limit=256) if proof_message_id else None
+        clean_proof_sender = _clean_line(proof_sender, name="proofSender", limit=120) if proof_sender else None
+        clean_proof_recipient = _clean_line(proof_recipient, name="proofRecipient", limit=120) if proof_recipient else None
+        commit_map = {str(k): str(v).lower() for k, v in merge_commit_oids.items()}
+
+        with self._data.transaction(store=CHANGES_STORE) as tx:
+            if expected_verdict_revisions is not None:
+                verdict_col = tx.collection(ChangeVerdict)
+                tx_verdicts = verdict_col.query(filters=[Filter("project_id", "eq", project_id)])
+                grouped: dict[str, list[ChangeVerdict]] = {}
+                for row in tx_verdicts:
+                    grouped.setdefault(row.change_key, []).append(row)
+                drifted = [
+                    ck
+                    for ck in ordered_keys
+                    if _verdict_revision_signature(grouped.get(ck, ()))
+                    != tuple(expected_verdict_revisions.get(ck, ()))
+                ]
+                if drifted:
+                    raise MergeEligibilityChangedError(drifted)
+            batch_col = tx.collection(ChangeMergeBatch)
+            if clean_proof_msg:
+                existing = batch_col.query(
+                    filters=[Filter("proof_message_id", "eq", clean_proof_msg)]
+                )
+                if any(row.state in self._CONSUMED_PROOF_STATES for row in existing):
+                    raise ValueError("Approval proof message was already used for another merge batch")
+            return batch_col.create(
+                ChangeMergeBatch(
+                    id=batch_id,
+                    project_id=project_id,
+                    repo_id=repo_id,
+                    target_branch=target_branch,
+                    before_oid=before_oid.lower(),
+                    after_oid=after_oid.lower(),
+                    state="pending",
+                    mode=mode,
+                    actor_id=actor_id,
+                    actor_name=clean_actor_name,
+                    change_keys=ordered_keys,
+                    checked_keys=[k for k in ordered_keys if k in checked_set],
+                    merge_commit_oids=commit_map,
+                    proof_message_id=clean_proof_msg,
+                    proof_text=exact_proof_text,
+                    proof_sender=clean_proof_sender,
+                    proof_recipient=clean_proof_recipient,
+                    proof_at=int(proof_at or 0),
+                    created_ms=now,
+                )
+            )
+
+    def finalize_merge_batch(
+        self,
+        project_id: str,
+        batch_id: str,
+    ) -> tuple[ChangeMergeBatch, list[ChangeMergeApproval]]:
+        """Idempotently commit a pending merge batch and materialize its approval records."""
+        approvals: list[ChangeMergeApproval] = []
+        with self._data.transaction(store=CHANGES_STORE) as tx:
+            batch_col = tx.collection(ChangeMergeBatch)
+            app_col = tx.collection(ChangeMergeApproval)
+            stored = batch_col.get(batch_id)
+            if stored is None or stored.project_id != project_id:
+                raise KeyError("merge batch not found")
+            checked_set = set(stored.checked_keys)
+            for ck in stored.change_keys:
+                if stored.mode == "agent_approve_all":
+                    kind = "approved_via_agent"
+                elif ck in checked_set:
+                    kind = "checked_by_you"
+                else:
+                    kind = "approved_no_review"
+                app_id = _record_key("merge_approval", project_id, batch_id, ck)
+                existing_app = app_col.get(app_id)
+                if existing_app is not None:
+                    approvals.append(existing_app)
+                else:
+                    approvals.append(
+                        app_col.create(
+                            ChangeMergeApproval(
+                                id=app_id,
+                                project_id=project_id,
+                                batch_id=batch_id,
+                                repo_id=stored.repo_id,
+                                change_key=ck,
+                                merge_oid=stored.merge_commit_oids.get(ck, stored.after_oid),
+                                target_branch=stored.target_branch,
+                                kind=kind,
+                                actor_id=stored.actor_id,
+                                actor_name=stored.actor_name,
+                                proof_message_id=stored.proof_message_id,
+                                proof_text=stored.proof_text,
+                                proof_sender=stored.proof_sender,
+                                proof_recipient=stored.proof_recipient,
+                                proof_at=int(stored.proof_at or 0),
+                                created_ms=int(stored.created_ms or self.now_ms()),
+                            )
+                        )
+                    )
+            if stored.state != "committed":
+                batch = batch_col.update(
+                    batch_id,
+                    expected_revision=stored.revision,
+                    state="committed",
+                )
+            else:
+                batch = stored
+        self._lanes.publish(
+            CHANGES_LANE,
+            "changes.updated",
+            {"projectId": project_id, "reason": "merge_batch_recorded", "targetBranch": batch.target_branch},
+            key=project_id,
+        )
+        return batch, approvals
+
+    def abort_pending_merge_batch(self, project_id: str, batch_id: str) -> ChangeMergeBatch | None:
+        with self._data.transaction(store=CHANGES_STORE) as tx:
+            batch_col = tx.collection(ChangeMergeBatch)
+            stored = batch_col.get(batch_id)
+            if stored is None or stored.project_id != project_id or stored.state != "pending":
+                return stored
+            return batch_col.update(batch_id, expected_revision=stored.revision, state="aborted")
+
+    def mark_merge_batch_undo_pending(
+        self,
+        project_id: str,
+        batch_id: str,
+        *,
+        undone_by: str = "operator",
+    ) -> ChangeMergeBatch:
+        with self._data.transaction(store=CHANGES_STORE) as tx:
+            batch_col = tx.collection(ChangeMergeBatch)
+            stored = batch_col.get(batch_id)
+            if stored is None or stored.project_id != project_id:
+                raise KeyError("merge batch not found")
+            if stored.state != "committed" or stored.undone_ms:
+                raise ValueError("Merge batch is not eligible for undo")
+            return batch_col.update(
+                batch_id,
+                expected_revision=stored.revision,
+                state="undo_pending",
+                undone_by=undone_by,
+            )
+
+    def restore_merge_batch_committed(self, project_id: str, batch_id: str) -> ChangeMergeBatch | None:
+        with self._data.transaction(store=CHANGES_STORE) as tx:
+            batch_col = tx.collection(ChangeMergeBatch)
+            stored = batch_col.get(batch_id)
+            if stored is None or stored.project_id != project_id or stored.state != "undo_pending":
+                return stored
+            return batch_col.update(
+                batch_id,
+                expected_revision=stored.revision,
+                state="committed",
+                undone_by=None,
+            )
+
+    def list_pending_merge_batches(
+        self,
+        project_id: str,
+        *,
+        repo_id: str | None = None,
+    ) -> list[ChangeMergeBatch]:
+        filters = [Filter("project_id", "eq", project_id)]
+        if repo_id:
+            filters.append(Filter("repo_id", "eq", repo_id))
+        rows = self._data.collection(ChangeMergeBatch).query(filters=filters)
+        return [row for row in rows if row.state in ("pending", "undo_pending")]
+
+    def record_merge_batch(
+        self,
+        project_id: str,
+        *,
+        repo_id: str,
+        target_branch: str,
+        before_oid: str,
+        after_oid: str,
+        mode: str,
+        actor_id: str,
+        actor_name: str,
+        change_keys: Iterable[str],
+        checked_keys: Iterable[str] = (),
+        merge_commit_oids: Mapping[str, str],
+        proof_message_id: str | None = None,
+        proof_text: str | None = None,
+        proof_sender: str | None = None,
+        proof_recipient: str | None = None,
+        proof_at: int = 0,
+    ) -> tuple[ChangeMergeBatch, list[ChangeMergeApproval]]:
+        pending = self.create_pending_merge_batch(
+            project_id,
+            repo_id=repo_id,
+            target_branch=target_branch,
+            before_oid=before_oid,
+            after_oid=after_oid,
+            mode=mode,
+            actor_id=actor_id,
+            actor_name=actor_name,
+            change_keys=change_keys,
+            checked_keys=checked_keys,
+            merge_commit_oids=merge_commit_oids,
+            proof_message_id=proof_message_id,
+            proof_text=proof_text,
+            proof_sender=proof_sender,
+            proof_recipient=proof_recipient,
+            proof_at=proof_at,
+        )
+        return self.finalize_merge_batch(project_id, pending.id)
+
+    def get_merge_batch(self, project_id: str, batch_id: str) -> ChangeMergeBatch | None:
+        rec = self._data.collection(ChangeMergeBatch).get(batch_id)
+        if rec is None or rec.project_id != project_id:
+            return None
+        return rec
+
+    def list_merge_batches(
+        self,
+        project_id: str,
+        *,
+        repo_id: str | None = None,
+        target_branch: str | None = None,
+        include_undone: bool = False,
+        limit: int = 20,
+    ) -> list[ChangeMergeBatch]:
+        filters = [Filter("project_id", "eq", project_id)]
+        if repo_id:
+            filters.append(Filter("repo_id", "eq", repo_id))
+        if target_branch:
+            filters.append(Filter("target_branch", "eq", target_branch))
+        rows = self._data.collection(ChangeMergeBatch).query(filters=filters)
+        allowed = ("committed", "undone") if include_undone else ("committed",)
+        rows = [row for row in rows if row.state in allowed and (include_undone or not row.undone_ms)]
+        rows.sort(key=lambda row: (int(row.created_ms or 0), row.id), reverse=True)
+        return rows[: max(1, min(100, int(limit)))]
+
+    def mark_merge_batch_undone(
+        self,
+        project_id: str,
+        batch_id: str,
+        *,
+        undone_by: str = "operator",
+    ) -> ChangeMergeBatch:
+        now = self.now_ms()
+        with self._data.transaction(store=CHANGES_STORE) as tx:
+            batch_col = tx.collection(ChangeMergeBatch)
+            app_col = tx.collection(ChangeMergeApproval)
+            stored = batch_col.get(batch_id)
+            if stored is None or stored.project_id != project_id:
+                raise KeyError("merge batch not found")
+            if stored.state == "undone" and stored.undone_ms:
+                return stored
+            updated = batch_col.update(
+                batch_id,
+                expected_revision=stored.revision,
+                state="undone",
+                undone_ms=now,
+                undone_by=undone_by,
+            )
+            approvals = app_col.query(
+                filters=[
+                    Filter("project_id", "eq", project_id),
+                    Filter("batch_id", "eq", batch_id),
+                ]
+            )
+            for app in approvals:
+                if not app.undone_ms:
+                    app_col.update(app.id, expected_revision=app.revision, undone_ms=now)
+        self._lanes.publish(
+            CHANGES_LANE,
+            "changes.updated",
+            {"projectId": project_id, "reason": "merge_batch_undone", "targetBranch": updated.target_branch},
+            key=project_id,
+        )
+        return updated
+
+    def list_active_merge_approvals(
+        self,
+        project_id: str,
+        *,
+        target_branch: str | None = None,
+    ) -> tuple[dict[str, ChangeMergeApproval], dict[str, ChangeMergeApproval]]:
+        """Return ``(by_change_key, by_merge_oid)`` for active (non-undone) approvals, newest winning."""
+        filters = [Filter("project_id", "eq", project_id)]
+        if target_branch:
+            filters.append(Filter("target_branch", "eq", target_branch))
+        rows = self._data.collection(ChangeMergeApproval).query(filters=filters)
+        rows = [row for row in rows if not row.undone_ms]
+        rows.sort(key=lambda row: (int(row.created_ms or 0), row.id))
+        by_key: dict[str, ChangeMergeApproval] = {}
+        by_oid: dict[str, ChangeMergeApproval] = {}
+        for row in rows:
+            by_key[row.change_key] = row
+            if row.merge_oid:
+                by_oid[row.merge_oid.lower()] = row
+        return by_key, by_oid

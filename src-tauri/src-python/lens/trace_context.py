@@ -5,6 +5,7 @@ from __future__ import annotations
 from contextvars import ContextVar, Token
 from datetime import datetime, timezone
 import json
+import logging
 import os
 from pathlib import Path
 import queue
@@ -37,6 +38,13 @@ _CURRENT_TRACE_ID: ContextVar[str | None] = ContextVar("lens_nexus_trace_id", de
 _WRITE_LOCK = threading.Lock()
 _SPOOL_LOCK = threading.Lock()
 _HOSTNAME = socket.gethostname()
+_TRACE_IDENTITY_WARNING = threading.Event()
+
+
+def _note_trace_identity_failure() -> None:
+    if not _TRACE_IDENTITY_WARNING.is_set():
+        _TRACE_IDENTITY_WARNING.set()
+        logging.getLogger(__name__).warning("Nexus refused Lens log delivery. Traces are queued locally.")
 
 
 def resolve_nexus_home() -> Path | None:
@@ -158,6 +166,7 @@ def _deliver_records_to_nexus(
     try:
         token = gateway_token(resolved_url, nexus_home=nexus_home)
     except ProgramIdentityError:
+        _note_trace_identity_failure()
         _append_records_to_spool(nexus_home, records)
         return
 
@@ -194,10 +203,13 @@ def _deliver_records_to_nexus(
                 token = refreshed
                 status = _post_batch_once(endpoint, payload_bytes, program_token=token)
 
+        if status in (401, 403):
+            _note_trace_identity_failure()
         if not (200 <= status < 300):
             # Gateway unavailable or rejected: fall back to owner-drained spool for remaining records.
             _append_records_to_spool(nexus_home, chunk + records[idx:])
             return
+        _TRACE_IDENTITY_WARNING.clear()
 
 
 class _NexusLogsForwarder:

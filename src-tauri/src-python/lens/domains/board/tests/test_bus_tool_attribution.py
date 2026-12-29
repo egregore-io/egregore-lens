@@ -87,7 +87,9 @@ def _start_fake_lease_bus_server(sock_path: Path, deliveries_store: list[dict[st
                 error = None
                 result: dict[str, Any] | None = None
 
-                if method == "bus.receive":
+                if method == "bus.register":
+                    result = {"name": params["name"], "registered": True}
+                elif method == "bus.receive":
                     state["receive_params"].append(dict(params))
                     limit = int(params.get("limit") or 100)
                     matched = [

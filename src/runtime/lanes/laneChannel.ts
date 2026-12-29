@@ -228,7 +228,14 @@ export async function subscribeLane(
   const channelId = (options.createChannelId ?? createLaneChannelId)();
   const channel = `${LANES_CHANNEL_PREFIX}${channelId}`;
   let closed = false;
-  let lastSeq = -1;
+  // Each computer counts its own events, so each has a cursor of its own. A "now" lane has one count for all.
+  const cursors = new Map<string, number>();
+  let kind: LaneAck["kind"];
+  const counter = (event: LaneEnvelope) => kind === "now" ? "" : event.origin?.device ?? "";
+  const beginAt = (ack: LaneAck) => {
+    kind = ack.kind;
+    if (kind === "now" && typeof ack.headSeq === "number") cursors.set("", Math.max(ack.headSeq, cursors.get("") ?? -1));
+  };
   const closeAbort = new AbortController();
   const unlisten = await nativeListen<unknown>(channel, ({ payload }) => {
     if (closed) return;
@@ -252,10 +259,11 @@ export async function subscribeLane(
     const frame = decoded.frame;
     if (frame.t === "gap") {
       // A replacement desktop can restart the sequence below the previous head.
-      if (frame.reason === "reset") lastSeq = -1;
+      if (frame.reason === "reset") cursors.clear();
       options.onGap?.(frame.reason);
       return;
     }
+    const from = counter(frame.event), lastSeq = cursors.get(from) ?? -1;
     if (frame.event.seq <= lastSeq) {
       reportRendererFailure(
         "runtime.lane.frame_dropped",
@@ -265,7 +273,7 @@ export async function subscribeLane(
       );
       return; // never apply an older or repeated event
     }
-    lastSeq = frame.event.seq;
+    cursors.set(from, frame.event.seq);
     onEvent(frame.event);
   });
   const close = () => {
@@ -353,15 +361,15 @@ export async function subscribeLane(
       );
       close();
     }
-  } else if (typeof ack.headSeq === "number" && lastSeq < ack.headSeq && ack.kind === "now") {
-    lastSeq = ack.headSeq;
+  } else {
+    beginAt(ack);
   }
   if (ack?.ok && !closed) {
     if (recovered) {
       options.onGap?.("delayed_subscribe");
     }
     const resubscribeAfterBridgeRestart = async (gen: number): Promise<void> => {
-      lastSeq = -1;
+      cursors.clear();
       for (const delayMs of BRIDGE_RESTART_RETRY_DELAYS_MS) {
         const proceed = await waitRetryDelay(delayMs, closeAbort.signal);
         if (!proceed || closed || gen !== bridgeRestartGen) return;
@@ -386,9 +394,7 @@ export async function subscribeLane(
           return;
         }
         if (nextAck?.ok) {
-          if (typeof nextAck.headSeq === "number" && lastSeq < nextAck.headSeq && nextAck.kind === "now") {
-            lastSeq = nextAck.headSeq;
-          }
+          beginAt(nextAck);
           options.onGap?.("reset");
           return;
         }

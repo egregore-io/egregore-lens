@@ -2,25 +2,28 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { ArrowLeft, Search } from "lucide-react";
 import { ClothBackdrop } from "@/ui/design/patterns/layout/ClothBackdrop";
 import { NerveDecoArt } from "../NerveDecoArt";
-import { knowledgePlace, knowledgeSection, pageOfChapter, type Chapter, type Guide } from "./guides";
-import { LensWindow } from "./LensWindow";
+import { knowledgePlace, knowledgeSection, pageOfChapter, type Chapter, type Guide, type Question } from "./guides";
+import { FIGURES } from "./figures";
+import { InsideCamera } from "./InsideCamera";
+import { TakenApart } from "./TakenApart";
 import { NerveHalves } from "./NerveHalves";
 import { ProductMark } from "./marks";
 import { STARTING_LOOK } from "./tokenFacts";
+import { DEVELOPER_PAGES } from "./developerPages";
 import { themePages, type GuidePage } from "./themePages";
 import "./knowledge.css";
 
-const THEMES = "themes";
+const THEMES = "themes", TOKENS = "token-reference";
 /** After a turn of the wheel the next one counts only once the wheel has been quiet this long: a touchpad runs on by itself. */
 const WHEEL_QUIET_MS = 160;
 const calmly = (): ScrollBehavior => window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
 
 /** `brief`: only the first two that are written, without their notes. */
-function Questions({ chapter, onPage, brief }: { chapter: Chapter; onPage(id: string): void; brief?: boolean }) {
+function Questions({ chapter, onOpen, brief }: { chapter: Chapter; onOpen(question: Question): void; brief?: boolean }) {
   const shown = brief ? chapter.questions.filter(question => question.page).slice(0, 2) : chapter.questions;
-  return <div className="kb-questions">{shown.map(({ label, note, page }) => page
-    ? <button key={label} type="button" onClick={() => onPage(page)}><b>{label}</b>{note && !brief && <small>{note}</small>}</button>
-    : <span key={label} title="Not written yet">{label}</span>)}</div>;
+  return <div className="kb-questions">{shown.map(question => question.page || question.guide
+    ? <button key={question.label} type="button" onClick={() => onOpen(question)}><b>{question.label}</b>{question.note && !brief && <small>{question.note}</small>}</button>
+    : <span key={question.label} title="Not written yet">{question.label}</span>)}</div>;
 }
 
 /** All guides, held like a hand of cards. */
@@ -36,7 +39,7 @@ function Hand({ guides, card, onCard, onGuide, onPage }: { guides: readonly Guid
       <header>
         <h2>{guide.mark ? <ProductMark of={guide.mark} kind="word" label={guide.name} /> : guide.name}</h2>
         <div><p>{guide.say}</p><button type="button" className="kb-strong" onClick={() => onGuide(guide)}>Open the guide</button>
-          {first && <Questions chapter={first} brief onPage={page => onPage(guide, first, page)} />}</div>
+          {first && <Questions chapter={first} brief onOpen={({ page }) => { if (page) onPage(guide, first, page); }} />}</div>
       </header>
       <div className="kb-cards" style={{ "--lean": `${(card - middle) * 5.6}%` } as CSSProperties}>
         {guides.map((entry, at) => {
@@ -54,8 +57,8 @@ function Hand({ guides, card, onCard, onGuide, onPage }: { guides: readonly Guid
   );
 }
 
-/** The chapters of one guide, one below the other. For Lens its own window stands behind them. */
-function Chapters({ guide, at, onAt, onPage }: { guide: Guide; at: number; onAt(at: number): void; onPage(chapter: Chapter, page: string): void }) {
+/** The chapters of one guide, one below the other, with the figure of the guide behind them. */
+function Chapters({ guide, at, onAt, onOpen }: { guide: Guide; at: number; onAt(at: number): void; onOpen(chapter: Chapter, question: Question): void }) {
   const scroller = useRef<HTMLDivElement>(null);
   const goal = useRef<number | null>(null);
   // Where one is, is told by the address. What this view has said itself needs no second move.
@@ -96,7 +99,8 @@ function Chapters({ guide, at, onAt, onPage }: { guide: Guide; at: number; onAt(
     return () => box.removeEventListener("wheel", wheel);
   }, []);
   const chapter = guide.chapters[at];
-  const page = pageOfChapter(chapter);
+  const answer = chapter.questions.find(question => question.page || question.guide);
+  const figure = FIGURES[guide.id];
   return (
     <div className="kb-chapters" ref={scroller} tabIndex={-1} onTouchStart={() => { goal.current = null; }}
       onScroll={({ currentTarget: box }) => {
@@ -105,12 +109,12 @@ function Chapters({ guide, at, onAt, onPage }: { guide: Guide; at: number; onAt(
         const next = Math.max(0, Math.min(guide.chapters.length - 1, Math.round(seen)));
         if (next !== at) { told.current = next; onAt(next); }
       }}>
-      <div className="kb-behind">{guide.id === "lens"
-        ? <LensWindow chapters={guide.chapters} at={at} opens={page !== null} onOpen={() => { if (page) onPage(chapter, page); }} onChapter={goTo} />
+      <div className="kb-behind">{figure
+        ? <TakenApart figure={figure} chapters={guide.chapters} at={at} opens={Boolean(answer)} onOpen={() => { if (answer) onOpen(chapter, answer); }} onChapter={goTo} />
         : <nav className="kb-names" aria-label="Chapters">{guide.chapters.map((entry, index) => (
           <button key={entry.id} type="button" aria-current={index === at || undefined} onClick={() => goTo(index)}>{entry.name}</button>))}</nav>}</div>
       <div className="kb-texts">{guide.chapters.map(entry => (
-        <section key={entry.id}><div><h2>{entry.name}</h2><p>{entry.say}</p><Questions chapter={entry} onPage={id => onPage(entry, id)} /></div></section>
+        <section key={entry.id}><div><h2>{entry.name}</h2><p>{entry.say}</p><Questions chapter={entry} onOpen={question => onOpen(entry, question)} /></div></section>
       ))}</div>
     </div>
   );
@@ -126,20 +130,20 @@ function Page({ pages, page, onPage }: { pages: readonly GuidePage[]; page: Guid
   const beside = (index: number, word: string): ReactNode => pages[index]
     ? <button type="button" onClick={() => onPage(pages[index].id)}><small>{word}</small>{pages[index].name}</button> : <span />;
   return (
-    <div className="kb-page" ref={scroller} data-wide={page.wide || undefined} onScroll={({ currentTarget: box }) => {
+    <div className="kb-page" ref={scroller} data-wide={page.wide || undefined} data-whole={page.whole || undefined} onScroll={({ currentTarget: box }) => {
       const line = box.getBoundingClientRect().top + 140, ended = box.scrollTop + box.clientHeight > box.scrollHeight - 8;
       const next = ended ? page.parts.length - 1 : Math.max(0, headings().findLastIndex(heading => heading.getBoundingClientRect().top <= line));
       if (next !== part) setPart(next);
     }}>
-      <nav aria-label="Pages of this chapter">{pages.map(entry => (
-        <button key={entry.id} type="button" aria-current={entry === page ? "page" : undefined} onClick={() => onPage(entry.id)}>{entry.name}</button>))}</nav>
+      {!page.whole && <nav aria-label="Pages of this chapter">{pages.map(entry => (
+        <button key={entry.id} type="button" aria-current={entry === page ? "page" : undefined} onClick={() => onPage(entry.id)}>{entry.name}</button>))}</nav>}
       <article>
         <h2 ref={title} tabIndex={-1}>{page.name}</h2>
-        <p className="kb-lead">{page.lead}</p>
+        {page.lead && <p className="kb-lead">{page.lead}</p>}
         {page.parts.map(entry => <section key={`${page.id}/${entry.id}`}>{entry.title && <h3>{entry.title}</h3>}{entry.body}</section>)}
         <footer>{beside(at - 1, "Before")}{beside(at + 1, "Next")}</footer>
       </article>
-      {!page.wide && <nav className="kb-contents" aria-label="On this page"><b>On this page</b>{page.parts.map((entry, index) => (
+      {!page.wide && !page.whole && <nav className="kb-contents" aria-label="On this page"><b>On this page</b>{page.parts.map((entry, index) => (
         <button key={entry.id} type="button" aria-current={index === part || undefined} onClick={() => {
           const box = scroller.current, heading = headings()[index];
           if (box && heading) box.scrollTo({ top: box.scrollTop + heading.getBoundingClientRect().top - box.getBoundingClientRect().top - 26, behavior: calmly() });
@@ -148,18 +152,20 @@ function Page({ pages, page, onPage }: { pages: readonly GuidePage[]; page: Guid
   );
 }
 
-function Finder({ guides, onFound }: { guides: readonly Guide[]; onFound(guide: Guide, chapter: Chapter, page?: string): void }) {
+function Finder({ guides, onFound }: { guides: readonly Guide[]; onFound(guide: Guide, chapter?: Chapter, page?: string): void }) {
   const [text, setText] = useState("");
   const words = text.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const found = words.length ? guides.flatMap(guide => guide.chapters.flatMap(chapter => chapter.questions.map(question => ({ guide, chapter, question }))))
-    .filter(({ guide, chapter, question }) => words.every(word => `${guide.name} ${chapter.name} ${question.label} ${question.note ?? ""}`.toLowerCase().includes(word)))
+    .filter(({ guide, chapter, question }) => words.every(word => `${guide.name} ${chapter.name} ${chapter.means ?? ""} ${question.label} ${question.note ?? ""}`.toLowerCase().includes(word)))
+    // A page can stand in two chapters. It is found once.
+    .filter(({ guide, question }, at, all) => !question.page || all.findIndex(other => other.guide === guide && other.question.page === question.page) === at)
     .sort((a, b) => Number(Boolean(b.question.page)) - Number(Boolean(a.question.page))).slice(0, 7) : [];
   return (
     <div className="kb-finder" onKeyDown={event => { if (event.key === "Escape") setText(""); }}>
       <label><Search aria-hidden="true" size={16} /><input type="search" aria-label="Search the guides" placeholder="How can we help?" value={text} onChange={event => setText(event.target.value)} /></label>
       {words.length > 0 && <div>{found.map(({ guide, chapter, question }) => (
-        <button key={`${guide.id}/${chapter.id}/${question.label}`} type="button" onClick={() => { setText(""); onFound(guide, chapter, question.page); }}>
-          {question.label}<small>{guide.name}, {chapter.name}{question.page ? "" : ", not written yet"}</small></button>))}
+        <button key={`${guide.id}/${chapter.id}/${question.label}`} type="button" onClick={() => { setText(""); if (question.guide) onFound(guides.find(entry => entry.id === question.guide) ?? guide, undefined); else onFound(guide, chapter, question.page); }}>
+          {question.label}<small>{guide.name}, {chapter.means ?? chapter.name}{question.page || question.guide ? "" : ", not written yet"}</small></button>))}
         {!found.length && <p>Nothing found.</p>}</div>}
     </div>
   );
@@ -168,33 +174,40 @@ function Finder({ guides, onFound }: { guides: readonly Guide[]; onFound(guide: 
 /** The guides of one project, as one half of its Nerve Center. `place` is its address there. With one guide there is no hand to choose from. */
 export function KnowledgeBase({ guides, place, onPlace, onRecords }: { guides: readonly Guide[]; place: string; onPlace(place: string): void; onRecords(): void }) {
   const { guide: named, chapter: at, page: pageId } = knowledgePlace(place, guides);
-  const alone = guides.length === 1;
-  const guide = named ?? (alone ? guides[0] : null);
-  const [card, setCard] = useState(() => Math.max(0, guides.findIndex(entry => entry === guide)));
-  useEffect(() => { if (guide) setCard(Math.max(0, guides.indexOf(guide))); }, [guide, guides]);
+  const hand = useMemo(() => guides.filter(entry => !entry.within), [guides]);
+  const alone = hand.length === 1;
+  const guide = named ?? (alone ? hand[0] : null);
+  const inHand = guide?.within ? guides.find(entry => entry.id === guide.within?.guide) ?? guide : guide;
+  const [card, setCard] = useState(() => Math.max(0, hand.findIndex(entry => entry === inHand)));
+  useEffect(() => { if (inHand) setCard(Math.max(0, hand.indexOf(inHand))); }, [inHand, hand]);
   const openPage = useCallback((book: Guide, chapter: Chapter, page: string) => onPlace(knowledgeSection(book.id, chapter.id, page)), [onPlace]);
   const here = guide?.chapters[at] ?? null;
-  // Only the guide of Lens has pages so far. An address that names one elsewhere opens the chapter.
-  const pages = useMemo(() => (guide?.id === "lens" && here ? themePages(id => openPage(guide, here, id)) : []), [guide, here, openPage]);
+  // An address that names a page its guide does not have opens the chapter.
+  const pages = useMemo(() => {
+    if (guide?.id === "inside-lens") return DEVELOPER_PAGES;
+    return guide?.id === "lens" && here ? themePages(id => openPage(guide, here, id)) : [];
+  }, [guide, here, openPage]);
   const page = pageId ? pages.find(entry => entry.id === pageId) ?? null : null;
-  const themed = guide?.id === "lens" && (page !== null || here?.id === THEMES);
+  const Way = guide?.id === "inside-lens" ? InsideCamera : Chapters;
+  const themed = guide?.id === "lens" && (here?.id === THEMES || page?.id === TOKENS);
   return (
     <div className="kb" data-view={page ? "page" : guide ? "chapters" : "hand"} data-themed={themed || undefined}>
       <style>{STARTING_LOOK}</style>
       <header className="kb-head">
         <h1 className="lens-project-wiki-title">Nerve Center</h1>
         <NerveHalves value="knowledge" onChange={half => { if (half === "records") onRecords(); }} />
-        <Finder guides={guides} onFound={(book, found, id) => onPlace(knowledgeSection(book.id, found.id, id))} />
+        <Finder guides={guides} onFound={(book, found, id) => onPlace(knowledgeSection(book.id, found?.id, id))} />
       </header>
       <div className="kb-stage">
-        {guide && <div className="kb-cloth" aria-hidden="true"><ClothBackdrop calm tinted={themed} fold={`${guide.id} ${here?.id}`} /></div>}
+        {guide && (page || Way === Chapters) && <div className="kb-cloth" aria-hidden="true"><ClothBackdrop calm tinted={themed} fold={`${guide.id} ${here?.id}`} /></div>}
         {guide && <div className="kb-crumbs">
-          {(page || !alone) && <button type="button" onClick={() => onPlace(page && here ? knowledgeSection(guide.id, here.id) : knowledgeSection())}><ArrowLeft aria-hidden="true" size={16} />{page && here ? `${guide.name}, ${here.name}` : "All guides"}</button>}
+          {(page || guide.within || !alone) && <button type="button" onClick={() => onPlace(page && here ? knowledgeSection(guide.id, here.id) : guide.within ? knowledgeSection(guide.within.guide, guide.within.chapter) : knowledgeSection())}>
+            <ArrowLeft aria-hidden="true" size={16} />{page && here ? `${guide.name}, ${here.name}` : guide.within ? inHand?.name : "All guides"}</button>}
           {!page && <span>{guide.mark && <ProductMark of={guide.mark} kind="small" />}{guide.name}</span>}
         </div>}
-        {page ? <Page pages={pages} page={page} onPage={id => { if (guide && here) openPage(guide, here, id); }} />
-          : guide ? <Chapters key={guide.id} guide={guide} at={at} onAt={next => onPlace(knowledgeSection(guide.id, guide.chapters[next].id))} onPage={(entry, id) => openPage(guide, entry, id)} />
-          : <Hand guides={guides} card={Math.min(card, guides.length - 1)} onCard={setCard} onGuide={entry => onPlace(knowledgeSection(entry.id))} onPage={openPage} />}
+        {page ? <Page pages={pages} page={page} onPage={id => { if (guide && here) openPage(guide, guide.chapters.find(entry => entry.questions.some(question => question.page === id) && guide.id !== "lens") ?? here, id); }} />
+          : guide ? <Way key={guide.id} guide={guide} at={at} onAt={next => onPlace(knowledgeSection(guide.id, guide.chapters[next].id))} onOpen={(entry, { page: id, guide: book }) => { if (book) onPlace(knowledgeSection(book)); else if (id) openPage(guide, entry, id); }} />
+          : <Hand guides={hand} card={Math.min(card, hand.length - 1)} onCard={setCard} onGuide={entry => onPlace(knowledgeSection(entry.id))} onPage={openPage} />}
       </div>
     </div>
   );

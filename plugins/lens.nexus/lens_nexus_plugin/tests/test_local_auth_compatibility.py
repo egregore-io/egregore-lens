@@ -676,3 +676,143 @@ async def test_unproven_local_port_never_receives_fallback_operator_token(monkey
     rec, _ctrl, _link = _auth_owners(forbidden_http, cache)
     with pytest.raises(LocalOperatorUnavailable):
         await rec.acquire(_scope(gateway="http://127.0.0.1:29999"), _always_current)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("identity", ["unregistered", "sdk_missing", "enforced", "refused"])
+async def test_local_notifications_follow_the_send_policy(tmp_path, monkeypatch, identity):
+    from lens_nexus_plugin.bridge_models import NexusBoardNotificationArgs
+
+    monkeypatch.setenv("NEXUS_HOME", str(tmp_path))
+    sock = tmp_path / "daemon.sock"
+    _write_endpoint(tmp_path, sock, "boot")
+
+    def connect(**kwargs):
+        if identity != "unregistered":
+            raise ImportError
+        assert kwargs["child"] is None
+        return SimpleNamespace(
+            name="lens", agent_id="a_lens", session_id="s_lens", mint_id="mint",
+            daemon_boot_id="boot", kind="system", tier="system", content_changed=False,
+            delegation_scope=None, delegation_drop_reason="unregistered",
+            operator_session_unlocked=False, operator_login_epoch=None,
+            enforce_operator_login_proof=False,
+        )
+
+    def ipc(req):
+        if identity == "refused":
+            return {"error": {"code": -32001, "message": "unauthorized"}}
+        if req["call"]["method"] == "local.operator.session.status":
+            return {"result": {"enforceOperatorLoginProof": identity == "enforced"}}
+        return {"result": {"token": "nx_op_local", "daemonBootId": "boot",
+                           "name": "operator", "project": "default"}}
+
+    notices = []
+
+    def handler(request):
+        payload = json.loads(request.content)
+        if request.url.path == "/api/v1/auth/tokens":
+            return httpx.Response(201, json=_mint_payload(payload["scopes"], 1))
+        assert request.url.path == "/api/v1/notifications"
+        assert "x-nexus-program-token" not in request.headers
+        notices.append((payload["source"], payload["idempotencyKey"]))
+        return httpx.Response(201, json={"messageId": "m_local"})
+
+    monkeypatch.setattr(identity_api, "_connect", connect)
+    monkeypatch.setattr(program_authority, "probe_program_auth", REAL_PROBE_PROGRAM_AUTH)
+    monkeypatch.setattr(program_authority, "program_token", REAL_PROGRAM_TOKEN)
+    host = SimpleNamespace(storage=SimpleNamespace(get=lambda *_a: None), storage_dir=tmp_path)
+    backend = backend_module.NexusBackend(host)
+    backend._control_auth._now_ms = lambda: NOW_MS
+    backend._control_auth._monotonic = lambda: 100.0
+
+    async def resolve():
+        return GATEWAY, "storage"
+
+    monkeypatch.setattr(backend, "_resolve_gateway", resolve)
+    client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(
+        **{**kw, "transport": httpx.MockTransport(handler)}))
+    server = await _start_ipc_server(sock, ipc)
+    try:
+        result = await backend.notify_board_agent(NexusBoardNotificationArgs(
+            agentId="a_worker", message="Review", idempotencyKey="review", expectedGatewayUrl=GATEWAY,
+        ), None)
+        if identity in ("enforced", "refused"):
+            assert result.status == "refused" and not notices
+        else:
+            assert result.status == "accepted", result
+            await backend._notify_as_program(
+                GATEWAY, "a_worker", "Quota", source="lens.usage", idempotency_key="quota",
+            )
+            assert notices == [("lens.action-board", "review"), ("lens.usage", "quota")]
+    finally:
+        server.close()
+        await server.wait_closed()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["off", "missing", "enforced", "no_proof", "unknown", "malformed", "other"])
+async def test_job_list_and_explicit_registration_authority(tmp_path, monkeypatch, mode):
+    sock = tmp_path / "jobs.sock"
+    _write_endpoint(tmp_path, sock, "boot")
+    calls = []
+
+    async def caller(_home):
+        if mode == "missing":
+            raise ProgramUnavailable("sdk_missing")
+        return {"kind": "system", "agentId": "a_lens"}
+
+    async def sign():
+        assert mode in ("enforced", "no_proof")
+        if mode == "enforced":
+            return {"action": "program_register", "daemonBootId": "boot", "carrierAgentId": "a_lens"}
+
+    def respond(req):
+        method = req["call"]["method"]
+        kind = req.get("caller", {}).get("kind")
+        calls.append((method, kind))
+        if method == "local.operator.session.status":
+            if mode == "unknown":
+                return {"result": {}}
+            if mode == "malformed":
+                return {"result": {"enforceOperatorLoginProof": "true"}}
+            return {"result": {"enforceOperatorLoginProof": mode in ("enforced", "no_proof")}}
+        if method == "local.system.list":
+            if kind == "system":
+                msg = "local.system.list requires local operator authority"
+                return {"error": {"code": -32015, "message": "denied" if mode == "other" else msg}}
+            return {"result": []}
+        assert method == "local.system.register"
+        assert ("operatorProof" in req["call"]["params"]) == (mode == "enforced")
+        return {"result": {}}
+
+    monkeypatch.setattr(program_authority, "daemon_caller", caller)
+    server = await _start_ipc_server(sock, respond)
+    try:
+        if mode in ("off", "missing"):
+            assert await daemon_ipc.system_call("list", nexus_home=tmp_path) == []
+            assert calls[-1] == ("local.system.list", "human")
+        else:
+            with pytest.raises(daemon_ipc.DaemonIpcUnavailable):
+                await daemon_ipc.system_call("list", nexus_home=tmp_path)
+            assert all(kind != "human" for _, kind in calls)
+        if mode == "other":
+            assert len(calls) == 1
+            return
+        calls.clear()
+        register = daemon_ipc.system_call(
+            "register", {"name": "job"}, nexus_home=tmp_path,
+            before_write=lambda: None, sign_registration=sign,
+        )
+        if mode in ("no_proof", "unknown", "malformed"):
+            with pytest.raises(daemon_ipc.DaemonIpcUnavailable):
+                await register
+            assert all(method != "local.system.register" for method, _ in calls)
+        else:
+            await register
+            assert calls == [("local.operator.session.status", None),
+                             ("local.system.register", "system" if mode == "enforced" else "human")]
+    finally:
+        server.close()
+        await server.wait_closed()

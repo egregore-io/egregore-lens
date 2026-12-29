@@ -1,8 +1,8 @@
 import type { NerveSectionId } from "../sections";
 
 /** What somebody wants to know. Without a `page` nobody has written the answer yet. */
-export type Question = Readonly<{ label: string; note?: string; page?: string }>;
-export type Chapter = Readonly<{ id: string; name: string; say: string; questions: readonly Question[] }>;
+export type Question = Readonly<{ label: string; note?: string; page?: string; /** Leads to a guide of its own. */ guide?: string }>;
+export type Chapter = Readonly<{ id: string; name: string; /** What it really is, in brackets, where the name is a picture for it. */ means?: string; say: string; questions: readonly Question[] }>;
 export type Guide = Readonly<{
   id: string;
   name: string;
@@ -14,6 +14,8 @@ export type Guide = Readonly<{
   /** Products with a mark of their own. */
   mark?: "lens" | "nexus";
   chapters: readonly Chapter[];
+  /** A guide inside a guide: reached from this chapter of that one, and not in the hand. */
+  within?: Readonly<{ guide: string; chapter: string }>;
 }>;
 
 const asked = (...labels: string[]): Question[] => labels.map(label => ({ label }));
@@ -36,8 +38,18 @@ export const GUIDES: readonly Guide[] = [
     { id: "computers", name: "Computers", say: "Your agents stay with you, on every machine and on your phone.", questions: asked("Use Lens on your phone", "Open a second window") },
     { id: "trouble", name: "Trouble", say: "Start with what you see on the screen.", questions: asked("Lens does not start", "A chat stays empty") },
     { id: "developers", name: "Developers", say: "How it is built, and how to build on it.", questions: [
-      { label: "All tokens", note: "What each one is for.", page: "token-reference" }, { label: "Write a plugin" },
+      { label: "Inside Lens", note: "Lens, Nexus and what goes between them.", guide: "inside-lens" },
+      { label: "Token reference", note: "Every token a theme can set.", page: "token-reference" },
     ] },
+  ] },
+  { id: "inside-lens", name: "Inside Lens", project: "Lens", art: "plans", say: "How Lens and Nexus divide the work, how a message travels between them, and how to build on both.", within: { guide: "lens", chapter: "developers" }, chapters: [
+    { id: "overview", name: "Vantage point", means: "Overview", say: "Lens shows your work, and Nexus runs your agents. Start here to see how the parts fit together.", questions: [{ label: "Open the overview", page: "overview" }, { label: "The agents underneath", page: "agents" }, { label: "Architecture", page: "architecture" }, { label: "What Nexus makes possible", page: "together" }] },
+    { id: "transport", name: "Aperture", means: "Transport", say: "A message has to reach the right agent exactly once, and the answer has to come back without gaps. This chapter follows both, step by step.", questions: [{ label: "Follow a message", note: "Step by step, function by function.", page: "follow-a-message" }, ...asked("The three lines to Nexus")] },
+    { id: "lens-and-nexus", name: "Lens groups", means: "Lens and Nexus", say: "The interface and the agents run in two programs, so that a reload never ends any work. Read which program owns what, and how Nexus knows it is you.", questions: asked("Who decides what", "How Nexus knows it is you", "When Nexus is off") },
+    { id: "bridge", name: "Mount", means: "The bridge", say: "A live answer must survive closing Lens. The bridge saves each piece, keeps commands in order and passes them on unchanged.", questions: asked("What it passes on", "What it keeps", "Why it decides nothing") },
+    { id: "plugins", name: "Turret", means: "Plugins", say: "Lens and Nexus can both be extended without changing their core. Read which plugins run in Nexus, which bring screens to Lens, and how they work together.", questions: asked("Plugins of Nexus", "Plugins of Lens", "How both work together") },
+    { id: "write-a-plugin", name: "Empty socket", means: "Write a plugin", say: "You can add your own screen to Lens without changing its core. This chapter leads from an empty folder to a plugin that keeps data.", questions: asked("Start with a folder", "Bring a screen", "Keep data") },
+    { id: "devices", name: "Camera body", means: "Devices", say: "Your agents run on this computer, but you may want to reach them from your phone or another one. Read how the Gateway and the relays make that possible.", questions: asked("Connect a device", "The relay", "Lens on the phone") },
   ] },
   { id: "video-editor", name: "Video editor", project: "Lens", art: "briefs", say: "Cut a film with your agents, inside Lens.", chapters: [
     { id: "start", name: "Start", say: "Bring in a film and make the first cut.", questions: asked("Bring in a film", "Make a cut") },

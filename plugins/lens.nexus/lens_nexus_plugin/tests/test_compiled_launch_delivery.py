@@ -518,9 +518,9 @@ def test_role_change_and_removal_sync_live_launch_config_and_canonical_project_i
     assert "Designer" not in cleared_inst["text"]
     assert "Follow checks." in cleared_inst["text"]
 
-    # 3. Two-project isolation during live sync: secondary project edit does not overwrite active
-    # project's live session, while removing the active default project promotes and syncs the
-    # remaining project's role.
+    # 3. Multi-project isolation during live sync: adding a second project syncs BOTH projects
+    # inside clearly separated sections without mixing roles, and removing the first project
+    # drops it completely and promotes the remaining project to single-project delivery.
     asyncio.run(
         backend.agent_config_set_project_member(
             NexusAgentConfigSetProjectMemberArgs(
@@ -531,7 +531,15 @@ def test_role_change_and_removal_sync_live_launch_config_and_canonical_project_i
             None,  # type: ignore[arg-type]
         )
     )
-    assert len(put_calls) == 2  # proj-uuid-1 is still default, so proj-uuid-2 did not overwrite live session
+    assert len(put_calls) == 3
+    multi_inst = put_calls[2][1]["launchConfig"]["instructions"]
+    assert "projectId" not in multi_inst
+    assert "roleId" not in multi_inst
+    assert "## Project Roles" in multi_inst["text"]
+    assert "## Project: proj-uuid-1" in multi_inst["text"]
+    assert "No role assigned in this project." in multi_inst["text"]
+    assert "## Project: proj-uuid-2" in multi_inst["text"]
+    assert "Reviewer" in multi_inst["text"]
 
     asyncio.run(
         backend.agent_config_set_project_member(
@@ -543,11 +551,12 @@ def test_role_change_and_removal_sync_live_launch_config_and_canonical_project_i
             None,  # type: ignore[arg-type]
         )
     )
-    assert len(put_calls) == 3
-    promoted_inst = put_calls[2][1]["launchConfig"]["instructions"]
+    assert len(put_calls) == 4
+    promoted_inst = put_calls[3][1]["launchConfig"]["instructions"]
     assert promoted_inst["projectId"] == "proj-uuid-2"
     assert promoted_inst["roleId"] == "reviewer"
     assert "Reviewer" in promoted_inst["text"]
+    assert "proj-uuid-1" not in promoted_inst["text"]
 
 
 def test_live_role_sync_rejects_gateway_or_viewer_switch_ambiguous_or_inactive_runtime_and_compile_error(
@@ -750,3 +759,486 @@ def test_live_role_sync_rejects_gateway_or_viewer_switch_ambiguous_or_inactive_r
     assert compile_err_res.role_delivery is not None
     assert compile_err_res.role_delivery["liveUpdateApplied"] is False
     assert put_calls == []
+
+
+def test_multi_project_agent_delivers_isolated_roles_skills_and_live_sync_without_mixing(
+    tmp_path: Path, monkeypatch
+):
+    import sqlite3
+    from lens_nexus_plugin.bridge_models import NexusAgentConfigSetProjectMemberArgs
+
+    data_home = tmp_path / "lens-data"
+    _write_text(data_home / "team-rules.md", "Shared team charter.")
+    _write_text(
+        data_home / "projects" / "proj-alpha" / "skills" / "lens-projects" / "SKILL.md",
+        "Alpha repository rules.",
+    )
+    _write_text(
+        data_home / "projects" / "proj-alpha" / "skills" / "role-pm" / "SKILL.md",
+        "Alpha PM brief.",
+    )
+    _write_text(
+        data_home / "projects" / "proj-beta" / "skills" / "lens-projects" / "SKILL.md",
+        "Beta repository rules.",
+    )
+    _write_text(
+        data_home / "projects" / "proj-beta" / "skills" / "role-reviewer" / "SKILL.md",
+        "Beta reviewer brief.",
+    )
+    _write_text(
+        data_home / "projects" / "proj-alpha" / "skills" / "alpha-plan" / "SKILL.md",
+        "---\nname: alpha-plan\n---\nAlpha planning skill.",
+    )
+    _write_text(
+        data_home / "projects" / "proj-beta" / "skills" / "beta-audit" / "SKILL.md",
+        "---\nname: beta-audit\n---\nBeta auditing skill.",
+    )
+    _write_text(
+        data_home / "projects" / "proj-beta" / "skills" / "global-blocked" / "SKILL.md",
+        "---\nname: global-blocked\n---\nBlocked globally.",
+    )
+    _write_json(
+        data_home / "projects" / "proj-alpha" / "roles.json",
+        {
+            "version": 1,
+            "revision": 1,
+            "roles": {"pm": {"skills": ["alpha-plan"]}},
+        },
+    )
+    _write_json(
+        data_home / "projects" / "proj-beta" / "roles.json",
+        {
+            "version": 1,
+            "revision": 1,
+            "roles": {"reviewer": {"skills": ["beta-audit", "global-blocked"]}},
+        },
+    )
+
+    # Seed read-only ui-cache.sqlite3 with display names for both projects.
+    cache_db = data_home / "cache" / "ui-cache.sqlite3"
+    cache_db.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(cache_db) as conn:
+        conn.execute("CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT, status TEXT)")
+        conn.execute("INSERT INTO projects VALUES ('proj-alpha', 'Alpha App', 'active')")
+        conn.execute("INSERT INTO projects VALUES ('proj-beta', 'Beta Service', 'active')")
+
+    host = _FakeHost(_MemStorage({"gatewayUrl": "http://127.0.0.1:7777"}))
+    backend = backend_module.NexusBackend(host)
+    monkeypatch.setattr(backend, "_standing_instructions_data_home", staticmethod(lambda: data_home))
+    store = backend._require_agent_config_store()
+
+    # Assign one agent to Alpha as PM (default) and Beta as Reviewer, with distinct member addenda.
+    store.set_project_member("proj-alpha", "a_shared", role_id="pm", set_default_project=True)
+    store.set_project_member("proj-beta", "a_shared", role_id="reviewer")
+    store.set_scope("agent:a_shared", instructions="Agent global note.", skills={"global-blocked": {"enabled": False}})
+    store.set_scope("project:proj-alpha/agent:a_shared", instructions="Alpha-only member note.")
+    store.set_scope("project:proj-beta/agent:a_shared", instructions="Beta-only member note.")
+
+    # 1. Single-project UI preview stays strictly isolated per project (no bleed between projects).
+    alpha_view = store.resolve_effective_view(harness="agy", project="proj-alpha", agent_id="a_shared")
+    beta_view = store.resolve_effective_view(harness="agy", project="proj-beta", agent_id="a_shared")
+    assert alpha_view["roleId"] == "pm"
+    assert "Alpha PM brief." in alpha_view["launchConfig"]["instructions"]["text"]
+    assert "Beta reviewer brief." not in alpha_view["launchConfig"]["instructions"]["text"]
+    assert "Beta-only member note." not in alpha_view["launchConfig"]["instructions"]["text"]
+    assert beta_view["roleId"] == "reviewer"
+    assert "Beta reviewer brief." in beta_view["launchConfig"]["instructions"]["text"]
+    assert "Alpha PM brief." not in beta_view["launchConfig"]["instructions"]["text"]
+    assert "Alpha-only member note." not in beta_view["launchConfig"]["instructions"]["text"]
+
+    # 2. Runtime launchConfig delivers BOTH projects with explicit isolation, display names,
+    #    both role skills, global team rules once, and respects agent-level disables.
+    runtime_lc = backend.resolve_agent_launch_config(harness="agy", project="proj-alpha", agent_id="a_shared")
+    assert runtime_lc is not None
+    inst = runtime_lc["instructions"]
+    assert "projectId" not in inst
+    assert "roleId" not in inst
+    text = inst["text"]
+    assert text.count("Shared team charter.") == 1
+    assert text.count("Agent global note.") == 1
+    assert "## Project Roles" in text
+    assert "**Alpha App (proj-alpha)**: **PM** (`pm`)" in text
+    assert "**Beta Service (proj-beta)**: **Reviewer** (`reviewer`)" in text
+    assert "## Project: Alpha App (proj-alpha)" in text
+    assert "Alpha repository rules." in text
+    assert "Alpha PM brief." in text
+    assert "Alpha-only member note." in text
+    assert "## Project: Beta Service (proj-beta)" in text
+    assert "Beta repository rules." in text
+    assert "Beta reviewer brief." in text
+    assert "Beta-only member note." in text
+    skill_names = {s["name"] for s in runtime_lc.get("skills") or []}
+    assert "alpha-plan" in skill_names
+    assert "beta-audit" in skill_names
+    assert "global-blocked" not in skill_names
+
+    # 3. Live sync on secondary project role update, role clear, and removal pushes to Nexus
+    #    while preserving Alpha as primary; set_agent_job_role on Beta never clobbers global metadata,
+    #    validates expectedGatewayUrl before writing, retains pinned source through dispatch, and surfaces
+    #    persistence errors instead of returning ok=True.
+    import httpx
+    import pytest
+    PluginCommandError = backend_module.PluginCommandError
+
+    put_calls: list[dict[str, Any]] = []
+    patch_calls: list[tuple[str, dict[str, Any]]] = []
+
+    class _FakePortable:
+        class _Agents:
+            async def show(self, _aid: str):
+                class _Shown:
+                    def model_dump(self, by_alias: bool = True):
+                        return {
+                            "agent": {"agentId": "a_shared", "defaultHarness": "agy"},
+                            "runtimes": [
+                                {"runtimeId": "s_shared_1", "harness": "agy", "transport": "acp", "active": True, "remote": False}
+                            ],
+                        }
+                return _Shown()
+        agents = _Agents()
+
+    async def _fake_nexus():
+        return _FakePortable()
+
+    async def _fake_put(_path: str, payload: dict[str, Any], **_kw: Any):
+        put_calls.append(payload)
+        return {"report": {"harness": "agy", "mode": "headless", "liveUpdateApplied": True, "restartRequired": False, "limitations": []}}
+
+    async def _fake_patch(path: str, payload: dict[str, Any], **_kw: Any):
+        patch_calls.append((path, payload))
+        return {"ok": True}
+
+    class _FakeClient:
+        configured_gateway = "http://127.0.0.1:7777"
+        auth = None
+        agents = _FakePortable._Agents()
+
+    async def _fake_source_client(_url: Any):
+        return _FakeClient()
+
+    async def _fake_check_scope(_url: str, _auth: Any):
+        return None
+
+    monkeypatch.setattr(backend, "_nexus", _fake_nexus)
+    monkeypatch.setattr(backend, "_put_json", _fake_put)
+    monkeypatch.setattr(backend, "_patch_json", _fake_patch)
+    monkeypatch.setattr(backend, "_source_client", _fake_source_client)
+    monkeypatch.setattr(backend, "_check_captured_source", _fake_check_scope)
+
+    # Secondary project edit via set_agent_job_role does NOT patch global metadata.role,
+    # keeps Alpha as primary (passing full store.snapshot(), not summary), and live-syncs Beta's new role!
+    asyncio.run(
+        backend.set_agent_job_role(
+            NexusSetAgentJobRoleArgs(agentRef="a_shared", jobRole="designer", project="proj-beta"),
+            None,  # type: ignore[arg-type]
+        )
+    )
+    assert patch_calls == []
+    assert len(put_calls) == 1
+    after_designer = put_calls[0]["launchConfig"]["instructions"]["text"]
+    assert "**Alpha App (proj-alpha)**: **PM** (`pm`)" in after_designer
+    assert "**Beta Service (proj-beta)**: **Designer** (`designer`)" in after_designer
+    assert after_designer.index("## Project: Alpha App (proj-alpha)") < after_designer.index("## Project: Beta Service (proj-beta)")
+    assert "Beta reviewer brief." not in after_designer
+
+    # Persistence error on set_agent_job_role raises PluginCommandError instead of returning ok=True.
+    with pytest.raises(PluginCommandError):
+        asyncio.run(
+            backend.set_agent_job_role(
+                NexusSetAgentJobRoleArgs(agentRef="a_shared", jobRole="bad role with spaces!", project="proj-beta"),
+                None,  # type: ignore[arg-type]
+            )
+        )
+    assert store.snapshot()["projectMembers"]["proj-beta"]["a_shared"]["roleId"] == "designer"
+
+    # Invalid primary-project role or project id must fail BEFORE either Gateway metadata
+    # or local AgentConfigStore is written (zero remote writes, zero local mutations).
+    with pytest.raises(PluginCommandError):
+        asyncio.run(
+            backend.set_agent_job_role(
+                NexusSetAgentJobRoleArgs(agentRef="a_shared", jobRole="bad role", project="proj-alpha"),
+                None,  # type: ignore[arg-type]
+            )
+        )
+    with pytest.raises(PluginCommandError):
+        asyncio.run(
+            backend.set_agent_job_role(
+                NexusSetAgentJobRoleArgs(agentRef="a_shared", jobRole="reviewer", project="bad/project"),
+                None,  # type: ignore[arg-type]
+            )
+        )
+    assert patch_calls == []
+    assert len(put_calls) == 1
+    assert store.snapshot()["projectMembers"]["proj-alpha"]["a_shared"]["roleId"] == "pm"
+
+    # If Gateway metadata PATCH succeeds but local persistence fails unexpectedly, report
+    # partial persistence explicitly instead of hiding the split state.
+    def _boom_set_member(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        raise OSError("disk full")
+
+    with monkeypatch.context() as scoped_mp:
+        scoped_mp.setattr(AgentConfigStore, "set_project_member", _boom_set_member)
+        with pytest.raises(PluginCommandError, match="Partial persistence") as partial_exc:
+            asyncio.run(
+                backend.set_agent_job_role(
+                    NexusSetAgentJobRoleArgs(agentRef="a_shared", jobRole="reviewer", project="proj-alpha"),
+                    None,  # type: ignore[arg-type]
+                )
+            )
+        assert "disk full" in str(partial_exc.value)
+        assert partial_exc.value.kind == "internal"
+        assert len(patch_calls) == 1
+        assert patch_calls[0][1] == {"metadata": {"role": "reviewer"}}
+        assert store.snapshot()["projectMembers"]["proj-alpha"]["a_shared"]["roleId"] == "pm"
+    patch_calls.clear()
+
+    # Removing Beta from membership removes Beta completely from live launchConfig, returning to single-project Alpha PM.
+    asyncio.run(
+        backend.agent_config_set_project_member(
+            NexusAgentConfigSetProjectMemberArgs(projectId="proj-beta", agentId="a_shared", remove=True),
+            None,  # type: ignore[arg-type]
+        )
+    )
+    assert len(put_calls) == 2
+    after_remove_beta = put_calls[1]["launchConfig"]["instructions"]
+    assert after_remove_beta["projectId"] == "proj-alpha"
+    assert after_remove_beta["roleId"] == "pm"
+    assert "Beta Service" not in after_remove_beta["text"]
+    assert "Beta-only member note." not in after_remove_beta["text"]
+    assert "beta-audit" not in {s["name"] for s in put_calls[1]["launchConfig"].get("skills") or []}
+    assert "alpha-plan" in {s["name"] for s in put_calls[1]["launchConfig"].get("skills") or []}
+
+    # 4. Stale Gateway secondary edit via set_agent_job_role (G1 pane after switch to G2) fails
+    #    before saving with ZERO local writes and ZERO HTTP calls to G2.
+    gw_storage = _MemStorage(
+        {
+            "gatewayUrl": "http://127.0.0.1:4200",
+            "authGatewayUrl": "http://127.0.0.1:4200",
+            "humanCookie": "cookie_g2",
+            "csrfToken": "csrf_g2",
+        }
+    )
+    gw_backend = backend_module.NexusBackend(_FakeHost(gw_storage))
+    monkeypatch.setattr(gw_backend, "_standing_instructions_data_home", staticmethod(lambda: data_home))
+    monkeypatch.setattr(gw_backend, "_ensure_local_operator_auth", lambda *_a, **_kw: asyncio.sleep(0))
+    gw_store = gw_backend._require_agent_config_store()
+    gw_store.set_project_member("proj-alpha", "a_gw", role_id="pm", set_default_project=True)
+    gw_store.set_project_member("proj-beta", "a_gw", role_id="reviewer")
+
+    seen_http: list[str] = []
+    real_async_client = backend_module.httpx.AsyncClient
+
+    def _reject_any_http(**kwargs):
+        def _handler(req: httpx.Request) -> httpx.Response:
+            seen_http.append(f"{req.method} {req.url}")
+            return httpx.Response(500, json={"error": "unexpected HTTP request"})
+
+        kwargs["transport"] = httpx.MockTransport(_handler)
+        return real_async_client(**kwargs)
+
+    monkeypatch.setattr(backend_module.httpx, "AsyncClient", _reject_any_http)
+
+    with pytest.raises(PluginCommandError, match="gateway"):
+        asyncio.run(
+            gw_backend.set_agent_job_role(
+                NexusSetAgentJobRoleArgs(
+                    agentRef="a_gw",
+                    jobRole="designer",
+                    project="proj-beta",
+                    expectedGatewayUrl="http://127.0.0.1:4100",
+                ),
+                None,  # type: ignore[arg-type]
+            )
+        )
+    assert gw_store.snapshot()["projectMembers"]["proj-beta"]["a_gw"]["roleId"] == "reviewer"
+    assert [req for req in seen_http if not req.endswith("/api/v1/health")] == []
+
+
+def test_multi_project_role_addenda_symmetric_reenables_and_over_limit_bounds(tmp_path: Path):
+    import pytest
+    from lens_nexus_plugin.agent_config import MAX_LAUNCH_MCP_SERVERS, MAX_LAUNCH_SKILLS
+
+    data_home = tmp_path / "lens-sym"
+    _write_text(data_home / "team-rules.md", "Team rules.")
+    _write_text(
+        data_home / "projects" / "proj-a" / "skills" / "skill-a" / "SKILL.md",
+        "---\nname: skill-a\n---\nSkill A.",
+    )
+    _write_text(
+        data_home / "projects" / "proj-b" / "skills" / "skill-b" / "SKILL.md",
+        "---\nname: skill-b\n---\nSkill B.",
+    )
+    _write_text(
+        data_home / "projects" / "proj-b" / "skills" / "reenabled-skill" / "SKILL.md",
+        "---\nname: reenabled-skill\n---\nRe-enabled in project B.",
+    )
+    _write_text(
+        data_home / "projects" / "proj-b" / "skills" / "still-blocked" / "SKILL.md",
+        "---\nname: still-blocked\n---\nDisabled at agent scope.",
+    )
+
+    store = AgentConfigStore(_MemStorage(), data_home=data_home)
+    store.set_project_member("proj-a", "a_sym", role_id="reviewer", set_default_project=True)
+    store.set_project_member("proj-b", "a_sym", role_id="builder")
+
+    # Distinct role:<id>.instructions addenda must each live ONLY inside their matching project section.
+    store.set_scope("role:reviewer", instructions="Reviewer role addendum only.")
+    store.set_scope("role:builder", instructions="Builder role addendum only.")
+    store.set_scope("agent:a_sym", instructions="Global agent addendum.")
+
+    # Agent disables both `reenabled-skill`/`reenabled-mcp` and `still-blocked`/`still-blocked-mcp`.
+    # Project B explicitly re-enables `reenabled-skill` and `reenabled-mcp` (overrides after agent scope).
+    store.set_scope(
+        "role:reviewer",
+        skills={"skill-a": {"enabled": True}},
+        mcp_servers={"mcp-a": {"enabled": True, "spec": {"type": "stdio", "command": "npx", "args": ["a"]}}},
+    )
+    store.set_scope(
+        "role:builder",
+        skills={"skill-b": {"enabled": True}, "still-blocked": {"enabled": True}},
+        mcp_servers={
+            "mcp-b": {"enabled": True, "spec": {"type": "stdio", "command": "npx", "args": ["b"]}},
+            "still-blocked-mcp": {"enabled": True, "spec": {"type": "stdio", "command": "npx", "args": ["sb"]}},
+        },
+    )
+    store.set_scope(
+        "agent:a_sym",
+        skills={"reenabled-skill": {"enabled": False}, "still-blocked": {"enabled": False}},
+        mcp_servers={"reenabled-mcp": {"enabled": False}, "still-blocked-mcp": {"enabled": False}},
+    )
+    store.set_scope(
+        "project:proj-b/agent:a_sym",
+        skills={"reenabled-skill": {"enabled": True}},
+        mcp_servers={
+            "reenabled-mcp": {"enabled": True, "spec": {"type": "stdio", "command": "npx", "args": ["rb"]}},
+        },
+    )
+
+    def _assert_project_scoped(lc: dict[str, Any]) -> tuple[set[str], set[str]]:
+        text = lc["instructions"]["text"]
+        assert text.count("Global agent addendum.") == 1
+        assert "\n## Standing Instructions Addendum (role:reviewer)" not in text
+        assert "\n## Standing Instructions Addendum (role:builder)" not in text
+        assert "### Standing Instructions Addendum (role:reviewer)" in text
+        assert "### Standing Instructions Addendum (role:builder)" in text
+        # Split sections by top-level "## Project:" / "## Standing Instructions Addendum (agent:"
+        pos_a = text.index("## Project: proj-a")
+        pos_b = text.index("## Project: proj-b")
+        pos_global = text.index("## Standing Instructions Addendum (agent:a_sym)")
+        if pos_a < pos_b:
+            sec_a = text[pos_a:pos_b]
+            sec_b = text[pos_b:pos_global]
+        else:
+            sec_b = text[pos_b:pos_a]
+            sec_a = text[pos_a:pos_global]
+        assert "Reviewer role addendum only." in sec_a
+        assert "Builder role addendum only." not in sec_a
+        assert "Builder role addendum only." in sec_b
+        assert "Reviewer role addendum only." not in sec_b
+        skills = {s["name"] for s in lc.get("skills") or []}
+        mcps = set((lc.get("mcpServers") or {}).keys())
+        return skills, mcps
+
+    # Primary = proj-a (reviewer)
+    lc_a_first = store.resolve_launch_config(harness="agy", project="proj-a", agent_id="a_sym")
+    assert lc_a_first is not None
+    skills_a, mcps_a = _assert_project_scoped(lc_a_first)
+
+    # Reverse default to proj-b (builder): identical skills, identical MCP servers, and symmetric role scoping!
+    store.set_project_member("proj-b", "a_sym", role_id="builder", set_default_project=True)
+    lc_b_first = store.resolve_launch_config(harness="agy", project="proj-b", agent_id="a_sym")
+    assert lc_b_first is not None
+    skills_b, mcps_b = _assert_project_scoped(lc_b_first)
+
+    assert skills_a == skills_b
+    assert {"skill-a", "skill-b", "reenabled-skill"}.issubset(skills_a)
+    assert "still-blocked" not in skills_a
+    assert mcps_a == mcps_b == {"mcp-a", "mcp-b", "reenabled-mcp"}
+
+    # Over-limit secondary skills raise ValueError instead of being silently dropped.
+    overflow_skills_store = AgentConfigStore(_MemStorage(), data_home=data_home)
+    overflow_skills_store.set_project_member("proj-a", "a_lim", role_id="reviewer", set_default_project=True)
+    overflow_skills_store.set_project_member("proj-b", "a_lim", role_id="builder")
+    half = (MAX_LAUNCH_SKILLS // 2) + 2
+    overflow_skills_store.set_scope(
+        "project:proj-a",
+        skills={f"sa-{i}": {"enabled": True, "content": f"---\nname: sa-{i}\n---\nA {i}"} for i in range(half)},
+    )
+    overflow_skills_store.set_scope(
+        "project:proj-b",
+        skills={f"sb-{i}": {"enabled": True, "content": f"---\nname: sb-{i}\n---\nB {i}"} for i in range(half)},
+    )
+    with pytest.raises(ValueError, match="launchConfig.skills exceeds limit"):
+        overflow_skills_store.resolve_launch_config(harness="agy", project="proj-a", agent_id="a_lim")
+
+    # Over-limit secondary MCP servers raise ValueError instead of being silently dropped.
+    overflow_mcp_store = AgentConfigStore(_MemStorage(), data_home=data_home)
+    overflow_mcp_store.set_project_member("proj-a", "a_mlim", role_id="reviewer", set_default_project=True)
+    overflow_mcp_store.set_project_member("proj-b", "a_mlim", role_id="builder")
+    mhalf = (MAX_LAUNCH_MCP_SERVERS // 2) + 2
+    overflow_mcp_store.set_scope(
+        "project:proj-a",
+        mcp_servers={f"ma-{i}": {"enabled": True, "spec": {"type": "stdio", "command": "npx", "args": [f"a{i}"]}} for i in range(mhalf)},
+    )
+    overflow_mcp_store.set_scope(
+        "project:proj-b",
+        mcp_servers={f"mb-{i}": {"enabled": True, "spec": {"type": "stdio", "command": "npx", "args": [f"b{i}"]}} for i in range(mhalf)},
+    )
+    with pytest.raises(ValueError, match="launchConfig.mcpServers exceeds limit"):
+        overflow_mcp_store.resolve_launch_config(harness="agy", project="proj-a", agent_id="a_mlim")
+
+
+def test_multi_project_default_reviewer_guide_in_either_position_and_custom_role_file(tmp_path: Path):
+    from lens.domains.projects.review_checklist import default_reviewer_role_guide
+
+    guide = default_reviewer_role_guide()
+    data_home = tmp_path / "lens-rev"
+    _write_text(data_home / "team-rules.md", "Team rules.")
+
+    # 1. Reviewer in primary position (proj-a) without a custom role file keeps the default
+    #    reviewer checklist when project B is added.
+    store = AgentConfigStore(_MemStorage(), data_home=data_home)
+    store.set_project_member("proj-a", "a_rev", role_id="reviewer", set_default_project=True)
+    store.set_project_member("proj-b", "a_rev", role_id="pm")
+
+    lc_primary = store.resolve_launch_config(harness="agy", project="proj-a", agent_id="a_rev")
+    assert lc_primary is not None
+    text_primary = lc_primary["instructions"]["text"]
+    pos_a = text_primary.index("## Project: proj-a")
+    pos_b = text_primary.index("## Project: proj-b")
+    sec_a = text_primary[pos_a:pos_b]
+    sec_b = text_primary[pos_b:]
+    assert guide in sec_a
+    assert guide not in sec_b
+
+    # 2. Reviewer in secondary position (proj-b) without a custom role file also gets the
+    #    default reviewer checklist, isolated to proj-b.
+    store.set_project_member("proj-a", "a_rev", role_id="pm", set_default_project=True)
+    store.set_project_member("proj-b", "a_rev", role_id="reviewer")
+
+    lc_secondary = store.resolve_launch_config(harness="agy", project="proj-a", agent_id="a_rev")
+    assert lc_secondary is not None
+    text_secondary = lc_secondary["instructions"]["text"]
+    pos_a2 = text_secondary.index("## Project: proj-a")
+    pos_b2 = text_secondary.index("## Project: proj-b")
+    sec_a2 = text_secondary[pos_a2:pos_b2]
+    sec_b2 = text_secondary[pos_b2:]
+    assert guide not in sec_a2
+    assert guide in sec_b2
+
+    # 3. When a custom role-reviewer/SKILL.md file exists on disk for proj-b, keep the custom
+    #    file intact instead of substituting the default reviewer fallback.
+    _write_text(
+        data_home / "projects" / "proj-b" / "skills" / "role-reviewer" / "SKILL.md",
+        "Custom project B reviewer checklist and rules.",
+    )
+    lc_custom = store.resolve_launch_config(harness="agy", project="proj-a", agent_id="a_rev")
+    assert lc_custom is not None
+    text_custom = lc_custom["instructions"]["text"]
+    pos_a3 = text_custom.index("## Project: proj-a")
+    pos_b3 = text_custom.index("## Project: proj-b")
+    sec_b3 = text_custom[pos_b3:]
+    assert "Custom project B reviewer checklist and rules." in sec_b3
+    assert guide not in sec_b3
+    assert guide not in text_custom[pos_a3:pos_b3]
+

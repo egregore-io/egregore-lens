@@ -20,7 +20,7 @@ import os
 import re
 import threading
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -1289,6 +1289,22 @@ def role_delivery_capabilities(
     }
 
 
+def _format_default_role_body(
+    role_id: str,
+    role_label: str,
+    role_summary: str,
+) -> str:
+    """Format the fallback role brief used when no custom `role-<role>/SKILL.md` exists on disk."""
+    parts = [f"**Role:** {role_label}"]
+    if role_summary:
+        parts.append(role_summary)
+    if role_id == "reviewer":
+        from lens.domains.projects.review_checklist import default_reviewer_role_guide
+
+        parts.append(default_reviewer_role_guide())
+    return "\n\n".join(parts)
+
+
 def compile_standing_instructions(
     data_home: Path | None,
     *,
@@ -1365,14 +1381,7 @@ def compile_standing_instructions(
         role_label, role_summary = _resolve_role_metadata_from_disk(
             data_home, project_id=clean_project, role_id=clean_role
         )
-        default_role_parts = [f"**Role:** {role_label}"]
-        if role_summary:
-            default_role_parts.append(role_summary)
-        if clean_role == "reviewer":
-            from lens.domains.projects.review_checklist import default_reviewer_role_guide
-
-            default_role_parts.append(default_reviewer_role_guide())
-        default_role_body = "\n\n".join(default_role_parts)
+        default_role_body = _format_default_role_body(clean_role, role_label, role_summary)
         sections.append(f"## Role Instructions ({clean_role})\n\n{default_role_body}")
         sources.append(
             {
@@ -1424,6 +1433,195 @@ def compile_standing_instructions(
         payload["roleId"] = clean_role
     if clean_project and len(clean_project) <= 128 and not any(ord(c) < 32 or ord(c) == 127 for c in clean_project):
         payload["projectId"] = clean_project
+    return payload, sources
+
+
+def compile_multi_project_standing_instructions(
+    data_home: Path | None,
+    *,
+    memberships: Sequence[dict[str, Any]],
+    global_addenda: list[tuple[str, str]] | None = None,
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+    """Compile standing instructions for an agent belonging to 2+ projects.
+
+    Each project's rules, role brief, and per-project addenda are rendered inside
+    a clearly delimited per-project section so roles across projects never mix.
+    Global team rules and agent-level addenda appear once. Wire metadata omits
+    single-project `projectId`/`roleId` so Nexus never stamps one project's role
+    as global.
+    """
+    sections: list[str] = []
+    sources: list[dict[str, Any]] = []
+
+    home: Path | None = None
+    if data_home is not None:
+        cand = Path(data_home)
+        if not cand.is_symlink():
+            home = cand
+
+    # Tier 1: Global Team Rules (once)
+    if home is not None:
+        team_path = home / TEAM_RULES_FILENAME
+        team_read = _read_disk_markdown(team_path)
+        if team_read is not None:
+            body, file_sha = team_read
+            sections.append(f"## Team Rules\n\n{body}")
+            sources.append(
+                {
+                    "tier": "team_rules",
+                    "path": str(team_path),
+                    "bytes": len(body.encode("utf-8")),
+                    "sha256": file_sha[:12],
+                }
+            )
+
+    # Multi-project isolation index
+    summary_lines: list[str] = []
+    project_blocks: list[str] = []
+    for entry in memberships:
+        raw_pid = entry.get("projectId")
+        clean_pid = raw_pid.strip() if isinstance(raw_pid, str) and raw_pid.strip() else None
+        if not clean_pid:
+            continue
+        raw_name = entry.get("projectName")
+        display_name = raw_name.strip() if isinstance(raw_name, str) and raw_name.strip() else None
+        heading_label = (
+            f"{display_name} ({clean_pid})"
+            if display_name and display_name != clean_pid
+            else clean_pid
+        )
+        raw_role = entry.get("roleId")
+        clean_role = (
+            raw_role.strip().lower()
+            if isinstance(raw_role, str) and raw_role.strip() and _ROLE_ID_RE.fullmatch(raw_role.strip().lower())
+            else None
+        )
+        if clean_role:
+            role_label, role_summary = _resolve_role_metadata_from_disk(
+                data_home, project_id=clean_pid, role_id=clean_role
+            )
+            summary_lines.append(f"- **{heading_label}**: **{role_label}** (`{clean_role}`)")
+        else:
+            role_label, role_summary = "", ""
+            summary_lines.append(f"- **{heading_label}**: No role assigned")
+
+        proj_parts: list[str] = [f"## Project: {heading_label}"]
+        role_from_file = False
+
+        if home is not None and _SAFE_PROJECT_ID_RE.fullmatch(clean_pid):
+            skills_root = home / "projects" / clean_pid / "skills"
+            if not skills_root.is_symlink():
+                base_path = skills_root / BASE_SKILL_NAME / "SKILL.md"
+                base_read = _read_disk_markdown(base_path)
+                if base_read is not None:
+                    body, file_sha = base_read
+                    proj_parts.append(f"### Project Instructions ({clean_pid})\n\n{body}")
+                    sources.append(
+                        {
+                            "tier": "project",
+                            "projectId": clean_pid,
+                            "path": str(base_path),
+                            "bytes": len(body.encode("utf-8")),
+                            "sha256": file_sha[:12],
+                        }
+                    )
+                if clean_role:
+                    role_path = skills_root / f"role-{clean_role.replace(':', '-')}" / "SKILL.md"
+                    role_read = _read_disk_markdown(role_path)
+                    if role_read is not None:
+                        role_from_file = True
+                        body, file_sha = role_read
+                        proj_parts.append(
+                            f"### Role Instructions ({clean_pid} — {clean_role})\n\n{body}"
+                        )
+                        sources.append(
+                            {
+                                "tier": "role",
+                                "projectId": clean_pid,
+                                "roleId": clean_role,
+                                "path": str(role_path),
+                                "bytes": len(body.encode("utf-8")),
+                                "sha256": file_sha[:12],
+                            }
+                        )
+
+        if clean_role and not role_from_file:
+            default_role_body = _format_default_role_body(clean_role, role_label, role_summary)
+            proj_parts.append(
+                f"### Role Instructions ({clean_pid} — {clean_role})\n\n{default_role_body}"
+            )
+            sources.append(
+                {
+                    "tier": "role_default",
+                    "projectId": clean_pid,
+                    "roleId": clean_role,
+                    "bytes": len(default_role_body.encode("utf-8")),
+                    "sha256": hashlib.sha256(default_role_body.encode("utf-8")).hexdigest()[:12],
+                }
+            )
+        elif not clean_role:
+            proj_parts.append(f"### Role ({clean_pid})\n\nNo role assigned in this project.")
+
+        for scope_key, raw_addendum in entry.get("scopeAddenda") or []:
+            validated = _validate_instructions_text(raw_addendum, field_name=f"{scope_key}.instructions")
+            trimmed = validated.strip()
+            if trimmed:
+                kind = _scope_kind(scope_key)
+                tier = "project_agent_addendum" if kind == "project_agent" else "scope_addendum"
+                proj_parts.append(f"### Standing Instructions Addendum ({scope_key})\n\n{trimmed}")
+                sources.append(
+                    {
+                        "tier": tier,
+                        "projectId": clean_pid,
+                        "scope": scope_key,
+                        "bytes": len(trimmed.encode("utf-8")),
+                        "sha256": hashlib.sha256(trimmed.encode("utf-8")).hexdigest()[:12],
+                    }
+                )
+
+        project_blocks.append("\n\n".join(proj_parts))
+
+    if summary_lines:
+        isolation_header = (
+            "## Project Roles\n\n"
+            "You belong to multiple projects with separate roles. Keep each project's role, "
+            "rules, and instructions strictly isolated — never apply one project's role to another project:\n"
+            + "\n".join(summary_lines)
+        )
+        sections.append(isolation_header)
+        sections.extend(project_blocks)
+
+    for scope_key, raw_addendum in global_addenda or []:
+        validated = _validate_instructions_text(raw_addendum, field_name=f"{scope_key}.instructions")
+        trimmed = validated.strip()
+        if trimmed:
+            kind = _scope_kind(scope_key)
+            tier = "agent_addendum" if kind == "agent" else "scope_addendum"
+            sections.append(f"## Standing Instructions Addendum ({scope_key})\n\n{trimmed}")
+            sources.append(
+                {
+                    "tier": tier,
+                    "scope": scope_key,
+                    "bytes": len(trimmed.encode("utf-8")),
+                    "sha256": hashlib.sha256(trimmed.encode("utf-8")).hexdigest()[:12],
+                }
+            )
+
+    if not sections:
+        return None, []
+
+    compiled = "\n\n".join(sections).strip()
+    compiled_bytes = compiled.encode("utf-8")
+    if len(compiled_bytes) > MAX_LAUNCH_INSTRUCTIONS_BYTES:
+        raise ValueError(
+            f"launchConfig.instructions exceeds {MAX_LAUNCH_INSTRUCTIONS_BYTES} byte limit ({len(compiled_bytes)} bytes)"
+        )
+    digest = hashlib.sha256(compiled_bytes).hexdigest()
+    payload: dict[str, Any] = {
+        "text": compiled,
+        "sha256": digest,
+        "versionTag": f"lens:{digest[:12]}",
+    }
     return payload, sources
 
 
@@ -2688,6 +2886,8 @@ class AgentConfigStore:
         known_hub_providers: Iterable[str] | None = None,
         member_account: dict[str, Any] | None = None,
         agent_layer: dict[str, Any] | None = None,
+        include_all_project_memberships: bool = False,
+        project_names: Mapping[str, str] | None = None,
     ) -> dict[str, Any]:
         """Resolve both the wire `launchConfig` revision 1 payload and rich per-item cascade provenance.
 
@@ -3075,12 +3275,129 @@ class AgentConfigStore:
             if isinstance(raw_inst, str) and raw_inst.strip():
                 scope_addenda.append((scope_key, raw_inst))
 
-        resolved_instructions, inst_sources = compile_standing_instructions(
-            effective_data_home,
-            project_id=eff_project,
-            role_id=eff_role,
-            scope_addenda=scope_addenda,
-        )
+        # Multi-project runtime compilation: when delivering launchConfig to a live agent
+        # belonging to 2+ projects, include every project's isolated role, instructions,
+        # member addenda, and enabled skills without mixing roles across projects.
+        all_memberships: list[tuple[str, str | None]] = []
+        if include_all_project_memberships and agent_id:
+            seen_pids: set[str] = set()
+            if eff_project:
+                all_memberships.append((eff_project, eff_role))
+                seen_pids.add(eff_project)
+            for pid in sorted(doc.get("projectMembers") or {}):
+                members_map = (doc.get("projectMembers") or {}).get(pid)
+                if not isinstance(members_map, dict) or agent_id not in members_map:
+                    continue
+                if pid in seen_pids:
+                    continue
+                raw_sec_role = members_map[agent_id].get("roleId")
+                sec_role = (
+                    raw_sec_role.strip().lower()
+                    if isinstance(raw_sec_role, str)
+                    and raw_sec_role.strip()
+                    and _ROLE_ID_RE.fullmatch(raw_sec_role.strip().lower())
+                    else None
+                )
+                all_memberships.append((pid, sec_role))
+                seen_pids.add(pid)
+
+        if len(all_memberships) >= 2:
+            project_scoped_kinds = ("role", "project", "project_role", "project_agent")
+            primary_proj_addenda: list[tuple[str, str]] = []
+            global_addenda: list[tuple[str, str]] = []
+            for skey, sbody in scope_addenda:
+                if _scope_kind(skey) in project_scoped_kinds:
+                    primary_proj_addenda.append((skey, sbody))
+                else:
+                    global_addenda.append((skey, sbody))
+
+            membership_payloads: list[dict[str, Any]] = []
+            for idx, (mpid, mrole) in enumerate(all_memberships):
+                pname = project_names.get(mpid) if project_names else None
+                if idx == 0 and mpid == eff_project:
+                    membership_payloads.append(
+                        {
+                            "projectId": mpid,
+                            "projectName": pname,
+                            "roleId": mrole,
+                            "scopeAddenda": primary_proj_addenda,
+                        }
+                    )
+                    continue
+                sec_view = self.resolve_effective_view(
+                    harness=harness,
+                    project=mpid,
+                    role=mrole,
+                    group_ids=group_ids,
+                    agent_id=agent_id,
+                    data_home=effective_data_home,
+                    discovered_skills=discovered_skills,
+                    known_hub_providers=known_hub_providers,
+                    agent_layer=agent_layer,
+                    include_all_project_memberships=False,
+                )
+                sec_chain = self._cascade_scopes(
+                    doc, project=mpid, role=mrole, group_ids=group_ids, agent_id=agent_id
+                )
+                sec_durable, _ = _load_durable_role_bundles(
+                    effective_data_home, project_id=mpid, role_id=mrole
+                )
+                if mpid and mrole:
+                    sec_pr = f"project:{mpid}/role:{mrole}"
+                    if sec_pr in sec_durable and sec_pr not in sec_chain:
+                        rkey = f"role:{mrole}"
+                        if rkey in sec_chain:
+                            sec_chain.insert(sec_chain.index(rkey) + 1, sec_pr)
+                sec_addenda: list[tuple[str, str]] = []
+                for skey in sec_chain:
+                    if _scope_kind(skey) not in project_scoped_kinds:
+                        continue
+                    slayer = (
+                        doc["scopes"].get(skey)
+                        or sec_durable.get(skey)
+                        or {}
+                    )
+                    sraw = slayer.get("instructions")
+                    if isinstance(sraw, str) and sraw.strip():
+                        sec_addenda.append((skey, sraw))
+                membership_payloads.append(
+                    {
+                        "projectId": mpid,
+                        "projectName": pname,
+                        "roleId": mrole,
+                        "scopeAddenda": sec_addenda,
+                    }
+                )
+                # `sec_view` already resolved the full per-project cascade (including
+                # `agent:<id>` disables and any `project:<pid>` / `project:<pid>/agent:<id>`
+                # re-enables), so merging unconditionally is symmetric regardless of which
+                # project is default and lets the fail-closed bounds checks below surface
+                # over-limit merges instead of silently dropping entries.
+                sec_lc = sec_view.get("launchConfig") or {}
+                for sk_item in sec_lc.get("skills") or []:
+                    sname = sk_item.get("name")
+                    if isinstance(sname, str) and sname not in existing_skill_names:
+                        resolved_skills.append(copy.deepcopy(sk_item))
+                        existing_skill_names.add(sname)
+                for missing_s in (sec_view.get("roleDelivery") or {}).get("missingRoleSkills") or []:
+                    if isinstance(missing_s, str) and missing_s not in unresolved_role_skills:
+                        unresolved_role_skills.append(missing_s)
+                for mname, mspec in (sec_lc.get("mcpServers") or {}).items():
+                    if isinstance(mname, str) and mname not in resolved_mcp:
+                        resolved_mcp[mname] = copy.deepcopy(mspec)
+
+            resolved_instructions, inst_sources = compile_multi_project_standing_instructions(
+                effective_data_home,
+                memberships=membership_payloads,
+                global_addenda=global_addenda,
+            )
+        else:
+            resolved_instructions, inst_sources = compile_standing_instructions(
+                effective_data_home,
+                project_id=eff_project,
+                role_id=eff_role,
+                scope_addenda=scope_addenda,
+            )
 
         # Fail-closed final merged bounds check (matching Phase 1 Rust/Zod).
         if settings_val:
@@ -3406,6 +3723,8 @@ class AgentConfigStore:
         agent_id: str | None = None,
         data_home: Path | None = None,
         agent_layer: dict[str, Any] | None = None,
+        include_all_project_memberships: bool = True,
+        project_names: Mapping[str, str] | None = None,
     ) -> dict[str, Any] | None:
         """Resolve one bounded wire `launchConfig` revision 1 dict, or `None` when empty."""
         return self.resolve_effective_view(
@@ -3416,6 +3735,8 @@ class AgentConfigStore:
             agent_id=agent_id,
             data_home=data_home,
             agent_layer=agent_layer,
+            include_all_project_memberships=include_all_project_memberships,
+            project_names=project_names,
         )["launchConfig"]
 
     def compute_agent_tool_requirements(

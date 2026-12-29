@@ -13,10 +13,12 @@ import {
 import { TicketChip } from "@/ui/extensions/host";
 import {
   useProjectChanges,
+  type ChangeMergeBatch,
   type ChangesStore,
   type ChangeSummary,
   type ChangeTicket,
   type GateDef,
+  type MergeQueueResponse,
 } from "./changesStore";
 import {
   formatChangeTime,
@@ -26,10 +28,15 @@ import {
   ProofSummary,
   ticketTone,
 } from "./changesParts";
+import {
+  ChangesMergeView,
+  formatMergeResultFeedback,
+  TargetBranchPicker,
+} from "./ChangesMergeView";
 import { ChangeDetailView } from "./ChangeDetailView";
 import { BranchesTile, StageRings } from "./StageRings";
 
-type ScopeView = "gates" | "all";
+type ScopeView = "gates" | "merge" | "all";
 
 function rowSubtitle(change: ChangeSummary): { text: string; stopped: boolean } {
   if (change.notNeeded) {
@@ -99,6 +106,9 @@ function historySubtitle(change: ChangeSummary): string {
     );
   } else if (!change.explained) {
     parts.push("not explained yet");
+  }
+  if (change.mergeApproval?.label) {
+    parts.push(change.mergeApproval.label);
   }
   return parts.join(", ");
 }
@@ -182,6 +192,22 @@ export function ChangesTab({
   const [showOlder, setShowOlder] = useState(false);
   const [hoveredKey, setHoveredKey] = useState<string | null>(null);
   const [selected, setSelected] = useState<ChangeSummary | null>(null);
+  const [targetBranch, setTargetBranch] = useState<string | null>(null);
+  const [mergeQueue, setMergeQueue] = useState<MergeQueueResponse | null>(null);
+  const [mergeLoading, setMergeLoading] = useState(false);
+  const [mergeError, setMergeError] = useState<string | null>(null);
+  const [mergeBusy, setMergeBusy] = useState(false);
+  const [mergeFeedback, setMergeFeedback] = useState<{
+    tone: "info" | "warn";
+    text: string;
+    conflictingChangeKey?: string | null;
+    conflictingFiles?: readonly string[];
+  } | null>(null);
+  // Keyed by `${repoId}|${targetBranch}|${targetOid}|${changeKey}|${headOid}` so
+  // refreshing a change from H1->H2 or moving targetOid automatically clears stale ticks.
+  const [checkedPins, setCheckedPins] = useState<ReadonlySet<string>>(new Set());
+  const [leftOutByBranch, setLeftOutByBranch] = useState<Record<string, ReadonlySet<string>>>({});
+  const mergeReqRef = useRef(0);
   const rootRef = useRef<HTMLDivElement>(null);
   const focusReturnRef = useRef(false);
   const [narrowRail, setNarrowRail] = useState(false);
@@ -222,7 +248,201 @@ export function ChangesTab({
     setShowInProgress(false);
     setShowOlder(false);
     setSelected(null);
+    setTargetBranch(null);
+    setMergeQueue(null);
+    setMergeError(null);
+    setMergeFeedback(null);
+    setCheckedPins(new Set());
+    setLeftOutByBranch({});
   }, [projectId]);
+
+  const loadMergeQueue = (branchOverride?: string | null) => {
+    if (typeof store.readMergeQueue !== "function" || snapshot.repos.length === 0) return;
+    const reqId = ++mergeReqRef.current;
+    const requestedBranch = branchOverride !== undefined ? branchOverride : targetBranch;
+    setMergeLoading(true);
+    setMergeError(null);
+    void store
+      .readMergeQueue(projectId, {
+        repoId: snapshot.repos[0]?.id ?? null,
+        targetBranch: requestedBranch,
+      })
+      .then((res) => {
+        if (mergeReqRef.current !== reqId) return;
+        if (res && Array.isArray(res.ready)) {
+          setMergeQueue(res);
+          setMergeError(null);
+          if (res.targetBranch && requestedBranch === null) {
+            setTargetBranch(res.targetBranch);
+          }
+        }
+      })
+      .catch((err) => {
+        if (mergeReqRef.current !== reqId) return;
+        setMergeError(
+          err instanceof Error && err.message
+            ? err.message
+            : "Could not read merge queue for this branch.",
+        );
+      })
+      .finally(() => {
+        if (mergeReqRef.current === reqId) setMergeLoading(false);
+      });
+  };
+
+  useEffect(() => {
+    if (snapshot.repos.length === 0 || typeof store.readMergeQueue !== "function") return;
+    loadMergeQueue(targetBranch);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectId, snapshot.repos.length, snapshot.repos[0]?.id, targetBranch]);
+
+  useEffect(() => {
+    if (typeof store.subscribeProjectEvents !== "function" || typeof store.readMergeQueue !== "function") {
+      return;
+    }
+    return store.subscribeProjectEvents(projectId, () => {
+      if (snapshot.repos.length > 0) loadMergeQueue(targetBranch);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [store, projectId, snapshot.repos.length, targetBranch]);
+
+  const activeTargetBranch = targetBranch || mergeQueue?.targetBranch || "";
+  const mergeQueueStale =
+    mergeLoading ||
+    Boolean(mergeError) ||
+    !mergeQueue ||
+    (Boolean(targetBranch) && mergeQueue.targetBranch !== targetBranch);
+
+  const checkPinFor = (item: ChangeSummary): string | null => {
+    if (!mergeQueue || !mergeQueue.repoId || !mergeQueue.targetBranch || !mergeQueue.targetOid) {
+      return null;
+    }
+    const headOid = (item.branchTipOid || item.oid || "").trim().toLowerCase();
+    if (!headOid) return null;
+    return `${mergeQueue.repoId}|${mergeQueue.targetBranch}|${mergeQueue.targetOid.toLowerCase()}|${item.changeKey}|${headOid}`;
+  };
+
+  const checkedForBranch = useMemo(() => {
+    const out = new Set<string>();
+    if (!mergeQueue || mergeQueueStale || !Array.isArray(mergeQueue.ready)) return out;
+    for (const item of mergeQueue.ready) {
+      const pin = checkPinFor(item);
+      if (pin && checkedPins.has(pin)) out.add(item.changeKey);
+    }
+    return out;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mergeQueue, mergeQueueStale, checkedPins]);
+
+  const leftOutForBranch = leftOutByBranch[activeTargetBranch] ?? new Set<string>();
+
+  const toggleCheckedForBranch = (changeKey: string) => {
+    if (!mergeQueue || mergeQueueStale || !Array.isArray(mergeQueue.ready)) return;
+    const item = mergeQueue.ready.find((entry) => entry.changeKey === changeKey);
+    if (!item) return;
+    const pin = checkPinFor(item);
+    if (!pin) return;
+    setCheckedPins((prev) => {
+      const next = new Set(prev);
+      if (next.has(pin)) next.delete(pin);
+      else next.add(pin);
+      return next;
+    });
+  };
+
+  const toggleLeftOutForBranch = (changeKey: string) => {
+    if (!activeTargetBranch || mergeQueueStale) return;
+    setLeftOutByBranch((prev) => {
+      const nextSet = new Set(prev[activeTargetBranch] ?? []);
+      if (nextSet.has(changeKey)) nextSet.delete(changeKey);
+      else nextSet.add(changeKey);
+      return { ...prev, [activeTargetBranch]: nextSet };
+    });
+  };
+
+  const handleSelectTargetBranch = (branchName: string) => {
+    setMergeFeedback(null);
+    setMergeError(null);
+    setTargetBranch(branchName);
+  };
+
+  const runMerge = async (
+    items: readonly ChangeSummary[],
+    mode: "walkthrough" | "approve_all",
+  ) => {
+    if (
+      !mergeQueue ||
+      mergeQueueStale ||
+      !mergeQueue.targetBranch ||
+      !mergeQueue.targetOid ||
+      items.length === 0 ||
+      typeof store.executeMerge !== "function"
+    ) {
+      return;
+    }
+    setMergeBusy(true);
+    setMergeFeedback(null);
+    try {
+      const expectedHeadOids: Record<string, string> = {};
+      const changeKeys: string[] = [];
+      for (const item of items) {
+        const tip = (item.branchTipOid || item.oid || "").trim();
+        if (!tip) continue;
+        changeKeys.push(item.changeKey);
+        expectedHeadOids[item.changeKey] = tip;
+      }
+      if (changeKeys.length === 0) return;
+      const res = await store.executeMerge(projectId, {
+        repoId: mergeQueue.repoId || null,
+        targetBranch: mergeQueue.targetBranch,
+        expectedTargetOid: mergeQueue.targetOid,
+        changeKeys,
+        expectedHeadOids,
+        checkedKeys:
+          mode === "walkthrough"
+            ? items.filter((item) => checkedForBranch.has(item.changeKey)).map((item) => item.changeKey)
+            : [],
+        mode,
+      });
+      if (res.queue) setMergeQueue(res.queue);
+      setMergeFeedback(formatMergeResultFeedback(res));
+      if (res.status === "merged") {
+        setCheckedPins((prev) => {
+          const prefix = `${mergeQueue.repoId}|${mergeQueue.targetBranch}|`;
+          const next = new Set<string>();
+          for (const pin of prev) {
+            if (!pin.startsWith(prefix)) next.add(pin);
+          }
+          return next;
+        });
+        setLeftOutByBranch((prev) => ({ ...prev, [mergeQueue.targetBranch]: new Set() }));
+      }
+    } catch (err) {
+      setMergeFeedback({
+        tone: "warn",
+        text: err instanceof Error ? err.message : "Could not merge into branch.",
+      });
+    } finally {
+      setMergeBusy(false);
+    }
+  };
+
+  const handleUndoBatch = async (batch: ChangeMergeBatch) => {
+    if (mergeQueueStale || typeof store.undoMerge !== "function") return;
+    setMergeBusy(true);
+    setMergeFeedback(null);
+    try {
+      const res = await store.undoMerge(projectId, batch.batchId);
+      if (res.queue) setMergeQueue(res.queue);
+      setMergeFeedback(formatMergeResultFeedback(res));
+    } catch (err) {
+      setMergeFeedback({
+        tone: "warn",
+        text: err instanceof Error ? err.message : "Could not undo merge.",
+      });
+    } finally {
+      setMergeBusy(false);
+    }
+  };
 
   useEffect(() => {
     const node = rootRef.current;
@@ -396,7 +616,7 @@ export function ChangesTab({
           repoId={selected.repoId}
           oid={selected.kind === "branch" && selected.branch ? null : selected.oid}
           branch={selected.kind === "branch" && selected.branch ? selected.branch : null}
-          backLabel={scope === "all" ? "History" : "Changes"}
+          backLabel={scope === "all" ? "History" : scope === "merge" ? "Merge" : "Changes"}
           onBack={() => navigateSelected(null)}
         />
         <PageMotion key="pages" page="change" depth={2} />
@@ -450,6 +670,34 @@ export function ChangesTab({
       ))}
     </div>
   ) : null;
+
+  if (scope === "merge") {
+    return (
+      <div className="changes-tab changes-merge-wrap" ref={rootRef} tabIndex={-1} onKeyDown={handleTabKeyDown}>
+        <PageMotion key="pages" page="merge" depth={1} />
+        <ChangesMergeView
+          queue={mergeQueue}
+          requestedBranch={activeTargetBranch}
+          loading={mergeLoading}
+          loadError={mergeError}
+          stale={mergeQueueStale}
+          busy={mergeBusy}
+          makerSeeds={makerSeeds}
+          feedback={mergeFeedback}
+          checkedKeys={checkedForBranch}
+          leftOutKeys={leftOutForBranch}
+          onToggleChecked={toggleCheckedForBranch}
+          onToggleLeftOut={toggleLeftOutForBranch}
+          onSelectTargetBranch={handleSelectTargetBranch}
+          onRefresh={() => loadMergeQueue(targetBranch)}
+          onBack={() => navigateScope("gates")}
+          onOpenChange={openChange}
+          onMergeSelected={(included) => void runMerge(included, "walkthrough")}
+          onUndoBatch={(batch) => void handleUndoBatch(batch)}
+        />
+      </div>
+    );
+  }
 
   if (scope === "all") {
     const activeTicket = ticketFilter
@@ -679,29 +927,94 @@ export function ChangesTab({
   const inProgressCount = makerFilter ? visibleInProgress.length : snapshot.totalInProgress ?? visibleInProgress.length;
   const branchesWord = (count: number) => `${count} ${count === 1 ? "branch" : "branches"}`;
 
+  const readyToMerge = mergeQueueStale ? [] : (mergeQueue?.ready ?? []);
+  const mergeTargetBranches = mergeQueue?.targetBranches ?? snapshot.repos[0]?.targetBranches ?? [];
+  const latestMergeBatch = mergeQueueStale ? null : (mergeQueue?.recentBatches?.[0] ?? null);
+
   return (
     <div className="changes-tab" ref={rootRef} tabIndex={-1} onKeyDown={handleTabKeyDown}>
       <PageMotion key="pages" page="gates" depth={0} />
       <div className="changes-stages">
         <div className="changes-head">
           <h1>
-            {onTheirWay.length > 0
-              ? `${onTheirWay.length} ${onTheirWay.length === 1 ? "change" : "changes"} on the way`
-              : "No changes on the way"}
+            {readyToMerge.length > 0
+              ? `${readyToMerge.length} ${readyToMerge.length === 1 ? "change" : "changes"} ready to merge`
+              : onTheirWay.length > 0
+                ? `${onTheirWay.length} ${onTheirWay.length === 1 ? "change" : "changes"} on the way`
+                : "No changes on the way"}
           </h1>
+          {activeTargetBranch && mergeTargetBranches.length > 0 ? (
+            <TargetBranchPicker
+              targetBranch={activeTargetBranch}
+              branches={mergeTargetBranches}
+              disabled={mergeBusy}
+              onSelect={handleSelectTargetBranch}
+            />
+          ) : null}
+          {readyToMerge.length > 0 ? (
+            <>
+              <button
+                type="button"
+                className="changes-btn"
+                disabled={mergeBusy || mergeQueueStale}
+                onClick={() => void runMerge(readyToMerge, "approve_all")}
+              >
+                {mergeBusy ? "Merging…" : "Approve all"}
+              </button>
+              <button
+                type="button"
+                className="changes-btn changes-btn-main"
+                disabled={mergeQueueStale}
+                onClick={() => navigateScope("merge")}
+              >
+                <span>Go through them</span>
+                <ArrowRight className="changes-ico" aria-hidden="true" />
+              </button>
+            </>
+          ) : latestMergeBatch ? (
+            <button
+              type="button"
+              className="changes-btn"
+              disabled={mergeQueueStale}
+              onClick={() => navigateScope("merge")}
+            >
+              <span>Merge view</span>
+            </button>
+          ) : null}
           {!snapshot.live ? (
             <button type="button" className="changes-btn" disabled={snapshot.refreshing} onClick={refresh}>
               <RefreshCw className="changes-ico" aria-hidden="true" />
               <span>{snapshot.refreshing ? "Refreshing…" : "Refresh"}</span>
             </button>
           ) : null}
-          {waitingOnYou.length > 0 ? (
+          {readyToMerge.length === 0 && waitingOnYou.length > 0 ? (
             <button type="button" className="changes-btn changes-btn-main" onClick={() => openChange(waitingOnYou[0]!)}>
               <span>Start</span>
               <ArrowRight className="changes-ico" aria-hidden="true" />
             </button>
           ) : null}
         </div>
+        {mergeError ? (
+          <div className="changes-mg-notice changes-mg-warn" role="alert">
+            <p>{mergeError}</p>
+            <button type="button" className="changes-btn" onClick={() => loadMergeQueue(targetBranch)}>
+              Try again
+            </button>
+          </div>
+        ) : null}
+        {mergeFeedback ? (
+          <div
+            className={mergeFeedback.tone === "warn" ? "changes-mg-notice changes-mg-warn" : "changes-mg-notice"}
+            role={mergeFeedback.tone === "warn" ? "alert" : "status"}
+          >
+            <p>{mergeFeedback.text}</p>
+            {mergeFeedback.conflictingChangeKey ? (
+              <button type="button" className="changes-btn" onClick={() => navigateScope("merge")}>
+                Open merge walkthrough
+              </button>
+            ) : null}
+          </div>
+        ) : null}
         {makerChips}
 
         {openStage ? (

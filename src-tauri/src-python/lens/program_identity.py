@@ -6,26 +6,92 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import json
 import os
+import sys
 from pathlib import Path
 from threading import BoundedSemaphore, Lock
 import time
 from urllib.parse import urlsplit
 
 
-# The editable framework is a regular package. Add just the private
-# snapshot's child-package directory, never a general sys.path entry.
+# Expose only the snapshot's children, never its parent on sys.path.
 _sdk = Path(__file__).resolve().parents[3] / ".lens-sdk" / "egregore"
-if _sdk.is_dir():
-    import egregore
+if (_sdk / "nexus").is_dir() and "egregore.nexus" not in sys.modules:
+    try:
+        import egregore
+    except ModuleNotFoundError as error:
+        if error.name != "egregore":
+            raise
+        from importlib.machinery import ModuleSpec
+        from importlib.util import module_from_spec
 
-    if str(_sdk) not in egregore.__path__:
-        egregore.__path__.insert(0, str(_sdk))
+        spec = ModuleSpec("egregore", loader=None, is_package=True)
+        spec.submodule_search_locations = [str(_sdk)]
+        sys.modules["egregore"] = module_from_spec(spec)
+    else:
+        # A namespace package has an iterable path without list.insert().
+        if str(_sdk) not in egregore.__path__:
+            egregore.__path__ = [str(_sdk), *egregore.__path__]
 
 
 class ProgramIdentityError(RuntimeError):
     def __init__(self, reason: str = "unavailable"):
         self.reason = reason
         super().__init__(reason)
+
+
+@dataclass(frozen=True)
+class LocalPolicyProbe:
+    enforced: bool
+    daemon_boot_id: str
+    reason: str
+
+    @classmethod
+    def from_status(cls, result: dict, boot: str) -> LocalPolicyProbe:
+        if result.get("daemonBootId", boot) != boot:
+            return cls(True, boot, "wrong_boot")
+        enforced = result.get("enforceOperatorLoginProof")
+        if not isinstance(enforced, bool):
+            return cls(True, boot, "unknown")
+        return cls(enforced, boot, "enforced" if enforced else "pass_through")
+
+
+LEGACY_LOCAL_OPERATOR_CALLER: dict[str, str] = {
+    "name": "lens",
+    "project": "default",
+    "sessionId": "local-operator",
+    "kind": "human",
+    "locality": "local",
+    "tier": "admin",
+}
+
+
+def local_operator_caller(
+    policy: LocalPolicyProbe, boot: str, current_boot: str | None, reason: str,
+    *, purpose: str,
+) -> dict[str, str] | None:
+    """Decide local compatibility for both sends and the consumer bus.
+
+    Only the pre-existing send path supports daemons predating the policy RPC.
+    The bus always requires an explicit false from this daemon.
+    """
+    if not boot or boot != current_boot or boot != policy.daemon_boot_id or policy.enforced:
+        return None
+    if purpose == "bus":
+        if policy.reason != "pass_through" or reason not in ("sdk_missing", "register_unauthorized"):
+            return None
+    elif purpose == "programs":
+        if policy.reason != "pass_through" or reason not in (
+            "list_refused", "sdk_missing", "register_click",
+        ):
+            return None
+    elif purpose in ("gateway", "daemon"):
+        if reason not in ("sdk_missing", "unsupported") and not (
+            purpose == "gateway" and policy.reason in ("undelegated", "gateway_refused_403")
+        ):
+            return None
+    else:
+        return None
+    return dict(LEGACY_LOCAL_OPERATOR_CALLER)
 
 
 @dataclass(frozen=True)
@@ -67,6 +133,46 @@ def _integrity_notice(name):
             link="lens://settings",
             dedupe_key=f"program_integrity_changed:{name}",
             metadata={"kind": "program_integrity_changed", "program": name},
+        )
+    )
+
+
+_IDENTITY_CARD = "nexus_refuses_lens"
+
+
+def tell_identity(reason: str | None) -> None:
+    """One card for the person while Nexus does not take Lens for Lens, and gone when it does again."""
+    from lens.domains.projects.needs_you import needs_you_request_sync, needs_you_resolve_sync
+    from lens.schemas import NeedsYouRequestArgs, NeedsYouResolveArgs
+
+    if reason is None:
+        needs_you_resolve_sync(
+            NeedsYouResolveArgs(
+                dedupe_key=_IDENTITY_CARD,
+                resolved_by="lens",
+                resolution_reason="Nexus accepts Lens again",
+                verify=False,
+                notify_agent=False,
+            )
+        )
+        return
+    cause = {
+        "sdk_missing": "A part that belongs to Lens is missing in this installation. Install Lens again.",
+        "unsupported": "This Nexus is too old for this Lens. Update Nexus.",
+    }.get(reason, "Nexus does not recognize this Lens. Restart Nexus, then Lens.")
+    needs_you_request_sync(
+        NeedsYouRequestArgs(
+            type="action",
+            agent_id="lens",
+            agent_name="Lens",
+            reason="Lens cannot connect to Nexus",
+            detail=(
+                f"{cause} Until then, agents are not told about tickets, "
+                "and changes from your other computers do not arrive. Lens itself keeps working."
+            ),
+            link="lens://settings",
+            dedupe_key=_IDENTITY_CARD,
+            metadata={"kind": _IDENTITY_CARD},
         )
     )
 
@@ -200,7 +306,7 @@ def _info_from_program(p) -> ProgramInfo:
         p.delegation_scope,
         p.operator_session_unlocked,
         p.operator_login_epoch,
-        bool(getattr(p, "enforce_operator_login_proof", False)),
+        getattr(p, "enforce_operator_login_proof", None) is not False,
         getattr(p, "delegation_drop_reason", None),
         getattr(p, "status", None),
     )

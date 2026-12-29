@@ -1119,6 +1119,7 @@ export class SessionOutgoingRows {
           ? canonicalEcho.order ?? {
               kind: "arrival",
               tsMs: canonicalEcho.when || local.when,
+              placeByOrder: true,
             }
           : {
               kind: "arrival",

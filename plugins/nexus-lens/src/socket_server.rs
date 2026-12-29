@@ -11,6 +11,7 @@ use crate::database::Store;
 use crate::lifecycle::{BridgeLock, write_private_file};
 use crate::live_stream::{CoreLiveStatus, LiveBridge};
 use crate::nexus_ipc::{ConnectionIdentity, NexusAuthority};
+use crate::plugin_registry;
 use crate::sql_passthrough::SqlRouter;
 use crate::{Error, Result};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -18,9 +19,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{Read, Write};
-use std::path::Path;
-#[cfg(unix)]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -461,6 +460,7 @@ impl EventHub {
 
 /// Shared state served by the bridge socket and worker stdio alike.
 pub struct BridgeService {
+    pub home: Option<PathBuf>,
     pub store: Arc<Mutex<Store>>,
     pub authority: Arc<dyn NexusAuthority>,
     pub hub: Arc<EventHub>,
@@ -471,6 +471,20 @@ pub struct BridgeService {
     pub max_piece_bytes: usize,
 }
 
+fn log_startup_registry_drift(store: &Arc<Mutex<Store>>, home: &Path) {
+    let db = store.lock().unwrap_or_else(|e| e.into_inner());
+    match plugin_registry::verify(db.conn(), home) {
+        Ok(report) => {
+            if report["ok"] != true {
+                eprintln!("lens-bridge: plugin table registry drift detected: {report}");
+            }
+        }
+        Err(err) => {
+            eprintln!("lens-bridge: plugin table registry verification failed: {err}");
+        }
+    }
+}
+
 impl BridgeService {
     pub fn new(
         store: Arc<Mutex<Store>>,
@@ -478,6 +492,7 @@ impl BridgeService {
         hub: Arc<EventHub>,
     ) -> Arc<Self> {
         Arc::new(Self {
+            home: None,
             store,
             authority,
             hub,
@@ -496,6 +511,7 @@ impl BridgeService {
         live: Arc<LiveBridge>,
     ) -> Arc<Self> {
         Arc::new(Self {
+            home: None,
             store,
             authority,
             hub,
@@ -514,8 +530,10 @@ impl BridgeService {
         hub: Arc<EventHub>,
         live: Arc<LiveBridge>,
     ) -> Arc<Self> {
-        let sql = SqlRouter::new(home, Arc::clone(&hub));
+        log_startup_registry_drift(&store, home);
+        let sql = SqlRouter::with_registry(home, Arc::clone(&hub), Arc::clone(&store));
         Arc::new(Self {
+            home: Some(home.to_path_buf()),
             store,
             authority,
             hub,
@@ -533,8 +551,10 @@ impl BridgeService {
         authority: Arc<dyn NexusAuthority>,
         hub: Arc<EventHub>,
     ) -> Arc<Self> {
-        let sql = SqlRouter::new(home, Arc::clone(&hub));
+        log_startup_registry_drift(&store, home);
+        let sql = SqlRouter::with_registry(home, Arc::clone(&hub), Arc::clone(&store));
         Arc::new(Self {
+            home: Some(home.to_path_buf()),
             store,
             authority,
             hub,
@@ -553,6 +573,7 @@ impl BridgeService {
         max_piece_bytes: usize,
     ) -> Arc<Self> {
         Arc::new(Self {
+            home: None,
             store,
             authority,
             hub,
@@ -610,6 +631,9 @@ impl BridgeService {
         };
         if self.sql.is_some() {
             caps.push("sql_passthrough");
+        }
+        if self.home.is_some() {
+            caps.push("plugin_registry");
         }
         caps
     }
@@ -783,6 +807,44 @@ impl BridgeService {
                 "params": params,
             });
             return match self.authority.forward_call(identity, call) {
+                Ok(result) => (json!({"id": id, "result": result}), false),
+                Err(err) => (error_frame(id, err), false),
+            };
+        }
+
+        if let Some(reg_method) = method.strip_prefix("registry.") {
+            let Some(ref home) = self.home else {
+                return (
+                    error_frame(
+                        id,
+                        Error::Refused(
+                            "disabled",
+                            "plugin table registry is not initialized".into(),
+                        ),
+                    ),
+                    false,
+                );
+            };
+            if reg_method == "remove"
+                && params["confirmed"].as_bool() == Some(true)
+                && let (Some(router), Some(plugin), Some(store_name)) = (
+                    self.sql.as_ref(),
+                    params["plugin"].as_str(),
+                    params["store"].as_str(),
+                )
+            {
+                router.close_store(plugin, store_name);
+            }
+            let db = self.store.lock().unwrap_or_else(|e| e.into_inner());
+            let res = match reg_method {
+                "sync" => plugin_registry::sync_manifest(db.conn(), home, params),
+                "list" => plugin_registry::list_tables(db.conn(), params),
+                "verify" => plugin_registry::verify(db.conn(), home),
+                "set_enabled" => plugin_registry::set_enabled(db.conn(), params),
+                "remove" => plugin_registry::remove(db.conn(), home, params),
+                _ => Err(Error::invalid(format!("unknown registry method '{reg_method}'"))),
+            };
+            return match res {
                 Ok(result) => (json!({"id": id, "result": result}), false),
                 Err(err) => (error_frame(id, err), false),
             };

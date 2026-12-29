@@ -71,19 +71,25 @@ fn connect(sock: &std::path::Path, kind: &str) -> UnixStream {
 }
 
 #[test]
-fn adopt_write_fts5_push_event_and_release_keeps_all_new_writes() {
+fn adopt_sync_write_push_event_and_release_keeps_all_new_writes() {
     let home = tempdir().unwrap();
     let legacy_dir = home.path().join("legacy");
     std::fs::create_dir_all(&legacy_dir).unwrap();
     let legacy_db = legacy_dir.join("approval-rules.sqlite3");
 
-    // Seed a legacy plugin SQLite file (in WAL mode!) with 1 row.
+    // Seed a legacy plugin SQLite file (in WAL mode!) with 1 LensRecord row.
     {
         let db = Connection::open(&legacy_db).unwrap();
         db.execute_batch(
             "PRAGMA journal_mode=WAL;
-             CREATE TABLE rules (id TEXT PRIMARY KEY, label TEXT NOT NULL);
-             INSERT INTO rules VALUES ('r1', 'before');",
+             CREATE TABLE col_rules (
+                 id TEXT PRIMARY KEY,
+                 revision INTEGER NOT NULL,
+                 created_at REAL NOT NULL,
+                 updated_at REAL NOT NULL,
+                 data_json TEXT NOT NULL
+             );
+             INSERT INTO col_rules VALUES ('r1', 1, 1.0, 1.0, '{\"label\":\"before\"}');",
         )
         .unwrap();
     }
@@ -127,7 +133,31 @@ fn adopt_write_fts5_push_event_and_release_keeps_all_new_writes() {
     assert!(!backup.exists(), "must keep a single live copy, no second backup copy");
     assert!(!legacy_db.exists(), "live file moved under bridge");
 
-    // 2. Open handle, begin txn, insert new row + create FTS5 table, commit.
+    // 1b. Register the store via manifest sync before writing through sql.*.
+    let (synced, _) = call(
+        &mut c1,
+        101,
+        "registry.sync",
+        json!({
+            "manifest": {
+                "id": "lens.nexus",
+                "version": "1.0.0",
+                "data": {
+                    "stores": [
+                        {
+                            "slug": "approval-rules",
+                            "collections": [
+                                {"name": "rules", "base": "LensRecord"}
+                            ]
+                        }
+                    ]
+                }
+            }
+        }),
+    );
+    assert!(synced.get("error").is_none(), "{synced}");
+
+    // 2. Open handle, begin txn, insert new row; DDL/FTS5 & unlisted writes are refused.
     let (opened, _) = call(
         &mut c1,
         2,
@@ -143,7 +173,11 @@ fn adopt_write_fts5_push_event_and_release_keeps_all_new_writes() {
         &mut c1,
         4,
         "sql.exec",
-        json!({"handleId": hid, "sql": "INSERT INTO rules(id, label) VALUES (?, ?)", "params": ["r2", "after"]}),
+        json!({
+            "handleId": hid,
+            "sql": "INSERT INTO col_rules(id, revision, created_at, updated_at, data_json) VALUES (?, ?, ?, ?, ?)",
+            "params": ["r2", 1, 2.0, 2.0, "{\"label\":\"after\"}"]
+        }),
     );
     assert_eq!(ins["result"]["rowcount"], 1, "{ins}");
 
@@ -153,7 +187,7 @@ fn adopt_write_fts5_push_event_and_release_keeps_all_new_writes() {
         "sql.exec",
         json!({"handleId": hid, "sql": "CREATE VIRTUAL TABLE notes_fts USING fts5(body)"}),
     );
-    assert!(fts.get("error").is_none(), "{fts}");
+    assert_eq!(fts["error"]["kind"], "sql_refused", "{fts}");
 
     let (committed, _) = call(&mut c1, 6, "sql.commit", json!({"handleId": hid}));
     assert_eq!(committed["result"]["committed"], true);
@@ -203,7 +237,7 @@ fn adopt_write_fts5_push_event_and_release_keeps_all_new_writes() {
     // Present file moved back MUST contain BOTH 'before' and 'after' (zero writes lost!).
     let db_back = Connection::open(&legacy_db).unwrap();
     let mut stmt = db_back
-        .prepare("SELECT id, label FROM rules ORDER BY id")
+        .prepare("SELECT id, data_json FROM col_rules ORDER BY id")
         .unwrap();
     let rows: Vec<(String, String)> = stmt
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
@@ -213,8 +247,8 @@ fn adopt_write_fts5_push_event_and_release_keeps_all_new_writes() {
     assert_eq!(
         rows,
         vec![
-            ("r1".to_string(), "before".to_string()),
-            ("r2".to_string(), "after".to_string())
+            ("r1".to_string(), "{\"label\":\"before\"}".to_string()),
+            ("r2".to_string(), "{\"label\":\"after\"}".to_string())
         ]
     );
 
@@ -224,14 +258,14 @@ fn adopt_write_fts5_push_event_and_release_keeps_all_new_writes() {
 }
 
 #[test]
-fn refuses_attach_load_extension_and_file_changing_pragmas_and_rolls_back_on_disconnect() {
+fn refuses_ddl_unlisted_writes_attach_load_extension_and_rolls_back_on_disconnect() {
     let home = tempdir().unwrap();
     let store = Arc::new(Mutex::new(Store::open(home.path()).unwrap()));
     let hub = EventHub::new();
     let svc = BridgeService::new_with_sql(home.path(), store, Arc::new(TestAuthority), hub);
     let server = SocketServer::start(home.path(), svc).unwrap();
 
-    // Agent is refused on sql.open.
+    // Agent is refused on sql.open and registry.sync.
     let mut agent = connect(&server.socket_path, "agent");
     let (a_err, _) = call(
         &mut agent,
@@ -240,9 +274,39 @@ fn refuses_attach_load_extension_and_file_changing_pragmas_and_rolls_back_on_dis
         json!({"plugin": "lens.test", "store": "items"}),
     );
     assert_eq!(a_err["error"]["kind"], "forbidden");
+    let (r_err, _) = call(
+        &mut agent,
+        2,
+        "registry.sync",
+        json!({"manifest": {"id": "lens.test", "version": "1.0.0", "data": {"stores": []}}}),
+    );
+    assert_eq!(r_err["error"]["kind"], "forbidden");
     drop(agent);
 
     let mut c1 = connect(&server.socket_path, "operator");
+    let (synced, _) = call(
+        &mut c1,
+        100,
+        "registry.sync",
+        json!({
+            "manifest": {
+                "id": "lens.test",
+                "version": "1.0.0",
+                "data": {
+                    "stores": [
+                        {
+                            "slug": "items",
+                            "collections": [
+                                {"name": "items", "base": "LensRecord"}
+                            ]
+                        }
+                    ]
+                }
+            }
+        }),
+    );
+    assert!(synced.get("error").is_none(), "{synced}");
+
     let (opened, _) = call(
         &mut c1,
         1,
@@ -251,17 +315,12 @@ fn refuses_attach_load_extension_and_file_changing_pragmas_and_rolls_back_on_dis
     );
     let hid = opened["result"]["handleId"].as_u64().unwrap();
 
-    let (mk, _) = call(
-        &mut c1,
-        2,
-        "sql.exec",
-        json!({"handleId": hid, "sql": "CREATE TABLE items (id TEXT PRIMARY KEY, val TEXT)"}),
-    );
-    assert!(mk.get("error").is_none(), "{mk}");
-
-    // Refused dangerous statements: ATTACH, load_extension, file-changing PRAGMAs,
+    // Refused dangerous statements: DDL, ATTACH, load_extension, file-changing PRAGMAs,
     // and raw transaction control bypassing sql.begin/commit/rollback.
     for (idx, bad_sql) in [
+        "CREATE TABLE rogue (id TEXT PRIMARY KEY)",
+        "ALTER TABLE col_items ADD COLUMN rogue TEXT",
+        "DROP TABLE col_items",
         "ATTACH DATABASE ':memory:' AS extra",
         "SELECT load_extension('evil')",
         "PRAGMA journal_mode = DELETE",
@@ -285,19 +344,23 @@ fn refuses_attach_load_extension_and_file_changing_pragmas_and_rolls_back_on_dis
     }
 
     // Read-only introspection PRAGMAs succeed.
-    let (info, _) = call(&mut c1, 30, "sql.exec", json!({"handleId": hid, "sql": "PRAGMA table_info(items)"}));
+    let (info, _) = call(&mut c1, 30, "sql.exec", json!({"handleId": hid, "sql": "PRAGMA table_info(col_items)"}));
     assert!(info.get("error").is_none(), "{info}");
-    assert_eq!(info["result"]["rows"].as_array().unwrap().len(), 2);
+    assert_eq!(info["result"]["rows"].as_array().unwrap().len(), 5);
 
     // Begin txn, insert uncommitted row, then disconnect c1 abruptly!
     let (beg, _) = call(&mut c1, 31, "sql.begin", json!({"handleId": hid}));
     assert_eq!(beg["result"]["begun"], true);
-    let _ = call(
+    let (ins, _) = call(
         &mut c1,
         32,
         "sql.exec",
-        json!({"handleId": hid, "sql": "INSERT INTO items VALUES ('x', 'uncommitted')"}),
+        json!({
+            "handleId": hid,
+            "sql": "INSERT INTO col_items VALUES ('x', 1, 1.0, 1.0, '{}')"
+        }),
     );
+    assert_eq!(ins["result"]["rowcount"], 1, "{ins}");
     drop(c1);
     std::thread::sleep(std::time::Duration::from_millis(50));
 
@@ -312,10 +375,77 @@ fn refuses_attach_load_extension_and_file_changing_pragmas_and_rolls_back_on_dis
     let hid2 = o2["result"]["handleId"].as_u64().unwrap();
     let (b2, _) = call(&mut c2, 2, "sql.begin", json!({"handleId": hid2}));
     assert_eq!(b2["result"]["begun"], true, "{b2}");
-    let (q2, _) = call(&mut c2, 3, "sql.exec", json!({"handleId": hid2, "sql": "SELECT * FROM items"}));
+    let (q2, _) = call(&mut c2, 3, "sql.exec", json!({"handleId": hid2, "sql": "SELECT * FROM col_items"}));
     assert_eq!(q2["result"]["rows"], json!([]));
     let _ = call(&mut c2, 4, "sql.commit", json!({"handleId": hid2}));
 
     drop(c2);
+    server.shutdown();
+}
+
+#[test]
+fn registry_lifecycle_over_socket() {
+    let home = tempdir().unwrap();
+    let store = Arc::new(Mutex::new(Store::open(home.path()).unwrap()));
+    let hub = EventHub::new();
+    let svc = BridgeService::new_with_sql(home.path(), store, Arc::new(TestAuthority), hub);
+    let server = SocketServer::start(home.path(), svc).unwrap();
+    let mut c = connect(&server.socket_path, "operator");
+
+    let manifest: Value = serde_json::from_str(include_str!("../../lens.activity/lens-plugin.json")).unwrap();
+    let (synced, _) = call(&mut c, 1, "registry.sync", json!({"manifest": manifest}));
+    assert!(synced.get("error").is_none(), "{synced}");
+
+    let (listed, _) = call(&mut c, 2, "registry.list", json!({"plugin": "lens.activity"}));
+    let tables = listed["result"]["tables"].as_array().unwrap();
+    assert!(!tables.is_empty(), "{listed}");
+    let store_slug = tables[0]["store"].as_str().unwrap().to_string();
+    let table_name = tables[0]["table"].as_str().unwrap().to_string();
+
+    let (verified, _) = call(&mut c, 3, "registry.verify", json!({}));
+    assert_eq!(verified["result"]["ok"], true, "{verified}");
+
+    // Disable refuses writes while keeping data & registry row intact.
+    let (dis, _) = call(
+        &mut c,
+        4,
+        "registry.set_enabled",
+        json!({"plugin": "lens.activity", "store": store_slug, "enabled": false}),
+    );
+    assert_eq!(dis["result"]["enabled"], false, "{dis}");
+
+    let (opened, _) = call(
+        &mut c,
+        5,
+        "sql.open",
+        json!({"plugin": "lens.activity", "store": store_slug, "mode": "rw"}),
+    );
+    let hid = opened["result"]["handleId"].as_u64().unwrap();
+    let (blocked, _) = call(
+        &mut c,
+        6,
+        "sql.exec",
+        json!({"handleId": hid, "sql": format!("DELETE FROM {table_name}")}),
+    );
+    assert_eq!(blocked["error"]["kind"], "sql_refused", "{blocked}");
+
+    // Remove requires explicit confirmation.
+    let (refused_rm, _) = call(
+        &mut c,
+        7,
+        "registry.remove",
+        json!({"plugin": "lens.activity", "store": store_slug}),
+    );
+    assert_eq!(refused_rm["error"]["kind"], "confirmation_required", "{refused_rm}");
+
+    let (removed, _) = call(
+        &mut c,
+        8,
+        "registry.remove",
+        json!({"plugin": "lens.activity", "store": store_slug, "confirmed": true}),
+    );
+    assert_eq!(removed["result"]["removed"], true, "{removed}");
+
+    drop(c);
     server.shutdown();
 }

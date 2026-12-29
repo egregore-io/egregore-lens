@@ -858,6 +858,37 @@ def _line_former_refs(line_cfg: Any) -> tuple[str, ...]:
     return tuple(str(item).strip() for item in raw if isinstance(item, str) and str(item).strip())
 
 
+def _merge_target_sig(line_oid: str, former_line_oids: Iterable[str] = ()) -> str:
+    clean_line = str(line_oid or "").strip().lower()
+    clean_former = sorted({
+        str(item).strip().lower()
+        for item in former_line_oids
+        if str(item).strip() and str(item).strip().lower() != clean_line
+    })
+    if not clean_former:
+        return clean_line
+    return f"{clean_line}|{'+'.join(clean_former)}"
+
+
+def _merge_targets(line_oid: str, former_line_oids: Iterable[str] = ()) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for raw in (line_oid, *former_line_oids):
+        val = str(raw or "").strip().lower()
+        if val and val not in seen:
+            seen.add(val)
+            out.append(val)
+    return out
+
+
+def _cached_target_sig(cached: Any) -> str:
+    return str(getattr(cached, "target_sig", "") or getattr(cached, "line_oid", "") or "").strip().lower()
+
+
+def _cached_proven_oid(cached: Any) -> str:
+    return str(getattr(cached, "proven_line_oid", "") or getattr(cached, "line_oid", "") or "").strip().lower()
+
+
 class ChangesService:
     """Combines read-only git data, known attribution, builds, and stored annotations."""
 
@@ -921,22 +952,24 @@ class ChangesService:
         branch: str,
         tip_oid: str,
         line_oid: str,
+        former_line_oids: Iterable[str] = (),
         stored_checks: Mapping[tuple[str, str], Any] | None = None,
         project_id: str = "",
     ) -> tuple[dict[str, Any] | None, str]:
         """Pure stored-cache lookup (zero git calls). Returns ``(merged_wire_or_None, state)``.
 
-        ``state`` is ``"merged"``, ``"open"``, or ``"pending"``.
+        ``state`` is ``"merged"``, ``"open"``, ``"carry_forward"``, or ``"pending"``.
         """
         if not branch or not tip_oid or not line_oid:
             return None, "open"
+        target_sig = _merge_target_sig(line_oid, former_line_oids)
         cached = (
             stored_checks.get((repo_id, branch))
             if stored_checks is not None
             else (self.store.get_branch_merge_check(project_id, repo_id, branch) if project_id else None)
         )
         if cached is not None and cached.tip_oid == tip_oid:
-            if cached.line_oid == line_oid:
+            if _cached_target_sig(cached) == target_sig:
                 if cached.status in ("cherry", "noop_merge"):
                     return (
                         _merged_another_way_wire(
@@ -961,14 +994,17 @@ class ChangesService:
                 return
             added = False
             for task in to_add:
+                target_sig = _merge_target_sig(
+                    str(task["lineOid"]), task.get("formerLineOids") or ()
+                )
                 key = (
                     str(task["projectId"]),
                     str(task["repoId"]),
                     str(task["branch"]),
                     str(task["tipOid"]),
-                    str(task["lineOid"]),
+                    target_sig,
                 )
-                # Drop any stale queued entries for the same branch before enqueuing the current tip/line.
+                # Drop any stale queued entries for the same branch before enqueuing the current tip/target set.
                 stale_keys = [
                     existing
                     for existing in self._bg_queue
@@ -981,7 +1017,7 @@ class ChangesService:
                 started = int(task.get("startedAt") or 0)
                 prev = self._bg_queue.get(key)
                 if prev is None or started > prev[0]:
-                    self._bg_queue[key] = (started, task)
+                    self._bg_queue[key] = (started, {**task, "targetSig": target_sig})
                     added = True
             if added:
                 if self._bg_thread is None or not self._bg_thread.is_alive():
@@ -1007,22 +1043,55 @@ class ChangesService:
             try:
                 project_id = str(task["projectId"])
                 repo_id = str(task["repoId"])
+                label = str(task["label"])
+                real = str(task["real"])
                 branch = str(task["branch"])
                 tip_oid = str(task["tipOid"])
                 line_oid = str(task["lineOid"])
+                former_line_oids = tuple(str(o) for o in (task.get("formerLineOids") or ()) if o)
+                expected_sig = str(task.get("targetSig") or _merge_target_sig(line_oid, former_line_oids))
+
+                def _still_current() -> bool:
+                    cfg = self.store.ensure_config(project_id)
+                    line_cfg = (
+                        cfg.lines.get(repo_id, {})
+                        if isinstance(cfg.lines, dict)
+                        else {}
+                    )
+                    cur_ref = line_cfg.get("ref") if isinstance(line_cfg, dict) else None
+                    cur_oid = line_cfg.get("oid") if isinstance(line_cfg, dict) else None
+                    cur_former = _line_former_refs(line_cfg)
+                    cur_line_oid, cur_former_oids = self.reader.resolve_line_and_former_oids(
+                        repo_id,
+                        label,
+                        real,
+                        line_ref=cur_ref,
+                        line_oid=cur_oid,
+                        former_refs=cur_former,
+                    )
+                    return _merge_target_sig(cur_line_oid, cur_former_oids) == expected_sig
+
+                if not _still_current():
+                    continue
+
                 self.resolve_branch_merged_another_way(
                     project_id,
                     repo_id,
-                    str(task["label"]),
-                    str(task["real"]),
+                    label,
+                    real,
                     branch=branch,
                     tip_oid=tip_oid,
                     line_oid=line_oid,
-                    former_line_oids=task.get("formerLineOids") or (),
+                    former_line_oids=former_line_oids,
+                    should_persist=_still_current,
                 )
                 saved = self.store.get_branch_merge_check(project_id, repo_id, branch)
-                if saved is not None and saved.tip_oid == tip_oid and saved.line_oid == line_oid:
-                    self.store.publish_repo_refresh(project_id, str(task["real"]))
+                if (
+                    saved is not None
+                    and saved.tip_oid == tip_oid
+                    and _cached_target_sig(saved) == expected_sig
+                ):
+                    self.store.publish_repo_refresh(project_id, real)
             except Exception as exc:
                 logger.warning(
                     "Background merged-another-way check failed for %s: %s",
@@ -1057,20 +1126,24 @@ class ChangesService:
         line_oid: str,
         former_line_oids: Iterable[str] = (),
         stored_checks: Mapping[tuple[str, str], Any] | None = None,
+        should_persist: Any | None = None,
     ) -> dict[str, Any] | None:
-        """Return wire ``mergedAnotherWay`` dict if ``branch``'s work came into ``line_oid`` another way, else None.
+        """Return wire ``mergedAnotherWay`` dict if ``branch``'s work came into ``line_oid`` or a configured former line.
 
-        Cached in ``BranchMergeCheck`` until either ``tip_oid`` (branch) or ``line_oid`` (main) moves.
+        Cached in ``BranchMergeCheck`` pinned to ``(tip_oid, target_sig)`` while preserving
+        ``proven_line_oid`` so a proof from a former main line never masquerades as active-line proof.
         """
         if not branch or not tip_oid or not line_oid:
             return None
+        targets = _merge_targets(line_oid, former_line_oids)
+        target_sig = _merge_target_sig(line_oid, former_line_oids)
         cached = (
             stored_checks.get((repo_id, branch))
             if stored_checks is not None
             else self.store.get_branch_merge_check(project_id, repo_id, branch)
         )
         if cached is not None and cached.tip_oid == tip_oid:
-            if cached.line_oid == line_oid:
+            if _cached_target_sig(cached) == target_sig:
                 if cached.status in ("cherry", "noop_merge"):
                     return _merged_another_way_wire(
                         method=cached.status,
@@ -1078,21 +1151,29 @@ class ChangesService:
                         via_title=clean_subject_title(cached.via_subject) if cached.via_subject else None,
                     )
                 return None
-            # Already confirmed merged another way onto an ancestor of the new or former line: carry forward cheaply.
-            if cached.status in ("cherry", "noop_merge") and cached.line_oid:
+            # Already confirmed merged another way onto an ancestor of an active/former target:
+            # carry forward cheaply while preserving the exact proven target OID.
+            proven_oid = _cached_proven_oid(cached)
+            if cached.status in ("cherry", "noop_merge") and proven_oid:
                 try:
-                    targets = (line_oid, *(str(o) for o in former_line_oids if o))
-                    if any(self.reader.is_commit_ancestor(real, cached.line_oid, t) for t in targets):
-                        self.store.save_branch_merge_check(
-                            project_id,
-                            repo_id,
-                            branch,
-                            tip_oid=tip_oid,
-                            line_oid=line_oid,
-                            status=cached.status,
-                            via_oid=cached.via_oid,
-                            via_subject=cached.via_subject,
-                        )
+                    matched_target = next(
+                        (t for t in targets if self.reader.is_commit_ancestor(real, proven_oid, t)),
+                        None,
+                    )
+                    if matched_target is not None:
+                        if should_persist is None or should_persist():
+                            self.store.save_branch_merge_check(
+                                project_id,
+                                repo_id,
+                                branch,
+                                tip_oid=tip_oid,
+                                line_oid=line_oid,
+                                target_sig=target_sig,
+                                proven_line_oid=matched_target,
+                                status=cached.status,
+                                via_oid=cached.via_oid,
+                                via_subject=cached.via_subject,
+                            )
                         return _merged_another_way_wire(
                             method=cached.status,
                             via_oid=cached.via_oid,
@@ -1101,30 +1182,42 @@ class ChangesService:
                 except Exception:
                     pass
 
-        try:
-            checked = self.reader.check_branch_merged_another_way(
-                repo_id, label, real, tip_oid=tip_oid, line_oid=line_oid
-            )
-        except Exception as exc:
-            logger.warning("Could not check merged-another-way for %s (%s): %s", branch, repo_id, exc)
-            return None
+        status = "open"
+        via_oid: str | None = None
+        via_subject: str | None = None
+        proven_target = ""
+        for target_oid in targets:
+            try:
+                checked = self.reader.check_branch_merged_another_way(
+                    repo_id, label, real, tip_oid=tip_oid, line_oid=target_oid
+                )
+            except Exception as exc:
+                logger.warning("Could not check merged-another-way for %s (%s): %s", branch, repo_id, exc)
+                return None
+            cand_status = str(checked.get("status") or "open")
+            if cand_status in ("cherry", "noop_merge"):
+                status = cand_status
+                via_oid = checked.get("viaOid")
+                via_subject = checked.get("viaSubject")
+                proven_target = target_oid
+                break
 
-        status = str(checked.get("status") or "open")
-        via_oid = checked.get("viaOid")
-        via_subject = checked.get("viaSubject")
-        try:
-            self.store.save_branch_merge_check(
-                project_id,
-                repo_id,
-                branch,
-                tip_oid=tip_oid,
-                line_oid=line_oid,
-                status=status,
-                via_oid=via_oid,
-                via_subject=via_subject,
-            )
-        except Exception as exc:
-            logger.warning("Could not persist branch merge check for %s: %s", branch, exc)
+        if should_persist is None or should_persist():
+            try:
+                self.store.save_branch_merge_check(
+                    project_id,
+                    repo_id,
+                    branch,
+                    tip_oid=tip_oid,
+                    line_oid=line_oid,
+                    target_sig=target_sig,
+                    proven_line_oid=proven_target,
+                    status=status,
+                    via_oid=via_oid,
+                    via_subject=via_subject,
+                )
+            except Exception as exc:
+                logger.warning("Could not persist branch merge check for %s: %s", branch, exc)
 
         if status in ("cherry", "noop_merge"):
             return _merged_another_way_wire(
@@ -1886,6 +1979,7 @@ class ChangesService:
 
             rmeta = repo_meta_by_id.get(item["repoId"])
             line_oid_val = rmeta.get("lineOid") if rmeta else None
+            former_oids_val = tuple(rmeta.get("formerLineOids") or ()) if rmeta else ()
             auto_merged: dict[str, Any] | None = None
             check_state = "open"
             if rmeta and line_oid_val and item.get("branch") and item.get("oid"):
@@ -1894,6 +1988,7 @@ class ChangesService:
                     branch=str(item["branch"]),
                     tip_oid=str(item["oid"]),
                     line_oid=str(line_oid_val),
+                    former_line_oids=former_oids_val,
                     stored_checks=stored_checks,
                 )
             if auto_merged is not None:
@@ -2113,6 +2208,7 @@ class ChangesService:
                 branch=str(raw["branch"]),
                 tip_oid=str(raw["oid"]),
                 line_oid=str(raw["_resolvedLineOid"]),
+                former_line_oids=raw.get("_resolvedFormerLineOids") or (),
             )
             if auto_merged is not None:
                 raw["merged"] = True

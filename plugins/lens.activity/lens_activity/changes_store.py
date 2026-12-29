@@ -157,7 +157,7 @@ class ChangeReminder(LensRecord):
 
 
 class BranchMergeCheck(LensRecord):
-    """Cached automatic merged-another-way check per (project, repo, branch) pinned to (tip_oid, line_oid)."""
+    """Cached automatic merged-another-way check per (project, repo, branch) pinned to (tip_oid, target_sig)."""
 
     __store__ = CHANGES_STORE
     __collection__ = "branch_merge_checks"
@@ -167,6 +167,8 @@ class BranchMergeCheck(LensRecord):
     branch: str
     tip_oid: str
     line_oid: str
+    target_sig: str = ""
+    proven_line_oid: str = ""
     status: str = "open"
     via_oid: str | None = None
     via_subject: str | None = None
@@ -1865,11 +1867,14 @@ class ChangesStore:
         tip_oid: str,
         line_oid: str,
         status: str,
+        target_sig: str = "",
+        proven_line_oid: str = "",
         via_oid: str | None = None,
         via_subject: str | None = None,
     ) -> BranchMergeCheck:
         rec_id = _record_key("branch_merge_check", project_id, repo_id, branch)
         now = self.now_ms()
+        effective_sig = target_sig or line_oid
         with self._data.transaction(store=CHANGES_STORE) as tx:
             col = tx.collection(BranchMergeCheck)
             stored = col.get(rec_id)
@@ -1882,6 +1887,8 @@ class ChangesStore:
                         branch=branch,
                         tip_oid=tip_oid,
                         line_oid=line_oid,
+                        target_sig=effective_sig,
+                        proven_line_oid=proven_line_oid,
                         status=status,
                         via_oid=via_oid,
                         via_subject=via_subject,
@@ -1893,6 +1900,8 @@ class ChangesStore:
                 expected_revision=stored.revision,
                 tip_oid=tip_oid,
                 line_oid=line_oid,
+                target_sig=effective_sig,
+                proven_line_oid=proven_line_oid,
                 status=status,
                 via_oid=via_oid,
                 via_subject=via_subject,

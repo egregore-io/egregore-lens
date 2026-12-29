@@ -8905,3 +8905,224 @@ def test_background_merge_checks_prioritize_newest_and_skip_old_branches_until_o
         assert br_old not in {b["branch"] for b in after_advance["branches"]}
         assert br_old in {m["branch"] for m in after_advance["merges"] if m.get("branch")}
         assert old_tip not in checked_tips[calls_before_advance:]
+
+
+def test_former_line_merge_proof_provenance_order_removal_and_inflight_change(
+    world: ChangesWorld, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from lens_activity.git_reader import GitChangesReader
+
+    now_s = int(time.time())
+    base_ts = now_s - 3600
+
+    repo_root = tmp_path / "provenance-repo"
+    repo_root.mkdir()
+    git(repo_root, "init", "-q", "-b", "main")
+    (repo_root / "base.txt").write_text("base\n", encoding="utf-8")
+    git(repo_root, "add", "base.txt")
+    git(repo_root, "commit", "-q", "-m", "Base", at=base_ts)
+
+    project_id, repo_id = world.create_project_with_repo(repo_root, label="provenance-demo")
+    world.run("activity.change_config_set", projectId=project_id, enabledAt=(base_ts - 600) * 1000)
+
+    # Branch 1 and Branch 2 are cherry-picked ONLY into former line A, NOT into active line B.
+    br_a = "feat/former-cherry-one"
+    git(repo_root, "checkout", "-q", "-b", br_a)
+    (repo_root / "one.txt").write_text("one\n", encoding="utf-8")
+    git(repo_root, "add", "one.txt")
+    git(repo_root, "commit", "-q", "-m", "Former cherry one", at=base_ts + 30)
+    sha_a = git(repo_root, "rev-parse", "HEAD")
+
+    git(repo_root, "checkout", "-q", "main")
+    br_b = "feat/former-cherry-two"
+    git(repo_root, "checkout", "-q", "-b", br_b)
+    (repo_root / "two.txt").write_text("two\n", encoding="utf-8")
+    git(repo_root, "add", "two.txt")
+    git(repo_root, "commit", "-q", "-m", "Former cherry two", at=base_ts + 40)
+    sha_b = git(repo_root, "rev-parse", "HEAD")
+
+    git(repo_root, "checkout", "-q", "main")
+    git(repo_root, "checkout", "-q", "-b", "former-branch")
+    git(repo_root, "cherry-pick", sha_a, at=base_ts + 60)
+    git(repo_root, "cherry-pick", sha_b, at=base_ts + 70)
+    former_a_oid = git(repo_root, "rev-parse", "HEAD")
+    git(repo_root, "tag", "former-a", former_a_oid)
+    git(repo_root, "checkout", "-q", "main")
+    git(repo_root, "branch", "-D", "-q", "former-branch")
+
+    # Active main advances with unrelated work (does NOT contain sha_a or sha_b).
+    (repo_root / "active.txt").write_text("active\n", encoding="utf-8")
+    git(repo_root, "add", "active.txt")
+    git(repo_root, "commit", "-q", "-m", "Active work", at=base_ts + 90)
+
+    world.run("activity.change_line_set", projectId=project_id, repoId=repo_id, formerRefs=["former-a"])
+
+    # Order 1: opening detail FIRST must prove br_a via former-a (never overwrite with open).
+    detail_first = world.run(
+        "activity.change_detail", projectId=project_id, repoId=repo_id, branch=br_a, includeFiles=False
+    )
+    assert detail_first["merged"] is True
+    assert detail_first["mergedAnotherWay"]["method"] == "cherry"
+
+    # Order 2: list + background worker proves br_b via former-a while keeping br_a merged.
+    world.run("activity.changes_list", projectId=project_id)
+    assert world.wait_for_background_checks(timeout=10.0)
+    listed_with_former = world.run("activity.changes_list", projectId=project_id)
+    merged_names = {m["branch"] for m in listed_with_former["merges"] if m.get("branch")}
+    assert br_a in merged_names
+    assert br_b in merged_names
+    assert br_a not in {b["branch"] for b in listed_with_former["branches"]}
+    assert br_b not in {b["branch"] for b in listed_with_former["branches"]}
+
+    # Removing former-a WITHOUT moving active main invalidates former-only proofs immediately.
+    world.run("activity.change_line_set", projectId=project_id, repoId=repo_id, formerRefs=[])
+    world.run("activity.changes_list", projectId=project_id)
+    assert world.wait_for_background_checks(timeout=10.0)
+    listed_without_former = world.run("activity.changes_list", projectId=project_id)
+    open_without = {b["branch"] for b in listed_without_former["branches"]}
+    assert br_a in open_without
+    assert br_b in open_without
+
+    # Advancing active main after former-a was removed STILL keeps them open (no false carry-forward).
+    (repo_root / "active2.txt").write_text("active2\n", encoding="utf-8")
+    git(repo_root, "add", "active2.txt")
+    git(repo_root, "commit", "-q", "-m", "Active work 2", at=base_ts + 120)
+    world.run("activity.changes_list", projectId=project_id)
+    assert world.wait_for_background_checks(timeout=10.0)
+    listed_after_advance = world.run("activity.changes_list", projectId=project_id)
+    assert br_a in {b["branch"] for b in listed_after_advance["branches"]}
+    assert br_b in {b["branch"] for b in listed_after_advance["branches"]}
+
+    # In-flight config change: worker starts while former-a is configured, former-a is removed mid-check,
+    # and the stale worker must NOT persist a merged proof over the new config.
+    world.run("activity.change_line_set", projectId=project_id, repoId=repo_id, formerRefs=["former-a"])
+    entered = threading.Event()
+    release = threading.Event()
+    real_check = GitChangesReader.check_branch_merged_another_way
+
+    def _blocked_check(self, *args, **kwargs):
+        entered.set()
+        release.wait(timeout=5.0)
+        return real_check(self, *args, **kwargs)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(GitChangesReader, "check_branch_merged_another_way", _blocked_check)
+        world.run("activity.changes_list", projectId=project_id)
+        assert entered.wait(timeout=5.0)
+        # Remove former-a while the background worker is mid-check.
+        world.run("activity.change_line_set", projectId=project_id, repoId=repo_id, formerRefs=[])
+        release.set()
+        assert world.wait_for_background_checks(timeout=10.0)
+
+    # Fresh list under empty formerRefs sees both branches open (never poisoned by stale in-flight check).
+    world.run("activity.changes_list", projectId=project_id)
+    assert world.wait_for_background_checks(timeout=10.0)
+    listed_final = world.run("activity.changes_list", projectId=project_id)
+    assert br_a in {b["branch"] for b in listed_final["branches"]}
+    assert br_b in {b["branch"] for b in listed_final["branches"]}
+
+
+def test_loose_former_tag_move_and_delete_invalidate_list_cache(
+    world: ChangesWorld, tmp_path: Path
+):
+    now_s = int(time.time())
+    base_ts = now_s - 3600
+
+    repo_root = tmp_path / "loose-tag-cache-repo"
+    repo_root.mkdir()
+    git(repo_root, "init", "-q", "-b", "main")
+    (repo_root / "base.txt").write_text("base\n", encoding="utf-8")
+    git(repo_root, "add", "base.txt")
+    git(repo_root, "commit", "-q", "-m", "Base", at=base_ts)
+    base_oid = git(repo_root, "rev-parse", "HEAD")
+
+    br_tag = "feat/loose-tag-branch"
+    git(repo_root, "checkout", "-q", "-b", br_tag)
+    (repo_root / "work.txt").write_text("work\n", encoding="utf-8")
+    git(repo_root, "add", "work.txt")
+    git(repo_root, "commit", "-q", "-m", "Branch work", at=base_ts + 30)
+    branch_oid = git(repo_root, "rev-parse", "HEAD")
+    git(repo_root, "checkout", "-q", "main")
+
+    # Loose tag starts at base_oid (does NOT contain br_tag).
+    git(repo_root, "tag", "moving-former", base_oid)
+
+    project_id, repo_id = world.create_project_with_repo(repo_root, label="loose-tag-demo")
+    world.run("activity.change_config_set", projectId=project_id, enabledAt=(base_ts - 600) * 1000)
+    world.run("activity.change_line_set", projectId=project_id, repoId=repo_id, formerRefs=["moving-former"])
+
+    # Warm _list_cache with main & br_tag unchanged.
+    first = world.run("activity.changes_list", projectId=project_id)
+    assert br_tag in {b["branch"] for b in first["branches"]}
+
+    # Move ONLY the loose tag (main and refs/heads untouched) -> br_tag immediately disappears.
+    git(repo_root, "tag", "-f", "moving-former", branch_oid)
+    second = world.run("activity.changes_list", projectId=project_id)
+    assert br_tag not in {b["branch"] for b in second["branches"]}
+
+    # Delete ONLY the loose tag (main and refs/heads untouched) -> br_tag immediately reappears.
+    git(repo_root, "tag", "-d", "moving-former")
+    third = world.run("activity.changes_list", projectId=project_id)
+    assert br_tag in {b["branch"] for b in third["branches"]}
+
+
+def test_ticket_changes_scans_valid_former_lines_when_active_line_missing(
+    world: ChangesWorld, tmp_path: Path
+):
+    now_s = int(time.time())
+    base_ts = now_s - 3600
+
+    repo_root = tmp_path / "missing-active-former-repo"
+    repo_root.mkdir()
+    git(repo_root, "init", "-q", "-b", "main")
+    (repo_root / "base.txt").write_text("base\n", encoding="utf-8")
+    git(repo_root, "add", "base.txt")
+    git(repo_root, "commit", "-q", "-m", "Base", at=base_ts)
+
+    project_id, repo_id = world.create_project_with_repo(repo_root, label="missing-active")
+    world.run("activity.change_config_set", projectId=project_id, enabledAt=(base_ts - 600) * 1000)
+
+    ticket_named = world.create_ticket(project_id, title="Named former merge", status="done")
+    named_slug = ticket_named.ref.lower().replace("-", "")
+    br_named = f"feat/{named_slug}-former-named"
+    git(repo_root, "checkout", "-q", "-b", br_named)
+    (repo_root / "named.txt").write_text("named\n", encoding="utf-8")
+    git(repo_root, "add", "named.txt")
+    git(repo_root, "commit", "-q", "-m", f"Implement {ticket_named.ref}", at=base_ts + 30)
+    git(repo_root, "checkout", "-q", "main")
+    git(repo_root, "merge", "-q", "--no-ff", "-m", f"Merge {br_named}", br_named, at=base_ts + 40)
+    named_merge_oid = git(repo_root, "rev-parse", "HEAD")
+
+    ticket_linked = world.create_ticket(project_id, title="Linked former merge", status="done")
+    git(repo_root, "checkout", "-q", "-b", "feat/plain-former")
+    (repo_root / "linked.txt").write_text("linked\n", encoding="utf-8")
+    git(repo_root, "add", "linked.txt")
+    git(repo_root, "commit", "-q", "-m", "Plain commit without ref", at=base_ts + 50)
+    linked_commit_oid = git(repo_root, "rev-parse", "HEAD")
+    git(repo_root, "checkout", "-q", "main")
+    git(repo_root, "merge", "-q", "--no-ff", "-m", "Merge plain branch", "feat/plain-former", at=base_ts + 60)
+    linked_merge_oid = git(repo_root, "rev-parse", "HEAD")
+    world.link_commit_attribution(
+        ticket_linked.id,
+        to_type="commit",
+        to_ref=linked_commit_oid,
+        agent_id="a_maker",
+        agent_name="Maker",
+    )
+
+    git(repo_root, "tag", "archive-line", linked_merge_oid)
+
+    # Point active line at a missing ref while keeping valid formerRefs.
+    world.run(
+        "activity.change_line_set",
+        projectId=project_id,
+        repoId=repo_id,
+        ref="deleted-active-line",
+        formerRefs=["archive-line"],
+    )
+
+    named_res = world.run("activity.ticket_changes", itemId=ticket_named.id)
+    assert named_merge_oid in {c["oid"] for c in (named_res["changes"] or [])}
+
+    linked_res = world.run("activity.ticket_changes", itemId=ticket_linked.id)
+    assert linked_merge_oid in {c["oid"] for c in (linked_res["changes"] or [])}

@@ -549,6 +549,7 @@ def _inspect_other_changes(
                         branch=other_branch,
                         tip_oid=str(item["oid"]),
                         line_oid=str(line_oid_val),
+                        former_line_oids=listed["repo"].get("formerLineOids") or (),
                     )
                     is not None
                 ):

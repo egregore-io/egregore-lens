@@ -21,6 +21,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type ComponentProps,
   type HTMLAttributes,
   type KeyboardEvent,
   type MutableRefObject,
@@ -121,7 +122,7 @@ import {
   useProjectChoices,
 } from "./projectScope";
 import { ChatRowActionsContext } from "../quotes/chatReplies";
-import { MentionsContext, useCommentMentions } from "@/ui/features/mentions";
+import { MentionsContext, mentionQueryAt, useCommentMentions } from "@/ui/features/mentions";
 import type {
   ChatComposerCommand,
   ChatTelemetryAddOnCapability,
@@ -160,7 +161,6 @@ import {
 // composer every chat uses, wherever its tab sits (story 2 retired the
 // floating window's one-row "slim" variant with the floating window itself).
 
-const noDraft = () => null;
 const noSubscription = () => () => {};
 const commandIcons = { compact: ChevronsDownUp, model: Box, clear: Eraser };
 const sourceIcons = {
@@ -279,6 +279,64 @@ export const PhoneDraftActionFallback = createContext<ReactElement | null>(null)
 /** Notifies the phone send slot while a draft action (e.g. live dictation) actively owns it. */
 export const PhoneDraftActionActive = createContext<((active: boolean) => void) | null>(null);
 
+function DraftTextarea({
+  draftStore,
+  fallbackValue,
+  textareaRef,
+  ...props
+}: Omit<ComponentProps<typeof Textarea>, "value" | "ref"> & {
+  draftStore?: ComposerDraft;
+  fallbackValue: string;
+  textareaRef: RefObject<HTMLTextAreaElement>;
+}) {
+  const subscribedText = useSyncExternalStore(
+    draftStore?.subscribe ?? noSubscription,
+    () => (draftStore ? draftStore.getSnapshot().text : ""),
+  );
+  return (
+    <Textarea
+      ref={textareaRef}
+      value={draftStore ? subscribedText : fallbackValue}
+      {...props}
+    />
+  );
+}
+
+function DraftTextEcho({
+  draftStore,
+  fallbackValue,
+}: {
+  draftStore?: ComposerDraft;
+  fallbackValue: string;
+}) {
+  const subscribedText = useSyncExternalStore(
+    draftStore?.subscribe ?? noSubscription,
+    () => (draftStore ? draftStore.getSnapshot().text : ""),
+  );
+  return <>{draftStore ? subscribedText : fallbackValue}</>;
+}
+
+function DraftVoicePreview({
+  draftStore,
+  fallbackValue,
+  preview,
+}: {
+  draftStore?: ComposerDraft;
+  fallbackValue: string;
+  preview: string;
+}) {
+  const hasText = useSyncExternalStore(
+    draftStore?.subscribe ?? noSubscription,
+    () => Boolean(draftStore ? draftStore.getSnapshot().text : fallbackValue),
+  );
+  if (!preview || !hasText) return null;
+  return (
+    <div className="lens-composer-voice-preview" role="status" aria-live="polite">
+      {preview}
+    </div>
+  );
+}
+
 function PickerError({ message }: { message: string }) {
   const { dismiss, retry, noticeRef } = useContext(PickerFeedback);
   return <div ref={noticeRef} className="lens-composer-model-note" data-tone="warning" role="alert">
@@ -386,9 +444,84 @@ export function ComposerInput({
   const attachTitle = "Add content";
   const controlled = value !== undefined;
   const [internalDraft, setInternalDraft] = useState(defaultValue);
-  const held = useSyncExternalStore(draftStore?.subscribe ?? noSubscription, draftStore?.getSnapshot ?? noDraft);
-  const draft = controlled ? value : held?.text ?? internalDraft;
-  const draftRef = useRef(draft);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  // Keep ComposerInput subscribed only to coarse draft metadata so normal
+  // letter edits redraw only <DraftTextarea> instead of the full composer,
+  // including when completed @mentions or /paths already appear in the draft.
+  const metaCacheRef = useRef<{
+    source: ReturnType<ComposerDraft["getSnapshot"]> | null;
+    snapshot: {
+      hasText: boolean;
+      commandText: string;
+      mentionText: string;
+      attachments: ReturnType<ComposerDraft["getSnapshot"]>["attachments"];
+      submitting: boolean;
+      attachmentError: string | null;
+      queued: ReturnType<ComposerDraft["getSnapshot"]>["queued"];
+      held: boolean;
+      flushing: boolean;
+    };
+  } | null>(null);
+  const getComposerMeta = useCallback(() => {
+    if (!draftStore) return null;
+    const raw = draftStore.getSnapshot();
+    const cached = metaCacheRef.current;
+    if (cached?.source === raw) return cached.snapshot;
+    const hasText = raw.text.trim().length > 0;
+    const commandText = /^[/$]\S*[ \t]*$/.test(raw.text) ? raw.text : "";
+    const rawCaret = textareaRef.current?.selectionStart;
+    const caret =
+      typeof rawCaret === "number" && Number.isFinite(rawCaret)
+        ? Math.max(0, Math.min(rawCaret, raw.text.length))
+        : raw.text.length;
+    const mentionText =
+      raw.text.includes("@") && mentionQueryAt(raw.text, caret) !== null
+        ? raw.text
+        : "";
+    const prev = cached?.snapshot;
+    if (
+      prev &&
+      prev.hasText === hasText &&
+      prev.commandText === commandText &&
+      prev.mentionText === mentionText &&
+      prev.attachments === raw.attachments &&
+      prev.submitting === raw.submitting &&
+      prev.attachmentError === raw.attachmentError &&
+      prev.queued === raw.queued &&
+      prev.held === raw.held &&
+      prev.flushing === raw.flushing
+    ) {
+      metaCacheRef.current = { source: raw, snapshot: prev };
+      return prev;
+    }
+    const next = {
+      hasText,
+      commandText,
+      mentionText,
+      attachments: raw.attachments,
+      submitting: raw.submitting,
+      attachmentError: raw.attachmentError,
+      queued: raw.queued,
+      held: raw.held,
+      flushing: raw.flushing,
+    };
+    metaCacheRef.current = { source: raw, snapshot: next };
+    return next;
+  }, [draftStore]);
+  const held = useSyncExternalStore(
+    draftStore?.subscribe ?? noSubscription,
+    getComposerMeta,
+  );
+  const useIsolatedDraft = Boolean(draftStore && !controlled);
+  const fallbackDraft = controlled ? value : internalDraft;
+  const draft = useIsolatedDraft ? "" : fallbackDraft;
+  const draftRef = useRef(
+    useIsolatedDraft ? draftStore!.getSnapshot().text : fallbackDraft,
+  );
+  const readDraftText = useCallback(
+    () => (useIsolatedDraft ? draftStore!.getSnapshot().text : draftRef.current),
+    [draftStore, useIsolatedDraft],
+  );
   const draftRevisionRef = useRef(0);
   const submitInFlightRef = useRef(false);
   const sendsOutRef = useRef(0);
@@ -396,7 +529,6 @@ export function ComposerInput({
   const submitting = held?.submitting ?? localSubmitting;
   const stopCoordinator = useSharedComposerStop(contract);
   const stopping = stopCoordinator.stopping;
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
   const draftIdentity = draftStore?.id ?? (controlled ? "__controlled__" : contract.core.identity.chatId);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const {
@@ -422,7 +554,9 @@ export function ComposerInput({
       window.requestAnimationFrame(() => textareaRef.current?.focus()),
   });
   const hasAttachments = attachments.length > 0;
-  const hasDraftContent = Boolean(draft.trim()) || hasAttachments;
+  const hasDraftContent =
+    (useIsolatedDraft ? Boolean(held?.hasText) : Boolean(fallbackDraft.trim())) ||
+    hasAttachments;
   // What this composer's owner holds for it beyond the draft (answers to list
   // items waiting in the chat bar): Send may go with an empty box. Never for
   // a custom submit, which the owner's contract does not carry; asked again
@@ -460,9 +594,10 @@ export function ComposerInput({
   const hasDollarCommands = Boolean(
     commandCatalog?.items.some((command) => commandPrefix(command) === "$"),
   );
+  const commandDraft = useIsolatedDraft ? held?.commandText ?? "" : fallbackDraft;
   const trigger =
     commandMenuMode === "typing"
-      ? parseCommandTrigger(draft, hasDollarCommands)
+      ? parseCommandTrigger(commandDraft, hasDollarCommands)
       : null;
   const query = commandMenuMode === "menu" ? "" : trigger?.query;
   const matchingCommands = useMemo(() => {
@@ -540,7 +675,7 @@ export function ComposerInput({
       (command) => `${commandPrefix(command)}:${command.name}` === selectedCommandKey,
     ) ?? enabledCommands[0];
   const activeCommandId = activeCommand && commandOptionId(commandMenuId, activeCommand);
-  const draftCommandMatch = findDraftCommand(commandCatalog?.items, draft);
+  const draftCommandMatch = findDraftCommand(commandCatalog?.items, commandDraft);
   const inputHint =
     draftCommandMatch && !draftCommandMatch.command.disabledReason
       ? draftCommandMatch.command.inputHint
@@ -558,10 +693,10 @@ export function ComposerInput({
 
   const editDraft = (next: string) => {
     setDraft(next);
-    setSelectedCommandKey(undefined);
-    setCommandMenuMode(
-      commandCatalog && parseCommandTrigger(next, hasDollarCommands) ? "typing" : null,
-    );
+    if (selectedCommandKey !== undefined) setSelectedCommandKey(undefined);
+    const nextCommandMenuMode =
+      commandCatalog && parseCommandTrigger(next, hasDollarCommands) ? "typing" : null;
+    if (commandMenuMode !== nextCommandMenuMode) setCommandMenuMode(nextCommandMenuMode);
   };
 
   const pickCommand = (command: ChatComposerCommand) => {
@@ -579,9 +714,10 @@ export function ComposerInput({
   }, [activeCommandId]);
 
   useEffect(() => {
+    if (useIsolatedDraft) return;
     if (draftRef.current !== draft) draftRevisionRef.current += 1;
     draftRef.current = draft;
-  }, [draft]);
+  }, [draft, useIsolatedDraft]);
 
   const inheritedComposerOwnerId = useChatComposerOwner();
   const [fallbackComposerOwnerId] = useState(createComposerInstanceId);
@@ -776,7 +912,8 @@ export function ComposerInput({
    *  Returns false when a queued send could not leave and went back to the
    *  head of the queue, so a flush stops there and keeps the order. */
   const submit = async (modeOverride?: "queue" | "steer", queued?: QueuedSend): Promise<boolean> => {
-    const sourceText = queued ? queued.text : draft;
+    const liveDraftText = readDraftText();
+    const sourceText = queued ? queued.text : liveDraftText;
     const text = sourceText.trim();
     const sourceAttachments = queued ? queued.attachments : attachments;
     const outgoing = queued ? queued.attachments.map(stripComposerAttachment) : outgoingAttachments;
@@ -881,7 +1018,7 @@ export function ComposerInput({
     const submittedDraft = sourceText;
     const voiceContext = queued
       ? queued.voiceContext
-      : draftStore?.getSnapshot().text === draft ? draftStore?.voiceContext : undefined;
+      : draftStore?.getSnapshot().text === liveDraftText ? draftStore?.voiceContext : undefined;
     if (text && !queued) setDraft("");
     // The box clears at Send; this send owns its attachments until it settles.
     const sentAttachments = queued
@@ -1107,7 +1244,7 @@ export function ComposerInput({
   const insertTokenAtCaret = useCallback(
     (token: "@" | "#" | "/") => {
       const el = textareaRef.current;
-      const current = draft;
+      const current = readDraftText();
       const start = el?.selectionStart ?? current.length;
       const end = el?.selectionEnd ?? current.length;
       const before = current.slice(0, start);
@@ -1124,7 +1261,7 @@ export function ComposerInput({
         node.setSelectionRange(caret, caret);
       });
     },
-    [draft, editDraft],
+    [editDraft, readDraftText],
   );
 
   const openCommandMenu = useCallback(() => {
@@ -1156,12 +1293,21 @@ export function ComposerInput({
 
   const mentionControl = useContext(MentionsContext);
   const control = allowMentions ? mentionControl : null;
-  const mentions = useCommentMentions({ control, value: draft, onChange: editDraft, fieldRef: textareaRef, disabled });
+  const mentionDraft = useIsolatedDraft ? held?.mentionText ?? "" : fallbackDraft;
+  const mentions = useCommentMentions({
+    control,
+    value: mentionDraft,
+    getValue: readDraftText,
+    onChange: editDraft,
+    fieldRef: textareaRef,
+    disabled,
+  });
   const field = (
-    <Textarea
+    <DraftTextarea
       key={draftIdentity}
-      ref={textareaRef}
-      value={draft}
+      draftStore={useIsolatedDraft ? draftStore : undefined}
+      fallbackValue={fallbackDraft}
+      textareaRef={textareaRef}
       onValueReconcile={editDraft}
       data-composer-instance-id={composerOwnerId}
       rows={phone || framed ? 1 : 2}
@@ -1201,7 +1347,12 @@ export function ComposerInput({
       {textarea}
       {inputHint ? (
         <span className="lens-composer-command-hint" id={commandHintId}>
-          <span aria-hidden="true">{draft}</span>{inputHint}
+          <span aria-hidden="true">
+            <DraftTextEcho
+              draftStore={useIsolatedDraft ? draftStore : undefined}
+              fallbackValue={fallbackDraft}
+            />
+          </span>{inputHint}
         </span>
       ) : null}
       {showCommandMenu && typeof document !== "undefined" ? createPortal(
@@ -1608,10 +1759,12 @@ export function ComposerInput({
       onRequireExplicitModeChoice={openPlanExitPicker}
     />
   );
-  const voicePreview = preview && draft ? (
-    <div className="lens-composer-voice-preview" role="status" aria-live="polite">
-      {preview}
-    </div>
+  const voicePreview = preview ? (
+    <DraftVoicePreview
+      draftStore={useIsolatedDraft ? draftStore : undefined}
+      fallbackValue={fallbackDraft}
+      preview={preview}
+    />
   ) : null;
   const heldSends = heldSend && draftStore ? (
     <>

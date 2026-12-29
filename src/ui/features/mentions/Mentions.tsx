@@ -427,6 +427,7 @@ export function MentionButton({ fieldRef, onOpen, disabled = false, className }:
 export function useCommentMentions({
   control,
   value,
+  getValue,
   onChange,
   fieldRef,
   disabled = false,
@@ -436,6 +437,8 @@ export function useCommentMentions({
 }: {
   control: CommentMentionControl | null | undefined;
   value: string;
+  /** Optional live draft reader for callers that narrow `value` while outside an active @ query. */
+  getValue?: () => string;
   onChange: (text: string) => void;
   fieldRef: RefObject<MentionFieldElement | null>;
   disabled?: boolean;
@@ -446,8 +449,12 @@ export function useCommentMentions({
   const isDisabled = Boolean(disabled);
   const [at, setAt] = useState<AtState | null>(null);
   const listId = useId();
-  const latest = useRef({ value, at });
-  latest.current = { value, at };
+  const latest = useRef({ value, at, getValue });
+  latest.current = { value, at, getValue };
+  const readValue = useCallback(
+    () => (latest.current.getValue ? latest.current.getValue() : latest.current.value),
+    [],
+  );
   const baseCandidates = control?.candidates ?? [];
   const customCandidates = (kinds ?? []).flatMap((provider) =>
     provider.candidates.map((c) => ({ ...c, kind: c.kind ?? provider.id })),
@@ -458,8 +465,8 @@ export function useCommentMentions({
   const open = Boolean(!isDisabled && hasControl && at);
 
   useEffect(() => {
-    if (isDisabled || (at && !value.includes("@"))) setAt(null);
-  }, [at, isDisabled, value]);
+    if (isDisabled || (at && !readValue().includes("@"))) setAt(null);
+  }, [at, isDisabled, readValue, value]);
 
   const caretAfter = useCallback((caret: number) => {
     const run = () => {
@@ -492,14 +499,14 @@ export function useCommentMentions({
     const current = latest.current.at;
     if (isDisabled || !hasControl || !current) return;
     const field = fieldRef.current;
-    const text = latest.current.value;
+    const text = readValue();
     const caret = field?.selectionStart ?? current.start + 1 + current.query.length;
     const next = insertMention(text, current.start, Math.max(caret, current.start + 1), candidate.label);
     setAt(null);
     onPickCandidate?.(candidate, current.start, current.start + 1 + candidate.label.length);
     onChange(next.text);
     caretAfter(next.caret);
-  }, [caretAfter, fieldRef, hasControl, isDisabled, onChange, onPickCandidate]);
+  }, [caretAfter, fieldRef, hasControl, isDisabled, onChange, onPickCandidate, readValue]);
 
   const handleChange = (event: ChangeEvent<MentionFieldElement>) => {
     if (isDisabled) return;
@@ -541,7 +548,7 @@ export function useCommentMentions({
   const openFromButton = useCallback(() => {
     if (isDisabled || !hasControl) return;
     const field = fieldRef.current;
-    const text = latest.current.value;
+    const text = readValue();
     const caret = field?.selectionStart ?? text.length;
     const lead = caret > 0 && !/\s/.test(text[caret - 1] ?? "") ? " " : "";
     const next = text.slice(0, caret) + lead + "@" + text.slice(caret);
@@ -549,7 +556,7 @@ export function useCommentMentions({
     onChange(next);
     setAt({ start, query: "", active: 0 });
     caretAfter(start + 1);
-  }, [caretAfter, fieldRef, hasControl, isDisabled, onChange]);
+  }, [caretAfter, fieldRef, hasControl, isDisabled, onChange, readValue]);
 
   const activeHit = open && hits.length ? hits[Math.min(at!.active, hits.length - 1)] : null;
   const optionId = (key: string) => `${listId}-${key.replace(/[^\w-]/g, "_")}`;

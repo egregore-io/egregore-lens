@@ -8,7 +8,6 @@
 // Composer until step 2 makes it contract-fed) arrives through slots from the
 // caller. ChatSurface (sessions) and the nexus conversation both compose this
 // one panel — same shell, same virtualization, same classes.
-import { flushSync } from "react-dom";
 import { useTranscriptOpening, useTranscriptReveal } from "./useTranscriptReveal";
 import {
   useCallback,
@@ -146,6 +145,8 @@ export function ChatPanel({
   const ticketTarget = useContext(ChatTicketReferenceTarget);
   const frameUnderAppHeader = useSurfaceFrameUnderAppHeader();
   const bottomChromeRef = useRef<HTMLDivElement>(null);
+  const bottomOcclusionElRef = useRef<HTMLDivElement>(null);
+  const bottomOcclusionValueRef = useRef(148);
   const headerRef = useRef<HTMLDivElement>(null);
   const [chromeTopPx, setChromeTopPx] = useState(() =>
     typeof document !== "undefined"
@@ -386,16 +387,40 @@ export function ChatPanel({
     if (!node) return;
     let pendingAfterDrag = false;
     let rafId = 0;
+    let stateRafId = 0;
+    const syncState = () => {
+      stateRafId = 0;
+      const next = bottomOcclusionValueRef.current;
+      setBottomOcclusionPx((previous) => (Math.abs(previous - next) < 1 ? previous : next));
+    };
+    const scheduleStateSync = () => {
+      if (stateRafId) return;
+      if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+        stateRafId = window.requestAnimationFrame(syncState);
+      } else {
+        syncState();
+      }
+    };
     const applyHeight = (rawHeight: number) => {
-      setBottomOcclusionPx((previous) => {
-        const next = Math.ceil(rawHeight);
-        if (Math.abs(previous - next) < 1) return previous;
-        recordPerfTrace("chatSurface.bottomOcclusionChange", Math.abs(next - previous), {
-          from: previous,
-          to: next,
-        });
-        return next;
+      const next = Math.ceil(rawHeight);
+      const previous = bottomOcclusionValueRef.current;
+      if (Math.abs(previous - next) < 1) return;
+      bottomOcclusionValueRef.current = next;
+      // Write occlusion geometry directly so growing the message box updates
+      // room before the next picture without running flushSync or re-rendering
+      // the full chat panel inside ResizeObserver.
+      if (bottomOcclusionElRef.current) {
+        bottomOcclusionElRef.current.style.height = `${next}px`;
+      }
+      const root = node.parentElement;
+      if (root) {
+        root.style.setProperty("--lens-copilot-bottom-occlusion", `${next}px`);
+      }
+      recordPerfTrace("chatSurface.bottomOcclusionChange", Math.abs(next - previous), {
+        from: previous,
+        to: next,
       });
+      scheduleStateSync();
     };
     const update = () => {
       rafId = 0;
@@ -420,9 +445,7 @@ export function ChatPanel({
       const entry = entries?.[0];
       const boxHeight = entry?.borderBoxSize?.[0]?.blockSize ?? entry?.contentRect?.height;
       if (typeof boxHeight === "number" && Number.isFinite(boxHeight) && boxHeight > 0) {
-        // In the same picture: a line more in the message box and the text that makes room
-        // for it are one movement, not two. (Skipped while any drag or window resize is active.)
-        flushSync(() => applyHeight(boxHeight));
+        applyHeight(boxHeight);
         return;
       }
       schedule();
@@ -439,6 +462,9 @@ export function ChatPanel({
     return () => {
       if (rafId && typeof window !== "undefined" && typeof window.cancelAnimationFrame === "function") {
         window.cancelAnimationFrame(rafId);
+      }
+      if (stateRafId && typeof window !== "undefined" && typeof window.cancelAnimationFrame === "function") {
+        window.cancelAnimationFrame(stateRafId);
       }
       observer.disconnect();
       unsubDrag();
@@ -464,7 +490,7 @@ export function ChatPanel({
       ({
         ...style,
         "--lens-copilot-top-occlusion": `${Math.max(0, Math.ceil(topOcclusionPx))}px`,
-        "--lens-copilot-bottom-occlusion": `${Math.max(0, Math.ceil(bottomOcclusionPx))}px`,
+        "--lens-copilot-bottom-occlusion": `${Math.max(0, Math.ceil(bottomOcclusionValueRef.current))}px`,
       }) as CSSProperties,
     [bottomOcclusionPx, style, topOcclusionPx],
   );
@@ -556,9 +582,10 @@ export function ChatPanel({
         style={{ height: topOcclusionPx, right: "var(--lens-scrollbar-gutter)" }}
       />
       <div
+        ref={bottomOcclusionElRef}
         aria-hidden="true"
         className="lens-chat-bottom-occlusion lens-chat-shell-occlusion-bottom u-absolute"
-        style={{ height: bottomOcclusionPx, right: "var(--lens-scrollbar-gutter)" }}
+        style={{ height: bottomOcclusionValueRef.current, right: "var(--lens-scrollbar-gutter)" }}
       />
       <div
         ref={bottomChromeRef}

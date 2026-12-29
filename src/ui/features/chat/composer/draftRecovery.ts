@@ -6,6 +6,11 @@ import type { ComposerDraft } from "./ComposerDraft";
 // Only text is recoverable. Never replay a send, a held action or an attachment.
 const prefix = "lens:draft:v1:";
 const textLimit = 65_536;
+// Keep checkpoints at most 250ms behind during continuous typing so combined
+// with unsentText's 250ms flushStorage debounce, disk persistence stays <=500ms.
+const CHECKPOINT_MAX_WAIT_MS = 250;
+/** Pending debounced write cancellers keyed by draft identity so forgetDraft() prevents stale flushes. */
+const pendingCancels = new Map<string, Set<() => void>>();
 /** The same text on this computer: it outlives a quit and a crash, which the storage of a window does not. */
 const written = unsentShelf<string>("chat:");
 
@@ -17,6 +22,10 @@ function together(now: string, before: string): string {
 
 export function forgetDraft(key: string) {
   if (typeof window === "undefined" || !window.lensElectron?.draftUnsafe) return;
+  const cancels = pendingCancels.get(key);
+  if (cancels) {
+    for (const cancel of cancels) cancel();
+  }
   written.keep(key, null);
   try {
     window.sessionStorage.removeItem(prefix + key);
@@ -48,18 +57,28 @@ export function protectDraft(draft: ComposerDraft, identity: string | null) {
       unreadable = true;
     }
   }
-  function checkpoint() {
+  let writeTimer: ReturnType<typeof setTimeout> | null = null;
+  let forgotten = false;
+  let writeFailed = false;
+  function flushCheckpoint() {
+    if (writeTimer !== null) {
+      clearTimeout(writeTimer);
+      writeTimer = null;
+    }
     const { text, attachments, submitting, held } = draft.getSnapshot();
     let unsafe = submitting || held || attachments.length > 0 || unreadable;
     if (!key || text.length > textLimit) {
+      writeFailed = false;
       unsafe ||= !!text;
-    } else if (stored !== text && !unreadable) {
+    } else if ((stored !== text || writeFailed) && !unreadable) {
       try {
         if (text) window.sessionStorage.setItem(key, text);
         else window.sessionStorage.removeItem(key);
         stored = text;
+        writeFailed = false;
         written.keep(name!, text || null);
       } catch {
+        writeFailed = true;
         unsafe = true;
       }
     }
@@ -68,8 +87,36 @@ export function protectDraft(draft: ComposerDraft, identity: string | null) {
       signal(draft.id, blocked);
     }
   }
-  checkpoint();
-  const unsubscribe = draft.subscribe(checkpoint);
+  function scheduleCheckpoint() {
+    forgotten = false;
+    const { text, attachments, submitting, held } = draft.getSnapshot();
+    const immediateUnsafe =
+      writeFailed || submitting || held || attachments.length > 0 || unreadable ||
+      ((!key || text.length > textLimit) && !!text);
+    if (immediateUnsafe !== blocked) {
+      blocked = immediateUnsafe;
+      signal(draft.id, blocked);
+    }
+    if (!key || !text || text.length > textLimit || unreadable) {
+      flushCheckpoint();
+      return;
+    }
+    if (writeTimer === null) {
+      writeTimer = setTimeout(flushCheckpoint, CHECKPOINT_MAX_WAIT_MS);
+    }
+  }
+  flushCheckpoint();
+  const unsubscribe = draft.subscribe(scheduleCheckpoint);
+  const flushPending = () => {
+    if (writeTimer !== null) flushCheckpoint();
+  };
+  const onVisibilityChange = () => {
+    if (document.visibilityState === "hidden") flushPending();
+  };
+  window.addEventListener("pagehide", flushPending);
+  window.addEventListener("beforeunload", flushPending);
+  document.addEventListener("focusout", flushPending);
+  document.addEventListener("visibilitychange", onVisibilityChange);
   let gone = false;
   if (name) {
     // What a Lens that is closed had in this chat. It is put into the box, and never sent from here.
@@ -79,12 +126,42 @@ export function protectDraft(draft: ComposerDraft, identity: string | null) {
       const { text } = draft.getSnapshot();
       const both = together(text, before);
       if (both === text) return written.keep(name, text);
-      if (both.length <= textLimit) draft.setText(both);
+      if (both.length <= textLimit) {
+        draft.setText(both);
+        flushCheckpoint();
+      }
     });
+  }
+  const cancelPendingWrite = () => {
+    if (writeTimer !== null) {
+      clearTimeout(writeTimer);
+      writeTimer = null;
+    }
+    forgotten = true;
+    writeFailed = false;
+    stored = "";
+  };
+  if (name) {
+    let set = pendingCancels.get(name);
+    if (!set) {
+      set = new Set();
+      pendingCancels.set(name, set);
+    }
+    set.add(cancelPendingWrite);
   }
   return () => {
     gone = true;
     unsubscribe();
+    window.removeEventListener("pagehide", flushPending);
+    window.removeEventListener("beforeunload", flushPending);
+    document.removeEventListener("focusout", flushPending);
+    document.removeEventListener("visibilitychange", onVisibilityChange);
+    if (name) {
+      const set = pendingCancels.get(name);
+      set?.delete(cancelPendingWrite);
+      if (set && set.size === 0) pendingCancels.delete(name);
+    }
+    if (!forgotten) flushCheckpoint();
     if (blocked) signal(draft.id, false);
   };
 }

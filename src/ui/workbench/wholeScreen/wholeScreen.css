@@ -7,7 +7,10 @@
   min-height: 100%;
 }
 
-/* Regular right-rail content host while a surface is in whole-screen mode. */
+/* Regular right-rail content host while a surface is in whole-screen mode.
+   Header offset comes from the same RegionChromeContract class + CSS variable
+   (.lens-region-header-offset / --lens-contract-header-inset-block-start) as
+   RegionFrame so docked content sits below the shared bar identically. */
 .lens-ws-right-body {
   flex: 1 1 0%;
   min-width: 0;
@@ -15,7 +18,6 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  padding-block-start: var(--lens-header-height);
 }
 
 .lens-ws-right-slot {
@@ -25,6 +27,11 @@
   display: flex;
   flex-direction: column;
   overflow: auto;
+}
+
+.lens-ws-right-slot[data-whole-screen-right-tab="@chat"],
+.lens-ws-right-slot[data-whole-screen-right-surface] {
+  overflow: hidden;
 }
 
 .lens-ws-right-slot[hidden] {
@@ -42,6 +49,7 @@
   box-shadow: none;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
 }
 
 .lens-ws-right-slot > .lens-access-chat.is-docked .lens-access-said {
@@ -73,40 +81,4 @@
   font-size: 0.75rem;
   color: var(--lens-text-muted);
   font-variant-numeric: tabular-nums;
-}
-
-.lens-ws-docked-chat-avatar {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: 0 0 auto;
-}
-
-.lens-ws-docked-chat-avatar > svg {
-  width: 16px;
-  height: 16px;
-}
-
-.lens-ws-docked-chat-undock {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  border: 0;
-  border-radius: var(--lens-radius-xs, 6px);
-  background: transparent;
-  color: var(--lens-text-muted);
-  cursor: pointer;
-  flex: 0 0 auto;
-}
-
-.lens-ws-docked-chat-undock:hover {
-  background: var(--lens-bg-hover);
-  color: var(--lens-text-primary);
-}
-
-.lens-ws-docked-chat-undock svg {
-  width: 14px;
-  height: 14px;
 }

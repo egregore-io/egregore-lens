@@ -11,6 +11,7 @@ import {
   useCallback,
   useSyncExternalStore,
   type ComponentType,
+  type ReactNode,
   type SVGProps,
 } from "react";
 import { FileText, PanelRight, Pin, X } from "lucide-react";
@@ -21,7 +22,6 @@ import {
   paneContributionIdForPane,
   resolvePaneContribution,
   subscribePaneContribution,
-  type PaneContribution,
   type SurfaceInstance,
   type WorkbenchPane,
 } from "@/ui/workbench/protocol";
@@ -29,10 +29,104 @@ import { FILES_SURFACE_ID } from "@/ui/features/files/filesSurface";
 import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import { useRailShell } from "@/stores/workbench/railShell";
 import { useCanTakeWholeScreen } from "@/ui/workbench/wholeScreen";
-import { useSurfaceHeaderDeclaration, type SurfaceHeaderItem } from "./surfaceHeader";
+import { useSurfaceHeaderDeclaration } from "./surfaceHeader";
 import { ItemView } from "./SurfaceFrameRow";
 import { useRailTabKeepOpen } from "./SurfaceTabMenu";
 import "../layout/paneTabs.css";
+
+export type PaneTabButtonProps = Omit<ButtonProps, "onSelect" | "children"> & {
+  label: string;
+  isActive: boolean;
+  /** The strip is window chrome (exclusive occupant): no tab semantics. */
+  exclusive?: boolean;
+  leading?: ReactNode;
+  trailing?: ReactNode;
+  closable?: boolean;
+  closeLabel?: string;
+  closeTitle?: string;
+  onSelect: () => void;
+  onClose?: () => void;
+};
+
+/**
+ * Shared tab button used for regular panes, whole-screen own tool tabs, and
+ * the docked corner chat so every tab in the strip shares one layout, height,
+ * active treatment, and close affordance.
+ */
+export const PaneTabButton = forwardRef<HTMLButtonElement, PaneTabButtonProps>(
+  function PaneTabButton(
+    {
+      label,
+      isActive,
+      exclusive = false,
+      leading,
+      trailing,
+      closable = true,
+      closeLabel,
+      closeTitle,
+      onSelect,
+      onClose,
+      onKeyDown,
+      size = "xs",
+      ...buttonProps
+    },
+    ref,
+  ) {
+    const resolvedCloseLabel = closeLabel ?? `Close ${label}`;
+    const resolvedCloseTitle = closeTitle ?? resolvedCloseLabel;
+    return (
+      <Button
+        {...buttonProps}
+        size={size}
+        ref={ref}
+        aria-selected={exclusive ? undefined : isActive}
+        data-active={isActive ? "true" : undefined}
+        onClick={onSelect}
+        onKeyDown={(event) => {
+          onKeyDown?.(event);
+          if (
+            !event.defaultPrevented &&
+            closable &&
+            onClose &&
+            !event.ctrlKey &&
+            !event.metaKey &&
+            !event.altKey &&
+            !event.shiftKey &&
+            (event.key === "Delete" || event.key === "Backspace")
+          ) {
+            event.preventDefault();
+            event.stopPropagation();
+            onClose();
+          }
+        }}
+        role={exclusive ? undefined : "tab"}
+        variant={isActive ? "primary" : "ghost"}
+      >
+        <span className="lens-header-pane-tab-label">
+          {leading}
+          <span className="u-truncate">{label}</span>
+          {trailing}
+          {closable && onClose ? (
+            <span
+              role="button"
+              tabIndex={-1}
+              aria-label={resolvedCloseLabel}
+              title={resolvedCloseTitle}
+              className="lens-tab-close u-center u-shrink-0"
+              onPointerDown={(event) => event.stopPropagation()}
+              onClick={(event) => {
+                event.stopPropagation();
+                onClose();
+              }}
+            >
+              <X className="lens-shell-glyph-sm" />
+            </span>
+          ) : null}
+        </span>
+      </Button>
+    );
+  },
+);
 
 export type PaneTabProps = Omit<ButtonProps, "onSelect" | "children"> & {
   pane: WorkbenchPane;
@@ -90,8 +184,28 @@ export const PaneTab = forwardRef<HTMLButtonElement, PaneTabProps>(function Pane
   // drawn exactly as its own row draws it.
   const tabItems = decl?.items?.filter((item) => item.tab) ?? [];
 
+  const Icon = paneTabIcon(contribution?.id, contribution?.Icon);
+  const TabMark = contribution?.TabMark;
+  const TabStatus = contribution?.TabStatus;
+  const fallback = Icon ? (
+    <Icon aria-hidden="true" className="lens-shell-glyph-sm u-shrink-0 lens-tab-glyph" data-swap="false" />
+  ) : null;
+  const leading = TabMark ? <TabMark pane={pane} fallback={fallback} /> : fallback;
+  const trailing = (
+    <>
+      {tabItems.length > 0
+        ? tabItems.map((item) => (
+            <ItemView key={item.id} item={item} compact />
+          ))
+        : TabStatus ? <TabStatus pane={pane} /> : null}
+      {kept ? (
+        <Pin aria-label="Kept open" className="lens-tab-kept u-shrink-0" />
+      ) : null}
+    </>
+  );
+
   const renderButton = (resolvedTitle: string, resolvedTooltip: string | undefined) => (
-    <Button
+    <PaneTabButton
       {...buttonProps}
       title={resolvedTooltip}
       ref={ref}
@@ -99,24 +213,19 @@ export const PaneTab = forwardRef<HTMLButtonElement, PaneTabProps>(function Pane
       data-frame-shortcut-owner={surface?.id ?? pane.surfaceId ?? pane.id}
       data-drag-tab={exclusive ? undefined : surface?.id ?? pane.surfaceId ?? pane.id}
       data-whole-screen-tab={wholeScreen ? "true" : undefined}
-      aria-selected={exclusive ? undefined : isActive}
-      onClick={() => onSelect(pane.id)}
+      exclusive={exclusive}
+      isActive={isActive}
+      label={resolvedTitle}
+      leading={leading}
+      trailing={trailing}
+      closable={pane.closable !== false}
+      onSelect={() => onSelect(pane.id)}
+      onClose={() => onClose(pane)}
       onDoubleClick={(event) => {
         if (keepOpen?.enabled) keepOpen.run();
         else buttonProps.onDoubleClick?.(event);
       }}
-      role={exclusive ? undefined : "tab"}
-      variant={isActive ? "primary" : "ghost"}
-    >
-      <PaneTabLabel
-        pane={pane}
-        contribution={contribution}
-        displayTitle={resolvedTitle}
-        onClose={onClose}
-        kept={kept}
-        tabItems={tabItems}
-      />
-    </Button>
+    />
   );
 
   const TabTitle = wholeScreen && !identityTitle ? contribution?.TabTitle : undefined;
@@ -129,60 +238,6 @@ export const PaneTab = forwardRef<HTMLButtonElement, PaneTabProps>(function Pane
   }
   return renderButton(displayTitle, tabTooltip);
 });
-
-function PaneTabLabel({
-  pane,
-  contribution,
-  displayTitle,
-  onClose,
-  kept = false,
-  tabItems = [],
-}: {
-  pane: WorkbenchPane;
-  contribution: PaneContribution | null;
-  displayTitle: string;
-  onClose: (pane: WorkbenchPane) => void;
-  kept?: boolean;
-  tabItems?: readonly SurfaceHeaderItem[];
-}) {
-  const Icon = paneTabIcon(contribution?.id, contribution?.Icon);
-  const TabMark = contribution?.TabMark;
-  const TabStatus = contribution?.TabStatus;
-  const fallback = Icon ? (
-    <Icon aria-hidden="true" className="lens-shell-glyph-sm u-shrink-0 lens-tab-glyph" data-swap="false" />
-  ) : null;
-  const closable = pane.closable !== false;
-  return (
-    <span className="lens-header-pane-tab-label">
-      {TabMark ? <TabMark pane={pane} fallback={fallback} /> : fallback}
-      <span className="u-truncate">{displayTitle}</span>
-      {tabItems.length > 0
-        ? tabItems.map((item) => (
-            <ItemView key={item.id} item={item} compact />
-          ))
-        : TabStatus ? <TabStatus pane={pane} /> : null}
-      {kept ? (
-        <Pin aria-label="Kept open" className="lens-tab-kept u-shrink-0" />
-      ) : null}
-      {closable ? (
-        <span
-          role="button"
-          tabIndex={-1}
-          aria-label={`Close ${displayTitle}`}
-          title={`Close ${displayTitle}`}
-          className="lens-tab-close u-center u-shrink-0"
-          onPointerDown={(event) => event.stopPropagation()}
-          onClick={(event) => {
-            event.stopPropagation();
-            onClose(pane);
-          }}
-        >
-          <X className="lens-shell-glyph-sm" />
-        </span>
-      ) : null}
-    </span>
-  );
-}
 
 function paneTabIcon(
   contributionId: string | undefined,

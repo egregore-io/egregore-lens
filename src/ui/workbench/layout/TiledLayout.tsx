@@ -887,7 +887,10 @@ export function TiledLayout({
                 data-region="whole-screen-right"
                 style={{ flex: `0 0 ${wholeScreenRightFlexPercent}%` }}
               >
-                <div className="lens-ws-right-body">
+                <div
+                  className={`lens-ws-right-body ${rightChrome.safeAreaClassName}`.trim()}
+                  style={rightChrome.styleVars as CSSProperties}
+                >
                   {wholeScreenOwnRightTabs.map((tab) => (
                     <WholeScreenRightTarget
                       key={tab.id}

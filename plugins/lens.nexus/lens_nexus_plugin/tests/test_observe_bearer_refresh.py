@@ -9,6 +9,22 @@ import pytest
 from lens_nexus_plugin.projections.observe import ObserveReader, _FatalAuthError
 
 
+def _watch_reader_sleep(monkeypatch):
+    # Other observer threads share asyncio. Keep their clocks running and
+    # record only backoff from the task driving this reader.
+    task = asyncio.current_task()
+    sleep = asyncio.sleep
+    calls = []
+
+    async def watch(delay, result=None):
+        if asyncio.current_task() is task:
+            calls.append(delay)
+        return await sleep(delay, result)
+
+    monkeypatch.setattr(asyncio, "sleep", watch)
+    return calls
+
+
 @pytest.mark.asyncio
 async def test_fatal_auth_error_rotates_immediately_when_headers_already_refreshed(monkeypatch):
     reader = ObserveReader.__new__(ObserveReader)
@@ -31,13 +47,8 @@ async def test_fatal_auth_error_rotates_immediately_when_headers_already_refresh
             raise _FatalAuthError("observe queue lane failed for Stylist (events): invalid bearer token")
         reader._stop.set()
 
-    sleep_calls: list[float] = []
-
-    async def fake_sleep(seconds: float):
-        sleep_calls.append(seconds)
-
     monkeypatch.setattr(reader, "_run_ws_once", fake_run_ws_once)
-    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+    sleep_calls = _watch_reader_sleep(monkeypatch)
 
     await reader._run_live_connections()
 
@@ -74,13 +85,8 @@ async def test_fatal_auth_error_wakes_backoff_when_new_bearer_arrives(monkeypatc
             raise _FatalAuthError("observe queue lane failed for Stylist (events): invalid bearer token")
         reader._stop.set()
 
-    sleep_calls: list[float] = []
-
-    async def fake_sleep(seconds: float):
-        sleep_calls.append(seconds)
-
     monkeypatch.setattr(reader, "_run_ws_once", fake_run_ws_once)
-    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+    sleep_calls = _watch_reader_sleep(monkeypatch)
 
     await reader._run_live_connections()
 

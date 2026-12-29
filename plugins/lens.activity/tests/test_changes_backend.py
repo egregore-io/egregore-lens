@@ -1937,7 +1937,7 @@ def test_review_message_sends_one_enriched_notice_only_while_plugin_is_active(
     # Coalesced once — the change link appears only once for the guidance line, not duplicated as two notices.
     assert body.count(f"Ready for review: {ticket.ref}") == 1
 
-    # When Git Manager is off (unregistered), the review message carries none of its words.
+    # When Change Management is off (unregistered), the review message carries none of its words.
     board_hooks.unregister_review_message_enricher("lens.activity")
     sent.clear()
     ticket_off = world.create_ticket(project_id, title="Plain review without plugin", status="in_progress")
@@ -1964,7 +1964,7 @@ def test_review_message_sends_one_enriched_notice_only_while_plugin_is_active(
     assert "lens://project/" not in reviewer_msgs_off[0]["body"]
 
 
-def test_reviewer_writes_summary_and_builder_cannot_explain_or_self_pass(
+def test_builder_writes_change_document_and_reviewer_edits_without_builder_self_pass(
     world: ChangesWorld, tmp_path: Path
 ):
     from lens.plugin.tools import PluginToolError
@@ -1983,7 +1983,7 @@ def test_reviewer_writes_summary_and_builder_cannot_explain_or_self_pass(
     )
     change_key = f"{repo_id}:branch:{repo['wip_branch']}"
 
-    # Builder leaves a handover note (allowed); it does not fill reviewer fields.
+    # Builder leaves a handover note (allowed); it does not fill explanation fields.
     handed = world.tool(
         "activity__change_builder_note",
         MAKER,
@@ -1995,57 +1995,75 @@ def test_reviewer_writes_summary_and_builder_cannot_explain_or_self_pass(
     assert handed["builderNoteByName"] == "Maker"
     assert handed["explained"] is False
 
-    # Builder is refused when trying to write reviewer-owned fields.
-    with pytest.raises(PluginToolError, match="independent reviewer"):
-        world.tool(
-            "activity__change_explain",
-            MAKER,
-            projectId=project_id,
-            changeKey=change_key,
-            title="Self written",
-            summary="Should fail",
-            before="Old",
-            now="New",
-            importance="normal",
-            tags=["Draft"],
-        )
-
     # Reviewer cannot pass while any of the six fields is missing; error names every missing field.
     with pytest.raises(PluginToolError) as missing_all:
         world.tool("activity__change_verdict", REVIEWER, projectId=project_id, changeKey=change_key, verdict="pass")
     for field_name in ("title", "summary", "before", "now", "importance", "tags"):
         assert field_name in str(missing_all.value)
 
-    # Filling only title, summary, importance still refuses pass and names before, now, tags.
-    world.tool(
+    # Builder authors the initial plan (with diagram and reused utility) before finishing.
+    first = world.tool(
         "activity__change_explain",
-        REVIEWER,
+        MAKER,
         projectId=project_id,
         changeKey=change_key,
-        title="Add draft toggle",
-        summary="Adds a draft configuration toggle.",
+        title="Plan: add draft toggle",
+        summary="Planned draft configuration toggle.",
+        diagram="flowchart LR\n  Config --> DraftFlag",
+        existingUsed=["Reused shared config loader"],
+        rulesChecked=[{"rule": "Style guide", "link": "AGENTS.md", "status": "followed"}],
         importance="light",
-    )
+    )["note"]
+    assert first["writtenByName"] == "Maker"
+    assert first["writtenByRole"] == "builder"
+    assert first["initialPlan"] is not None
+    assert first["initialPlan"]["title"] == "Plan: add draft toggle"
+    assert first["initialPlan"]["diagram"] == "flowchart LR\n  Config --> DraftFlag"
+    assert first["initialPlan"]["role"] == "builder"
+
+    # Filling only title, summary, importance still refuses pass and names before, now, tags.
     with pytest.raises(PluginToolError) as missing_some:
         world.tool("activity__change_verdict", REVIEWER, projectId=project_id, changeKey=change_key, verdict="pass")
     err_msg = str(missing_some.value)
     assert "before" in err_msg and "now" in err_msg and "tags" in err_msg
     assert "title" not in err_msg and "summary" not in err_msg and "importance" not in err_msg
 
-    # Fill the remaining fields; builder still cannot pass their own change.
-    world.tool(
+    # Builder updates the document after building; first plan stays preserved intact!
+    after_build = world.tool(
+        "activity__change_explain",
+        MAKER,
+        projectId=project_id,
+        changeKey=change_key,
+        title="Add draft toggle",
+        summary="Adds a draft configuration toggle with persistence.",
+        before="No draft flag existed.",
+        now="Draft flag controls draft mode.",
+        tags=["Config", "config", "Draft"],
+    )["note"]
+    assert after_build["title"] == "Add draft toggle"
+    assert after_build["initialPlan"]["title"] == "Plan: add draft toggle"
+    assert after_build["initialPlan"]["summary"] == "Planned draft configuration toggle."
+    assert len(after_build["revisions"]) == 2
+    assert after_build["revisions"][0]["role"] == "builder"
+
+    # Builder STILL cannot pass their own change.
+    with pytest.raises(PluginToolError, match="builder cannot pass"):
+        world.tool("activity__change_verdict", MAKER, projectId=project_id, changeKey=change_key, verdict="pass")
+
+    # Independent reviewer checks against the code, edits summary, and passes cleanly;
+    # initialPlan remains the builder's original plan and revisions show both authors.
+    edited = world.tool(
         "activity__change_explain",
         REVIEWER,
         projectId=project_id,
         changeKey=change_key,
-        before="No draft flag existed.",
-        now="Draft flag controls draft mode.",
-        tags=["Config", "config", "Draft"],
-    )
-    with pytest.raises(PluginToolError, match="builder cannot pass"):
-        world.tool("activity__change_verdict", MAKER, projectId=project_id, changeKey=change_key, verdict="pass")
+        summary="Adds a draft configuration toggle.",
+    )["note"]
+    assert edited["writtenByName"] == "Reviewer"
+    assert edited["writtenByRole"] == "reviewer"
+    assert edited["initialPlan"]["title"] == "Plan: add draft toggle"
+    assert [r["role"] for r in edited["revisions"]] == ["builder", "builder", "reviewer"]
 
-    # Independent reviewer passes cleanly; builder note stays intact alongside reviewer fields.
     world.tool("activity__change_verdict", REVIEWER, projectId=project_id, changeKey=change_key, verdict="pass")
     detail = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=repo["wip_branch"])
     assert detail["title"] == "Add draft toggle"
@@ -2321,22 +2339,22 @@ def test_builder_check_uses_own_commits_so_joined_branch_maker_may_pass(
 
     change_key = f"{repo_id}:branch:feat/join-branch"
 
-    # Maker of the own commit on the join branch cannot explain or pass their own change.
-    with pytest.raises(PluginToolError, match="independent reviewer"):
-        world.tool(
-            "activity__change_explain",
-            REVIEWER,
-            projectId=project_id,
-            changeKey=change_key,
-            title="Self review",
-            summary="Should be refused.",
-            before="Old",
-            now="New",
-            importance="normal",
-            tags=["Join"],
-        )
+    # Maker of the own commit on the join branch CAN explain it, but still cannot self-pass.
+    explained_by_builder = world.tool(
+        "activity__change_explain",
+        REVIEWER,
+        projectId=project_id,
+        changeKey=change_key,
+        title="Join branch draft",
+        summary="Initial explanation by builder.",
+        before="Old",
+        now="New",
+        importance="normal",
+        tags=["Join"],
+    )["note"]
+    assert explained_by_builder["writtenByRole"] == "builder"
 
-    # Maker of the joined branch IS allowed to explain and pass the join branch.
+    # Maker of the joined branch IS allowed to edit the explanation and pass the join branch.
     world.tool(
         "activity__change_explain",
         MAKER,
@@ -4738,16 +4756,24 @@ def test_change_assign_builder_and_reviewer_precedence_auth_sync_notices_and_cli
     assert [a["id"] for a in after_commit["agents"]] == [builder_b]
     assert after_commit["builderChosen"] is True
 
-    # Chosen builder (BuilderB) cannot explain/pass; former commit maker (BuilderA) is no longer blocked.
+    # Chosen builder (BuilderB) can explain their change, but still cannot self-pass.
     builder_b_caller = PluginToolCaller(agent_id=builder_b, name="BuilderB")
-    with pytest.raises(PluginToolError, match="independent reviewer"):
+    builder_explain = world.tool(
+        "activity__change_explain",
+        builder_b_caller,
+        projectId=project_id,
+        changeKey=change_key,
+        title="Chosen builder plan",
+        summary="Explained by chosen builder.",
+    )["note"]
+    assert builder_explain["writtenByRole"] == "builder"
+    with pytest.raises(PluginToolError, match="builder cannot pass"):
         world.tool(
-            "activity__change_explain",
+            "activity__change_verdict",
             builder_b_caller,
             projectId=project_id,
             changeKey=change_key,
-            title="Self explain",
-            summary="Should fail.",
+            verdict="pass",
         )
 
     # 4. Ticket owner (now BuilderB) MAY assign reviewer -> core ticket review round takes it over
@@ -5514,6 +5540,7 @@ def test_every_agent_tool_answers_within_what_it_declares(world: ChangesWorld, t
     assert [entry["state"] for entry in call("list", MAKER, ticket=ticket.ref)["entries"]] == ["failed"]
 
     call("change_builder_note", MAKER, **change, **place, note="Adds the draft flag.")
+    call("change_plan_template", MAKER, projectId=project_id, ticketRef=ticket.ref)
     world.run("activity.change_link_ticket", **change, ticketRef=ticket.ref)
     call("change_assign", MAKER, **change, role="reviewer", agentId=REVIEWER.agent_id)
     call("change_proof_add", MAKER, **change, proof={"kind": "test_flip", "label": "Draft", "before": "failed", "now": "passed"})
@@ -9242,3 +9269,489 @@ def test_ticket_changes_scans_valid_former_lines_when_active_line_missing(
 
     linked_res = world.run("activity.ticket_changes", itemId=ticket_linked.id)
     assert linked_merge_oid in {c["oid"] for c in (linked_res["changes"] or [])}
+
+
+def test_change_management_builder_plan_template_review_confirmation_and_reviewer_edit(
+    world: ChangesWorld, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from lens.cli import parser as build_parser
+    from lens.domains.board import hooks as board_hooks
+    from lens.domains.board import store as board_store
+    from lens.domains.projects import action_items, done_check
+    from lens.plugin.tools import PluginToolCaller, PluginToolError
+    from lens.schemas import ActionItemUpdateArgs, TicketDoneCheckArgs
+
+    async def _no_live(_app: object) -> None:
+        return None
+
+    monkeypatch.setattr("lens.domains.projects._agent_identity.fetch_live_nexus_agents", _no_live)
+
+    # 1. Plugin manifest carries the Change Management name.
+    manifest_path = Path(__file__).resolve().parents[1] / "lens-plugin.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert manifest["name"] == "Change Management"
+
+    repo = init_sample_repo(tmp_path / "builder-explain-repo")
+    (repo["root"] / "AGENTS.md").write_text("# Repository Rules\nUse shared helpers.\n", encoding="utf-8")
+    project_id, repo_id = world.create_project_with_repo(repo["root"], label="demo")
+    world.run("activity.change_config_set", projectId=project_id, enabledAt=1_699_000_000_000)
+
+    # 2. Assigning a ticket to a builder includes Change Management plan-first guidance.
+    ticket = world.create_ticket(
+        project_id,
+        title="Builder explains the change",
+        status="todo",
+    )
+    asyncio.run(
+        action_items.action_item_update_impl(
+            ActionItemUpdateArgs(
+                id=ticket.id,
+                patch={"assignee": {"type": "profile", "id": MAKER.agent_id}, "status": "in_progress"},
+                update_author="Coordinator",
+            ),
+            world.app,
+        )
+    )
+    now_ms = int(time.time() * 1000)
+    for ev in board_store.list_events(item_id=ticket.id):
+        board_hooks.process_event(ev, now_ms=now_ms)
+    sent: list[dict[str, Any]] = []
+
+    def fake_send(recipient_id: str, body: str, **kwargs: Any) -> str:
+        sent.append({"recipient_id": recipient_id, "body": body, **kwargs})
+        return f"msg_{len(sent)}"
+
+    board_hooks.flush_due_intents(sender=fake_send, now_ms=now_ms + 60_000, route_non_urgent_to_inbox=False)
+    assign_msgs = [m for m in sent if m["recipient_id"] == MAKER.agent_id]
+    assert assign_msgs, "expected assignment message to builder"
+    assert "Change Management is active" in assign_msgs[-1]["body"]
+    assert "diagram" in assign_msgs[-1]["body"]
+    assert "activity__change_plan_template" in assign_msgs[-1]["body"]
+
+    # 3. Link branch and fetch the starter plan template pre-filled from Lens context.
+    world.link_commit_attribution(
+        ticket.id,
+        to_type="branch",
+        to_ref=repo["wip_branch"],
+        agent_id=MAKER.agent_id,
+        agent_name=MAKER.name,
+    )
+    change_key = f"{repo_id}:branch:{repo['wip_branch']}"
+    tpl = world.tool(
+        "activity__change_plan_template",
+        MAKER,
+        projectId=project_id,
+        ticketRef=ticket.ref,
+    )["template"]
+    assert tpl["changeKey"] == change_key
+    assert tpl["ticket"]["ref"] == ticket.ref
+    assert tpl["ticket"]["title"] == "Builder explains the change"
+    assert any(r["link"] == "AGENTS.md" for r in tpl["applicableRules"])
+    assert tpl["starter"]["diagram"]
+    assert len(tpl["starter"]["steps"]) >= 1
+
+    # 4. Unconfirmed review request via CLI/MCP status update prompts the builder and does NOT move ticket.
+    sent.clear()
+    unconfirmed = asyncio.run(
+        action_items.action_item_update_impl(
+            ActionItemUpdateArgs(
+                id=ticket.id,
+                patch={"status": "in_review", "reviewerId": REVIEWER.agent_id},
+                update_author=MAKER.name,
+                update_source="cli",
+            ),
+            world.app,
+        )
+    )
+    assert unconfirmed.status == "in_progress"
+    assert unconfirmed.reviewConfirmation is not None
+    assert unconfirmed.reviewConfirmation["pending"] is True
+    assert (
+        unconfirmed.reviewConfirmation["question"]
+        == "You have asked for a review. Do you want to change anything in your change document?"
+    )
+    assert unconfirmed.reviewConfirmation["changeKey"] == change_key
+    assert any(r["link"] == "AGENTS.md" for r in unconfirmed.reviewConfirmation["applicableRules"])
+    assert set(unconfirmed.reviewConfirmation["missingFields"]) == {
+        "title",
+        "summary",
+        "before",
+        "now",
+        "importance",
+        "tags",
+    }
+
+    # Unconfirmed done-check yes also prompts without starting a review round.
+    dc_unconfirmed = asyncio.run(
+        done_check.ticket_command_impl(
+            TicketDoneCheckArgs(
+                item_id=ticket.id,
+                expected_project_id=project_id,
+                expected_updated_at=unconfirmed.updatedAt,
+                answer="yes",
+                reviewer_id=REVIEWER.agent_id,
+            ),
+            world.app,
+            actor=MAKER.agent_id,
+            name=MAKER.name,
+            role="builder",
+        )
+    )
+    assert dc_unconfirmed["pending"] is True
+    assert dc_unconfirmed["status"] == "in_progress"
+    assert (
+        dc_unconfirmed["reviewConfirmation"]["question"]
+        == "You have asked for a review. Do you want to change anything in your change document?"
+    )
+
+    # Self-review request must still raise the normal error rather than returning a confirmation prompt.
+    with pytest.raises(RuntimeError, match="cannot be asked to review"):
+        asyncio.run(
+            action_items.action_item_update_impl(
+                ActionItemUpdateArgs(
+                    id=ticket.id,
+                    patch={"status": "in_review", "reviewerId": MAKER.agent_id},
+                    update_author=MAKER.name,
+                    update_source="cli",
+                ),
+                world.app,
+            )
+        )
+
+    # 5. Builder writes initial plan, then updates after building; confirmed request moves to in_review.
+    world.tool(
+        "activity__change_explain",
+        MAKER,
+        projectId=project_id,
+        changeKey=change_key,
+        title="Initial plan",
+        summary="Planned refactor.",
+        before="Old path",
+        now="Planned new path",
+        diagram="flowchart LR\n  A --> B",
+        importance="normal",
+        tags=["Review"],
+    )
+    world.tool(
+        "activity__change_explain",
+        MAKER,
+        projectId=project_id,
+        changeKey=change_key,
+        title="Final implementation",
+        now="Implemented new path with guard.",
+    )
+    confirmed = asyncio.run(
+        action_items.action_item_update_impl(
+            ActionItemUpdateArgs(
+                id=ticket.id,
+                patch={"status": "in_review", "reviewerId": REVIEWER.agent_id},
+                update_author=MAKER.name,
+                update_source="cli",
+                confirm_change_document=True,
+            ),
+            world.app,
+        )
+    )
+    assert confirmed.status == "in_review"
+    assert confirmed.reviewConfirmation is None
+
+    # Reviewer message instructs verifying/editing builder's document against the code with the checklist.
+    for ev in board_store.list_events(item_id=ticket.id):
+        board_hooks.process_event(ev, now_ms=now_ms + 120_000)
+    board_hooks.flush_due_intents(sender=fake_send, now_ms=now_ms + 180_000, route_non_urgent_to_inbox=False)
+    rev_msgs = [m for m in sent if m["recipient_id"] == REVIEWER.agent_id]
+    assert len(rev_msgs) == 1
+    assert "Check the builder's change document against what was really built" in rev_msgs[0]["body"]
+    assert "1. Right way" in rev_msgs[0]["body"]
+    assert "activity__change_explain" in rev_msgs[0]["body"]
+
+    # Named reviewer and builder can edit; an unrelated third party is refused when reviewer is named.
+    world.live_agents.update({a.agent_id: (a.name, "seed") for a in (MAKER, REVIEWER)})
+    world.run(
+        "activity.change_assign",
+        projectId=project_id,
+        changeKey=change_key,
+        role="reviewer",
+        agentId=REVIEWER.agent_id,
+    )
+    outsider = PluginToolCaller(agent_id="a_outsider", name="Outsider")
+    with pytest.raises(PluginToolError, match="named to review"):
+        world.tool(
+            "activity__change_explain",
+            outsider,
+            projectId=project_id,
+            changeKey=change_key,
+            summary="Unauthorized edit",
+        )
+    reviewer_edit = world.tool(
+        "activity__change_explain",
+        REVIEWER,
+        projectId=project_id,
+        changeKey=change_key,
+        summary="Verified against code and clarified edge case.",
+    )["note"]
+    assert reviewer_edit["initialPlan"]["title"] == "Initial plan"
+    assert reviewer_edit["title"] == "Final implementation"
+    assert reviewer_edit["writtenByRole"] == "reviewer"
+
+    # 6. CLI flags parse cleanly for status --confirm-document, done-check --confirm-document, template, explain --diagram.
+    parser = build_parser()
+    ns_status = parser.parse_args(["projects", "ticket", "status", ticket.ref, "in_review", "--confirm-document"])
+    assert ns_status.confirm_document is True
+    ns_dc = parser.parse_args(["projects", "ticket", "done-check", ticket.ref, "yes", "--confirm-document"])
+    assert ns_dc.confirm_document is True
+    ns_tpl = parser.parse_args(["activity", "change", "template", "--project", project_id, "--ticket", ticket.ref])
+    assert ns_tpl.change_verb == "template"
+    ns_exp = parser.parse_args(
+        [
+            "activity",
+            "change",
+            "explain",
+            "--project",
+            project_id,
+            "--change",
+            change_key,
+            "--diagram",
+            "A-->B",
+            "--changes-architecture",
+            "yes",
+            "--architecture-note",
+            "Adds review gate",
+        ]
+    )
+    assert ns_exp.diagram == "A-->B"
+    assert ns_exp.changes_architecture == "yes"
+    assert ns_exp.architecture_note == "Adds review gate"
+
+    # 7. When Change Management is inactive (unregistered), review request proceeds directly without prompt.
+    board_hooks.unregister_review_request_gate("lens.activity")
+    board_hooks.unregister_assignment_message_enricher("lens.activity")
+    ticket_plain = world.create_ticket(project_id, title="No plugin prompt", status="in_progress")
+    plain_res = asyncio.run(
+        action_items.action_item_update_impl(
+            ActionItemUpdateArgs(
+                id=ticket_plain.id,
+                patch={"status": "in_review", "reviewerId": REVIEWER.agent_id},
+                update_author=MAKER.name,
+                update_source="cli",
+            ),
+            world.app,
+        )
+    )
+    assert plain_res.status == "in_review"
+    assert plain_res.reviewConfirmation is None
+
+
+def test_review_gate_fails_closed_preserves_builder_initial_plan_and_checks_template_scope(
+    world: ChangesWorld, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from lens.domains.board import hooks as board_hooks
+    from lens.domains.board import store as board_store
+    from lens.domains.projects import action_items, done_check
+    from lens.plugin.tools import PluginToolCaller, PluginToolError
+    from lens.schemas import ActionItemUpdateArgs, TicketDoneCheckArgs
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "lens.action-board"))
+    from lens_action_board import backend as action_board_backend
+
+    async def _no_live(_app: object) -> None:
+        return None
+
+    monkeypatch.setattr("lens.domains.projects._agent_identity.fetch_live_nexus_agents", _no_live)
+
+    repo_a = init_sample_repo(tmp_path / "scope-repo-a")
+    repo_b = init_sample_repo(tmp_path / "scope-repo-b")
+    project_a, repo_a_id = world.create_project_with_repo(repo_a["root"], name="Project A", label="repo-a")
+    project_b, repo_b_id = world.create_project_with_repo(repo_b["root"], name="Project B", label="repo-b")
+    world.run("activity.change_config_set", projectId=project_a, enabledAt=1_699_000_000_000)
+    world.run("activity.change_config_set", projectId=project_b, enabledAt=1_699_000_000_000)
+
+    ticket_a1 = world.create_ticket(project_a, title="Primary ticket in project A", status="in_progress")
+    ticket_a2 = world.create_ticket(project_a, title="Unlinked ticket in project A", status="in_progress")
+    ticket_b1 = world.create_ticket(project_b, title="Ticket in project B", status="in_progress")
+    asyncio.run(
+        action_items.action_item_update_impl(
+            ActionItemUpdateArgs(
+                id=ticket_a1.id,
+                patch={"assignee": {"type": "profile", "id": MAKER.agent_id}},
+                update_author="Coordinator",
+            ),
+            world.app,
+        )
+    )
+
+    change_key_a = f"{repo_a_id}:branch:{repo_a['wip_branch']}"
+    change_key_b = f"{repo_b_id}:branch:{repo_b['wip_branch']}"
+    world.link_commit_attribution(
+        ticket_a1.id,
+        to_type="branch",
+        to_ref=repo_a["wip_branch"],
+        agent_id=MAKER.agent_id,
+        agent_name=MAKER.name,
+    )
+
+    # 1. Active review gate failure MUST fail closed on CLI, done-check, and MCP (no transition, no notice).
+    def _broken_gate(_context: dict[str, Any]) -> dict[str, Any] | None:
+        raise RuntimeError("change document store unavailable")
+
+    events_before = len(board_store.list_events(item_id=ticket_a1.id))
+    sent: list[dict[str, Any]] = []
+
+    def _fake_send(recipient_id: str, body: str, **kwargs: Any) -> str:
+        sent.append({"recipient_id": recipient_id, "body": body, **kwargs})
+        return f"msg_{len(sent)}"
+
+    unregister = board_hooks.register_review_request_gate("lens.activity", _broken_gate)
+    try:
+        # CLI status transition fails closed.
+        with pytest.raises(board_hooks.ReviewRequestGateError, match="change document store unavailable"):
+            asyncio.run(
+                action_items.action_item_update_impl(
+                    ActionItemUpdateArgs(
+                        id=ticket_a1.id,
+                        patch={"status": "in_review", "reviewerId": REVIEWER.agent_id},
+                        update_author=MAKER.name,
+                        update_source="cli",
+                    ),
+                    world.app,
+                )
+            )
+        assert _read_ticket_status_and_latest_author(ticket_a1.id)[0] == "in_progress"
+
+        # Done-check yes fails closed.
+        fresh_items = asyncio.run(action_items.action_items_list_impl(world.app)).items
+        current_a1 = next(item for item in fresh_items if item.id == ticket_a1.id)
+        with pytest.raises(board_hooks.ReviewRequestGateError, match="change document store unavailable"):
+            asyncio.run(
+                done_check.ticket_command_impl(
+                    TicketDoneCheckArgs(
+                        item_id=ticket_a1.id,
+                        expected_project_id=project_a,
+                        expected_updated_at=current_a1.updatedAt,
+                        answer="yes",
+                        reviewer_id=REVIEWER.agent_id,
+                    ),
+                    world.app,
+                    actor=MAKER.agent_id,
+                    name=MAKER.name,
+                    role="builder",
+                )
+            )
+        assert _read_ticket_status_and_latest_author(ticket_a1.id)[0] == "in_progress"
+
+        # MCP action_board__update_item fails closed with a structured PluginToolError.
+        with pytest.raises(PluginToolError) as mcp_exc:
+            asyncio.run(
+                action_board_backend._update_item(
+                    {
+                        "itemId": ticket_a1.id,
+                        "status": "in_review",
+                        "reviewerId": REVIEWER.agent_id,
+                    },
+                    MAKER,
+                    world.app,
+                )
+            )
+        assert mcp_exc.value.error_code == "review_gate_failed"
+        assert "change document store unavailable" in str(mcp_exc.value)
+        assert _read_ticket_status_and_latest_author(ticket_a1.id)[0] == "in_progress"
+        assert len(board_store.list_events(item_id=ticket_a1.id)) == events_before
+
+        now_ms = int(time.time() * 1000)
+        for ev in board_store.list_events(item_id=ticket_a1.id)[events_before:]:
+            board_hooks.process_event(ev, now_ms=now_ms)
+        board_hooks.flush_due_intents(sender=_fake_send, now_ms=now_ms + 60_000, route_non_urgent_to_inbox=False)
+        assert [m for m in sent if m["recipient_id"] == REVIEWER.agent_id] == []
+    finally:
+        unregister()
+
+    # 2. Reviewer editing first must NOT pin initialPlan; first builder plan is preserved across later edits.
+    early_reviewer = world.tool(
+        "activity__change_explain",
+        REVIEWER,
+        projectId=project_a,
+        changeKey=change_key_a,
+        title="Reviewer early title",
+    )["note"]
+    assert early_reviewer["title"] == "Reviewer early title"
+    assert early_reviewer["initialPlan"] is None
+
+    builder_plan = world.tool(
+        "activity__change_explain",
+        MAKER,
+        projectId=project_a,
+        changeKey=change_key_a,
+        summary="Builder initial plan summary",
+        before="Old flow",
+        now="Planned flow",
+        diagram="flowchart LR\n  Old --> Planned",
+        changesArchitecture=True,
+        architectureNote="Introduces review gate hook",
+    )["note"]
+    assert builder_plan["initialPlan"] is not None
+    assert builder_plan["initialPlan"]["role"] == "builder"
+    assert builder_plan["initialPlan"]["title"] is None
+    assert builder_plan["initialPlan"]["summary"] == "Builder initial plan summary"
+    assert builder_plan["initialPlan"]["changesArchitecture"] is True
+    assert builder_plan["initialPlan"]["architectureNote"] == "Introduces review gate hook"
+
+    builder_post = world.tool(
+        "activity__change_explain",
+        MAKER,
+        projectId=project_a,
+        changeKey=change_key_a,
+        title="Final built title",
+        summary="Final built summary",
+        now="Built flow",
+        changesArchitecture=False,
+    )["note"]
+    assert builder_post["initialPlan"]["summary"] == "Builder initial plan summary"
+    assert builder_post["initialPlan"]["changesArchitecture"] is True
+    assert builder_post["title"] == "Final built title"
+    assert builder_post["changesArchitecture"] is False
+
+    reviewer_post = world.tool(
+        "activity__change_explain",
+        REVIEWER,
+        projectId=project_a,
+        changeKey=change_key_a,
+        title="Reviewer checked title",
+        summary="Reviewer verified summary",
+    )["note"]
+    assert reviewer_post["initialPlan"]["summary"] == "Builder initial plan summary"
+    assert reviewer_post["initialPlan"]["role"] == "builder"
+    assert reviewer_post["title"] == "Reviewer checked title"
+
+    # 3. build_plan_template refuses cross-project tickets, foreign changes, unknown tickets, and unlinked pairs.
+    with pytest.raises(PluginToolError, match="does not belong to project"):
+        world.tool("activity__change_plan_template", MAKER, projectId=project_a, ticketRef=ticket_b1.ref)
+
+    with pytest.raises(PluginToolError, match="Linked repository unavailable"):
+        world.tool("activity__change_plan_template", MAKER, projectId=project_a, changeKey=change_key_b)
+
+    missing_ref = f"T-{int(ticket_a1.ref.split('-')[1]) + 9000}"
+    with pytest.raises(PluginToolError, match="was not found"):
+        world.tool("activity__change_plan_template", MAKER, projectId=project_a, ticketRef=missing_ref)
+
+    with pytest.raises(PluginToolError, match="not associated with ticket"):
+        world.tool(
+            "activity__change_plan_template",
+            MAKER,
+            projectId=project_a,
+            ticketRef=ticket_a2.ref,
+            changeKey=change_key_a,
+        )
+
+    # Explicitly linking ticket_a2 to change_key_a allows the combined template call.
+    world.run("activity.change_link_ticket", projectId=project_a, changeKey=change_key_a, ticketRef=ticket_a2.ref)
+    linked_tpl = world.tool(
+        "activity__change_plan_template",
+        MAKER,
+        projectId=project_a,
+        ticketRef=ticket_a2.ref,
+        changeKey=change_key_a,
+    )["template"]
+    assert linked_tpl["ticket"]["ref"] == ticket_a2.ref
+    assert linked_tpl["changeKey"] == change_key_a
+    assert "architecture" in linked_tpl["architectureQuestion"].lower()
+    assert linked_tpl["starter"]["changesArchitecture"] is False

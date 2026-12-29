@@ -170,6 +170,7 @@
             "acceptanceCriteria": { "type": "string", "maxLength": 8000 },
             "dueDate": { "type": "string", "maxLength": 32 },
             "updateNote": { "type": "string", "minLength": 1, "maxLength": 500 },
+            "confirmChangeDocument": { "type": "boolean" },
             "expectedProjectId": { "type": "string", "maxLength": 128 },
             "expectedUpdatedAt": { "type": "integer", "minimum": 0 }
           }
@@ -181,7 +182,8 @@
           "properties": {
             "item": { "type": "object", "additionalProperties": true },
             "updatedByAgentId": { "type": "string" },
-            "updatedByAgentName": { "type": "string" }
+            "updatedByAgentName": { "type": "string" },
+            "reviewConfirmation": { "type": "object", "additionalProperties": true }
           }
         }
       },

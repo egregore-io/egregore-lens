@@ -1742,24 +1742,21 @@ class ChangesService:
             "gate": gate_state,
         }
 
-    def build_review_message_addition(self, context: dict[str, Any]) -> str | None:
-        """Build the single Git Manager review-message addendum when a ticket enters review.
-
-        Called only while Git Manager is active (registered on board hooks). Names the linked
-        change, the ticket, and the fields the reviewer fills in — no standing instructions.
-        When the ticket itself has no project, locates the change and project from linked repos.
-        """
-        project_id = str(context.get("projectId") or "").strip()
-        item_id = str(context.get("itemId") or "").strip()
-        item_ref = str(context.get("itemRef") or "").strip()
-        if not item_id:
-            return None
-
+    def _resolve_ticket_change(
+        self,
+        *,
+        project_id: str,
+        item_id: str = "",
+        item_ref: str = "",
+    ) -> tuple[str, str, dict[str, Any] | None, list[Any]]:
+        """Locate (resolved_project_id, item_ref, primary_change, repos) for a ticket."""
+        resolved_project_id = str(project_id or "").strip()
+        resolved_ref = str(item_ref or "").strip()
         ref_num: int | None = None
-        m = re.fullmatch(r"T-([1-9]\d{0,15})", item_ref)
+        m = re.fullmatch(r"T-([1-9]\d{0,15})", resolved_ref)
         if m:
             ref_num = int(m.group(1))
-        else:
+        elif item_id:
             from lens.domains.projects.action_items import _read_connection
 
             with _read_connection() as conn:
@@ -1769,17 +1766,17 @@ class ChangesService:
                 ).fetchone()
             if row and row[0] is not None:
                 ref_num = int(row[0])
-                item_ref = f"T-{ref_num}"
+                resolved_ref = f"T-{ref_num}"
         if ref_num is None:
-            return None
+            return resolved_project_id, resolved_ref, None, []
 
-        def _find_in_project(cand_project_id: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]], bool]:
+        def _find_in_project(cand_project_id: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[Any]]:
             repos = _linked_repos(cand_project_id)
             if not repos:
-                return [], [], False
+                return [], [], []
             config = self.store.ensure_config(cand_project_id)
             attribution = load_project_attribution(cand_project_id)
-            linked_shas, linked_branches = attribution.refs_for_ticket(item_id, item_ref)
+            linked_shas, linked_branches = attribution.refs_for_ticket(item_id, resolved_ref)
             found_branches: list[dict[str, Any]] = []
             found_merges: list[dict[str, Any]] = []
             for repo in repos:
@@ -1802,27 +1799,322 @@ class ChangesService:
                 found_merges.extend(found["merges"])
             found_branches.sort(key=_branch_sort_key, reverse=True)
             found_merges.sort(key=_merge_sort_key, reverse=True)
-            return found_branches, found_merges, True
+            return found_branches, found_merges, repos
 
-        resolved_project_id = project_id
         primary: dict[str, Any] | None = None
-        if project_id:
-            branches, merges, has_repos = _find_in_project(project_id)
-            if not has_repos:
-                return None
+        if resolved_project_id:
+            branches, merges, repos = _find_in_project(resolved_project_id)
+            if not repos:
+                return resolved_project_id, resolved_ref, None, []
             primary = branches[0] if branches else (merges[0] if merges else None)
-        else:
-            for cand_pid in _active_project_ids():
-                branches, merges, has_repos = _find_in_project(cand_pid)
-                if not has_repos:
-                    continue
-                candidate = branches[0] if branches else (merges[0] if merges else None)
-                if candidate is not None:
-                    resolved_project_id = cand_pid
-                    primary = candidate
-                    break
-            if primary is None:
-                return None
+            return resolved_project_id, resolved_ref, primary, repos
+
+        for cand_pid in _active_project_ids():
+            branches, merges, repos = _find_in_project(cand_pid)
+            if not repos:
+                continue
+            candidate = branches[0] if branches else (merges[0] if merges else None)
+            if candidate is not None:
+                return cand_pid, resolved_ref, candidate, repos
+        return resolved_project_id, resolved_ref, None, []
+
+    @staticmethod
+    def _applicable_rules(repos: list[Any], touched_paths: list[str] | None = None) -> list[dict[str, str]]:
+        """Collect applicable style/architecture guide rules with links for linked repos and touched paths."""
+        rules: list[dict[str, str]] = []
+        seen: set[tuple[str, str]] = set()
+        paths = [str(p or "").strip() for p in (touched_paths or []) if str(p or "").strip()]
+
+        def _add(rule: str, link: str) -> None:
+            key = (rule, link)
+            if key not in seen:
+                seen.add(key)
+                rules.append({"rule": rule, "link": link})
+
+        for repo in repos:
+            root = str(getattr(repo, "real", "") or "").strip()
+            label = str(getattr(repo, "label", "") or os.path.basename(root) or "repo").strip()
+            if not root or not os.path.isdir(root):
+                continue
+            for rel, desc in (
+                ("AGENTS.md", f"{label} repository style & architecture guide"),
+                ("docs/coding-standards.md", f"{label} coding standards & boundary rules"),
+                ("CONTRIBUTING.md", f"{label} contributor guidelines"),
+            ):
+                full = os.path.join(root, rel)
+                if os.path.isfile(full):
+                    _add(desc, rel)
+            # Detect sibling technical style guides when present.
+            parent = os.path.dirname(root)
+            for guide_rel, desc in (
+                ("egregore-docs/lens/technical/style-guide", "Lens technical style guide"),
+                ("egregore-docs/nexus/technical/style-guide", "Nexus technical style guide"),
+            ):
+                if os.path.isdir(os.path.join(parent, guide_rel)):
+                    _add(desc, guide_rel)
+
+        if any(p.startswith("src/ui/") or p.endswith((".tsx", ".css")) for p in paths):
+            _add("UI design tokens, shared components, and layout conventions", "src/ui/design/tokens")
+        if any(p.startswith("plugins/") for p in paths):
+            _add("Plugin manifest, schema, and host-boundary contracts", "plugins/")
+        if any(p.startswith("src-tauri/src-python/") for p in paths):
+            _add("Python domain boundaries, schema migrations, and isolated tests", "src-tauri/src-python/lens")
+        if any(p.startswith("core/crates/") for p in paths):
+            _add("Rust crate & harness boundary contracts", "docs/coding-standards.md")
+        return rules
+
+    def _touched_files_for_change(
+        self,
+        project_id: str,
+        change_key: str | None,
+        note: Any | None,
+    ) -> list[str]:
+        touched_files: list[str] = []
+        if note is not None:
+            for step in getattr(note, "steps", None) or []:
+                for fp in step.get("files") or []:
+                    if fp and str(fp) not in touched_files:
+                        touched_files.append(str(fp))
+        if change_key:
+            try:
+                repo_id, kind, target = _parse_change_key(change_key)
+                repo = self._find_repo(project_id, repo_id)
+                config = self.store.read_config(project_id)
+                line_cfg = config.lines.get(repo.id, {}) if isinstance(config.lines, dict) else {}
+                bundle = self.reader.read_change_files_bundle(
+                    repo.id,
+                    repo.label or os.path.basename(repo.real),
+                    repo.real,
+                    oid=target if kind != "branch" else None,
+                    branch=target if kind == "branch" else None,
+                    line_ref=line_cfg.get("ref") if isinstance(line_cfg, dict) else None,
+                    line_oid=line_cfg.get("oid") if isinstance(line_cfg, dict) else None,
+                )
+                for entry in (bundle.get("files") or [])[:40]:
+                    fp = str(entry.get("path") or "").strip() if isinstance(entry, dict) else str(entry or "").strip()
+                    if fp and fp not in touched_files:
+                        touched_files.append(fp)
+            except Exception:
+                pass
+        return touched_files
+
+    def build_plan_template(
+        self,
+        project_id: str,
+        *,
+        ticket_ref: str | None = None,
+        change_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Build a pre-filled starter change plan template from what Lens already knows."""
+        clean_pid = str(project_id or "").strip()
+        if not clean_pid:
+            raise ValueError("projectId is required")
+        repos = _linked_repos(clean_pid)
+        ticket_info: dict[str, Any] | None = None
+        resolved_ck = str(change_key or "").strip() or None
+        explicit_ck = resolved_ck
+        primary: dict[str, Any] | None = None
+
+        if explicit_ck:
+            ck_repo_id, _, _ = _parse_change_key(explicit_ck)
+            ck_repo = self._find_repo(clean_pid, ck_repo_id)
+            if ck_repo.id != ck_repo_id:
+                raise ValueError(f"Change {explicit_ck} does not belong to project {clean_pid}")
+
+        if ticket_ref:
+            clean_ref = str(ticket_ref).strip().upper()
+            m = re.fullmatch(r"T-([1-9]\d{0,15})", clean_ref)
+            if not m:
+                raise ValueError("ticketRef must be a ticket ref (for example T-<number>)")
+            ref_num = int(m.group(1))
+            from lens.domains.projects.action_items import _read_connection
+
+            with _read_connection() as conn:
+                row = conn.execute(
+                    "SELECT id, COALESCE(project_id, ''), item_json FROM action_items WHERE ref_number = ? LIMIT 1",
+                    (ref_num,),
+                ).fetchone()
+            if row is None:
+                raise ValueError(f"Ticket {clean_ref} was not found")
+            item_id = str(row[0])
+            try:
+                raw_item = json.loads(row[2]) if isinstance(row[2], str) else {}
+            except Exception:
+                raw_item = {}
+            item_pid = str(row[1] or raw_item.get("egregoreProjectId") or "").strip()
+            if item_pid != clean_pid:
+                raise ValueError(f"Ticket {clean_ref} does not belong to project {clean_pid}")
+            ticket_info = {
+                "id": item_id,
+                "ref": clean_ref,
+                "title": str(raw_item.get("title") or ""),
+                "description": str(raw_item.get("description") or ""),
+                "status": str(raw_item.get("status") or ""),
+            }
+            if explicit_ck:
+                attr, ck_note = self._resolve_change_context(clean_pid, explicit_ck)
+                linked_by_note = ck_note is not None and clean_ref in (ck_note.extra_tickets or ())
+                linked_by_attr = any(
+                    str(t.get("ref") or "").strip().upper() == clean_ref
+                    or str(t.get("itemId") or "").strip() == item_id
+                    for t in (attr.get("tickets") or ())
+                )
+                linked_by_ticket = False
+                if not linked_by_note and not linked_by_attr:
+                    _, _, primary, _ = self._resolve_ticket_change(
+                        project_id=clean_pid,
+                        item_id=item_id,
+                        item_ref=clean_ref,
+                    )
+                    linked_by_ticket = bool(
+                        primary is not None and str(primary.get("changeKey") or "").strip() == explicit_ck
+                    )
+                if not (linked_by_note or linked_by_attr or linked_by_ticket):
+                    raise ValueError(
+                        f"Change {explicit_ck} is not associated with ticket {clean_ref}; "
+                        "link the ticket to the change first or pass only one of them."
+                    )
+            else:
+                _, _, primary, _ = self._resolve_ticket_change(
+                    project_id=clean_pid,
+                    item_id=item_id,
+                    item_ref=clean_ref,
+                )
+                if primary is not None:
+                    resolved_ck = str(primary.get("changeKey") or "").strip() or None
+
+        existing_note = self.store.get_note(clean_pid, resolved_ck) if resolved_ck else None
+        touched_files = self._touched_files_for_change(clean_pid, resolved_ck, existing_note)
+
+        applicable_rules = self._applicable_rules(repos, touched_files)
+        title_hint = (
+            (existing_note.title if existing_note and existing_note.title else None)
+            or (ticket_info["title"] if ticket_info and ticket_info.get("title") else None)
+            or ""
+        )
+        return {
+            "projectId": clean_pid,
+            "changeKey": resolved_ck,
+            "ticket": ticket_info,
+            "linkedFiles": touched_files,
+            "applicableRules": applicable_rules,
+            "architectureQuestion": (
+                "Does this change the architecture? If yes, PM approval is required at the plan stage alongside the reviewer."
+            ),
+            "currentDocument": note_to_wire(existing_note) if existing_note is not None else None,
+            "starter": {
+                "title": title_hint,
+                "summary": "",
+                "before": "",
+                "now": "",
+                "diagram": "flowchart LR\n  A[Current path] --> B[Updated path]",
+                "steps": [
+                    {"title": "1. Understand existing path", "text": "", "files": touched_files[:5]},
+                    {"title": "2. Implement change", "text": "", "files": []},
+                    {"title": "3. Verify and attach proof", "text": "", "files": []},
+                ],
+                "existingUsed": [],
+                "rulesChecked": [
+                    {"rule": r["rule"], "link": r["link"], "status": "followed"}
+                    for r in applicable_rules
+                ],
+                "changesArchitecture": False,
+                "architectureNote": "",
+                "importance": "normal",
+                "tags": [],
+            },
+            "howToSave": (
+                "Write or update this change document with activity__change_explain "
+                "(or lens-cmd activity change explain) before building, and update it after building before asking for a review."
+            ),
+        }
+
+    def build_assignment_message_addition(self, context: dict[str, Any]) -> str | None:
+        """Append builder-first Change Management guidance when a ticket is assigned to an agent."""
+        project_id = str(context.get("projectId") or "").strip()
+        if not project_id:
+            return None
+        repos = _linked_repos(project_id)
+        if not repos:
+            return None
+        item_ref = str(context.get("itemRef") or "").strip()
+        ref_hint = f" --ticket {item_ref}" if item_ref else ""
+        return (
+            "Change Management is active: before building, make your change plan first with a diagram "
+            "(what is wrong/missing, what changes and why, existing utilities reused, steps, and how you will verify it) "
+            f"using activity__change_plan_template (or lens-cmd activity change template --project {project_id}{ref_hint}) "
+            "and activity__change_explain. Update it after building before asking for a review."
+        )
+
+    def evaluate_review_request_gate(self, context: dict[str, Any]) -> dict[str, Any] | None:
+        """Prompt the builder to review/update their change document at the moment of asking for a review."""
+        project_id = str(context.get("projectId") or "").strip()
+        item_id = str(context.get("itemId") or "").strip()
+        item_ref = str(context.get("itemRef") or "").strip()
+        if not item_id:
+            return None
+        resolved_project_id, resolved_ref, primary, repos = self._resolve_ticket_change(
+            project_id=project_id,
+            item_id=item_id,
+            item_ref=item_ref,
+        )
+        if not repos or not resolved_project_id:
+            return None
+
+        change_key = str(primary["changeKey"]) if primary is not None else None
+        note = self.store.get_note(resolved_project_id, change_key) if change_key else None
+        missing = missing_pass_fields(note)
+        touched_files = self._touched_files_for_change(resolved_project_id, change_key, note)
+        applicable_rules = self._applicable_rules(repos, touched_files)
+
+        prompt: dict[str, Any] = {
+            "pending": True,
+            "question": "You have asked for a review. Do you want to change anything in your change document?",
+            "ticketRef": resolved_ref,
+            "projectId": resolved_project_id,
+            "changeKey": change_key,
+            "changeDocument": note_to_wire(note) if note is not None else None,
+            "missingFields": missing,
+            "applicableRules": applicable_rules,
+            "architectureQuestion": "Does this change the architecture? If yes, PM approval is required at the plan.",
+            "changesArchitecture": note.changes_architecture if note is not None else None,
+            "rulesHint": "Check the applicable rules above; add a short note only where your change departs from a rule.",
+            "nextSteps": {
+                "yes": (
+                    "Edit the change document with activity__change_explain "
+                    "(or lens-cmd activity change explain), then re-run this review request with "
+                    "--confirm-document (CLI) or confirmChangeDocument=true (MCP)."
+                ),
+                "no": (
+                    "Re-run this review request with --confirm-document (CLI) or "
+                    "confirmChangeDocument=true (MCP) to send it to the reviewer now."
+                ),
+            },
+        }
+        if change_key:
+            prompt["changeLink"] = format_change_link(resolved_project_id, change_key)
+        return prompt
+
+    def build_review_message_addition(self, context: dict[str, Any]) -> str | None:
+        """Build the single Change Management review-message addendum when a ticket enters review.
+
+        Called only while Change Management is active (registered on board hooks). Names the linked
+        change, the ticket, and instructs the reviewer to verify and edit the builder's change
+        document against the code.
+        """
+        project_id = str(context.get("projectId") or "").strip()
+        item_id = str(context.get("itemId") or "").strip()
+        item_ref = str(context.get("itemRef") or "").strip()
+        if not item_id:
+            return None
+
+        resolved_project_id, item_ref, primary, repos = self._resolve_ticket_change(
+            project_id=project_id,
+            item_id=item_id,
+            item_ref=item_ref,
+        )
+        if not repos or not resolved_project_id:
+            return None
 
         lines: list[str] = []
         if primary is not None:
@@ -1842,9 +2134,11 @@ class ChangesService:
             )
 
         lines.append(
-            "Fill in title, summary, before, now, importance (critical, normal, or light), and tags "
-            "with activity__change_explain, then record pass or stop with activity__change_verdict "
-            "(pass requires all six fields; stop requires a comment or reason)."
+            "Check the builder's change document against what was really built "
+            "(1. Right way / existing code and rules? 2. As planned? 3. Does it hold? 4. Proof? 5. Side effects?). "
+            "Edit the document with activity__change_explain where needed, then record pass or stop with "
+            "activity__change_verdict (pass requires title, summary, before, now, importance, and tags; "
+            "wrong way or unclear document is a hold with a comment or reason)."
         )
         if primary is not None:
             change_link = format_change_link(resolved_project_id, str(primary["changeKey"]))
@@ -2956,7 +3250,7 @@ class ChangesService:
         who = safe_rev if safe_rev and safe_rev != "An agent" else "the named reviewer"
         raise ValueError(f"Only {who} is named to review this change.")
 
-    def set_reviewer_explanation(
+    def set_change_explanation(
         self,
         project_id: str,
         change_key: str,
@@ -2966,33 +3260,39 @@ class ChangesService:
         live_agents: Mapping[str, tuple[str, str]] | None = None,
         **fields: Any,
     ) -> Any:
-        """Write reviewer-owned explanation, importance, and tags; refuse the builder and non-named reviewers."""
-        if self.is_change_builder(
-            project_id,
-            change_key,
-            actor_id=by,
-            actor_name=by_name,
-            live_agents=live_agents,
-        ):
-            raise ValueError(
-                "Only an independent reviewer can write the change title, summary, before, now, "
-                "importance, and tags; builders can leave a handover note with change_builder_note."
-            )
-        self._require_named_reviewer_if_set(
+        """Write or update the change document.
+
+        The builder authors and updates the plan/explanation; the named reviewer (or an
+        independent reviewer when none is named) may also edit it while checking against the code.
+        Non-named third-party reviewers are refused when a specific reviewer is assigned.
+        """
+        is_builder = self.is_change_builder(
             project_id,
             change_key,
             actor_id=by,
             actor_name=by_name,
             live_agents=live_agents,
         )
+        if not is_builder:
+            self._require_named_reviewer_if_set(
+                project_id,
+                change_key,
+                actor_id=by,
+                actor_name=by_name,
+                live_agents=live_agents,
+            )
+        by_role = "operator" if by == "operator" else ("builder" if is_builder else "reviewer")
         return self.store.set_explanation(
             project_id,
             change_key,
             by=by,
             by_name=by_name,
+            by_role=by_role,
             explained_head=self._head_of_change(project_id, change_key),
             **fields,
         )
+
+    set_reviewer_explanation = set_change_explanation
 
     def _head_of_change(self, project_id: str, change_key: str) -> str:
         """The newest commit of a change, or nothing where git does not say."""

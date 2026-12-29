@@ -27,10 +27,14 @@ logger = logging.getLogger(__name__)
 
 SenderFn = Callable[..., str]
 ReviewMessageEnricher = Callable[[dict[str, Any]], str | None]
+AssignmentMessageEnricher = Callable[[dict[str, Any]], str | None]
+ReviewRequestGate = Callable[[dict[str, Any]], dict[str, Any] | None]
 ReviewStateObserver = Callable[[dict[str, Any]], None]
 ReviewReminderEnabledCheck = Callable[[], bool]
 _REVIEW_HOOKS_LOCK = threading.RLock()
 _REVIEW_MESSAGE_ENRICHERS: dict[str, ReviewMessageEnricher] = {}
+_ASSIGNMENT_MESSAGE_ENRICHERS: dict[str, AssignmentMessageEnricher] = {}
+_REVIEW_REQUEST_GATES: dict[str, ReviewRequestGate] = {}
 _REVIEW_STATE_OBSERVERS: dict[str, ReviewStateObserver] = {}
 _REVIEW_REMINDER_ENABLED_CHECK: ReviewReminderEnabledCheck | None = None
 _TERMINAL_STATUSES = frozenset({"done", "dropped", "cancelled", "decided", "withdrawn"})
@@ -52,6 +56,74 @@ def register_review_message_enricher(
 def unregister_review_message_enricher(plugin_id: str) -> None:
     with _REVIEW_HOOKS_LOCK:
         _REVIEW_MESSAGE_ENRICHERS.pop(plugin_id, None)
+
+
+def register_assignment_message_enricher(
+    plugin_id: str, enricher: AssignmentMessageEnricher
+) -> Callable[[], None]:
+    """Register a plugin callback that appends plugin-owned guidance to ticket assignment notices."""
+    with _REVIEW_HOOKS_LOCK:
+        _ASSIGNMENT_MESSAGE_ENRICHERS[plugin_id] = enricher
+
+    def _unregister() -> None:
+        unregister_assignment_message_enricher(plugin_id)
+
+    return _unregister
+
+
+def unregister_assignment_message_enricher(plugin_id: str) -> None:
+    with _REVIEW_HOOKS_LOCK:
+        _ASSIGNMENT_MESSAGE_ENRICHERS.pop(plugin_id, None)
+
+
+def register_review_request_gate(
+    plugin_id: str, gate: ReviewRequestGate
+) -> Callable[[], None]:
+    """Register a plugin callback checked when an agent asks for a review before confirmation."""
+    with _REVIEW_HOOKS_LOCK:
+        _REVIEW_REQUEST_GATES[plugin_id] = gate
+
+    def _unregister() -> None:
+        unregister_review_request_gate(plugin_id)
+
+    return _unregister
+
+
+def unregister_review_request_gate(plugin_id: str) -> None:
+    with _REVIEW_HOOKS_LOCK:
+        _REVIEW_REQUEST_GATES.pop(plugin_id, None)
+
+
+class ReviewRequestGateError(RuntimeError):
+    """Raised when an active review-request confirmation gate fails to evaluate."""
+
+
+def has_review_request_gate() -> bool:
+    with _REVIEW_HOOKS_LOCK:
+        return bool(_REVIEW_REQUEST_GATES)
+
+
+def evaluate_review_request_gate(context: dict[str, Any]) -> dict[str, Any] | None:
+    """Return the first plugin confirmation prompt for an unconfirmed review request, or None.
+
+    Fails closed: if an active gate raises while inspecting the change document, raise
+    :class:`ReviewRequestGateError` so neither CLI nor MCP proceeds with an unconfirmed transition.
+    """
+    with _REVIEW_HOOKS_LOCK:
+        gates = list(_REVIEW_REQUEST_GATES.items())
+    for plugin_id, gate in gates:
+        try:
+            prompt = gate(context)
+        except ReviewRequestGateError:
+            raise
+        except Exception as exc:
+            logger.warning("review request gate failed for %s: %s", plugin_id, exc, exc_info=True)
+            raise ReviewRequestGateError(
+                f"Review document check failed ({plugin_id}): {exc}"
+            ) from exc
+        if isinstance(prompt, dict) and prompt:
+            return prompt
+    return None
 
 
 def register_review_state_observer(
@@ -117,6 +189,21 @@ def _enrich_review_message(context: dict[str, Any]) -> list[str]:
             extra = enricher(context)
         except Exception:
             logger.debug("review message enricher failed for %s", plugin_id, exc_info=True)
+            continue
+        if isinstance(extra, str) and extra.strip():
+            additions.append(extra.strip())
+    return additions
+
+
+def _enrich_assignment_message(context: dict[str, Any]) -> list[str]:
+    with _REVIEW_HOOKS_LOCK:
+        enrichers = list(_ASSIGNMENT_MESSAGE_ENRICHERS.items())
+    additions: list[str] = []
+    for plugin_id, enricher in enrichers:
+        try:
+            extra = enricher(context)
+        except Exception:
+            logger.debug("assignment message enricher failed for %s", plugin_id, exc_info=True)
             continue
         if isinstance(extra, str) and extra.strip():
             additions.append(extra.strip())
@@ -643,6 +730,16 @@ def process_event(event: dict[str, Any], *, now_ms: int | None = None) -> None:
             body = f"Assigned: {item_label}"
             if tow_text:
                 body += f" — Turn over when: {tow_text}"
+            if not board_store.is_person(after_owner):
+                assign_ctx = {
+                    "projectId": project_id,
+                    "itemId": item_id,
+                    "itemRef": str(payload.get("itemRef") or ""),
+                    "title": str(payload.get("title") or ""),
+                    "assigneeId": after_owner,
+                }
+                for addition in _enrich_assignment_message(assign_ctx):
+                    body = f"{body}\n{addition}"
             _enqueue_signal(
                 conn,
                 event_id=ev_id,

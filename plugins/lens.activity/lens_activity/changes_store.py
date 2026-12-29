@@ -63,6 +63,11 @@ class ChangeNote(LensRecord):
     explanation: str | None = None
     before_text: str | None = None
     now_text: str | None = None
+    diagram: str | None = None
+    existing_used: list[str] = Field(default_factory=list)
+    rules_checked: list[dict[str, Any]] = Field(default_factory=list)
+    changes_architecture: bool | None = None
+    architecture_note: str | None = None
     implications: dict[str, str] = Field(default_factory=dict)
     steps: list[dict[str, Any]] = Field(default_factory=list)
     proofs: list[dict[str, Any]] = Field(default_factory=list)
@@ -82,6 +87,9 @@ class ChangeNote(LensRecord):
     reviewer_name: str | None = None
     written_by: str | None = None
     written_by_name: str | None = None
+    written_by_role: str | None = None
+    initial_plan: dict[str, Any] | None = None
+    revisions: list[dict[str, Any]] = Field(default_factory=list)
     resolution: str | None = None
     resolution_via: str | None = None
     resolution_reason: str | None = None
@@ -235,6 +243,82 @@ def _normalize_implications(raw: dict[str, Any] | None) -> dict[str, str]:
     return out
 
 
+def _normalize_existing_used(raw: Iterable[str] | None) -> list[str]:
+    if raw is None:
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for entry in list(raw)[:20]:
+        clean = _clean_block(str(entry or ""), limit=400)
+        if clean and clean not in seen:
+            seen.add(clean)
+            out.append(clean)
+    return out
+
+
+def _normalize_rules_checked(raw: Iterable[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    if raw is None:
+        return []
+    out: list[dict[str, Any]] = []
+    for entry in list(raw)[:24]:
+        if not isinstance(entry, dict):
+            raise ValueError("each rule check must be an object")
+        rule = _clean_line(str(entry.get("rule") or ""), name="rule", limit=240, required=True)
+        item: dict[str, Any] = {"rule": rule}
+        link = _clean_line(str(entry.get("link") or ""), name="rule link", limit=400) if entry.get("link") else None
+        if link:
+            item["link"] = link
+        status = _clean_line(str(entry.get("status") or ""), name="rule status", limit=40) if entry.get("status") else None
+        if status:
+            item["status"] = status
+        departure = _clean_block(entry.get("departure"), limit=600) if entry.get("departure") else None
+        if departure:
+            item["departure"] = departure
+        out.append(item)
+    return out
+
+
+def _build_plan_snapshot(
+    *,
+    title: str | None,
+    explanation: str | None,
+    before_text: str | None,
+    now_text: str | None,
+    diagram: str | None,
+    steps: list[dict[str, Any]],
+    existing_used: list[str],
+    rules_checked: list[dict[str, Any]],
+    changes_architecture: bool | None,
+    architecture_note: str | None,
+    importance: str | None,
+    tags: list[str],
+    head_oid: str,
+    by: str,
+    by_name: str,
+    by_role: str,
+    written_at: int,
+) -> dict[str, Any]:
+    return {
+        "title": title,
+        "summary": explanation,
+        "before": before_text,
+        "now": now_text,
+        "diagram": diagram,
+        "steps": [dict(step) for step in steps],
+        "existingUsed": list(existing_used),
+        "rulesChecked": [dict(rule) for rule in rules_checked],
+        "changesArchitecture": changes_architecture,
+        "architectureNote": architecture_note,
+        "importance": importance,
+        "tags": list(tags),
+        "headOid": head_oid or None,
+        "writtenBy": by,
+        "writtenByName": by_name,
+        "role": by_role,
+        "writtenAt": written_at,
+    }
+
+
 def _normalize_proof(
     proof: dict[str, Any],
     *,
@@ -361,6 +445,11 @@ def note_to_wire(note: ChangeNote | None) -> dict[str, Any]:
             "explanation": None,
             "before": None,
             "now": None,
+            "diagram": None,
+            "existingUsed": [],
+            "rulesChecked": [],
+            "changesArchitecture": None,
+            "architectureNote": None,
             "implications": {},
             "steps": [],
             "proofs": [],
@@ -383,6 +472,9 @@ def note_to_wire(note: ChangeNote | None) -> dict[str, Any]:
             "reviewerChosen": False,
             "writtenBy": None,
             "writtenByName": None,
+            "writtenByRole": None,
+            "initialPlan": None,
+            "revisions": [],
             "resolution": None,
             "resolutionVia": None,
             "resolutionReason": None,
@@ -392,7 +484,7 @@ def note_to_wire(note: ChangeNote | None) -> dict[str, Any]:
             "resolutionHeadOid": None,
             "updatedAt": None,
         }
-    explained = bool(note.explanation or note.before_text or note.now_text or note.steps)
+    explained = bool(note.explanation or note.before_text or note.now_text or note.steps or note.diagram)
     return {
         "explained": explained,
         "title": note.title,
@@ -400,6 +492,11 @@ def note_to_wire(note: ChangeNote | None) -> dict[str, Any]:
         "explanation": note.explanation,
         "before": note.before_text,
         "now": note.now_text,
+        "diagram": note.diagram,
+        "existingUsed": list(note.existing_used),
+        "rulesChecked": [dict(rule) for rule in note.rules_checked],
+        "changesArchitecture": note.changes_architecture,
+        "architectureNote": note.architecture_note,
         "implications": dict(note.implications),
         "steps": list(note.steps),
         "proofs": list(note.proofs),
@@ -422,6 +519,9 @@ def note_to_wire(note: ChangeNote | None) -> dict[str, Any]:
         "reviewerChosen": bool(note.reviewer_id),
         "writtenBy": note.written_by,
         "writtenByName": note.written_by_name,
+        "writtenByRole": note.written_by_role,
+        "initialPlan": dict(note.initial_plan) if note.initial_plan else None,
+        "revisions": [dict(rev) for rev in note.revisions],
         "resolution": note.resolution,
         "resolutionVia": note.resolution_via,
         "resolutionReason": note.resolution_reason,
@@ -1220,6 +1320,7 @@ class ChangesStore:
         *,
         by: str,
         by_name: str = "",
+        by_role: str | None = None,
         repo_id: str = "",
         oid: str | None = None,
         branch: str | None = None,
@@ -1228,6 +1329,11 @@ class ChangesStore:
         explanation: str | None = None,
         before_text: str | None = None,
         now_text: str | None = None,
+        diagram: str | None = None,
+        existing_used: Iterable[str] | None = None,
+        rules_checked: Iterable[dict[str, Any]] | None = None,
+        changes_architecture: bool | None = None,
+        architecture_note: str | None = None,
         implications: dict[str, Any] | None = None,
         steps: list[dict[str, Any]] | None = None,
         importance: str | None = None,
@@ -1241,18 +1347,88 @@ class ChangesStore:
         resolved_importance = importance if importance is not None else tag
         if resolved_importance is not None and resolved_importance not in VALID_TAGS:
             raise ValueError("importance must be critical, normal, or light")
+        if changes_architecture is not None and not isinstance(changes_architecture, bool):
+            raise ValueError("changesArchitecture must be a boolean")
         resolved_summary = summary if summary is not None else explanation
         clean_title = _clean_line(title, name="title", limit=200) if title is not None else None
         clean_explanation = _clean_block(resolved_summary, limit=4000) if resolved_summary is not None else None
         clean_before = _clean_block(before_text, limit=2000) if before_text is not None else None
         clean_now = _clean_block(now_text, limit=2000) if now_text is not None else None
+        clean_diagram = _clean_block(diagram, limit=4000) if diagram is not None else None
+        clean_existing_used = _normalize_existing_used(existing_used) if existing_used is not None else None
+        clean_rules_checked = _normalize_rules_checked(rules_checked) if rules_checked is not None else None
+        clean_arch_note = _clean_block(architecture_note, limit=1000) if architecture_note is not None else None
         clean_tag_reason = _clean_block(tag_reason, limit=600) if tag_reason is not None else None
         clean_steps = _normalize_steps(steps) if steps is not None else None
         clean_impl = _normalize_implications(implications) if implications is not None else None
         clean_tags = _normalize_tags(tags) if tags is not None else None
 
         safe_by_name = _safe_actor_name(by_name, by)
+        clean_role = (by_role or ("operator" if by == "operator" else "reviewer")).strip() or "reviewer"
+        touched_fields: list[str] = []
+        for field_name, present in (
+            ("title", title is not None),
+            ("summary", resolved_summary is not None),
+            ("before", before_text is not None),
+            ("now", now_text is not None),
+            ("diagram", diagram is not None),
+            ("existingUsed", existing_used is not None),
+            ("rulesChecked", rules_checked is not None),
+            ("changesArchitecture", changes_architecture is not None),
+            ("architectureNote", architecture_note is not None),
+            ("implications", implications is not None),
+            ("steps", steps is not None),
+            ("importance", resolved_importance is not None),
+            ("tagReason", tag_reason is not None),
+            ("tags", clean_tags is not None),
+        ):
+            if present:
+                touched_fields.append(field_name)
+
         now = self.now_ms()
+        has_builder_plan = clean_role == "builder" and bool(
+            clean_title
+            or clean_explanation
+            or clean_before
+            or clean_now
+            or clean_diagram
+            or clean_steps
+            or clean_existing_used
+            or clean_rules_checked
+            or changes_architecture is not None
+            or clean_arch_note
+        )
+        builder_snapshot = (
+            _build_plan_snapshot(
+                title=clean_title,
+                explanation=clean_explanation,
+                before_text=clean_before,
+                now_text=clean_now,
+                diagram=clean_diagram,
+                steps=clean_steps or [],
+                existing_used=clean_existing_used or [],
+                rules_checked=clean_rules_checked or [],
+                changes_architecture=changes_architecture,
+                architecture_note=clean_arch_note,
+                importance=resolved_importance,
+                tags=clean_tags or [],
+                head_oid=explained_head,
+                by=by,
+                by_name=safe_by_name,
+                by_role="builder",
+                written_at=now,
+            )
+            if has_builder_plan
+            else None
+        )
+        revision_entry: dict[str, Any] = {
+            "by": by,
+            "byName": safe_by_name,
+            "role": clean_role,
+            "headOid": explained_head or None,
+            "fields": touched_fields,
+            "at": now,
+        }
         rec_id = _record_key("note", project_id, change_key)
         with self._data.transaction(store=CHANGES_STORE) as tx:
             col = tx.collection(ChangeNote)
@@ -1269,6 +1445,11 @@ class ChangesStore:
                     explanation=clean_explanation,
                     before_text=clean_before,
                     now_text=clean_now,
+                    diagram=clean_diagram,
+                    existing_used=clean_existing_used or [],
+                    rules_checked=clean_rules_checked or [],
+                    changes_architecture=changes_architecture,
+                    architecture_note=clean_arch_note,
                     implications=clean_impl or {},
                     steps=clean_steps or [],
                     tag=resolved_importance,
@@ -1276,6 +1457,9 @@ class ChangesStore:
                     tags=clean_tags or [],
                     written_by=by,
                     written_by_name=safe_by_name,
+                    written_by_role=clean_role,
+                    initial_plan=builder_snapshot,
+                    revisions=[revision_entry] if touched_fields else [],
                     explained_head=explained_head,
                     updated_ms=now,
                 ))
@@ -1283,6 +1467,7 @@ class ChangesStore:
                 patch: dict[str, Any] = {
                     "written_by": by,
                     "written_by_name": safe_by_name,
+                    "written_by_role": clean_role,
                     "updated_ms": now,
                 }
                 if repo_id:
@@ -1292,7 +1477,12 @@ class ChangesStore:
                 if branch is not None:
                     patch["branch"] = branch
                 # Other tags or another importance do not make old words new.
-                if resolved_summary is not None or before_text is not None or now_text is not None:
+                if (
+                    resolved_summary is not None
+                    or before_text is not None
+                    or now_text is not None
+                    or diagram is not None
+                ):
                     patch["explained_head"] = explained_head
                 if title is not None:
                     patch["title"] = clean_title
@@ -1302,6 +1492,16 @@ class ChangesStore:
                     patch["before_text"] = clean_before
                 if now_text is not None:
                     patch["now_text"] = clean_now
+                if diagram is not None:
+                    patch["diagram"] = clean_diagram
+                if clean_existing_used is not None:
+                    patch["existing_used"] = clean_existing_used
+                if clean_rules_checked is not None:
+                    patch["rules_checked"] = clean_rules_checked
+                if changes_architecture is not None:
+                    patch["changes_architecture"] = changes_architecture
+                if architecture_note is not None:
+                    patch["architecture_note"] = clean_arch_note
                 if implications is not None:
                     patch["implications"] = clean_impl
                 if steps is not None:
@@ -1312,6 +1512,11 @@ class ChangesStore:
                     patch["tag_reason"] = clean_tag_reason
                 if clean_tags is not None:
                     patch["tags"] = clean_tags
+                # Preserve the first builder-authored plan; earlier reviewer/operator edits never pin it.
+                if stored.initial_plan is None and builder_snapshot is not None:
+                    patch["initial_plan"] = builder_snapshot
+                if touched_fields:
+                    patch["revisions"] = [*stored.revisions, revision_entry][-EARLIER_REVIEWS_KEPT:]
                 stored = col.update(rec_id, expected_revision=stored.revision, **patch)
         self.publish_change(project_id, change_key, "explained")
         return stored

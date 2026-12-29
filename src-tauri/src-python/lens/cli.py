@@ -1387,6 +1387,8 @@ async def execute(args, client, stdin) -> None:
             value = getattr(args, field, None)
             if value is not None:
                 payload[field] = value
+        if getattr(args, "confirm_document", False):
+            payload["confirm_change_document"] = True
         result = await client.invoke(_TICKET_COMMANDS[verb], payload)
     elif verb == "link-work":
         result = await client.invoke("projects.ticket_work_link", {
@@ -1468,6 +1470,8 @@ async def execute(args, client, stdin) -> None:
             "expected_project_id": item.get("egregoreProjectId") or "",
             "update_author": args.caller.name, "update_source": "cli",
         }
+        if getattr(args, "confirm_document", False):
+            update_payload["confirm_change_document"] = True
         if note is not None:
             update_payload["update_note"] = note
         result = await client.invoke("projects.action_item_update", update_payload)
@@ -1628,6 +1632,7 @@ def parser() -> argparse.ArgumentParser:
         if verb == "done-check":
             command.add_argument("answer", choices=("yes", "no"), help="Yes requests review. No keeps work active.")
             command.add_argument("--reviewer", dest="reviewer_id", type=nonempty, help="Independent agent ID for a yes claim")
+            command.add_argument("--confirm-document", dest="confirm_document", action="store_true", help="Confirm your change document is up to date and send to the reviewer")
         if verb == "review":
             command.add_argument("verdict", choices=("pass", "reject", "merge"))
             command.add_argument("--round", dest="round_ref", default=None, type=nonempty, help="Optional review round ref (defaults to the open review round)")
@@ -1643,6 +1648,7 @@ def parser() -> argparse.ArgumentParser:
         if verb == "status":
             command.add_argument("state", choices=STATES)
             command.add_argument("--reviewer", type=nonempty, help="With in_review: who is asked to review it, an agent, or 'you' for the person who uses Lens. Name somebody, or the ticket says that nobody is asked yet.")
+            command.add_argument("--confirm-document", dest="confirm_document", action="store_true", help="With in_review: confirm your change document is up to date and send to the reviewer")
         if verb in ("title", "create"):
             if verb == "create":
                 command.add_argument("--title", required=True, type=nonempty)

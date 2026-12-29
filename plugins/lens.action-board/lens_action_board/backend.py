@@ -583,6 +583,8 @@ async def _update_item(
                 f"Refused: pause and start are PM-only (caller @{caller_name or caller.agent_id}).",
             )
 
+    from lens.domains.board.hooks import ReviewRequestGateError
+
     try:
         updated = await action_item_update_impl(
             ActionItemUpdateArgs(
@@ -594,22 +596,28 @@ async def _update_item(
                 update_note=update_note,
                 update_author=caller.name,
                 update_source="cli",
+                confirm_change_document=bool(arguments.get("confirmChangeDocument", False)),
             ),
             app_handle,
             ticket=_ticket(arguments),
         )
     except ValueError as err:
         raise ToolInvalidInputError(str(err)) from err
+    except ReviewRequestGateError as err:
+        raise PluginToolError(-32000, "review_gate_failed", str(err)) from err
     except ActionItemProjectMismatchError as err:
         raise ToolConflictError(
             "target ticket project changed before commit",
             resource_scope=f"mcp:action_board/write/{_scope_seg(expected_project_id)}",
         ) from err
-    return {
+    response: dict[str, Any] = {
         "item": to_jsonable(updated),
         "updatedByAgentId": caller.agent_id,
         "updatedByAgentName": caller.name,
     }
+    if updated.reviewConfirmation is not None:
+        response["reviewConfirmation"] = updated.reviewConfirmation
+    return response
 
 
 async def _label_item(

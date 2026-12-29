@@ -1,6 +1,6 @@
 {
   "id": "lens.activity",
-  "name": "Git Manager",
+  "name": "Change Management",
   "version": "0.1.0",
   "logo": "assets/logo.svg",
   "description": "Changes, commits, reviews and builds across your project repositories and tickets.",
@@ -225,9 +225,34 @@
         }
       },
       {
+        "id": "change_plan_template",
+        "title": "Build a starter change plan template for a ticket or change",
+        "description": "Builder tool: returns a pre-filled starter change document with what Lens already knows (ticket details, linked branches/files, applicable style/architecture rules, and starter sections for plan steps and diagram).",
+        "command": "activity.change_plan_template",
+        "effect": "read",
+        "resourceScope": "mcp:activity/read",
+        "timeoutMs": 15000,
+        "inputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["projectId"],
+          "properties": {
+            "projectId": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "ticketRef": { "type": "string", "minLength": 3, "maxLength": 18 },
+            "changeKey": { "type": "string", "minLength": 1, "maxLength": 300 }
+          }
+        },
+        "outputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["template"],
+          "properties": { "template": { "type": "object", "additionalProperties": true } }
+        }
+      },
+      {
         "id": "change_explain",
-        "title": "Write the reviewer title, summary, before/now, importance, and tags",
-        "description": "Reviewer tool (refused for the builder): write title, summary, before, now, importance (critical, normal, or light), and short topic tags for a merge or branch.",
+        "title": "Write or update the change document (plan, diagram, summary, before/now, importance, tags)",
+        "description": "Builder and reviewer tool: the builder writes the initial plan (with a diagram, steps, reused utilities, and rules checked) before building and updates it after building; the reviewer checks it against the code and may edit it. The first plan is preserved alongside later edits.",
         "command": "activity.change_explain",
         "effect": "write",
         "resourceScope": "mcp:activity/write",
@@ -247,6 +272,19 @@
             "explanation": { "type": "string", "maxLength": 4000 },
             "before": { "type": "string", "maxLength": 2000 },
             "now": { "type": "string", "maxLength": 2000 },
+            "diagram": { "type": "string", "maxLength": 4000 },
+            "existingUsed": {
+              "type": "array",
+              "maxItems": 20,
+              "items": { "type": "string", "minLength": 1, "maxLength": 400 }
+            },
+            "rulesChecked": {
+              "type": "array",
+              "maxItems": 24,
+              "items": { "type": "object", "additionalProperties": true }
+            },
+            "changesArchitecture": { "type": "boolean" },
+            "architectureNote": { "type": "string", "maxLength": 1000 },
             "implications": { "type": "object", "additionalProperties": true },
             "steps": { "type": "array", "items": { "type": "object", "additionalProperties": true } },
             "importance": { "type": "string", "enum": ["critical", "normal", "light"] },

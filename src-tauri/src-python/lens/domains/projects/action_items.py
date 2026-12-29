@@ -1160,6 +1160,79 @@ async def action_item_update_impl(
         needs_live_snapshot = True
     if needs_live_snapshot:
         live_snapshot = await fetch_live_nexus_agents(app_handle)
+    # Change Management review-request confirmation gate: runs outside the write transaction
+    # and only for CLI/MCP agent requests when Change Management is active and unconfirmed.
+    if (
+        body.update_source in ("cli", "mcp")
+        and not body.confirm_change_document
+        and "status" in raw_patch
+        and raw_patch.get("status") is not None
+    ):
+        from lens.domains.board import hooks as board_hooks
+
+        if board_hooks.has_review_request_gate():
+            gate_context: dict[str, Any] | None = None
+            gate_served: ActionItem | None = None
+            with _read_connection() as rconn:
+                rrow = rconn.execute(
+                    "SELECT item_json, ref_number FROM action_items WHERE id = ?",
+                    (action_id,),
+                ).fetchone()
+                if rrow is not None:
+                    rprev = _stored_item(rrow)
+                    rexpected = body.expected_project_id
+                    rprev_pid = str(rprev.get("egregoreProjectId") or "")
+                    project_ok = rexpected is None or rprev_pid == rexpected
+                    if not project_ok:
+                        from lens.domains.projects.project_scope import resolve_project_scope_in_conn
+
+                        canon_prev, _, prev_by_name = resolve_project_scope_in_conn(rconn, rprev_pid)
+                        project_ok = bool(prev_by_name and canon_prev == rexpected)
+                    updated_ok = (
+                        body.expected_updated_at is None
+                        or rprev["updatedAt"] == body.expected_updated_at
+                    )
+                    if (
+                        project_ok
+                        and updated_ok
+                        and rprev.get("kind") == "ticket"
+                        and not rprev.get("idea")
+                        and not rprev.get("archivedAt")
+                    ):
+                        from lens.domains.projects.ticket_rules import guard_patch
+
+                        try:
+                            guard_patch(rconn, rprev, dict(raw_patch), ticket)
+                            patch_valid = True
+                        except Exception:
+                            patch_valid = False
+                        rcols = ColumnsCache(rconn)
+                        rscope = rcols.get(item_scope(rprev))
+                        req_status = str(raw_patch.get("status") or "")
+                        cur_owner = str((rprev.get("assignee") or {}).get("id") or "").strip()
+                        self_review = bool(asked and cur_owner and asked.strip().lower() == cur_owner.lower())
+                        if (
+                            patch_valid
+                            and not self_review
+                            and rscope.kind_of(rprev["status"]) != "review"
+                            and rscope.resolves(req_status)
+                            and rscope.kind_of(req_status) == "review"
+                        ):
+                            ref_num = rrow[1]
+                            item_ref = f"T-{int(ref_num)}" if ref_num is not None else ""
+                            gate_context = {
+                                "projectId": rprev_pid,
+                                "itemId": action_id,
+                                "itemRef": item_ref,
+                                "title": str(rprev.get("title") or ""),
+                                "actor": str(body.update_author or ""),
+                                "reviewerId": asked or "",
+                            }
+                            gate_served = served_item(rcols, _action_item_model(rprev, ref_num))
+            if gate_context is not None and gate_served is not None:
+                confirmation = board_hooks.evaluate_review_request_gate(gate_context)
+                if confirmation is not None:
+                    return gate_served.model_copy(update={"reviewConfirmation": confirmation})
     with _write_transaction() as conn:
         row = conn.execute(
             "SELECT item_json, ref_number FROM action_items WHERE id = ?",

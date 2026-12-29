@@ -579,6 +579,12 @@ def register(host: Any) -> None:
     board_hooks.register_review_message_enricher(
         "lens.activity", changes_service.build_review_message_addition
     )
+    board_hooks.register_assignment_message_enricher(
+        "lens.activity", changes_service.build_assignment_message_addition
+    )
+    board_hooks.register_review_request_gate(
+        "lens.activity", changes_service.evaluate_review_request_gate
+    )
     board_hooks.register_review_state_observer(
         "lens.activity", _on_review_state_changed
     )
@@ -591,6 +597,8 @@ def register(host: Any) -> None:
         reconcile_tasks.clear()
         reconcile_rerun.clear()
         board_hooks.unregister_review_message_enricher("lens.activity")
+        board_hooks.unregister_assignment_message_enricher("lens.activity")
+        board_hooks.unregister_review_request_gate("lens.activity")
         board_hooks.unregister_review_state_observer("lens.activity")
         changes_service.close()
         if _ACTIVE_CHANGES_SERVICE is changes_service:
@@ -1168,13 +1176,26 @@ def register(host: Any) -> None:
             raise ToolInvalidInputError(str(error)) from error
         return {"note": note_to_wire(record)}
 
+    async def change_plan_template_tool(arguments: dict[str, Any], caller: Any, app_handle: Any) -> dict[str, Any]:
+        try:
+            template = await run_blocking(
+                lambda: changes_service.build_plan_template(
+                    arguments["projectId"],
+                    ticket_ref=arguments.get("ticketRef"),
+                    change_key=arguments.get("changeKey"),
+                )
+            )
+        except ValueError as error:
+            raise ToolInvalidInputError(str(error)) from error
+        return {"template": template}
+
     async def change_explain_tool(arguments: dict[str, Any], caller: Any, app_handle: Any) -> dict[str, Any]:
         if caller.agent_id == "local-cli":
             raise PluginToolError(-32003, "not_yours", "Only a known agent can write a change explanation")
         live_agents = await _live_nexus_agents(app_handle)
         try:
             record = await run_blocking(
-                lambda: changes_service.set_reviewer_explanation(
+                lambda: changes_service.set_change_explanation(
                     arguments["projectId"],
                     arguments["changeKey"],
                     by=caller.agent_id,
@@ -1188,6 +1209,11 @@ def register(host: Any) -> None:
                     explanation=arguments.get("explanation"),
                     before_text=arguments.get("before"),
                     now_text=arguments.get("now"),
+                    diagram=arguments.get("diagram"),
+                    existing_used=arguments.get("existingUsed"),
+                    rules_checked=arguments.get("rulesChecked"),
+                    changes_architecture=arguments.get("changesArchitecture"),
+                    architecture_note=arguments.get("architectureNote"),
                     implications=arguments.get("implications"),
                     steps=arguments.get("steps"),
                     importance=arguments.get("importance"),
@@ -1369,6 +1395,7 @@ def register(host: Any) -> None:
     host.tool("set", set_tool)
     host.tool("changes_list", changes_list_tool)
     host.tool("change_builder_note", change_builder_note_tool)
+    host.tool("change_plan_template", change_plan_template_tool)
     host.tool("change_explain", change_explain_tool)
     host.tool("change_proof_add", change_proof_add_tool)
     host.tool("change_verdict", change_verdict_tool)

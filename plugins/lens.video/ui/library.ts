@@ -1,11 +1,42 @@
 import { useEffect, useRef, useState } from "react";
 import { initialCut } from "./composition";
+import type { SoundLibraryItem } from "./layers";
 import type { VideoStorage } from "./storage";
 import type { Workspace } from "./VideoEditor";
 import { sampleProject } from "./Project";
 import { lengthOf } from "./sequence";
 
-export type Library = { version: 1; projects: Workspace[]; index: number };
+export type Library = {
+  version: 1;
+  projects: Workspace[];
+  index: number;
+  soundLibrary?: SoundLibraryItem[];
+};
+
+function sanitizeSoundLibrary(items: unknown): SoundLibraryItem[] {
+  if (!Array.isArray(items)) return [];
+  const seen = new Set<string>();
+  const out: SoundLibraryItem[] = [];
+  for (const raw of items) {
+    if (!raw || typeof raw !== "object") continue;
+    const item = raw as Partial<SoundLibraryItem>;
+    if (typeof item.mediaId !== "string" || !item.mediaId || seen.has(item.mediaId)) continue;
+    seen.add(item.mediaId);
+    out.push({
+      id: typeof item.id === "string" && item.id ? item.id : `lib-${item.mediaId.slice(0, 10)}`,
+      mediaId: item.mediaId,
+      name: (typeof item.name === "string" ? item.name : "Sound").trim().slice(0, 120) || "Sound",
+      durationSec:
+        typeof item.durationSec === "number" && Number.isFinite(item.durationSec) && item.durationSec > 0
+          ? item.durationSec
+          : 1,
+      ...(typeof item.category === "string" && item.category.trim()
+        ? { category: item.category.trim().slice(0, 48) }
+        : {}),
+    });
+  }
+  return out;
+}
 
 const LEGACY_SAMPLE_BASELINES: Readonly<Record<string, { name: string; example: boolean; body: string }>> = {
   sample: {
@@ -90,15 +121,21 @@ export function recover(value: Library): Library {
       kept.push(w);
     }
   }
+  const soundLibrary = sanitizeSoundLibrary(value.soundLibrary);
   if (kept.length === 0) {
-    return { version: 1, projects: [], index: -1 };
+    return { version: 1, projects: [], index: -1, ...(soundLibrary.length ? { soundLibrary } : {}) };
   }
   if (value.index < 0 || value.index >= value.projects.length) {
-    return { version: 1, projects: kept, index: 0 };
+    return { version: 1, projects: kept, index: 0, ...(soundLibrary.length ? { soundLibrary } : {}) };
   }
   const activeId = value.projects[value.index]?.project.id;
   const nextIndex = kept.findIndex((w) => w.project.id === activeId);
-  return { version: 1, projects: kept, index: nextIndex >= 0 ? nextIndex : 0 };
+  return {
+    version: 1,
+    projects: kept,
+    index: nextIndex >= 0 ? nextIndex : 0,
+    ...(soundLibrary.length ? { soundLibrary } : {}),
+  };
 }
 
 // Serialize writes and coalesce intermediate slider/typing updates. A stale pane
@@ -141,6 +178,7 @@ export function writer(store: VideoStorage, revision: number, fail: () => void) 
 export function useLibrary(store: VideoStorage | undefined, initial: () => Workspace[]) {
   const [projects, setProjects] = useState<Workspace[]>(initial);
   const [index, setIndex] = useState(() => (initial().length > 0 ? 0 : -1));
+  const [soundLibrary, setSoundLibrary] = useState<SoundLibraryItem[]>([]);
   const [ready, setReady] = useState(!store);
   const [error, setError] = useState("");
   const saves = useRef<ReturnType<typeof writer>>();
@@ -158,12 +196,13 @@ export function useLibrary(store: VideoStorage | undefined, initial: () => Works
           previous.current = data;
           setProjects(data.projects);
           setIndex(data.index);
+          setSoundLibrary(data.soundLibrary ?? []);
         }
         saves.current = writer(store, revision, () => {
           if (live) setError("Changes not saved. Check storage or another open Video pane.");
         });
         if (!state) {
-          previous.current = { version: 1, projects, index };
+          previous.current = { version: 1, projects, index, soundLibrary: [] };
         }
         setReady(true);
       })
@@ -185,6 +224,7 @@ export function useLibrary(store: VideoStorage | undefined, initial: () => Works
     if (
       prev &&
       index === prev.index &&
+      soundLibrary === (prev.soundLibrary ?? []) &&
       projects.length === prev.projects.length &&
       projects.every(
         (p, i) =>
@@ -194,16 +234,23 @@ export function useLibrary(store: VideoStorage | undefined, initial: () => Works
     ) {
       return;
     }
-    const snapshot: Library = { version: 1, projects, index };
+    const snapshot: Library = {
+      version: 1,
+      projects,
+      index,
+      ...(soundLibrary.length ? { soundLibrary } : {}),
+    };
     previous.current = snapshot;
     saves.current.queue(snapshot);
-  }, [ready, index, projects]);
+  }, [ready, index, projects, soundLibrary]);
 
   return {
     projects,
     setProjects,
     index,
     setIndex,
+    soundLibrary,
+    setSoundLibrary,
     ready,
     error,
     flush: async () => {

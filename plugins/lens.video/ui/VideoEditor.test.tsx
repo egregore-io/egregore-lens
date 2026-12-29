@@ -468,3 +468,116 @@ it("opens Mixer, Text, and Look when selecting Sound, Titles, and Picture tracks
   fireEvent.click(screen.getByRole("button", { name: "Picture" }));
   expect(within(rightTablist).getByRole("tab", { name: "Look" }).getAttribute("aria-selected")).toBe("true");
 });
+
+it("cuts sounds independently in the timeline (drop, fade, split, remove, undo) and shares the Sound library across films", async () => {
+  const mediaBlobs = new Map<string, Blob>();
+  let savedState: unknown = null;
+  const store: import("./storage").VideoStorage = {
+    load: async <T,>() => ({ revision: 0, state: savedState as T | null }),
+    save: async (state: unknown, rev: number) => {
+      savedState = state;
+      return rev + 1;
+    },
+    putMedia: async (blob: Blob) => {
+      const id = `sndmedia-${mediaBlobs.size + 1}`.padEnd(32, "0");
+      mediaBlobs.set(id, blob);
+      return id;
+    },
+    getMedia: async (id: string) => mediaBlobs.get(id) ?? new Blob(["audio"], { type: "audio/wav" }),
+  };
+
+  const firstFilm = createWorkspace(sampleProject(), true);
+  const secondFilm = createWorkspace({ ...sampleProject(), id: "second-film", name: "Second cut" }, false);
+  const { container } = render(<VideoEditor store={store} initialProjects={[firstFilm, secondFilm]} />);
+
+  // Open Sound left tab and verify both "In this film" and "Library" scopes exist.
+  await screen.findAllByRole("tab", { name: "Sound" });
+  clickTab("Sound");
+  expect(screen.getByRole("button", { name: "In this film" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Library" })).toBeTruthy();
+
+  // Load a real audio file -> saves to shared Library and places a sound clip at the playhead.
+  const audioInput = screen.getByLabelText("Load a sound") as HTMLInputElement;
+  const audioFile = new File([new Uint8Array([1, 2, 3, 4])], "Harbour bell.wav", { type: "audio/wav" });
+  fireEvent.change(audioInput, { target: { files: [audioFile] } });
+
+  const placedClip = await screen.findByLabelText(/Harbour bell on Voice/i);
+  expect(placedClip).toBeTruthy();
+  expect(screen.getByText(/Only .Harbour bell./)).toBeTruthy();
+
+  // Adjust clip fade-in in Mixer card.
+  const fadeInSlider = screen.getByRole("slider", { name: /Clip fade in/i }) as HTMLInputElement;
+  fireEvent.change(fadeInSlider, { target: { value: "0.8" } });
+  expect(fadeInSlider.value).toBe("0.8");
+
+  // Move playhead into middle of the sound clip and split it via the Split toolbar button.
+  const playhead = screen.getByRole("slider", { name: "Playhead" });
+  fireEvent.keyDown(playhead, { key: "ArrowRight", shiftKey: true });
+  fireEvent.keyDown(playhead, { key: "ArrowRight", shiftKey: true });
+  fireEvent.click(screen.getByRole("button", { name: "Split" }));
+  expect(container.querySelectorAll(".lv-snd-clip")).toHaveLength(2);
+
+  // Remove the selected second half and verify Undo restores it.
+  fireEvent.click(screen.getByRole("button", { name: "Remove sound clip" }));
+  expect(container.querySelectorAll(".lv-snd-clip")).toHaveLength(1);
+  fireEvent.click(screen.getByRole("button", { name: /Undo/ }));
+  expect(container.querySelectorAll(".lv-snd-clip")).toHaveLength(2);
+
+  // Switch to the second film and verify "Harbour bell" is available in the shared Sound Library.
+  fireEvent.click(screen.getByRole("button", { name: "Context trees" }));
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "Second cut" }));
+  clickTab("Sound");
+  fireEvent.click(screen.getByRole("button", { name: "Library" }));
+  expect(screen.getByRole("button", { name: "Put Harbour bell into the film" })).toBeTruthy();
+});
+
+it("shows no channel mixer until a sound layer is highlighted, then opens its channel strip, presets, solo, and whole-film dial", () => {
+  const { container } = renderFixture();
+
+  // Nothing highlighted -> Mixer shows empty prompt, no channel fader or presets, but whole-film dial is present.
+  clickTab("Mixer");
+  expect(screen.getByText("No layer is chosen")).toBeTruthy();
+  expect(screen.queryByRole("group", { name: "Channel presets" })).toBeNull();
+  const masterDial = screen.getByRole("slider", { name: "Volume of the whole film" });
+  expect(masterDial.getAttribute("aria-valuenow")).toBe("0");
+  fireEvent.keyDown(masterDial, { key: "ArrowDown", shiftKey: true });
+  expect(masterDial.getAttribute("aria-valuenow")).toBe("-3");
+
+  // Highlighting a picture layer -> still no mixer channel.
+  fireEvent.click(screen.getByRole("button", { name: "Picture" }));
+  clickTab("Mixer");
+  expect(screen.getByText("Picture has no sound")).toBeTruthy();
+
+  // Highlighting Voice opens the Voice channel strip with all controls.
+  fireEvent.click(screen.getByRole("button", { name: "Voice" }));
+  expect(screen.getByRole("slider", { name: "Voice volume" })).toBeTruthy();
+  expect(screen.getByRole("slider", { name: "Gain" })).toBeTruthy();
+  expect(screen.getByRole("slider", { name: "Pan" })).toBeTruthy();
+  expect(screen.getByRole("slider", { name: "EQ Low" })).toBeTruthy();
+  expect(screen.getByRole("slider", { name: "EQ Low mid" })).toBeTruthy();
+  expect(screen.getByRole("slider", { name: "EQ High mid" })).toBeTruthy();
+  expect(screen.getByRole("slider", { name: "EQ High" })).toBeTruthy();
+  expect(screen.getByRole("slider", { name: "Threshold" })).toBeTruthy();
+  expect(screen.getByRole("slider", { name: "Ratio" })).toBeTruthy();
+  expect(screen.getByRole("slider", { name: "Make-up" })).toBeTruthy();
+  expect(screen.getByRole("slider", { name: "Noise off" })).toBeTruthy();
+  expect(screen.getByRole("slider", { name: "De-esser" })).toBeTruthy();
+  expect(screen.getByRole("slider", { name: "Reverb" })).toBeTruthy();
+  expect(screen.getByRole("slider", { name: "Delay" })).toBeTruthy();
+
+  // Applying "Clear voice" preset turns on EQ, Compressor, and Noise switches with preset values.
+  fireEvent.click(screen.getByRole("button", { name: "Clear voice" }));
+  expect(screen.getByRole("switch", { name: "Equalizer" }).getAttribute("aria-checked")).toBe("true");
+  expect(screen.getByRole("switch", { name: "Compressor" }).getAttribute("aria-checked")).toBe("true");
+  expect(screen.getByRole("switch", { name: "Noise" }).getAttribute("aria-checked")).toBe("true");
+  expect(screen.getByRole("slider", { name: "EQ Low" }).getAttribute("aria-valuenow")).toBe("-8");
+
+  // Soloing Voice dims non-soloed sound layers (Music, Effects) in the timeline.
+  const soloBtn = screen.getByRole("button", { name: "Solo Voice" });
+  fireEvent.click(soloBtn);
+  expect(soloBtn.getAttribute("aria-pressed")).toBe("true");
+  const musicLane = container.querySelector('.lv-tl-lane[data-track="Music"]');
+  const voiceLane = container.querySelector('.lv-tl-lane[data-track="Voice"]');
+  expect(musicLane?.getAttribute("data-muted")).toBe("true");
+  expect(voiceLane?.getAttribute("data-muted")).toBeNull();
+});

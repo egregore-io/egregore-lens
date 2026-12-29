@@ -526,6 +526,516 @@ class FfmpegRuntimeAndRendererTest(unittest.TestCase):
                 f"second half of 2x export must preserve sped-up second-half tone, got rms={second_half_rms:.4f} vs source={source_tone_rms:.4f}",
             )
 
+    def test_real_ffmpeg_independent_sound_clips_fades_gaps_and_mid_fade_selection(self):
+        if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+            self.skipTest("system ffmpeg/ffprobe not installed")
+        import asyncio
+        import struct
+        from pydantic import ValidationError
+        from lens_video import backend
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            space = root / "projects"
+            runtime = root / "runtime"
+            space.mkdir()
+            runtime.mkdir()
+
+            commands: dict[str, object] = {}
+
+            class _Host:
+                def space(self, name: str) -> Path:
+                    return space if name == "projects" else runtime
+
+                def command(self, fn):
+                    commands[fn.__name__] = fn
+
+            backend.register(_Host())
+            render_start_cmd = commands["render_start"]
+            render_status_cmd = commands["render_status"]
+            ffmpeg = shutil.which("ffmpeg")
+
+            # 4-second dark silent base video (120 frames at 30fps).
+            base_mp4 = root / "base_4s.mp4"
+            subprocess.run(
+                [
+                    ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+                    "-f", "lavfi", "-i", "color=c=black:s=320x180:r=30:d=4",
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", str(base_mp4),
+                ],
+                check=True,
+            )
+            # 4-second steady 440Hz tone audio clip.
+            tone_wav = root / "steady_tone.wav"
+            subprocess.run(
+                [
+                    ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+                    "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=4",
+                    str(tone_wav),
+                ],
+                check=True,
+            )
+            base_id = renderer._store_media_from_file(space, base_mp4)
+            tone_id = renderer._store_media_from_file(space, tone_wav)
+
+            def audio_rms_window(media_path: Path, ss: float, dur: float) -> float:
+                pcm = subprocess.run(
+                    [
+                        ffmpeg, "-hide_banner", "-loglevel", "error",
+                        "-ss", f"{ss:.3f}", "-t", f"{dur:.3f}",
+                        "-i", str(media_path),
+                        "-ac", "1", "-ar", "44100", "-f", "s16le", "-",
+                    ],
+                    capture_output=True, check=True,
+                ).stdout
+                count = len(pcm) // 2
+                if count == 0:
+                    return 0.0
+                samples = struct.unpack(f"<{count}h", pcm[: count * 2])
+                return (sum((s / 32768.0) ** 2 for s in samples) / count) ** 0.5
+
+            def run_registered_render(payload: dict) -> Path:
+                body = backend.RenderStart.model_validate(payload)
+                st = asyncio.run(render_start_cmd(body))
+                deadline = time.time() + 45
+                ref = backend.RenderJobRef.model_validate({"jobId": payload["jobId"]})
+                while time.time() < deadline and st["status"] in ("provisioning", "queued", "running"):
+                    time.sleep(0.2)
+                    st = asyncio.run(render_status_cmd(ref))
+                self.assertEqual(st["status"], "complete", st)
+                out_file = root / f"{payload['jobId']}.mp4"
+                renderer._read_media_to_temp(space, st["output"], out_file)
+                return out_file
+
+            source_tone_rms = audio_rms_window(tone_wav, 0.5, 0.5)
+            self.assertGreater(source_tone_rms, 0.05)
+
+            # Bounded schema rejects invalid spans, out-of-range levels, bad mediaId, and extra fields.
+            with self.assertRaises(ValidationError):
+                backend.RenderStart.model_validate({
+                    "jobId": "job_bad_sound_clip",
+                    "mediaId": base_id,
+                    "width": 320, "height": 180, "fps": 30, "start": 0, "end": 60,
+                    "clips": [{"start": 0, "end": 60}],
+                    "soundClips": [{
+                        "id": "bad", "layerId": "sound-voice", "mediaId": tone_id,
+                        "start": 30, "end": 30, "sourceStart": 0, "fadeIn": 0, "fadeOut": 0, "level": 100,
+                    }],
+                })
+            with self.assertRaises(ValidationError):
+                backend.RenderStart.model_validate({
+                    "jobId": "job_bad_sound_level",
+                    "mediaId": base_id,
+                    "width": 320, "height": 180, "fps": 30, "start": 0, "end": 60,
+                    "clips": [{"start": 0, "end": 60}],
+                    "soundClips": [{
+                        "id": "bad", "layerId": "sound-voice", "mediaId": tone_id,
+                        "start": 0, "end": 30, "sourceStart": 0, "fadeIn": 0, "fadeOut": 0, "level": 200,
+                    }],
+                })
+            with self.assertRaises(ValidationError):
+                backend.RenderStart.model_validate({
+                    "jobId": "job_extra_field",
+                    "mediaId": base_id,
+                    "width": 320, "height": 180, "fps": 30, "start": 0, "end": 60,
+                    "clips": [{"start": 0, "end": 60}],
+                    "soundClips": [{
+                        "id": "bad", "layerId": "sound-voice", "mediaId": tone_id,
+                        "start": 0, "end": 30, "extra": True,
+                    }],
+                })
+
+            # Place two non-overlapping sound clips on the same sound layer and exercise registered render_start:
+            # - firstClip: [15..60) = 0.5s..2.0s with 0.5s linear fade-in & 0.5s linear fade-out
+            # - secondClip: [75..105) = 2.5s..3.5s with no fades
+            sound_clips = [
+                {
+                    "id": "snd-first",
+                    "layerId": "sound-voice",
+                    "mediaId": tone_id,
+                    "start": 15,
+                    "end": 60,
+                    "sourceStart": 0,
+                    "fadeIn": 0.5,
+                    "fadeOut": 0.5,
+                    "level": 100,
+                    "role": "Voice",
+                },
+                {
+                    "id": "snd-second",
+                    "layerId": "sound-voice",
+                    "mediaId": tone_id,
+                    "start": 75,
+                    "end": 105,
+                    "sourceStart": 30,
+                    "fadeIn": 0.0,
+                    "fadeOut": 0.0,
+                    "level": 100,
+                    "role": "Voice",
+                },
+            ]
+
+            full_out = run_registered_render({
+                "jobId": "job_sound_clips_full",
+                "mediaId": base_id,
+                "width": 320,
+                "height": 180,
+                "fps": 30,
+                "start": 0,
+                "end": 120,
+                "clips": [{"start": 0, "end": 120}],
+                "soundClips": sound_clips,
+                "captionsMode": "None",
+            })
+
+            lead_silence = audio_rms_window(full_out, 0.05, 0.35)
+            early_fade = audio_rms_window(full_out, 0.55, 0.18)
+            plateau = audio_rms_window(full_out, 1.05, 0.35)
+            mid_gap = audio_rms_window(full_out, 2.10, 0.30)
+            second_body = audio_rms_window(full_out, 2.65, 0.70)
+            tail_silence = audio_rms_window(full_out, 3.60, 0.30)
+
+            self.assertLess(lead_silence, 0.02, f"expected silence before first clip, got {lead_silence:.4f}")
+            self.assertGreater(plateau, source_tone_rms * 0.5, f"expected full tone on plateau, got {plateau:.4f}")
+            self.assertLess(early_fade, plateau * 0.65, f"fade-in should ramp gently ({early_fade:.4f} vs {plateau:.4f})")
+            self.assertLess(mid_gap, 0.02, f"expected silent gap between sound clips, got {mid_gap:.4f}")
+            self.assertGreater(second_body, source_tone_rms * 0.5, f"expected audible second clip, got {second_body:.4f}")
+            self.assertLess(tail_silence, 0.02, f"expected silence after second clip, got {tail_silence:.4f}")
+
+            # 2x speed export [0..120) -> 2.0s output through registered render_start.
+            fast_out = run_registered_render({
+                "jobId": "job_sound_clips_fast",
+                "mediaId": base_id,
+                "width": 320,
+                "height": 180,
+                "fps": 30,
+                "start": 0,
+                "end": 120,
+                "clips": [{"start": 0, "end": 120}],
+                "speed": 2.0,
+                "soundClips": sound_clips,
+                "captionsMode": "None",
+            })
+            fast_lead = audio_rms_window(fast_out, 0.03, 0.18)
+            fast_plateau = audio_rms_window(fast_out, 0.52, 0.20)
+            fast_gap = audio_rms_window(fast_out, 1.05, 0.15)
+            fast_second = audio_rms_window(fast_out, 1.32, 0.35)
+            self.assertLess(fast_lead, 0.02)
+            self.assertGreater(fast_plateau, source_tone_rms * 0.5)
+            self.assertLess(fast_gap, 0.02)
+            self.assertGreater(fast_second, source_tone_rms * 0.5)
+
+            # Mid-fade selection export [24..90) = 0.8s..3.0s (2.2s output) through registered render_start.
+            mid_out = run_registered_render({
+                "jobId": "job_sound_clips_mid_fade",
+                "mediaId": base_id,
+                "width": 320,
+                "height": 180,
+                "fps": 30,
+                "start": 24,
+                "end": 90,
+                "clips": [{"start": 0, "end": 120}],
+                "soundClips": sound_clips,
+                "captionsMode": "None",
+            })
+            mid_start = audio_rms_window(mid_out, 0.02, 0.12)
+            mid_plateau = audio_rms_window(mid_out, 0.40, 0.25)
+            mid_sel_gap = audio_rms_window(mid_out, 1.30, 0.28)
+            mid_sel_second = audio_rms_window(mid_out, 1.80, 0.30)
+            self.assertGreater(mid_start, source_tone_rms * 0.35, f"mid-fade start should already be audible ({mid_start:.4f})")
+            self.assertGreater(mid_plateau, mid_start, f"mid-fade should finish ramping to plateau ({mid_plateau:.4f} vs {mid_start:.4f})")
+            self.assertLess(mid_sel_gap, 0.02, f"mid selection gap should stay silent ({mid_sel_gap:.4f})")
+            self.assertGreater(mid_sel_second, source_tone_rms * 0.5, f"mid selection second clip should be audible ({mid_sel_second:.4f})")
+
+    def test_real_ffmpeg_channel_strip_pan_fader_eq_comp_room_and_master_dial(self):
+        if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+            self.skipTest("system ffmpeg/ffprobe not installed")
+        import asyncio
+        import struct
+        from pydantic import ValidationError
+        from lens_video import backend
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            space = root / "projects"
+            runtime = root / "runtime"
+            space.mkdir()
+            runtime.mkdir()
+
+            commands: dict[str, object] = {}
+
+            class _Host:
+                def space(self, name: str) -> Path:
+                    return space if name == "projects" else runtime
+
+                def command(self, fn):
+                    commands[fn.__name__] = fn
+
+            backend.register(_Host())
+            render_start_cmd = commands["render_start"]
+            render_status_cmd = commands["render_status"]
+            ffmpeg = shutil.which("ffmpeg")
+
+            base_mp4 = root / "base_2s.mp4"
+            subprocess.run(
+                [
+                    ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+                    "-f", "lavfi", "-i", "color=c=black:s=320x180:r=30:d=2",
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", str(base_mp4),
+                ],
+                check=True,
+            )
+            tone_wav = root / "stereo_tone.wav"
+            subprocess.run(
+                [
+                    ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+                    "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=2",
+                    "-ac", "2", str(tone_wav),
+                ],
+                check=True,
+            )
+            base_id = renderer._store_media_from_file(space, base_mp4)
+            tone_id = renderer._store_media_from_file(space, tone_wav)
+
+            def stereo_rms(media_path: Path, ss: float = 0.3, dur: float = 1.0) -> tuple[float, float]:
+                pcm = subprocess.run(
+                    [
+                        ffmpeg, "-hide_banner", "-loglevel", "error",
+                        "-ss", f"{ss:.3f}", "-t", f"{dur:.3f}",
+                        "-i", str(media_path),
+                        "-ac", "2", "-ar", "44100", "-f", "s16le", "-",
+                    ],
+                    capture_output=True, check=True,
+                ).stdout
+                frames = len(pcm) // 4
+                if frames == 0:
+                    return (0.0, 0.0)
+                samples = struct.unpack(f"<{frames * 2}h", pcm[: frames * 4])
+                left = (sum((samples[i] / 32768.0) ** 2 for i in range(0, frames * 2, 2)) / frames) ** 0.5
+                right = (sum((samples[i] / 32768.0) ** 2 for i in range(1, frames * 2, 2)) / frames) ** 0.5
+                return (left, right)
+
+            def run_registered_render(payload: dict) -> Path:
+                body = backend.RenderStart.model_validate(payload)
+                st = asyncio.run(render_start_cmd(body))
+                deadline = time.time() + 45
+                ref = backend.RenderJobRef.model_validate({"jobId": payload["jobId"]})
+                while time.time() < deadline and st["status"] in ("provisioning", "queued", "running"):
+                    time.sleep(0.2)
+                    st = asyncio.run(render_status_cmd(ref))
+                self.assertEqual(st["status"], "complete", st)
+                out_file = root / f"{payload['jobId']}.mp4"
+                renderer._read_media_to_temp(space, st["output"], out_file)
+                return out_file
+
+            src_l, src_r = stereo_rms(tone_wav)
+            self.assertGreater(src_l, 0.05)
+
+            # Schema boundary checks: out-of-range masterDb, bad EQ band count/range, and unknown channel fields fail.
+            with self.assertRaises(ValidationError):
+                backend.RenderStart.model_validate({
+                    "jobId": "job_bad_master_db",
+                    "mediaId": base_id,
+                    "width": 320, "height": 180, "fps": 30, "start": 0, "end": 60,
+                    "clips": [{"start": 0, "end": 60}],
+                    "masterDb": 24,
+                })
+            with self.assertRaises(ValidationError):
+                backend.RenderStart.model_validate({
+                    "jobId": "job_bad_channel_eq",
+                    "mediaId": base_id,
+                    "width": 320, "height": 180, "fps": 30, "start": 0, "end": 60,
+                    "clips": [{"start": 0, "end": 60}],
+                    "soundClips": [{
+                        "id": "sc-bad", "layerId": "sound-voice", "mediaId": tone_id,
+                        "start": 0, "end": 60,
+                        "channel": {"eq": [0, 0, 25, 0]},
+                    }],
+                })
+            with self.assertRaises(ValidationError):
+                backend.RenderStart.model_validate({
+                    "jobId": "job_bad_channel_extra",
+                    "mediaId": base_id,
+                    "width": 320, "height": 180, "fps": 30, "start": 0, "end": 60,
+                    "clips": [{"start": 0, "end": 60}],
+                    "soundClips": [{
+                        "id": "sc-bad", "layerId": "sound-voice", "mediaId": tone_id,
+                        "start": 0, "end": 60,
+                        "channel": {"unknownKnob": 1},
+                    }],
+                })
+
+            # 1. Hard-left pan (-100) + full channel strip enabled (EQ, comp, noise, de-esser, reverb, delay)
+            # exercised end-to-end through registered render_start / render_status.
+            pan_out = run_registered_render({
+                "jobId": "job_channel_pan_dsp",
+                "mediaId": base_id,
+                "width": 320,
+                "height": 180,
+                "fps": 30,
+                "start": 0,
+                "end": 60,
+                "clips": [{"start": 0, "end": 60}],
+                "masterDb": 0,
+                "soundClips": [{
+                    "id": "sc-pan",
+                    "layerId": "sound-voice",
+                    "mediaId": tone_id,
+                    "start": 0,
+                    "end": 60,
+                    "sourceStart": 0,
+                    "fadeIn": 0,
+                    "fadeOut": 0,
+                    "level": 100,
+                    "role": "Voice",
+                    "channel": {
+                        "db": 0,
+                        "gain": 0,
+                        "pan": -100,
+                        "eq": [-4, 2, 3, -2],
+                        "threshold": -22,
+                        "ratio": 3,
+                        "makeup": 2,
+                        "noise": 30,
+                        "deEss": 25,
+                        "reverb": 35,
+                        "delay": 20,
+                        "enabled": {"eq": True, "comp": True, "noise": True, "room": True},
+                    },
+                }],
+                "captionsMode": "None",
+            })
+            pan_l, pan_r = stereo_rms(pan_out)
+            self.assertGreater(pan_l, src_l * 0.4, f"hard-left pan must keep left channel audible ({pan_l:.4f})")
+            self.assertLess(pan_r, 0.015, f"hard-left pan must silence right channel ({pan_r:.4f})")
+
+            # 2. Channel fader (-6 dB) + Whole-film master dial (-6 dB) -> ~-12 dB (~0.25x amplitude).
+            att_out = run_registered_render({
+                "jobId": "job_channel_master_db",
+                "mediaId": base_id,
+                "width": 320,
+                "height": 180,
+                "fps": 30,
+                "start": 0,
+                "end": 60,
+                "clips": [{"start": 0, "end": 60}],
+                "masterDb": -6,
+                "soundClips": [{
+                    "id": "sc-att",
+                    "layerId": "sound-voice",
+                    "mediaId": tone_id,
+                    "start": 0,
+                    "end": 60,
+                    "sourceStart": 0,
+                    "fadeIn": 0,
+                    "fadeOut": 0,
+                    "level": 100,
+                    "role": "Voice",
+                    "channel": {
+                        "db": -6,
+                        "gain": 0,
+                        "pan": 0,
+                        "eq": [0, 0, 0, 0],
+                        "threshold": -18,
+                        "ratio": 3,
+                        "makeup": 0,
+                        "noise": 0,
+                        "deEss": 0,
+                        "reverb": 0,
+                        "delay": 0,
+                        "enabled": {"eq": False, "comp": False, "noise": False, "room": False},
+                    },
+                }],
+                "captionsMode": "None",
+            })
+            att_l, att_r = stereo_rms(att_out)
+            expected = src_l * (10 ** (-12 / 20))
+            self.assertAlmostEqual(att_l, expected, delta=expected * 0.35)
+            self.assertAlmostEqual(att_r, expected, delta=expected * 0.35)
+
+            # 3. Asymmetric stereo pan parity (W3C StereoPannerNode crossfeed law):
+            # right-only audio panned hard left (-100) must crossfeed cleanly into left (not silence),
+            # half-left (-50) splits equal-power (~0.7071) across L/R, and left-only panned hard right (+100)
+            # crossfeeds cleanly into right.
+            right_only_wav = root / "right_only.wav"
+            left_only_wav = root / "left_only.wav"
+            subprocess.run(
+                [
+                    ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+                    "-f", "lavfi", "-i", "aevalsrc=0|0.6*sin(2*PI*440*t):s=44100:d=2:c=stereo",
+                    str(right_only_wav),
+                ],
+                check=True,
+            )
+            subprocess.run(
+                [
+                    ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+                    "-f", "lavfi", "-i", "aevalsrc=0.6*sin(2*PI*440*t)|0:s=44100:d=2:c=stereo",
+                    str(left_only_wav),
+                ],
+                check=True,
+            )
+            right_only_id = renderer._store_media_from_file(space, right_only_wav)
+            left_only_id = renderer._store_media_from_file(space, left_only_wav)
+            ro_src_l, ro_src_r = stereo_rms(right_only_wav)
+            lo_src_l, lo_src_r = stereo_rms(left_only_wav)
+            self.assertLess(ro_src_l, 0.005)
+            self.assertGreater(ro_src_r, 0.3)
+            self.assertGreater(lo_src_l, 0.3)
+            self.assertLess(lo_src_r, 0.005)
+
+            def flat_channel(pan_val: float) -> dict:
+                return {
+                    "db": 0, "gain": 0, "pan": pan_val, "eq": [0, 0, 0, 0],
+                    "threshold": -18, "ratio": 3, "makeup": 0,
+                    "noise": 0, "deEss": 0, "reverb": 0, "delay": 0,
+                    "enabled": {"eq": False, "comp": False, "noise": False, "room": False},
+                }
+
+            ro_hard_left_out = run_registered_render({
+                "jobId": "job_pan_right_only_hard_left",
+                "mediaId": base_id, "width": 320, "height": 180, "fps": 30, "start": 0, "end": 60,
+                "clips": [{"start": 0, "end": 60}],
+                "soundClips": [{
+                    "id": "sc-ro-hl", "layerId": "sound-voice", "mediaId": right_only_id,
+                    "start": 0, "end": 60, "sourceStart": 0, "fadeIn": 0, "fadeOut": 0, "level": 100,
+                    "channel": flat_channel(-100),
+                }],
+                "captionsMode": "None",
+            })
+            hl_l, hl_r = stereo_rms(ro_hard_left_out)
+            self.assertAlmostEqual(hl_l, ro_src_r, delta=ro_src_r * 0.25, msg=f"right-only panned hard left must crossfeed to left ({hl_l:.4f} vs {ro_src_r:.4f})")
+            self.assertLess(hl_r, 0.015, f"right-only panned hard left must silence right ({hl_r:.4f})")
+
+            ro_half_left_out = run_registered_render({
+                "jobId": "job_pan_right_only_half_left",
+                "mediaId": base_id, "width": 320, "height": 180, "fps": 30, "start": 0, "end": 60,
+                "clips": [{"start": 0, "end": 60}],
+                "soundClips": [{
+                    "id": "sc-ro-mid", "layerId": "sound-voice", "mediaId": right_only_id,
+                    "start": 0, "end": 60, "sourceStart": 0, "fadeIn": 0, "fadeOut": 0, "level": 100,
+                    "channel": flat_channel(-50),
+                }],
+                "captionsMode": "None",
+            })
+            ml_l, ml_r = stereo_rms(ro_half_left_out)
+            half_expected = ro_src_r * (0.5 ** 0.5)
+            self.assertAlmostEqual(ml_l, half_expected, delta=half_expected * 0.25)
+            self.assertAlmostEqual(ml_r, half_expected, delta=half_expected * 0.25)
+
+            lo_hard_right_out = run_registered_render({
+                "jobId": "job_pan_left_only_hard_right",
+                "mediaId": base_id, "width": 320, "height": 180, "fps": 30, "start": 0, "end": 60,
+                "clips": [{"start": 0, "end": 60}],
+                "soundClips": [{
+                    "id": "sc-lo-hr", "layerId": "sound-voice", "mediaId": left_only_id,
+                    "start": 0, "end": 60, "sourceStart": 0, "fadeIn": 0, "fadeOut": 0, "level": 100,
+                    "channel": flat_channel(100),
+                }],
+                "captionsMode": "None",
+            })
+            hr_l, hr_r = stereo_rms(lo_hard_right_out)
+            self.assertLess(hr_l, 0.015, f"left-only panned hard right must silence left ({hr_l:.4f})")
+            self.assertAlmostEqual(hr_r, lo_src_l, delta=lo_src_l * 0.25, msg=f"left-only panned hard right must crossfeed to right ({hr_r:.4f} vs {lo_src_l:.4f})")
+
     def test_speech_model_catalog_defaults_to_whisper_base(self):
         with tempfile.TemporaryDirectory() as tmp:
             hub = Path(tmp) / "hub"

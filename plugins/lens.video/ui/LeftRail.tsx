@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { BookOpen, Check, Clapperboard, Film, Music } from "lucide-react";
+import { BookOpen, Check, Clapperboard, Film, Music, Pause, Play, Plus, X } from "lucide-react";
 import { WholeScreenLeftTab } from "@lens/plugin";
 import sampleSource from "../assets/context.webm?inline";
 import { Artwork, scenes as sampleScenes } from "./Artwork";
@@ -8,25 +8,30 @@ import { FPS, shortClock } from "./cut";
 import { ImportMedia, type Media } from "./media";
 import type { Project } from "./Project";
 import { indexOfSource, sourceFrame, type Sequence } from "./sequence";
-import { AudioBin } from "./Stems";
 import {
-  setSoundLayerLevel,
-  setSoundLayerMedia,
   splitLayerGroups,
-  toggleLayerMuted,
   type LayerStack,
+  type SoundLibraryItem,
 } from "./layers";
 import { SceneCover } from "./Storyboard";
 import type { VideoStorage } from "./storage";
 import type { LeftTab } from "./useEditorLayout";
 
 export const CLIP_DRAG_MIME = "application/x-lens-video-clip";
+export const SOUND_DRAG_MIME = "application/x-lens-video-sound";
 
 export type DraggedClipPayload = {
   name: string;
   sourceStart: number;
   duration: number;
   mediaId?: string;
+};
+
+export type DraggedSoundPayload = {
+  mediaId: string;
+  name: string;
+  durationSec: number;
+  category?: string;
 };
 
 const LABELS = ["Intro", "Memory", "Layers", "Branch", "Outro"];
@@ -185,6 +190,114 @@ function SampleClipThumb({
   );
 }
 
+function SoundAssetRow({
+  item,
+  store,
+  canPlace,
+  onPlace,
+  onRemove,
+}: {
+  item: SoundLibraryItem;
+  store?: VideoStorage;
+  canPlace: boolean;
+  onPlace?: () => void;
+  onRemove?: () => void;
+}) {
+  const [playing, setPlaying] = useState(false);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const urlRef = useRef<string | null>(null);
+
+  useEffect(
+    () => () => {
+      audioRef.current?.pause();
+      if (urlRef.current) URL.revokeObjectURL(urlRef.current);
+    },
+    [],
+  );
+
+  const toggleListen = async () => {
+    if (playing && audioRef.current) {
+      audioRef.current.pause();
+      setPlaying(false);
+      return;
+    }
+    if (!store) return;
+    try {
+      if (!urlRef.current) {
+        const blob = await store.getMedia(item.mediaId);
+        urlRef.current = URL.createObjectURL(blob);
+      }
+      if (!audioRef.current) {
+        const el = new Audio(urlRef.current);
+        el.onended = () => setPlaying(false);
+        el.onpause = () => setPlaying(false);
+        audioRef.current = el;
+      }
+      audioRef.current.currentTime = 0;
+      await audioRef.current.play();
+      setPlaying(true);
+    } catch {
+      setPlaying(false);
+    }
+  };
+
+  return (
+    <div
+      className="lv-sound-row"
+      draggable={canPlace}
+      onDragStart={(e) => {
+        if (!canPlace) return;
+        const payload: DraggedSoundPayload = {
+          mediaId: item.mediaId,
+          name: item.name,
+          durationSec: item.durationSec,
+          category: item.category,
+        };
+        e.dataTransfer.setData(SOUND_DRAG_MIME, JSON.stringify(payload));
+        e.dataTransfer.effectAllowed = "copy";
+      }}
+    >
+      <button
+        type="button"
+        className="lv-tool lv-sound-play"
+        aria-label={playing ? `Stop ${item.name}` : `Listen to ${item.name}`}
+        title={playing ? "Stop" : "Listen"}
+        disabled={!store}
+        onClick={() => void toggleListen()}
+      >
+        {playing ? <Pause size={13} aria-hidden="true" /> : <Play size={13} aria-hidden="true" />}
+      </button>
+      <span className="lv-sound-meta">
+        <b>{item.name}</b>
+        {item.category && <small>{item.category}</small>}
+      </span>
+      <time className="lv-sound-dur">{stamp(Math.max(1, Math.round(item.durationSec * FPS)))}</time>
+      {canPlace && onPlace && (
+        <button
+          type="button"
+          className="lv-tool lv-sound-put"
+          aria-label={`Put ${item.name} into the film`}
+          title="Put it at the line"
+          onClick={onPlace}
+        >
+          <Plus size={14} aria-hidden="true" />
+        </button>
+      )}
+      {onRemove && (
+        <button
+          type="button"
+          className="lv-tool lv-sound-del"
+          aria-label={`Remove ${item.name} from library`}
+          title="Remove from library"
+          onClick={onRemove}
+        >
+          <X size={13} aria-hidden="true" />
+        </button>
+      )}
+    </div>
+  );
+}
+
 type Props = {
   wholeScreen?: boolean;
   hosted?: boolean;
@@ -195,6 +308,10 @@ type Props = {
   project?: Project;
   layerStack?: LayerStack;
   onChangeLayers?: (next: LayerStack) => void;
+  soundLibrary?: readonly SoundLibraryItem[];
+  onLoadSoundFile?: (file: File, placeInFilm: boolean) => Promise<void>;
+  onPlaceSound?: (item: SoundLibraryItem) => void;
+  onRemoveSoundFromLibrary?: (id: string) => void;
   cut?: Cut;
   duration: number;
   frame: number;
@@ -214,7 +331,10 @@ export function LeftRail({
   sourceUrl,
   project,
   layerStack,
-  onChangeLayers,
+  soundLibrary = [],
+  onLoadSoundFile,
+  onPlaceSound,
+  onRemoveSoundFromLibrary,
   cut,
   duration,
   frame,
@@ -227,7 +347,54 @@ export function LeftRail({
   const sequence = cut?.sequence;
   const hasRealClips = Boolean(project && sequence && sequence.clips.length > 0);
   const isLegacySampleFilm = Boolean(project && !project.media && hasRealClips);
-  const soundLayers = layerStack ? splitLayerGroups(layerStack).soundLayers : undefined;
+  const soundLayers = layerStack ? splitLayerGroups(layerStack).soundLayers : [];
+  const [soundScope, setSoundScope] = useState<"film" | "library">("film");
+  const [soundStatus, setSoundStatus] = useState("");
+
+  const filmSounds: SoundLibraryItem[] = (() => {
+    const seen = new Set<string>();
+    const out: SoundLibraryItem[] = [];
+    const layerById = new Map(soundLayers.map((l) => [l.id, l]));
+    for (const clip of layerStack?.soundClips ?? []) {
+      if (seen.has(clip.mediaId)) continue;
+      seen.add(clip.mediaId);
+      const fromLib = soundLibrary.find((s) => s.mediaId === clip.mediaId);
+      const layer = layerById.get(clip.layerId);
+      out.push({
+        id: fromLib?.id ?? clip.id,
+        mediaId: clip.mediaId,
+        name: fromLib?.name ?? clip.name,
+        durationSec:
+          fromLib?.durationSec ??
+          (clip.sourceDuration ? clip.sourceDuration / FPS : Math.max(0.4, (clip.end - clip.start) / FPS)),
+        category: layer?.name ?? fromLib?.category,
+      });
+    }
+    for (const layer of soundLayers) {
+      if (!layer.media?.id || seen.has(layer.media.id)) continue;
+      seen.add(layer.media.id);
+      const fromLib = soundLibrary.find((s) => s.mediaId === layer.media!.id);
+      out.push({
+        id: fromLib?.id ?? layer.id,
+        mediaId: layer.media.id,
+        name: layer.media.name,
+        durationSec: fromLib?.durationSec ?? Math.max(1, duration / FPS),
+        category: layer.name,
+      });
+    }
+    return out;
+  })();
+
+  const handleSoundUpload = async (file: File | undefined, placeInFilm: boolean) => {
+    if (!file || !onLoadSoundFile) return;
+    setSoundStatus("Loading…");
+    try {
+      await onLoadSoundFile(file, placeInFilm);
+      setSoundStatus("");
+    } catch (err) {
+      setSoundStatus(err instanceof Error ? err.message : "Choose decodable audio up to 32 MiB and 30 minutes.");
+    }
+  };
 
   const sceneCount = project?.media ? Math.max(project.storyboard.length, 1) : 0;
   const sceneRows: ReadonlyArray<{ start: number; end: number }> = project?.media
@@ -319,28 +486,86 @@ export function LeftRail({
         {activeTab === "sound" && (
           project && onChangeProject ? (
             <div className="lv-sound-bin">
-              <p className="lv-hint">Audio tracks loaded into this film. Import sound into any layer.</p>
-              <AudioBin
-                store={store}
-                stems={project.stems}
-                soundLayers={soundLayers}
-                change={(stems) => onChangeProject({ ...project, stems })}
-                onSetLayerMedia={
-                  layerStack && onChangeLayers
-                    ? (layerId, media) => onChangeLayers(setSoundLayerMedia(layerStack, layerId, media))
-                    : undefined
-                }
-                onSetLayerLevel={
-                  layerStack && onChangeLayers
-                    ? (layerId, level) => onChangeLayers(setSoundLayerLevel(layerStack, layerId, level))
-                    : undefined
-                }
-                onToggleLayerMute={
-                  layerStack && onChangeLayers
-                    ? (layerId) => onChangeLayers(toggleLayerMuted(layerStack, layerId))
-                    : undefined
-                }
-              />
+              <div className="lv-seg lv-sound-scope" role="group" aria-label="Sound source">
+                <button
+                  type="button"
+                  aria-pressed={soundScope === "film"}
+                  onClick={() => setSoundScope("film")}
+                >
+                  In this film
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={soundScope === "library"}
+                  onClick={() => setSoundScope("library")}
+                >
+                  Library
+                </button>
+              </div>
+              {soundScope === "film" ? (
+                <>
+                  <p className="lv-hint">
+                    What is loaded. Drag a sound into the timeline, or press + to put it at the line.
+                  </p>
+                  {filmSounds.length > 0 ? (
+                    <div className="lv-sound-list">
+                      {filmSounds.map((item) => (
+                        <SoundAssetRow
+                          key={`film-${item.mediaId}`}
+                          item={item}
+                          store={store}
+                          canPlace={Boolean(onPlaceSound)}
+                          onPlace={onPlaceSound ? () => onPlaceSound(item) : undefined}
+                        />
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="lv-hint">No sounds in this film yet.</p>
+                  )}
+                </>
+              ) : (
+                <>
+                  <p className="lv-hint">Yours, for every film.</p>
+                  {soundLibrary.length > 0 ? (
+                    <div className="lv-sound-list">
+                      {soundLibrary.map((item) => (
+                        <SoundAssetRow
+                          key={item.id}
+                          item={item}
+                          store={store}
+                          canPlace={Boolean(onPlaceSound)}
+                          onPlace={onPlaceSound ? () => onPlaceSound(item) : undefined}
+                          onRemove={
+                            onRemoveSoundFromLibrary ? () => onRemoveSoundFromLibrary(item.id) : undefined
+                          }
+                        />
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="lv-hint">Your sound library is empty.</p>
+                  )}
+                </>
+              )}
+              <label className="lv-sound-upload">
+                <Plus size={14} aria-hidden="true" />
+                <span>Load a sound</span>
+                <input
+                  type="file"
+                  aria-label="Load a sound"
+                  disabled={!store || !onLoadSoundFile || soundStatus === "Loading…"}
+                  accept="audio/wav,audio/mpeg,audio/ogg,audio/webm,audio/mp4,audio/x-wav"
+                  onChange={(e) => {
+                    const file = e.currentTarget.files?.[0];
+                    e.currentTarget.value = "";
+                    void handleSoundUpload(file, soundScope === "film");
+                  }}
+                />
+              </label>
+              {soundStatus && (
+                <small className="lv-hint" role="status">
+                  {soundStatus}
+                </small>
+              )}
             </div>
           ) : (
             <div className="lv-rail-empty">

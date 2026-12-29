@@ -20,6 +20,7 @@ import {
 import { indexOfSource, lengthOf, sourceFrame, type Sequence } from "./sequence";
 import { stemMixer, useStemBuffers, type Stems } from "./Stems";
 import { ImportMedia, useMedia, type Media } from "./media";
+import type { MixerMetersSnapshot } from "./mixer";
 import type { VideoStorage } from "./storage";
 
 function PictureOverlayTile({
@@ -103,6 +104,8 @@ type Props = {
   onFrame: (value: number) => void;
   seek: (value: number) => void;
   video: React.RefObject<HTMLVideoElement>;
+  mixerMetersRef?: React.MutableRefObject<(() => MixerMetersSnapshot | null) | null>;
+  onPlayingChange?: (playing: boolean) => void;
 };
 
 const shortTime = (f: number) => shortClock(f);
@@ -135,9 +138,12 @@ export function PictureStage({
   onFrame,
   seek,
   video,
+  mixerMetersRef,
+  onPlayingChange,
 }: Props) {
   const soundLayers = layerStack ? splitLayerGroups(layerStack).soundLayers : undefined;
-  const { buffers, error: stemError } = useStemBuffers(store, stems, soundLayers);
+  const soundClips = layerStack?.soundClips;
+  const { buffers, error: stemError } = useStemBuffers(store, stems, soundLayers, soundClips);
   const source = url ?? sampleSource;
   const basePictureHidden = layerStack ? isBasePictureHidden(layerStack) : false;
   const baseTextHidden = layerStack ? isBaseTextHidden(layerStack) : false;
@@ -179,15 +185,29 @@ export function PictureStage({
     if (!el) return;
     if (!sound.current && typeof AudioContext !== "undefined") {
       const context = new AudioContext();
+      const lanes = stemMixer(context, context.destination);
       sound.current = {
         context,
-        lanes: stemMixer(context, context.destination),
-        apply: connectMix(context, context.createMediaElementSource(el), context.destination),
+        lanes,
+        apply: connectMix(context, context.createMediaElementSource(el), lanes.master),
       };
     }
+    sound.current?.lanes.setMasterDb(layerStack?.masterDb ?? 0);
     sound.current?.apply(heard);
     void sound.current?.context.resume();
   }
+
+  useLayoutEffect(() => {
+    onPlayingChange?.(playing);
+  }, [playing, onPlayingChange]);
+
+  useLayoutEffect(() => {
+    if (!mixerMetersRef) return;
+    mixerMetersRef.current = () => (playing && !muted ? (sound.current?.lanes.readMeters() ?? null) : null);
+    return () => {
+      mixerMetersRef.current = null;
+    };
+  }, [mixerMetersRef, playing, muted]);
 
   const srcFrame = sourceFrame(sequence, frame);
   useLayoutEffect(() => {
@@ -201,13 +221,17 @@ export function PictureStage({
         heard.speed,
         heard.mix,
         soundLayers,
+        soundClips,
+        frame / FPS,
+        layerStack?.masterDb ?? 0,
       );
     } else {
+      sound.current?.lanes.setMasterDb(layerStack?.masterDb ?? 0);
       sound.current?.lanes.pause();
     }
     video.current.volume = heard.volume;
     video.current.playbackRate = heard.speed;
-  }, [video, heard, muted, playing, stems, buffers, sequence, frame, soundLayers]);
+  }, [video, heard, muted, playing, stems, buffers, sequence, frame, soundLayers, soundClips, layerStack?.masterDb]);
 
   useLayoutEffect(() => {
     const el = video.current;

@@ -648,7 +648,12 @@ def classify_branch_stage(
 ) -> str:
     """Classify an unmerged branch identically to the Changes page: ``older``, ``in_progress``, or ``review``."""
     extra = note_rec.extra_tickets if note_rec else ()
-    attr = attribution.resolve(oid=item.get("oid"), branch=item.get("branch"), extra_refs=extra)
+    attr = attribution.resolve(
+        oid=item.get("oid"),
+        repo_id=item.get("repoId"),
+        branch=item.get("branch"),
+        extra_refs=extra,
+    )
     moved_since = enabled_at <= 0 or int(item.get("startedAt") or 0) >= enabled_at
     has_activity = bool(verdicts or (note_rec and note_rec.gate_events) or needs_you)
     if not (moved_since or _has_open_ticket(attr["tickets"]) or has_activity):
@@ -888,10 +893,19 @@ class ChangesService:
         *,
         live_agents: Mapping[str, tuple[str, str]] | None = None,
     ) -> AttributionIndex:
+        repo_list = list(repos)
+        repo_branch_worktrees: dict[tuple[str, str], str] = {}
+        for repo in repo_list:
+            try:
+                for br_name, wt_path in self.reader.branch_worktree_paths(repo.real).items():
+                    repo_branch_worktrees[(repo.id, br_name)] = wt_path
+            except Exception:
+                continue
         return load_project_attribution(
             project_id,
             live_agents=live_agents,
-            repo_stamp_sig=self._repo_stamp_sig(repos),
+            repo_stamp_sig=self._repo_stamp_sig(repo_list),
+            repo_branch_worktrees=repo_branch_worktrees,
         )
 
     def resolve_branch_merged_another_way(
@@ -1233,6 +1247,7 @@ class ChangesService:
             tip_oid=raw_change.get("branchTipOid"),
             commit_oids=raw_change.get("commitOids") or (),
             own_oids=raw_change.get("ownCommitOids"),
+            repo_id=raw_change.get("repoId"),
             branch=raw_change.get("branch"),
             subject=raw_change.get("subject"),
             extra_refs=note_wire["extraTickets"],
@@ -1786,6 +1801,7 @@ class ChangesService:
                 tip_oid=item.get("branchTipOid"),
                 commit_oids=item.get("commitOids") or (),
                 own_oids=item.get("ownCommitOids"),
+                repo_id=item.get("repoId"),
                 branch=item.get("branch"),
                 subject=item.get("subject"),
                 extra_refs=extra,
@@ -1942,6 +1958,7 @@ class ChangesService:
                 tip_oid=item.get("branchTipOid"),
                 commit_oids=item.get("commitOids") or (),
                 own_oids=item.get("ownCommitOids"),
+                repo_id=item.get("repoId"),
                 branch=item.get("branch"),
                 subject=item.get("subject"),
                 extra_refs=extra,
@@ -2089,6 +2106,7 @@ class ChangesService:
                         tip_oid=item.get("branchTipOid"),
                         commit_oids=item.get("commitOids") or (),
                         own_oids=item.get("ownCommitOids"),
+                        repo_id=item.get("repoId"),
                         branch=item.get("branch"),
                         subject=item.get("subject"),
                         extra_refs=extra,
@@ -2162,7 +2180,7 @@ class ChangesService:
         config = self.store.ensure_config(project_id)
         enabled_at = int(config.enabled_at or 0)
         gates = self.store.get_gates(project_id)
-        attribution = load_project_attribution(project_id, live_agents=live_agents)
+        attribution = self._load_attribution(project_id, repos, live_agents=live_agents)
         notes = self.store.list_notes(project_id)
         verdicts_by_change = self.store.list_verdicts(project_id)
         needs_you_by_change = self._open_needs_you_by_change(project_id, live_agents=live_agents)
@@ -2195,6 +2213,7 @@ class ChangesService:
                 tip_oid=item.get("branchTipOid"),
                 commit_oids=item.get("commitOids") or (),
                 own_oids=item.get("ownCommitOids"),
+                repo_id=item.get("repoId"),
                 branch=item.get("branch"),
                 subject=item.get("subject"),
                 extra_refs=extra,
@@ -2523,15 +2542,16 @@ class ChangesService:
         live_agents: Mapping[str, tuple[str, str]] | None = None,
     ) -> tuple[dict[str, Any], Any]:
         repo_id, kind, target = _parse_change_key(change_key)
-        attribution = load_project_attribution(project_id, live_agents=live_agents)
         oid: str | None = target if kind in ("merge", "commit") else None
         branch: str | None = target if kind == "branch" else None
         subject: str | None = None
         tip_oid: str | None = None
         commit_oids: list[str] = []
         own_oids: list[str] | None = None
+        resolved_repo: Any = None
         try:
             repo = self._find_repo(project_id, repo_id)
+            resolved_repo = repo
             config = self.store.ensure_config(project_id)
             line_cfg = config.lines.get(repo.id, {}) if isinstance(config.lines, dict) else {}
             label = repo.label or os.path.basename(repo.real)
@@ -2554,6 +2574,11 @@ class ChangesService:
                 branch = raw.get("branch")
         except ValueError:
             pass
+        attribution = self._load_attribution(
+            project_id,
+            (resolved_repo,) if resolved_repo is not None else (),
+            live_agents=live_agents,
+        )
         note = self.store.get_note(project_id, change_key)
         extra = note.extra_tickets if note else ()
         attr = attribution.resolve(
@@ -2561,6 +2586,7 @@ class ChangesService:
             tip_oid=tip_oid,
             commit_oids=commit_oids,
             own_oids=own_oids,
+            repo_id=repo_id,
             branch=branch,
             subject=subject,
             extra_refs=extra,
@@ -2844,7 +2870,7 @@ class ChangesService:
         if raw is None:
             raise ValueError("Commit not found")
 
-        attribution = load_project_attribution(project_id, live_agents=live_agents)
+        attribution = self._load_attribution(project_id, ordered, live_agents=live_agents)
         part_of_raw = raw.get("partOf")
         branch_hint = part_of_raw["branch"] if isinstance(part_of_raw, dict) else None
         note_rec = None
@@ -2856,6 +2882,7 @@ class ChangesService:
         maker_resolved = attribution.resolve(
             oid=raw["oid"],
             commit_oids=[raw["oid"]],
+            repo_id=raw.get("repoId"),
             branch=branch_hint,
         )
         agents = list(maker_resolved["agents"])
@@ -2886,6 +2913,7 @@ class ChangesService:
         ticket_resolved = attribution.resolve(
             oid=raw["oid"],
             commit_oids=ticket_commit_oids,
+            repo_id=raw.get("repoId"),
             branch=branch_hint,
             extra_refs=extra_refs,
         )

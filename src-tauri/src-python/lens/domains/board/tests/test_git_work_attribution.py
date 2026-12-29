@@ -278,11 +278,84 @@ def test_non_blocking_notice_and_simple_commit_reattribution(
     assert r_bad["attributed"] is True
     assert len(r_bad["reminders"]) == 1
     assert r_bad["reminders"][0]["trigger"] == "R1"
-    assert f"t{num_main}-quick-hotfix-engineer" in r_bad["reminders"][0]["suggested"]
+    assert r_bad["reminders"][0]["suggested"] == f"feat/t{num_main}-quick-hotfix"
+    assert "<type>/t<id>-<slug>" in r_bad["reminders"][0]["text"]
+    assert "<agent>" not in r_bad["reminders"][0]["text"]
     from lens.domains.board import inbox as board_inbox
 
     msgs = board_inbox.list_inbox("engineer", unread_only=True)
-    assert any(m["topic"] == "branch_naming" and f"t{num_main}-quick-hotfix-engineer" in m["body"] for m in msgs)
+    assert any(m["topic"] == "branch_naming" and f"feat/t{num_main}-quick-hotfix" in m["body"] for m in msgs)
+
+    # 1b. Both <type>/t<id>-<slug> and <type>/t<id>-<slug>-<agent> are valid without firing R1.
+    for valid_branch in (f"fix/t{num_main}-quick-hotfix", f"fix/t{num_main}-quick-hotfix-engineer"):
+        r_ok = attr.ingest_event(
+            {
+                "idempotencyKey": f"pact:rec2:ok:{valid_branch}",
+                "timestampMs": 2_001_000,
+                "source": "pact.recording",
+                "agentId": "engineer",
+                "agentName": "engineer",
+                "sessionId": "s_engineer_r1_ok",
+                "kind": "cmd.exec",
+                "exitCode": 0,
+                "payload": {"command": f"git checkout -b {valid_branch}"},
+            }
+        )
+        assert r_ok["reminders"] == []
+
+    # 1c. Documentation placeholders like '<type>/t<number>-<slug>' never trigger a naming tip.
+    r_placeholder = attr.ingest_event(
+        {
+            "idempotencyKey": "pact:rec2:placeholder",
+            "timestampMs": 2_002_000,
+            "source": "pact.recording",
+            "agentId": "engineer",
+            "agentName": "engineer",
+            "sessionId": "s_engineer_r1_placeholder",
+            "kind": "cmd.exec",
+            "exitCode": 0,
+            "payload": {"command": "git checkout -b <type>/t<number>-<slug>"},
+        }
+    )
+    assert r_placeholder["reminders"] == []
+    assert attr.parse_git_command("git checkout -b <type>/t<number>-<slug>") is None
+    assert attr.evaluate_branch_naming_conn(
+        attr._connect_ui_cache_db(),
+        branch="<type>/t<number>-<slug>",
+        session_id="s_direct_placeholder",
+        ticket_id=t_main["id"],
+        ticket_ref=t_main["ref"],
+        agent_id="engineer",
+        now_ms=2_003_000,
+    ) is None
+
+    # 1d. When a non-conforming branch event omits agentId/agentName, fall back to the worktree agent or ticket owner.
+    wt_owner_path = "/tmp/worktree-unnamed-branch"
+    board_store.add_link(
+        from_id=t_main["id"],
+        kind="implemented_in",
+        to_type="worktree",
+        to_ref=wt_owner_path,
+        metadata={"agentId": "worktree_builder", "agentName": "worktree_builder"},
+        actor="worktree_builder",
+    )
+    r_wt_fallback = attr.ingest_event(
+        {
+            "idempotencyKey": "pact:rec2:wt-fallback",
+            "timestampMs": 2_004_000,
+            "source": "pact.recording",
+            "sessionId": "s_wt_fallback",
+            "kind": "git.branch",
+            "exitCode": 0,
+            "cwd": wt_owner_path,
+            "payload": {"branch": "scratch-untagged", "worktree": wt_owner_path},
+        }
+    )
+    assert len(r_wt_fallback["reminders"]) == 1
+    assert any(
+        m["topic"] == "branch_naming" and "scratch-untagged" in m["body"]
+        for m in board_inbox.list_inbox("worktree_builder", unread_only=True)
+    )
 
     # 2. Commit made inside t_main's worktree defaults to t_main, then is re-attributed to t_found
     commit_env = {

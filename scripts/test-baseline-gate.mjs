@@ -333,6 +333,15 @@ function main() {
       ? extractVitestResults(rawReport, process.cwd())
       : extractPytestResults(rawReport);
 
+  if (args.suite === "vitest") {
+    const completion = JSON.parse(fs.readFileSync(args.report + ".errors.json", "utf8"));
+    if (completion.count !== 0 || !["passed", "failed"].includes(completion.reason)) {
+      results.internalErrors.push(
+        `Vitest ended with ${completion.count} unhandled error(s), reason: ${completion.reason}.`,
+      );
+    }
+  }
+
   const verdict = evaluateBaselineGate({
     suite: args.suite,
     results,

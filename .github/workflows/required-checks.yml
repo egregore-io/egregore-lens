@@ -64,6 +64,7 @@ jobs:
 
       - name: Fast script and Electron runtime tests
         run: |
+          node --test --test-name-pattern="real Vitest" scripts/test-baseline-gate.test.mjs
           node --test \
             scripts/electron-dev.test.mjs \
             scripts/setup-dev.test.mjs \
@@ -99,12 +100,14 @@ jobs:
         id: vitest
         env:
           NODE_OPTIONS: --max-old-space-size=6144
+          LENS_VITEST_ERRORS: ${{ runner.temp }}/vitest-shard-${{ matrix.shard }}.json.errors.json
         run: |
           set +e
           npx vitest run \
             --shard=${{ matrix.shard }}/6 \
             --reporter=default \
             --reporter=json \
+            --reporter=./scripts/vitest-errors.mjs \
             --outputFile="$RUNNER_TEMP/vitest-shard-${{ matrix.shard }}.json"
           rc=$?
           set -e
@@ -261,7 +264,7 @@ jobs:
       - name: Verify test report gates with real pytest shards
         env:
           LENS_TEST_PYTHON: ${{ runner.temp }}/venv/bin/python
-        run: node --test scripts/test-baseline-gate.test.mjs
+        run: node --test --test-skip-pattern="real Vitest" scripts/test-baseline-gate.test.mjs
 
       - name: Run Python loopback suite
         id: pytest_loopback

@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert/strict";
@@ -335,11 +335,11 @@ test("private package accounting requires the listed test and the right missing 
 test("real Vitest unhandled errors block even a fully known assertion failure", (t) => {
   const cwd = mkdtempSync(join(tmpdir(), "vitest-report-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
-  const report = join(cwd, "report.json");
   const baseline = join(cwd, "known.json");
-  const errors = join(cwd, "errors.json");
   writeFileSync(baseline, JSON.stringify({ vitest: ["sample.test.mjs::known"] }));
   for (const mixed of [false, true]) {
+    const report = join(cwd, mixed ? "mixed.json" : "known-only.json");
+    const errors = report + ".errors.json";
     writeFileSync(join(cwd, "sample.test.mjs"), `
       test("known", () => expect(1).toBe(2));
       test("passes", async () => {
@@ -351,7 +351,7 @@ test("real Vitest unhandled errors block even a fully known assertion failure", 
     const run = spawnSync(process.execPath, [
       join(import.meta.dirname, "../node_modules/vitest/vitest.mjs"), "run", "--globals",
       "--reporter=json", "--outputFile=" + report,
-      ...(existsSync(reporter) ? ["--reporter=" + reporter] : []),
+      "--reporter=" + reporter,
     ], { cwd, encoding: "utf8", env: { ...process.env, LENS_VITEST_ERRORS: errors } });
     assert.equal(run.status, 1, run.stderr + run.stdout);
     const gate = spawnSync(process.execPath, [

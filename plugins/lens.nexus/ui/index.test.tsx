@@ -318,6 +318,28 @@ function exactIntegratorStreamMutation<T extends Record<string, unknown>>(
 }
 
 describe("activate", () => {
+  it("offers local repair for a saved chat and the agent list without installing on open", async () => {
+    const localPlugin = vi.fn(async (reason?: string) => ({
+      reason: reason ? "disabled" : "missing", bundled: true,
+    }));
+    vi.stubGlobal("lensElectron", { localPlugin });
+    try {
+      const { ctx, bound } = fakeCtx();
+      plugin.activate(ctx);
+      const Chat = bound.surfaces.get("nexus-conversation")!;
+      const Agents = bound.surfaces.get("nexus-agents")!;
+      render(<><Chat active params={{ mode: "thread", target: "saved", gatewayUrl: "http://127.0.0.1:4100" }}
+        updateParams={vi.fn()} /><Agents active params={{}} updateParams={vi.fn()} /></>);
+      const install = await screen.findAllByRole("button", { name: "Install" });
+      expect(install).toHaveLength(2);
+      expect(localPlugin.mock.calls).toEqual([[undefined]]);
+      expect(screen.queryByTestId("nexus-linked-source-unavailable")).toBeNull();
+      fireEvent.click(install[0]!);
+      await waitFor(() => expect(screen.getAllByRole("button", { name: "Switch on" })).toHaveLength(2));
+      expect(localPlugin).toHaveBeenLastCalledWith("missing");
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it("disposes fleet, session and request subscriptions on deactivate", async () => {
     const { ctx, eventUnsubscribers, eventStreams } = fakeCtx();
     plugin.activate(ctx);

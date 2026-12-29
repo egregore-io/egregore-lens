@@ -1369,6 +1369,38 @@ ipcMain.handle("lens:window-command", (event, command) => {
   }
 });
 
+const inspectLensPart = require("./bundledPlugins.cjs").lensPluginControl({
+  runtime: verifyChecksum => {
+    if (!app.isPackaged) return null;
+    const runtime = require("./nexusSupervisor.cjs").resolveBundledNexusRuntime({
+      rootDir: app.getAppPath(), env: {}, verifyChecksum,
+    });
+    return runtime.ok && runtime.bundleDir === path.join(process.resourcesPath, "nexus") &&
+      runtime.manifest.binarySha256 ? runtime : null;
+  },
+  home: () => nexusSupervisor.getStatus().nexusHome,
+  host: loadDiscussionsHost,
+  async confirm(reason) {
+    const action = reason === "disabled" ? "Switch on" : reason === "old" ? "Update" : "Install";
+    const result = await dialog.showMessageBox({
+      type: "question", message: action + " the Lens part in Nexus on this computer?",
+      buttons: [action, "Cancel"], defaultId: 1, cancelId: 1,
+    });
+    return result.response === 0;
+  },
+});
+ipcMain.handle("lens:local-plugin", async (event, requested) => {
+  if (!workbenchWindows.has(event.sender) || event.senderFrame !== event.sender.mainFrame) return null;
+  try {
+    return await inspectLensPart(requested);
+  } catch {
+    if (requested) throw new Error("Could not change the Lens part in Nexus.");
+    // The window may open before the local daemon publishes its endpoint.
+    await new Promise(resolve => setTimeout(resolve, 1000));
+    return inspectLensPart().catch(() => { throw new Error("Could not check Nexus."); });
+  }
+});
+
 ipcMain.handle("lens:get-user-home-path", () => app.getPath("home"));
 installStorageFlush({ ipcMain, app, session });
 

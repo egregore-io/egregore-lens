@@ -44,3 +44,46 @@ test("first launch checks every default, retries incomplete setup and respects l
   await ensureBundledPlugins(boot(), assert.fail);
   assert.deepEqual(bundledPluginEnv({ runtimeDir, nexusHome: tmp, env: { NEXUS_BUNDLED_PLUGINS_AUTO_REGISTER: "0" } }), {});
 });
+
+test("only a confirmed current plugin.list decision can install, enable or renew the verified Lens copy", async t => {
+  const { lensPluginControl } = require("./bundledPlugins.cjs");
+  const hash = data => require("node:crypto").createHash("sha256").update(data).digest("hex");
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "lens-copy-"));
+  t.after(() => fs.rm(tmp, { recursive: true, force: true }));
+  const dir = path.join(tmp, "plugins", "lens");
+  await fs.mkdir(dir, { recursive: true });
+  const manifest = JSON.stringify({ binary: "worker", files: { worker: hash("test") }, id: "lens", version: "2.0.0" });
+  await fs.writeFile(path.join(dir, "worker"), "test");
+  await fs.writeFile(path.join(dir, "nexus-plugin.json"), manifest);
+  await fs.writeFile(path.join(dir, "..", "known-bundled-digests.json"),
+    JSON.stringify({ schemaVersion: 1, digests: { lens: [hash(manifest)] } }));
+  let entries = [], boot = "boot", approve = false;
+  const calls = [];
+  const check = lensPluginControl({
+    runtime: () => ({ ok: true, binaryPath: "nexus", bundleDir: tmp, manifest: { defaultPlugins: ["lens"] } }),
+    host: () => ({ nexusEndpoint: async () => ({ daemonBootId: boot }),
+      askNexus: async () => ({ result: { plugins: entries } }) }),
+    home: () => tmp,
+    confirm: async () => { if (approve === "swap") boot = "new"; return !!approve; },
+    execute: async (_, args) => { calls.push(args); },
+  });
+  assert.deepEqual(await check(), { reason: "missing", bundled: true });
+  await check("missing");
+  approve = "swap";
+  await assert.rejects(check("missing"));
+  assert.deepEqual(calls, []);
+  approve = true;
+  await check("missing");
+  entries = [{ record: { id: "lens", manifest: { version: "1.0.0" } }, desiredState: "disabled" }];
+  await check("missing");
+  await check("disabled");
+  entries[0].desiredState = "enabled";
+  await check("old");
+  assert.deepEqual(calls, [["plugins", "add", dir], ["plugins", "enable", "lens"], ["plugins", "upgrade", "lens", dir]]);
+  await fs.writeFile(path.join(dir, "worker"), "changed");
+  entries = [];
+  assert.deepEqual(await check("missing"), { reason: "missing", bundled: false });
+  entries = [{}];
+  await assert.rejects(check("missing"));
+  assert.equal(calls.length, 3);
+});

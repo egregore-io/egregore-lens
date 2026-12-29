@@ -148,6 +148,7 @@ contextBridge.exposeInMainWorld("lensElectron", {
     },
   } : undefined,
   // Bridge live stream over the local bridge socket (electron/bridgeLiveHost.cjs).
+  localPlugin: process.isMainFrame ? reason => ipcRenderer.invoke("lens:local-plugin", reason) : undefined,
   bridgeLive: process.isMainFrame ? {
     status: () => ipcRenderer.invoke("lens:bridge-live-status"),
     request: (method, params) => ipcRenderer.invoke("lens:bridge-live-request", { method, params }),

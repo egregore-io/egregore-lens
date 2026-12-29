@@ -56,5 +56,6 @@ def stop_observe_readers(monkeypatch):
         if reader._thread.is_alive():
             reader.stop()
     for reader in readers:
-        reader._thread.join(timeout=2)
+        if reader._thread.ident is not None:  # Some tests deliberately stub Thread.start.
+            reader._thread.join(timeout=2)
         assert not reader._thread.is_alive(), "observe reader still running after teardown"

@@ -69,8 +69,10 @@ export type BridgeHistoryMessage = Readonly<{
 
 export type BridgeHistoryTurn = Readonly<{
   turnId: string;
+  helperId?: string | null;
   status: string;
   complete?: boolean;
+  dropped?: boolean;
   expectedPieces?: number | null;
   firstStep: number | null;
   lastStep: number | null;
@@ -278,13 +280,20 @@ function parseHistoryTurn(raw: unknown): BridgeHistoryTurn | null {
     if (parsed) messages.push(parsed);
   }
   const complete = typeof obj.complete === "boolean" ? obj.complete : undefined;
+  const helperId = asNullableString(obj.helperId ?? obj.helper_id);
+  const dropped =
+    obj.dropped === true ||
+    (typeof obj.droppedPieces === "number" && obj.droppedPieces > 0) ||
+    (Array.isArray(obj.missingPieceSeqs) && obj.missingPieceSeqs.length > 0);
   const rawExpectedPieces = asNullableNumber(obj.expectedPieces ?? obj.expected_pieces);
   const expectedPieces =
     rawExpectedPieces !== null && rawExpectedPieces >= 1 ? Math.floor(rawExpectedPieces) : null;
   return {
     turnId,
+    ...(helperId ? { helperId } : {}),
     status: asString(obj.status).trim() || "finalized",
     ...(complete !== undefined ? { complete } : {}),
+    ...(dropped ? { dropped: true } : {}),
     ...(expectedPieces !== null ? { expectedPieces } : {}),
     firstStep: asNullableNumber(obj.firstStep),
     lastStep: asNullableNumber(obj.lastStep),
@@ -700,12 +709,16 @@ const NON_PACT_HISTORY_ERROR = "Nexus is not serving saved PACT history for this
 const IN_PROGRESS_TURN_STATUSES = new Set(["running", "in_progress", "active", "open", "pending"]);
 
 function isSavedFinalizedHistoryTurn(turn: BridgeHistoryTurn): boolean {
-  if (turn.complete === false) return false;
-  if (turn.complete === true) return true;
+  if (turn.helperId) return false;
+  if (turn.complete === false || turn.dropped === true) return false;
+  let totalBlocks = 0;
+  let nonHelperBlocks = 0;
   let hasUnfinishedBlock = false;
   for (const msg of turn.messages) {
     for (const blk of msg.blocks) {
+      totalBlocks += 1;
       if (blk.helperId) continue;
+      nonHelperBlocks += 1;
       if (!blk.finished) {
         hasUnfinishedBlock = true;
         break;
@@ -713,67 +726,36 @@ function isSavedFinalizedHistoryTurn(turn: BridgeHistoryTurn): boolean {
     }
     if (hasUnfinishedBlock) break;
   }
+  if (totalBlocks > 0 && nonHelperBlocks === 0) return false;
   if (hasUnfinishedBlock) return false;
+  if (turn.complete === true) return true;
   if (turn.finalizedAt !== null) return true;
   const status = turn.status.trim().toLowerCase();
   return status.length > 0 && !IN_PROGRESS_TURN_STATUSES.has(status);
 }
 
-function collectActiveOpenTurnIds(openTurn: BridgeOpenTurn | null | undefined): Set<string> {
-  const ids = new Set<string>();
-  if (!openTurn || openTurn.ended) return ids;
-  if (openTurn.turnId) ids.add(openTurn.turnId);
-  for (const frame of openTurn.frames) {
-    const outer = asRecord(frame);
-    if (!outer) continue;
-    const inner = asRecord(outer.data) ?? outer;
-    const payload = asRecord(inner.payload) ?? inner;
-    const tid = asNullableString(inner.turnId ?? outer.turnId ?? payload.turnId);
-    if (tid) ids.add(tid);
-  }
-  return ids;
-}
-
 function buildSavedTurnsWatermark(
   turns: readonly BridgeHistoryTurn[],
-  hasMore: boolean,
-  protectedOpenTurnIds?: ReadonlySet<string>,
 ): SavedTurnsWatermark {
   const completeTurnIds = new Set<string>();
   const savedTurnIds = new Set<string>();
   const savedClientMessageIds = new Set<string>();
   const savedStepIds = new Set<string>();
-  let oldestSavedAt = 0;
-  let newestSavedAt = 0;
-  let newestSavedStartedAt = 0;
 
   for (const turn of turns) {
     if (!isSavedFinalizedHistoryTurn(turn)) continue;
     savedTurnIds.add(turn.turnId);
-    if (turn.complete === true) completeTurnIds.add(turn.turnId);
-
-    let turnMaxTs = Math.max(turn.finalizedAt ?? 0, turn.startedAt);
-    let turnMinStartTs = turn.startedAt > 0 ? turn.startedAt : 0;
+    if (turn.complete === true && turn.dropped !== true) {
+      completeTurnIds.add(turn.turnId);
+    }
 
     for (const msg of turn.messages) {
       if (msg.clientMessageId) savedClientMessageIds.add(msg.clientMessageId);
-      if (msg.finalizedAt !== null && msg.finalizedAt > turnMaxTs) turnMaxTs = msg.finalizedAt;
-      if (msg.createdAt > turnMaxTs) turnMaxTs = msg.createdAt;
-      if (msg.createdAt > 0 && (turnMinStartTs === 0 || msg.createdAt < turnMinStartTs)) {
-        turnMinStartTs = msg.createdAt;
-      }
       for (const blk of msg.blocks) {
         if (blk.helperId) continue;
         if (blk.finished && blk.stepId) savedStepIds.add(blk.stepId);
-        if (blk.createdAt > turnMaxTs) turnMaxTs = blk.createdAt;
       }
     }
-
-    if (turnMinStartTs > 0 && (oldestSavedAt === 0 || turnMinStartTs < oldestSavedAt)) {
-      oldestSavedAt = turnMinStartTs;
-    }
-    if (turnMaxTs > newestSavedAt) newestSavedAt = turnMaxTs;
-    if (turnMinStartTs > newestSavedStartedAt) newestSavedStartedAt = turnMinStartTs;
   }
 
   return {
@@ -781,18 +763,8 @@ function buildSavedTurnsWatermark(
     savedTurnIds,
     savedClientMessageIds,
     savedStepIds,
-    hasMore,
-    oldestSavedAt,
-    newestSavedAt,
-    newestSavedStartedAt,
-    ...(protectedOpenTurnIds && protectedOpenTurnIds.size > 0 ? { protectedOpenTurnIds } : {}),
   };
 }
-
-type SessionWalFetchResult =
-  | { ok: true; raw: unknown }
-  | { ok: false; error: unknown }
-  | null;
 
 type OpenHistorySession = {
   agentId: string;
@@ -806,9 +778,7 @@ type OpenHistorySession = {
   pactSourceUnavailable: boolean;
   turns: BridgeHistoryTurn[];
   preservedPactTurns: BridgeHistoryTurn[];
-  activeOpenTurnIds: Set<string>;
   loadedOlderPages: boolean;
-  walRehydrated: boolean;
   hasMore: boolean;
   nextBefore: string | null;
   status: BridgeHistorySessionStatus;
@@ -912,26 +882,6 @@ function shouldUseTurnTableForHistoryTurn(
     }
   }
   return false;
-}
-
-function parseSessionWalReadTurns(
-  raw: unknown,
-): Array<{ walKey: string; frames: BridgeFrame[] }> {
-  const obj = asRecord(raw);
-  if (!obj) return [];
-  const list = Array.isArray(obj.turns)
-    ? obj.turns
-    : Array.isArray(obj.replay)
-      ? obj.replay
-      : [];
-  const out: Array<{ walKey: string; frames: BridgeFrame[] }> = [];
-  for (const item of list) {
-    const r = asRecord(item);
-    if (!r || typeof r.walKey !== "string" || !Array.isArray(r.frames)) continue;
-    const frames = r.frames.filter((f): f is BridgeFrame => asRecord(f) !== null);
-    if (frames.length > 0) out.push({ walKey: r.walKey, frames });
-  }
-  return out;
 }
 
 function replaceBlockInTurns(
@@ -1046,6 +996,7 @@ export class BridgeHistoryController {
     options?: { preserveTurns?: boolean },
   ): void {
     if (bootId) this.nonPactBootIds.add(bootId);
+    this.hub.rejectEndedSnapshotTurns(session.agentId, session.sessionId);
     session.bootId = bootId || session.bootId;
     session.reloadingBootId = null;
     session.recordingSource = recordingSource;
@@ -1110,9 +1061,7 @@ export class BridgeHistoryController {
         pactSourceUnavailable: false,
         turns: [],
         preservedPactTurns: [],
-        activeOpenTurnIds: new Set<string>(),
         loadedOlderPages: false,
-        walRehydrated: false,
         hasMore: false,
         nextBefore: null,
         status: "idle",
@@ -1176,7 +1125,6 @@ export class BridgeHistoryController {
     if (session.bootId) this.nonPactBootIds.delete(session.bootId);
     const activeBoot = this.hub.daemonBootId();
     if (activeBoot) this.nonPactBootIds.delete(activeBoot);
-    session.walRehydrated = false;
     session.status = "idle";
     return this.loadFirstPage(session, { preserveOlderPages: session.loadedOlderPages });
   }
@@ -1283,7 +1231,7 @@ export class BridgeHistoryController {
         this.hub.pruneStaleLiveTurns(
           currentAfter.agentId,
           currentAfter.sessionId,
-          buildSavedTurnsWatermark(currentAfter.turns, hasMore, currentAfter.activeOpenTurnIds),
+          buildSavedTurnsWatermark(currentAfter.turns),
         );
         const knownIds = new Set(currentAfter.turns.map((t) => t.turnId));
         const minHistoryStep = currentAfter.turns.reduce<number | null>((min, t) => {
@@ -1301,12 +1249,8 @@ export class BridgeHistoryController {
           reconciled.needsWalReplay ||
           this.hub.hasOutstandingWalGap(currentAfter.agentId, currentAfter.sessionId)
         ) {
-          currentAfter.walRehydrated = false;
           currentAfter.walError =
-            "Some live messages exceeded the local replay buffer — retrying durable recovery from Nexus.";
-          if (this.hub.hasCapability("live_wal_read")) {
-            void this.rehydrateSessionWal(currentAfter, capturedGen);
-          }
+            "Some live messages exceeded the local replay buffer — incomplete history until Nexus records them.";
         }
         const latestPageIds = new Set(lastParsed.turns.map((t) => t.turnId));
         this.hub.evictSavedTurns(
@@ -1482,7 +1426,7 @@ export class BridgeHistoryController {
     });
   }
 
-  /** On a new daemon boot, keep existing saved & unsaved WAL rows visible while fetching the new page 1. */
+  /** On a new daemon boot, keep existing saved & unsaved live rows visible while fetching the new page 1. */
   private reloadAfterBootChange(session: OpenHistorySession, nextBootId: string): void {
     session.generation = this.nextGeneration++;
     session.reloadingBootId = nextBootId;
@@ -1490,7 +1434,6 @@ export class BridgeHistoryController {
     session.pactSourceUnavailable = false;
     session.recordingSource = null;
     session.preservedPactTurns = [];
-    session.activeOpenTurnIds = new Set<string>();
     session.error = null;
     session.olderError = null;
     session.loadingOlder = false;
@@ -1499,115 +1442,6 @@ export class BridgeHistoryController {
     session.inFlightTurnRecordedId = null;
     session.pendingHeadRefresh = false;
     void this.loadFirstPage(session, { preserveOlderPages: false });
-  }
-
-  private async fetchSessionWal(session: OpenHistorySession): Promise<SessionWalFetchResult> {
-    if (!this.isActive() || !this.hub.hasCapability("live_wal_read")) return null;
-    try {
-      const raw = await this.hub.request("live.wal.read", {
-        sessionId: session.sessionId,
-      });
-      return { ok: true, raw };
-    } catch (error) {
-      return { ok: false, error };
-    }
-  }
-
-  private applySessionWalResult(
-    current: OpenHistorySession,
-    walResult: SessionWalFetchResult,
-    options?: { notify?: boolean; reconcile?: boolean },
-  ): void {
-    if (!walResult) return;
-    if (!walResult.ok) {
-      const detail =
-        walResult.error instanceof Error && walResult.error.message
-          ? walResult.error.message
-          : String(walResult.error);
-      current.walRehydrated = false;
-      current.walError = `Could not read unsaved live messages from disk (${detail}).`;
-      if (options?.notify !== false) {
-        this.hub.notifySessionExternal(current.agentId, current.sessionId);
-      }
-      return;
-    }
-
-    const rawWal = walResult.raw;
-    const walTurns = parseSessionWalReadTurns(rawWal);
-    if (walTurns.length > 0) {
-      this.hub.ingestSessionWalReplay(current.agentId, current.sessionId, walTurns);
-    }
-
-    let stillNeedsRecovery = false;
-    if (options?.reconcile !== false && current.status === "ready" && !current.pactSourceUnavailable) {
-      this.hub.pruneStaleLiveTurns(
-        current.agentId,
-        current.sessionId,
-        buildSavedTurnsWatermark(current.turns, current.hasMore, current.activeOpenTurnIds),
-      );
-      const knownIds = new Set(current.turns.map((t) => t.turnId));
-      const minHistoryStep = current.turns.reduce<number | null>((min, t) => {
-        const s = typeof t.firstStep === "number" ? t.firstStep : null;
-        if (s === null) return min;
-        return min === null ? s : Math.min(min, s);
-      }, null);
-      const postReconcile = this.hub.reconcilePendingWal(
-        current.agentId,
-        current.sessionId,
-        knownIds,
-        { complete: !current.hasMore, minHistoryStep },
-      );
-      stillNeedsRecovery =
-        postReconcile.needsWalReplay ||
-        this.hub.hasOutstandingWalGap(current.agentId, current.sessionId);
-    }
-
-    const rawObj = asRecord(rawWal);
-    const readErrors = parseWalErrors(rawObj?.walErrors);
-    let corruptedLines = 0;
-    if (Array.isArray(rawObj?.turns)) {
-      for (const item of rawObj.turns) {
-        const t = asRecord(item);
-        if (t && typeof t.corruptedLines === "number" && Number.isFinite(t.corruptedLines)) {
-          corruptedLines += Math.max(0, Math.floor(t.corruptedLines));
-        }
-      }
-    }
-    if (readErrors.length > 0 || corruptedLines > 0) {
-      current.walError = formatWalErrorsNotice(readErrors, current.sessionId, corruptedLines);
-      // Keep walRehydrated = false while any file remained unreadable so a retry re-reads from byte 0.
-      current.walRehydrated = readErrors.length === 0;
-      if (options?.notify !== false) {
-        this.hub.notifySessionExternal(current.agentId, current.sessionId);
-      }
-    } else if (stillNeedsRecovery) {
-      current.walRehydrated = false;
-      current.walError =
-        "Some live messages exceeded the local replay buffer — retrying durable recovery from Nexus.";
-      if (options?.notify !== false) {
-        this.hub.notifySessionExternal(current.agentId, current.sessionId);
-      }
-    } else {
-      current.walRehydrated = true;
-      // Clear any previous startup/read WAL error for this session now that live.wal.read succeeded cleanly.
-      this.lastSubscribeWalErrors = this.lastSubscribeWalErrors.filter(
-        (err) => !walErrorMatchesSession(err, current.sessionId),
-      );
-      if (current.walError !== null) {
-        current.walError = null;
-        if (options?.notify !== false) {
-          this.hub.notifySessionExternal(current.agentId, current.sessionId);
-        }
-      }
-    }
-  }
-
-  private async rehydrateSessionWal(session: OpenHistorySession, capturedGen: number): Promise<void> {
-    const walResult = await this.fetchSessionWal(session);
-    const current = this.sessions.get(historyKey(session.agentId, session.sessionId));
-    if (!current || current.generation !== capturedGen || !this.isActive()) return;
-    if (current.pactSourceUnavailable) return;
-    this.applySessionWalResult(current, walResult, { notify: true, reconcile: true });
   }
 
   private loadFirstPage(
@@ -1629,13 +1463,6 @@ export class BridgeHistoryController {
     let run!: Promise<void>;
     run = (async () => {
       try {
-        // Fetch WAL from byte 0 in parallel with `session.history`, but apply it
-        // ONLY after `session.history` confirms `recordingSource === "pact"` so
-        // stale WAL files never flash on screen or leak past non-PACT rejection.
-        const needsWalRehydrate = !options.preserveOlderPages || !session.walRehydrated;
-        const walFetchPromise = needsWalRehydrate
-          ? this.fetchSessionWal(session)
-          : Promise.resolve(null);
         const raw = await this.hub.request("core.query", {
           method: "session.history",
           params: {
@@ -1663,117 +1490,107 @@ export class BridgeHistoryController {
           return;
         }
 
-        const walResult = await walFetchPromise;
-        const currentAfterWal = this.sessions.get(key);
-        if (!currentAfterWal || currentAfterWal.generation !== capturedGen || !this.isActive()) return;
-
         if (nextBootId) this.nonPactBootIds.delete(nextBootId);
         const bootChanged = Boolean(
-          currentAfterWal.bootId && nextBootId && currentAfterWal.bootId !== nextBootId,
+          current.bootId && nextBootId && current.bootId !== nextBootId,
         );
-        currentAfterWal.bootId = nextBootId;
-        currentAfterWal.reloadingBootId = null;
-        currentAfterWal.liveSeq = parsed.livePosition.liveSeq;
-        currentAfterWal.recordingSource = "pact";
-        currentAfterWal.pactSourceUnavailable = false;
-        currentAfterWal.preservedPactTurns = [];
+        current.bootId = nextBootId;
+        current.reloadingBootId = null;
+        current.liveSeq = parsed.livePosition.liveSeq;
+        current.recordingSource = "pact";
+        current.pactSourceUnavailable = false;
+        current.preservedPactTurns = [];
 
-        const previousNextBefore = currentAfterWal.nextBefore;
-        const maxWindow = currentAfterWal.loadedOlderPages
+        const previousNextBefore = current.nextBefore;
+        const maxWindow = current.loadedOlderPages
           ? BRIDGE_TURN_TABLE_LARGE_LIMIT
           : BRIDGE_TURN_TABLE_DEFAULT_LIMIT;
-        if (options.preserveOlderPages && !bootChanged && currentAfterWal.turns.length > 0) {
-          const merged = mergeHeadTurnsPreservingOlder(parsed.turns, currentAfterWal.turns);
+        if (options.preserveOlderPages && !bootChanged && current.turns.length > 0) {
+          const merged = mergeHeadTurnsPreservingOlder(parsed.turns, current.turns);
           for (const rewoundTid of merged.rewoundTurnIds) {
-            this.hub.removeTurnOnRewind(currentAfterWal.agentId, currentAfterWal.sessionId, rewoundTid);
+            this.hub.removeTurnOnRewind(current.agentId, current.sessionId, rewoundTid);
           }
           if (merged.turns.length > maxWindow) {
-            currentAfterWal.turns = merged.turns.slice(0, maxWindow);
-            currentAfterWal.loadedOlderPages = false;
-            currentAfterWal.hasMore = parsed.hasMore || true;
-            currentAfterWal.nextBefore = parsed.nextBefore;
+            current.turns = merged.turns.slice(0, maxWindow);
+            current.loadedOlderPages = false;
+            current.hasMore = parsed.hasMore || true;
+            current.nextBefore = parsed.nextBefore;
           } else {
-            currentAfterWal.turns = merged.turns;
+            current.turns = merged.turns;
             if (!merged.keptOlder) {
-              currentAfterWal.loadedOlderPages = false;
-              currentAfterWal.hasMore = parsed.hasMore;
-              currentAfterWal.nextBefore = parsed.nextBefore;
+              current.loadedOlderPages = false;
+              current.hasMore = parsed.hasMore;
+              current.nextBefore = parsed.nextBefore;
             }
           }
         } else {
-          currentAfterWal.turns = parsed.turns.slice(0, maxWindow);
-          currentAfterWal.loadedOlderPages = false;
-          currentAfterWal.hasMore = parsed.hasMore;
-          currentAfterWal.nextBefore = parsed.nextBefore;
+          current.turns = parsed.turns.slice(0, maxWindow);
+          current.loadedOlderPages = false;
+          current.hasMore = parsed.hasMore;
+          current.nextBefore = parsed.nextBefore;
         }
-        if (currentAfterWal.nextBefore !== previousNextBefore) {
-          currentAfterWal.olderLoadSeq += 1;
-          currentAfterWal.loadingOlder = false;
-          currentAfterWal.olderError = null;
+        if (current.nextBefore !== previousNextBefore) {
+          current.olderLoadSeq += 1;
+          current.loadingOlder = false;
+          current.olderError = null;
         }
-        currentAfterWal.status = "ready";
-        currentAfterWal.error = null;
+        current.status = "ready";
+        current.error = null;
 
-        // Apply fetched WAL and openTurn snapshot BEFORE pruning so active open turns
-        // attested by `session.history.openTurn` are promoted from WAL-only and protected
-        // against age/pre-page pruning and tombstoning.
-        const activeOpenTurnIds = collectActiveOpenTurnIds(parsed.openTurn);
-        currentAfterWal.activeOpenTurnIds = activeOpenTurnIds;
-        this.applySessionWalResult(currentAfterWal, walResult, { notify: false, reconcile: false });
+        // Nexus confirmed `recordingSource === "pact"`: accept both running and ended
+        // unconfirmed snapshot turns (`live.snapshot.openTurns` and `session.history.openTurn`).
+        // They stay marked unsaved in turn order until confirmed complete & non-dropped by ID.
+        this.hub.allowAndApplyEndedSnapshotTurns(current.agentId, current.sessionId);
         if (parsed.openTurn?.frames.length) {
-          const reader = this.hub.openSessionReader(currentAfterWal.agentId, currentAfterWal.sessionId);
+          const reader = this.hub.openSessionReader(current.agentId, current.sessionId);
+          const openSource = parsed.openTurn.ended ? "ended_snapshot" : "snapshot";
           for (const frame of parsed.openTurn.frames) {
-            reader.ingest(frame, "snapshot");
+            reader.ingest(frame, openSource);
           }
           if (parsed.openTurn.ended) {
             reader.markTurnEnded();
           }
         }
 
-        // Add all identified/sequenced history turns directly into the additive BridgeTurnTable,
-        // prune stale live/WAL turns, reconcile preserved ambiguous WAL frames, and enforce the window.
-        this.syncHistoryTurnsIntoTable(currentAfterWal, currentAfterWal.turns, { evict: true });
-        const watermark = buildSavedTurnsWatermark(
-          currentAfterWal.turns,
-          currentAfterWal.hasMore,
-          activeOpenTurnIds,
+        // Sync saved PACT turns into the additive BridgeTurnTable and prune ONLY turns
+        // confirmed complete and non-dropped by ID (never by clock/time).
+        this.syncHistoryTurnsIntoTable(current, current.turns, { evict: true });
+        this.hub.pruneStaleLiveTurns(
+          current.agentId,
+          current.sessionId,
+          buildSavedTurnsWatermark(current.turns),
         );
-        this.hub.pruneStaleLiveTurns(currentAfterWal.agentId, currentAfterWal.sessionId, watermark);
 
-        const knownIds = new Set(currentAfterWal.turns.map((t) => t.turnId));
-        const minHistoryStep = currentAfterWal.turns.reduce<number | null>((min, t) => {
+        const knownIds = new Set(current.turns.map((t) => t.turnId));
+        const minHistoryStep = current.turns.reduce<number | null>((min, t) => {
           const s = typeof t.firstStep === "number" ? t.firstStep : null;
           if (s === null) return min;
           return min === null ? s : Math.min(min, s);
         }, null);
         const reconciled = this.hub.reconcilePendingWal(
-          currentAfterWal.agentId,
-          currentAfterWal.sessionId,
+          current.agentId,
+          current.sessionId,
           knownIds,
-          { complete: !currentAfterWal.hasMore, minHistoryStep },
+          { complete: !current.hasMore, minHistoryStep },
         );
         if (
           reconciled.needsWalReplay ||
-          this.hub.hasOutstandingWalGap(currentAfterWal.agentId, currentAfterWal.sessionId)
+          this.hub.hasOutstandingWalGap(current.agentId, current.sessionId)
         ) {
-          currentAfterWal.walRehydrated = false;
-          currentAfterWal.walError =
-            "Some live messages exceeded the local replay buffer — retrying durable recovery from Nexus.";
-          if (this.hub.hasCapability("live_wal_read")) {
-            void this.rehydrateSessionWal(currentAfterWal, capturedGen);
-          }
+          current.walError =
+            "Some live messages exceeded the local replay buffer — incomplete history until Nexus records them.";
         }
-        this.hub.evictSavedTurns(currentAfterWal.agentId, currentAfterWal.sessionId, maxWindow);
+        this.hub.evictSavedTurns(current.agentId, current.sessionId, maxWindow);
 
         // Prune legacy unnumbered live steps that are now saved and finished.
-        const savedRows = bridgeHistoryTurnsToRows(currentAfterWal.turns, {
-          agentId: currentAfterWal.agentId,
-          sessionId: currentAfterWal.sessionId,
-          author: currentAfterWal.agentId,
+        const savedRows = bridgeHistoryTurnsToRows(current.turns, {
+          agentId: current.agentId,
+          sessionId: current.sessionId,
+          author: current.agentId,
           me: "operator",
         });
-        this.hub.pruneFinishedSteps(currentAfterWal.agentId, currentAfterWal.sessionId, savedRows);
-        this.hub.notifySessionExternal(currentAfterWal.agentId, currentAfterWal.sessionId);
+        this.hub.pruneFinishedSteps(current.agentId, current.sessionId, savedRows);
+        this.hub.notifySessionExternal(current.agentId, current.sessionId);
       } catch (error) {
         const current = this.sessions.get(key);
         if (!current || current.generation !== capturedGen) return;
@@ -1839,17 +1656,14 @@ export class BridgeHistoryController {
         const subNotice = formatWalErrorsNotice(this.lastSubscribeWalErrors, session.sessionId);
         if (subNotice !== null) {
           session.walError = subNotice;
-          session.walRehydrated = false;
-        } else if (session.walError !== null && !this.hub.hasCapability("live_wal_read")) {
+        } else if (session.walError !== null) {
           session.walError = null;
         }
         if (bootChanged || (session.bootId && nextBootId && session.bootId !== nextBootId)) {
           this.reloadAfterBootChange(session, nextBootId);
         } else {
           // Re-read page 1 on every reconnect (preserving scrolled-up older pages)
-          // so anything finished while the bridge was away appears immediately,
-          // and force WAL rehydration in case frames were missed while the daemon stayed up.
-          session.walRehydrated = false;
+          // so anything finished while the bridge was away appears immediately.
           void this.loadFirstPage(session, { preserveOlderPages: true });
         }
       }
@@ -1859,7 +1673,6 @@ export class BridgeHistoryController {
     if (event.type === "gap") {
       if (!this.isActive()) return;
       for (const session of this.sessions.values()) {
-        session.walRehydrated = false;
         void this.loadFirstPage(session, { preserveOlderPages: true });
       }
       return;

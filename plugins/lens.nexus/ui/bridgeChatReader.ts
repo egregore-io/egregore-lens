@@ -481,6 +481,7 @@ type AccumulatedStep = {
   wakeupSource?: string | null;
   occurredAt: number;
   hasLiveFrame?: boolean;
+  fromEndedSnapshot?: boolean;
   walOnly?: boolean;
   text: string;
   chunks?: TextChunk[];
@@ -733,17 +734,30 @@ export class BridgeChatReader {
     return this.steps.size + this.turnTable.unsavedTurnCount();
   }
 
+  dropEndedSnapshotTurns(): number {
+    let dropped = this.turnTable.dropEndedSnapshotTurns().length;
+    if (this.steps.size > 0) {
+      for (const [key, entry] of [...this.steps.entries()]) {
+        if (!entry.fromEndedSnapshot || entry.hasLiveFrame) continue;
+        this.steps.delete(key);
+        if (entry.tool) {
+          this.toolsByCallId.delete(this.toolCallKey(entry.explicitTurnId, entry.tool.id));
+        }
+        dropped += 1;
+      }
+    }
+    if (dropped > 0) {
+      this.cachedRows = null;
+      this.cachedRowsKey = "";
+    }
+    return dropped;
+  }
+
   pruneStaleLiveTurns(watermark: SavedTurnsWatermark): number {
     let pruned = this.turnTable.pruneStaleLiveTurns(watermark).length;
     if (this.steps.size > 0) {
       let clearedActive = false;
       for (const [key, entry] of [...this.steps.entries()]) {
-        if (
-          (entry.explicitTurnId && watermark.protectedOpenTurnIds?.has(entry.explicitTurnId)) ||
-          watermark.protectedOpenTurnIds?.has(entry.turnId)
-        ) {
-          continue;
-        }
         let stale = false;
         if (entry.explicitTurnId && watermark.completeTurnIds.has(entry.explicitTurnId)) {
           stale = true;
@@ -759,28 +773,6 @@ export class BridgeChatReader {
           watermark.savedStepIds.has(entry.stepId)
         ) {
           stale = true;
-        } else if (entry.occurredAt > 0 && !entry.hasLiveFrame) {
-          const predatesLoadedPage =
-            watermark.hasMore && watermark.oldestSavedAt > 0 && entry.occurredAt < watermark.oldestSavedAt;
-          const isEnded =
-            this.endedTurns.has(entry.turnId) ||
-            (entry.explicitTurnId !== null && this.endedTurns.has(entry.explicitTurnId));
-          if (isEnded) {
-            if (
-              predatesLoadedPage ||
-              (watermark.newestSavedAt > 0 && watermark.newestSavedAt - entry.occurredAt > 60_000)
-            ) {
-              stale = true;
-            }
-          } else if (entry.walOnly === true) {
-            if (
-              predatesLoadedPage ||
-              (watermark.newestSavedStartedAt > 0 &&
-                watermark.newestSavedStartedAt - entry.occurredAt > 60_000)
-            ) {
-              stale = true;
-            }
-          }
         }
         if (!stale) continue;
         this.steps.delete(key);
@@ -919,7 +911,10 @@ export class BridgeChatReader {
     return Boolean(this.agentId && piece.agentId && piece.agentId === this.agentId);
   }
 
-  ingest(raw: BridgeFrame, source: "wal" | "snapshot" | "live" = "live"): boolean {
+  ingest(
+    raw: BridgeFrame,
+    source: "wal" | "snapshot" | "ended_snapshot" | "live" = "live",
+  ): boolean {
     const piece = normalizeBridgeFrame(raw);
     if (!piece || !this.matches(piece)) return false;
     // Helper sub-streams carry their own step sequence; keep top-level chat clean.
@@ -1066,6 +1061,7 @@ export class BridgeChatReader {
               clientMessageId: null,
               occurredAt: piece.occurredAt,
               hasLiveFrame: source === "live",
+              fromEndedSnapshot: source === "ended_snapshot",
               walOnly: source === "wal",
               text: sayStopped(false),
               role: "assistant",
@@ -1124,7 +1120,12 @@ export class BridgeChatReader {
           existingTool.tool.result = result;
         }
         if (status) existingTool.tool.status = mergeToolStatus(existingTool.tool.status, status);
-        if (source === "live") existingTool.hasLiveFrame = true;
+        if (source === "live") {
+          existingTool.hasLiveFrame = true;
+          existingTool.fromEndedSnapshot = false;
+        } else if (source === "snapshot") {
+          existingTool.fromEndedSnapshot = false;
+        }
         if (source !== "wal") existingTool.walOnly = false;
         if (!existingTool.stepId && piece.stepId) existingTool.stepId = piece.stepId;
         if (piece.liveSeq > existingTool.liveSeq) existingTool.liveSeq = piece.liveSeq;
@@ -1149,6 +1150,7 @@ export class BridgeChatReader {
         clientMessageId: piece.clientMessageId,
         occurredAt: piece.occurredAt,
         hasLiveFrame: source === "live",
+        fromEndedSnapshot: source === "ended_snapshot",
         walOnly: source === "wal",
         text: "",
         role: "assistant",
@@ -1183,7 +1185,12 @@ export class BridgeChatReader {
           existingTool.tool.result = result;
         }
         existingTool.tool.status = mergeToolStatus(existingTool.tool.status, status);
-        if (source === "live") existingTool.hasLiveFrame = true;
+        if (source === "live") {
+          existingTool.hasLiveFrame = true;
+          existingTool.fromEndedSnapshot = false;
+        } else if (source === "snapshot") {
+          existingTool.fromEndedSnapshot = false;
+        }
         if (source !== "wal") existingTool.walOnly = false;
         if (!existingTool.stepId && piece.stepId) existingTool.stepId = piece.stepId;
         if (piece.liveSeq > existingTool.liveSeq) existingTool.liveSeq = piece.liveSeq;
@@ -1214,6 +1221,7 @@ export class BridgeChatReader {
         clientMessageId: piece.clientMessageId,
         occurredAt: piece.occurredAt,
         hasLiveFrame: source === "live",
+        fromEndedSnapshot: source === "ended_snapshot",
         walOnly: source === "wal",
         text: "",
         role: "assistant",
@@ -1292,7 +1300,12 @@ export class BridgeChatReader {
           }
         }
       }
-      if (source === "live") existing.hasLiveFrame = true;
+      if (source === "live") {
+        existing.hasLiveFrame = true;
+        existing.fromEndedSnapshot = false;
+      } else if (source === "snapshot") {
+        existing.fromEndedSnapshot = false;
+      }
       if (source !== "wal") existing.walOnly = false;
       if (!existing.explicitTurnId && piece.explicitTurnId) existing.explicitTurnId = piece.explicitTurnId;
       if (existing.pieceSeq === null && piece.pieceSeq !== null) existing.pieceSeq = piece.pieceSeq;
@@ -1341,6 +1354,7 @@ export class BridgeChatReader {
       ...(wakeupSource ? { wakeupSource } : {}),
       occurredAt: piece.occurredAt,
       hasLiveFrame: source === "live",
+      fromEndedSnapshot: source === "ended_snapshot",
       walOnly: source === "wal",
       text: chunkText,
       ...(!isUserInput && chunkText
@@ -1367,7 +1381,7 @@ export class BridgeChatReader {
 
   ingestReplay(
     replay: ReadonlyArray<{ walKey: string; frames: readonly BridgeFrame[] }>,
-    source: "wal" | "snapshot" = "wal",
+    source: "wal" | "snapshot" | "ended_snapshot" = "wal",
   ): number {
     let applied = 0;
     for (const entry of replay) {
@@ -1463,11 +1477,6 @@ export class BridgeChatReader {
         ...(expectedPieces !== null ? { bridgeExpectedPieces: expectedPieces } : {}),
         bridgeTurnComplete: false,
         ...(!isUser ? { bridgeUnsaved: true } : {}),
-        ...(item.walOnly ? { bridgeWalOnly: true } : {}),
-        ...(this.endedTurns.has(item.turnId) ||
-        (item.explicitTurnId !== null && this.endedTurns.has(item.explicitTurnId))
-          ? { bridgeTurnEnded: true }
-          : {}),
         bridgeStepId: item.stepId,
         bridgePartIndex: item.partIndex,
         bridgeFinished: false,
@@ -2166,59 +2175,9 @@ export function joinHistoryWithBridgeRows<T extends SeamJoinRow>(
     merged.push(saved);
   }
 
-  // Insert unconsumed live rows in step order relative to stepped saved rows
-  // (falling back to timestamp order if step numbers reset across a daemon restart),
-  // deciding per turn whether a strictly WAL-only leftover turn has aged out behind
-  // authoritative finalized saved history (never splitting a turn's rows or hiding
-  // recently ended unconfirmed turns / active live turns).
-  const STALE_WAL_JOIN_GRACE_MS = 60_000;
-  let newestSavedWhen = 0;
-  for (const saved of savedRows) {
-    if (saved.rowSource === "live") continue;
-    if (saved.bridgeTurnComplete === false || saved.bridgeUnsaved === true) continue;
-    if (saved.bridgeFinished === false) continue;
-    if (Boolean(saved.outgoingStatus) || saved.deliveryStatus === "not_delivered") continue;
-    if (Boolean(saved.systemLine) && saved.bridgeFinished !== true) continue;
-    if (typeof saved.when === "number" && Number.isFinite(saved.when) && saved.when > newestSavedWhen) {
-      newestSavedWhen = saved.when;
-    }
-  }
-
-  // Group live rows by explicit turnId (untagged rows are evaluated individually)
-  // so a turn with a question at T and an answer or TurnEnd at T+90s is decided as
-  // one unit. Only ended WAL-only turns age out behind finalized saved history;
-  // active/unended WAL-only turns are preserved unless already covered by saved rows.
-  const effectiveRowWhen = (row: SeamJoinRow): number => {
-    const when =
-      typeof row.when === "number" && Number.isFinite(row.when) && row.when > 0
-        ? row.when
-        : 0;
-    const finalizedAt =
-      typeof row.bridgeFinalizedAt === "number" &&
-      Number.isFinite(row.bridgeFinalizedAt) &&
-      row.bridgeFinalizedAt > 0
-        ? row.bridgeFinalizedAt
-        : 0;
-    return Math.max(when, finalizedAt);
-  };
-
-  const turnStats = new Map<string, { walOnly: boolean; ended: boolean; maxWhen: number }>();
-  for (let i = 0; i < liveRows.length; i += 1) {
-    const row = liveRows[i]!;
-    const tid = (row.bridgeTurnId ?? "").trim();
-    if (!tid) continue;
-    const when = effectiveRowWhen(row);
-    const ended = row.bridgeTurnEnded === true || row.liveTurnEnded === true;
-    const prev = turnStats.get(tid);
-    if (!prev) {
-      turnStats.set(tid, { walOnly: row.bridgeWalOnly === true, ended, maxWhen: when });
-    } else {
-      if (row.bridgeWalOnly !== true) prev.walOnly = false;
-      if (ended) prev.ended = true;
-      if (when > prev.maxWhen) prev.maxWhen = when;
-    }
-  }
-
+  // Insert unconsumed live/snapshot rows in step order relative to stepped saved rows
+  // (falling back to timestamp order if step numbers reset across a daemon restart).
+  // Rows are never removed by clock/time or by newer turns — only by authoritative ID match.
   for (let i = 0; i < liveRows.length; i += 1) {
     if (consumedLive.has(i)) continue;
     const liveRow = liveRows[i]!;
@@ -2226,29 +2185,6 @@ export function joinHistoryWithBridgeRows<T extends SeamJoinRow>(
       typeof liveRow.when === "number" && Number.isFinite(liveRow.when) && liveRow.when > 0
         ? liveRow.when
         : 0;
-    const liveEffectiveWhen = effectiveRowWhen(liveRow);
-    const liveEnded = liveRow.bridgeTurnEnded === true || liveRow.liveTurnEnded === true;
-    const tid = (liveRow.bridgeTurnId ?? "").trim();
-    if (newestSavedWhen > 0) {
-      if (tid) {
-        const stats = turnStats.get(tid);
-        if (
-          stats?.walOnly === true &&
-          stats.ended === true &&
-          stats.maxWhen > 0 &&
-          newestSavedWhen - stats.maxWhen > STALE_WAL_JOIN_GRACE_MS
-        ) {
-          continue;
-        }
-      } else if (
-        liveRow.bridgeWalOnly === true &&
-        liveEnded &&
-        liveEffectiveWhen > 0 &&
-        newestSavedWhen - liveEffectiveWhen > STALE_WAL_JOIN_GRACE_MS
-      ) {
-        continue;
-      }
-    }
     if (liveRow.order?.kind === "step") {
       const liveStep = liveRow.order.step;
       const stepConflictWithTime =
@@ -2348,23 +2284,68 @@ export type BridgeLiveTransport = {
 
 const MAX_BUFFERED_LIVE_PER_SESSION = 500;
 
-function extractSnapshotReplayFrames(
+type SnapshotTurnEntry = {
+  walKey: string;
+  sessionId: string;
+  agentId: string;
+  turnId: string;
+  ended: boolean;
+  frames: BridgeFrame[];
+};
+
+function extractSnapshotTurns(
   snapshot: Record<string, unknown> | null | undefined,
-): Array<{ walKey: string; frames: BridgeFrame[] }> {
-  if (!snapshot) return [];
+): { running: SnapshotTurnEntry[]; ended: SnapshotTurnEntry[] } {
+  const running: SnapshotTurnEntry[] = [];
+  const ended: SnapshotTurnEntry[] = [];
+  if (!snapshot) return { running, ended };
   const dataObj = rec(snapshot.data) ?? snapshot;
   const openTurns = Array.isArray(dataObj.openTurns) ? dataObj.openTurns : [];
-  const entries: Array<{ walKey: string; frames: BridgeFrame[] }> = [];
   for (const turn of openTurns) {
     const turnObj = rec(turn);
     if (!turnObj || !Array.isArray(turnObj.frames)) continue;
+    if (str(turnObj.helperId)) continue;
     const frames = turnObj.frames.filter((f): f is BridgeFrame => rec(f) !== null);
     if (!frames.length) continue;
-    const sid = str(turnObj.sessionId);
+    let frameSessionId = "";
+    let frameAgentId = "";
+    let hasTurnEndFrame = false;
+    for (const frame of frames) {
+      const piece = normalizeBridgeFrame(frame);
+      if (!piece) continue;
+      if (!frameSessionId && piece.sessionId) frameSessionId = piece.sessionId;
+      if (!frameAgentId && piece.agentId) frameAgentId = piece.agentId;
+      if (piece.pieceKind === "turn_end") hasTurnEndFrame = true;
+    }
+    const sid = str(turnObj.sessionId) || frameSessionId;
+    const aid = str(turnObj.agentId) || frameAgentId;
     const tid = str(turnObj.turnId) || `step:${num(turnObj.step, 0)}`;
-    entries.push({ walKey: `${sid}:${tid}`, frames });
+    const isEnded =
+      turnObj.ended === true ||
+      turnObj.completed === true ||
+      hasTurnEndFrame;
+    const entry: SnapshotTurnEntry = {
+      walKey: `${sid}:${tid}`,
+      sessionId: sid,
+      agentId: aid,
+      turnId: tid,
+      ended: isEnded,
+      frames,
+    };
+    if (isEnded) ended.push(entry);
+    else running.push(entry);
   }
-  return entries;
+  return { running, ended };
+}
+
+function snapshotEntryMatchesSession(
+  entry: SnapshotTurnEntry,
+  agentId: string,
+  sessionId: string,
+): boolean {
+  if (entry.sessionId && entry.sessionId !== sessionId) return false;
+  if (entry.agentId && agentId && entry.agentId !== agentId) return false;
+  return true;
 }
 
 function sessionKey(agentId: string, sessionId: string): string {
@@ -2416,6 +2397,9 @@ export class BridgeLiveHub {
   private readonly globalListeners = new Set<() => void>();
   private readonly bridgeEventListeners = new Set<(event: BridgeLiveHubEvent) => void>();
   private readonly bufferedReplay: Array<{ walKey: string; frames: BridgeFrame[] }> = [];
+  private latestSnapshotRunning: SnapshotTurnEntry[] = [];
+  private latestSnapshotEnded: SnapshotTurnEntry[] = [];
+  private readonly endedSnapshotAllowedSessions = new Set<string>();
   private readonly bufferedLiveBySession = new Map<string, BridgeFrame[]>();
   private skipClosedSessionBuffering = false;
 
@@ -2483,26 +2467,41 @@ export class BridgeLiveHub {
         receivedLiveState = true;
         const availChanged = !this.available;
         const bootId = typeof msg.daemonBootId === "string" && msg.daemonBootId ? msg.daemonBootId : null;
+        const bootChanged = Boolean(this.lastBootId && bootId && this.lastBootId !== bootId);
         if (bootId) this.lastBootId = bootId;
+        if (bootChanged) this.endedSnapshotAllowedSessions.clear();
         this.available = true;
         this.reason = "connected";
-        const snapshotReplay = extractSnapshotReplayFrames(msg.snapshot);
-        const combinedReplay = [
-          ...snapshotReplay,
-          ...msg.replay,
-        ];
+        // Never replay leftover disk WAL (`msg.replay`). Extract only snapshot
+        // `openTurns`, separating running (`!ended`) turns from ended unconfirmed
+        // turns (which are applied only for sessions whose Nexus reports `recordingSource`).
+        const { running: snapshotRunning, ended: snapshotEnded } = extractSnapshotTurns(msg.snapshot);
+        this.latestSnapshotRunning = snapshotRunning;
+        this.latestSnapshotEnded = snapshotEnded;
         this.bufferedReplay.length = 0;
         if (!this.skipClosedSessionBuffering) {
-          this.bufferedReplay.push(...combinedReplay);
+          this.bufferedReplay.push(...snapshotRunning);
         }
         if (this.skipClosedSessionBuffering) {
           this.bufferedLiveBySession.clear();
         }
-        for (const reader of this.readers.values()) {
+        for (const [key, reader] of this.readers.entries()) {
           // Additive & idempotent: NEVER wipe existing open turns on boot change
-          // or socket reconnect (fromOffsets may return only the WAL suffix!).
-          reader.ingestReplay(snapshotReplay, "snapshot");
-          reader.ingestReplay(msg.replay, "wal");
+          // or socket reconnect.
+          const matchingRunning = snapshotRunning.filter((entry) =>
+            snapshotEntryMatchesSession(entry, reader.agentId, reader.sessionId),
+          );
+          if (matchingRunning.length > 0) {
+            reader.ingestReplay(matchingRunning, "snapshot");
+          }
+          if (!bootChanged && this.endedSnapshotAllowedSessions.has(key)) {
+            const matchingEnded = snapshotEnded.filter((entry) =>
+              snapshotEntryMatchesSession(entry, reader.agentId, reader.sessionId),
+            );
+            if (matchingEnded.length > 0) {
+              reader.ingestReplay(matchingEnded, "ended_snapshot");
+            }
+          }
           this.notifySession(reader.agentId, reader.sessionId);
         }
         if (availChanged) this.notifyAll();
@@ -2718,12 +2717,18 @@ export class BridgeLiveHub {
     }
   }
 
-  /** Open a live reader for an actively displayed chat without replaying stale closed-chat buffers. */
+  /** Open a live reader for an actively displayed chat and apply any currently running snapshot turn. */
   openSessionReader(agentId: string, sessionId: string): BridgeChatReader {
     const key = sessionKey(agentId, sessionId);
     let reader = this.readers.get(key);
     if (!reader) {
       reader = new BridgeChatReader(agentId, sessionId);
+      const running = this.latestSnapshotRunning.filter((entry) =>
+        snapshotEntryMatchesSession(entry, agentId, sessionId),
+      );
+      if (running.length > 0) {
+        reader.ingestReplay(running, "snapshot");
+      }
       this.readers.set(key, reader);
     }
     return reader;
@@ -2733,6 +2738,7 @@ export class BridgeLiveHub {
   releaseSessionReader(agentId: string, sessionId: string): void {
     const key = sessionKey(agentId, sessionId);
     this.readers.delete(key);
+    this.endedSnapshotAllowedSessions.delete(key);
     this.bufferedLiveBySession.delete(sessionId);
     this.transport?.resetOffsets?.(sessionId);
   }
@@ -2801,16 +2807,25 @@ export class BridgeLiveHub {
     return reader ? reader.hasTableTurn(turnId) : false;
   }
 
-  ingestSessionWalReplay(
-    agentId: string,
-    sessionId: string,
-    replay: ReadonlyArray<{ walKey: string; frames: readonly BridgeFrame[] }>,
-  ): number {
-    const reader = this.readers.get(sessionKey(agentId, sessionId));
+  /** Allow and apply buffered ended-unconfirmed snapshot turns for a session whose Nexus reports `recordingSource`. */
+  allowAndApplyEndedSnapshotTurns(agentId: string, sessionId: string): number {
+    const key = sessionKey(agentId, sessionId);
+    this.endedSnapshotAllowedSessions.add(key);
+    const reader = this.readers.get(key);
     if (!reader) return 0;
-    const applied = reader.ingestReplay(replay, "wal");
-    if (applied > 0) this.notifySession(agentId, sessionId);
-    return applied;
+    const ended = this.latestSnapshotEnded.filter((entry) =>
+      snapshotEntryMatchesSession(entry, agentId, sessionId),
+    );
+    if (ended.length === 0) return 0;
+    return reader.ingestReplay(ended, "ended_snapshot");
+  }
+
+  /** Disallow ended snapshot turns (0.3.7 legacy mode without `recordingSource`) and drop any not seen live. */
+  rejectEndedSnapshotTurns(agentId: string, sessionId: string): number {
+    const key = sessionKey(agentId, sessionId);
+    this.endedSnapshotAllowedSessions.delete(key);
+    const reader = this.readers.get(key);
+    return reader ? reader.dropEndedSnapshotTurns() : 0;
   }
 
   liveRowsForOpenSession(
@@ -2874,7 +2889,7 @@ export class BridgeLiveHub {
     if (!reader) {
       reader = new BridgeChatReader(agentId, sessionId);
       if (this.bufferedReplay.length) {
-        reader.ingestReplay(this.bufferedReplay);
+        reader.ingestReplay(this.bufferedReplay, "snapshot");
       }
       const pending = this.bufferedLiveBySession.get(sessionId);
       if (pending?.length) {

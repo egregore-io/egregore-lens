@@ -895,8 +895,9 @@ async function runSingleHubFuzzRound(
   let liveSeq = 1;
   let bridgeSeq = 1;
 
-  // Realistic mock bridge WAL: records every frame delivered over WAL/snapshot/live for
-  // turns that are not yet complete in PACT, so pane close+reopen rehydrates via `live.wal.read`.
+  // Realistic mock bridge snapshot: records every frame delivered over snapshot/live for
+  // turns that are not yet complete in PACT, so reconnect and pane reopen rehydrate via
+  // `live.snapshot.openTurns` (never disk WAL `live.wal.read`).
   const mockWalByTurn = new Map<string, BridgeFrame[]>();
   const appendMockWal = (turnId: string, frame: BridgeFrame) => {
     let list = mockWalByTurn.get(turnId);
@@ -906,6 +907,16 @@ async function runSingleHubFuzzRound(
     }
     list.push(frame);
   };
+  const currentOpenTurnsSnapshot = () => ({
+    data: {
+      openTurns: [...mockWalByTurn.entries()].map(([tid, frames]) => ({
+        sessionId: scenario.sessionId,
+        agentId: scenario.agentId,
+        turnId: tid,
+        frames: [...frames],
+      })),
+    },
+  });
 
   const ctrl = makeFuzzTransport(bootId);
   let historyFullReady = false;
@@ -935,31 +946,19 @@ async function runSingleHubFuzzRound(
     const openTurns: Array<Record<string, unknown>> = [];
 
     for (const turn of scenario.turns) {
-      const replayFrames: BridgeFrame[] = [];
-      for (const p of shuffle(rng, turn.contentPieces.filter((x) => x.sources.has("replay")))) {
-        const f = pieceToWireFrame(scenario, turn, p, currentBoot, liveSeq++, bridgeSeq++);
-        replayFrames.push(f);
-        appendMockWal(turn.turnId, f);
-        if (rng() < 0.3) {
-          replayFrames.push(pieceToWireFrame(scenario, turn, p, currentBoot, liveSeq++, bridgeSeq++));
-        }
-      }
-      if (turn.ended && turn.endSources.has("replay")) {
-        const ef = turnEndWireFrame(scenario, turn, currentBoot, liveSeq++, bridgeSeq++);
-        replayFrames.push(ef);
-        appendMockWal(turn.turnId, ef);
-      }
-      if (replayFrames.length > 0) {
-        replayEntries.push({ walKey: `${scenario.sessionId}:${turn.turnId}`, frames: replayFrames });
-      }
-
       const snapFrames: BridgeFrame[] = [];
-      for (const p of shuffle(rng, turn.contentPieces.filter((x) => x.sources.has("snapshot")))) {
+      for (const p of shuffle(
+        rng,
+        turn.contentPieces.filter((x) => x.sources.has("replay") || x.sources.has("snapshot")),
+      )) {
         const sf = pieceToWireFrame(scenario, turn, p, currentBoot, liveSeq++, bridgeSeq++);
         snapFrames.push(sf);
         appendMockWal(turn.turnId, sf);
+        if (p.sources.has("replay") && rng() < 0.3) {
+          snapFrames.push(pieceToWireFrame(scenario, turn, p, currentBoot, liveSeq++, bridgeSeq++));
+        }
       }
-      if (turn.ended && turn.endSources.has("snapshot")) {
+      if (turn.ended && (turn.endSources.has("replay") || turn.endSources.has("snapshot"))) {
         const sef = turnEndWireFrame(scenario, turn, currentBoot, liveSeq++, bridgeSeq++);
         snapFrames.push(sef);
         appendMockWal(turn.turnId, sef);
@@ -1080,7 +1079,7 @@ async function runSingleHubFuzzRound(
       ctrl.emit({
         type: "subscribed",
         daemonBootId: bootId,
-        snapshot: { data: { openTurns: [] } },
+        snapshot: currentOpenTurnsSnapshot(),
         replay: [],
       });
     } else if (act.kind === "reconnect") {
@@ -1100,13 +1099,19 @@ async function runSingleHubFuzzRound(
       ctrl.emit({
         type: "subscribed",
         daemonBootId: bootId,
-        snapshot: { data: { openTurns: [] } },
+        snapshot: currentOpenTurnsSnapshot(),
         replay: [],
       });
     } else if (act.kind === "gap") {
       ctrl.emit({ type: "gap", reason: "stream_lagged" });
     } else if (act.kind === "close_reopen") {
       releasePane();
+      ctrl.emit({
+        type: "subscribed",
+        daemonBootId: bootId,
+        snapshot: currentOpenTurnsSnapshot(),
+        replay: [],
+      });
       releasePane = history.openSession(scenario.agentId, scenario.sessionId);
       await history.ensureLoaded(scenario.agentId, scenario.sessionId);
     }

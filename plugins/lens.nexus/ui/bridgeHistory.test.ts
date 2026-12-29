@@ -2765,22 +2765,27 @@ describe("bridgeHistory", () => {
     const close = history.openSession("a_merge", "s_merge");
     await vi.waitFor(() => expect(history.sessionState("a_merge", "s_merge")?.status).toBe("ready"));
 
-    // WAL replays pieces 3, 4, 5 for the same turnId (simulating Gateway down >120s and Lens reopen).
+    // Bridge snapshot carries ended unconfirmed pieces 3, 4, 5 for the same turnId.
     mock.emitRef.current?.({
       type: "subscribed",
       daemonBootId: "boot_m",
-      snapshot: null,
-      replay: [
-        {
-          walKey: "wal_partial_1",
-          frames: [
-            { event: "live.piece", bootId: "boot_m", liveSeq: 3, bridgeSeq: 3, agentId: "a_merge", sessionId: "s_merge", step: 10, occurredAt: 1003, data: { pieceKind: "text", turnId: "turn_partial_1", pieceSeq: 3, stepId: "st_10", payload: { text: "C" } } },
-            { event: "live.piece", bootId: "boot_m", liveSeq: 4, bridgeSeq: 4, agentId: "a_merge", sessionId: "s_merge", step: 10, occurredAt: 1004, data: { pieceKind: "text", turnId: "turn_partial_1", pieceSeq: 4, stepId: "st_10", payload: { text: "D" } } },
-            { event: "live.piece", bootId: "boot_m", liveSeq: 5, bridgeSeq: 5, agentId: "a_merge", sessionId: "s_merge", step: 10, occurredAt: 1005, data: { pieceKind: "text", turnId: "turn_partial_1", pieceSeq: 5, stepId: "st_10", payload: { text: "E" } } },
-            { event: "live.piece", bootId: "boot_m", liveSeq: 6, bridgeSeq: 6, agentId: "a_merge", sessionId: "s_merge", step: 10, occurredAt: 1006, data: { pieceKind: "turn_end", turnId: "turn_partial_1", pieceSeq: 6, pieceCount: 6, payload: { status: "completed" } } },
-          ],
-        },
-      ],
+      snapshot: {
+        openTurns: [
+          {
+            sessionId: "s_merge",
+            agentId: "a_merge",
+            turnId: "turn_partial_1",
+            ended: true,
+            frames: [
+              { event: "live.piece", bootId: "boot_m", liveSeq: 3, bridgeSeq: 3, agentId: "a_merge", sessionId: "s_merge", step: 10, occurredAt: 1003, data: { pieceKind: "text", turnId: "turn_partial_1", pieceSeq: 3, stepId: "st_10", payload: { text: "C" } } },
+              { event: "live.piece", bootId: "boot_m", liveSeq: 4, bridgeSeq: 4, agentId: "a_merge", sessionId: "s_merge", step: 10, occurredAt: 1004, data: { pieceKind: "text", turnId: "turn_partial_1", pieceSeq: 4, stepId: "st_10", payload: { text: "D" } } },
+              { event: "live.piece", bootId: "boot_m", liveSeq: 5, bridgeSeq: 5, agentId: "a_merge", sessionId: "s_merge", step: 10, occurredAt: 1005, data: { pieceKind: "text", turnId: "turn_partial_1", pieceSeq: 5, stepId: "st_10", payload: { text: "E" } } },
+              { event: "live.piece", bootId: "boot_m", liveSeq: 6, bridgeSeq: 6, agentId: "a_merge", sessionId: "s_merge", step: 10, occurredAt: 1006, data: { pieceKind: "turn_end", turnId: "turn_partial_1", pieceSeq: 6, pieceCount: 6, payload: { status: "completed" } } },
+            ],
+          },
+        ],
+      },
+      replay: [],
     });
     await vi.waitFor(() => {
       const rows = history.rowsForSession("a_merge", "s_merge", { author: "worker", me: "operator" }) ?? [];
@@ -2854,15 +2859,20 @@ describe("bridgeHistory", () => {
     mock.emitRef.current?.({
       type: "subscribed",
       daemonBootId: "boot_g",
-      snapshot: null,
-      replay: [
-        {
-          walKey: "wal_gap_1",
-          frames: [
-            { event: "live.piece", bootId: "boot_g", liveSeq: 2, bridgeSeq: 2, agentId: "a_gap", sessionId: "s_gap", step: 1, occurredAt: 1002, data: { pieceKind: "text", turnId: "turn_gap_1", pieceSeq: 2, stepId: "st_1", payload: { text: "B" } } },
-          ],
-        },
-      ],
+      snapshot: {
+        openTurns: [
+          {
+            sessionId: "s_gap",
+            agentId: "a_gap",
+            turnId: "turn_gap_1",
+            ended: false,
+            frames: [
+              { event: "live.piece", bootId: "boot_g", liveSeq: 2, bridgeSeq: 2, agentId: "a_gap", sessionId: "s_gap", step: 1, occurredAt: 1002, data: { pieceKind: "text", turnId: "turn_gap_1", pieceSeq: 2, stepId: "st_1", payload: { text: "B" } } },
+            ],
+          },
+        ],
+      },
+      replay: [],
     });
     await vi.waitFor(() => {
       const rows = history.rowsForSession("a_gap", "s_gap", { author: "worker", me: "operator" }) ?? [];
@@ -3012,22 +3022,23 @@ describe("bridgeHistory", () => {
     hub.stop();
   });
 
-  it("preserves prefix A across same-boot suffix reconnect and rehydrates WAL-only turns on pane reopen via live.wal.read", async () => {
-    const walTurns = [
-      {
-        walKey: "wal_unsaved_1",
-        frames: [
-          { event: "live.piece", bootId: "boot_r", liveSeq: 1, bridgeSeq: 1, agentId: "a_r", sessionId: "s_r", step: 1, occurredAt: 1001, data: { pieceKind: "text", turnId: "turn_r1", pieceSeq: 1, payload: { text: "A" } } },
-          { event: "live.piece", bootId: "boot_r", liveSeq: 2, bridgeSeq: 2, agentId: "a_r", sessionId: "s_r", step: 1, occurredAt: 1002, data: { pieceKind: "text", turnId: "turn_r1", pieceSeq: 2, payload: { text: "B" } } },
-        ],
-      },
-    ];
+  it("preserves prefix A across same-boot reconnect and restores running snapshot turns on pane reopen without calling live.wal.read", async () => {
+    const runningOpenTurn = {
+      sessionId: "s_r",
+      agentId: "a_r",
+      turnId: "turn_r1",
+      ended: false,
+      frames: [
+        { event: "live.piece", bootId: "boot_r", liveSeq: 1, bridgeSeq: 1, agentId: "a_r", sessionId: "s_r", step: 1, occurredAt: 1001, data: { pieceKind: "text", turnId: "turn_r1", pieceSeq: 1, payload: { text: "A" } } },
+        { event: "live.piece", bootId: "boot_r", liveSeq: 2, bridgeSeq: 2, agentId: "a_r", sessionId: "s_r", step: 1, occurredAt: 1002, data: { pieceKind: "text", turnId: "turn_r1", pieceSeq: 2, payload: { text: "B" } } },
+      ],
+    };
     let walReadCalls = 0;
     const mock = createMockTransport({
       onRequest: async (method) => {
         if (method === "live.wal.read") {
           walReadCalls += 1;
-          return { turns: walTurns };
+          return { turns: [] };
         }
         return {
           sessionId: "s_r",
@@ -3054,42 +3065,52 @@ describe("bridgeHistory", () => {
     mock.emitRef.current?.({
       type: "subscribed",
       daemonBootId: "boot_r",
-      snapshot: null,
+      snapshot: { openTurns: [runningOpenTurn] },
       replay: [],
     });
 
-    // 1. Open pane -> live piece A arrives.
+    // 1. Open pane -> running snapshot pieces A+B appear immediately.
     const close1 = history.openSession("a_r", "s_r");
     await vi.waitFor(() => expect(history.sessionState("a_r", "s_r")?.status).toBe("ready"));
-    // Simulate same-boot socket reconnect returning ONLY suffix piece C (fromOffsets > 0) after A & B.
+    // Same-boot socket reconnect carrying only suffix piece C preserves A+B.
     mock.emitRef.current?.({
       type: "subscribed",
       daemonBootId: "boot_r",
-      snapshot: null,
-      replay: [
-        {
-          walKey: "wal_unsaved_1",
-          frames: [
-            { event: "live.piece", bootId: "boot_r", liveSeq: 3, bridgeSeq: 3, agentId: "a_r", sessionId: "s_r", step: 1, occurredAt: 1003, data: { pieceKind: "text", turnId: "turn_r1", pieceSeq: 3, payload: { text: "C" } } },
-          ],
-        },
-      ],
+      snapshot: {
+        openTurns: [
+          {
+            sessionId: "s_r",
+            agentId: "a_r",
+            turnId: "turn_r1",
+            ended: false,
+            frames: [
+              { event: "live.piece", bootId: "boot_r", liveSeq: 3, bridgeSeq: 3, agentId: "a_r", sessionId: "s_r", step: 1, occurredAt: 1003, data: { pieceKind: "text", turnId: "turn_r1", pieceSeq: 3, payload: { text: "C" } } },
+            ],
+          },
+        ],
+      },
+      replay: [],
     });
     expect(
       history.rowsForSession("a_r", "s_r", { author: "worker", me: "operator" })?.map((r) => r.body),
     ).toEqual(["ABC"]);
 
-    // 2. Close pane (releases in-memory reader), then reopen -> live.wal.read rehydrates WAL from byte 0!
-    // Calls: initial open (1), same-boot reconnect (2), and pane reopen (3).
+    // 2. Close pane (releases in-memory reader), reconnect with full snapshot A+B, reopen -> restores A+B without live.wal.read.
     close1();
     expect(hub.openReaderCount()).toBe(0);
+    mock.emitRef.current?.({
+      type: "subscribed",
+      daemonBootId: "boot_r",
+      snapshot: { openTurns: [runningOpenTurn] },
+      replay: [],
+    });
     const close2 = history.openSession("a_r", "s_r");
     await vi.waitFor(() =>
       expect(
         history.rowsForSession("a_r", "s_r", { author: "worker", me: "operator" })?.map((r) => r.body),
       ).toEqual(["AB"]),
     );
-    expect(walReadCalls).toBe(3);
+    expect(walReadCalls).toBe(0);
 
     close2();
     history.stop();
@@ -3343,39 +3364,33 @@ describe("bridgeHistory", () => {
     hub.stop();
   });
 
-  it("rehydrates WAL-only turns from byte 0 when a pane is closed, reopened offline, and reconnected on the same boot with empty replay", async () => {
+  it("restores running snapshot turns when a pane is closed, reopened offline, and reconnected on the same boot without live.wal.read", async () => {
     let walReadCalls = 0;
+    const openTurnSnap = {
+      sessionId: "s_off",
+      agentId: "a_off",
+      turnId: "turn_snap_only",
+      ended: false,
+      frames: [
+        {
+          event: "live.piece",
+          bootId: "boot_same",
+          liveSeq: 1,
+          bridgeSeq: 1,
+          agentId: "a_off",
+          sessionId: "s_off",
+          step: 1,
+          occurredAt: 1001,
+          data: { pieceKind: "text", turnId: "turn_snap_only", pieceSeq: 1, payload: { text: "Unsaved A" } },
+        },
+      ],
+    };
     const mock = createMockTransport({
       capabilities: ["history", "live_wal", "live_wal_read"],
       onRequest: async (method) => {
         if (method === "live.wal.read") {
           walReadCalls += 1;
-          return {
-            sessionId: "s_off",
-            turns: [
-              {
-                walKey: "s_off:main:turn_wal_only",
-                turnId: "turn_wal_only",
-                helperId: null,
-                nextOffset: 256,
-                corruptedLines: 0,
-                frames: [
-                  {
-                    event: "live.piece",
-                    bootId: "boot_same",
-                    liveSeq: 1,
-                    bridgeSeq: 1,
-                    agentId: "a_off",
-                    sessionId: "s_off",
-                    step: 1,
-                    occurredAt: 1001,
-                    data: { pieceKind: "text", turnId: "turn_wal_only", pieceSeq: 1, payload: { text: "Unsaved A" } },
-                  },
-                ],
-              },
-            ],
-            walErrors: [],
-          };
+          return { turns: [] };
         }
         return {
           sessionId: "s_off",
@@ -3395,18 +3410,24 @@ describe("bridgeHistory", () => {
     const history = new BridgeHistoryController(hub);
     history.start();
     hub.start();
-    mock.connect("boot_same");
+    mock.emitRef.current?.({
+      type: "status",
+      status: { available: true, daemonBootId: "boot_same", capabilities: ["history", "live_wal", "live_wal_read"] },
+    });
+    mock.emitRef.current?.({
+      type: "subscribed",
+      daemonBootId: "boot_same",
+      snapshot: { openTurns: [openTurnSnap] },
+      replay: [],
+    });
 
-    // 1. WAL-only turn A is visible.
     const close1 = history.openSession("a_off", "s_off");
     await vi.waitFor(() =>
       expect(
         history.rowsForSession("a_off", "s_off", { author: "worker", me: "operator" })?.map((r) => r.body),
       ).toEqual(["Unsaved A"]),
     );
-    expect(walReadCalls).toBe(1);
 
-    // 2. Close pane (deletes table), disconnect bridge, reopen pane OFFLINE.
     close1();
     mock.emitRef.current?.({
       type: "status",
@@ -3414,120 +3435,36 @@ describe("bridgeHistory", () => {
     });
     const close2 = history.openSession("a_off", "s_off");
 
-    // 3. Reconnect on the SAME boot with empty replay (as when transport retained consumed offsets).
-    mock.connect("boot_same");
+    mock.emitRef.current?.({
+      type: "status",
+      status: { available: true, daemonBootId: "boot_same", capabilities: ["history", "live_wal", "live_wal_read"] },
+    });
+    mock.emitRef.current?.({
+      type: "subscribed",
+      daemonBootId: "boot_same",
+      snapshot: { openTurns: [openTurnSnap] },
+      replay: [],
+    });
     await vi.waitFor(() =>
       expect(
         history.rowsForSession("a_off", "s_off", { author: "worker", me: "operator" })?.map((r) => r.body),
       ).toEqual(["Unsaved A"]),
     );
-    expect(walReadCalls).toBe(2);
+    expect(walReadCalls).toBe(0);
 
     close2();
     history.stop();
     hub.stop();
   });
 
-  it("surfaces startup and live.wal.read walErrors diagnostics and clears them once retry recovers the WAL", async () => {
-    let readable = false;
+  it("propagates unscoped subscribe walErrors to newly opened panes and clears them on clean reconnect without live.wal.read", async () => {
+    let walReadCalls = 0;
     const mock = createMockTransport({
       capabilities: ["history", "live_wal", "live_wal_read"],
       onRequest: async (method) => {
         if (method === "live.wal.read") {
-          if (!readable) {
-            return {
-              sessionId: "s_perm",
-              turns: [],
-              walErrors: [
-                {
-                  walKey: "s_perm:main:turn_perm",
-                  sessionId: "s_perm",
-                  path: "/tmp/turn_perm.wal",
-                  reason: "read_error",
-                  message: "Permission denied",
-                  corruptedLines: 0,
-                },
-              ],
-            };
-          }
-          return {
-            sessionId: "s_perm",
-            turns: [
-              {
-                walKey: "s_perm:main:turn_perm",
-                turnId: "turn_perm",
-                helperId: null,
-                nextOffset: 128,
-                corruptedLines: 0,
-                frames: [
-                  {
-                    event: "live.piece",
-                    bootId: "boot_p",
-                    liveSeq: 1,
-                    bridgeSeq: 1,
-                    agentId: "a_perm",
-                    sessionId: "s_perm",
-                    step: 1,
-                    occurredAt: 1001,
-                    data: { pieceKind: "text", turnId: "turn_perm", pieceSeq: 1, payload: { text: "Recovered WAL" } },
-                  },
-                ],
-              },
-            ],
-            walErrors: [],
-          };
-        }
-        return {
-          sessionId: "s_perm",
-          agentId: "a_perm",
-          livePosition: { bootId: "boot_p", liveSeq: 1 },
-          recordingSource: "pact",
-          contiguousFinishedStep: 0,
-          turns: [],
-          openTurn: null,
-          hasMore: false,
-          nextBefore: null,
-        };
-      },
-    });
-
-    const hub = new BridgeLiveHub(mock.transport);
-    const history = new BridgeHistoryController(hub);
-    history.start();
-    hub.start();
-    mock.connect("boot_p");
-
-    const close = history.openSession("a_perm", "s_perm");
-    await vi.waitFor(() => {
-      const st = history.sessionState("a_perm", "s_perm");
-      expect(st?.walError).toContain("Permission denied");
-    });
-
-    // Restore permissions and retry -> WAL turn appears and walError clears.
-    readable = true;
-    await history.retry("a_perm", "s_perm");
-    await vi.waitFor(() => {
-      expect(
-        history.rowsForSession("a_perm", "s_perm", { author: "worker", me: "operator" })?.map((r) => r.body),
-      ).toEqual(["Recovered WAL"]);
-      expect(history.sessionState("a_perm", "s_perm")?.walError).toBeNull();
-    });
-
-    close();
-    history.stop();
-    hub.stop();
-  });
-
-  it("propagates unscoped subscribe walErrors to newly opened panes and surfaces live.wal.read request errors", async () => {
-    let failRead = true;
-    const mock = createMockTransport({
-      capabilities: ["history", "live_wal", "live_wal_read"],
-      onRequest: async (method) => {
-        if (method === "live.wal.read") {
-          if (failRead) {
-            throw new Error("EACCES opening WAL directory");
-          }
-          return { sessionId: "s_sub_err", turns: [], walErrors: [] };
+          walReadCalls += 1;
+          return { turns: [] };
         }
         return {
           sessionId: "s_sub_err",
@@ -3569,28 +3506,29 @@ describe("bridgeHistory", () => {
     });
 
     const close = history.openSession("a_sub_err", "s_sub_err");
-    // Immediately shows startup unscoped walError before live.wal.read even resolves.
     expect(history.sessionState("a_sub_err", "s_sub_err")?.walError).toContain("startup EACCES");
+    await vi.waitFor(() => expect(history.sessionState("a_sub_err", "s_sub_err")?.status).toBe("ready"));
+    expect(walReadCalls).toBe(0);
 
-    // When live.wal.read rejects, walError reflects the read failure instead of swallowing it.
-    await vi.waitFor(() => {
-      expect(history.sessionState("a_sub_err", "s_sub_err")?.walError).toContain("EACCES opening WAL directory");
+    // Clean reconnect without walErrors clears the notice.
+    mock.emitRef.current?.({
+      type: "subscribed",
+      daemonBootId: "boot_se",
+      snapshot: null,
+      replay: [],
+      walErrors: [],
     });
-
-    // Once fixed and retried, walError clears cleanly.
-    failRead = false;
-    await history.retry("a_sub_err", "s_sub_err");
     await vi.waitFor(() => {
       expect(history.sessionState("a_sub_err", "s_sub_err")?.walError).toBeNull();
     });
+    expect(walReadCalls).toBe(0);
 
     close();
     history.stop();
     hub.stop();
   });
 
-  it("re-runs live.wal.read on same-boot subscribed reconnect and gap while preserving older pages", async () => {
-    const walTurns: Array<{ walKey: string; frames: Array<Record<string, unknown>> }> = [];
+  it("re-syncs snapshot openTurns on same-boot subscribed reconnect and gap while preserving older pages without live.wal.read", async () => {
     let walReadCalls = 0;
     const makeTurn = (turnId: string, stepNumber: number, text: string) => ({
       turnId,
@@ -3624,12 +3562,13 @@ describe("bridgeHistory", () => {
         },
       ],
     });
+    let currentOpenTurn: Record<string, unknown> | null = null;
     const mock = createMockTransport({
       capabilities: ["history", "live_wal", "live_wal_read"],
       onRequest: async (method, params) => {
         if (method === "live.wal.read") {
           walReadCalls += 1;
-          return { sessionId: "s_rehyd", turns: walTurns, walErrors: [] };
+          return { turns: [] };
         }
         const inner = (params?.params ?? {}) as Record<string, unknown>;
         if (inner.before === "before_2") {
@@ -3652,7 +3591,7 @@ describe("bridgeHistory", () => {
           recordingSource: "pact",
           contiguousFinishedStep: 2,
           turns: [makeTurn("t_2", 2, "Recent turn")],
-          openTurn: null,
+          openTurn: currentOpenTurn,
           hasMore: true,
           nextBefore: "before_2",
         };
@@ -3667,62 +3606,73 @@ describe("bridgeHistory", () => {
 
     const close = history.openSession("a_rehyd", "s_rehyd");
     await vi.waitFor(() => expect(history.sessionState("a_rehyd", "s_rehyd")?.status).toBe("ready"));
-    expect(walReadCalls).toBe(1);
 
     await history.loadEarlier("a_rehyd", "s_rehyd");
     expect(
       history.rowsForSession("a_rehyd", "s_rehyd", { author: "worker", me: "operator" })?.map((r) => r.body),
     ).toEqual(["Older turn", "Recent turn"]);
 
-    // Same-boot subscribed reconnect with empty replay must still re-read WAL from byte 0.
-    walTurns.push({
-      walKey: "s_rehyd:main:t_open",
-      frames: [
-        {
-          event: "live.piece",
-          bootId: "boot_same",
-          liveSeq: 10,
-          bridgeSeq: 10,
-          agentId: "a_rehyd",
-          sessionId: "s_rehyd",
-          step: 3,
-          occurredAt: 2000,
-          data: { pieceKind: "text", turnId: "t_open", pieceSeq: 1, payload: { text: "Recovered reconnect" } },
-        },
-      ],
-    });
+    // Same-boot subscribed reconnect delivers running snapshot turn while preserving older loaded pages.
     mock.emitRef.current?.({
       type: "subscribed",
       daemonBootId: "boot_same",
-      snapshot: null,
+      snapshot: {
+        openTurns: [
+          {
+            sessionId: "s_rehyd",
+            agentId: "a_rehyd",
+            turnId: "t_open",
+            ended: false,
+            frames: [
+              {
+                event: "live.piece",
+                bootId: "boot_same",
+                liveSeq: 10,
+                bridgeSeq: 10,
+                agentId: "a_rehyd",
+                sessionId: "s_rehyd",
+                step: 3,
+                occurredAt: 2000,
+                data: { pieceKind: "text", turnId: "t_open", pieceSeq: 1, payload: { text: "Recovered reconnect" } },
+              },
+            ],
+          },
+        ],
+      },
       replay: [],
     });
     await vi.waitFor(() => {
-      expect(walReadCalls).toBe(2);
       expect(
         history.rowsForSession("a_rehyd", "s_rehyd", { author: "worker", me: "operator" })?.map((r) => r.body),
       ).toEqual(["Older turn", "Recent turn", "Recovered reconnect"]);
     });
 
-    // Gap must also re-read WAL from byte 0 while preserving older loaded pages.
-    walTurns[0]!.frames.push({
-      event: "live.piece",
-      bootId: "boot_same",
-      liveSeq: 11,
-      bridgeSeq: 11,
-      agentId: "a_rehyd",
-      sessionId: "s_rehyd",
-      step: 3,
-      occurredAt: 2001,
-      data: { pieceKind: "text", turnId: "t_open", pieceSeq: 2, payload: { text: " and gap" } },
-    });
+    // Gap triggers session.history refresh whose openTurn carries piece 2 while preserving older loaded pages.
+    currentOpenTurn = {
+      turnId: "t_open",
+      startedAt: 2000,
+      ended: false,
+      frames: [
+        {
+          event: "live.piece",
+          bootId: "boot_same",
+          liveSeq: 11,
+          bridgeSeq: 11,
+          agentId: "a_rehyd",
+          sessionId: "s_rehyd",
+          step: 3,
+          occurredAt: 2001,
+          data: { pieceKind: "text", turnId: "t_open", pieceSeq: 2, payload: { text: " and gap" } },
+        },
+      ],
+    };
     mock.emitRef.current?.({ type: "gap", reason: "resync" });
     await vi.waitFor(() => {
-      expect(walReadCalls).toBe(3);
       expect(
         history.rowsForSession("a_rehyd", "s_rehyd", { author: "worker", me: "operator" })?.map((r) => r.body),
       ).toEqual(["Older turn", "Recent turn", "Recovered reconnect and gap"]);
     });
+    expect(walReadCalls).toBe(0);
 
     close();
     history.stop();
@@ -4042,7 +3992,7 @@ describe("bridgeHistory", () => {
     });
   });
 
-  it("drops stale leftover WAL turns from hours ago while preserving an actively running turn", async () => {
+  it("ignores leftover disk WAL replay and never calls live.wal.read while preserving an actively running snapshot turn", async () => {
     const BASE_TS = 1_798_500_000_000;
     const TEN_HOURS_MS = 10 * 60 * 60 * 1000;
     const leftoverFinishedFrames = [
@@ -4136,7 +4086,7 @@ describe("bridgeHistory", () => {
     ];
 
     const savedTurns = Array.from({ length: 20 }, (_, i) => {
-      const idx = 20 - i; // newest-first
+      const idx = 20 - i;
       const ts = BASE_TS - (20 - idx) * 60_000;
       return {
         turnId: `turn_saved_${idx}`,
@@ -4174,18 +4124,19 @@ describe("bridgeHistory", () => {
       };
     });
 
-    const walPayload = {
-      turns: [
-        { walKey: "wal_old_finished", frames: leftoverFinishedFrames },
-        { walKey: "wal_old_crashed", frames: leftoverCrashedFrames },
-        { walKey: "wal_running", frames: runningFrames },
-      ],
-    };
+    const walReplayTurns = [
+      { walKey: "wal_old_finished", frames: leftoverFinishedFrames },
+      { walKey: "wal_old_crashed", frames: leftoverCrashedFrames },
+    ];
+    let walReadCalls = 0;
 
     const mock = createMockTransport({
       capabilities: ["history", "live_wal", "live_wal_read"],
       onRequest: async (method) => {
-        if (method === "live.wal.read") return walPayload;
+        if (method === "live.wal.read") {
+          walReadCalls += 1;
+          return { turns: walReplayTurns };
+        }
         return {
           sessionId: "s_worker",
           agentId: "a_worker",
@@ -4204,10 +4155,30 @@ describe("bridgeHistory", () => {
     const history = new BridgeHistoryController(hub);
     history.start();
     hub.start();
-    mock.connect("boot_new");
+    mock.emitRef.current?.({
+      type: "status",
+      status: { available: true, daemonBootId: "boot_new", capabilities: ["history", "live_wal", "live_wal_read"] },
+    });
+    mock.emitRef.current?.({
+      type: "subscribed",
+      daemonBootId: "boot_new",
+      snapshot: {
+        openTurns: [
+          {
+            sessionId: "s_worker",
+            agentId: "a_worker",
+            turnId: "turn_running_now",
+            ended: false,
+            frames: runningFrames,
+          },
+        ],
+      },
+      replay: walReplayTurns,
+    });
 
     const close = history.openSession("a_worker", "s_worker");
     await vi.waitFor(() => expect(history.sessionState("a_worker", "s_worker")?.status).toBe("ready"));
+    expect(walReadCalls).toBe(0);
 
     const rows = history.rowsForSession("a_worker", "s_worker", { author: "worker", me: "operator" }) ?? [];
     const bodies = rows.map((r) => r.body);
@@ -4220,12 +4191,22 @@ describe("bridgeHistory", () => {
       "Currently streaming answer",
     ]);
 
-    // Reconnect replaying the exact same leftover WAL files must not resurrect them.
+    // Reconnect replaying the exact same leftover disk WAL files must still ignore them.
     mock.emitRef.current?.({
       type: "subscribed",
       daemonBootId: "boot_new",
-      snapshot: null,
-      replay: walPayload.turns,
+      snapshot: {
+        openTurns: [
+          {
+            sessionId: "s_worker",
+            agentId: "a_worker",
+            turnId: "turn_running_now",
+            ended: false,
+            frames: runningFrames,
+          },
+        ],
+      },
+      replay: walReplayTurns,
     });
     await vi.waitFor(() => {
       const latest = history.rowsForSession("a_worker", "s_worker", { author: "worker", me: "operator" }) ?? [];
@@ -4233,243 +4214,256 @@ describe("bridgeHistory", () => {
       expect(latest.map((r) => r.body)).not.toContain("Unended crashed WAL turn from hours ago");
       expect(latest.at(-1)?.body).toBe("Currently streaming answer");
     });
+    expect(walReadCalls).toBe(0);
 
     close();
     history.stop();
     hub.stop();
   });
 
-  it("matches stale WAL turns against saved PACT history by turnId, clientMessageId, and stepId first", async () => {
+  it("matches snapshot turns against saved PACT history by turnId, clientMessageId, and stepId without clock pruning", async () => {
     const BASE_TS = 1_798_510_000_000;
+    const snapshotOpenTurns = [
+      {
+        sessionId: "s_id",
+        agentId: "a_id",
+        turnId: "turn_exact_id",
+        ended: true,
+        frames: [
+          {
+            event: "live.piece",
+            bootId: "boot_1",
+            liveSeq: 1,
+            bridgeSeq: 1,
+            agentId: "a_id",
+            sessionId: "s_id",
+            step: 1,
+            occurredAt: BASE_TS,
+            data: {
+              pieceKind: "text",
+              turnId: "turn_exact_id",
+              pieceSeq: 1,
+              payload: { text: "Exact turnId reply" },
+            },
+          },
+          {
+            event: "live.piece",
+            bootId: "boot_1",
+            liveSeq: 2,
+            bridgeSeq: 2,
+            agentId: "a_id",
+            sessionId: "s_id",
+            step: 1,
+            occurredAt: BASE_TS + 100,
+            data: {
+              pieceKind: "turn_end",
+              turnId: "turn_exact_id",
+              pieceSeq: 2,
+              pieceCount: 2,
+              payload: { status: "completed" },
+            },
+          },
+        ],
+      },
+      {
+        sessionId: "s_id",
+        agentId: "a_id",
+        turnId: "turn_legacy_client_msg",
+        ended: true,
+        frames: [
+          {
+            event: "live.piece",
+            bootId: "boot_1",
+            liveSeq: 3,
+            bridgeSeq: 3,
+            agentId: "a_id",
+            sessionId: "s_id",
+            step: 2,
+            occurredAt: BASE_TS + 200,
+            clientMessageId: "cmsg_dup_1",
+            data: {
+              pieceKind: "user_input",
+              clientMessageId: "cmsg_dup_1",
+              payload: { text: "User prompt" },
+            },
+          },
+        ],
+      },
+      {
+        sessionId: "s_id",
+        agentId: "a_id",
+        turnId: "turn_legacy_step_id",
+        ended: true,
+        frames: [
+          {
+            event: "live.piece",
+            bootId: "boot_1",
+            liveSeq: 5,
+            bridgeSeq: 5,
+            agentId: "a_id",
+            sessionId: "s_id",
+            step: 3,
+            occurredAt: BASE_TS + 400,
+            data: {
+              pieceKind: "text",
+              stepId: "st_saved_step_3",
+              payload: { text: "Duplicate stepId answer" },
+            },
+          },
+        ],
+      },
+    ];
     const mock = createMockTransport({
       capabilities: ["history", "live_wal", "live_wal_read"],
-      onRequest: async (method) => {
-        if (method === "live.wal.read") {
-          return {
-            turns: [
+      onRequest: async () => ({
+        sessionId: "s_id",
+        agentId: "a_id",
+        recordingSource: "pact",
+        livePosition: { bootId: "boot_1", liveSeq: 5 },
+        contiguousFinishedStep: 3,
+        turns: [
+          {
+            turnId: "turn_saved_step_3",
+            status: "finalized",
+            firstStep: 3,
+            lastStep: 3,
+            startedAt: BASE_TS + 350,
+            finalizedAt: BASE_TS + 400,
+            messages: [
               {
-                walKey: "wal_same_turn_id",
-                frames: [
+                id: "m_3",
+                ordinal: 0,
+                role: "assistant",
+                author: "worker",
+                createdAt: BASE_TS + 350,
+                finalizedAt: BASE_TS + 400,
+                blocks: [
                   {
-                    event: "live.piece",
-                    bootId: "boot_1",
-                    liveSeq: 1,
-                    bridgeSeq: 1,
-                    agentId: "a_id",
-                    sessionId: "s_id",
-                    step: 1,
-                    occurredAt: BASE_TS,
-                    data: {
-                      pieceKind: "text",
-                      turnId: "turn_exact_id",
-                      pieceSeq: 1,
-                      payload: { text: "Exact turnId reply" },
-                    },
-                  },
-                  {
-                    event: "live.piece",
-                    bootId: "boot_1",
-                    liveSeq: 2,
-                    bridgeSeq: 2,
-                    agentId: "a_id",
-                    sessionId: "s_id",
-                    step: 1,
-                    occurredAt: BASE_TS + 100,
-                    data: {
-                      pieceKind: "turn_end",
-                      turnId: "turn_exact_id",
-                      pieceSeq: 2,
-                      pieceCount: 2,
-                      payload: { status: "completed" },
-                    },
-                  },
-                ],
-              },
-              {
-                walKey: "wal_legacy_client_msg",
-                frames: [
-                  {
-                    event: "live.piece",
-                    bootId: "boot_1",
-                    liveSeq: 3,
-                    bridgeSeq: 3,
-                    agentId: "a_id",
-                    sessionId: "s_id",
-                    step: 2,
-                    occurredAt: BASE_TS + 200,
-                    clientMessageId: "cmsg_dup_1",
-                    data: {
-                      pieceKind: "user_input",
-                      clientMessageId: "cmsg_dup_1",
-                      payload: { text: "User prompt" },
-                    },
-                  },
-                ],
-              },
-              {
-                walKey: "wal_legacy_step_id",
-                frames: [
-                  {
-                    event: "live.piece",
-                    bootId: "boot_1",
-                    liveSeq: 5,
-                    bridgeSeq: 5,
-                    agentId: "a_id",
-                    sessionId: "s_id",
-                    step: 3,
-                    occurredAt: BASE_TS + 400,
-                    data: {
-                      pieceKind: "text",
-                      stepId: "st_saved_step_3",
-                      payload: { text: "Duplicate stepId answer" },
-                    },
+                    blockId: "m_3:0",
+                    type: "text",
+                    stepNumber: 3,
+                    stepId: "st_saved_step_3",
+                    helperId: null,
+                    callId: null,
+                    finished: true,
+                    truncated: false,
+                    text: "Saved stepId answer",
+                    createdAt: BASE_TS + 350,
                   },
                 ],
               },
             ],
-          };
-        }
-        return {
-          sessionId: "s_id",
-          agentId: "a_id",
-          recordingSource: "pact",
-          livePosition: { bootId: "boot_1", liveSeq: 5 },
-          contiguousFinishedStep: 3,
-          turns: [
-            {
-              turnId: "turn_saved_step_3",
-              status: "finalized",
-              firstStep: 3,
-              lastStep: 3,
-              startedAt: BASE_TS + 350,
-              finalizedAt: BASE_TS + 400,
-              messages: [
-                {
-                  id: "m_3",
-                  ordinal: 0,
-                  role: "assistant",
-                  author: "worker",
-                  createdAt: BASE_TS + 350,
-                  finalizedAt: BASE_TS + 400,
-                  blocks: [
-                    {
-                      blockId: "m_3:0",
-                      type: "text",
-                      stepNumber: 3,
-                      stepId: "st_saved_step_3",
-                      helperId: null,
-                      callId: null,
-                      finished: true,
-                      truncated: false,
-                      text: "Saved stepId answer",
-                      createdAt: BASE_TS + 350,
-                    },
-                  ],
-                },
-              ],
-            },
-            {
-              turnId: "turn_saved_client_2",
-              status: "finalized",
-              firstStep: 2,
-              lastStep: 2,
-              startedAt: BASE_TS + 150,
-              finalizedAt: BASE_TS + 250,
-              messages: [
-                {
-                  id: "m_2u",
-                  ordinal: 0,
-                  role: "user",
-                  author: "operator",
-                  clientMessageId: "cmsg_dup_1",
-                  createdAt: BASE_TS + 150,
-                  finalizedAt: BASE_TS + 150,
-                  blocks: [
-                    {
-                      blockId: "m_2u:0",
-                      type: "text",
-                      stepNumber: 2,
-                      stepId: "st_2u",
-                      helperId: null,
-                      callId: null,
-                      finished: true,
-                      truncated: false,
-                      text: "User prompt",
-                      createdAt: BASE_TS + 150,
-                    },
-                  ],
-                },
-                {
-                  id: "m_2a",
-                  ordinal: 1,
-                  role: "assistant",
-                  author: "worker",
-                  createdAt: BASE_TS + 200,
-                  finalizedAt: BASE_TS + 250,
-                  blocks: [
-                    {
-                      blockId: "m_2a:0",
-                      type: "text",
-                      stepNumber: 2,
-                      stepId: "st_2a",
-                      helperId: null,
-                      callId: null,
-                      finished: true,
-                      truncated: false,
-                      text: "Saved clientMessageId answer",
-                      createdAt: BASE_TS + 200,
-                    },
-                  ],
-                },
-              ],
-            },
-            {
-              // Legacy finalized PACT turn omitting `complete` must still upgrade matching WAL turn to saved.
-              turnId: "turn_exact_id",
-              status: "finalized",
-              firstStep: 1,
-              lastStep: 1,
-              startedAt: BASE_TS,
-              finalizedAt: BASE_TS + 100,
-              messages: [
-                {
-                  id: "m_1",
-                  ordinal: 0,
-                  role: "assistant",
-                  author: "worker",
-                  createdAt: BASE_TS,
-                  finalizedAt: BASE_TS + 100,
-                  blocks: [
-                    {
-                      blockId: "m_1:0",
-                      type: "text",
-                      stepNumber: 1,
-                      stepId: "st_1",
-                      pieceSeq: 1,
-                      helperId: null,
-                      callId: null,
-                      finished: true,
-                      truncated: false,
-                      text: "Exact turnId reply",
-                      createdAt: BASE_TS,
-                    },
-                  ],
-                },
-              ],
-            },
-          ],
-          openTurn: null,
-          hasMore: false,
-          nextBefore: null,
-        };
-      },
+          },
+          {
+            turnId: "turn_saved_client_2",
+            status: "finalized",
+            firstStep: 2,
+            lastStep: 2,
+            startedAt: BASE_TS + 150,
+            finalizedAt: BASE_TS + 250,
+            messages: [
+              {
+                id: "m_2u",
+                ordinal: 0,
+                role: "user",
+                author: "operator",
+                clientMessageId: "cmsg_dup_1",
+                createdAt: BASE_TS + 150,
+                finalizedAt: BASE_TS + 150,
+                blocks: [
+                  {
+                    blockId: "m_2u:0",
+                    type: "text",
+                    stepNumber: 2,
+                    stepId: "st_2u",
+                    helperId: null,
+                    callId: null,
+                    finished: true,
+                    truncated: false,
+                    text: "User prompt",
+                    createdAt: BASE_TS + 150,
+                  },
+                ],
+              },
+              {
+                id: "m_2a",
+                ordinal: 1,
+                role: "assistant",
+                author: "worker",
+                createdAt: BASE_TS + 200,
+                finalizedAt: BASE_TS + 250,
+                blocks: [
+                  {
+                    blockId: "m_2a:0",
+                    type: "text",
+                    stepNumber: 2,
+                    stepId: "st_2a",
+                    helperId: null,
+                    callId: null,
+                    finished: true,
+                    truncated: false,
+                    text: "Saved clientMessageId answer",
+                    createdAt: BASE_TS + 200,
+                  },
+                ],
+              },
+            ],
+          },
+          {
+            // Legacy finalized PACT turn omitting `complete` still upgrades matching snapshot turn to saved.
+            turnId: "turn_exact_id",
+            status: "finalized",
+            firstStep: 1,
+            lastStep: 1,
+            startedAt: BASE_TS,
+            finalizedAt: BASE_TS + 100,
+            messages: [
+              {
+                id: "m_1",
+                ordinal: 0,
+                role: "assistant",
+                author: "worker",
+                createdAt: BASE_TS,
+                finalizedAt: BASE_TS + 100,
+                blocks: [
+                  {
+                    blockId: "m_1:0",
+                    type: "text",
+                    stepNumber: 1,
+                    stepId: "st_1",
+                    pieceSeq: 1,
+                    helperId: null,
+                    callId: null,
+                    finished: true,
+                    truncated: false,
+                    text: "Exact turnId reply",
+                    createdAt: BASE_TS,
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+        openTurn: null,
+        hasMore: false,
+        nextBefore: null,
+      }),
     });
 
     const hub = new BridgeLiveHub(mock.transport);
     const history = new BridgeHistoryController(hub);
     history.start();
     hub.start();
-    mock.connect("boot_1");
+    mock.emitRef.current?.({
+      type: "status",
+      status: { available: true, daemonBootId: "boot_1", capabilities: ["history", "live_wal", "live_wal_read"] },
+    });
+    mock.emitRef.current?.({
+      type: "subscribed",
+      daemonBootId: "boot_1",
+      snapshot: { openTurns: snapshotOpenTurns },
+      replay: [],
+    });
 
     const close = history.openSession("a_id", "s_id");
     await vi.waitFor(() => expect(history.sessionState("a_id", "s_id")?.status).toBe("ready"));
@@ -5004,14 +4998,10 @@ describe("bridgeHistory", () => {
     );
     expect(table.activeTurnId()).toBe("turn_active_snap");
     table.pruneStaleLiveTurns({
-      hasMore: false,
       savedTurnIds: new Set(["turn_other"]),
       completeTurnIds: new Set(["turn_other"]),
       savedClientMessageIds: new Set(),
       savedStepIds: new Set(),
-      oldestSavedAt: baseTs + 70_000,
-      newestSavedAt: baseTs + 80_000,
-      newestSavedStartedAt: baseTs + 70_000,
     });
     expect(
       table.addLiveFrame(
@@ -5713,11 +5703,22 @@ describe("bridgeHistory", () => {
     try {
       await ui.store.refresh();
       mock.connect(bootId);
-      // Replay stale finished WAL turn from hours ago over bridgeLive.
+      // Both leftover disk WAL replay AND ended snapshot entries from 0.3.7 must be ignored,
+      // while a running (!ended) snapshot turn is still allowed.
       mock.emitRef.current?.({
         type: "subscribed",
         daemonBootId: bootId,
-        snapshot: null,
+        snapshot: {
+          openTurns: [
+            {
+              sessionId: "s_worker",
+              agentId: "a_worker",
+              turnId: "turn_leftover_hours_ago",
+              ended: true,
+              frames: [staleWalFrame, staleWalEnd],
+            },
+          ],
+        },
         replay: [{ walKey: "wal_leftover_old", frames: [staleWalFrame, staleWalEnd] }],
       });
       await vi.waitFor(() => expect(ui.store.getSnapshot().members).toHaveLength(1));
@@ -6030,7 +6031,340 @@ describe("bridgeHistory", () => {
     }
   });
 
-  it("decides WAL pruning per turn in joinHistoryWithBridgeRows without hiding recent ended turns, splitting unended turns, or counting incomplete saved rows", () => {
+  it("retains ended unconfirmed snapshot turns on 0.3.9+ PACT across dropped recorder pieces and newer saves until complete non-dropped ID confirmation, and flags incomplete PACT explicitly after eviction", async () => {
+    const T = 1_798_520_000_000;
+    const endedUnconfirmedFrames = [
+      {
+        event: "live.piece",
+        bootId: "boot_split",
+        liveSeq: 1,
+        bridgeSeq: 1,
+        agentId: "a_split",
+        sessionId: "s_split",
+        step: 5,
+        occurredAt: T,
+        data: {
+          pieceKind: "user_input",
+          turnId: "turn_dropped_a",
+          pieceSeq: 1,
+          stepId: "st_a_1",
+          payload: { text: "Question A before recorder drop" },
+        },
+      },
+      {
+        event: "live.piece",
+        bootId: "boot_split",
+        liveSeq: 2,
+        bridgeSeq: 2,
+        agentId: "a_split",
+        sessionId: "s_split",
+        step: 5,
+        occurredAt: T + 1_000,
+        data: {
+          pieceKind: "text",
+          turnId: "turn_dropped_a",
+          pieceSeq: 2,
+          stepId: "st_a_2",
+          payload: { text: "Assistant piece retained only in snapshot" },
+        },
+      },
+      {
+        event: "live.piece",
+        bootId: "boot_split",
+        liveSeq: 3,
+        bridgeSeq: 3,
+        agentId: "a_split",
+        sessionId: "s_split",
+        step: 5,
+        occurredAt: T + 2_000,
+        data: {
+          pieceKind: "turn_end",
+          turnId: "turn_dropped_a",
+          pieceSeq: 3,
+          pieceCount: 3,
+          payload: { status: "completed" },
+        },
+      },
+    ];
+
+    let pactMode: "dropped" | "helper_only" | "complete" = "dropped";
+    const newerSavedTurn = {
+      turnId: "turn_newer_b",
+      status: "finalized",
+      complete: true,
+      firstStep: 10,
+      lastStep: 10,
+      startedAt: T + 3_600_000,
+      finalizedAt: T + 3_605_000,
+      messages: [
+        {
+          id: "m_b",
+          ordinal: 0,
+          role: "assistant",
+          author: "worker",
+          createdAt: T + 3_600_000,
+          finalizedAt: T + 3_605_000,
+          blocks: [
+            {
+              blockId: "blk_b",
+              type: "text",
+              stepNumber: 10,
+              stepId: "st_b",
+              pieceSeq: 1,
+              helperId: null,
+              callId: null,
+              finished: true,
+              truncated: false,
+              text: "Newer finalized turn hours later",
+              createdAt: T + 3_600_000,
+            },
+          ],
+        },
+      ],
+    };
+
+    let walReadCalls = 0;
+    const mock = createMockTransport({
+      capabilities: ["history", "live_wal", "live_wal_read"],
+      onRequest: async (method) => {
+        if (method === "live.wal.read") {
+          walReadCalls += 1;
+          return { turns: [] };
+        }
+        const turnAInPact =
+          pactMode === "dropped"
+            ? {
+                turnId: "turn_dropped_a",
+                status: "finalized",
+                complete: false,
+                dropped: true,
+                expectedPieces: 3,
+                firstStep: 5,
+                lastStep: 5,
+                startedAt: T,
+                finalizedAt: T + 2_000,
+                messages: [
+                  {
+                    id: "m_a_u",
+                    ordinal: 0,
+                    role: "user",
+                    author: "operator",
+                    createdAt: T,
+                    finalizedAt: T,
+                    blocks: [
+                      {
+                        blockId: "blk_a_1",
+                        type: "text",
+                        stepNumber: 5,
+                        stepId: "st_a_1",
+                        pieceSeq: 1,
+                        helperId: null,
+                        callId: null,
+                        finished: true,
+                        truncated: false,
+                        text: "Question A before recorder drop",
+                        createdAt: T,
+                      },
+                    ],
+                  },
+                ],
+              }
+            : pactMode === "helper_only"
+              ? {
+                  turnId: "turn_dropped_a",
+                  helperId: "helper_sub_1",
+                  status: "finalized",
+                  complete: true,
+                  firstStep: 5,
+                  lastStep: 5,
+                  startedAt: T,
+                  finalizedAt: T + 2_000,
+                  messages: [],
+                }
+              : {
+                  turnId: "turn_dropped_a",
+                  status: "finalized",
+                  complete: true,
+                  expectedPieces: 3,
+                  firstStep: 5,
+                  lastStep: 5,
+                  startedAt: T,
+                  finalizedAt: T + 2_000,
+                  messages: [
+                    {
+                      id: "m_a_u",
+                      ordinal: 0,
+                      role: "user",
+                      author: "operator",
+                      createdAt: T,
+                      finalizedAt: T,
+                      blocks: [
+                        {
+                          blockId: "blk_a_1",
+                          type: "text",
+                          stepNumber: 5,
+                          stepId: "st_a_1",
+                          pieceSeq: 1,
+                          helperId: null,
+                          callId: null,
+                          finished: true,
+                          truncated: false,
+                          text: "Question A before recorder drop",
+                          createdAt: T,
+                        },
+                      ],
+                    },
+                    {
+                      id: "m_a_a",
+                      ordinal: 1,
+                      role: "assistant",
+                      author: "worker",
+                      createdAt: T + 1_000,
+                      finalizedAt: T + 2_000,
+                      blocks: [
+                        {
+                          blockId: "blk_a_2",
+                          type: "text",
+                          stepNumber: 5,
+                          stepId: "st_a_2",
+                          pieceSeq: 2,
+                          helperId: null,
+                          callId: null,
+                          finished: true,
+                          truncated: false,
+                          text: "Assistant piece retained only in snapshot",
+                          createdAt: T + 1_000,
+                        },
+                      ],
+                    },
+                  ],
+                };
+        return {
+          sessionId: "s_split",
+          agentId: "a_split",
+          recordingSource: "pact",
+          livePosition: { bootId: "boot_split", liveSeq: 10 },
+          contiguousFinishedStep: 10,
+          turns: [newerSavedTurn, turnAInPact],
+          openTurn: null,
+          hasMore: false,
+          nextBefore: null,
+        };
+      },
+    });
+
+    const hub = new BridgeLiveHub(mock.transport);
+    const history = new BridgeHistoryController(hub);
+    history.start();
+    hub.start();
+    mock.emitRef.current?.({
+      type: "status",
+      status: { available: true, daemonBootId: "boot_split", capabilities: ["history", "live_wal", "live_wal_read"] },
+    });
+    mock.emitRef.current?.({
+      type: "subscribed",
+      daemonBootId: "boot_split",
+      snapshot: {
+        openTurns: [
+          {
+            sessionId: "s_split",
+            agentId: "a_split",
+            turnId: "turn_dropped_a",
+            ended: true,
+            frames: endedUnconfirmedFrames,
+          },
+          // Helper turn sharing the same turnId must never leak into main chat.
+          {
+            sessionId: "s_split",
+            agentId: "a_split",
+            helperId: "helper_sub_1",
+            turnId: "turn_dropped_a",
+            ended: true,
+            frames: [
+              {
+                event: "live.piece",
+                bootId: "boot_split",
+                liveSeq: 99,
+                bridgeSeq: 99,
+                agentId: "a_split",
+                sessionId: "s_split",
+                helperId: "helper_sub_1",
+                step: 5,
+                occurredAt: T + 500,
+                data: {
+                  pieceKind: "text",
+                  turnId: "turn_dropped_a",
+                  helperId: "helper_sub_1",
+                  pieceSeq: 1,
+                  payload: { text: "Helper subagent noise" },
+                },
+              },
+            ],
+          },
+        ],
+      },
+      replay: [],
+    });
+
+    // 1. With dropped/incomplete PACT + newer finalized turn hours later:
+    //    ended unconfirmed snapshot A stays in exact order (before B), marked unsaved, with assistant piece intact.
+    const close1 = history.openSession("a_split", "s_split");
+    await vi.waitFor(() => expect(history.sessionState("a_split", "s_split")?.status).toBe("ready"));
+    expect(walReadCalls).toBe(0);
+
+    const rowsDropped = history.rowsForSession("a_split", "s_split", { author: "worker", me: "operator" }) ?? [];
+    expect(rowsDropped.map((r) => r.body)).toEqual([
+      "Question A before recorder drop",
+      "Assistant piece retained only in snapshot",
+      "Newer finalized turn hours later",
+    ]);
+    expect(rowsDropped[1]!.bridgeUnsaved).toBe(true);
+    expect(rowsDropped[2]!.bridgeUnsaved).toBeUndefined();
+
+    // 2. A helper-only PACT entry sharing turnId must NOT confirm or drop main turn A.
+    pactMode = "helper_only";
+    mock.emitRef.current?.({ type: "gap", reason: "resync" });
+    await vi.waitFor(() => expect(history.sessionState("a_split", "s_split")?.status).toBe("ready"));
+    const rowsHelper = history.rowsForSession("a_split", "s_split", { author: "worker", me: "operator" }) ?? [];
+    expect(rowsHelper.map((r) => r.body)).toContain("Assistant piece retained only in snapshot");
+    expect(rowsHelper.find((r) => r.body === "Assistant piece retained only in snapshot")?.bridgeUnsaved).toBe(true);
+
+    // 3. Complete non-dropped PACT confirmation for (sessionId, helperId=null, turnId) clears unsaved cleanly.
+    pactMode = "complete";
+    mock.emitRef.current?.({ type: "gap", reason: "resync" });
+    await vi.waitFor(() => {
+      const rowsComplete = history.rowsForSession("a_split", "s_split", { author: "worker", me: "operator" }) ?? [];
+      expect(rowsComplete.map((r) => r.body)).toEqual([
+        "Question A before recorder drop",
+        "Assistant piece retained only in snapshot",
+        "Newer finalized turn hours later",
+      ]);
+      expect(rowsComplete.some((r) => r.bridgeUnsaved === true)).toBe(false);
+    });
+    close1();
+
+    // 4. After Core eviction/restart (snapshot empty) leaving only dropped/incomplete PACT:
+    //    incomplete history stays explicitly flagged (bridgeTurnComplete: false, bridgeUnsaved: true).
+    pactMode = "dropped";
+    mock.emitRef.current?.({
+      type: "subscribed",
+      daemonBootId: "boot_after_eviction",
+      snapshot: { openTurns: [] },
+      replay: [],
+    });
+    const close2 = history.openSession("a_split", "s_split");
+    await vi.waitFor(() => expect(history.sessionState("a_split", "s_split")?.status).toBe("ready"));
+    const rowsEvicted = history.rowsForSession("a_split", "s_split", { author: "worker", me: "operator" }) ?? [];
+    const userRowA = rowsEvicted.find((r) => r.body === "Question A before recorder drop");
+    expect(userRowA?.bridgeTurnComplete).toBe(false);
+    expect(rowsEvicted.some((r) => r.body.includes("Missing piece"))).toBe(true);
+
+    close2();
+    history.stop();
+    hub.stop();
+  });
+
+  it("never drops live-observed turns by clock/time in joinHistoryWithBridgeRows and deduplicates strictly by ID", () => {
     const T = 1_700_000_000_000;
     const makeRow = (overrides: Record<string, unknown>) =>
       ({
@@ -6047,8 +6381,8 @@ describe("bridgeHistory", () => {
         ...overrides,
       }) as Parameters<typeof joinHistoryWithBridgeRows>[0][number];
 
-    // 1. Ended unsaved WAL turn A at T must NOT be hidden when unrelated B saves at T+1ms.
-    const endedRecent = joinHistoryWithBridgeRows(
+    // Live-observed turn A at T stays visible even when unrelated finalized turn B saves hours later.
+    const preserved = joinHistoryWithBridgeRows(
       [
         makeRow({
           key: "saved_b",
@@ -6056,247 +6390,49 @@ describe("bridgeHistory", () => {
           bridgeTurnId: "turn_b",
           bridgeTurnComplete: true,
           bridgeFinished: true,
-          when: T + 1,
-          body: "Unrelated B saved 1ms later",
+          when: T + 3_600_000,
+          body: "Unrelated B saved hours later",
         }),
       ],
       [
         makeRow({
-          key: "wal_a",
+          key: "live_a",
           bridgeTurnId: "turn_a",
-          bridgeWalOnly: true,
-          bridgeTurnEnded: true,
           bridgeUnsaved: true,
           when: T,
-          body: "Ended unsaved WAL A at T",
+          body: "Live-observed turn A",
         }),
       ],
     );
-    expect(endedRecent.map((r) => r.body)).toContain("Ended unsaved WAL A at T");
+    expect(preserved.map((r) => r.body)).toEqual([
+      "Live-observed turn A",
+      "Unrelated B saved hours later",
+    ]);
 
-    // 2. Unended WAL turn A with question at T and answer at T+65s must NOT lose its question
-    //    when unrelated B saves at T+61s.
-    const unendedMultiRow = joinHistoryWithBridgeRows(
+    // Once saved history confirms turn_a by ID, live copy deduplicates cleanly.
+    const confirmed = joinHistoryWithBridgeRows(
       [
         makeRow({
-          key: "saved_b2",
+          key: "saved_a",
           rowSource: "pact",
-          bridgeTurnId: "turn_b2",
+          bridgeTurnId: "turn_a",
           bridgeTurnComplete: true,
           bridgeFinished: true,
-          when: T + 61_000,
-          body: "Unrelated B saved at T+61s",
-        }),
-      ],
-      [
-        makeRow({
-          key: "wal_a_q",
-          bridgeTurnId: "turn_a_unended",
-          bridgeWalOnly: true,
-          mine: true,
-          author: "operator",
-          authorKind: "human",
-          when: T,
-          body: "Question at T",
-        }),
-        makeRow({
-          key: "wal_a_ans",
-          bridgeTurnId: "turn_a_unended",
-          bridgeWalOnly: true,
-          bridgeUnsaved: true,
-          when: T + 65_000,
-          body: "Answer at T+65s",
-        }),
-      ],
-    );
-    expect(unendedMultiRow.map((r) => r.body)).toContain("Question at T");
-    expect(unendedMultiRow.map((r) => r.body)).toContain("Answer at T+65s");
-
-    // 3. Incomplete saved rows (bridgeTurnComplete: false / bridgeUnsaved: true) must NOT
-    //    advance the finalized watermark and hide older WAL turns.
-    const incompleteSaved = joinHistoryWithBridgeRows(
-      [
-        makeRow({
-          key: "saved_incomplete",
-          rowSource: "pact",
-          bridgeTurnId: "turn_inc",
-          bridgeTurnComplete: false,
-          bridgeUnsaved: true,
-          bridgeFinished: false,
-          when: T + 180_000,
-          body: "Incomplete saved row",
-        }),
-      ],
-      [
-        makeRow({
-          key: "wal_older",
-          bridgeTurnId: "turn_wal_older",
-          bridgeWalOnly: true,
-          bridgeTurnEnded: true,
-          bridgeUnsaved: true,
-          when: T,
-          body: "Unconfirmed WAL turn",
-        }),
-      ],
-    );
-    expect(incompleteSaved.map((r) => r.body)).toContain("Unconfirmed WAL turn");
-
-    // 4. Stale WAL-only turn whose entire turn max timestamp is >60s behind finalized saved
-    //    history is dropped as one unit, while an active live turn (!bridgeWalOnly) stays.
-    const staleDropped = joinHistoryWithBridgeRows(
-      [
-        makeRow({
-          key: "saved_final",
-          rowSource: "pact",
-          bridgeTurnId: "turn_final",
-          bridgeTurnComplete: true,
-          bridgeFinished: true,
-          when: T + 300_000,
-          body: "Finalized saved turn",
-        }),
-      ],
-      [
-        makeRow({
-          key: "wal_stale_q",
-          bridgeTurnId: "turn_stale",
-          bridgeWalOnly: true,
-          bridgeTurnEnded: true,
-          mine: true,
-          when: T,
-          body: "Stale WAL question",
-        }),
-        makeRow({
-          key: "wal_stale_a",
-          bridgeTurnId: "turn_stale",
-          bridgeWalOnly: true,
-          bridgeTurnEnded: true,
-          bridgeUnsaved: true,
-          when: T + 2_000,
-          body: "Stale WAL answer",
-        }),
-        makeRow({
-          key: "live_active",
-          bridgeTurnId: "turn_live_now",
-          bridgeWalOnly: false,
-          bridgeUnsaved: true,
           when: T + 1_000,
-          body: "Active live turn",
-        }),
-      ],
-    );
-    expect(staleDropped.map((r) => r.body)).toEqual(["Active live turn", "Finalized saved turn"]);
-
-    // 5. WAL turn A with text at T, silent wait, TurnEnd at T+90s (bridgeFinalizedAt = T+90s),
-    //    and unrelated finalized Gateway turn B at T+91s must preserve A (both turn-tagged and untagged).
-    const longSilentThenEnded = joinHistoryWithBridgeRows(
-      [
-        makeRow({
-          key: "saved_b_91s",
-          rowSource: "pact",
-          bridgeTurnId: "turn_b_91s",
-          bridgeTurnComplete: true,
-          bridgeFinished: true,
-          when: T + 91_000,
-          body: "Unrelated B saved at T+91s",
-        }),
-      ],
-      [
-        makeRow({
-          key: "wal_silent_q",
-          bridgeTurnId: "turn_silent_ended",
-          bridgeWalOnly: true,
-          bridgeTurnEnded: true,
-          mine: true,
-          author: "operator",
-          authorKind: "human",
-          when: T,
-          body: "Silent turn question at T",
-        }),
-        makeRow({
-          key: "wal_silent_a",
-          bridgeTurnId: "turn_silent_ended",
-          bridgeWalOnly: true,
-          bridgeTurnEnded: true,
-          bridgeUnsaved: true,
-          when: T,
-          bridgeFinalizedAt: T + 90_000,
-          body: "Silent turn text at T ended at T+90s",
-        }),
-        makeRow({
-          key: "wal_untagged_silent",
-          bridgeWalOnly: true,
-          bridgeTurnEnded: true,
-          bridgeUnsaved: true,
-          when: T,
-          bridgeFinalizedAt: T + 90_000,
-          body: "Untagged WAL text at T ended at T+90s",
-        }),
-      ],
-    );
-    expect(longSilentThenEnded.map((r) => r.body)).toContain("Silent turn question at T");
-    expect(longSilentThenEnded.map((r) => r.body)).toContain("Silent turn text at T ended at T+90s");
-    expect(longSilentThenEnded.map((r) => r.body)).toContain("Untagged WAL text at T ended at T+90s");
-
-    // 6. Active unended WAL-only turn A with no new pieces for 90s must NOT be dropped by an
-    //    unrelated finalized save at T+91s (both turn-tagged and untagged), while still deduplicating
-    //    cleanly once covered by saved history with the same turnId.
-    const openSilentWal = joinHistoryWithBridgeRows(
-      [
-        makeRow({
-          key: "saved_b_open",
-          rowSource: "pact",
-          bridgeTurnId: "turn_b_open",
-          bridgeTurnComplete: true,
-          bridgeFinished: true,
-          when: T + 91_000,
-          body: "Unrelated B saved at T+91s",
-        }),
-      ],
-      [
-        makeRow({
-          key: "wal_open_tagged",
-          bridgeTurnId: "turn_open_90s",
-          bridgeWalOnly: true,
-          bridgeUnsaved: true,
-          when: T,
-          body: "Still-open WAL turn A at T",
-        }),
-        makeRow({
-          key: "wal_open_untagged",
-          bridgeWalOnly: true,
-          bridgeUnsaved: true,
-          when: T,
-          body: "Still-open untagged WAL at T",
-        }),
-      ],
-    );
-    expect(openSilentWal.map((r) => r.body)).toContain("Still-open WAL turn A at T");
-    expect(openSilentWal.map((r) => r.body)).toContain("Still-open untagged WAL at T");
-
-    const openWalCovered = joinHistoryWithBridgeRows(
-      [
-        makeRow({
-          key: "saved_covered_a",
-          rowSource: "pact",
-          bridgeTurnId: "turn_open_90s",
-          bridgeTurnComplete: true,
-          bridgeFinished: true,
-          when: T + 92_000,
           body: "Saved copy of turn A",
         }),
       ],
       [
         makeRow({
-          key: "wal_open_tagged",
-          bridgeTurnId: "turn_open_90s",
-          bridgeWalOnly: true,
+          key: "live_a",
+          bridgeTurnId: "turn_a",
           bridgeUnsaved: true,
           when: T,
-          body: "Still-open WAL turn A at T",
+          body: "Live-observed turn A",
         }),
       ],
     );
-    expect(openWalCovered.map((r) => r.body)).toEqual(["Saved copy of turn A"]);
+    expect(confirmed.map((r) => r.body)).toEqual(["Saved copy of turn A"]);
   });
 
   it("settles Gateway fallback history despite hung observe_tail and serializes overlapping earlier paging in bridge mode", async () => {

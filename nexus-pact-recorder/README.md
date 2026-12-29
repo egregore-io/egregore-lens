@@ -10,7 +10,7 @@ This repository contains:
 ## External dependency note (`pactree`)
 
 - The Python package imports cleanly and runs its non-native unit tests without `pactree`. Tests that require the native `pactree` engine fail or skip unless a compatible `pactree>=0.0.2` binding is installed.
-- The Rust crate at `plugins/pact-recorder/` declares `pactree = { path = "../../../pactree" }` and therefore requires a sibling checkout of the `pactree` crate to compile standalone.
+- The Rust crate at `plugins/pact-recorder/` declares `pactree = { path = "../../../../pactree" }` and therefore requires a sibling checkout of the `pactree` crate alongside the repository root to compile standalone.
 
 ## Build and test
 

@@ -50,7 +50,11 @@ const graphicsStartup = prepareStartupGraphicsSelection({
   cards: detectGraphicsCards(),
   platform: process.platform,
   env: process.env,
-  appendSwitch: (sw) => app?.commandLine?.appendSwitch?.(sw),
+  getSwitchValue: (name) => app?.commandLine?.getSwitchValue?.(name) || "",
+  appendSwitch: (sw, val) =>
+    val === undefined
+      ? app?.commandLine?.appendSwitch?.(sw)
+      : app?.commandLine?.appendSwitch?.(sw, val),
 });
 
 if (app && app.commandLine && typeof app.commandLine.appendSwitch === "function") {

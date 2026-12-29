@@ -21,10 +21,12 @@ const {
   createGraphicsStateStore,
   detectCanSelfRestart,
   detectLinuxGraphicsCards,
+  findLinuxVulkanIcdPath,
   formatFallbackMessage,
   formatMemoryUsage,
   handleGraphicsPainted,
   handleGraphicsSetCard,
+  mergeChromiumFeatures,
   parseNvidiaPmonByGpuForPids,
   parseNvidiaPmonMbForPids,
   parseNvidiaSmiGpus,
@@ -53,6 +55,7 @@ function sampleTwoCards() {
       name: "NVIDIA GeForce RTX 5060 Ti",
       shortName: "NVIDIA GeForce RTX 5060 Ti",
       label: "NVIDIA GeForce RTX 5060 Ti, 16 GB",
+      vulkanIcdPath: "/usr/share/vulkan/icd.d/nvidia_icd.json",
     },
     {
       id: "pci:0x1002:0x13c0:0000:10:00.0",
@@ -67,6 +70,7 @@ function sampleTwoCards() {
       name: "AMD Radeon",
       shortName: "AMD Radeon",
       label: "AMD Radeon, in the processor",
+      vulkanIcdPath: "/usr/share/vulkan/icd.d/radeon_icd.json",
     },
   ];
 }
@@ -102,18 +106,25 @@ test("graphics choice persists across restarts and applies minimal Linux NVIDIA 
     assert.equal(afterSelect.selectedCardId, cards[0].id);
     assert.equal(afterSelect.restartRequired, true);
 
-    // Next start writes trying marker BEFORE Chromium spawns and sets NVIDIA offload env
+    // Next start writes trying marker BEFORE Chromium spawns and applies ANGLE-on-Vulkan switches
+    // (without gpu-launcher) while leaving main's process.env untouched.
     const nextStartEnv = { DRI_PRIME: "1" };
+    const switches = new Map();
     const nextBoot = prepareStartupGraphicsSelection({
       stateStore: store,
       cards,
       platform: "linux",
       env: nextStartEnv,
+      getSwitchValue: (name) => switches.get(name) || "",
+      appendSwitch: (name, value) => switches.set(name, value === undefined ? "" : value),
     });
     assert.equal(nextBoot.appliedCard?.id, cards[0].id);
-    assert.equal(nextStartEnv.__NV_PRIME_RENDER_OFFLOAD, "1");
-    assert.equal(nextStartEnv.__GLX_VENDOR_LIBRARY_NAME, "nvidia");
-    assert.equal(nextStartEnv.DRI_PRIME, undefined);
+    assert.deepEqual(nextStartEnv, { DRI_PRIME: "1" });
+    assert.equal(switches.has("gpu-launcher"), false);
+    assert.equal(switches.get("use-gl"), "angle");
+    assert.equal(switches.get("use-angle"), "vulkan");
+    assert.equal(switches.get("enable-features"), "Vulkan,DefaultANGLEVulkan,VulkanFromANGLE");
+    assert.equal(switches.has("ignore-gpu-blocklist"), true);
     assert.equal(store.load().tryingCardId, cards[0].id);
 
     // First paint with hardware compositing clears trying marker and keeps selection
@@ -123,17 +134,23 @@ test("graphics choice persists across restarts and applies minimal Linux NVIDIA 
       platform: "linux",
       getGPUFeatureStatus: () => ({ gpu_compositing: "enabled" }),
     });
-    const paint = await nextController.verifyFirstPaint();
+    const paint = await nextController.verifyFirstPaint({
+      renderer: "ANGLE (NVIDIA, Vulkan 1.4.312 (NVIDIA GeForce RTX 5060 Ti), NVIDIA)",
+    });
     assert.equal(paint.checked, true);
     assert.equal(paint.reverted, false);
     assert.equal(paint.hardwareOk, true);
+    assert.equal(paint.activeCardId, cards[0].id);
     assert.equal(store.load().tryingCardId, null);
     assert.equal(store.load().selectedCardId, cards[0].id);
 
-    // Mesa card uses DRI_PRIME=pci-... and strips NVIDIA vars
-    const mesaDir = computeLaunchDirectives(cards[1], { platform: "linux" });
-    assert.equal(mesaDir.envSet.DRI_PRIME, "pci-0000_10_00_0");
-    assert.ok(mesaDir.envDelete.includes("__NV_PRIME_RENDER_OFFLOAD"));
+    // Display card (boot_vga = 1) needs no switches ("stay there") and does not mutate process.env
+    const amdDir = computeLaunchDirectives(cards[1], { platform: "linux" });
+    assert.deepEqual(amdDir.envSet, {});
+    assert.deepEqual(amdDir.envDelete, []);
+    assert.deepEqual(amdDir.chromiumSwitches, []);
+    assert.deepEqual(amdDir.chromiumFeatures, []);
+    assert.equal(amdDir.linuxSystemDefault, true);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -524,79 +541,110 @@ test("systemd user services disable self-restart while desktop launches allow it
   );
 });
 
-test("child processes spawned from Lens restore inherited user env and strip Lens overrides", () => {
+test("Linux Vulkan gpu-launcher leaves main and child process.env clean, merges enable-features, and omits cards without a valid ICD file", () => {
   const tmp = makeTempDir();
   const store = createGraphicsStateStore(path.join(tmp, "lens-graphics.json"));
   const cards = sampleTwoCards();
 
   try {
+    // 1. Existing enable-features are merged without duplicates (in both directions)
     store.save({ selectedCardId: cards[0].id, selectedCardName: cards[0].shortName });
     const parentEnv = { PATH: process.env.PATH, LENS_CHILD_KEEP: "yes", DRI_PRIME: "1" };
+    const switches = new Map([
+      ["enable-features", "DocumentPolicyIncludeJSCallStacksInCrashReports,Vulkan"],
+    ]);
     const boot = prepareStartupGraphicsSelection({
       stateStore: store,
       cards,
       platform: "linux",
       env: parentEnv,
+      getSwitchValue: (name) => switches.get(name) || "",
+      appendSwitch: (name, value) => switches.set(name, value === undefined ? "" : value),
     });
     assert.equal(boot.appliedCard?.id, cards[0].id);
-    assert.equal(parentEnv.__NV_PRIME_RENDER_OFFLOAD, "1");
-    assert.equal(parentEnv.__GLX_VENDOR_LIBRARY_NAME, "nvidia");
-    assert.equal(parentEnv.DRI_PRIME, undefined);
-    assert.equal(parentEnv[LENS_GRAPHICS_ENV_APPLIED], "1");
-    assert.equal(typeof parentEnv[LENS_GRAPHICS_ENV_SNAPSHOT], "string");
+    assert.equal(
+      switches.get("enable-features"),
+      "DocumentPolicyIncludeJSCallStacksInCrashReports,Vulkan,DefaultANGLEVulkan,VulkanFromANGLE",
+    );
+    assert.equal(
+      mergeChromiumFeatures(switches.get("enable-features"), [
+        "DocumentPolicyIncludeJSCallStacksInCrashReports",
+      ]),
+      "DocumentPolicyIncludeJSCallStacksInCrashReports,Vulkan,DefaultANGLEVulkan,VulkanFromANGLE",
+    );
 
-    // Child process restores inherited DRI_PRIME="1" and strips Lens-applied NVIDIA vars & metadata
+    // Main process.env stays completely untouched so child processes inherit zero GPU overrides.
+    assert.equal("__NV_PRIME_RENDER_OFFLOAD" in parentEnv, false);
+    assert.equal("__GLX_VENDOR_LIBRARY_NAME" in parentEnv, false);
+    assert.equal("VK_DRIVER_FILES" in parentEnv, false);
+    assert.equal(LENS_GRAPHICS_ENV_APPLIED in parentEnv, false);
+    assert.equal(parentEnv.DRI_PRIME, "1");
+
     const childRes = spawnSync(
       process.execPath,
       [
         "-e",
-        "process.stdout.write(JSON.stringify({nv:process.env.__NV_PRIME_RENDER_OFFLOAD??null,glx:process.env.__GLX_VENDOR_LIBRARY_NAME??null,vk:process.env.__VK_LAYER_NV_optimus??null,dri:process.env.DRI_PRIME??null,flag:process.env.LENS_GRAPHICS_ENV_APPLIED??null,snap:process.env.LENS_GRAPHICS_ENV_SNAPSHOT??null,keep:process.env.LENS_CHILD_KEEP??null}))",
+        "process.stdout.write(JSON.stringify({nv:process.env.__NV_PRIME_RENDER_OFFLOAD??null,glx:process.env.__GLX_VENDOR_LIBRARY_NAME??null,vk:process.env.VK_DRIVER_FILES??null,dri:process.env.DRI_PRIME??null,keep:process.env.LENS_CHILD_KEEP??null}))",
       ],
       { env: stripManagedGraphicsEnv(parentEnv), encoding: "utf8" },
     );
     assert.equal(childRes.status, 0, childRes.stderr);
-    const seen = JSON.parse(childRes.stdout);
-    assert.deepEqual(seen, {
+    assert.deepEqual(JSON.parse(childRes.stdout), {
       nv: null,
       glx: null,
       vk: null,
       dri: "1",
-      flag: null,
-      snap: null,
       keep: "yes",
     });
 
-    // Automatic relaunch restores inherited DRI_PRIME="1" and leaves absent keys absent
-    store.save({ selectedCardId: AUTO_CARD_ID, selectedCardName: null });
-    const autoEnv = { ...parentEnv };
-    prepareStartupGraphicsSelection({
-      stateStore: store,
-      cards,
-      platform: "linux",
-      env: autoEnv,
-    });
-    assert.equal(autoEnv.DRI_PRIME, "1");
-    assert.equal("__NV_PRIME_RENDER_OFFLOAD" in autoEnv, false);
-    assert.equal("__GLX_VENDOR_LIBRARY_NAME" in autoEnv, false);
-    assert.equal("__VK_LAYER_NV_optimus" in autoEnv, false);
-    assert.equal(LENS_GRAPHICS_ENV_APPLIED in autoEnv, false);
-    assert.equal(LENS_GRAPHICS_ENV_SNAPSHOT in autoEnv, false);
+    // 2. /etc/vulkan/icd.d takes precedence over /usr/share/vulkan/icd.d; missing ICD omits card
+    const etcDir = path.join(tmp, "etc-icd");
+    const usrDir = path.join(tmp, "usr-icd");
+    fs.mkdirSync(etcDir, { recursive: true });
+    fs.mkdirSync(usrDir, { recursive: true });
+    fs.writeFileSync(path.join(etcDir, "nvidia_icd.json"), "{}\n");
+    fs.writeFileSync(path.join(usrDir, "nvidia_icd.json"), "{}\n");
+    fs.writeFileSync(path.join(usrDir, "radeon_icd.json"), "{}\n");
 
-    // Switching from AMD with inherited __NV_PRIME_RENDER_OFFLOAD="0" restores both values
+    assert.equal(
+      findLinuxVulkanIcdPath(VENDOR_NVIDIA, { icdDirs: [etcDir, usrDir] }),
+      path.join(etcDir, "nvidia_icd.json"),
+    );
+    assert.equal(
+      findLinuxVulkanIcdPath(VENDOR_AMD, { icdDirs: [etcDir, usrDir] }),
+      path.join(usrDir, "radeon_icd.json"),
+    );
+    assert.equal(findLinuxVulkanIcdPath(VENDOR_INTEL, { icdDirs: [etcDir, usrDir] }), null);
+
+    // Without NVIDIA Vulkan ICD file, no Linux choice is offered (cannot steer without Vulkan).
+    const noNvidiaCards = [
+      { ...cards[0], vulkanIcdPath: null },
+      { ...cards[1], vulkanIcdPath: path.join(usrDir, "radeon_icd.json") },
+    ];
+    assert.equal(buildSelectableChoices(noNvidiaCards, { platform: "linux" }).length, 0);
+
+    // When the displays already hang on the discrete card (bootVga=true on RTX), do not offer weaker card.
+    const discreteBootCards = [
+      { ...cards[0], bootVga: true },
+      { ...cards[1], bootVga: false },
+    ];
+    assert.equal(buildSelectableChoices(discreteBootCards, { platform: "linux" }).length, 0);
+
+    // Choosing the display card (bootVga=true) by name emits zero switches and leaves process.env untouched.
     store.save({ selectedCardId: cards[1].id, selectedCardName: cards[1].shortName });
-    const mesaEnv = { __NV_PRIME_RENDER_OFFLOAD: "0", DRI_PRIME: "1" };
-    prepareStartupGraphicsSelection({
+    const displaySwitches = new Map();
+    const displayEnv = { PATH: process.env.PATH, DRI_PRIME: "1" };
+    const displayBoot = prepareStartupGraphicsSelection({
       stateStore: store,
       cards,
       platform: "linux",
-      env: mesaEnv,
+      env: displayEnv,
+      getSwitchValue: (name) => displaySwitches.get(name) || "",
+      appendSwitch: (name, value) => displaySwitches.set(name, value === undefined ? "" : value),
     });
-    assert.equal(mesaEnv.DRI_PRIME, "pci-0000_10_00_0");
-    assert.equal(mesaEnv.__NV_PRIME_RENDER_OFFLOAD, undefined);
-    const restoredMesaChild = stripManagedGraphicsEnv(mesaEnv);
-    assert.equal(restoredMesaChild.__NV_PRIME_RENDER_OFFLOAD, "0");
-    assert.equal(restoredMesaChild.DRI_PRIME, "1");
-    assert.equal("__GLX_VENDOR_LIBRARY_NAME" in restoredMesaChild, false);
+    assert.equal(displayBoot.appliedCard?.id, cards[1].id);
+    assert.equal(displaySwitches.size, 0);
+    assert.deepEqual(displayEnv, { PATH: process.env.PATH, DRI_PRIME: "1" });
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -997,6 +1045,7 @@ test("same-class Windows GPUs and multiple NVIDIA Linux GPUs collapse into disti
       name: "NVIDIA GeForce RTX 5060 Ti",
       shortName: "NVIDIA GeForce RTX 5060 Ti",
       label: "NVIDIA GeForce RTX 5060 Ti, 16 GB",
+      vulkanIcdPath: "/usr/share/vulkan/icd.d/nvidia_icd.json",
     },
     {
       id: "pci:0x10de:0x2786:0000:02:00.0",
@@ -1009,14 +1058,13 @@ test("same-class Windows GPUs and multiple NVIDIA Linux GPUs collapse into disti
       name: "NVIDIA GeForce RTX 4070",
       shortName: "NVIDIA GeForce RTX 4070",
       label: "NVIDIA GeForce RTX 4070, 12 GB",
+      vulkanIcdPath: "/usr/share/vulkan/icd.d/nvidia_icd.json",
     },
   ];
-  assert.equal(buildSelectableChoices(linuxTwoNvidiaOnly, { platform: "linux" }).length, 1);
+  // With two discrete cards on Linux, ANGLE-on-Vulkan cannot steer between them -> offer nothing.
+  assert.equal(buildSelectableChoices(linuxTwoNvidiaOnly, { platform: "linux" }).length, 0);
   const linuxTwoNvidiaPlusAmd = [...linuxTwoNvidiaOnly, sampleTwoCards()[1]];
-  const linuxMixedChoices = buildSelectableChoices(linuxTwoNvidiaPlusAmd, { platform: "linux" });
-  assert.equal(linuxMixedChoices.length, 2);
-  assert.equal(linuxMixedChoices[0].id, "linux:class:nvidia");
-  assert.equal(linuxMixedChoices[1].id, sampleTwoCards()[1].id);
+  assert.equal(buildSelectableChoices(linuxTwoNvidiaPlusAmd, { platform: "linux" }).length, 0);
 });
 
 test("VRAM matching uses NVIDIA GPU index and DRM PCI bus ID and never guesses active card without evidence", async () => {
@@ -1035,6 +1083,7 @@ test("VRAM matching uses NVIDIA GPU index and DRM PCI bus ID and never guesses a
       name: "NVIDIA GeForce RTX 5060 Ti",
       shortName: "NVIDIA GeForce RTX 5060 Ti",
       label: "NVIDIA GeForce RTX 5060 Ti, 16 GB",
+      vulkanIcdPath: "/usr/share/vulkan/icd.d/nvidia_icd.json",
     },
     {
       id: "pci:0x10de:0x2786:0000:02:00.0",
@@ -1048,6 +1097,7 @@ test("VRAM matching uses NVIDIA GPU index and DRM PCI bus ID and never guesses a
       name: "NVIDIA GeForce RTX 4070",
       shortName: "NVIDIA GeForce RTX 4070",
       label: "NVIDIA GeForce RTX 4070, 12 GB",
+      vulkanIcdPath: "/usr/share/vulkan/icd.d/nvidia_icd.json",
     },
     sampleTwoCards()[1],
   ];

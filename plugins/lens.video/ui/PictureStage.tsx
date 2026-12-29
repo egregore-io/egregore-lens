@@ -10,10 +10,13 @@ import { createFramer } from "./framing";
 import { Titles } from "./Monitor";
 import { indexOfSource, lengthOf, sourceFrame, type Sequence } from "./sequence";
 import { stemMixer, useStemBuffers, type Stems } from "./Stems";
-import type { Media } from "./media";
+import { ImportMedia, type Media } from "./media";
 import type { VideoStorage } from "./storage";
 
 type Props = {
+  empty?: boolean;
+  onAddMedia?: (media: Media) => void;
+  onNewFilm?: () => void;
   store?: VideoStorage;
   stems?: Stems;
   media?: Media;
@@ -42,6 +45,9 @@ const shortTime = (f: number) => shortClock(f);
 const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(max, n));
 
 export function PictureStage({
+  empty = false,
+  onAddMedia,
+  onNewFilm,
   store,
   stems,
   media,
@@ -245,6 +251,37 @@ export function PictureStage({
   };
   const beforeStyle = layerStyleOf(before);
   const afterStyle = layerStyleOf(after);
+
+  if (empty) {
+    return (
+      <section className="lv-mid" aria-label="Picture">
+        <div className="lv-stage">
+          <div className="lv-film lv-screen lv-empty-plate" style={{ "--lv-ar": "16 / 9" } as React.CSSProperties}>
+            <div className="lv-empty-stage">
+              <p>No film yet</p>
+              <div className="lv-empty-actions">
+                {onAddMedia && (
+                  <ImportMedia
+                    store={store}
+                    add={onAddMedia}
+                    variant="button"
+                    label="Choose a film"
+                    className="lv-key lv-key-main"
+                  />
+                )}
+                {onNewFilm && (
+                  <button type="button" className="lv-key" onClick={onNewFilm}>
+                    New film
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+        <div className="lv-play lv-play-empty" aria-hidden="true" />
+      </section>
+    );
+  }
 
   return (
     <section className="lv-mid" aria-label="Picture">

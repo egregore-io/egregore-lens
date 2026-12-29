@@ -3,6 +3,8 @@ import { afterEach, expect, it, vi } from "vitest";
 import { render, screen, fireEvent, cleanup, waitFor, within } from "@testing-library/react";
 import type { PluginInteropAPI } from "@lens/plugin";
 import { VideoEditor, type Workspace } from "./VideoEditor";
+import { createWorkspace } from "./useEditorWorkspace";
+import { sampleProject } from "./Project";
 import { importEdit } from "./Handoff";
 import { sample } from "./cut";
 import { writer } from "./library";
@@ -10,9 +12,20 @@ import type { VideoStorage } from "./storage";
 import { atFrame, initialCut, recut, replaceNote, acceptEdit } from "./composition";
 
 afterEach(cleanup);
-function memory() {
+function memory(seed = true) {
   let revision = 0;
-  let state: { projects: Workspace[] } | null = null;
+  let state: { version: 1; index: number; projects: Workspace[] } | null = seed
+    ? {
+        version: 1,
+        index: 0,
+        projects: [
+          {
+            ...createWorkspace({ ...sampleProject(), id: "film-1", name: "Test film" }, true),
+            revision: 2,
+          },
+        ],
+      }
+    : null;
   const store: VideoStorage = {
     load: async <T,>() => ({ revision, state: structuredClone(state) as T | null }),
     save: async (value, r) => {
@@ -34,7 +47,7 @@ it("persists a draft and anchored comment, and revisits the same project", async
   fireEvent.click(screen.getByRole("menuitem", { name: "Save note" }));
   fireEvent.change(screen.getByLabelText("Range comment"), { target: { value: "Second instruction" } });
   view.unmount();
-  expect(first()?.cut.notes[0].anchor).toEqual({ media: "sample", fps: 30, start: 930, end: 1140, revision: 1 });
+  expect(first()?.cut.notes[0].anchor).toEqual({ media: "sample", fps: 30, start: 930, end: 1140, revision: 2 });
   render(<VideoEditor store={store} />);
   await screen.findByDisplayValue("Second instruction");
   expect(screen.getByText("Changes · 4")).toBeTruthy();

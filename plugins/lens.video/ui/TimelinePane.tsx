@@ -16,6 +16,7 @@ import { indexOfSource, lengthOf, splitAt, trim, type Sequence } from "./sequenc
 import type { Stems, Track } from "./Stems";
 
 type Props = Span & {
+  empty?: boolean;
   sample?: boolean;
   sourceUrl?: string;
   stems?: Stems;
@@ -110,22 +111,9 @@ function StemWaveform({ track, name, peaks }: { track: Track; name: string; peak
   );
 }
 
-const SAMPLE_WAVEFORMS = (["Voice", "Music"] as const).map((name, idx) => {
-  const k = idx === 0 ? 3.5 : 1.7;
-  return (
-    <div key={name} className="lv-tl-lane lv-wave-lane" data-track={name}>
-      <svg viewBox="0 0 480 24" preserveAspectRatio="none" aria-hidden="true">
-        {Array.from({ length: 160 }, (_, i) => {
-          const h = 2 + Math.round(18 * Math.abs(Math.cos(i * k) * Math.sin(i / (k * 2.1))));
-          return <rect key={i} x={i * 3} y={(24 - h) / 2} width="1.8" height={h} />;
-        })}
-      </svg>
-    </div>
-  );
-});
-
 export function TimelinePane({
-  sample = true,
+  empty = false,
+  sample = false,
   sourceUrl,
   stems,
   stemPeaks,
@@ -168,6 +156,20 @@ export function TimelinePane({
     boxLeft: number;
     boxWidth: number;
   }>();
+
+  if (empty) {
+    return (
+      <section className="lv-low lv-low-empty" aria-label="Timeline">
+        <div className="lv-tl lv-tl-empty">
+          <div className="lv-tl-rule-only" aria-hidden="true">
+            {Array.from({ length: 9 }, (_, i) => (
+              <i key={i} className="lv-tick" style={{ left: `${(i / 8) * 100}%` }} />
+            ))}
+          </div>
+        </div>
+      </section>
+    );
+  }
 
   const nearest = (f: number) => {
     if (!snap) return f;
@@ -238,21 +240,12 @@ export function TimelinePane({
     );
   }
 
-  const renderAudioLane = (track: Track, fallbackIdx?: number) => {
+  const renderAudioLane = (track: Track) => {
     const lane = stems?.[track];
     if (lane) {
       return (
         <div key={track} className="lv-tl-lane lv-wave-lane" data-track={track} data-muted={lane.muted || undefined}>
           <StemWaveform track={track} name={lane.name} peaks={stemPeaks?.[track]} />
-        </div>
-      );
-    }
-    if (sample && fallbackIdx !== undefined) return SAMPLE_WAVEFORMS[fallbackIdx];
-    if (sample && track === "Effects") {
-      return (
-        <div key={track} className="lv-tl-lane" data-track={track}>
-          <span className="lv-bit" style={{ left: "16%", width: "12%" }}>Pop</span>
-          <span className="lv-bit" style={{ left: "72%", width: "14%" }}>Impact</span>
         </div>
       );
     }
@@ -356,11 +349,10 @@ export function TimelinePane({
         </label>
       </div>
 
-      <div className="lv-tl">
+      <div className="lv-tl" style={{ "--lv-rows": "20px 24px 46px 22px 28px 28px 26px" } as React.CSSProperties}>
         <div className="lv-labs">
           <span className="lv-corner" />
           <span>Changes</span>
-          <span>Overlay</span>
           <span>Picture</span>
           <span>Titles</span>
           <span>Voice</span>
@@ -443,13 +435,13 @@ export function TimelinePane({
                     type="button"
                     className="lv-ask"
                     data-s={note.status}
-                    aria-label={`Change by ${who} (${note.status})`}
+                    aria-label={who ? `Change by ${who} (${note.status})` : `Change (${note.status})`}
                     aria-current={note.id === selectedNoteId || undefined}
                     title={note.body}
                     style={{ left: pct(note.start), width: pct(Math.max(1, note.end - note.start)) }}
                     onClick={() => onOpenNote(note)}
                   >
-                    <AgentFace name={who} seed={note.delivery?.agentId || who} />
+                    {who && <AgentFace name={who} seed={note.delivery?.agentId || who} />}
                     {note.status === "Done" ? (
                       <span className="lv-ask-label">
                         <TickIcon size={13} />
@@ -460,15 +452,6 @@ export function TimelinePane({
                   </button>
                 );
               })}
-            </div>
-
-            <div className="lv-tl-lane" data-track="Overlay">
-              {sample && (
-                <>
-                  <span className="lv-bit" style={{ left: "8%", width: "26%" }}>Tree</span>
-                  <span className="lv-bit" style={{ left: "70%", width: "16%" }}>◆ Fork</span>
-                </>
-              )}
             </div>
 
             <div className="lv-tl-lane lv-lane-no lv-video-lane" data-track="Video">
@@ -501,13 +484,6 @@ export function TimelinePane({
             </div>
 
             <div className="lv-tl-lane" data-track="Captions">
-              {sample && !captions.length && (
-                <>
-                  <span className="lv-bit" style={{ left: "4%", width: "16%" }}>Context</span>
-                  <span className="lv-bit" style={{ left: "26%", width: "20%" }}>Memory</span>
-                  <span className="lv-bit" style={{ left: "70%", width: "18%" }}>Replay</span>
-                </>
-              )}
               {captions.map((c, i) => (
                 <span
                   key={i}
@@ -519,8 +495,8 @@ export function TimelinePane({
               ))}
             </div>
 
-            {renderAudioLane("Voice", 0)}
-            {renderAudioLane("Music", 1)}
+            {renderAudioLane("Voice")}
+            {renderAudioLane("Music")}
             {renderAudioLane("Effects")}
 
             {[...sequence.markers, ...beats].map((m, i) => (

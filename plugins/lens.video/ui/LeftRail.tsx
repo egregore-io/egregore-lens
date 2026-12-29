@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Check, Plus } from "lucide-react";
+import { Check } from "lucide-react";
 import sampleSource from "../assets/context.webm?inline";
 import { Artwork, scenes as sampleScenes } from "./Artwork";
 import type { Cut } from "./composition";
@@ -155,12 +155,13 @@ type Props = {
   onTab: (tab: LeftTab) => void;
   store?: VideoStorage;
   sourceUrl?: string;
-  project: Project;
-  cut: Cut;
+  project?: Project;
+  cut?: Cut;
   duration: number;
   frame: number;
   onAddMedia: (media: Media) => void;
-  onChangeProject: (project: Project) => void;
+  onNewFilm: () => void;
+  onChangeProject?: (project: Project) => void;
   onSelectRange: (start: number, end: number) => void;
   onStartResize: (startX: number, target: HTMLElement, pointerId: number) => void;
 };
@@ -175,21 +176,29 @@ export function LeftRail({
   duration,
   frame,
   onAddMedia,
+  onNewFilm,
   onChangeProject,
   onSelectRange,
   onStartResize,
 }: Props) {
-  const [refsScope, setRefsScope] = useState<"film" | "library">("film");
-  const { sequence } = cut;
+  const sequence = cut?.sequence;
+  const hasRealClips = Boolean(project && sequence && sequence.clips.length > 0);
+  const isLegacySampleFilm = Boolean(project && !project.media && hasRealClips);
 
-  const sceneRows = project.media
-    ? Array.from({ length: 5 }, (_, i) => ({
-        start: Math.floor((project.media!.frames * i) / 5),
-        end: i === 4 ? project.media!.frames : Math.floor((project.media!.frames * (i + 1)) / 5),
+  const sceneCount = project?.media ? Math.max(project.storyboard.length, 1) : 0;
+  const sceneRows: ReadonlyArray<{ start: number; end: number }> = project?.media
+    ? Array.from({ length: sceneCount }, (_, i) => ({
+        start: Math.floor((project.media!.frames * i) / sceneCount),
+        end: i === sceneCount - 1 ? project.media!.frames : Math.floor((project.media!.frames * (i + 1)) / sceneCount),
       }))
-    : sampleScenes;
+    : isLegacySampleFilm
+      ? sampleScenes
+      : [];
 
-  const revise = (delta: Partial<Project>) => onChangeProject({ ...project, ...delta, approved: false });
+  const revise = (delta: Partial<Project>) => {
+    if (!project || !onChangeProject) return;
+    onChangeProject({ ...project, ...delta, approved: false });
+  };
 
   return (
     <section className="lv-left" aria-label="Film materials">
@@ -210,16 +219,21 @@ export function LeftRail({
       <div className="lv-scroll">
         {tab === "clips" && (
           <div className="lv-clips-wrap">
-            {project.media ? (
-              <ImportedClipGrid
-                url={sourceUrl}
-                media={project.media}
-                duration={duration}
-                sequence={sequence}
-                frame={frame}
-                onSelectRange={onSelectRange}
-              />
-            ) : (
+            {project?.media && sequence ? (
+              <>
+                <ImportedClipGrid
+                  url={sourceUrl}
+                  media={project.media}
+                  duration={duration}
+                  sequence={sequence}
+                  frame={frame}
+                  onSelectRange={onSelectRange}
+                />
+                <div className="lv-clip-add lv-mt">
+                  <ImportMedia store={store} add={onAddMedia} variant="tile" label="Add a clip" />
+                </div>
+              </>
+            ) : isLegacySampleFilm && sequence ? (
               <div className="lv-clips-grid">
                 {sampleScenes.map(({ start, end }, i) => {
                   const mappedStart = indexOfSource(sequence, start);
@@ -250,162 +264,168 @@ export function LeftRail({
                   );
                 })}
                 <div className="lv-clip-add">
-                  <ImportMedia store={store} add={onAddMedia} variant="tile" />
+                  <ImportMedia store={store} add={onAddMedia} variant="tile" label="Add a clip" />
                 </div>
               </div>
-            )}
-            {project.media && (
-              <div className="lv-clip-add lv-mt">
-                <ImportMedia store={store} add={onAddMedia} variant="tile" />
+            ) : (
+              <div className="lv-clips-grid">
+                <div className="lv-clip-add">
+                  <ImportMedia store={store} add={onAddMedia} variant="tile" label="Add a clip" />
+                </div>
               </div>
             )}
           </div>
         )}
 
         {tab === "sound" && (
-          <div className="lv-sound-bin">
-            <p className="lv-hint">Audio tracks loaded into this film. Import Voice, Music, or Effects.</p>
-            <AudioBin
-              store={store}
-              stems={project.stems}
-              change={(stems) => onChangeProject({ ...project, stems })}
-            />
-          </div>
+          project && onChangeProject ? (
+            <div className="lv-sound-bin">
+              <p className="lv-hint">Audio tracks loaded into this film.</p>
+              <AudioBin
+                store={store}
+                stems={project.stems}
+                change={(stems) => onChangeProject({ ...project, stems })}
+              />
+            </div>
+          ) : (
+            <div className="lv-rail-empty">
+              <p>Sounds loaded into your film appear here.</p>
+              <ImportMedia
+                store={store}
+                add={onAddMedia}
+                variant="button"
+                label="Choose a film"
+                className="lv-key"
+              />
+            </div>
+          )
         )}
 
         {tab === "refs" && (
-          <div className="lv-refs-panel">
-            <div className="lv-seg lv-seg-two" role="group" aria-label="Lookbook scope">
-              <button type="button" aria-pressed={refsScope === "film"} onClick={() => setRefsScope("film")}>
-                For this film
-              </button>
-              <button type="button" aria-pressed={refsScope === "library"} onClick={() => setRefsScope("library")}>
-                Library
-              </button>
-            </div>
-            <p className="lv-hint">
-              {refsScope === "film"
-                ? "Visual direction and colour pegs for this film. Agents work towards it."
-                : "Reusable visual looks and reference tracks across all films."}
-            </p>
-            <div className="lv-direction-card">
-              <h4>Direction</h4>
-              <div className="lv-swatches" aria-hidden="true">
-                <i />
-                <i />
-                <i />
-                <i />
+          project && onChangeProject ? (
+            <div className="lv-refs-panel">
+              <p className="lv-hint">Visual direction for this film. Agents work towards it.</p>
+              <div className="lv-direction-card">
+                <h4>Direction</h4>
+                <textarea
+                  className="lv-write"
+                  rows={4}
+                  aria-label="Direction"
+                  maxLength={1000}
+                  placeholder="Describe light, colour, and pacing"
+                  value={project.direction}
+                  onChange={(e) => revise({ direction: e.target.value })}
+                />
               </div>
-              <textarea
-                className="lv-write"
-                rows={3}
-                aria-label="Direction"
-                maxLength={1000}
-                placeholder="Describe light, colour, and pacing"
-                value={project.direction}
-                onChange={(e) => revise({ direction: e.target.value })}
-              />
             </div>
-          </div>
+          ) : (
+            <div className="lv-rail-empty">
+              <p>Visual direction for your film lives here.</p>
+              <button type="button" className="lv-key" onClick={onNewFilm}>
+                New film
+              </button>
+            </div>
+          )
         )}
 
         {tab === "plan" && (
-          <div className="lv-plan-panel">
-            <h4>The story</h4>
-            <textarea
-              className="lv-write"
-              rows={3}
-              aria-label="Brief"
-              maxLength={2000}
-              placeholder="What this film explains"
-              value={project.brief}
-              onChange={(e) => revise({ brief: e.target.value })}
-            />
+          project && onChangeProject ? (
+            <div className="lv-plan-panel">
+              <h4>The story</h4>
+              <textarea
+                className="lv-write"
+                rows={3}
+                aria-label="Brief"
+                maxLength={2000}
+                placeholder="What this film explains"
+                value={project.brief}
+                onChange={(e) => revise({ brief: e.target.value })}
+              />
 
-            <h4>Scenes</h4>
-            {sceneRows.map(({ start, end }, i) => {
-              const mappedStart = indexOfSource(sequence, start);
-              const mappedEnd = indexOfSource(sequence, Math.max(start, end - 1)) + 1;
-              return (
-                <div className="lv-plan-scene" key={i}>
-                  <header>
-                    <b>
-                      {i + 1}. {SCENE_TITLES[i]}
-                    </b>
-                    <small>{stamp(end - start)}</small>
-                  </header>
-                  <textarea
-                    className="lv-write lv-plan-desc"
-                    rows={2}
-                    aria-label={SCENE_TITLES[i]}
-                    maxLength={500}
-                    placeholder="Scene description"
-                    value={project.storyboard[i] ?? ""}
-                    onChange={(e) =>
-                      revise({
-                        storyboard: sceneRows.map((_, j) =>
-                          j === i ? e.target.value : (project.storyboard[j] ?? ""),
-                        ),
-                      })
-                    }
-                  />
-                  <div className="lv-plan-thumbs">
-                    <button
-                      type="button"
-                      className="lv-plan-thumb"
-                      disabled={mappedStart < 0}
-                      onClick={() => {
-                        if (mappedStart >= 0) {
-                          onSelectRange(mappedStart, Math.max(mappedStart + 1, mappedEnd));
-                        }
-                      }}
-                    >
-                      <SceneCover index={i} />
-                      <small>Key frame</small>
-                    </button>
-                    <button
-                      type="button"
-                      className="lv-plan-nopeg"
-                      onClick={() => onTab("refs")}
-                    >
-                      <span>
-                        <Plus size={15} aria-hidden="true" />
-                      </span>
-                      <small>Direction peg</small>
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-
-            <div className="lv-plan-approve">
-              <span className="lv-status" data-approved={project.approved}>
-                {project.approved ? "Approved" : "Awaiting approval"}
-              </span>
-              {project.approved ? (
-                <button
-                  type="button"
-                  className="lv-key lv-pop-full"
-                  onClick={() => revise({})}
-                >
-                  <Check size={14} aria-hidden="true" /> Approved · Request changes
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className="lv-key lv-key-main lv-pop-full"
-                  disabled={
-                    !project.brief.trim() ||
-                    !project.direction.trim() ||
-                    sceneRows.some((_, i) => !(project.storyboard[i] ?? "").trim())
-                  }
-                  onClick={() => onChangeProject({ ...project, approved: true })}
-                >
-                  <Check size={14} aria-hidden="true" /> Approve both
-                </button>
+              {sceneRows.length > 0 && (
+                <>
+                  <h4>Scenes</h4>
+                  {sceneRows.map(({ start, end }, i) => {
+                    const mappedStart = sequence ? indexOfSource(sequence, start) : -1;
+                    const mappedEnd = sequence ? indexOfSource(sequence, Math.max(start, end - 1)) + 1 : -1;
+                    const sceneLabel = SCENE_TITLES[i] ?? `Scene ${i + 1}`;
+                    return (
+                      <div className="lv-plan-scene" key={i}>
+                        <header>
+                          <b>
+                            {i + 1}. {sceneLabel}
+                          </b>
+                          <small>{stamp(end - start)}</small>
+                        </header>
+                        <textarea
+                          className="lv-write lv-plan-desc"
+                          rows={2}
+                          aria-label={sceneLabel}
+                          maxLength={500}
+                          placeholder="Scene description"
+                          value={project.storyboard[i] ?? ""}
+                          onChange={(e) =>
+                            revise({
+                              storyboard: sceneRows.map((_, j) =>
+                                j === i ? e.target.value : (project.storyboard[j] ?? ""),
+                              ),
+                            })
+                          }
+                        />
+                        {mappedStart >= 0 && (
+                          <div className="lv-plan-thumbs">
+                            <button
+                              type="button"
+                              className="lv-plan-thumb"
+                              onClick={() => onSelectRange(mappedStart, Math.max(mappedStart + 1, mappedEnd))}
+                            >
+                              {isLegacySampleFilm ? <SceneCover index={i} /> : <span className="lv-scene-time">{stamp(mappedStart)}</span>}
+                              <small>Key frame</small>
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </>
               )}
+
+              <div className="lv-plan-approve">
+                <span className="lv-status" data-approved={project.approved}>
+                  {project.approved ? "Approved" : "Awaiting approval"}
+                </span>
+                {project.approved ? (
+                  <button
+                    type="button"
+                    className="lv-key lv-pop-full"
+                    onClick={() => revise({})}
+                  >
+                    <Check size={14} aria-hidden="true" /> Approved · Request changes
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="lv-key lv-key-main lv-pop-full"
+                    disabled={
+                      !project.brief.trim() ||
+                      !project.direction.trim() ||
+                      (sceneRows.length > 0 && sceneRows.some((_, i) => !(project.storyboard[i] ?? "").trim()))
+                    }
+                    onClick={() => onChangeProject({ ...project, approved: true })}
+                  >
+                    <Check size={14} aria-hidden="true" /> Approve both
+                  </button>
+                )}
+              </div>
             </div>
-          </div>
+          ) : (
+            <div className="lv-rail-empty">
+              <p>Plan the scenes of your film here.</p>
+              <button type="button" className="lv-key" onClick={onNewFilm}>
+                New film
+              </button>
+            </div>
+          )
         )}
       </div>
 

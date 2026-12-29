@@ -4,9 +4,13 @@ import { afterEach, describe, expect, it } from "vitest";
 import { VideoEditor } from "./VideoEditor";
 import { sampleProject } from "./Project";
 import { createWorkspace } from "./useEditorWorkspace";
+import { recover } from "./library";
 import { FRAMES, picture, sample, timecode } from "./cut";
 
 afterEach(cleanup);
+
+const sampleFixture = () => [createWorkspace(sampleProject(), true)];
+const renderFixture = () => render(<VideoEditor initialProjects={sampleFixture()} />);
 
 const clickButton = (name: string | RegExp) => fireEvent.click(screen.getByRole("button", { name }));
 const clickTab = (name: string | RegExp) => {
@@ -18,9 +22,120 @@ const value = (name: string) => Number(slider(name).getAttribute("aria-valuenow"
 const move = (name: string, key: string, shiftKey = false) =>
   fireEvent.keyDown(slider(name), { key, shiftKey });
 
+describe("Video editor empty state and legacy sample cleanup", () => {
+  it("starts empty with no dummy film, layers, numbers, names, or dead controls", () => {
+    const { container } = render(<VideoEditor />);
+    expect(screen.getByText("No film yet")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Choose a film" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "New film" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Add a clip" })).toBeTruthy();
+    expect(screen.getByText("Say what should change, an agent does it.")).toBeTruthy();
+    expect((screen.getByLabelText("Range comment") as HTMLTextAreaElement).disabled).toBe(true);
+    expect(container.querySelector(".lv-tl-rule-only")).toBeTruthy();
+    expect(container.querySelectorAll("[data-track]")).toHaveLength(0);
+    expect(container.querySelectorAll(".lv-clip-card")).toHaveLength(0);
+    expect(container.querySelector(".lv-ed")?.getAttribute("data-empty")).toBe("1");
+    expect(screen.queryByRole("button", { name: "Export" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+    expect(screen.queryByText("Video")).toBeNull();
+    expect(screen.queryByText(/Context trees/)).toBeNull();
+    expect(screen.queryByText(/Changes ·/)).toBeNull();
+
+    clickTab("Sound");
+    expect(screen.getByText(/Sounds loaded into your film/)).toBeTruthy();
+    clickTab("Lookbook");
+    expect(screen.getByText(/Visual direction for your film/)).toBeTruthy();
+    expect(screen.queryByRole("group", { name: "Lookbook scope" })).toBeNull();
+    clickTab("Storyboard");
+    expect(screen.getByText(/Plan the scenes of your film/)).toBeTruthy();
+    expect(screen.queryByText("Direction peg")).toBeNull();
+  });
+
+  it("drops untouched legacy sample projects on load while keeping any film that grew out of the sample", () => {
+    const untouched = createWorkspace(sampleProject(), true);
+    const untouchedSecondary = createWorkspace({ ...sampleProject(), id: "memory", name: "Agent memory" }, false);
+    const untouchedTertiary = createWorkspace({ ...sampleProject(), id: "playback", name: "Playback study" }, false);
+    const edited = {
+      ...createWorkspace(sampleProject(), true),
+      revision: 2,
+      project: { ...sampleProject(), id: "sample", direction: "Warm late afternoon light." },
+    };
+    const editedNoteContent = {
+      ...createWorkspace(sampleProject(), true),
+      cut: {
+        ...createWorkspace(sampleProject(), true).cut,
+        notes: createWorkspace(sampleProject(), true).cut.notes.map((n) =>
+          n.id === 3 ? { ...n, body: "Keep the fork slower." } : n,
+        ),
+      },
+    };
+
+    const allUntouched = recover({
+      version: 1,
+      projects: [untouched, untouchedSecondary, untouchedTertiary],
+      index: 0,
+    });
+    expect(allUntouched.projects).toHaveLength(0);
+    expect(allUntouched.index).toBe(-1);
+
+    const mixed = recover({ version: 1, projects: [untouchedSecondary, edited], index: 1 });
+    expect(mixed.projects).toHaveLength(1);
+    expect(mixed.projects[0]?.project.direction).toBe("Warm late afternoon light.");
+    expect(mixed.index).toBe(0);
+
+    const keptNoteEdit = recover({ version: 1, projects: [editedNoteContent], index: 0 });
+    expect(keptNoteEdit.projects).toHaveLength(1);
+    expect(keptNoteEdit.projects[0]?.cut.notes.find((n) => n.id === 3)?.body).toBe("Keep the fork slower.");
+  });
+
+  it("keeps a draft-only edit in a legacy workspace through recovery, save, and reload", async () => {
+    const untouchedSample = createWorkspace(sampleProject(), true);
+    const draftMemory = {
+      ...createWorkspace({ ...sampleProject(), id: "memory", name: "Agent memory" }, false),
+      body: "Tighten the opening pause before narration starts.",
+    };
+    const untouchedPlayback = createWorkspace({ ...sampleProject(), id: "playback", name: "Playback study" }, false);
+
+    let savedState: unknown = {
+      version: 1,
+      index: 1,
+      projects: [untouchedSample, draftMemory, untouchedPlayback],
+    };
+    let savedRevision = 1;
+    const store = {
+      load: async <T,>() => ({ revision: savedRevision, state: structuredClone(savedState) as T }),
+      save: async (value: unknown, rev: number) => {
+        savedState = structuredClone(value);
+        savedRevision = rev + 1;
+        return savedRevision;
+      },
+      putMedia: async () => "m1",
+      getMedia: async () => new Blob(),
+    };
+
+    const first = render(<VideoEditor store={store} />);
+    await screen.findByRole("button", { name: "Agent memory" });
+    const field = screen.getByLabelText("Range comment") as HTMLTextAreaElement;
+    expect(field.value).toBe("Tighten the opening pause before narration starts.");
+
+    // Trigger another draft edit and wait for debounced save, then unmount & reload from persisted state.
+    fireEvent.change(field, { target: { value: "Tighten the opening pause and add a subtle fade." } });
+    await new Promise((r) => setTimeout(r, 260));
+    first.unmount();
+
+    render(<VideoEditor store={store} />);
+    await screen.findByRole("button", { name: "Agent memory" });
+    expect((screen.getByLabelText("Range comment") as HTMLTextAreaElement).value).toBe(
+      "Tighten the opening pause and add a subtle fade.",
+    );
+    expect(savedRevision).toBeGreaterThan(1);
+  });
+});
+
 describe("Video editor layout and range review", () => {
   it("renders four left tabs, four right tabs, in-picture stage, and resets right scroll on switch", () => {
-    const { container } = render(<VideoEditor />);
+    const { container } = renderFixture();
     const leftTablist = screen.getByRole("tablist", { name: "Film materials tabs" });
     const rightTablist = screen.getByRole("tablist", { name: "Inspector tabs" });
     expect(within(leftTablist).getAllByRole("tab").map((t) => t.textContent)).toEqual([
@@ -45,7 +160,7 @@ describe("Video editor layout and range review", () => {
   });
 
   it("keeps the end exclusive and allows a single frame at either edge", () => {
-    render(<VideoEditor />);
+    renderFixture();
     move("Range start", "Home");
     move("Range end", "Home");
     expect(value("Range end")).toBe(1);
@@ -60,7 +175,7 @@ describe("Video editor layout and range review", () => {
   });
 
   it("compares in-picture on one clock with wipe split, audition in Mixer, and commits proposal cleanly", () => {
-    const { container } = render(<VideoEditor />);
+    const { container } = renderFixture();
     // Open the Ready change from Changes -> activates in-picture Compare wipe.
     fireEvent.click(screen.getByRole("button", { name: /Sync the fork to “branch”/ }));
     expect(container.querySelectorAll("video")).toHaveLength(1);
@@ -95,7 +210,7 @@ describe("Video editor layout and range review", () => {
   });
 
   it("returns Ask again to the range comment composer with draft preserved", async () => {
-    render(<VideoEditor />);
+    renderFixture();
     fireEvent.change(screen.getByLabelText("Range comment"), { target: { value: "Keep music" } });
     fireEvent.click(screen.getByRole("button", { name: /Sync the fork to “branch”/ }));
     expect(value("Playhead")).toBe(990);
@@ -118,21 +233,21 @@ describe("Video editor layout and range review", () => {
 });
 
 it("keeps the playhead at zero when the handle is clamped", () => {
-  render(<VideoEditor />);
+  renderFixture();
   move("Range start", "Home");
   move("Range start", "ArrowLeft");
   expect(value("Playhead")).toBe(0);
 });
 
 it("blocks acceptance of an old proposal after a split", () => {
-  render(<VideoEditor />);
+  renderFixture();
   clickButton("Split");
   fireEvent.click(screen.getByRole("button", { name: /Sync the fork to “branch”/ }));
   expect((screen.getByRole("button", { name: "Use it" }) as HTMLButtonElement).disabled).toBe(true);
 });
 
 it("applies direct Look and Text adjustments without creating comments and restricts them to the selection", () => {
-  render(<VideoEditor />);
+  renderFixture();
   clickTab("Text");
   fireEvent.change(screen.getByLabelText("Caption text"), { target: { value: "New caption" } });
   clickTab("Look");
@@ -151,30 +266,31 @@ it("applies direct Look and Text adjustments without creating comments and restr
 });
 
 it("preserves drafts per project across Projects view and film menu", () => {
-  render(<VideoEditor />);
+  renderFixture();
   fireEvent.change(screen.getByLabelText("Range comment"), { target: { value: "Please retime" } });
   fireEvent.click(screen.getByRole("button", { name: "Context trees" }));
   fireEvent.click(screen.getByRole("menuitem", { name: "All projects…" }));
-  clickButton("New project");
-  expect(screen.getByText("Changes · 0")).toBeTruthy();
+  clickButton("New film");
+  expect(screen.getByText("No film yet")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: /^Untitled/ }));
   fireEvent.click(screen.getByRole("menuitemradio", { name: "Context trees" }));
   expect(screen.getByDisplayValue("Please retime")).toBeTruthy();
 });
 
-it("shows clips, captions, and opens Look transition editing from timeline", () => {
-  const { container } = render(<VideoEditor />);
+it("shows real clips and opens Look transition editing from timeline without dummy placeholder chips", () => {
+  const { container } = renderFixture();
   expect(container.querySelectorAll(".lv-clip-card .lv-art")).toHaveLength(5);
   expect(container.querySelectorAll('[data-track="Video"] svg')).toHaveLength(5);
-  expect(container.querySelectorAll('[data-track="Captions"] span')).toHaveLength(3);
-  expect(screen.getByText("Impact")).toBeTruthy();
+  expect(container.querySelectorAll('[data-track="Captions"] span')).toHaveLength(0);
+  expect(screen.queryByText("Impact")).toBeNull();
   clickButton("Transition");
   expect(screen.getByRole("group", { name: "Transition" })).toBeTruthy();
 });
 
-it("edits storyboard inline in LeftRail, reopens approval on change, and reflects approval in Export popover", () => {
-  render(<VideoEditor />);
+it("edits storyboard inline in LeftRail without dead peg buttons, reopens approval on change, and reflects approval in Export popover", () => {
+  renderFixture();
   clickTab("Storyboard");
+  expect(screen.queryByText("Direction peg")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: /Approved · Request changes/ }));
   expect(screen.getByText("Awaiting approval")).toBeTruthy();
   clickButton("Approve both");
@@ -192,7 +308,7 @@ it("edits storyboard inline in LeftRail, reopens approval on change, and reflect
 });
 
 it("uses sample keyframes in Look and caption text in Text only in the source range", () => {
-  const { container } = render(<VideoEditor />);
+  const { container } = renderFixture();
   clickTab("Look");
   const keys = container.querySelectorAll(".lv-keyline button");
   expect(keys).toHaveLength(3);
@@ -205,7 +321,7 @@ it("uses sample keyframes in Look and caption text in Text only in the source ra
 });
 
 it("tucks speech model behind a disclosure inside Text Auto captions and folds rails via drawer buttons", () => {
-  const { container } = render(<VideoEditor />);
+  const { container } = renderFixture();
   clickTab("Text");
   clickButton("Write captions from the voice");
   const disclosure = container.querySelector("details.lv-model-disclosure") as HTMLDetailsElement;

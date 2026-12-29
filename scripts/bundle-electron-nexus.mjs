@@ -410,6 +410,28 @@ export function matchesLinuxSourceCommit(
   return expectedGw === expected && actual === expected;
 }
 
+export function parseSha256Sums(text) {
+  const expected = new Map();
+  const content = typeof text === "string" ? text.replace(/\r?\n$/, "") : "";
+  if (!content) return expected;
+  for (const line of content.split(/\r?\n/)) {
+    const match = /^([0-9a-f]{64})  (.+)$/.exec(line);
+    if (!match) {
+      throw new Error(`Malformed SHA256SUMS line: ${line}`);
+    }
+    const [, digest, rawName] = match;
+    const name = rawName.startsWith("./") ? rawName.slice(2) : rawName;
+    if (!name) {
+      throw new Error(`Malformed SHA256SUMS entry name: ${rawName}`);
+    }
+    if (expected.has(name)) {
+      throw new Error(`Duplicate SHA256SUMS entry: ${name}`);
+    }
+    expected.set(name, digest);
+  }
+  return expected;
+}
+
 export async function verifyLinuxRelease(stage, dest, sourceCommit, release) {
   const expectedGateway = release?.gatewaySourceCommit ?? release?.sourceCommit;
   if (!matchesLinuxSourceCommit(sourceCommit, release?.sourceCommit, expectedGateway)) {
@@ -419,11 +441,7 @@ export async function verifyLinuxRelease(stage, dest, sourceCommit, release) {
   if (crypto.createHash("sha256").update(sums).digest("hex") !== release.checksumsSha256) {
     throw new Error("Unrecognized Linux x64 SHA256SUMS");
   }
-  const expected = new Map();
-  for (const line of sums.toString().trimEnd().split("\n")) {
-    const [digest, name] = line.split("  ");
-    expected.set(name, digest);
-  }
+  const expected = parseSha256Sums(sums.toString("utf8"));
   for (const name of ["SOURCE-COMMIT", "NEXUS-VERSION"]) {
     if (await sha256File(path.join(stage, name)) !== expected.get(name)) {
       throw new Error("Release mismatch: " + name);

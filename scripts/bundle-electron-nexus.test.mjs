@@ -8,6 +8,7 @@ import {
   assertKnownBundledDigestsBundled,
   gatewayLibsqlPackageFor,
   matchesLinuxSourceCommit,
+  parseSha256Sums,
   stageOptionalTrayBinary,
 } from "./bundle-electron-nexus.mjs";
 
@@ -97,4 +98,20 @@ test("matchesLinuxSourceCommit accepts exact SHA and matching gateway-annotated 
   assert.equal(matchesLinuxSourceCommit(`${sha} (gateway: ${gw})`, sha, "bad"), false);
   assert.equal(matchesLinuxSourceCommit(other, sha), false);
   assert.equal(matchesLinuxSourceCommit("", sha), false);
+});
+
+test("parseSha256Sums strips one leading ./ and rejects duplicate or malformed entries", () => {
+  const d1 = "a".repeat(64);
+  const d2 = "b".repeat(64);
+  const d3 = "c".repeat(64);
+  const parsed = parseSha256Sums(`${d1}  ./SOURCE-COMMIT\n${d2}  NEXUS-VERSION\n${d3}  ././nested\n`);
+  assert.equal(parsed.get("SOURCE-COMMIT"), d1);
+  assert.equal(parsed.get("NEXUS-VERSION"), d2);
+  assert.equal(parsed.get("./nested"), d3);
+  assert.equal(parsed.size, 3);
+
+  assert.throws(() => parseSha256Sums(`${d1}  ./SOURCE-COMMIT\n${d2}  SOURCE-COMMIT\n`), /Duplicate SHA256SUMS entry: SOURCE-COMMIT/);
+  assert.throws(() => parseSha256Sums(`${d1}  ./SOURCE-COMMIT\n${d1}  ./SOURCE-COMMIT\n`), /Duplicate SHA256SUMS entry: SOURCE-COMMIT/);
+  assert.throws(() => parseSha256Sums(`${d1}  ./\n`), /Malformed SHA256SUMS entry name/);
+  assert.throws(() => parseSha256Sums(`bad  ./SOURCE-COMMIT\n`), /Malformed SHA256SUMS line/);
 });

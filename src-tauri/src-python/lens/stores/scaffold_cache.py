@@ -521,19 +521,15 @@ def _connect_ui_cache_db() -> sqlite3.Connection:
 
                     comment_status = availability.status(availability.store_key(conn))
                     if comment_status is not None and comment_status.schema_version == expected_sv:
-                        meta_rows = conn.execute(
-                            "SELECT key, value FROM board_meta "
-                            "WHERE key IN ('board_v2_migrated', 'board_v2_ts_repaired', 'board_v2_doc_links_synced', 'board_v2_jira_v3_multi', 'board_v2_jira_v4_check_ts', 'board_v2_perf_indexes_v1', 'board_v2_perf_indexes_v2')"
-                        ).fetchall()
-                        meta = {str(r[0]): str(r[1]) for r in meta_rows}
+                        from lens.stores.board_schema import (
+                            _BOARD_REQUIRED_META_KEYS,
+                            _BOARD_REQUIRED_META_SQL,
+                        )
+
+                        cnt_row = conn.execute(_BOARD_REQUIRED_META_SQL).fetchone()
                         board_ready = (
-                            meta.get("board_v2_migrated") == "1"
-                            and meta.get("board_v2_ts_repaired") == "1"
-                            and meta.get("board_v2_doc_links_synced") == "1"
-                            and meta.get("board_v2_jira_v3_multi") == "1"
-                            and meta.get("board_v2_jira_v4_check_ts") == "1"
-                            and meta.get("board_v2_perf_indexes_v1") == "1"
-                            and meta.get("board_v2_perf_indexes_v2") == "1"
+                            cnt_row is not None
+                            and int(cnt_row[0]) == len(_BOARD_REQUIRED_META_KEYS)
                         )
                         catch_up_ready = (
                             not comment_status.available

@@ -1243,7 +1243,7 @@ function OfflineConversation({ ui, params, snapshot, draft, traceChat }: {
       const agentId = dmAgentId ?? (named.length === 1 ? named[0]?.agentId : undefined);
       cacheScope = { mode: "dm", target, ...(agentId ? { agentId } : {}) };
     }
-    if (rows.length === 0 && cacheScope && typeof ui.peekLocalChatCache === "function") {
+    if (phoneCacheActive() && rows.length === 0 && cacheScope && typeof ui.peekLocalChatCache === "function") {
       const cached =
         ui.peekLocalChatCache(cacheScope, gateway) ??
         (mode === "dm" && cacheScope.agentId && !dmAgentId
@@ -1260,7 +1260,7 @@ function OfflineConversation({ ui, params, snapshot, draft, traceChat }: {
   }
   const cacheScopeKey = cacheScope ? JSON.stringify([gateway ?? "", cacheScope]) : "";
   useEffect(() => {
-    if (!sameGateway || !gateway || !cacheScope || rows.length > 0) return;
+    if (!phoneCacheActive() || !sameGateway || !gateway || !cacheScope || rows.length > 0) return;
     if (typeof ui.readLocalChatCache !== "function") return;
     void ui.readLocalChatCache(cacheScope, gateway);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -4021,7 +4021,8 @@ function makeLiveConversation(ui: NexusUi) {
       !loadError &&
       !waitingForRoster;
     const needsLocalCachePreview = Boolean(
-      localCacheScope &&
+      phoneCacheActive() &&
+        localCacheScope &&
         localCacheGateway &&
         !linkedSourceBlocked &&
         !awaitingGenerationProof &&
@@ -7247,13 +7248,13 @@ function KeptSessionPreview({ ui, target, authority, operator, traceChat, restor
     [authority.agentId, authority.node, authority.sessionId, target],
   );
   const cachedEntry = useMemo(() => {
-    if ((projectedRows.length > 0 && !until) || !cacheScope || !cacheGateway) return null;
+    if (!phoneCacheActive() || (projectedRows.length > 0 && !until) || !cacheScope || !cacheGateway) return null;
     if (typeof ui.peekLocalChatCache !== "function") return null;
     return ui.peekLocalChatCache(cacheScope, cacheGateway);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cacheGateway, cacheScope, localCacheVersion, projectedRows.length, ui, until]);
   useEffect(() => {
-    if ((projectedRows.length > 0 && !until) || cachedEntry || !cacheScope || !cacheGateway) return;
+    if (!phoneCacheActive() || (projectedRows.length > 0 && !until) || cachedEntry || !cacheScope || !cacheGateway) return;
     if (typeof ui.readLocalChatCache !== "function") return;
     let current = true;
     void ui.readLocalChatCache(cacheScope, cacheGateway)?.then(entry => {

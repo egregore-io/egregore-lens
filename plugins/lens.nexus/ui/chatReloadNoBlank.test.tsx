@@ -402,7 +402,7 @@ describe("stale-while-revalidate reloads and remounts never blank the transcript
     });
 
     // Unmount and flush microtask so oversized eviction runs on sessionStream
-    // while still caching the tail in localChatCache for offline recovery.
+    // without writing stale rows to desktop localChatCache.
     first.unmount();
     await act(async () => {
       await Promise.resolve();
@@ -410,14 +410,12 @@ describe("stale-while-revalidate reloads and remounts never blank the transcript
     });
     const laneKey = ui.sessionLaneKey("checker", baseAuthority);
     expect(ui.sessionStream.getSnapshot(laneKey).rows.size).toBe(0);
-    await waitFor(() => {
-      expect(
-        ui.peekLocalChatCache(
-          { mode: "session", target: "checker", agentId: baseAuthority.agentId, sessionId: baseAuthority.sessionId },
-          GW_A,
-        )?.messages.length ?? 0,
-      ).toBeGreaterThan(0);
-    });
+    expect(
+      ui.peekLocalChatCache(
+        { mode: "session", target: "checker", agentId: baseAuthority.agentId, sessionId: baseAuthority.sessionId },
+        GW_A,
+      ),
+    ).toBeNull();
 
     // Online remount while live session_transcript is held in flight:
     // show Obsidian Void skeleton (no empty state, no stale cached-then-replaced flip),

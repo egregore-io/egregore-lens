@@ -6773,14 +6773,16 @@ export class NexusUi {
             if (key && key === this.phoneChannelKey(name, gateway)) {
               void phoneWrite(key, rows);
             }
-            const cacheViewer = this.localCacheViewer(gateway);
-            if (cacheViewer) {
-              this.localChatCache.write(
-                cacheViewer,
-                { mode: "thread", target: name },
-                this.channelRows(rows),
-                { mode: "replace" },
-              );
+            if (phoneCacheActive()) {
+              const cacheViewer = this.localCacheViewer(gateway);
+              if (cacheViewer) {
+                this.localChatCache.write(
+                  cacheViewer,
+                  { mode: "thread", target: name },
+                  this.channelRows(rows),
+                  { mode: "replace" },
+                );
+              }
             }
           },
         };
@@ -6877,7 +6879,7 @@ export class NexusUi {
       if (mode === "dm" && dmAgentId === (this.memberForAgent(target)?.agentId ?? null)) {
         const cacheGateway = gatewayUrl ?? this.store.getSnapshot().status?.gatewayUrl ?? null;
         this.rememberDmRows(target, viewAs, cacheGateway, dmAgentId, mapped);
-        if (!viewAs && cacheGateway) {
+        if (phoneCacheActive() && !viewAs && cacheGateway) {
           const cacheViewer = this.localCacheViewer(cacheGateway);
           if (cacheViewer) {
             this.localChatCache.write(
@@ -7383,11 +7385,12 @@ export class NexusUi {
     return this.sessionStream.getSnapshot(key).rows.size > 0 && !this.cachedOnlyLanes.has(key);
   }
 
-  /** Synchronous peek at Lens's in-memory local chat cache (last K messages). */
+  /** Synchronous peek at Lens's in-memory local chat cache (phone only; desktop reads PACT directly). */
   peekLocalChatCache(
     scope: LocalChatCacheScope,
     gatewayUrl?: string | null,
   ): LocalChatCacheEntry | null {
+    if (!phoneCacheActive()) return null;
     const viewer = this.localCacheViewer(gatewayUrl);
     if (viewer) return this.localChatCache.peek(viewer, scope);
     if (this.store.getSnapshot().status === null && gatewayUrl) {
@@ -7396,22 +7399,24 @@ export class NexusUi {
     return null;
   }
 
-  /** Read Lens's derived local chat cache (in-memory, desktop SQLite, or phone IndexedDB). Never contacts Gateway. */
+  /** Read Lens's derived local chat cache (phone IndexedDB only; desktop reads PACT directly). */
   readLocalChatCache(
     scope: LocalChatCacheScope,
     gatewayUrl?: string | null,
   ): Promise<LocalChatCacheEntry | null> {
+    if (!phoneCacheActive()) return Promise.resolve(null);
     const viewer = this.localCacheViewer(gatewayUrl);
     return this.localChatCache.read(viewer, scope, {
       coldGatewayUrl: gatewayUrl ?? this.store.getSnapshot().status?.gatewayUrl ?? null,
     });
   }
 
-  /** Persist the last K live messages of a session into the derived local chat cache. */
+  /** Persist the last K live messages of a session into the phone local chat cache. */
   private cacheSessionConversation(
     target: string,
     authority?: NexusSessionLaneAuthority,
   ): void {
+    if (!phoneCacheActive()) return;
     const key = this.sessionLaneKey(target, authority);
     if (this.cachedOnlyLanes.has(key)) return;
     const exact = normalizeSessionLaneAuthority(authority);
@@ -8060,9 +8065,10 @@ export class NexusUi {
           observeResult.status === "fulfilled"
             ? observeResult.value.events
             : [];
-        // Non-authoritative fallback: only if Gateway PACT failed AND
-        // the pane has no rows yet, paint the local cache until PACT recovers.
+        // Phone-only non-authoritative fallback: desktop never fills chat with stale
+        // cached rows when PACT cannot be read (it surfaces the error plainly instead).
         if (
+          phoneCacheActive() &&
           pactResult.status === "rejected" &&
           gatewayHistory &&
           !isRemoteLane &&

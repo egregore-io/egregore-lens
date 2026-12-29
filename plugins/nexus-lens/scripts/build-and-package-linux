@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Run tests, clippy, release build, and package the Linux x64 archive into dist/.
+set -euo pipefail
+cargo test --locked
+cargo clippy --all-targets --locked
+cargo build --release --locked
+bin="${CARGO_TARGET_DIR:-target}/release/nexus-lens"
+ldd --version | head -n 1 || true
+strings "$bin" | grep -E '^GLIBC_[0-9]+\.[0-9]+' | sort -Vu | tail -n 5 || true
+command -v nexus && nexus --version || echo "nexus-not-on-path"
+./scripts/package-linux dist "$bin"
+cp scripts/INSTALL.md scripts/remove-lens dist/

@@ -1,0 +1,34 @@
+[workspace]
+
+[package]
+name = "nexus-lens"
+version = "0.2.2"
+edition = "2024"
+rust-version = "1.93"
+description = "Local storage bridge for Lens on Nexus."
+license = "MIT"
+publish = false
+
+[lib]
+name = "nexus_lens"
+path = "src/lib.rs"
+
+[[bin]]
+name = "nexus-lens"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+base64 = "0.22"
+rusqlite = { version = "0.37", features = ["bundled", "hooks"] }
+
+[lints.clippy]
+all = "deny"
+
+[profile.release]
+strip = true
+
+[dev-dependencies]
+tempfile = "3"

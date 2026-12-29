@@ -305,10 +305,10 @@ export function bridgeHistoryTurnsToRows(
     row.systemLine === true && !row.tool && row.body === sayStopped(false);
 
   const rows: NexusConversationRow[] = [];
-  const toolRowsByCallId = new Map<string, NexusConversationRow>();
   for (const turn of orderedTurns) {
     const messages = [...turn.messages].sort((a, b) => a.ordinal - b.ordinal);
     const stepPartCounts = new Map<string, number>();
+    const toolRowsByCallId = new Map<string, NexusConversationRow>();
     let maxTurnStep: number | null = turn.lastStep;
     const normalizedTurnStatus = turn.status.trim().toLowerCase();
     const isStoppedTurn =
@@ -415,6 +415,7 @@ export function bridgeHistoryTurnsToRows(
 
         const key = bridgeStableRowKey({
           helperId: block.helperId,
+          turnId: turn.turnId,
           stepId: block.stepId,
           partIndex,
           callId,

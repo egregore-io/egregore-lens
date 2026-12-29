@@ -320,6 +320,7 @@ export function mergeToolStatus(current: string, incoming: string): string {
  */
 export function bridgeStableRowKey(input: {
   helperId?: string | null;
+  turnId?: string | null;
   stepId?: string | null;
   partIndex?: number | null;
   callId?: string | null;
@@ -329,24 +330,33 @@ export function bridgeStableRowKey(input: {
   channel?: string | null;
 }): string {
   const helper = (input.helperId ?? "").trim() || "main";
+  const turnId = (input.turnId ?? "").trim();
   const callId = (input.callId ?? "").trim();
-  if (callId) return `bridge:tool:${helper}:${callId}`;
+  if (callId) {
+    return turnId
+      ? `bridge:tool:${helper}:${turnId}:${callId}`
+      : `bridge:tool:${helper}:${callId}`;
+  }
   const partSuffix =
     typeof input.partIndex === "number" && Number.isFinite(input.partIndex) && input.partIndex > 0
       ? `:${Math.floor(input.partIndex)}`
       : "";
   const stepId = (input.stepId ?? "").trim();
   if (stepId) {
+    const turnSegment = turnId ? `${turnId}:` : "";
     return input.channel
-      ? `bridge:step:${helper}:${stepId}:${input.channel}${partSuffix}`
-      : `bridge:step:${helper}:${stepId}${partSuffix}`;
+      ? `bridge:step:${helper}:${turnSegment}${stepId}:${input.channel}${partSuffix}`
+      : `bridge:step:${helper}:${turnSegment}${stepId}${partSuffix}`;
   }
   const messageId = (input.messageId ?? "").trim();
   if (messageId) return `bridge:msg:${messageId}`;
   const blockId = (input.blockId ?? "").trim();
   if (blockId) return `bridge:block:${blockId}`;
   const step = typeof input.step === "number" && Number.isFinite(input.step) ? input.step : 0;
-  return input.channel ? `bridge:${step}:${input.channel}${partSuffix}` : `bridge:${step}${partSuffix}`;
+  const turnSegment = turnId ? `${turnId}:` : "";
+  return input.channel
+    ? `bridge:${turnSegment}${step}:${input.channel}${partSuffix}`
+    : `bridge:${turnSegment}${step}${partSuffix}`;
 }
 
 export function normalizeBridgeFrame(raw: BridgeFrame): NormalizedBridgePiece | null {
@@ -1328,9 +1338,12 @@ export class BridgeChatReader {
       rawRows.push({
         key:
           item.pieceKind === "turn_stopped"
-            ? `bridge:live-turn-stopped:${item.step}`
+            ? item.explicitTurnId
+              ? `bridge:live-turn-stopped:${item.explicitTurnId}:${item.step}`
+              : `bridge:live-turn-stopped:${item.step}`
             : bridgeStableRowKey({
                 helperId: item.helperId,
+                turnId: item.explicitTurnId,
                 stepId: item.stepId,
                 partIndex: item.partIndex,
                 callId: item.tool?.id ?? null,
@@ -1351,7 +1364,7 @@ export class BridgeChatReader {
         sessionId: this.sessionId,
         bridgeAgentId: this.agentId,
         bridgeHelperId: item.helperId,
-        bridgeTurnId: item.explicitTurnId ?? item.turnId,
+        bridgeTurnId: item.explicitTurnId,
         bridgePieceSeq: item.pieceSeq,
         ...(pieceParts && pieceParts.length > 0 ? { bridgePieceParts: pieceParts } : {}),
         ...(expectedPieces !== null ? { bridgeExpectedPieces: expectedPieces } : {}),
@@ -1386,7 +1399,7 @@ type SeamJoinRow = NexusConversationRow & {
   systemLine?: boolean;
 };
 
-function bridgeStepIdentityKey(row: SeamJoinRow): string | null {
+function bridgeStepBaseIdentityKey(row: SeamJoinRow): string | null {
   const stepId = (row.bridgeStepId ?? "").trim();
   if (!stepId) return null;
   const agentId = (row.bridgeAgentId ?? "").trim();
@@ -1397,13 +1410,27 @@ function bridgeStepIdentityKey(row: SeamJoinRow): string | null {
   return `${agentId}\0${sessionId}\0${helperId}\0${stepId}\0${channel}\0${partIndex}`;
 }
 
-function bridgeToolCallIdentityKey(row: SeamJoinRow): string | null {
+function bridgeStepIdentityKey(row: SeamJoinRow): string | null {
+  const base = bridgeStepBaseIdentityKey(row);
+  if (!base) return null;
+  const turnId = (row.bridgeTurnId ?? "").trim();
+  return turnId ? `${turnId}\0${base}` : base;
+}
+
+function bridgeToolCallBaseIdentityKey(row: SeamJoinRow): string | null {
   const callId = (row.tool?.id ?? "").trim();
   if (!callId) return null;
   const agentId = (row.bridgeAgentId ?? "").trim();
   const sessionId = (row.sessionId ?? "").trim();
   const helperId = (row.bridgeHelperId ?? "").trim();
   return `${agentId}\0${sessionId}\0${helperId}\0${callId}`;
+}
+
+function bridgeToolCallIdentityKey(row: SeamJoinRow): string | null {
+  const base = bridgeToolCallBaseIdentityKey(row);
+  if (!base) return null;
+  const turnId = (row.bridgeTurnId ?? "").trim();
+  return turnId ? `${turnId}\0${base}` : base;
 }
 
 function isEmptyToolArgsStr(args: string): boolean {
@@ -1768,27 +1795,55 @@ export function joinHistoryWithBridgeRows<T extends SeamJoinRow>(
     }
   }
 
+  const pushEntry = <V>(map: Map<string, V[]>, key: string, value: V) => {
+    let list = map.get(key);
+    if (!list) {
+      list = [];
+      map.set(key, list);
+    }
+    list.push(value);
+  };
+  const addOwner = (map: Map<string, Set<string>>, key: string, tid: string) => {
+    let set = map.get(key);
+    if (!set) {
+      set = new Set<string>();
+      map.set(key, set);
+    }
+    set.add(tid);
+  };
+
+  // Track distinct turn identities per base key on the saved side so legacy
+  // untagged fallback only fires when unambiguous across both sides.
+  const savedStepBaseOwners = new Map<string, Set<string>>();
+  const savedCallBaseOwners = new Map<string, Set<string>>();
+  for (const row of savedRows) {
+    const tid = (row.bridgeTurnId ?? "").trim();
+    const stepBase = bridgeStepBaseIdentityKey(row);
+    if (stepBase) addOwner(savedStepBaseOwners, stepBase, tid);
+    const callBase = bridgeToolCallBaseIdentityKey(row);
+    if (callBase) addOwner(savedCallBaseOwners, callBase, tid);
+  }
+
   const liveByTurnId = new Map<string, Array<{ idx: number; row: T }>>();
-  const liveByStepId = new Map<string, { idx: number; row: T }>();
-  const liveByCallId = new Map<string, { idx: number; row: T }>();
+  const liveByStepId = new Map<string, Array<{ idx: number; row: T }>>();
+  const liveByStepBaseId = new Map<string, Array<{ idx: number; row: T }>>();
+  const liveByCallId = new Map<string, Array<{ idx: number; row: T }>>();
+  const liveByCallBaseId = new Map<string, Array<{ idx: number; row: T }>>();
   const liveByMessageId = new Map<string, { idx: number; row: T }>();
   const liveStoppedByStep = new Map<number, number>();
 
   for (let i = 0; i < liveRows.length; i += 1) {
     const row = liveRows[i]!;
     const tid = (row.bridgeTurnId ?? "").trim();
-    if (tid) {
-      let list = liveByTurnId.get(tid);
-      if (!list) {
-        list = [];
-        liveByTurnId.set(tid, list);
-      }
-      list.push({ idx: i, row });
-    }
+    if (tid) pushEntry(liveByTurnId, tid, { idx: i, row });
+    const stepBase = bridgeStepBaseIdentityKey(row);
     const stepKey = bridgeStepIdentityKey(row);
-    if (stepKey) liveByStepId.set(stepKey, { idx: i, row });
+    if (stepBase) pushEntry(liveByStepBaseId, stepBase, { idx: i, row });
+    if (stepKey) pushEntry(liveByStepId, stepKey, { idx: i, row });
+    const callBase = bridgeToolCallBaseIdentityKey(row);
     const callKey = bridgeToolCallIdentityKey(row);
-    if (callKey) liveByCallId.set(callKey, { idx: i, row });
+    if (callBase) pushEntry(liveByCallBaseId, callBase, { idx: i, row });
+    if (callKey) pushEntry(liveByCallId, callKey, { idx: i, row });
     if (row.messageId) liveByMessageId.set(`m:${row.messageId}`, { idx: i, row });
     if (row.clientMessageId) liveByMessageId.set(`c:${row.clientMessageId}`, { idx: i, row });
     if (row.systemLine === true && row.turnFailed === true && row.order?.kind === "step") {
@@ -1797,6 +1852,37 @@ export function joinHistoryWithBridgeRows<T extends SeamJoinRow>(
   }
 
   const consumedLive = new Set<number>();
+  // Never cross-join two rows that carry conflicting explicit bridgeTurnIds.
+  const turnsConflict = (a: SeamJoinRow, b: SeamJoinRow): boolean => {
+    const ta = (a.bridgeTurnId ?? "").trim();
+    const tb = (b.bridgeTurnId ?? "").trim();
+    return Boolean(ta && tb && ta !== tb);
+  };
+  const findLiveMatch = (
+    saved: T,
+    byTurnKey: Map<string, Array<{ idx: number; row: T }>>,
+    byBaseKey: Map<string, Array<{ idx: number; row: T }>>,
+    savedBaseOwners: Map<string, Set<string>>,
+    turnKey: string | null,
+    baseKey: string | null,
+  ): { idx: number; row: T } | undefined => {
+    if (!turnKey || !baseKey) return undefined;
+    const exact = byTurnKey.get(turnKey)?.find(
+      (cand) => !consumedLive.has(cand.idx) && !turnsConflict(saved, cand.row),
+    );
+    if (exact) return exact;
+    // Allow legacy fallback ONLY when turnId is absent on exactly one side and
+    // neither side has multiple turn identities sharing this base key.
+    const savedTid = (saved.bridgeTurnId ?? "").trim();
+    const savedOwners = savedBaseOwners.get(baseKey);
+    if (!savedOwners || savedOwners.size !== 1) return undefined;
+    const candidates = (byBaseKey.get(baseKey) ?? []).filter((cand) => {
+      if (consumedLive.has(cand.idx)) return false;
+      const liveTid = (cand.row.bridgeTurnId ?? "").trim();
+      return Boolean(savedTid) !== Boolean(liveTid);
+    });
+    return candidates.length === 1 ? candidates[0] : undefined;
+  };
   const emittedIncompleteTurns = new Set<string>();
   const merged: T[] = [];
   const pendingAfterLive: T[] = [];
@@ -1851,17 +1937,20 @@ export function joinHistoryWithBridgeRows<T extends SeamJoinRow>(
       }
     }
 
-    // 1. Identity join by (agentId, sessionId, helperId, stepId, channel, partIndex).
-    // Never cross-join two rows that carry conflicting explicit bridgeTurnIds!
-    const turnsConflict = (a: SeamJoinRow, b: SeamJoinRow): boolean => {
-      const ta = (a.bridgeTurnId ?? "").trim();
-      const tb = (b.bridgeTurnId ?? "").trim();
-      return Boolean(ta && tb && ta !== tb);
-    };
+    // 1. Identity join by (turnId, agentId, sessionId, helperId, stepId, channel, partIndex),
+    // with unambiguous legacy fallback when turnId is absent on one side.
+    const stepBase = bridgeStepBaseIdentityKey(saved);
     const stepKey = bridgeStepIdentityKey(saved);
-    if (stepKey) {
-      const liveMatch = liveByStepId.get(stepKey);
-      if (liveMatch && !consumedLive.has(liveMatch.idx) && !turnsConflict(saved, liveMatch.row)) {
+    if (stepKey && stepBase) {
+      const liveMatch = findLiveMatch(
+        saved,
+        liveByStepId,
+        liveByStepBaseId,
+        savedStepBaseOwners,
+        stepKey,
+        stepBase,
+      );
+      if (liveMatch) {
         consumedLive.add(liveMatch.idx);
         if (saved.bridgeFinished === true) {
           merged.push(saved.tool && liveMatch.row.tool ? mergeToolRow(saved, liveMatch.row, true) : saved);
@@ -1872,11 +1961,20 @@ export function joinHistoryWithBridgeRows<T extends SeamJoinRow>(
       }
     }
 
-    // 2. Tool result updates the row with the same callId (never crossing conflicting turnIds).
+    // 2. Tool result updates the row with the same (turnId, callId),
+    // with unambiguous legacy fallback when turnId is absent on one side.
+    const callBase = bridgeToolCallBaseIdentityKey(saved);
     const callKey = bridgeToolCallIdentityKey(saved);
-    if (callKey) {
-      const liveTool = liveByCallId.get(callKey);
-      if (liveTool && !consumedLive.has(liveTool.idx) && !turnsConflict(saved, liveTool.row)) {
+    if (callKey && callBase) {
+      const liveTool = findLiveMatch(
+        saved,
+        liveByCallId,
+        liveByCallBaseId,
+        savedCallBaseOwners,
+        callKey,
+        callBase,
+      );
+      if (liveTool) {
         consumedLive.add(liveTool.idx);
         merged.push(mergeToolRow(saved, liveTool.row, saved.bridgeFinished === true));
         continue;

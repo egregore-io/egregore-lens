@@ -1429,18 +1429,20 @@ describe("headless bridge chat reader", () => {
 
     const toolRows = reader.rows().filter((r) => Boolean(r.tool));
     expect(toolRows).toHaveLength(4);
+    expect(new Set(toolRows.map((r) => r.key)).size).toBe(4);
     expect(
       toolRows.map((r) => ({
+        key: r.key,
         turnId: r.bridgeTurnId,
         id: r.tool?.id,
         name: r.tool?.name,
         result: r.tool?.result,
       })),
     ).toEqual([
-      { turnId: "t_1", id: "shared_call", name: "read_file", result: "" },
-      { turnId: "t_2", id: "shared_call", name: "edit_file", result: "edited b" },
-      { turnId: "t_3", id: "step-5", name: "grep", result: "" },
-      { turnId: "t_4", id: "step-5", name: "glob", result: "" },
+      { key: "bridge:tool:main:t_1:shared_call", turnId: "t_1", id: "shared_call", name: "read_file", result: "" },
+      { key: "bridge:tool:main:t_2:shared_call", turnId: "t_2", id: "shared_call", name: "edit_file", result: "edited b" },
+      { key: "bridge:tool:main:t_3:step-5", turnId: "t_3", id: "step-5", name: "grep", result: "" },
+      { key: "bridge:tool:main:t_4:step-5", turnId: "t_4", id: "step-5", name: "glob", result: "" },
     ]);
   });
 
@@ -1511,7 +1513,7 @@ describe("headless bridge chat reader", () => {
     });
 
     const taggedSavedRow: NexusConversationRow = {
-      key: "bridge:tool:main:step-1",
+      key: "bridge:tool:main:t_saved:step-1",
       rowSource: "pact",
       order: { kind: "step", step: 1, liveSeq: 2 },
       channel: null,

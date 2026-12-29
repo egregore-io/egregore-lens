@@ -425,8 +425,20 @@ export class LiveStreamClient {
     }
 
     if (msg.type === "read-error") {
+      const laneKey = String(msg.laneKey ?? "");
+      if (
+        (typeof msg.clientEpoch === "number" && msg.clientEpoch < this.clientEpoch) ||
+        (typeof msg.authorityEpoch === "number" && msg.authorityEpoch < this.minAuthorityEpoch)
+      ) {
+        return;
+      }
+      if (!this.visibleLaneSet.has(laneKey)) return;
+      const expectedLaneEpoch = this.laneEpochs.get(laneKey) ?? 0;
+      if (typeof msg.laneEpoch === "number" && msg.laneEpoch < expectedLaneEpoch) {
+        return;
+      }
       const payload: LiveStreamReadError = {
-        laneKey: String(msg.laneKey ?? ""),
+        laneKey,
         cmd: String(msg.cmd ?? ""),
         error: String(msg.error ?? "read_failed"),
       };

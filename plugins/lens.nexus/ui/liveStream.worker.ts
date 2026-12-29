@@ -47,12 +47,90 @@ function postToUi(message: unknown): void {
   }
 }
 
+const MAX_PRE_PORT_READS = 16;
+
+type ReadCommand =
+  | "nexus.observe_tail"
+  | "nexus.session_transcript"
+  | "nexus.chat_cache_read"
+  | "chat_cache_read";
+
+type PendingPrePortRead = {
+  laneKey: string;
+  agentId: string;
+  cmd: ReadCommand;
+  args: unknown;
+  laneEpoch: number;
+  clientLaneEpoch: number;
+  startedAtRev: number;
+  readMetaSeq: number;
+  turnReadSeq: number;
+  capturedResetEpoch: number;
+};
+
 let state = createLiveStreamState();
 let port: MessagePort | null = null;
 let flushTimer: ReturnType<typeof setTimeout> | null = null;
 let nextInvokeId = 1;
 let resetEpoch = 0;
 const pendingInvokes = new Map<number, MainInvokePending>();
+const pendingPrePortReads: PendingPrePortRead[] = [];
+
+function dispatchRead(req: PendingPrePortRead): void {
+  void invokeMain(req.cmd, req.args).then(
+    (value) => {
+      if (req.capturedResetEpoch !== resetEpoch) return;
+      if (
+        value &&
+        typeof value === "object" &&
+        !Array.isArray(value) &&
+        !admitsRawStreamMutation(state, value)
+      ) {
+        return;
+      }
+      const normalized = normalizeReadReply(value, req.cmd);
+      applyLiveStreamEvent(state, {
+        type: "read_reply",
+        laneKey: req.laneKey,
+        agentId: req.agentId,
+        command: req.cmd,
+        rows: normalized.rows,
+        ...(normalized.cursor !== undefined ? { cursor: normalized.cursor } : {}),
+        ...(normalized.hasBefore !== undefined ? { hasBefore: normalized.hasBefore } : {}),
+        ...(normalized.hasAfter !== undefined ? { hasAfter: normalized.hasAfter } : {}),
+        ...(normalized.turnActive !== undefined ? { turnActive: normalized.turnActive } : {}),
+        ...(normalized.turnFailed !== undefined ? { turnFailed: normalized.turnFailed } : {}),
+        laneEpoch: req.laneEpoch,
+        startedAtRev: req.startedAtRev,
+        readMetaSeq: req.readMetaSeq,
+        turnReadSeq: req.turnReadSeq,
+      });
+      scheduleFlush(0);
+    },
+    (err) => {
+      if (req.capturedResetEpoch !== resetEpoch) return;
+      if (err instanceof Error && err.message === "stream_port_replaced") return;
+      const lane = state.lanes.get(req.laneKey);
+      if (
+        !lane ||
+        lane.openEpoch !== req.laneEpoch ||
+        lane.clientLaneEpoch !== req.clientLaneEpoch ||
+        !state.visibleLanes.has(req.laneKey)
+      ) {
+        return;
+      }
+      postToUi({
+        type: "read-error",
+        laneKey: req.laneKey,
+        cmd: req.cmd,
+        error: String(err),
+        clientEpoch: state.clientEpoch,
+        authorityEpoch: state.authorityEpoch,
+        laneEpoch: req.clientLaneEpoch,
+      });
+    },
+  );
+}
 
 function emitIfReady(): void {
   if (flushTimer !== null) {
@@ -135,6 +213,17 @@ function handleUiMessage(event: MessageEvent): void {
     port.onmessage = handlePortMessage;
     port.start();
     postToUi({ type: "port-attached" });
+    if (pendingPrePortReads.length > 0) {
+      const queued = pendingPrePortReads.splice(0);
+      for (const req of queued) {
+        if (req.capturedResetEpoch !== resetEpoch) continue;
+        const lane = state.lanes.get(req.laneKey);
+        if (!lane || lane.openEpoch !== req.laneEpoch || !state.visibleLanes.has(req.laneKey)) {
+          continue;
+        }
+        dispatchRead(req);
+      }
+    }
     return;
   }
 
@@ -167,42 +256,26 @@ function handleUiMessage(event: MessageEvent): void {
       msg.laneKey,
       msg.agentId,
     );
-    const capturedResetEpoch = resetEpoch;
-    void invokeMain(msg.cmd, msg.args).then(
-      (value) => {
-        if (capturedResetEpoch !== resetEpoch) return;
-        if (
-          value &&
-          typeof value === "object" &&
-          !Array.isArray(value) &&
-          !admitsRawStreamMutation(state, value)
-        ) {
-          return;
-        }
-        const normalized = normalizeReadReply(value, msg.cmd);
-        applyLiveStreamEvent(state, {
-          type: "read_reply",
-          laneKey: msg.laneKey,
-          agentId: msg.agentId,
-          command: msg.cmd,
-          rows: normalized.rows,
-          ...(normalized.cursor !== undefined ? { cursor: normalized.cursor } : {}),
-          ...(normalized.hasBefore !== undefined ? { hasBefore: normalized.hasBefore } : {}),
-          ...(normalized.hasAfter !== undefined ? { hasAfter: normalized.hasAfter } : {}),
-          ...(normalized.turnActive !== undefined ? { turnActive: normalized.turnActive } : {}),
-          ...(normalized.turnFailed !== undefined ? { turnFailed: normalized.turnFailed } : {}),
-          laneEpoch,
-          startedAtRev,
-          readMetaSeq,
-          turnReadSeq,
-        });
-        scheduleFlush(0);
-      },
-      (err) => {
-        if (capturedResetEpoch !== resetEpoch) return;
-        postToUi({ type: "read-error", laneKey: msg.laneKey, cmd: msg.cmd, error: String(err) });
-      },
-    );
+    const req: PendingPrePortRead = {
+      laneKey: msg.laneKey,
+      agentId: msg.agentId,
+      cmd: msg.cmd,
+      args: msg.args,
+      laneEpoch,
+      clientLaneEpoch: state.clientLaneEpochs.get(msg.laneKey) ?? 0,
+      startedAtRev,
+      readMetaSeq,
+      turnReadSeq,
+      capturedResetEpoch: resetEpoch,
+    };
+    if (!port) {
+      if (pendingPrePortReads.length >= MAX_PRE_PORT_READS) {
+        pendingPrePortReads.shift();
+      }
+      pendingPrePortReads.push(req);
+      return;
+    }
+    dispatchRead(req);
     return;
   }
 
@@ -226,6 +299,7 @@ function handleUiMessage(event: MessageEvent): void {
         entry.reject(new Error("stream_authority_changed"));
       }
       pendingInvokes.clear();
+      pendingPrePortReads.length = 0;
       postToUi({
         type: "authority-reset",
         epoch: state.authorityEpoch,
@@ -246,6 +320,7 @@ function handleUiMessage(event: MessageEvent): void {
       entry.reject(new Error("stream_worker_reset"));
     }
     pendingInvokes.clear();
+    pendingPrePortReads.length = 0;
     const prevAuth = state.authority;
     const prevFenced = state.fencedGenerations;
     const nextEpoch = state.authorityEpoch + 1;

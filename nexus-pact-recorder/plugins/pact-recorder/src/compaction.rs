@@ -9,7 +9,6 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use std::sync::mpsc::Sender;
 use std::time::Instant;
 
 pub const DEFAULT_DISK_HEADROOM_BYTES: u64 = 64 * 1024 * 1024;
@@ -23,6 +22,7 @@ pub struct CompactionGuardConfig {
     pub disk_headroom_bytes: u64,
     pub min_available_mem_bytes: Option<u64>,
     pub low_priority: bool,
+    pub max_queued_bytes: usize,
 }
 
 impl Default for CompactionGuardConfig {
@@ -31,6 +31,7 @@ impl Default for CompactionGuardConfig {
             disk_headroom_bytes: DEFAULT_DISK_HEADROOM_BYTES,
             min_available_mem_bytes: Some(DEFAULT_MIN_AVAILABLE_MEM_BYTES),
             low_priority: true,
+            max_queued_bytes: 16 * 1024 * 1024,
         }
     }
 }
@@ -42,12 +43,16 @@ pub enum CompactionOutcome {
         bytes_after: u64,
         repacked: bool,
     },
+    Skipped {
+        bytes_before: u64,
+        reason: &'static str,
+    },
     Cancelled {
         bytes_before: u64,
     },
     Failed {
         bytes_before: u64,
-        error_category: &'static str,
+        error_category: String,
     },
     Panicked {
         bytes_before: u64,
@@ -65,17 +70,31 @@ pub struct CompactionResult {
     pub recorder: Option<AgentHookRecorder>,
 }
 
+pub enum CompactionTarget {
+    /// Already-open lane moved off the coordinator thread (already holds ownership lock).
+    Open(Box<AgentHookRecorder>),
+    /// Cold lane opened on the compaction thread so pre-ACK never blocks on locks or disk scans.
+    Cold {
+        root: PathBuf,
+        gateway: String,
+        agent_id: String,
+        generation: String,
+    },
+}
+
 pub struct CompactionJob {
     pub request_id: String,
     pub generation: String,
     pub agent_id: String,
     pub key: String,
     pub pact_path: PathBuf,
-    pub recorder: AgentHookRecorder,
+    pub target: CompactionTarget,
     pub cancel: Arc<AtomicBool>,
-    pub low_priority: bool,
+    pub guard: CompactionGuardConfig,
 }
 
+/// Remove stale `<file>.repack-*.tmp` files. Callers MUST already hold the recording's
+/// ownership lock before calling this function.
 pub fn remove_stale_repack_temps(pact_path: &Path) -> u64 {
     let Some(parent) = pact_path.parent() else {
         return 0;
@@ -187,14 +206,12 @@ pub fn available_memory_bytes() -> Option<u64> {
 #[cfg(target_os = "linux")]
 pub fn lower_current_thread_priority() {
     unsafe {
-        // Nice 19 for this compaction thread (Linux NPTL tasks have per-thread nice).
         let _ = libc::syscall(
             libc::SYS_setpriority,
             libc::PRIO_PROCESS as libc::c_long,
             0_i64,
             19_i64,
         );
-        // IOPRIO_WHO_PROCESS = 1, IOPRIO_CLASS_IDLE = 3, shift = 13.
         let ioprio = (3_i64) << 13;
         let _ = libc::syscall(libc::SYS_ioprio_set, 1_i64, 0_i64, ioprio);
     }
@@ -230,8 +247,13 @@ pub fn thread_cpu_time_ms() -> u64 {
     0
 }
 
-pub fn format_finished_event(protocol: &str, result: &CompactionResult, cancel_wait_ms: Option<u64>) -> Value {
-    let (status, bytes_before, bytes_after, aborted, error_category) = match &result.outcome {
+pub fn format_finished_event(
+    protocol: &str,
+    result: &CompactionResult,
+    cancel_wait_ms: Option<u64>,
+) -> Value {
+    let (status, bytes_before, bytes_after, aborted, error_category, reason) = match &result.outcome
+    {
         CompactionOutcome::Completed {
             bytes_before,
             bytes_after,
@@ -242,10 +264,27 @@ pub fn format_finished_event(protocol: &str, result: &CompactionResult, cancel_w
             *bytes_after,
             false,
             Value::Null,
+            Value::Null,
         ),
-        CompactionOutcome::Cancelled { bytes_before } => {
-            ("cancelled", *bytes_before, *bytes_before, true, Value::Null)
-        }
+        CompactionOutcome::Skipped {
+            bytes_before,
+            reason,
+        } => (
+            "nothing_to_do",
+            *bytes_before,
+            *bytes_before,
+            false,
+            Value::Null,
+            Value::String((*reason).to_string()),
+        ),
+        CompactionOutcome::Cancelled { bytes_before } => (
+            "cancelled",
+            *bytes_before,
+            *bytes_before,
+            true,
+            Value::Null,
+            Value::Null,
+        ),
         CompactionOutcome::Failed {
             bytes_before,
             error_category,
@@ -254,7 +293,8 @@ pub fn format_finished_event(protocol: &str, result: &CompactionResult, cancel_w
             *bytes_before,
             *bytes_before,
             true,
-            Value::String((*error_category).to_string()),
+            Value::String(error_category.clone()),
+            Value::Null,
         ),
         CompactionOutcome::Panicked { bytes_before } => (
             "panicked",
@@ -262,8 +302,22 @@ pub fn format_finished_event(protocol: &str, result: &CompactionResult, cancel_w
             *bytes_before,
             true,
             Value::String("panic".to_string()),
+            Value::Null,
         ),
     };
+    let mut payload = json!({
+        "status": status,
+        "aborted": aborted,
+        "bytesBefore": bytes_before,
+        "bytesAfter": bytes_after,
+        "durationMs": result.duration_ms,
+        "cpuMs": result.cpu_ms,
+        "cancelWaitMs": cancel_wait_ms,
+        "error": error_category,
+    });
+    if !reason.is_null() {
+        payload["reason"] = reason;
+    }
     json!({
         "protocol": protocol,
         "event": "compact.finished",
@@ -271,16 +325,7 @@ pub fn format_finished_event(protocol: &str, result: &CompactionResult, cancel_w
         "generation": result.generation,
         "agentId": result.agent_id,
         "recordingId": result.key,
-        "result": {
-            "status": status,
-            "aborted": aborted,
-            "bytesBefore": bytes_before,
-            "bytesAfter": bytes_after,
-            "durationMs": result.duration_ms,
-            "cpuMs": result.cpu_ms,
-            "cancelWaitMs": cancel_wait_ms,
-            "error": error_category,
-        },
+        "result": payload,
     })
 }
 
@@ -346,25 +391,26 @@ impl<F: FnOnce(CompactionResult)> Drop for CompletionGuard<F> {
     }
 }
 
-pub fn run_compaction_job<T: Send + 'static>(
+/// Spawn the compaction side thread. Returns `Err(io::Error)` instead of panicking so the
+/// coordinator can restore the lane and continue recording.
+pub fn run_compaction_job(
     job: CompactionJob,
-    tx: Sender<T>,
-    wrap: impl FnOnce(CompactionResult) -> T + Send + 'static,
-) -> std::thread::JoinHandle<()> {
+    on_done: impl FnOnce(CompactionResult) + Send + 'static,
+) -> std::io::Result<std::thread::JoinHandle<()>> {
     let CompactionJob {
         request_id,
         generation,
         agent_id,
         key,
         pact_path,
-        mut recorder,
+        target,
         cancel,
-        low_priority,
+        guard: cfg,
     } = job;
     std::thread::Builder::new()
         .name("pact-compactor".to_string())
         .spawn(move || {
-            if low_priority {
+            if cfg.low_priority {
                 lower_current_thread_priority();
             }
             let bytes_before = fs::metadata(&pact_path).map(|m| m.len()).unwrap_or(0);
@@ -378,11 +424,86 @@ pub fn run_compaction_job<T: Send + 'static>(
                 bytes_before,
                 started_at,
                 cpu_start_ms,
-                move |res| {
-                    let _ = tx.send(wrap(res));
-                },
+                on_done,
             );
             let body = catch_unwind(AssertUnwindSafe(move || {
+                // Acquire ownership lock BEFORE any stale temp cleanup or disk checks.
+                let mut recorder = match target {
+                    CompactionTarget::Open(rec) => *rec,
+                    CompactionTarget::Cold {
+                        root,
+                        gateway,
+                        agent_id: cold_agent,
+                        generation: cold_gen,
+                    } => match AgentHookRecorder::open_or_create(
+                        &root,
+                        &gateway,
+                        &cold_agent,
+                        &cold_gen,
+                    ) {
+                        Ok(rec) => rec,
+                        Err(err) => {
+                            let duration_ms = started_at.elapsed().as_millis() as u64;
+                            let cpu_ms = thread_cpu_time_ms().saturating_sub(cpu_start_ms);
+                            return CompactionResult {
+                                request_id,
+                                generation,
+                                agent_id,
+                                key,
+                                outcome: CompactionOutcome::Failed {
+                                    bytes_before,
+                                    error_category: err.code,
+                                },
+                                duration_ms,
+                                cpu_ms,
+                                recorder: None,
+                            };
+                        }
+                    },
+                };
+
+                let locked_path = recorder.pact_path().to_path_buf();
+                // Now that we hold OwnershipLock + WriterLock, stale .repack-*.tmp files belong
+                // solely to crashed prior runs and are safe to remove.
+                let _ = remove_stale_repack_temps(&locked_path);
+                let current_bytes = fs::metadata(&locked_path)
+                    .map(|m| m.len())
+                    .unwrap_or(bytes_before);
+                if current_bytes == 0 {
+                    let duration_ms = started_at.elapsed().as_millis() as u64;
+                    let cpu_ms = thread_cpu_time_ms().saturating_sub(cpu_start_ms);
+                    return CompactionResult {
+                        request_id,
+                        generation,
+                        agent_id,
+                        key,
+                        outcome: CompactionOutcome::Skipped {
+                            bytes_before: 0,
+                            reason: "empty",
+                        },
+                        duration_ms,
+                        cpu_ms,
+                        recorder: Some(recorder),
+                    };
+                }
+                if !has_disk_space_for_repack(&locked_path, current_bytes, &cfg) {
+                    let duration_ms = started_at.elapsed().as_millis() as u64;
+                    let cpu_ms = thread_cpu_time_ms().saturating_sub(cpu_start_ms);
+                    return CompactionResult {
+                        request_id,
+                        generation,
+                        agent_id,
+                        key,
+                        outcome: CompactionOutcome::Skipped {
+                            bytes_before: current_bytes,
+                            reason: "low_disk_space",
+                        },
+                        duration_ms,
+                        cpu_ms,
+                        recorder: Some(recorder),
+                    };
+                }
+
                 let res = recorder.maintain_cancelable(&cancel);
                 let duration_ms = started_at.elapsed().as_millis() as u64;
                 let cpu_ms = thread_cpu_time_ms().saturating_sub(cpu_start_ms);
@@ -406,7 +527,9 @@ pub fn run_compaction_job<T: Send + 'static>(
                         generation,
                         agent_id,
                         key,
-                        outcome: CompactionOutcome::Cancelled { bytes_before },
+                        outcome: CompactionOutcome::Cancelled {
+                            bytes_before: current_bytes,
+                        },
                         duration_ms,
                         cpu_ms,
                         recorder: Some(recorder),
@@ -417,8 +540,8 @@ pub fn run_compaction_job<T: Send + 'static>(
                         agent_id,
                         key,
                         outcome: CompactionOutcome::Failed {
-                            bytes_before,
-                            error_category: err.category(),
+                            bytes_before: current_bytes,
+                            error_category: err.category().to_string(),
                         },
                         duration_ms,
                         cpu_ms,
@@ -429,7 +552,5 @@ pub fn run_compaction_job<T: Send + 'static>(
             if let Ok(result) = body {
                 guard.complete(result);
             }
-            // If `body` is Err (panicked), `guard` drops and sends CompactionOutcome::Panicked.
         })
-        .expect("spawn pact-compactor thread")
 }

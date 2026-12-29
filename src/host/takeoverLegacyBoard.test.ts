@@ -2030,4 +2030,103 @@ describe("tasks and tickets split storage + unified coreTakeover", () => {
     ticketService.stop();
     taskService.stop();
   });
+
+  it("does not replay removed or replaced imported documents on protected tasks and preserves targets of local links", async () => {
+    const dataHome = makeTempDataHome();
+    const legacyDbPath = path.join(dataHome, "cache", "ui-cache.sqlite3");
+    seedSyntheticLegacyDb(legacyDbPath);
+
+    // Seed an imported document D on task-ticket-42 and another ticket B (task-target-b) in legacy.
+    const dbSeed = new DatabaseSync(legacyDbPath);
+    const baseTime = 1_700_000_000_000;
+    try {
+      dbSeed.prepare(`
+        INSERT INTO action_item_documents (id, item_id, kind, target, label, created_by, created_at)
+        VALUES (?, ?, 'file', ?, ?, 'operator', ?)
+      `).run("doc-imp-remove", "task-ticket-42", "notes/remove-me.md", "Remove me", baseTime);
+      dbSeed.prepare(`
+        INSERT INTO action_items (
+          id, title, description, status, priority, assignee_json,
+          acceptance_criteria, origin_json, parent_id, project_id, repo,
+          metadata_json, item_json, created_at, updated_at, ref_number
+        ) VALUES (?, ?, '', 'todo', 'medium', '{}', '', '{}', NULL, 'proj-alpha', '', '{}', ?, ?, ?, ?)
+      `).run("task-replace-doc", "Replace doc", JSON.stringify({ id: "task-replace-doc", title: "Replace doc", refNumber: 104 }), baseTime, baseTime, 104);
+      dbSeed.prepare(`
+        INSERT INTO action_item_documents (id, item_id, kind, target, label, created_by, created_at)
+        VALUES (?, ?, 'file', ?, ?, 'operator', ?)
+      `).run("doc-imp-replace", "task-replace-doc", "notes/same-target.md", "Old doc", baseTime);
+      dbSeed.prepare(`
+        INSERT INTO action_items (
+          id, title, description, status, priority, assignee_json,
+          acceptance_criteria, origin_json, parent_id, project_id, repo,
+          metadata_json, item_json, created_at, updated_at, ref_number
+        ) VALUES (?, ?, '', 'todo', 'medium', '{}', '', '{}', NULL, 'proj-alpha', '', '{}', ?, ?, ?, ?)
+      `).run("task-target-b", "Target B", JSON.stringify({ id: "task-target-b", title: "Target B", refNumber: 105 }), baseTime, baseTime, 105);
+    } finally {
+      dbSeed.close();
+    }
+
+    const taskStore = guardedStore(taskSchemaSql);
+    const ticketStore = guardedStore(ticketSchemaSql);
+    const taskTransport = taskStore.client("lens-tasks");
+    const ticketTransport = ticketStore.client("lens-tickets");
+
+    await takeoverLegacyBoard({ dataHome, taskTransport, ticketTransport, now: () => baseTime });
+    const taskService = createTaskService({ transport: taskTransport });
+    const ticketService = createTicketService({ transport: ticketTransport, tasks: taskService });
+
+    // 1. Remove imported doc D locally on task-ticket-42 (bumps task updated_at/revision -> protected).
+    await taskService.removeTaskDocument("doc-imp-remove");
+    // 2. Replace imported doc with a new ID at the exact same (task_id, target) unique key.
+    await taskService.removeTaskDocument("doc-imp-replace");
+    await taskService.addTaskDocument({
+      id: "doc-local-replacement",
+      taskId: "task-replace-doc",
+      kind: "file",
+      target: "notes/same-target.md",
+      label: "Replacement doc",
+      createdBy: "operator",
+    });
+    // 3. Add a local link from task-proj-noticket -> task-target-b.
+    await ticketService.addTicketLink({
+      id: "lnk-local-ab",
+      sourceTaskId: "task-proj-noticket",
+      targetTaskId: "task-target-b",
+      kind: "relates_to",
+      toType: "item",
+      toRef: "task-target-b",
+      createdBy: "operator",
+    });
+
+    // Unrelated legacy change + remove target B without tombstone.
+    const dbResync = new DatabaseSync(legacyDbPath);
+    try {
+      dbResync.prepare("UPDATE action_items SET description = ?, updated_at = ? WHERE id = ?").run(
+        "Unrelated tweak",
+        baseTime + 2_000,
+        "idea-plain-1",
+      );
+      dbResync.prepare("DELETE FROM action_items WHERE id = ?").run("task-target-b");
+    } finally {
+      dbResync.close();
+    }
+
+    await takeoverLegacyBoard({ dataHome, taskTransport, ticketTransport, now: () => baseTime + 10_000 });
+    taskService.invalidate();
+    ticketService.invalidate();
+
+    // Removed doc does NOT return.
+    expect((await taskService.listTaskDocuments("task-ticket-42")).map((d) => d.id)).not.toContain("doc-imp-remove");
+    // Replaced doc does NOT collide or revert to old ID.
+    const replacedDocs = await taskService.listTaskDocuments("task-replace-doc");
+    expect(replacedDocs.map((d) => d.id)).toEqual(["doc-local-replacement"]);
+    expect(replacedDocs[0].label).toBe("Replacement doc");
+    // Local A -> B link and its target B both survive legacy removal of B.
+    const srcTicket = await ticketService.getTicket("task-proj-noticket");
+    expect(srcTicket?.links.map((l) => l.id)).toContain("lnk-local-ab");
+    expect(await ticketService.getTicket("task-target-b")).not.toBeNull();
+
+    ticketService.stop();
+    taskService.stop();
+  });
 });

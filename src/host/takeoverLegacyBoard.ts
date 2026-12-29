@@ -871,6 +871,7 @@ function collectLocalChildTaskIds(
     const depId = nullableString(row.depends_on_task_id);
     if (tid && depId && !taskImportedIds.has(importKey("task_dependency", importKey(tid, depId)))) {
       local.add(tid);
+      local.add(depId);
     }
   }
   for (const row of ticketTables.ticket_reviews ?? []) {
@@ -880,7 +881,11 @@ function collectLocalChildTaskIds(
   for (const row of ticketTables.ticket_links ?? []) {
     const id = nullableString(row.id);
     const srcId = nullableString(row.source_task_id);
-    if (id && srcId && !ticketImportedIds.has(importKey("ticket_link", id))) local.add(srcId);
+    const tgtId = nullableString(row.target_task_id);
+    if (id && srcId && !ticketImportedIds.has(importKey("ticket_link", id))) {
+      local.add(srcId);
+      if (tgtId) local.add(tgtId);
+    }
   }
   return local;
 }
@@ -1150,6 +1155,7 @@ async function buildTaskResyncOps(
     const tid = String(row.task_id);
     legacyDocIds.add(id);
     if (suppressedTaskIds.has(tid)) continue;
+    if (protectedTaskIds.has(tid)) continue;
     docsToUpsert.push(row);
     recordImport("task_document", id);
   }

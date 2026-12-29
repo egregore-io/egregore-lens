@@ -17,20 +17,35 @@
     "acpChecksumsSha256": "53595d10bc6cc004917b316a87f2d20f589fa4d228c206edbd52cae25e87c850"
   },
   "win32X64Release": {
-    "lensVersion": "0.1.19",
-    "sourceCommit": "434600c58e9f1e4be8be4bec9b960f1597ceb5e1",
-    "checksumsSha256": "a6a3b256940f33b74f1cbbbc8e9d7de6b489559ec58dc2c61a5297f6ce220608",
+    "lensVersion": "0.1.20",
+    "sourceCommit": "d22b98b39266e9c4fa19b79f042820fae0c6e3b1",
+    "checksumsSha256": "78a6b9d0fef4d6fc2f5cea3360ce29321a4b4fde30a25153da5f14d2a6323308",
     "acpChecksumsSha256": "53595d10bc6cc004917b316a87f2d20f589fa4d228c206edbd52cae25e87c850",
     "acpManifestSha256": "332a92d509f0e6ab028c2bf7ee31d0818de9d89e739f9af0a9db2cbdfae48351",
-    "installerSha256": "95bf5d03f5d3dadc2f1295aca3881dea4ad96a6707bec80a150820a273ec27a2",
+    "installerSha256": "cbd8beca09880cded054599f8469d81f4071069ababf3d10810b07e1a682c4e8",
     "pactreePythonAbi": "3.13",
     "pactreeContentsSha256": "3464e9201e74346ffcfded5137949b959d40e932f87dbef16fe035ab16069af7",
     "binarySha256": {
-      "bin/nexus.exe": "dac94796fb0dfe2a26d63edca34ff5c7b3bcada1959e7a35099c0279a285dd5e",
+      "bin/nexus.exe": "77db34c06febba5d97cde21f4251e67c07b73bb39a495c10a4e1a447cd03d13d",
       "bin/nexus-identities.exe": "0fb55e47a61010f8cdb219eb9c1f02bf1ed6f1ac08bd7ed090b9f994be145ae1",
       "bin/nexus-mcp-hub.exe": "5757866d9a13fa4d732eee92bc547ce869cc8753319bb01ff39809cffcf06039"
     },
     "acceptedReleases": [
+      {
+        "lensVersion": "0.1.19",
+        "sourceCommit": "434600c58e9f1e4be8be4bec9b960f1597ceb5e1",
+        "checksumsSha256": "a6a3b256940f33b74f1cbbbc8e9d7de6b489559ec58dc2c61a5297f6ce220608",
+        "acpChecksumsSha256": "53595d10bc6cc004917b316a87f2d20f589fa4d228c206edbd52cae25e87c850",
+        "acpManifestSha256": "332a92d509f0e6ab028c2bf7ee31d0818de9d89e739f9af0a9db2cbdfae48351",
+        "installerSha256": "95bf5d03f5d3dadc2f1295aca3881dea4ad96a6707bec80a150820a273ec27a2",
+        "pactreePythonAbi": "3.13",
+        "pactreeContentsSha256": "3464e9201e74346ffcfded5137949b959d40e932f87dbef16fe035ab16069af7",
+        "binarySha256": {
+          "bin/nexus.exe": "dac94796fb0dfe2a26d63edca34ff5c7b3bcada1959e7a35099c0279a285dd5e",
+          "bin/nexus-identities.exe": "0fb55e47a61010f8cdb219eb9c1f02bf1ed6f1ac08bd7ed090b9f994be145ae1",
+          "bin/nexus-mcp-hub.exe": "5757866d9a13fa4d732eee92bc547ce869cc8753319bb01ff39809cffcf06039"
+        }
+      },
       {
         "lensVersion": "0.1.18",
         "sourceCommit": "0b1f9235dd9971bfa4167bb7e978c45f66e07420",

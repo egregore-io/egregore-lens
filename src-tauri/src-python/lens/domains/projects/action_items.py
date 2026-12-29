@@ -114,6 +114,57 @@ def _json_text(value: Any) -> str:
     return json.dumps(value, separators=(",", ":"), sort_keys=True)
 
 
+def _is_person_assignee_id(raw_id: str) -> bool:
+    clean = str(raw_id or "").strip()
+    if not clean:
+        return False
+    low = clean.lower()
+    if low in ("you", "me", "operator"):
+        return True
+    return len(clean) > 2 and clean.startswith("p_") and not any(ch.isspace() for ch in clean)
+
+
+def _resolve_assignee_in_tx(
+    conn: sqlite3.Connection,
+    raw_id: str,
+    *,
+    project_id: str | None,
+    snapshot: Any,
+) -> tuple[str, str | None]:
+    """Resolve an assignee id/name to ``(resolved_id, forced_type_or_None)``.
+
+    Explicit person ids (``you``/``me``/``operator``/``p_*``) stay ``type='user'``.
+    Agent ids and unique agent names resolve via ``resolve_stored_agent_id`` (``type='profile'``).
+    Unmatched plain names resolve to a unique project person in ``project_people`` (``type='user'``).
+    """
+    from lens.domains.projects._agent_identity import is_durable_agent_id, resolve_stored_agent_id
+
+    clean = str(raw_id or "").strip()
+    if not clean:
+        return "", None
+    if _is_person_assignee_id(clean):
+        return clean, "user"
+    resolved_id = resolve_stored_agent_id(
+        conn,
+        clean,
+        project_id=project_id,
+        snapshot=snapshot,
+    )
+    if is_durable_agent_id(resolved_id):
+        return resolved_id, "profile"
+    if project_id:
+        try:
+            rows = conn.execute(
+                "SELECT person_id FROM project_people WHERE project_id = ? AND LOWER(TRIM(name)) = LOWER(?)",
+                (project_id, clean),
+            ).fetchall()
+            if len(rows) == 1 and rows[0][0]:
+                return str(rows[0][0]), "user"
+        except sqlite3.OperationalError:
+            pass
+    return resolved_id, None
+
+
 def _flat_primitive_metadata(value: Any) -> dict[str, Any]:
     if not isinstance(value, dict):
         return {}
@@ -801,15 +852,15 @@ async def action_item_create_impl(
                     },
                 )
         if raw_assignee_id:
-            resolved_id = resolve_stored_agent_id(
+            resolved_id, forced_type = _resolve_assignee_in_tx(
                 conn,
                 raw_assignee_id,
                 project_id=item["egregoreProjectId"] or None,
                 snapshot=live_snapshot,
             )
             item["assignee"]["id"] = resolved_id
-            if is_durable_agent_id(resolved_id):
-                item["assignee"]["type"] = "profile"
+            if forced_type:
+                item["assignee"]["type"] = forced_type
         if conn.execute("SELECT 1 FROM action_items WHERE id = ?", (item["id"],)).fetchone() is not None:
             raise RuntimeError(f"action item already exists: {item['id']}; change it with an update")
 
@@ -1188,15 +1239,15 @@ async def action_item_update_impl(
                     },
                 )
         if "assignee" in patch and item["assignee"]["id"]:
-            resolved_id = resolve_stored_agent_id(
+            resolved_id, forced_type = _resolve_assignee_in_tx(
                 conn,
                 item["assignee"]["id"],
                 project_id=item["egregoreProjectId"] or None,
                 snapshot=live_snapshot,
             )
             item["assignee"]["id"] = resolved_id
-            if is_durable_agent_id(resolved_id):
-                item["assignee"]["type"] = "profile"
+            if forced_type:
+                item["assignee"]["type"] = forced_type
         columns = ColumnsCache(conn)
         status_report = _status_after_update(columns, previous, patch, item, patch["updatedAt"])
         if item["status"] != previous["status"] and columns.get(item_scope(item)).kind_of(item["status"]) == "done":

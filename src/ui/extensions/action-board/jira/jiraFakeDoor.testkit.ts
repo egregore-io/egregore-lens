@@ -20,6 +20,28 @@ export function fakeJiraDoor() {
       link("b", "Bravo", "c1", "UX", "Design"),
       link("c", "Charlie", null, null, null),
     ] as Array<Record<string, unknown>>,
+    users: [
+      { accountId: "acc-op", displayName: "Samira Patel" },
+      { accountId: "acc-1", displayName: "Jordan Lee" },
+      { accountId: "acc-2", displayName: "Devon Brooks" },
+      { accountId: "acc-3", displayName: "Avery Quinn" },
+      { accountId: "acc-4", displayName: "Morgan Ellis" },
+    ] as Array<{ accountId: string; displayName: string; avatarUrl?: string }>,
+    peopleByProject: new Map<string, {
+      you: { personId: string; name: string; kind: "member"; jiraLinked: boolean; jiraAccountId: string; jiraDisplayName: string; jiraAvatarUrl: string };
+      people: Array<{ personId: string; name: string; kind: "contact" | "member"; jiraLinked: boolean; jiraAccountId: string; jiraDisplayName: string; jiraAvatarUrl: string }>;
+    }>(),
+  };
+  const peopleFor = (projectId: string) => {
+    let entry = state.peopleByProject.get(projectId);
+    if (!entry) {
+      entry = {
+        you: { personId: "you", name: "You", kind: "member", jiraLinked: false, jiraAccountId: "", jiraDisplayName: "", jiraAvatarUrl: "" },
+        people: [],
+      };
+      state.peopleByProject.set(projectId, entry);
+    }
+    return entry;
   };
   const door = {
     jiraConnections: vi.fn(async () => ({ ok: true, connections: state.connections.map(c => ({ ...c })) })),
@@ -94,6 +116,81 @@ export function fakeJiraDoor() {
       row.statusMapping = input.statusMapping;
       row.statusMappingErrors = [];
       return { ok: true, statusMapping: input.statusMapping, statusMappingErrors: [] };
+    }),
+    jiraListUsers: vi.fn(async (input: { projectId?: string; query?: string } = {}) => {
+      const q = (input.query ?? "").trim().toLowerCase();
+      return {
+        ok: true,
+        users: state.users.filter(u => !q || u.displayName.toLowerCase().includes(q)),
+      };
+    }),
+    jiraListPeople: vi.fn(async ({ projectId }: { projectId: string }) => {
+      const row = state.links.find(l => l.projectId === projectId);
+      const entry = peopleFor(projectId);
+      return {
+        ok: true,
+        projectId,
+        jiraConnected: Boolean(row?.connectionId && row?.jiraProjectKey),
+        connectionId: (row?.connectionId as string | null) ?? null,
+        you: { ...entry.you },
+        people: entry.people.map(p => ({ ...p })),
+      };
+    }),
+    jiraUpsertPerson: vi.fn(async (input: { projectId: string; personId?: string; name: string; kind?: "contact" | "member" }) => {
+      const entry = peopleFor(input.projectId);
+      const pid = input.personId || `p_${entry.people.length + 1}`;
+      const existing = entry.people.find(p => p.personId === pid);
+      if (existing) {
+        existing.name = input.name;
+        if (input.kind) existing.kind = input.kind;
+      } else {
+        entry.people.push({
+          personId: pid,
+          name: input.name,
+          kind: input.kind ?? "contact",
+          jiraLinked: false,
+          jiraAccountId: "",
+          jiraDisplayName: "",
+          jiraAvatarUrl: "",
+        });
+      }
+      return { ok: true, personId: pid, you: { ...entry.you }, people: entry.people.map(p => ({ ...p })) };
+    }),
+    jiraLinkPerson: vi.fn(async (input: {
+      projectId: string; personId?: string; jiraAccountId?: string | null; jiraDisplayName?: string; jiraAvatarUrl?: string; personName?: string;
+    }) => {
+      const entry = peopleFor(input.projectId);
+      const acc = (input.jiraAccountId ?? "").trim();
+      let target = input.personId === "you" ? entry.you : entry.people.find(p => p.personId === input.personId);
+      if (!target && acc && input.personName) {
+        const pid = `p_${entry.people.length + 1}`;
+        target = {
+          personId: pid,
+          name: input.personName,
+          kind: "contact",
+          jiraLinked: false,
+          jiraAccountId: "",
+          jiraDisplayName: "",
+          jiraAvatarUrl: "",
+        };
+        entry.people.push(target);
+      }
+      if (!target) return { ok: false, error: "Person not found in this project" };
+      if (!acc) {
+        target.jiraLinked = false;
+        target.jiraAccountId = "";
+        target.jiraDisplayName = "";
+        target.jiraAvatarUrl = "";
+      } else {
+        const all = [entry.you, ...entry.people];
+        const dup = all.find(p => p !== target && p.jiraAccountId === acc);
+        if (dup) return { ok: false, error: `That Jira account is already linked to ${dup.name}.` };
+        target.jiraLinked = true;
+        target.jiraAccountId = acc;
+        target.jiraDisplayName = input.jiraDisplayName || acc;
+        target.jiraAvatarUrl = input.jiraAvatarUrl || "";
+      }
+      return { ok: true, personId: target.personId, you: { ...entry.you }, people: entry.people.map(p => ({ ...p })) };
     }),
     jiraDisconnectImpact: vi.fn(async ({ connectionId }: { connectionId: string }) => ({
       ok: true, connectionId, projectIds: state.links.filter(l => l.connectionId === connectionId && l.jiraProjectKey).map(l => l.projectId),

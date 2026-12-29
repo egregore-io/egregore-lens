@@ -342,7 +342,7 @@ export function summaryCounts(items: readonly ActionItem[], ctx: ListContext, fi
 export type SummaryFilter = "you" | "review" | "blocked" | "stale";
 
 export function boardTags(item: Pick<ActionItem, "labels">): string[] {
-  return item.labels.filter((label) => label && !label.startsWith("type:"));
+  return item.labels.filter((label) => label && !label.startsWith("type:") && !label.toLowerCase().startsWith("agent:"));
 }
 
 export type ListFilter = {

@@ -7,6 +7,14 @@ import { fakeJiraDoor } from "./jiraFakeDoor.testkit";
 vi.mock("@/ui/extensions/host", () => ({
   currentActionItemsDoor: () => undefined,
   openSettingsLink: vi.fn(() => true),
+  useOperatorProfile: () => ({
+    snapshot: {
+      connected: true,
+      profile: { id: "h_operator_1", name: "Samira Patel", avatar: null },
+      loading: false,
+      error: null,
+    },
+  }),
 }));
 vi.mock("../actionBoardModel", () => ({
   statusLabel: (status: string) => ({
@@ -133,4 +141,80 @@ it("toggles inbound Jira import and lets the operator pick one receiver on a sha
   expect(receiver.value).toBe("");
   fireEvent.change(receiver, { target: { value: "c" } });
   await waitFor(() => expect(door.jiraSetInbound).toHaveBeenCalledWith({ projectId: "c", inboundReceiver: true }));
+});
+
+it("lists People in Jira above Status mapping with unlinked first, 3-row cap, searchable picker, and Unlink", async () => {
+  const { door, state } = fakeJiraDoor();
+  state.peopleByProject.set("a", {
+    you: { personId: "you", name: "You", kind: "member", jiraLinked: true, jiraAccountId: "acc-op", jiraDisplayName: "Samira Patel", jiraAvatarUrl: "" },
+    people: [
+      { personId: "p_1", name: "Devon Brooks", kind: "contact", jiraLinked: true, jiraAccountId: "acc-2", jiraDisplayName: "Devon Brooks", jiraAvatarUrl: "" },
+      { personId: "p_2", name: "Avery Quinn", kind: "contact", jiraLinked: false, jiraAccountId: "", jiraDisplayName: "", jiraAvatarUrl: "" },
+      { personId: "p_3", name: "Jordan Lee", kind: "contact", jiraLinked: true, jiraAccountId: "acc-1", jiraDisplayName: "Jordan Lee", jiraAvatarUrl: "" },
+      { personId: "p_4", name: "Morgan Ellis", kind: "contact", jiraLinked: true, jiraAccountId: "acc-4", jiraDisplayName: "Morgan Ellis", jiraAvatarUrl: "" },
+    ],
+  });
+  render(<JiraRouting projectId="a" door={door} />);
+  const peopleHead = await screen.findByText("People in Jira");
+  const statusHead = await screen.findByText("Status mapping");
+  expect(Boolean(peopleHead.compareDocumentPosition(statusHead) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+
+  // Unlinked person stands first; capped at 3 with "Show all (5)".
+  await waitFor(() => expect(screen.getByText("Avery Quinn")).toBeTruthy());
+  const names = [...document.querySelectorAll(".lens-jira-person-name")].map(el => el.textContent);
+  expect(names[0]).toBe("Avery Quinn");
+  expect(names.length).toBe(3);
+  fireEvent.click(screen.getByRole("button", { name: "Show all (5)" }));
+  expect(document.querySelectorAll(".lens-jira-person-name").length).toBe(5);
+
+  // Open searchable Jira user picker for Avery Quinn and pick Avery Quinn.
+  fireEvent.click(screen.getByRole("button", { name: "Choose" }));
+  const search = await screen.findByRole("searchbox", { name: "Search Jira users for Avery Quinn" });
+  fireEvent.change(search, { target: { value: "Avery" } });
+  const option = await screen.findByRole("option", { name: /Avery Quinn/ });
+  fireEvent.click(option);
+  await waitFor(() => expect(door.jiraLinkPerson).toHaveBeenCalledWith({
+    projectId: "a",
+    personId: "p_2",
+    jiraAccountId: "acc-3",
+    jiraDisplayName: "Avery Quinn",
+  }));
+
+  // Linked person row has one key (the Jira user name) which opens the picker with Unlink at the bottom.
+  fireEvent.click(screen.getByRole("button", { name: "Change Jira user for Samira Patel: Samira Patel" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Unlink" }));
+  const dialog = await screen.findByRole("dialog");
+  expect(dialog.textContent).toContain("Tickets keep their owner here; Jira no longer follows.");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Unlink" }));
+  await waitFor(() => expect(door.jiraLinkPerson).toHaveBeenCalledWith(expect.objectContaining({
+    projectId: "a",
+    personId: "you",
+    jiraAccountId: "",
+  })));
+
+  // "Add a person" opens the Jira search and adds the chosen Jira user to the project.
+  state.users.push({ accountId: "acc-5", displayName: "Riley Chen" });
+  fireEvent.click(screen.getByRole("button", { name: "Add a person" }));
+  const addSearch = await screen.findByRole("searchbox", { name: "Search Jira users for a new person" });
+  fireEvent.change(addSearch, { target: { value: "Riley" } });
+  fireEvent.click(await screen.findByRole("option", { name: /Riley Chen/ }));
+  await waitFor(() => expect(door.jiraLinkPerson).toHaveBeenCalledWith({
+    projectId: "a",
+    personName: "Riley Chen",
+    jiraAccountId: "acc-5",
+    jiraDisplayName: "Riley Chen",
+  }));
+});
+
+it("shows a plain error with Try again when Jira user search fails", async () => {
+  const { door } = fakeJiraDoor();
+  door.jiraListUsers.mockRejectedValueOnce(new Error("HTTP 503 upstream timeout"));
+  render(<JiraRouting projectId="a" door={door} />);
+  await screen.findByText("People in Jira");
+  fireEvent.click(await screen.findByRole("button", { name: "Choose" }));
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toContain("Jira can't be reached right now.");
+  expect(alert.textContent).not.toContain("503");
+  fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
+  expect(await screen.findByRole("option", { name: /Samira Patel/ })).toBeTruthy();
 });

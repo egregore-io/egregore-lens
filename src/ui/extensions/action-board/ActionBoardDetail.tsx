@@ -40,6 +40,8 @@ import {
   ProjectReferenceScope,
 } from "@/ui/extensions/host";
 import { useTicketOwnerDisplay } from "@/lib/ticketOwnerNamesCache";
+import { useProjectPeople } from "./jira/jiraBoard";
+import { isPersonAssignee } from "./actionBoardListModel";
 import { isOpaqueAgentId } from "@/lib/humanLabels";
 import { ActionBoardDiscussion, ActionBoardUpdates } from "./ActionBoardUpdates";
 import { backendRefusalText, refreshActionBoardItems, useActionBoardTicketUpdater } from "./actionBoardStore";
@@ -372,6 +374,7 @@ export function ActionDetail({
     projectId: selected?.egregoreProjectId || null,
     assigneeId: selected?.assignee.id ?? null,
   });
+  const projectPeople = useProjectPeople(selected?.egregoreProjectId || null);
   const storedTicket = selected
     ? {
         ...selected,
@@ -405,22 +408,35 @@ export function ActionDetail({
   if (!selected) {
     return null;
   }
-  // The owner changes in place only where the board can name who to give it to: the project's linked agents.
-  // each is stored by its exact target id, which the comment owner resolves by.
+  // The owner changes in place where the board can name who to give it to: You, the project's people, and linked agents.
   const owners = linkedTicketOwners(commentDelivery?.targets ?? []);
-  const primaryOwnerDisplay = ticketOwnerDisplay(owners, stored.assignee.id);
+  const peopleChoices = projectPeople.people.map((person) => ({
+    id: person.personId,
+    label: person.name,
+    kind: "person" as const,
+    jiraLinked: person.jiraLinked,
+    ...(person.jiraAvatarUrl ? { avatarUrl: person.jiraAvatarUrl } : {}),
+  }));
+  const combinedOwners = [...peopleChoices, ...owners];
+  const primaryOwnerDisplay = ticketOwnerDisplay(combinedOwners, stored.assignee.id);
   const ownerDisplay = primaryOwnerDisplay.unknown
     ? resolveCachedOwner(stored.egregoreProjectId, stored.assignee.id)
     : primaryOwnerDisplay;
-  const ownerName = stored.assignee.type === "profile" ||
-    owners.some(owner => owner.id === stored.assignee.id) ||
-    !ownerDisplay.unknown ||
-    isOpaqueAgentId(stored.assignee.id)
-    ? ownerDisplay.name : assigneeLabel(stored.assignee);
-  // An owned task can always be given to nobody, also with no other name to offer.
-  const ownerControl: TaskOwnerControl | null = onAssign && (owners.length > 0 || Boolean(stored.assignee.id))
+  const ownerName = isPersonAssignee(stored.assignee.id)
+    ? "You"
+    : stored.assignee.type === "profile" ||
+        combinedOwners.some((owner) => owner.id === stored.assignee.id) ||
+        !ownerDisplay.unknown ||
+        isOpaqueAgentId(stored.assignee.id)
+      ? ownerDisplay.name
+      : assigneeLabel(stored.assignee);
+  // An owned task can always be given to nobody, and You / project people / agents are offered when editable.
+  const ownerControl: TaskOwnerControl | null = onAssign
     ? {
         candidates: owners.filter((owner) => owner.id !== stored.assignee.id),
+        you: { id: "you", label: "You", jiraLinked: projectPeople.you.jiraLinked },
+        people: peopleChoices,
+        jiraConnected: projectPeople.jiraConnected,
         busy: changingOwner,
         assign: onAssign,
       }

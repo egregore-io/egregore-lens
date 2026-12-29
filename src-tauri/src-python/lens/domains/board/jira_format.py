@@ -142,6 +142,63 @@ def format_external_reporter_label(reporter: dict[str, Any] | None) -> str:
     return "Jira"
 
 
+def _extract_safe_jira_avatar(raw_user: dict[str, Any]) -> str:
+    avatars = raw_user.get("avatarUrls")
+    if isinstance(avatars, dict):
+        for size_key in ("48x48", "32x32", "24x24", "16x16"):
+            candidate = _safe_web_url(avatars.get(size_key), require_https=True)
+            if candidate:
+                return candidate
+        for val in avatars.values():
+            candidate = _safe_web_url(val, require_https=True)
+            if candidate:
+                return candidate
+    direct = _safe_web_url(raw_user.get("avatarUrl"), require_https=True)
+    return direct or ""
+
+
+def extract_jira_assignee(fields: dict[str, Any], site_url: str = "") -> dict[str, str] | None:
+    """Extract a minimal Jira assignee record from ``fields['assignee']``.
+
+    Stores ONLY ``source``, ``site``, ``accountId``, ``displayName``, and safe ``avatarUrl``.
+    NEVER reads or stores email addresses and NEVER auto-matches Lens users by name or email.
+    """
+    raw = fields.get("assignee")
+    if not isinstance(raw, dict):
+        return None
+    account_id = str(raw.get("accountId") or "").strip()[:128]
+    if not account_id:
+        return None
+    display_name = str(raw.get("displayName") or "").strip()[:200]
+    return {
+        "source": "jira",
+        "site": str(site_url or "").strip().rstrip("/"),
+        "accountId": account_id,
+        "displayName": display_name,
+        "avatarUrl": _extract_safe_jira_avatar(raw),
+    }
+
+
+def normalize_jira_assignable_user(raw: Any) -> dict[str, str] | None:
+    """Normalize one Jira Cloud assignable user entry, dropping email and non-human accounts."""
+    if not isinstance(raw, dict):
+        return None
+    if raw.get("active") is False:
+        return None
+    account_type = str(raw.get("accountType") or "").strip().lower()
+    if account_type and account_type != "atlassian":
+        return None
+    account_id = str(raw.get("accountId") or "").strip()[:128]
+    if not account_id:
+        return None
+    display_name = str(raw.get("displayName") or "").strip()[:200] or account_id
+    return {
+        "accountId": account_id,
+        "displayName": display_name,
+        "avatarUrl": _extract_safe_jira_avatar(raw),
+    }
+
+
 def adf_to_markdown(raw_desc: Any) -> tuple[str, bool]:
     """Convert a Jira Cloud ADF document (or plain string) to readable Markdown.
 

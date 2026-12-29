@@ -3,10 +3,12 @@ import { LENS_ACTION_ITEMS_REFRESH_EVENT } from "@/lib/protocol";
 import { missedEvents } from "@/runtime/lanes/laneChannel";
 import { currentActionItemsDoor } from "@/ui/extensions/host";
 import type {
+  JiraAssignableUser,
   JiraAuthState,
   JiraProjectSummary,
   JiraStatusMappingError,
   JiraWorkflowStatus,
+  ProjectPersonEntry,
 } from "@/runtime/types/projects";
 import { redactSecret } from "./jiraText";
 
@@ -24,7 +26,9 @@ type Door = NonNullable<ReturnType<typeof currentActionItemsDoor>>;
 export type JiraBoardDoor = Partial<Pick<Door,
   | "jiraConnections" | "jiraConnect" | "jiraListProjects" | "jiraProjectLinks" | "jiraLinkProject"
   | "jiraSetInbound" | "jiraResolveConflict"
-  | "jiraListStatuses" | "jiraSetStatusMapping" | "jiraDisconnectImpact" | "jiraDisconnect" | "jiraSyncNow">>;
+  | "jiraListStatuses" | "jiraSetStatusMapping"
+  | "jiraListUsers" | "jiraListPeople" | "jiraUpsertPerson" | "jiraLinkPerson"
+  | "jiraDisconnectImpact" | "jiraDisconnect" | "jiraSyncNow">>;
 
 export const JIRA_UNAVAILABLE_MESSAGE = "Jira is not available in this version of Lens.";
 
@@ -164,6 +168,130 @@ export function pickStatuses(raw: unknown): JiraWorkflowStatus[] {
     const id = str(r?.id);
     return id ? [{ id, name: str(r?.name) ?? id, category: str(r?.category) ?? "indeterminate" }] : [];
   });
+}
+
+export function pickJiraUsers(raw: unknown): JiraAssignableUser[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap(row => {
+    const r = record(row);
+    const accountId = str(r?.accountId);
+    if (!accountId) return [];
+    const displayName = str(r?.displayName) ?? accountId;
+    const avatarUrl = str(r?.avatarUrl);
+    return [{ accountId, displayName, ...(avatarUrl ? { avatarUrl } : {}) }];
+  });
+}
+
+export function pickPersonEntry(raw: unknown): ProjectPersonEntry | null {
+  const r = record(raw);
+  const personId = str(r?.personId);
+  if (!r || !personId) return null;
+  return {
+    personId,
+    name: str(r.name) ?? (personId === "you" ? "You" : "Person"),
+    kind: r.kind === "member" ? "member" : "contact",
+    jiraLinked: r.jiraLinked === true,
+    jiraAccountId: str(r.jiraAccountId) ?? "",
+    jiraDisplayName: str(r.jiraDisplayName) ?? "",
+    jiraAvatarUrl: str(r.jiraAvatarUrl) ?? "",
+    ...(num(r.createdAt) !== undefined ? { createdAt: num(r.createdAt) } : {}),
+    ...(num(r.updatedAt) !== undefined ? { updatedAt: num(r.updatedAt) } : {}),
+  };
+}
+
+export interface ProjectPeopleState {
+  loading: boolean;
+  jiraConnected: boolean;
+  you: ProjectPersonEntry;
+  people: ProjectPersonEntry[];
+  error: string | null;
+  reload(): Promise<void>;
+}
+
+const DEFAULT_YOU_ENTRY: ProjectPersonEntry = {
+  personId: "you",
+  name: "You",
+  kind: "member",
+  jiraLinked: false,
+  jiraAccountId: "",
+  jiraDisplayName: "",
+  jiraAvatarUrl: "",
+};
+
+/** Live project people (stored with the project) and their active Jira links, refreshed on board.changed. */
+export function useProjectPeople(
+  projectId: string | null | undefined,
+  explicitDoor?: JiraBoardDoor,
+): ProjectPeopleState {
+  const cleanProjectId = typeof projectId === "string" ? projectId.trim() : "";
+  const door = resolveJiraDoor(explicitDoor);
+  const available = Boolean(cleanProjectId && typeof door?.jiraListPeople === "function");
+  const [state, setState] = useState<Omit<ProjectPeopleState, "reload">>({
+    loading: available,
+    jiraConnected: false,
+    you: DEFAULT_YOU_ENTRY,
+    people: [],
+    error: null,
+  });
+  const seq = useRef(0);
+  const reload = useCallback(async () => {
+    if (!cleanProjectId || !door?.jiraListPeople) return;
+    const req = ++seq.current;
+    try {
+      const raw = record(await door.jiraListPeople({ projectId: cleanProjectId }));
+      if (req !== seq.current) return;
+      if (raw?.ok !== true) {
+        setState(prev => ({
+          ...prev,
+          loading: false,
+          error: "People can't be read right now.",
+        }));
+        return;
+      }
+      const you = pickPersonEntry(raw.you) ?? DEFAULT_YOU_ENTRY;
+      const people = (Array.isArray(raw.people) ? raw.people : [])
+        .map(pickPersonEntry)
+        .filter((p): p is ProjectPersonEntry => p !== null);
+      setState({
+        loading: false,
+        jiraConnected: raw.jiraConnected === true,
+        you,
+        people,
+        error: null,
+      });
+    } catch {
+      if (req !== seq.current) return;
+      setState(prev => ({
+        ...prev,
+        loading: false,
+        error: "People can't be read right now.",
+      }));
+    }
+  }, [cleanProjectId, door]);
+
+  useEffect(() => {
+    if (!available) {
+      setState({
+        loading: false,
+        jiraConnected: false,
+        you: DEFAULT_YOU_ENTRY,
+        people: [],
+        error: null,
+      });
+      return;
+    }
+    void reload();
+    const onChange = (event: Event) => {
+      if (isJiraChange(event)) void reload();
+    };
+    window.addEventListener(LENS_ACTION_ITEMS_REFRESH_EVENT, onChange);
+    return () => {
+      seq.current++;
+      window.removeEventListener(LENS_ACTION_ITEMS_REFRESH_EVENT, onChange);
+    };
+  }, [available, reload]);
+
+  return { ...state, reload };
 }
 
 export function pickSync(raw: unknown): JiraSyncView {

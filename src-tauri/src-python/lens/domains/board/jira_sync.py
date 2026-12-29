@@ -44,8 +44,10 @@ from lens.domains.board.jira_format import (
     adf_digest,
     adf_to_markdown,
     extract_external_reporter,
+    extract_jira_assignee,
     format_external_reporter_label,
     jira_priority_to_board,
+    normalize_jira_assignable_user,
     parse_jira_timestamp_ms,
     text_to_adf,
 )
@@ -476,7 +478,34 @@ def sanitize_jira_label(label: str) -> str:
     return s[:200]
 
 
-def build_jira_labels(labels: list[str] | None, owner: str | None) -> list[str]:
+_OPERATOR_PERSON_IDS = frozenset({"you", "me", "operator"})
+_PERSON_ID_RE = re.compile(r"^p_[A-Za-z0-9][A-Za-z0-9_-]{0,61}$")
+
+
+def is_person_owner_id(owner: str | None) -> bool:
+    clean = str(owner or "").strip()
+    if not clean:
+        return False
+    if clean.lower() in _OPERATOR_PERSON_IDS:
+        return True
+    return bool(_PERSON_ID_RE.fullmatch(clean))
+
+
+def canonicalize_owner_id(owner: str | None) -> str:
+    clean = str(owner or "").strip()
+    if not clean or clean.lower() == "unassigned":
+        return ""
+    if clean.lower() in _OPERATOR_PERSON_IDS:
+        return "you"
+    return clean
+
+
+def build_jira_labels(
+    labels: list[str] | None,
+    owner: str | None,
+    *,
+    owner_is_person: bool = False,
+) -> list[str]:
     out: list[str] = []
     seen: set[str] = set()
     for raw in labels or []:
@@ -484,12 +513,13 @@ def build_jira_labels(labels: list[str] | None, owner: str | None) -> list[str]:
         if clean and clean.lower() not in seen:
             seen.add(clean.lower())
             out.append(clean)
-    clean_owner = sanitize_jira_label(str(owner or ""))
-    if clean_owner and clean_owner.lower() != "unassigned":
-        tag = f"agent:{clean_owner}"
-        if tag.lower() not in seen:
-            seen.add(tag.lower())
-            out.append(tag)
+    if not owner_is_person:
+        clean_owner = sanitize_jira_label(str(owner or ""))
+        if clean_owner and clean_owner.lower() != "unassigned" and not is_person_owner_id(clean_owner):
+            tag = f"agent:{clean_owner}"
+            if tag.lower() not in seen:
+                seen.add(tag.lower())
+                out.append(tag)
     return out
 
 
@@ -832,6 +862,39 @@ class JiraClient:
         out.sort(key=lambda s: (_CATEGORY_ORDER.get(s["category"], 1), s["name"].lower(), s["id"]))
         return out
 
+    def search_assignable_users(
+        self,
+        project_key: str,
+        *,
+        query: str = "",
+        max_results: int = 50,
+    ) -> list[dict[str, str]]:
+        """List assignable Jira Cloud users for a project (no email addresses read or returned)."""
+        clean_key = str(project_key or "").strip().upper()
+        if not clean_key:
+            raise JiraSyncError("Select a Jira project before listing users")
+        params: dict[str, Any] = {
+            "project": clean_key,
+            "maxResults": max(1, min(100, int(max_results or 50))),
+        }
+        clean_q = str(query or "").strip()
+        if clean_q:
+            params["query"] = clean_q[:120]
+        qs = urllib.parse.urlencode(params)
+        res = self._request("GET", f"/rest/api/3/user/assignable/search?{qs}")
+        raw_list = res if isinstance(res, list) else (res.get("values") if isinstance(res, dict) else [])
+        out: list[dict[str, str]] = []
+        seen: set[str] = set()
+        if isinstance(raw_list, list):
+            for entry in raw_list:
+                norm = normalize_jira_assignable_user(entry)
+                if norm is None or norm["accountId"] in seen:
+                    continue
+                seen.add(norm["accountId"])
+                out.append(norm)
+        out.sort(key=lambda u: (u["displayName"].lower(), u["accountId"]))
+        return out
+
     def create_issue(
         self,
         *,
@@ -841,6 +904,7 @@ class JiraClient:
         priority_name: str,
         labels: list[str],
         issue_type: str = "Task",
+        assignee_account_id: str | None = None,
     ) -> dict[str, Any]:
         fields: dict[str, Any] = {
             "project": {"key": project_key},
@@ -850,6 +914,9 @@ class JiraClient:
             "priority": {"name": priority_name},
             "labels": list(labels),
         }
+        clean_assignee = str(assignee_account_id or "").strip()
+        if clean_assignee:
+            fields["assignee"] = {"accountId": clean_assignee}
         try:
             res = self._request("POST", "/rest/api/3/issue", body={"fields": fields})
         except JiraSyncError as exc:
@@ -877,6 +944,8 @@ class JiraClient:
         priority_name: str,
         labels: list[str],
         include_description: bool = True,
+        include_assignee: bool = False,
+        assignee_account_id: str | None = None,
     ) -> None:
         fields: dict[str, Any] = {
             "summary": (str(summary or "").strip() or "Untitled ticket")[:255],
@@ -885,6 +954,9 @@ class JiraClient:
         }
         if include_description:
             fields["description"] = text_to_adf(description_text)
+        if include_assignee:
+            clean_assignee = str(assignee_account_id or "").strip()
+            fields["assignee"] = {"accountId": clean_assignee} if clean_assignee else None
         quoted = urllib.parse.quote(issue_key, safe="")
         try:
             self._request("PUT", f"/rest/api/3/issue/{quoted}", body={"fields": fields})
@@ -897,7 +969,7 @@ class JiraClient:
 
     def get_issue(self, issue_key: str) -> dict[str, Any]:
         quoted = urllib.parse.quote(issue_key, safe="")
-        fields = "summary,description,status,priority,updated,created,labels,creator,reporter"
+        fields = "summary,description,status,priority,updated,created,labels,creator,reporter,assignee"
         res = self._request("GET", f"/rest/api/3/issue/{quoted}?fields={fields}")
         return res if isinstance(res, dict) else {}
 
@@ -979,6 +1051,7 @@ class JiraClient:
             "labels",
             "creator",
             "reporter",
+            "assignee",
         ]
         all_issues: list[dict[str, Any]] = []
         next_page_token: str | None = None
@@ -1049,14 +1122,20 @@ def _lens_ticket_url(project_id: str, ref_or_id: str) -> str:
     return f"lens://board/ticket/{clean_ref}"
 
 
-def _compute_payload_hash(item: dict[str, Any]) -> str:
+def _compute_payload_hash(
+    item: dict[str, Any],
+    *,
+    owner_is_person: bool = False,
+    jira_assignee_account_id: str = "",
+) -> str:
     canon = {
         "title": str(item.get("title") or "").strip(),
         "description": str(item.get("description") or "").strip(),
         "status": str(item.get("status") or "").strip().lower(),
         "priority": str(item.get("priority") or "medium").strip().lower(),
         "owner": str(item.get("owner") or "").strip(),
-        "labels": sorted(build_jira_labels(item.get("labels"), item.get("owner"))),
+        "jiraAssignee": str(jira_assignee_account_id or "").strip(),
+        "labels": sorted(build_jira_labels(item.get("labels"), item.get("owner"), owner_is_person=owner_is_person)),
     }
     raw = json.dumps(canon, separators=(",", ":"), sort_keys=True).encode("utf-8")
     return hashlib.sha256(raw).hexdigest()
@@ -1608,7 +1687,152 @@ def _load_item_for_sync_conn(conn: Any, item_id: str) -> dict[str, Any] | None:
     return None
 
 
-def _format_jira_metadata_row(row: tuple[Any, ...]) -> dict[str, Any] | None:
+def _resolve_owner_for_jira_conn(
+    conn: Any,
+    pid: str,
+    cid: str,
+    raw_owner: str | None,
+) -> dict[str, Any]:
+    """Classify a ticket's Lens owner for Jira sync.
+
+    Returns ``canonicalOwner``, ``isPerson``, ``personName``, ``jiraAccountId``,
+    ``jiraDisplayName``, and ``jiraAvatarUrl``. Never matches by name or email.
+    """
+    clean_pid = normalize_project_id(pid)
+    clean_cid = normalize_connection_id(cid)
+    canon = canonicalize_owner_id(raw_owner)
+    if not canon:
+        return {
+            "canonicalOwner": "",
+            "isPerson": False,
+            "personName": "",
+            "jiraAccountId": "",
+            "jiraDisplayName": "",
+            "jiraAvatarUrl": "",
+        }
+
+    person_id = ""
+    person_name = ""
+    is_person = False
+    if canon == "you":
+        is_person = True
+        person_id = "you"
+        person_name = "You"
+    elif _table_exists(conn, "project_people"):
+        prow = conn.execute(
+            "SELECT person_id, name FROM project_people WHERE project_id = ? AND person_id = ? LIMIT 1",
+            (clean_pid, canon),
+        ).fetchone()
+        if prow is not None:
+            is_person = True
+            person_id = str(prow[0] or "")
+            person_name = str(prow[1] or "").strip() or "Person"
+    if not is_person and _PERSON_ID_RE.fullmatch(canon):
+        is_person = True
+        person_id = canon
+        person_name = "Person"
+
+    jira_account_id = ""
+    jira_display_name = ""
+    jira_avatar_url = ""
+    if is_person and person_id and clean_cid and _table_exists(conn, "jira_person_links"):
+        lrow = conn.execute(
+            """
+            SELECT jira_account_id, jira_display_name, jira_avatar_url
+            FROM jira_person_links
+            WHERE project_id = ? AND person_id = ? AND connection_id = ?
+            LIMIT 1
+            """,
+            (clean_pid, person_id, clean_cid),
+        ).fetchone()
+        if lrow is not None:
+            jira_account_id = str(lrow[0] or "").strip()
+            jira_display_name = str(lrow[1] or "").strip()
+            jira_avatar_url = str(lrow[2] or "").strip()
+
+    return {
+        "canonicalOwner": canon,
+        "isPerson": is_person,
+        "personName": person_name,
+        "jiraAccountId": jira_account_id,
+        "jiraDisplayName": jira_display_name,
+        "jiraAvatarUrl": jira_avatar_url,
+    }
+
+
+def _find_person_for_jira_account_conn(
+    conn: Any,
+    pid: str,
+    cid: str,
+    account_id: str | None,
+) -> dict[str, str] | None:
+    """Resolve an explicit Jira ``accountId`` to a Lens person in ``pid`` (strictly by id)."""
+    clean_acc = str(account_id or "").strip()
+    clean_pid = normalize_project_id(pid)
+    clean_cid = normalize_connection_id(cid)
+    if not clean_acc or not clean_cid or not _table_exists(conn, "jira_person_links"):
+        return None
+    row = conn.execute(
+        """
+        SELECT l.person_id, p.name
+        FROM jira_person_links l
+        LEFT JOIN project_people p ON p.project_id = l.project_id AND p.person_id = l.person_id
+        WHERE l.project_id = ? AND l.connection_id = ? AND l.jira_account_id = ?
+        LIMIT 1
+        """,
+        (clean_pid, clean_cid, clean_acc),
+    ).fetchone()
+    if row is None:
+        return None
+    person_id = str(row[0] or "").strip()
+    if not person_id:
+        return None
+    if person_id == "you":
+        return {"personId": "you", "name": "You"}
+    name = str(row[1] or "").strip()
+    if not name:
+        return None
+    return {"personId": person_id, "name": name}
+
+
+def _owner_display_label_conn(conn: Any, pid: str, raw_owner: str | None) -> str:
+    canon = canonicalize_owner_id(raw_owner)
+    if not canon:
+        return "Nobody"
+    if canon == "you":
+        return "You"
+    clean_pid = normalize_project_id(pid)
+    if _table_exists(conn, "project_people"):
+        prow = conn.execute(
+            "SELECT name FROM project_people WHERE project_id = ? AND person_id = ? LIMIT 1",
+            (clean_pid, canon),
+        ).fetchone()
+        if prow and str(prow[0] or "").strip():
+            return str(prow[0]).strip()
+    if _table_exists(conn, "project_runtime_links"):
+        rrow = conn.execute(
+            "SELECT metadata_json FROM project_runtime_links WHERE target_id = ? LIMIT 1",
+            (canon,),
+        ).fetchone()
+        if rrow and rrow[0]:
+            try:
+                meta = json.loads(rrow[0])
+                if isinstance(meta, dict):
+                    lbl = str(meta.get("label") or meta.get("name") or "").strip()
+                    if lbl:
+                        return lbl
+            except ValueError:
+                pass
+    if _PERSON_ID_RE.fullmatch(canon):
+        return "Person"
+    return canon
+
+
+def _format_jira_metadata_row(
+    row: tuple[Any, ...],
+    *,
+    mapped_accounts: set[tuple[str, str, str]] | None = None,
+) -> dict[str, Any] | None:
     issue_key = str(row[1] or "").strip()
     issue_url = str(row[2] or "").strip()
     sync_state = str(row[3] or "pending").strip()
@@ -1616,6 +1840,11 @@ def _format_jira_metadata_row(row: tuple[Any, ...]) -> dict[str, Any] | None:
     last_error = str(row[5] or "").strip() if row[5] else ""
     conflict_raw = str(row[6] or "").strip() if len(row) > 6 and row[6] else ""
     reporter_raw = str(row[7] or "").strip() if len(row) > 7 and row[7] else ""
+    remote_acc_id = str(row[8] or "").strip() if len(row) > 8 and row[8] else ""
+    remote_acc_name = str(row[9] or "").strip() if len(row) > 9 and row[9] else ""
+    remote_acc_avatar = str(row[10] or "").strip() if len(row) > 10 and row[10] else ""
+    proj_id = normalize_project_id(row[11]) if len(row) > 11 else ""
+    conn_id = normalize_connection_id(row[12]) if len(row) > 12 else ""
     if not issue_key and sync_state == "synced":
         return None
     meta: dict[str, Any] = {
@@ -1644,6 +1873,17 @@ def _format_jira_metadata_row(row: tuple[Any, ...]) -> dict[str, Any] | None:
                     meta["externalReporterLabel"] = label
         except ValueError:
             pass
+    if remote_acc_id:
+        is_mapped = bool(mapped_accounts and (proj_id, conn_id, remote_acc_id) in mapped_accounts)
+        if not is_mapped:
+            ext_assignee: dict[str, str] = {
+                "source": "jira",
+                "accountId": remote_acc_id,
+                "displayName": remote_acc_name or "Jira user",
+            }
+            if remote_acc_avatar:
+                ext_assignee["avatarUrl"] = remote_acc_avatar
+            meta["externalAssignee"] = ext_assignee
     return meta
 
 
@@ -1653,22 +1893,53 @@ def load_jira_metadata_map_conn(conn: Any, item_ids: list[str]) -> dict[str, dic
     unique_ids = sorted({str(i) for i in item_ids if str(i)})
     if not unique_ids:
         return {}
+    mapped_accounts: set[tuple[str, str, str]] = set()
+    if _table_exists(conn, "jira_person_links"):
+        for mr in conn.execute(
+            """
+            SELECT l.project_id, l.connection_id, l.jira_account_id
+            FROM jira_person_links l
+            LEFT JOIN project_people p ON p.project_id = l.project_id AND p.person_id = l.person_id
+            WHERE l.jira_account_id <> ''
+              AND (l.person_id = 'you' OR p.person_id IS NOT NULL)
+            """
+        ).fetchall():
+            mapped_accounts.add((normalize_project_id(mr[0]), normalize_connection_id(mr[1]), str(mr[2] or "").strip()))
+    link_cols = {r[1] for r in conn.execute("PRAGMA table_info(jira_issue_links)").fetchall()}
+    has_assignee_cols = (
+        "remote_assignee_account_id" in link_cols
+        and "remote_assignee_name" in link_cols
+        and "remote_assignee_avatar_url" in link_cols
+    )
     out: dict[str, dict[str, Any]] = {}
     # Chunk in batches of 500 to stay well under SQLite variable limits.
     for start in range(0, len(unique_ids), 500):
         chunk = unique_ids[start : start + 500]
         placeholders = ",".join("?" for _ in chunk)
-        rows = conn.execute(
-            f"""
-            SELECT item_id, issue_key, issue_url, sync_state, last_synced_at_ms, last_error,
-                   conflict_json, external_reporter_json
-            FROM jira_issue_links
-            WHERE item_id IN ({placeholders})
-            """,
-            chunk,
-        ).fetchall()
+        if has_assignee_cols:
+            rows = conn.execute(
+                f"""
+                SELECT item_id, issue_key, issue_url, sync_state, last_synced_at_ms, last_error,
+                       conflict_json, external_reporter_json,
+                       remote_assignee_account_id, remote_assignee_name, remote_assignee_avatar_url,
+                       project_id, connection_id
+                FROM jira_issue_links
+                WHERE item_id IN ({placeholders})
+                """,
+                chunk,
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                f"""
+                SELECT item_id, issue_key, issue_url, sync_state, last_synced_at_ms, last_error,
+                       conflict_json, external_reporter_json
+                FROM jira_issue_links
+                WHERE item_id IN ({placeholders})
+                """,
+                chunk,
+            ).fetchall()
         for r in rows:
-            formatted = _format_jira_metadata_row(r)
+            formatted = _format_jira_metadata_row(r, mapped_accounts=mapped_accounts)
             if formatted is not None:
                 out[str(r[0])] = formatted
     return out
@@ -2845,6 +3116,11 @@ def link_jira_project(
                 if changed_target:
                     _clear_project_retry_backoffs_conn(conn, pid)
                     conn.execute("DELETE FROM jira_issue_links WHERE project_id = ?", (pid,))
+                    if prev_cid and prev_cid != cid and _table_exists(conn, "jira_person_links"):
+                        conn.execute(
+                            "DELETE FROM jira_person_links WHERE project_id = ? AND connection_id = ?",
+                            (pid, prev_cid),
+                        )
                     conn.execute(
                         """
                         INSERT INTO jira_project_links
@@ -3257,6 +3533,492 @@ def set_jira_status_mapping(
     }
 
 
+def list_jira_assignable_users(
+    project_id: Any = None,
+    *,
+    connection_id: Any = None,
+    jira_project_key: str | None = None,
+    query: str = "",
+) -> dict[str, Any]:
+    """Fetch assignable Jira Cloud users for a project's linked Jira project (no email stored/returned)."""
+    cid_arg = normalize_connection_id(connection_id)
+    key_arg = str(jira_project_key or "").strip().upper()
+    pid = normalize_project_id(project_id)
+
+    conn = board_store._connect_ui_cache_db()
+    try:
+        _ensure_ready_conn(conn)
+        if cid_arg:
+            cfg_row = _get_config_row(conn, cid_arg)
+            if cfg_row is None:
+                return {"ok": False, "error": "Jira connection not found", "users": []}
+            project_key = key_arg
+            if not project_key and pid:
+                lrow = _get_project_link_row(conn, pid)
+                if lrow is not None and lrow["connectionId"] == cid_arg:
+                    project_key = lrow["projectKey"]
+        else:
+            lrow = _get_project_link_row(conn, pid)
+            if lrow is None:
+                return {"ok": False, "error": "Jira is not connected for this project", "users": []}
+            cfg_row = lrow
+            project_key = key_arg or lrow["projectKey"]
+    finally:
+        conn.close()
+
+    if not project_key:
+        return {"ok": False, "error": "Select a Jira project before listing users", "users": []}
+
+    try:
+        client = _client_for_config(cfg_row)
+        users = client.search_assignable_users(project_key, query=str(query or "").strip())
+    except JiraSyncError as exc:
+        err_msg = str(exc)
+        if _is_token_rejected_error(exc):
+            _record_auth_rejected(cfg_row["connectionId"], err_msg, project_id=pid if not cid_arg else None)
+            return {"ok": False, "error": err_msg, "tokenRejected": True, "users": []}
+        if exc.status_code in (400, 403, 404):
+            try:
+                auth_ok, auth_msg = _verify_auth_still_valid(_client_for_config(cfg_row), project_key=project_key)
+                if not auth_ok:
+                    _record_auth_rejected(
+                        cfg_row["connectionId"],
+                        auth_msg or KEY_INVALID_MESSAGE,
+                        project_id=pid if not cid_arg else None,
+                    )
+                    return {
+                        "ok": False,
+                        "error": auth_msg or KEY_INVALID_MESSAGE,
+                        "tokenRejected": True,
+                        "users": [],
+                    }
+            except JiraSyncError:
+                pass
+        return {"ok": False, "error": err_msg, "users": []}
+
+    return {"ok": True, "users": users, "projectKey": project_key}
+
+
+def _load_project_people_view_conn(conn: Any, pid: str) -> dict[str, Any]:
+    clean_pid = normalize_project_id(pid)
+    link_row = _get_project_link_row(conn, clean_pid)
+    active_cid = link_row["connectionId"] if link_row is not None else ""
+    links_by_person: dict[str, dict[str, str]] = {}
+    if active_cid and _table_exists(conn, "jira_person_links"):
+        for lr in conn.execute(
+            """
+            SELECT person_id, jira_account_id, jira_display_name, jira_avatar_url
+            FROM jira_person_links
+            WHERE project_id = ? AND connection_id = ?
+            """,
+            (clean_pid, active_cid),
+        ).fetchall():
+            links_by_person[str(lr[0])] = {
+                "jiraAccountId": str(lr[1] or "").strip(),
+                "jiraDisplayName": str(lr[2] or "").strip(),
+                "jiraAvatarUrl": str(lr[3] or "").strip(),
+            }
+    you_link = links_by_person.get("you")
+    you_entry = {
+        "personId": "you",
+        "name": "You",
+        "kind": "member",
+        "jiraLinked": bool(you_link and you_link["jiraAccountId"]),
+        "jiraAccountId": you_link["jiraAccountId"] if you_link else "",
+        "jiraDisplayName": you_link["jiraDisplayName"] if you_link else "",
+        "jiraAvatarUrl": you_link["jiraAvatarUrl"] if you_link else "",
+    }
+    people: list[dict[str, Any]] = []
+    if _table_exists(conn, "project_people"):
+        rows = conn.execute(
+            """
+            SELECT person_id, name, kind, created_at_ms, updated_at_ms
+            FROM project_people
+            WHERE project_id = ?
+            ORDER BY LOWER(name) ASC, person_id ASC
+            """,
+            (clean_pid,),
+        ).fetchall()
+        for r in rows:
+            person_id = str(r[0] or "").strip()
+            if not person_id or person_id == "you":
+                continue
+            jlink = links_by_person.get(person_id)
+            people.append(
+                {
+                    "personId": person_id,
+                    "name": str(r[1] or "").strip(),
+                    "kind": str(r[2] or "contact"),
+                    "jiraLinked": bool(jlink and jlink["jiraAccountId"]),
+                    "jiraAccountId": jlink["jiraAccountId"] if jlink else "",
+                    "jiraDisplayName": jlink["jiraDisplayName"] if jlink else "",
+                    "jiraAvatarUrl": jlink["jiraAvatarUrl"] if jlink else "",
+                    "createdAt": int(r[3] or 0),
+                    "updatedAt": int(r[4] or 0),
+                }
+            )
+    return {
+        "ok": True,
+        "projectId": clean_pid,
+        "jiraConnected": bool(active_cid and link_row and link_row["projectKey"]),
+        "connectionId": active_cid or None,
+        "you": you_entry,
+        "people": people,
+    }
+
+
+def list_project_people(project_id: Any) -> dict[str, Any]:
+    """List a project's people (stored with the project) and their active Jira account links."""
+    pid = normalize_project_id(project_id)
+    conn = board_store._connect_ui_cache_db()
+    try:
+        _ensure_ready_conn(conn)
+        return _load_project_people_view_conn(conn, pid)
+    finally:
+        conn.close()
+
+
+def _validate_person_name(raw_name: Any) -> str:
+    clean = " ".join(str(raw_name or "").strip().split())
+    if not clean:
+        raise ValueError("Person name is required")
+    if len(clean) > 120:
+        raise ValueError("Person name must be 120 characters or fewer")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in clean):
+        raise ValueError("Person name contains invalid characters")
+    return clean
+
+
+def _validate_safe_avatar_url(raw_url: Any) -> str:
+    from lens.domains.board.jira_format import _safe_web_url
+
+    return _safe_web_url(raw_url, require_https=True)
+
+
+def upsert_project_person(
+    project_id: Any,
+    *,
+    person_id: str | None = None,
+    name: str | None = None,
+    kind: str = "contact",
+) -> dict[str, Any]:
+    """Add or rename a person (contact or member) on a project (independent of Jira)."""
+    pid = normalize_project_id(project_id)
+    if not pid:
+        return {"ok": False, "error": "projectId is required"}
+    clean_kind = str(kind or "contact").strip().lower()
+    if clean_kind not in ("contact", "member"):
+        clean_kind = "contact"
+    try:
+        clean_name = _validate_person_name(name)
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
+
+    clean_person_id = str(person_id or "").strip()
+    if clean_person_id == "you":
+        return {"ok": False, "error": "Cannot overwrite the local operator entry"}
+    if clean_person_id and not _PERSON_ID_RE.fullmatch(clean_person_id):
+        return {"ok": False, "error": "Invalid person id"}
+    if not clean_person_id:
+        clean_person_id = f"p_{uuid.uuid4().hex[:12]}"
+
+    now_ms = _now_ms()
+    with _project_lock(pid):
+        conn = board_store._connect_ui_cache_db()
+        try:
+            _ensure_ready_conn(conn)
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                """
+                INSERT INTO project_people (project_id, person_id, name, kind, created_at_ms, updated_at_ms)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(project_id, person_id) DO UPDATE SET
+                    name = excluded.name,
+                    kind = excluded.kind,
+                    updated_at_ms = excluded.updated_at_ms
+                """,
+                (pid, clean_person_id, clean_name, clean_kind, now_ms, now_ms),
+            )
+            board_lane.stage(
+                conn,
+                "jira",
+                f"people:{pid}",
+                {"kind": "jira", "projectId": pid, "people": True},
+            )
+            view = _load_project_people_view_conn(conn, pid)
+            conn.commit()
+        except Exception as exc:  # noqa: BLE001
+            conn.rollback()
+            board_lane.discard()
+            return {"ok": False, "error": sanitize_error(exc)}
+        finally:
+            conn.close()
+        board_lane.committed()
+    return {**view, "personId": clean_person_id}
+
+
+def _claim_unassigned_tickets_for_linked_person_conn(
+    conn: Any,
+    *,
+    pid: str,
+    cid: str,
+    person_id: str,
+    jira_account_id: str,
+    now_ms: int,
+) -> list[str]:
+    """When a Jira account is linked to ``person_id``, immediately assign any unassigned linked
+    tickets in ``pid`` whose Jira issue is already assigned to ``jira_account_id``."""
+    rows = conn.execute(
+        """
+        SELECT l.item_id, l.issue_key
+        FROM jira_issue_links l
+        JOIN board_items b ON b.id = l.item_id
+        WHERE l.project_id = ? AND l.connection_id = ?
+          AND l.remote_assignee_account_id = ?
+          AND l.conflict_json = ''
+          AND (b.owner = '' OR LOWER(b.owner) = 'unassigned')
+        """,
+        (pid, cid, jira_account_id),
+    ).fetchall()
+    claimed: list[str] = []
+    for item_id, _issue_key in rows:
+        iid = str(item_id)
+        _apply_local_item_fields_conn(
+            conn,
+            item_id=iid,
+            set_owner=True,
+            owner=person_id,
+            now_ms=now_ms,
+        )
+        live_item = _load_item_for_sync_conn(conn, iid)
+        new_hash = (
+            _compute_payload_hash(
+                live_item,
+                owner_is_person=True,
+                jira_assignee_account_id=jira_account_id,
+            )
+            if live_item is not None
+            else ""
+        )
+        conn.execute(
+            """
+            UPDATE jira_issue_links
+            SET base_owner = ?, base_assignee_account_id = ?,
+                last_pushed_hash = CASE WHEN ? <> '' THEN ? ELSE last_pushed_hash END,
+                updated_at_ms = ?
+            WHERE item_id = ?
+            """,
+            (person_id, jira_account_id, new_hash, new_hash, now_ms, iid),
+        )
+        _emit_board_item_changed_conn(conn, iid)
+        claimed.append(iid)
+    return claimed
+
+
+def _queue_person_owned_tickets_for_push_conn(
+    conn: Any,
+    *,
+    pid: str,
+    cid: str,
+    person_id: str,
+    jira_account_id: str,
+    now_ms: int,
+) -> int:
+    """Queue linked tickets owned by ``person_id`` whose Jira assignee does not yet match."""
+    if person_id == "you":
+        rows = conn.execute(
+            """
+            SELECT l.item_id
+            FROM jira_issue_links l
+            JOIN board_items b ON b.id = l.item_id
+            WHERE l.project_id = ? AND l.connection_id = ?
+              AND l.conflict_json = ''
+              AND l.remote_assignee_account_id <> ?
+              AND LOWER(b.owner) IN ('you', 'me', 'operator')
+            """,
+            (pid, cid, jira_account_id),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            """
+            SELECT l.item_id
+            FROM jira_issue_links l
+            JOIN board_items b ON b.id = l.item_id
+            WHERE l.project_id = ? AND l.connection_id = ?
+              AND l.conflict_json = ''
+              AND l.remote_assignee_account_id <> ?
+              AND b.owner = ?
+            """,
+            (pid, cid, jira_account_id, person_id),
+        ).fetchall()
+    count = 0
+    for (item_id,) in rows:
+        conn.execute(
+            """
+            UPDATE jira_issue_links
+            SET sync_state = 'pending', pending_push = 1, updated_at_ms = ?
+            WHERE item_id = ? AND conflict_json = ''
+            """,
+            (now_ms, str(item_id)),
+        )
+        _emit_board_item_changed_conn(conn, str(item_id))
+        count += 1
+    return count
+
+
+def link_jira_person(
+    project_id: Any,
+    *,
+    person_id: str | None = None,
+    jira_account_id: str | None = None,
+    jira_display_name: str | None = None,
+    jira_avatar_url: str | None = None,
+    person_name: str | None = None,
+    person_kind: str = "contact",
+) -> dict[str, Any]:
+    """Link (or unlink when ``jira_account_id`` is empty/None) a project person to a Jira account.
+
+    If ``person_id`` is omitted and ``person_name`` is supplied while linking, creates a new
+    ``project_people`` contact and links it atomically (used when linking an unknown Jira assignee).
+    Unlinking removes ONLY the Jira link — the person stays in ``project_people`` and tickets keep
+    their owner in Lens.
+    """
+    pid = normalize_project_id(project_id)
+    if not pid:
+        return {"ok": False, "error": "projectId is required"}
+    clean_acc = str(jira_account_id or "").strip()[:128]
+    clean_pid_arg = str(person_id or "").strip()
+    if clean_pid_arg and clean_pid_arg.lower() in _OPERATOR_PERSON_IDS:
+        clean_pid_arg = "you"
+    if clean_pid_arg and clean_pid_arg != "you" and not _PERSON_ID_RE.fullmatch(clean_pid_arg):
+        return {"ok": False, "error": "Invalid person id"}
+
+    now_ms = _now_ms()
+    with _project_lock(pid):
+        conn = board_store._connect_ui_cache_db()
+        try:
+            _ensure_ready_conn(conn)
+            conn.execute("BEGIN IMMEDIATE")
+            link_row = _get_project_link_row(conn, pid)
+            if not clean_acc:
+                # Unlink only — preserve the person in project_people and keep ticket owners intact.
+                if not clean_pid_arg:
+                    conn.rollback()
+                    return {"ok": False, "error": "personId is required to unlink"}
+                conn.execute(
+                    "DELETE FROM jira_person_links WHERE project_id = ? AND person_id = ?",
+                    (pid, clean_pid_arg),
+                )
+                board_lane.stage(
+                    conn,
+                    "jira",
+                    f"people:{pid}",
+                    {"kind": "jira", "projectId": pid, "people": True},
+                )
+                view = _load_project_people_view_conn(conn, pid)
+                conn.commit()
+                resolved_person_id = clean_pid_arg
+            else:
+                if link_row is None or not link_row["projectKey"]:
+                    conn.rollback()
+                    return {"ok": False, "error": "Jira is not connected for this project"}
+                cid = link_row["connectionId"]
+                target_person_id = clean_pid_arg
+                if not target_person_id:
+                    try:
+                        clean_name = _validate_person_name(person_name or jira_display_name)
+                    except ValueError as exc:
+                        conn.rollback()
+                        return {"ok": False, "error": str(exc)}
+                    clean_kind = str(person_kind or "contact").strip().lower()
+                    if clean_kind not in ("contact", "member"):
+                        clean_kind = "contact"
+                    target_person_id = f"p_{uuid.uuid4().hex[:12]}"
+                    conn.execute(
+                        """
+                        INSERT INTO project_people (project_id, person_id, name, kind, created_at_ms, updated_at_ms)
+                        VALUES (?, ?, ?, ?, ?, ?)
+                        """,
+                        (pid, target_person_id, clean_name, clean_kind, now_ms, now_ms),
+                    )
+                elif target_person_id != "you":
+                    exists = conn.execute(
+                        "SELECT 1 FROM project_people WHERE project_id = ? AND person_id = ?",
+                        (pid, target_person_id),
+                    ).fetchone()
+                    if exists is None:
+                        conn.rollback()
+                        return {"ok": False, "error": "Person not found in this project"}
+
+                conflict_row = conn.execute(
+                    """
+                    SELECT l.person_id, COALESCE(p.name, CASE WHEN l.person_id = 'you' THEN 'You' ELSE l.person_id END)
+                    FROM jira_person_links l
+                    LEFT JOIN project_people p ON p.project_id = l.project_id AND p.person_id = l.person_id
+                    WHERE l.project_id = ? AND l.connection_id = ? AND l.jira_account_id = ? AND l.person_id <> ?
+                    LIMIT 1
+                    """,
+                    (pid, cid, clean_acc, target_person_id),
+                ).fetchone()
+                if conflict_row is not None:
+                    other_name = str(conflict_row[1] or "another person").strip()
+                    conn.rollback()
+                    return {
+                        "ok": False,
+                        "error": f"That Jira account is already linked to {other_name}.",
+                    }
+
+                clean_disp = str(jira_display_name or "").strip()[:200]
+                clean_avatar = _validate_safe_avatar_url(jira_avatar_url)
+                conn.execute(
+                    """
+                    INSERT INTO jira_person_links
+                    (project_id, person_id, connection_id, jira_account_id, jira_display_name, jira_avatar_url, updated_at_ms)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(project_id, person_id) DO UPDATE SET
+                        connection_id = excluded.connection_id,
+                        jira_account_id = excluded.jira_account_id,
+                        jira_display_name = excluded.jira_display_name,
+                        jira_avatar_url = excluded.jira_avatar_url,
+                        updated_at_ms = excluded.updated_at_ms
+                    """,
+                    (pid, target_person_id, cid, clean_acc, clean_disp, clean_avatar, now_ms),
+                )
+                _claim_unassigned_tickets_for_linked_person_conn(
+                    conn,
+                    pid=pid,
+                    cid=cid,
+                    person_id=target_person_id,
+                    jira_account_id=clean_acc,
+                    now_ms=now_ms,
+                )
+                _queue_person_owned_tickets_for_push_conn(
+                    conn,
+                    pid=pid,
+                    cid=cid,
+                    person_id=target_person_id,
+                    jira_account_id=clean_acc,
+                    now_ms=now_ms,
+                )
+                board_lane.stage(
+                    conn,
+                    "jira",
+                    f"people:{pid}",
+                    {"kind": "jira", "projectId": pid, "people": True},
+                )
+                view = _load_project_people_view_conn(conn, pid)
+                conn.commit()
+                resolved_person_id = target_person_id
+        except Exception as exc:  # noqa: BLE001
+            conn.rollback()
+            board_lane.discard()
+            return {"ok": False, "error": sanitize_error(exc)}
+        finally:
+            conn.close()
+        board_lane.committed()
+    return {**view, "personId": resolved_person_id}
+
+
 def set_jira_project(
     project_id: Any,
     *,
@@ -3390,6 +4152,8 @@ def disconnect_jira(
                     removed_issue_links += int(cur_i.rowcount or 0)
                 cur_c = conn.execute("DELETE FROM jira_issue_links WHERE connection_id = ?", (cid_arg,))
                 removed_issue_links += int(cur_c.rowcount or 0)
+                if _table_exists(conn, "jira_person_links"):
+                    conn.execute("DELETE FROM jira_person_links WHERE connection_id = ?", (cid_arg,))
                 conn.execute("DELETE FROM jira_project_links WHERE connection_id = ?", (cid_arg,))
                 conn.execute("DELETE FROM jira_configs WHERE connection_id = ?", (cid_arg,))
                 _emit_jira_connection_changed_conn(conn, connection_id=cid_arg)
@@ -3688,8 +4452,18 @@ def _detect_field_conflicts(
     base_desc_adf_hash: str,
     base_priority: str,
     has_base: bool,
+    check_assignee: bool = False,
+    local_owner: str = "",
+    local_owner_label: str = "",
+    local_assignee_account_id: str = "",
+    remote_assignee_account_id: str = "",
+    remote_assignee_name: str = "",
+    remote_mapped_person_id: str = "",
+    remote_mapped_person_name: str = "",
+    base_owner: str = "",
+    base_assignee_account_id: str = "",
 ) -> tuple[dict[str, Any], dict[str, dict[str, str]]]:
-    """Compare local and remote values for title, description, and priority against base.
+    """Compare local and remote values for title, description, priority, and assignee against base.
 
     Returns ``(apply_remote, conflicts)`` where ``apply_remote`` holds fields where ONLY Jira
     changed and ``conflicts`` holds fields where BOTH sides changed to different values.
@@ -3741,6 +4515,56 @@ def _detect_field_conflicts(
         else:
             conflicts["priority"] = {"local": lp, "remote": rp}
 
+    # Assignee (3-way merge; never silently clear either side on unmapped users or agents)
+    if check_assignee:
+        lo = canonicalize_owner_id(local_owner)
+        la = str(local_assignee_account_id or "").strip()
+        ra = str(remote_assignee_account_id or "").strip()
+        rm_pid = str(remote_mapped_person_id or "").strip()
+        bo = canonicalize_owner_id(base_owner) if has_base else lo
+        ba = str(base_assignee_account_id or "").strip() if has_base else la
+
+        remote_changed = ra != ba
+        local_changed = (lo != bo) or (bool(la) and la != ba)
+        if remote_changed:
+            if (ra and la == ra) or (not ra and not lo):
+                pass
+            elif ra and not rm_pid:
+                # Jira assigned to a user Lens does not know yet.
+                if lo:
+                    conflicts["assignee"] = {
+                        "local": local_owner_label or "Nobody",
+                        "remote": f"{remote_assignee_name} (from Jira)" if remote_assignee_name else "Jira user",
+                        "localOwnerId": lo,
+                        "remoteOwnerId": "",
+                        "remoteAccountId": ra,
+                    }
+            elif ra and rm_pid:
+                if not local_changed or lo == rm_pid:
+                    if lo != rm_pid:
+                        apply_remote["assignee"] = rm_pid
+                else:
+                    conflicts["assignee"] = {
+                        "local": local_owner_label or "Nobody",
+                        "remote": remote_mapped_person_name or remote_assignee_name or "Person",
+                        "localOwnerId": lo,
+                        "remoteOwnerId": rm_pid,
+                        "remoteAccountId": ra,
+                    }
+            else:
+                # Jira explicitly cleared assignee when it previously had one (ba != "").
+                if not local_changed:
+                    if lo and is_person_owner_id(lo):
+                        apply_remote["assignee"] = ""
+                else:
+                    conflicts["assignee"] = {
+                        "local": local_owner_label or "Nobody",
+                        "remote": "Nobody",
+                        "localOwnerId": lo,
+                        "remoteOwnerId": "",
+                        "remoteAccountId": "",
+                    }
+
     return apply_remote, conflicts
 
 
@@ -3751,6 +4575,7 @@ def _push_item_locked(
     force: bool = False,
     allow_conflict_overwrite: bool = False,
     force_send_description: bool = False,
+    force_send_assignee: bool = False,
 ) -> dict[str, Any]:
     conn = board_store._connect_ui_cache_db()
     try:
@@ -3765,12 +4590,15 @@ def _push_item_locked(
         conn_row = _get_project_link_row(conn, pid)
         if conn_row is None or not conn_row["projectKey"]:
             return {"ok": False, "skipped": True, "error": "Jira project is not configured"}
+        owner_info = _resolve_owner_for_jira_conn(conn, pid, conn_row["connectionId"], item.get("owner"))
         link_row = conn.execute(
             """
             SELECT issue_key, issue_id, issue_url, sync_state, pending_push,
                    remote_status, remote_status_id, remote_updated, last_pushed_hash,
                    remote_description_adf_hash, remote_description_lossy,
-                   base_title, base_description, base_priority, conflict_json
+                   base_title, base_description, base_priority, conflict_json,
+                   remote_assignee_account_id, remote_assignee_name, remote_assignee_avatar_url,
+                   base_assignee_account_id, base_owner
             FROM jira_issue_links
             WHERE item_id = ?
             """,
@@ -3795,7 +4623,12 @@ def _push_item_locked(
     existing_base_desc = str(link_row[12] or "") if link_row else ""
     existing_base_priority = str(link_row[13] or "") if link_row else ""
     existing_conflict_json = str(link_row[14] or "").strip() if link_row else ""
-    has_base = bool(link_row and (existing_base_title or existing_base_desc or existing_base_priority))
+    existing_remote_acc_id = str(link_row[15] or "").strip() if link_row else ""
+    existing_remote_acc_name = str(link_row[16] or "").strip() if link_row else ""
+    existing_remote_acc_avatar = str(link_row[17] or "").strip() if link_row else ""
+    existing_base_acc_id = str(link_row[18] or "").strip() if link_row else ""
+    existing_base_owner = str(link_row[19] or "").strip() if link_row else ""
+    has_base = bool(link_row and (existing_base_title or existing_base_desc or existing_base_priority or existing_base_owner or existing_base_acc_id))
 
     # Never overwrite Jira while a sync conflict awaits an explicit human choice,
     # even on per-ticket "Sync now" (force=True).
@@ -3808,7 +4641,13 @@ def _push_item_locked(
             "url": existing_url,
         }
 
-    payload_hash = _compute_payload_hash(item)
+    owner_is_person = bool(owner_info["isPerson"])
+    local_acc_id = str(owner_info["jiraAccountId"] or "").strip()
+    payload_hash = _compute_payload_hash(
+        item,
+        owner_is_person=owner_is_person,
+        jira_assignee_account_id=local_acc_id,
+    )
     if (
         not force
         and existing_key
@@ -3818,13 +4657,18 @@ def _push_item_locked(
     ):
         return {"ok": True, "skipped": True, "issueKey": existing_key, "url": existing_url}
 
-    labels = build_jira_labels(item.get("labels"), item.get("owner"))
+    labels = build_jira_labels(item.get("labels"), item.get("owner"), owner_is_person=owner_is_person)
     priority_name = board_priority_to_jira(item["priority"])
     ref_label = item.get("ref") or item_id
     summary_text = item["title"] or f"Ticket {ref_label}"
     include_description = True
     pushed_desc_lossy = existing_desc_lossy
     pushed_adf_hash = existing_adf_hash
+    pushed_remote_acc_id = existing_remote_acc_id
+    pushed_remote_acc_name = existing_remote_acc_name
+    pushed_remote_acc_avatar = existing_remote_acc_avatar
+    pushed_base_acc_id = existing_base_acc_id
+    pushed_base_owner = owner_info["canonicalOwner"]
 
     try:
         client = _client_for_config(conn_row)
@@ -3839,12 +4683,18 @@ def _push_item_locked(
                 description_text=item["description"],
                 priority_name=priority_name,
                 labels=labels,
+                assignee_account_id=local_acc_id or None,
             )
             issue_key = str(created.get("key") or "").strip()
             issue_id = str(created.get("id") or "").strip()
             issue_url = _issue_browse_url(conn_row["siteUrl"], issue_key)
             pushed_desc_lossy = False
             pushed_adf_hash = adf_digest(text_to_adf(item["description"]))
+            pushed_remote_acc_id = local_acc_id
+            pushed_remote_acc_name = owner_info["jiraDisplayName"] if local_acc_id else ""
+            pushed_remote_acc_avatar = owner_info["jiraAvatarUrl"] if local_acc_id else ""
+            pushed_base_acc_id = local_acc_id
+            pushed_base_owner = owner_info["canonicalOwner"]
             # Persist the newly created issue key + seen record immediately so retries or polls never duplicate it.
             now_mid = _now_ms()
             conn_mid = board_store._connect_ui_cache_db()
@@ -3939,6 +4789,10 @@ def _push_item_locked(
                     r_desc_md, r_desc_lossy = adf_to_markdown(live_fields.get("description"))
                     r_adf_hash = adf_digest(live_fields.get("description"))
                     r_priority = jira_priority_to_board(live_fields.get("priority"))
+                    r_assignee = extract_jira_assignee(live_fields, conn_row["siteUrl"])
+                    r_acc_id = r_assignee["accountId"] if r_assignee else ""
+                    r_acc_name = r_assignee["displayName"] if r_assignee else ""
+                    r_acc_avatar = r_assignee["avatarUrl"] if r_assignee else ""
                     # Re-read the live local item and recompute the 3-way merge inside a single
                     # write transaction so a Lens edit made while get_issue() was in flight is
                     # never overwritten by remote-only fields.
@@ -3952,10 +4806,16 @@ def _push_item_locked(
                         if live_item is None:
                             conn_m.rollback()
                             return {"ok": False, "skipped": True, "error": f"Unknown or archived item: {item_id}"}
+                        live_owner_info = _resolve_owner_for_jira_conn(conn_m, pid, cid, live_item.get("owner"))
+                        live_owner_label = _owner_display_label_conn(conn_m, pid, live_item.get("owner"))
+                        r_mapped = _find_person_for_jira_account_conn(conn_m, pid, cid, r_acc_id)
+                        r_mapped_pid = r_mapped["personId"] if r_mapped else ""
+                        r_mapped_name = r_mapped["name"] if r_mapped else ""
                         live_lrow = conn_m.execute(
                             """
                             SELECT remote_description_adf_hash, remote_description_lossy,
-                                   base_title, base_description, base_priority, conflict_json
+                                   base_title, base_description, base_priority, conflict_json,
+                                   base_assignee_account_id, base_owner
                             FROM jira_issue_links
                             WHERE item_id = ?
                             """,
@@ -3968,7 +4828,15 @@ def _push_item_locked(
                             existing_base_desc = str(live_lrow[3] or "")
                             existing_base_priority = str(live_lrow[4] or "")
                             live_conflict_json = str(live_lrow[5] or "").strip()
-                            has_base = bool(existing_base_title or existing_base_desc or existing_base_priority)
+                            existing_base_acc_id = str(live_lrow[6] or "").strip()
+                            existing_base_owner = str(live_lrow[7] or "").strip()
+                            has_base = bool(
+                                existing_base_title
+                                or existing_base_desc
+                                or existing_base_priority
+                                or existing_base_owner
+                                or existing_base_acc_id
+                            )
                             if live_conflict_json:
                                 conn_m.rollback()
                                 return {
@@ -3992,6 +4860,16 @@ def _push_item_locked(
                             base_desc_adf_hash=existing_adf_hash,
                             base_priority=existing_base_priority,
                             has_base=has_base,
+                            check_assignee=True,
+                            local_owner=live_owner_info["canonicalOwner"],
+                            local_owner_label=live_owner_label,
+                            local_assignee_account_id=live_owner_info["jiraAccountId"],
+                            remote_assignee_account_id=r_acc_id,
+                            remote_assignee_name=r_acc_name,
+                            remote_mapped_person_id=r_mapped_pid,
+                            remote_mapped_person_name=r_mapped_name,
+                            base_owner=existing_base_owner,
+                            base_assignee_account_id=existing_base_acc_id,
                         )
                         if conflicts:
                             merge_conflict = True
@@ -4011,11 +4889,15 @@ def _push_item_locked(
                                     title=apply_remote.get("title"),
                                     description=apply_remote.get("description"),
                                     priority=apply_remote.get("priority"),
+                                    set_owner="assignee" in apply_remote,
+                                    owner=str(apply_remote.get("assignee") or ""),
                                     now_ms=now_m,
                                 )
                             next_bt = existing_base_title if "title" in conflicts else (r_title if "title" in apply_remote else existing_base_title)
                             next_bd = existing_base_desc if "description" in conflicts else (r_desc_md if "description" in apply_remote else existing_base_desc)
                             next_bp = existing_base_priority if "priority" in conflicts else (r_priority if "priority" in apply_remote else existing_base_priority)
+                            next_bo = existing_base_owner if "assignee" in conflicts else (str(apply_remote["assignee"]) if "assignee" in apply_remote else existing_base_owner)
+                            next_ba = existing_base_acc_id if "assignee" in conflicts else (r_acc_id if "assignee" in apply_remote else existing_base_acc_id)
                             conn_m.execute(
                                 """
                                 UPDATE jira_issue_links
@@ -4023,7 +4905,9 @@ def _push_item_locked(
                                     remote_title = ?, remote_description_md = ?,
                                     remote_description_adf_hash = ?, remote_description_lossy = ?,
                                     remote_priority = ?, remote_updated = ?,
+                                    remote_assignee_account_id = ?, remote_assignee_name = ?, remote_assignee_avatar_url = ?,
                                     base_title = ?, base_description = ?, base_priority = ?,
+                                    base_owner = ?, base_assignee_account_id = ?,
                                     conflict_json = ?, last_error = ?, updated_at_ms = ?
                                 WHERE item_id = ?
                                 """,
@@ -4034,9 +4918,14 @@ def _push_item_locked(
                                     1 if r_desc_lossy else 0,
                                     r_priority,
                                     live_updated,
+                                    r_acc_id,
+                                    r_acc_name,
+                                    r_acc_avatar,
                                     next_bt,
                                     next_bd,
                                     next_bp,
+                                    next_bo,
+                                    next_ba,
                                     json.dumps(conflict_payload, separators=(",", ":"), sort_keys=True),
                                     conflict_err,
                                     now_m,
@@ -4062,6 +4951,7 @@ def _push_item_locked(
                             conn_m.commit()
                         else:
                             item = dict(live_item)
+                            owner_info = live_owner_info
                             if apply_remote:
                                 merge_wrote = True
                                 _apply_local_item_fields_conn(
@@ -4070,8 +4960,13 @@ def _push_item_locked(
                                     title=apply_remote.get("title"),
                                     description=apply_remote.get("description"),
                                     priority=apply_remote.get("priority"),
+                                    set_owner="assignee" in apply_remote,
+                                    owner=str(apply_remote.get("assignee") or ""),
                                     now_ms=now_m,
                                 )
+                                if "assignee" in apply_remote:
+                                    item["owner"] = str(apply_remote["assignee"] or "")
+                                    owner_info = _resolve_owner_for_jira_conn(conn_m, pid, cid, item["owner"])
                                 _emit_board_item_changed_conn(conn_m, item_id)
                                 conn_m.commit()
                             else:
@@ -4088,7 +4983,15 @@ def _push_item_locked(
                     if merge_conflict:
                         return {"ok": True, "skipped": True, "conflict": True, "issueKey": issue_key}
 
-                    labels = build_jira_labels(item.get("labels"), item.get("owner"))
+                    owner_is_person = bool(owner_info["isPerson"])
+                    local_acc_id = str(owner_info["jiraAccountId"] or "").strip()
+                    pushed_remote_acc_id = r_acc_id
+                    pushed_remote_acc_name = r_acc_name
+                    pushed_remote_acc_avatar = r_acc_avatar
+                    if "assignee" in apply_remote:
+                        existing_base_acc_id = r_acc_id
+                        existing_base_owner = owner_info["canonicalOwner"]
+                    labels = build_jira_labels(item.get("labels"), item.get("owner"), owner_is_person=owner_is_person)
                     summary_text = item["title"] or f"Ticket {ref_label}"
                     priority_name = board_priority_to_jira(item["priority"])
                     if apply_remote:
@@ -4108,7 +5011,11 @@ def _push_item_locked(
                             priority_name = board_priority_to_jira(item["priority"])
                             existing_base_priority = r_priority
                         has_base = True
-                    payload_hash = _compute_payload_hash(item)
+                    payload_hash = _compute_payload_hash(
+                        item,
+                        owner_is_person=owner_is_person,
+                        jira_assignee_account_id=local_acc_id,
+                    )
 
             # Preserve rich/lossy Jira formatting when Lens did not edit the description
             # and the operator did not explicitly choose local description over rich ADF.
@@ -4123,6 +5030,31 @@ def _push_item_locked(
                 pushed_desc_lossy = False
                 pushed_adf_hash = adf_digest(text_to_adf(item["description"]))
 
+            # Decide whether to send fields.assignee on PUT:
+            # - Always send when assigning/changing to a mapped person whose accountId differs from base (or on force)
+            # - Always send null to clear Jira assignee when ticket moved off a previously synced Jira user to nobody or an agent
+            # - Never clear an unmapped Jira assignee on unrelated edits or when ticket belongs to an unmapped Lens person!
+            local_canon_owner = owner_info["canonicalOwner"]
+            owner_moved_locally = local_canon_owner != canonicalize_owner_id(existing_base_owner)
+            if force_send_assignee:
+                include_assignee = True
+                send_acc_id: str | None = local_acc_id or None
+            elif local_acc_id and (local_acc_id != existing_base_acc_id or local_acc_id != pushed_remote_acc_id):
+                include_assignee = True
+                send_acc_id = local_acc_id
+            elif (
+                not local_acc_id
+                and existing_base_acc_id
+                and owner_moved_locally
+                and (not owner_is_person)
+            ):
+                # Reassigned from a synced person to unassigned or an agent -> clear Jira assignee.
+                include_assignee = True
+                send_acc_id = None
+            else:
+                include_assignee = False
+                send_acc_id = None
+
             client.update_issue(
                 issue_key,
                 summary=summary_text,
@@ -4130,7 +5062,17 @@ def _push_item_locked(
                 priority_name=priority_name,
                 labels=labels,
                 include_description=include_description,
+                include_assignee=include_assignee,
+                assignee_account_id=send_acc_id,
             )
+            if include_assignee:
+                pushed_remote_acc_id = send_acc_id or ""
+                pushed_remote_acc_name = owner_info["jiraDisplayName"] if send_acc_id else ""
+                pushed_remote_acc_avatar = owner_info["jiraAvatarUrl"] if send_acc_id else ""
+                pushed_base_acc_id = send_acc_id or ""
+            else:
+                pushed_base_acc_id = pushed_remote_acc_id
+            pushed_base_owner = local_canon_owner
             if not issue_url:
                 issue_url = _issue_browse_url(conn_row["siteUrl"], issue_key)
 
@@ -4169,7 +5111,18 @@ def _push_item_locked(
             clean_desc = str(item["description"] or "").strip()
             clean_prio = str(item["priority"] or "medium").strip().lower()
             live_item = _load_item_for_sync_conn(conn_done, item_id)
-            still_dirty = live_item is not None and _compute_payload_hash(live_item) != payload_hash
+            if live_item is not None:
+                live_o_info = _resolve_owner_for_jira_conn(conn_done, pid, cid, live_item.get("owner"))
+                still_dirty = (
+                    _compute_payload_hash(
+                        live_item,
+                        owner_is_person=bool(live_o_info["isPerson"]),
+                        jira_assignee_account_id=str(live_o_info["jiraAccountId"] or ""),
+                    )
+                    != payload_hash
+                )
+            else:
+                still_dirty = False
             next_sync_state = "pending" if still_dirty else "synced"
             next_pending_push = 1 if still_dirty else 0
             conn_done.execute(
@@ -4179,8 +5132,10 @@ def _push_item_locked(
                  remote_status, remote_status_id, remote_updated,
                  remote_title, remote_description_md, remote_description_adf_hash, remote_description_lossy,
                  remote_priority, base_title, base_description, base_priority, conflict_json,
+                 remote_assignee_account_id, remote_assignee_name, remote_assignee_avatar_url,
+                 base_assignee_account_id, base_owner,
                  last_synced_at_ms, last_pushed_hash, last_error, updated_at_ms)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, NULL, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, NULL, ?)
                 ON CONFLICT(item_id) DO UPDATE SET
                     project_id = excluded.project_id,
                     connection_id = excluded.connection_id,
@@ -4200,6 +5155,11 @@ def _push_item_locked(
                     base_title = excluded.base_title,
                     base_description = excluded.base_description,
                     base_priority = excluded.base_priority,
+                    remote_assignee_account_id = excluded.remote_assignee_account_id,
+                    remote_assignee_name = excluded.remote_assignee_name,
+                    remote_assignee_avatar_url = excluded.remote_assignee_avatar_url,
+                    base_assignee_account_id = excluded.base_assignee_account_id,
+                    base_owner = excluded.base_owner,
                     conflict_json = '',
                     last_synced_at_ms = excluded.last_synced_at_ms,
                     last_pushed_hash = excluded.last_pushed_hash,
@@ -4226,6 +5186,11 @@ def _push_item_locked(
                     clean_title,
                     clean_desc,
                     clean_prio,
+                    pushed_remote_acc_id,
+                    pushed_remote_acc_name,
+                    pushed_remote_acc_avatar,
+                    pushed_base_acc_id,
+                    pushed_base_owner,
                     now_done,
                     payload_hash,
                     now_done,
@@ -4471,7 +5436,21 @@ def _apply_inbound_jira_status_conn(
 
     # 4. Recompute hash with updated status so outbound push does NOT echo this change back.
     updated_item = {**item, "status": target_status}
-    new_hash = _compute_payload_hash(updated_item)
+    cid_row = conn.execute(
+        "SELECT connection_id FROM jira_issue_links WHERE item_id = ?",
+        (item_id,),
+    ).fetchone()
+    owner_info = _resolve_owner_for_jira_conn(
+        conn,
+        item["projectId"],
+        str(cid_row[0] or "") if cid_row else "",
+        item.get("owner"),
+    )
+    new_hash = _compute_payload_hash(
+        updated_item,
+        owner_is_person=bool(owner_info["isPerson"]),
+        jira_assignee_account_id=str(owner_info["jiraAccountId"] or ""),
+    )
     conn.execute(
         """
         UPDATE jira_issue_links
@@ -4526,22 +5505,30 @@ def _apply_local_item_fields_conn(
     title: str | None = None,
     description: str | None = None,
     priority: str | None = None,
+    set_owner: bool = False,
+    owner: str = "",
     extra_metadata: dict[str, Any] | None = None,
     now_ms: int,
 ) -> bool:
-    """Update title/description/priority/flat-metadata on both ``board_items`` and ``action_items``."""
+    """Update title/description/priority/owner/flat-metadata on both ``board_items`` and ``action_items``."""
     now_s = float(now_ms) / 1000.0
     changed = False
+    clean_new_owner = str(owner or "").strip() if set_owner else ""
+    prev_board_owner = ""
+    item_project_id = ""
     brow = conn.execute(
-        "SELECT title, description, priority, metadata_json, item_json FROM board_items WHERE id = ?",
+        "SELECT title, description, priority, owner, project_id, metadata_json, item_json FROM board_items WHERE id = ?",
         (item_id,),
     ).fetchone()
     if brow is not None:
         new_title = title if title is not None else str(brow[0] or "")
         new_desc = description if description is not None else str(brow[1] or "")
         new_prio = priority if priority is not None else str(brow[2] or "medium")
+        prev_board_owner = str(brow[3] or "").strip()
+        item_project_id = normalize_project_id(brow[4])
+        new_owner = clean_new_owner if set_owner else prev_board_owner
         try:
-            bmeta = json.loads(brow[3]) if brow[3] else {}
+            bmeta = json.loads(brow[5]) if brow[5] else {}
         except ValueError:
             bmeta = {}
         if not isinstance(bmeta, dict):
@@ -4552,22 +5539,32 @@ def _apply_local_item_fields_conn(
                 if bmeta.get(mk) != mv:
                     bmeta[mk] = mv
                     meta_changed = True
-        if new_title != str(brow[0] or "") or new_desc != str(brow[1] or "") or new_prio != str(brow[2] or "medium") or meta_changed:
+        owner_changed = set_owner and new_owner != prev_board_owner
+        if (
+            new_title != str(brow[0] or "")
+            or new_desc != str(brow[1] or "")
+            or new_prio != str(brow[2] or "medium")
+            or owner_changed
+            or meta_changed
+        ):
             changed = True
             try:
-                bobj = json.loads(brow[4]) if brow[4] else {}
+                bobj = json.loads(brow[6]) if brow[6] else {}
             except ValueError:
                 bobj = {}
             if isinstance(bobj, dict):
                 bobj["title"] = new_title
                 bobj["description"] = new_desc
                 bobj["priority"] = new_prio
+                if set_owner:
+                    bobj["assignee"] = {"type": "user", "id": new_owner}
+                    bobj["owner"] = "human" if new_owner else "unassigned"
                 bobj["metadata"] = bmeta
                 bobj["updatedAt"] = now_ms
             conn.execute(
                 """
                 UPDATE board_items
-                SET title = ?, description = ?, priority = ?, metadata_json = ?,
+                SET title = ?, description = ?, priority = ?, owner = ?, metadata_json = ?,
                     item_json = ?, revision = revision + 1, updated_at = ?
                 WHERE id = ?
                 """,
@@ -4575,12 +5572,28 @@ def _apply_local_item_fields_conn(
                     new_title,
                     new_desc,
                     new_prio,
+                    new_owner,
                     json.dumps(bmeta, separators=(",", ":"), sort_keys=True),
                     json.dumps(bobj, separators=(",", ":"), sort_keys=True),
                     now_s,
                     item_id,
                 ),
             )
+            if owner_changed:
+                board_store._stage_board_event(
+                    conn,
+                    event_type="item.reassigned" if prev_board_owner and new_owner else "item.assigned",
+                    item_id=item_id,
+                    actor="jira-sync",
+                    cause="jira.poll",
+                    payload={
+                        "itemId": item_id,
+                        "projectId": item_project_id or None,
+                        "actor": "jira-sync",
+                        "before": {"owner": prev_board_owner},
+                        "after": {"owner": new_owner},
+                    },
+                )
     if _table_exists(conn, "action_items"):
         arow = conn.execute("SELECT item_json FROM action_items WHERE id = ?", (item_id,)).fetchone()
         if arow is not None:
@@ -4600,6 +5613,14 @@ def _apply_local_item_fields_conn(
                 if priority is not None and str(obj.get("priority") or "medium") != priority:
                     obj["priority"] = priority
                     a_changed = True
+                if set_owner:
+                    prev_a = obj.get("assignee")
+                    prev_aid = str(prev_a.get("id") or "").strip() if isinstance(prev_a, dict) else ""
+                    prev_atype = str(prev_a.get("type") or "user").strip().lower() if isinstance(prev_a, dict) else "user"
+                    if prev_aid != clean_new_owner or prev_atype != "user":
+                        obj["assignee"] = {"type": "user", "id": clean_new_owner}
+                        obj["owner"] = "human" if clean_new_owner else "unassigned"
+                        a_changed = True
                 if extra_metadata:
                     for mk, mv in extra_metadata.items():
                         if ameta.get(mk) != mv:
@@ -4612,10 +5633,11 @@ def _apply_local_item_fields_conn(
                     prev_ms = int(prev_upd) if isinstance(prev_upd, int) and not isinstance(prev_upd, bool) else 0
                     written_ms = max(now_ms, prev_ms + 1)
                     obj["updatedAt"] = written_ms
+                    assignee_obj = obj.get("assignee") if isinstance(obj.get("assignee"), dict) else {"type": "user", "id": ""}
                     conn.execute(
                         """
                         UPDATE action_items
-                        SET title = ?, description = ?, priority = ?,
+                        SET title = ?, description = ?, priority = ?, assignee_json = ?,
                             metadata_json = ?, item_json = ?, updated_at = ?
                         WHERE id = ?
                         """,
@@ -4623,6 +5645,7 @@ def _apply_local_item_fields_conn(
                             str(obj.get("title") or ""),
                             str(obj.get("description") or ""),
                             str(obj.get("priority") or "medium"),
+                            json.dumps(assignee_obj, separators=(",", ":"), sort_keys=True),
                             json.dumps(ameta, separators=(",", ":"), sort_keys=True),
                             json.dumps(obj, separators=(",", ":"), sort_keys=True),
                             float(written_ms) / 1000.0,
@@ -4712,6 +5735,12 @@ def _create_inbound_jira_ticket_conn(
     )
     reporter = extract_external_reporter(fields, site_url)
     reporter_json = json.dumps(reporter, separators=(",", ":"), sort_keys=True) if reporter else ""
+    remote_assignee = extract_jira_assignee(fields, site_url)
+    remote_acc_id = remote_assignee["accountId"] if remote_assignee else ""
+    remote_acc_name = remote_assignee["displayName"] if remote_assignee else ""
+    remote_acc_avatar = remote_assignee["avatarUrl"] if remote_assignee else ""
+    mapped_person = _find_person_for_jira_account_conn(conn, pid, cid, remote_acc_id)
+    assigned_person_id = mapped_person["personId"] if mapped_person else ""
 
     raw_labels = fields.get("labels") if isinstance(fields.get("labels"), list) else []
     clean_labels = [
@@ -4736,8 +5765,8 @@ def _create_inbound_jira_ticket_conn(
             "description": desc_md,
             "status": board_status,
             "priority": priority,
-            "assignee": {"type": "user", "id": ""},
-            "owner": "unassigned",
+            "assignee": {"type": "user", "id": assigned_person_id},
+            "owner": "human" if assigned_person_id else "unassigned",
             "executionMode": "manual",
             "source": "jira",
             "origin": {"type": "user", "id": ""},
@@ -4756,7 +5785,7 @@ def _create_inbound_jira_ticket_conn(
         ref_number = _upsert_action_item(conn, item_dict)
     board_store.sync_legacy_action_item(
         conn,
-        {**item_dict, "owner": ""},
+        {**item_dict, "owner": assigned_person_id},
         ref_number,
         before_dict=None,
         actor="jira-sync",
@@ -4788,9 +5817,11 @@ def _create_inbound_jira_ticket_conn(
             "description": desc_md,
             "status": board_status,
             "priority": priority,
-            "owner": "",
+            "owner": assigned_person_id,
             "labels": clean_labels,
-        }
+        },
+        owner_is_person=bool(assigned_person_id),
+        jira_assignee_account_id=remote_acc_id if assigned_person_id else "",
     )
     conn.execute(
         """
@@ -4799,8 +5830,11 @@ def _create_inbound_jira_ticket_conn(
          remote_status, remote_status_id, remote_updated,
          remote_title, remote_description_md, remote_description_adf_hash, remote_description_lossy,
          remote_priority, base_title, base_description, base_priority, conflict_json,
-         external_reporter_json, last_synced_at_ms, last_pushed_hash, last_error, updated_at_ms)
-        VALUES (?, ?, ?, ?, ?, ?, 'synced', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, NULL, ?)
+         external_reporter_json,
+         remote_assignee_account_id, remote_assignee_name, remote_assignee_avatar_url,
+         base_assignee_account_id, base_owner,
+         last_synced_at_ms, last_pushed_hash, last_error, updated_at_ms)
+        VALUES (?, ?, ?, ?, ?, ?, 'synced', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
         """,
         (
             item_id,
@@ -4821,6 +5855,11 @@ def _create_inbound_jira_ticket_conn(
             desc_md,
             priority,
             reporter_json,
+            remote_acc_id,
+            remote_acc_name,
+            remote_acc_avatar,
+            remote_acc_id,
+            assigned_person_id,
             now_ms,
             payload_hash,
             now_ms,
@@ -4849,25 +5888,42 @@ def _apply_inbound_jira_fields_conn(
     fields: dict[str, Any],
     link_info: dict[str, Any],
     site_url: str,
+    cid: str = "",
     now_ms: int,
 ) -> bool:
-    """Pull title, description, and priority changes from Jira, surfacing conflicts without overwriting."""
+    """Pull title, description, priority, and assignee changes from Jira, surfacing conflicts without overwriting."""
     item = _load_item_for_sync_conn(conn, item_id)
     if item is None:
         return False
 
+    pid = item["projectId"]
+    eff_cid = normalize_connection_id(cid) or normalize_connection_id(link_info.get("connectionId"))
     remote_title = str(fields.get("summary") or "").strip()
     remote_desc_md, remote_desc_lossy = adf_to_markdown(fields.get("description"))
     remote_adf_hash = adf_digest(fields.get("description"))
     remote_priority = jira_priority_to_board(fields.get("priority"))
     remote_updated = str(fields.get("updated") or "").strip()
     reporter_json = str(link_info.get("externalReporterJson") or "")
+    remote_assignee = extract_jira_assignee(fields, site_url)
+    remote_acc_id = remote_assignee["accountId"] if remote_assignee else ""
+    remote_acc_name = remote_assignee["displayName"] if remote_assignee else ""
+    remote_acc_avatar = remote_assignee["avatarUrl"] if remote_assignee else ""
+
+    owner_info = _resolve_owner_for_jira_conn(conn, pid, eff_cid, item.get("owner"))
+    local_owner_label = _owner_display_label_conn(conn, pid, item.get("owner"))
+    remote_mapped = _find_person_for_jira_account_conn(conn, pid, eff_cid, remote_acc_id)
+    remote_mapped_pid = remote_mapped["personId"] if remote_mapped else ""
+    remote_mapped_name = remote_mapped["name"] if remote_mapped else ""
 
     base_title = str(link_info.get("baseTitle") or "")
     base_desc = str(link_info.get("baseDescription") or "")
     base_priority = str(link_info.get("basePriority") or "")
     base_adf_hash = str(link_info.get("remoteDescriptionAdfHash") or "")
-    has_base = bool(base_title or base_desc or base_priority)
+    base_acc_id = str(link_info.get("baseAssigneeAccountId") or "").strip()
+    base_owner = str(link_info.get("baseOwner") or "").strip()
+    prev_remote_acc_id = str(link_info.get("remoteAssigneeAccountId") or "").strip()
+    prev_remote_acc_name = str(link_info.get("remoteAssigneeName") or "").strip()
+    has_base = bool(base_title or base_desc or base_priority or base_owner or base_acc_id)
 
     apply_remote, conflicts = _detect_field_conflicts(
         local_title=item["title"],
@@ -4882,6 +5938,16 @@ def _apply_inbound_jira_fields_conn(
         base_desc_adf_hash=base_adf_hash,
         base_priority=base_priority,
         has_base=has_base,
+        check_assignee=True,
+        local_owner=owner_info["canonicalOwner"],
+        local_owner_label=local_owner_label,
+        local_assignee_account_id=owner_info["jiraAccountId"],
+        remote_assignee_account_id=remote_acc_id,
+        remote_assignee_name=remote_acc_name,
+        remote_mapped_person_id=remote_mapped_pid,
+        remote_mapped_person_name=remote_mapped_name,
+        base_owner=base_owner,
+        base_assignee_account_id=base_acc_id,
     )
 
     changed = False
@@ -4892,18 +5958,29 @@ def _apply_inbound_jira_fields_conn(
             title=apply_remote.get("title"),
             description=apply_remote.get("description"),
             priority=apply_remote.get("priority"),
+            set_owner="assignee" in apply_remote,
+            owner=str(apply_remote.get("assignee") or ""),
             now_ms=now_ms,
         ) or changed
 
     new_title = apply_remote.get("title", item["title"])
     new_desc = apply_remote.get("description", item["description"])
     new_prio = apply_remote.get("priority", item["priority"])
+    new_owner = str(apply_remote["assignee"]) if "assignee" in apply_remote else owner_info["canonicalOwner"]
+    new_owner_info = (
+        _resolve_owner_for_jira_conn(conn, pid, eff_cid, new_owner)
+        if "assignee" in apply_remote
+        else owner_info
+    )
 
     next_base_title = base_title if "title" in conflicts else (remote_title if "title" in apply_remote else (base_title or str(new_title or "").strip()))
     next_base_desc = base_desc if "description" in conflicts else (remote_desc_md if "description" in apply_remote else (base_desc or str(new_desc or "").strip()))
     next_base_prio = base_priority if "priority" in conflicts else (remote_priority if "priority" in apply_remote else (base_priority or str(new_prio or "medium").strip().lower()))
+    next_base_owner = base_owner if "assignee" in conflicts else (new_owner if "assignee" in apply_remote else (base_owner or new_owner))
+    next_base_acc_id = base_acc_id if "assignee" in conflicts else remote_acc_id
     next_adf_hash = base_adf_hash if "description" in conflicts else remote_adf_hash
     next_desc_lossy = link_info.get("remoteDescriptionLossy", False) if "description" in conflicts else remote_desc_lossy
+    ext_assignee_changed = (remote_acc_id != prev_remote_acc_id) or (remote_acc_name != prev_remote_acc_name)
 
     if conflicts:
         conflict_payload = {
@@ -4929,7 +6006,9 @@ def _apply_inbound_jira_fields_conn(
                 remote_title = ?, remote_description_md = ?,
                 remote_description_adf_hash = ?, remote_description_lossy = ?,
                 remote_priority = ?, remote_updated = ?,
+                remote_assignee_account_id = ?, remote_assignee_name = ?, remote_assignee_avatar_url = ?,
                 base_title = ?, base_description = ?, base_priority = ?,
+                base_owner = ?, base_assignee_account_id = ?,
                 conflict_json = ?, external_reporter_json = ?,
                 last_error = ?, updated_at_ms = ?
             WHERE item_id = ?
@@ -4941,9 +6020,14 @@ def _apply_inbound_jira_fields_conn(
                 1 if next_desc_lossy else 0,
                 remote_priority,
                 remote_updated,
+                remote_acc_id,
+                remote_acc_name,
+                remote_acc_avatar,
                 next_base_title,
                 next_base_desc,
                 next_base_prio,
+                next_base_owner,
+                next_base_acc_id,
                 new_conflict_json,
                 reporter_json,
                 conflict_err,
@@ -4951,9 +6035,9 @@ def _apply_inbound_jira_fields_conn(
                 item_id,
             ),
         )
-        if prev_fields != conflicts:
+        if prev_fields != conflicts or ext_assignee_changed:
             changed = True
-            if _table_exists(conn, "action_item_updates"):
+            if prev_fields != conflicts and _table_exists(conn, "action_item_updates"):
                 try:
                     from lens.domains.projects.action_item_updates import insert_update
 
@@ -4976,8 +6060,13 @@ def _apply_inbound_jira_fields_conn(
         "title": new_title,
         "description": new_desc,
         "priority": new_prio,
+        "owner": new_owner,
     }
-    new_hash = _compute_payload_hash(updated_item)
+    new_hash = _compute_payload_hash(
+        updated_item,
+        owner_is_person=bool(new_owner_info["isPerson"]),
+        jira_assignee_account_id=str(new_owner_info["jiraAccountId"] or ""),
+    )
     had_conflict = bool(str(link_info.get("conflictJson") or "").strip())
     conn.execute(
         """
@@ -4985,7 +6074,9 @@ def _apply_inbound_jira_fields_conn(
         SET remote_title = ?, remote_description_md = ?,
             remote_description_adf_hash = ?, remote_description_lossy = ?,
             remote_priority = ?, remote_updated = ?,
+            remote_assignee_account_id = ?, remote_assignee_name = ?, remote_assignee_avatar_url = ?,
             base_title = ?, base_description = ?, base_priority = ?,
+            base_owner = ?, base_assignee_account_id = ?,
             conflict_json = '', external_reporter_json = ?,
             sync_state = 'synced', pending_push = 0,
             last_synced_at_ms = ?, last_pushed_hash = ?, last_error = NULL, updated_at_ms = ?
@@ -4998,9 +6089,14 @@ def _apply_inbound_jira_fields_conn(
             1 if next_desc_lossy else 0,
             remote_priority,
             remote_updated,
+            remote_acc_id,
+            remote_acc_name,
+            remote_acc_avatar,
             next_base_title,
             next_base_desc,
             next_base_prio,
+            next_base_owner,
+            next_base_acc_id,
             reporter_json,
             now_ms,
             new_hash,
@@ -5008,9 +6104,9 @@ def _apply_inbound_jira_fields_conn(
             item_id,
         ),
     )
-    if changed or had_conflict:
+    if changed or had_conflict or ext_assignee_changed:
         _emit_board_item_changed_conn(conn, item_id)
-    return changed
+    return changed or ext_assignee_changed
 
 
 def resolve_jira_conflict(
@@ -5094,7 +6190,7 @@ def resolve_jira_conflict(
         # 2. If any choice will overwrite Jira, fetch the live Jira issue before entering the
         # write transaction, then recompute stale/disjoint merges strictly inside BEGIN IMMEDIATE
         # against the live board_items and jira_issue_links rows.
-        live_snapshot: tuple[str, str, bool, str, str, str] | None = None
+        live_snapshot: tuple[str, str, bool, str, str, str, str, str, str] | None = None
         if wants_local_push and conn_row_pre is not None and issue_key_pre:
             try:
                 client_chk = _client_for_config(conn_row_pre)
@@ -5108,10 +6204,25 @@ def resolve_jira_conflict(
                 r_adf_hash = adf_digest(live_fields.get("description"))
                 r_priority = jira_priority_to_board(live_fields.get("priority"))
                 live_updated = str(live_fields.get("updated") or "").strip()
-                live_snapshot = (r_title, r_desc_md, r_desc_lossy, r_adf_hash, r_priority, live_updated)
+                r_assignee = extract_jira_assignee(live_fields, conn_row_pre["siteUrl"])
+                r_acc_id = r_assignee["accountId"] if r_assignee else ""
+                r_acc_name = r_assignee["displayName"] if r_assignee else ""
+                r_acc_avatar = r_assignee["avatarUrl"] if r_assignee else ""
+                live_snapshot = (
+                    r_title,
+                    r_desc_md,
+                    r_desc_lossy,
+                    r_adf_hash,
+                    r_priority,
+                    live_updated,
+                    r_acc_id,
+                    r_acc_name,
+                    r_acc_avatar,
+                )
 
         now_ms = _now_ms()
         force_send_desc = resolved_choices.get("description") == "local"
+        force_send_assignee = resolved_choices.get("assignee") == "local"
         need_push = wants_local_push
         stale_conflict_err: str | None = None
         conn = board_store._connect_ui_cache_db()
@@ -5126,7 +6237,9 @@ def resolve_jira_conflict(
                 """
                 SELECT issue_key, remote_title, remote_description_md, remote_description_adf_hash,
                        remote_description_lossy, remote_priority, conflict_json,
-                       base_title, base_description, base_priority, pending_push, last_pushed_hash
+                       base_title, base_description, base_priority, pending_push, last_pushed_hash,
+                       remote_assignee_account_id, remote_assignee_name, remote_assignee_avatar_url,
+                       base_assignee_account_id, base_owner, connection_id
                 FROM jira_issue_links
                 WHERE item_id = ?
                 """,
@@ -5146,6 +6259,9 @@ def resolve_jira_conflict(
                     "error": "Conflict changed while applying choice; review the latest values and choose again.",
                 }
             cfields = cfields_pre
+            link_cid = normalize_connection_id(lrow[17]) or (conn_row_pre["connectionId"] if conn_row_pre else "")
+            live_owner_info = _resolve_owner_for_jira_conn(conn, pid, link_cid, item.get("owner"))
+            live_owner_label = _owner_display_label_conn(conn, pid, item.get("owner"))
 
             disjoint_remote_updates: dict[str, Any] = {}
             live_desc_lossy_override: bool | None = None
@@ -5162,10 +6278,39 @@ def resolve_jira_conflict(
             }
             stale_conflicts: dict[str, dict[str, str]] = {}
             if live_snapshot is not None:
-                r_title, r_desc_md, r_desc_lossy, r_adf_hash, r_priority, live_updated = live_snapshot
+                (
+                    r_title,
+                    r_desc_md,
+                    r_desc_lossy,
+                    r_adf_hash,
+                    r_priority,
+                    live_updated,
+                    r_acc_id,
+                    r_acc_name,
+                    r_acc_avatar,
+                ) = live_snapshot
+                r_mapped = _find_person_for_jira_account_conn(conn, pid, link_cid, r_acc_id)
+                r_mapped_pid = r_mapped["personId"] if r_mapped else ""
+                r_mapped_name = r_mapped["name"] if r_mapped else ""
                 live_by_field = {"title": r_title, "description": r_desc_md, "priority": r_priority}
                 captured_adf_hash = str(conflict_obj_pre.get("remoteAdfHash") or "")
                 for fname, fentry in cfields.items():
+                    if fname == "assignee":
+                        captured_local_owner = canonicalize_owner_id(fentry.get("localOwnerId"))
+                        captured_remote_acc = str(fentry.get("remoteAccountId") or "").strip()
+                        if live_owner_info["canonicalOwner"] != captured_local_owner or r_acc_id != captured_remote_acc:
+                            stale_conflicts["assignee"] = {
+                                "local": live_owner_label or "Nobody",
+                                "remote": (
+                                    r_mapped_name
+                                    if r_mapped_pid
+                                    else (f"{r_acc_name} (from Jira)" if r_acc_name else "Nobody")
+                                ),
+                                "localOwnerId": live_owner_info["canonicalOwner"],
+                                "remoteOwnerId": r_mapped_pid,
+                                "remoteAccountId": r_acc_id,
+                            }
+                        continue
                     desc_adf_moved = (
                         fname == "description"
                         and bool(r_adf_hash)
@@ -5198,7 +6343,17 @@ def resolve_jira_conflict(
                     base_desc=str(lrow[8] or ""),
                     base_desc_adf_hash=str(lrow[3] or ""),
                     base_priority=str(lrow[9] or ""),
-                    has_base=bool(lrow[7] or lrow[8] or lrow[9]),
+                    has_base=bool(lrow[7] or lrow[8] or lrow[9] or lrow[15] or lrow[16]),
+                    check_assignee=True,
+                    local_owner=live_owner_info["canonicalOwner"],
+                    local_owner_label=live_owner_label,
+                    local_assignee_account_id=live_owner_info["jiraAccountId"],
+                    remote_assignee_account_id=r_acc_id,
+                    remote_assignee_name=r_acc_name,
+                    remote_mapped_person_id=r_mapped_pid,
+                    remote_mapped_person_name=r_mapped_name,
+                    base_owner=str(lrow[16] or ""),
+                    base_assignee_account_id=str(lrow[15] or ""),
                 )
                 for fname, fval in extra_conflicts.items():
                     if fname not in cfields:
@@ -5214,6 +6369,15 @@ def resolve_jira_conflict(
                 # Even without a live Jira fetch (all-"remote" choices), verify local values on
                 # conflicted fields did not change since the conflict snapshot was captured.
                 for fname, fentry in cfields.items():
+                    if fname == "assignee":
+                        captured_local_owner = canonicalize_owner_id(fentry.get("localOwnerId"))
+                        if live_owner_info["canonicalOwner"] != captured_local_owner:
+                            stale_conflicts["assignee"] = {
+                                **fentry,
+                                "local": live_owner_label or "Nobody",
+                                "localOwnerId": live_owner_info["canonicalOwner"],
+                            }
+                        continue
                     if (
                         fname in live_local_by_field
                         and live_local_by_field[fname] != str(fentry.get("local") or "").strip()
@@ -5230,13 +6394,24 @@ def resolve_jira_conflict(
                     f"review the latest values and choose again."
                 )
                 if live_snapshot is not None:
-                    r_title, r_desc_md, r_desc_lossy, r_adf_hash, r_priority, live_updated = live_snapshot
+                    (
+                        r_title,
+                        r_desc_md,
+                        r_desc_lossy,
+                        r_adf_hash,
+                        r_priority,
+                        live_updated,
+                        r_acc_id,
+                        r_acc_name,
+                        r_acc_avatar,
+                    ) = live_snapshot
                     conn.execute(
                         """
                         UPDATE jira_issue_links
                         SET remote_title = ?, remote_description_md = ?,
                             remote_description_adf_hash = ?, remote_description_lossy = ?,
                             remote_priority = ?, remote_updated = ?,
+                            remote_assignee_account_id = ?, remote_assignee_name = ?, remote_assignee_avatar_url = ?,
                             conflict_json = ?, sync_state = 'error', pending_push = 0,
                             last_error = ?, updated_at_ms = ?
                         WHERE item_id = ?
@@ -5248,6 +6423,9 @@ def resolve_jira_conflict(
                             1 if r_desc_lossy else 0,
                             r_priority,
                             live_updated,
+                            r_acc_id,
+                            r_acc_name,
+                            r_acc_avatar,
                             json.dumps(
                                 {
                                     "detectedAt": now_ms,
@@ -5294,6 +6472,8 @@ def resolve_jira_conflict(
                 apply_title: str | None = disjoint_remote_updates.get("title")
                 apply_desc: str | None = disjoint_remote_updates.get("description")
                 apply_prio: str | None = disjoint_remote_updates.get("priority")
+                apply_owner_set = "assignee" in disjoint_remote_updates
+                apply_owner_val = str(disjoint_remote_updates.get("assignee") or "")
                 for fname, pick in resolved_choices.items():
                     if pick == "remote":
                         val = str(cfields[fname].get("remote") or "")
@@ -5303,26 +6483,50 @@ def resolve_jira_conflict(
                             apply_desc = val
                         elif fname == "priority":
                             apply_prio = val
+                        elif fname == "assignee":
+                            apply_owner_set = True
+                            rem_acc_c = str(cfields[fname].get("remoteAccountId") or "").strip()
+                            rem_mapped_now = _find_person_for_jira_account_conn(conn, pid, link_cid, rem_acc_c)
+                            apply_owner_val = (
+                                rem_mapped_now["personId"]
+                                if rem_mapped_now
+                                else str(cfields[fname].get("remoteOwnerId") or "").strip()
+                            )
 
-                if apply_title is not None or apply_desc is not None or apply_prio is not None:
+                if apply_title is not None or apply_desc is not None or apply_prio is not None or apply_owner_set:
                     _apply_local_item_fields_conn(
                         conn,
                         item_id=clean_id,
                         title=apply_title,
                         description=apply_desc,
                         priority=apply_prio,
+                        set_owner=apply_owner_set,
+                        owner=apply_owner_val,
                         now_ms=now_ms,
                     )
 
                 final_title = apply_title if apply_title is not None else item["title"]
                 final_desc = apply_desc if apply_desc is not None else item["description"]
                 final_prio = apply_prio if apply_prio is not None else item["priority"]
+                final_owner = apply_owner_val if apply_owner_set else live_owner_info["canonicalOwner"]
+                final_owner_info = (
+                    _resolve_owner_for_jira_conn(conn, pid, link_cid, final_owner)
+                    if apply_owner_set
+                    else live_owner_info
+                )
                 cur_remote_title = str(disjoint_remote_updates.get("title", lrow[1] or "")).strip()
                 cur_remote_desc = str(disjoint_remote_updates.get("description", lrow[2] or "")).strip()
                 cur_remote_prio = str(disjoint_remote_updates.get("priority", lrow[5] or "")).strip().lower()
+                cur_remote_acc = (
+                    live_snapshot[6]
+                    if live_snapshot is not None
+                    else str(lrow[12] or "").strip()
+                )
                 prev_base_title = str(lrow[7] or "")
                 prev_base_desc = str(lrow[8] or "")
                 prev_base_prio = str(lrow[9] or "")
+                prev_base_acc = str(lrow[15] or "").strip()
+                prev_base_owner = str(lrow[16] or "").strip()
                 prev_pending = bool(lrow[10])
                 prev_pushed_hash = str(lrow[11] or "")
 
@@ -5355,14 +6559,33 @@ def resolve_jira_conflict(
                     if (resolved_choices.get("priority") == "remote" or "priority" in disjoint_remote_updates)
                     else (cur_remote_prio if resolved_choices.get("priority") == "local" else prev_base_prio)
                 )
+                next_base_owner = (
+                    final_owner
+                    if (resolved_choices.get("assignee") == "remote" or "assignee" in disjoint_remote_updates)
+                    else prev_base_owner
+                )
+                next_base_acc = (
+                    cur_remote_acc
+                    if (resolved_choices.get("assignee") == "remote" or "assignee" in disjoint_remote_updates)
+                    else (cur_remote_acc if resolved_choices.get("assignee") == "local" else prev_base_acc)
+                )
 
                 updated_item = {
                     **item,
                     "title": final_title,
                     "description": final_desc,
                     "priority": final_prio,
+                    "owner": final_owner,
                 }
-                next_pushed_hash = prev_pushed_hash if need_push else _compute_payload_hash(updated_item)
+                next_pushed_hash = (
+                    prev_pushed_hash
+                    if need_push
+                    else _compute_payload_hash(
+                        updated_item,
+                        owner_is_person=bool(final_owner_info["isPerson"]),
+                        jira_assignee_account_id=str(final_owner_info["jiraAccountId"] or ""),
+                    )
+                )
                 next_lossy = (
                     (1 if live_desc_lossy_override else 0)
                     if live_desc_lossy_override is not None
@@ -5373,6 +6596,7 @@ def resolve_jira_conflict(
                     """
                     UPDATE jira_issue_links
                     SET base_title = ?, base_description = ?, base_priority = ?,
+                        base_owner = ?, base_assignee_account_id = ?,
                         remote_description_adf_hash = ?, remote_description_lossy = ?,
                         conflict_json = '', sync_state = ?, pending_push = ?,
                         last_pushed_hash = ?, last_error = NULL, updated_at_ms = ?
@@ -5382,6 +6606,8 @@ def resolve_jira_conflict(
                         next_base_title,
                         next_base_desc,
                         next_base_prio,
+                        next_base_owner,
+                        next_base_acc,
                         next_adf,
                         next_lossy,
                         "pending" if need_push else "synced",
@@ -5432,6 +6658,7 @@ def resolve_jira_conflict(
                 force=True,
                 allow_conflict_overwrite=wants_local_push,
                 force_send_description=force_send_desc,
+                force_send_assignee=force_send_assignee,
             )
             if not push_res.get("ok"):
                 return {"ok": False, "resolved": True, "pushed": False, "error": push_res.get("error")}
@@ -5651,7 +6878,9 @@ def _poll_project_locked(pid: str) -> dict[str, Any]:
             SELECT item_id, issue_key, issue_id, remote_status, remote_status_id, remote_updated,
                    pending_push, remote_title, remote_description_md, remote_description_adf_hash,
                    remote_description_lossy, remote_priority, base_title, base_description,
-                   base_priority, conflict_json, external_reporter_json
+                   base_priority, conflict_json, external_reporter_json,
+                   remote_assignee_account_id, remote_assignee_name, remote_assignee_avatar_url,
+                   base_assignee_account_id, base_owner, connection_id
             FROM jira_issue_links
             WHERE project_id = ? AND issue_key <> ''
             """,
@@ -5678,6 +6907,12 @@ def _poll_project_locked(pid: str) -> dict[str, Any]:
                 "basePriority": str(row[14] or ""),
                 "conflictJson": str(row[15] or ""),
                 "externalReporterJson": str(row[16] or ""),
+                "remoteAssigneeAccountId": str(row[17] or "").strip(),
+                "remoteAssigneeName": str(row[18] or "").strip(),
+                "remoteAssigneeAvatarUrl": str(row[19] or "").strip(),
+                "baseAssigneeAccountId": str(row[20] or "").strip(),
+                "baseOwner": str(row[21] or "").strip(),
+                "connectionId": str(row[22] or "").strip(),
             }
 
         for del_info in deleted_links:
@@ -5772,6 +7007,7 @@ def _poll_project_locked(pid: str) -> dict[str, Any]:
                 fields=fields,
                 link_info=live_link,
                 site_url=conn_row["siteUrl"],
+                cid=cid,
                 now_ms=now_ms,
             )
             if status_changed or fields_changed:

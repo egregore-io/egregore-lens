@@ -564,6 +564,11 @@ _DDL_STATEMENTS: tuple[str, ...] = (
         base_priority TEXT NOT NULL DEFAULT '',
         conflict_json TEXT NOT NULL DEFAULT '',
         external_reporter_json TEXT NOT NULL DEFAULT '',
+        remote_assignee_account_id TEXT NOT NULL DEFAULT '',
+        remote_assignee_name TEXT NOT NULL DEFAULT '',
+        remote_assignee_avatar_url TEXT NOT NULL DEFAULT '',
+        base_assignee_account_id TEXT NOT NULL DEFAULT '',
+        base_owner TEXT NOT NULL DEFAULT '',
         last_synced_at_ms INTEGER,
         last_pushed_hash TEXT NOT NULL DEFAULT '',
         last_error TEXT,
@@ -585,6 +590,32 @@ _DDL_STATEMENTS: tuple[str, ...] = (
     )
     """,
     "CREATE INDEX IF NOT EXISTS idx_jira_seen_issues_item ON jira_seen_issues (item_id)",
+    """
+    CREATE TABLE IF NOT EXISTS project_people (
+        project_id TEXT NOT NULL,
+        person_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'contact' CHECK (kind IN ('contact', 'member')),
+        created_at_ms INTEGER NOT NULL,
+        updated_at_ms INTEGER NOT NULL,
+        PRIMARY KEY (project_id, person_id)
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_project_people_project ON project_people (project_id)",
+    """
+    CREATE TABLE IF NOT EXISTS jira_person_links (
+        project_id TEXT NOT NULL,
+        person_id TEXT NOT NULL,
+        connection_id TEXT NOT NULL,
+        jira_account_id TEXT NOT NULL,
+        jira_display_name TEXT NOT NULL DEFAULT '',
+        jira_avatar_url TEXT NOT NULL DEFAULT '',
+        updated_at_ms INTEGER NOT NULL,
+        PRIMARY KEY (project_id, person_id)
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_jira_person_links_conn ON jira_person_links (project_id, connection_id)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_jira_person_links_account ON jira_person_links (project_id, connection_id, jira_account_id) WHERE jira_account_id <> ''",
 )
 
 
@@ -1301,6 +1332,11 @@ def ensure_board_schema(conn: Any) -> None:
             ("base_priority", "TEXT NOT NULL DEFAULT ''"),
             ("conflict_json", "TEXT NOT NULL DEFAULT ''"),
             ("external_reporter_json", "TEXT NOT NULL DEFAULT ''"),
+            ("remote_assignee_account_id", "TEXT NOT NULL DEFAULT ''"),
+            ("remote_assignee_name", "TEXT NOT NULL DEFAULT ''"),
+            ("remote_assignee_avatar_url", "TEXT NOT NULL DEFAULT ''"),
+            ("base_assignee_account_id", "TEXT NOT NULL DEFAULT ''"),
+            ("base_owner", "TEXT NOT NULL DEFAULT ''"),
         ):
             if col_name not in jira_link_cols:
                 conn.execute(f"ALTER TABLE jira_issue_links ADD COLUMN {col_name} {col_ddl}")

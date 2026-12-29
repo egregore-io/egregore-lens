@@ -73,6 +73,7 @@ import "./action-board-list.css";
 import "./action-board-i2.css";
 import "./boardLibraryList.css";
 import "./fallingList.css";
+import { readExternalAssignee } from "./jira/readJiraLink";
 import { JiraChip } from "./jira/JiraChip";
 import { said } from "@/lib/boardWord";
 
@@ -1226,11 +1227,29 @@ export function Owner({ item, reviewing, library }: { item: ActionItem; reviewin
   const ownerDisplay = useTicketOwnerDisplay();
   const id = item.assignee.id;
   const linkedReviewer = item.activeReview?.reviewerId?.trim() || "";
-  if (!id && !linkedReviewer) {
+  const externalAssignee = !id ? readExternalAssignee(item) : null;
+  if (!id && !linkedReviewer && !externalAssignee) {
     return (
       <span className="lens-abl-own" title="No owner">
         <span className="lens-abl-oav"><span className="lens-abl-av lens-abl-av-none" aria-hidden="true" /></span>
         <span className="lens-abl-nm" data-none="true">{library ? "Unassigned" : "no one"}</span>
+      </span>
+    );
+  }
+  if (!id && externalAssignee) {
+    const extSeed = externalAssignee.displayName || "Jira user";
+    const extIdentity = identiconMark(extSeed);
+    return (
+      <span className="lens-abl-own" title={`${extSeed} (from Jira)`}
+        style={{ "--board-owner": extIdentity.color } as React.CSSProperties}>
+        <span className="lens-abl-oav">
+          {externalAssignee.avatarUrl ? (
+            <img src={externalAssignee.avatarUrl} alt="" className="lens-abl-av" referrerPolicy="no-referrer" />
+          ) : (
+            <Identicon seed={extSeed} className="lens-abl-av" />
+          )}
+        </span>
+        <span className="lens-abl-nm">{extSeed}</span>
       </span>
     );
   }

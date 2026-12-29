@@ -9,6 +9,7 @@ import {
   type JiraBoardDoor, type JiraConnectionView, type JiraLinkView,
 } from "./jiraBoard";
 import { shortJiraReason, siteHost, syncedAgo } from "./jiraText";
+import { JiraPeopleLinking } from "./JiraPeopleLinking";
 import { openJiraConnections, ROUTING_ROWS } from "../settings/actionBoardSettingsIds";
 import "./jira.css";
 
@@ -211,6 +212,7 @@ function Routing({ projectId, door, connections, links, link, reload, manageConn
           )}
         </RowGroup>
       )}
+      {isSaved && link && !connection?.tokenRejected && <JiraPeopleLinking projectId={projectId} door={door} />}
       {isSaved && link && !connection?.tokenRejected && <StatusMapping projectId={projectId} door={door} link={link} reload={reload} />}
       {removal}
     </>;
@@ -298,6 +300,7 @@ function Routing({ projectId, door, connections, links, link, reload, manageConn
         <span className="lens-jira-dot" data-tone="bad" aria-hidden="true" /><span>{error}</span>
       </div>}
     </section>
+    {isSaved && link && !connection?.tokenRejected && <JiraPeopleLinking projectId={projectId} door={door} />}
     {isSaved && link && !connection?.tokenRejected && <StatusMapping projectId={projectId} door={door} link={link} reload={reload} />}
     <div className="lens-jira-actions lens-jira-foot">
       {link?.jiraProjectKey && <button type="button" className="lens-jira-btn" data-variant="danger-text"

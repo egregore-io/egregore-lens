@@ -72,8 +72,17 @@ export function TaskTypeGlyph({ item }: { item: Pick<ActionItem, "labels"> }) {
 }
 
 /** A ticket's owner as its avatar, or a dashed ring when nobody owns it. */
-export function TaskOwnerMark({ id }: { id: string }) {
-  const { name } = useTicketOwnerDisplay()(null, id);
+export function TaskOwnerMark({
+  id,
+  name: explicitName,
+  projectId = null,
+}: {
+  id: string;
+  name?: string;
+  projectId?: string | null;
+}) {
+  const { name: resolvedName } = useTicketOwnerDisplay()(projectId, id);
+  const name = explicitName || resolvedName;
   return id
     ? <Identicon seed={agentFaceSeed(name, id)} className="lens-task-owner-mark" />
     : <span className="lens-task-owner-mark lens-task-owner-none" aria-hidden="true" />;
@@ -87,14 +96,27 @@ export function TaskOwnerPeek({ id, projectId, role }: { id: string; projectId: 
   const owner = useTicketOwnerDisplay()(projectId, id);
   return (
     <PeekFor openOnClick person={{ name: owner.unknown ? id : owner.name, role, projectId }}>
-      <span className="lens-task-owner-peek" title={owner.title}><TaskOwnerMark id={id} /></span>
+      <span className="lens-task-owner-peek" title={owner.title}><TaskOwnerMark id={id} name={owner.name} projectId={projectId} /></span>
     </PeekFor>
   );
 }
 
+export type TaskOwnerPersonChoice = {
+  id: string;
+  label: string;
+  jiraLinked?: boolean;
+  avatarUrl?: string;
+};
+
 export type TaskOwnerControl = {
   /** Who the task can be given to (the project's linked agents): the exact id stored, the name shown. */
   candidates: readonly { id: string; label: string }[];
+  /** Local operator entry for the "You" section. */
+  you?: TaskOwnerPersonChoice;
+  /** People stored with the project for the "People" section. */
+  people?: readonly TaskOwnerPersonChoice[];
+  /** True when the project is wired to a Jira project (so unlinked people show "not in Jira"). */
+  jiraConnected?: boolean;
   busy: boolean;
   /** "" removes the owner. */
   assign(id: string): void;
@@ -137,13 +159,20 @@ export function TaskMetaLine({
   const ownerName = shownOwner.name;
   const ownerFace = (
     <>
-      <TaskOwnerMark id={ownerId} />
+      <TaskOwnerMark id={ownerId} name={ownerName} projectId={item.egregoreProjectId} />
       <span className={ownerId ? "lens-task-chip-name" : "lens-task-chip-name lens-task-quiet"}>{ownerName || "No owner"}</span>
     </>
   );
   const ownerTitle = ownerId ? `Owner: ${shownOwner.title}` : "No owner";
-  const ownerChoices = owner && !owner.busy && !busy && (owner.candidates.length > 0 || Boolean(ownerId)) ? (
+  const hasOwnerChoices = Boolean(owner && (owner.candidates.length > 0 || (owner.people?.length ?? 0) > 0 || Boolean(ownerId)));
+  const ownerChoices = owner && !owner.busy && !busy && hasOwnerChoices ? (
     <>
+      {(owner.people ?? []).filter((p) => p.id !== ownerId).map((person) => (
+        <DropdownMenuItem key={person.id} onSelect={() => owner.assign(person.id)}>
+          <Identicon seed={person.label} className="lens-task-owner-mark" />
+          {person.label}
+        </DropdownMenuItem>
+      ))}
       {owner.candidates.map((choice) => (
         <DropdownMenuItem key={choice.id} onSelect={() => owner.assign(choice.id)}>
           <Identicon seed={agentFaceSeed(choice.label, choice.id)} className="lens-task-owner-mark" />
@@ -153,7 +182,7 @@ export function TaskMetaLine({
       {ownerId ? <DropdownMenuItem onSelect={() => owner.assign("")}>No owner</DropdownMenuItem> : null}
     </>
   ) : undefined;
-  const ownerPicker = owner && (owner.candidates.length > 0 || Boolean(ownerId)) ? (
+  const ownerPicker = owner && hasOwnerChoices ? (
     <DropdownMenu>
       {/* The owner menu keeps its click; hovering it peeks at the owner (Operator: every chip peeks). */}
       <PeekFor anchor="inline" {...(ownerId ? { person: { name: shownOwner.unknown ? ownerId : ownerName, role: said(item.egregoreProjectId, "Owner of this ticket"), projectId: item.egregoreProjectId || null } } : {})}>

@@ -1,6 +1,6 @@
 import { agentFaceSeed } from "@/lib/ticketOwnerDisplay";
-import { useRef, useState, type ReactNode } from "react";
-import { ChevronDown, ChevronUp, X } from "lucide-react";
+import { useMemo, useRef, useState, type ReactNode } from "react";
+import { Check, ChevronDown, ChevronUp, Search, X } from "lucide-react";
 import {
   Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger, Identicon, OperatorFace,
 } from "@/ui/design/primitives";
@@ -10,6 +10,8 @@ import { boardIntentCurrent, captureBoardIntent, columnsFor, useActionColumnsRev
 import { isPersonAssignee } from "./actionBoardListModel";
 import { PriorityGlyph, StatusRing } from "./ActionBoardShared";
 import { TaskOwnerMark, type TaskOwnerControl } from "./ActionBoardTaskOpen";
+import { jiraCall, resolveJiraDoor, type JiraBoardDoor } from "./jira/jiraBoard";
+import { readExternalAssignee } from "./jira/readJiraLink";
 import { canPlan } from "./manualMove";
 import { useTicketLifecycle, useTodoPlace } from "./TicketLifecycle";
 
@@ -86,28 +88,296 @@ export function TicketStatusMenu({ item, busy, lifecycle, closing, onStatus, onP
   </DropdownMenu>;
 }
 
-export function TicketOwnerMenu({ item, name, owner, onOther }: {
+export function TicketOwnerMenu({ item, name, owner, onOther, jiraDoor }: {
   item: ActionItem;
   /** Whose it is, in words; empty for nobody. */
   name: string;
   owner: TaskOwnerControl | null;
   /** Asks for a name that is not on the list. */
   onOther?: () => void;
+  /** Optional explicit Jira door (for linking an unknown Jira assignee in tests/mockups). */
+  jiraDoor?: JiraBoardDoor;
 }) {
-  const face = <>{name ? <TaskOwnerMark id={item.assignee.id} /> : null}{name || "Nobody"}</>;
-  if (!owner && !onOther) return <span className="ticket-standing-word" data-none={name ? undefined : ""}>{face}</span>;
-  return <DropdownMenu>
-    <DropdownMenuTrigger asChild>
-      <button type="button" className="ticket-standing-word" data-none={name ? undefined : ""} disabled={owner?.busy} aria-label={`Change owner: ${name || "nobody"}`}>{face}</button>
-    </DropdownMenuTrigger>
-    <DropdownMenuContent align="start">
-      {owner?.candidates.map((choice) => <DropdownMenuItem key={choice.id} onSelect={() => owner.assign(choice.id)}>
-        <Identicon seed={agentFaceSeed(choice.label, choice.id)} className="lens-task-owner-mark" />{choice.label}
-      </DropdownMenuItem>)}
-      {onOther ? <DropdownMenuItem onSelect={onOther}>Someone else…</DropdownMenuItem> : null}
-      {owner && item.assignee.id ? <><DropdownMenuSeparator /><DropdownMenuItem onSelect={() => owner.assign("")}><X aria-hidden="true" size={14} />Nobody</DropdownMenuItem></> : null}
-    </DropdownMenuContent>
-  </DropdownMenu>;
+  const { snapshot: operatorProfileSnap } = useOperatorProfile();
+  const operatorProfile = operatorProfileSnap.connected ? operatorProfileSnap.profile : null;
+  const personName = operatorProfile?.name?.trim() || "You";
+  const [search, setSearch] = useState("");
+  const [linkBusy, setLinkBusy] = useState(false);
+  const [linkError, setLinkError] = useState<string | null>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+
+  const externalAssignee = !item.assignee.id ? readExternalAssignee(item) : null;
+  const isYouAssigned = isPersonAssignee(item.assignee.id);
+  const shownName = isYouAssigned && operatorProfile?.name ? operatorProfile.name : name;
+  const jiraConnected = owner?.jiraConnected === true;
+
+  const youChoice = useMemo(() => {
+    const base = owner?.you ?? { id: "you", label: personName, jiraLinked: false };
+    return { ...base, id: "you", label: personName };
+  }, [owner?.you, personName]);
+
+  const needle = search.trim().toLowerCase();
+  const showYou = !needle || youChoice.label.toLowerCase().includes(needle) || "you".includes(needle);
+  const peopleChoices = useMemo(
+    () =>
+      (owner?.people ?? [])
+        .filter((p) => !isPersonAssignee(p.id))
+        .filter((p) => !needle || p.label.toLowerCase().includes(needle)),
+    [owner?.people, needle],
+  );
+  const agentChoices = useMemo(
+    () =>
+      (owner?.candidates ?? [])
+        .filter((a) => !isPersonAssignee(a.id))
+        .filter((a) => !needle || a.label.toLowerCase().includes(needle)),
+    [owner?.candidates, needle],
+  );
+  const assignedPerson = useMemo(
+    () => (owner?.people ?? []).find((p) => p.id === item.assignee.id) ?? null,
+    [owner?.people, item.assignee.id],
+  );
+
+  const hasMatches = showYou || peopleChoices.length > 0 || agentChoices.length > 0;
+  const showSearch = Boolean(owner && (owner.candidates.length + (owner.people?.length ?? 0) + 1 >= 1));
+
+  const resolvedDoor = resolveJiraDoor(jiraDoor);
+  const projectId = item.egregoreProjectId || "";
+  const unlinkedPeople = (owner?.people ?? []).filter((p) => !p.jiraLinked);
+  const canLinkYou = owner?.you ? !owner.you.jiraLinked : true;
+
+  async function linkExternal(target: { personId?: string; personName?: string }) {
+    if (!externalAssignee || !projectId || !resolvedDoor?.jiraLinkPerson || linkBusy) return;
+    setLinkBusy(true);
+    setLinkError(null);
+    const answer = await jiraCall(
+      () =>
+        resolvedDoor.jiraLinkPerson!({
+          projectId,
+          ...(target.personId ? { personId: target.personId } : {}),
+          ...(target.personName ? { personName: target.personName } : {}),
+          jiraAccountId: externalAssignee.accountId,
+          jiraDisplayName: externalAssignee.displayName,
+          ...(externalAssignee.avatarUrl ? { jiraAvatarUrl: externalAssignee.avatarUrl } : {}),
+        }),
+      () => true,
+      "Jira can't be reached right now.",
+    );
+    setLinkBusy(false);
+    if (!answer.ok) {
+      setLinkError(/already linked/i.test(answer.error) ? answer.error : "Jira can't be reached right now.");
+    }
+  }
+
+  const face = isYouAssigned ? (
+    <>
+      {operatorProfile ? (
+        <OperatorFace avatar={operatorProfile.avatar} identityId={operatorProfile.id} name={personName} size={16} className="lens-task-owner-mark" />
+      ) : (
+        <Identicon seed={personName} className="lens-task-owner-mark" />
+      )}
+      {shownName}
+    </>
+  ) : externalAssignee ? (
+    <>
+      {externalAssignee.avatarUrl ? (
+        <img src={externalAssignee.avatarUrl} alt="" className="lens-task-owner-mark" referrerPolicy="no-referrer" />
+      ) : (
+        <Identicon seed={externalAssignee.displayName} className="lens-task-owner-mark" />
+      )}
+      <span>{externalAssignee.displayName}</span>
+      <span className="lens-owner-from-jira">from Jira</span>
+    </>
+  ) : (
+    <>
+      {shownName ? (
+        assignedPerson?.avatarUrl ? (
+          <img src={assignedPerson.avatarUrl} alt="" className="lens-task-owner-mark" referrerPolicy="no-referrer" />
+        ) : (
+          <TaskOwnerMark id={item.assignee.id} name={assignedPerson?.label || shownName} projectId={item.egregoreProjectId} />
+        )
+      ) : null}
+      {shownName || "Nobody"}
+    </>
+  );
+
+  const externalLinkControl = externalAssignee && projectId && resolvedDoor?.jiraLinkPerson ? (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          className="lens-owner-link-btn"
+          disabled={linkBusy}
+          aria-label={`Link ${externalAssignee.displayName} from Jira`}
+        >
+          Link
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="lens-owner-menu">
+        <DropdownMenuLabel className="lens-owner-menu-heading">Link {externalAssignee.displayName}</DropdownMenuLabel>
+        <DropdownMenuItem
+          disabled={linkBusy}
+          onSelect={() => void linkExternal({ personName: externalAssignee.displayName })}
+        >
+          <Identicon seed={externalAssignee.displayName} className="lens-task-owner-mark" />
+          Add {externalAssignee.displayName} to project
+        </DropdownMenuItem>
+        {canLinkYou && (
+          <DropdownMenuItem
+            disabled={linkBusy}
+            onSelect={() => void linkExternal({ personId: "you" })}
+          >
+            {operatorProfile ? (
+              <OperatorFace avatar={operatorProfile.avatar} identityId={operatorProfile.id} name={personName} size={16} className="lens-task-owner-mark" />
+            ) : (
+              <Identicon seed={personName} className="lens-task-owner-mark" />
+            )}
+            Link to {personName} (You)
+          </DropdownMenuItem>
+        )}
+        {unlinkedPeople.map((person) => (
+          <DropdownMenuItem
+            key={person.id}
+            disabled={linkBusy}
+            onSelect={() => void linkExternal({ personId: person.id })}
+          >
+            <Identicon seed={person.label} className="lens-task-owner-mark" />
+            Link to {person.label}
+          </DropdownMenuItem>
+        ))}
+        {linkError && (
+          <div className="lens-owner-menu-error" role="alert">{linkError}</div>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  ) : null;
+
+  if (!owner && !onOther) {
+    return (
+      <span className="lens-owner-word-wrap">
+        <span className="ticket-standing-word" data-none={shownName || externalAssignee ? undefined : ""}>{face}</span>
+        {externalLinkControl}
+      </span>
+    );
+  }
+
+  return (
+    <span className="lens-owner-word-wrap">
+      <DropdownMenu onOpenChange={(open) => { if (!open) setSearch(""); }}>
+        <DropdownMenuTrigger asChild>
+          <button
+            type="button"
+            className="ticket-standing-word"
+            data-none={shownName || externalAssignee ? undefined : ""}
+            disabled={owner?.busy}
+            aria-label={`Change owner: ${shownName || externalAssignee?.displayName || "nobody"}`}
+          >
+            {face}
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="start" className="lens-owner-menu">
+          {showSearch && (
+            <div className="lens-owner-menu-search" onKeyDown={(e) => e.stopPropagation()}>
+              <Search aria-hidden="true" size={13} className="lens-owner-menu-search-icon" />
+              <input
+                ref={searchRef}
+                type="search"
+                aria-label="Search owner"
+                placeholder="Search people and agents…"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                onClick={(e) => e.stopPropagation()}
+                onKeyDown={(e) => e.stopPropagation()}
+              />
+            </div>
+          )}
+          {showYou && (
+            <>
+              <DropdownMenuLabel className="lens-owner-menu-heading">You</DropdownMenuLabel>
+              <DropdownMenuItem
+                onSelect={() => { if (!isYouAssigned) owner?.assign("you"); }}
+                className="lens-owner-menu-item"
+                data-selected={isYouAssigned ? "" : undefined}
+              >
+                {operatorProfile ? (
+                  <OperatorFace avatar={operatorProfile.avatar} identityId={operatorProfile.id} name={personName} size={16} className="lens-task-owner-mark" />
+                ) : (
+                  <Identicon seed={personName} className="lens-task-owner-mark" />
+                )}
+                <span className="lens-owner-menu-label">{youChoice.label}</span>
+                {jiraConnected && !youChoice.jiraLinked && <span className="lens-owner-menu-note">not in Jira</span>}
+                {isYouAssigned && <Check aria-hidden="true" size={14} className="lens-owner-menu-check" />}
+              </DropdownMenuItem>
+            </>
+          )}
+          {peopleChoices.length > 0 && (
+            <>
+              {showYou && <DropdownMenuSeparator />}
+              <DropdownMenuLabel className="lens-owner-menu-heading">People</DropdownMenuLabel>
+              {peopleChoices.map((person) => {
+                const selected = person.id === item.assignee.id;
+                return (
+                  <DropdownMenuItem
+                    key={person.id}
+                    onSelect={() => { if (!selected) owner?.assign(person.id); }}
+                    className="lens-owner-menu-item"
+                    data-selected={selected ? "" : undefined}
+                  >
+                    {person.avatarUrl ? (
+                      <img src={person.avatarUrl} alt="" className="lens-task-owner-mark" referrerPolicy="no-referrer" />
+                    ) : (
+                      <Identicon seed={person.label} className="lens-task-owner-mark" />
+                    )}
+                    <span className="lens-owner-menu-label">{person.label}</span>
+                    {jiraConnected && !person.jiraLinked && <span className="lens-owner-menu-note">not in Jira</span>}
+                    {selected && <Check aria-hidden="true" size={14} className="lens-owner-menu-check" />}
+                  </DropdownMenuItem>
+                );
+              })}
+            </>
+          )}
+          {agentChoices.length > 0 && (
+            <>
+              {(showYou || peopleChoices.length > 0) && <DropdownMenuSeparator />}
+              <DropdownMenuLabel className="lens-owner-menu-heading">Agents</DropdownMenuLabel>
+              {agentChoices.map((choice) => {
+                const selected = choice.id === item.assignee.id;
+                return (
+                  <DropdownMenuItem
+                    key={choice.id}
+                    onSelect={() => { if (!selected) owner?.assign(choice.id); }}
+                    className="lens-owner-menu-item"
+                    data-selected={selected ? "" : undefined}
+                  >
+                    <Identicon seed={agentFaceSeed(choice.label, choice.id)} className="lens-task-owner-mark" />
+                    <span className="lens-owner-menu-label">{choice.label}</span>
+                    {selected && <Check aria-hidden="true" size={14} className="lens-owner-menu-check" />}
+                  </DropdownMenuItem>
+                );
+              })}
+            </>
+          )}
+          {!hasMatches && needle && (
+            <div className="lens-owner-menu-empty">No matches</div>
+          )}
+          {onOther ? (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onSelect={onOther}>Someone else…</DropdownMenuItem>
+            </>
+          ) : null}
+          {owner && item.assignee.id ? (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onSelect={() => owner.assign("")}>
+                <X aria-hidden="true" size={14} />Nobody
+              </DropdownMenuItem>
+            </>
+          ) : null}
+        </DropdownMenuContent>
+      </DropdownMenu>
+      {externalLinkControl}
+    </span>
+  );
 }
 
 /** Who is asked to review the ticket: an agent of its project, or the person. */

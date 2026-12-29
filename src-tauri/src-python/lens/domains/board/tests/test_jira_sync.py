@@ -46,6 +46,44 @@ class MockJiraState:
         self.fail_body_echo_secret: str | None = None
         self.redirect_path: str | None = None
         self.expired_key_mode: str | None = None  # "empty_list" | "http_400"
+        self.assignable_users: list[dict[str, Any]] = [
+            {
+                "accountId": "acc-operator-1",
+                "displayName": "Operator Demo",
+                "emailAddress": "operator@example.com",
+                "accountType": "atlassian",
+                "active": True,
+                "avatarUrls": {"48x48": "https://avatar.example.com/operator.png"},
+            },
+            {
+                "accountId": "acc-collab-1",
+                "displayName": "Windows Maintainer",
+                "emailAddress": "maintainer@example.com",
+                "accountType": "atlassian",
+                "active": True,
+                "avatarUrls": {"48x48": "https://avatar.example.com/collab.png"},
+            },
+            {
+                "accountId": "acc-collab-2",
+                "displayName": "Release Reviewer",
+                "emailAddress": "reviewer@example.com",
+                "accountType": "atlassian",
+                "active": True,
+                "avatarUrls": {"48x48": "https://avatar.example.com/reviewer.png"},
+            },
+            {
+                "accountId": "acc-bot-1",
+                "displayName": "Automation Bot",
+                "accountType": "app",
+                "active": True,
+            },
+            {
+                "accountId": "acc-inactive-1",
+                "displayName": "Former Member",
+                "accountType": "atlassian",
+                "active": False,
+            },
+        ]
         self.workflow_statuses: list[tuple[str, str, str]] = [
             ("11", "To Do", "new"),
             ("10", "Backlog", "new"),
@@ -68,6 +106,7 @@ class MockJiraState:
         created: str,
         updated: str | None = None,
         creator: dict[str, Any] | None = None,
+        assignee: dict[str, Any] | None = None,
         labels: list[str] | None = None,
     ) -> str:
         with self._lock:
@@ -89,6 +128,7 @@ class MockJiraState:
                 "status": status_obj,
                 "created": created,
                 "updated": updated or created,
+                "assignee": assignee,
             }
             if creator is not None:
                 fields["creator"] = creator
@@ -223,6 +263,19 @@ def _start_mock_jira(state: MockJiraState) -> tuple[ThreadingHTTPServer, str]:
                     ])
                     return
 
+                if method == "GET" and path == "/rest/api/3/user/assignable/search":
+                    from urllib.parse import parse_qs
+
+                    qs = parse_qs(parsed.query)
+                    q = (qs.get("query") or [""])[0].strip().lower()
+                    matched = [
+                        dict(u)
+                        for u in state.assignable_users
+                        if not q or q in str(u.get("displayName") or "").lower()
+                    ]
+                    self._send_json(200, matched)
+                    return
+
                 if method == "POST" and path == "/rest/api/3/issue":
                     fields = (body or {}).get("fields") or {}
                     pkey = str((fields.get("project") or {}).get("key") or "DEMO")
@@ -230,6 +283,16 @@ def _start_mock_jira(state: MockJiraState) -> tuple[ThreadingHTTPServer, str]:
                     iid = str(10000 + state.next_issue_num)
                     state.next_issue_num += 1
                     init_tid, init_name, init_cat = state.workflow_statuses[0]
+                    raw_assignee = fields.get("assignee")
+                    resolved_assignee = None
+                    if isinstance(raw_assignee, dict) and raw_assignee.get("accountId"):
+                        aid = str(raw_assignee["accountId"])
+                        found_u = next((u for u in state.assignable_users if u.get("accountId") == aid), None)
+                        resolved_assignee = (
+                            dict(found_u)
+                            if found_u is not None
+                            else {"accountId": aid, "displayName": aid}
+                        )
                     issue = {
                         "id": iid,
                         "key": key,
@@ -238,6 +301,7 @@ def _start_mock_jira(state: MockJiraState) -> tuple[ThreadingHTTPServer, str]:
                             "description": fields.get("description"),
                             "priority": fields.get("priority", {"name": "Medium"}),
                             "labels": list(fields.get("labels") or []),
+                            "assignee": resolved_assignee,
                             "status": {
                                 "id": f"100{init_tid}",
                                 "name": init_name,
@@ -266,6 +330,18 @@ def _start_mock_jira(state: MockJiraState) -> tuple[ThreadingHTTPServer, str]:
                         for k in ("summary", "description", "priority", "labels"):
                             if k in fields:
                                 cur[k] = fields[k]
+                        if "assignee" in fields:
+                            raw_a = fields["assignee"]
+                            if raw_a is None:
+                                cur["assignee"] = None
+                            elif isinstance(raw_a, dict) and raw_a.get("accountId"):
+                                aid = str(raw_a["accountId"])
+                                found_u = next((u for u in state.assignable_users if u.get("accountId") == aid), None)
+                                cur["assignee"] = (
+                                    dict(found_u)
+                                    if found_u is not None
+                                    else {"accountId": aid, "displayName": aid}
+                                )
                         cur["updated"] = f"2026-12-17T12:01:{len(state.requests):02d}.000+0000"
                         self._send_json(204, {})
                         return
@@ -764,6 +840,10 @@ def test_cli_allowlist_and_jira_subcommands(tmp_path: Path, capsys: pytest.Captu
         "board.jira_list_statuses",
         "board.jira_set_project",
         "board.jira_set_status_mapping",
+        "board.jira_list_users",
+        "board.jira_list_people",
+        "board.jira_upsert_person",
+        "board.jira_link_person",
         "board.jira_disconnect_impact",
         "board.jira_disconnect",
         "board.jira_sync_now",
@@ -3141,5 +3221,294 @@ def test_jira_per_ticket_sync_preserves_conflicts_disjoint_edits_and_inflight_po
             assert cjson_after_mixed["fields"]["priority"] == {"local": "high", "remote": "medium"}
         finally:
             conn.close()
+    finally:
+        server.shutdown()
+
+
+@pytest.mark.loopback
+def test_jira_person_assignee_bidirectional_sync_unknown_users_and_conflicts(
+    isolated_board_env: Path,
+) -> None:
+    """Verify two-way person assignee sync, agent label preservation, unknown Jira assignees,
+    project-stored people (independent of Jira unlink), assignee conflicts, and non-agent hook safety."""
+    tok = "FAKE-jira-test-token-person-assignee"
+    state = MockJiraState(valid_email="operator@example.com", valid_token=tok)
+    server, base_url = _start_mock_jira(state)
+    svc = BoardService()
+    pid = "proj-people-sync"
+    _seed_test_projects(pid)
+
+    try:
+        cid = asyncio.run(
+            svc.jira_connect(_AnyArgs(siteUrl=base_url, email="operator@example.com", token=tok), None)
+        )["connectionId"]
+        link_res = asyncio.run(
+            svc.jira_link_project(
+                _AnyArgs(projectId=pid, connectionId=cid, jiraProjectKey="DEMO", inboundEnabled=True),
+                None,
+            )
+        )
+        assert link_res["ok"] is True
+        since_ms = int(link_res["inboundSinceAt"])
+
+        # 1. Assignable user discovery strips emails, inactive accounts, and app bots, and supports search.
+        users_res = asyncio.run(svc.jira_list_users(_AnyArgs(projectId=pid), None))
+        assert users_res["ok"] is True
+        ids = [u["accountId"] for u in users_res["users"]]
+        assert ids == ["acc-operator-1", "acc-collab-2", "acc-collab-1"]
+        for u in users_res["users"]:
+            assert "emailAddress" not in u and "email" not in u
+        q_res = asyncio.run(svc.jira_list_users(_AnyArgs(projectId=pid, query="windows"), None))
+        assert [u["accountId"] for u in q_res["users"]] == ["acc-collab-1"]
+
+        # 2. Store project people independently of Jira, link You + Maintainer, enforce 1-to-1 Jira accounts.
+        add_m = asyncio.run(svc.jira_upsert_person(_AnyArgs(projectId=pid, name="Windows Maintainer", kind="contact"), None))
+        assert add_m["ok"] is True
+        maint_id = add_m["personId"]
+        assert maint_id.startswith("p_")
+
+        add_unlinked = asyncio.run(svc.jira_upsert_person(_AnyArgs(projectId=pid, name="Local Contact", kind="contact"), None))
+        assert add_unlinked["ok"] is True
+        unlinked_id = add_unlinked["personId"]
+
+        link_you = asyncio.run(
+            svc.jira_link_person(
+                _AnyArgs(
+                    projectId=pid,
+                    personId="you",
+                    jiraAccountId="acc-operator-1",
+                    jiraDisplayName="Operator Demo",
+                    jiraAvatarUrl="https://avatar.example.com/operator.png",
+                ),
+                None,
+            )
+        )
+        assert link_you["ok"] is True and link_you["you"]["jiraLinked"] is True
+
+        link_m = asyncio.run(
+            svc.jira_link_person(
+                _AnyArgs(
+                    projectId=pid,
+                    personId=maint_id,
+                    jiraAccountId="acc-collab-1",
+                    jiraDisplayName="Windows Maintainer",
+                    jiraAvatarUrl="https://avatar.example.com/collab.png",
+                ),
+                None,
+            )
+        )
+        assert link_m["ok"] is True
+
+        # Duplicate Jira account claim by another person is refused.
+        dup_link = asyncio.run(
+            svc.jira_link_person(
+                _AnyArgs(
+                    projectId=pid,
+                    personId=unlinked_id,
+                    jiraAccountId="acc-collab-1",
+                    jiraDisplayName="Windows Maintainer",
+                ),
+                None,
+            )
+        )
+        assert dup_link["ok"] is False
+        assert "already linked" in dup_link["error"].lower()
+
+        # 3. Outbound: ticket assigned to mapped contact -> Jira assignee set, NO agent: label!
+        item_person = board_store.create_item(
+            item_type="ticket",
+            title="Fix installer path",
+            description="Check Windows path quoting.",
+            status="todo",
+            priority="high",
+            owner=maint_id,
+            project_id=pid,
+            labels=["os-windows"],
+        )
+        push_p = jira_sync.push_item(item_person["id"])
+        assert push_p["ok"] is True
+        key_p = push_p["issueKey"]
+        assert state.issues[key_p]["fields"]["assignee"]["accountId"] == "acc-collab-1"
+        assert "os-windows" in state.issues[key_p]["fields"]["labels"]
+        assert not any(lb.startswith("agent:") for lb in state.issues[key_p]["fields"]["labels"])
+
+        # Non-agent hook safety: assigning to a project person does NOT enqueue an agent bus intent.
+        conn_chk = sc._connect_ui_cache_db()
+        try:
+            intents = conn_chk.execute(
+                "SELECT recipient_id FROM board_hook_intents WHERE item_id = ?",
+                (item_person["id"],),
+            ).fetchall()
+            assert all(r[0] != maint_id for r in intents)
+        finally:
+            conn_chk.close()
+
+        # 4. Outbound: reassign mapped person -> agent clears Jira assignee and writes agent: label.
+        conn_a = sc._connect_ui_cache_db()
+        try:
+            conn_a.execute("BEGIN IMMEDIATE")
+            conn_a.execute(
+                "UPDATE board_items SET owner = 'a_s_builder_demo' WHERE id = ?",
+                (item_person["id"],),
+            )
+            conn_a.execute(
+                "UPDATE jira_issue_links SET pending_push = 1 WHERE item_id = ?",
+                (item_person["id"],),
+            )
+            conn_a.commit()
+        finally:
+            conn_a.close()
+        assert jira_sync.push_item(item_person["id"])["ok"] is True
+        assert state.issues[key_p]["fields"]["assignee"] is None
+        assert "agent:a_s_builder_demo" in state.issues[key_p]["fields"]["labels"]
+
+        # Polling Jira with assignee=None MUST NOT wipe the agent owner in Lens!
+        state.issues[key_p]["fields"]["updated"] = "2026-12-28T10:00:00.000+0000"
+        assert jira_sync.poll_project(pid)["ok"] is True
+        conn_chk = sc._connect_ui_cache_db()
+        try:
+            assert conn_chk.execute("SELECT owner FROM board_items WHERE id = ?", (item_person["id"],)).fetchone()[0] == "a_s_builder_demo"
+        finally:
+            conn_chk.close()
+
+        # 5. Inbound: Jira reassigns ticket from agent to mapped person ("you") -> updates Lens owner to "you".
+        state.issues[key_p]["fields"]["assignee"] = {
+            "accountId": "acc-operator-1",
+            "displayName": "Operator Demo",
+        }
+        state.issues[key_p]["fields"]["updated"] = "2026-12-28T10:05:00.000+0000"
+        poll_you = jira_sync.poll_project(pid)
+        assert poll_you["ok"] is True and poll_you["pulled"] == 1
+        conn_chk = sc._connect_ui_cache_db()
+        try:
+            assert conn_chk.execute("SELECT owner FROM board_items WHERE id = ?", (item_person["id"],)).fetchone()[0] == "you"
+        finally:
+            conn_chk.close()
+
+        # Inbound: Jira explicitly clears assignee on a synced person ticket -> unassigns in Lens.
+        state.issues[key_p]["fields"]["assignee"] = None
+        state.issues[key_p]["fields"]["updated"] = "2026-12-28T10:06:00.000+0000"
+        assert jira_sync.poll_project(pid)["pulled"] == 1
+        conn_chk = sc._connect_ui_cache_db()
+        try:
+            assert conn_chk.execute("SELECT owner FROM board_items WHERE id = ?", (item_person["id"],)).fetchone()[0] == ""
+        finally:
+            conn_chk.close()
+
+        # 6. Inbound create: Jira issue assigned to an UNKNOWN Jira user stays unassigned and projects externalAssignee.
+        created_iso = time.strftime("%Y-%m-%dT%H:%M:%S.000+0000", time.gmtime((since_ms + 3_000) / 1000.0))
+        key_ext = state.add_remote_issue(
+            summary="Investigate signing script",
+            created=created_iso,
+            assignee={
+                "accountId": "acc-collab-2",
+                "displayName": "Release Reviewer",
+                "avatarUrls": {"48x48": "https://avatar.example.com/reviewer.png"},
+            },
+        )
+        poll_ext = jira_sync.poll_project(pid)
+        assert poll_ext["ok"] is True and poll_ext["created"] == 1
+        conn_chk = sc._connect_ui_cache_db()
+        try:
+            ext_row = conn_chk.execute(
+                "SELECT b.id, b.owner FROM board_items b JOIN jira_issue_links l ON l.item_id = b.id WHERE l.issue_key = ?",
+                (key_ext,),
+            ).fetchone()
+            assert ext_row is not None
+            ext_item_id, ext_owner = str(ext_row[0]), str(ext_row[1])
+            assert ext_owner == ""
+            jmeta = jira_sync.load_jira_metadata_map_conn(conn_chk, [ext_item_id])[ext_item_id]
+            assert jmeta["externalAssignee"] == {
+                "source": "jira",
+                "accountId": "acc-collab-2",
+                "displayName": "Release Reviewer",
+                "avatarUrl": "https://avatar.example.com/reviewer.png",
+            }
+        finally:
+            conn_chk.close()
+
+        # Unrelated Lens edit on an unassigned ticket with an unknown Jira assignee MUST NOT clear Jira's assignee!
+        conn_u = sc._connect_ui_cache_db()
+        try:
+            conn_u.execute("BEGIN IMMEDIATE")
+            jira_sync._apply_local_item_fields_conn(conn_u, item_id=ext_item_id, priority="urgent", now_ms=since_ms + 4_000)
+            conn_u.execute("UPDATE jira_issue_links SET pending_push = 1 WHERE item_id = ?", (ext_item_id,))
+            conn_u.commit()
+        finally:
+            conn_u.close()
+        assert jira_sync.push_item(ext_item_id)["ok"] is True
+        assert state.issues[key_ext]["fields"]["assignee"]["accountId"] == "acc-collab-2"
+
+        # Linking that unknown Jira user creates a project person AND immediately claims the ticket without externalAssignee!
+        link_ext = asyncio.run(
+            svc.jira_link_person(
+                _AnyArgs(
+                    projectId=pid,
+                    jiraAccountId="acc-collab-2",
+                    jiraDisplayName="Release Reviewer",
+                    jiraAvatarUrl="https://avatar.example.com/reviewer.png",
+                    personName="Release Reviewer",
+                ),
+                None,
+            )
+        )
+        assert link_ext["ok"] is True
+        rev_person_id = link_ext["personId"]
+        conn_chk = sc._connect_ui_cache_db()
+        try:
+            assert conn_chk.execute("SELECT owner FROM board_items WHERE id = ?", (ext_item_id,)).fetchone()[0] == rev_person_id
+            jmeta_after = jira_sync.load_jira_metadata_map_conn(conn_chk, [ext_item_id])[ext_item_id]
+            assert "externalAssignee" not in jmeta_after
+        finally:
+            conn_chk.close()
+
+        # 7. Concurrent assignee conflict: Lens reassigns to Maintainer while Jira reassigns to Operator.
+        conn_cf = sc._connect_ui_cache_db()
+        try:
+            conn_cf.execute("BEGIN IMMEDIATE")
+            jira_sync._apply_local_item_fields_conn(
+                conn_cf, item_id=ext_item_id, set_owner=True, owner=maint_id, now_ms=since_ms + 6_000
+            )
+            conn_cf.commit()
+        finally:
+            conn_cf.close()
+        state.issues[key_ext]["fields"]["assignee"] = {
+            "accountId": "acc-operator-1",
+            "displayName": "Operator Demo",
+        }
+        state.issues[key_ext]["fields"]["updated"] = "2026-12-28T10:15:00.000+0000"
+        assert jira_sync.poll_project(pid)["ok"] is True
+        conn_chk = sc._connect_ui_cache_db()
+        try:
+            jmeta_cf = jira_sync.load_jira_metadata_map_conn(conn_chk, [ext_item_id])[ext_item_id]
+            assert jmeta_cf["syncState"] == "error"
+            assert "assignee" in jmeta_cf["conflict"]["fields"]
+            assert jmeta_cf["conflict"]["fields"]["assignee"]["local"] == "Windows Maintainer"
+            assert jmeta_cf["conflict"]["fields"]["assignee"]["remote"] == "You"
+            # Neither side was silently overwritten.
+            assert conn_chk.execute("SELECT owner FROM board_items WHERE id = ?", (ext_item_id,)).fetchone()[0] == maint_id
+        finally:
+            conn_chk.close()
+
+        # Resolve conflict choosing "local" -> pushes Maintainer to Jira!
+        res_loc = asyncio.run(
+            svc.jira_resolve_conflict(_AnyArgs(itemId=ext_item_id, choices={"assignee": "local"}), None)
+        )
+        assert res_loc["ok"] is True and res_loc["pushed"] is True
+        assert state.issues[key_ext]["fields"]["assignee"]["accountId"] == "acc-collab-1"
+
+        # 8. Unlink removes ONLY the Jira link: person stays in project_people and ticket keeps owner here!
+        unlink_res = asyncio.run(
+            svc.jira_link_person(_AnyArgs(projectId=pid, personId=maint_id, jiraAccountId=""), None)
+        )
+        assert unlink_res["ok"] is True
+        maint_view = next(p for p in unlink_res["people"] if p["personId"] == maint_id)
+        assert maint_view["jiraLinked"] is False
+        assert maint_view["name"] == "Windows Maintainer"
+        conn_chk = sc._connect_ui_cache_db()
+        try:
+            assert conn_chk.execute("SELECT owner FROM board_items WHERE id = ?", (ext_item_id,)).fetchone()[0] == maint_id
+        finally:
+            conn_chk.close()
     finally:
         server.shutdown()

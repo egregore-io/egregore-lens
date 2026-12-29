@@ -196,6 +196,10 @@ describe("action board runtime domain: tracks", () => {
     await api.jiraSetProject!({ projectId: "p", projectKey: "DEMO" });
     await api.jiraSetProject!({ projectId: "p", projectKey: "DEMO", projectName: "Demo" });
     await api.jiraSetStatusMapping!({ projectId: "p", statusMapping: { todo: "10001", done: "10004" } });
+    await api.jiraListUsers!({ projectId: "p", query: "dev" });
+    await api.jiraListPeople!({ projectId: "p" });
+    await api.jiraUpsertPerson!({ projectId: "p", name: "Collaborator", kind: "contact" });
+    await api.jiraLinkPerson!({ projectId: "p", personId: "you", jiraAccountId: "acc-1", jiraDisplayName: "Operator" });
     await api.jiraDisconnectImpact!({ connectionId: "jira_abc" });
     await api.jiraDisconnect!({ projectId: "p" });
     await api.jiraDisconnect!({ connectionId: "jira_abc" });
@@ -219,6 +223,10 @@ describe("action board runtime domain: tracks", () => {
       ["board.jira_set_project", { projectId: "p", projectKey: "DEMO" }],
       ["board.jira_set_project", { projectId: "p", projectKey: "DEMO", projectName: "Demo" }],
       ["board.jira_set_status_mapping", { projectId: "p", statusMapping: { todo: "10001", done: "10004" } }],
+      ["board.jira_list_users", { projectId: "p", query: "dev" }],
+      ["board.jira_list_people", { projectId: "p" }],
+      ["board.jira_upsert_person", { projectId: "p", name: "Collaborator", kind: "contact" }],
+      ["board.jira_link_person", { projectId: "p", personId: "you", jiraAccountId: "acc-1", jiraDisplayName: "Operator" }],
       ["board.jira_disconnect_impact", { connectionId: "jira_abc" }],
       ["board.jira_disconnect", { projectId: "p" }],
       ["board.jira_disconnect", { connectionId: "jira_abc" }],

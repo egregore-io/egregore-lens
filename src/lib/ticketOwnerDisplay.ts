@@ -2,17 +2,25 @@
 // owner views (re-exported from actionBoardModel) and the comment send's "owner isn't
 // reachable" line, so no surface ever shows a raw agent id inline.
 
-import { isOpaqueAgentId } from "./humanLabels";
+import { isOpaqueAgentId, isOpaquePersonId } from "./humanLabels";
 
 /**
  * What an agent's face is drawn from, everywhere in Lens: its name. Only one
  * whose name is not known keeps its stored id.
  */
 export function agentFaceSeed(name: string, id?: string | null): string {
-  return !name || name === "Agent" || name === "Unknown agent" ? id || name : name;
+  return !name || name === "Agent" || name === "Unknown agent" || name === "Person" || name === "Unknown person"
+    ? id || name
+    : name;
 }
 
-export type TicketOwnerChoice = Readonly<{ id: string; label: string }>;
+export type TicketOwnerChoice = Readonly<{
+  id: string;
+  label: string;
+  kind?: "you" | "person" | "agent";
+  jiraLinked?: boolean;
+  avatarUrl?: string;
+}>;
 export type TicketOwnerDisplay = Readonly<{ name: string; title: string; unknown: boolean }>;
 
 /**
@@ -38,15 +46,18 @@ export function resolveRegisteredOwnerLabel(
 }
 
 /**
- * A known agent's exact id or written name reads as its registered name; an
- * unregistered plain stored name reads as itself; an agent id that no known
- * agent has reads "Unknown agent" (or "Agent" while the agents are still read,
- * `owners` null), with the id only in the hover text.
+ * A known agent or person's exact id or written name reads as its registered name; an
+ * unregistered plain stored name reads as itself; an opaque id that no known owner has
+ * reads "Unknown agent" / "Unknown person" (or "Agent" / "Person" while loading),
+ * with the id only in the hover text.
  */
 export function ticketOwnerDisplay(owners: readonly TicketOwnerChoice[] | null, id: string): TicketOwnerDisplay {
   if (!id) return { name: "", title: "", unknown: false };
   const label = resolveRegisteredOwnerLabel(owners, id);
   if (label) return { name: label, title: label, unknown: false };
+  if (isOpaquePersonId(id)) {
+    return { name: owners ? "Unknown person" : "Person", title: id, unknown: true };
+  }
   if (!isOpaqueAgentId(id)) return { name: id, title: id, unknown: false };
   return { name: owners ? "Unknown agent" : "Agent", title: id, unknown: true };
 }

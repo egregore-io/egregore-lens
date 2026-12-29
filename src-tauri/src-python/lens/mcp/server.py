@@ -1,9 +1,4 @@
-"""MCP devtools server for the current Lens runtime.
-
-The pre-rebuild MCP server owned agent/profile lifecycle directly. This version
-is deliberately thinner: every mutating/debug command goes through the same
-``lens.runtime.command.dispatch`` surface used by Electron and tests.
-"""
+"""Two registry-backed MCP tools for Lens. Diagnostic helpers stay internal."""
 
 from __future__ import annotations
 
@@ -592,8 +587,7 @@ async def run_tool(
         return {"ok": False, "error": repr(exc), "events": APP_HANDLE.drain()}
 
 
-@server.list_tools()
-async def handle_list_tools() -> list[Tool]:
+async def _diagnostic_tools() -> list[Tool]:
     tools = [
         Tool(
             name=name,
@@ -618,11 +612,28 @@ async def handle_list_tools() -> list[Tool]:
     return tools
 
 
+@server.list_tools()
+async def handle_list_tools() -> list[Tool]:
+    project = {"type": "string", "minLength": 1, "description": "Lens project ID or name, defaults to session project."}
+    return [
+        Tool(name="search", description="Find up to five available Lens commands by task or name.",
+             inputSchema={**_object_schema({"query": {"type": "string", "minLength": 1},
+                                            "project": project}, ["query"]), "additionalProperties": False}),
+        Tool(name="execute", description="Run a Lens command from search using its exact parameter names, including dashes.",
+             inputSchema={**_object_schema({"command": {"type": "string"}, "project": project,
+                                            "params": {"type": "object"}, "stdin": {"type": "string"}},
+                                           ["command"]), "additionalProperties": False}),
+    ]
+
+
 @server.call_tool()
 async def handle_call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent]:
     try:
-        result = await run_tool(name, arguments)
-        return [TextContent(type="text", text=json.dumps(result, default=str, indent=2))]
+        from .commands import invoke
+
+        result = await invoke(name, arguments)
+        text = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False)
+        return [TextContent(type="text", text=text)]
     finally:
         try:
             from lens.runtime.memory_trim import maybe_trim_allocator_if_rss_high

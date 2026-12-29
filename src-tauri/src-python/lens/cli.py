@@ -434,6 +434,7 @@ class UnixSocketBoardClient:
         "projects.action_items_list",
         "projects.action_items_archived_list",
         "projects.search_content",
+        "projects.command_scope",
         "projects.action_items_search",
         "projects.action_items_search_rebuild",
         "projects.action_item_create",
@@ -1161,6 +1162,8 @@ async def execute(args, client, stdin) -> None:
 
     if verb == "list":
         items = (await client.invoke("projects.action_items_list", {}))["items"]
+        if getattr(args, "project", None):
+            items = [i for i in items if i.get("egregoreProjectId") == args.project]
         items = [i for i in items if _ticket(i) and (args.all or args.status or (i.get("status") not in ("done", "cancelled") and not is_idea(i)))
                  and (not args.status or i.get("status") == args.status)
                  and (not args.assignee or assignee(i).lower() == args.assignee.lower())]
@@ -1594,6 +1597,7 @@ def parser() -> argparse.ArgumentParser:
             command.add_argument("--status")
             command.add_argument("--assignee")
             command.add_argument("--archived", action="store_true", help="List archived tickets")
+            command.add_argument("--project", help="Filter to a project ID")
             command.add_argument("--json", dest="as_json", action="store_true", help="Output JSON")
         if verb in ("list", "search"):
             command.add_argument("--all", action="store_true")

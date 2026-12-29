@@ -620,3 +620,87 @@ async def test_published_commands_across_caller_and_service_changes(run, monkeyp
             assert [(entry["body"], entry["author"]) for entry in notes] == [
                 ("Tests green on nightly.", identities[role]["id"])
             ]
+
+
+@pytest.mark.asyncio
+async def test_mcp_project_commands_follow_live_team_and_socket_identity(run, monkeypatch):
+    from lens.domains.projects import ticket_caller
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+
+    ref = await _create(run, "Coral exporter")
+    await run("assign", ref, "a_s_sender")
+    project = (await _read(run, ref))["egregoreProjectId"]
+    monkeypatch.setenv("LENS_PROJECT_ID", project)
+    monkeypatch.setenv("NEXUS_ROLE", "reviewer")
+    monkeypatch.setattr(ticket_caller, "identify", lambda pid, service: ("a_s_sender", "agent"))
+    command = "proj tickets review pass"
+    server = StdioServerParameters(command=sys.executable, args=["-P", "-m", "lens.mcp.server"],
+                                    env=dict(os.environ))
+    async with stdio_client(server) as streams, ClientSession(*streams) as session:
+        await session.initialize()
+        tools = await session.list_tools()
+        assert [tool.name for tool in tools.tools] == ["search", "execute"]
+
+        async def matches():
+            result = await session.call_tool("search", {"query": command})
+            assert not result.isError, result.content
+            return json.loads(result.content[0].text)
+
+        assert command not in {item["name"] for item in await matches()}
+        denied = await session.call_tool("execute", {"command": command, "params": {"ref": ref}})
+        assert denied.isError and "builder" in denied.content[0].text and "reviewer" in denied.content[0].text
+        result = await session.call_tool("execute", {
+            "command": "proj tickets show", "params": {"ref": ref, "--json": True},
+        })
+        assert not result.isError and "Coral exporter" in result.content[0].text
+        hidden = await session.call_tool("execute", {
+            "command": "proj tickets show", "project": "Tools", "params": {"ref": ref},
+        })
+        assert hidden.isError and "Coral exporter" not in hidden.content[0].text
+        home = _helpers._project_internal_workspace_dir(project)
+        home.mkdir(parents=True, exist_ok=True)
+        (home / "team-roles.json").write_text(json.dumps({"memberRoles": {"a_s_sender": "reviewer"}}))
+        hit = (await matches())[0]
+        assert hit["name"] == command and hit["params"][0]["required"]
+        # Read the project designation again even in an existing MCP session.
+        with scaffold_cache._connect_ui_cache_db() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO project_role_policies (project_id, policy_json, revision, updated_at) "
+                "VALUES (?, ?, 1, 1)", (project, json.dumps({"pm": "a_s_sender"})),
+            )
+            conn.commit()
+        with scaffold_cache._connect_ui_cache_db() as conn:
+            conn.execute(
+                "INSERT INTO jira_configs (connection_id, site_url, email, created_at_ms, updated_at_ms) "
+                "VALUES ('other', 'https://example.invalid', 'team@example.invalid', 1, 1)"
+            )
+            conn.execute(
+                "INSERT INTO jira_project_links (project_id, connection_id, jira_project_key, updated_at_ms) "
+                "SELECT id, 'other', 'OTHER', 1 FROM projects WHERE name='Tools'"
+            )
+            conn.commit()
+        command = "jira"
+        jira = {item["name"] for item in await matches() if item["thing"] == "jira"}
+        assert jira == {"proj jira status"}
+        for verb in ("connections", "project-links", "projects", "sync"):
+            params = {"--connection": "other"} if verb in ("projects", "sync") else {}
+            denied = await session.call_tool("execute", {"command": f"proj jira {verb}", "params": params})
+            assert denied.isError and "OTHER" not in denied.content[0].text
+        command = "proj tickets edit"
+        edit = next(item for item in await matches() if item["name"] == command)
+        assert "--project" not in {param["name"] for param in edit["params"]}
+        denied = await session.call_tool("execute", {
+            "command": command, "params": {"ref": ref, "--project": "Tools"},
+        })
+        assert denied.isError and (await _read(run, ref))["egregoreProjectId"] == project
+        command = "proj tickets create"
+        assert (await matches())[0]["name"] == command
+        created = await session.call_tool("execute", {
+            "command": command, "params": {"--type": "issue", "--title": "Review findings"},
+            "stdin": "Review rendering in the editor and record any regressions.",
+        })
+        assert not created.isError, created.content
+        assert "Review findings" in await run("list")
+        monkeypatch.setattr(ticket_caller, "identify", lambda pid, service: ("a_s_other", "agent"))
+        assert (await session.call_tool("search", {"query": command})).isError

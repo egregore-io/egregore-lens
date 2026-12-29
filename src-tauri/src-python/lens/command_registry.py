@@ -379,6 +379,7 @@ def _register_core(registry: CommandRegistry) -> None:
             summary="Request the operator's attention (Needs you).",
             params=(
                 ParamSpec("--type", "string", "Kind of attention.", required=True, choices=("decision", "conversation", "action")),
+                ParamSpec("--project", "string", "Project ID."),
                 ParamSpec("--reason", "string", "Short plain-language reason.", required=True),
             ),
             roles=ALL_ROLES,
@@ -413,6 +414,7 @@ def _register_proj_tickets(registry: CommandRegistry) -> None:
             verb="list",
             summary="List tickets in readable projects.",
             params=(
+                ParamSpec("--project", "string", "Filter to a project ID."),
                 ParamSpec("--status", "string", "Filter by status."),
                 ParamSpec("--assignee", "string", "Filter by assignee."),
                 ParamSpec("--archived", "boolean", "List archived tickets."),
@@ -638,6 +640,7 @@ def _register_proj_tickets(registry: CommandRegistry) -> None:
             params=(
                 ticket_ref,
                 ParamSpec("answer", "string", "Done-check answer.", required=True, choices=("yes", "no")),
+                ParamSpec("--request", "string", "Done-check request ID.", required=True),
                 ParamSpec("--reviewer", "string", "Independent reviewer id for yes."),
                 ParamSpec("--note", "string", "Supporting note."),
                 ParamSpec("--confirm-document", "boolean", "Confirm the change document is up to date when answering yes."),

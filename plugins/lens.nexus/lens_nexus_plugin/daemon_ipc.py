@@ -30,6 +30,17 @@ class DaemonIpcUnavailable(RuntimeError):
 class DaemonIpcCommandRefused(RuntimeError):
     """The local Nexus daemon explicitly refused a command (nothing was committed)."""
 
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: int | str | None = None,
+        data: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.data = data
+
 
 class DaemonIpcCommandUncertain(RuntimeError):
     """The command frame may have reached the local Nexus daemon, so its outcome is uncertain."""
@@ -773,7 +784,15 @@ _EXPLICIT_IPC_REFUSAL_CODES = frozenset(
         "-32601",
         "-32602",
         "-32001",
+        "-32002",
+        "-32003",
+        "-32004",
+        "-32005",
+        "-32006",
         "-32007",
+        "-32012",
+        "-32014",
+        "-32015",
     }
 )
 _RETRYABLE_ATTESTATION_CODES = frozenset({"wrong_boot", "proof_expired", "untrusted_attestation"})
@@ -1033,7 +1052,12 @@ async def send_live_operator_command(
                 else f"Local Nexus daemon refused {method}"
             )
             if _is_explicit_ipc_refusal(code):
-                raise DaemonIpcCommandRefused(clean_msg)
+                error_data = error.get("data") if isinstance(error, dict) else None
+                raise DaemonIpcCommandRefused(
+                    clean_msg,
+                    code=code,
+                    data=error_data if isinstance(error_data, dict) else None,
+                )
             raise DaemonIpcCommandUncertain(clean_msg)
         result = response.get("result")
         if not isinstance(result, dict):
@@ -1049,7 +1073,12 @@ async def send_live_operator_command(
                 else f"Local Nexus daemon refused {method}"
             )
             if _is_explicit_ipc_refusal(code):
-                raise DaemonIpcCommandRefused(clean_msg)
+                error_data = result.get("data")
+                raise DaemonIpcCommandRefused(
+                    clean_msg,
+                    code=code,
+                    data=error_data if isinstance(error_data, dict) else None,
+                )
             raise DaemonIpcCommandUncertain(clean_msg)
         inner = result.get("result")
         return inner if isinstance(inner, dict) else result
@@ -1328,6 +1357,22 @@ async def set_agent_memory_settings(
     )
 
 
+_ALLOWED_ACCOUNTS_IPC_COMMANDS = frozenset(
+    {
+        "accounts.rename",
+        "accounts.pause",
+        "accounts.resume",
+        "accounts.usage.refresh",
+        "accounts.remove",
+        "accounts.proxy.set",
+        "accounts.attach",
+        "accounts.detach",
+        "accounts.login.start",
+        "accounts.login.cancel",
+    }
+)
+
+
 async def query_accounts_ipc(
     method: str,
     params: dict | None = None,
@@ -1342,5 +1387,29 @@ async def query_accounts_ipc(
         {"mode": "query", "method": method, "params": params or {}},
         label=method,
         nexus_home=nexus_home,
+        timeout=timeout,
+    )
+
+
+async def send_accounts_ipc(
+    method: str,
+    params: dict[str, Any] | None = None,
+    *,
+    call_id: str | None = None,
+    before_write: Callable[[], None] | None = None,
+    nexus_home: Path | None = None,
+    timeout: float = DEFAULT_IPC_TIMEOUT_S,
+) -> dict[str, Any]:
+    """Execute an operator-signed accounts command over local Nexus daemon IPC."""
+    if method not in _ALLOWED_ACCOUNTS_IPC_COMMANDS:
+        raise DaemonIpcCommandRefused(f"Unsupported local accounts command: {method}")
+    endpoint = read_daemon_ipc_endpoint(nexus_home)
+    cmd_id = _non_empty_text(call_id, max_len=256) or f"acct:{uuid.uuid4().hex}"
+    return await send_live_operator_command(
+        endpoint,
+        method=method,
+        params=params or {},
+        call_id=cmd_id,
+        before_write=before_write,
         timeout=timeout,
     )

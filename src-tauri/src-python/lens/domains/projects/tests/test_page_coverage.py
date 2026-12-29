@@ -62,6 +62,11 @@ def guides(project):
         text = "Track the author." if audience == "user" else "Keep the identity ID."
         _write(project, "docs", slug, "# Guide\n\n" + text + "\n")
         pages.append((slug, audience, text))
+    import shutil
+    from lens.domains.projects._helpers import _project_internal_workspace_dir
+    dot_git = _project_internal_workspace_dir(project) / ".git"
+    if dot_git.exists():
+        shutil.rmtree(dot_git)
     inventory = _ok("projects.project_page_inventory", {"project_id": project})
     enrolled = _ok("projects.project_page_enroll", {
         "project_id": project, "digest": inventory["digest"], "confirmed": True,

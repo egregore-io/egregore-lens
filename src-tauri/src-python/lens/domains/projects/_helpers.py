@@ -104,6 +104,20 @@ def _ensure_project_internal_workspace(project_id: str, name: str) -> None:
         )
         raise
 
+    # Every project home has its own ordinary .git repository on by default.
+    # A missing or failing git binary must never block project creation or open.
+    try:
+        from lens.domains.projects.project_git import ensure_project_git_repo
+
+        ensure_project_git_repo(project_dir)
+    except Exception:
+        logger.warning(
+            "[projects] failed to initialize git repository for %s at %s",
+            project_id,
+            project_dir,
+            exc_info=True,
+        )
+
     now = time.time()
     path_text = str(project_dir.resolve(strict=False))
     uri = project_dir.resolve(strict=False).as_uri()

@@ -1,7 +1,8 @@
-import { Fragment, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { Fragment, memo, useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { ArrowLeft, ChevronDown, PanelLeft, Search, X } from "lucide-react";
 import { ModalDialog } from "@/ui/design/patterns";
 import { RowButton } from "@/ui/design/patterns/settingRows";
+import { Input } from "@/ui/design/primitives/controls";
 import "./pageFrame.css";
 
 export type PageListItem = Readonly<{
@@ -38,6 +39,33 @@ export type PageListProps = Readonly<{
   shortcut?: string;
 }>;
 
+const PageListHitRow = memo(function PageListHitRow({
+  hit,
+  id,
+  selected,
+  onPick,
+}: {
+  hit: PageListHit;
+  id: string;
+  selected: boolean;
+  onPick: (run: () => void) => void;
+}) {
+  return (
+    <button
+      id={id}
+      type="button"
+      role="option"
+      aria-selected={selected}
+      className="lens-page-line"
+      data-hit=""
+      data-testid={`settings-finder-hit-${hit.key}`}
+      onClick={() => onPick(hit.onOpen)}
+    >
+      {hit.icon}<span>{hit.label}</span>{hit.page ? <small>{hit.page}</small> : null}
+    </button>
+  );
+});
+
 /** The list beside a page: the way back, one search field, and the pages. What is typed takes the place of the pages. */
 export function PageList({ title, back, onBack, find, groups, search, foot, shortcut, focusFind, onClose, onPicked }: PageListProps & {
   focusFind?: boolean;
@@ -46,18 +74,24 @@ export function PageList({ title, back, onBack, find, groups, search, foot, shor
   onPicked?: () => void;
 }) {
   const [query, setQuery] = useState("");
+  const deferredQuery = useDeferredValue(query);
   const [at, setAt] = useState(0);
   const field = useRef<HTMLInputElement>(null);
   const list = useId();
   useEffect(() => { if (focusFind) field.current?.focus(); }, [focusFind]);
   const asked = query.trim();
-  const hits = asked ? search?.(asked) ?? [] : [];
-  const open = (run?: () => void) => {
+  const deferredAsked = deferredQuery.trim();
+  const hits = useMemo(
+    () => (deferredAsked ? search?.(deferredAsked) ?? [] : []),
+    [deferredAsked, search],
+  );
+  const clampedAt = hits.length ? Math.min(at, hits.length - 1) : 0;
+  const open = useCallback((run?: () => void) => {
     if (!run) return;
     setQuery("");
     onPicked?.();
     run();
-  };
+  }, [onPicked]);
   function onKeyDown(event: KeyboardEvent) {
     if (!asked) return;
     if (event.key === "Escape") {
@@ -65,10 +99,13 @@ export function PageList({ title, back, onBack, find, groups, search, foot, shor
       setQuery("");
     } else if (event.key === "Enter") {
       event.preventDefault();
-      open(hits[at]?.onOpen);
+      // Resolve current hits synchronously so immediate Enter never opens a stale deferred result.
+      const currentHits = deferredAsked === asked ? hits : search?.(asked) ?? [];
+      const targetAt = currentHits.length ? Math.min(at, currentHits.length - 1) : 0;
+      open(currentHits[targetAt]?.onOpen);
     } else if (hits.length && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
       event.preventDefault();
-      const next = (at + (event.key === "ArrowDown" ? 1 : hits.length - 1)) % hits.length;
+      const next = (clampedAt + (event.key === "ArrowDown" ? 1 : hits.length - 1)) % hits.length;
       setAt(next);
       document.getElementById(`${list}-${next}`)?.scrollIntoView?.({ block: "nearest" });
     }
@@ -82,18 +119,21 @@ export function PageList({ title, back, onBack, find, groups, search, foot, shor
       </div> : null}
       {search ? <label className="lens-page-find">
         <Search aria-hidden="true" />
-        <input ref={field} type="search" role="combobox" aria-label={find} aria-expanded={!!asked} aria-controls={list}
-          aria-activedescendant={hits.length ? `${list}-${at}` : undefined} placeholder={find} value={query}
+        <Input bare ref={field} type="search" role="combobox" aria-label={find} aria-expanded={!!asked} aria-controls={list}
+          aria-activedescendant={hits.length ? `${list}-${clampedAt}` : undefined} placeholder={find} value={query}
           onChange={(event) => { setQuery(event.target.value); setAt(0); }} onKeyDown={onKeyDown} />
         {shortcut && !asked ? <kbd>{shortcut}</kbd> : null}
       </label> : null}
       {asked ? (
         <div className="lens-page-list-body" id={list} role="listbox" aria-label="Found">
           {hits.map((hit, index) => (
-            <button key={hit.key} id={`${list}-${index}`} type="button" role="option" aria-selected={index === at} className="lens-page-line"
-              data-hit="" data-testid={`settings-finder-hit-${hit.key}`} onClick={() => open(hit.onOpen)}>
-              {hit.icon}<span>{hit.label}</span>{hit.page ? <small>{hit.page}</small> : null}
-            </button>
+            <PageListHitRow
+              key={hit.key}
+              id={`${list}-${index}`}
+              hit={hit}
+              selected={index === clampedAt}
+              onPick={open}
+            />
           ))}
           {hits.length ? null : <p>Nothing found for “{asked}”.</p>}
         </div>

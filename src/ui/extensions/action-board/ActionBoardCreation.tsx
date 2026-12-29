@@ -2,7 +2,7 @@ import { flushSync } from "react-dom";
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { ChevronRight, Columns3, Plus } from "lucide-react";
 import type { ExtensionSurfaceRenderProps } from "@/ports";
-import { Button, Input } from "@/ui/design/primitives";
+import { Button, Input, Textarea } from "@/ui/design/primitives";
 import { checkActionItemDuplicates, useCommentVoice, useOpenTaskTabOptional, useProjectCommentDelivery } from "@/ui/extensions/host";
 import type { ActionItemCheckDuplicatesResult, ActionItemDedupeResolution, ActionItemDuplicateMatch, ActionItemLinkKind } from "@/runtime/types/projects";
 import { usePhoneBoard } from "./usePhoneBoard";
@@ -57,7 +57,7 @@ function AskedFor({ initial }: { initial: string }) {
   const [preview, setPreview] = useState("");
   const field = useRef<HTMLTextAreaElement>(null);
   return <div className="lens-board-request">
-    <label>Asked for<textarea name="asked_for" ref={field} rows={1} value={value}
+    <label>Asked for<Textarea bare name="asked_for" ref={field} rows={1} value={value}
       onChange={e => change(e.target.value)} placeholder={preview || "Who asked, and when?"} /></label>
     {phone && Voice && !value && <Voice fallback={<></>} capture={() => {
       const el = field.current;
@@ -345,7 +345,7 @@ function TicketForm({ initial, close }: {
           {itemTypes.map(name => <option key={name}>{name}</option>)}
         </select>
       </div>
-      <textarea aria-label="Title" className="lens-new-title" name="title" value={idea ? "Idea: " + title.replace(/^idea:\s*/i, "") : title}
+      <Textarea bare aria-label="Title" className="lens-new-title" name="title" value={idea ? "Idea: " + title.replace(/^idea:\s*/i, "") : title}
         onChange={e => setTitle(idea ? e.target.value.replace(/^idea:\s*/i, "") : e.target.value)}
         placeholder="What needs doing?" rows={1} autoFocus required />
       {title && lint && <p role="alert">{lint}</p>}
@@ -432,9 +432,9 @@ function TicketForm({ initial, close }: {
           </select></label>
         </section> : <>
           <section>
-            <label>Story<textarea rows={2} placeholder="Describe what needs to change" value={story}
+            <label>Story<Textarea bare rows={2} placeholder="Describe what needs to change" value={story}
               onChange={e => setStory(e.target.value)} /></label>
-            <label>Turn over when<textarea rows={2} placeholder="What will prove this works?" value={acceptance}
+            <label>Turn over when<Textarea bare rows={2} placeholder="What will prove this works?" value={acceptance}
               onChange={e => setAcceptance(e.target.value)} /></label>
             {suggestSplit(story, acceptance) && <p>Consider splitting this work into subtasks and linking a plan.</p>}
             {type === "Bug" && <>

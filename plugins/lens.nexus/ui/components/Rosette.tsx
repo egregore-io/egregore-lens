@@ -187,7 +187,15 @@ export function Rosette({ kind, duration, flow, typing = false, progress = 1 }: 
       resize.observe(canvas);
       page.querySelectorAll(".nx-first-talk,.nx-first-mark,.nx-first-roles").forEach(el => resize.observe(el));
     }
-    const changes = new MutationObserver(refresh);
+    let refreshFrame = 0;
+    const scheduleRefresh = () => {
+      if (refreshFrame) return;
+      refreshFrame = requestAnimationFrame(() => {
+        refreshFrame = 0;
+        refresh();
+      });
+    };
+    const changes = new MutationObserver(scheduleRefresh);
     changes.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
     changes.observe(page, { childList: true, characterData: true, subtree: true });
     media?.addEventListener?.("change", refresh);
@@ -199,6 +207,7 @@ export function Rosette({ kind, duration, flow, typing = false, progress = 1 }: 
       if (intersection) intersection.disconnect();
       if (resize) resize.disconnect();
       changes.disconnect();
+      cancelAnimationFrame(refreshFrame);
       cancelAnimationFrame(frame);
     };
   }, [kind, duration, flow, typing, moving]);

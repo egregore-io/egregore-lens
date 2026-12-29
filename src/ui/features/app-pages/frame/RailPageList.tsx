@@ -1,5 +1,6 @@
 import { Fragment, useState } from "react";
 import { Search, X } from "lucide-react";
+import { Input } from "@/ui/design/primitives/controls";
 import { RailHeading, RailLine, RailLines } from "@/plugin/railLines";
 import type { PageListProps } from "./PageList";
 
@@ -13,7 +14,7 @@ export function RailPageList({ title, find, groups, search, foot }: PageListProp
       {search ? (
         <label className="lens-lr-find">
           <Search aria-hidden />
-          <input value={query} placeholder={find} aria-label={find} onChange={(event) => setQuery(event.target.value)}
+          <Input bare value={query} placeholder={find} aria-label={find} onChange={(event) => setQuery(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === "Escape" && query) { event.preventDefault(); event.stopPropagation(); setQuery(""); }
               if (event.key === "Enter" && hits[0]) { event.preventDefault(); setQuery(""); hits[0].onOpen(); }

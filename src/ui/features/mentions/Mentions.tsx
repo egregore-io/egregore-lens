@@ -22,7 +22,7 @@ import {
   type RefObject,
 } from "react";
 import { AtSign, Crown } from "lucide-react";
-import { Button, Identicon, Popover, PopoverAnchor, PopoverContent } from "@/ui/design/primitives";
+import { Button, Identicon, Popover, PopoverAnchor, PopoverContent, Textarea } from "@/ui/design/primitives";
 import { isImeComposing } from "@/ui/design/utils/composerKeys";
 import { AuthoredMarkdown } from "@/ui/features/chat/rendering/AuthoredMarkdown";
 import { ProjectReferenceScope } from "@/ui/features/references/ReferenceLink";
@@ -950,12 +950,14 @@ export const MentionField = forwardRef<MentionFieldHandle, MentionFieldProps>(fu
   const { onBlur: mentionBlur, ...restFieldProps } = mentions.fieldProps;
 
   const textarea = (
-    <textarea
+    <Textarea
+      bare
       ref={textareaRef}
       id={id}
       name={name}
       rows={rows}
       value={value}
+      onValueReconcile={emitChange}
       aria-label={label}
       placeholder={placeholder}
       disabled={disabled}

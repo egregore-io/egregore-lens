@@ -1,6 +1,7 @@
 import { forwardRef, useEffect, useState, type ComponentPropsWithoutRef } from "react";
 import { ArrowLeftRight, ChevronDown, Minus, Plus } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { Input } from "@/ui/design/primitives/controls";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger,
 } from "@/ui/design/primitives/overlays";
@@ -80,7 +81,7 @@ export function NumberField({ label, value, min, max, step = 1, unit, disabled, 
   return (
     <span className="lens-row-number" data-long={max > 9999 || undefined}>
       <button type="button" aria-label={`${label}: less`} disabled={disabled || value <= min} onClick={() => set(value - step)}><Minus aria-hidden="true" /></button>
-      <input inputMode="decimal" aria-label={label} disabled={disabled} value={draft ?? value.toLocaleString("en")}
+      <Input bare inputMode="decimal" aria-label={label} disabled={disabled} value={draft ?? value.toLocaleString("en")}
         onChange={(event) => setDraft(event.target.value)}
         onBlur={() => { if (draft !== null) set(draft.trim() ? Number(draft.replace(/,/g, "")) : NaN); }}
         onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }} />
@@ -91,7 +92,7 @@ export function NumberField({ label, value, min, max, step = 1, unit, disabled, 
 }
 
 export const TextField = forwardRef<HTMLInputElement, ComponentPropsWithoutRef<"input">>(function TextField({ className, ...rest }, ref) {
-  return <input autoComplete="off" spellCheck={false} {...rest} ref={ref} className={cn("lens-row-field", className)} />;
+  return <Input bare autoComplete="off" spellCheck={false} {...rest} ref={ref} className={cn("lens-row-field", className)} />;
 });
 
 export function ColourField({ label, value, testid, onChange }: { label: string; value: string; testid?: string; onChange: (value: string) => void }) {
@@ -102,7 +103,7 @@ export function ColourField({ label, value, testid, onChange }: { label: string;
       <label style={{ background: value }}>
         <input type="color" value={value} aria-label={`${label}, choose a colour`} onChange={(event) => onChange(event.target.value)} />
       </label>
-      <input value={draft ?? value.toUpperCase()} maxLength={7} aria-label={`${label}, colour code`} data-testid={testid}
+      <Input bare value={draft ?? value.toUpperCase()} maxLength={7} aria-label={`${label}, colour code`} data-testid={testid}
         onChange={(event) => {
           setDraft(event.target.value.toUpperCase());
           if (/^#[0-9a-f]{6}$/i.test(event.target.value)) onChange(event.target.value);

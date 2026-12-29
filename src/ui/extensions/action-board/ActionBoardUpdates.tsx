@@ -16,6 +16,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
   Identicon,
+  Input,
 } from "@/ui/design/primitives";
 import { isImeComposing } from "@/ui/design/utils/composerKeys";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
@@ -311,7 +312,8 @@ export function ActionBoardUpdates({ item, composeOnly }: { composeOnly?: boolea
               </DropdownMenuContent>
             </DropdownMenu>
 
-            <input
+            <Input
+              bare
               ref={inputRef}
               type="text"
               className="lens-upd-input"
@@ -335,7 +337,8 @@ export function ActionBoardUpdates({ item, composeOnly }: { composeOnly?: boolea
           </div>
 
           {kind === "held" ? (
-            <input
+            <Input
+              bare
               type="text"
               className="lens-upd-findings-input"
               aria-label="Held findings"

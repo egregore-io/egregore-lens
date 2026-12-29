@@ -203,6 +203,54 @@ async def ticket_command_impl(
     if not actor:
         raise ValueError("A bound agent identity is required")
     iid = body.item_id
+    if (
+        isinstance(body, TicketDoneCheckArgs)
+        and body.answer == "yes"
+        and not body.confirm_change_document
+    ):
+        from lens.domains.board import hooks as board_hooks
+        from lens.domains.projects.action_items import _read_connection
+
+        if board_hooks.has_review_request_gate():
+            gate_context: dict[str, Any] | None = None
+            with _read_connection() as rconn:
+                rrow = rconn.execute(
+                    "SELECT item_json, ref_number FROM action_items WHERE id=?", (iid,)
+                ).fetchone()
+                if rrow is not None:
+                    ritem = _stored_item(rrow)
+                    rowner = str((ritem.get("assignee") or {}).get("id") or "").strip()
+                    if (
+                        ritem.get("egregoreProjectId", "") == body.expected_project_id
+                        and ritem["updatedAt"] == body.expected_updated_at
+                        and rowner == actor
+                        and ritem.get("status") == "in_progress"
+                        and not ritem.get("idea")
+                        and not ritem.get("archivedAt")
+                        and not (body.reviewer_id and body.reviewer_id.strip() in ("", actor))
+                        and (body.reviewer_id or body.expected_project_id)
+                    ):
+                        attach_item_association_summaries_dicts(rconn, ColumnsCache(rconn), [ritem])
+                        if not ritem.get("blocked"):
+                            ref_num = rrow[1]
+                            item_ref = f"T-{int(ref_num)}" if ref_num is not None else ""
+                            gate_context = {
+                                "projectId": str(ritem.get("egregoreProjectId") or ""),
+                                "itemId": iid,
+                                "itemRef": item_ref,
+                                "title": str(ritem.get("title") or ""),
+                                "actor": actor,
+                                "reviewerId": str(body.reviewer_id or ""),
+                            }
+            if gate_context is not None:
+                confirmation = board_hooks.evaluate_review_request_gate(gate_context)
+                if confirmation is not None:
+                    return {
+                        "id": iid,
+                        "status": "in_progress",
+                        "pending": True,
+                        "reviewConfirmation": confirmation,
+                    }
     with _write_transaction() as conn:
         store.ensure_board_schema(conn)
         row = conn.execute(

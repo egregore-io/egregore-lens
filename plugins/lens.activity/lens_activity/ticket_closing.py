@@ -2205,9 +2205,11 @@ async def assign_change_role(
             notice = (
                 f"Ready for review: {label}\n"
                 f"Change ({where}): {change_link} (changeKey: {change_key}, projectId: {project_id})\n"
-                "Fill in title, summary, before, now, importance (critical, normal, or light), and tags "
-                "with activity__change_explain, then record pass or stop with activity__change_verdict "
-                "(pass requires all six fields; stop requires a comment or reason)."
+                "Check the builder's change document against what was really built "
+                "(1. Right way / existing code and rules? 2. As planned? 3. Does it hold? 4. Proof? 5. Side effects?). "
+                "Edit the document with activity__change_explain if anything needs correction, then record pass or stop "
+                "with activity__change_verdict (pass requires title, summary, before, now, importance, and tags; "
+                "wrong way or unclear document is a hold with a comment or reason)."
             )
             try:
                 await board_delivery.deliver_via_lens_nexus_async(

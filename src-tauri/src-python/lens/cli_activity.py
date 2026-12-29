@@ -48,13 +48,23 @@ def add_parser(plugins: Any) -> None:
     ch_note.add_argument("--change", required=True, dest="change_key")
     ch_note.add_argument("--note", required=True)
 
-    ch_explain = change.add_parser("explain", help="Reviewer: fill in title, summary, before, now, importance, and tags")
+    ch_template = change.add_parser("template", help="Build a starter change plan template for a ticket or change")
+    ch_template.add_argument("--project", required=True, dest="project_id")
+    ch_template.add_argument("--ticket", dest="ticket_ref")
+    ch_template.add_argument("--change", dest="change_key")
+
+    ch_explain = change.add_parser("explain", help="Builder or reviewer: write or update the change document (plan, diagram, summary, before, now, importance, tags)")
     ch_explain.add_argument("--project", required=True, dest="project_id")
     ch_explain.add_argument("--change", required=True, dest="change_key")
     ch_explain.add_argument("--title")
     ch_explain.add_argument("--summary")
     ch_explain.add_argument("--before")
     ch_explain.add_argument("--now")
+    ch_explain.add_argument("--diagram", help="Mermaid or plain-text diagram of the planned/built change")
+    ch_explain.add_argument("--existing-used", action="append", dest="existing_used", help="Existing utility or pattern reused (repeatable)")
+    ch_explain.add_argument("--rule-checked", action="append", dest="rules_checked", help="Applicable style/architecture rule checked (repeatable, plain text or JSON object)")
+    ch_explain.add_argument("--changes-architecture", choices=("yes", "no"), dest="changes_architecture", help="Whether this change alters the architecture (PM gate at plan stage)")
+    ch_explain.add_argument("--architecture-note", dest="architecture_note", help="Short note explaining architectural impact or PM sign-off")
     ch_explain.add_argument("--importance", choices=IMPORTANCE)
     ch_explain.add_argument("--tag", action="append", dest="tags", help="Short topic tag (repeatable)")
     ch_explain.add_argument("--tag-reason", dest="tag_reason")
@@ -139,7 +149,7 @@ async def _execute_change(args: argparse.Namespace, client: Any) -> None:
             )
             if not answer.get("ok"):
                 raise CliError(
-                    "Git Manager is not active in this Lens"
+                    "Change Management is not active in this Lens"
                     if answer.get("errorCode") == "tool_not_found"
                     else str(answer.get("error"))
                 )
@@ -160,6 +170,13 @@ async def _execute_change(args: argparse.Namespace, client: Any) -> None:
             arguments["includeOlderBranches"] = True
         if getattr(args, "older_branches_cursor", None):
             arguments["olderBranchesCursor"] = args.older_branches_cursor
+    elif args.change_verb == "template":
+        tool = "activity__change_plan_template"
+        arguments = {"projectId": args.project_id}
+        if getattr(args, "ticket_ref", None):
+            arguments["ticketRef"] = args.ticket_ref
+        if getattr(args, "change_key", None):
+            arguments["changeKey"] = args.change_key
     elif args.change_verb == "note":
         tool = "activity__change_builder_note"
         arguments = {"projectId": args.project_id, "changeKey": args.change_key, "note": args.note}
@@ -171,12 +188,35 @@ async def _execute_change(args: argparse.Namespace, client: Any) -> None:
             ("summary", "summary"),
             ("before", "before"),
             ("now", "now"),
+            ("diagram", "diagram"),
+            ("architecture_note", "architectureNote"),
             ("importance", "importance"),
             ("tag_reason", "tagReason"),
         ):
             val = getattr(args, attr, None)
             if val is not None:
                 arguments[wire] = val
+        if getattr(args, "changes_architecture", None) is not None:
+            arguments["changesArchitecture"] = args.changes_architecture == "yes"
+        if getattr(args, "existing_used", None):
+            arguments["existingUsed"] = list(args.existing_used)
+        if getattr(args, "rules_checked", None):
+            parsed_rules: list[dict[str, Any]] = []
+            for raw_rule in args.rules_checked:
+                text = str(raw_rule or "").strip()
+                if not text:
+                    continue
+                if text.startswith("{"):
+                    try:
+                        obj = json.loads(text)
+                        if isinstance(obj, dict):
+                            parsed_rules.append(obj)
+                            continue
+                    except json.JSONDecodeError:
+                        pass
+                parsed_rules.append({"rule": text, "status": "followed"})
+            if parsed_rules:
+                arguments["rulesChecked"] = parsed_rules
         if args.tags:
             arguments["tags"] = list(args.tags)
     elif args.change_verb == "resolve":
@@ -206,7 +246,7 @@ async def _execute_change(args: argparse.Namespace, client: Any) -> None:
     answer = await client.invoke("plugins.tool_invoke", {"tool": tool, "arguments": arguments})
     if not answer.get("ok"):
         raise CliError(
-            "Git Manager is not active in this Lens"
+            "Change Management is not active in this Lens"
             if answer.get("errorCode") == "tool_not_found"
             else str(answer.get("error"))
         )

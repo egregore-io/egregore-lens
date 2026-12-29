@@ -1124,6 +1124,9 @@ class ActionItem(BaseModel):
     # Output only: max board-lane sequence number across action_items/board_items
     # so live stores order reads and pushed events monotonically.
     boardSeq: int | None = None
+    # Output only: present when Change Management prompts the builder to review/update
+    # their change document before sending a review request to the reviewer.
+    reviewConfirmation: dict[str, Any] | None = None
 
 
 ActionItemDocumentKind = Literal["file", "url"]
@@ -1451,6 +1454,7 @@ class ActionItemUpdateArgs(BaseModel):
     update_source: str | None = None
     defer_discussion_close_ms: int | None = None
     require_pending_discussion_close: bool = False
+    confirm_change_document: bool = False
 
 
 class ActionItemLabelArgs(BaseModel):
@@ -2826,6 +2830,7 @@ class TicketDoneCheckArgs(_TicketCommand):
     request_id: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9_-]{1,64}$")
     answer: Literal["yes", "no"]
     reviewer_id: str | None = Field(default=None, min_length=1, max_length=128)
+    confirm_change_document: bool = False
 
 
 class TicketReviewArgs(_TicketCommand):

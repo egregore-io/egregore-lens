@@ -381,6 +381,104 @@ async def query_agents_roster(
     )
 
 
+def _validate_agent_selector(agent_id: object) -> str:
+    clean = _non_empty_text(agent_id, max_len=256)
+    if not clean or clean in (".", "..") or "/" in clean:
+        raise DaemonIpcUnavailable("Invalid local agent identifier")
+    return clean
+
+
+def parse_agent_auto_approve_metadata(
+    result: object,
+    *,
+    expected_agent_id: str,
+    require_explicit: bool = False,
+) -> bool:
+    """Extract per-agent `autoApprovePermissions` from a daemon `metadata.get`/`metadata.set` reply.
+
+    Requires a complete `entity == "agent"` envelope with matching canonical `agentId` (never
+    masking a conflicting `agentId` behind an echoed `id`) and a JSON object `metadata` bag.
+    Defaults to `True` only on valid reads whose `metadata` object omits the key; writes pass
+    `require_explicit=True` so an explicit boolean confirmation is mandatory.
+    """
+    if not isinstance(result, dict):
+        raise DaemonIpcUnavailable("Local Nexus daemon returned invalid agent metadata")
+    if result.get("entity") != "agent":
+        raise DaemonIpcUnavailable("Local Nexus daemon returned non-agent metadata")
+    returned_agent_id = _non_empty_text(result.get("agentId"), max_len=256)
+    if returned_agent_id != expected_agent_id:
+        raise DaemonIpcUnavailable("Local Nexus daemon returned mismatched canonical agentId")
+    returned_id = result.get("id")
+    if returned_id is not None and returned_id != expected_agent_id:
+        raise DaemonIpcUnavailable("Local Nexus daemon returned mismatched metadata id")
+    metadata = result.get("metadata")
+    if not isinstance(metadata, dict):
+        raise DaemonIpcUnavailable("Local Nexus daemon returned missing or malformed agent metadata")
+    if "autoApprovePermissions" in metadata:
+        value = metadata["autoApprovePermissions"]
+        if isinstance(value, bool):
+            return value
+        raise DaemonIpcUnavailable("Local Nexus daemon returned invalid autoApprovePermissions value")
+    if not require_explicit and "auto_approve_permissions" in metadata:
+        value = metadata["auto_approve_permissions"]
+        if isinstance(value, bool):
+            return value
+        raise DaemonIpcUnavailable("Local Nexus daemon returned invalid autoApprovePermissions value")
+    if require_explicit:
+        raise DaemonIpcUnavailable("Local Nexus daemon did not explicitly confirm autoApprovePermissions")
+    return True
+
+
+async def query_agent_auto_approve(
+    agent_id: str,
+    *,
+    nexus_home: Path | None = None,
+    timeout: float = DEFAULT_IPC_TIMEOUT_S,
+) -> bool:
+    """Read an agent's `autoApprovePermissions` setting directly from the local Nexus daemon."""
+    clean_id = _validate_agent_selector(agent_id)
+    endpoint = read_daemon_ipc_endpoint(nexus_home)
+    result = await _query_daemon_ipc_once(
+        endpoint,
+        method="metadata.get",
+        params={"entity": "agent", "id": clean_id},
+        timeout=timeout,
+    )
+    return parse_agent_auto_approve_metadata(result, expected_agent_id=clean_id, require_explicit=False)
+
+
+async def set_agent_auto_approve(
+    agent_id: str,
+    enabled: bool,
+    *,
+    nexus_home: Path | None = None,
+    timeout: float = DEFAULT_IPC_TIMEOUT_S,
+) -> bool:
+    """Write an agent's `autoApprovePermissions` setting directly through the local Nexus daemon."""
+    clean_id = _validate_agent_selector(agent_id)
+    if not isinstance(enabled, bool):
+        raise DaemonIpcUnavailable("autoApprovePermissions value must be a boolean")
+    endpoint = read_daemon_ipc_endpoint(nexus_home)
+    result = await _query_daemon_ipc_once(
+        endpoint,
+        method="metadata.set",
+        params={
+            "entity": "agent",
+            "id": clean_id,
+            "metadata": {"autoApprovePermissions": enabled},
+        },
+        timeout=timeout,
+    )
+    confirmed = parse_agent_auto_approve_metadata(
+        result,
+        expected_agent_id=clean_id,
+        require_explicit=True,
+    )
+    if confirmed is not enabled:
+        raise DaemonIpcUnavailable("Local Nexus daemon did not confirm autoApprovePermissions update")
+    return confirmed
+
+
 _ALLOWED_ACCOUNTS_IPC_QUERIES = frozenset(
     {
         "accounts.list",

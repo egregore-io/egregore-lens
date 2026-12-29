@@ -51,12 +51,17 @@ def test_pact_git_reader_skips_unbounded_traces_fallback_on_oversized_file(
     handle = _CorruptExtHandle(traces=[{"commit": {"pact_ref": {"revision": 1}}, "aux": {}}])
     monkeypatch.setattr(pp, "_open_read_handle", lambda _p: handle)
 
+    # The background scan budget includes cold schema creation. Exercise the
+    # fallback size limit independently of that scheduling deadline.
     # Cap below pact_file size: must refuse handle.traces() and persist cursor size/mtime.
     res1 = pgr.scan_pact_git_incremental(
         roots=[hooks_root],
+        max_wall_ms=10_000,
         max_trace_fallback_bytes=512,
         now_ms=1_700_000_000_000,
     )
+    assert res1["filesChecked"] == 1
+    assert not res1["budgetExceeded"]
     assert res1["filesOpened"] == 1
     assert res1["skippedOversizedTraceFallback"] == 1
     assert handle.extensions_calls == 1
@@ -66,9 +71,12 @@ def test_pact_git_reader_skips_unbounded_traces_fallback_on_oversized_file(
     # Second tick on unchanged file must not re-open it at all.
     res2 = pgr.scan_pact_git_incremental(
         roots=[hooks_root],
+        max_wall_ms=10_000,
         max_trace_fallback_bytes=512,
         now_ms=1_700_000_005_000,
     )
+    assert res2["filesChecked"] == 1
+    assert not res2["budgetExceeded"]
     assert res2["filesOpened"] == 0
     assert res2["skippedOversizedTraceFallback"] == 0
     assert handle.traces_calls == 0
@@ -109,9 +117,12 @@ def test_pact_git_reader_still_falls_back_to_traces_on_small_legacy_file(
 
     res = pgr.scan_pact_git_incremental(
         roots=[hooks_root],
+        max_wall_ms=10_000,
         max_trace_fallback_bytes=4096,
         now_ms=1_700_000_000_000,
     )
+    assert res["filesChecked"] == 1
+    assert not res["budgetExceeded"]
     assert res["filesOpened"] == 1
     assert res["skippedOversizedTraceFallback"] == 0
     assert handle.traces_calls == 1

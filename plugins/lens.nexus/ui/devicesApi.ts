@@ -1,6 +1,7 @@
 /** Typed client + React hooks for owner devices & remote access (`/api/v1/devices`, `/api/v1/admin/settings/remote-access`). */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { isBridgeOnlyAuthority } from "./bridgeAgents";
 import { DEFAULT_REVOKE_SCOPE } from "./ownerAuthPolicy";
 
 export type RemoteAccessCarrierMode = "none" | "direct" | "proxy" | "relay";
@@ -109,6 +110,7 @@ export function reachableAddress(
 export function displayHost(url: string | null | undefined): string {
   const raw = url?.trim() ?? "";
   if (!raw) return "";
+  if (isBridgeOnlyAuthority(raw)) return "this computer";
   try {
     return new URL(raw).host || raw;
   } catch {

@@ -1146,6 +1146,7 @@ describe("bridgeHistory", () => {
             {
               turnId: "t_done",
               status: "finalized",
+              complete: true,
               firstStep: 1,
               lastStep: 2,
               startedAt: 1000,
@@ -2442,6 +2443,7 @@ describe("bridgeHistory", () => {
                   {
                     turnId: "t_rec",
                     status: "finalized",
+                    complete: true,
                     firstStep: 1,
                     lastStep: 1,
                     startedAt: 1000,
@@ -7220,5 +7222,417 @@ describe("bridgeHistory", () => {
         value: prevElectron,
       });
     }
+  });
+
+  it("scopes non-PACT rejection per session so sibling PACT chats stay visible, and hides unconfirmed-source live rows", async () => {
+    const T = 1_798_560_000_000;
+    const pendingC: { resolve: ((value: unknown) => void) | null } = { resolve: null };
+    const mock = createMockTransport({
+      capabilities: ["history", "live_wal"],
+      onRequest: async (_method, params) => {
+        const sid = String((params as { params?: { sessionId?: string } })?.params?.sessionId ?? "");
+        if (sid === "s_pact_A") {
+          return {
+            sessionId: "s_pact_A",
+            agentId: "a_pact_A",
+            recordingSource: "pact",
+            livePosition: { bootId: "boot_mixed", liveSeq: 1 },
+            contiguousFinishedStep: 1,
+            turns: [
+              {
+                turnId: "turn_A1",
+                status: "finalized",
+                complete: true,
+                firstStep: 1,
+                lastStep: 1,
+                startedAt: T,
+                finalizedAt: T + 1000,
+                messages: [
+                  {
+                    id: "m_A1",
+                    ordinal: 0,
+                    role: "assistant",
+                    author: "workerA",
+                    createdAt: T,
+                    finalizedAt: T + 1000,
+                    blocks: [
+                      {
+                        blockId: "b_A1",
+                        type: "text",
+                        stepNumber: 1,
+                        stepId: "st_A1",
+                        pieceSeq: 1,
+                        helperId: null,
+                        callId: null,
+                        finished: true,
+                        truncated: false,
+                        text: "Session A PACT turn",
+                        createdAt: T,
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+            openTurn: null,
+            hasMore: false,
+            nextBefore: null,
+          };
+        }
+        if (sid === "s_sqlite_B") {
+          return {
+            sessionId: "s_sqlite_B",
+            agentId: "a_sqlite_B",
+            recordingSource: "sqlite",
+            livePosition: { bootId: "boot_mixed", liveSeq: 1 },
+            contiguousFinishedStep: 1,
+            turns: [],
+            openTurn: null,
+            hasMore: false,
+            nextBefore: null,
+          };
+        }
+        if (sid === "s_pending_C") {
+          return new Promise((resolve) => {
+            pendingC.resolve = resolve;
+          });
+        }
+        return null;
+      },
+    });
+
+    const hub = new BridgeLiveHub(mock.transport);
+    const history = new BridgeHistoryController(hub);
+    history.start();
+    hub.start();
+    mock.connect("boot_mixed");
+
+    const closeA = history.openSession("a_pact_A", "s_pact_A");
+    await vi.waitFor(() => expect(history.sessionState("a_pact_A", "s_pact_A")?.status).toBe("ready"));
+    expect(
+      (history.rowsForSession("a_pact_A", "s_pact_A", { author: "workerA", me: "operator" }) ?? []).map((r) => r.body),
+    ).toEqual(["Session A PACT turn"]);
+
+    // Session B reports sqlite on the SAME daemon boot -> must reject ONLY B, NEVER hiding A's PACT rows!
+    const closeB = history.openSession("a_sqlite_B", "s_sqlite_B");
+    await vi.waitFor(() => expect(history.sessionState("a_sqlite_B", "s_sqlite_B")?.pactSourceUnavailable).toBe(true));
+    expect(history.isPactHistoryRejected("a_sqlite_B", "s_sqlite_B")).toBe(true);
+    expect(history.rowsForSession("a_sqlite_B", "s_sqlite_B", { author: "workerB", me: "operator" })).toBeNull();
+    expect(history.isPactHistoryRejected("a_pact_A", "s_pact_A")).toBe(false);
+    expect(
+      (history.rowsForSession("a_pact_A", "s_pact_A", { author: "workerA", me: "operator" }) ?? []).map((r) => r.body),
+    ).toEqual(["Session A PACT turn"]);
+
+    // Session C has not yet confirmed recordingSource -> live pieces arriving while pending must stay hidden!
+    const closeC = history.openSession("a_pending_C", "s_pending_C");
+    mock.emitRef.current?.({
+      type: "event",
+      event: "live.piece",
+      data: {
+        event: "live.piece",
+        bootId: "boot_mixed",
+        liveSeq: 5,
+        bridgeSeq: 5,
+        agentId: "a_pending_C",
+        sessionId: "s_pending_C",
+        step: 1,
+        occurredAt: T + 2000,
+        data: {
+          pieceKind: "text",
+          turnId: "turn_C_live",
+          pieceSeq: 1,
+          stepId: "st_C1",
+          payload: { text: "Live piece before PACT confirmed" },
+        },
+      },
+    });
+    expect(history.rowsForSession("a_pending_C", "s_pending_C", { author: "workerC", me: "operator" })).toEqual([]);
+
+    // Once session C confirms recordingSource === "pact", the captured live row appears immediately.
+    pendingC.resolve?.({
+      sessionId: "s_pending_C",
+      agentId: "a_pending_C",
+      recordingSource: "pact",
+      livePosition: { bootId: "boot_mixed", liveSeq: 5 },
+      contiguousFinishedStep: 0,
+      turns: [],
+      openTurn: null,
+      hasMore: false,
+      nextBefore: null,
+    });
+    await vi.waitFor(() => expect(history.sessionState("a_pending_C", "s_pending_C")?.status).toBe("ready"));
+    expect(
+      (history.rowsForSession("a_pending_C", "s_pending_C", { author: "workerC", me: "operator" }) ?? []).map((r) => r.body),
+    ).toEqual(["Live piece before PACT confirmed"]);
+
+    closeC();
+    closeB();
+    closeA();
+    history.stop();
+    hub.stop();
+  });
+
+  it("filters top-level helper turns before projection and prevents dropped, helper, or omitted-complete PACT turns from deleting unnumbered live steps", async () => {
+    const T = 1_798_570_000_000;
+    let currentTurns: unknown[] = [];
+    const mock = createMockTransport({
+      capabilities: ["history", "live_wal"],
+      onRequest: async () => ({
+        sessionId: "s_unnum",
+        agentId: "a_unnum",
+        recordingSource: "pact",
+        livePosition: { bootId: "boot_unnum", liveSeq: 2 },
+        contiguousFinishedStep: 10,
+        turns: currentTurns,
+        openTurn: null,
+        hasMore: false,
+        nextBefore: null,
+      }),
+    });
+
+    const hub = new BridgeLiveHub(mock.transport);
+    const history = new BridgeHistoryController(hub);
+    history.start();
+    hub.start();
+    mock.connect("boot_unnum");
+
+    const close = history.openSession("a_unnum", "s_unnum");
+    await vi.waitFor(() => expect(history.sessionState("a_unnum", "s_unnum")?.status).toBe("ready"));
+
+    // Emit an UNNUMBERED live turn (explicit turnId, no pieceSeq -> stored in legacy BridgeChatReader.steps).
+    mock.emitRef.current?.({
+      type: "event",
+      event: "live.piece",
+      data: {
+        event: "live.piece",
+        bootId: "boot_unnum",
+        liveSeq: 1,
+        bridgeSeq: 1,
+        agentId: "a_unnum",
+        sessionId: "s_unnum",
+        step: 10,
+        occurredAt: T,
+        data: {
+          pieceKind: "text",
+          turnId: "t_unnumbered",
+          stepId: "st_unnum",
+          payload: { text: "Unnumbered live foreground text" },
+        },
+      },
+    });
+    expect(hub.openSessionStepCount("a_unnum", "s_unnum")).toBe(1);
+
+    // 1. Dropped complete turn must NOT prune the unnumbered live step.
+    currentTurns = [
+      {
+        turnId: "t_unnumbered",
+        status: "finalized",
+        complete: true,
+        dropped: true,
+        firstStep: 10,
+        lastStep: 10,
+        startedAt: T,
+        finalizedAt: T + 500,
+        messages: [
+          {
+            id: "m_drop",
+            ordinal: 0,
+            role: "assistant",
+            author: "worker",
+            createdAt: T,
+            finalizedAt: T + 500,
+            blocks: [
+              {
+                blockId: "b_drop",
+                type: "text",
+                stepNumber: 10,
+                stepId: "st_unnum",
+                helperId: null,
+                callId: null,
+                finished: true,
+                truncated: false,
+                text: "Dropped partial text",
+                createdAt: T,
+              },
+            ],
+          },
+        ],
+      },
+    ];
+    await history.retry("a_unnum", "s_unnum");
+    expect(hub.openSessionStepCount("a_unnum", "s_unnum")).toBeGreaterThanOrEqual(1);
+    expect(
+      hub.liveRowsForOpenSession("a_unnum", "s_unnum", { author: "worker", me: "operator" })
+        .some((r) => r.body === "Unnumbered live foreground text"),
+    ).toBe(true);
+
+    // 2. Top-level helper turn with UNTAGGED blocks sharing turnId/stepId must be filtered out
+    //    before projection AND must NOT prune the unnumbered live foreground step.
+    currentTurns = [
+      {
+        turnId: "t_unnumbered",
+        helperId: "helper_sub_1",
+        status: "finalized",
+        complete: true,
+        firstStep: 10,
+        lastStep: 10,
+        startedAt: T,
+        finalizedAt: T + 600,
+        messages: [
+          {
+            id: "m_help",
+            ordinal: 0,
+            role: "assistant",
+            author: "helper",
+            createdAt: T,
+            finalizedAt: T + 600,
+            blocks: [
+              {
+                blockId: "b_help",
+                type: "text",
+                stepNumber: 10,
+                stepId: "st_unnum",
+                helperId: null,
+                callId: null,
+                finished: true,
+                truncated: false,
+                text: "Helper text with untagged block",
+                createdAt: T,
+              },
+            ],
+          },
+        ],
+      },
+    ];
+    await history.retry("a_unnum", "s_unnum");
+    expect(hub.openSessionStepCount("a_unnum", "s_unnum")).toBeGreaterThanOrEqual(1);
+    expect(
+      (history.rowsForSession("a_unnum", "s_unnum", { author: "worker", me: "operator" }) ?? []).map((r) => r.body),
+    ).toContain("Unnumbered live foreground text");
+    expect(
+      (history.rowsForSession("a_unnum", "s_unnum", { author: "worker", me: "operator" }) ?? []).map((r) => r.body),
+    ).not.toContain("Helper text with untagged block");
+
+    // 3. Omitted-complete PACT turn sharing same step/stepId must NOT delete the unnumbered live step.
+    currentTurns = [
+      {
+        turnId: "t_unnumbered",
+        status: "finalized",
+        firstStep: 10,
+        lastStep: 10,
+        startedAt: T,
+        finalizedAt: T + 700,
+        messages: [
+          {
+            id: "m_omit",
+            ordinal: 0,
+            role: "assistant",
+            author: "worker",
+            createdAt: T,
+            finalizedAt: T + 700,
+            blocks: [
+              {
+                blockId: "b_omit",
+                type: "text",
+                stepNumber: 10,
+                stepId: "st_unnum",
+                helperId: null,
+                callId: null,
+                finished: true,
+                truncated: false,
+                text: "Omitted complete text",
+                createdAt: T,
+              },
+            ],
+          },
+        ],
+      },
+    ];
+    await history.retry("a_unnum", "s_unnum");
+    expect(hub.openSessionStepCount("a_unnum", "s_unnum")).toBeGreaterThanOrEqual(1);
+    expect(
+      hub.liveRowsForOpenSession("a_unnum", "s_unnum", { author: "worker", me: "operator" })
+        .some((r) => r.body === "Unnumbered live foreground text"),
+    ).toBe(true);
+
+    // 4. Explicit complete non-dropped foreground confirmation retires the unnumbered live step cleanly.
+    const hubClean = new BridgeLiveHub(mock.transport);
+    const historyClean = new BridgeHistoryController(hubClean);
+    historyClean.start();
+    hubClean.start();
+    mock.connect("boot_unnum");
+    currentTurns = [];
+    const closeClean = historyClean.openSession("a_unnum", "s_unnum");
+    await vi.waitFor(() => expect(historyClean.sessionState("a_unnum", "s_unnum")?.status).toBe("ready"));
+    mock.emitRef.current?.({
+      type: "event",
+      event: "live.piece",
+      data: {
+        event: "live.piece",
+        bootId: "boot_unnum",
+        liveSeq: 9,
+        bridgeSeq: 9,
+        agentId: "a_unnum",
+        sessionId: "s_unnum",
+        step: 10,
+        occurredAt: T,
+        data: {
+          pieceKind: "text",
+          turnId: "t_unnumbered_ok",
+          stepId: "st_unnum_ok",
+          payload: { text: "Unnumbered live foreground text" },
+        },
+      },
+    });
+    expect(hubClean.openSessionStepCount("a_unnum", "s_unnum")).toBe(1);
+
+    currentTurns = [
+      {
+        turnId: "t_unnumbered_ok",
+        status: "finalized",
+        complete: true,
+        dropped: false,
+        firstStep: 10,
+        lastStep: 10,
+        startedAt: T,
+        finalizedAt: T + 800,
+        messages: [
+          {
+            id: "m_ok",
+            ordinal: 0,
+            role: "assistant",
+            author: "worker",
+            createdAt: T,
+            finalizedAt: T + 800,
+            blocks: [
+              {
+                blockId: "b_ok",
+                type: "text",
+                stepNumber: 10,
+                stepId: "st_unnum_ok",
+                helperId: null,
+                callId: null,
+                finished: true,
+                truncated: false,
+                text: "Confirmed foreground text",
+                createdAt: T,
+              },
+            ],
+          },
+        ],
+      },
+    ];
+    await historyClean.retry("a_unnum", "s_unnum");
+    expect(hubClean.openSessionStepCount("a_unnum", "s_unnum")).toBe(0);
+    expect(
+      (historyClean.rowsForSession("a_unnum", "s_unnum", { author: "worker", me: "operator" }) ?? []).map((r) => r.body),
+    ).toEqual(["Confirmed foreground text"]);
+
+    closeClean();
+    historyClean.stop();
+    hubClean.stop();
+    close();
+    history.stop();
+    hub.stop();
   });
 });

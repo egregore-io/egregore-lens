@@ -806,6 +806,7 @@ export class BridgeChatReader {
     let maxFinishedStoppedStep = -1;
 
     for (const row of savedRows) {
+      if (row.bridgeHelperId) continue;
       const tid = (row.bridgeTurnId ?? "").trim();
       if (tid) {
         if (row.bridgeTurnComplete === false) {
@@ -814,7 +815,8 @@ export class BridgeChatReader {
           completeTurnIds.add(tid);
         }
       }
-      if (row.bridgeFinished !== true || row.bridgeTurnComplete === false) continue;
+      // Require explicit complete, finished, foreground confirmation before retiring any live step.
+      if (row.bridgeFinished !== true || row.bridgeTurnComplete !== true) continue;
       if (row.systemLine === true && row.turnFailed === true && row.order?.kind === "step") {
         maxFinishedStoppedStep = Math.max(maxFinishedStoppedStep, row.order.step);
       }

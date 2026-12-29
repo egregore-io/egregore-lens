@@ -10384,6 +10384,7 @@ export class NexusUi {
       : null;
     const bridgeRows =
       bridgeHistoryRows === null &&
+      !this.bridgeHistory.isActive() &&
       !this.bridgeHistory.isPactHistoryRejected?.(bridgeAgentId, bridgeSessionId) &&
       bridgeAgentId &&
       bridgeSessionId &&

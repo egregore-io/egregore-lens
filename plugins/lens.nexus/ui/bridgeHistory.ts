@@ -379,6 +379,7 @@ export function bridgeHistoryTurnsToRows(
   const rows: NexusConversationRow[] = [];
   const crossTurnToolRowsByCallId = new Map<string, NexusConversationRow | null>();
   for (const turn of orderedTurns) {
+    if (!isForegroundHistoryTurn(turn)) continue;
     const messages = [...turn.messages].sort((a, b) => a.ordinal - b.ordinal);
     const stepPartCounts = new Map<string, number>();
     const toolRowsByCallId = new Map<string, NexusConversationRow>();
@@ -538,7 +539,7 @@ export function bridgeHistoryTurnsToRows(
               ? { kind: "step" as const, step: maxTurnStep, liveSeq: Number.MAX_SAFE_INTEGER }
               : undefined;
 
-        const turnComplete = turn.complete;
+        const turnComplete = turn.dropped === true ? false : turn.complete;
         const blockPieceSeq = block.pieceSeq ?? null;
         const builtRow: NexusConversationRow = {
           key,
@@ -706,32 +707,29 @@ function formatWalErrorsNotice(
 
 const NON_PACT_HISTORY_ERROR = "Nexus is not serving saved PACT history for this chat.";
 
-const IN_PROGRESS_TURN_STATUSES = new Set(["running", "in_progress", "active", "open", "pending"]);
-
-function isSavedFinalizedHistoryTurn(turn: BridgeHistoryTurn): boolean {
+function isForegroundHistoryTurn(turn: BridgeHistoryTurn): boolean {
   if (turn.helperId) return false;
-  if (turn.complete === false || turn.dropped === true) return false;
   let totalBlocks = 0;
   let nonHelperBlocks = 0;
-  let hasUnfinishedBlock = false;
   for (const msg of turn.messages) {
     for (const blk of msg.blocks) {
       totalBlocks += 1;
-      if (blk.helperId) continue;
-      nonHelperBlocks += 1;
-      if (!blk.finished) {
-        hasUnfinishedBlock = true;
-        break;
-      }
+      if (!blk.helperId) nonHelperBlocks += 1;
     }
-    if (hasUnfinishedBlock) break;
   }
-  if (totalBlocks > 0 && nonHelperBlocks === 0) return false;
-  if (hasUnfinishedBlock) return false;
-  if (turn.complete === true) return true;
-  if (turn.finalizedAt !== null) return true;
-  const status = turn.status.trim().toLowerCase();
-  return status.length > 0 && !IN_PROGRESS_TURN_STATUSES.has(status);
+  return !(totalBlocks > 0 && nonHelperBlocks === 0);
+}
+
+function isExplicitCompleteForegroundTurn(turn: BridgeHistoryTurn): boolean {
+  if (!isForegroundHistoryTurn(turn)) return false;
+  if (turn.complete !== true || turn.dropped === true) return false;
+  for (const msg of turn.messages) {
+    for (const blk of msg.blocks) {
+      if (blk.helperId) continue;
+      if (!blk.finished) return false;
+    }
+  }
+  return true;
 }
 
 function buildSavedTurnsWatermark(
@@ -743,11 +741,9 @@ function buildSavedTurnsWatermark(
   const savedStepIds = new Set<string>();
 
   for (const turn of turns) {
-    if (!isSavedFinalizedHistoryTurn(turn)) continue;
+    if (!isExplicitCompleteForegroundTurn(turn)) continue;
     savedTurnIds.add(turn.turnId);
-    if (turn.complete === true && turn.dropped !== true) {
-      completeTurnIds.add(turn.turnId);
-    }
+    completeTurnIds.add(turn.turnId);
 
     for (const msg of turn.messages) {
       if (msg.clientMessageId) savedClientMessageIds.add(msg.clientMessageId);
@@ -775,6 +771,7 @@ type OpenHistorySession = {
   reloadingBootId: string | null;
   liveSeq: number;
   recordingSource: BridgeHistoryRecordingSource | null;
+  pactConfirmedOnce: boolean;
   pactSourceUnavailable: boolean;
   turns: BridgeHistoryTurn[];
   preservedPactTurns: BridgeHistoryTurn[];
@@ -935,7 +932,7 @@ export class BridgeHistoryController {
   private lastBootId = "";
   private lastSubscribeWalErrors: ParsedWalError[] = [];
   private nextGeneration = 1;
-  private readonly nonPactBootIds = new Set<string>();
+  private readonly rejectedSessions = new Set<string>();
   private readonly pactRejectedListeners = new Set<(agentId: string, sessionId: string) => void>();
   private readonly sessions = new Map<string, OpenHistorySession>();
 
@@ -959,7 +956,7 @@ export class BridgeHistoryController {
     this.unsubscribe = null;
     this.active = false;
     this.lastBootId = "";
-    this.nonPactBootIds.clear();
+    this.rejectedSessions.clear();
     this.hub.setSkipClosedSessionBuffering(false);
     for (const session of this.sessions.values()) {
       session.generation = this.nextGeneration++;
@@ -968,18 +965,15 @@ export class BridgeHistoryController {
     this.sessions.clear();
   }
 
-  /** True when this session or the current daemon boot answered `session.history` without PACT. */
+  /** True when THIS session answered `session.history` without PACT (scoped strictly per session, never poisoning sibling chats). */
   isPactHistoryRejected(
     agentId: string | null | undefined,
     sessionId: string | null | undefined,
   ): boolean {
-    if (agentId && sessionId) {
-      const session = this.sessions.get(historyKey(agentId.trim(), sessionId.trim()));
-      if (session?.pactSourceUnavailable) return true;
-      if (session?.bootId && this.nonPactBootIds.has(session.bootId)) return true;
-    }
-    const bootId = this.hub.daemonBootId() ?? this.lastBootId;
-    return Boolean(bootId && this.nonPactBootIds.has(bootId));
+    if (!agentId || !sessionId) return false;
+    const key = historyKey(agentId.trim(), sessionId.trim());
+    const session = this.sessions.get(key);
+    return Boolean(session?.pactSourceUnavailable || this.rejectedSessions.has(key));
   }
 
   onPactRejected(listener: (agentId: string, sessionId: string) => void): () => void {
@@ -995,12 +989,14 @@ export class BridgeHistoryController {
     recordingSource: BridgeHistoryRecordingSource | null,
     options?: { preserveTurns?: boolean },
   ): void {
-    if (bootId) this.nonPactBootIds.add(bootId);
+    const key = historyKey(session.agentId, session.sessionId);
+    this.rejectedSessions.add(key);
     // Without `recordingSource: "pact"`, the bridge is not used for this chat at all.
     this.hub.releaseSessionReader(session.agentId, session.sessionId);
     session.bootId = bootId || session.bootId;
     session.reloadingBootId = null;
     session.recordingSource = recordingSource;
+    session.pactConfirmedOnce = false;
     session.pactSourceUnavailable = true;
     session.preservedPactTurns =
       options?.preserveTurns && session.turns.length > 0 ? [...session.turns] : [];
@@ -1059,6 +1055,7 @@ export class BridgeHistoryController {
         reloadingBootId: null,
         liveSeq: 0,
         recordingSource: null,
+        pactConfirmedOnce: false,
         pactSourceUnavailable: false,
         turns: [],
         preservedPactTurns: [],
@@ -1126,9 +1123,7 @@ export class BridgeHistoryController {
     session.walError = null;
     session.pactSourceUnavailable = false;
     session.recordingSource = null;
-    if (session.bootId) this.nonPactBootIds.delete(session.bootId);
-    const activeBoot = this.hub.daemonBootId();
-    if (activeBoot) this.nonPactBootIds.delete(activeBoot);
+    this.rejectedSessions.delete(historyKey(session.agentId, session.sessionId));
     this.hub.openSessionReader(session.agentId, session.sessionId);
     session.status = "idle";
     return this.loadFirstPage(session, { preserveOlderPages: session.loadedOlderPages });
@@ -1209,8 +1204,9 @@ export class BridgeHistoryController {
           return;
         }
         lastParsed = parsed;
+        const foregroundOlderTurns = parsed.turns.filter(isForegroundHistoryTurn);
         const prevLen = mergedTurns.length;
-        const nextCombined = appendOlderTurnsDeduped(mergedTurns, parsed.turns);
+        const nextCombined = appendOlderTurnsDeduped(mergedTurns, foregroundOlderTurns);
         addedCount = nextCombined.length - prevLen;
         mergedTurns = nextCombined;
         hasMore = parsed.hasMore;
@@ -1227,17 +1223,28 @@ export class BridgeHistoryController {
       const currentAfter = this.sessions.get(key);
       if (!currentAfter || currentAfter.generation !== capturedGen || !this.isActive()) return;
       if (lastParsed) {
+        const lastForegroundTurns = lastParsed.turns.filter(isForegroundHistoryTurn);
         currentAfter.turns =
           mergedTurns.length > BRIDGE_TURN_TABLE_LARGE_LIMIT
             ? mergedTurns.slice(mergedTurns.length - BRIDGE_TURN_TABLE_LARGE_LIMIT)
             : mergedTurns;
         this.hub.setTurnWindowLimit(currentAfter.agentId, currentAfter.sessionId, BRIDGE_TURN_TABLE_LARGE_LIMIT);
-        this.syncHistoryTurnsIntoTable(currentAfter, lastParsed.turns, { evict: false });
+        this.syncHistoryTurnsIntoTable(currentAfter, lastForegroundTurns, { evict: false });
         this.hub.pruneStaleLiveTurns(
           currentAfter.agentId,
           currentAfter.sessionId,
           buildSavedTurnsWatermark(currentAfter.turns),
         );
+        const confirmedForegroundRows = bridgeHistoryTurnsToRows(
+          currentAfter.turns.filter(isExplicitCompleteForegroundTurn),
+          {
+            agentId: currentAfter.agentId,
+            sessionId: currentAfter.sessionId,
+            author: currentAfter.agentId,
+            me: "operator",
+          },
+        );
+        this.hub.pruneFinishedSteps(currentAfter.agentId, currentAfter.sessionId, confirmedForegroundRows);
         const knownIds = new Set(currentAfter.turns.map((t) => t.turnId));
         const minHistoryStep = currentAfter.turns.reduce<number | null>((min, t) => {
           const s = typeof t.firstStep === "number" ? t.firstStep : null;
@@ -1257,7 +1264,7 @@ export class BridgeHistoryController {
           currentAfter.walError =
             "Some live messages exceeded the local replay buffer — incomplete history until Nexus records them.";
         }
-        const latestPageIds = new Set(lastParsed.turns.map((t) => t.turnId));
+        const latestPageIds = new Set(lastForegroundTurns.map((t) => t.turnId));
         this.hub.evictSavedTurns(
           currentAfter.agentId,
           currentAfter.sessionId,
@@ -1406,6 +1413,14 @@ export class BridgeHistoryController {
     if (session.pactSourceUnavailable || this.isPactHistoryRejected(session.agentId, session.sessionId)) {
       return null;
     }
+    // Hide unconfirmed-source live rows on cold open (before PACT has ever been confirmed
+    // for this session). During a boot-change reload of an already-PACT-confirmed chat,
+    // keep existing saved turns and already-observed live prefix visible until the new boot answers.
+    if (session.recordingSource !== "pact") {
+      if (!session.pactConfirmedOnce || session.reloadingBootId === null) {
+        return [];
+      }
+    }
     const savedRows = this.savedRowsFor(session, names);
     const liveRows = this.hub.liveRowsForOpenSession(session.agentId, session.sessionId, names);
     return joinHistoryWithBridgeRows(savedRows, liveRows);
@@ -1439,6 +1454,7 @@ export class BridgeHistoryController {
     session.pactSourceUnavailable = false;
     session.recordingSource = null;
     session.preservedPactTurns = [];
+    this.rejectedSessions.delete(historyKey(session.agentId, session.sessionId));
     session.error = null;
     session.olderError = null;
     session.loadingOlder = false;
@@ -1495,7 +1511,7 @@ export class BridgeHistoryController {
           return;
         }
 
-        if (nextBootId) this.nonPactBootIds.delete(nextBootId);
+        this.rejectedSessions.delete(key);
         const bootChanged = Boolean(
           current.bootId && nextBootId && current.bootId !== nextBootId,
         );
@@ -1503,15 +1519,17 @@ export class BridgeHistoryController {
         current.reloadingBootId = null;
         current.liveSeq = parsed.livePosition.liveSeq;
         current.recordingSource = "pact";
+        current.pactConfirmedOnce = true;
         current.pactSourceUnavailable = false;
         current.preservedPactTurns = [];
 
+        const foregroundTurns = parsed.turns.filter(isForegroundHistoryTurn);
         const previousNextBefore = current.nextBefore;
         const maxWindow = current.loadedOlderPages
           ? BRIDGE_TURN_TABLE_LARGE_LIMIT
           : BRIDGE_TURN_TABLE_DEFAULT_LIMIT;
         if (options.preserveOlderPages && !bootChanged && current.turns.length > 0) {
-          const merged = mergeHeadTurnsPreservingOlder(parsed.turns, current.turns);
+          const merged = mergeHeadTurnsPreservingOlder(foregroundTurns, current.turns);
           for (const rewoundTid of merged.rewoundTurnIds) {
             this.hub.removeTurnOnRewind(current.agentId, current.sessionId, rewoundTid);
           }
@@ -1529,7 +1547,7 @@ export class BridgeHistoryController {
             }
           }
         } else {
-          current.turns = parsed.turns.slice(0, maxWindow);
+          current.turns = foregroundTurns.slice(0, maxWindow);
           current.loadedOlderPages = false;
           current.hasMore = parsed.hasMore;
           current.nextBefore = parsed.nextBefore;
@@ -1586,13 +1604,17 @@ export class BridgeHistoryController {
         }
         this.hub.evictSavedTurns(current.agentId, current.sessionId, maxWindow);
 
-        // Prune legacy unnumbered live steps that are now saved and finished.
-        const savedRows = bridgeHistoryTurnsToRows(current.turns, {
-          agentId: current.agentId,
-          sessionId: current.sessionId,
-          author: current.agentId,
-          me: "operator",
-        });
+        // Prune legacy unnumbered live steps ONLY when confirmed explicitly complete,
+        // non-dropped, and foreground in saved PACT history.
+        const savedRows = bridgeHistoryTurnsToRows(
+          current.turns.filter(isExplicitCompleteForegroundTurn),
+          {
+            agentId: current.agentId,
+            sessionId: current.sessionId,
+            author: current.agentId,
+            me: "operator",
+          },
+        );
         this.hub.pruneFinishedSteps(current.agentId, current.sessionId, savedRows);
         this.hub.notifySessionExternal(current.agentId, current.sessionId);
       } catch (error) {
@@ -1656,6 +1678,7 @@ export class BridgeHistoryController {
       const nextBootId = event.daemonBootId ?? "";
       const bootChanged = Boolean(this.lastBootId && nextBootId && this.lastBootId !== nextBootId);
       if (nextBootId) this.lastBootId = nextBootId;
+      if (bootChanged) this.rejectedSessions.clear();
       for (const session of this.sessions.values()) {
         const subNotice = formatWalErrorsNotice(this.lastSubscribeWalErrors, session.sessionId);
         if (subNotice !== null) {

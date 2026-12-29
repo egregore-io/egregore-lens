@@ -294,7 +294,9 @@ fn index_name(collection: &str, fields: &[String]) -> String {
     format!("idx_{collection}_{}", &digest[..12])
 }
 
-fn table_columns(db: &Connection, table: &str) -> Result<HashMap<String, (String, bool, Option<String>)>> {
+type TableColumnMap = HashMap<String, (String, bool, Option<String>)>;
+
+fn table_columns(db: &Connection, table: &str) -> Result<TableColumnMap> {
     let mut stmt =
         db.prepare(r#"SELECT name, type, "notnull", dflt_value FROM pragma_table_info(?1)"#)?;
     let rows = stmt

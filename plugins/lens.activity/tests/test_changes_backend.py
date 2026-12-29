@@ -5594,6 +5594,14 @@ def test_every_agent_tool_answers_within_what_it_declares(world: ChangesWorld, t
         note="Fits.",
         expectedPlanRevision=explained["note"]["planRevision"],
     )
+    call(
+        "change_document_add",
+        REVIEWER,
+        **change,
+        kind="note",
+        text="Check flag naming.",
+        expectedPlanRevision=explained["note"]["planRevision"],
+    )
     call("change_verdict", REVIEWER, **change, verdict="stop", reason="Name it.")
     call(
         "change_verdict",
@@ -11492,6 +11500,10 @@ def test_template_code_search_document_additions_and_wrong_way_rule_holds(
     git(repo_root, "add", "src/ui/ThemePalette.tsx")
     git(repo_root, "commit", "-q", "-m", "Clean up theme color helper", at=1_700_000_100)
     change_key = f"{repo_id}:branch:{branch}"
+    world.live_agents.update({
+        MAKER.agent_id: (MAKER.name, "seed-m"),
+        REVIEWER.agent_id: (REVIEWER.name, "seed-r"),
+    })
     world.run("activity.change_link_ticket", projectId=project_id, changeKey=change_key, ticketRef=ticket.ref)
     world.run("activity.change_assign", projectId=project_id, changeKey=change_key, role="builder", agentId=MAKER.agent_id)
     world.run("activity.change_assign", projectId=project_id, changeKey=change_key, role="reviewer", agentId=REVIEWER.agent_id)

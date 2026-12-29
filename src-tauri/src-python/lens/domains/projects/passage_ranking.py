@@ -162,7 +162,14 @@ def rank_passages(
         # Serialize initialization and limit peak CPU/weight memory on
         # simultaneous desktop and phone requests.
         with _LOCK:
-            scores = _provider().similarities(scope, query, candidates)
+            try:
+                provider = _provider()
+            except Exception:
+                # A missing or invalid snapshot ends the previous model's
+                # lifetime even if a later file has an identical stat stamp.
+                _load.cache_clear()
+                raise
+            scores = provider.similarities(scope, query, candidates)
     except Exception:
         # Optional inference is all-or-nothing. Never leak model paths,
         # document text or error payloads in the search response.

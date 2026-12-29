@@ -108,9 +108,18 @@ def test_removed_model_is_not_reused_and_changed_bytes_fail_verification(tmp_pat
     rows = {"found": _ROW, "baseline": "not relevant"}
     try:
         assert rank.rank_passages(_QUERY, ["baseline"], rows, scope="p")[1] == "hybrid"
+        original = path.stat()
         path.unlink()
         assert rank.rank_passages(_QUERY, ["baseline"], rows, scope="p") == (["baseline"], "bm25_fallback")
         path.write_bytes(b"model-b")
+        # Some temporary filesystems reuse both the inode and timestamp tick.
+        # Preserve the real replacement bytes while reproducing that stat result.
+        stat = type(path).stat
+
+        def same_tick(candidate, **kwargs):
+            return original if candidate == path else stat(candidate, **kwargs)
+
+        monkeypatch.setattr(type(path), "stat", same_tick)
         with pytest.raises(ValueError, match="revision mismatch"):
             rank._pinned(path, len(data), digest)
         assert rank.rank_passages(_QUERY, ["baseline"], rows, scope="p") == (["baseline"], "bm25_fallback")

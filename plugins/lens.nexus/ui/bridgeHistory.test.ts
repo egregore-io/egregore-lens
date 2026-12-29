@@ -6185,6 +6185,118 @@ describe("bridgeHistory", () => {
       ],
     );
     expect(staleDropped.map((r) => r.body)).toEqual(["Active live turn", "Finalized saved turn"]);
+
+    // 5. WAL turn A with text at T, silent wait, TurnEnd at T+90s (bridgeFinalizedAt = T+90s),
+    //    and unrelated finalized Gateway turn B at T+91s must preserve A (both turn-tagged and untagged).
+    const longSilentThenEnded = joinHistoryWithBridgeRows(
+      [
+        makeRow({
+          key: "saved_b_91s",
+          rowSource: "pact",
+          bridgeTurnId: "turn_b_91s",
+          bridgeTurnComplete: true,
+          bridgeFinished: true,
+          when: T + 91_000,
+          body: "Unrelated B saved at T+91s",
+        }),
+      ],
+      [
+        makeRow({
+          key: "wal_silent_q",
+          bridgeTurnId: "turn_silent_ended",
+          bridgeWalOnly: true,
+          bridgeTurnEnded: true,
+          mine: true,
+          author: "operator",
+          authorKind: "human",
+          when: T,
+          body: "Silent turn question at T",
+        }),
+        makeRow({
+          key: "wal_silent_a",
+          bridgeTurnId: "turn_silent_ended",
+          bridgeWalOnly: true,
+          bridgeTurnEnded: true,
+          bridgeUnsaved: true,
+          when: T,
+          bridgeFinalizedAt: T + 90_000,
+          body: "Silent turn text at T ended at T+90s",
+        }),
+        makeRow({
+          key: "wal_untagged_silent",
+          bridgeWalOnly: true,
+          bridgeTurnEnded: true,
+          bridgeUnsaved: true,
+          when: T,
+          bridgeFinalizedAt: T + 90_000,
+          body: "Untagged WAL text at T ended at T+90s",
+        }),
+      ],
+    );
+    expect(longSilentThenEnded.map((r) => r.body)).toContain("Silent turn question at T");
+    expect(longSilentThenEnded.map((r) => r.body)).toContain("Silent turn text at T ended at T+90s");
+    expect(longSilentThenEnded.map((r) => r.body)).toContain("Untagged WAL text at T ended at T+90s");
+
+    // 6. Active unended WAL-only turn A with no new pieces for 90s must NOT be dropped by an
+    //    unrelated finalized save at T+91s (both turn-tagged and untagged), while still deduplicating
+    //    cleanly once covered by saved history with the same turnId.
+    const openSilentWal = joinHistoryWithBridgeRows(
+      [
+        makeRow({
+          key: "saved_b_open",
+          rowSource: "pact",
+          bridgeTurnId: "turn_b_open",
+          bridgeTurnComplete: true,
+          bridgeFinished: true,
+          when: T + 91_000,
+          body: "Unrelated B saved at T+91s",
+        }),
+      ],
+      [
+        makeRow({
+          key: "wal_open_tagged",
+          bridgeTurnId: "turn_open_90s",
+          bridgeWalOnly: true,
+          bridgeUnsaved: true,
+          when: T,
+          body: "Still-open WAL turn A at T",
+        }),
+        makeRow({
+          key: "wal_open_untagged",
+          bridgeWalOnly: true,
+          bridgeUnsaved: true,
+          when: T,
+          body: "Still-open untagged WAL at T",
+        }),
+      ],
+    );
+    expect(openSilentWal.map((r) => r.body)).toContain("Still-open WAL turn A at T");
+    expect(openSilentWal.map((r) => r.body)).toContain("Still-open untagged WAL at T");
+
+    const openWalCovered = joinHistoryWithBridgeRows(
+      [
+        makeRow({
+          key: "saved_covered_a",
+          rowSource: "pact",
+          bridgeTurnId: "turn_open_90s",
+          bridgeTurnComplete: true,
+          bridgeFinished: true,
+          when: T + 92_000,
+          body: "Saved copy of turn A",
+        }),
+      ],
+      [
+        makeRow({
+          key: "wal_open_tagged",
+          bridgeTurnId: "turn_open_90s",
+          bridgeWalOnly: true,
+          bridgeUnsaved: true,
+          when: T,
+          body: "Still-open WAL turn A at T",
+        }),
+      ],
+    );
+    expect(openWalCovered.map((r) => r.body)).toEqual(["Saved copy of turn A"]);
   });
 
   it("settles Gateway fallback history despite hung observe_tail and serializes overlapping earlier paging in bridge mode", async () => {

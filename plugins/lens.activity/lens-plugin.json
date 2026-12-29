@@ -305,6 +305,33 @@
         }
       },
       {
+        "id": "change_document_add",
+        "title": "Add an attributed note to a change document",
+        "description": "Builder, reviewer, or operator tool: append an attributed addition (a better way, what exists already, what is forgotten, reply, or note) straight into the change document.",
+        "command": "activity.change_document_add",
+        "effect": "write",
+        "resourceScope": "mcp:activity/write",
+        "timeoutMs": 15000,
+        "inputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["projectId", "changeKey", "text"],
+          "properties": {
+            "projectId": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "changeKey": { "type": "string", "minLength": 1, "maxLength": 300 },
+            "text": { "type": "string", "minLength": 1, "maxLength": 2000 },
+            "kind": { "type": "string", "enum": ["note", "better_way", "existing_code", "forgotten", "reply"] },
+            "expectedPlanRevision": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "outputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["note"],
+          "properties": { "note": { "type": "object", "additionalProperties": true } }
+        }
+      },
+      {
         "id": "change_proof_add",
         "title": "Attach tests or proof to a change",
         "description": "Builder or reviewer tool: attach verified tests, measured numbers, runs, or pictures to a change.",
@@ -349,6 +376,8 @@
             "commentId": { "type": "string", "maxLength": 128 },
             "expectedHeadOid": { "type": "string", "minLength": 7, "maxLength": 64 },
             "expectedPlanRevision": { "type": "integer", "minimum": 0 },
+            "ruleRef": { "type": "string", "maxLength": 300 },
+            "suggestedRule": { "type": "string", "maxLength": 600 },
             "checklist": {
               "type": "array",
               "maxItems": 20,

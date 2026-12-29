@@ -19,6 +19,7 @@ import {
   type ChangeAnswerNeedsYouResult,
   type ChangeBuild,
   type ChangeDetail,
+  type ChangeDocumentAdditionKind,
   type ChangeNeedsYouDecision,
   type ChangeProof,
   type ChangesStore,
@@ -511,6 +512,7 @@ function ExplainedPane({
   commentCount = 0,
   onOpenComments,
   onVerdict,
+  onAddDocumentNote,
   onApproveArchitecture,
   onResolve,
   onGateEvent,
@@ -538,7 +540,12 @@ function ExplainedPane({
   onVerdict?: (
     verdict: "pass" | "stop" | "withdraw",
     checklist?: readonly ReviewChecklistAnswer[],
+    extras?: { ruleRef?: string | null; suggestedRule?: string | null },
   ) => Promise<void>;
+  onAddDocumentNote?: (input: {
+    text: string;
+    kind: ChangeDocumentAdditionKind;
+  }) => Promise<void>;
   onApproveArchitecture?: (input: {
     decision: "approved" | "rejected" | "clear";
     note?: string | null;
@@ -593,6 +600,13 @@ function ExplainedPane({
   const [checklistDraft, setChecklistDraft] = useState<
     Record<string, { answer: "yes" | "no" | "not_checked"; detail: string }>
   >({});
+  const [stopRuleRef, setStopRuleRef] = useState("");
+  const [stopSuggestedRule, setStopSuggestedRule] = useState("");
+  const [docNoteOpen, setDocNoteOpen] = useState(false);
+  const [docNoteKind, setDocNoteKind] = useState<ChangeDocumentAdditionKind>("note");
+  const [docNoteText, setDocNoteText] = useState("");
+  const [docNoteBusy, setDocNoteBusy] = useState(false);
+  const [docNoteError, setDocNoteError] = useState<string | null>(null);
 
   useEffect(() => {
     setReviewingSelf(false);
@@ -614,10 +628,19 @@ function ExplainedPane({
     setArchRejecting(false);
     setArchRejectNote("");
     setChecklistDraft({});
+    setStopRuleRef("");
+    setStopSuggestedRule("");
+    setDocNoteOpen(false);
+    setDocNoteKind("note");
+    setDocNoteText("");
+    setDocNoteBusy(false);
+    setDocNoteError(null);
   }, [detail.changeKey]);
 
   useEffect(() => {
     setChecklistDraft({});
+    setStopRuleRef("");
+    setStopSuggestedRule("");
     setVerdictError(null);
   }, [detail.changeKey, detail.planRevision, detail.headOid]);
 
@@ -1328,6 +1351,123 @@ function ExplainedPane({
           </section>
         ) : null}
 
+        {(detail.documentAdditions && detail.documentAdditions.length > 0) || (!through && onAddDocumentNote) ? (
+          <section className="chg-section" aria-label="Document additions">
+            <h2>Notes on the plan</h2>
+            {detail.documentAdditions && detail.documentAdditions.length > 0 ? (
+              <ul className="chg-rules">
+                {detail.documentAdditions.map((entry, idx) => {
+                  const kindLabel =
+                    entry.kind === "better_way"
+                      ? "Better way"
+                      : entry.kind === "existing_code"
+                        ? "What exists already"
+                        : entry.kind === "forgotten"
+                          ? "Forgotten"
+                          : entry.kind === "reply"
+                            ? "Reply"
+                            : "Note";
+                  return (
+                    <li key={`add-${idx}-${entry.at ?? 0}`} className="chg-sm">
+                      <b>{displayAgentName(entry.byName)}</b>
+                      {entry.role ? ` (${entry.role})` : ""} · <b>{kindLabel}</b>
+                      {entry.at ? ` · ${formatChangeWhen(entry.at)}` : ""}
+                      <p>{entry.text}</p>
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : (
+              <p className="chg-sm">No notes added to this change document yet.</p>
+            )}
+            {!through && onAddDocumentNote ? (
+              docNoteOpen ? (
+                <div className="chg-arch-reject">
+                  <select
+                    aria-label="Document note kind"
+                    value={docNoteKind}
+                    disabled={docNoteBusy}
+                    onChange={(e) => setDocNoteKind(e.target.value as ChangeDocumentAdditionKind)}
+                  >
+                    <option value="note">Note</option>
+                    <option value="better_way">Better way</option>
+                    <option value="existing_code">What exists already</option>
+                    <option value="forgotten">Forgotten</option>
+                    <option value="reply">Reply</option>
+                  </select>
+                  <input
+                    type="text"
+                    className="chg-checklist-detail"
+                    aria-label="Add note to change document"
+                    placeholder="Add a better way, existing code to reuse, or what is missing…"
+                    value={docNoteText}
+                    disabled={docNoteBusy}
+                    onChange={(e) => {
+                      setDocNoteText(e.target.value);
+                      setDocNoteError(null);
+                    }}
+                  />
+                  <div className="chg-vd">
+                    <button
+                      type="button"
+                      className="chg-btn chg-btn-sm chg-btn-main"
+                      disabled={docNoteBusy || !docNoteText.trim()}
+                      onClick={() => {
+                        const trimmed = docNoteText.trim();
+                        if (!trimmed) return;
+                        setDocNoteBusy(true);
+                        setDocNoteError(null);
+                        void onAddDocumentNote({ text: trimmed, kind: docNoteKind })
+                          .then(() => {
+                            setDocNoteText("");
+                            setDocNoteKind("note");
+                            setDocNoteOpen(false);
+                          })
+                          .catch((err) =>
+                            setDocNoteError(err instanceof Error ? err.message : "Could not save note."),
+                          )
+                          .finally(() => setDocNoteBusy(false));
+                      }}
+                    >
+                      Add to document
+                    </button>
+                    <button
+                      type="button"
+                      className="chg-btn chg-btn-sm"
+                      disabled={docNoteBusy}
+                      onClick={() => {
+                        setDocNoteOpen(false);
+                        setDocNoteText("");
+                        setDocNoteError(null);
+                      }}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                  {docNoteError ? (
+                    <p className="chg-sm chg-bad" role="alert">
+                      {docNoteError}
+                    </p>
+                  ) : null}
+                </div>
+              ) : (
+                <div className="chg-vd">
+                  <button
+                    type="button"
+                    className="chg-btn chg-btn-sm"
+                    onClick={() => {
+                      setDocNoteOpen(true);
+                      setDocNoteError(null);
+                    }}
+                  >
+                    Add note
+                  </button>
+                </div>
+              )
+            ) : null}
+          </section>
+        ) : null}
+
         {implRows.length > 0 ? (
           <section className="chg-section">
             <h2>What it means later</h2>
@@ -1589,6 +1729,16 @@ function ExplainedPane({
                       )}
                       {v.fromBefore ? <span className="chg-sm"> (from before)</span> : null}
                       {v.reason ? <p>{v.reason}</p> : null}
+                      {v.ruleRef ? (
+                        <p className="chg-sm">
+                          <b>Rule cited:</b> {v.ruleRef}
+                        </p>
+                      ) : null}
+                      {v.suggestedRule ? (
+                        <p className="chg-sm">
+                          <b>Suggested rule for guide:</b> {v.suggestedRule}
+                        </p>
+                      ) : null}
                       {v.checklist && v.checklist.length > 0 ? (
                         <ul className="chg-rules chg-verdict-chk" aria-label="Reviewer checklist">
                           {v.checklist.map((entry) => (
@@ -1756,6 +1906,34 @@ function ExplainedPane({
                     })}
                   </div>
                 ) : null}
+                {checklistDraft.right_way?.answer === "no" || stopRuleRef || stopSuggestedRule ? (
+                  <div className="chg-arch-reject" aria-label="Rule for wrong-way hold">
+                    <input
+                      type="text"
+                      className="chg-checklist-detail"
+                      aria-label="Rule cited for hold"
+                      placeholder="Rule cited (for example AGENTS.md or style guide rule)"
+                      value={stopRuleRef}
+                      disabled={verdictBusy}
+                      onChange={(e) => {
+                        setStopRuleRef(e.target.value);
+                        setVerdictError(null);
+                      }}
+                    />
+                    <input
+                      type="text"
+                      className="chg-checklist-detail"
+                      aria-label="Suggested rule for guide"
+                      placeholder="Or suggest a missing rule to add to the guide"
+                      value={stopSuggestedRule}
+                      disabled={verdictBusy}
+                      onChange={(e) => {
+                        setStopSuggestedRule(e.target.value);
+                        setVerdictError(null);
+                      }}
+                    />
+                  </div>
+                ) : null}
                 <div className="chg-vd">
                   <button
                     type="button"
@@ -1787,9 +1965,24 @@ function ExplainedPane({
                     onClick={() => {
                       const answers = collectChecklistAnswers("stop");
                       if (answers === null) return;
+                      const trimmedRule = stopRuleRef.trim() || null;
+                      const trimmedSuggested = stopSuggestedRule.trim() || null;
+                      if (
+                        answers.some((entry) => entry.id === "right_way" && entry.answer === "no") &&
+                        !trimmedRule &&
+                        !trimmedSuggested
+                      ) {
+                        setVerdictError(
+                          "A hold for the wrong way must cite the broken rule or suggest a rule to add to the guide.",
+                        );
+                        return;
+                      }
                       setVerdictBusy(true);
                       setVerdictError(null);
-                      void onVerdict("stop", answers)
+                      void onVerdict("stop", answers, {
+                        ruleRef: trimmedRule,
+                        suggestedRule: trimmedSuggested,
+                      })
                         .catch((err) =>
                           setVerdictError(err instanceof Error ? err.message : "Could not save verdict."),
                         )
@@ -2357,6 +2550,7 @@ export function ChangeDetailView({
     async (
       verdict: "pass" | "stop" | "withdraw",
       checklist?: readonly ReviewChecklistAnswer[],
+      extras?: { ruleRef?: string | null; suggestedRule?: string | null },
     ) => {
       if (!detail) return;
       await store.setVerdict(projectId, detail.changeKey, {
@@ -2366,10 +2560,24 @@ export function ChangeDetailView({
         commentId: verdict === "stop" ? codeComments.stopEligibleCommentId : null,
         commentCount: codeComments.userOpenChangeCount,
         checklist,
+        ruleRef: verdict === "stop" ? extras?.ruleRef ?? null : null,
+        suggestedRule: verdict === "stop" ? extras?.suggestedRule ?? null : null,
       });
       activeQuery.reload();
     },
     [store, projectId, detail, codeComments.stopEligibleCommentId, codeComments.userOpenChangeCount, activeQuery],
+  );
+
+  const handleAddDocumentNote = useCallback(
+    async (input: { text: string; kind: ChangeDocumentAdditionKind }) => {
+      if (!detail) return;
+      await store.addDocumentNote(projectId, detail.changeKey, {
+        ...input,
+        expectedPlanRevision: detail.planRevision ?? null,
+      });
+      activeQuery.reload();
+    },
+    [store, projectId, detail, activeQuery],
   );
 
   const handleApproveArchitecture = useCallback(
@@ -2724,6 +2932,7 @@ export function ChangeDetailView({
             commentCount={codeComments.userOpenChangeCount}
             onOpenComments={() => setCommentsOpen(true)}
             onVerdict={handleVerdict}
+            onAddDocumentNote={handleAddDocumentNote}
             onApproveArchitecture={handleApproveArchitecture}
             onResolve={handleResolve}
             onGateEvent={handleGateEvent}

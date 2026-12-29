@@ -3689,3 +3689,182 @@ it("resets checklist draft when planRevision or headOid refreshes on the same ch
   expect((await screen.findByRole("alert")).textContent).toMatch(/Answer all review checklist points/);
   expect(verdictCalls).toHaveLength(0);
 });
+
+it("renders and submits attributed document additions and enforces rule citation on wrong-way holds", async () => {
+  const docOid = "d".repeat(40);
+  const verdictCalls: Array<Record<string, unknown>> = [];
+  const docAddCalls: Array<Record<string, unknown>> = [];
+
+  const openThread: CommentThreadView = {
+    id: "th-doc-stop",
+    alias: "TH-1",
+    state: "open",
+    title: null,
+    subjectAlias: null,
+    projectId: "proj-1",
+    entryCount: 1,
+    createdAt: NOW - 5_000,
+    closedAt: null,
+    location: {
+      path: "/workspace/lens/src/ui/ThemePalette.tsx",
+      startLine: 1,
+      endLine: 1,
+      placedStartLine: 1,
+      placedEndLine: 1,
+      block: "code",
+      anchor: "export function resolveThemeColor",
+      revision: { commit: docOid, branch: "feat/doc-notes" },
+      state: "placed",
+      changeAlias: null,
+    },
+  };
+  const openEntry: CommentEntryView = {
+    id: "en-doc-stop",
+    alias: "TH-1#1",
+    number: 1,
+    threadId: "th-doc-stop",
+    author: { kind: "user", label: "You" },
+    provenance: "local",
+    body: "Needs shared theme utility",
+    createdAt: NOW - 4_000,
+    delivery: [],
+  };
+  const mem = createMemoryCommentsPort([{ thread: openThread, entries: [openEntry] }]);
+
+  const invoke = vi.fn(async (verb: string, payload?: Record<string, unknown>) => {
+    if (verb === "change_detail") {
+      return makeDetail(docOid, {
+        kind: "branch",
+        changeKey: "repo-1:branch:feat/doc-notes",
+        oid: docOid,
+        shortOid: docOid.slice(0, 9),
+        headOid: docOid,
+        branchTipOid: docOid,
+        branch: "feat/doc-notes",
+        repoPath: "/workspace/lens",
+        merged: false,
+        filesLoaded: true,
+        files: [
+          {
+            path: "src/ui/ThemePalette.tsx",
+            name: "ThemePalette.tsx",
+            directory: "src/ui",
+            oldPath: null,
+            additions: 2,
+            deletions: 1,
+            binary: false,
+            isTest: false,
+          },
+        ],
+        filesCount: 1,
+        planRevision: 2,
+        documentAdditions: [
+          {
+            id: "add-1",
+            kind: "existing_code",
+            text: "Use the shared token utility.",
+            by: "a_rev",
+            byName: "Reviewer",
+            role: "reviewer",
+            at: NOW - 2000,
+            planRevision: 2,
+          },
+        ],
+        reviewChecklist: [
+          { id: "right_way", number: 1, title: "Right way?", prompt: "Is it needed?" },
+        ],
+        verdicts: [
+          {
+            actorId: "a_rev",
+            actorName: "Reviewer",
+            verdict: "stop",
+            reason: "Uses custom color function.",
+            commentId: null,
+            commentCount: 0,
+            ruleRef: "AGENTS.md — theme utilities",
+            suggestedRule: "Clarify token helper usage in style guide.",
+            updatedAt: NOW - 1000,
+          },
+        ],
+      });
+    }
+    if (verb === "change_document_add") {
+      docAddCalls.push(payload ?? {});
+      return { ok: true };
+    }
+    if (verb === "change_verdict") {
+      verdictCalls.push(payload ?? {});
+      return { ok: true };
+    }
+    return { ok: true };
+  });
+
+  const store = createChangesStore({
+    backend: { invoke },
+    lanes: {
+      subscribe: async () => ({ close() {} }),
+    },
+  } as never);
+
+  render(
+    <ChangeDetailView
+      store={store}
+      projectId="proj-1"
+      repoId="repo-1"
+      branch="feat/doc-notes"
+      onOpenDiff={vi.fn()}
+      commentsPort={mem.port}
+      commentDelivery={null}
+    />,
+  );
+
+  // Existing attributed addition and recorded hold rule citation + suggested rule are displayed.
+  expect(await screen.findByText("Use the shared token utility.")).toBeTruthy();
+  expect(screen.getByText(/What exists already/)).toBeTruthy();
+  expect(screen.getByText(/AGENTS\.md — theme utilities/)).toBeTruthy();
+  expect(screen.getByText(/Clarify token helper usage in style guide\./)).toBeTruthy();
+
+  // Adding a new note straight into the change document sends kind, text, and expectedPlanRevision.
+  fireEvent.click(screen.getByRole("button", { name: "Add note" }));
+  fireEvent.change(screen.getByLabelText("Document note kind"), { target: { value: "better_way" } });
+  fireEvent.change(screen.getByLabelText("Add note to change document"), {
+    target: { value: "Extract a shared hook." },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Add to document" }));
+  await waitFor(() => {
+    expect(docAddCalls).toHaveLength(1);
+  });
+  expect(docAddCalls[0]).toMatchObject({
+    projectId: "proj-1",
+    changeKey: "repo-1:branch:feat/doc-notes",
+    kind: "better_way",
+    text: "Extract a shared hook.",
+    expectedPlanRevision: 2,
+  });
+
+  // Wrong-way hold requires citing a rule or suggesting a guide rule before submitting.
+  fireEvent.click(screen.getByRole("button", { name: "Review it myself" }));
+  const stopBtn = await screen.findByRole("button", { name: "Stop it" });
+  await waitFor(() => {
+    expect((stopBtn as HTMLButtonElement).disabled).toBe(false);
+  });
+  fireEvent.click(within(screen.getByRole("group", { name: "Right way?" })).getByRole("button", { name: "No" }));
+  fireEvent.change(screen.getByLabelText("Right way? detail"), {
+    target: { value: "ThemePalette.tsx: duplicates helper" },
+  });
+  fireEvent.click(stopBtn);
+  expect((await screen.findByRole("alert")).textContent).toMatch(/cite the broken rule/);
+  expect(verdictCalls).toHaveLength(0);
+
+  fireEvent.change(screen.getByLabelText("Rule cited for hold"), {
+    target: { value: "AGENTS.md — theme tokens" },
+  });
+  fireEvent.click(stopBtn);
+  await waitFor(() => {
+    expect(verdictCalls).toHaveLength(1);
+  });
+  expect(verdictCalls[0]).toMatchObject({
+    verdict: "stop",
+    ruleRef: "AGENTS.md — theme tokens",
+  });
+});

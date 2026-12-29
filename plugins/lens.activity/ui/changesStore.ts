@@ -227,6 +227,19 @@ export type ChangeRevision = Readonly<{
   at?: number | null;
 }>;
 
+export type ChangeDocumentAdditionKind = "note" | "better_way" | "existing_code" | "forgotten" | "reply";
+
+export type ChangeDocumentAddition = Readonly<{
+  id: string;
+  kind: ChangeDocumentAdditionKind;
+  text: string;
+  by?: string | null;
+  byName?: string | null;
+  role?: string | null;
+  at?: number | null;
+  planRevision?: number | null;
+}>;
+
 export type ChangeArchitectureApproval = Readonly<{
   decision: "approved" | "rejected";
   by?: string | null;
@@ -246,6 +259,8 @@ export type ChangeVerdict = Readonly<{
   fromBefore?: boolean;
   ticketEffects?: ChangeVerdictTicketEffects | null;
   checklist?: readonly ReviewChecklistAnswer[];
+  ruleRef?: string | null;
+  suggestedRule?: string | null;
   /** What this reviewer said before, oldest first. */
   earlier?: readonly Readonly<{
     verdict: "pass" | "stop";
@@ -253,6 +268,8 @@ export type ChangeVerdict = Readonly<{
     commentId?: string | null;
     commentCount?: number;
     checklist?: readonly ReviewChecklistAnswer[];
+    ruleRef?: string | null;
+    suggestedRule?: string | null;
     updatedAt: number;
   }>[];
   updatedAt: number;
@@ -428,6 +445,7 @@ export type ChangeSummary = Readonly<{
   writtenByRole?: string | null;
   initialPlan?: ChangePlanSnapshot | null;
   revisions?: readonly ChangeRevision[];
+  documentAdditions?: readonly ChangeDocumentAddition[];
   verdicts: readonly ChangeVerdict[];
   builds: readonly ChangeBuild[];
   needsYou?: readonly ChangeNeedsYouItem[];
@@ -1258,6 +1276,8 @@ export function createChangesStore({ backend, lanes }: Pick<PluginContext, "back
       expectedHeadOid?: string | null;
       expectedPlanRevision?: number | null;
       checklist?: readonly ReviewChecklistAnswer[];
+      ruleRef?: string | null;
+      suggestedRule?: string | null;
     },
   ): Promise<void> {
     await backend.invoke("change_verdict", {
@@ -1271,7 +1291,34 @@ export function createChangesStore({ backend, lanes }: Pick<PluginContext, "back
         ? { expectedPlanRevision: input.expectedPlanRevision }
         : {}),
       ...(input.checklist && input.checklist.length > 0 ? { checklist: input.checklist } : {}),
+      ...(input.ruleRef ? { ruleRef: input.ruleRef } : {}),
+      ...(input.suggestedRule ? { suggestedRule: input.suggestedRule } : {}),
       commentCount: input.commentCount ?? 0,
+    });
+    const channel = channels.get(projectId);
+    if (channel) {
+      if (channel.listeners.size > 0) requestReload(channel);
+      notifyEventListeners(channel);
+    }
+  }
+
+  async function addDocumentNote(
+    projectId: string,
+    changeKey: string,
+    input: {
+      text: string;
+      kind?: ChangeDocumentAdditionKind;
+      expectedPlanRevision?: number | null;
+    },
+  ): Promise<void> {
+    await backend.invoke("change_document_add", {
+      projectId,
+      changeKey,
+      text: input.text,
+      kind: input.kind ?? "note",
+      ...(input.expectedPlanRevision !== undefined && input.expectedPlanRevision !== null
+        ? { expectedPlanRevision: input.expectedPlanRevision }
+        : {}),
     });
     const channel = channels.get(projectId);
     if (channel) {
@@ -1488,6 +1535,7 @@ export function createChangesStore({ backend, lanes }: Pick<PluginContext, "back
     linkTicket,
     assign,
     setVerdict,
+    addDocumentNote,
     approveArchitecture,
     resolveChange,
     recordGateEvent,

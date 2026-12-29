@@ -1776,6 +1776,15 @@ class ChangesService:
             "writtenByRole": note_wire["writtenByRole"],
             "initialPlan": note_wire["initialPlan"],
             "revisions": note_wire["revisions"],
+            "documentAdditions": [
+                {
+                    **item,
+                    "byName": _safe_user_label(
+                        item.get("byName"), item.get("by"), live_agents=live_agents
+                    ),
+                }
+                for item in note_wire["documentAdditions"]
+            ],
             "verdicts": verdict_list,
             "builds": builds,
             "needsYou": needs_you_items,
@@ -1940,6 +1949,157 @@ class ChangesService:
                 pass
         return touched_files
 
+    @staticmethod
+    def _search_code_places(
+        repos: list[Any],
+        title: str,
+        description: str,
+        *,
+        exclude_paths: Iterable[str] = (),
+        limit: int = 10,
+    ) -> list[dict[str, str]]:
+        """Find likely code places in linked repos matching a ticket's title and description."""
+        import subprocess
+
+        combined = f"{title or ''}\n{description or ''}".strip()
+        if not combined or not repos or limit <= 0:
+            return []
+
+        exclude_set = {str(p or "").strip().lower() for p in exclude_paths if str(p or "").strip()}
+        stopwords = frozenset({
+            "about", "after", "again", "against", "before", "between", "build", "builder",
+            "change", "changes", "check", "could", "current", "description", "document",
+            "does", "every", "first", "from", "have", "into", "issue", "just", "keep",
+            "lens", "make", "more", "must", "need", "needs", "only", "other", "page",
+            "part", "parts", "plan", "project", "ready", "review", "reviewer", "same",
+            "should", "show", "some", "that", "their", "them", "then", "there", "these",
+            "they", "this", "through", "ticket", "update", "using", "what", "when",
+            "where", "which", "while", "with", "without", "work", "works", "write",
+        })
+        explicit_files = [
+            m.group(0).strip("`'\".,;:()[]")
+            for m in re.finditer(
+                r"[A-Za-z0-9_./-]+\.(?:py|ts|tsx|js|jsx|mjs|cjs|rs|css|sql|json)",
+                combined,
+            )
+        ]
+        code_idents: list[str] = []
+        seen_ident: set[str] = set()
+        for raw in re.findall(r"`([A-Za-z0-9_./-]{3,80})`", combined):
+            tok = raw.strip()
+            if tok and tok.lower() not in seen_ident and tok.lower() not in stopwords:
+                seen_ident.add(tok.lower())
+                code_idents.append(tok)
+        for raw in re.findall(r"\b(?:[a-z][a-z0-9]*_[a-z0-9_]+|[a-z]+[A-Z][A-Za-z0-9]+|[A-Z][a-z]+[A-Z][A-Za-z0-9]+)\b", combined):
+            if len(raw) >= 4 and raw.lower() not in seen_ident and raw.lower() not in stopwords:
+                seen_ident.add(raw.lower())
+                code_idents.append(raw)
+
+        keywords: list[str] = []
+        seen_kw: set[str] = set()
+        for raw in re.findall(r"[A-Za-z][A-Za-z0-9_-]{3,48}", combined):
+            low = raw.lower()
+            if low not in stopwords and low not in seen_kw:
+                seen_kw.add(low)
+                keywords.append(low)
+        keywords = keywords[:16]
+        code_idents = code_idents[:8]
+
+        skip_suffixes = (
+            ".lock", ".png", ".jpg", ".jpeg", ".gif", ".ico", ".svg", ".webp",
+            ".woff", ".woff2", ".ttf", ".map", ".min.js", ".sqlite", ".sqlite3",
+        )
+        scored: dict[tuple[str, str], tuple[int, str]] = {}
+
+        for repo in repos:
+            root = str(getattr(repo, "real", "") or "").strip()
+            label = str(getattr(repo, "label", "") or os.path.basename(root) or "repo").strip()
+            if not root or not os.path.isdir(root):
+                continue
+            try:
+                proc = subprocess.run(
+                    ["git", "-C", root, "ls-files"],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                    check=False,
+                )
+            except Exception:
+                continue
+            if proc.returncode != 0:
+                continue
+            tracked = [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+            for rel in tracked:
+                rel_l = rel.lower()
+                if rel_l in exclude_set or rel_l.endswith(skip_suffixes):
+                    continue
+                if "/fixtures/" in rel_l or "package-lock.json" in rel_l or "yarn.lock" in rel_l:
+                    continue
+                score = 0
+                reasons: list[str] = []
+                for ref in explicit_files:
+                    ref_l = ref.lower()
+                    if rel_l == ref_l or rel_l.endswith(f"/{ref_l}") or os.path.basename(rel_l) == os.path.basename(ref_l):
+                        score += 100
+                        reasons.append(f"named in ticket ({ref})")
+                        break
+                base_stem = os.path.splitext(os.path.basename(rel_l))[0]
+                matched_tokens: list[str] = []
+                for ident in code_idents:
+                    il = ident.lower()
+                    if il in base_stem or il in rel_l:
+                        score += 25
+                        matched_tokens.append(ident)
+                for kw in keywords:
+                    if kw in base_stem:
+                        score += 14
+                        if kw not in matched_tokens:
+                            matched_tokens.append(kw)
+                    elif f"/{kw}" in rel_l or f"_{kw}" in rel_l or f"-{kw}" in rel_l:
+                        score += 7
+                        if kw not in matched_tokens:
+                            matched_tokens.append(kw)
+                if score > 0:
+                    # Prefer implementation files over tests when equally matched unless explicitly named.
+                    if score < 100 and (".test." in rel_l or "/tests/" in rel_l or base_stem.startswith("test_")):
+                        score = max(1, score - 6)
+                    reason = reasons[0] if reasons else f"path matches {', '.join(matched_tokens[:3])}"
+                    prev = scored.get((label, rel))
+                    if prev is None or score > prev[0]:
+                        scored[(label, rel)] = (score, reason)
+
+            if len(scored) < limit and code_idents:
+                grep_cmd = ["git", "-C", root, "grep", "-l", "-I", "-F", "--max-count=1"]
+                for ident in code_idents[:6]:
+                    grep_cmd.extend(["-e", ident])
+                grep_cmd.extend(["--", ".", ":!*.lock", ":!*package-lock.json"])
+                try:
+                    gproc = subprocess.run(
+                        grep_cmd,
+                        capture_output=True,
+                        text=True,
+                        timeout=5,
+                        check=False,
+                    )
+                except Exception:
+                    gproc = None
+                if gproc is not None and gproc.returncode == 0:
+                    for rel in [line.strip() for line in gproc.stdout.splitlines() if line.strip()][:25]:
+                        rel_l = rel.lower()
+                        if rel_l in exclude_set or rel_l.endswith(skip_suffixes):
+                            continue
+                        is_test = ".test." in rel_l or "/tests/" in rel_l or os.path.basename(rel_l).startswith("test_")
+                        gscore = 12 if is_test else 20
+                        prev = scored.get((label, rel))
+                        if prev is None or gscore > prev[0]:
+                            scored[(label, rel)] = (gscore, "contains ticket identifier")
+
+        ranked = sorted(scored.items(), key=lambda kv: (-kv[1][0], kv[0][0], kv[0][1]))
+        return [
+            {"repo": repo_label, "path": rel_path, "reason": reason}
+            for (repo_label, rel_path), (_sc, reason) in ranked[:limit]
+        ]
+
     def build_plan_template(
         self,
         project_id: str,
@@ -2028,17 +2188,28 @@ class ChangesService:
         existing_note = self.store.get_note(clean_pid, resolved_ck) if resolved_ck else None
         touched_files = self._touched_files_for_change(clean_pid, resolved_ck, existing_note)
 
-        applicable_rules = self._applicable_rules(repos, touched_files)
         title_hint = (
             (existing_note.title if existing_note and existing_note.title else None)
             or (ticket_info["title"] if ticket_info and ticket_info.get("title") else None)
             or ""
         )
+        desc_hint = str(ticket_info.get("description") or "") if ticket_info else ""
+        suggested_places = self._search_code_places(
+            repos,
+            title_hint,
+            desc_hint,
+            exclude_paths=touched_files,
+            limit=10,
+        )
+        rule_paths = [*touched_files, *(place["path"] for place in suggested_places)]
+        applicable_rules = self._applicable_rules(repos, rule_paths)
+        initial_step_files = touched_files[:5] or [place["path"] for place in suggested_places[:5]]
         return {
             "projectId": clean_pid,
             "changeKey": resolved_ck,
             "ticket": ticket_info,
             "linkedFiles": touched_files,
+            "suggestedPlaces": suggested_places,
             "applicableRules": applicable_rules,
             "architectureQuestion": (
                 "Does this change the architecture (a new part, a new way between parts, or a rule of the guides)? "
@@ -2055,7 +2226,7 @@ class ChangesService:
                 "now": "",
                 "diagram": "flowchart LR\n  A[Current path] --> B[Updated path]",
                 "steps": [
-                    {"title": "1. Understand existing path", "text": "", "files": touched_files[:5]},
+                    {"title": "1. Understand existing path", "text": "", "files": initial_step_files},
                     {"title": "2. Implement change", "text": "", "files": []},
                     {"title": "3. Verify and attach proof", "text": "", "files": []},
                 ],
@@ -3177,6 +3348,8 @@ class ChangesService:
         expected_head_oid: str | None = None,
         expected_plan_revision: int | None = None,
         checklist: Iterable[Mapping[str, Any]] | None = None,
+        rule_ref: str | None = None,
+        suggested_rule: str | None = None,
     ) -> Any:
         verified_head = self._verify_expected_head(project_id, change_key, expected_head_oid)
         stored_note = self.store.get_note(project_id, change_key)
@@ -3217,6 +3390,8 @@ class ChangesService:
             comment_count=1 if verified_comment_id else 0,
             commit_oid=verified_head or None,
             checklist=checklist,
+            rule_ref=rule_ref,
+            suggested_rule=suggested_rule,
             plan_revision=current_plan_rev,
         )
 
@@ -3412,6 +3587,49 @@ class ChangesService:
         except ValueError:
             return ""
 
+    def add_document_addition(
+        self,
+        project_id: str,
+        change_key: str,
+        *,
+        text: str,
+        kind: str = "note",
+        by: str,
+        by_name: str = "",
+        live_agents: Mapping[str, tuple[str, str]] | None = None,
+        expected_plan_revision: int | None = None,
+    ) -> Any:
+        """Append an attributed addition (better way, existing code, forgotten, note, reply) to the change document."""
+        if by == "operator":
+            by_role = "operator"
+        elif self.is_change_builder(
+            project_id,
+            change_key,
+            actor_id=by,
+            actor_name=by_name,
+            live_agents=live_agents,
+        ):
+            by_role = "builder"
+        else:
+            self._require_named_reviewer_if_set(
+                project_id,
+                change_key,
+                actor_id=by,
+                actor_name=by_name,
+                live_agents=live_agents,
+            )
+            by_role = "reviewer"
+        return self.store.add_document_addition(
+            project_id,
+            change_key,
+            text=text,
+            kind=kind,
+            by=by,
+            by_name=by_name,
+            by_role=by_role,
+            expected_plan_revision=expected_plan_revision,
+        )
+
     def set_agent_verdict(
         self,
         project_id: str,
@@ -3427,6 +3645,8 @@ class ChangesService:
         expected_head_oid: str | None = None,
         expected_plan_revision: int | None = None,
         checklist: Iterable[Mapping[str, Any]] | None = None,
+        rule_ref: str | None = None,
+        suggested_rule: str | None = None,
     ) -> Any:
         """Record an agent reviewer verdict; enforce named reviewer, no self-pass, and real stop evidence."""
         verified_head = self._verify_expected_head(project_id, change_key, expected_head_oid)
@@ -3510,6 +3730,8 @@ class ChangesService:
             comment_count=1 if verified_comment_id else 0,
             commit_oid=verified_head or None,
             checklist=checklist,
+            rule_ref=rule_ref,
+            suggested_rule=suggested_rule,
             plan_revision=current_plan_rev,
         )
 

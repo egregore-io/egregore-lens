@@ -122,6 +122,16 @@ class ChangeVerdictBody(_Body):
     expectedHeadOid: str | None = Field(default=None, max_length=64)
     expectedPlanRevision: int | None = Field(default=None, ge=0)
     checklist: list[dict[str, Any]] | None = Field(default=None, max_length=20)
+    ruleRef: str | None = Field(default=None, max_length=300)
+    suggestedRule: str | None = Field(default=None, max_length=600)
+
+
+class ChangeDocumentAddBody(_Body):
+    projectId: str = Field(min_length=1, max_length=128)
+    changeKey: str = Field(min_length=1, max_length=300)
+    text: str = Field(min_length=1, max_length=2000)
+    kind: str = Field(default="note", min_length=1, max_length=32)
+    expectedPlanRevision: int | None = Field(default=None, ge=0)
 
 
 class ChangeArchitectureApprovalBody(_Body):
@@ -1135,6 +1145,8 @@ def register(host: Any) -> None:
                 expected_head_oid=body.expectedHeadOid,
                 expected_plan_revision=body.expectedPlanRevision,
                 checklist=body.checklist,
+                rule_ref=body.ruleRef,
+                suggested_rule=body.suggestedRule,
             )
         )
         live_agents = await _live_nexus_agents(app_handle)
@@ -1156,6 +1168,24 @@ def register(host: Any) -> None:
             changes_store.get_verdict, body.projectId, body.changeKey, "operator"
         )
         return {"verdict": verdict_to_wire(updated or record)}
+
+    async def change_document_add(
+        body: ChangeDocumentAddBody, app_handle: Any
+    ) -> dict[str, Any]:
+        live_agents = await _live_nexus_agents(app_handle)
+        record = await run_blocking(
+            lambda: changes_service.add_document_addition(
+                body.projectId,
+                body.changeKey,
+                text=body.text,
+                kind=body.kind,
+                by="operator",
+                by_name="You",
+                live_agents=live_agents,
+                expected_plan_revision=body.expectedPlanRevision,
+            )
+        )
+        return {"note": note_to_wire(record)}
 
     async def change_architecture_approval(
         body: ChangeArchitectureApprovalBody, app_handle: Any
@@ -1641,6 +1671,8 @@ def register(host: Any) -> None:
                     expected_head_oid=arguments.get("expectedHeadOid"),
                     expected_plan_revision=arguments.get("expectedPlanRevision"),
                     checklist=arguments.get("checklist"),
+                    rule_ref=arguments.get("ruleRef"),
+                    suggested_rule=arguments.get("suggestedRule"),
                 )
             )
         except ValueError as error:
@@ -1735,6 +1767,28 @@ def register(host: Any) -> None:
         if effects is not None:
             out["ticketEffects"] = effects
         return out
+
+    async def change_document_add_tool(
+        arguments: dict[str, Any], caller: Any, app_handle: Any
+    ) -> dict[str, Any]:
+        is_person = caller.agent_id == "local-cli"
+        live_agents = await _live_nexus_agents(app_handle)
+        try:
+            record = await run_blocking(
+                lambda: changes_service.add_document_addition(
+                    arguments["projectId"],
+                    arguments["changeKey"],
+                    text=arguments["text"],
+                    kind=arguments.get("kind") or "note",
+                    by="operator" if is_person else caller.agent_id,
+                    by_name="You" if is_person else caller.name,
+                    live_agents=live_agents,
+                    expected_plan_revision=arguments.get("expectedPlanRevision"),
+                )
+            )
+        except ValueError as error:
+            raise ToolInvalidInputError(str(error)) from error
+        return {"note": note_to_wire(record)}
 
     async def change_architecture_approval_tool(
         arguments: dict[str, Any], caller: Any, app_handle: Any
@@ -1882,6 +1936,7 @@ def register(host: Any) -> None:
         change_resolve,
         commit_detail,
         change_verdict,
+        change_document_add,
         change_architecture_approval,
         change_link_ticket,
         change_gates_get,
@@ -1902,6 +1957,7 @@ def register(host: Any) -> None:
     host.tool("change_builder_note", change_builder_note_tool)
     host.tool("change_plan_template", change_plan_template_tool)
     host.tool("change_explain", change_explain_tool)
+    host.tool("change_document_add", change_document_add_tool)
     host.tool("change_proof_add", change_proof_add_tool)
     host.tool("change_verdict", change_verdict_tool)
     host.tool("change_architecture_approval", change_architecture_approval_tool)

@@ -938,7 +938,15 @@ def _register_activity(registry: CommandRegistry) -> None:
         ParamSpec("--reason", "string", "Reason for the verdict."),
         ParamSpec("--comment", "string", "Related comment ID."), head,
         ParamSpec("--plan-revision", "integer", "Reject if the plan revision changed."),
-        ParamSpec("--checklist", "array", "Reviewer checklist item answer, repeatable."))
+        ParamSpec("--checklist", "array", "Reviewer checklist item answer, repeatable."),
+        ParamSpec("--rule-ref", "string", "Rule cited when stopping for the wrong way."),
+        ParamSpec("--suggested-rule", "string", "Suggested rule addition to the guide when missing."))
+    add("add-note", "Append an attributed note straight into the change document.",
+        (BUILDER, REVIEWER, PM, OP), '--kind existing_code --text "Use shared theme utility instead"',
+        ParamSpec("--text", "string", "Note text to append.", required=True),
+        ParamSpec("--kind", "string", "Kind of addition.",
+                  choices=("note", "better_way", "existing_code", "forgotten", "reply")),
+        ParamSpec("--plan-revision", "integer", "Reject if the plan revision changed."))
     add("approve-architecture", "Approve, reject, or clear PM approval for an architecture-changing plan.",
         (PM, OP), 'approved --plan-revision 1 --note "Fits the bridge boundary"',
         ParamSpec("decision", "string", "Decision.", required=True, choices=("approved", "rejected", "clear")),

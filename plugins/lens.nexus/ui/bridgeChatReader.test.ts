@@ -1395,6 +1395,18 @@ describe("headless bridge chat reader", () => {
     const conflictingStops = conflicting.filter((r) => r.body === "Stopped.");
     expect(conflictingStops).toHaveLength(2);
     expect(conflictingStops.map((r) => r.bridgeTurnId)).toEqual(["tA", "tB"]);
+
+    const untaggedSavedStop: NexusConversationRow = {
+      ...savedStopA,
+      key: "bridge:turn-stopped:untagged",
+      bridgeTurnId: undefined,
+      when: 50,
+    };
+    const ambiguous = joinHistoryWithBridgeRows([untaggedSavedStop], [liveStopA, liveStopB]);
+    const ambiguousStops = ambiguous.filter((r) => r.body === "Stopped.");
+    expect(ambiguousStops.filter((r) => r.bridgeTurnId === "tA")).toHaveLength(1);
+    expect(ambiguousStops.filter((r) => r.bridgeTurnId === "tB")).toHaveLength(1);
+    expect(ambiguousStops).toHaveLength(3);
   });
 
   it("isolates tool calls sharing a callId or fallback step id across turns", () => {

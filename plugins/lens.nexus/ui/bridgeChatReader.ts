@@ -1505,13 +1505,43 @@ function isStoppedMarkerSeamRow(row: SeamJoinRow): boolean {
   );
 }
 
-function seamRowsHaveConflictingTurnIds(a: SeamJoinRow, b: SeamJoinRow): boolean {
-  const ta = (a.bridgeTurnId ?? "").trim();
-  const tb = (b.bridgeTurnId ?? "").trim();
-  return Boolean(ta && tb && ta !== tb);
+function stoppedRowStepBucket(row: SeamJoinRow): string {
+  return row.order?.kind === "step" ? `s:${row.order.step}` : "no-step";
 }
 
 function dedupeStoppedMarkerSeamRows<T extends SeamJoinRow>(rows: readonly T[]): T[] {
+  const taggedTurnsByStep = new Map<string, Set<string>>();
+  const untaggedCountByStep = new Map<string, number>();
+  for (const row of rows) {
+    if (!isStoppedMarkerSeamRow(row)) continue;
+    const bucket = stoppedRowStepBucket(row);
+    const tid = (row.bridgeTurnId ?? "").trim();
+    if (tid) {
+      let turns = taggedTurnsByStep.get(bucket);
+      if (!turns) {
+        turns = new Set<string>();
+        taggedTurnsByStep.set(bucket, turns);
+      }
+      turns.add(tid);
+    } else {
+      untaggedCountByStep.set(bucket, (untaggedCountByStep.get(bucket) ?? 0) + 1);
+    }
+  }
+  const canCollapse = (prev: SeamJoinRow, row: SeamJoinRow): boolean => {
+    const prevTid = (prev.bridgeTurnId ?? "").trim();
+    const rowTid = (row.bridgeTurnId ?? "").trim();
+    if (prevTid && rowTid) return prevTid === rowTid;
+    if (!prevTid && !rowTid) return true;
+    // Exactly one side has a turnId: collapse only when that step has a single
+    // tagged turn and a single untagged marker across the joined list.
+    const prevBucket = stoppedRowStepBucket(prev);
+    const rowBucket = stoppedRowStepBucket(row);
+    if (prevBucket !== rowBucket) return false;
+    return (
+      (taggedTurnsByStep.get(prevBucket)?.size ?? 0) === 1 &&
+      (untaggedCountByStep.get(prevBucket) ?? 0) === 1
+    );
+  };
   const deduped: T[] = [];
   for (const row of rows) {
     const prev = deduped.at(-1);
@@ -1519,7 +1549,7 @@ function dedupeStoppedMarkerSeamRows<T extends SeamJoinRow>(rows: readonly T[]):
       prev &&
       isStoppedMarkerSeamRow(prev) &&
       isStoppedMarkerSeamRow(row) &&
-      !seamRowsHaveConflictingTurnIds(prev, row)
+      canCollapse(prev, row)
     ) {
       continue;
     }

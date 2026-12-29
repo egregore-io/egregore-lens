@@ -498,3 +498,47 @@ test("propagates delivery_states capability from cold boot through connect, reco
   await settle();
   assert.deepEqual(pushed.at(-1), ["lens:discussions-capabilities", { deliveryStates: false }]);
 });
+
+test("capabilities pull before watch still drops old watches on main-frame navigation", async () => {
+  const { discussions, began } = lens({ marker: ON });
+  await began;
+  const host = discussions.host();
+  const subjectListeners = new Map();
+  host.comments.subscribeSubject = (subject, listener) => {
+    const key = subject.id;
+    subjectListeners.set(key, listener);
+    return () => { if (subjectListeners.get(key) === listener) subjectListeners.delete(key); };
+  };
+
+  const handlers = new Map();
+  const listeners = new Map();
+  const ipcMain = {
+    handle: (ch, fn) => handlers.set(ch, fn),
+    on: (ch, fn) => listeners.set(ch, fn),
+  };
+  discussions.connect(ipcMain, () => {});
+
+  const sent = [];
+  const sender = Object.assign(new EventEmitter(), {
+    isDestroyed: () => false,
+    send: (ch, payload) => sent.push([ch, payload]),
+  });
+
+  // Capabilities pull happens first before WATCH.
+  await handlers.get("lens:discussions-capabilities")({ sender });
+  listeners.get("lens:discussions-watch")({ sender }, "w1", { id: "A" });
+  await settle();
+  assert.equal(subjectListeners.has("A"), true);
+
+  // Main-frame navigation must drop watch A so reusing w1 binds B cleanly.
+  sender.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false });
+  assert.equal(subjectListeners.has("A"), false);
+
+  listeners.get("lens:discussions-watch")({ sender }, "w1", { id: "B" });
+  await settle();
+  assert.equal(subjectListeners.has("B"), true);
+
+  subjectListeners.get("A")?.();
+  subjectListeners.get("B")();
+  assert.deepEqual(sent, [["lens:discussions-changed", "w1"]]);
+});

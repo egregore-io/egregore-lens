@@ -234,15 +234,17 @@ function createSharedDiscussions({ invoke, load, parts, warn }) {
         }
       });
     };
+    function trackSender(sender) {
+      if (known.has(sender)) return;
+      known.add(sender);
+      sender.once?.("destroyed", () => drop(sender));
+      // A window that loads again watches anew.
+      sender.on?.("did-start-navigation", details => { if (details.isMainFrame && !details.isSameDocument) drop(sender); });
+    }
     function watchesOf(sender) {
       let mine = watches.get(sender);
       if (!mine) {
-        if (!known.has(sender)) {
-          known.add(sender);
-          sender.once("destroyed", () => drop(sender));
-          // A window that loads again watches anew.
-          sender.on("did-start-navigation", details => { if (details.isMainFrame && !details.isSameDocument) drop(sender); });
-        }
+        trackSender(sender);
         watches.set(sender, mine = new Map());
       }
       return mine;
@@ -262,10 +264,7 @@ function createSharedDiscussions({ invoke, load, parts, warn }) {
       if (!allowed(event)) return { deliveryStates: false };
       const { sender } = event;
       capabilitySenders.add(sender);
-      if (!known.has(sender)) {
-        known.add(sender);
-        sender.once?.("destroyed", () => drop(sender));
-      }
+      trackSender(sender);
       return readCapabilities();
     });
     ipcMain.on(WATCH, async (event, id, subject) => {

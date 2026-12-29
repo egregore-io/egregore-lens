@@ -1473,7 +1473,8 @@ def test_role_instructions_named_skills_project_isolation_and_capability_report(
     assert lc_a["instructions"]["roleId"] == "reviewer"
     assert lc_a["instructions"]["projectId"] == "proj-a"
     assert "Reviewer" in lc_a["instructions"]["text"]
-    assert "Reads a change" in lc_a["instructions"]["text"]
+    assert "Checks the code and the builder's change document" in lc_a["instructions"]["text"]
+    assert "Architecture change true?" in lc_a["instructions"]["text"]
     assert "Own backend migrations." not in lc_a["instructions"]["text"]
     skill_names_a = [s["name"] for s in lc_a["skills"]]
     assert "review-gate" in skill_names_a
@@ -1489,7 +1490,7 @@ def test_role_instructions_named_skills_project_isolation_and_capability_report(
     assert lc_b["instructions"]["roleId"] == "builder-backend"
     assert lc_b["instructions"]["projectId"] == "proj-b"
     assert "Own backend migrations." in lc_b["instructions"]["text"]
-    assert "Reads a change" not in lc_b["instructions"]["text"]
+    assert "Checks the code and the builder's change document" not in lc_b["instructions"]["text"]
     skill_names_b = [s["name"] for s in lc_b["skills"]]
     assert "backend-build" in skill_names_b
     assert "review-gate" not in skill_names_b

@@ -93,7 +93,7 @@ const BUILTIN_CATALOGUE: readonly { id: string; label: string; icon: JobRoleIcon
   { id: "designer", label: "Designer", icon: "palette", color: "pink", summary: "Draws first, builds after a yes." },
   { id: "builder-backend", label: "Builder backend", icon: "server", color: "blue", summary: "Builds backend changes on a branch of their own." },
   { id: "builder-ui", label: "Builder UI", icon: "layout", color: "indigo", summary: "Builds interface changes on a branch of their own." },
-  { id: "reviewer", label: "Reviewer", icon: "shield-check", color: "purple", summary: "Reads a change, explains it and passes or stops it." },
+  { id: "reviewer", label: "Reviewer", icon: "shield-check", color: "purple", summary: "Checks the code and the builder's change document, edits where needed, and passes or stops it." },
   { id: "evaluator", label: "Evaluator", icon: "gauge", color: "green", summary: "Tests behaviour and checks quality before release." },
   { id: "integrator", label: "Integrator", icon: "git-merge", color: "orange", summary: "Brings passed changes into main and nothing else." },
   { id: "researcher", label: "Researcher", icon: "search", color: "red", summary: "Finds out, with sources, and says what is not known." },

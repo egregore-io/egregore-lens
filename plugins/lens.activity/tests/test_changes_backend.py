@@ -18,6 +18,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 MAKER = PluginToolCaller(agent_id="a_s_maker", name="Maker")
 REVIEWER = PluginToolCaller(agent_id="a_s_reviewer", name="Reviewer")
+_ALL_PASS_CHECKLIST: list[dict[str, str]] = [
+    {"id": "right_way", "answer": "yes"},
+    {"id": "as_planned", "answer": "yes"},
+    {"id": "does_it_hold", "answer": "yes"},
+    {"id": "proof", "answer": "yes"},
+    {"id": "side_effects", "answer": "yes"},
+    {"id": "architecture_claim", "answer": "yes"},
+]
 NOBODY = PluginToolCaller(agent_id="local-cli", name="local-cli")
 
 
@@ -734,7 +742,7 @@ def test_store_explanation_proof_verdicts_gate_progression_and_custom_gates(worl
     assert stopped["gate"]["turn"] == "Maker"
 
     # Passing moves the change past Review and Tests: no run failed.
-    world.tool("activity__change_verdict", REVIEWER, projectId=project_id, changeKey=change_key, verdict="pass")
+    world.tool("activity__change_verdict", REVIEWER, projectId=project_id, changeKey=change_key, verdict="pass", checklist=_ALL_PASS_CHECKLIST)
     at_merge = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=repo["wip_branch"])
     assert at_merge["gate"]["gateId"] == "install"
     assert at_merge["gate"]["passedGateIds"] == ["review", "tests"]
@@ -1266,7 +1274,7 @@ def test_operator_stop_verdict_requires_verified_open_user_comment_on_this_chang
     assert saved["verdict"]["verdict"] == "stop"
     assert saved["verdict"]["commentId"] == valid_id
     # Among the earlier reviews it still leads to the comment, its only reason.
-    passed = world.run("activity.change_verdict", projectId=project_id, changeKey=wip_key, verdict="pass")
+    passed = world.run("activity.change_verdict", projectId=project_id, changeKey=wip_key, verdict="pass", checklist=_ALL_PASS_CHECKLIST)
     (stop,) = passed["verdict"]["earlier"]
     assert (stop["verdict"], stop["reason"], stop["commentId"], stop["commentCount"]) == ("stop", None, valid_id, 1)
 
@@ -1997,7 +2005,7 @@ def test_builder_writes_change_document_and_reviewer_edits_without_builder_self_
 
     # Reviewer cannot pass while any of the six fields is missing; error names every missing field.
     with pytest.raises(PluginToolError) as missing_all:
-        world.tool("activity__change_verdict", REVIEWER, projectId=project_id, changeKey=change_key, verdict="pass")
+        world.tool("activity__change_verdict", REVIEWER, projectId=project_id, changeKey=change_key, verdict="pass", checklist=_ALL_PASS_CHECKLIST)
     for field_name in ("title", "summary", "before", "now", "importance", "tags"):
         assert field_name in str(missing_all.value)
 
@@ -2023,7 +2031,7 @@ def test_builder_writes_change_document_and_reviewer_edits_without_builder_self_
 
     # Filling only title, summary, importance still refuses pass and names before, now, tags.
     with pytest.raises(PluginToolError) as missing_some:
-        world.tool("activity__change_verdict", REVIEWER, projectId=project_id, changeKey=change_key, verdict="pass")
+        world.tool("activity__change_verdict", REVIEWER, projectId=project_id, changeKey=change_key, verdict="pass", checklist=_ALL_PASS_CHECKLIST)
     err_msg = str(missing_some.value)
     assert "before" in err_msg and "now" in err_msg and "tags" in err_msg
     assert "title" not in err_msg and "summary" not in err_msg and "importance" not in err_msg
@@ -2048,7 +2056,7 @@ def test_builder_writes_change_document_and_reviewer_edits_without_builder_self_
 
     # Builder STILL cannot pass their own change.
     with pytest.raises(PluginToolError, match="builder cannot pass"):
-        world.tool("activity__change_verdict", MAKER, projectId=project_id, changeKey=change_key, verdict="pass")
+        world.tool("activity__change_verdict", MAKER, projectId=project_id, changeKey=change_key, verdict="pass", checklist=_ALL_PASS_CHECKLIST)
 
     # Independent reviewer checks against the code, edits summary, and passes cleanly;
     # initialPlan remains the builder's original plan and revisions show both authors.
@@ -2064,7 +2072,7 @@ def test_builder_writes_change_document_and_reviewer_edits_without_builder_self_
     assert edited["initialPlan"]["title"] == "Plan: add draft toggle"
     assert [r["role"] for r in edited["revisions"]] == ["builder", "builder", "reviewer"]
 
-    world.tool("activity__change_verdict", REVIEWER, projectId=project_id, changeKey=change_key, verdict="pass")
+    world.tool("activity__change_verdict", REVIEWER, projectId=project_id, changeKey=change_key, verdict="pass", checklist=_ALL_PASS_CHECKLIST)
     detail = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=repo["wip_branch"])
     assert detail["title"] == "Add draft toggle"
     assert detail["summary"] == "Adds a draft configuration toggle."
@@ -2280,7 +2288,7 @@ def test_full_review_lifecycle_with_needs_you_and_single_store_answer(
         importance="normal",
         tags=["Config", "Draft"],
     )
-    world.tool("activity__change_verdict", REVIEWER, projectId=project_id, changeKey=change_key, verdict="pass")
+    world.tool("activity__change_verdict", REVIEWER, projectId=project_id, changeKey=change_key, verdict="pass", checklist=_ALL_PASS_CHECKLIST)
 
     passed = world.run(
         "activity.change_detail", projectId=project_id, repoId=repo_id, branch=repo["wip_branch"]
@@ -2368,10 +2376,10 @@ def test_builder_check_uses_own_commits_so_joined_branch_maker_may_pass(
         tags=["Join"],
     )
     with pytest.raises(PluginToolError, match="cannot pass their own change"):
-        world.tool("activity__change_verdict", REVIEWER, projectId=project_id, changeKey=change_key, verdict="pass")
+        world.tool("activity__change_verdict", REVIEWER, projectId=project_id, changeKey=change_key, verdict="pass", checklist=_ALL_PASS_CHECKLIST)
 
     verdict = world.tool(
-        "activity__change_verdict", MAKER, projectId=project_id, changeKey=change_key, verdict="pass"
+        "activity__change_verdict", MAKER, projectId=project_id, changeKey=change_key, verdict="pass", checklist=_ALL_PASS_CHECKLIST
     )["verdict"]
     assert verdict["verdict"] == "pass"
     assert verdict["actorName"] == MAKER.name
@@ -2669,7 +2677,7 @@ def test_pass_closes_core_and_child_tickets_ignores_related_and_reopens_cleanly_
         "activity.change_verdict",
         projectId=project_id,
         changeKey=change_key,
-        verdict="pass",
+        verdict="pass", checklist=_ALL_PASS_CHECKLIST,
     )["verdict"]
     assert passed["verdict"] == "pass"
     assert [entry["ref"] for entry in passed["ticketEffects"]["closed"]] == [core.ref, child_todo.ref, child_active.ref]
@@ -2777,7 +2785,7 @@ def test_pass_waits_for_last_unpassed_change_and_agent_pass_respects_board_refus
     ]
 
     ck_one = f"{repo_id}:branch:{branch_one}"
-    pass_one = world.run("activity.change_verdict", projectId=project_id, changeKey=ck_one, verdict="pass")["verdict"]
+    pass_one = world.run("activity.change_verdict", projectId=project_id, changeKey=ck_one, verdict="pass", checklist=_ALL_PASS_CHECKLIST)["verdict"]
     assert pass_one["ticketEffects"]["closed"] == []
     assert pass_one["ticketEffects"]["keptOpen"][0]["message"] == f"{core.ref} stays open (1 of 2 changes passed)"
     assert pass_one["ticketEffects"]["note"] == f"{core.ref} stays open (1 of 2 changes passed)"
@@ -2819,7 +2827,7 @@ def test_pass_waits_for_last_unpassed_change_and_agent_pass_respects_board_refus
         REVIEWER,
         projectId=project_id,
         changeKey=ck_two,
-        verdict="pass",
+        verdict="pass", checklist=_ALL_PASS_CHECKLIST,
     )["verdict"]
     assert [entry["ref"] for entry in agent_pass["ticketEffects"]["closed"]] == [core.ref, child_plain.ref]
     assert agent_pass["ticketEffects"]["keptOpen"][0]["ref"] == child_own_branch.ref
@@ -2841,7 +2849,7 @@ def test_pass_waits_for_last_unpassed_change_and_agent_pass_respects_board_refus
             "activity.change_verdict",
             projectId=project_id,
             changeKey=ck_child,
-            verdict="pass",
+            verdict="pass", checklist=_ALL_PASS_CHECKLIST,
         )["verdict"]
     assert refused_pass["verdict"] == "pass"
     assert refused_pass["ticketEffects"]["closed"] == []
@@ -2922,7 +2930,7 @@ def test_stop_moves_only_core_ticket_to_in_progress_and_unclear_core_closes_noth
         "activity.change_verdict",
         projectId=project_id,
         changeKey=f"{repo_id}:branch:{br_ambig}",
-        verdict="pass",
+        verdict="pass", checklist=_ALL_PASS_CHECKLIST,
     )["verdict"]
     assert ambig_pass["ticketEffects"]["closed"] == []
     assert _read_ticket_status_and_latest_author(other.id)[0] == "in_review"
@@ -3010,7 +3018,7 @@ def test_in_progress_sibling_blocks_closing_while_older_and_stale_branches_do_no
     assert br_stale in detail["passPlan"]["note"]
     assert "1 of 2 changes passed" in detail["passPlan"]["note"]
 
-    verdict = world.run("activity.change_verdict", projectId=project_id, changeKey=ck_ready, verdict="pass")["verdict"]
+    verdict = world.run("activity.change_verdict", projectId=project_id, changeKey=ck_ready, verdict="pass", checklist=_ALL_PASS_CHECKLIST)["verdict"]
     assert _read_ticket_status_and_latest_author(ticket.id)[0] == "in_progress"
     assert "1 of 2 changes passed" in verdict["ticketEffects"]["note"]
     assert br_stale in verdict["ticketEffects"]["note"]
@@ -3027,7 +3035,7 @@ def test_in_progress_sibling_blocks_closing_while_older_and_stale_branches_do_no
     assert br_old not in detail_after["passPlan"]["note"]
 
     world.run("activity.change_verdict", projectId=project_id, changeKey=ck_ready, verdict="withdraw")
-    world.run("activity.change_verdict", projectId=project_id, changeKey=ck_ready, verdict="pass")
+    world.run("activity.change_verdict", projectId=project_id, changeKey=ck_ready, verdict="pass", checklist=_ALL_PASS_CHECKLIST)
     assert _read_ticket_status_and_latest_author(ticket.id)[0] == "done"
 
 
@@ -3063,7 +3071,7 @@ def test_branch_name_overrides_reused_worktree_folder_ticket(
     assert detail["passPlan"]["coreTicket"]["ref"] == new_ticket.ref
     assert detail["passPlan"]["buttonLabel"] == f"Pass and close {new_ticket.ref}"
 
-    world.run("activity.change_verdict", projectId=project_id, changeKey=f"{repo_id}:branch:{br_new}", verdict="pass")
+    world.run("activity.change_verdict", projectId=project_id, changeKey=f"{repo_id}:branch:{br_new}", verdict="pass", checklist=_ALL_PASS_CHECKLIST)
     assert _read_ticket_status_and_latest_author(new_ticket.id)[0] == "done"
     assert _read_ticket_status_and_latest_author(old_ticket.id)[0] == "in_review"
 
@@ -3093,8 +3101,8 @@ def test_second_pass_and_pass_then_stop_preserve_and_restore_closed_tickets(
     ck = f"{repo_id}:branch:{br}"
 
     # 1. First pass closes core and child; second pass by same reviewer keeps both in closed list.
-    world.run("activity.change_verdict", projectId=project_id, changeKey=ck, verdict="pass")
-    second = world.run("activity.change_verdict", projectId=project_id, changeKey=ck, verdict="pass")["verdict"]
+    world.run("activity.change_verdict", projectId=project_id, changeKey=ck, verdict="pass", checklist=_ALL_PASS_CHECKLIST)
+    second = world.run("activity.change_verdict", projectId=project_id, changeKey=ck, verdict="pass", checklist=_ALL_PASS_CHECKLIST)["verdict"]
     assert [e["ref"] for e in second["ticketEffects"]["closed"]] == [core.ref, child.ref]
 
     # Withdrawing after the second pass still reopens both.
@@ -3115,7 +3123,7 @@ def test_second_pass_and_pass_then_stop_preserve_and_restore_closed_tickets(
         importance="normal",
         tags=["Review"],
     )
-    world.tool("activity__change_verdict", REVIEWER, projectId=project_id, changeKey=ck, verdict="pass")
+    world.tool("activity__change_verdict", REVIEWER, projectId=project_id, changeKey=ck, verdict="pass", checklist=_ALL_PASS_CHECKLIST)
     assert _read_ticket_status_and_latest_author(core.id)[0] == "done"
     assert _read_ticket_status_and_latest_author(child.id)[0] == "done"
 
@@ -3169,8 +3177,8 @@ def test_two_reviewers_pass_transfer_on_withdraw_and_stop_blocks_pass_closing(
     )
 
     # 1. Reviewer 1 passes (closes core + child), then operator also passes.
-    world.tool("activity__change_verdict", REVIEWER, projectId=project_id, changeKey=ck, verdict="pass")
-    world.run("activity.change_verdict", projectId=project_id, changeKey=ck, verdict="pass")
+    world.tool("activity__change_verdict", REVIEWER, projectId=project_id, changeKey=ck, verdict="pass", checklist=_ALL_PASS_CHECKLIST)
+    world.run("activity.change_verdict", projectId=project_id, changeKey=ck, verdict="pass", checklist=_ALL_PASS_CHECKLIST)
     assert _read_ticket_status_and_latest_author(core.id)[0] == "done"
     assert _read_ticket_status_and_latest_author(child.id)[0] == "done"
 
@@ -3207,7 +3215,7 @@ def test_two_reviewers_pass_transfer_on_withdraw_and_stop_blocks_pass_closing(
     assert blocked_detail["passPlan"]["buttonLabel"] == "Pass it"
     assert blocked_detail["passPlan"]["note"] == "This change is still stopped, so no ticket closes."
 
-    blocked_pass = world.run("activity.change_verdict", projectId=project_id, changeKey=ck, verdict="pass")["verdict"]
+    blocked_pass = world.run("activity.change_verdict", projectId=project_id, changeKey=ck, verdict="pass", checklist=_ALL_PASS_CHECKLIST)["verdict"]
     assert blocked_pass["ticketEffects"]["closed"] == []
     assert _read_ticket_status_and_latest_author(core.id)[0] == "in_review"
     assert _read_ticket_status_and_latest_author(child.id)[0] == "todo"
@@ -3245,7 +3253,7 @@ def test_planning_failure_never_breaks_detail_page_or_verdict(
         detail = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=br)
         assert detail["passPlan"] is None
 
-        passed = world.run("activity.change_verdict", projectId=project_id, changeKey=ck, verdict="pass")["verdict"]
+        passed = world.run("activity.change_verdict", projectId=project_id, changeKey=ck, verdict="pass", checklist=_ALL_PASS_CHECKLIST)["verdict"]
         assert passed["verdict"] == "pass"
         assert passed["ticketEffects"]["closed"] == []
         assert passed["ticketEffects"]["note"] == "No ticket was closed. The board could not be read."
@@ -3325,17 +3333,17 @@ def test_named_reviewer_gate_restricts_other_agents_but_always_allows_person(
             other_agent,
             projectId=project_id,
             changeKey=change_key,
-            verdict="pass",
+            verdict="pass", checklist=_ALL_PASS_CHECKLIST,
         )
 
     # The person (operator) always may pass even while an agent reviewer is named.
-    op_pass = world.run("activity.change_verdict", projectId=project_id, changeKey=change_key, verdict="pass")["verdict"]
+    op_pass = world.run("activity.change_verdict", projectId=project_id, changeKey=change_key, verdict="pass", checklist=_ALL_PASS_CHECKLIST)["verdict"]
     assert op_pass["verdict"] == "pass"
     world.run("activity.change_verdict", projectId=project_id, changeKey=change_key, verdict="withdraw")
 
     # Named reviewer succeeds on pass.
     rev_pass = world.tool(
-        "activity__change_verdict", REVIEWER, projectId=project_id, changeKey=change_key, verdict="pass"
+        "activity__change_verdict", REVIEWER, projectId=project_id, changeKey=change_key, verdict="pass", checklist=_ALL_PASS_CHECKLIST
     )["verdict"]
     assert rev_pass["verdict"] == "pass"
 
@@ -3359,7 +3367,7 @@ def test_named_reviewer_gate_restricts_other_agents_but_always_allows_person(
         tags=["Open"],
     )
     open_pass = world.tool(
-        "activity__change_verdict", other_agent, projectId=project_id, changeKey=change_key, verdict="pass"
+        "activity__change_verdict", other_agent, projectId=project_id, changeKey=change_key, verdict="pass", checklist=_ALL_PASS_CHECKLIST
     )["verdict"]
     assert open_pass["verdict"] == "pass"
 
@@ -3584,7 +3592,7 @@ def test_ticket_without_project_gets_review_message_link_and_shows_reviewer_on_c
         "activity.change_verdict",
         projectId=project_id,
         changeKey=f"{repo_id}:branch:{branch_name}",
-        verdict="pass",
+        verdict="pass", checklist=_ALL_PASS_CHECKLIST,
     )
     assert _read_ticket_status_and_latest_author(ticket.id)[0] == "done"
 
@@ -3674,7 +3682,7 @@ def test_named_reviewer_matches_only_by_id_when_id_known_and_refuses_ambiguous_n
                     caller,
                     projectId=project_id,
                     changeKey=change_key,
-                    verdict="pass",
+                    verdict="pass", checklist=_ALL_PASS_CHECKLIST,
                 )
 
     # 3. Plain name only when EXACTLY ONE live agent has that name: that agent succeeds, other id refused.
@@ -3689,14 +3697,14 @@ def test_named_reviewer_matches_only_by_id_when_id_known_and_refuses_ambiguous_n
                 rev_impostor,
                 projectId=project_id,
                 changeKey=change_key,
-                verdict="pass",
+                verdict="pass", checklist=_ALL_PASS_CHECKLIST,
             )
         passed = world.tool(
             "activity__change_verdict",
             rev_one,
             projectId=project_id,
             changeKey=change_key,
-            verdict="pass",
+            verdict="pass", checklist=_ALL_PASS_CHECKLIST,
         )["verdict"]
         assert passed["verdict"] == "pass"
 
@@ -3738,7 +3746,7 @@ def test_reassigned_reviewer_invalidates_former_pass_and_stop_while_keeping_them
         importance="normal",
         tags=["draft"],
     )
-    world.tool("activity__change_verdict", rev_a, projectId=project_id, changeKey=change_key, verdict="pass")
+    world.tool("activity__change_verdict", rev_a, projectId=project_id, changeKey=change_key, verdict="pass", checklist=_ALL_PASS_CHECKLIST)
     passed_detail = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=repo["wip_branch"])
     assert "review" in passed_detail["gate"]["passedGateIds"]
 
@@ -3794,7 +3802,7 @@ def test_reassigned_reviewer_invalidates_former_pass_and_stop_while_keeping_them
     assert former_stop.get("fromBefore") is True
 
     # The operator's pass ALWAYS counts even while Reviewer B is named.
-    world.run("activity.change_verdict", projectId=project_id, changeKey=change_key, verdict="pass")
+    world.run("activity.change_verdict", projectId=project_id, changeKey=change_key, verdict="pass", checklist=_ALL_PASS_CHECKLIST)
     op_passed = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=repo["wip_branch"])
     assert "review" in op_passed["gate"]["passedGateIds"]
 
@@ -3856,7 +3864,7 @@ def test_ticket_closing_uses_same_review_pass_rule_on_reassigned_reviewer(
         importance="normal",
         tags=["part"],
     )
-    world.tool("activity__change_verdict", rev_a, projectId=project_id, changeKey=ck_one, verdict="pass")
+    world.tool("activity__change_verdict", rev_a, projectId=project_id, changeKey=ck_one, verdict="pass", checklist=_ALL_PASS_CHECKLIST)
 
     # Now reassign branch 1 to Reviewer B -> Reviewer A's pass no longer counts!
     world.run("activity.change_assign", projectId=project_id, changeKey=ck_one, role="reviewer", agentId=rev_b.agent_id)
@@ -3867,12 +3875,12 @@ def test_ticket_closing_uses_same_review_pass_rule_on_reassigned_reviewer(
     assert any(item["ref"] == ticket.ref for item in detail_two["passPlan"]["keptOpen"])
 
     # Passing branch 2 must NOT close the ticket while branch 1 awaits Reviewer B; it moves to in_progress.
-    world.run("activity.change_verdict", projectId=project_id, changeKey=ck_two, verdict="pass")
+    world.run("activity.change_verdict", projectId=project_id, changeKey=ck_two, verdict="pass", checklist=_ALL_PASS_CHECKLIST)
     assert _read_ticket_status_and_latest_author(ticket.id)[0] == "in_progress"
 
     _merge_for_review(repo_root, br_one)
     # Once Reviewer B passes branch 1, the ticket closes cleanly.
-    world.tool("activity__change_verdict", rev_b, projectId=project_id, changeKey=ck_one, verdict="pass")
+    world.tool("activity__change_verdict", rev_b, projectId=project_id, changeKey=ck_one, verdict="pass", checklist=_ALL_PASS_CHECKLIST)
     assert _read_ticket_status_and_latest_author(ticket.id)[0] == "done"
 
 
@@ -3940,12 +3948,12 @@ def test_other_unpassed_or_stopped_merge_keeps_ticket_open_in_preview_and_closin
     assert detail_stopped["passPlan"]["keptOpen"][0]["otherCount"] == 1
 
     # Passing the open branch must keep the ticket open (stayed in_progress from the stop) while the stopped merge holds it.
-    world.run("activity.change_verdict", projectId=project_id, changeKey=open_ck, verdict="pass")
+    world.run("activity.change_verdict", projectId=project_id, changeKey=open_ck, verdict="pass", checklist=_ALL_PASS_CHECKLIST)
     assert _read_ticket_status_and_latest_author(ticket.id)[0] == "in_progress"
     world.run("activity.change_verdict", projectId=project_id, changeKey=open_ck, verdict="withdraw")
 
     # Passing the active merge while REVIEWER's stop still stands does not clear it; withdrawing the stop does.
-    world.run("activity.change_verdict", projectId=project_id, changeKey=merge_ck, verdict="pass")
+    world.run("activity.change_verdict", projectId=project_id, changeKey=merge_ck, verdict="pass", checklist=_ALL_PASS_CHECKLIST)
     world.tool("activity__change_verdict", REVIEWER, projectId=project_id, changeKey=merge_ck, verdict="withdraw")
 
     _merge_for_review(repo_root, br_open)
@@ -3953,7 +3961,7 @@ def test_other_unpassed_or_stopped_merge_keeps_ticket_open_in_preview_and_closin
     assert detail_clear["passPlan"]["buttonLabel"] == f"Pass and close {ticket.ref}"
     assert detail_clear["passPlan"]["keptOpen"] == []
 
-    world.run("activity.change_verdict", projectId=project_id, changeKey=open_ck, verdict="pass")
+    world.run("activity.change_verdict", projectId=project_id, changeKey=open_ck, verdict="pass", checklist=_ALL_PASS_CHECKLIST)
     assert _read_ticket_status_and_latest_author(ticket.id)[0] == "done"
 
 
@@ -4123,7 +4131,7 @@ def test_stopped_merge_beyond_100_merges_still_blocks_ticket_closing(
                 reason="Oldest merge still stopped.",
             )
         else:
-            world.run("activity.change_verdict", projectId=project_id, changeKey=m_ck, verdict="pass")
+            world.run("activity.change_verdict", projectId=project_id, changeKey=m_ck, verdict="pass", checklist=_ALL_PASS_CHECKLIST)
 
     # Open branch for the same ticket.
     br_open = f"feat/{slug}-final-branch-builder"
@@ -4138,7 +4146,7 @@ def test_stopped_merge_beyond_100_merges_still_blocks_ticket_closing(
     assert detail["passPlan"]["keptOpen"][0]["ref"] == ticket.ref
     assert detail["passPlan"]["keptOpen"][0]["otherCount"] == 1
 
-    world.run("activity.change_verdict", projectId=project_id, changeKey=open_ck, verdict="pass")
+    world.run("activity.change_verdict", projectId=project_id, changeKey=open_ck, verdict="pass", checklist=_ALL_PASS_CHECKLIST)
     # Stopping merge #0 moved the ticket to in_progress, and passing open_ck must NOT close it.
     assert _read_ticket_status_and_latest_author(ticket.id)[0] == "in_progress"
     world.run("activity.change_verdict", projectId=project_id, changeKey=open_ck, verdict="withdraw")
@@ -4146,12 +4154,12 @@ def test_stopped_merge_beyond_100_merges_still_blocks_ticket_closing(
     # Clearing the stop and passing the 102nd merge unblocks closing.
     oldest_ck = f"{repo_id}:merge:{oldest_merge_oid}"
     world.tool("activity__change_verdict", REVIEWER, projectId=project_id, changeKey=oldest_ck, verdict="withdraw")
-    world.run("activity.change_verdict", projectId=project_id, changeKey=oldest_ck, verdict="pass")
+    world.run("activity.change_verdict", projectId=project_id, changeKey=oldest_ck, verdict="pass", checklist=_ALL_PASS_CHECKLIST)
 
     _merge_for_review(repo_root, br_open)
     detail_clear = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=br_open)
     assert detail_clear["passPlan"]["buttonLabel"] == f"Pass and close {ticket.ref}"
-    world.run("activity.change_verdict", projectId=project_id, changeKey=open_ck, verdict="pass")
+    world.run("activity.change_verdict", projectId=project_id, changeKey=open_ck, verdict="pass", checklist=_ALL_PASS_CHECKLIST)
     assert _read_ticket_status_and_latest_author(ticket.id)[0] == "done"
 
 
@@ -4535,7 +4543,7 @@ def test_change_verdicts_sync_to_ticket_review_round_and_ticket_show(
         reviewer_caller,
         projectId=project_id,
         changeKey=change_key,
-        verdict="pass",
+        verdict="pass", checklist=_ALL_PASS_CHECKLIST,
     )
     after_pass = board_store.get_item(ticket.id)
     assert after_pass["activeReview"]["verdict"] == "PASS"
@@ -4773,7 +4781,7 @@ def test_change_assign_builder_and_reviewer_precedence_auth_sync_notices_and_cli
             builder_b_caller,
             projectId=project_id,
             changeKey=change_key,
-            verdict="pass",
+            verdict="pass", checklist=_ALL_PASS_CHECKLIST,
         )
 
     # 4. Ticket owner (now BuilderB) MAY assign reviewer -> core ticket review round takes it over
@@ -5148,7 +5156,7 @@ def test_distinct_builder_and_reviewer_ids_sharing_display_label_can_assign_expl
         reviewer_caller,
         projectId=project_id,
         changeKey=change_key,
-        verdict="pass",
+        verdict="pass", checklist=_ALL_PASS_CHECKLIST,
     )["verdict"]
     assert passed["verdict"] == "pass"
 
@@ -5544,13 +5552,30 @@ def test_every_agent_tool_answers_within_what_it_declares(world: ChangesWorld, t
     world.run("activity.change_link_ticket", **change, ticketRef=ticket.ref)
     call("change_assign", MAKER, **change, role="reviewer", agentId=REVIEWER.agent_id)
     call("change_proof_add", MAKER, **change, proof={"kind": "test_flip", "label": "Draft", "before": "failed", "now": "passed"})
-    call(
+    explained = call(
         "change_explain", REVIEWER, **change, **place, title="Draft flag", summary="A flag.", explanation="Adds a flag.",
         before="No flag.", now="A flag.", implications={"risk": "None."}, steps=[{"title": "Flag", "text": "New.", "files": ["draft.py"]}],
+        changesArchitecture=True, architectureNote="Adds draft flag contract.",
         tag="normal", tagReason="Small.", tags=["Draft"],
     )
+    call(
+        "change_architecture_approval",
+        MAKER,
+        **change,
+        decision="approved",
+        note="Fits.",
+        expectedPlanRevision=explained["note"]["planRevision"],
+    )
     call("change_verdict", REVIEWER, **change, verdict="stop", reason="Name it.")
-    call("change_verdict", REVIEWER, **change, verdict="pass", reason="Named.")
+    call(
+        "change_verdict",
+        REVIEWER,
+        **change,
+        verdict="pass",
+        reason="Named.",
+        expectedPlanRevision=explained["note"]["planRevision"],
+        checklist=_ALL_PASS_CHECKLIST,
+    )
     world.link_commit_attribution(
         ticket.id, to_type="merge_commit", to_ref=repo["outer_merge"], agent_id=MAKER.agent_id, agent_name=MAKER.name
     )
@@ -5588,7 +5613,7 @@ def test_merge_ends_from_git_target_line_and_counts_under_released(
     git(repo_root, "commit", "-q", "-m", "Default line work", at=1_700_000_100)
     git(repo_root, "checkout", "-q", "main")
     world.run("activity.change_ready_for_review", projectId=project_id, changeKey=f"{repo_id}:branch:{branch_default}", ready=True)
-    world.run("activity.change_verdict", projectId=project_id, changeKey=f"{repo_id}:branch:{branch_default}", verdict="pass")
+    world.run("activity.change_verdict", projectId=project_id, changeKey=f"{repo_id}:branch:{branch_default}", verdict="pass", checklist=_ALL_PASS_CHECKLIST)
 
     before_merge = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=branch_default)
     assert before_merge["merged"] is False
@@ -5654,7 +5679,7 @@ def _seed_reviewer_pass(
                     change_key=change_key,
                     actor_id=actor.agent_id,
                     actor_name=actor.name,
-                    verdict="pass",
+                    verdict="pass", checklist=_ALL_PASS_CHECKLIST,
                     reason="Approved",
                     commit_oid=commit_oid.strip().lower(),
                     updated_ms=1_700_000_000_000,
@@ -5664,7 +5689,7 @@ def _seed_reviewer_pass(
             col.update(
                 rec_id,
                 expected_revision=existing.revision,
-                verdict="pass",
+                verdict="pass", checklist=_ALL_PASS_CHECKLIST,
                 reason="Approved",
                 commit_oid=commit_oid.strip().lower(),
             )
@@ -5733,7 +5758,7 @@ def test_merge_autocloses_core_and_children_once_respecting_stops_cutoff_and_oth
         REVIEWER,
         projectId=project_id,
         changeKey=f"{repo_id}:branch:{br_core}",
-        verdict="pass",
+        verdict="pass", checklist=_ALL_PASS_CHECKLIST,
         reason="Approved",
     )["verdict"]
     assert passed["verdict"] == "pass"
@@ -5903,7 +5928,7 @@ def test_manual_stage_moves_for_operator_with_undo_and_agent_refusal(
         state="failed",
         commit=tip_oid,
     )
-    world.run("activity.change_verdict", projectId=project_id, changeKey=change_key, verdict="pass")
+    world.run("activity.change_verdict", projectId=project_id, changeKey=change_key, verdict="pass", checklist=_ALL_PASS_CHECKLIST)
     # Reopen ticket so we can verify manual "Mark as merged" closes it too.
     from lens.domains.projects import action_items
     from lens.schemas import ActionItemUpdateArgs
@@ -6298,7 +6323,7 @@ def test_manual_merge_validates_inputs_rejects_repo_mismatch_recovers_on_save_fa
     change_key_b = f"{repo_b_id}:branch:{branch}"
     world.run("activity.change_ready_for_review", projectId=project_id, changeKey=change_key_a, ready=True)
     world.run("activity.change_ready_for_review", projectId=project_id, changeKey=change_key_b, ready=True)
-    world.run("activity.change_verdict", projectId=project_id, changeKey=change_key_b, verdict="pass")
+    world.run("activity.change_verdict", projectId=project_id, changeKey=change_key_b, verdict="pass", checklist=_ALL_PASS_CHECKLIST)
 
     # 1. Mismatched repoId vs changeKey is rejected before checking stage or touching any ticket.
     with pytest.raises(ValueError, match="repoId does not match changeKey"):
@@ -6324,7 +6349,7 @@ def test_manual_merge_validates_inputs_rejects_repo_mismatch_recovers_on_save_fa
         state="failed",
         commit=tip_a,
     )
-    world.run("activity.change_verdict", projectId=project_id, changeKey=change_key_a, verdict="pass")
+    world.run("activity.change_verdict", projectId=project_id, changeKey=change_key_a, verdict="pass", checklist=_ALL_PASS_CHECKLIST)
     from lens.domains.projects import action_items
     from lens.schemas import ActionItemUpdateArgs
 
@@ -6504,7 +6529,7 @@ def test_manual_merge_concurrency_planning_error_and_reopen_failure_preserve_rec
     git(repo_root, "checkout", "-q", "main")
     change_key = f"{repo_id}:branch:{branch}"
     world.run("activity.change_ready_for_review", projectId=project_id, changeKey=change_key, ready=True)
-    world.run("activity.change_verdict", projectId=project_id, changeKey=change_key, verdict="pass")
+    world.run("activity.change_verdict", projectId=project_id, changeKey=change_key, verdict="pass", checklist=_ALL_PASS_CHECKLIST)
 
     # Reopen core and child so manual Merge will close both.
     asyncio.run(
@@ -7043,7 +7068,7 @@ def test_still_to_do_note_in_progress_merge_guard_and_manual_done(
     assert 'Still to do: add final migration note' in detail_note["passPlan"]["note"]
     assert br_stale in detail_note["passPlan"]["note"]
 
-    pass_held = world.run("activity.change_verdict", projectId=project_id, changeKey=ck_rev, verdict="pass")["verdict"]
+    pass_held = world.run("activity.change_verdict", projectId=project_id, changeKey=ck_rev, verdict="pass", checklist=_ALL_PASS_CHECKLIST)["verdict"]
     assert pass_held["ticketEffects"]["closed"] == []
     assert 'Still to do: add final migration note' in pass_held["ticketEffects"]["note"]
     assert _read_ticket_status_and_latest_author(ticket.id)[0] == "in_progress"
@@ -7147,7 +7172,7 @@ def test_sibling_pass_tip_binding_and_deleted_merged_branch_pass_counting(
     ck_b = f"{repo_id}:branch:{br_b}"
     world.run("activity.change_ready_for_review", projectId=project_id, changeKey=ck_b, ready=True)
 
-    world.run("activity.change_verdict", projectId=project_id, changeKey=ck_a, verdict="pass")
+    world.run("activity.change_verdict", projectId=project_id, changeKey=ck_a, verdict="pass", checklist=_ALL_PASS_CHECKLIST)
     assert _read_ticket_status_and_latest_author(t_tip.id)[0] == "in_progress"
 
     # New commit on A invalidates the earlier pass on A.
@@ -7160,7 +7185,7 @@ def test_sibling_pass_tip_binding_and_deleted_merged_branch_pass_counting(
     detail_b = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=br_b)
     assert detail_b["passPlan"]["buttonLabel"] == "Pass it"
     assert "1 of 2 changes passed" in detail_b["passPlan"]["note"]
-    world.run("activity.change_verdict", projectId=project_id, changeKey=ck_b, verdict="pass")
+    world.run("activity.change_verdict", projectId=project_id, changeKey=ck_b, verdict="pass", checklist=_ALL_PASS_CHECKLIST)
     assert _read_ticket_status_and_latest_author(t_tip.id)[0] == "in_progress"
 
     # Detail on A after A v2 invalidates A's earlier pass in gate/fromBefore (allowing a fresh pass).
@@ -7185,14 +7210,14 @@ def test_sibling_pass_tip_binding_and_deleted_merged_branch_pass_counting(
 
     with monkeypatch.context() as mp:
         mp.setattr(ChangesStore, "set_verdict", _race_commit_after_save)
-        raced = world.run("activity.change_verdict", projectId=project_id, changeKey=ck_a, verdict="pass")["verdict"]
+        raced = world.run("activity.change_verdict", projectId=project_id, changeKey=ck_a, verdict="pass", checklist=_ALL_PASS_CHECKLIST)["verdict"]
     assert raced["ticketEffects"]["closed"] == []
     assert "new commits" in raced["ticketEffects"]["note"].lower()
     assert _read_ticket_status_and_latest_author(t_tip.id)[0] == "in_progress"
 
     _merge_for_review(repo_root, br_a)
     # A fresh pass on A v3 (no race) closes the ticket cleanly.
-    world.run("activity.change_verdict", projectId=project_id, changeKey=ck_a, verdict="pass")
+    world.run("activity.change_verdict", projectId=project_id, changeKey=ck_a, verdict="pass", checklist=_ALL_PASS_CHECKLIST)
     assert _read_ticket_status_and_latest_author(t_tip.id)[0] == "done"
 
     # A stop verdict is preserved even after new commits land on the branch.
@@ -7230,7 +7255,7 @@ def test_sibling_pass_tip_binding_and_deleted_merged_branch_pass_counting(
         world.run("activity.change_ready_for_review", projectId=project_id, changeKey=f"{repo_id}:branch:{br}", ready=True)
 
     git(repo_root, "checkout", "-q", "main")
-    world.run("activity.change_verdict", projectId=project_id, changeKey=f"{repo_id}:branch:{br_x}", verdict="pass")
+    world.run("activity.change_verdict", projectId=project_id, changeKey=f"{repo_id}:branch:{br_x}", verdict="pass", checklist=_ALL_PASS_CHECKLIST)
     assert _read_ticket_status_and_latest_author(t_del.id)[0] == "in_progress"
 
     git(repo_root, "merge", "-q", "--no-ff", "-m", f"Merge branch '{br_x}'", br_x, at=1_700_000_260)
@@ -8326,7 +8351,7 @@ def test_manual_resolution_reopens_on_new_commits_and_stale_verdict_is_rejected(
             "activity.change_verdict",
             projectId=project_id,
             changeKey=ck_a,
-            verdict="pass",
+            verdict="pass", checklist=_ALL_PASS_CHECKLIST,
             expectedHeadOid=alpha_tip_first,
         )
     # Stale manual resolve citing old headOid is also rejected.
@@ -8354,7 +8379,7 @@ def test_manual_resolution_reopens_on_new_commits_and_stale_verdict_is_rejected(
         "activity.change_verdict",
         projectId=project_id,
         changeKey=ck_b,
-        verdict="pass",
+        verdict="pass", checklist=_ALL_PASS_CHECKLIST,
         expectedHeadOid=beta_tip,
     )
     assert accepted["verdict"]["verdict"] == "pass"
@@ -8583,6 +8608,7 @@ def test_changes_list_tool_compacts_heavy_rows_and_pages_within_interop_limits(
                 verdict="stop" if review_idx < 5 else "pass",
                 reason=f"Review {review_idx}: " + long_text[:450],
                 commit_oid=oid,
+                checklist=_ALL_PASS_CHECKLIST if review_idx == 5 else None,
             )
 
     branch_names: list[str] = []
@@ -9755,3 +9781,501 @@ def test_review_gate_fails_closed_preserves_builder_initial_plan_and_checks_temp
     assert linked_tpl["changeKey"] == change_key_a
     assert "architecture" in linked_tpl["architectureQuestion"].lower()
     assert linked_tpl["starter"]["changesArchitecture"] is False
+
+
+def test_pm_architecture_gate_shared_reviewer_checklist_and_detail_wire_fields(
+    world: ChangesWorld, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from lens.cli import parser as build_parser
+    from lens.domains.board import hooks as board_hooks
+    from lens.domains.projects import action_items, role_policies
+    from lens.domains.projects.review_checklist import (
+        default_reviewer_role_guide,
+        load_reviewer_checklist,
+    )
+    from lens.plugin.tools import PluginToolCaller, PluginToolError
+
+    async def _no_live(_app: object) -> None:
+        return None
+
+    monkeypatch.setattr("lens.domains.projects._agent_identity.fetch_live_nexus_agents", _no_live)
+
+    repo = init_sample_repo(tmp_path / "arch-gate-repo")
+    project_id, repo_id = world.create_project_with_repo(repo["root"], name="Arch Gate", label="arch")
+    world.run("activity.change_config_set", projectId=project_id, enabledAt=1_699_000_000_000)
+
+    pm_caller = PluginToolCaller(agent_id="a_pm_gate", name="Project PM")
+    world.live_agents.update(
+        {
+            MAKER.agent_id: (MAKER.name, "seed-maker"),
+            REVIEWER.agent_id: (REVIEWER.name, "seed-rev"),
+            pm_caller.agent_id: (pm_caller.name, "seed-pm"),
+        }
+    )
+    role_policies.set_policy(
+        project_id,
+        {"pm": pm_caller.agent_id, "members": {pm_caller.agent_id: {"roles": ["pm"]}}},
+    )
+
+    ticket = world.create_ticket(project_id, title="Introduce new bridge boundary", status="in_progress")
+    change_key = f"{repo_id}:branch:{repo['wip_branch']}"
+    world.link_commit_attribution(
+        ticket.id,
+        to_type="branch",
+        to_ref=repo["wip_branch"],
+        agent_id=MAKER.agent_id,
+        agent_name=MAKER.name,
+    )
+
+    # 1. Marking changesArchitecture=True without architectureNote is rejected.
+    with pytest.raises(PluginToolError, match="architectureNote"):
+        world.tool(
+            "activity__change_explain",
+            MAKER,
+            projectId=project_id,
+            changeKey=change_key,
+            title="New bridge route",
+            summary="Adds bridge route",
+            before="Direct call",
+            now="Bridge call",
+            changesArchitecture=True,
+            importance="critical",
+            tags=["Architecture"],
+        )
+
+    # 2. Builder writes complete architecture-changing plan with diagram, reused helpers, and rules.
+    world.tool(
+        "activity__change_explain",
+        MAKER,
+        projectId=project_id,
+        changeKey=change_key,
+        title="New bridge route",
+        summary="Routes state updates through the bridge.",
+        before="Plugins called host directly.",
+        now="Plugins talk through the bridge.",
+        diagram="flowchart LR\n  Plugin --> Bridge --> Host",
+        existingUsed=["bridge_client.send_event"],
+        rulesChecked=[{"rule": "Plugin boundary", "link": "AGENTS.md", "status": "followed"}],
+        changesArchitecture=True,
+        architectureNote="Adds a new way between plugin and host via the bridge.",
+        importance="critical",
+        tags=["Architecture"],
+    )
+
+    # Detail wire includes all builder document fields AND the canonical shared reviewer checklist.
+    shared = load_reviewer_checklist()
+    assert any(item["id"] == "architecture_claim" for item in shared["items"])
+    assert "Architecture change true?" in default_reviewer_role_guide()
+
+    detail = world.run(
+        "activity.change_detail",
+        projectId=project_id,
+        repoId=repo_id,
+        branch=repo["wip_branch"],
+    )
+    assert detail["diagram"] == "flowchart LR\n  Plugin --> Bridge --> Host"
+    assert detail["existingUsed"] == ["bridge_client.send_event"]
+    assert detail["rulesChecked"][0]["rule"] == "Plugin boundary"
+    assert detail["changesArchitecture"] is True
+    assert "new way between plugin and host" in detail["architectureNote"]
+    assert detail["architectureApproval"] is None
+    assert detail["writtenByRole"] == "builder"
+    assert detail["initialPlan"]["title"] == "New bridge route"
+    assert len(detail["revisions"]) == 1
+    assert detail["reviewChecklist"] == shared["items"]
+    assert detail["gate"]["gateId"] == "review"
+    assert "PM approval" in detail["gate"]["reason"]
+
+    # Review request gate flags architectureApprovalRequired while pending.
+    gate_prompt = board_hooks.evaluate_review_request_gate(
+        {"projectId": project_id, "itemId": ticket.id, "itemRef": ticket.ref}
+    )
+    assert gate_prompt is not None
+    assert gate_prompt["architectureApprovalRequired"] is True
+
+    # Review message addendum pulls directly from the same shared checklist file (including item 6).
+    rev_addenda = board_hooks._enrich_review_message(
+        {"projectId": project_id, "itemId": ticket.id, "itemRef": ticket.ref}
+    )
+    assert any("6. Architecture change true?" in part for part in rev_addenda)
+
+    # 3. Neither reviewer nor operator may pass while PM plan approval is pending.
+    plan_rev_1 = detail["planRevision"]
+    assert plan_rev_1 == 1
+    with pytest.raises(PluginToolError, match="expectedPlanRevision"):
+        world.tool(
+            "activity__change_verdict",
+            REVIEWER,
+            projectId=project_id,
+            changeKey=change_key,
+            verdict="pass",
+            checklist=_ALL_PASS_CHECKLIST,
+        )
+    with pytest.raises(ValueError, match="expectedPlanRevision"):
+        world.run(
+            "activity.change_verdict",
+            projectId=project_id,
+            changeKey=change_key,
+            verdict="pass",
+            checklist=_ALL_PASS_CHECKLIST,
+        )
+    with pytest.raises(PluginToolError, match="PM plan approval"):
+        world.tool(
+            "activity__change_verdict",
+            REVIEWER,
+            projectId=project_id,
+            changeKey=change_key,
+            verdict="pass",
+            expectedPlanRevision=plan_rev_1,
+            checklist=_ALL_PASS_CHECKLIST,
+        )
+    with pytest.raises(ValueError, match="approve the architecture plan"):
+        world.run(
+            "activity.change_verdict",
+            projectId=project_id,
+            changeKey=change_key,
+            verdict="pass",
+            expectedPlanRevision=plan_rev_1,
+            checklist=_ALL_PASS_CHECKLIST,
+        )
+
+    # 4. Non-PM builder and reviewer cannot approve; PM must pass expectedPlanRevision.
+    with pytest.raises(PluginToolError, match="project PM"):
+        world.tool(
+            "activity__change_architecture_approval",
+            MAKER,
+            projectId=project_id,
+            changeKey=change_key,
+            decision="approved",
+            expectedPlanRevision=plan_rev_1,
+        )
+    with pytest.raises(PluginToolError, match="project PM"):
+        world.tool(
+            "activity__change_architecture_approval",
+            REVIEWER,
+            projectId=project_id,
+            changeKey=change_key,
+            decision="approved",
+            expectedPlanRevision=plan_rev_1,
+        )
+    with pytest.raises(PluginToolError, match="expectedPlanRevision"):
+        world.tool(
+            "activity__change_architecture_approval",
+            pm_caller,
+            projectId=project_id,
+            changeKey=change_key,
+            decision="approved",
+        )
+    with pytest.raises(PluginToolError, match="reason"):
+        world.tool(
+            "activity__change_architecture_approval",
+            pm_caller,
+            projectId=project_id,
+            changeKey=change_key,
+            decision="rejected",
+            expectedPlanRevision=plan_rev_1,
+        )
+
+    rejected = world.tool(
+        "activity__change_architecture_approval",
+        pm_caller,
+        projectId=project_id,
+        changeKey=change_key,
+        decision="rejected",
+        note="Reuse existing transport channel instead.",
+        expectedPlanRevision=plan_rev_1,
+    )["note"]
+    assert rejected["architectureApproval"]["decision"] == "rejected"
+    assert rejected["architectureApproval"]["planRevision"] == plan_rev_1
+    detail_rejected = world.run(
+        "activity.change_detail",
+        projectId=project_id,
+        repoId=repo_id,
+        branch=repo["wip_branch"],
+    )
+    assert detail_rejected["gate"]["stopped"] is True
+    assert "Reuse existing transport channel" in detail_rejected["gate"]["reason"]
+
+    approved_rev_1 = world.tool(
+        "activity__change_architecture_approval",
+        pm_caller,
+        projectId=project_id,
+        changeKey=change_key,
+        decision="approved",
+        note="Fits the bridge boundary.",
+        expectedPlanRevision=plan_rev_1,
+    )["note"]
+    assert approved_rev_1["architectureApproval"]["decision"] == "approved"
+    assert approved_rev_1["architectureApproval"]["byName"] == pm_caller.name
+    assert approved_rev_1["architectureApproval"]["planRevision"] == plan_rev_1
+
+    # 5. Checklist enforcement on pass: missing checklist, partial checklist, negative answer,
+    #    and unreasoned not_checked are all rejected; all 6 answered (with reasoned not_checked) passes.
+    with pytest.raises(PluginToolError, match="answering all 6"):
+        world.tool(
+            "activity__change_verdict",
+            REVIEWER,
+            projectId=project_id,
+            changeKey=change_key,
+            verdict="pass",
+            expectedPlanRevision=plan_rev_1,
+        )
+    with pytest.raises(PluginToolError, match="answering all 6"):
+        world.tool(
+            "activity__change_verdict",
+            REVIEWER,
+            projectId=project_id,
+            changeKey=change_key,
+            verdict="pass",
+            expectedPlanRevision=plan_rev_1,
+            checklist=[{"id": "right_way", "answer": "no", "detail": "Wrong layer"}],
+        )
+    with pytest.raises(PluginToolError, match="'no' checklist answer"):
+        world.tool(
+            "activity__change_verdict",
+            REVIEWER,
+            projectId=project_id,
+            changeKey=change_key,
+            verdict="pass",
+            expectedPlanRevision=plan_rev_1,
+            checklist=[
+                {"id": "right_way", "answer": "no", "detail": "Wrong layer"},
+                {"id": "as_planned", "answer": "yes"},
+                {"id": "does_it_hold", "answer": "yes"},
+                {"id": "proof", "answer": "yes"},
+                {"id": "side_effects", "answer": "yes"},
+                {"id": "architecture_claim", "answer": "yes"},
+            ],
+        )
+    with pytest.raises(PluginToolError, match="unknown reviewer checklist item"):
+        world.tool(
+            "activity__change_verdict",
+            REVIEWER,
+            projectId=project_id,
+            changeKey=change_key,
+            verdict="pass",
+            expectedPlanRevision=plan_rev_1,
+            checklist=[{"id": "bogus", "answer": "yes"}],
+        )
+    with pytest.raises(PluginToolError, match="requires a detail"):
+        world.tool(
+            "activity__change_verdict",
+            REVIEWER,
+            projectId=project_id,
+            changeKey=change_key,
+            verdict="pass",
+            expectedPlanRevision=plan_rev_1,
+            checklist=[
+                {"id": "right_way", "answer": "yes"},
+                {"id": "as_planned", "answer": "yes"},
+                {"id": "does_it_hold", "answer": "not_checked"},
+                {"id": "proof", "answer": "yes"},
+                {"id": "side_effects", "answer": "yes"},
+                {"id": "architecture_claim", "answer": "yes"},
+            ],
+        )
+
+    six_answers_with_not_checked = [
+        {"id": "right_way", "answer": "yes"},
+        {"id": "as_planned", "answer": "yes"},
+        {"id": "does_it_hold", "answer": "not_checked", "detail": "Windows tested in CI"},
+        {"id": "proof", "answer": "yes"},
+        {"id": "side_effects", "answer": "yes"},
+        {"id": "architecture_claim", "answer": "yes"},
+    ]
+    passed_rev_1 = world.tool(
+        "activity__change_verdict",
+        REVIEWER,
+        projectId=project_id,
+        changeKey=change_key,
+        verdict="pass",
+        expectedPlanRevision=plan_rev_1,
+        checklist=six_answers_with_not_checked,
+    )["verdict"]
+    assert passed_rev_1["verdict"] == "pass"
+    assert passed_rev_1["planRevision"] == plan_rev_1
+    assert [c["id"] for c in passed_rev_1["checklist"]] == [
+        "right_way",
+        "as_planned",
+        "does_it_hold",
+        "proof",
+        "side_effects",
+        "architecture_claim",
+    ]
+    detail_passed_1 = world.run(
+        "activity.change_detail",
+        projectId=project_id,
+        repoId=repo_id,
+        branch=repo["wip_branch"],
+    )
+    assert detail_passed_1["gate"]["gateId"] == "install"
+
+    # 6. Stale approval race + stale reviewer PASS after architecture edit:
+    #    PM viewed plan A (plan_rev_1); builder edits architectureNote to plan B (plan_rev_2).
+    edited_arch = world.tool(
+        "activity__change_explain",
+        MAKER,
+        projectId=project_id,
+        changeKey=change_key,
+        architectureNote="Also introduces a second background worker.",
+    )["note"]
+    plan_rev_2 = edited_arch["planRevision"]
+    assert plan_rev_2 == plan_rev_1 + 1
+    assert edited_arch["architectureApproval"] is None
+
+    # PM submitting stale approval for plan A (plan_rev_1) is rejected.
+    with pytest.raises(PluginToolError, match="plan changed since you loaded it"):
+        world.tool(
+            "activity__change_architecture_approval",
+            pm_caller,
+            projectId=project_id,
+            changeKey=change_key,
+            decision="approved",
+            expectedPlanRevision=plan_rev_1,
+        )
+
+    # PM reloads and approves plan B (plan_rev_2): gate MUST NOT jump to Merge on stale rev-1 PASS!
+    world.tool(
+        "activity__change_architecture_approval",
+        pm_caller,
+        projectId=project_id,
+        changeKey=change_key,
+        decision="approved",
+        note="Approved with worker scope.",
+        expectedPlanRevision=plan_rev_2,
+    )
+    detail_after_reapprove = world.run(
+        "activity.change_detail",
+        projectId=project_id,
+        repoId=repo_id,
+        branch=repo["wip_branch"],
+    )
+    assert detail_after_reapprove["gate"]["gateId"] == "review"
+    assert detail_after_reapprove["verdicts"][0]["fromBefore"] is True
+
+    # Ticket-closing validity helper uses the exact same plan-revision rule as the gate.
+    from lens_activity import backend as activity_backend
+    from lens_activity.ticket_closing import _change_stands_passed
+
+    svc = activity_backend._ACTIVE_CHANGES_SERVICE
+    assert svc is not None
+    notes_map = svc.store.list_notes(project_id)
+    verdicts_map = svc.store.list_verdicts(project_id)
+    attr_idx = svc._load_attribution(project_id, (), live_agents=world.live_agents)
+    raw_branch = {"oid": repo["wip_oid"], "branchTipOid": repo["wip_oid"], "branch": repo["wip_branch"]}
+    assert (
+        _change_stands_passed(
+            change_key,
+            raw_branch,
+            attribution=attr_idx,
+            verdicts_by_change=verdicts_map,
+            notes=notes_map,
+            live_agents=world.live_agents,
+            expected_tip_oid=repo["wip_oid"],
+        )
+        is False
+    )
+
+    # Reviewer or operator omitting expectedPlanRevision on a versioned plan after reapproval is rejected.
+    with pytest.raises(PluginToolError, match="expectedPlanRevision"):
+        world.tool(
+            "activity__change_verdict",
+            REVIEWER,
+            projectId=project_id,
+            changeKey=change_key,
+            verdict="pass",
+            checklist=six_answers_with_not_checked,
+        )
+    with pytest.raises(ValueError, match="expectedPlanRevision"):
+        world.run(
+            "activity.change_verdict",
+            projectId=project_id,
+            changeKey=change_key,
+            verdict="pass",
+            checklist=six_answers_with_not_checked,
+        )
+
+    # Reviewer submitting a verdict against stale plan_rev_1 is rejected.
+    with pytest.raises(PluginToolError, match="plan changed since you loaded it"):
+        world.tool(
+            "activity__change_verdict",
+            REVIEWER,
+            projectId=project_id,
+            changeKey=change_key,
+            verdict="pass",
+            expectedPlanRevision=plan_rev_1,
+            checklist=six_answers_with_not_checked,
+        )
+
+    # Fresh reviewer PASS bound to plan_rev_2 advances the gate AND satisfies ticket closing.
+    passed_rev_2 = world.tool(
+        "activity__change_verdict",
+        REVIEWER,
+        projectId=project_id,
+        changeKey=change_key,
+        verdict="pass",
+        expectedPlanRevision=plan_rev_2,
+        checklist=six_answers_with_not_checked,
+    )["verdict"]
+    assert passed_rev_2["planRevision"] == plan_rev_2
+    detail_passed_2 = world.run(
+        "activity.change_detail",
+        projectId=project_id,
+        repoId=repo_id,
+        branch=repo["wip_branch"],
+    )
+    assert detail_passed_2["gate"]["gateId"] == "install"
+    assert (
+        _change_stands_passed(
+            change_key,
+            raw_branch,
+            attribution=attr_idx,
+            verdicts_by_change=svc.store.list_verdicts(project_id),
+            notes=svc.store.list_notes(project_id),
+            live_agents=world.live_agents,
+            expected_tip_oid=repo["wip_oid"],
+        )
+        is True
+    )
+
+    # 7. CLI parser handles approve-architecture --plan-revision and verdict --checklist / --plan-revision.
+    parser = build_parser()
+    ns_arch = parser.parse_args(
+        [
+            "activity",
+            "change",
+            "approve-architecture",
+            "--project",
+            project_id,
+            "--change",
+            change_key,
+            "approved",
+            "--plan-revision",
+            str(plan_rev_2),
+            "--note",
+            "Matches plan",
+        ]
+    )
+    assert ns_arch.decision == "approved"
+    assert ns_arch.expected_plan_revision == plan_rev_2
+    assert ns_arch.note == "Matches plan"
+    ns_vd = parser.parse_args(
+        [
+            "activity",
+            "change",
+            "verdict",
+            "--project",
+            project_id,
+            "--change",
+            change_key,
+            "pass",
+            "--plan-revision",
+            str(plan_rev_2),
+            "--checklist",
+            "right_way=yes",
+            "--checklist",
+            "architecture_claim=yes",
+        ]
+    )
+    assert ns_vd.expected_plan_revision == plan_rev_2
+    assert ns_vd.checklist == ["right_way=yes", "architecture_claim=yes"]

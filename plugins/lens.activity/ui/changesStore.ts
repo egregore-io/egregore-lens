@@ -81,6 +81,65 @@ export type ChangeVerdictTicketEffects = Readonly<{
   note?: string | null;
 }>;
 
+export type ReviewChecklistItem = Readonly<{
+  id: string;
+  number: number;
+  title: string;
+  prompt: string;
+}>;
+
+export type ReviewChecklistAnswer = Readonly<{
+  id: string;
+  title?: string;
+  answer: "yes" | "no" | "not_checked";
+  detail?: string | null;
+}>;
+
+export type ChangeRuleCheck = Readonly<{
+  rule: string;
+  link?: string | null;
+  status?: string | null;
+  departure?: string | null;
+}>;
+
+export type ChangePlanSnapshot = Readonly<{
+  title?: string | null;
+  summary?: string | null;
+  before?: string | null;
+  now?: string | null;
+  diagram?: string | null;
+  steps?: readonly Readonly<{ title: string; text: string; files: readonly string[]; diagram?: string }>[];
+  existingUsed?: readonly string[];
+  rulesChecked?: readonly ChangeRuleCheck[];
+  changesArchitecture?: boolean | null;
+  architectureNote?: string | null;
+  importance?: "critical" | "normal" | "light" | null;
+  tags?: readonly string[];
+  headOid?: string | null;
+  writtenBy?: string | null;
+  writtenByName?: string | null;
+  role?: string | null;
+  writtenAt?: number | null;
+}>;
+
+export type ChangeRevision = Readonly<{
+  by?: string | null;
+  byName?: string | null;
+  role?: string | null;
+  headOid?: string | null;
+  fields?: readonly string[];
+  at?: number | null;
+}>;
+
+export type ChangeArchitectureApproval = Readonly<{
+  decision: "approved" | "rejected";
+  by?: string | null;
+  byName?: string | null;
+  note?: string | null;
+  at?: number | null;
+  planRevision?: number | null;
+}>;
+
 export type ChangeVerdict = Readonly<{
   actorId: string;
   actorName: string;
@@ -90,9 +149,15 @@ export type ChangeVerdict = Readonly<{
   commentCount: number;
   fromBefore?: boolean;
   ticketEffects?: ChangeVerdictTicketEffects | null;
+  checklist?: readonly ReviewChecklistAnswer[];
   /** What this reviewer said before, oldest first. */
   earlier?: readonly Readonly<{
-    verdict: "pass" | "stop"; reason: string | null; commentId?: string | null; commentCount?: number; updatedAt: number;
+    verdict: "pass" | "stop";
+    reason: string | null;
+    commentId?: string | null;
+    commentCount?: number;
+    checklist?: readonly ReviewChecklistAnswer[];
+    updatedAt: number;
   }>[];
   updatedAt: number;
 }>;
@@ -244,6 +309,13 @@ export type ChangeSummary = Readonly<{
   explanation: string | null;
   before: string | null;
   now: string | null;
+  diagram?: string | null;
+  existingUsed?: readonly string[];
+  rulesChecked?: readonly ChangeRuleCheck[];
+  changesArchitecture?: boolean | null;
+  architectureNote?: string | null;
+  planRevision?: number | null;
+  architectureApproval?: ChangeArchitectureApproval | null;
   implications: Readonly<Record<string, string>>;
   steps: readonly Readonly<{ title: string; text: string; files: readonly string[]; diagram?: string }>[];
   proofs: readonly ChangeProof[];
@@ -256,6 +328,9 @@ export type ChangeSummary = Readonly<{
   builderNoteByName?: string | null;
   writtenBy: string | null;
   writtenByName: string | null;
+  writtenByRole?: string | null;
+  initialPlan?: ChangePlanSnapshot | null;
+  revisions?: readonly ChangeRevision[];
   verdicts: readonly ChangeVerdict[];
   builds: readonly ChangeBuild[];
   needsYou?: readonly ChangeNeedsYouItem[];
@@ -286,6 +361,7 @@ export type ChangeDetail = ChangeSummary & Readonly<{
   filesNextCursor?: string | null;
   children: readonly ChangeSummary[];
   gates: readonly GateDef[];
+  reviewChecklist?: readonly ReviewChecklistItem[];
   passPlan?: ChangePassPlan | null;
   passPlanError?: string | null;
   /** Commits that came after the explanation was written. */
@@ -1083,6 +1159,8 @@ export function createChangesStore({ backend, lanes }: Pick<PluginContext, "back
       commentId?: string | null;
       commentCount?: number;
       expectedHeadOid?: string | null;
+      expectedPlanRevision?: number | null;
+      checklist?: readonly ReviewChecklistAnswer[];
     },
   ): Promise<void> {
     await backend.invoke("change_verdict", {
@@ -1092,7 +1170,36 @@ export function createChangesStore({ backend, lanes }: Pick<PluginContext, "back
       ...(input.reason ? { reason: input.reason } : {}),
       ...(input.commentId ? { commentId: input.commentId } : {}),
       ...(input.expectedHeadOid ? { expectedHeadOid: input.expectedHeadOid } : {}),
+      ...(input.expectedPlanRevision !== undefined && input.expectedPlanRevision !== null
+        ? { expectedPlanRevision: input.expectedPlanRevision }
+        : {}),
+      ...(input.checklist && input.checklist.length > 0 ? { checklist: input.checklist } : {}),
       commentCount: input.commentCount ?? 0,
+    });
+    const channel = channels.get(projectId);
+    if (channel) {
+      if (channel.listeners.size > 0) requestReload(channel);
+      notifyEventListeners(channel);
+    }
+  }
+
+  async function approveArchitecture(
+    projectId: string,
+    changeKey: string,
+    input: {
+      decision: "approved" | "rejected" | "clear";
+      note?: string | null;
+      expectedPlanRevision?: number | null;
+    },
+  ): Promise<void> {
+    await backend.invoke("change_architecture_approval", {
+      projectId,
+      changeKey,
+      decision: input.decision,
+      ...(input.note ? { note: input.note } : {}),
+      ...(input.expectedPlanRevision !== undefined && input.expectedPlanRevision !== null
+        ? { expectedPlanRevision: input.expectedPlanRevision }
+        : {}),
     });
     const channel = channels.get(projectId);
     if (channel) {
@@ -1227,6 +1334,7 @@ export function createChangesStore({ backend, lanes }: Pick<PluginContext, "back
     linkTicket,
     assign,
     setVerdict,
+    approveArchitecture,
     resolveChange,
     recordGateEvent,
     answerNeedsYou,

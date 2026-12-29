@@ -76,6 +76,33 @@ def add_parser(plugins: Any) -> None:
     ch_verdict.add_argument("--reason")
     ch_verdict.add_argument("--comment", dest="comment_id")
     ch_verdict.add_argument("--head", dest="expected_head_oid", help="Reviewed commit SHA; reject if new commits arrived")
+    ch_verdict.add_argument(
+        "--plan-revision",
+        type=int,
+        dest="expected_plan_revision",
+        help="Reviewed plan revision; reject if the plan changed meanwhile",
+    )
+    ch_verdict.add_argument(
+        "--checklist",
+        action="append",
+        dest="checklist",
+        help="Checklist item answer (repeatable JSON object or id=yes|no|not_checked[:detail])",
+    )
+
+    ch_arch = change.add_parser(
+        "approve-architecture",
+        help="PM or operator: approve, reject, or clear an architecture-changing plan",
+    )
+    ch_arch.add_argument("--project", required=True, dest="project_id")
+    ch_arch.add_argument("--change", required=True, dest="change_key")
+    ch_arch.add_argument("decision", choices=("approved", "rejected", "clear"))
+    ch_arch.add_argument("--note", help="Reason (required when rejecting; optional when approving)")
+    ch_arch.add_argument(
+        "--plan-revision",
+        type=int,
+        dest="expected_plan_revision",
+        help="Reviewed plan revision (required for approved/rejected)",
+    )
 
     ch_assign = change.add_parser("assign", help="Assign or clear the builder or reviewer of a change")
     ch_assign.add_argument("--project", required=True, dest="project_id")
@@ -233,6 +260,17 @@ async def _execute_change(args: argparse.Namespace, client: Any) -> None:
             arguments["reason"] = args.reason
         if getattr(args, "expected_head_oid", None) is not None:
             arguments["expectedHeadOid"] = args.expected_head_oid
+    elif args.change_verb == "approve-architecture":
+        tool = "activity__change_architecture_approval"
+        arguments = {
+            "projectId": args.project_id,
+            "changeKey": args.change_key,
+            "decision": args.decision,
+        }
+        if args.note is not None:
+            arguments["note"] = args.note
+        if getattr(args, "expected_plan_revision", None) is not None:
+            arguments["expectedPlanRevision"] = args.expected_plan_revision
     else:
         tool = "activity__change_verdict"
         arguments = {"projectId": args.project_id, "changeKey": args.change_key, "verdict": args.verdict}
@@ -242,6 +280,32 @@ async def _execute_change(args: argparse.Namespace, client: Any) -> None:
             arguments["commentId"] = args.comment_id
         if getattr(args, "expected_head_oid", None) is not None:
             arguments["expectedHeadOid"] = args.expected_head_oid
+        if getattr(args, "expected_plan_revision", None) is not None:
+            arguments["expectedPlanRevision"] = args.expected_plan_revision
+        if getattr(args, "checklist", None):
+            parsed_checklist: list[dict[str, Any]] = []
+            for raw_item in args.checklist:
+                text = str(raw_item or "").strip()
+                if not text:
+                    continue
+                if text.startswith("{"):
+                    try:
+                        obj = json.loads(text)
+                        if isinstance(obj, dict):
+                            parsed_checklist.append(obj)
+                            continue
+                    except json.JSONDecodeError:
+                        pass
+                item_id, sep, rest = text.partition("=")
+                if not sep:
+                    raise CliError("Checklist entry must be JSON or id=yes|no|not_checked[:detail]")
+                ans, sep2, detail = rest.partition(":")
+                entry: dict[str, Any] = {"id": item_id.strip(), "answer": ans.strip()}
+                if sep2 and detail.strip():
+                    entry["detail"] = detail.strip()
+                parsed_checklist.append(entry)
+            if parsed_checklist:
+                arguments["checklist"] = parsed_checklist
 
     answer = await client.invoke("plugins.tool_invoke", {"tool": tool, "arguments": arguments})
     if not answer.get("ok"):

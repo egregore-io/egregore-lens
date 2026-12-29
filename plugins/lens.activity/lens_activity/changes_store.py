@@ -22,6 +22,7 @@ CHANGES_STORE = "changes"
 VALID_TAGS = frozenset({"critical", "normal", "light"})
 VALID_VERDICTS = frozenset({"pass", "stop", "withdrawn"})
 VALID_RESOLUTIONS = frozenset({"merged", "not_needed"})
+VALID_ARCHITECTURE_DECISIONS = frozenset({"approved", "rejected"})
 VALID_PROOF_KINDS = frozenset({"test_flip", "metric", "run", "picture"})
 VALID_GATE_KINDS = frozenset({"review", "tests", "install", "done", "custom"})
 
@@ -68,6 +69,13 @@ class ChangeNote(LensRecord):
     rules_checked: list[dict[str, Any]] = Field(default_factory=list)
     changes_architecture: bool | None = None
     architecture_note: str | None = None
+    plan_revision: int = 0
+    architecture_approval: str | None = None
+    architecture_approved_by: str | None = None
+    architecture_approved_by_name: str | None = None
+    architecture_approval_note: str | None = None
+    architecture_approved_at: int = 0
+    architecture_approved_revision: int = 0
     implications: dict[str, str] = Field(default_factory=dict)
     steps: list[dict[str, Any]] = Field(default_factory=list)
     proofs: list[dict[str, Any]] = Field(default_factory=list)
@@ -122,6 +130,8 @@ class ChangeVerdict(LensRecord):
     ticket_effects: dict[str, Any] = Field(default_factory=dict)
     # What this reviewer said before, oldest first.
     earlier: list[dict[str, Any]] = Field(default_factory=list)
+    checklist: list[dict[str, Any]] = Field(default_factory=list)
+    plan_revision: int | None = None
     commit_oid: str | None = None
     updated_ms: int = 0
 
@@ -450,6 +460,8 @@ def note_to_wire(note: ChangeNote | None) -> dict[str, Any]:
             "rulesChecked": [],
             "changesArchitecture": None,
             "architectureNote": None,
+            "planRevision": 0,
+            "architectureApproval": None,
             "implications": {},
             "steps": [],
             "proofs": [],
@@ -497,6 +509,20 @@ def note_to_wire(note: ChangeNote | None) -> dict[str, Any]:
         "rulesChecked": [dict(rule) for rule in note.rules_checked],
         "changesArchitecture": note.changes_architecture,
         "architectureNote": note.architecture_note,
+        "planRevision": int(note.plan_revision or 0),
+        "architectureApproval": (
+            {
+                "decision": note.architecture_approval,
+                "by": note.architecture_approved_by,
+                "byName": note.architecture_approved_by_name,
+                "note": note.architecture_approval_note,
+                "at": note.architecture_approved_at or None,
+                "planRevision": int(note.architecture_approved_revision or 0),
+            }
+            if note.architecture_approval in VALID_ARCHITECTURE_DECISIONS
+            and int(note.architecture_approved_revision or 0) == int(note.plan_revision or 0)
+            else None
+        ),
         "implications": dict(note.implications),
         "steps": list(note.steps),
         "proofs": list(note.proofs),
@@ -547,6 +573,10 @@ def verdict_to_wire(verdict: ChangeVerdict) -> dict[str, Any]:
         out["earlier"] = [dict(item) for item in verdict.earlier]
     if verdict.ticket_effects:
         out["ticketEffects"] = dict(verdict.ticket_effects)
+    if verdict.checklist:
+        out["checklist"] = [dict(item) for item in verdict.checklist]
+    if verdict.plan_revision is not None:
+        out["planRevision"] = int(verdict.plan_revision)
     if verdict.commit_oid:
         out["commitOid"] = verdict.commit_oid
     return out
@@ -682,8 +712,19 @@ def is_review_passed(
     expected_tip_oid: str | None = None,
     allow_gate_event_fallback: bool = True,
     require_tip_match: bool = False,
+    changes_architecture: bool | None = None,
+    architecture_approval: Mapping[str, Any] | None = None,
+    expected_plan_revision: int | None = None,
 ) -> bool:
     """Single source of truth for whether a change currently stands passed at Review."""
+    clean_plan_rev = int(expected_plan_revision or 0) if expected_plan_revision is not None else 0
+    if changes_architecture is True:
+        if not isinstance(architecture_approval, Mapping):
+            return False
+        if str(architecture_approval.get("decision") or "").strip().lower() != "approved":
+            return False
+        if clean_plan_rev > 0 and int(architecture_approval.get("planRevision") or 0) != clean_plan_rev:
+            return False
     counting = [
         v
         for v in verdicts
@@ -708,8 +749,17 @@ def is_review_passed(
             v_oid = str(_verdict_field(v, "commit_oid", "commitOid") or "").strip().lower()
             if v_oid != clean_expected:
                 continue
+        if clean_plan_rev > 0:
+            v_plan_rev = _verdict_field(v, "plan_revision", "planRevision")
+            if v_plan_rev is None or int(v_plan_rev) != clean_plan_rev:
+                continue
         return True
-    if allow_gate_event_fallback and isinstance(gate_events, Mapping) and "review" in gate_events:
+    if (
+        allow_gate_event_fallback
+        and clean_plan_rev == 0
+        and isinstance(gate_events, Mapping)
+        and "review" in gate_events
+    ):
         return True
     return False
 
@@ -731,6 +781,9 @@ def evaluate_gate(
     builder_names: Iterable[str] = (),
     live_agents: Mapping[str, tuple[str, str]] | None = None,
     expected_tip_oid: str | None = None,
+    changes_architecture: bool | None = None,
+    architecture_approval: Mapping[str, Any] | None = None,
+    expected_plan_revision: int | None = None,
 ) -> dict[str, Any]:
     """Place a change at the first gate it has not passed yet, purely from events and git state."""
     active_verdicts = [v for v in verdicts if v["verdict"] in ("pass", "stop")]
@@ -782,6 +835,9 @@ def evaluate_gate(
         builder_names=builder_names,
         live_agents=live_agents,
         expected_tip_oid=expected_tip_oid,
+        changes_architecture=changes_architecture,
+        architecture_approval=architecture_approval,
+        expected_plan_revision=expected_plan_revision,
     )
 
     if merged_while_stopped and not review_passed:
@@ -807,6 +863,58 @@ def evaluate_gate(
         is_last = idx == len(gates) - 1
 
         if kind == "review":
+            clean_plan_rev = int(expected_plan_revision or 0) if expected_plan_revision is not None else 0
+            arch_rev_matches = (
+                isinstance(architecture_approval, Mapping)
+                and (
+                    clean_plan_rev == 0
+                    or int(architecture_approval.get("planRevision") or 0) == clean_plan_rev
+                )
+            )
+            arch_decision = (
+                str(architecture_approval.get("decision") or "").strip().lower()
+                if arch_rev_matches
+                else ""
+            )
+            if changes_architecture is True and not merged:
+                if arch_decision == "rejected":
+                    maker = next((name for name in makers if name != "?"), "")
+                    arch_by = _safe_actor_name(
+                        architecture_approval.get("byName") if isinstance(architecture_approval, Mapping) else None,
+                        architecture_approval.get("by") if isinstance(architecture_approval, Mapping) else None,
+                    )
+                    arch_note = (
+                        str(architecture_approval.get("note") or "").strip()
+                        if isinstance(architecture_approval, Mapping)
+                        else ""
+                    )
+                    return {
+                        "gateId": gid,
+                        "gateName": gate["name"],
+                        "stopped": True,
+                        "stoppedBy": arch_by,
+                        "reason": (
+                            f"Architecture plan stopped: {arch_note}"
+                            if arch_note
+                            else f"Architecture plan stopped by {arch_by}"
+                        ),
+                        "turn": maker,
+                        "waitingForAnswer": False,
+                        "formerStopNote": former_stop_note,
+                        "passedGateIds": passed_ids,
+                    }
+                if arch_decision != "approved":
+                    return {
+                        "gateId": gid,
+                        "gateName": gate["name"],
+                        "stopped": False,
+                        "stoppedBy": None,
+                        "reason": "Waiting for PM approval of architecture plan",
+                        "turn": "PM",
+                        "waitingForAnswer": False,
+                        "formerStopNote": former_stop_note,
+                        "passedGateIds": passed_ids,
+                    }
             if review_passed or merged:
                 passed_ids.append(gid)
                 continue
@@ -1433,7 +1541,23 @@ class ChangesStore:
         with self._data.transaction(store=CHANGES_STORE) as tx:
             col = tx.collection(ChangeNote)
             stored = col.get(rec_id)
+            effective_changes_arch = (
+                changes_architecture
+                if changes_architecture is not None
+                else (stored.changes_architecture if stored is not None else None)
+            )
+            effective_arch_note = (
+                clean_arch_note
+                if architecture_note is not None
+                else (stored.architecture_note if stored is not None else None)
+            )
+            if effective_changes_arch is True and not effective_arch_note:
+                raise ValueError(
+                    "When changesArchitecture is true, describe what changes in architectureNote "
+                    "(a new part, a new way between parts, or a rule of the guides)."
+                )
             if stored is None:
+                initial_plan_rev = 1 if (changes_architecture is not None or clean_arch_note is not None) else 0
                 stored = col.create(ChangeNote(
                     id=rec_id,
                     project_id=project_id,
@@ -1450,6 +1574,7 @@ class ChangesStore:
                     rules_checked=clean_rules_checked or [],
                     changes_architecture=changes_architecture,
                     architecture_note=clean_arch_note,
+                    plan_revision=initial_plan_rev,
                     implications=clean_impl or {},
                     steps=clean_steps or [],
                     tag=resolved_importance,
@@ -1502,6 +1627,26 @@ class ChangesStore:
                     patch["changes_architecture"] = changes_architecture
                 if architecture_note is not None:
                     patch["architecture_note"] = clean_arch_note
+                elif changes_architecture is False and stored.changes_architecture is True:
+                    patch["architecture_note"] = None
+                arch_changed = (
+                    (changes_architecture is not None and changes_architecture != stored.changes_architecture)
+                    or (
+                        effective_changes_arch is True
+                        and architecture_note is not None
+                        and clean_arch_note != stored.architecture_note
+                    )
+                )
+                if arch_changed:
+                    patch["plan_revision"] = int(stored.plan_revision or 0) + 1
+                    patch["architecture_approval"] = None
+                    patch["architecture_approved_by"] = None
+                    patch["architecture_approved_by_name"] = None
+                    patch["architecture_approval_note"] = None
+                    patch["architecture_approved_at"] = 0
+                    patch["architecture_approved_revision"] = 0
+                elif effective_changes_arch is True and int(stored.plan_revision or 0) == 0:
+                    patch["plan_revision"] = 1
                 if implications is not None:
                     patch["implications"] = clean_impl
                 if steps is not None:
@@ -1519,6 +1664,69 @@ class ChangesStore:
                     patch["revisions"] = [*stored.revisions, revision_entry][-EARLIER_REVIEWS_KEPT:]
                 stored = col.update(rec_id, expected_revision=stored.revision, **patch)
         self.publish_change(project_id, change_key, "explained")
+        return stored
+
+    def set_architecture_approval(
+        self,
+        project_id: str,
+        change_key: str,
+        *,
+        decision: str,
+        by: str,
+        by_name: str = "",
+        note: str | None = None,
+        expected_plan_revision: int | None = None,
+    ) -> ChangeNote:
+        """Record or clear PM/operator approval on a change plan marked as changing the architecture."""
+        if not by.strip():
+            raise ValueError("approver identity is required")
+        raw_dec = str(decision or "").strip().lower()
+        normalized = {
+            "approve": "approved",
+            "approved": "approved",
+            "yes": "approved",
+            "reject": "rejected",
+            "rejected": "rejected",
+            "hold": "rejected",
+            "no": "rejected",
+            "clear": None,
+        }.get(raw_dec, "__invalid__")
+        if normalized == "__invalid__":
+            raise ValueError("decision must be approved, rejected, or clear")
+        clean_note = _clean_block(note, limit=600)
+        if normalized == "rejected" and not clean_note:
+            raise ValueError("Provide a reason when rejecting an architecture plan")
+        if normalized is not None and expected_plan_revision is None:
+            raise ValueError(
+                "Provide expectedPlanRevision from the plan you reviewed before approving or rejecting."
+            )
+        safe_by = _safe_actor_name(by_name, by)
+        now = self.now_ms()
+        rec_id = _record_key("note", project_id, change_key)
+        with self._data.transaction(store=CHANGES_STORE) as tx:
+            col = tx.collection(ChangeNote)
+            stored = col.get(rec_id)
+            if stored is None:
+                raise ValueError("Write the change plan before approving or rejecting an architecture change")
+            if normalized is not None and stored.changes_architecture is not True:
+                raise ValueError("Only a change marked as changing the architecture requires PM approval")
+            current_plan_rev = int(stored.plan_revision or 0)
+            if expected_plan_revision is not None and current_plan_rev != int(expected_plan_revision):
+                raise ValueError(
+                    "The architecture plan changed since you loaded it; reload and review the updated plan before deciding."
+                )
+            stored = col.update(
+                rec_id,
+                expected_revision=stored.revision,
+                architecture_approval=normalized,
+                architecture_approved_by=by if normalized else None,
+                architecture_approved_by_name=safe_by if normalized else None,
+                architecture_approval_note=clean_note if normalized else None,
+                architecture_approved_at=now if normalized else 0,
+                architecture_approved_revision=current_plan_rev if normalized else 0,
+                updated_ms=now,
+            )
+        self.publish_change(project_id, change_key, f"architecture_approval:{normalized or 'clear'}")
         return stored
 
     def add_proof(
@@ -1906,7 +2114,11 @@ class ChangesStore:
         comment_id: str | None = None,
         comment_count: int = 0,
         commit_oid: str | None = None,
+        checklist: Iterable[Mapping[str, Any]] | None = None,
+        plan_revision: int | None = None,
     ) -> ChangeVerdict:
+        from lens.domains.projects.review_checklist import normalize_checklist_answers
+
         if not actor_id.strip():
             raise ValueError("reviewer identity is required")
         normalized = "withdrawn" if verdict == "withdraw" else verdict
@@ -1915,6 +2127,13 @@ class ChangesStore:
         clean_reason = _clean_block(reason, limit=1000)
         clean_comment_id = _clean_line(comment_id, name="commentId", limit=128) if comment_id else None
         clean_commit_oid = commit_oid.strip().lower() if isinstance(commit_oid, str) and commit_oid.strip() else None
+        clean_plan_rev = int(plan_revision) if plan_revision is not None else None
+        if normalized == "pass":
+            clean_checklist = normalize_checklist_answers(checklist, require_all_passing=True)
+        elif normalized == "stop" and checklist is not None:
+            clean_checklist = normalize_checklist_answers(checklist, require_all_passing=False)
+        else:
+            clean_checklist = []
         if normalized == "stop" and not (clean_reason or clean_comment_id):
             raise ValueError("To stop a change, give a reason or cite an open comment on this change")
         safe_actor = _safe_actor_name(actor_name, actor_id)
@@ -1935,6 +2154,8 @@ class ChangesStore:
                     comment_id=clean_comment_id,
                     comment_count=max(0, int(comment_count)),
                     ticket_effects={},
+                    checklist=clean_checklist,
+                    plan_revision=clean_plan_rev,
                     commit_oid=clean_commit_oid,
                     updated_ms=now,
                 ))
@@ -1944,14 +2165,21 @@ class ChangesStore:
                 if stored.verdict != "withdrawn" and (
                     said_before != (normalized, clean_reason, clean_comment_id)
                     or (clean_commit_oid and stored.commit_oid != clean_commit_oid)
+                    or (clean_checklist != stored.checklist)
+                    or (clean_plan_rev is not None and stored.plan_revision != clean_plan_rev)
                 ):
-                    earlier.append({
+                    earlier_entry: dict[str, Any] = {
                         "verdict": stored.verdict,
                         "reason": stored.reason,
                         "commentId": stored.comment_id,
                         "commentCount": stored.comment_count,
                         "updatedAt": stored.updated_ms,
-                    })
+                    }
+                    if stored.checklist:
+                        earlier_entry["checklist"] = [dict(item) for item in stored.checklist]
+                    if stored.plan_revision is not None:
+                        earlier_entry["planRevision"] = stored.plan_revision
+                    earlier.append(earlier_entry)
                 stored = col.update(
                     rec_id,
                     expected_revision=stored.revision,
@@ -1962,6 +2190,8 @@ class ChangesStore:
                     comment_id=clean_comment_id,
                     comment_count=max(0, int(comment_count)),
                     ticket_effects={},
+                    checklist=clean_checklist,
+                    plan_revision=clean_plan_rev,
                     commit_oid=clean_commit_oid,
                     updated_ms=now,
                 )

@@ -484,3 +484,10 @@
     background: var(--lens-bg-tertiary);
   }
 }
+
+/* The guides fill the pane and scroll inside it. */
+@layer lens-features {
+  .lens-nerve-knowledge { block-size: 100%; }
+  .lens-nerve-knowledge > .kb { flex: 1; }
+  .lens-projects-tab-panel:has(> .lens-nerve-knowledge) { padding: 0; overflow: hidden; }
+}

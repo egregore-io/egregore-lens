@@ -12,7 +12,7 @@ import {
   type SurfaceContract,
 } from "@/ui/workbench/contracts";
 import type { SurfaceInstanceStateContract } from "@/ui/workbench/contracts";
-import { useSurfaceInstanceStateContract } from "@/stores/workbench/engine";
+import { useOptionalSurfaceInstanceStateContract } from "@/stores/workbench/engine";
 import { RegionErrorBoundary } from "../layout/RegionErrorBoundary";
 import {
   getSurfaceContribution,
@@ -104,7 +104,8 @@ function ResolvedSurface({
     [surface.kind],
   );
   const contribution = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
-  const instanceState = useSurfaceInstanceStateContract(surface.id);
+  const instanceState = useOptionalSurfaceInstanceStateContract(surface.id);
+  if (!instanceState) return null;
   return renderResolvedContribution(surface, options, instanceState, contribution);
 }
 

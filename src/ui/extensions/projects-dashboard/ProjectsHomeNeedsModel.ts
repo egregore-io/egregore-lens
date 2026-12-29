@@ -1,3 +1,4 @@
+import { isOpaqueInternalId } from "@/lib/humanLabels";
 import { useMemo, useSyncExternalStore } from "react";
 import {
   actionItemKind,
@@ -125,7 +126,9 @@ export function buildRequestNeeds(queue: NeedsYouQueue, projects: readonly Scope
       since: toMs(item.created_at),
       title: requestSubject(item),
       ref: null,
-      askedBy: systemRequester(item) ? null : item.agent_name || item.agent_id || null,
+      askedBy: systemRequester(item)
+        ? null
+        : (item.agent_name && !isOpaqueInternalId(item.agent_name) ? item.agent_name : null),
       askerId: item.agent_id || null,
       why: item.detail && item.detail !== item.reason ? item.detail : "",
       body: { kind: "request", item, queue },

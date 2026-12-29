@@ -120,6 +120,10 @@ describe("shared human labelers", () => {
     expect(isOpaqueInternalId("58838ccc278b435c9cb1a7142f505dad")).toBe(true);
     expect(isOpaqueInternalId("2a16806f-2eb5-481e-8c53-a879afcded34")).toBe(true);
     expect(isOpaqueInternalId("board-4636b88aaa3b")).toBe(true);
+    expect(isOpaqueInternalId("ask_0123456789ab")).toBe(true);
+    expect(humanDisplayName("ask_0123456789ab", "Question")).toBe("Question");
+    expect(isOpaqueInternalId("T-35")).toBe(false);
+    expect(isOpaqueInternalId("Q-12")).toBe(false);
     expect(isOpaqueInternalId("Planner")).toBe(false);
     expect(isOpaqueInternalId("work-laptop")).toBe(false);
 

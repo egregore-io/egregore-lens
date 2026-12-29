@@ -13,6 +13,13 @@ describe("Control Center sub-view (C-005)", () => {
     expect(dashboardPlaceFromSubView({ tab: "integration:lens.nexus:nexus" })).toEqual({ tab: "integration:lens.nexus:nexus", page: null });
   });
 
+  it("finds the guides again, and a section of the project's own with the same name", () => {
+    for (const section of ["knowledge-base", "knowledge-base/", "knowledge-base/lens/themes/create-a-theme"]) {
+      const place = { tab: "nerve-center" as const, page: null, section };
+      expect(dashboardPlaceFromSubView(dashboardSubView(place))).toEqual(place);
+    }
+  });
+
   it("round-trips the open Nerve Center section, with or without a page (C-018)", () => {
     const landing = { tab: "nerve-center" as const, page: null, section: "briefs" };
     expect(dashboardSubView(landing)).toEqual({ tab: "nerve-center", section: "briefs" });

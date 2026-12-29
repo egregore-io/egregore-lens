@@ -1,6 +1,6 @@
-// Per-kind switches for local Nexus bridge takeover (on by default).
-// Each kind (agents, history, send) can be turned off independently with "0"
-// or "false" to fall back to the Gateway path.
+// Per-kind switches for local Nexus bridge takeover (off by default).
+// Each kind (agents, history, send) is independently switchable so today's
+// Gateway path remains untouched until enabled.
 
 export type BridgeFeatureKind = "agents" | "history" | "send";
 
@@ -22,13 +22,12 @@ export function isBridgeFeatureEnabled(
   kind: BridgeFeatureKind,
   storage: Storage | null = defaultStorage(),
 ): boolean {
-  if (!storage) return true;
+  if (!storage) return false;
   try {
     const raw = storage.getItem(BRIDGE_SWITCH_KEYS[kind]);
-    if (raw === null || raw === "") return true;
     return raw === "1" || raw === "true";
   } catch {
-    return true;
+    return false;
   }
 }
 
@@ -39,7 +38,8 @@ export function setBridgeFeatureEnabled(
 ): void {
   if (!storage) return;
   try {
-    storage.setItem(BRIDGE_SWITCH_KEYS[kind], enabled ? "1" : "0");
+    if (enabled) storage.setItem(BRIDGE_SWITCH_KEYS[kind], "1");
+    else storage.removeItem(BRIDGE_SWITCH_KEYS[kind]);
   } catch {
     // Ignore storage quota / privacy-mode errors.
   }

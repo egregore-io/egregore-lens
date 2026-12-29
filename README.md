@@ -70,6 +70,10 @@ src-tauri/src-python/     Python host (`lens` package + `lens-cmd`)
 scripts/                  Build, packaging, and test scripts
 ```
 
+## Multiple accounts
+
+You can manage several accounts for the same program in Lens. This is purely an experimental feature. We take no responsibility if an account is deactivated or banned.
+
 ## License
 
 MIT.

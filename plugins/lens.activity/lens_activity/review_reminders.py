@@ -152,12 +152,16 @@ def _find_open_unpassed_changes_for_ticket(
                     ):
                         continue
                     # Also check with fallback reviewer when a worktree-only branch had no explicit reviewer.
+                    note_wire = note_to_wire(note_rec) if note_rec is not None else None
                     if fallback_reviewer_id and not (eff_rev_id or eff_rev_name) and is_review_passed(
                         verdicts_by_change.get(ck, ()),
                         gate_events=getattr(note_rec, "gate_events", None) if note_rec else None,
                         reviewer_id=fallback_reviewer_id,
                         live_agents=live_agents,
                         expected_tip_oid=expected_tip,
+                        changes_architecture=(note_wire["changesArchitecture"] if note_wire is not None else None),
+                        architecture_approval=(note_wire["architectureApproval"] if note_wire is not None else None),
+                        expected_plan_revision=(note_wire["planRevision"] if note_wire is not None else 0),
                     ):
                         continue
                     try:

@@ -31,6 +31,7 @@ const {
   parseNvidiaPmonMbForPids,
   parseNvidiaSmiGpus,
   parseWindowsVideoControllers,
+  pickAutomaticCard,
   prepareStartupGraphicsSelection,
   readLinuxFdinfoVramByPci,
   stripManagedGraphicsEnv,
@@ -81,30 +82,45 @@ test("graphics choice persists across restarts and applies minimal Linux NVIDIA 
   const cards = sampleTwoCards();
 
   try {
-    // Initial start in Automatic applies zero overrides
-    const initialEnv = {};
-    const initialBoot = prepareStartupGraphicsSelection({
-      stateStore: store,
-      cards,
-      platform: "linux",
-      env: initialEnv,
-    });
-    assert.equal(initialBoot.supported, true);
-    assert.equal(initialBoot.appliedCard, null);
-    assert.deepEqual(initialEnv, {});
+  // Initial start in Automatic defaults to the dedicated card when one is present
+  const initialEnv = {};
+  const initialSwitches = new Map();
+  const initialBoot = prepareStartupGraphicsSelection({
+    stateStore: store,
+    cards,
+    platform: "linux",
+    env: initialEnv,
+    getSwitchValue: (name) => initialSwitches.get(name) || "",
+    appendSwitch: (name, value) => initialSwitches.set(name, value === undefined ? "" : value),
+  });
+  assert.equal(initialBoot.supported, true);
+  assert.equal(initialBoot.appliedCard?.id, cards[0].id);
+  assert.equal(initialBoot.state.selectedCardId, AUTO_CARD_ID);
+  assert.equal(initialBoot.state.tryingCardId, cards[0].id);
+  assert.equal(initialBoot.state.tryingFromAuto, true);
+  assert.deepEqual(initialEnv, {});
+  assert.equal(initialSwitches.get("use-gl"), "angle");
+  assert.equal(initialSwitches.get("use-angle"), "vulkan");
 
-    // Selecting RTX 5060 Ti persists and marks restartRequired until next boot
-    const initialController = createGraphicsController({
-      stateStore: store,
-      startupResult: initialBoot,
-      platform: "linux",
-      getGPUFeatureStatus: () => ({ gpu_compositing: "enabled" }),
-    });
-    const afterSelect = initialController.setSelectedCard(cards[0].id);
-    assert.equal(afterSelect.ok, true);
-    assert.equal(afterSelect.error, null);
-    assert.equal(afterSelect.selectedCardId, cards[0].id);
-    assert.equal(afterSelect.restartRequired, true);
+  // Hand-choosing the built-in card persists and marks restartRequired until next boot
+  const initialController = createGraphicsController({
+    stateStore: store,
+    startupResult: initialBoot,
+    platform: "linux",
+    getGPUFeatureStatus: () => ({ gpu_compositing: "enabled" }),
+  });
+  const afterSelectBuiltin = initialController.setSelectedCard(cards[1].id);
+  assert.equal(afterSelectBuiltin.ok, true);
+  assert.equal(afterSelectBuiltin.error, null);
+  assert.equal(afterSelectBuiltin.selectedCardId, cards[1].id);
+  assert.equal(afterSelectBuiltin.restartRequired, true);
+
+  // Hand-choosing RTX 5060 Ti explicitly also persists (and needs no restart when already applied)
+  const afterSelect = initialController.setSelectedCard(cards[0].id);
+  assert.equal(afterSelect.ok, true);
+  assert.equal(afterSelect.error, null);
+  assert.equal(afterSelect.selectedCardId, cards[0].id);
+  assert.equal(afterSelect.restartRequired, false);
 
     // Next start writes trying marker BEFORE Chromium spawns and applies ANGLE-on-Vulkan switches
     // (without gpu-launcher) while leaving main's process.env untouched.
@@ -179,17 +195,21 @@ test("unfinished trying marker reverts to Automatic on next start with one-time 
       env,
     });
     assert.equal(boot.revertedOnStartup, true);
-    assert.equal(boot.appliedCard, null);
+    assert.equal(boot.appliedCard?.id, cards[1].id);
     assert.deepEqual(env, {});
 
     const persisted = store.load();
-    assert.equal(persisted.selectedCardId, AUTO_CARD_ID);
+    assert.equal(persisted.selectedCardId, cards[1].id);
     assert.equal(persisted.tryingCardId, null);
+    assert.equal(persisted.fallbackNotice.cardId, cards[0].id);
     assert.equal(persisted.fallbackNotice.reason, "previous_start_incomplete");
     assert.equal(persisted.fallbackNotice.shown, false);
     assert.equal(
-      formatFallbackMessage(persisted.fallbackNotice.cardName),
-      "Lens could not draw on NVIDIA GeForce RTX 5060 Ti, so it is back on Automatic.",
+      formatFallbackMessage(persisted.fallbackNotice.cardName, {
+        forThisStartOnly: persisted.fallbackNotice.forThisStartOnly,
+        fallbackTargetName: persisted.fallbackNotice.fallbackTargetName,
+      }),
+      "Lens could not draw on NVIDIA GeForce RTX 5060 Ti, so it switched to AMD Radeon for now.",
     );
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
@@ -223,10 +243,11 @@ test("software compositing (e.g. Xvfb No DRI3) reverts chosen card to Automatic 
     assert.equal(res.software, true);
 
     const snap = ctrl.getSyncSnapshot();
-    assert.equal(snap.selectedCardId, AUTO_CARD_ID);
+    assert.equal(snap.selectedCardId, cards[1].id);
+    assert.equal(snap.fallbackNotice?.cardId, cards[0].id);
     assert.equal(
       snap.fallbackNotice?.message,
-      "Lens could not draw on NVIDIA GeForce RTX 5060 Ti, so it is back on Automatic.",
+      "Lens could not draw on NVIDIA GeForce RTX 5060 Ti, so it switched to AMD Radeon for now.",
     );
     assert.equal(snap.fallbackNotice?.shown, false);
     assert.equal(ctrl.acknowledgeFallbackNotice(), true);
@@ -266,7 +287,8 @@ test("two GPU crashes at startup revert chosen card to Automatic", () => {
     clock += 5_000;
     const second = ctrl.noteGpuCrash({ recentCrashTimestamps: [clock - 5_000] });
     assert.equal(second.reverted, true);
-    assert.equal(store.load().selectedCardId, AUTO_CARD_ID);
+    assert.equal(store.load().selectedCardId, cards[1].id);
+    assert.equal(store.load().fallbackNotice.cardId, cards[0].id);
     assert.equal(store.load().fallbackNotice.reason, "startup_gpu_crash");
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
@@ -423,7 +445,7 @@ test("relaunch strips Lens-applied env vars, failed marker write refuses overrid
     assert.equal(clearAppliedGraphicsEnv(externalEnv), false);
     assert.equal(externalEnv.DRI_PRIME, "1");
 
-    // 2. Lens-applied NVIDIA env is stripped cleanly on revert/Automatic
+    // 2. Lens-applied NVIDIA env is stripped cleanly on relaunch (even when Automatic selects RTX via Vulkan)
     const lensEnv = {
       __NV_PRIME_RENDER_OFFLOAD: "1",
       __GLX_VENDOR_LIBRARY_NAME: "nvidia",
@@ -435,7 +457,7 @@ test("relaunch strips Lens-applied env vars, failed marker write refuses overrid
       platform: "linux",
       env: lensEnv,
     });
-    assert.equal(autoBoot.appliedCard, null);
+    assert.equal(autoBoot.appliedCard?.id, cards[0].id);
     assert.equal(lensEnv.__NV_PRIME_RENDER_OFFLOAD, undefined);
     assert.equal(lensEnv.__GLX_VENDOR_LIBRARY_NAME, undefined);
     assert.equal(lensEnv[LENS_GRAPHICS_ENV_APPLIED], undefined);
@@ -462,25 +484,28 @@ test("relaunch strips Lens-applied env vars, failed marker write refuses overrid
     assert.equal(safeBoot.appliedCard, null);
     assert.deepEqual(safeEnv, {});
 
-    // 4. Clean GPU exits do not trigger crash fallback; acknowledged fallback clears on next start
+    // 4. Clean GPU exits do not trigger crash fallback; hand-chosen fallback notice stays findable in Settings
     store.save({
-      selectedCardId: AUTO_CARD_ID,
+      selectedCardId: cards[1].id,
+      selectedCardName: cards[1].shortName,
       fallbackNotice: {
         cardId: cards[0].id,
         cardName: cards[0].shortName,
         reason: "software_compositing",
+        forThisStartOnly: false,
+        fallbackTargetName: cards[1].shortName,
         shown: true,
         at: Date.now() - 10_000,
       },
     });
-    const cleanedBoot = prepareStartupGraphicsSelection({
+    const nextBoot = prepareStartupGraphicsSelection({
       stateStore: store,
       cards,
       platform: "linux",
       env: {},
     });
-    assert.equal(cleanedBoot.state.fallbackNotice, null);
-    assert.equal(store.load().fallbackNotice, null);
+    assert.equal(nextBoot.state.fallbackNotice?.cardId, cards[0].id);
+    assert.equal(store.load().fallbackNotice?.cardId, cards[0].id);
 
     store.save({ selectedCardId: cards[0].id, selectedCardName: cards[0].shortName });
     const activeBoot = prepareStartupGraphicsSelection({
@@ -686,8 +711,9 @@ test("load without paint signal leaves trying marker intact for next-start recov
       env: recoveryEnv,
     });
     assert.equal(recoveryBoot.revertedOnStartup, true);
-    assert.equal(recoveryBoot.appliedCard, null);
-    assert.equal(store.load().selectedCardId, AUTO_CARD_ID);
+    assert.equal(recoveryBoot.appliedCard?.id, cards[1].id);
+    assert.equal(store.load().selectedCardId, cards[1].id);
+    assert.equal(store.load().fallbackNotice?.cardId, cards[0].id);
     assert.equal(store.load().fallbackNotice?.reason, "previous_start_incomplete");
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
@@ -726,10 +752,11 @@ test("confirmed active-adapter mismatch reverts chosen card even when hardware c
     assert.equal(verifyRes.reverted, true);
     assert.equal(verifyRes.mismatch, true);
     assert.equal(verifyRes.activeCardId, cards[1].id);
-    assert.equal(store.load().selectedCardId, AUTO_CARD_ID);
+    assert.equal(store.load().selectedCardId, cards[1].id);
+    assert.equal(store.load().fallbackNotice?.cardId, cards[0].id);
     assert.equal(store.load().fallbackNotice?.reason, "active_adapter_mismatch");
-    assert.equal(logs.length, 1);
-    assert.equal(logs[0].data.reason, "active_adapter_mismatch");
+    assert.equal(logs.some((e) => e.event === "lens.graphics.fallback" && e.data.reason === "active_adapter_mismatch"), true);
+    assert.equal(logs.some((e) => e.event === "lens.graphics.startup" && e.data.differs === true && e.data.reason === "active_adapter_mismatch"), true);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -781,7 +808,11 @@ test("Linux PRIME offload: active flag on AMD with NVIDIA WebGL renderer keeps N
     assert.equal(store.load().selectedCardId, cards[0].id);
     assert.equal(store.load().tryingCardId, null);
     assert.equal(store.load().fallbackNotice, null);
-    assert.equal(logs.length, 0);
+    assert.equal(logs.filter((e) => e.event === "lens.graphics.fallback").length, 0);
+    assert.equal(logs.filter((e) => e.event === "lens.graphics.startup").length, 1);
+    assert.equal(logs[0].data.differs, false);
+    assert.equal(logs[0].data.reason, null);
+    assert.equal(logs[0].data.activeCardName, "NVIDIA GeForce RTX 5060 Ti");
 
     // Settings uses the exact same renderer source and VRAM reading for the active card.
     const status = await ctrl.getStatus();
@@ -1261,12 +1292,13 @@ test("same vendor with different known device ID omits active name, overrides se
     assert.equal(statusBefore.activeCardName, null);
     assert.equal(statusBefore.vramLabel, null);
 
-    // Paint verification detects the exact-ID mismatch and falls back to Automatic.
+    // Paint verification detects the exact-ID mismatch and falls back to the built-in card.
     const verifyRes = await ctrl.verifyFirstPaint();
     assert.equal(verifyRes.reverted, true);
     assert.equal(verifyRes.mismatch, true);
     assert.equal(verifyRes.activeCardId, null);
-    assert.equal(store.load().selectedCardId, AUTO_CARD_ID);
+    assert.equal(store.load().selectedCardId, winCards[1].id);
+    assert.equal(store.load().fallbackNotice?.cardId, winCards[0].id);
     assert.equal(store.load().fallbackNotice?.reason, "active_adapter_mismatch");
 
     // On Linux, a renderer string naming a different NVIDIA model also triggers mismatch and omits active name.
@@ -1380,4 +1412,359 @@ test("a computer whose only card is a discrete one offers no choice, yet says wh
 
   const unknown = await statusWith({ getAppMetrics: () => [] });
   assert.equal(unknown.activeCardIntegrated, null);
+});
+
+test("external GPU kills (killed/oom/SIGTERM/SIGKILL) never drop the chosen card while real crashes still fall back", () => {
+  const tmp = makeTempDir();
+  const store = createGraphicsStateStore(path.join(tmp, "lens-graphics.json"));
+  const cards = sampleTwoCards();
+  let clock = 20_000;
+
+  try {
+    store.save({ selectedCardId: cards[0].id, selectedCardName: cards[0].shortName });
+    const boot = prepareStartupGraphicsSelection({
+      stateStore: store,
+      cards,
+      platform: "linux",
+      env: {},
+      now: () => clock,
+    });
+    const ctrl = createGraphicsController({
+      stateStore: store,
+      startupResult: boot,
+      platform: "linux",
+      now: () => clock,
+      getGPUFeatureStatus: () => ({ gpu_compositing: "enabled" }),
+    });
+
+    // Simulate 8 earlyoom / external kills at startup: must NEVER count against the chosen card.
+    const externalDeaths = [
+      { reason: "killed", exitCode: 15 },
+      { reason: "killed", exitCode: 143 },
+      { reason: "killed", exitCode: 9 },
+      { reason: "killed", exitCode: 137 },
+      { reason: "oom", exitCode: 137 },
+      { reason: "abnormal-exit", exitCode: 15 },
+      { reason: "abnormal-exit", exitCode: 9 },
+      { reason: "killed", exitCode: 15 },
+    ];
+    for (const death of externalDeaths) {
+      clock += 500;
+      const res = ctrl.noteGpuCrash(death);
+      assert.equal(res.reverted, false);
+      assert.equal(res.externalTermination, true);
+    }
+    assert.equal(ctrl.didRevertOnCrash(), false);
+    assert.equal(store.load().selectedCardId, cards[0].id);
+    assert.equal(store.load().fallbackNotice, null);
+
+    // Two real crashes afterward STILL trigger fallback cleanly.
+    clock += 1_000;
+    assert.equal(ctrl.noteGpuCrash({ reason: "crashed", exitCode: 11 }).reverted, false);
+    clock += 1_000;
+    const secondCrash = ctrl.noteGpuCrash({ reason: "crashed", exitCode: 11 });
+    assert.equal(secondCrash.reverted, true);
+    assert.equal(ctrl.didRevertOnCrash(), true);
+    assert.equal(store.load().selectedCardId, cards[1].id);
+    assert.equal(store.load().fallbackNotice?.cardId, cards[0].id);
+    assert.equal(store.load().fallbackNotice?.reason, "startup_gpu_crash");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("Automatic uses the dedicated card by default, falls back to built-in for that start on 2 real crashes, and tries dedicated again next start", async () => {
+  const tmp = makeTempDir();
+  const store = createGraphicsStateStore(path.join(tmp, "lens-graphics.json"));
+  const cards = sampleTwoCards();
+  let clock = 50_000;
+
+  try {
+    // 1. Fresh Automatic start selects the dedicated RTX card.
+    const boot1 = prepareStartupGraphicsSelection({
+      stateStore: store,
+      cards,
+      platform: "linux",
+      env: {},
+      now: () => clock,
+    });
+    assert.equal(boot1.appliedCard?.id, cards[0].id);
+    assert.equal(boot1.state.selectedCardId, AUTO_CARD_ID);
+    assert.equal(boot1.state.tryingFromAuto, true);
+
+    // 2. Two real GPU crashes fall back for the next start ONLY without forgetting Automatic.
+    const ctrl1 = createGraphicsController({
+      stateStore: store,
+      startupResult: boot1,
+      platform: "linux",
+      now: () => clock,
+    });
+    assert.equal(ctrl1.noteGpuCrash({ reason: "crashed", exitCode: 11 }).reverted, false);
+    clock += 1_000;
+    assert.equal(ctrl1.noteGpuCrash({ reason: "crashed", exitCode: 11 }).reverted, true);
+    assert.equal(store.load().selectedCardId, AUTO_CARD_ID);
+    assert.equal(store.load().skipDedicatedOnce, true);
+    assert.equal(store.load().fallbackNotice?.forThisStartOnly, true);
+
+    // 3. Relaunch runs on the built-in card, logs why chosen != active, and clears skipDedicatedOnce.
+    clock += 2_000;
+    const boot2 = prepareStartupGraphicsSelection({
+      stateStore: store,
+      cards,
+      platform: "linux",
+      env: {},
+      now: () => clock,
+    });
+    assert.equal(boot2.appliedCard?.id, cards[1].id);
+    assert.equal(boot2.fallbackForThisStart, true);
+    assert.equal(store.load().selectedCardId, AUTO_CARD_ID);
+    assert.equal(store.load().skipDedicatedOnce, false);
+    assert.equal(boot2.state.fallbackNotice?.forThisStartOnly, true);
+
+    const startupLogs = [];
+    const ctrl2 = createGraphicsController({
+      stateStore: store,
+      startupResult: boot2,
+      platform: "linux",
+      getGPUFeatureStatus: () => ({ gpu_compositing: "enabled" }),
+      getGPUInfo: async () => ({
+        gpuDevice: [{ vendorId: 0x1002, deviceId: 0x13c0, active: true }],
+        auxAttributes: { glRenderer: "ANGLE (AMD, AMD Radeon Graphics, OpenGL 4.6)" },
+      }),
+    });
+    await handleGraphicsPainted(ctrl2, {
+      renderer: "ANGLE (AMD, AMD Radeon Graphics, OpenGL 4.6)",
+      tellLogs: (entry) => startupLogs.push(entry),
+    });
+    const startLine = startupLogs.find((e) => e.event === "lens.graphics.startup");
+    assert.ok(startLine);
+    assert.equal(startLine.data.chosenCardName, "Automatic");
+    assert.equal(startLine.data.activeCardName, "AMD Radeon");
+    assert.equal(startLine.data.differs, true);
+    assert.equal(startLine.data.reason, "startup_gpu_crash");
+
+    // 4. The start AFTER the fallback automatically tries the dedicated card again!
+    clock += 5_000;
+    const boot3 = prepareStartupGraphicsSelection({
+      stateStore: store,
+      cards,
+      platform: "linux",
+      env: {},
+      now: () => clock,
+    });
+    assert.equal(boot3.appliedCard?.id, cards[0].id);
+    assert.equal(boot3.fallbackForThisStart, false);
+    assert.equal(boot3.state.selectedCardId, AUTO_CARD_ID);
+
+    // 5. Same Automatic -> high-performance rule holds on Windows, and hand-chosen built-in still wins.
+    const winStore = createGraphicsStateStore(path.join(tmp, "win-graphics.json"));
+    const winCards = parseWindowsVideoControllers(
+      JSON.stringify([
+        { Name: "NVIDIA GeForce RTX 5060 Ti", QwMemorySize: 17179869184, PNPDeviceID: "PCI\\VEN_10DE&DEV_2D04\\4&1&0&0008" },
+        { Name: "AMD Radeon(TM) Graphics", AdapterRAM: 536870912, PNPDeviceID: "PCI\\VEN_1002&DEV_13C0\\4&2&0&0000" },
+      ]),
+    );
+    const winAutoSwitches = new Map();
+    const winAutoBoot = prepareStartupGraphicsSelection({
+      stateStore: winStore,
+      cards: winCards,
+      platform: "win32",
+      env: {},
+      getSwitchValue: (k) => winAutoSwitches.get(k) || "",
+      appendSwitch: (k, v) => winAutoSwitches.set(k, v === undefined ? "" : v),
+    });
+    assert.equal(winAutoBoot.appliedCard?.id, winCards[0].id);
+    assert.equal(winAutoSwitches.has("force_high_performance_gpu"), true);
+
+    // Hand-choosing built-in overrides Automatic.
+    winStore.save({ selectedCardId: winCards[1].id, selectedCardName: winCards[1].shortName });
+    const winManualSwitches = new Map();
+    const winManualBoot = prepareStartupGraphicsSelection({
+      stateStore: winStore,
+      cards: winCards,
+      platform: "win32",
+      env: {},
+      getSwitchValue: (k) => winManualSwitches.get(k) || "",
+      appendSwitch: (k, v) => winManualSwitches.set(k, v === undefined ? "" : v),
+    });
+    assert.equal(winManualBoot.appliedCard?.id, winCards[1].id);
+    assert.equal(winManualSwitches.has("force_low_power_gpu"), true);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("pre-paint external kill preserves chosen card across unpainted restart while keeping real incomplete-start guard", () => {
+  const tmp = makeTempDir();
+  const stateStore = createGraphicsStateStore(path.join(tmp, "state.json"));
+  const cards = sampleTwoCards();
+
+  try {
+    // Manual discrete card killed before first paint -> recovery restart preserves selection.
+    stateStore.save({ selectedCardId: cards[0].id, selectedCardName: cards[0].shortName });
+    const boot1 = prepareStartupGraphicsSelection({ stateStore, cards, platform: "linux", env: {} });
+    assert.equal(boot1.appliedCard?.id, cards[0].id);
+    assert.equal(stateStore.load().tryingCardId, cards[0].id);
+
+    const ctrl1 = createGraphicsController({ stateStore, startupResult: boot1, platform: "linux" });
+    const killRes = ctrl1.noteGpuCrash({ reason: "killed", exitCode: 15 });
+    assert.equal(killRes.externalTermination, true);
+    assert.equal(stateStore.load().tryingCardId, null);
+    assert.equal(stateStore.load().selectedCardId, cards[0].id);
+
+    // Next start after unpainted recovery restart keeps the manual card and arms a fresh trial marker.
+    const boot2 = prepareStartupGraphicsSelection({ stateStore, cards, platform: "linux", env: {} });
+    assert.equal(boot2.appliedCard?.id, cards[0].id);
+    assert.equal(boot2.revertedOnStartup, false);
+    assert.equal(stateStore.load().tryingCardId, cards[0].id);
+
+    // If that next start truly dies before painting without an external kill, Guard A still reverts it.
+    const boot3 = prepareStartupGraphicsSelection({ stateStore, cards, platform: "linux", env: {} });
+    assert.equal(boot3.revertedOnStartup, true);
+    assert.equal(boot3.appliedCard?.id, cards[1].id);
+    assert.equal(boot3.state.fallbackNotice?.reason, "previous_start_incomplete");
+
+    // If a real crash follows an external kill in the same pre-paint start, Guard A is re-armed.
+    stateStore.save({ selectedCardId: cards[0].id, selectedCardName: cards[0].shortName });
+    const boot4 = prepareStartupGraphicsSelection({ stateStore, cards, platform: "linux", env: {} });
+    const ctrl4 = createGraphicsController({ stateStore, startupResult: boot4, platform: "linux" });
+    ctrl4.noteGpuCrash({ reason: "killed", exitCode: 15 });
+    assert.equal(stateStore.load().tryingCardId, null);
+    ctrl4.noteGpuCrash({ reason: "crashed", exitCode: 11 });
+    assert.equal(stateStore.load().tryingCardId, cards[0].id);
+    const boot5 = prepareStartupGraphicsSelection({ stateStore, cards, platform: "linux", env: {} });
+    assert.equal(boot5.revertedOnStartup, true);
+    assert.equal(boot5.appliedCard?.id, cards[1].id);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("startup graphics log preserves original chosen card name across Guard A and Guard B fallbacks", async () => {
+  const tmp = makeTempDir();
+  const stateStore = createGraphicsStateStore(path.join(tmp, "state.json"));
+  const cards = sampleTwoCards();
+
+  try {
+    // Guard A: previous start left tryingCardId for manual NVIDIA -> reverts to AMD, logs NVIDIA as chosen.
+    stateStore.save({
+      selectedCardId: cards[0].id,
+      selectedCardName: cards[0].shortName,
+      tryingCardId: cards[0].id,
+      tryingCardName: cards[0].shortName,
+      tryingFromAuto: false,
+      tryingStartedAt: 1000,
+    });
+    const guardABoot = prepareStartupGraphicsSelection({
+      stateStore,
+      cards,
+      platform: "linux",
+      env: {},
+    });
+    assert.equal(guardABoot.revertedOnStartup, true);
+    const guardALogs = [];
+    const guardACtrl = createGraphicsController({
+      stateStore,
+      startupResult: guardABoot,
+      platform: "linux",
+      getGPUFeatureStatus: () => ({ gpu_compositing: "enabled" }),
+      getGPUInfo: async () => ({
+        gpuDevice: [{ vendorId: 0x1002, deviceId: 0x13c0, active: true }],
+        auxAttributes: { glRenderer: "ANGLE (AMD, AMD Radeon Graphics, OpenGL 4.6)" },
+      }),
+    });
+    await handleGraphicsPainted(guardACtrl, {
+      renderer: "ANGLE (AMD, AMD Radeon Graphics, OpenGL 4.6)",
+      tellLogs: (entry) => guardALogs.push(entry),
+    });
+    const guardALine = guardALogs.find((e) => e.event === "lens.graphics.startup");
+    assert.ok(guardALine);
+    assert.equal(guardALine.data.chosenCardId, cards[0].id);
+    assert.equal(guardALine.data.chosenCardName, cards[0].shortName);
+    assert.equal(guardALine.data.activeCardName, "AMD Radeon");
+    assert.equal(guardALine.data.differs, true);
+    assert.equal(guardALine.data.reason, "previous_start_incomplete");
+
+    // Guard B: chosen NVIDIA card removed leaving only AMD -> reverts to Automatic, logs NVIDIA as chosen.
+    stateStore.save({
+      selectedCardId: cards[0].id,
+      selectedCardName: cards[0].shortName,
+    });
+    const guardBBoot = prepareStartupGraphicsSelection({
+      stateStore,
+      cards: [cards[1]],
+      platform: "linux",
+      env: {},
+    });
+    assert.equal(guardBBoot.revertedOnStartup, true);
+    assert.equal(guardBBoot.state.fallbackNotice?.reason, "card_missing");
+    const guardBLogs = [];
+    const guardBCtrl = createGraphicsController({
+      stateStore,
+      startupResult: guardBBoot,
+      platform: "linux",
+      getGPUFeatureStatus: () => ({ gpu_compositing: "enabled" }),
+      getGPUInfo: async () => ({
+        gpuDevice: [{ vendorId: 0x1002, deviceId: 0x13c0, active: true }],
+        auxAttributes: { glRenderer: "ANGLE (AMD, AMD Radeon Graphics, OpenGL 4.6)" },
+      }),
+    });
+    await handleGraphicsPainted(guardBCtrl, {
+      renderer: "ANGLE (AMD, AMD Radeon Graphics, OpenGL 4.6)",
+      tellLogs: (entry) => guardBLogs.push(entry),
+    });
+    const guardBLine = guardBLogs.find((e) => e.event === "lens.graphics.startup");
+    assert.ok(guardBLine);
+    assert.equal(guardBLine.data.chosenCardId, cards[0].id);
+    assert.equal(guardBLine.data.chosenCardName, cards[0].shortName);
+    assert.equal(guardBLine.data.activeCardName, "AMD Radeon");
+    assert.equal(guardBLine.data.differs, true);
+    assert.equal(guardBLine.data.reason, "card_missing");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("Windows classifier separates modern AMD/Intel integrated GPUs from discrete cards while keeping discrete Arc and RX", () => {
+  // AMD Radeon 780M Graphics (integrated) + NVIDIA RTX -> two distinct choices, Automatic picks RTX.
+  const amdRtx = parseWindowsVideoControllers(
+    JSON.stringify([
+      { Name: "AMD Radeon 780M Graphics", AdapterRAM: 536870912, PNPDeviceID: "PCI\\VEN_1002&DEV_15BF\\1" },
+      { Name: "NVIDIA GeForce RTX 4070 Laptop GPU", QwMemorySize: 8589934592, PNPDeviceID: "PCI\\VEN_10DE&DEV_2820\\1" },
+    ]),
+  );
+  assert.equal(amdRtx.find((c) => /780m/i.test(c.name))?.integrated, true);
+  assert.equal(amdRtx.find((c) => /rtx/i.test(c.name))?.integrated, false);
+  const amdRtxChoices = buildSelectableChoices(amdRtx, { platform: "win32" });
+  assert.equal(amdRtxChoices.length, 2);
+  assert.equal(pickAutomaticCard(amdRtxChoices)?.name, "NVIDIA GeForce RTX 4070 Laptop GPU");
+
+  // Intel Arc 140V GPU (integrated) + NVIDIA RTX -> two distinct choices, Automatic picks RTX.
+  const arc140vRtx = parseWindowsVideoControllers(
+    JSON.stringify([
+      { Name: "Intel(R) Arc(TM) 140V GPU", AdapterRAM: 134217728, PNPDeviceID: "PCI\\VEN_8086&DEV_64A0\\1" },
+      { Name: "NVIDIA GeForce RTX 4060 Laptop GPU", QwMemorySize: 8589934592, PNPDeviceID: "PCI\\VEN_10DE&DEV_28A0\\1" },
+    ]),
+  );
+  assert.equal(arc140vRtx.find((c) => /140v/i.test(c.name))?.integrated, true);
+  assert.equal(arc140vRtx.find((c) => /rtx/i.test(c.name))?.integrated, false);
+  const arc140vChoices = buildSelectableChoices(arc140vRtx, { platform: "win32" });
+  assert.equal(arc140vChoices.length, 2);
+  assert.equal(pickAutomaticCard(arc140vChoices)?.name, "NVIDIA GeForce RTX 4060 Laptop GPU");
+
+  // Genuine discrete Intel Arc (A770, B580, Pro A60) and AMD RX remain discrete alongside integrated GPUs.
+  const discreteMix = parseWindowsVideoControllers(
+    JSON.stringify([
+      { Name: "Intel(R) Arc(TM) Graphics", AdapterRAM: 134217728, PNPDeviceID: "PCI\\VEN_8086&DEV_7D55\\1" },
+      { Name: "Intel(R) Arc(TM) A770 Graphics", QwMemorySize: 17179869184, PNPDeviceID: "PCI\\VEN_8086&DEV_56A0\\1" },
+      { Name: "Intel(R) Arc(TM) B580 Graphics", QwMemorySize: 12884901888, PNPDeviceID: "PCI\\VEN_8086&DEV_E20B\\1" },
+      { Name: "Intel(R) Arc(TM) Pro A60", QwMemorySize: 12884901888, PNPDeviceID: "PCI\\VEN_8086&DEV_56B3\\1" },
+      { Name: "AMD Radeon RX 7600M XT", QwMemorySize: 8589934592, PNPDeviceID: "PCI\\VEN_1002&DEV_7480\\1" },
+    ]),
+  );
+  assert.equal(discreteMix.find((c) => c.name === "Intel(R) Arc(TM) Graphics")?.integrated, true);
+  assert.equal(discreteMix.find((c) => /A770/.test(c.name))?.integrated, false);
+  assert.equal(discreteMix.find((c) => /B580/.test(c.name))?.integrated, false);
+  assert.equal(discreteMix.find((c) => /Pro A60/.test(c.name))?.integrated, false);
+  assert.equal(discreteMix.find((c) => /RX 7600M XT/.test(c.name))?.integrated, false);
 });

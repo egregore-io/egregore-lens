@@ -2,7 +2,7 @@
 use crate::{
     Error, Result, messages,
     pieces::{Continuation, Upload, Uploads},
-    query, schema,
+    plugin_registry, query, schema,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde::Deserialize;
@@ -111,6 +111,7 @@ fn initialize(db: &mut Connection) -> rusqlite::Result<()> {
             ON session_files(session_id, updated_at_ms DESC);",
     )?;
     messages::initialize_table(&tx)?;
+    plugin_registry::initialize_table(&tx)?;
     tx.commit()?;
     db.busy_timeout(Duration::from_millis(1500))
 }
@@ -144,6 +145,10 @@ impl Store {
             boot,
             uploads: Uploads::default(),
         })
+    }
+
+    pub fn conn(&self) -> &Connection {
+        &self.db
     }
 
     pub fn request(&mut self, method: &str, p: &Value) -> Result<Value> {

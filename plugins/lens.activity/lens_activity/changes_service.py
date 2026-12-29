@@ -1597,6 +1597,7 @@ class ChangesService:
             if raw_change.get("kind") == "branch"
             else None
         )
+        current_plan_rev = int(note_wire.get("planRevision") or 0)
         for v in verdict_list:
             if v["verdict"] in ("pass", "stop"):
                 counts = verdict_counts_for_review(
@@ -1613,6 +1614,12 @@ class ChangesService:
                     v["verdict"] == "pass"
                     and expected_tip
                     and (str(v.get("commitOid") or "").strip().lower() or "") != expected_tip
+                ):
+                    v["fromBefore"] = True
+                elif (
+                    v["verdict"] == "pass"
+                    and current_plan_rev > 0
+                    and (v.get("planRevision") is None or int(v["planRevision"]) != current_plan_rev)
                 ):
                     v["fromBefore"] = True
 
@@ -1657,6 +1664,9 @@ class ChangesService:
                 builder_names=builder_names,
                 live_agents=live_agents,
                 expected_tip_oid=expected_tip,
+                changes_architecture=note_wire["changesArchitecture"],
+                architecture_approval=note_wire["architectureApproval"],
+                expected_plan_revision=current_plan_rev,
             )
         )
         if gate_state is not None:
@@ -1718,6 +1728,13 @@ class ChangesService:
             "explanation": note_wire["explanation"],
             "before": note_wire["before"],
             "now": note_wire["now"],
+            "diagram": note_wire["diagram"],
+            "existingUsed": note_wire["existingUsed"],
+            "rulesChecked": note_wire["rulesChecked"],
+            "changesArchitecture": note_wire["changesArchitecture"],
+            "architectureNote": note_wire["architectureNote"],
+            "planRevision": current_plan_rev,
+            "architectureApproval": note_wire["architectureApproval"],
             "implications": note_wire["implications"],
             "steps": note_wire["steps"],
             "proofs": note_wire["proofs"],
@@ -1734,6 +1751,9 @@ class ChangesService:
             "writtenByName": _safe_user_label(
                 note_wire["writtenByName"], note_wire["writtenBy"], live_agents=live_agents
             ),
+            "writtenByRole": note_wire["writtenByRole"],
+            "initialPlan": note_wire["initialPlan"],
+            "revisions": note_wire["revisions"],
             "verdicts": verdict_list,
             "builds": builds,
             "needsYou": needs_you_items,
@@ -1999,7 +2019,11 @@ class ChangesService:
             "linkedFiles": touched_files,
             "applicableRules": applicable_rules,
             "architectureQuestion": (
-                "Does this change the architecture? If yes, PM approval is required at the plan stage alongside the reviewer."
+                "Does this change the architecture (a new part, a new way between parts, or a rule of the guides)? "
+                "If yes, describe what changes in architectureNote and get PM approval at the plan before building."
+            ),
+            "architectureApproval": (
+                note_to_wire(existing_note)["architectureApproval"] if existing_note is not None else None
             ),
             "currentDocument": note_to_wire(existing_note) if existing_note is not None else None,
             "starter": {
@@ -2067,17 +2091,31 @@ class ChangesService:
         touched_files = self._touched_files_for_change(resolved_project_id, change_key, note)
         applicable_rules = self._applicable_rules(repos, touched_files)
 
+        note_wire = note_to_wire(note) if note is not None else None
         prompt: dict[str, Any] = {
             "pending": True,
             "question": "You have asked for a review. Do you want to change anything in your change document?",
             "ticketRef": resolved_ref,
             "projectId": resolved_project_id,
             "changeKey": change_key,
-            "changeDocument": note_to_wire(note) if note is not None else None,
+            "changeDocument": note_wire,
             "missingFields": missing,
             "applicableRules": applicable_rules,
-            "architectureQuestion": "Does this change the architecture? If yes, PM approval is required at the plan.",
+            "architectureQuestion": (
+                "Does this change the architecture (a new part, a new way between parts, or a rule of the guides)? "
+                "If yes, PM approval is required at the plan before building."
+            ),
             "changesArchitecture": note.changes_architecture if note is not None else None,
+            "planRevision": note_wire["planRevision"] if note_wire is not None else 0,
+            "architectureApproval": note_wire["architectureApproval"] if note_wire is not None else None,
+            "architectureApprovalRequired": bool(
+                note is not None
+                and note.changes_architecture is True
+                and not (
+                    note.architecture_approval == "approved"
+                    and int(note.architecture_approved_revision or 0) == int(note.plan_revision or 0)
+                )
+            ),
             "rulesHint": "Check the applicable rules above; add a short note only where your change departs from a rule.",
             "nextSteps": {
                 "yes": (
@@ -2133,9 +2171,11 @@ class ChangesService:
                 f"Change ({item_ref}, projectId: {resolved_project_id}): use activity__changes_list to find the branch or merge."
             )
 
+        from lens.domains.projects.review_checklist import format_reviewer_checklist_summary
+
+        checklist_line = format_reviewer_checklist_summary()
         lines.append(
-            "Check the builder's change document against what was really built "
-            "(1. Right way / existing code and rules? 2. As planned? 3. Does it hold? 4. Proof? 5. Side effects?). "
+            f"Check the builder's change document against what was really built ({checklist_line}). "
             "Edit the document with activity__change_explain where needed, then record pass or stop with "
             "activity__change_verdict (pass requires title, summary, before, now, importance, and tags; "
             "wrong way or unclear document is a hold with a comment or reason)."
@@ -2589,8 +2629,11 @@ class ChangesService:
                 commit_oids.append(candidate)
         detail["commitOids"] = commit_oids
         detail["beganAt"] = int(raw.get("beganAt") or raw.get("startedAt") or 0)
+        from lens.domains.projects.review_checklist import load_reviewer_checklist
+
         detail["children"] = enriched_children
         detail["gates"] = gates
+        detail["reviewChecklist"] = load_reviewer_checklist()["items"]
         detail["filesLoaded"] = bool(include_files)
         if include_files:
             try:
@@ -3092,8 +3135,32 @@ class ChangesService:
         comment_count: int = 0,
         thread_page: dict[str, Any] | None = None,
         expected_head_oid: str | None = None,
+        expected_plan_revision: int | None = None,
+        checklist: Iterable[Mapping[str, Any]] | None = None,
     ) -> Any:
         verified_head = self._verify_expected_head(project_id, change_key, expected_head_oid)
+        stored_note = self.store.get_note(project_id, change_key)
+        current_plan_rev = int(stored_note.plan_revision or 0) if stored_note is not None else 0
+        if expected_plan_revision is not None and current_plan_rev != int(expected_plan_revision):
+            raise ValueError(
+                "The change plan changed since you loaded it; reload and re-review before recording a verdict."
+            )
+        if verdict == "pass":
+            if current_plan_rev > 0 and expected_plan_revision is None:
+                raise ValueError(
+                    "This change has a versioned plan; provide expectedPlanRevision matching the plan you reviewed before passing."
+                )
+            if (
+                stored_note is not None
+                and stored_note.changes_architecture is True
+                and not (
+                    stored_note.architecture_approval == "approved"
+                    and int(stored_note.architecture_approved_revision or 0) == current_plan_rev
+                )
+            ):
+                raise ValueError(
+                    "Cannot pass change yet; approve the architecture plan first."
+                )
         verified_comment_id: str | None = None
         if verdict == "stop":
             verified_comment_id = self.verify_stop_comment(
@@ -3109,6 +3176,8 @@ class ChangesService:
             comment_id=verified_comment_id,
             comment_count=1 if verified_comment_id else 0,
             commit_oid=verified_head or None,
+            checklist=checklist,
+            plan_revision=current_plan_rev,
         )
 
     def _resolve_change_context(
@@ -3316,9 +3385,17 @@ class ChangesService:
         thread_page: dict[str, Any] | None = None,
         live_agents: Mapping[str, tuple[str, str]] | None = None,
         expected_head_oid: str | None = None,
+        expected_plan_revision: int | None = None,
+        checklist: Iterable[Mapping[str, Any]] | None = None,
     ) -> Any:
         """Record an agent reviewer verdict; enforce named reviewer, no self-pass, and real stop evidence."""
         verified_head = self._verify_expected_head(project_id, change_key, expected_head_oid)
+        stored_note = self.store.get_note(project_id, change_key)
+        current_plan_rev = int(stored_note.plan_revision or 0) if stored_note is not None else 0
+        if expected_plan_revision is not None and current_plan_rev != int(expected_plan_revision):
+            raise ValueError(
+                "The change plan changed since you loaded it; reload and re-review before recording a verdict."
+            )
         verified_comment_id: str | None = None
         if verdict == "pass":
             if self.is_change_builder(
@@ -3338,10 +3415,25 @@ class ChangesService:
                 actor_name=actor_name,
                 live_agents=live_agents,
             )
-            missing = missing_pass_fields(self.store.get_note(project_id, change_key))
+            missing = missing_pass_fields(stored_note)
             if missing:
                 raise ValueError(
                     f"Cannot pass change yet; missing: {', '.join(missing)}."
+                )
+            if current_plan_rev > 0 and expected_plan_revision is None:
+                raise ValueError(
+                    "This change has a versioned plan; provide expectedPlanRevision matching the plan you reviewed before passing."
+                )
+            if (
+                stored_note is not None
+                and stored_note.changes_architecture is True
+                and not (
+                    stored_note.architecture_approval == "approved"
+                    and int(stored_note.architecture_approved_revision or 0) == current_plan_rev
+                )
+            ):
+                raise ValueError(
+                    "Cannot pass change yet; architecture change requires PM plan approval first."
                 )
         elif verdict == "stop":
             self._require_named_reviewer_if_set(
@@ -3377,6 +3469,8 @@ class ChangesService:
             comment_id=verified_comment_id,
             comment_count=1 if verified_comment_id else 0,
             commit_oid=verified_head or None,
+            checklist=checklist,
+            plan_revision=current_plan_rev,
         )
 
     def read_diff(

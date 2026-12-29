@@ -1,3 +1,4 @@
+import { humanDisplayName, humanSessionName } from "@/lib/humanLabels";
 import "./app-pages.css";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
@@ -274,8 +275,8 @@ function AgentCard({
 }) {
   const runtime = agent.source === "runtime";
   const subtitle = runtime
-    ? agent.session_title || agent.session_id || "Live session"
-    : profileName ?? agent.profile_id;
+    ? humanSessionName(agent.session_title, agent.session_id)
+    : humanDisplayName(profileName, "Default profile", agent.profile_id);
   return (
     <button
       type="button"

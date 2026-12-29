@@ -1,3 +1,4 @@
+import { formatSupportDetails } from "@/lib/humanLabels";
 import { useCallback, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -665,9 +666,12 @@ function IdentityDialog({ member, identity, onClose }: { member: RolesAgent; ide
       <div className="tm-read">Member since<span className="tm-grow" />{identity.since != null
         ? <span>{sinceDate(identity.since)}</span>
         : <span className="tm-muted">Not available yet</span>}</div>
-      <div className="tm-read">Agent ID<span className="tm-grow" /><code>{member.agentId}</code>
-        <button type="button" className="tm-quiet" aria-label="Copy agent ID" title="Copy agent ID"
-          onClick={() => { void navigator.clipboard?.writeText(member.agentId).then(() => setCopied(true), () => undefined); }}>
+      <div className="tm-read">Support details<span className="tm-grow" /><span className="tm-muted">{copied ? "Copied" : "Copy for support"}</span>
+        <button type="button" className="tm-quiet" aria-label="Copy details" title="Copy details"
+          onClick={() => {
+            const details = formatSupportDetails([["Agent ID", member.agentId]]);
+            if (details) void navigator.clipboard?.writeText(details).then(() => setCopied(true), () => undefined);
+          }}>
           {copied ? <Check size={15} aria-hidden="true" /> : <Copy size={15} aria-hidden="true" />}
         </button>
       </div>

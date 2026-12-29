@@ -8,6 +8,7 @@
  * delivered, so there is never a backlog to replay here.
  */
 import { markForegroundLane } from "./restorePriority";
+import { isBackendTimeoutError } from "@/lib/backendTimeout";
 import { reportRendererFailure } from "@/lib/rendererLog";
 import { invokeBackend } from "../transports/nativeBackend";
 import { nativeListen } from "../transports/nativeEvents";
@@ -133,6 +134,10 @@ let installedBridgeRestartFn: unknown = null;
 let uninstallBridgeRestartListener: (() => void) | null = null;
 
 const INITIAL_UNDECLARED_RETRY_DELAYS_MS = [150, 350, 750, 1500, 2500] as const;
+/** Only in case the backend never reports that it answers again. The last pause repeats. */
+const UNANSWERED_RETRY_DELAYS_MS = [15_000, 30_000, 60_000] as const;
+/** After an exit the next request starts the backend anew, so the first pause is short. */
+const EXITED_RETRY_DELAYS_MS = [1000, 5000, 15_000, 60_000] as const;
 const BRIDGE_RESTART_RETRY_DELAYS_MS = [0, 250, 500, 1000, 1500, 2000] as const;
 
 function waitRetryDelay(ms: number, signal?: AbortSignal): Promise<boolean> {
@@ -152,6 +157,30 @@ function waitRetryDelay(ms: number, signal?: AbortSignal): Promise<boolean> {
     }, ms);
     signal?.addEventListener("abort", onAbort, { once: true });
   });
+}
+
+/** The pauses for a request that got no answer but can still get one. Any other error is final. */
+function pausesAfter(error: unknown): readonly number[] | null {
+  if (isBackendTimeoutError(error)) return UNANSWERED_RETRY_DELAYS_MS;
+  // It ended, was too busy to take the request, or dropped all that were waiting. Not: "shutting down".
+  if (error instanceof Error && /^Python bridge (exited|is busy|produced)/.test(error.message)) return EXITED_RETRY_DELAYS_MS;
+  return null;
+}
+
+/** Until the main process says that the backend answers again, or at the latest after `ms`. */
+async function waitForAnswers(ms: number, signal: AbortSignal): Promise<"answers" | "pause" | "closed"> {
+  const page = (globalThis as { window?: Window }).window;
+  const heard = new AbortController();
+  const stop = () => heard.abort();
+  signal.addEventListener("abort", stop, { once: true });
+  const unlisten = page?.lensElectron?.onBridgeAnswers?.(stop);
+  try {
+    const paused = await waitRetryDelay(ms, heard.signal);
+    return signal.aborted ? "closed" : paused ? "pause" : "answers";
+  } finally {
+    signal.removeEventListener("abort", stop);
+    unlisten?.();
+  }
 }
 
 function installBridgeRestartRecovery(): void {
@@ -251,42 +280,56 @@ export async function subscribeLane(
       .then(() => invokeBackend("lanes.unsubscribe", { channel_id: channelId }))
       .catch(() => undefined);
   };
+  // Stopped while the listener was being set up: nothing was asked yet, so nothing is released.
+  if (options.signal?.aborted) {
+    closed = true;
+    unlisten();
+    return { channelId, ack: { ok: false, lane }, close };
+  }
   options.signal?.addEventListener("abort", close, { once: true });
   const unmark = options.foreground ? markForegroundLane(channel) : undefined;
-  let ack: LaneAck;
-  let recoveredFromUndeclared = false;
+  let ack: LaneAck = { ok: false, lane };
+  let recovered = false;
+  const subscribeOnce = async (): Promise<LaneAck> => (await invokeBackend("lanes.subscribe", {
+    channel_id: channelId,
+    lane,
+    plugin_id: options.pluginId,
+    after_seq: options.afterSeq ?? null,
+    epoch: options.epoch ?? null,
+  })) as LaneAck;
+  // Cold-start guard. A lane that is not declared yet gets a few short pauses. A request
+  // that got no answer is repeated as soon as the backend answers again: without its lane
+  // a view that stays mounted would show old data until the window is reloaded. The backend
+  // replaces a subscription with the same channel id, so a late first answer does no harm.
   try {
-    ack = (await invokeBackend("lanes.subscribe", {
-      channel_id: channelId,
-      lane,
-      plugin_id: options.pluginId,
-      after_seq: options.afterSeq ?? null,
-      epoch: options.epoch ?? null,
-    })) as LaneAck;
-    // Cold-start race guard: if a plugin lane is not declared yet while the backend
-    // finishes startup warmup, wait through a small bounded backoff rather than
-    // permanently closing the subscription. Stops immediately on abort/close or any
-    // non-undeclared_lane refusal.
-    if (!closed && ack && !ack.ok && ack.refused === "undeclared_lane") {
-      for (const delayMs of INITIAL_UNDECLARED_RETRY_DELAYS_MS) {
-        const proceed = await waitRetryDelay(delayMs, closeAbort.signal);
-        if (!proceed || closed) break;
-        const retryAck = (await invokeBackend("lanes.subscribe", {
-          channel_id: channelId,
-          lane,
-          plugin_id: options.pluginId,
-          after_seq: options.afterSeq ?? null,
-          epoch: options.epoch ?? null,
-        })) as LaneAck;
-        ack = retryAck;
-        if (ack?.ok) {
-          recoveredFromUndeclared = true;
-          break;
-        }
-        if (ack?.refused !== "undeclared_lane") {
-          break;
-        }
+    for (let undeclared = 0, unanswered = 0; ;) {
+      let refused = false, pauses: readonly number[] | null = null;
+      try {
+        ack = await subscribeOnce();
+        if (ack?.ok || ack?.refused !== "undeclared_lane") break;
+        refused = true;
+      } catch (error) {
+        if (closed) break;
+        pauses = pausesAfter(error);
+        if (!pauses) throw error;
       }
+      if (closed) break;
+      if (refused) {
+        const delayMs = INITIAL_UNDECLARED_RETRY_DELAYS_MS[undeclared++];
+        if (delayMs === undefined || !(await waitRetryDelay(delayMs, closeAbort.signal))) break;
+      } else if (pauses) {
+        unmark?.(); // Others need not wait for a lane that waits itself.
+        const ms = pauses[Math.min(unanswered++, pauses.length - 1)], came = await waitForAnswers(ms, closeAbort.signal);
+        if (came === "closed") break;
+        reportRendererFailure(
+          "runtime.lane.subscribe_repeated",
+          "lens.runtime.lanes",
+          `lane subscription got no answer, asking again (${lane})`,
+          { details: { lane, pluginId: options.pluginId, attempt: unanswered + 1, after: came === "answers" ? "backend answers again" : `${ms} ms` } },
+        );
+      }
+      if (closed) break;
+      recovered = true;
     }
   } catch (error) {
     close();
@@ -314,7 +357,7 @@ export async function subscribeLane(
     lastSeq = ack.headSeq;
   }
   if (ack?.ok && !closed) {
-    if (recoveredFromUndeclared) {
+    if (recovered) {
       options.onGap?.("delayed_subscribe");
     }
     const resubscribeAfterBridgeRestart = async (gen: number): Promise<void> => {

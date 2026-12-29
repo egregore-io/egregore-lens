@@ -1,8 +1,9 @@
 // The small pieces the cards are made of.
+import { humanDisplayName } from "@/lib/humanLabels";
 import { Rolls } from "@/ui/design/motion/Rolls";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Maximize2, Minimize2 } from "lucide-react";
-import { isOpaqueAgentId, humanLocalActorName, isGenericLocalActor, useTicketOwnerDisplay } from "@/ui/extensions/host";
+import { humanLocalActorName, isGenericLocalActor, useTicketOwnerDisplay } from "@/ui/extensions/host";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 
 export type Part = "needs" | "tickets" | "changes" | "agents" | "pages" | "threads";
@@ -32,7 +33,7 @@ export function usePersonName(projectId: string) {
     if (!id || /^(unassigned|unknown)$/i.test(id)) return null;
     if (isGenericLocalActor(id)) return humanLocalActorName(id);
     const { name } = owner(projectId, id);
-    return isOpaqueAgentId(name || id) ? "An agent" : name || id;
+    return humanDisplayName(name, "An agent", id);
   };
 }
 

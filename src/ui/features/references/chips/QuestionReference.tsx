@@ -1,3 +1,4 @@
+import { humanDisplayName } from "@/lib/humanLabels";
 import { Check, CircleHelp } from "lucide-react";
 import type { ReactNode } from "react";
 import { ASK_USER_ELEMENT_TYPE, useAskUserState, type AskUserElementPayload } from "../../chat/askUser/useAskUserState";
@@ -37,10 +38,11 @@ function QuestionChip({ instance, written, questionId }: { instance: AskInstance
   const { reveal } = useChatRowReveal();
   const open = () => { context?.showInDock(instance.id); reveal(instance.rowId); };
   const Icon = phase === "accept" ? Check : CircleHelp;
-  const chip = <ReferenceChip as={inside ? "span" : "button"} kind="question" label={written} written={written}
+  const displayWritten = humanDisplayName(written, "Question");
+  const chip = <ReferenceChip as={inside ? "span" : "button"} kind="question" label={displayWritten} written={displayWritten}
     state={phase === "accept" ? "done" : undefined} description={phase === "pending" ? "Open" : phase === "accept" ? "Answered" : "Closed"}
     mark={<Icon aria-hidden="true" />} onClick={inside ? undefined : open} />;
   if (inside) return chip;
   return <ReferencePeek target={{ kind: "question", ownerKey: instance.ownerKey, setId: instance.id, questionId }}
-    actions={{ label: "Go to conversation", open }} label={written + " preview"}>{chip}</ReferencePeek>;
+    actions={{ label: "Go to conversation", open }} label={displayWritten + " preview"}>{chip}</ReferencePeek>;
 }

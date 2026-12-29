@@ -187,4 +187,81 @@ describe("GraphicsGroup", () => {
     expect(screen.queryByTestId("graphics-restart-banner")).toBeNull();
     expect(screen.queryByText("Used from the next start.")).toBeNull();
   });
+
+  it("keeps fallback notice findable in Settings with one-press restore back to the card", async () => {
+    const fallbackStatus: LensGraphicsStatus = {
+      supported: true,
+      selectedCardId: TWO_CARDS[1].id,
+      appliedCardId: TWO_CARDS[1].id,
+      restartRequired: false,
+      softwareRendering: false,
+      activeCardName: "AMD Radeon",
+      vramLabel: null,
+      cards: TWO_CARDS,
+      fallbackNotice: {
+        cardId: TWO_CARDS[0].id,
+        cardName: "NVIDIA GeForce RTX 5060 Ti",
+        message: "Lens could not draw on NVIDIA GeForce RTX 5060 Ti, so it switched to AMD Radeon for now.",
+        reason: "startup_gpu_crash",
+        forThisStartOnly: false,
+        shown: true,
+      },
+    };
+    const graphicsGetStatus = vi.fn(async () => fallbackStatus);
+    const graphicsSetCard = vi.fn(async (id: string) => ({
+      ...fallbackStatus,
+      selectedCardId: id,
+      restartRequired: true,
+      fallbackNotice: null,
+      ok: true,
+    }));
+    (window as { lensElectron?: unknown }).lensElectron = {
+      graphicsGetStatus,
+      graphicsSetCard,
+    };
+
+    render(<GraphicsGroup />);
+    expect(
+      await screen.findByText(
+        "Lens could not draw on NVIDIA GeForce RTX 5060 Ti, so it switched to AMD Radeon for now.",
+      ),
+    ).toBeTruthy();
+    const restoreBtn = screen.getByTestId("graphics-restore-card");
+    expect(restoreBtn.textContent).toBe("Use NVIDIA GeForce RTX 5060 Ti again");
+    fireEvent.click(restoreBtn);
+    await waitFor(() => expect(graphicsSetCard).toHaveBeenCalledWith(TWO_CARDS[0].id));
+    expect(await screen.findByTestId("graphics-restart-banner")).toBeTruthy();
+  });
+
+  it("shows a card_missing fallback notice even when only one card remains and no selector is shown", async () => {
+    const graphicsGetStatus = vi.fn(async (): Promise<LensGraphicsStatus> => ({
+      supported: false,
+      selectedCardId: "auto",
+      appliedCardId: "auto",
+      restartRequired: false,
+      softwareRendering: false,
+      activeCardName: "AMD Radeon",
+      vramLabel: null,
+      cards: [TWO_CARDS[1]],
+      fallbackNotice: {
+        cardId: TWO_CARDS[0].id,
+        cardName: "NVIDIA GeForce RTX 5060 Ti",
+        message: "Lens could not draw on NVIDIA GeForce RTX 5060 Ti, so it is back on Automatic.",
+        reason: "card_missing",
+        forThisStartOnly: false,
+        shown: false,
+      },
+    }));
+    (window as { lensElectron?: unknown }).lensElectron = { graphicsGetStatus };
+
+    render(<GraphicsGroup />);
+    expect(await screen.findByText("Graphics")).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Lens could not draw on NVIDIA GeForce RTX 5060 Ti, so it is back on Automatic.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByTestId("graphics-card-choice")).toBeNull();
+    expect(screen.queryByTestId("graphics-restore-card")).toBeNull();
+  });
 });

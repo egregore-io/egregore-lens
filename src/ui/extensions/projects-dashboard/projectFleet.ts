@@ -1,3 +1,4 @@
+import { humanSessionName } from "@/lib/humanLabels";
 import type { ProjectDashboardScope } from "@/ui/extensions/host";
 import type {
   PresentationMark,
@@ -431,7 +432,7 @@ function fleetMemberFromSession({
   return {
     kind: "session",
     id: session.id,
-    title: session.title || session.id,
+    title: humanSessionName(session.title, session.id),
     agentLabel: fleetPrimaryLabel(session),
     contextLabel: joinUniqueLabels(repoLabel, profileLabel),
     profileLabel,

@@ -74,6 +74,7 @@
 .lens-lr-row[data-indented] { height: 2rem; font-size: 0.875rem; }
 .lens-lr button.lens-lr-row[data-indented] { padding-inline-start: 1.75rem; }
 .lens-lr button.lens-lr-row[data-indented]:not([aria-current], :hover) { color: var(--lens-text-muted); }
+.lens-lr .lens-rail-chapters button.lens-lr-row[data-indented] { padding-inline-start: 2.75rem; }
 .lens-lr-row[data-branch] { height: 2.1875rem; font-size: 0.875rem; }
 .lens-lr button.lens-lr-row[data-branch] { padding-inline-start: 2.6875rem; }
 .lens-lr-branch { position: absolute; inset: 0; pointer-events: none; }

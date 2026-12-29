@@ -7,6 +7,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import type { ProjectMeta, SessionMeta } from "@/ports";
+import { humanErrorMessage } from "@/lib/humanErrors";
 import {
   getExtensionSurface,
   listRegisteredProjectIntegrations,
@@ -514,7 +515,7 @@ export function useProjectsRailModel() {
         await archivePort.linkProjectFolder(project.id, folderPath);
         await refresh();
       } catch (e) {
-        setProjectsError(`Add folder failed: ${String(e)}`);
+        setProjectsError(`Add folder failed: ${humanErrorMessage(e, "Could not add folder.")}`);
         await refresh();
       }
     },

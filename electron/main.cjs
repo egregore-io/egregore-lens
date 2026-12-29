@@ -147,7 +147,7 @@ const bridgeInvokeTimeoutMs = Number(
   process.env.LENS_ELECTRON_INVOKE_TIMEOUT_MS || 35_000,
 );
 const maxPendingBridgeInvokes = Number(
-  process.env.LENS_ELECTRON_MAX_PENDING_INVOKES || 96,
+  process.env.LENS_ELECTRON_MAX_PENDING_INVOKES || 256,
 );
 const maxImageDataUrlBytes = Number(
   process.env.LENS_ELECTRON_IMAGE_DATA_URL_MAX_BYTES || 25_000_000,
@@ -179,6 +179,9 @@ class PythonBridge {
     this.pending = new PendingInvokeRegistry({
       timeoutMs: bridgeInvokeTimeoutMs,
       maxPending: maxPendingBridgeInvokes,
+      onAnswersAgain: () => {
+        for (const win of BrowserWindow.getAllWindows()) sendToWindow(win, "lens:bridge-answers");
+      },
     });
     this.child = null;
     this.shuttingDown = false;
@@ -358,7 +361,7 @@ class PythonBridge {
         done(value);
       };
       if (readSignal?.aborted) return reject(new Error("Mobile peer closed"));
-      if (!this.pending.register(id, command, finish(resolve), finish(reject))) return;
+      if (!this.pending.register(id, command, finish(resolve), finish(reject), { cancellableRead: Boolean(readSignal) })) return;
       readSignal?.addEventListener("abort", cancel, { once: true });
       child.stdin.write(`${payload}\n`, "utf8", (error) => {
         if (!error) return;
@@ -447,6 +450,13 @@ const commentFiles = createCommentFileService({
 });
 const loadDiscussionsHost = () => require("./sharedDiscussionsHost.bundle.cjs");
 const invokePython = bridge.invoke.bind(bridge);
+function appendMainLogEvents(entries) {
+  const core = getCoreFilesAndLogs();
+  if (core.logs && core.logs.handles("logs.append_nexus_events")) {
+    return core.logs.invoke("logs.append_nexus_events", { entries });
+  }
+  return invokePython("logs.append_nexus_events", { entries });
+}
 const discussions = createSharedDiscussions({
   invoke: invokePython, load: loadDiscussionsHost,
   parts: {
@@ -460,7 +470,7 @@ const discussions = createSharedDiscussions({
     },
   },
   warn(event) {
-    void invokePython("logs.append_nexus_events", { entries: [{ event, summary: event, level: "warn", component: "lens.electron" }] }).catch(() => {});
+    void appendMainLogEvents([{ event, summary: event, level: "warn", component: "lens.electron" }]).catch(() => {});
   },
 });
 // Every window and the phone come through here.
@@ -511,7 +521,7 @@ const sharedProjects = createSharedProjects({
     onTakeoverNotice: (notice) => emitTakeoverNotice("projects", notice),
   },
   warn(event) {
-    void invokePython("logs.append_nexus_events", { entries: [{ event, summary: event, level: "warn", component: "lens.electron" }] }).catch(() => {});
+    void appendMainLogEvents([{ event, summary: event, level: "warn", component: "lens.electron" }]).catch(() => {});
   },
 });
 const coreSettings = createCoreSettingsHost({
@@ -521,11 +531,11 @@ const coreSettings = createCoreSettingsHost({
     bootToken: coreBootToken || null,
     onTakeoverNotice: (notice) => emitTakeoverNotice("settings", notice),
     warn(event) {
-      void invokePython("logs.append_nexus_events", { entries: [{ event, summary: event, level: "warn", component: "lens.electron" }] }).catch(() => {});
+      void appendMainLogEvents([{ event, summary: event, level: "warn", component: "lens.electron" }]).catch(() => {});
     },
   }),
   warn(event) {
-    void invokePython("logs.append_nexus_events", { entries: [{ event, summary: event, level: "warn", component: "lens.electron" }] }).catch(() => {});
+    void appendMainLogEvents([{ event, summary: event, level: "warn", component: "lens.electron" }]).catch(() => {});
   },
 });
 
@@ -533,9 +543,7 @@ const bridgeLiveHost = createBridgeLiveHost({
   load: loadDiscussionsHost,
   nexusHome: () => nexusSupervisor.getStatus().nexusHome,
   warn(event) {
-    void invokePython("logs.append_nexus_events", {
-      entries: [{ event, summary: event, level: "warn", component: "lens.electron" }],
-    }).catch(() => {});
+    void appendMainLogEvents([{ event, summary: event, level: "warn", component: "lens.electron" }]).catch(() => {});
   },
 });
 
@@ -550,9 +558,7 @@ const pluginRegistryHost = createCoreBridgeHost({
       onTakeoverNotice: (notice) => emitTakeoverNotice("plugins", notice),
     }),
   warn(event) {
-    void invokePython("logs.append_nexus_events", {
-      entries: [{ event, summary: event, level: "warn", component: "lens.electron" }],
-    }).catch(() => {});
+    void appendMainLogEvents([{ event, summary: event, level: "warn", component: "lens.electron" }]).catch(() => {});
   },
 });
 const nexusSupervisor = createNexusSupervisor({
@@ -874,13 +880,14 @@ watchHelpers(app, logDeath, {
   onGpuGone: (death) => {
     const crashRes = graphicsController.noteGpuCrash({
       reason: death?.reason,
+      exitCode: death?.exitCode,
       recentCrashTimestamps: gpuCrashStore.load(),
     });
     if (crashRes.reverted) {
       const notice = graphicsController.getSyncSnapshot().fallbackNotice;
       tellLogs({
         event: "lens.graphics.fallback",
-        summary: notice?.message || "Reverted graphics card to Automatic after startup GPU crashes",
+        summary: notice?.message || "Switched graphics card after startup GPU crashes",
         level: "warn",
         component: "lens.electron",
         outcome: "fallback",

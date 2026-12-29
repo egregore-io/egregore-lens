@@ -376,4 +376,122 @@ describe("surface state slice", () => {
     });
     expect(afterRestart.getState().records["dash-3"]?.snapshot).toEqual({});
   });
+
+  it("publishes reconciled layout and records before invoking dispose or file-path listeners", async () => {
+    const { subscribeSurfaceActiveFilePaths, resetSurfaceActiveFilePathsForTest } = await import(
+      "@/ui/workbench/wholeScreen/eligibility"
+    );
+    resetSurfaceActiveFilePathsForTest();
+    const store = createSurfaceStateStore();
+    const observedDuringNotify: Array<{ hasLayout: boolean; hasRecord: boolean }> = [];
+    const observedDuringDispose: Array<{ hasRecord: boolean }> = [];
+
+    const unsub = subscribeSurfaceActiveFilePaths(() => {
+      const s = store.getState();
+      observedDuringNotify.push({
+        hasLayout: Boolean(s.layout?.surfaces["files-sync"]),
+        hasRecord: Boolean(s.records["files-sync"]),
+      });
+    });
+
+    try {
+      const filesLayout = layoutWith(surface("files-sync"));
+      store.getState().reconcile(
+        filesLayout,
+        resolver({
+          create: () => ({ activePath: "/tmp/doc.md" }),
+          dispose: () => {
+            observedDuringDispose.push({
+              hasRecord: Boolean(store.getState().records["files-sync"]),
+            });
+          },
+        }),
+      );
+      expect(observedDuringNotify).toEqual([{ hasLayout: true, hasRecord: true }]);
+
+      store.getState().reconcile(layoutWith(), resolver(null));
+      expect(observedDuringDispose).toEqual([{ hasRecord: false }]);
+      expect(observedDuringNotify[observedDuringNotify.length - 1]).toEqual({
+        hasLayout: false,
+        hasRecord: false,
+      });
+    } finally {
+      unsub();
+      resetSurfaceActiveFilePathsForTest();
+    }
+  });
+
+  it("flushes current active file paths when subscribers re-entrantly mutate records during reconcile, patch, reset, or hydrate", async () => {
+    const { getSurfaceActiveFilePath, resetSurfaceActiveFilePathsForTest } = await import(
+      "@/ui/workbench/wholeScreen/eligibility"
+    );
+    resetSurfaceActiveFilePathsForTest();
+    const store = createSurfaceStateStore();
+
+    const unsub = store.subscribe((state) => {
+      const path = state.records.sync?.snapshot.activePath;
+      if (path === "/initial.md") {
+        state.patch("sync", { activePath: "/latest.png" });
+      } else if (path === "/intermediate.md") {
+        state.patch("sync", { activePath: "/after-patch.png" });
+      } else if (path === "/hydrated-first.md") {
+        state.patch("sync", { activePath: "/after-hydrate.png" });
+      }
+    });
+
+    try {
+      store.getState().reconcile(
+        layoutWith(surface("sync")),
+        resolver({ create: () => ({ activePath: "/initial.md" }) }),
+      );
+      expect(store.getState().records.sync?.snapshot.activePath).toBe("/latest.png");
+      expect(getSurfaceActiveFilePath("sync")).toBe("/latest.png");
+
+      store.getState().patch("sync", { activePath: "/intermediate.md" });
+      expect(store.getState().records.sync?.snapshot.activePath).toBe("/after-patch.png");
+      expect(getSurfaceActiveFilePath("sync")).toBe("/after-patch.png");
+
+      store.getState().hydrate("sync", { activePath: "/hydrated-first.md" });
+      expect(store.getState().records.sync?.snapshot.activePath).toBe("/after-hydrate.png");
+      expect(getSurfaceActiveFilePath("sync")).toBe("/after-hydrate.png");
+
+      // Resetting back to /initial.md triggers the subscriber to re-patch to /latest.png.
+      store.getState().reset("sync");
+      expect(store.getState().records.sync?.snapshot.activePath).toBe("/latest.png");
+      expect(getSurfaceActiveFilePath("sync")).toBe("/latest.png");
+    } finally {
+      unsub();
+      resetSurfaceActiveFilePathsForTest();
+    }
+  });
+
+  it("re-reads live records per entry when a file-path listener patches a sibling surface mid-flush", async () => {
+    const {
+      getSurfaceActiveFilePath,
+      subscribeSurfaceActiveFilePaths,
+      resetSurfaceActiveFilePathsForTest,
+    } = await import("@/ui/workbench/wholeScreen/eligibility");
+    resetSurfaceActiveFilePathsForTest();
+    const store = createSurfaceStateStore();
+
+    let patchedSecond = false;
+    const unsub = subscribeSurfaceActiveFilePaths(() => {
+      if (!patchedSecond && getSurfaceActiveFilePath("files-one") === "/old.md") {
+        patchedSecond = true;
+        store.getState().patch("files-two", { activePath: "/new.png" });
+      }
+    });
+
+    try {
+      store.getState().reconcile(
+        layoutWith(surface("files-one"), surface("files-two")),
+        resolver({ create: () => ({ activePath: "/old.md" }) }),
+      );
+      expect(store.getState().records["files-two"]?.snapshot.activePath).toBe("/new.png");
+      expect(getSurfaceActiveFilePath("files-two")).toBe("/new.png");
+    } finally {
+      unsub();
+      resetSurfaceActiveFilePathsForTest();
+    }
+  });
 });

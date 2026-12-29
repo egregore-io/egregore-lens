@@ -957,7 +957,7 @@ describe("bridgeHistory", () => {
     hub.stop();
   });
 
-  it("gates bridge history behind lens.bridge.history (on by default, opt-out with '0') and serves full history through NexusUi without Gateway calls when enabled", async () => {
+  it("gates bridge history behind lens.bridge.history (off by default) and serves full history through NexusUi without Gateway calls when enabled", async () => {
     const mock = createMockTransport({
       onRequest: async (_method, params) => {
         if (params?.method === "whoami") {
@@ -1068,9 +1068,9 @@ describe("bridgeHistory", () => {
       configurable: true,
       value: { bridgeLive: mock.transport },
     });
-    window.localStorage.setItem(BRIDGE_SWITCH_KEYS.agents, "0");
-    window.localStorage.setItem(BRIDGE_SWITCH_KEYS.history, "0");
-    window.localStorage.setItem(BRIDGE_SWITCH_KEYS.send, "0");
+    window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.agents);
+    window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.history);
+    window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.send);
 
     const ctx = {
       backend: { invoke },
@@ -1080,7 +1080,7 @@ describe("bridgeHistory", () => {
     } as unknown as PluginContext;
     const ui = new NexusUi(ctx);
     try {
-      // With switches explicitly disabled: bridge history is inactive.
+      // With switches off: bridge history is inactive.
       expect(ui.isBridgeFeatureEnabled("history")).toBe(false);
       expect(ui.bridgeHistory.isActive()).toBe(false);
 
@@ -4816,8 +4816,8 @@ describe("bridgeHistory", () => {
         configurable: true,
         value: { bridgeLive: mock.transport },
       });
-      window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.agents);
-      window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.history);
+      window.localStorage.setItem(BRIDGE_SWITCH_KEYS.agents, "1");
+      window.localStorage.setItem(BRIDGE_SWITCH_KEYS.history, "1");
       window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.send);
 
       const ctx = {
@@ -4861,6 +4861,8 @@ describe("bridgeHistory", () => {
         unsubOff();
       } finally {
         ui.dispose();
+        window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.agents);
+        window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.history);
         Object.defineProperty(window, "lensElectron", {
           configurable: true,
           value: prevElectron,
@@ -5195,8 +5197,8 @@ describe("bridgeHistory", () => {
         configurable: true,
         value: { bridgeLive: mock.transport },
       });
-      window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.agents);
-      window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.history);
+      window.localStorage.setItem(BRIDGE_SWITCH_KEYS.agents, "1");
+      window.localStorage.setItem(BRIDGE_SWITCH_KEYS.history, "1");
       window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.send);
 
       const ctx = {
@@ -5235,6 +5237,8 @@ describe("bridgeHistory", () => {
         unsub();
       } finally {
         ui.dispose();
+        window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.agents);
+        window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.history);
         Object.defineProperty(window, "lensElectron", {
           configurable: true,
           value: prevElectron,
@@ -5317,8 +5321,8 @@ describe("bridgeHistory", () => {
       configurable: true,
       value: { bridgeLive: mock.transport },
     });
-    window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.agents);
-    window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.history);
+    window.localStorage.setItem(BRIDGE_SWITCH_KEYS.agents, "1");
+    window.localStorage.setItem(BRIDGE_SWITCH_KEYS.history, "1");
     window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.send);
 
     const ctx = {
@@ -5347,6 +5351,8 @@ describe("bridgeHistory", () => {
       unsubOff();
     } finally {
       ui.dispose();
+      window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.agents);
+      window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.history);
       Object.defineProperty(window, "lensElectron", {
         configurable: true,
         value: prevElectron,
@@ -5688,8 +5694,8 @@ describe("bridgeHistory", () => {
       configurable: true,
       value: { bridgeLive: mock.transport },
     });
-    window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.agents);
-    window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.history);
+    window.localStorage.setItem(BRIDGE_SWITCH_KEYS.agents, "1");
+    window.localStorage.setItem(BRIDGE_SWITCH_KEYS.history, "1");
     window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.send);
     window.localStorage.setItem("lens.bridgeChat.agents", JSON.stringify(["a_worker"]));
     resetBridgeChatEnabledCacheForTests();
@@ -5747,7 +5753,8 @@ describe("bridgeHistory", () => {
       ]);
       expect(fullRows.some((r) => Boolean((r as { bridgeUnsaved?: boolean }).bridgeUnsaved))).toBe(false);
 
-      // An actively streaming live turn on bridgeLive must still appear alongside Gateway history.
+      // Without `recordingSource`, the bridge is not used for this chat at all:
+      // a live piece emitted on bridgeLive must NOT mix into Gateway history rows.
       mock.emitRef.current?.({
         type: "event",
         event: "live.piece",
@@ -5775,11 +5782,12 @@ describe("bridgeHistory", () => {
         "Older page answer",
         "Latest question",
         "Latest saved answer",
-        "Streaming live answer",
       ]);
       unsub();
     } finally {
       ui.dispose();
+      window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.agents);
+      window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.history);
       window.localStorage.removeItem("lens.bridgeChat.agents");
       resetBridgeChatEnabledCacheForTests();
       Object.defineProperty(window, "lensElectron", {
@@ -5861,8 +5869,8 @@ describe("bridgeHistory", () => {
       configurable: true,
       value: { bridgeLive: mock.transport },
     });
-    window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.agents);
-    window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.history);
+    window.localStorage.setItem(BRIDGE_SWITCH_KEYS.agents, "1");
+    window.localStorage.setItem(BRIDGE_SWITCH_KEYS.history, "1");
     window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.send);
 
     const ctx = {
@@ -5893,6 +5901,8 @@ describe("bridgeHistory", () => {
       expect(invoke.mock.calls.filter(([v]) => v === "session_transcript")).toHaveLength(0);
     } finally {
       ui.dispose();
+      window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.agents);
+      window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.history);
       Object.defineProperty(window, "lensElectron", {
         configurable: true,
         value: prevElectron,
@@ -5991,8 +6001,8 @@ describe("bridgeHistory", () => {
       configurable: true,
       value: { bridgeLive: mock.transport },
     });
-    window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.agents);
-    window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.history);
+    window.localStorage.setItem(BRIDGE_SWITCH_KEYS.agents, "1");
+    window.localStorage.setItem(BRIDGE_SWITCH_KEYS.history, "1");
     window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.send);
 
     const ctx = {
@@ -6025,6 +6035,8 @@ describe("bridgeHistory", () => {
       ]);
     } finally {
       ui.dispose();
+      window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.agents);
+      window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.history);
       Object.defineProperty(window, "lensElectron", {
         configurable: true,
         value: prevElectron,
@@ -7009,8 +7021,8 @@ describe("bridgeHistory", () => {
       configurable: true,
       value: { bridgeLive: mock.transport },
     });
-    window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.agents);
-    window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.history);
+    window.localStorage.setItem(BRIDGE_SWITCH_KEYS.agents, "1");
+    window.localStorage.setItem(BRIDGE_SWITCH_KEYS.history, "1");
     window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.send);
 
     const ctx = {
@@ -7045,6 +7057,8 @@ describe("bridgeHistory", () => {
       ]);
     } finally {
       ui.dispose();
+      window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.agents);
+      window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.history);
       Object.defineProperty(window, "lensElectron", {
         configurable: true,
         value: prevElectron,
@@ -7150,8 +7164,8 @@ describe("bridgeHistory", () => {
       configurable: true,
       value: { bridgeLive: mock.transport },
     });
-    window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.agents);
-    window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.history);
+    window.localStorage.setItem(BRIDGE_SWITCH_KEYS.agents, "1");
+    window.localStorage.setItem(BRIDGE_SWITCH_KEYS.history, "1");
     window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.send);
 
     const ctx = {
@@ -7199,6 +7213,8 @@ describe("bridgeHistory", () => {
       ]);
     } finally {
       ui.dispose();
+      window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.agents);
+      window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.history);
       Object.defineProperty(window, "lensElectron", {
         configurable: true,
         value: prevElectron,

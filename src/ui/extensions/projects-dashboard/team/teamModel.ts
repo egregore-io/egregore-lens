@@ -1,6 +1,7 @@
 // Project Team (Settings / Team): one member's layered skills and MCP tools in
 // this project, read from the agent-config cascade and written to the
 // member-in-project scope `project:<pid>/agent:<aid>` only.
+import { humanAccountName } from "@/lib/humanLabels";
 import {
   BASE_SKILL,
   roleSetup,
@@ -435,7 +436,7 @@ export function memberIdentity(read: RoleAgentConfigReadResult | null): {
   const acct = effective?.memberAccount;
   const since = effective?.memberSince;
   return {
-    account: acct === undefined ? undefined : acct === null ? null : acct.label?.trim() || acct.id,
+    account: acct === undefined ? undefined : acct === null ? null : humanAccountName(acct.label, acct.id),
     since: typeof since === "number" && Number.isFinite(since) ? since : since === null ? null : undefined,
   };
 }

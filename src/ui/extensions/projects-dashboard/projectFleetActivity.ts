@@ -1,3 +1,4 @@
+import { humanDisplayName } from "@/lib/humanLabels";
 import type { SessionEvent } from "@/lib/sessionEvents";
 import type {
   ProjectDetail,
@@ -150,7 +151,7 @@ function repoForEvent(
 }
 
 function repoLabel(repo: ProjectResource): string {
-  return repo.label || repo.path || repo.uri || repo.id;
+  return humanDisplayName(repo.label || repo.path || repo.uri, "Repository", repo.id);
 }
 
 function normalizePathish(value: string): string {

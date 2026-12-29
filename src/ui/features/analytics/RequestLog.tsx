@@ -1,3 +1,4 @@
+import { formatSupportDetails, humanAgentName } from "@/lib/humanLabels";
 import { useEffect, useMemo, useState } from "react";
 import { ArrowDown, ArrowUp, Lock } from "lucide-react";
 import type {
@@ -84,7 +85,7 @@ export function RequestLog({
           }}
         >
           <option value="">All agents</option>
-          {agentId && !agents.some((a) => a.agentId === agentId) ? <option value={agentId}>{agentId}</option> : null}
+          {agentId && !agents.some((a) => a.agentId === agentId) ? <option value={agentId}>{humanAgentName(null, agentId)}</option> : null}
           {agents.map((a) => (
             <option key={a.agentId} value={a.agentId}>
               {a.agentName}
@@ -224,10 +225,25 @@ function LogRow({ row }: { row: RequestLogRow }) {
         {row.status ?? "—"}
       </span>
       <span className="lens-an-r lens-an-log-c">{formatUsd(row.costUsd)}</span>
-      <span className="lens-an-log-id lens-an-x">{row.id}</span>
+      <span className="lens-an-log-id lens-an-x">
+        <button
+          type="button"
+          className="lens-button lens-button-ghost lens-button-xs"
+          onClick={() => {
+            const details = formatSupportDetails([
+              ["Request ID", row.id],
+              ["Agent", row.agentName],
+              ["Model", row.model],
+            ]);
+            if (details) void navigator.clipboard?.writeText?.(details);
+          }}
+        >
+          Copy
+        </button>
+      </span>
       <span className="lens-an-log-m lens-an-num">
         {formatTokens(row.inputTokens)} in · {formatTokens(row.outputTokens)} out ·{" "}
-        {formatTokens(row.cacheReadTokens + row.cacheCreationTokens)} cache · <span className="lens-an-mono">{row.id}</span>
+        {formatTokens(row.cacheReadTokens + row.cacheCreationTokens)} cache
       </span>
     </div>
   );

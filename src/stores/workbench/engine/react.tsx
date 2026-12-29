@@ -10,6 +10,12 @@ import {
 // React adapters over the vanilla workbench engine.
 const WorkbenchEngineContext = createContext<WorkbenchEngine | null>(null);
 const EMPTY_SURFACE_STATE = Object.freeze({});
+const DISPOSED_SURFACE = Symbol("disposed-surface");
+const DISPOSED_SURFACE_CONTRACT: SurfaceInstanceStateContract = Object.freeze({
+  snapshot: EMPTY_SURFACE_STATE,
+  patch: () => {},
+  reset: () => {},
+});
 
 export function WorkbenchEngineProvider({ children }: { children: ReactNode }) {
   const runtime = useLensRuntime();
@@ -32,27 +38,52 @@ export function useWorkbenchEngine(): WorkbenchEngine {
   return engine;
 }
 
-export function useSurfaceInstanceStateContract(
+export function useOptionalSurfaceInstanceStateContract(
   surfaceId: string,
-): SurfaceInstanceStateContract {
+): SurfaceInstanceStateContract | null {
   const store = useWorkbenchEngine().stores.surfaceState;
-  const record = useStore(
-    store,
-    (state) => state.records[surfaceId] ?? null,
-  );
-  if (!record) {
+  const recordOrDisposed = useStore(store, (state) => {
+    const rec = state.records[surfaceId];
+    if (rec) return rec;
+    // Once a layout has been reconciled without `surfaceId`, this surface has
+    // already been closed, replaced, or released to another window and is only
+    // awaiting React unmount — never treat a zombie-child render as missing state.
+    if (state.layout !== null && state.layout.surfaces[surfaceId] === undefined) {
+      return DISPOSED_SURFACE;
+    }
+    return null;
+  });
+  if (recordOrDisposed === null) {
     throw new Error(`Missing reconciled surface state: ${surfaceId}`);
   }
-  return useMemo(
-    () => ({
+  const snapshotRef =
+    recordOrDisposed === DISPOSED_SURFACE ? null : recordOrDisposed.snapshot;
+  return useMemo(() => {
+    if (snapshotRef === null) return null;
+    return {
       get snapshot() {
         return (
           store.getState().records[surfaceId]?.snapshot ?? EMPTY_SURFACE_STATE
         );
       },
-      patch: (patch) => store.getState().patch(surfaceId, patch),
-      reset: () => store.getState().reset(surfaceId),
-    }),
-    [store, surfaceId, record.snapshot],
-  );
+      patch: (patch) => {
+        // Unmount cleanups, focusout/blur handlers, or in-flight async callbacks
+        // can fire after reconcile() has already disposed this surface. Drop
+        // late writes cleanly instead of throwing during unmount and crashing
+        // the enclosing region boundary.
+        if (!store.getState().records[surfaceId]) return;
+        store.getState().patch(surfaceId, patch);
+      },
+      reset: () => {
+        if (!store.getState().records[surfaceId]) return;
+        store.getState().reset(surfaceId);
+      },
+    };
+  }, [store, surfaceId, snapshotRef]);
+}
+
+export function useSurfaceInstanceStateContract(
+  surfaceId: string,
+): SurfaceInstanceStateContract {
+  return useOptionalSurfaceInstanceStateContract(surfaceId) ?? DISPOSED_SURFACE_CONTRACT;
 }

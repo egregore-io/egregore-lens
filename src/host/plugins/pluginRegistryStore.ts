@@ -1,3 +1,4 @@
+import { humanPluginName } from "../../lib/humanLabels";
 import { randomUUID } from "node:crypto";
 import { loadManifests, type ManifestSource } from "../../plugin/loadManifests";
 import { pluginNamespace, type PluginManifest } from "../../plugin/manifest";
@@ -282,7 +283,7 @@ export function createPluginRegistryService(
 
           rows.push({
             plugin_id: item.pluginId,
-            name: item.manifest?.name ?? item.pluginId,
+            name: humanPluginName(item.manifest?.name, item.pluginId),
             version: item.manifest?.version ?? "0.0.0",
             description: item.manifest?.description ?? null,
             namespace: ns,

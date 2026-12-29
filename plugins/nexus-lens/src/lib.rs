@@ -6,6 +6,7 @@ pub mod live_wal;
 pub mod messages;
 pub mod nexus_ipc;
 mod pieces;
+pub mod plugin_registry;
 mod query;
 mod schema;
 pub mod socket_server;

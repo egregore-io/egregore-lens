@@ -37,6 +37,7 @@ function lineOf(row: ProjectsHomeNeed, name?: string): Waiting {
   // An id is never shown.
   const who = said && !isOpaqueAgentId(said) ? said : null;
   return {
+    // lens-id-allow: non-display identicon seed
     key: row.key, who, seed: who ?? row.project.id, title: row.title,
     why: row.body.kind === "decision" ? row.body.decision.context : row.why, since: row.since, row, item: item?.id,
   };
@@ -60,6 +61,7 @@ export function useWaitingForPerson(requests: readonly WaitingAgentRequest[], on
       }) : [];
       if (row) return { ...lineOf(row, item.agent_name), item: item.id };
       return {
+        // lens-id-allow: non-display identicon seed
         key: `${id}/decision:${item.decision!.id}`, who: isOpaqueAgentId(item.agent_name) ? null : item.agent_name || null, seed: item.agent_name || id,
         title: item.reason, why: item.decision!.context, since: toMs(item.created_at), item: item.id,
       };

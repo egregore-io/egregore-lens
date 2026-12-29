@@ -2274,6 +2274,102 @@
 .chg-coming { margin-top: var(--lens-space-5); }
 .chg-stage[data-arrives] .chg-section ~ .chg-section { animation: chg-arrives 160ms var(--lens-easing-standard, ease-out); }
 
+.chg-diagram {
+  margin: var(--lens-space-2) 0 0;
+  padding: var(--lens-space-3) var(--lens-space-4);
+  border-radius: var(--lens-radius-tile);
+  background: var(--lens-surface-inset);
+  box-shadow: inset 0 0 0 1px var(--lens-border-subtle);
+  color: var(--lens-text-primary);
+  font-family: var(--lens-font-mono);
+  font-size: var(--lens-text-sm);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-x: auto;
+}
+
+.chg-plan-group + .chg-plan-group {
+  margin-top: var(--lens-space-3);
+}
+
+.chg-rules {
+  list-style: none;
+  margin: var(--lens-space-2) 0 0;
+  padding: 0;
+  display: grid;
+  gap: var(--lens-space-2);
+
+  & li {
+    padding-top: var(--lens-space-2);
+    border-top: 1px solid var(--lens-border-subtle);
+  }
+}
+
+.chg-rule-st {
+  margin-left: var(--lens-space-2);
+  font-style: normal;
+  font-size: var(--lens-text-xs);
+  color: var(--lens-text-muted);
+}
+
+.chg-arch-row {
+  margin-top: var(--lens-space-2);
+  display: grid;
+  gap: var(--lens-space-2);
+}
+
+.chg-init-plan {
+  margin-top: var(--lens-space-2);
+  padding: var(--lens-space-3);
+  border-radius: var(--lens-radius-tile);
+  background: var(--lens-bg-active);
+  display: grid;
+  gap: var(--lens-space-2);
+}
+
+.chg-checklist {
+  margin: var(--lens-space-3) 0;
+  display: grid;
+  gap: var(--lens-space-2);
+}
+
+.chg-checklist-row {
+  padding: var(--lens-space-2) 0;
+  border-top: 1px solid var(--lens-border-subtle);
+  display: grid;
+  gap: var(--lens-space-2);
+}
+
+.chg-checklist-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--lens-space-2);
+}
+
+.chg-checklist-opts {
+  display: flex;
+  gap: var(--lens-space-1);
+}
+
+.chg-checklist-detail {
+  width: 100%;
+  height: 2rem;
+  padding: 0 var(--lens-space-3);
+  border: 0;
+  border-radius: var(--lens-radius-pill);
+  background: var(--lens-surface-inset);
+  box-shadow: inset 0 0 0 1px var(--lens-border-strong);
+  color: var(--lens-text-primary);
+  font: inherit;
+  font-size: var(--lens-text-sm);
+}
+
+.chg-verdict-chk {
+  margin-top: var(--lens-space-2);
+}
+
 @keyframes chg-arrives { from { opacity: 0; } }
 
 @media (prefers-reduced-motion: reduce) {

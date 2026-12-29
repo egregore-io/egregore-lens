@@ -45,6 +45,7 @@ from lens_activity.changes_service import (
 from lens_activity.changes_store import (
     has_blocking_stop,
     is_review_passed,
+    note_to_wire,
     verdict_counts_for_review,
 )
 
@@ -260,6 +261,7 @@ def _change_stands_passed(
         raw_item, attribution=attribution, note_rec=note_rec, live_agents=live_agents
     )
     gate_events = getattr(note_rec, "gate_events", None) if note_rec is not None else None
+    note_wire = note_to_wire(note_rec) if note_rec is not None else None
     return is_review_passed(
         verdicts_by_change.get(change_key, ()),
         gate_events=gate_events,
@@ -271,6 +273,9 @@ def _change_stands_passed(
         expected_tip_oid=expected_tip_oid,
         allow_gate_event_fallback=allow_gate_event_fallback,
         require_tip_match=require_tip_match,
+        changes_architecture=(note_wire["changesArchitecture"] if note_wire is not None else None),
+        architecture_approval=(note_wire["architectureApproval"] if note_wire is not None else None),
+        expected_plan_revision=(note_wire["planRevision"] if note_wire is not None else 0),
     )
 
 
@@ -285,6 +290,11 @@ def _change_has_other_stop(
     live_agents: Mapping[str, tuple[str, str]] | None = None,
 ) -> bool:
     note_rec = notes.get(change_key)
+    if note_rec is not None and getattr(note_rec, "changes_architecture", None) is True:
+        note_wire = note_to_wire(note_rec)
+        arch_app = note_wire.get("architectureApproval")
+        if isinstance(arch_app, Mapping) and arch_app.get("decision") == "rejected":
+            return True
     rev_id, rev_name, builder_ids, builder_names = _participants_for_raw(
         raw_item, attribution=attribution, note_rec=note_rec, live_agents=live_agents
     )
@@ -1803,6 +1813,98 @@ def _resolve_assign_target(
     return resolve_unique_live_agent(raw, live_agents)
 
 
+def _is_project_pm_conn(
+    conn: Any,
+    project_id: str,
+    *,
+    caller_id: str,
+    caller_name: str = "",
+    live_agents: Mapping[str, tuple[str, str]] | None = None,
+) -> bool:
+    """Return True when ``caller_id`` holds the project PM role."""
+    from lens.domains.projects import role_policies
+    from lens.domains.projects._agent_identity import same_agent_identity
+
+    policy = role_policies.read_policy_conn(conn, project_id)
+    if not isinstance(policy, dict):
+        return False
+    if same_agent_identity(
+        caller_id,
+        policy.get("pm"),
+        left_name=caller_name,
+        live_agents=live_agents,
+        conn=conn,
+        project_id=project_id,
+    ):
+        return True
+    members = policy.get("members") if isinstance(policy.get("members"), dict) else {}
+    for mid, mcfg in members.items():
+        roles = mcfg.get("roles") if isinstance(mcfg, dict) else []
+        if "pm" in [str(r).strip().lower() for r in roles] and same_agent_identity(
+            caller_id,
+            mid,
+            left_name=caller_name,
+            live_agents=live_agents,
+            conn=conn,
+            project_id=project_id,
+        ):
+            return True
+    return False
+
+
+async def approve_architecture_plan(
+    service: Any,
+    app_handle: Any,
+    *,
+    project_id: str,
+    change_key: str,
+    decision: str,
+    note: str | None = None,
+    expected_plan_revision: int | None = None,
+    caller_id: str,
+    caller_name: str = "",
+    caller_is_person: bool = False,
+    live_agents: Mapping[str, tuple[str, str]] | None = None,
+) -> dict[str, Any]:
+    """Approve, reject, or clear PM approval on an architecture-changing plan."""
+    from lens.domains.board import store as board_store
+    from lens.domains.projects.action_items import _read_connection
+    from lens.stores.blocking import run_blocking
+    from lens_activity.changes_store import note_to_wire
+
+    _parse_change_key(change_key)
+
+    def _apply() -> dict[str, Any]:
+        if not caller_is_person and not board_store.is_person(caller_id):
+            if not caller_id or caller_id == "local-cli":
+                raise PermissionError(
+                    "Only a person or the project PM can approve or reject an architecture plan."
+                )
+            with _read_connection() as conn:
+                if not _is_project_pm_conn(
+                    conn,
+                    project_id,
+                    caller_id=caller_id,
+                    caller_name=caller_name,
+                    live_agents=live_agents,
+                ):
+                    raise PermissionError(
+                        "Only a person or the project PM can approve or reject an architecture plan."
+                    )
+        record = service.store.set_architecture_approval(
+            project_id,
+            change_key,
+            decision=decision,
+            by=caller_id,
+            by_name=caller_name,
+            note=note,
+            expected_plan_revision=expected_plan_revision,
+        )
+        return {"note": note_to_wire(record)}
+
+    return await run_blocking(_apply)
+
+
 async def assign_change_role(
     service: Any,
     app_handle: Any,
@@ -1901,32 +2003,13 @@ async def assign_change_role(
                     raise PermissionError(
                         "Only a person, the project PM, or the ticket owner can assign builder or reviewer."
                     )
-                policy = role_policies.read_policy_conn(conn, project_id)
-                is_pm = False
-                if isinstance(policy, dict):
-                    if same_agent_identity(
-                        caller_id,
-                        policy.get("pm"),
-                        left_name=caller_name,
-                        live_agents=live_agents,
-                        conn=conn,
-                        project_id=project_id,
-                    ):
-                        is_pm = True
-                    else:
-                        members = policy.get("members") if isinstance(policy.get("members"), dict) else {}
-                        for mid, mcfg in members.items():
-                            roles = mcfg.get("roles") if isinstance(mcfg, dict) else []
-                            if "pm" in [str(r).strip().lower() for r in roles] and same_agent_identity(
-                                caller_id,
-                                mid,
-                                left_name=caller_name,
-                                live_agents=live_agents,
-                                conn=conn,
-                                project_id=project_id,
-                            ):
-                                is_pm = True
-                                break
+                is_pm = _is_project_pm_conn(
+                    conn,
+                    project_id,
+                    caller_id=caller_id,
+                    caller_name=caller_name,
+                    live_agents=live_agents,
+                )
                 is_ticket_owner = bool(
                     core is not None
                     and same_agent_identity(

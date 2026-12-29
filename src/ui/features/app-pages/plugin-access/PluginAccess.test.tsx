@@ -107,8 +107,8 @@ describe("Plugins management", () => {
     expect(within(consumer).getAllByText("Documents")).toHaveLength(1);
     fireEvent.click(links[0]);
     const pair = await screen.findByRole("region", { name: "Reader uses Documents" });
-    expect(within(pair).getByRole("region", { name: "example.documents version 1" })).toBeTruthy();
-    expect(within(pair).getByRole("region", { name: "example.search version 1" })).toBeTruthy();
+    expect(within(pair).getByRole("region", { name: "Document interface version 1" })).toBeTruthy();
+    expect(within(pair).getByRole("region", { name: "Search interface version 1" })).toBeTruthy();
   });
 
   it("deduplicates missing and selectable providers while keeping unmatched choices visible", async () => {
@@ -121,7 +121,7 @@ describe("Plugins management", () => {
     render(<Page />);
     const consumer = await screen.findByRole("region", { name: "Reader" });
     expect(within(consumer).getAllByRole("button", { name: "View interfaces with Documents" })).toHaveLength(1);
-    expect(within(consumer).getAllByRole("button", { name: "View interfaces with example.missing" })).toHaveLength(1);
+    expect(within(consumer).getAllByRole("button", { name: "View interfaces with Plugin without a name" })).toHaveLength(1);
     expect(within(consumer).getByText("Choose a provider")).toBeTruthy();
     expect(within(consumer).getByText("No matching providers for example.unmatched v1.")).toBeTruthy();
   });
@@ -168,7 +168,7 @@ describe("Plugins management", () => {
     expect(within(pair).getByText("Provider inactive")).toBeTruthy();
     expect(within(pair).getByText("Open Documents through its normal Lens UI first. Allowing access does not activate it.")).toBeTruthy();
     expect(within(pair).getByText("Unknown operation")).toBeTruthy();
-    expect((within(pair).getByRole("button", { name: "Allow unknown" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((within(pair).getByRole("button", { name: "Allow Unknown" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it("shows a missing provider and version mismatch without hiding declared requests", async () => {
@@ -180,7 +180,7 @@ describe("Plugins management", () => {
     render(<Page />);
     fireEvent.click(within(await screen.findByRole("region", { name: "Reader" })).getByRole("button", { name: /view interfaces/i }));
     expect(await screen.findByText("Provider missing")).toBeTruthy();
-    expect(screen.getByText("read")).toBeTruthy();
+    expect(screen.getByText("Read")).toBeTruthy();
   });
 
   it("lists matching selectable providers and requires a separate decision for the chosen pair", async () => {

@@ -102,7 +102,7 @@ it("review opens the Plugins page on the exact pair, Back returns where the user
   await screen.findByRole("region", { name: "Reviewer uses Documents" });
   // A second request while the page is open switches to exactly that pair; Back stays on the page.
   await act(async () => { await caller.api.reviewAccess({ pluginId: "test.other" }); });
-  await screen.findByRole("region", { name: "Reviewer uses test.other" });
+  await screen.findByRole("region", { name: "Reviewer uses Plugin without a name" });
   expect(screen.getByText("Provider missing")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Back to plugins" }));
   await screen.findByRole("region", { name: "Reviewer" });

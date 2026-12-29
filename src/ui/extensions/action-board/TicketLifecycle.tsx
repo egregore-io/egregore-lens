@@ -1,3 +1,4 @@
+import { humanAgentName } from "@/lib/humanLabels";
 import { useId, useRef, useState } from "react";
 import { useVisibleExternalStore } from "@/ui/workbench/layout/surfaceVisibility";
 import { useLensRuntimeOptional } from "@/runtime";
@@ -75,7 +76,7 @@ export function useTicketLifecycle(item: ActionItem) {
 
   const itemId = item.id;
   const agentId = item.assignee.id;
-  const agentName = ownerDisplay(item.egregoreProjectId, agentId).name || agentId;
+  const agentName = humanAgentName(ownerDisplay(item.egregoreProjectId, agentId).name, agentId);
   const scope = item.egregoreProjectId || "";
   const blocked = pause ? null : startBlocker(item);
   const intent = captureBoardIntent(scope, itemId);

@@ -1,5 +1,6 @@
 // The shared discussions in the desktop's main process. It answers the commands
 // that the screens call and takes in the answers of agents. Node only.
+import { humanAgentName } from "../lib/humanLabels";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { execFile } from "node:child_process";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
@@ -470,7 +471,7 @@ export function sharedDiscussionsHost(parts: Parts) {
       return { ...await find(query), owner: owner! };
     }
     return { right, feed, now: { id: right.live() ?? 0, store, source, localGateway: local?.url ?? null, links, lookup,
-      name: async agentId => await name(agentId) ?? agentId,
+      name: async agentId => humanAgentName(await name(agentId), agentId),
       ticket: key => boardOwner(board, live, "task", key),
       async resolve(discussion) {
         try {

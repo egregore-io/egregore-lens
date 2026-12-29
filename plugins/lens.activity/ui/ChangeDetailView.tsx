@@ -26,6 +26,7 @@ import {
   type ChangeTicket,
   type ChangeVerdictTicketEffects,
   type FileDiff,
+  type ReviewChecklistAnswer,
 } from "./changesStore";
 import {
   formatChangeTime,
@@ -509,6 +510,7 @@ function ExplainedPane({
   commentCount = 0,
   onOpenComments,
   onVerdict,
+  onApproveArchitecture,
   onResolve,
   onGateEvent,
   onAnswerNeedsYou,
@@ -532,7 +534,14 @@ function ExplainedPane({
   assign: Assigning | null;
   onZoomPicture: (pic: { src: string; label: string }) => void;
   commentCount?: number;
-  onVerdict?: (verdict: "pass" | "stop" | "withdraw") => Promise<void>;
+  onVerdict?: (
+    verdict: "pass" | "stop" | "withdraw",
+    checklist?: readonly ReviewChecklistAnswer[],
+  ) => Promise<void>;
+  onApproveArchitecture?: (input: {
+    decision: "approved" | "rejected" | "clear";
+    note?: string | null;
+  }) => Promise<void>;
   onResolve?: (input: {
     resolution: "merged" | "not_needed" | "clear";
     via?: string | null;
@@ -576,6 +585,13 @@ function ExplainedPane({
   } | null>(null);
   const [retryBusy, setRetryBusy] = useState(false);
   const [codeSort, setCodeSort] = useState<"file" | "order">("file");
+  const [archBusy, setArchBusy] = useState(false);
+  const [archError, setArchError] = useState<string | null>(null);
+  const [archRejecting, setArchRejecting] = useState(false);
+  const [archRejectNote, setArchRejectNote] = useState("");
+  const [checklistDraft, setChecklistDraft] = useState<
+    Record<string, { answer: "yes" | "no" | "not_checked"; detail: string }>
+  >({});
 
   useEffect(() => {
     setReviewingSelf(false);
@@ -592,7 +608,23 @@ function ExplainedPane({
     setAnswerError(null);
     setNotifyTrouble(null);
     setRetryBusy(false);
+    setArchBusy(false);
+    setArchError(null);
+    setArchRejecting(false);
+    setArchRejectNote("");
+    setChecklistDraft({});
   }, [detail.changeKey]);
+
+  useEffect(() => {
+    setChecklistDraft({});
+    setVerdictError(null);
+  }, [detail.changeKey, detail.planRevision, detail.headOid]);
+
+  useEffect(() => {
+    setArchRejecting(false);
+    setArchRejectNote("");
+    setArchError(null);
+  }, [detail.changeKey, detail.planRevision]);
 
   const handleRetryNotify = async () => {
     if (!notifyTrouble) return;
@@ -648,6 +680,60 @@ function ExplainedPane({
   const passPlanError = detail.passPlanError ?? null;
   const passPlanFailure = refreshError || filesError || passPlanError;
   const passPlanReady = filesLoaded && !refreshing && !passPlanFailure;
+  const archApprovalCurrent =
+    detail.architectureApproval?.decision === "approved" &&
+    (detail.architectureApproval.planRevision == null ||
+      detail.planRevision == null ||
+      detail.architectureApproval.planRevision === detail.planRevision);
+  const archApprovalPending = detail.changesArchitecture === true && !archApprovalCurrent;
+  const reviewChecklistItems = detail.reviewChecklist ?? [];
+  const checklistHasNegative = reviewChecklistItems.some(
+    (item) => checklistDraft[item.id]?.answer === "no",
+  );
+
+  const collectChecklistAnswers = (
+    verdict: "pass" | "stop",
+  ): ReviewChecklistAnswer[] | null => {
+    const out: ReviewChecklistAnswer[] = [];
+    const missingTitles: string[] = [];
+    const negativeTitles: string[] = [];
+    for (const item of reviewChecklistItems) {
+      const entry = checklistDraft[item.id];
+      if (!entry) {
+        if (verdict === "pass") missingTitles.push(item.title);
+        continue;
+      }
+      const detailText = entry.detail.trim();
+      if ((entry.answer === "no" || entry.answer === "not_checked") && !detailText) {
+        setVerdictError(
+          `Add ${entry.answer === "no" ? "place and reason" : "a reason"} for "${item.title}".`,
+        );
+        return null;
+      }
+      if (verdict === "pass" && entry.answer === "no") {
+        negativeTitles.push(item.title);
+      }
+      out.push({
+        id: item.id,
+        title: item.title,
+        answer: entry.answer,
+        ...(detailText ? { detail: detailText } : {}),
+      });
+    }
+    if (verdict === "pass" && missingTitles.length > 0) {
+      setVerdictError(
+        `Answer all review checklist points before passing (missing: ${missingTitles.join(", ")}).`,
+      );
+      return null;
+    }
+    if (verdict === "pass" && negativeTitles.length > 0) {
+      setVerdictError(
+        `Cannot pass with "No" on ${negativeTitles.join(", ")}; stop the change instead.`,
+      );
+      return null;
+    }
+    return out;
+  };
   const hasFilesSnapshot = filesLoaded || detail.files.length > 0;
   const totalAdditions = detail.additions ?? 0;
   const totalDeletions = detail.deletions ?? 0;
@@ -983,6 +1069,264 @@ function ExplainedPane({
           </section>
         ) : null}
 
+        {detail.diagram ? (
+          <section className="chg-section" aria-label="Change diagram">
+            <h2>Diagram</h2>
+            <pre className="chg-diagram">{detail.diagram}</pre>
+          </section>
+        ) : null}
+
+        {(detail.existingUsed && detail.existingUsed.length > 0) ||
+        (detail.rulesChecked && detail.rulesChecked.length > 0) ? (
+          <section className="chg-section" aria-label="Existing code and rules">
+            <h2>Plan checks</h2>
+            {detail.existingUsed && detail.existingUsed.length > 0 ? (
+              <div className="chg-plan-group">
+                <h3>Reused</h3>
+                <ul className="chg-rules">
+                  {detail.existingUsed.map((item, idx) => (
+                    <li key={`reused-${idx}`}>{item}</li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+            {detail.rulesChecked && detail.rulesChecked.length > 0 ? (
+              <div className="chg-plan-group">
+                <h3>Rules checked</h3>
+                <ul className="chg-rules">
+                  {detail.rulesChecked.map((entry, idx) => (
+                    <li key={`rule-${idx}`}>
+                      <b>{entry.rule}</b>
+                      {entry.link ? <span className="chg-sm"> ({entry.link})</span> : null}
+                      {entry.status ? <em className="chg-rule-st">{entry.status}</em> : null}
+                      {entry.departure ? <p className="chg-sm">Departure: {entry.departure}</p> : null}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+          </section>
+        ) : null}
+
+        {detail.changesArchitecture !== null && detail.changesArchitecture !== undefined ? (
+          <section className="chg-section" aria-label="Architecture impact">
+            <h2>Changes the architecture</h2>
+            <p>
+              <b>{detail.changesArchitecture ? "Yes" : "No"}</b>
+              {detail.architectureNote ? ` — ${detail.architectureNote}` : ""}
+            </p>
+            {detail.changesArchitecture ? (
+              <div className="chg-arch-row">
+                {detail.architectureApproval?.decision === "approved" ? (
+                  <p className="chg-sm">
+                    Plan approved by{" "}
+                    <b>{displayAgentName(detail.architectureApproval.byName, "PM")}</b>
+                    {detail.architectureApproval.note ? ` — ${detail.architectureApproval.note}` : ""}
+                  </p>
+                ) : detail.architectureApproval?.decision === "rejected" ? (
+                  <p className="chg-sm chg-bad">
+                    Architecture plan stopped by{" "}
+                    <b>{displayAgentName(detail.architectureApproval.byName, "PM")}</b>
+                    {detail.architectureApproval.note ? ` — ${detail.architectureApproval.note}` : ""}
+                  </p>
+                ) : (
+                  <p className="chg-sm">
+                    Waiting for PM approval at the plan before building.
+                  </p>
+                )}
+                {!through && onApproveArchitecture ? (
+                  archRejecting ? (
+                    <form
+                      className="chg-wr"
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        if (!archRejectNote.trim()) {
+                          setArchError("Write why the architecture plan is held.");
+                          return;
+                        }
+                        setArchBusy(true);
+                        setArchError(null);
+                        void onApproveArchitecture({
+                          decision: "rejected",
+                          note: archRejectNote.trim(),
+                        })
+                          .then(() => {
+                            setArchRejecting(false);
+                            setArchRejectNote("");
+                          })
+                          .catch((err) =>
+                            setArchError(
+                              err instanceof Error ? err.message : "Could not save architecture decision.",
+                            ),
+                          )
+                          .finally(() => setArchBusy(false));
+                      }}
+                    >
+                      <input
+                        type="text"
+                        aria-label="Reason for holding architecture plan"
+                        placeholder="Why is this architecture plan held?"
+                        value={archRejectNote}
+                        onChange={(e) => setArchRejectNote(e.target.value)}
+                        autoFocus
+                      />
+                      <button type="submit" className="chg-btn chg-btn-sm chg-btn-main" disabled={archBusy}>
+                        Hold plan
+                      </button>
+                      <button
+                        type="button"
+                        className="chg-btn chg-btn-sm"
+                        disabled={archBusy}
+                        onClick={() => {
+                          setArchRejecting(false);
+                          setArchRejectNote("");
+                          setArchError(null);
+                        }}
+                      >
+                        Cancel
+                      </button>
+                    </form>
+                  ) : (
+                    <div className="chg-vd">
+                      {detail.architectureApproval?.decision !== "approved" ? (
+                        <button
+                          type="button"
+                          className="chg-btn chg-btn-sm chg-btn-main"
+                          disabled={archBusy}
+                          onClick={() => {
+                            setArchBusy(true);
+                            setArchError(null);
+                            void onApproveArchitecture({ decision: "approved" })
+                              .catch((err) =>
+                                setArchError(
+                                  err instanceof Error
+                                    ? err.message
+                                    : "Could not approve architecture plan.",
+                                ),
+                              )
+                              .finally(() => setArchBusy(false));
+                          }}
+                        >
+                          Approve plan
+                        </button>
+                      ) : null}
+                      {detail.architectureApproval?.decision !== "rejected" ? (
+                        <button
+                          type="button"
+                          className="chg-btn chg-btn-sm"
+                          disabled={archBusy}
+                          onClick={() => {
+                            setArchRejecting(true);
+                            setArchError(null);
+                          }}
+                        >
+                          Hold plan
+                        </button>
+                      ) : null}
+                      {detail.architectureApproval ? (
+                        <button
+                          type="button"
+                          className="chg-btn chg-btn-sm"
+                          disabled={archBusy}
+                          onClick={() => {
+                            setArchBusy(true);
+                            setArchError(null);
+                            void onApproveArchitecture({ decision: "clear" })
+                              .catch((err) =>
+                                setArchError(
+                                  err instanceof Error
+                                    ? err.message
+                                    : "Could not clear architecture decision.",
+                                ),
+                              )
+                              .finally(() => setArchBusy(false));
+                          }}
+                        >
+                          Take it back
+                        </button>
+                      ) : null}
+                    </div>
+                  )
+                ) : null}
+                {archError ? (
+                  <p className="chg-sm chg-bad" role="alert">
+                    {archError}
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
+          </section>
+        ) : null}
+
+        {detail.initialPlan || (detail.revisions && detail.revisions.length > 0) ? (
+          <section className="chg-section" aria-label="Plan history">
+            {detail.initialPlan ? (
+              <details className="chg-earlier">
+                <summary>
+                  <ChevronRight aria-hidden="true" />
+                  First plan (before building)
+                  {detail.initialPlan.writtenByName
+                    ? ` · by ${displayAgentName(detail.initialPlan.writtenByName)}`
+                    : ""}
+                </summary>
+                <div className="chg-init-plan">
+                  {detail.initialPlan.title ? (
+                    <p>
+                      <b>{detail.initialPlan.title}</b>
+                    </p>
+                  ) : null}
+                  {detail.initialPlan.summary ? <p>{detail.initialPlan.summary}</p> : null}
+                  {detail.initialPlan.before || detail.initialPlan.now ? (
+                    <div className="chg-ba">
+                      <div>
+                        <h3>Before</h3>
+                        <p>{detail.initialPlan.before || "—"}</p>
+                      </div>
+                      <div>
+                        <h3>Planned</h3>
+                        <p>{detail.initialPlan.now || "—"}</p>
+                      </div>
+                    </div>
+                  ) : null}
+                  {detail.initialPlan.diagram ? (
+                    <pre className="chg-diagram">{detail.initialPlan.diagram}</pre>
+                  ) : null}
+                  {detail.initialPlan.changesArchitecture !== null &&
+                  detail.initialPlan.changesArchitecture !== undefined ? (
+                    <p className="chg-sm">
+                      Changes architecture:{" "}
+                      <b>{detail.initialPlan.changesArchitecture ? "Yes" : "No"}</b>
+                      {detail.initialPlan.architectureNote
+                        ? ` — ${detail.initialPlan.architectureNote}`
+                        : ""}
+                    </p>
+                  ) : null}
+                </div>
+              </details>
+            ) : null}
+            {detail.revisions && detail.revisions.length > 0 ? (
+              <details className="chg-earlier">
+                <summary>
+                  <ChevronRight aria-hidden="true" />
+                  {detail.revisions.length === 1
+                    ? "1 document edit"
+                    : `${detail.revisions.length} document edits`}
+                </summary>
+                <ul className="chg-rules">
+                  {detail.revisions.map((rev, idx) => (
+                    <li key={`rev-${idx}`} className="chg-sm">
+                      <b>{displayAgentName(rev.byName)}</b>
+                      {rev.role ? ` (${rev.role})` : ""}
+                      {rev.fields && rev.fields.length > 0 ? ` edited ${rev.fields.join(", ")}` : " edited document"}
+                      {rev.at ? ` · ${formatChangeWhen(rev.at)}` : ""}
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            ) : null}
+          </section>
+        ) : null}
+
         {implRows.length > 0 ? (
           <section className="chg-section">
             <h2>What it means later</h2>
@@ -1244,6 +1588,19 @@ function ExplainedPane({
                       )}
                       {v.fromBefore ? <span className="chg-sm"> (from before)</span> : null}
                       {v.reason ? <p>{v.reason}</p> : null}
+                      {v.checklist && v.checklist.length > 0 ? (
+                        <ul className="chg-rules chg-verdict-chk" aria-label="Reviewer checklist">
+                          {v.checklist.map((entry) => (
+                            <li key={`${v.actorId}-${entry.id}`} className="chg-sm">
+                              <b>{entry.title || "Checklist item"}</b>:{" "}
+                              <span className={entry.answer === "no" ? "chg-bad" : undefined}>
+                                {entry.answer === "not_checked" ? "not checked" : entry.answer}
+                              </span>
+                              {entry.detail ? ` — ${entry.detail}` : ""}
+                            </li>
+                          ))}
+                        </ul>
+                      ) : null}
                       {v.fromBefore && v.verdict === "stop" ? (
                         <p className="chg-sm">No longer holds this change.</p>
                       ) : null}
@@ -1331,50 +1688,126 @@ function ExplainedPane({
           ) : null}
           {!through && onVerdict && !activeVerdicts.some((v) => v.actorId === "operator" && !v.fromBefore) ? (
             isOperatorReviewing ? (
-              <div className="chg-vd">
-                <button
-                  type="button"
-                  className="chg-btn chg-btn-main"
-                  disabled={verdictBusy || !passPlanReady}
-                  onClick={() => {
-                    if (!passPlanReady) return;
-                    setVerdictBusy(true);
-                    setVerdictError(null);
-                    void onVerdict("pass")
-                      .catch((err) =>
-                        setVerdictError(err instanceof Error ? err.message : "Could not save verdict."),
-                      )
-                      .finally(() => setVerdictBusy(false));
-                  }}
-                >
-                  {!passPlanReady
-                    ? passPlanFailure
-                      ? "Pass it"
-                      : "Still reading…"
-                    : detail.passPlan?.buttonLabel || "Pass it"}
-                </button>
-                <button
-                  type="button"
-                  className="chg-btn"
-                  disabled={verdictBusy || commentCount === 0}
-                  onClick={() => {
-                    setVerdictBusy(true);
-                    setVerdictError(null);
-                    void onVerdict("stop")
-                      .catch((err) =>
-                        setVerdictError(err instanceof Error ? err.message : "Could not save verdict."),
-                      )
-                      .finally(() => setVerdictBusy(false));
-                  }}
-                >
-                  Stop it
-                </button>
-                <span className="chg-sm">
-                  {commentCount > 0
-                    ? `${commentCount} ${commentCount === 1 ? "comment" : "comments"} on this change`
-                    : "To stop it, write a comment first"}
-                </span>
-              </div>
+              <>
+                {reviewChecklistItems.length > 0 ? (
+                  <div className="chg-checklist" aria-label="Review checklist">
+                    {reviewChecklistItems.map((item) => {
+                      const current = checklistDraft[item.id];
+                      const selectAnswer = (answer: "yes" | "no" | "not_checked") => {
+                        setChecklistDraft((prev) => {
+                          if (prev[item.id]?.answer === answer) {
+                            const next = { ...prev };
+                            delete next[item.id];
+                            return next;
+                          }
+                          return {
+                            ...prev,
+                            [item.id]: { answer, detail: prev[item.id]?.detail ?? "" },
+                          };
+                        });
+                        setVerdictError(null);
+                      };
+                      return (
+                        <div key={item.id} className="chg-checklist-row">
+                          <div className="chg-checklist-head">
+                            <span>
+                              <b>
+                                {item.number}. {item.title}
+                              </b>{" "}
+                              <span className="chg-sm">{item.prompt}</span>
+                            </span>
+                            <div className="chg-checklist-opts" role="group" aria-label={item.title}>
+                              {(["yes", "no", "not_checked"] as const).map((choice) => (
+                                <button
+                                  key={choice}
+                                  type="button"
+                                  className={`chg-btn chg-btn-sm${current?.answer === choice ? " chg-btn-main" : ""}`}
+                                  aria-pressed={current?.answer === choice}
+                                  onClick={() => selectAnswer(choice)}
+                                >
+                                  {choice === "yes" ? "Yes" : choice === "no" ? "No" : "Not checked"}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                          {current && (current.answer === "no" || current.answer === "not_checked") ? (
+                            <input
+                              type="text"
+                              className="chg-checklist-detail"
+                              aria-label={`${item.title} detail`}
+                              placeholder={
+                                current.answer === "no"
+                                  ? "Place and reason"
+                                  : "Why not checked"
+                              }
+                              value={current.detail}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setChecklistDraft((prev) => ({
+                                  ...prev,
+                                  [item.id]: { answer: current.answer, detail: val },
+                                }));
+                              }}
+                            />
+                          ) : null}
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : null}
+                <div className="chg-vd">
+                  <button
+                    type="button"
+                    className="chg-btn chg-btn-main"
+                    disabled={verdictBusy || !passPlanReady || archApprovalPending || checklistHasNegative}
+                    onClick={() => {
+                      if (!passPlanReady || archApprovalPending || checklistHasNegative) return;
+                      const answers = collectChecklistAnswers("pass");
+                      if (answers === null) return;
+                      setVerdictBusy(true);
+                      setVerdictError(null);
+                      void onVerdict("pass", answers)
+                        .catch((err) =>
+                          setVerdictError(err instanceof Error ? err.message : "Could not save verdict."),
+                        )
+                        .finally(() => setVerdictBusy(false));
+                    }}
+                  >
+                    {!passPlanReady
+                      ? passPlanFailure
+                        ? "Pass it"
+                        : "Still reading…"
+                      : detail.passPlan?.buttonLabel || "Pass it"}
+                  </button>
+                  <button
+                    type="button"
+                    className="chg-btn"
+                    disabled={verdictBusy || commentCount === 0}
+                    onClick={() => {
+                      const answers = collectChecklistAnswers("stop");
+                      if (answers === null) return;
+                      setVerdictBusy(true);
+                      setVerdictError(null);
+                      void onVerdict("stop", answers)
+                        .catch((err) =>
+                          setVerdictError(err instanceof Error ? err.message : "Could not save verdict."),
+                        )
+                        .finally(() => setVerdictBusy(false));
+                    }}
+                  >
+                    Stop it
+                  </button>
+                  <span className="chg-sm">
+                    {archApprovalPending
+                      ? "Approve the architecture plan above before passing"
+                      : checklistHasNegative
+                        ? 'Cannot pass with a "No" checklist answer; stop the change instead'
+                        : commentCount > 0
+                          ? `${commentCount} ${commentCount === 1 ? "comment" : "comments"} on this change`
+                          : "To stop it, write a comment first"}
+                  </span>
+                </div>
+              </>
             ) : (
               <div className="chg-vd">
                 <button
@@ -1919,17 +2352,34 @@ export function ChangeDetailView({
   );
 
   const handleVerdict = useCallback(
-    async (verdict: "pass" | "stop" | "withdraw") => {
+    async (
+      verdict: "pass" | "stop" | "withdraw",
+      checklist?: readonly ReviewChecklistAnswer[],
+    ) => {
       if (!detail) return;
       await store.setVerdict(projectId, detail.changeKey, {
         verdict,
         expectedHeadOid: detail.headOid,
+        expectedPlanRevision: detail.planRevision ?? null,
         commentId: verdict === "stop" ? codeComments.stopEligibleCommentId : null,
         commentCount: codeComments.userOpenChangeCount,
+        checklist,
       });
       activeQuery.reload();
     },
     [store, projectId, detail, codeComments.stopEligibleCommentId, codeComments.userOpenChangeCount, activeQuery],
+  );
+
+  const handleApproveArchitecture = useCallback(
+    async (input: { decision: "approved" | "rejected" | "clear"; note?: string | null }) => {
+      if (!detail) return;
+      await store.approveArchitecture(projectId, detail.changeKey, {
+        ...input,
+        expectedPlanRevision: detail.planRevision ?? null,
+      });
+      activeQuery.reload();
+    },
+    [store, projectId, detail, activeQuery],
   );
 
   const handleResolve = useCallback(
@@ -2272,6 +2722,7 @@ export function ChangeDetailView({
             commentCount={codeComments.userOpenChangeCount}
             onOpenComments={() => setCommentsOpen(true)}
             onVerdict={handleVerdict}
+            onApproveArchitecture={handleApproveArchitecture}
             onResolve={handleResolve}
             onGateEvent={handleGateEvent}
             onAnswerNeedsYou={handleAnswerNeedsYou}

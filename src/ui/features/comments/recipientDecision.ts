@@ -117,6 +117,7 @@ export function mentionTargetsOf(delivery: CommentDelivery): MentionTarget[] {
     candidate: {
       key: target.linkId,
       label: target.label,
+      // lens-id-allow: non-display avatar seed
       seed: agentFaceSeed(target.label, target.direct?.agentId ?? target.recipient.targetId),
       pm: section === "project" && target.linkId === projectManager,
       projectId: isDirect ? null : target.recipient.projectId,

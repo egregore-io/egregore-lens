@@ -2,6 +2,7 @@
 // Renders both "description" (host-drawn validated sections) and "custom" (plugin Body
 // inside a crash-isolated ErrorBoundary) modes inside the single PeekShell frame,
 // reusing 's ThemeScope and ProjectThemeScope for isolated theme scoping.
+import { humanDisplayName, humanizeEnumToken, isOpaqueInternalId } from "@/lib/humanLabels";
 import {
   Component,
   useCallback,
@@ -292,13 +293,26 @@ function DescribedSections({
                         </span>
                       )
                     ) : row.value.kind === "person" ? (
-                      <PersonChip name={row.value.target.id} />
+                      (() => {
+                        const fallback = row.value.target.kind === "agent" ? "Agent" : "Person";
+                        const rawId = row.value.target.id;
+                        const isFallback = !rawId.trim() || isOpaqueInternalId(rawId);
+                        return (
+                          <PersonChip
+                            name={humanDisplayName(rawId, fallback)}
+                            agent={!isFallback}
+                          />
+                        );
+                      })()
                     ) : (
                       <span
                         className="lens-refchip lens-proto-peek-ref-chip"
                         data-peek-ref={`${row.value.target.plugin}:${row.value.target.kind}:${row.value.target.id}`}
                       >
-                        {row.value.target.id}
+                        {humanDisplayName(
+                          row.value.target.id,
+                          humanizeEnumToken(row.value.target.kind, "Reference"),
+                        )}
                       </span>
                     )}
                   </dd>
@@ -604,7 +618,7 @@ function VisitView({
   if (!validated) {
     return (
       <UnavailableProtocolShell
-        title={target.id}
+        title={humanDisplayName(target.id, humanizeEnumToken(target.kind, "Item"))}
         message="Preview data is invalid or unavailable."
         actions={actions}
         expanded={expanded}
@@ -790,7 +804,7 @@ export function ProtocolPeekCard({
   if (!entry) {
     return (
       <UnavailableProtocolShell
-        title={target.id}
+        title={humanDisplayName(target.id, humanizeEnumToken(target.kind, "Item"))}
         message="Preview unavailable."
         actions={actions}
         expanded={expanded}
@@ -829,7 +843,7 @@ export function ProtocolPeekCard({
           head={
             <div className="lens-proto-peek-head">
               <div className="lens-proto-peek-bar">
-                <span className="lens-proto-peek-title">{target.id}</span>
+                <span className="lens-proto-peek-title">{humanDisplayName(target.id, humanizeEnumToken(target.kind, "Item"))}</span>
                 <span className="lens-proto-peek-bar-space" aria-hidden="true" />
                 <PeekHeaderTools expanded={expanded} onExpand={onExpand} onClose={onClose} />
               </div>
@@ -845,7 +859,7 @@ export function ProtocolPeekCard({
   if (visitState.status === "unavailable") {
     return (
       <UnavailableProtocolShell
-        title={target.id}
+        title={humanDisplayName(target.id, humanizeEnumToken(target.kind, "Item"))}
         message={visitState.reason}
         actions={actions}
         expanded={expanded}

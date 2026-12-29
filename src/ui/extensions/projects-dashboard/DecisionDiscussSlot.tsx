@@ -40,6 +40,7 @@ function agentAddress(delivery: CommentDelivery | null, id: string | null | unde
   const target = matchOwnerTarget(delivery?.targets ?? [], delivery?.rosterTargets ?? [], id);
   if (!target) return null;
   return {
+    // lens-id-allow: non-display routing target agentId
     name: target.label.replace(/^@/, ""), agentId: target.direct?.agentId ?? target.recipient.targetId,
     gatewayUrl: target.direct?.gatewayUrl ?? target.recipient.source, node: target.direct?.node,
   };

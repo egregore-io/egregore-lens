@@ -17,8 +17,8 @@ describe("project dashboard sessions", () => {
     ).toEqual(["new", "middle"]);
   });
 
-  it("falls back to the session id for untitled rows", () => {
-    expect(sessionDisplayTitle(session({ id: "s1", title: "  " }))).toBe("s1");
+  it("falls back to a human label instead of the session id for untitled rows", () => {
+    expect(sessionDisplayTitle(session({ id: "s1", title: "  " }))).toBe("Session without a title");
   });
 });
 

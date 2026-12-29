@@ -474,7 +474,8 @@ it("returns from account sign-in with the same draft and only launches on explic
   invoke.mockResolvedValueOnce({harnesses:[
     {harness:"claude", label:"Claude", modes:["browser"]},
     {harness:"codex", label:"Codex", modes:["device_code"]},
-  ]}).mockResolvedValueOnce({ok:true,loginId:"login",accountId:"a",harness:"codex",mode:"device_code",url:"https://auth.openai.com/device",userCode:"sample"})
+  ]}).mockResolvedValueOnce({providerAvailable:true,accounts:[]})
+    .mockResolvedValueOnce({ok:true,loginId:"login",accountId:"a",harness:"codex",mode:"device_code",url:"https://auth.openai.com/device",userCode:"sample"})
     .mockResolvedValueOnce({loginId:"login",accountId:"a",mode:"device_code",harness:"codex",state:"succeeded"})
     .mockResolvedValueOnce({harnesses:[row("claude","signed_in"),row("codex","signed_in")]});
   fireEvent.click(screen.getByRole("button",{name:"Sign in"}));
@@ -666,6 +667,7 @@ it.each(["before", "refusal", "occupied", "suggested", "online", "revived", "reu
     expect((await screen.findByRole("alert")).textContent).toBe("Sign in to Codex to start this chat.");
   }
   invoke.mockResolvedValueOnce({harnesses:[{harness:"codex",label:"Codex",modes:["device_code"]}]})
+    .mockResolvedValueOnce({providerAvailable:true,accounts:[]})
     .mockResolvedValueOnce({ok:true,loginId:"login",accountId:"a",harness:"codex",mode:"device_code",url:"https://auth.openai.com/device",userCode:"sample"})
     .mockResolvedValueOnce({loginId:"login",accountId:"a",mode:"device_code",harness:"codex",state:"succeeded"})
     .mockResolvedValueOnce({name:original,sessionId:"s_2"});
@@ -1037,6 +1039,7 @@ async function freshInstall(kind: "claude" | "codex" | "agy" | "hermes", options
         case "accounts_login_harnesses":
           if (delayed) { delayed = false; return {harnesses:[]}; }
           return {harnesses:[{harness,label:harness,modes:["browser"],defaultMode:"browser"}]};
+        case "accounts_list": return {providerAvailable:true,accounts:[]};
         case "accounts_login_start": return flow;
         case "accounts_login_cancel": return {ok:true};
         case "accounts_login_status": return {...flow,state:"succeeded"};
@@ -1864,6 +1867,7 @@ describe("after Lens installed OpenCode", () => {
       if (verb === "opencode_keys") return listing();
       if (verb === "opencode_key_save") { saved = args.apiKey === KEY; return { saved, verdict: saved ? "works" : "refused" }; }
       if (verb === "accounts_login_harnesses") return { harnesses: [{ harness: "opencode", label: "OpenCode", modes, defaultMode: modes[0] }] };
+      if (verb === "accounts_list") return { providerAvailable: true, accounts: [] };
       if (verb === "agent_launch") return { name: "Mara", sessionId: "s_new" };
       throw Error("unexpected command " + verb);
     });
@@ -2043,6 +2047,7 @@ describe("when the opened chat was refused", () => {
       if (verb === "opencode_keys") return keys;
       if (verb === "opencode_key_save") return { saved: true, verdict: "works" };
       if (verb === "accounts_login_harnesses") return { harnesses: [{ harness: kind, label: kind, modes: [login] }] };
+      if (verb === "accounts_list") return { providerAvailable: true, accounts: [] };
       if (verb === "accounts_login_start") return { ok: true, loginId: "login", accountId: "a", harness: kind, mode: login, url: "https://auth.openai.com/device", userCode: "sample" };
       if (verb === "accounts_login_status") return { loginId: "login", accountId: "a", mode: login, harness: kind, state: "succeeded" };
       throw Error("unexpected command " + verb);

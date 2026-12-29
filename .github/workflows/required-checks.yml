@@ -17,7 +17,31 @@ defaults:
     shell: bash
 
 jobs:
+  selection:
+    name: Lens test selection
+    runs-on: ubuntu-latest
+    outputs:
+      ui: ${{ steps.select.outputs.ui }}
+      python: ${{ steps.select.outputs.python }}
+      rust: ${{ steps.select.outputs.rust }}
+      recorder: ${{ steps.select.outputs.recorder }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check suite selection
+        run: node --test --test-name-pattern="suite selection" scripts/test-baseline-gate.test.mjs
+      - name: Report scheduled and not needed checks
+        id: select
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/select-checks.mjs
+
   lens-build-and-contracts:
+    needs: selection
+    if: needs.selection.outputs.ui == 'true'
     name: Lens build and contracts
     runs-on: ubuntu-22.04
     timeout-minutes: 15
@@ -77,6 +101,8 @@ jobs:
             electron/linuxTray.test.cjs
 
   lens-vitest:
+    needs: selection
+    if: needs.selection.outputs.ui == 'true'
     name: Lens Vitest (${{ matrix.shard }}/6)
     runs-on: ubuntu-22.04
     timeout-minutes: 20
@@ -132,6 +158,8 @@ jobs:
           if-no-files-found: ignore
 
   lens-python:
+    needs: selection
+    if: needs.selection.outputs.python == 'true'
     name: Lens Python (${{ matrix.shard }}/4)
     runs-on: ubuntu-22.04
     timeout-minutes: 20
@@ -225,6 +253,8 @@ jobs:
           if-no-files-found: ignore
 
   lens-python-loopback:
+    needs: selection
+    if: needs.selection.outputs.python == 'true'
     name: Lens Python (loopback)
     runs-on: ubuntu-22.04
     timeout-minutes: 15
@@ -310,3 +340,50 @@ jobs:
           path: ${{ runner.temp }}/pytest-loopback.json
           retention-days: 3
           if-no-files-found: ignore
+
+  nexus-lens:
+    needs: selection
+    if: needs.selection.outputs.rust == 'true'
+    name: Build and test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: plugins/nexus-lens
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.93"
+          components: clippy
+      - name: Check lints
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Run tests
+        run: cargo test --locked
+      - name: Build release binary
+        run: cargo build --release --locked
+
+  recorder:
+    needs: selection
+    if: needs.selection.outputs.recorder == 'true'
+    name: Python tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: nexus-pact-recorder
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Verify package imports and CLI help
+        run: python -c "import os, subprocess, sys; env = dict(os.environ, PYTHONPATH='integrations/pact-recorder/src'); raise SystemExit(subprocess.call([sys.executable, '-m', 'nexus_pact_recorder', '--help'], env=env))"
+      - name: Run standalone Python unit tests (without external pactree)
+        run: python -c "import sys, unittest; sys.path[:0] = ['integrations/pact-recorder/src', 'integrations/pact-recorder/tests']; suite = unittest.defaultTestLoader.loadTestsFromNames(['test_canonical', 'test_evidence', 'test_hook_codec', 'test_pipeline_codec', 'test_pipeline_producers', 'test_protocol']); res = unittest.TextTestRunner(verbosity=2).run(suite); raise SystemExit(0 if res.wasSuccessful() else 1)"

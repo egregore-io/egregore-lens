@@ -221,9 +221,9 @@ def construct_services_fast() -> tuple[list[str], Any]:
         register_lazy_domain(domain, loader)
 
     warmup_domains = (
-        ["plugins"]
-        + [domain for domain, _ in kernel_loaders]
+        [domain for domain, _ in kernel_loaders]
         + list(lazy_plugins.namespaces)
+        + ["plugins"]
     )
     return warmup_domains, lazy_plugins
 

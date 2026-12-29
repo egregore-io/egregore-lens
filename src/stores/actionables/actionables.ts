@@ -26,6 +26,7 @@
 // adds its reason to that entry. Each entry: its kind, title, who asks, how
 // long it has waited, its reasons (shown on the row) and the one action it
 // needs (decide, review, answer, install, do). Longest waiting first.
+import { isOpaqueInternalId } from "@/lib/humanLabels";
 import { itemKind, type ActionColumnKind } from "@/stores/actionColumns/actionColumns";
 import { needsOversight } from "@/runtime/types/boardStatus";
 
@@ -249,7 +250,9 @@ export function projectActionables(input: ActionablesInput): Actionable[] {
     add({
       key: `decision:${decision.id}`, kind: "decision", ref: decision.ref, title: decision.title, reasons: ["Open decision"],
       // A decision the person put on the board themself names no asker.
-      askedBy: decision.askedBy?.type === "user" ? null : decision.askedBy?.label || decision.askedBy?.id || null,
+      askedBy: decision.askedBy?.type === "user"
+        ? null
+        : (decision.askedBy?.label && !isOpaqueInternalId(decision.askedBy.label) ? decision.askedBy.label : null),
       askerId: decision.askedBy?.type === "user" ? null : decision.askedBy?.id || null,
       since: decision.createdAt,
       action: "decide", why: "An open decision: it waits for your answer",

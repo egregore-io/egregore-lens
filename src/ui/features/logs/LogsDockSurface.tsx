@@ -1,3 +1,4 @@
+import { humanizeEnumToken } from "@/lib/humanLabels";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Filter, RefreshCw, Search, X } from "lucide-react";
 import {
@@ -1392,7 +1393,7 @@ function buildSourceFilterOptions(
   const options = new Map<string, string>();
   for (const source of sourceOptions) {
     if (source.id === "all") continue;
-    options.set(source.id, source.label || source.id);
+    options.set(source.id, source.label || humanizeEnumToken(source.id, "Source"));
   }
   for (const source of facetSources) {
     if (source && source !== "all") options.set(source, options.get(source) ?? source);

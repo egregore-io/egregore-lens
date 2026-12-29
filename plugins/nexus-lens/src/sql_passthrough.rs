@@ -12,17 +12,19 @@
 //!   `sql.release` (closes handles, checkpoints WAL, and moves the present live
 //!   file back so nothing written since adoption is lost).
 
+use crate::database::Store;
+use crate::plugin_registry;
 use crate::socket_server::EventHub;
 use crate::{Error, Result};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::{Connection, OpenFlags, params_from_iter, types::Value as Sql};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 pub const TXN_TIMEOUT: Duration = Duration::from_secs(10);
@@ -223,7 +225,11 @@ fn sql_to_json(v: Sql) -> Value {
     }
 }
 
-fn install_authorizer(conn: &Connection, allow_txn_control: Arc<AtomicBool>) {
+fn install_authorizer(
+    conn: &Connection,
+    allow_txn_control: Arc<AtomicBool>,
+    writable_tables: Option<Arc<RwLock<HashSet<String>>>>,
+) {
     conn.authorizer(Some(move |ctx: AuthContext<'_>| match ctx.action {
         AuthAction::Attach { .. } | AuthAction::Detach { .. } => Authorization::Deny,
         AuthAction::Transaction { .. } | AuthAction::Savepoint { .. } => {
@@ -255,6 +261,32 @@ fn install_authorizer(conn: &Connection, allow_txn_control: Arc<AtomicBool>) {
             }
             Authorization::Allow
         }
+        AuthAction::Insert { table_name }
+        | AuthAction::Update { table_name, .. }
+        | AuthAction::Delete { table_name } => {
+            if let Some(ref allowlist) = writable_tables {
+                let guard = allowlist.read().unwrap_or_else(|e| e.into_inner());
+                if !guard.contains(&table_name.to_ascii_lowercase()) {
+                    return Authorization::Deny;
+                }
+            }
+            Authorization::Allow
+        }
+        AuthAction::CreateTable { .. }
+        | AuthAction::DropTable { .. }
+        | AuthAction::AlterTable { .. }
+        | AuthAction::CreateIndex { .. }
+        | AuthAction::DropIndex { .. }
+        | AuthAction::CreateTrigger { .. }
+        | AuthAction::DropTrigger { .. }
+        | AuthAction::CreateView { .. }
+        | AuthAction::DropView { .. }
+        | AuthAction::CreateVtable { .. }
+        | AuthAction::DropVtable { .. }
+            if writable_tables.is_some() =>
+        {
+            Authorization::Deny
+        }
         _ => Authorization::Allow,
     }));
 }
@@ -263,6 +295,7 @@ fn open_plugin_sqlite(
     path: &Path,
     read_only: bool,
     allow_txn_control: Arc<AtomicBool>,
+    writable_tables: Option<Arc<RwLock<HashSet<String>>>>,
 ) -> Result<Connection> {
     if let Some(parent) = path.parent() {
         check_no_symlink_chain(parent)?;
@@ -295,7 +328,7 @@ fn open_plugin_sqlite(
         let _ = conn.pragma_update(None, "query_only", "ON");
     }
     let _ = conn.pragma_update(None, "trusted_schema", "OFF");
-    install_authorizer(&conn, allow_txn_control);
+    install_authorizer(&conn, allow_txn_control, writable_tables);
     Ok(conn)
 }
 
@@ -316,6 +349,7 @@ struct OpenHandle {
     read_only: bool,
     db: Connection,
     allow_txn_control: Arc<AtomicBool>,
+    writable_tables: Option<Arc<RwLock<HashSet<String>>>>,
     in_txn: bool,
     txn_started: Option<Instant>,
     txn_start_changes: u64,
@@ -335,6 +369,7 @@ pub struct SqlRouter {
     home: PathBuf,
     plugins_root: PathBuf,
     hub: Arc<EventHub>,
+    registry_store: Option<Arc<Mutex<Store>>>,
     next_handle: AtomicU64,
     state: Mutex<RouterState>,
 }
@@ -352,6 +387,22 @@ impl SqlRouter {
             home: home.to_path_buf(),
             plugins_root: home.join("lens-bridge").join("plugins"),
             hub,
+            registry_store: None,
+            next_handle: AtomicU64::new(1),
+            state: Mutex::new(RouterState::default()),
+        })
+    }
+
+    pub fn with_registry(
+        home: &Path,
+        hub: Arc<EventHub>,
+        registry_store: Arc<Mutex<Store>>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            home: home.to_path_buf(),
+            plugins_root: home.join("lens-bridge").join("plugins"),
+            hub,
+            registry_store: Some(registry_store),
             next_handle: AtomicU64::new(1),
             state: Mutex::new(RouterState::default()),
         })
@@ -381,6 +432,29 @@ impl SqlRouter {
                 }
             }
         }
+    }
+
+    pub fn close_store(&self, plugin: &str, store: &str) {
+        let key = StoreKey {
+            plugin: plugin.to_string(),
+            store: store.to_string(),
+        };
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let target_ids: Vec<u64> = st
+            .handles
+            .iter()
+            .filter(|(_, h)| h.key == key)
+            .map(|(id, _)| *id)
+            .collect();
+        for hid in target_ids {
+            if let Some(h) = st.handles.remove(&hid)
+                && h.in_txn
+            {
+                let _ = h.run_txn_control("ROLLBACK");
+            }
+        }
+        st.active_writer.remove(&key);
+        st.revisions.remove(&key);
     }
 
     pub fn dispatch(&self, conn_id: u64, method: &str, params: &Value) -> Result<Value> {
@@ -534,7 +608,19 @@ impl SqlRouter {
         let read_only = matches!(p["mode"].as_str(), Some("ro"));
         let path = self.db_path(plugin, store)?;
         let allow_txn_control = Arc::new(AtomicBool::new(false));
-        let db = open_plugin_sqlite(&path, read_only, Arc::clone(&allow_txn_control))?;
+        let writable_tables = if let Some(ref reg) = self.registry_store {
+            let db = reg.lock().unwrap_or_else(|e| e.into_inner());
+            let allowed = plugin_registry::writable_tables(db.conn(), plugin, store)?;
+            Some(Arc::new(RwLock::new(allowed)))
+        } else {
+            None
+        };
+        let db = open_plugin_sqlite(
+            &path,
+            read_only,
+            Arc::clone(&allow_txn_control),
+            writable_tables.clone(),
+        )?;
 
         let key = StoreKey {
             plugin: plugin.to_string(),
@@ -551,6 +637,7 @@ impl SqlRouter {
                 read_only,
                 db,
                 allow_txn_control,
+                writable_tables,
                 in_txn: false,
                 txn_started: None,
                 txn_start_changes: 0,
@@ -641,6 +728,12 @@ impl SqlRouter {
             .get_mut(&hid)
             .filter(|h| h.conn_id == conn_id)
             .ok_or_else(|| Error::invalid("unknown handleId"))?;
+
+        if let (Some(reg), Some(allowlist)) = (&self.registry_store, &h.writable_tables) {
+            let db = reg.lock().unwrap_or_else(|e| e.into_inner());
+            let allowed = plugin_registry::writable_tables(db.conn(), &h.key.plugin, &h.key.store)?;
+            *allowlist.write().unwrap_or_else(|e| e.into_inner()) = allowed;
+        }
 
         if h.in_txn
             && h.txn_started

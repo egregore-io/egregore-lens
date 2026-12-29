@@ -140,19 +140,19 @@ function makeAgent(overrides: Record<string, unknown> = {}) {
 }
 
 describe("bridgeAgents", () => {
-  it("defaults per-kind switches (agents, history, send) on and supports explicit per-kind opt-out", () => {
+  it("defaults per-kind switches (agents, history, send) off and makes zero bridge connection until enabled", () => {
     const storage = memoryStorage();
     expect(BRIDGE_SWITCH_KEYS).toEqual({
       agents: "lens.bridge.agents",
       history: "lens.bridge.history",
       send: "lens.bridge.send",
     });
-    expect(isBridgeFeatureEnabled("agents", storage)).toBe(true);
-    expect(isBridgeFeatureEnabled("history", storage)).toBe(true);
-    expect(isBridgeFeatureEnabled("send", storage)).toBe(true);
-    expect(anyBridgeKindEnabled(storage)).toBe(true);
+    expect(isBridgeFeatureEnabled("agents", storage)).toBe(false);
+    expect(isBridgeFeatureEnabled("history", storage)).toBe(false);
+    expect(isBridgeFeatureEnabled("send", storage)).toBe(false);
+    expect(anyBridgeKindEnabled(storage)).toBe(false);
 
-    // Explicitly disabling all switches prevents connecting to the bridge socket.
+    // With all switches off, creating NexusUi does not connect to the bridge socket.
     const mock = createMockTransport();
     const prevElectron = window.lensElectron;
     Object.defineProperty(window, "lensElectron", {
@@ -160,9 +160,9 @@ describe("bridgeAgents", () => {
       value: { bridgeLive: mock.transport },
     });
     const prevLocalAgents = window.localStorage.getItem(BRIDGE_SWITCH_KEYS.agents);
-    window.localStorage.setItem(BRIDGE_SWITCH_KEYS.agents, "0");
-    window.localStorage.setItem(BRIDGE_SWITCH_KEYS.history, "0");
-    window.localStorage.setItem(BRIDGE_SWITCH_KEYS.send, "0");
+    window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.agents);
+    window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.history);
+    window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.send);
 
     const ui = new NexusUi(
       makeCtx(vi.fn(async () => ({ configured: false, connected: false }))),
@@ -188,8 +188,6 @@ describe("bridgeAgents", () => {
       } else {
         window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.agents);
       }
-      window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.history);
-      window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.send);
       Object.defineProperty(window, "lensElectron", {
         configurable: true,
         value: prevElectron,
@@ -197,10 +195,6 @@ describe("bridgeAgents", () => {
     }
 
     // Per-kind switches remain independent of each other.
-    setBridgeFeatureEnabled("agents", false, storage);
-    setBridgeFeatureEnabled("history", false, storage);
-    setBridgeFeatureEnabled("send", false, storage);
-    expect(anyBridgeKindEnabled(storage)).toBe(false);
     setBridgeFeatureEnabled("history", true, storage);
     expect(isBridgeFeatureEnabled("agents", storage)).toBe(false);
     expect(isBridgeFeatureEnabled("history", storage)).toBe(true);

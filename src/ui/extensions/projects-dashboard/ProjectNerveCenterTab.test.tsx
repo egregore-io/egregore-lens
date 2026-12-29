@@ -322,6 +322,17 @@ describe("Section landing (C-038) and the narrow section strip", () => {
     expect(rows()[0].textContent).toContain("Report 25");
   });
 
+  it("opens the guides at their own address, and a section called Knowledge Base as the section it is", async () => {
+    const onTargetSpy = vi.fn();
+    await renderHome({ onTargetSpy });
+    fireEvent.click(screen.getByRole("button", { name: "Knowledge Base" }));
+    expect(onTargetSpy).toHaveBeenLastCalledWith({ section: "knowledge-base/" });
+    expect(await screen.findByRole("searchbox", { name: "Search the guides" })).toBeTruthy();
+    cleanup();
+    await renderHome({ initialTarget: { section: "knowledge-base" } });
+    expect(screen.queryByRole("searchbox", { name: "Search the guides" })).toBeNull();
+  });
+
   it("preserves the section landing for deep links", async () => {
     const onPageSpy = vi.fn();
     await renderHome({ onPageSpy, initialTarget: { section: "briefs" } });

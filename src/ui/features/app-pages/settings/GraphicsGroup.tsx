@@ -31,7 +31,13 @@ export function GraphicsGroup() {
     };
   }, []);
 
-  if (!status || !status.supported || status.cards.length < 2) {
+  if (!status) {
+    return null;
+  }
+
+  const showSelector = Boolean(status.supported && status.cards.length >= 2);
+  const hasFallbackNotice = Boolean(status.fallbackNotice);
+  if (!showSelector && !hasFallbackNotice) {
     return null;
   }
 
@@ -40,11 +46,33 @@ export function GraphicsGroup() {
     ...status.cards.map((card) => ({ value: card.id, label: card.label })),
   ];
 
-  const hint = status.fallbackNotice
-    ? status.fallbackNotice.message
-    : status.activeCardName && !status.softwareRendering
-      ? `Lens draws on ${status.activeCardName} now.`
-      : undefined;
+  const canSelfRestart = status.canSelfRestart !== false;
+  const fallbackCardId = status.fallbackNotice?.cardId?.trim() || "";
+  const fallbackCardAvailable = Boolean(
+    fallbackCardId && status.cards.some((card) => card.id === fallbackCardId),
+  );
+  const showRestoreButton = Boolean(
+    showSelector &&
+      status.fallbackNotice &&
+      fallbackCardAvailable &&
+      !status.fallbackNotice.forThisStartOnly &&
+      status.selectedCardId !== fallbackCardId,
+  );
+  const showRetryAutomaticButton = Boolean(
+    showSelector &&
+      status.fallbackNotice &&
+      status.fallbackNotice.forThisStartOnly &&
+      status.selectedCardId === "auto" &&
+      !status.restartRequired,
+  );
+  const showRestoreBanner = showRestoreButton || showRetryAutomaticButton;
+
+  const hint =
+    status.fallbackNotice && !showRestoreBanner
+      ? status.fallbackNotice.message
+      : status.activeCardName && !status.softwareRendering
+        ? `Lens draws on ${status.activeCardName} now.`
+        : undefined;
 
   const handleSelect = (nextId: string) => {
     const api = window.lensElectron;
@@ -73,20 +101,58 @@ export function GraphicsGroup() {
     void window.lensElectron?.quitApp?.();
   };
 
-  const canSelfRestart = status.canSelfRestart !== false;
-
   return (
     <RowGroup title="Graphics" rowId="graphics">
-      <SettingLine label="Graphics card" hint={hint} rowId="graphics-card" stacked>
-        <OneOf
+      {showSelector ? (
+        <SettingLine label="Graphics card" hint={hint} rowId="graphics-card" stacked>
+          <OneOf
+            label="Graphics card"
+            value={status.selectedCardId}
+            options={options}
+            disabled={saving}
+            testid="graphics-card-choice"
+            onChange={handleSelect}
+          />
+        </SettingLine>
+      ) : status.fallbackNotice ? (
+        <SettingLine
           label="Graphics card"
-          value={status.selectedCardId}
-          options={options}
-          disabled={saving}
-          testid="graphics-card-choice"
-          onChange={handleSelect}
-        />
-      </SettingLine>
+          hint={status.fallbackNotice.message}
+          rowId="graphics-card"
+        >
+          <span data-testid="graphics-fallback-notice" role="status">
+            {status.activeCardName && !status.softwareRendering
+              ? status.activeCardName
+              : "Automatic"}
+          </span>
+        </SettingLine>
+      ) : null}
+      {showRestoreButton && status.fallbackNotice ? (
+        <div className="lens-row-save" data-testid="graphics-fallback-restore">
+          <p role="status">{status.fallbackNotice.message}</p>
+          <RowButton
+            kind="key"
+            disabled={saving}
+            data-testid="graphics-restore-card"
+            onClick={() => handleSelect(fallbackCardId)}
+          >
+            {`Use ${status.fallbackNotice.cardName} again`}
+          </RowButton>
+        </div>
+      ) : null}
+      {showRetryAutomaticButton && status.fallbackNotice ? (
+        <div className="lens-row-save" data-testid="graphics-fallback-restore">
+          <p role="status">{status.fallbackNotice.message}</p>
+          <RowButton
+            kind="key"
+            disabled={saving}
+            data-testid="graphics-restore-card"
+            onClick={canSelfRestart ? handleRestart : handleClose}
+          >
+            {canSelfRestart ? `Try ${status.fallbackNotice.cardName} again` : "Close Lens"}
+          </RowButton>
+        </div>
+      ) : null}
       {status.vramLabel ? (
         <SettingLine label="Memory Lens uses there" rowId="graphics-memory">
           <span data-testid="graphics-memory-value">

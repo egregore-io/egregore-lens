@@ -73,7 +73,10 @@ def hook_root(tmp_path, monkeypatch):
     os.chmod(root.parent, 0o700)
     os.chmod(root, 0o700)
     (root / ".gateway-recording.json").write_text(json.dumps({"version": 1, "gateway": GATEWAY}))
-    monkeypatch.setenv("LENS_NEXUS_RECORDING_ROOT", str(root.parent))
+    home = tmp_path / "nexus-home"
+    home.mkdir()
+    (home / "nexus.toml").write_text(f"[recording]\nroot = {json.dumps(str(root.parent))}\n")
+    monkeypatch.setenv("LENS_NEXUS_RECORDING_ROOT", str(tmp_path / "obsolete"))
     monkeypatch.delenv("NEXUS_RECORDING_ROOT", raising=False)
     monkeypatch.setenv("NEXUS_HOME", str(tmp_path / "nexus-home"))
     return root
@@ -178,9 +181,15 @@ def test_root_must_be_proved_by_this_gateways_manifest(tmp_path, monkeypatch, ho
     assert fallback.discover_hook_root("http://127.0.0.1:4100") is None
     link = tmp_path / "linked"
     link.symlink_to(hook_root.parent)
-    monkeypatch.setenv("LENS_NEXUS_RECORDING_ROOT", str(link))
+    settings = tmp_path / "nexus-home" / "nexus.toml"
+    settings.write_text(f"[recording]\nroot = {json.dumps(str(link))}\n")
+    with pytest.raises(fallback.RecordingFallbackUnavailable):
+        fallback.discover_hook_root(GATEWAY)
+    settings.write_text(f"[recording]\nroot = {json.dumps(str(hook_root.parent))}\n")
     shutil.rmtree(hook_root.parent)
-    assert fallback.discover_hook_root(GATEWAY) is None
+    with pytest.raises(fallback.RecordingFallbackUnavailable):
+        fallback.discover_hook_root(GATEWAY)
+    assert not hook_root.parent.exists()
 
 
 def test_no_root_means_no_read(recorder, tmp_path, monkeypatch):

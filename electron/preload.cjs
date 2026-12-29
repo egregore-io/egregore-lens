@@ -520,6 +520,11 @@ contextBridge.exposeInMainWorld("lensElectron", {
     ipcRenderer.on("lens:bridge-restarted", wrapped);
     return () => ipcRenderer.removeListener("lens:bridge-restarted", wrapped);
   },
+  onBridgeAnswers(callback) {
+    const wrapped = () => callback();
+    ipcRenderer.on("lens:bridge-answers", wrapped);
+    return () => ipcRenderer.removeListener("lens:bridge-answers", wrapped);
+  },
   ...(process.isMainFrame ? {
     attachStreamPort() {
       ipcRenderer.send("lens:stream-port-attach");

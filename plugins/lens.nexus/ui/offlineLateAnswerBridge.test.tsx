@@ -570,7 +570,7 @@ describe("offline local-bridge late answer through mounted Conversation", () => 
       localStorage.clear();
       localStorage.setItem("lens.bridge.agents", "1");
       localStorage.setItem("lens.bridge.history", "1");
-      localStorage.setItem("lens.bridge.send", tc.enableBridgeSend ? "1" : "0");
+      if (tc.enableBridgeSend) localStorage.setItem("lens.bridge.send", "1");
 
       const bridge = makeBridgeTransport();
       Object.defineProperty(window, "lensElectron", {

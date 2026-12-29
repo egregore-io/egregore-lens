@@ -267,7 +267,7 @@ describe("local bridge compact, ask-user, and signed-out banner without Gateway 
       ).toThrow(/Sign in to compact/);
 
       // Disabled bridge send still refuses without auth.
-      localStorage.setItem("lens.bridge.send", "0");
+      localStorage.removeItem("lens.bridge.send");
       expect(() =>
         ui.runComposerCompact(
           "worker",
@@ -409,7 +409,7 @@ describe("local bridge compact, ask-user, and signed-out banner without Gateway 
       localStorage.clear();
       localStorage.setItem("lens.bridge.agents", "1");
       localStorage.setItem("lens.bridge.history", "1");
-      localStorage.setItem("lens.bridge.send", tc.sendEnabled ? "1" : "0");
+      if (tc.sendEnabled) localStorage.setItem("lens.bridge.send", "1");
 
       const bridge = makeBridgeTransport();
       Object.defineProperty(window, "lensElectron", {

@@ -943,7 +943,7 @@ describe("bridgeHistory", () => {
     hub.stop();
   });
 
-  it("gates bridge history behind lens.bridge.history (on by default, opt-out with '0') and serves full history through NexusUi without Gateway calls when enabled", async () => {
+  it("gates bridge history behind lens.bridge.history (off by default) and serves full history through NexusUi without Gateway calls when enabled", async () => {
     const mock = createMockTransport({
       onRequest: async (_method, params) => {
         if (params?.method === "whoami") {
@@ -1053,9 +1053,9 @@ describe("bridgeHistory", () => {
       configurable: true,
       value: { bridgeLive: mock.transport },
     });
-    window.localStorage.setItem(BRIDGE_SWITCH_KEYS.agents, "0");
-    window.localStorage.setItem(BRIDGE_SWITCH_KEYS.history, "0");
-    window.localStorage.setItem(BRIDGE_SWITCH_KEYS.send, "0");
+    window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.agents);
+    window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.history);
+    window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.send);
 
     const ctx = {
       backend: { invoke },
@@ -1065,7 +1065,7 @@ describe("bridgeHistory", () => {
     } as unknown as PluginContext;
     const ui = new NexusUi(ctx);
     try {
-      // With switches explicitly disabled: bridge history is inactive.
+      // With switches off: bridge history is inactive.
       expect(ui.isBridgeFeatureEnabled("history")).toBe(false);
       expect(ui.bridgeHistory.isActive()).toBe(false);
 

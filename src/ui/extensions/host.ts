@@ -230,7 +230,7 @@ export { ProjectWorkUsage } from "@/ui/features/analytics/ProjectWorkUsage";
 // A local path parsed the way MarkdownPathLink parses it, and opened in a Files tab: for a
 // surface that draws its own row for a file (a ticket's Documents) instead of the file chip.
 export { parseLocalFileLink } from "@/ui/features/chat/rendering/localFileLink";
-export { formatHarnessLabel } from "@/ui/features/references/chips/HarnessIcon";
+export { formatHarnessLabel, HarnessIcon } from "@/ui/features/references/chips/HarnessIcon";
 export { AttachmentTray } from "@/ui/features/chat/attachments/AttachmentTray";
 export { revokeAttachmentPreview, SUPPORTED_ATTACHMENT_TOOLTIP, useImageAttachment } from "@/ui/features/chat/attachments/useImageAttachment";
 export { ComposerDraft } from "@/ui/features/chat/composer/ComposerDraft";

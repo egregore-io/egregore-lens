@@ -421,11 +421,13 @@ source `baseline`.
 **How it is built (second implementation pin, revised after Reviewer's hold at aa05b964).**
 
 - The approval is for one folder. The digest (schema
-  `lens.nerve_history.inventory.v3`) also binds the home's absolute path,
-  device, inode and birth time (`statx`), each tracked folder's device,
-  inode and birth time, and each page's mode, so an identical copy
-  elsewhere, a replacement at the same path (also one deleted and rebuilt,
-  which ext4 gives the same inode) or a changed executable bit voids it.
+  `lens.nerve_history.inventory.v4`) also binds the home's absolute path,
+  device, inode, birth time (`statx`) and inode generation (`FS_IOC_GETVERSION`,
+  where the file system exposes one), each tracked folder's device, inode,
+  birth time and inode generation, and each page's mode, so an identical copy
+  elsewhere, a replacement at the same path (also one deleted and rebuilt
+  within a single coarse birth-time tick, which ext4 gives the same inode) or
+  a changed executable bit voids it.
   `confirmed` must be exactly `True`. A refused, `unknown`, contradictory,
   truncated or failed inspection authorises nothing.
 - Birth time unsupported is not a failure, and a failure is not

@@ -121,6 +121,23 @@ def add_parser(plugins: Any) -> None:
     ch_resolve.add_argument("--reason", help="Reason (required for not-needed; optional for merged)")
     ch_resolve.add_argument("--head", dest="expected_head_oid", help="Reviewed commit SHA; reject if new commits arrived")
 
+    ch_approve_all = change.add_parser(
+        "approve-all",
+        help="PM: approve and merge pinned ready changes into a chosen local target branch using an operator message as proof",
+    )
+    ch_approve_all.add_argument("--project", required=True, dest="project_id")
+    ch_approve_all.add_argument("--branch", required=True, dest="target_branch")
+    ch_approve_all.add_argument("--target-oid", required=True, dest="expected_target_oid", help="Expected current tip SHA of the target branch")
+    ch_approve_all.add_argument(
+        "--change",
+        action="append",
+        required=True,
+        dest="pinned_changes",
+        help="Pinned change as <changeKey>=<headOid> (repeatable)",
+    )
+    ch_approve_all.add_argument("--proof-message", required=True, dest="proof_message_id")
+    ch_approve_all.add_argument("--repo", dest="repo_id", help="Repository ID when a project links multiple repos")
+
 
 def _long(seconds: int) -> str:
     return f"{seconds} s" if seconds < 90 else f"{round(seconds / 60)} min"
@@ -271,6 +288,28 @@ async def _execute_change(args: argparse.Namespace, client: Any) -> None:
             arguments["note"] = args.note
         if getattr(args, "expected_plan_revision", None) is not None:
             arguments["expectedPlanRevision"] = args.expected_plan_revision
+    elif args.change_verb == "approve-all":
+        tool = "activity__change_approve_all"
+        pinned: list[dict[str, str]] = []
+        for raw_pin in getattr(args, "pinned_changes", None) or ():
+            text = str(raw_pin or "").strip()
+            if "=" not in text:
+                raise CliError("--change must be formatted as <changeKey>=<headOid>")
+            ck, head_oid = text.rsplit("=", 1)
+            ck = ck.strip()
+            head_oid = head_oid.strip()
+            if not ck or not head_oid:
+                raise CliError("--change must be formatted as <changeKey>=<headOid>")
+            pinned.append({"changeKey": ck, "expectedHeadOid": head_oid})
+        arguments = {
+            "projectId": args.project_id,
+            "targetBranch": args.target_branch,
+            "expectedTargetOid": args.expected_target_oid,
+            "changes": pinned,
+            "proofMessageId": args.proof_message_id,
+        }
+        if getattr(args, "repo_id", None):
+            arguments["repoId"] = args.repo_id
     else:
         tool = "activity__change_verdict"
         arguments = {"projectId": args.project_id, "changeKey": args.change_key, "verdict": args.verdict}

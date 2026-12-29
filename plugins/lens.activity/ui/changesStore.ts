@@ -10,6 +10,12 @@ export type GateDef = Readonly<{
   kind: GateKind;
 }>;
 
+export type TargetBranchOption = Readonly<{
+  name: string;
+  oid: string;
+  readyCount?: number;
+}>;
+
 export type RepoLineSummary = Readonly<{
   id: string;
   label: string;
@@ -17,6 +23,96 @@ export type RepoLineSummary = Readonly<{
   lineRef: string | null;
   lineOid: string | null;
   lineConfigured: boolean;
+  targetBranches?: readonly TargetBranchOption[];
+}>;
+
+export type MergeApprovalProof = Readonly<{
+  messageId: string;
+  text: string;
+  sender: string;
+  recipient: string;
+  at: number | null;
+}>;
+
+export type ChangeMergeApproval = Readonly<{
+  kind: "checked_by_you" | "approved_no_review" | "approved_via_agent";
+  label: string;
+  batchId: string;
+  repoId: string;
+  targetBranch: string;
+  mergeOid: string;
+  actorName: string;
+  createdAt: number | null;
+  proof: MergeApprovalProof | null;
+}>;
+
+export type ChangeMergeBatch = Readonly<{
+  batchId: string;
+  projectId: string;
+  repoId: string;
+  targetBranch: string;
+  beforeOid: string;
+  afterOid: string;
+  mode: string;
+  actorName: string;
+  changeKeys: readonly string[];
+  checkedKeys: readonly string[];
+  mergeCommitOids: Readonly<Record<string, string>>;
+  createdAt: number | null;
+  undoneAt: number | null;
+  canUndo?: boolean;
+  proof: MergeApprovalProof | null;
+}>;
+
+export type MergeQueueResponse = Readonly<{
+  projectId: string;
+  repoId: string;
+  repoLabel: string;
+  targetBranch: string;
+  targetOid: string;
+  targetBranches: readonly TargetBranchOption[];
+  ready: readonly ChangeSummary[];
+  recentBatches: readonly ChangeMergeBatch[];
+  recentMerged: readonly ChangeSummary[];
+}>;
+
+export type MergeExecuteResponse = Readonly<{
+  status:
+    | "merged"
+    | "conflict"
+    | "branch_moved"
+    | "change_moved"
+    | "not_ready"
+    | "pin_required"
+    | "worktree_dirty"
+    | "empty"
+    | "error";
+  targetBranch: string;
+  mergedCount?: number;
+  batch?: ChangeMergeBatch;
+  approvals?: readonly ChangeMergeApproval[];
+  expectedTargetOid?: string;
+  currentTargetOid?: string;
+  conflictingChangeKey?: string | null;
+  conflictingTitle?: string | null;
+  conflictingFiles?: readonly string[];
+  movedChangeKey?: string | null;
+  notReadyChangeKeys?: readonly string[];
+  worktreePath?: string | null;
+  message?: string;
+  queue?: MergeQueueResponse;
+}>;
+
+export type MergeUndoResponse = Readonly<{
+  status: "undone" | "branch_moved" | "worktree_dirty" | "error";
+  targetBranch: string;
+  beforeOid?: string;
+  afterOid?: string;
+  currentTargetOid?: string;
+  worktreePath?: string | null;
+  batch?: ChangeMergeBatch;
+  message?: string;
+  queue?: MergeQueueResponse;
 }>;
 
 export type ChangeAgent = Readonly<{
@@ -285,6 +381,7 @@ export type ChangeSummary = Readonly<{
   mergedAnotherWay?: ChangeMergedAnotherWay | null;
   mergeCheckStatus?: "pending" | null;
   notNeeded?: ChangeNotNeeded | null;
+  mergeApproval?: ChangeMergeApproval | null;
   historical: boolean;
   inProgress?: boolean;
   readyForReview?: boolean;
@@ -1317,6 +1414,60 @@ export function createChangesStore({ backend, lanes }: Pick<PluginContext, "back
     );
   }
 
+  async function readMergeQueue(
+    projectId: string,
+    opts?: { repoId?: string | null; targetBranch?: string | null },
+  ): Promise<MergeQueueResponse> {
+    return backend.invoke<MergeQueueResponse>(
+      "changes_merge_queue",
+      {
+        projectId,
+        ...(opts?.repoId ? { repoId: opts.repoId } : {}),
+        ...(opts?.targetBranch ? { targetBranch: opts.targetBranch } : {}),
+      },
+      { read: true },
+    );
+  }
+
+  async function executeMerge(
+    projectId: string,
+    params: {
+      repoId?: string | null;
+      targetBranch: string;
+      expectedTargetOid: string;
+      changeKeys: readonly string[];
+      expectedHeadOids: Readonly<Record<string, string>>;
+      checkedKeys?: readonly string[];
+      mode?: "walkthrough" | "approve_all";
+    },
+  ): Promise<MergeExecuteResponse> {
+    const res = await backend.invoke<MergeExecuteResponse>("changes_merge", {
+      projectId,
+      ...(params.repoId ? { repoId: params.repoId } : {}),
+      targetBranch: params.targetBranch,
+      expectedTargetOid: params.expectedTargetOid,
+      changeKeys: [...params.changeKeys],
+      expectedHeadOids: { ...params.expectedHeadOids },
+      checkedKeys: params.checkedKeys ? [...params.checkedKeys] : [],
+      mode: params.mode ?? "walkthrough",
+    });
+    if (res.status === "merged") {
+      refresh(projectId);
+    }
+    return res;
+  }
+
+  async function undoMerge(projectId: string, batchId: string): Promise<MergeUndoResponse> {
+    const res = await backend.invoke<MergeUndoResponse>("changes_merge_undo", {
+      projectId,
+      batchId,
+    });
+    if (res.status === "undone") {
+      refresh(projectId);
+    }
+    return res;
+  }
+
   return {
     subscribe,
     subscribeProjectEvents,
@@ -1331,6 +1482,9 @@ export function createChangesStore({ backend, lanes }: Pick<PluginContext, "back
     readDiff,
     readTicketChanges,
     readCommitDetail,
+    readMergeQueue,
+    executeMerge,
+    undoMerge,
     linkTicket,
     assign,
     setVerdict,

@@ -897,7 +897,7 @@ def _register_activity(registry: CommandRegistry) -> None:
         name = f"activity change {verb}"
         scope = "--project desk"
         fields = (project,)
-        if verb != "list":
+        if verb not in ("list", "approve-all"):
             scope += " --change repo:branch:fix/retry"
             fields += (change,)
         registry.register(CommandSpec(
@@ -952,6 +952,13 @@ def _register_activity(registry: CommandRegistry) -> None:
         ParamSpec("resolution", "string", "Resolution.", required=True, choices=RESOLUTIONS),
         ParamSpec("--via", "string", "Commit or change key required for merged."),
         ParamSpec("--reason", "string", "Reason required for not-needed."), head)
+    add("approve-all", "Approve and merge pinned ready changes into a chosen local target branch using operator message proof.", (PM, OP),
+        "--branch nightly --target-oid 1111111 --change repo:branch:fix/retry=2222222 --proof-message m_1234",
+        ParamSpec("--branch", "string", "Local target branch name.", required=True),
+        ParamSpec("--target-oid", "string", "Expected target branch commit SHA.", required=True),
+        ParamSpec("--change", "array", "Pinned changeKey=headOid entry, repeatable.", required=True),
+        ParamSpec("--proof-message", "string", "Nexus message ID of the operator's approval instruction.", required=True),
+        ParamSpec("--repo", "string", "Repository ID."))
 
 
 _DEFAULT_REGISTRY: CommandRegistry | None = None

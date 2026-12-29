@@ -203,6 +203,28 @@ class ChangeAnswerDecisionBody(_Body):
     retryNotifyOnly: bool = False
 
 
+class ChangesMergeQueueBody(_Body):
+    projectId: str = Field(min_length=1, max_length=128)
+    repoId: str | None = Field(default=None, max_length=128)
+    targetBranch: str | None = Field(default=None, max_length=256)
+
+
+class ChangesMergeBody(_Body):
+    projectId: str = Field(min_length=1, max_length=128)
+    repoId: str | None = Field(default=None, max_length=128)
+    targetBranch: str = Field(min_length=1, max_length=256)
+    expectedTargetOid: str = Field(min_length=7, max_length=64)
+    changeKeys: list[str] = Field(min_length=1, max_length=100)
+    expectedHeadOids: dict[str, str]
+    checkedKeys: list[str] = Field(default_factory=list, max_length=100)
+    mode: str = Field(default="walkthrough", pattern="^(walkthrough|approve_all)$")
+
+
+class ChangesMergeUndoBody(_Body):
+    projectId: str = Field(min_length=1, max_length=128)
+    batchId: str = Field(min_length=1, max_length=128)
+
+
 def _brief(row: dict[str, Any]) -> list[Any]:
     return [row["key"], row["state"], row["startedAt"], row["finishedAt"]]
 
@@ -424,6 +446,320 @@ async def _live_nexus_agents(app_handle: Any) -> dict[str, tuple[str, str]]:
                 seed = custom_seed
         out[agent_id] = (name, seed)
     return out
+
+
+def _is_project_pm_agent(project_id: str, actor_id: str, actor_name: str) -> bool:
+    """Return True if ``(actor_id, actor_name)`` is the project PM in policy or membership."""
+    from lens.domains.projects._agent_identity import same_agent_identity
+    from lens.domains.projects.role_policies import get_policy
+
+    if not actor_id and not actor_name:
+        return False
+    try:
+        policy = get_policy(project_id) or {}
+        pm_ref = str(policy.get("pm") or "").strip()
+        if pm_ref and (
+            same_agent_identity(pm_ref, actor_id)
+            or (actor_name and same_agent_identity(pm_ref, actor_name))
+        ):
+            return True
+        members = policy.get("members")
+        if isinstance(members, dict):
+            for member_id, entry in members.items():
+                roles = entry.get("roles") if isinstance(entry, dict) else []
+                if isinstance(roles, list) and any(str(r).strip().lower() == "pm" for r in roles):
+                    if same_agent_identity(str(member_id), actor_id) or (
+                        actor_name and same_agent_identity(str(member_id), actor_name)
+                    ):
+                        return True
+    except Exception:
+        return False
+    return False
+
+
+_PROOF_FORBIDDEN_WORD_RE = re.compile(
+    r"\b(?:not|no|never|won['’]?t|can['’]?t|couldn['’]?t|shouldn['’]?t|wouldn['’]?t|"
+    r"don['’]?t|doesn['’]?t|didn['’]?t|stop|hold|wait|cancel|abort|refuse|"
+    r"except|excluding|exclude|without|other\s+than|leave\s+out|skip|skipping|omit|omitting|"
+    r"unless|if|when|whether|maybe|might|perhaps|later|after|once|before|but|only|however|just|"
+    r"today|tonight|tomorrow|soon|eventually|"
+    r"should|can|could|shall|would|may)\b",
+    re.IGNORECASE,
+)
+_PROOF_SINGLE_ITEM_RE = re.compile(
+    r"(?:\bT-\d+\b|#\d+\b|\bPR\s*\d+\b)",
+    re.IGNORECASE,
+)
+_WHOLE_QUEUE_CONSENT_RE = re.compile(
+    r"^(?:(?:please|ok(?:ay)?|yes|sure)[\s,]+)*"
+    r"(?:go\s+ahead\s+(?:and\s+)?)?"
+    r"(?:approve|merge|ship)\s+"
+    r"(?:all(?:\s+ready)?(?:\s+changes)?|everything|the\s+(?:ready\s+)?(?:queue|changes|merges))"
+    r"(?P<qualifiers>(?:\s+(?:into|for|onto|to|on|in)\s+(?:project\s+)?[A-Za-z0-9._/@:-]{1,128})+)"
+    r"(?:\s+(?:now|please))*"
+    r"[.!]*$",
+    re.IGNORECASE,
+)
+_QUALIFIER_CLAUSE_RE = re.compile(
+    r"(?:^|\s+)(?P<prep>into|for|onto|to|on|in)\s+(?P<proj_kw>project\s+)?(?P<val>[A-Za-z0-9._/@:-]{1,128})(?=\s|$)",
+    re.IGNORECASE,
+)
+
+
+def _project_scope_tokens(project_id: str) -> set[str]:
+    """Return identifiers (project_id and display name) that name ``project_id``."""
+    from lens.stores.scaffold_cache import _connect_ui_cache_db
+
+    tokens: set[str] = set()
+    clean_pid = (project_id or "").strip()
+    if clean_pid:
+        tokens.add(clean_pid)
+    if not clean_pid:
+        return tokens
+    try:
+        with _connect_ui_cache_db() as conn:
+            row = conn.execute(
+                "SELECT name FROM projects WHERE id = ? LIMIT 1",
+                (clean_pid,),
+            ).fetchone()
+            if row and row[0]:
+                name = str(row[0]).strip()
+                if name:
+                    tokens.add(name)
+    except Exception:
+        pass
+    return tokens
+
+
+def _thread_belongs_to_project(project_id: str, thread_ref: str) -> bool:
+    """Return True only if ``thread_ref`` is provably bound to ``project_id``."""
+    from lens.stores.scaffold_cache import _connect_ui_cache_db
+
+    clean_thread = (thread_ref or "").strip()
+    if not clean_thread or not project_id:
+        return False
+    try:
+        with _connect_ui_cache_db() as conn:
+            # Match comment_threads (id or TH-<ref_number>) owned by project_id.
+            if clean_thread.upper().startswith("TH-") and clean_thread[3:].isdigit():
+                row = conn.execute(
+                    "SELECT 1 FROM comment_threads WHERE project_id = ? AND ref_number = ? LIMIT 1",
+                    (project_id, int(clean_thread[3:])),
+                ).fetchone()
+                if row is not None:
+                    return True
+            row = conn.execute(
+                "SELECT 1 FROM comment_threads WHERE project_id = ? AND id = ? LIMIT 1",
+                (project_id, clean_thread),
+            ).fetchone()
+            if row is not None:
+                return True
+            row = conn.execute(
+                """
+                SELECT 1 FROM project_resources
+                WHERE project_id = ?
+                  AND kind IN ('thread', 'nexus_thread', 'channel')
+                  AND (id = ? OR label = ? OR uri = ? OR path = ?)
+                LIMIT 1
+                """,
+                (project_id, clean_thread, clean_thread, clean_thread, clean_thread),
+            ).fetchone()
+            if row is not None:
+                return True
+    except Exception:
+        return False
+    return False
+
+
+async def _verify_operator_approval_proof(
+    app_handle: Any,
+    *,
+    project_id: str,
+    target_branch: str,
+    proof_message_id: str,
+    caller_id: str,
+    caller_name: str,
+) -> dict[str, Any]:
+    """Read and strictly verify the operator's approval message directly from Nexus."""
+    from lens_activity.changes_store import MAX_PROOF_TEXT_CHARS
+
+    clean_id = (proof_message_id or "").strip()
+    if not clean_id:
+        raise ToolInvalidInputError("proofMessageId is required to prove operator approval")
+    try:
+        raw_msg = to_jsonable(await dispatch("nexus.read_message", {"id": clean_id}, app_handle))
+    except Exception as exc:
+        raise ToolInvalidInputError(f"Could not verify operator message in Nexus: {exc}") from exc
+    if not isinstance(raw_msg, dict):
+        raise ToolInvalidInputError("Approval proof message was not found in Nexus")
+
+    raw_body = raw_msg.get("body")
+    if not isinstance(raw_body, str) or not raw_body.strip():
+        raise ToolInvalidInputError("Approval proof message has no text")
+    if len(raw_body) > MAX_PROOF_TEXT_CHARS:
+        raise ToolInvalidInputError(
+            f"Approval proof message exceeds maximum length ({MAX_PROOF_TEXT_CHARS} characters)"
+        )
+
+    # Require an unambiguous whole-command immediate affirmative queue consent — reject
+    # questions, negations, conditions, exclusions, deferred timing, or single-item text.
+    normalized_body = " ".join(raw_body.split())
+    if "?" in normalized_body:
+        raise ToolInvalidInputError(
+            "Approval proof message is a question, not unambiguous merge consent"
+        )
+    if _PROOF_FORBIDDEN_WORD_RE.search(normalized_body):
+        raise ToolInvalidInputError(
+            "Approval proof message contains a refusal, condition, exclusion, or deferred timing; approve-all requires immediate unconditional queue consent"
+        )
+    if _PROOF_SINGLE_ITEM_RE.search(normalized_body):
+        raise ToolInvalidInputError(
+            "Approval proof message refers to an individual item, not an unambiguous approve-all queue command"
+        )
+    consent_match = _WHOLE_QUEUE_CONSENT_RE.fullmatch(normalized_body)
+    if consent_match is None:
+        raise ToolInvalidInputError(
+            "Approval proof message must be an unambiguous whole-command approve-all or merge-all instruction naming the target branch"
+        )
+
+    # Structurally validate EVERY qualifier clause: exactly one exact-case destination branch,
+    # and any named project clause must match this project even when metadata is present.
+    clean_target = (target_branch or "").strip()
+    if not clean_target:
+        raise ToolInvalidInputError("targetBranch is required to verify approval proof")
+    project_tokens = _project_scope_tokens(project_id)
+    project_tokens_lower = {tok.lower() for tok in project_tokens}
+    branch_targets: list[str] = []
+    project_mentions: list[str] = []
+    qualifiers_str = consent_match.group("qualifiers") or ""
+    for clause in _QUALIFIER_CLAUSE_RE.finditer(qualifiers_str):
+        prep = clause.group("prep").lower()
+        has_proj_kw = bool(clause.group("proj_kw"))
+        val = clause.group("val").strip().rstrip(".,;:!?")
+        if has_proj_kw:
+            if prep in ("into", "onto", "to"):
+                raise ToolInvalidInputError(
+                    f"Approval proof message uses '{prep} project {val}', not a valid destination branch"
+                )
+            if val.lower() not in project_tokens_lower:
+                raise ToolInvalidInputError(
+                    f"Approval proof message names project '{val}', which does not match this project"
+                )
+            project_mentions.append(val)
+        elif prep in ("into", "onto", "to"):
+            branch_targets.append(val)
+        else:
+            # 'for' / 'in' / 'on' without explicit 'project': exact target branch counts as
+            # destination; known project token counts as project scope; anything else is
+            # treated as a destination branch (and rejected below if not exact target_branch).
+            if val == clean_target:
+                branch_targets.append(val)
+            elif val.lower() in project_tokens_lower:
+                project_mentions.append(val)
+            else:
+                branch_targets.append(val)
+
+    if len(project_mentions) > 1:
+        raise ToolInvalidInputError("Approval proof message names multiple project scopes")
+    if len(branch_targets) != 1:
+        raise ToolInvalidInputError(
+            f"Approval proof message must name exactly one destination branch ('{target_branch}')"
+        )
+    if branch_targets[0] != clean_target:
+        raise ToolInvalidInputError(
+            f"Approval proof message targets '{branch_targets[0]}', not exact branch '{target_branch}'"
+        )
+
+    sender = str(raw_msg.get("from") or "").strip()
+    if not sender:
+        raise ToolInvalidInputError("Approval proof message has no verified sender")
+
+    try:
+        raw_members = to_jsonable(await dispatch("nexus.members", {}, app_handle))
+    except Exception:
+        raw_members = {}
+    members = raw_members.get("members") if isinstance(raw_members, dict) else None
+    member_rows = [row for row in members if isinstance(row, dict)] if isinstance(members, list) else []
+
+    def _matches_member(row: dict[str, Any], token: str) -> bool:
+        tok = token.strip().lower()
+        if not tok:
+            return False
+        for key in ("name", "identity", "agentId", "agent_id", "handle", "id"):
+            val = str(row.get(key) or "").strip().lower()
+            if val and val == tok:
+                return True
+        return False
+
+    matched_sender = next((row for row in member_rows if _matches_member(row, sender)), None)
+    sender_kind = str(raw_msg.get("senderKind") or raw_msg.get("sender_kind") or "").strip().lower()
+    if matched_sender is not None:
+        m_kind = str(matched_sender.get("kind") or "").strip().lower()
+        if m_kind != "human":
+            raise ToolInvalidInputError("Approval proof message must come from the human operator, not an agent")
+        sender_display = str(matched_sender.get("name") or sender).strip() or "You"
+    elif sender_kind == "human" or sender.lower() == "operator":
+        sender_display = "You" if sender.lower() == "operator" else sender
+    else:
+        raise ToolInvalidInputError("Approval proof message sender could not be verified as the human operator")
+
+    scope = str(raw_msg.get("scope") or "").strip().lower()
+    if scope not in ("dm", "thread"):
+        raise ToolInvalidInputError("Approval proof message must have a verified 'dm' or 'thread' scope")
+    thread = str(raw_msg.get("thread") or "").strip()
+    target = str(raw_msg.get("target") or "").strip()
+
+    caller_tokens = {
+        tok.strip().lower()
+        for tok in (caller_id, caller_name)
+        if tok and tok.strip()
+    }
+    for row in member_rows:
+        if any(_matches_member(row, tok) for tok in (caller_id, caller_name)):
+            for key in ("name", "identity", "agentId", "agent_id", "handle", "id", "sessionId", "session_id"):
+                val = str(row.get(key) or "").strip().lower()
+                if val:
+                    caller_tokens.add(val)
+
+    msg_project_id = str(raw_msg.get("projectId") or raw_msg.get("project_id") or "").strip()
+    if msg_project_id and msg_project_id != project_id:
+        raise ToolInvalidInputError("Approval proof message belongs to a different project")
+
+    recipient_label = caller_name or "PM"
+    if scope == "dm":
+        dm_hint = (target or thread).strip()
+        if dm_hint.lower().startswith("dm:"):
+            dm_hint = dm_hint[3:].strip()
+        if not dm_hint:
+            raise ToolInvalidInputError("Approval proof DM is missing its verified recipient")
+        if dm_hint.lower() not in caller_tokens:
+            raise ToolInvalidInputError("Approval proof DM was addressed to a different recipient")
+        if not msg_project_id and not project_mentions:
+            raise ToolInvalidInputError(
+                "Approval proof DM must be scoped to this project (matching projectId or explicit project name)"
+            )
+    else:
+        if not thread:
+            raise ToolInvalidInputError("Approval proof thread message is missing its thread")
+        if not msg_project_id and not _thread_belongs_to_project(project_id, thread):
+            raise ToolInvalidInputError("Approval proof thread is not linked to this project")
+        recipient_label = thread
+
+    created_at_raw = raw_msg.get("createdAt") or raw_msg.get("created_at") or 0
+    try:
+        created_at = int(created_at_raw)
+    except (TypeError, ValueError):
+        created_at = 0
+    if created_at <= 0:
+        raise ToolInvalidInputError("Approval proof message is missing a verified timestamp")
+
+    return {
+        "messageId": clean_id,
+        "text": raw_body,
+        "sender": sender_display,
+        "recipient": recipient_label,
+        "at": created_at,
+    }
 
 
 _ACTIVE_CHANGES_SERVICE: ChangesService | None = None
@@ -1426,6 +1762,110 @@ def register(host: Any) -> None:
         except ValueError as error:
             raise ToolInvalidInputError(str(error)) from error
 
+    async def changes_merge_queue(body: ChangesMergeQueueBody, app_handle: Any) -> dict[str, Any]:
+        _capture_watch_runtime(app_handle)
+        live_agents = await _live_nexus_agents(app_handle)
+        return await run_blocking(
+            lambda: changes_service.get_merge_queue(
+                body.projectId,
+                repo_id=body.repoId,
+                target_branch=body.targetBranch,
+                live_agents=live_agents,
+            )
+        )
+
+    async def changes_merge(body: ChangesMergeBody, app_handle: Any) -> dict[str, Any]:
+        _capture_watch_runtime(app_handle)
+        live_agents = await _live_nexus_agents(app_handle)
+        return await run_blocking(
+            lambda: changes_service.execute_merge(
+                body.projectId,
+                repo_id=body.repoId,
+                target_branch=body.targetBranch,
+                expected_target_oid=body.expectedTargetOid,
+                change_keys=body.changeKeys,
+                expected_head_oids=body.expectedHeadOids,
+                checked_keys=body.checkedKeys,
+                mode=body.mode,
+                actor_id="operator",
+                actor_name="You",
+                live_agents=live_agents,
+            )
+        )
+
+    async def changes_merge_undo(body: ChangesMergeUndoBody, app_handle: Any) -> dict[str, Any]:
+        _capture_watch_runtime(app_handle)
+        live_agents = await _live_nexus_agents(app_handle)
+        return await run_blocking(
+            lambda: changes_service.undo_merge(
+                body.projectId,
+                batch_id=body.batchId,
+                undone_by="operator",
+                live_agents=live_agents,
+            )
+        )
+
+    async def change_approve_all_tool(
+        arguments: dict[str, Any], caller: Any, app_handle: Any
+    ) -> dict[str, Any]:
+        actor_id = (getattr(caller, "agent_id", None) or "").strip()
+        actor_name = (getattr(caller, "name", None) or getattr(caller, "agent_name", None) or "").strip()
+        if not actor_id or not actor_name:
+            raise ToolInvalidInputError("Verified agent identity required")
+        project_id = str(arguments.get("projectId") or "").strip()
+        target_branch = str(arguments.get("targetBranch") or "").strip()
+        expected_target_oid = str(arguments.get("expectedTargetOid") or "").strip()
+        raw_changes = arguments.get("changes")
+        if not expected_target_oid:
+            raise ToolInvalidInputError("expectedTargetOid is required")
+        if not isinstance(raw_changes, list) or not raw_changes:
+            raise ToolInvalidInputError("changes must list each pinned changeKey and expectedHeadOid")
+        change_keys: list[str] = []
+        expected_head_oids: dict[str, str] = {}
+        for entry in raw_changes:
+            if not isinstance(entry, dict):
+                raise ToolInvalidInputError("each change entry must provide changeKey and expectedHeadOid")
+            ck = str(entry.get("changeKey") or "").strip()
+            head_oid = str(entry.get("expectedHeadOid") or "").strip()
+            if not ck or not head_oid:
+                raise ToolInvalidInputError("each change entry must provide changeKey and expectedHeadOid")
+            change_keys.append(ck)
+            expected_head_oids[ck] = head_oid
+        if not _is_project_pm_agent(project_id, actor_id, actor_name):
+            raise ToolInvalidInputError("Only the project PM can run approve-all on the operator's behalf")
+        proof = await _verify_operator_approval_proof(
+            app_handle,
+            project_id=project_id,
+            target_branch=target_branch,
+            proof_message_id=str(arguments.get("proofMessageId") or ""),
+            caller_id=actor_id,
+            caller_name=actor_name,
+        )
+        live_agents = await _live_nexus_agents(app_handle)
+        try:
+            return await run_blocking(
+                lambda: changes_service.execute_merge(
+                    project_id,
+                    repo_id=arguments.get("repoId"),
+                    target_branch=target_branch,
+                    expected_target_oid=expected_target_oid,
+                    change_keys=change_keys,
+                    expected_head_oids=expected_head_oids,
+                    checked_keys=(),
+                    mode="agent_approve_all",
+                    actor_id=actor_id,
+                    actor_name=actor_name,
+                    proof_message_id=proof["messageId"],
+                    proof_text=proof["text"],
+                    proof_sender=proof["sender"],
+                    proof_recipient=proof["recipient"],
+                    proof_at=proof["at"],
+                    live_agents=live_agents,
+                )
+            )
+        except ValueError as error:
+            raise ToolInvalidInputError(str(error)) from error
+
     for command in (
         strips,
         entries,
@@ -1433,6 +1873,9 @@ def register(host: Any) -> None:
         ticket_changes,
         changes_list,
         changes_unwatch,
+        changes_merge_queue,
+        changes_merge,
+        changes_merge_undo,
         change_detail,
         change_files,
         change_diff,
@@ -1464,3 +1907,4 @@ def register(host: Any) -> None:
     host.tool("change_architecture_approval", change_architecture_approval_tool)
     host.tool("change_assign", change_assign_tool)
     host.tool("change_resolve", change_resolve_tool)
+    host.tool("change_approve_all", change_approve_all_tool)

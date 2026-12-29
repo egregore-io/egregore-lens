@@ -465,6 +465,63 @@
             "ticketEffects": { "type": "object", "additionalProperties": true }
           }
         }
+      },
+      {
+        "id": "change_approve_all",
+        "title": "Approve and merge all ready changes into a target branch on the operator's behalf",
+        "description": "Project PM tool: merge all changes currently ready at the Merge gate for a chosen local target branch using a verified operator Nexus message ID as proof. Changes in review, stopped, or waiting for an answer remain untouched.",
+        "command": "activity.change_approve_all",
+        "effect": "write",
+        "resourceScope": "mcp:activity/write",
+        "timeoutMs": 30000,
+        "inputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["projectId", "targetBranch", "expectedTargetOid", "changes", "proofMessageId"],
+          "properties": {
+            "projectId": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "repoId": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "targetBranch": { "type": "string", "minLength": 1, "maxLength": 256 },
+            "expectedTargetOid": { "type": "string", "minLength": 7, "maxLength": 64 },
+            "proofMessageId": { "type": "string", "minLength": 1, "maxLength": 256 },
+            "changes": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 100,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["changeKey", "expectedHeadOid"],
+                "properties": {
+                  "changeKey": { "type": "string", "minLength": 1, "maxLength": 300 },
+                  "expectedHeadOid": { "type": "string", "minLength": 7, "maxLength": 64 }
+                }
+              }
+            }
+          }
+        },
+        "outputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["status", "targetBranch"],
+          "properties": {
+            "status": { "type": "string" },
+            "targetBranch": { "type": "string" },
+            "mergedCount": { "type": "integer", "minimum": 0 },
+            "batch": { "type": "object", "additionalProperties": true },
+            "approvals": { "type": "array", "items": { "type": "object", "additionalProperties": true } },
+            "expectedTargetOid": { "type": "string" },
+            "currentTargetOid": { "type": "string" },
+            "conflictingChangeKey": { "type": "string" },
+            "conflictingTitle": { "type": "string" },
+            "conflictingFiles": { "type": "array", "items": { "type": "string" } },
+            "movedChangeKey": { "type": "string" },
+            "notReadyChangeKeys": { "type": "array", "items": { "type": "string" } },
+            "worktreePath": { "type": "string" },
+            "message": { "type": "string" },
+            "queue": { "type": "object", "additionalProperties": true }
+          }
+        }
       }
     ]
   },
@@ -490,7 +547,9 @@
           { "name": "project_gates", "base": "LensRecord", "indexes": [["project_id"]] },
           { "name": "project_config", "base": "LensRecord", "indexes": [["project_id"]] },
           { "name": "change_reminders", "base": "LensRecord", "indexes": [["project_id", "change_key", "reviewer_id"]] },
-          { "name": "branch_merge_checks", "base": "LensRecord", "indexes": [["project_id"], ["project_id", "repo_id", "branch"]] }
+          { "name": "branch_merge_checks", "base": "LensRecord", "indexes": [["project_id"], ["project_id", "repo_id", "branch"]] },
+          { "name": "change_merge_batches", "base": "LensRecord", "indexes": [["project_id", "repo_id", "target_branch"], ["project_id", "created_ms"], ["proof_message_id"]] },
+          { "name": "change_merge_approvals", "base": "LensRecord", "indexes": [["project_id", "batch_id"], ["project_id", "change_key"], ["project_id", "target_branch"]] }
         ]
       }
     ]

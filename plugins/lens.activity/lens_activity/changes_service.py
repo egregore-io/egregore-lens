@@ -22,15 +22,29 @@ from lens_activity.attribution_read import (
 logger = logging.getLogger(__name__)
 from lens_activity.changes_store import (
     ChangesStore,
+    MergeEligibilityChangedError,
+    _verdict_revision_signature,
     effective_manual_resolution,
     evaluate_gate,
     matches_named_reviewer,
+    merge_approval_to_wire,
+    merge_batch_to_wire,
     missing_pass_fields,
     note_to_wire,
     verdict_counts_for_review,
     verdict_to_wire,
 )
 from lens_activity.entries import Entries, as_wire
+from lens_activity.git_merge import (
+    MergeCandidate,
+    branches_missing_commit,
+    execute_branch_merges,
+    is_commit_in_local_branch,
+    list_local_target_branches,
+    repo_merge_lock,
+    resolve_local_branch_oid,
+    undo_branch_merge_batch,
+)
 from lens_activity.git_reader import DEFAULT_PAGE_LIMIT, GitChangesReader, MAX_PAGE_LIMIT, repo_stamp
 from lens_activity.git_watch import GitRefWatcher
 
@@ -1492,6 +1506,8 @@ class ChangesService:
         needs_you_by_change: Mapping[str, list[dict[str, Any]]] | None = None,
         live_agents: Mapping[str, tuple[str, str]] | None = None,
         force_historical: bool = False,
+        merge_approvals_by_key: Mapping[str, Any] | None = None,
+        merge_approvals_by_oid: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         change_key = raw_change["changeKey"]
         note_rec = notes.get(change_key)
@@ -1705,12 +1721,18 @@ class ChangesService:
             for k, v in raw_change.items()
             if k not in ("commitOids", "ownCommitOids", "_resolvedLineOid", "mergedAnotherWay")
         }
+        raw_oid_l = str(raw_change.get("oid") or "").strip().lower()
+        merge_approval_rec = (
+            (merge_approvals_by_oid or {}).get(raw_oid_l)
+            or (merge_approvals_by_key or {}).get(change_key)
+        )
         return {
             **wire_base,
             "merged": effective_merged,
             "endedAt": effective_ended_at,
             "mergedAnotherWay": merged_another_way,
             "notNeeded": not_needed_wire,
+            "mergeApproval": merge_approval_to_wire(merge_approval_rec),
             "title": title,
             "historical": is_historical,
             "inProgress": in_progress,
@@ -2217,6 +2239,8 @@ class ChangesService:
         merge_fetch_limit = bounded
 
         config = self.store.read_config(project_id) if read_only else self.store.ensure_config(project_id)
+        if not read_only:
+            self.reconcile_pending_merge_batches(project_id, repo_id=repo_id)
         enabled_at = int(config.enabled_at or 0)
         merge_close_since = int(config.merge_close_since or 0)
         repos = _linked_repos(project_id, repo_id)
@@ -2276,6 +2300,11 @@ class ChangesService:
                 "lineOid": repo_meta["lineOid"],
                 "formerLineRefs": list(former_refs),
                 "lineConfigured": bool(line_ref or line_oid),
+                "targetBranches": list_local_target_branches(
+                    repo.real,
+                    default_branch=repo_meta["defaultBranch"],
+                    line_ref=line_ref or repo_meta["lineRef"],
+                ),
             })
             any_more_merges = any_more_merges or bool(data["hasMoreMerges"])
             if total_merges is not None and isinstance(data.get("totalMerges"), int):
@@ -2424,6 +2453,7 @@ class ChangesService:
                 if ticket["itemId"]:
                     ticket_item_ids.add(ticket["itemId"])
         builds_by_item = self._builds_by_item(ticket_item_ids, live_agents=live_agents)
+        approvals_by_key, approvals_by_oid = self.store.list_active_merge_approvals(project_id)
 
         enriched_merges = [
             self._enrich_change(
@@ -2436,6 +2466,8 @@ class ChangesService:
                 builds_by_item=builds_by_item,
                 needs_you_by_change=needs_you_by_change,
                 live_agents=live_agents,
+                merge_approvals_by_key=approvals_by_key,
+                merge_approvals_by_oid=approvals_by_oid,
             )
             for item in page_merges
         ]
@@ -2450,6 +2482,8 @@ class ChangesService:
                 builds_by_item=builds_by_item,
                 needs_you_by_change=needs_you_by_change,
                 live_agents=live_agents,
+                merge_approvals_by_key=approvals_by_key,
+                merge_approvals_by_oid=approvals_by_oid,
             )
             for item in page_branches
         ]
@@ -2583,6 +2617,8 @@ class ChangesService:
                 if ticket["itemId"]:
                     ticket_ids.add(ticket["itemId"])
         builds_by_item = self._builds_by_item(ticket_ids, live_agents=live_agents)
+        self.reconcile_pending_merge_batches(project_id, repo_id=repo.id)
+        approvals_by_key, approvals_by_oid = self.store.list_active_merge_approvals(project_id)
 
         enriched_children = (
             [
@@ -2596,6 +2632,8 @@ class ChangesService:
                     builds_by_item=builds_by_item,
                     needs_you_by_change=needs_you_by_change,
                     live_agents=live_agents,
+                    merge_approvals_by_key=approvals_by_key,
+                    merge_approvals_by_oid=approvals_by_oid,
                 )
                 for child in raw.get("children", ())
             ]
@@ -2612,6 +2650,8 @@ class ChangesService:
             builds_by_item=builds_by_item,
             needs_you_by_change=needs_you_by_change,
             live_agents=live_agents,
+            merge_approvals_by_key=approvals_by_key,
+            merge_approvals_by_oid=approvals_by_oid,
         )
         detail["repoPath"] = repo.real
         detail["release"] = raw.get("release")
@@ -3643,4 +3683,857 @@ class ChangesService:
             "additions": raw["additions"],
             "deletions": raw["deletions"],
             "partOf": part_of,
+        }
+
+    def reconcile_pending_merge_batches(
+        self,
+        project_id: str,
+        *,
+        repo_id: str | None = None,
+    ) -> int:
+        """Recover any interrupted write-ahead merge or undo intent against live Git refs."""
+        pending_rows = self.store.list_pending_merge_batches(project_id, repo_id=repo_id)
+        if not pending_rows:
+            return 0
+        repos = {r.id: r for r in _linked_repos(project_id, repo_id)}
+        recovered = 0
+        for batch in pending_rows:
+            repo = repos.get(batch.repo_id)
+            if repo is None:
+                continue
+            try:
+                with repo_merge_lock(repo.real):
+                    fresh = self.store.get_merge_batch(project_id, batch.id)
+                    if fresh is None or fresh.state not in ("pending", "undo_pending"):
+                        continue
+                    if fresh.state == "pending":
+                        if is_commit_in_local_branch(repo.real, fresh.after_oid, fresh.target_branch):
+                            self.reader.invalidate(repo.real)
+                            self.store.finalize_merge_batch(project_id, fresh.id)
+                            recovered += 1
+                        else:
+                            self.store.abort_pending_merge_batch(project_id, fresh.id)
+                    elif fresh.state == "undo_pending":
+                        cur_oid = resolve_local_branch_oid(repo.real, fresh.target_branch)
+                        if cur_oid == fresh.before_oid and not is_commit_in_local_branch(
+                            repo.real, fresh.after_oid, fresh.target_branch
+                        ):
+                            self.reader.invalidate(repo.real)
+                            self.store.mark_merge_batch_undone(
+                                project_id, fresh.id, undone_by=fresh.undone_by or "operator"
+                            )
+                            recovered += 1
+                        elif cur_oid and is_commit_in_local_branch(repo.real, fresh.after_oid, fresh.target_branch):
+                            self.store.restore_merge_batch_committed(project_id, fresh.id)
+            except Exception as exc:
+                logger.warning("Could not reconcile pending merge batch %s: %s", batch.id, exc)
+        return recovered
+
+    @staticmethod
+    def _change_ready_at_ms(enriched: Mapping[str, Any]) -> int:
+        """Return the timestamp (ms) when this change actually became ready for Merge."""
+        candidates: list[int] = []
+        for verdict in enriched.get("verdicts") or ():
+            if verdict.get("verdict") == "pass" and not verdict.get("fromBefore"):
+                ts = int(verdict.get("updatedAt") or 0)
+                if ts > 0:
+                    candidates.append(ts)
+        for build in enriched.get("builds") or ():
+            if build.get("state") == "passed":
+                ts = int(build.get("finishedAt") or build.get("startedAt") or 0)
+                if ts > 0:
+                    candidates.append(ts)
+        for proof in enriched.get("proofs") or ():
+            ts = int(proof.get("attachedAt") or 0)
+            if ts > 0:
+                candidates.append(ts)
+        for ev in (enriched.get("gateEvents") or {}).values():
+            if isinstance(ev, Mapping):
+                ts = int(ev.get("at") or 0)
+                if ts > 0:
+                    candidates.append(ts)
+        if candidates:
+            return max(candidates)
+        return int(enriched.get("startedAt") or 0)
+
+    def _ready_changes_for_target(
+        self,
+        project_id: str,
+        repo: Any,
+        *,
+        target_branch: str,
+        gates: list[dict[str, str]],
+        enabled_at: int,
+        attribution: AttributionIndex,
+        notes: dict[str, Any],
+        verdicts_by_change: dict[str, list[Any]],
+        needs_you_by_change: Mapping[str, list[dict[str, Any]]],
+        approvals_by_key: Mapping[str, Any],
+        approvals_by_oid: Mapping[str, Any],
+        live_agents: Mapping[str, tuple[str, str]] | None = None,
+    ) -> list[dict[str, Any]]:
+        label = repo.label or os.path.basename(repo.real)
+        data = self.reader.list_repo_changes(
+            repo.id,
+            label,
+            repo.real,
+            limit=10,
+            include_unmerged=True,
+            line_ref=target_branch,
+            line_oid=None,
+            former_refs=(),
+        )
+        raw_branches = [
+            item
+            for item in data["unmerged"]
+            if str(item.get("branch") or "").strip() != target_branch
+        ]
+        ticket_item_ids: set[str] = set()
+        for item in raw_branches:
+            note_rec = notes.get(item["changeKey"])
+            extra = note_rec.extra_tickets if note_rec else ()
+            attr = attribution.resolve(
+                oid=item.get("oid"),
+                tip_oid=item.get("branchTipOid"),
+                commit_oids=item.get("commitOids") or (),
+                own_oids=item.get("ownCommitOids"),
+                repo_id=item.get("repoId"),
+                branch=item.get("branch"),
+                subject=item.get("subject"),
+                extra_refs=extra,
+            )
+            for ticket in attr["tickets"]:
+                if ticket["itemId"]:
+                    ticket_item_ids.add(ticket["itemId"])
+        builds_by_item = self._builds_by_item(ticket_item_ids, live_agents=live_agents)
+        install_gate_ids = {g["id"] for g in gates if g.get("kind") == "install"}
+        importance_rank = {"critical": 0, "normal": 1, "light": 2}
+
+        ready: list[dict[str, Any]] = []
+        for item in raw_branches:
+            note_rec = notes.get(item["changeKey"])
+            current_tip = str(item.get("branchTipOid") or item.get("oid") or "").strip().lower() or None
+            if effective_manual_resolution(note_rec, current_tip) in ("not_needed", "merged"):
+                continue
+            enriched = self._enrich_change(
+                item,
+                gates=gates,
+                enabled_at=enabled_at,
+                attribution=attribution,
+                notes=notes,
+                verdicts_by_change=verdicts_by_change,
+                builds_by_item=builds_by_item,
+                needs_you_by_change=needs_you_by_change,
+                live_agents=live_agents,
+                merge_approvals_by_key=approvals_by_key,
+                merge_approvals_by_oid=approvals_by_oid,
+            )
+            gate = enriched.get("gate") or {}
+            if (
+                enriched.get("historical")
+                or enriched.get("inProgress")
+                or enriched.get("notNeeded")
+                or enriched.get("mergedAnotherWay")
+                or enriched.get("merged")
+            ):
+                continue
+            if gate.get("gateId") not in install_gate_ids:
+                continue
+            if gate.get("stopped") or gate.get("waitingForAnswer"):
+                continue
+            enriched["readyAt"] = self._change_ready_at_ms(enriched)
+            ready.append(enriched)
+
+        ready.sort(
+            key=lambda c: (
+                importance_rank.get(str(c.get("importance") or c.get("tag") or "").lower(), 3),
+                int(c.get("readyAt") or c.get("startedAt") or 0),
+                str(c.get("changeKey") or ""),
+            )
+        )
+        return ready
+
+    def _ready_counts_for_all_branches(
+        self,
+        project_id: str,
+        repo: Any,
+        *,
+        local_branches: list[dict[str, str]],
+        chosen_branch: str,
+        chosen_ready: list[dict[str, Any]],
+        gates: list[dict[str, str]],
+        enabled_at: int,
+        attribution: AttributionIndex,
+        notes: dict[str, Any],
+        verdicts_by_change: dict[str, list[Any]],
+        needs_you_by_change: Mapping[str, list[dict[str, Any]]],
+        approvals_by_key: Mapping[str, Any],
+        approvals_by_oid: Mapping[str, Any],
+        live_agents: Mapping[str, tuple[str, str]] | None = None,
+    ) -> dict[str, int]:
+        """Compute exact readyCount for EVERY local branch in O(verdict_branches) time."""
+        counts: dict[str, int] = {entry["name"]: 0 for entry in local_branches}
+        counts[chosen_branch] = len(chosen_ready)
+        if not verdicts_by_change:
+            return counts
+
+        # Collect every local branch that has at least one verdict in this repo.
+        # Only verdict-bearing branches can ever pass Review and reach the Merge gate.
+        branch_oid_by_name = {entry["name"]: entry["oid"] for entry in local_branches}
+        prefix = f"{repo.id}:branch:"
+        candidate_branches: dict[str, str] = {}
+        for ck in verdicts_by_change:
+            if not ck.startswith(prefix):
+                continue
+            bname = ck[len(prefix):]
+            if bname in branch_oid_by_name:
+                candidate_branches[bname] = branch_oid_by_name[bname]
+
+        # Track verified ready branches (branch_name -> tip_oid) starting with chosen_ready.
+        ready_tips: dict[str, str] = {}
+        for item in chosen_ready:
+            bname = str(item.get("branch") or "").strip()
+            tip = str(item.get("branchTipOid") or item.get("oid") or "").strip().lower()
+            if bname and tip:
+                ready_tips[bname] = tip
+
+        # Evaluate any verdict-bearing branch already merged into chosen_branch (so it wasn't
+        # in chosen_ready) against a target branch that does NOT yet contain it.
+        extra_candidates = {b: oid for b, oid in candidate_branches.items() if b not in ready_tips}
+        evaluated_targets: set[str] = {chosen_branch}
+        for cand_branch, cand_oid in extra_candidates.items():
+            missing_on = branches_missing_commit(repo.real, cand_oid)
+            target_probe = next(
+                (b for b in missing_on if b in branch_oid_by_name and b != cand_branch and b not in evaluated_targets),
+                None,
+            )
+            if target_probe is None:
+                continue
+            evaluated_targets.add(target_probe)
+            probe_ready = self._ready_changes_for_target(
+                project_id,
+                repo,
+                target_branch=target_probe,
+                gates=gates,
+                enabled_at=enabled_at,
+                attribution=attribution,
+                notes=notes,
+                verdicts_by_change=verdicts_by_change,
+                needs_you_by_change=needs_you_by_change,
+                approvals_by_key=approvals_by_key,
+                approvals_by_oid=approvals_by_oid,
+                live_agents=live_agents,
+            )
+            for item in probe_ready:
+                bname = str(item.get("branch") or "").strip()
+                tip = str(item.get("branchTipOid") or item.get("oid") or "").strip().lower()
+                if bname and tip:
+                    ready_tips[bname] = tip
+
+        # One for-each-ref --no-merged=<tip> per ready candidate covers ALL local branches (even 21+, 200+).
+        for cand_branch, tip_oid in ready_tips.items():
+            missing_on = branches_missing_commit(repo.real, tip_oid)
+            for bname in missing_on:
+                if bname == chosen_branch or bname == cand_branch or bname not in counts:
+                    continue
+                counts[bname] += 1
+        return counts
+
+    def get_merge_queue(
+        self,
+        project_id: str,
+        *,
+        repo_id: str | None = None,
+        target_branch: str | None = None,
+        live_agents: Mapping[str, tuple[str, str]] | None = None,
+    ) -> dict[str, Any]:
+        """Return target branches, ready changes for ``target_branch``, and recent merge batches."""
+        self.reconcile_pending_merge_batches(project_id, repo_id=repo_id)
+        config = self.store.ensure_config(project_id)
+        enabled_at = int(config.enabled_at or 0)
+        repos = _linked_repos(project_id, repo_id)
+        gates = self.store.get_gates(project_id)
+        if not repos:
+            return {
+                "projectId": project_id,
+                "repoId": "",
+                "repoLabel": "",
+                "targetBranch": "",
+                "targetOid": "",
+                "targetBranches": [],
+                "ready": [],
+                "recentBatches": [],
+                "recentMerged": [],
+            }
+        repo = next((r for r in repos if repo_id and r.id == repo_id), None) or repos[0]
+        label = repo.label or os.path.basename(repo.real)
+        line_cfg = config.lines.get(repo.id, {}) if isinstance(config.lines, dict) else {}
+        line_ref = line_cfg.get("ref") if isinstance(line_cfg, dict) else None
+        repo_info = self.reader.repo_info(repo.id, label, repo.real)
+        local_branches = list_local_target_branches(
+            repo.real,
+            default_branch=repo_info.default_branch,
+            line_ref=line_ref,
+        )
+        if not local_branches:
+            return {
+                "projectId": project_id,
+                "repoId": repo.id,
+                "repoLabel": label,
+                "targetBranch": "",
+                "targetOid": "",
+                "targetBranches": [],
+                "ready": [],
+                "recentBatches": [],
+                "recentMerged": [],
+            }
+        branch_oids = {entry["name"]: entry["oid"] for entry in local_branches}
+        chosen = (target_branch or "").strip()
+        if chosen:
+            if chosen not in branch_oids:
+                raise ValueError(f"Local target branch '{chosen}' does not exist")
+        else:
+            chosen = local_branches[0]["name"]
+        chosen_oid = branch_oids[chosen]
+
+        attribution = self._load_attribution(project_id, [repo], live_agents=live_agents)
+        notes = self.store.list_notes(project_id)
+        verdicts_by_change = self.store.list_verdicts(project_id)
+        needs_you_by_change = self._open_needs_you_by_change(project_id, live_agents=live_agents)
+        approvals_by_key, approvals_by_oid = self.store.list_active_merge_approvals(
+            project_id, target_branch=chosen
+        )
+
+        ready = self._ready_changes_for_target(
+            project_id,
+            repo,
+            target_branch=chosen,
+            gates=gates,
+            enabled_at=enabled_at,
+            attribution=attribution,
+            notes=notes,
+            verdicts_by_change=verdicts_by_change,
+            needs_you_by_change=needs_you_by_change,
+            approvals_by_key=approvals_by_key,
+            approvals_by_oid=approvals_by_oid,
+            live_agents=live_agents,
+        )
+
+        ready_counts = self._ready_counts_for_all_branches(
+            project_id,
+            repo,
+            local_branches=local_branches,
+            chosen_branch=chosen,
+            chosen_ready=ready,
+            gates=gates,
+            enabled_at=enabled_at,
+            attribution=attribution,
+            notes=notes,
+            verdicts_by_change=verdicts_by_change,
+            needs_you_by_change=needs_you_by_change,
+            approvals_by_key=approvals_by_key,
+            approvals_by_oid=approvals_by_oid,
+            live_agents=live_agents,
+        )
+
+        target_branch_rows = [
+            {
+                "name": entry["name"],
+                "oid": entry["oid"],
+                "readyCount": ready_counts.get(entry["name"], 0),
+            }
+            for entry in local_branches
+        ]
+
+        raw_batches = self.store.list_merge_batches(
+            project_id, repo_id=repo.id, target_branch=chosen, include_undone=False, limit=10
+        )
+        recent_batches = [
+            {
+                **merge_batch_to_wire(batch),
+                "canUndo": bool(not batch.undone_ms and batch.after_oid == chosen_oid),
+            }
+            for batch in raw_batches
+        ]
+
+        recent_merged: list[dict[str, Any]] = []
+        if raw_batches:
+            latest = raw_batches[0]
+            data_latest = self.reader.list_repo_changes(
+                repo.id,
+                label,
+                repo.real,
+                limit=max(10, len(latest.change_keys) + 5),
+                include_unmerged=False,
+                line_ref=chosen,
+                line_oid=None,
+                former_refs=(),
+            )
+            merge_by_oid = {
+                str(m.get("oid") or "").lower(): m for m in data_latest.get("merges", ())
+            }
+            batch_ticket_ids: set[str] = set()
+            matched_raw: list[tuple[str, dict[str, Any]]] = []
+            for ck in latest.change_keys:
+                m_oid = str(latest.merge_commit_oids.get(ck) or "").lower()
+                raw_m = merge_by_oid.get(m_oid)
+                if raw_m is None:
+                    continue
+                note_rec = notes.get(ck) or notes.get(raw_m["changeKey"])
+                extra = note_rec.extra_tickets if note_rec else ()
+                attr = attribution.resolve(
+                    oid=raw_m.get("oid"),
+                    tip_oid=raw_m.get("branchTipOid"),
+                    commit_oids=raw_m.get("commitOids") or (),
+                    own_oids=raw_m.get("ownCommitOids"),
+                    repo_id=raw_m.get("repoId"),
+                    branch=raw_m.get("branch"),
+                    subject=raw_m.get("subject"),
+                    extra_refs=extra,
+                )
+                for ticket in attr["tickets"]:
+                    if ticket["itemId"]:
+                        batch_ticket_ids.add(ticket["itemId"])
+                matched_raw.append((ck, raw_m))
+            builds_latest = self._builds_by_item(batch_ticket_ids, live_agents=live_agents)
+            for orig_ck, raw_m in matched_raw:
+                merged_notes = dict(notes)
+                if raw_m["changeKey"] not in merged_notes and orig_ck in notes:
+                    merged_notes[raw_m["changeKey"]] = notes[orig_ck]
+                merged_verdicts = dict(verdicts_by_change)
+                if raw_m["changeKey"] not in merged_verdicts and orig_ck in verdicts_by_change:
+                    merged_verdicts[raw_m["changeKey"]] = verdicts_by_change[orig_ck]
+                recent_merged.append(
+                    self._enrich_change(
+                        raw_m,
+                        gates=gates,
+                        enabled_at=enabled_at,
+                        attribution=attribution,
+                        notes=merged_notes,
+                        verdicts_by_change=merged_verdicts,
+                        builds_by_item=builds_latest,
+                        needs_you_by_change=needs_you_by_change,
+                        live_agents=live_agents,
+                        merge_approvals_by_key=approvals_by_key,
+                        merge_approvals_by_oid=approvals_by_oid,
+                    )
+                )
+
+        return {
+            "projectId": project_id,
+            "repoId": repo.id,
+            "repoLabel": label,
+            "targetBranch": chosen,
+            "targetOid": chosen_oid,
+            "targetBranches": target_branch_rows,
+            "ready": ready,
+            "recentBatches": recent_batches,
+            "recentMerged": recent_merged,
+        }
+
+    def execute_merge(
+        self,
+        project_id: str,
+        *,
+        repo_id: str | None = None,
+        target_branch: str,
+        expected_target_oid: str | None = None,
+        change_keys: Iterable[str] | None = None,
+        expected_head_oids: Mapping[str, str] | None = None,
+        checked_keys: Iterable[str] = (),
+        mode: str = "walkthrough",
+        actor_id: str = "operator",
+        actor_name: str = "You",
+        proof_message_id: str | None = None,
+        proof_text: str | None = None,
+        proof_sender: str | None = None,
+        proof_recipient: str | None = None,
+        proof_at: int = 0,
+        live_agents: Mapping[str, tuple[str, str]] | None = None,
+    ) -> dict[str, Any]:
+        """Execute a pinned, all-or-nothing merge with write-ahead intent and live revalidation."""
+        self.reconcile_pending_merge_batches(project_id, repo_id=repo_id)
+        queue = self.get_merge_queue(
+            project_id,
+            repo_id=repo_id,
+            target_branch=target_branch,
+            live_agents=live_agents,
+        )
+        if not queue["repoId"]:
+            raise ValueError("Linked repository unavailable")
+        repo = self._find_repo(project_id, queue["repoId"])
+        live_target_oid = str(queue["targetOid"] or "").strip().lower()
+        pinned_target_oid = (expected_target_oid or "").strip().lower()
+        if not pinned_target_oid:
+            return {
+                "status": "pin_required",
+                "targetBranch": queue["targetBranch"],
+                "currentTargetOid": live_target_oid,
+                "message": "expectedTargetOid is required to merge safely.",
+                "queue": queue,
+            }
+        if pinned_target_oid != live_target_oid:
+            return {
+                "status": "branch_moved",
+                "targetBranch": queue["targetBranch"],
+                "expectedTargetOid": pinned_target_oid,
+                "currentTargetOid": live_target_oid,
+                "message": (
+                    f"Target branch '{queue['targetBranch']}' moved to {live_target_oid[:9]} "
+                    f"(expected {pinned_target_oid[:9]}). Refresh and review before retrying."
+                ),
+                "queue": queue,
+            }
+
+        requested_keys = [str(k).strip() for k in (change_keys or ()) if str(k).strip()]
+        if not requested_keys:
+            return {
+                "status": "pin_required",
+                "targetBranch": queue["targetBranch"],
+                "currentTargetOid": live_target_oid,
+                "message": "Exact changeKeys from the reviewed queue are required.",
+                "queue": queue,
+            }
+        pinned_heads = {
+            str(k).strip(): str(v).strip().lower()
+            for k, v in (expected_head_oids or {}).items()
+            if str(k).strip() and str(v).strip()
+        }
+        missing_pins = [k for k in requested_keys if k not in pinned_heads]
+        if missing_pins:
+            return {
+                "status": "pin_required",
+                "targetBranch": queue["targetBranch"],
+                "currentTargetOid": live_target_oid,
+                "notReadyChangeKeys": missing_pins,
+                "message": "expectedHeadOids must pin every selected change.",
+                "queue": queue,
+            }
+
+        ready_by_key = {item["changeKey"]: item for item in queue["ready"]}
+        not_ready = [k for k in requested_keys if k not in ready_by_key]
+        if not_ready:
+            return {
+                "status": "not_ready",
+                "targetBranch": queue["targetBranch"],
+                "notReadyChangeKeys": not_ready,
+                "message": "One or more selected changes are no longer ready to merge into this branch.",
+                "queue": queue,
+            }
+        order_idx = {item["changeKey"]: idx for idx, item in enumerate(queue["ready"])}
+        selected_items = [ready_by_key[k] for k in requested_keys]
+        selected_items.sort(key=lambda item: order_idx.get(item["changeKey"], 999999))
+
+        # Capture exact pre-staging readiness and verdict revision signatures so a same-head
+        # stop + reapproval during staging is caught before any Git ref moves.
+        initial_verdicts = self.store.list_verdicts(project_id)
+        initial_verdict_sigs = {
+            item["changeKey"]: _verdict_revision_signature(initial_verdicts.get(item["changeKey"], ()))
+            for item in selected_items
+        }
+        initial_freshness = {
+            item["changeKey"]: (
+                int(item.get("readyAt") or item.get("startedAt") or 0),
+                initial_verdict_sigs[item["changeKey"]],
+            )
+            for item in selected_items
+        }
+
+        # For PM agent approve-all, reject stale or already-consumed proof messages before staging.
+        proof_ms: int | None = None
+        if mode == "agent_approve_all" or proof_message_id:
+            if not proof_message_id:
+                raise ValueError("proofMessageId is required for PM approve-all")
+            if self.store.has_used_proof_message(project_id, proof_message_id):
+                raise ValueError("Approval proof message was already used for another merge batch")
+            if int(proof_at or 0) <= 0:
+                raise ValueError("Approval proof message is missing a verified timestamp")
+            proof_ms = int(proof_at) * 1000 if int(proof_at) < 10_000_000_000 else int(proof_at)
+            latest_ready_ms = max(
+                int(item.get("readyAt") or item.get("startedAt") or 0)
+                for item in selected_items
+            )
+            if latest_ready_ms > 0 and proof_ms < latest_ready_ms:
+                raise ValueError(
+                    "Approval proof message predates the readiness of one or more selected changes"
+                )
+
+        candidates: list[MergeCandidate] = []
+        for item in selected_items:
+            ck = item["changeKey"]
+            branch = str(item.get("branch") or "").strip()
+            exp_head = pinned_heads[ck]
+            if not branch:
+                return {
+                    "status": "not_ready",
+                    "targetBranch": queue["targetBranch"],
+                    "notReadyChangeKeys": [ck],
+                    "message": f"Change '{item.get('title') or ck}' has no local branch tip to merge.",
+                    "queue": queue,
+                }
+            candidates.append(
+                MergeCandidate(
+                    change_key=ck,
+                    title=str(item.get("title") or branch),
+                    branch=branch,
+                    expected_head_oid=exp_head,
+                )
+            )
+
+        pending_holder: dict[str, Any] = {
+            "batch": None,
+            "not_ready": None,
+            "stale_proof": None,
+            "reapproved": False,
+        }
+        ordered_selected_keys = [c.change_key for c in candidates]
+
+        def _revalidate_and_persist_intent(
+            before_oid: str, after_oid: str, commit_map: dict[str, str]
+        ) -> None:
+            # Revalidate live eligibility AND verdict/readiness freshness right before
+            # touching Git so a change stopped, modified, or stopped-and-reapproved at the
+            # same head during staging is refused before any ref moves.
+            self.reader.invalidate(repo.real)
+            fresh_config = self.store.read_config(project_id)
+            fresh_gates = self.store.get_gates(project_id)
+            fresh_attr = self._load_attribution(project_id, [repo], live_agents=live_agents)
+            fresh_notes = self.store.list_notes(project_id)
+            fresh_verdicts = self.store.list_verdicts(project_id)
+            fresh_needs = self._open_needs_you_by_change(project_id, live_agents=live_agents)
+            fresh_app_key, fresh_app_oid = self.store.list_active_merge_approvals(
+                project_id, target_branch=queue["targetBranch"]
+            )
+            fresh_ready = self._ready_changes_for_target(
+                project_id,
+                repo,
+                target_branch=queue["targetBranch"],
+                gates=fresh_gates,
+                enabled_at=int(fresh_config.enabled_at or 0),
+                attribution=fresh_attr,
+                notes=fresh_notes,
+                verdicts_by_change=fresh_verdicts,
+                needs_you_by_change=fresh_needs,
+                approvals_by_key=fresh_app_key,
+                approvals_by_oid=fresh_app_oid,
+                live_agents=live_agents,
+            )
+            fresh_by_key = {item["changeKey"]: item for item in fresh_ready}
+            lost = [
+                c.change_key
+                for c in candidates
+                if c.change_key not in fresh_by_key
+                or str(
+                    fresh_by_key[c.change_key].get("branchTipOid")
+                    or fresh_by_key[c.change_key].get("oid")
+                    or ""
+                ).strip().lower()
+                != c.expected_head_oid
+            ]
+            if lost:
+                pending_holder["not_ready"] = lost
+                raise RuntimeError("eligibility_lost")
+
+            # Recheck proof freshness against post-staging readyAt for same-head stop/reapproval.
+            if proof_ms is not None:
+                fresh_latest_ready_ms = max(
+                    int(
+                        fresh_by_key[c.change_key].get("readyAt")
+                        or fresh_by_key[c.change_key].get("startedAt")
+                        or 0
+                    )
+                    for c in candidates
+                )
+                if fresh_latest_ready_ms > 0 and proof_ms < fresh_latest_ready_ms:
+                    pending_holder["stale_proof"] = (
+                        "Approval proof message predates the readiness of one or more selected changes"
+                    )
+                    raise RuntimeError("stale_proof")
+
+            # Reject any same-head verdict/readiness churn that occurred during staging.
+            churned: list[str] = []
+            for c in candidates:
+                init_ready_at, init_verdict_sig = initial_freshness[c.change_key]
+                fresh_ready_at = int(
+                    fresh_by_key[c.change_key].get("readyAt")
+                    or fresh_by_key[c.change_key].get("startedAt")
+                    or 0
+                )
+                fresh_verdict_sig = _verdict_revision_signature(fresh_verdicts.get(c.change_key, ()))
+                if fresh_ready_at != init_ready_at or fresh_verdict_sig != init_verdict_sig:
+                    churned.append(c.change_key)
+            if churned:
+                pending_holder["not_ready"] = churned
+                pending_holder["reapproved"] = True
+                raise RuntimeError("freshness_changed")
+
+            try:
+                pending_holder["batch"] = self.store.create_pending_merge_batch(
+                    project_id,
+                    repo_id=repo.id,
+                    target_branch=queue["targetBranch"],
+                    before_oid=before_oid,
+                    after_oid=after_oid,
+                    mode=mode,
+                    actor_id=actor_id,
+                    actor_name=actor_name,
+                    change_keys=ordered_selected_keys,
+                    checked_keys=checked_keys,
+                    merge_commit_oids=commit_map,
+                    proof_message_id=proof_message_id,
+                    proof_text=proof_text,
+                    proof_sender=proof_sender,
+                    proof_recipient=proof_recipient,
+                    proof_at=proof_at,
+                    expected_verdict_revisions=initial_verdict_sigs,
+                )
+            except MergeEligibilityChangedError as exc:
+                pending_holder["not_ready"] = list(exc.change_keys)
+                raise RuntimeError("eligibility_lost") from exc
+
+        exec_res = execute_branch_merges(
+            repo.real,
+            target_branch=queue["targetBranch"],
+            expected_target_oid=pinned_target_oid,
+            candidates=candidates,
+            before_ref_update=_revalidate_and_persist_intent,
+        )
+        pending_batch = pending_holder["batch"]
+        if exec_res.status != "merged":
+            if pending_batch is not None:
+                try:
+                    self.store.abort_pending_merge_batch(project_id, pending_batch.id)
+                except Exception:
+                    pass
+            refreshed = self.get_merge_queue(
+                project_id,
+                repo_id=repo.id,
+                target_branch=queue["targetBranch"],
+                live_agents=live_agents,
+            )
+            if pending_holder["stale_proof"]:
+                raise ValueError(str(pending_holder["stale_proof"]))
+            if pending_holder["not_ready"]:
+                msg = (
+                    "One or more selected changes were updated or reapproved while staging. Refresh before merging."
+                    if pending_holder["reapproved"]
+                    else "One or more selected changes lost eligibility while staging. Nothing was merged."
+                )
+                return {
+                    "status": "not_ready",
+                    "targetBranch": queue["targetBranch"],
+                    "notReadyChangeKeys": list(pending_holder["not_ready"]),
+                    "message": msg,
+                    "queue": refreshed,
+                }
+            failure_out: dict[str, Any] = {
+                "status": exec_res.status,
+                "targetBranch": exec_res.target_branch,
+                "expectedTargetOid": pinned_target_oid,
+                "currentTargetOid": exec_res.current_target_oid,
+                "conflictingFiles": list(exec_res.conflicting_files),
+                "message": exec_res.message,
+                "queue": refreshed,
+            }
+            if exec_res.conflicting_change_key is not None:
+                failure_out["conflictingChangeKey"] = exec_res.conflicting_change_key
+            if exec_res.conflicting_title is not None:
+                failure_out["conflictingTitle"] = exec_res.conflicting_title
+            if exec_res.moved_change_key is not None:
+                failure_out["movedChangeKey"] = exec_res.moved_change_key
+            if exec_res.worktree_path is not None:
+                failure_out["worktreePath"] = exec_res.worktree_path
+            return failure_out
+
+        self.reader.invalidate(repo.real)
+        assert pending_batch is not None
+        batch, approvals = self.store.finalize_merge_batch(project_id, pending_batch.id)
+        refreshed = self.get_merge_queue(
+            project_id,
+            repo_id=repo.id,
+            target_branch=exec_res.target_branch,
+            live_agents=live_agents,
+        )
+        return {
+            "status": "merged",
+            "targetBranch": exec_res.target_branch,
+            "mergedCount": len(exec_res.merged_change_keys),
+            "batch": {
+                **merge_batch_to_wire(batch),
+                "canUndo": True,
+            },
+            "approvals": [merge_approval_to_wire(app) for app in approvals if app is not None],
+            "queue": refreshed,
+        }
+
+    def undo_merge(
+        self,
+        project_id: str,
+        *,
+        batch_id: str,
+        undone_by: str = "operator",
+        live_agents: Mapping[str, tuple[str, str]] | None = None,
+    ) -> dict[str, Any]:
+        """Undo a Lens-recorded merge batch with write-ahead undo intent and safe CAS."""
+        self.reconcile_pending_merge_batches(project_id)
+        batch = self.store.get_merge_batch(project_id, batch_id)
+        if batch is None:
+            raise ValueError("Merge batch not found")
+        if batch.state == "undone" or batch.undone_ms:
+            raise ValueError("Merge batch was already undone")
+        if batch.state != "committed":
+            raise ValueError("Merge batch is not in a committed state")
+        repo = self._find_repo(project_id, batch.repo_id)
+
+        undo_marked = {"done": False}
+
+        def _persist_undo_intent() -> None:
+            self.store.mark_merge_batch_undo_pending(project_id, batch_id, undone_by=undone_by)
+            undo_marked["done"] = True
+
+        undo_res = undo_branch_merge_batch(
+            repo.real,
+            target_branch=batch.target_branch,
+            before_oid=batch.before_oid,
+            after_oid=batch.after_oid,
+            before_ref_update=_persist_undo_intent,
+        )
+        if undo_res.status != "undone":
+            if undo_marked["done"]:
+                try:
+                    self.store.restore_merge_batch_committed(project_id, batch_id)
+                except Exception:
+                    pass
+            refreshed = self.get_merge_queue(
+                project_id,
+                repo_id=repo.id,
+                target_branch=batch.target_branch,
+                live_agents=live_agents,
+            )
+            failure_out: dict[str, Any] = {
+                "status": undo_res.status,
+                "targetBranch": undo_res.target_branch,
+                "beforeOid": undo_res.before_oid,
+                "afterOid": undo_res.after_oid,
+                "currentTargetOid": undo_res.current_target_oid,
+                "message": undo_res.message,
+                "queue": refreshed,
+            }
+            if undo_res.worktree_path is not None:
+                failure_out["worktreePath"] = undo_res.worktree_path
+            return failure_out
+
+        self.reader.invalidate(repo.real)
+        updated = self.store.mark_merge_batch_undone(project_id, batch_id, undone_by=undone_by)
+        refreshed = self.get_merge_queue(
+            project_id,
+            repo_id=repo.id,
+            target_branch=batch.target_branch,
+            live_agents=live_agents,
+        )
+        return {
+            "status": "undone",
+            "targetBranch": updated.target_branch,
+            "batch": merge_batch_to_wire(updated),
+            "queue": refreshed,
         }

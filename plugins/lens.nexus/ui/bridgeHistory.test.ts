@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   BridgeHistoryController,
   bridgeHistoryTurnsToRows,
+  parseBridgeHistoryBlock,
   parseBridgeSessionHistory,
 } from "./bridgeHistory";
 import {
@@ -3755,5 +3756,75 @@ describe("bridgeHistory", () => {
     const joinedWithAmbiguous = joinHistoryWithBridgeRows(savedRows, ambiguousLive);
     expect(joinedWithAmbiguous).toHaveLength(5);
     expect(new Set(joinedWithAmbiguous.map((r) => r.key)).size).toBe(5);
+  });
+
+  it("preserves compaction channel and metadata from saved bridge history blocks", () => {
+    const parsed = parseBridgeHistoryBlock({
+      blockId: "cmp_1",
+      type: "compaction",
+      stepNumber: 4,
+      stepId: "step-4",
+      finished: true,
+      truncated: false,
+      text: "",
+      compaction: {
+        operationId: "op_compact_1",
+        phase: "ended",
+        trigger: "auto",
+        source: "claude",
+        startedAt: 1000,
+        endedAt: 2500,
+        durationMs: 1500,
+      },
+      createdAt: 1000,
+    });
+    expect(parsed).not.toBeNull();
+    expect(parsed?.type).toBe("compaction");
+    expect(parsed?.compaction).toEqual({
+      operationId: "op_compact_1",
+      phase: "ended",
+      trigger: "auto",
+      source: "claude",
+      startedAt: 1000,
+      endedAt: 2500,
+      durationMs: 1500,
+    });
+
+    const rows = bridgeHistoryTurnsToRows(
+      [
+        {
+          turnId: "t_cmp",
+          status: "finalized",
+          firstStep: 4,
+          lastStep: 4,
+          startedAt: 1000,
+          finalizedAt: 2500,
+          messages: [
+            {
+              id: "m_cmp",
+              ordinal: 0,
+              role: "assistant",
+              author: "scout",
+              clientMessageId: null,
+              createdAt: 1000,
+              finalizedAt: 2500,
+              blocks: [parsed!],
+            },
+          ],
+        },
+      ],
+      { sessionId: "s_scout", agentId: "a_scout", author: "scout", me: "Operator" },
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.channel).toBe("compaction");
+    expect(rows[0]?.compaction).toEqual({
+      operationId: "op_compact_1",
+      phase: "ended",
+      trigger: "auto",
+      source: "claude",
+      startedAt: 1000,
+      endedAt: 2500,
+      durationMs: 1500,
+    });
   });
 });

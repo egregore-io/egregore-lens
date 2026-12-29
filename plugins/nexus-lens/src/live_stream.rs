@@ -203,16 +203,16 @@ impl LiveBridge {
             return Err(Error::Refused("unsupported_nexus", reason));
         }
 
-        let (cutoff_seq, snap, pinned, sub_id) = {
+        let (cutoff_seq, snap, pinned, omissions, sub_id) = {
             let _guard = self.ingest_lock.lock().unwrap_or_else(|e| e.into_inner());
             let cutoff_seq = self.bridge_seq.load(Ordering::SeqCst);
-            let pinned = self.wal.pin_open_files(from_offsets);
+            let (pinned, omissions) = self.wal.pin_open_files_with_omissions(from_offsets);
             let snap = self.latest_snapshot();
             // Register for live frames strictly AFTER `cutoff_seq` while holding `ingest_lock`.
             // ClientQueue buffers live frames in `pending_live` until `ArmLive` fires after
             // this subscribe response finishes writing.
             let sub_id = self.hub.register_live(queue, cutoff_seq + 1);
-            (cutoff_seq, snap, pinned, sub_id)
+            (cutoff_seq, snap, pinned, omissions, sub_id)
         };
 
         #[cfg(test)]
@@ -230,16 +230,22 @@ impl LiveBridge {
         let turns: Vec<Value> = replayed
             .into_iter()
             .map(|t| {
-                json!({
+                let mut item = json!({
                     "walKey": t.wal_key,
                     "turnId": t.turn_id,
                     "helperId": t.helper_id,
                     "frames": t.frames,
                     "nextOffset": t.next_offset,
                     "corruptedLines": t.corrupted_lines,
-                })
+                });
+                if t.omitted_prefix {
+                    item["omittedPrefix"] = json!(true);
+                    item["omittedBeforeOffset"] = json!(t.omitted_before_offset);
+                }
+                item
             })
             .collect();
+        let omitted_json: Vec<Value> = omissions.into_iter().map(|o| o.to_json()).collect();
         let mut wal_errors: Vec<Value> = self
             .wal
             .startup_diagnostics()
@@ -258,6 +264,7 @@ impl LiveBridge {
                 "snapshot": snap,
                 "replay": turns,
                 "walErrors": wal_errors,
+                "omittedPrefixes": omitted_json,
             }),
         ))
     }
@@ -266,24 +273,30 @@ impl LiveBridge {
     /// descriptors for any other session. Retries any unreadable startup WAL files first and
     /// surfaces active diagnostics in `walErrors`.
     pub fn read_session_wal(&self, session_id: &str) -> Result<Value> {
-        let pinned = {
+        let (pinned, omissions) = {
             let _guard = self.ingest_lock.lock().unwrap_or_else(|e| e.into_inner());
-            self.wal.pin_open_files_for_session(session_id)
+            self.wal.pin_open_files_for_session_with_omissions(session_id)
         };
         let (replayed, read_errors) = LiveWal::read_pinned_files_with_errors(pinned);
         let turns: Vec<Value> = replayed
             .into_iter()
             .map(|t| {
-                json!({
+                let mut item = json!({
                     "walKey": t.wal_key,
                     "turnId": t.turn_id,
                     "helperId": t.helper_id,
                     "frames": t.frames,
                     "nextOffset": t.next_offset,
                     "corruptedLines": t.corrupted_lines,
-                })
+                });
+                if t.omitted_prefix {
+                    item["omittedPrefix"] = json!(true);
+                    item["omittedBeforeOffset"] = json!(t.omitted_before_offset);
+                }
+                item
             })
             .collect();
+        let omitted_json: Vec<Value> = omissions.into_iter().map(|o| o.to_json()).collect();
         let mut wal_errors: Vec<Value> = self
             .wal
             .diagnostics_for_session(session_id)
@@ -297,6 +310,7 @@ impl LiveBridge {
             "sessionId": session_id,
             "turns": turns,
             "walErrors": wal_errors,
+            "omittedPrefixes": omitted_json,
         }))
     }
 
@@ -339,7 +353,7 @@ impl LiveBridge {
         step: Option<u64>,
         occurred_at_ms: i64,
     ) {
-        let wal_key = LiveWal::turn_key(session_id, helper_id, turn_id);
+        let wal_key = self.wal.wire_turn_key(session_id, helper_id, turn_id);
         if helper_id.is_none()
             && !session_id.is_empty()
             && !self.wal.has_open_foreground_turn(session_id)
@@ -1474,16 +1488,35 @@ mod tests {
         bridge2.ingest_core_frame(p4);
         bridge2.ingest_core_frame(p5);
 
+        // A restarted bridge uses a fresh walKey incarnation so stale offsets from the
+        // previous process cannot silently skip frames after the in-memory buffer resets.
         let resumed = bridge2.wal.read_all_open(&reader_offsets);
         assert_eq!(resumed.len(), 1);
-        assert_eq!(resumed[0].wal_key, pre_turns[0].wal_key);
+        assert_ne!(resumed[0].wal_key, pre_turns[0].wal_key);
         let resumed_seqs: Vec<u64> = resumed[0]
             .frames
             .iter()
             .map(|f| f["liveSeq"].as_u64().unwrap())
             .collect();
-        assert_eq!(resumed_seqs, vec![3, 4, 5, 6, 7]);
-        assert_eq!(resumed[0].frames[1]["data"]["payload"]["content"], "tool-out");
+        assert_eq!(resumed_seqs, vec![1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(resumed[0].frames[3]["data"]["payload"]["content"], "tool-out");
+
+        // Passing an offset scoped to the current incarnation replays only the unseen suffix.
+        let mut current_offsets = HashMap::new();
+        current_offsets.insert(resumed[0].wal_key.clone(), 2);
+        let suffix = bridge2.wal.read_all_open(&current_offsets);
+        assert_eq!(suffix.len(), 1);
+        let suffix_seqs: Vec<u64> = suffix[0]
+            .frames
+            .iter()
+            .map(|f| f["liveSeq"].as_u64().unwrap())
+            .collect();
+        assert_eq!(suffix_seqs, vec![3, 4, 5, 6, 7]);
+        assert_eq!(suffix[0].frames[1]["data"]["payload"]["content"], "tool-out");
+
+        // Confirm `pin_open_files_with_omissions` reports the stale incarnation offset explicitly.
+        let (_, omissions) = bridge2.wal.pin_open_files_with_omissions(&reader_offsets);
+        assert!(omissions.iter().any(|o| o.wal_key == pre_turns[0].wal_key && o.reason == "incarnation_changed"));
 
         let full = bridge2.wal.read_all_open(&HashMap::new());
         assert_eq!(full.len(), 1);

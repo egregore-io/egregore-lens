@@ -1435,6 +1435,9 @@ pub(crate) fn negotiate_hello(
         "maxPieceBytes": service.max_piece_bytes,
         "liveStatus": live_status,
     });
+    if let Some(ref live) = service.live {
+        hello_ack["walIncarnation"] = json!(live.wal.incarnation());
+    }
     if let Some(reason) = live_reason {
         hello_ack["liveReason"] = json!(reason);
     }

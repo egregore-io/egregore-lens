@@ -6,22 +6,46 @@
 //!
 //! Preserves the wire contract expected by Lens (`walKey`, monotonic
 //! `walOffset`, `fromOffsets` replay on `live.subscribe`, and `live.wal.read`).
-//! When a turn finishes (`turn_recorded` complete / `recordedTurns`) or drops
-//! out of Nexus's authoritative `openTurns` snapshot, its buffer is freed at once.
-//! If the bridge itself restarts mid-turn, the earlier part of that turn is
-//! missing on screen until PACT serves the finalized turn.
+//! Every `LiveWal` instance mints a unique `incarnation` embedded in the wire
+//! `walKey` and advertised in `hello.walIncarnation`, so a bridge restart with
+//! the same Nexus daemon never collides on reset offsets. When a turn finishes
+//! (`turn_recorded` complete / `recordedTurns`) or drops out of Nexus's
+//! authoritative `openTurns` snapshot, its buffer is freed at once.
+//!
+//! Strict memory bounds apply to ALL buffers including single-frame turns,
+//! oversized single frames, and metadata. When frames or buffers are evicted
+//! or a client sends a stale/out-of-range offset, `omittedPrefixes` reports
+//! the omitted prefix without triggering a reconnect loop.
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 const TOMBSTONE_PER_SESSION_CAP: usize = 1024;
 const MAX_FALLBACK_IDENTITIES: usize = 512;
-const MAX_BUFFER_BYTES_PER_TURN: usize = 4 * 1024 * 1024;
-const MAX_TOTAL_BUFFER_BYTES: usize = 32 * 1024 * 1024;
+const MAX_PIECE_RANGES: usize = 512;
+const MAX_OPEN_TURN_BUFFERS: usize = 512;
+const MAX_EVICTED_TOMBSTONES: usize = 512;
+pub const MAX_BUFFER_BYTES_PER_TURN: usize = 4 * 1024 * 1024;
+pub const MAX_TOTAL_BUFFER_BYTES: usize = 32 * 1024 * 1024;
+
+static INCARNATION_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+fn mint_incarnation() -> String {
+    let seq = INCARNATION_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    let pid = std::process::id() as u64;
+    let mixed = nanos ^ pid.rotate_left(17) ^ seq.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    format!("m{mixed:x}{seq:x}")
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WalDiagnostic {
@@ -42,6 +66,25 @@ impl WalDiagnostic {
             "reason": self.reason,
             "message": self.message,
             "corruptedLines": self.corrupted_lines,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OmittedPrefix {
+    pub wal_key: String,
+    pub requested_offset: u64,
+    pub available_from: u64,
+    pub reason: &'static str,
+}
+
+impl OmittedPrefix {
+    pub fn to_json(&self) -> Value {
+        json!({
+            "walKey": self.wal_key,
+            "requestedOffset": self.requested_offset,
+            "availableFrom": self.available_from,
+            "reason": self.reason,
         })
     }
 }
@@ -94,6 +137,8 @@ pub struct PinnedWalFile {
     pub helper_id: Option<String>,
     pub start_offset: u64,
     pub pinned_len: u64,
+    pub omitted_prefix: bool,
+    pub omitted_before_offset: u64,
     frames: Vec<Value>,
 }
 
@@ -104,6 +149,8 @@ pub struct WalReplayTurn {
     pub frames: Vec<Value>,
     pub next_offset: u64,
     pub corrupted_lines: usize,
+    pub omitted_prefix: bool,
+    pub omitted_before_offset: u64,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -144,25 +191,28 @@ impl SeenIdentities {
                     }
                     if seq.saturating_add(1) < start {
                         self.piece_ranges.insert(idx, (seq, seq));
-                        return;
-                    }
-                    let new_start = start.min(seq);
-                    let mut new_end = end.max(seq);
-                    let mut merge_to = idx + 1;
-                    while let Some(&(nstart, nend)) = self.piece_ranges.get(merge_to) {
-                        if nstart <= new_end.saturating_add(1) {
-                            new_end = new_end.max(nend);
-                            merge_to += 1;
-                        } else {
-                            break;
+                    } else {
+                        let new_start = start.min(seq);
+                        let mut new_end = end.max(seq);
+                        let mut merge_to = idx + 1;
+                        while let Some(&(nstart, nend)) = self.piece_ranges.get(merge_to) {
+                            if nstart <= new_end.saturating_add(1) {
+                                new_end = new_end.max(nend);
+                                merge_to += 1;
+                            } else {
+                                break;
+                            }
                         }
-                    }
-                    self.piece_ranges[idx] = (new_start, new_end);
-                    if merge_to > idx + 1 {
-                        self.piece_ranges.drain((idx + 1)..merge_to);
+                        self.piece_ranges[idx] = (new_start, new_end);
+                        if merge_to > idx + 1 {
+                            self.piece_ranges.drain((idx + 1)..merge_to);
+                        }
                     }
                 } else {
                     self.piece_ranges.push((seq, seq));
+                }
+                while self.piece_ranges.len() > MAX_PIECE_RANGES {
+                    self.piece_ranges.remove(0);
                 }
             }
             FrameIdentity::Fallback(key) => {
@@ -215,12 +265,15 @@ struct BufferedFrame {
 
 struct OpenTurnBuffer {
     meta: WalEntryMeta,
+    wire_wal_key: String,
     seen_identities: SeenIdentities,
     frames: VecDeque<BufferedFrame>,
     next_offset: u64,
     buffered_bytes: usize,
-    /// Minimum offset whose frame is still retained after eviction.
+    /// Exclusive upper bound of evicted/omitted offsets (`0` when no prefix was dropped).
     min_retained_offset: u64,
+    omitted_prefix: bool,
+    touched_seq: u64,
 }
 
 #[derive(Default)]
@@ -228,26 +281,68 @@ struct BufferState {
     by_key: HashMap<String, OpenTurnBuffer>,
     by_turn: HashMap<(String, String, String), String>,
     completed: CompletedStore,
+    evicted_wire_order: VecDeque<String>,
+    evicted_wire_set: HashSet<String>,
     total_bytes: usize,
+    touch_clock: u64,
 }
 
 impl BufferState {
-    fn evict_if_over_cap(&mut self, wal_key: &str) {
-        if let Some(entry) = self.by_key.get_mut(wal_key) {
-            while entry.buffered_bytes > MAX_BUFFER_BYTES_PER_TURN && entry.frames.len() > 1 {
-                if let Some(old) = entry.frames.pop_front() {
-                    entry.buffered_bytes = entry.buffered_bytes.saturating_sub(old.approx_bytes);
-                    self.total_bytes = self.total_bytes.saturating_sub(old.approx_bytes);
-                    entry.min_retained_offset = old.offset;
-                }
+    fn next_touch(&mut self) -> u64 {
+        self.touch_clock = self.touch_clock.saturating_add(1);
+        self.touch_clock
+    }
+
+    fn record_evicted_wire_key(&mut self, wire_key: String) {
+        if self.evicted_wire_set.contains(&wire_key) {
+            return;
+        }
+        while self.evicted_wire_order.len() >= MAX_EVICTED_TOMBSTONES {
+            if let Some(old) = self.evicted_wire_order.pop_front() {
+                self.evicted_wire_set.remove(&old);
             }
         }
+        self.evicted_wire_set.insert(wire_key.clone());
+        self.evicted_wire_order.push_back(wire_key);
+    }
+
+    fn remove_buffer(&mut self, base_key: &str, record_tombstone: bool) -> Option<OpenTurnBuffer> {
+        let entry = self.by_key.remove(base_key)?;
+        self.total_bytes = self.total_bytes.saturating_sub(entry.buffered_bytes);
+        if let Some(ref tid) = entry.meta.turn_id {
+            self.by_turn.remove(&(
+                entry.meta.session_id.clone(),
+                entry.meta.helper_id.clone().unwrap_or_default(),
+                tid.clone(),
+            ));
+        }
+        if record_tombstone {
+            self.record_evicted_wire_key(entry.wire_wal_key.clone());
+        }
+        Some(entry)
+    }
+
+    fn evict_if_over_cap(&mut self, wal_key: &str) {
+        // 1. Strict per-turn cap (evicts even single-frame turns; never retains > 4 MiB).
+        if let Some(entry) = self.by_key.get_mut(wal_key) {
+            while entry.buffered_bytes > MAX_BUFFER_BYTES_PER_TURN {
+                let Some(old) = entry.frames.pop_front() else {
+                    break;
+                };
+                entry.buffered_bytes = entry.buffered_bytes.saturating_sub(old.approx_bytes);
+                self.total_bytes = self.total_bytes.saturating_sub(old.approx_bytes);
+                entry.min_retained_offset = entry.min_retained_offset.max(old.offset);
+                entry.omitted_prefix = true;
+            }
+        }
+
+        // 2. Strict global cap (prefer multi-frame buffers, then evict oldest/largest singletons).
         while self.total_bytes > MAX_TOTAL_BUFFER_BYTES {
             let candidate = self
                 .by_key
                 .iter()
-                .filter(|(_, e)| e.frames.len() > 1)
-                .max_by_key(|(_, e)| e.buffered_bytes)
+                .filter(|(_, e)| !e.frames.is_empty())
+                .max_by_key(|(_, e)| (e.frames.len() > 1, e.buffered_bytes, std::cmp::Reverse(e.touched_seq)))
                 .map(|(k, _)| k.clone());
             let Some(victim_key) = candidate else {
                 break;
@@ -257,14 +352,29 @@ impl BufferState {
             {
                 entry.buffered_bytes = entry.buffered_bytes.saturating_sub(old.approx_bytes);
                 self.total_bytes = self.total_bytes.saturating_sub(old.approx_bytes);
-                entry.min_retained_offset = old.offset;
+                entry.min_retained_offset = entry.min_retained_offset.max(old.offset);
+                entry.omitted_prefix = true;
             }
+        }
+
+        // 3. Strict metadata count cap so empty/singleton tombstones cannot grow unbounded.
+        while self.by_key.len() > MAX_OPEN_TURN_BUFFERS {
+            let victim = self
+                .by_key
+                .iter()
+                .min_by_key(|(_, e)| (!e.frames.is_empty(), e.touched_seq))
+                .map(|(k, _)| k.clone());
+            let Some(victim_key) = victim else {
+                break;
+            };
+            let _ = self.remove_buffer(&victim_key, true);
         }
     }
 }
 
 pub struct LiveWal {
     legacy_dir: PathBuf,
+    incarnation: String,
     state: Arc<Mutex<BufferState>>,
 }
 
@@ -283,6 +393,7 @@ impl LiveWal {
         }
         Self {
             legacy_dir,
+            incarnation: mint_incarnation(),
             state: Arc::new(Mutex::new(BufferState::default())),
         }
     }
@@ -291,6 +402,11 @@ impl LiveWal {
         &self.legacy_dir
     }
 
+    pub fn incarnation(&self) -> &str {
+        &self.incarnation
+    }
+
+    /// Deterministic base turn key (used internally for turn tracking and tombstones).
     pub fn turn_key(session_id: &str, helper_id: Option<&str>, turn_id: &str) -> String {
         let mut h = Sha256::new();
         h.update(session_id.as_bytes());
@@ -299,6 +415,28 @@ impl LiveWal {
         h.update(b"\0");
         h.update(turn_id.as_bytes());
         format!("{:x}", h.finalize())[..24].to_string()
+    }
+
+    /// Incarnation-scoped wire `walKey` so a bridge restart with the same Nexus daemon never
+    /// collides on reset offsets.
+    pub fn wire_turn_key(&self, session_id: &str, helper_id: Option<&str>, turn_id: &str) -> String {
+        format!(
+            "{}-{}",
+            Self::turn_key(session_id, helper_id, turn_id),
+            self.incarnation
+        )
+    }
+
+    fn split_wire_key<'a>(&self, wire_key: &'a str) -> (&'a str, Option<&'a str>) {
+        if let Some((base, inc)) = wire_key.rsplit_once('-')
+            && base.len() == 24
+            && base.bytes().all(|b| b.is_ascii_hexdigit())
+            && inc.starts_with('m')
+        {
+            (base, Some(inc))
+        } else {
+            (wire_key, None)
+        }
     }
 
     pub fn startup_diagnostics(&self) -> Vec<WalDiagnostic> {
@@ -314,11 +452,12 @@ impl LiveWal {
     }
 
     pub fn is_key_recorded(&self, wal_key: &str) -> bool {
+        let (base, _) = self.split_wire_key(wal_key);
         self.state
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .completed
-            .contains(wal_key)
+            .contains(base)
     }
 
     pub fn open_entries_snapshot(&self) -> Vec<WalEntryMeta> {
@@ -351,7 +490,7 @@ impl LiveWal {
             .any(|e| e.meta.session_id == session_id && e.meta.helper_id.is_none())
     }
 
-    /// Drop every buffered turn whose `wal_key` is not in `keep_keys` unless its
+    /// Drop every buffered turn whose base `wal_key` is not in `keep_keys` unless its
     /// session is protected by a truncated `openTurns` snapshot.
     pub fn prune_except(
         &self,
@@ -366,20 +505,13 @@ impl LiveWal {
         let stale: Vec<String> = st
             .by_key
             .iter()
-            .filter(|(k, e)| !keep_keys.contains(*k) && !preserve_sessions.contains(&e.meta.session_id))
+            .filter(|(k, e)| {
+                !keep_keys.contains(*k) && !preserve_sessions.contains(&e.meta.session_id)
+            })
             .map(|(k, _)| k.clone())
             .collect();
         for key in &stale {
-            if let Some(entry) = st.by_key.remove(key) {
-                st.total_bytes = st.total_bytes.saturating_sub(entry.buffered_bytes);
-                if let Some(ref tid) = entry.meta.turn_id {
-                    st.by_turn.remove(&(
-                        entry.meta.session_id,
-                        entry.meta.helper_id.unwrap_or_default(),
-                        tid.clone(),
-                    ));
-                }
-            }
+            let _ = st.remove_buffer(key, false);
         }
         stale.len()
     }
@@ -393,28 +525,30 @@ impl LiveWal {
         boot_id: Option<&str>,
         frame: &Value,
     ) -> std::result::Result<AppendOutcome, WalWriteError> {
-        let wal_key = Self::turn_key(session_id, helper_id, turn_id);
+        let base_key = Self::turn_key(session_id, helper_id, turn_id);
+        let wire_key = format!("{base_key}-{}", self.incarnation);
         let fid = frame_identity(frame);
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if st.completed.contains(&wal_key) {
+        if st.completed.contains(&base_key) {
             return Err(WalWriteError::AlreadyCompleted);
         }
         if let Some(ref id) = fid
             && st
                 .by_key
-                .get(&wal_key)
+                .get(&base_key)
                 .is_some_and(|e| e.seen_identities.contains(id))
         {
             return Ok(AppendOutcome::Duplicate);
         }
 
-        let approx_bytes = serde_json::to_vec(frame).map_or(256, |b| b.len());
+        let raw_bytes = serde_json::to_vec(frame).map_or(256, |b| b.len());
+        let touch = st.next_touch();
         let entry = st
             .by_key
-            .entry(wal_key.clone())
+            .entry(base_key.clone())
             .or_insert_with(|| OpenTurnBuffer {
                 meta: WalEntryMeta {
-                    wal_key: wal_key.clone(),
+                    wal_key: base_key.clone(),
                     session_id: session_id.to_string(),
                     helper_id: helper_id.map(str::to_string),
                     agent_id: agent_id.map(str::to_string),
@@ -422,27 +556,18 @@ impl LiveWal {
                     boot_id: boot_id.map(str::to_string),
                     byte_len: 0,
                 },
+                wire_wal_key: wire_key.clone(),
                 seen_identities: SeenIdentities::default(),
                 frames: VecDeque::new(),
                 next_offset: 0,
                 buffered_bytes: 0,
                 min_retained_offset: 0,
+                omitted_prefix: false,
+                touched_seq: touch,
             });
+        entry.touched_seq = touch;
         entry.next_offset = entry.next_offset.saturating_add(1);
         let offset = entry.next_offset;
-
-        let mut stored = frame.clone();
-        if let Some(obj) = stored.as_object_mut() {
-            obj.insert("walKey".into(), json!(wal_key));
-            obj.insert("walOffset".into(), json!(offset));
-        }
-
-        entry.frames.push_back(BufferedFrame {
-            offset,
-            approx_bytes,
-            value: stored,
-        });
-        entry.buffered_bytes = entry.buffered_bytes.saturating_add(approx_bytes);
         entry.meta.byte_len = offset;
         if entry.meta.agent_id.is_none() && agent_id.is_some() {
             entry.meta.agent_id = agent_id.map(str::to_string);
@@ -453,6 +578,46 @@ impl LiveWal {
         if let Some(id) = fid {
             entry.seen_identities.insert(id);
         }
+
+        // Single frame larger than the per-turn budget: record omission without storing it.
+        if raw_bytes > MAX_BUFFER_BYTES_PER_TURN {
+            // Also drop earlier frames so the omitted prefix remains contiguous.
+            let mut dropped_bytes = 0usize;
+            while let Some(old) = entry.frames.pop_front() {
+                entry.buffered_bytes = entry.buffered_bytes.saturating_sub(old.approx_bytes);
+                dropped_bytes = dropped_bytes.saturating_add(old.approx_bytes);
+            }
+            entry.min_retained_offset = offset;
+            entry.omitted_prefix = true;
+            st.total_bytes = st.total_bytes.saturating_sub(dropped_bytes);
+            st.by_turn.insert(
+                (
+                    session_id.to_string(),
+                    helper_id.unwrap_or("").to_string(),
+                    turn_id.to_string(),
+                ),
+                base_key.clone(),
+            );
+            st.evict_if_over_cap(&base_key);
+            return Ok(AppendOutcome::Appended {
+                wal_key: wire_key,
+                offset,
+            });
+        }
+
+        let mut stored = frame.clone();
+        if let Some(obj) = stored.as_object_mut() {
+            obj.insert("walKey".into(), json!(wire_key));
+            obj.insert("walOffset".into(), json!(offset));
+        }
+        let approx_bytes = serde_json::to_vec(&stored).map_or(raw_bytes.saturating_add(64), |b| b.len());
+
+        entry.frames.push_back(BufferedFrame {
+            offset,
+            approx_bytes,
+            value: stored,
+        });
+        entry.buffered_bytes = entry.buffered_bytes.saturating_add(approx_bytes);
         st.total_bytes = st.total_bytes.saturating_add(approx_bytes);
         st.by_turn.insert(
             (
@@ -460,10 +625,13 @@ impl LiveWal {
                 helper_id.unwrap_or("").to_string(),
                 turn_id.to_string(),
             ),
-            wal_key.clone(),
+            base_key.clone(),
         );
-        st.evict_if_over_cap(&wal_key);
-        Ok(AppendOutcome::Appended { wal_key, offset })
+        st.evict_if_over_cap(&base_key);
+        Ok(AppendOutcome::Appended {
+            wal_key: wire_key,
+            offset,
+        })
     }
 
     pub fn append(
@@ -502,17 +670,9 @@ impl LiveWal {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let mut had_open_flags = Vec::with_capacity(items.len());
         for (session_id, helper_id, turn_id) in items {
-            let wal_key = Self::turn_key(session_id, helper_id.as_deref(), turn_id);
-            st.completed.insert(session_id, wal_key.clone());
-            let removed = st.by_key.remove(&wal_key);
-            if let Some(ref entry) = removed {
-                st.total_bytes = st.total_bytes.saturating_sub(entry.buffered_bytes);
-            }
-            st.by_turn.remove(&(
-                session_id.clone(),
-                helper_id.clone().unwrap_or_default(),
-                turn_id.clone(),
-            ));
+            let base_key = Self::turn_key(session_id, helper_id.as_deref(), turn_id);
+            st.completed.insert(session_id, base_key.clone());
+            let removed = st.remove_buffer(&base_key, false);
             had_open_flags.push(removed.is_some());
         }
         Ok(had_open_flags)
@@ -523,10 +683,24 @@ impl LiveWal {
     }
 
     pub fn pin_open_files(&self, from_offsets: &HashMap<String, u64>) -> Vec<PinnedWalFile> {
+        self.pin_open_files_with_omissions(from_offsets).0
+    }
+
+    pub fn pin_open_files_with_omissions(
+        &self,
+        from_offsets: &HashMap<String, u64>,
+    ) -> (Vec<PinnedWalFile>, Vec<OmittedPrefix>) {
         self.snapshot_filtered(from_offsets, None)
     }
 
     pub fn pin_open_files_for_session(&self, session_id: &str) -> Vec<PinnedWalFile> {
+        self.pin_open_files_for_session_with_omissions(session_id).0
+    }
+
+    pub fn pin_open_files_for_session_with_omissions(
+        &self,
+        session_id: &str,
+    ) -> (Vec<PinnedWalFile>, Vec<OmittedPrefix>) {
         self.snapshot_filtered(&HashMap::new(), Some(session_id))
     }
 
@@ -534,16 +708,50 @@ impl LiveWal {
         &self,
         from_offsets: &HashMap<String, u64>,
         session_filter: Option<&str>,
-    ) -> Vec<PinnedWalFile> {
+    ) -> (Vec<PinnedWalFile>, Vec<OmittedPrefix>) {
         let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut omissions = Vec::new();
+
+        // Detect stale incarnation keys or evicted buffers sent in `fromOffsets`.
+        if session_filter.is_none() {
+            let mut req_keys: Vec<&String> = from_offsets.keys().collect();
+            req_keys.sort();
+            for req_key in req_keys {
+                let req_off = from_offsets[req_key];
+                let (base, inc) = self.split_wire_key(req_key);
+                if let Some(got_inc) = inc
+                    && got_inc != self.incarnation
+                {
+                    omissions.push(OmittedPrefix {
+                        wal_key: req_key.clone(),
+                        requested_offset: req_off,
+                        available_from: st
+                            .by_key
+                            .get(base)
+                            .map_or(0, |e| e.min_retained_offset),
+                        reason: "incarnation_changed",
+                    });
+                    continue;
+                }
+                if st.evicted_wire_set.contains(req_key) && !st.by_key.contains_key(base) {
+                    omissions.push(OmittedPrefix {
+                        wal_key: req_key.clone(),
+                        requested_offset: req_off,
+                        available_from: 0,
+                        reason: "evicted",
+                    });
+                }
+            }
+        }
+
         let mut keys: Vec<String> = st.by_key.keys().cloned().collect();
         keys.sort();
         let mut out = Vec::with_capacity(keys.len());
-        for key in keys {
-            if st.completed.contains(&key) {
+        for base_key in keys {
+            if st.completed.contains(&base_key) {
                 continue;
             }
-            let Some(entry) = st.by_key.get(&key) else {
+            let Some(entry) = st.by_key.get(&base_key) else {
                 continue;
             };
             if let Some(target) = session_filter
@@ -552,11 +760,29 @@ impl LiveWal {
                 continue;
             }
             let pinned_len = entry.next_offset;
-            let requested = from_offsets.get(&key).copied().unwrap_or(0);
-            let start_offset = if requested <= pinned_len && requested >= entry.min_retained_offset {
-                requested
-            } else {
+            // Only honor offsets scoped to this buffer incarnation (never stale prior runs).
+            let requested = from_offsets.get(&entry.wire_wal_key).copied().unwrap_or(0);
+            let mut omitted_prefix = entry.omitted_prefix && requested < entry.min_retained_offset;
+            let start_offset = if requested > pinned_len {
+                omitted_prefix = true;
+                omissions.push(OmittedPrefix {
+                    wal_key: entry.wire_wal_key.clone(),
+                    requested_offset: requested,
+                    available_from: entry.min_retained_offset,
+                    reason: "offset_ahead_of_buffer",
+                });
                 entry.min_retained_offset
+            } else if requested < entry.min_retained_offset {
+                omitted_prefix = true;
+                omissions.push(OmittedPrefix {
+                    wal_key: entry.wire_wal_key.clone(),
+                    requested_offset: requested,
+                    available_from: entry.min_retained_offset,
+                    reason: "evicted",
+                });
+                entry.min_retained_offset
+            } else {
+                requested
             };
             let frames: Vec<Value> = if start_offset >= pinned_len {
                 Vec::new()
@@ -568,21 +794,23 @@ impl LiveWal {
                     .map(|f| f.value.clone())
                     .collect()
             };
-            if frames.is_empty() && start_offset == 0 {
+            if frames.is_empty() && start_offset == 0 && !omitted_prefix {
                 continue;
             }
             out.push(PinnedWalFile {
-                wal_key: key,
+                wal_key: entry.wire_wal_key.clone(),
                 session_id: (!entry.meta.session_id.is_empty())
                     .then(|| entry.meta.session_id.clone()),
                 turn_id: entry.meta.turn_id.clone(),
                 helper_id: entry.meta.helper_id.clone(),
                 start_offset,
                 pinned_len,
+                omitted_prefix,
+                omitted_before_offset: entry.min_retained_offset,
                 frames,
             });
         }
-        out
+        (out, omissions)
     }
 
     pub fn read_pinned_files_with_errors(
@@ -597,6 +825,8 @@ impl LiveWal {
                 frames: p.frames,
                 next_offset: p.pinned_len,
                 corrupted_lines: 0,
+                omitted_prefix: p.omitted_prefix,
+                omitted_before_offset: p.omitted_before_offset,
             })
             .collect();
         (turns, Vec::new())
@@ -607,15 +837,62 @@ impl LiveWal {
     }
 
     pub fn read_turn(&self, wal_key: &str, from_offset: u64) -> (Vec<Value>, u64) {
+        let (frames, next, _) = self.read_turn_with_omission(wal_key, from_offset);
+        (frames, next)
+    }
+
+    pub fn read_turn_with_omission(
+        &self,
+        wal_key: &str,
+        from_offset: u64,
+    ) -> (Vec<Value>, u64, Option<OmittedPrefix>) {
         let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(entry) = st.by_key.get(wal_key) else {
-            return (Vec::new(), from_offset);
-        };
-        let start = if from_offset <= entry.next_offset && from_offset >= entry.min_retained_offset
+        let (base, inc) = self.split_wire_key(wal_key);
+        if let Some(got_inc) = inc
+            && got_inc != self.incarnation
         {
-            from_offset
+            return (
+                Vec::new(),
+                0,
+                Some(OmittedPrefix {
+                    wal_key: wal_key.to_string(),
+                    requested_offset: from_offset,
+                    available_from: st.by_key.get(base).map_or(0, |e| e.min_retained_offset),
+                    reason: "incarnation_changed",
+                }),
+            );
+        }
+        let Some(entry) = st.by_key.get(base) else {
+            let omitted = st.evicted_wire_set.contains(wal_key).then(|| OmittedPrefix {
+                wal_key: wal_key.to_string(),
+                requested_offset: from_offset,
+                available_from: 0,
+                reason: "evicted",
+            });
+            return (Vec::new(), from_offset, omitted);
+        };
+        let (start, omitted) = if from_offset > entry.next_offset {
+            (
+                entry.min_retained_offset,
+                Some(OmittedPrefix {
+                    wal_key: entry.wire_wal_key.clone(),
+                    requested_offset: from_offset,
+                    available_from: entry.min_retained_offset,
+                    reason: "offset_ahead_of_buffer",
+                }),
+            )
+        } else if from_offset < entry.min_retained_offset {
+            (
+                entry.min_retained_offset,
+                Some(OmittedPrefix {
+                    wal_key: entry.wire_wal_key.clone(),
+                    requested_offset: from_offset,
+                    available_from: entry.min_retained_offset,
+                    reason: "evicted",
+                }),
+            )
         } else {
-            entry.min_retained_offset
+            (from_offset, None)
         };
         let frames: Vec<Value> = entry
             .frames
@@ -623,11 +900,19 @@ impl LiveWal {
             .filter(|f| f.offset > start)
             .map(|f| f.value.clone())
             .collect();
-        (frames, entry.next_offset)
+        (frames, entry.next_offset, omitted)
     }
 
     pub fn read_all_open(&self, from_offsets: &HashMap<String, u64>) -> Vec<WalReplayTurn> {
         Self::read_pinned_files(self.pin_open_files(from_offsets))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn total_bytes(&self) -> usize {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .total_bytes
     }
 }
 
@@ -721,5 +1006,114 @@ mod tests {
             wal.append_turn_frame("s_1", None, None, "t_1", Some("b2"), &f1_dup),
             Err(WalWriteError::AlreadyCompleted)
         );
+    }
+
+    #[test]
+    fn single_frame_turns_and_oversized_frame_stay_within_bounds() {
+        let home = tempdir().unwrap();
+        let wal = LiveWal::open(home.path());
+
+        // 170 single-frame sessions × ~200 KiB would exceed 32 MiB without evicting singletons.
+        let payload = "x".repeat(200 * 1024);
+        for i in 0..170 {
+            let sid = format!("s_single_{i}");
+            let tid = format!("t_single_{i}");
+            let f = json!({"sessionId": sid, "data": {"turnId": tid, "pieceSeq": 1, "payload": {"text": payload}}});
+            wal.append(&sid, None, &tid, &f).unwrap();
+        }
+        assert!(
+            wal.total_bytes() <= MAX_TOTAL_BUFFER_BYTES,
+            "total_bytes {} exceeded {}",
+            wal.total_bytes(),
+            MAX_TOTAL_BUFFER_BYTES
+        );
+
+        // A single frame > 4 MiB is dropped cleanly and marks omitted_prefix.
+        let huge = "y".repeat(MAX_BUFFER_BYTES_PER_TURN + 1024);
+        let (huge_key, off) = wal
+            .append(
+                "s_huge",
+                None,
+                "t_huge",
+                &json!({"sessionId": "s_huge", "data": {"turnId": "t_huge", "pieceSeq": 1, "payload": {"text": huge}}}),
+            )
+            .unwrap();
+        assert!(wal.total_bytes() <= MAX_TOTAL_BUFFER_BYTES);
+        let (frames, next, omitted) = wal.read_turn_with_omission(&huge_key, 0);
+        assert!(frames.is_empty());
+        assert_eq!(next, off);
+        assert!(omitted.is_some());
+    }
+
+    #[test]
+    fn expired_offsets_report_omitted_prefixes_on_subscribe_and_read() {
+        let home = tempdir().unwrap();
+        let wal = LiveWal::open(home.path());
+        let chunk = "z".repeat(1024 * 1024);
+        let mut key = String::new();
+        for seq in 1..=6_u64 {
+            let (k, _) = wal
+                .append(
+                    "s_gap",
+                    None,
+                    "t_gap",
+                    &json!({"sessionId": "s_gap", "data": {"turnId": "t_gap", "pieceSeq": seq, "payload": {"text": chunk}}}),
+                )
+                .unwrap();
+            key = k;
+        }
+        // Offset 1 has been evicted under the 4 MiB per-turn cap.
+        let mut from = HashMap::new();
+        from.insert(key.clone(), 1);
+        let (pinned, omissions) = wal.pin_open_files_with_omissions(&from);
+        assert!(!omissions.is_empty(), "expected omission for expired offset");
+        assert_eq!(omissions[0].wal_key, key);
+        assert_eq!(omissions[0].requested_offset, 1);
+        assert_eq!(omissions[0].reason, "evicted");
+        assert!(pinned[0].omitted_prefix);
+
+        let (_, _, read_omission) = wal.read_turn_with_omission(&key, 1);
+        assert_eq!(
+            read_omission.as_ref().map(|o| o.reason),
+            Some("evicted")
+        );
+    }
+
+    #[test]
+    fn bridge_restart_same_daemon_fences_stale_offsets_via_incarnation() {
+        let home = tempdir().unwrap();
+        let wal1 = LiveWal::open(home.path());
+        let (key1, off1) = wal1
+            .append(
+                "s_same",
+                None,
+                "t_open",
+                &json!({"sessionId": "s_same", "bootId": "daemon_1", "data": {"turnId": "t_open", "pieceSeq": 1, "payload": {"text": "piece1"}}}),
+            )
+            .unwrap();
+        assert_eq!(off1, 1);
+
+        // Simulated bridge restart while Nexus daemon stays up (same bootId).
+        let wal2 = LiveWal::open(home.path());
+        assert_ne!(wal1.incarnation(), wal2.incarnation());
+        let (key2, off2) = wal2
+            .append(
+                "s_same",
+                None,
+                "t_open",
+                &json!({"sessionId": "s_same", "bootId": "daemon_1", "data": {"turnId": "t_open", "pieceSeq": 2, "payload": {"text": "piece2"}}}),
+            )
+            .unwrap();
+        assert_eq!(off2, 1);
+        assert_ne!(key1, key2, "wire walKey must differ across bridge incarnations");
+
+        let mut stale_from = HashMap::new();
+        stale_from.insert(key1.clone(), 1);
+        let (pinned, omissions) = wal2.pin_open_files_with_omissions(&stale_from);
+        assert_eq!(pinned.len(), 1);
+        assert_eq!(pinned[0].wal_key, key2);
+        assert_eq!(pinned[0].frames.len(), 1);
+        assert_eq!(pinned[0].frames[0]["data"]["payload"]["text"], "piece2");
+        assert!(omissions.iter().any(|o| o.wal_key == key1 && o.reason == "incarnation_changed"));
     }
 }

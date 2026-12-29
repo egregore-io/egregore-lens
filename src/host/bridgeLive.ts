@@ -272,6 +272,7 @@ export function createBridgeLiveClient(options: BridgeLiveOptions) {
   let stopped = false;
   let failures = 0;
   let lastBootId: string | null = null;
+  let lastWalIncarnation: string | null = null;
   const walOffsets = new Map<string, number>();
   const walKeySessions = new Map<string, string>();
 
@@ -646,12 +647,18 @@ export function createBridgeLiveClient(options: BridgeLiveOptions) {
 
           advertisedCapabilities = capabilities;
 
-          if (lastBootId && daemonBootId && lastBootId !== daemonBootId) {
+          const walIncarnation =
+            typeof msg.walIncarnation === "string" ? msg.walIncarnation : "";
+          if (
+            (lastBootId && daemonBootId && lastBootId !== daemonBootId) ||
+            (lastWalIncarnation && walIncarnation && lastWalIncarnation !== walIncarnation)
+          ) {
             walOffsets.clear();
             walKeySessions.clear();
             cachedAttestation = null;
           }
           lastBootId = daemonBootId;
+          lastWalIncarnation = walIncarnation;
 
           phase = "subscribing";
           subscribeId = randomUUID();

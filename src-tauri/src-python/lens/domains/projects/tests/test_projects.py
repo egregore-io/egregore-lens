@@ -673,6 +673,77 @@ def test_plan_comment_notification_delivers_via_nexus_agent_id_when_app_handle_p
     assert len(sent[0][4]) == 32
 
 
+def test_plan_comment_replies_use_distinct_keys_and_stable_retry_key(tmp_path, monkeypatch):
+    import asyncio
+    from lens.domains.board import delivery as board_delivery
+    from lens.domains.projects import docs as docs_mod, plan_comments as pc_mod
+    from lens.schemas import ProjectPlanCommentAddArgs, ProjectPlanCommentReplyArgs
+
+    project_id, slug = _make_comment_env(tmp_path, monkeypatch, defer=True)
+    monkeypatch.setattr(docs_mod, "_project_doc_path", lambda pid, kind, s: tmp_path / f"{s}.md")
+    monkeypatch.setattr(
+        docs_mod,
+        "_project_doc_from_path",
+        lambda pid, kind, path: type("Doc", (), {"owner": "writer"})(),
+    )
+
+    sent = []
+
+    async def fake_deliver(app_handle, recipient, message, *, priority="normal", idempotency_key):
+        sent.append((recipient, idempotency_key, message))
+        return f"m_{len(sent)}"
+
+    monkeypatch.setattr(board_delivery, "deliver_via_lens_nexus_async", fake_deliver)
+    handle = _FakeHandle()
+
+    added = asyncio.run(
+        pc_mod.plan_comments_add_impl(
+            ProjectPlanCommentAddArgs(project_id=project_id, kind="plans", slug=slug, body="Initial"),
+            handle,
+        )
+    )
+    parent = added.comments[0]
+    first = asyncio.run(
+        pc_mod.plan_comments_reply_impl(
+            ProjectPlanCommentReplyArgs(
+                project_id=project_id, kind="plans", slug=slug, comment_id=parent.id, body="First reply"
+            ),
+            handle,
+        )
+    )
+    first_reply_id = first.comments[0].replies[-1].id
+    second = asyncio.run(
+        pc_mod.plan_comments_reply_impl(
+            ProjectPlanCommentReplyArgs(
+                project_id=project_id, kind="plans", slug=slug, comment_id=parent.id, body="Second reply"
+            ),
+            handle,
+        )
+    )
+    second_reply_id = second.comments[0].replies[-1].id
+
+    assert len(sent) == 3
+    created_key, first_key, second_key = (row[1] for row in sent)
+    assert first_reply_id != second_reply_id
+    assert len({created_key, first_key, second_key}) == 3
+
+    # Retrying the same persisted reply produces the exact same idempotency key.
+    retried = asyncio.run(
+        pc_mod._deliver_project_plan_comment_notification_async(
+            project_id=project_id,
+            kind="plans",
+            slug=slug,
+            owner="writer",
+            event="reply",
+            comment=first.comments[0],
+            reply_id=first_reply_id,
+            app_handle=handle,
+        )
+    )
+    assert retried is True
+    assert sent[-1][1] == first_key
+
+
 @pytest.mark.parametrize("initial", [None, {}, {"notifications": None}])
 def test_first_deferred_plan_comment_and_reply(tmp_path, monkeypatch, initial):
     from lens.domains.projects import plan_comments as pc

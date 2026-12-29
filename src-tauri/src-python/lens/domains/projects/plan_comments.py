@@ -360,6 +360,7 @@ async def _deliver_project_plan_comment_notification_async(
     owner: str,
     event: str,
     comment: ProjectPlanComment,
+    reply_id: str | None = None,
     app_handle: "AppHandle | None" = None,
 ) -> bool:
     """Deliver a comment notice through Nexus by durable agent ID.
@@ -376,9 +377,10 @@ async def _deliver_project_plan_comment_notification_async(
         comment=comment,
     )
     if app_handle is not None and owner.strip():
-        idempotency_key = hashlib.sha256(
-            f"plan-comment|{project_id}|{kind}|{slug}|{comment.id}|{event}".encode("utf-8")
-        ).hexdigest()[:32]
+        key_parts = f"plan-comment|{project_id}|{kind}|{slug}|{comment.id}|{event}"
+        if reply_id:
+            key_parts += f"|{reply_id}"
+        idempotency_key = hashlib.sha256(key_parts.encode("utf-8")).hexdigest()[:32]
         try:
             from lens.domains.board import delivery as board_delivery
 
@@ -453,6 +455,7 @@ async def _route_project_plan_comment_notification_async(
     comment: ProjectPlanComment,
     event: str,
     session_id: str | None = None,
+    reply_id: str | None = None,
     app_handle: "AppHandle | None" = None,
 ) -> None:
     """Async router: delivers plan/code comment notices through Nexus by agent ID."""
@@ -464,6 +467,7 @@ async def _route_project_plan_comment_notification_async(
             owner=str(session_id or ""),
             event=event,
             comment=comment,
+            reply_id=reply_id,
             app_handle=app_handle,
         )
         return
@@ -486,6 +490,7 @@ async def _route_project_plan_comment_notification_async(
         owner=owner,
         event=event,
         comment=comment,
+        reply_id=reply_id,
         app_handle=app_handle,
     )
 
@@ -718,9 +723,10 @@ async def plan_comments_reply_impl(
         comment = _find_project_plan_comment(result.comments, body.comment_id)
         now = int(time.time() * 1000)
         round_value = _comment_round(body.round, result.round)
+        new_reply_id = uuid.uuid4().hex
         comment.replies.append(
             ProjectPlanCommentReply(
-                id=uuid.uuid4().hex,
+                id=new_reply_id,
                 author=body.author,
                 body=str(body.body or ""),
                 round=round_value,
@@ -735,6 +741,7 @@ async def plan_comments_reply_impl(
         _find_project_plan_comment(written.comments, body.comment_id),
         "reply",
         session_id=body.session_id,
+        reply_id=new_reply_id,
         app_handle=app_handle,
     )
     from lens.domains.projects.docs import _emit_project_doc_bus_fact

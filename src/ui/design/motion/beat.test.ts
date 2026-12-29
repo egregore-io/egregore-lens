@@ -29,6 +29,30 @@ it("goes down and up again with a few steps for the whole window", () => {
   expect(seen).toEqual(["", "mid", "low", "mid", ""]);
 });
 
+async function changesInTenSeconds(card: { integrated: boolean | null; softwareRendering?: boolean }) {
+  const { softwareRendering = false, integrated } = card;
+  vi.stubGlobal("lensElectron", {
+    graphicsGetStatus: async () => ({ softwareRendering, activeCardIntegrated: integrated, cards: [] }),
+  });
+  stop = startBeat();
+  let changes = 0;
+  let last = beat();
+  for (let ms = 0; ms < 10_000; ms += 10) {
+    await vi.advanceTimersByTimeAsync(10);
+    if (beat() !== last) changes += 1;
+    last = beat();
+  }
+  stop();
+  return changes;
+}
+
+it("goes faster only where Lens draws on a card of its own", async () => {
+  const usual = await changesInTenSeconds({ integrated: true });
+  expect(await changesInTenSeconds({ integrated: false })).toBeGreaterThan(usual * 1.6);
+  expect(await changesInTenSeconds({ integrated: false, softwareRendering: true })).toBe(usual);
+  expect(await changesInTenSeconds({ integrated: null })).toBe(usual);
+});
+
 it("rests while nobody sees the window and while an edge is dragged", () => {
   stop = startBeat();
   setPanelDragActive(true, "vertical");

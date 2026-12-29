@@ -1905,6 +1905,7 @@ function createGraphicsController({
       ...snap,
       softwareRendering: software,
       activeCardId: activeCard ? activeCard.id : null,
+      activeCardIntegrated: activeCard ? Boolean(activeCard.integrated) : null,
       activeCardName: activeCard ? activeCard.shortName : null,
       vramUsedBytes: vramBytesUsed,
       vramTotalBytes: activeCard?.vramBytes || null,

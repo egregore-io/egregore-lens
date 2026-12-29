@@ -142,6 +142,8 @@ export type LensGraphicsStatus = {
   restartRequired: boolean;
   softwareRendering: boolean;
   activeCardId?: string | null;
+  /** Whether that card sits inside the processor; null while it is not known. */
+  activeCardIntegrated?: boolean | null;
   activeCardName?: string | null;
   vramUsedBytes?: number | null;
   vramTotalBytes?: number | null;

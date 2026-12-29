@@ -900,7 +900,7 @@ export class SessionOutgoingRows {
         // (with busy/compacting deferral) remains the bounded fallback.
 
         const confirmed = isNexusDeliveryConfirmed(exactEvent);
-        const uncertain = !confirmed && !row.undecided && !row.harnessQueued && Boolean(exact?.deliveryEvidence);
+        const uncertain = !confirmed && !row.undecided && !row.harnessQueued && !row.liveReplyObserved && Boolean(exact?.deliveryEvidence);
         const failed = !confirmed && !row.undecided && (exact?.state === "failed" || exact?.state === "cancelled");
         const delivered = Boolean(exact && exact.state === "completed");
         const next = uncertain ? UNKNOWN : failed ? "failed"

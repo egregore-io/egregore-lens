@@ -3,7 +3,7 @@ import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, 
 import { ArrowLeft, Bell, ChevronRight, CornerLeftUp, FileText, Lightbulb, Link2, ListTodo, MoreHorizontal, Pencil, SquareArrowOutUpRight, SquareKanban, Trash2, Archive, ChartNoAxesColumn, SearchCheck } from "lucide-react";
 import {
   Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuSub, DropdownMenuSubContent,
-  DropdownMenuSubTrigger, DropdownMenuTrigger, IconButton,
+  DropdownMenuSubTrigger, DropdownMenuTrigger, IconButton, Input,
 } from "@/ui/design/primitives";
 import { linkActivation } from "@/ui/design/utils/linkActivation";
 import { useLensRuntimeOptional } from "@/runtime";
@@ -420,7 +420,7 @@ function AskLine({ label, ask, button, busy = false, error, onSay, onCancel }: {
       event.stopPropagation();
       onCancel();
     }}>
-    <input ref={field} aria-label={label} placeholder={ask} value={text} onChange={(event) => setText(event.target.value)} />
+    <Input bare ref={field} aria-label={label} placeholder={ask} value={text} onChange={(event) => setText(event.target.value)} />
     <Button type="submit" size="sm" variant="primary" className="ticket-key" disabled={!text.trim() || busy}>{button}</Button>
     <Button type="button" size="sm" variant="ghost" onClick={onCancel}>Cancel</Button>
     {error ? <span role="alert">{error}</span> : null}

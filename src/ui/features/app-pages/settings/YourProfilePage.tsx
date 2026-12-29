@@ -14,6 +14,7 @@ import {
   Smartphone,
   Upload,
 } from "lucide-react";
+import { Input } from "@/ui/design/primitives/controls";
 import { OperatorFace, type OperatorAvatar } from "@/ui/design/primitives/display";
 import {
   useOperatorProfile,
@@ -631,7 +632,8 @@ export function YourProfilePage(_props: NativeSettingsRenderProps) {
           />
 
           <div className="lens-yp-who">
-            <input
+            <Input
+              bare
               type="text"
               className="lens-yp-name-input"
               aria-label="Your name"
@@ -733,7 +735,8 @@ export function YourProfilePage(_props: NativeSettingsRenderProps) {
             <b>Your email</b>
             <small>You can leave this empty. It is kept on this computer.</small>
           </span>
-          <input
+          <Input
+            bare
             type="email"
             className="lens-yp-fld"
             aria-label="Your email"

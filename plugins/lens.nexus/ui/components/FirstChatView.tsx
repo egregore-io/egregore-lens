@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowUp, Folder, Pencil, Plus, RefreshCw, Settings2 } from "lucide-react";
+import { Input, Textarea } from "@/ui/design/primitives/controls";
 import { takeFirstChatIntro } from "@/ui/workbench/surfaces/firstChatIntro";
 import type { LaunchableHarness } from "../model";
 import { HarnessMark } from "../shared";
@@ -168,12 +169,35 @@ export function FirstChatView({
     const timer = window.setTimeout(() => setStep(step + 1), step ? 1850 : 1700);
     return () => window.clearTimeout(timer);
   }, [preview, step]);
+  const lastMeasuredRef = useRef<{ field: HTMLTextAreaElement | null; text: string }>({
+    field: null,
+    text: "",
+  });
   useLayoutEffect(() => {
     const field = input.current;
-    if (!field) return;
-    field.style.height = "auto";
-    field.style.height = field.scrollHeight + "px";
-  }, [text, available]);
+    if (!field) {
+      lastMeasuredRef.current = { field: null, text: "" };
+      return;
+    }
+    const prev = lastMeasuredRef.current;
+    const nodeChanged = prev.field !== field;
+    if (!nodeChanged && text === prev.text) return;
+    const frame = window.requestAnimationFrame(() => {
+      const measured = lastMeasuredRef.current;
+      const attachedChanged = measured.field !== field;
+      lastMeasuredRef.current = { field, text };
+      const shrank =
+        text.length < measured.text.length ||
+        (measured.text.includes("\n") && !text.includes("\n"));
+      if (attachedChanged || shrank || text.includes("\n")) {
+        field.style.height = "auto";
+        field.style.height = field.scrollHeight + "px";
+      } else if (field.scrollHeight > field.clientHeight) {
+        field.style.height = field.scrollHeight + "px";
+      }
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [text, available, keepComposer, opening]);
 
   // Give the desktop landing its first keystroke before discovery finishes.
   // Later discovery and installer updates must not reclaim keyboard focus.
@@ -204,6 +228,14 @@ export function FirstChatView({
     setDraft(null);
   }
 
+  const nameInputRef = useRef<HTMLInputElement>(null);
+  const editingName = draft !== null;
+  useLayoutEffect(() => {
+    if (editingName) {
+      nameInputRef.current?.select();
+    }
+  }, [editingName]);
+
   const loadingText = localFirstStart
     ? "Starting for the first time. This can take a minute."
     : "Getting ready...";
@@ -211,7 +243,7 @@ export function FirstChatView({
   const editableName = draft === null ? <button type="button" className="nx-first-name"
       aria-label={`Edit agent name: ${name}`} disabled={busy} onClick={() => setDraft(name)}>
       {name}<Pencil size={14} />
-    </button> : <input aria-label="Agent name" maxLength={24} autoFocus value={draft}
+    </button> : <Input bare ref={nameInputRef} aria-label="Agent name" maxLength={24} autoFocus value={draft}
       style={{ width: Math.max(3, draft.length + 1) + "ch" }}
       onFocus={e => e.target.select()} onChange={e => setDraft(e.target.value)} onBlur={commitName}
       onKeyDown={e => {
@@ -269,7 +301,7 @@ export function FirstChatView({
           onClick={onAttach}><Plus size={19} /></button>}
         <button type="button" disabled={!!installation || disabled || !!checkAgents} aria-label="Choose project" title="Choose project"
           onClick={() => onAdvanced("project")}><Folder size={17} /></button>
-        <textarea ref={input} rows={1} value={text} disabled={busy} aria-label="Message"
+        <Textarea bare ref={input} rows={1} value={text} disabled={busy} aria-label="Message"
           placeholder={roleText.placeholder} onChange={e => { setInteracted(true); onText(e.target.value); }}
           onKeyDown={e => {
             if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {

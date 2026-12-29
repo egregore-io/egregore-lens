@@ -3,6 +3,9 @@ import "./settings/nativeSettings.css";
 import "./settings/settingsShell.css";
 import "./settings/settingsQuiet.css";
 import {
+  memo,
+  useCallback,
+  useDeferredValue,
   useEffect,
   useMemo,
   useRef,
@@ -225,6 +228,20 @@ function usePageList(
   const profileName =
     profileSnapshot.profile?.name ?? profileSnapshot.fallbackName ?? "You";
   const activeId = (settingsRailPageFor(contributions, section) ?? contributions[0])?.id;
+  const search = useCallback(
+    (query: string) =>
+      searchSettings(contributions, query).map((hit) => {
+        const page = contributions.find((item) => item.id === hit.contributionId);
+        return {
+          key: hit.key,
+          label: hit.label,
+          page: hit.kind === "page" ? undefined : hit.pageLabel,
+          icon: page ? settingsNavGraphic(page) : null,
+          onOpen: () => void applySettingsTarget({ pageId: hit.pageId, section: hit.section, row: hit.row }, setSection),
+        };
+      }),
+    [contributions, setSection],
+  );
   return {
     title: "Settings", back: "Back to Lens", onBack: closeSettings, find: "Find a setting", shortcut: paletteShortcutLabel(),
     foot: `Egregore Lens · ${LENS_VERSION}`,
@@ -261,13 +278,7 @@ function usePageList(
         };
       }),
     })),
-    search: (query) => searchSettings(contributions, query).map((hit) => {
-      const page = contributions.find((item) => item.id === hit.contributionId);
-      return {
-        key: hit.key, label: hit.label, page: hit.kind === "page" ? undefined : hit.pageLabel, icon: page ? settingsNavGraphic(page) : null,
-        onOpen: () => void applySettingsTarget({ pageId: hit.pageId, section: hit.section, row: hit.row }, setSection),
-      };
-    }),
+    search,
   };
 }
 
@@ -325,6 +336,33 @@ function SettingsNavGroups({
   );
 }
 
+const SettingsFinderHit = memo(function SettingsFinderHit({
+  hit,
+  page,
+  onPick,
+}: {
+  hit: SettingsSearchEntry;
+  page: SettingsContribution | undefined;
+  onPick: (hit: SettingsSearchEntry) => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="listitem"
+      className="lens-settings-finder-hit"
+      data-testid={`settings-finder-hit-${hit.key}`}
+      onClick={() => onPick(hit)}
+    >
+      {page ? settingsNavGraphic(page) : null}
+      <span className="lens-settings-finder-hit-text">
+        <span>{hit.label}</span>
+        {hit.kind !== "page" ? <small>{hit.pageLabel}</small> : null}
+      </span>
+      <ChevronRight aria-hidden="true" className="lens-settings-finder-hit-chevron" />
+    </button>
+  );
+});
+
 /** "Find a setting": shared search over every page's rows. */
 function SettingsFinder({
   contributions,
@@ -336,10 +374,11 @@ function SettingsFinder({
   setSection: (section: string) => void;
 }) {
   const [query, setQuery] = useState("");
+  const deferredQuery = useDeferredValue(query);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const hits = useMemo(
-    () => searchSettings(contributions, query),
-    [contributions, query],
+    () => searchSettings(contributions, deferredQuery),
+    [contributions, deferredQuery],
   );
   const byId = useMemo(
     () => new Map(contributions.map((item) => [item.id, item])),
@@ -349,7 +388,7 @@ function SettingsFinder({
     const frame = window.requestAnimationFrame(() => inputRef.current?.focus());
     return () => window.cancelAnimationFrame(frame);
   }, []);
-  const pick = (hit: SettingsSearchEntry | undefined) => {
+  const pick = useCallback((hit: SettingsSearchEntry | undefined) => {
     if (!hit) return;
     onClose();
     applySettingsTarget(
@@ -360,7 +399,7 @@ function SettingsFinder({
       },
       setSection,
     );
-  };
+  }, [onClose, setSection]);
   return (
     <SettingsDialog
       title="Find a setting"
@@ -378,32 +417,22 @@ function SettingsFinder({
         onKeyDown={(event) => {
           if (event.key === "Enter") {
             event.preventDefault();
-            pick(hits[0]);
+            // Resolve current hits synchronously so immediate Enter never opens a stale deferred result.
+            const currentHits = deferredQuery === query ? hits : searchSettings(contributions, query);
+            pick(currentHits[0]);
           }
         }}
       />
       <div className="lens-settings-finder-hits" role="list">
         {hits.length ? (
-          hits.map((hit) => {
-            const page = byId.get(hit.contributionId);
-            return (
-              <button
-                key={hit.key}
-                type="button"
-                role="listitem"
-                className="lens-settings-finder-hit"
-                data-testid={`settings-finder-hit-${hit.key}`}
-                onClick={() => pick(hit)}
-              >
-                {page ? settingsNavGraphic(page) : null}
-                <span className="lens-settings-finder-hit-text">
-                  <span>{hit.label}</span>
-                  {hit.kind !== "page" ? <small>{hit.pageLabel}</small> : null}
-                </span>
-                <ChevronRight aria-hidden="true" className="lens-settings-finder-hit-chevron" />
-              </button>
-            );
-          })
+          hits.map((hit) => (
+            <SettingsFinderHit
+              key={hit.key}
+              hit={hit}
+              page={byId.get(hit.contributionId)}
+              onPick={pick}
+            />
+          ))
         ) : (
           <p className="lens-settings-finder-empty">No settings found.</p>
         )}

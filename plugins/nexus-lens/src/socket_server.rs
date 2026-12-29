@@ -1843,7 +1843,10 @@ fn handle_unix_client(mut stream: std::os::unix::net::UnixStream, service: Arc<B
 
 #[cfg(test)]
 mod waiting_messages_lane_tests {
-    use super::{extract_command_lane, BridgeService, EventHub};
+    use super::{
+        BridgeService, EventHub, IDEMPOTENCY_MAX_ENTRY_BYTES, IdempotencyCache, IdempotencySlot,
+        extract_command_lane,
+    };
     use crate::database::Store;
     use crate::live_stream::{CoreLiveStatus, LiveBridge};
     use crate::nexus_ipc::RealNexusAuthority;

@@ -1166,6 +1166,7 @@ impl LiveWal {
         if preserve_all {
             return (0, Vec::new());
         }
+        let preserve_unidentified = !preserve_sessions.is_empty();
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let stale_keys: Vec<String> = st
             .by_key
@@ -1173,12 +1174,14 @@ impl LiveWal {
             .filter(|(k, e)| !keep_keys.contains(*k) && !preserve_sessions.contains(&e.meta.session_id))
             .map(|(k, _)| k.clone())
             .collect();
-        let kept_keys: HashSet<String> = st
-            .by_key
-            .iter()
-            .filter(|(k, e)| keep_keys.contains(*k) || preserve_sessions.contains(&e.meta.session_id))
-            .map(|(k, _)| k.clone())
-            .collect();
+        // Start from ALL `keep_keys` even when absent from `st.by_key` (e.g. an unreadable
+        // startup WAL whose turn IS listed as open in Nexus's `openTurns`).
+        let mut kept_keys: HashSet<String> = keep_keys.clone();
+        for (k, e) in &st.by_key {
+            if preserve_sessions.contains(&e.meta.session_id) {
+                kept_keys.insert(k.clone());
+            }
+        }
 
         let mut paths_to_remove: HashSet<PathBuf> = HashSet::new();
         for key in &stale_keys {
@@ -1198,12 +1201,28 @@ impl LiveWal {
             paths_to_remove.insert(self.path_for_key(key));
         }
 
-        // Retire stale unreadable retry entries unless protected by keep/preserve_sessions.
+        // Retire stale unreadable retry entries unless protected by keep_keys/preserve_sessions.
+        // During a truncated `openTurns` snapshot (`preserve_unidentified == true`), keep any
+        // unreadable path whose session could not be identified until a complete snapshot arrives.
         let retired_unreadable: Vec<PathBuf> = st
             .pending_unreadable
             .iter()
-            .filter(|(_, rec)| !kept_keys.contains(&rec.wal_key))
+            .filter(|(_, rec)| {
+                if kept_keys.contains(&rec.wal_key) {
+                    return false;
+                }
+                if preserve_unidentified && !st.by_key.contains_key(&rec.wal_key) {
+                    return false;
+                }
+                true
+            })
             .map(|(p, _)| p.clone())
+            .collect();
+        let preserved_unreadable_keys: HashSet<String> = st
+            .pending_unreadable
+            .values()
+            .filter(|rec| kept_keys.contains(&rec.wal_key) || (preserve_unidentified && !st.by_key.contains_key(&rec.wal_key)))
+            .map(|rec| rec.wal_key.clone())
             .collect();
         for p in retired_unreadable {
             st.pending_unreadable.remove(&p);
@@ -1218,15 +1237,21 @@ impl LiveWal {
                 let name = entry.file_name().to_string_lossy().into_owned();
                 if let Some((key, _)) = parse_wal_filename(&name)
                     && !kept_keys.contains(&key)
+                    && !preserved_unreadable_keys.contains(&key)
+                    && !(preserve_unidentified && !st.by_key.contains_key(&key))
                 {
                     paths_to_remove.insert(entry.path());
                 }
             }
         }
 
-        st.startup_errors
-            .retain(|d| kept_keys.contains(&d.wal_key) || d.wal_key == "_dir");
-        st.next_write_segment.retain(|k, _| kept_keys.contains(k));
+        st.startup_errors.retain(|d| {
+            kept_keys.contains(&d.wal_key)
+                || preserved_unreadable_keys.contains(&d.wal_key)
+                || d.wal_key == "_dir"
+        });
+        st.next_write_segment
+            .retain(|k, _| kept_keys.contains(k) || preserved_unreadable_keys.contains(k));
 
         let mut removed = stale_keys.len();
         let mut unlink_errors: Vec<(PathBuf, String)> = Vec::new();

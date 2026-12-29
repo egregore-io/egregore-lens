@@ -3012,4 +3012,70 @@ mod tests {
             "retired unreadable stale turn must not be revived on next subscribe: {ack2}"
         );
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_or_truncated_snapshot_preserves_unreadable_wal_and_recovers_after_chmod() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let home = tempdir().unwrap();
+        let wal_dir = home.path().join("lens-bridge").join("live-wal");
+        std::fs::create_dir_all(&wal_dir).unwrap();
+        let unr_key = LiveWal::turn_key("s_unr", None, "t_unr");
+        let unr_path = wal_dir.join(format!("{unr_key}.wal"));
+        let line = json!({
+            "event": "live.piece",
+            "bootId": "boot_1",
+            "liveSeq": 1,
+            "agentId": "a_unr",
+            "sessionId": "s_unr",
+            "data": {"pieceKind": "text", "turnId": "t_unr", "pieceSeq": 1, "payload": {"text": "still open"}}
+        });
+        std::fs::write(&unr_path, format!("{line}\n")).unwrap();
+        std::fs::set_permissions(&unr_path, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+        let hub = EventHub::new();
+        let bridge = LiveBridge::new(home.path(), Arc::clone(&hub));
+
+        // 1. Truncated snapshot with another omitted session must keep unidentified unreadable WAL.
+        bridge.ingest_core_frame(json!({
+            "event": "live.snapshot",
+            "bootId": "boot_1",
+            "liveSeq": 2,
+            "occurredAt": 2000,
+            "data": {
+                "agents": [],
+                "openTurns": [],
+                "truncated": true,
+                "truncatedSections": ["openTurns"],
+                "omittedSessions": ["s_other"],
+                "queues": []
+            }
+        }));
+        assert!(unr_path.exists(), "truncated snapshot must preserve unidentified unreadable WAL");
+
+        // 2. Complete snapshot listing s_unr/t_unr in openTurns (even with empty frames) must keep it.
+        bridge.ingest_core_frame(json!({
+            "event": "live.snapshot",
+            "bootId": "boot_1",
+            "liveSeq": 3,
+            "occurredAt": 3000,
+            "data": {
+                "agents": [],
+                "openTurns": [{"sessionId": "s_unr", "turnId": "t_unr", "frames": []}],
+                "recordedTurns": [],
+                "queues": []
+            }
+        }));
+        assert!(unr_path.exists(), "openTurns entry must preserve unreadable WAL absent from by_key");
+
+        // Restore permissions -> next subscribe recovers and replays the open turn.
+        std::fs::set_permissions(&unr_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let q = crate::socket_server::ClientQueue::new_for_test();
+        let (_id, ack) = bridge.subscribe_client(q, &HashMap::new()).unwrap();
+        let replay = ack["replay"].as_array().unwrap();
+        assert_eq!(replay.len(), 1, "expected recovered open WAL replay, got {ack}");
+        assert_eq!(replay[0]["turnId"], "t_unr");
+        assert_eq!(replay[0]["frames"][0]["data"]["payload"]["text"], "still open");
+    }
 }

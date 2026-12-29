@@ -5,172 +5,17 @@
 //! zero-duplicate replay-to-live handoff keyed on Bridge's monotonic `bridgeSeq`.
 
 use crate::database::Store;
-use crate::live_wal::{AppendOutcome, LiveWal, WalEntryMeta, WalTurnIdentity, WalWriteError};
-use crate::nexus_ipc::{DaemonEndpoint, exchange_daemon_ipc_with_timeout, read_daemon_endpoint};
+use crate::live_wal::{AppendOutcome, LiveWal, WalWriteError};
+use crate::nexus_ipc::{DaemonEndpoint, read_daemon_endpoint};
 use crate::socket_server::{ClientQueue, EventHub, FrameReader, encode_frame, read_frame};
 use crate::{Error, Result};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{self, SyncSender};
-use std::sync::{Arc, Condvar, Mutex, Weak};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-
-const TURN_SAVED_QUERY_TIMEOUT: Duration = Duration::from_secs(2);
-const TURN_SAVED_QUEUE_CAP: usize = 256;
-
-/// Positive proof returned by Core's `session.turn_saved` query confirming a turn is
-/// durably finalized and complete (`1..=n`) in `.pact` storage.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TurnSavedProof {
-    pub agent_id: Option<String>,
-    pub turn_id: Option<String>,
-    pub step: Option<u64>,
-}
-
-/// Fail-closed verifier querying Core whether an open WAL turn is durably saved in `.pact`.
-/// Returns `Some(TurnSavedProof)` ONLY on positive proof (`status == "saved" && saved == true`).
-pub trait TurnSavedVerifier: Send + Sync {
-    fn check_turn_saved(&self, identity: &WalTurnIdentity) -> Option<TurnSavedProof>;
-}
-
-struct RealTurnSavedVerifier {
-    home: PathBuf,
-}
-
-impl RealTurnSavedVerifier {
-    fn new(home: &Path) -> Self {
-        Self {
-            home: home.to_path_buf(),
-        }
-    }
-}
-
-impl TurnSavedVerifier for RealTurnSavedVerifier {
-    fn check_turn_saved(&self, identity: &WalTurnIdentity) -> Option<TurnSavedProof> {
-        let tid = identity
-            .primary_turn_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())?;
-        if identity.session_id.is_empty() {
-            return None;
-        }
-        let ep = read_daemon_endpoint(&self.home).ok()?;
-        let mut params = serde_json::Map::new();
-        params.insert("sessionId".into(), json!(identity.session_id));
-        if let Some(ref aid) = identity.agent_id {
-            params.insert("agentId".into(), json!(aid));
-        }
-        if let Some(ref hid) = identity.helper_id {
-            params.insert("helperId".into(), json!(hid));
-        }
-        params.insert("turnId".into(), json!(tid));
-
-        let answer = exchange_daemon_ipc_with_timeout(
-            &ep.path,
-            &ep.token,
-            "operator",
-            json!({
-                "mode": "query",
-                "method": "session.turn_saved",
-                "params": Value::Object(params),
-            }),
-            TURN_SAVED_QUERY_TIMEOUT,
-        )
-        .ok()?;
-        if answer.get("error").is_some() {
-            return None;
-        }
-        let result = answer.get("result")?;
-        parse_turn_saved_proof(result, tid)
-    }
-}
-
-fn parse_turn_saved_proof(result: &Value, expected_tid: &str) -> Option<TurnSavedProof> {
-    if result["status"].as_str() != Some("saved") {
-        return None;
-    }
-    if result["saved"].as_bool() != Some(true) {
-        return None;
-    }
-    let resp_tid = result["turnId"]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())?;
-    if resp_tid != expected_tid {
-        return None;
-    }
-    Some(TurnSavedProof {
-        agent_id: result["agentId"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .map(str::to_string),
-        turn_id: Some(expected_tid.to_string()),
-        step: result["step"].as_u64(),
-    })
-}
-
-#[allow(dead_code)]
-struct TurnSavedJob {
-    meta: WalEntryMeta,
-    snap_boot_id: Option<String>,
-    occurred_at_ms: i64,
-}
-
-#[derive(Default)]
-struct VerifierTracker {
-    in_flight: HashSet<String>,
-}
-
-struct VerifierState {
-    tracker: Mutex<VerifierTracker>,
-    idle_cv: Condvar,
-}
-
-impl VerifierState {
-    fn new() -> Arc<Self> {
-        Arc::new(Self {
-            tracker: Mutex::new(VerifierTracker::default()),
-            idle_cv: Condvar::new(),
-        })
-    }
-
-    #[allow(dead_code)]
-    fn try_mark_in_flight(&self, wal_key: &str) -> bool {
-        let mut guard = self.tracker.lock().unwrap_or_else(|e| e.into_inner());
-        guard.in_flight.insert(wal_key.to_string())
-    }
-
-    fn finish_in_flight(&self, wal_key: &str) {
-        let mut guard = self.tracker.lock().unwrap_or_else(|e| e.into_inner());
-        guard.in_flight.remove(wal_key);
-        if guard.in_flight.is_empty() {
-            self.idle_cv.notify_all();
-        }
-    }
-
-    fn wait_idle(&self, timeout: Duration) -> bool {
-        let deadline = Instant::now() + timeout;
-        let mut guard = self.tracker.lock().unwrap_or_else(|e| e.into_inner());
-        while !guard.in_flight.is_empty() {
-            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-                return false;
-            };
-            let (next, res) = self
-                .idle_cv
-                .wait_timeout(guard, remaining)
-                .unwrap_or_else(|e| e.into_inner());
-            guard = next;
-            if res.timed_out() && !guard.in_flight.is_empty() {
-                return false;
-            }
-        }
-        true
-    }
-}
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const LIVE_EVENTS_BASE: &[&str] = &[
     "live.piece",
@@ -226,30 +71,23 @@ pub struct LiveBridge {
     pub wal: LiveWal,
     hub: Arc<EventHub>,
     store: Option<Arc<Mutex<Store>>>,
-    /// Serializes WAL metadata updates + `bridgeSeq` assignment against `live.subscribe`
-    /// pinning and registration. Actual replay file reads run completely OUTSIDE this lock.
+    /// Serializes in-memory buffer updates + `bridgeSeq` assignment against `live.subscribe`
+    /// snapshot capture and registration.
     ingest_lock: Mutex<()>,
     bridge_seq: AtomicU64,
     latest_snapshot: Mutex<Option<Value>>,
-    /// Open turn keys currently reported live by Core's latest snapshot so background
-    /// `session.turn_saved` verification skips still-open turns.
     snapshot_open_keys: Mutex<HashSet<String>>,
     working_since: Mutex<HashMap<String, i64>>,
     status: Mutex<CoreLiveStatus>,
     subscribed_events: Mutex<Option<HashSet<String>>>,
     core_capabilities: Mutex<HashSet<String>>,
-    turn_saved_verifier: Mutex<Arc<dyn TurnSavedVerifier>>,
-    verifier_tx: Mutex<Option<SyncSender<TurnSavedJob>>>,
-    verifier_state: Arc<VerifierState>,
     #[cfg(test)]
     before_replay_read_hook: Mutex<Option<BeforeReplayReadHook>>,
 }
 
 impl LiveBridge {
     fn build(home: &Path, hub: Arc<EventHub>, store: Option<Arc<Mutex<Store>>>) -> Arc<Self> {
-        let (tx, rx) = mpsc::sync_channel::<TurnSavedJob>(TURN_SAVED_QUEUE_CAP);
-        let verifier_state = VerifierState::new();
-        let bridge = Arc::new(Self {
+        Arc::new(Self {
             wal: LiveWal::open(home),
             hub,
             store,
@@ -261,19 +99,9 @@ impl LiveBridge {
             status: Mutex::new(CoreLiveStatus::Connecting),
             subscribed_events: Mutex::new(None),
             core_capabilities: Mutex::new(HashSet::new()),
-            turn_saved_verifier: Mutex::new(Arc::new(RealTurnSavedVerifier::new(home))),
-            verifier_tx: Mutex::new(Some(tx)),
-            verifier_state: Arc::clone(&verifier_state),
             #[cfg(test)]
             before_replay_read_hook: Mutex::new(None),
-        });
-
-        let weak_bridge = Arc::downgrade(&bridge);
-        let _ = std::thread::Builder::new()
-            .name("lens-turn-saved-worker".into())
-            .spawn(move || run_turn_saved_worker(weak_bridge, rx, verifier_state));
-
-        bridge
+        })
     }
 
     pub fn new(home: &Path, hub: Arc<EventHub>) -> Arc<Self> {
@@ -286,17 +114,6 @@ impl LiveBridge {
         store: Arc<Mutex<Store>>,
     ) -> Arc<Self> {
         Self::build(home, hub, Some(store))
-    }
-
-    pub fn set_turn_saved_verifier(&self, verifier: Arc<dyn TurnSavedVerifier>) {
-        *self
-            .turn_saved_verifier
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = verifier;
-    }
-
-    pub fn wait_for_verifier_idle(&self, timeout: Duration) -> bool {
-        self.verifier_state.wait_idle(timeout)
     }
 
     #[cfg(test)]
@@ -388,7 +205,6 @@ impl LiveBridge {
 
         let (cutoff_seq, snap, pinned, sub_id) = {
             let _guard = self.ingest_lock.lock().unwrap_or_else(|e| e.into_inner());
-            let _ = self.wal.retry_unreadable_wals();
             let cutoff_seq = self.bridge_seq.load(Ordering::SeqCst);
             let pinned = self.wal.pin_open_files(from_offsets);
             let snap = self.latest_snapshot();
@@ -452,7 +268,6 @@ impl LiveBridge {
     pub fn read_session_wal(&self, session_id: &str) -> Result<Value> {
         let pinned = {
             let _guard = self.ingest_lock.lock().unwrap_or_else(|e| e.into_inner());
-            let _ = self.wal.retry_unreadable_wals();
             self.wal.pin_open_files_for_session(session_id)
         };
         let (replayed, read_errors) = LiveWal::read_pinned_files_with_errors(pinned);
@@ -555,44 +370,6 @@ impl LiveBridge {
                 }
             });
             self.hub.publish_live("live.piece", rec_frame, rec_seq);
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn complete_turn_and_emit_reconciled(
-        &self,
-        snap_boot_id: Option<&str>,
-        session_id: &str,
-        helper_id: Option<&str>,
-        agent_id: Option<String>,
-        turn_id: &str,
-        step: Option<u64>,
-        occurred_at_ms: i64,
-    ) {
-        let had_open = match self.wal.complete_and_unlink(session_id, helper_id, turn_id) {
-            Ok(had_open) => had_open,
-            Err(err) => {
-                self.emit_wal_error(
-                    snap_boot_id,
-                    session_id,
-                    helper_id,
-                    turn_id,
-                    &err,
-                    occurred_at_ms,
-                );
-                return;
-            }
-        };
-        if had_open {
-            self.emit_reconciled_turn_recorded_frame(
-                snap_boot_id,
-                session_id,
-                helper_id,
-                agent_id,
-                turn_id,
-                step,
-                occurred_at_ms,
-            );
         }
     }
 
@@ -887,23 +664,11 @@ impl LiveBridge {
                         .lock()
                         .unwrap_or_else(|e| e.into_inner()) = next_snapshot_open;
 
-                    // Authoritative cleanup: `live-wal` is only a transport log for
-                    // currently open turns. Preserve sessions omitted from a truncated
-                    // `openTurns` snapshot; remove everything else and surface unlink errors.
-                    let (_removed, unlink_errors) =
-                        self.wal
-                            .prune_except(&live_wal_keys, &preserve_sessions, preserve_all);
-                    for (path, msg) in unlink_errors {
-                        let err = WalWriteError::Io(format!("failed to remove {}: {msg}", path.display()));
-                        self.emit_wal_error(
-                            snap_boot_id.as_deref(),
-                            "",
-                            None,
-                            "",
-                            &err,
-                            occurred_at_ms,
-                        );
-                    }
+                    // Authoritative cleanup: drop every buffered turn absent from Nexus's
+                    // `openTurns`, preserving sessions omitted by a truncated `openTurns` snapshot.
+                    let _ = self
+                        .wal
+                        .prune_except(&live_wal_keys, &preserve_sessions, preserve_all);
                     if !preserve_all {
                         self.working_since
                             .lock()
@@ -1161,60 +926,6 @@ impl LiveBridge {
             let mut guard = store.lock().unwrap_or_else(|e| e.into_inner());
             let _ = guard.record_session_file(session_id, &path, action, turn_id, occurred_at_ms);
         }
-    }
-}
-
-impl Drop for LiveBridge {
-    fn drop(&mut self) {
-        // Dropping the channel sender wakes and cleanly terminates `lens-turn-saved-worker`.
-        self.verifier_tx
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take();
-    }
-}
-
-fn run_turn_saved_worker(
-    weak_bridge: Weak<LiveBridge>,
-    rx: mpsc::Receiver<TurnSavedJob>,
-    state: Arc<VerifierState>,
-) {
-    while let Ok(job) = rx.recv() {
-        let wal_key = job.meta.wal_key.clone();
-        let Some(bridge) = weak_bridge.upgrade() else {
-            state.finish_in_flight(&wal_key);
-            break;
-        };
-        let verifier = bridge
-            .turn_saved_verifier
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        let identity = WalTurnIdentity::from_meta(&job.meta);
-        let proof = verifier.check_turn_saved(&identity);
-        if let Some(proof) = proof
-            && let Some(ref tid) = job.meta.turn_id
-        {
-            let _guard = bridge.ingest_lock.lock().unwrap_or_else(|e| e.into_inner());
-            let still_open_in_snapshot = bridge
-                .snapshot_open_keys
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .contains(&wal_key);
-            if !still_open_in_snapshot && !bridge.wal.is_key_recorded(&wal_key) {
-                let agent_id = job.meta.agent_id.clone().or(proof.agent_id);
-                bridge.complete_turn_and_emit_reconciled(
-                    job.snap_boot_id.as_deref(),
-                    &job.meta.session_id,
-                    job.meta.helper_id.as_deref(),
-                    agent_id,
-                    tid,
-                    proof.step,
-                    job.occurred_at_ms,
-                );
-            }
-        }
-        state.finish_in_flight(&wal_key);
     }
 }
 
@@ -2171,12 +1882,12 @@ mod tests {
     }
 
     #[test]
-    fn reconciles_partial_wal_when_complete_turn_recorded_while_bridge_disconnected() {
+    fn reconciles_in_memory_turn_when_complete_turn_recorded_in_snapshot() {
         let home = tempdir().unwrap();
 
-        let hub1 = EventHub::new();
-        let bridge1 = LiveBridge::new(home.path(), Arc::clone(&hub1));
-        bridge1.ingest_core_frame(json!({
+        let hub = EventHub::new();
+        let bridge = LiveBridge::new(home.path(), Arc::clone(&hub));
+        bridge.ingest_core_frame(json!({
             "event": "live.piece",
             "bootId": "boot_6",
             "liveSeq": 1,
@@ -2193,20 +1904,17 @@ mod tests {
                 "payload": { "text": "half answer..." }
             }
         }));
-        let open_before = bridge1.wal.read_all_open(&HashMap::new());
+        let open_before = bridge.wal.read_all_open(&HashMap::new());
         assert_eq!(open_before.len(), 1);
         let old_wal_key = open_before[0].wal_key.clone();
         let old_offset = open_before[0].next_offset;
 
-        drop(bridge1);
-        let hub2 = EventHub::new();
-        let bridge2 = LiveBridge::new(home.path(), Arc::clone(&hub2));
         let queue = crate::socket_server::ClientQueue::new_for_test();
-        let (_sub_id, _sub_res) = bridge2
+        let (_sub_id, _sub_res) = bridge
             .subscribe_client(Arc::clone(&queue), &HashMap::new())
             .unwrap();
 
-        bridge2.ingest_core_frame(json!({
+        bridge.ingest_core_frame(json!({
             "event": "live.snapshot",
             "bootId": "boot_6",
             "liveSeq": 5,
@@ -2229,11 +1937,11 @@ mod tests {
             }
         }));
 
-        assert!(bridge2.wal.read_all_open(&HashMap::new()).is_empty());
+        assert!(bridge.wal.read_all_open(&HashMap::new()).is_empty());
         let mut from_offsets = HashMap::new();
         from_offsets.insert(old_wal_key, old_offset);
         let q_late = crate::socket_server::ClientQueue::new_for_test();
-        let (_late_id, late_res) = bridge2.subscribe_client(q_late, &from_offsets).unwrap();
+        let (_late_id, late_res) = bridge.subscribe_client(q_late, &from_offsets).unwrap();
         assert_eq!(late_res["replay"].as_array().map(Vec::len), Some(0));
 
         let saw_reconciled_recorded = queue.drain_live_for_test().into_iter().any(|raw| {
@@ -2324,9 +2032,9 @@ mod tests {
     fn snapshot_absence_from_open_turns_prunes_stale_wal_and_strips_cached_frames() {
         let home = tempdir().unwrap();
 
-        let hub1 = EventHub::new();
-        let bridge1 = LiveBridge::new(home.path(), Arc::clone(&hub1));
-        bridge1.ingest_core_frame(json!({
+        let hub = EventHub::new();
+        let bridge = LiveBridge::new(home.path(), Arc::clone(&hub));
+        bridge.ingest_core_frame(json!({
             "event": "live.piece",
             "bootId": "boot_1",
             "liveSeq": 1,
@@ -2342,12 +2050,9 @@ mod tests {
                 "payload": { "text": "unsaved answer A" }
             }
         }));
-        let wal_key_a = bridge1.wal.read_all_open(&HashMap::new())[0].wal_key.clone();
-        drop(bridge1);
+        let wal_key_a = bridge.wal.read_all_open(&HashMap::new())[0].wal_key.clone();
 
-        let hub2 = EventHub::new();
-        let bridge2 = LiveBridge::new(home.path(), Arc::clone(&hub2));
-        bridge2.ingest_core_frame(json!({
+        bridge.ingest_core_frame(json!({
             "event": "live.snapshot",
             "bootId": "boot_1",
             "liveSeq": 20,
@@ -2380,14 +2085,13 @@ mod tests {
             }
         }));
 
-        let open_after = bridge2.wal.read_all_open(&HashMap::new());
+        let open_after = bridge.wal.read_all_open(&HashMap::new());
         assert!(!open_after.iter().any(|t| t.wal_key == wal_key_a));
-        assert!(!bridge2.wal.dir().join(format!("{wal_key_a}.wal")).exists());
         assert_eq!(open_after.len(), 1);
         assert_eq!(open_after[0].turn_id.as_deref(), Some("t_open"));
 
         // Cached snapshot keeps metadata while stripping duplicate persisted frames.
-        let cached = bridge2.latest_snapshot().unwrap();
+        let cached = bridge.latest_snapshot().unwrap();
         assert_eq!(cached["data"]["openTurns"][0]["turnId"], "t_open");
         assert_eq!(cached["data"]["openTurns"][0]["frames"], json!([]));
     }
@@ -2396,9 +2100,9 @@ mod tests {
     fn recorded_turn_for_different_turn_in_same_slot_prunes_old_boot_wal_absent_from_open_turns() {
         let home = tempdir().unwrap();
 
-        let hub1 = EventHub::new();
-        let bridge1 = LiveBridge::new(home.path(), Arc::clone(&hub1));
-        bridge1.ingest_core_frame(json!({
+        let hub = EventHub::new();
+        let bridge = LiveBridge::new(home.path(), Arc::clone(&hub));
+        bridge.ingest_core_frame(json!({
             "event": "live.piece",
             "bootId": "boot_1",
             "liveSeq": 1,
@@ -2414,12 +2118,9 @@ mod tests {
                 "payload": { "text": "unsaved turn A" }
             }
         }));
-        let wal_key_a = bridge1.wal.read_all_open(&HashMap::new())[0].wal_key.clone();
-        drop(bridge1);
+        let wal_key_a = bridge.wal.read_all_open(&HashMap::new())[0].wal_key.clone();
 
-        let hub2 = EventHub::new();
-        let bridge2 = LiveBridge::new(home.path(), Arc::clone(&hub2));
-        bridge2.ingest_core_frame(json!({
+        bridge.ingest_core_frame(json!({
             "event": "live.snapshot",
             "bootId": "boot_2",
             "liveSeq": 5,
@@ -2442,81 +2143,8 @@ mod tests {
             }
         }));
 
-        let open_after = bridge2.wal.read_all_open(&HashMap::new());
+        let open_after = bridge.wal.read_all_open(&HashMap::new());
         assert!(!open_after.iter().any(|t| t.wal_key == wal_key_a));
-        assert!(!bridge2.wal.dir().join(format!("{wal_key_a}.wal")).exists());
-    }
-
-    #[test]
-    fn snapshot_prunes_all_non_open_wals_without_waiting_for_turn_saved_verifier() {
-        struct CountingVerifier(Arc<std::sync::atomic::AtomicUsize>);
-        impl TurnSavedVerifier for CountingVerifier {
-            fn check_turn_saved(&self, _identity: &WalTurnIdentity) -> Option<TurnSavedProof> {
-                self.0.fetch_add(1, Ordering::SeqCst);
-                None
-            }
-        }
-
-        let home = tempdir().unwrap();
-        let hub1 = EventHub::new();
-        let bridge1 = LiveBridge::new(home.path(), Arc::clone(&hub1));
-        bridge1.ingest_core_frame(json!({
-            "event": "live.piece",
-            "bootId": "boot_1",
-            "liveSeq": 1,
-            "agentId": "a_verify",
-            "sessionId": "s_saved",
-            "step": 7,
-            "streamEventId": 1,
-            "occurredAt": 1000,
-            "data": {
-                "pieceKind": "text",
-                "turnId": "t_saved",
-                "pieceSeq": 1,
-                "payload": { "text": "saved while disconnected" }
-            }
-        }));
-        bridge1.ingest_core_frame(json!({
-            "event": "live.piece",
-            "bootId": "boot_1",
-            "liveSeq": 2,
-            "agentId": "a_verify",
-            "sessionId": "s_not_saved",
-            "step": 8,
-            "streamEventId": 2,
-            "occurredAt": 1001,
-            "data": {
-                "pieceKind": "text",
-                "turnId": "t_not_saved",
-                "pieceSeq": 1,
-                "payload": { "text": "never committed to pact" }
-            }
-        }));
-        let open_before = bridge1.wal.read_all_open(&HashMap::new());
-        assert_eq!(open_before.len(), 2);
-        drop(bridge1);
-
-        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let hub2 = EventHub::new();
-        let bridge2 = LiveBridge::new(home.path(), Arc::clone(&hub2));
-        bridge2.set_turn_saved_verifier(Arc::new(CountingVerifier(Arc::clone(&calls))));
-        bridge2.ingest_core_frame(json!({
-            "event": "live.snapshot",
-            "bootId": "boot_2",
-            "liveSeq": 1,
-            "filterEpoch": 1,
-            "occurredAt": 5000,
-            "data": {
-                "agents": [],
-                "openTurns": [],
-                "recordedTurns": [],
-                "queues": []
-            }
-        }));
-
-        assert!(bridge2.wait_for_verifier_idle(Duration::from_secs(2)));
-        assert!(bridge2.wal.read_all_open(&HashMap::new()).is_empty());
-        assert_eq!(calls.load(Ordering::SeqCst), 0);
     }
 
     #[test]
@@ -2641,46 +2269,6 @@ mod tests {
     }
 
     #[test]
-    fn enospc_wal_write_error_emits_disk_full_live_wal_error_and_preserves_stream() {
-        let home = tempdir().unwrap();
-        let hub = EventHub::new();
-        let bridge = LiveBridge::new(home.path(), Arc::clone(&hub));
-        let queue = crate::socket_server::ClientQueue::new_for_test();
-        let (_sub_id, _) = bridge
-            .subscribe_client(Arc::clone(&queue), &HashMap::new())
-            .unwrap();
-
-        bridge
-            .wal
-            .set_inject_write_error_for_test(Some(WalWriteError::DiskFull("ENOSPC".into())));
-        bridge.ingest_core_frame(json!({
-            "event": "live.piece",
-            "bootId": "boot_1",
-            "liveSeq": 1,
-            "agentId": "a_1",
-            "sessionId": "s_full",
-            "occurredAt": 1000,
-            "data": {
-                "pieceKind": "text",
-                "turnId": "turn_full_1",
-                "pieceSeq": 1,
-                "payload": { "text": "hello" }
-            }
-        }));
-
-        let frames: Vec<Value> = queue
-            .drain_live_for_test()
-            .into_iter()
-            .map(|raw| serde_json::from_slice(&raw[4..]).unwrap())
-            .collect();
-        assert_eq!(frames.len(), 2);
-        assert_eq!(frames[0]["event"], "live.piece");
-        assert_eq!(frames[1]["event"], "live.wal_error");
-        assert_eq!(frames[1]["data"]["data"]["reason"], "disk_full");
-        assert_eq!(frames[1]["data"]["data"]["turnId"], "turn_full_1");
-    }
-
-    #[test]
     fn unconfirmed_child_helper_wals_are_never_silently_evicted() {
         let home = tempdir().unwrap();
         let hub = EventHub::new();
@@ -2710,35 +2298,6 @@ mod tests {
             25,
             "all unconfirmed child helper WALs must be retained until confirmed saved"
         );
-    }
-
-    #[test]
-    fn parse_turn_saved_proof_fails_closed_on_missing_status_or_turn_id() {
-        assert!(parse_turn_saved_proof(
-            &json!({"saved": true, "source": "pact", "turnId": "t_1"}),
-            "t_1"
-        )
-        .is_none());
-        assert!(parse_turn_saved_proof(
-            &json!({"status": "saved", "saved": true}),
-            "t_1"
-        )
-        .is_none());
-        assert!(parse_turn_saved_proof(
-            &json!({"status": "saved", "saved": true, "turnId": "t_other"}),
-            "t_1"
-        )
-        .is_none());
-        assert!(parse_turn_saved_proof(
-            &json!({"status": "incomplete", "saved": false, "turnId": "t_1"}),
-            "t_1"
-        )
-        .is_none());
-        assert!(parse_turn_saved_proof(
-            &json!({"status": "saved", "saved": true, "turnId": "t_1", "agentId": "a_1"}),
-            "t_1"
-        )
-        .is_some());
     }
 
     #[test]
@@ -2967,147 +2526,23 @@ mod tests {
         assert_eq!(bridge.working_since("s_stale"), None);
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn complete_empty_snapshot_retires_pending_unreadable_and_surfaces_unlink_error() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let home = tempdir().unwrap();
-        let wal_dir = home.path().join("lens-bridge").join("live-wal");
-        std::fs::create_dir_all(&wal_dir).unwrap();
-        let stale_key = LiveWal::turn_key("s_unr", None, "t_unr");
-        let stale_path = wal_dir.join(format!("{stale_key}.wal"));
-        let line = json!({
-            "event": "live.piece",
-            "bootId": "boot_1",
-            "liveSeq": 1,
-            "agentId": "a_unr",
-            "sessionId": "s_unr",
-            "data": {"pieceKind": "text", "turnId": "t_unr", "pieceSeq": 1, "payload": {"text": "stale unreadable"}}
-        });
-        std::fs::write(&stale_path, format!("{line}\n")).unwrap();
-        std::fs::set_permissions(&stale_path, std::fs::Permissions::from_mode(0o000)).unwrap();
-
-        let hub = EventHub::new();
-        let bridge = LiveBridge::new(home.path(), Arc::clone(&hub));
-        let queue = crate::socket_server::ClientQueue::new_for_test();
-        let (_sub_id, _ack) = bridge.subscribe_client(Arc::clone(&queue), &HashMap::new()).unwrap();
-
-        // Make parent dir read-only so prune_except unlink fails and must emit live.wal_error.
-        let orig_dir_mode = std::fs::metadata(&wal_dir).unwrap().permissions().mode();
-        std::fs::set_permissions(&wal_dir, std::fs::Permissions::from_mode(0o500)).unwrap();
-
-        bridge.ingest_core_frame(json!({
-            "event": "live.snapshot",
-            "bootId": "boot_2",
-            "liveSeq": 1,
-            "occurredAt": 5000,
-            "data": {"agents": [], "openTurns": [], "recordedTurns": [], "queues": []}
-        }));
-
-        // Restore permissions immediately.
-        let _ = std::fs::set_permissions(&wal_dir, std::fs::Permissions::from_mode(orig_dir_mode));
-        let _ = std::fs::set_permissions(&stale_path, std::fs::Permissions::from_mode(0o600));
-
-        let events = queue.drain_live_for_test();
-        assert!(
-            events.iter().any(|raw| {
-                serde_json::from_slice::<Value>(&raw[4..]).ok().is_some_and(|v| {
-                    v["event"] == "live.wal_error"
-                        && v["data"]["data"]["message"]
-                            .as_str()
-                            .is_some_and(|m| m.contains("failed to remove"))
-                })
-            }),
-            "failed unlink during snapshot prune must emit live.wal_error"
-        );
-
-        // Next subscribe must NOT revive or replay the retired unreadable turn.
-        let q2 = crate::socket_server::ClientQueue::new_for_test();
-        let (_id2, ack2) = bridge.subscribe_client(q2, &HashMap::new()).unwrap();
-        assert!(
-            ack2["replay"].as_array().unwrap().is_empty(),
-            "retired unreadable stale turn must not be revived on next subscribe: {ack2}"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn open_or_truncated_snapshot_preserves_unreadable_wal_and_recovers_after_chmod() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let home = tempdir().unwrap();
-        let wal_dir = home.path().join("lens-bridge").join("live-wal");
-        std::fs::create_dir_all(&wal_dir).unwrap();
-        let unr_key = LiveWal::turn_key("s_unr", None, "t_unr");
-        let unr_path = wal_dir.join(format!("{unr_key}.wal"));
-        let line = json!({
-            "event": "live.piece",
-            "bootId": "boot_1",
-            "liveSeq": 1,
-            "agentId": "a_unr",
-            "sessionId": "s_unr",
-            "data": {"pieceKind": "text", "turnId": "t_unr", "pieceSeq": 1, "payload": {"text": "still open"}}
-        });
-        std::fs::write(&unr_path, format!("{line}\n")).unwrap();
-        std::fs::set_permissions(&unr_path, std::fs::Permissions::from_mode(0o000)).unwrap();
-
-        let hub = EventHub::new();
-        let bridge = LiveBridge::new(home.path(), Arc::clone(&hub));
-
-        // 1. Truncated snapshot with another omitted session must keep unidentified unreadable WAL.
-        bridge.ingest_core_frame(json!({
-            "event": "live.snapshot",
-            "bootId": "boot_1",
-            "liveSeq": 2,
-            "occurredAt": 2000,
-            "data": {
-                "agents": [],
-                "openTurns": [],
-                "truncated": true,
-                "truncatedSections": ["openTurns"],
-                "omittedSessions": ["s_other"],
-                "queues": []
-            }
-        }));
-        assert!(unr_path.exists(), "truncated snapshot must preserve unidentified unreadable WAL");
-
-        // 2. Complete snapshot listing s_unr/t_unr in openTurns (even with empty frames) must keep it.
-        bridge.ingest_core_frame(json!({
-            "event": "live.snapshot",
-            "bootId": "boot_1",
-            "liveSeq": 3,
-            "occurredAt": 3000,
-            "data": {
-                "agents": [],
-                "openTurns": [{"sessionId": "s_unr", "turnId": "t_unr", "frames": []}],
-                "recordedTurns": [],
-                "queues": []
-            }
-        }));
-        assert!(unr_path.exists(), "openTurns entry must preserve unreadable WAL absent from by_key");
-
-        // Restore permissions -> next subscribe recovers and replays the open turn.
-        std::fs::set_permissions(&unr_path, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let q = crate::socket_server::ClientQueue::new_for_test();
-        let (_id, ack) = bridge.subscribe_client(q, &HashMap::new()).unwrap();
-        let replay = ack["replay"].as_array().unwrap();
-        assert_eq!(replay.len(), 1, "expected recovered open WAL replay, got {ack}");
-        assert_eq!(replay[0]["turnId"], "t_unr");
-        assert_eq!(replay[0]["frames"][0]["data"]["payload"]["text"], "still open");
-    }
-
     #[test]
     fn snapshot_never_contains_finished_turn_and_removes_leftover_wals() {
         let home = tempdir().unwrap();
-        let hub1 = EventHub::new();
-        let bridge1 = LiveBridge::new(home.path(), Arc::clone(&hub1));
+        let legacy_dir = home.path().join("lens-bridge").join("live-wal");
+        std::fs::create_dir_all(&legacy_dir).unwrap();
+        std::fs::write(legacy_dir.join("old-leftover.wal"), b"{\"stale\":true}\n").unwrap();
+
+        let hub = EventHub::new();
+        let bridge = LiveBridge::new(home.path(), Arc::clone(&hub));
+        assert!(!legacy_dir.exists(), "legacy live-wal dir must be deleted on startup");
+
         for (sid, tid, seq) in [
             ("s_done", "t_done", 1u64),
             ("s_leftover", "t_leftover", 2u64),
             ("s_open", "t_open", 3u64),
         ] {
-            bridge1.ingest_core_frame(json!({
+            bridge.ingest_core_frame(json!({
                 "event": "live.piece",
                 "bootId": "boot_1",
                 "liveSeq": seq,
@@ -3117,18 +2552,11 @@ mod tests {
                 "data": {"pieceKind": "text", "turnId": tid, "pieceSeq": 1, "payload": {"text": tid}}
             }));
         }
-        let done_key = LiveWal::turn_key("s_done", None, "t_done");
-        let leftover_key = LiveWal::turn_key("s_leftover", None, "t_leftover");
-        let open_key = LiveWal::turn_key("s_open", None, "t_open");
-        drop(bridge1);
-
-        let hub2 = EventHub::new();
-        let bridge2 = LiveBridge::new(home.path(), Arc::clone(&hub2));
         let queue = crate::socket_server::ClientQueue::new_for_test();
-        let (_sub_id, _ack) = bridge2.subscribe_client(Arc::clone(&queue), &HashMap::new()).unwrap();
+        let (_sub_id, _ack) = bridge.subscribe_client(Arc::clone(&queue), &HashMap::new()).unwrap();
 
         // Snapshot mistakenly includes finished `t_done` inside `openTurns` too, plus omits `t_leftover`.
-        bridge2.ingest_core_frame(json!({
+        bridge.ingest_core_frame(json!({
             "event": "live.snapshot",
             "bootId": "boot_2",
             "liveSeq": 1,
@@ -3151,13 +2579,10 @@ mod tests {
             }
         }));
 
-        // Both finished and leftover WAL files must be gone; only `t_open` remains.
-        assert!(!bridge2.wal.dir().join(format!("{done_key}.wal")).exists());
-        assert!(!bridge2.wal.dir().join(format!("{leftover_key}.wal")).exists());
-        assert!(bridge2.wal.dir().join(format!("{open_key}.wal")).exists());
-        assert_eq!(bridge2.working_since("s_done"), None);
-        assert_eq!(bridge2.working_since("s_leftover"), None);
-        assert_eq!(bridge2.working_since("s_open"), Some(1003));
+        assert!(!legacy_dir.exists(), "must never recreate live-wal directory");
+        assert_eq!(bridge.working_since("s_done"), None);
+        assert_eq!(bridge.working_since("s_leftover"), None);
+        assert_eq!(bridge.working_since("s_open"), Some(1003));
 
         // Published live.snapshot must never include the finished turn.
         let published_snap = queue
@@ -3175,7 +2600,7 @@ mod tests {
         assert_eq!(pub_turns, vec!["t_open"]);
 
         // Cached snapshot and subsequent subscribe replay must never include finished or leftover turns.
-        let cached_snap = bridge2.latest_snapshot().unwrap();
+        let cached_snap = bridge.latest_snapshot().unwrap();
         let cached_turns: Vec<&str> = cached_snap["data"]["openTurns"]
             .as_array()
             .unwrap()
@@ -3185,7 +2610,7 @@ mod tests {
         assert_eq!(cached_turns, vec!["t_open"]);
 
         let q2 = crate::socket_server::ClientQueue::new_for_test();
-        let (_id2, ack2) = bridge2.subscribe_client(q2, &HashMap::new()).unwrap();
+        let (_id2, ack2) = bridge.subscribe_client(q2, &HashMap::new()).unwrap();
         let replay_turns: Vec<&str> = ack2["replay"]
             .as_array()
             .unwrap()

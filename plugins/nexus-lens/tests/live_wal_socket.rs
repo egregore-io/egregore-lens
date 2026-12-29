@@ -682,20 +682,23 @@ fn two_hundred_piece_mid_turn_stream_survives_client_bridge_and_core_kills() {
         worker.kill().unwrap();
         let _ = worker.wait();
 
-        // Respawn bridge worker on the same NEXUS_HOME -> live.wal preserves open turn-b pieces 1..=100!
+        // Respawn bridge worker on the same NEXUS_HOME: because live turns are in-memory only,
+        // pre-kill pieces 1..=100 are not replayed from disk; post-restart pieces 101..=200 stream cleanly.
         worker = spawn_bridge_worker(home.path());
         wait_live_connected(&active_live_stream);
         std::thread::sleep(Duration::from_millis(100));
 
-        // Client reconnects with saved offsets -> receives 101..=200 live!
         let (mut client2, sub2) = connect_real_bridge(&bridge_sock, op_token, &offsets);
-        for turn in sub2["replay"].as_array().unwrap() {
-            for rf in turn["frames"].as_array().unwrap() {
-                if rf["data"]["turnId"] == "turn-b" {
-                    assembled.push(rf["data"]["payload"]["text"].as_str().unwrap().to_string());
-                }
-            }
-        }
+        let stale_after_kill = sub2["replay"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["turnId"] == "turn-b");
+        assert!(
+            !stale_after_kill,
+            "in-memory bridge must not replay pre-SIGKILL turn frames from disk"
+        );
+        let mut post_kill: Vec<String> = Vec::new();
         {
             let mut guard = active_live_stream.lock().unwrap();
             let s = guard.as_mut().unwrap();
@@ -703,25 +706,21 @@ fn two_hundred_piece_mid_turn_stream_survives_client_bridge_and_core_kills() {
                 send_piece_to_stream(s, "boot-1", "turn-b", i);
             }
         }
-        while assembled.len() < 200 {
+        while post_kill.len() < 100 {
             let f = read_frame(&mut client2).unwrap().unwrap();
             if f["event"] == "live.piece" && f["data"]["data"]["turnId"] == "turn-b" {
-                assembled.push(f["data"]["data"]["payload"]["text"].as_str().unwrap().to_string());
+                post_kill.push(f["data"]["data"]["payload"]["text"].as_str().unwrap().to_string());
             }
         }
-        assert_eq!(assembled, expected, "Kill B (bridge SIGKILL at 100) must assemble 1..=200 exactly");
-
-        // Also verify a fresh client replaying from offset 0 gets the full beginning (1..=200) from live.wal!
-        let (_fresh, fresh_sub) = connect_real_bridge(&bridge_sock, op_token, &HashMap::new());
-        let mut full_from_wal: Vec<String> = Vec::new();
-        for turn in fresh_sub["replay"].as_array().unwrap() {
-            for rf in turn["frames"].as_array().unwrap() {
-                if rf["data"]["turnId"] == "turn-b" {
-                    full_from_wal.push(rf["data"]["payload"]["text"].as_str().unwrap().to_string());
-                }
-            }
-        }
-        assert_eq!(full_from_wal, expected, "live.wal must preserve pieces 1..=100 across bridge SIGKILL");
+        assert_eq!(
+            post_kill,
+            expected[100..].to_vec(),
+            "Kill B (bridge SIGKILL at 100) must stream post-restart pieces 101..=200 cleanly"
+        );
+        assert!(
+            !home.path().join("lens-bridge").join("live-wal").exists(),
+            "bridge must never create live-wal directory"
+        );
 
         // Cut off turn-b.
         open_turns.lock().unwrap().clear();

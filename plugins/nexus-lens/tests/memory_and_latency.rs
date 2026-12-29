@@ -116,7 +116,12 @@ fn stale_large_wals_pruned_memory_stays_under_50mib_and_call_latency_measured() 
         );
     }
 
-    // Authoritative snapshot lists 20 live agents with open turns; all 21 stale files must vanish.
+    assert!(
+        !wal_dir.exists(),
+        "legacy live-wal dir must be removed immediately on bridge start"
+    );
+
+    // Authoritative snapshot lists 20 live agents with open turns.
     let mut open_turns = Vec::new();
     for i in 0..20u64 {
         open_turns.push(json!({
@@ -134,16 +139,7 @@ fn stale_large_wals_pruned_memory_stays_under_50mib_and_call_latency_measured() 
         "occurredAt": 2000,
         "data": {"agents": [], "openTurns": open_turns, "recordedTurns": [], "queues": []}
     }));
-    assert!(
-        !wal_dir.join(format!("{big_key}.wal")).exists(),
-        "stale 15 MiB WAL must be deleted immediately on live.snapshot"
-    );
-    let remaining_wals = std::fs::read_dir(&wal_dir)
-        .unwrap()
-        .flatten()
-        .filter(|e| e.file_name().to_string_lossy().ends_with(".wal"))
-        .count();
-    assert_eq!(remaining_wals, 0, "expected 0 stale .wal files remaining");
+    assert!(!wal_dir.exists(), "must never recreate live-wal directory");
 
     // Stream 100 pieces across each of 20 active agents (2,000 live pieces).
     for seq in 1..=100u64 {
@@ -187,12 +183,8 @@ fn stale_large_wals_pruned_memory_stays_under_50mib_and_call_latency_measured() 
             "occurredAt": 9000
         }));
     }
-    let after_done = std::fs::read_dir(&wal_dir)
-        .unwrap()
-        .flatten()
-        .filter(|e| e.file_name().to_string_lossy().ends_with(".wal"))
-        .count();
-    assert_eq!(after_done, 0, "all finished turn WALs must be gone");
+    assert!(!wal_dir.exists(), "live-wal dir must never be recreated on turn completion");
+    assert!(live.wal.open_entries_snapshot().is_empty(), "all finished turn buffers must be dropped");
 
     // Measure single-call latency (alone) over lens-bridge.sock.
     let mut solo = connect_op(&server.socket_path);

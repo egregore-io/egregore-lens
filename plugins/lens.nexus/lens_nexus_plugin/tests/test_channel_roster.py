@@ -168,7 +168,7 @@ def test_the_ambient_members_route_is_unchanged(monkeypatch, tmp_path):
     assert backend_module.NexusBackend.members.__annotations__["body"] in (
         "NexusMembersArgs", bridge_models_module.NexusMembersArgs,
     )
-    monkeypatch.setattr(backend, "_enrich_member_affordances", lambda member, captured=None: asyncio.sleep(0))
+    monkeypatch.setattr(backend, "_enrich_member_affordances", lambda member, captured=None, *, stats=None: asyncio.sleep(0))
     result = _run(backend.members(bridge_models_module.NexusMembersArgs(), object()))
     assert len(requests) == 1
     assert len(readers) == 1  # the ordinary route still starts its fleet reader

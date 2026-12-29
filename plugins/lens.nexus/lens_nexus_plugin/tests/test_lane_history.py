@@ -10,6 +10,14 @@ from lens_nexus_plugin.bridge_models import NexusSessionTranscriptArgs
 LANE = ("viewer", "a_one", "s_one")
 
 
+def _transcript_reader(recording):
+    """Serve the same recorded pages for initial and status-free catch-up reads."""
+    async def read(body, *, with_status=None):
+        return await recording.read(body.anchor_row_id, body.limit)
+
+    return read
+
+
 class Recording:
     """Gateway cursors pin both the source and the revision seen on the initial read."""
 
@@ -65,7 +73,7 @@ async def test_public_lifecycle_restart_delta_and_earlier(tmp_path, monkeypatch)
         monkeypatch.setattr(instance, "_captured_source", captured)
         monkeypatch.setattr(instance, "_check_captured_source", lambda *_args: asyncio.sleep(0))
         monkeypatch.setattr(instance, "_gateway_session_transcript",
-                            lambda body: recording.read(body.anchor_row_id, body.limit))
+                            _transcript_reader(recording))
         return instance
 
     args = NexusSessionTranscriptArgs(name="Recipient", agentId=LANE[1], sessionId=LANE[2],
@@ -1463,7 +1471,7 @@ async def test_same_file_burst_over_80_revisions_appends_without_wiping_cache(tm
         monkeypatch.setattr(
             instance,
             "_gateway_session_transcript",
-            lambda body: recording.read(body.anchor_row_id, body.limit),
+            _transcript_reader(recording),
         )
         return instance
 
@@ -1569,7 +1577,7 @@ async def test_wide_burst_never_certifies_append_past_ipc_wire_budget(tmp_path, 
     monkeypatch.setattr(
         be,
         "_gateway_session_transcript",
-        lambda body: recording.read(body.anchor_row_id, body.limit),
+        _transcript_reader(recording),
     )
 
     args = NexusSessionTranscriptArgs(
@@ -1715,7 +1723,7 @@ async def test_unicode_ipc_wire_budget_fits_electron_bridge_and_cache(tmp_path, 
     monkeypatch.setattr(
         be,
         "_gateway_session_transcript",
-        lambda body: recording.read(body.anchor_row_id, body.limit),
+        _transcript_reader(recording),
     )
 
     args = NexusSessionTranscriptArgs(
@@ -1802,7 +1810,7 @@ async def test_refuses_oversized_last_cut_before_publishing_sqlite_head(tmp_path
     monkeypatch.setattr(
         be,
         "_gateway_session_transcript",
-        lambda body: recording.read(body.anchor_row_id, body.limit),
+        _transcript_reader(recording),
     )
 
     args = NexusSessionTranscriptArgs(
@@ -2191,7 +2199,7 @@ async def test_large_same_file_burst_over_sqlite_copy_cap_appends_contiguously_w
     monkeypatch.setattr(
         instance,
         "_gateway_session_transcript",
-        lambda body: recording.read(body.anchor_row_id, body.limit),
+        _transcript_reader(recording),
     )
 
     args = NexusSessionTranscriptArgs(
@@ -2301,7 +2309,7 @@ async def test_oversized_initial_page_preserves_anchor_for_held_burst_and_cold_v
     monkeypatch.setattr(
         instance,
         "_gateway_session_transcript",
-        lambda body: recording.read(body.anchor_row_id, body.limit),
+        _transcript_reader(recording),
     )
 
     args = NexusSessionTranscriptArgs(
@@ -2536,7 +2544,7 @@ async def test_backend_held_reply_carries_only_new_rows_and_copy_has_no_duplicat
     monkeypatch.setattr(instance, "_captured_source", captured)
     monkeypatch.setattr(instance, "_check_captured_source", lambda *_args: asyncio.sleep(0))
     monkeypatch.setattr(instance, "_gateway_session_transcript",
-                        lambda body: recording.read(body.anchor_row_id, body.limit))
+                        _transcript_reader(recording))
     args = NexusSessionTranscriptArgs(name="pa", agentId=LANE[1], sessionId=LANE[2],
                                       expectedGatewayUrl=gateway, syncLatest=True, limit=80)
     first = await instance.session_transcript(args, None)
@@ -2679,7 +2687,7 @@ async def test_cold_open_reads_pact_directly_without_reading_or_splicing_sqlite(
     monkeypatch.setattr(
         instance,
         "_gateway_session_transcript",
-        lambda body: recording.read(body.anchor_row_id, body.limit),
+        _transcript_reader(recording),
     )
 
     args = NexusSessionTranscriptArgs(
@@ -2734,7 +2742,7 @@ async def test_a_newly_opened_chat_brings_every_failed_turn_that_only_lens_kept(
     monkeypatch.setattr(instance, "_has_explicit_credentials", lambda: False)
     monkeypatch.setattr(instance, "_captured_source", lambda _expected: asyncio.sleep(0, result=(None, gateway, auth)))
     monkeypatch.setattr(instance, "_check_captured_source", lambda *_args: asyncio.sleep(0))
-    monkeypatch.setattr(instance, "_gateway_session_transcript", lambda body: recording.read(body.anchor_row_id, body.limit))
+    monkeypatch.setattr(instance, "_gateway_session_transcript", _transcript_reader(recording))
     args = NexusSessionTranscriptArgs(name="coordinator", agentId=LANE[1], sessionId=LANE[2], expectedGatewayUrl=gateway,
                                       syncLatest=True, direction="before", limit=3)
     page = await instance.session_transcript(args, None)
@@ -2789,7 +2797,7 @@ async def test_warm_sync_with_anchor_root_id_reads_pact_without_sqlite(tmp_path,
     monkeypatch.setattr(
         instance,
         "_gateway_session_transcript",
-        lambda body: recording.read(body.anchor_row_id, body.limit),
+        _transcript_reader(recording),
     )
 
     read_calls = 0
@@ -2869,7 +2877,7 @@ async def test_sqlite_failure_never_breaks_direct_pact_read(tmp_path, monkeypatc
     monkeypatch.setattr(
         instance,
         "_gateway_session_transcript",
-        lambda body: recording.read(body.anchor_row_id, body.limit),
+        _transcript_reader(recording),
     )
 
     cold = NexusSessionTranscriptArgs(
@@ -2948,7 +2956,7 @@ async def test_session_transcript_returns_without_blocking_on_sqlite_mirror(
     monkeypatch.setattr(
         instance,
         "_gateway_session_transcript",
-        lambda body: recording.read(body.anchor_row_id, body.limit),
+        _transcript_reader(recording),
     )
 
     args = NexusSessionTranscriptArgs(
@@ -3000,7 +3008,7 @@ async def test_a_caller_on_a_slow_line_gets_the_newest_page_and_a_way_back_inste
 
     monkeypatch.setattr(be, "_captured_source", captured)
     monkeypatch.setattr(be, "_check_captured_source", lambda *_args: asyncio.sleep(0))
-    monkeypatch.setattr(be, "_gateway_session_transcript", lambda body, **_: recording.read(body.anchor_row_id, body.limit))
+    monkeypatch.setattr(be, "_gateway_session_transcript", _transcript_reader(recording))
     held = NexusSessionTranscriptArgs(
         name="maintainer", agentId=LANE[1], sessionId=LANE[2], expectedGatewayUrl=gateway, syncLatest=True,
         direction="after", anchorRowId="275:275", anchorSeq=275, anchorRootId="first-file", limit=20, maxCatchup=20)

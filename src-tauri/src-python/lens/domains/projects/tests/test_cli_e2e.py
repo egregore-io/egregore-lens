@@ -194,7 +194,7 @@ def test_console_entry_round_trip_uses_canonical_store(console_entry, cdp_store)
     assert "Quartz routing repair" in ticket("show", ref).stdout
 
     update = json.loads(ticket("update", ref, "  Work   started ", "--kind", "started").stdout)
-    assert (update["kind"], update["body"], update["author"]) == ("started", "Work started", "sender")
+    assert (update["kind"], update["body"], update["author"]) == ("started", "Work started", "a_s_sender")
     ticket("status", ref, "in_progress")
     ticket("describe", ref, stdin="Revised quartz scope.\nSecond paragraph.\n")
     ticket("title", ref, "Quartz transport completion")
@@ -204,7 +204,8 @@ def test_console_entry_round_trip_uses_canonical_store(console_entry, cdp_store)
     assert item.description == "Revised quartz scope.\nSecond paragraph."
     updates = run(dispatch("projects.action_item_updates_list", {"item_id": item.id}, _FakeHandle())).updates
     assert len(updates) == 5
-    assert all(update.author == "sender" for update in updates)
+    # Explicit updates persist the durable caller ID. Patch-generated notes use the display name.
+    assert all(row.author == ("a_s_sender" if row.kind == "started" else "sender") for row in updates)
     assert {update.kind for update in updates} >= {"started", "note", "status_change", "assignee_change"}
 
     target = ticket(
@@ -238,7 +239,7 @@ def test_console_entry_round_trip_uses_canonical_store(console_entry, cdp_store)
     history = launch(console_entry, cdp_store, "thread", "history", discussion)
     assert json.loads(history.stdout.splitlines()[-1])["id"] == reply["id"]
     show = ticket("show", ref).stdout
-    assert "sender: Work started" in show and thread.ref in show
+    assert "a_s_sender: Work started" in show and thread.ref in show
     assert all(method in _METHODS for method, _ in cdp_store.server.calls)
 
 

@@ -892,6 +892,7 @@ def test_cli_allowlist_and_jira_subcommands(tmp_path: Path, capsys: pytest.Captu
     assert sp_call[1]["projectKey"] == "DEMO"
 
 
+@pytest.mark.loopback
 def test_jira_status_mapping_counts_and_stale_ids(
     isolated_board_env: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1058,6 +1059,7 @@ def test_jira_status_mapping_counts_and_stale_ids(
         server.shutdown()
 
 
+@pytest.mark.loopback
 def test_jira_token_rejected_state_and_pause_switch(
     isolated_board_env: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1157,6 +1159,7 @@ def test_jira_token_rejected_state_and_pause_switch(
         server.shutdown()
 
 
+@pytest.mark.loopback
 def test_jira_polish_retry_null_key_error_count_and_events(
     isolated_board_env: Path,
     monkeypatch: pytest.MonkeyPatch,

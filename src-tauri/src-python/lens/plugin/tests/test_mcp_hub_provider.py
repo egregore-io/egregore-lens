@@ -1251,11 +1251,16 @@ async def test_electron_bridge_main_sigterm_unregisters_provider(
 
     class _BlockingStdin(io.StringIO):
         def readline(self, *_args: Any, **_kwargs: Any) -> str:
-            unblock_stdin.wait(timeout=5.0)
+            unblock_stdin.wait()
             return ""
 
     monkeypatch.setattr(sys, "stdin", _BlockingStdin())
-    monkeypatch.setattr(runtime_app, "construct_services", lambda: None)
+    # The bridge now uses deferred startup. Keep unrelated domain imports
+    # out of the real registration → SIGTERM → unregister lifecycle.
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(runtime_app, "construct_services_fast", lambda: ([], SimpleNamespace(reconcile_once=lambda: None)))
+    monkeypatch.setenv("LENS_BRIDGE_WARMUP_DELAY_S", "0")
 
     async def _noop_reply_door(_app: Any) -> None:
         return None

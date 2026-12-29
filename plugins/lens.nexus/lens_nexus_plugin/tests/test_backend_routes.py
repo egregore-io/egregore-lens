@@ -2909,8 +2909,10 @@ def test_compact_outlasts_gateway_120s_timeout_while_ordinary_commands_keep_15s(
     async def fast_sleep(_delay):
         clock[0] += 1.0
 
-    monkeypatch.setattr(backend_module.time, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(backend_module.asyncio, "sleep", fast_sleep)
+    # Other loops and observer threads must not advance the simulated
+    # delivery clock or see its reset between the two commands.
+    monkeypatch.setattr(backend_module, "time", SimpleNamespace(**{**vars(time), "monotonic": lambda: clock[0]}))
+    monkeypatch.setattr(backend_module, "asyncio", SimpleNamespace(**{**vars(asyncio), "sleep": fast_sleep}))
 
     # Compact returns immediately as pending and outlasts Gateway's 120s timeout
     # via non-blocking compact_status polls (125s budget).

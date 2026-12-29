@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { useEffect, useState } from "react";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { LayoutGrid, ListTree } from "lucide-react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestRuntime, LensRuntimeProvider } from "@/runtime";
@@ -55,6 +55,7 @@ import {
 import { TiledLayout } from "@/ui/workbench/layout/TiledLayout";
 import { OverlayHost } from "@/ui/workbench/overlays/OverlayHost";
 import { LeftRail, type WindowHalf } from "@/ui/features/left-rail/LeftRail";
+import { LeftRailHost } from "@/ui/features/left-rail/LeftRailHost";
 import {
   clearMovements,
   isMovementActive,
@@ -64,6 +65,7 @@ import { DesignRunView } from "@/ui/features/mockups/designRun/DesignRunView";
 import type { DesignRunManifest } from "@/ui/features/mockups/designRun/designRunModel";
 import { extractFileOutline } from "@/ui/features/explorer/fileOutline";
 import { FileViewer } from "@/ui/features/explorer/FileViewer";
+import { PdfWholeScreenSlots } from "@/ui/features/explorer/pdf/PdfWholeScreenSlots";
 import { promoteManifest } from "@/plugin/loadManifests";
 import {
   canTakeWholeScreen,
@@ -78,6 +80,9 @@ import {
   WholeScreenSlotsProvider,
   useSurfaceLeftTabs,
   useWholeScreenLeftHosted,
+  useWholeScreenLeftRailMounted,
+  useWholeScreenLeftReveal,
+  useWholeScreenLeftTabActive,
   useWholeScreenRightControls,
   useWholeScreenRightHosted,
   useWholeScreenSlotsStore,
@@ -1618,6 +1623,669 @@ describe("Files whole-screen left tabs, outline extraction, and right comments d
       ).toBe("Last");
     } finally {
       globalThis.IntersectionObserver = OriginalIO;
+    }
+  });
+});
+
+describe("PDF whole-screen left tab (Find, Contents, Pages) and right tabs (Comments, Marks)", () => {
+  it("renders PDF outline, search, thumbnails in the left rail and Comments + Marks in the right drawer", async () => {
+    const surfaceId = "pdf-whole-test";
+    const onSelectPage = vi.fn();
+    const onSelectMark = vi.fn();
+    const onStepSearch = vi.fn();
+    const fakePdfDoc = {
+      getOutline: vi.fn(async () => [
+        {
+          title: "1. Parties",
+          dest: [0],
+          items: [{ title: "1.1 Scope", dest: [1], items: [] }],
+        },
+        { title: "2. Delivery", dest: [2], items: [] },
+      ]),
+      getDestination: vi.fn(async () => null),
+      getPageIndex: vi.fn(async () => 0),
+    } as unknown as Parameters<typeof PdfWholeScreenSlots>[0]["pdfDoc"];
+
+    const pages = [
+      { id: "p1", origin: "source" as const, sourceIndex: 0, rotationDelta: 0 as const },
+      { id: "p2", origin: "source" as const, sourceIndex: 1, rotationDelta: 0 as const },
+      { id: "p3", origin: "source" as const, sourceIndex: 2, rotationDelta: 0 as const },
+    ];
+    const marks: Parameters<typeof PdfWholeScreenSlots>[0]["marks"] = [
+      {
+        number: 1,
+        version: 1,
+        page: 2,
+        rect: [0.1, 0.2, 0.3, 0.05],
+        quote: "Delivery date",
+        key: "k1",
+        sent: true,
+        working: false,
+        resend: false,
+        addressed_version: null,
+        kept_version: null,
+        agent: null,
+        thread: {
+          id: "th_pdf_1",
+          ref: "C-1",
+          subject_kind: "file",
+          subject_key: "/fixture/agreement.pdf",
+          subject: {},
+          subject_ref: null,
+          project_id: "proj_1",
+          title: null,
+          state: "open",
+          created_at: 1000,
+          closed_at: null,
+          entry_count: 1,
+        },
+        entries: [
+          {
+            id: "e1",
+            ref: "C-1.1",
+            thread_id: "th_pdf_1",
+            number: 1,
+            kind: "note",
+            author: { type: "user", id: "user-self", label: "Self" },
+            source: "local_user",
+            relay: null,
+            body: "Check the delivery date on page 2.",
+            created_at: 1000,
+            recipients: [],
+          },
+        ],
+      },
+      {
+        number: 2,
+        version: 1,
+        page: 3,
+        rect: [0.1, 0.3, 0.3, 0.05],
+        quote: "Schedule",
+        key: "k2",
+        sent: true,
+        working: false,
+        resend: false,
+        addressed_version: null,
+        kept_version: null,
+        agent: "reviewer",
+        thread: {
+          id: "th_pdf_2",
+          ref: "C-2",
+          subject_kind: "file",
+          subject_key: "/fixture/agreement.pdf",
+          subject: {},
+          subject_ref: null,
+          project_id: "proj_1",
+          title: null,
+          state: "open",
+          created_at: 1100,
+          closed_at: null,
+          entry_count: 1,
+        },
+        entries: [
+          {
+            id: "e2",
+            ref: "C-2.1",
+            thread_id: "th_pdf_2",
+            number: 1,
+            kind: "reply",
+            author: { type: "agent", id: "a_reviewer", label: "Reviewer" },
+            source: "relay",
+            relay: null,
+            body: "Updated the delivery timeline.",
+            created_at: 1100,
+            recipients: [],
+          },
+        ],
+      },
+    ];
+    const annotations = [
+      {
+        id: "ann-1",
+        pageId: "p2",
+        kind: "highlight" as const,
+        x: 0.1,
+        y: 0.2,
+        width: 0.3,
+        height: 0.04,
+        swatch: "yellow" as const,
+      },
+      {
+        id: "ann-2",
+        pageId: "p2",
+        kind: "note" as const,
+        x: 0.4,
+        y: 0.3,
+        text: "Verify clause",
+      },
+    ];
+
+    const onFindQueryChange = vi.fn();
+    const { container, rerender } = render(
+      <WholeScreenSlotsProvider>
+        <div style={{ display: "flex" }}>
+          <TestLeftRail surfaceId={surfaceId} wholeScreen />
+          <WholeScreenOwnerContext.Provider
+            value={{
+              surfaceId,
+              wholeScreen: true,
+              ownsLeftRail: true,
+              ownsRightDrawer: true,
+            }}
+          >
+            <WholeScreenLeftTab id="files" label="Files" order={0}>
+              <div>Files tree</div>
+            </WholeScreenLeftTab>
+            <PdfWholeScreenSlots
+              pdfDoc={fakePdfDoc}
+              pages={pages}
+              activePageIdx={1}
+              findQuery="delivery"
+              onFindQueryChange={onFindQueryChange}
+              searchHitCount={3}
+              currentHitIdx={0}
+              onStepSearch={onStepSearch}
+              editable={false}
+              canMutate={false}
+              onInsertBlankPage={() => {}}
+              onTriggerInsertPdf={() => {}}
+              renderPageThumb={(item, idx) => (
+                <button key={item.id} type="button" onClick={() => onSelectPage(idx)}>
+                  Thumb {idx + 1}
+                </button>
+              )}
+              marks={marks}
+              activeMarkId={null}
+              onSelectMark={onSelectMark}
+              sendFooter={<button type="button">Send 1</button>}
+              annotations={annotations}
+              onSelectPage={onSelectPage}
+            />
+          </WholeScreenOwnerContext.Provider>
+          <WholeScreenRightToggle owner={surfaceId} />
+          <WholeScreenRightDrawer owner={surfaceId} />
+        </div>
+      </WholeScreenSlotsProvider>,
+    );
+
+    // Closed right-drawer button shows total badge count while drawer is shut.
+    const toggleBtn = container.querySelector<HTMLButtonElement>("[data-whole-screen-right-toggle]")!;
+    expect(toggleBtn.textContent).toContain("4");
+
+    // Switch left rail to the PDF tab (3rd tab beside Workspace and Files).
+    fireEvent.click(screen.getByRole("button", { name: "PDF" }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.getByText("1. Parties")).toBeTruthy();
+    expect(screen.getByText("2. Delivery")).toBeTruthy();
+    expect(screen.getByText("1 / 3")).toBeTruthy();
+    expect(screen.getByText("Thumb 1")).toBeTruthy();
+
+    // Active outline tracks the current page (page 2 -> "1.1 Scope").
+    expect(
+      container.querySelector<HTMLButtonElement>('.pdf-ws-outline-item[data-active="true"]')?.textContent,
+    ).toContain("1.1 Scope");
+
+    // Pressing Escape inside a non-empty Find input clears search without bubbling out.
+    const findInput = screen.getByRole("searchbox", { name: "Find in PDF" });
+    const bubbleSpy = vi.fn();
+    container.addEventListener("keydown", bubbleSpy);
+    fireEvent.keyDown(findInput, { key: "Escape" });
+    container.removeEventListener("keydown", bubbleSpy);
+    expect(onFindQueryChange).toHaveBeenCalledWith("");
+    expect(bubbleSpy).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByText("2. Delivery"));
+    expect(onSelectPage).toHaveBeenCalledWith(2);
+
+    fireEvent.click(screen.getByRole("button", { name: "Next match" }));
+    expect(onStepSearch).toHaveBeenCalledWith(1);
+
+    // Open workbench right drawer: own comment says "You", agent comment shows name + face, send footer sits at bottom.
+    fireEvent.click(toggleBtn);
+    const commentsPanel = container.querySelector<HTMLElement>('[data-whole-screen-right-tab="comments"]')!;
+    expect(within(commentsPanel).getByText("You")).toBeTruthy();
+    expect(within(commentsPanel).queryByText(/Operator/i)).toBeNull();
+    expect(within(commentsPanel).getByText("Reviewer")).toBeTruthy();
+    expect(commentsPanel.querySelector(".pdf-ws-card-avatar")).not.toBeNull();
+    expect(within(commentsPanel).getByRole("button", { name: "Send 1" })).toBeTruthy();
+    fireEvent.click(within(commentsPanel).getByText("Check the delivery date on page 2."));
+    expect(onSelectMark).toHaveBeenCalledWith(marks[0]);
+
+    fireEvent.click(screen.getByRole("tab", { name: /Marks/i }));
+    const marksPanel = container.querySelector<HTMLElement>('[data-whole-screen-right-tab="marks"]')!;
+    expect(within(marksPanel).getByText("Page 2")).toBeTruthy();
+    expect(within(marksPanel).getByText("1 highlight, 1 note")).toBeTruthy();
+    fireEvent.click(within(marksPanel).getByText("Page 2"));
+    expect(onSelectPage).toHaveBeenCalledWith(1);
+
+    // Leaving whole-screen detaches the PDF left tab and right drawer tabs cleanly.
+    rerender(
+      <WholeScreenSlotsProvider>
+        <div style={{ display: "flex" }}>
+          <TestLeftRail surfaceId={surfaceId} wholeScreen={false} />
+          <WholeScreenOwnerContext.Provider
+            value={{
+              surfaceId,
+              wholeScreen: false,
+              ownsLeftRail: true,
+              ownsRightDrawer: false,
+            }}
+          >
+            <WholeScreenLeftTab id="files" label="Files" order={0}>
+              <div>Files tree</div>
+            </WholeScreenLeftTab>
+            <PdfWholeScreenSlots
+              pdfDoc={fakePdfDoc}
+              pages={pages}
+              activePageIdx={1}
+              findQuery=""
+              onFindQueryChange={onFindQueryChange}
+              searchHitCount={0}
+              currentHitIdx={0}
+              onStepSearch={onStepSearch}
+              editable={false}
+              canMutate={false}
+              onInsertBlankPage={() => {}}
+              onTriggerInsertPdf={() => {}}
+              renderPageThumb={(item, idx) => (
+                <button key={item.id} type="button" onClick={() => onSelectPage(idx)}>
+                  Thumb {idx + 1}
+                </button>
+              )}
+              marks={marks}
+              activeMarkId={null}
+              onSelectMark={onSelectMark}
+              annotations={annotations}
+              onSelectPage={onSelectPage}
+            />
+          </WholeScreenOwnerContext.Provider>
+          <WholeScreenRightToggle owner={surfaceId} />
+          <WholeScreenRightDrawer owner={surfaceId} />
+        </div>
+      </WholeScreenSlotsProvider>,
+    );
+    expect(screen.queryByRole("button", { name: "PDF" })).toBeNull();
+    expect(container.querySelector("[data-whole-screen-right-toggle]")).toBeNull();
+  });
+
+  it("maps outline and comment source indices through inserted, reordered, and deleted pages", async () => {
+    const surfaceId = "pdf-page-map-test";
+    const onSelectPage = vi.fn();
+    const fakePdfDoc = {
+      getOutline: vi.fn(async () => [
+        { title: "1. Parties", dest: [0], items: [{ title: "1.1 Scope", dest: [1], items: [] }] },
+        { title: "2. Delivery", dest: [2], items: [] },
+      ]),
+      getDestination: vi.fn(async () => null),
+      getPageIndex: vi.fn(async () => 0),
+    } as unknown as Parameters<typeof PdfWholeScreenSlots>[0]["pdfDoc"];
+
+    const marks: Parameters<typeof PdfWholeScreenSlots>[0]["marks"] = [
+      {
+        number: 1,
+        version: 1,
+        page: 2,
+        rect: [0.1, 0.2, 0.3, 0.05],
+        quote: "Scope clause",
+        key: "k1",
+        sent: true,
+        working: false,
+        resend: false,
+        addressed_version: null,
+        kept_version: null,
+        agent: null,
+        thread: {
+          id: "th_map_1",
+          ref: "C-1",
+          subject_kind: "file",
+          subject_key: "/fixture/agreement.pdf",
+          subject: {},
+          subject_ref: null,
+          project_id: "proj_1",
+          title: null,
+          state: "open",
+          created_at: 1000,
+          closed_at: null,
+          entry_count: 1,
+        },
+        entries: [
+          {
+            id: "e1",
+            ref: "C-1.1",
+            thread_id: "th_map_1",
+            number: 1,
+            kind: "note",
+            author: { type: "user", id: "user-self", label: "Self" },
+            source: "local_user",
+            relay: null,
+            body: "Check scope.",
+            created_at: 1000,
+            recipients: [],
+          },
+        ],
+      },
+    ];
+
+    const renderWith = (
+      pages: Parameters<typeof PdfWholeScreenSlots>[0]["pages"],
+      activePageIdx: number,
+    ) => (
+      <WholeScreenSlotsProvider>
+        <div style={{ display: "flex" }}>
+          <TestLeftRail surfaceId={surfaceId} wholeScreen />
+          <WholeScreenOwnerContext.Provider
+            value={{
+              surfaceId,
+              wholeScreen: true,
+              ownsLeftRail: true,
+              ownsRightDrawer: true,
+            }}
+          >
+            <PdfWholeScreenSlots
+              pdfDoc={fakePdfDoc}
+              pages={pages}
+              activePageIdx={activePageIdx}
+              findQuery=""
+              onFindQueryChange={() => {}}
+              searchHitCount={0}
+              currentHitIdx={0}
+              onStepSearch={() => {}}
+              editable={false}
+              canMutate={false}
+              onInsertBlankPage={() => {}}
+              onTriggerInsertPdf={() => {}}
+              renderPageThumb={() => null}
+              marks={marks}
+              activeMarkId={null}
+              onSelectMark={() => {}}
+              annotations={[]}
+              onSelectPage={onSelectPage}
+            />
+          </WholeScreenOwnerContext.Provider>
+          <WholeScreenRightToggle owner={surfaceId} />
+          <WholeScreenRightDrawer owner={surfaceId} />
+        </div>
+      </WholeScreenSlotsProvider>
+    );
+
+    // 1. Insert a blank page before source page 2 (sourceIndex 1 moves to display index 2).
+    const insertedPages = [
+      { id: "p1", origin: "source" as const, sourceIndex: 0, rotationDelta: 0 as const },
+      { id: "blank-1", origin: "blank" as const, sourceIndex: -1, rotationDelta: 0 as const },
+      { id: "p2", origin: "source" as const, sourceIndex: 1, rotationDelta: 0 as const },
+      { id: "p3", origin: "source" as const, sourceIndex: 2, rotationDelta: 0 as const },
+    ];
+    const { container, rerender } = render(renderWith(insertedPages, 1));
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // On display index 1 (the blank page), "1. Parties" (display 0) stays active, not "1.1 Scope" (display 2).
+    expect(
+      container.querySelector<HTMLButtonElement>('.pdf-ws-outline-item[data-active="true"]')?.textContent,
+    ).toContain("1. Parties");
+    const scopeBtn = screen.getByRole("listitem", { name: /1\.1 Scope/i }) as HTMLButtonElement;
+    expect(scopeBtn.textContent).toContain("3");
+    fireEvent.click(scopeBtn);
+    expect(onSelectPage).toHaveBeenLastCalledWith(2);
+
+    // Open Comments drawer: comment on source page 2 shows displayed "Page 3".
+    fireEvent.click(container.querySelector<HTMLButtonElement>("[data-whole-screen-right-toggle]")!);
+    const commentsPanel = container.querySelector<HTMLElement>('[data-whole-screen-right-tab="comments"]')!;
+    expect(within(commentsPanel).getByText("Page 3")).toBeTruthy();
+
+    // 2. Reorder source page 3 (sourceIndex 2) to the front -> display index 0.
+    const reorderedPages = [
+      { id: "p3", origin: "source" as const, sourceIndex: 2, rotationDelta: 0 as const },
+      { id: "p1", origin: "source" as const, sourceIndex: 0, rotationDelta: 0 as const },
+      { id: "p2", origin: "source" as const, sourceIndex: 1, rotationDelta: 0 as const },
+    ];
+    rerender(renderWith(reorderedPages, 0));
+    expect(
+      container.querySelector<HTMLButtonElement>('.pdf-ws-outline-item[data-active="true"]')?.textContent,
+    ).toContain("2. Delivery");
+    const deliveryBtn = screen.getByRole("listitem", { name: /2\. Delivery/i }) as HTMLButtonElement;
+    expect(deliveryBtn.textContent).toContain("1");
+    fireEvent.click(deliveryBtn);
+    expect(onSelectPage).toHaveBeenLastCalledWith(0);
+
+    // 3. Delete source page 2 (sourceIndex 1): outline entry is disabled, never jumps, comment says "Page removed".
+    onSelectPage.mockClear();
+    const deletedPages = [
+      { id: "p1", origin: "source" as const, sourceIndex: 0, rotationDelta: 0 as const },
+      { id: "p3", origin: "source" as const, sourceIndex: 2, rotationDelta: 0 as const },
+    ];
+    rerender(renderWith(deletedPages, 0));
+    const removedScopeBtn = screen.getByRole("listitem", { name: /1\.1 Scope/i }) as HTMLButtonElement;
+    expect(removedScopeBtn.disabled).toBe(true);
+    expect(removedScopeBtn.textContent).toContain("—");
+    fireEvent.click(removedScopeBtn);
+    expect(onSelectPage).not.toHaveBeenCalled();
+    expect(within(commentsPanel).getByText("Page removed")).toBeTruthy();
+  });
+
+  it("caps long Contents lists to 6 entries with the active heading always shown and expands on Show all", async () => {
+    const surfaceId = "pdf-long-outline-test";
+    const headings = Array.from({ length: 20 }, (_, i) => ({
+      title: `Section ${i + 1}`,
+      dest: [i],
+      items: [],
+    }));
+    const fakePdfDoc = {
+      getOutline: vi.fn(async () => headings),
+      getDestination: vi.fn(async () => null),
+      getPageIndex: vi.fn(async () => 0),
+    } as unknown as Parameters<typeof PdfWholeScreenSlots>[0]["pdfDoc"];
+    const pages = Array.from({ length: 20 }, (_, i) => ({
+      id: `p${i + 1}`,
+      origin: "source" as const,
+      sourceIndex: i,
+      rotationDelta: 0 as const,
+    }));
+
+    const { container } = render(
+      <WholeScreenSlotsProvider>
+        <div style={{ display: "flex" }}>
+          <TestLeftRail surfaceId={surfaceId} wholeScreen />
+          <WholeScreenOwnerContext.Provider
+            value={{
+              surfaceId,
+              wholeScreen: true,
+              ownsLeftRail: true,
+              ownsRightDrawer: true,
+            }}
+          >
+            <PdfWholeScreenSlots
+              pdfDoc={fakePdfDoc}
+              pages={pages}
+              activePageIdx={14}
+              findQuery=""
+              onFindQueryChange={() => {}}
+              searchHitCount={0}
+              currentHitIdx={0}
+              onStepSearch={() => {}}
+              editable={false}
+              canMutate={false}
+              onInsertBlankPage={() => {}}
+              onTriggerInsertPdf={() => {}}
+              renderPageThumb={() => null}
+              marks={[]}
+              activeMarkId={null}
+              onSelectMark={() => {}}
+              annotations={[]}
+              onSelectPage={() => {}}
+            />
+          </WholeScreenOwnerContext.Provider>
+        </div>
+      </WholeScreenSlotsProvider>,
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const collapsedItems = container.querySelectorAll(".pdf-ws-outline-item");
+    expect(collapsedItems.length).toBe(6);
+    expect(screen.getByText("Section 15")).toBeTruthy();
+    expect(
+      container.querySelector<HTMLButtonElement>('.pdf-ws-outline-item[data-active="true"]')?.textContent,
+    ).toContain("Section 15");
+
+    const showAllBtn = screen.getByRole("button", { name: "Show all 20" });
+    fireEvent.click(showAllBtn);
+    expect(container.querySelectorAll(".pdf-ws-outline-item").length).toBe(20);
+    expect(screen.getByRole("button", { name: "Show fewer" })).toBeTruthy();
+  });
+
+  it("reveals and focuses the PDF left-rail Find input through real LeftRailHost from Files, Workspace, and a folded rail", () => {
+    const surfaceId = "pdf-find-reveal-host";
+    let triggerFind: (() => void) | null = null;
+    const filesSurface = {
+      id: surfaceId,
+      kind: "files" as const,
+      title: "Files",
+      closePolicy: "close-leaf" as const,
+      regionAffinity: "right" as const,
+      detachable: true,
+    };
+
+    function RealRailHostWrapper() {
+      const railShell = useRailShell();
+      return (
+        <LeftRailHost
+          folded={railShell.mode === "spine"}
+          toggle={() => setRailShellMode(railShell.mode === "spine" ? "expanded" : "spine")}
+          search={() => {}}
+          limits={null}
+          surface={filesSurface}
+          wholeScreen={true}
+          conversation={false}
+          own={{}}
+          surfaces={[]}
+          openSurface={() => {}}
+          openSettings={() => {}}
+          plugins={new Map()}
+          project={{ id: "proj-alpha", name: "Alpha" }}
+          pluginsPage={false}
+          chats={null}
+          blocks={[]}
+          projects={[]}
+          projectsLoading={false}
+          openProject={() => {}}
+          createProject={() => {}}
+        />
+      );
+    }
+
+    function PdfFindHarness() {
+      const findInputRef = useRef<HTMLInputElement | null>(null);
+      const [findRequested, setFindRequested] = useState(false);
+      const pdfLeftRailMounted = useWholeScreenLeftRailMounted();
+      const pdfLeftTabActive = useWholeScreenLeftTabActive("pdf");
+      const revealLeftTab = useWholeScreenLeftReveal();
+
+      triggerFind = () => {
+        revealLeftTab("pdf");
+        setFindRequested(true);
+      };
+
+      useLayoutEffect(() => {
+        if (!findRequested) return;
+        if (pdfLeftRailMounted && !pdfLeftTabActive) return;
+        const input = findInputRef.current;
+        if (!input || input.closest("[inert]")) return;
+        input.focus();
+        input.select();
+        setFindRequested(false);
+      }, [findRequested, pdfLeftRailMounted, pdfLeftTabActive]);
+
+      return (
+        <>
+          <WholeScreenLeftTab id="files" label="Files" order={0}>
+            <div>Files tree</div>
+          </WholeScreenLeftTab>
+          <PdfWholeScreenSlots
+            pdfDoc={null}
+            pages={[{ id: "p1", origin: "source", sourceIndex: 0, rotationDelta: 0 }]}
+            activePageIdx={0}
+            findQuery=""
+            onFindQueryChange={() => {}}
+            findInputRef={findInputRef}
+            searchHitCount={0}
+            currentHitIdx={0}
+            onStepSearch={() => {}}
+            editable={false}
+            canMutate={false}
+            onInsertBlankPage={() => {}}
+            onTriggerInsertPdf={() => {}}
+            renderPageThumb={() => null}
+            marks={[]}
+            activeMarkId={null}
+            onSelectMark={() => {}}
+            annotations={[]}
+            onSelectPage={() => {}}
+          />
+        </>
+      );
+    }
+
+    render(
+      <WholeScreenSlotsProvider>
+        <div style={{ display: "flex" }}>
+          <RealRailHostWrapper />
+          <WholeScreenOwnerContext.Provider
+            value={{
+              surfaceId,
+              wholeScreen: true,
+              ownsLeftRail: true,
+              ownsRightDrawer: true,
+            }}
+          >
+            <PdfFindHarness />
+          </WholeScreenOwnerContext.Provider>
+        </div>
+      </WholeScreenSlotsProvider>,
+    );
+
+    // 1. Starting on the Files tab (PDF tab is inert) via real LeftRailHost with composite windowId:
+    expect(screen.getByRole("button", { name: "Files" }).getAttribute("aria-pressed")).toBe("true");
+    act(() => {
+      triggerFind?.();
+    });
+    expect(screen.getByRole("button", { name: "PDF" }).getAttribute("aria-pressed")).toBe("true");
+    expect(document.activeElement).toBe(screen.getByRole("searchbox", { name: "Find in PDF" }));
+
+    // 2. From Workspace tab: triggering Find switches back to PDF and focuses input.
+    fireEvent.click(screen.getByRole("button", { name: "Workspace" }));
+    (document.activeElement as HTMLElement | null)?.blur();
+    act(() => {
+      triggerFind?.();
+    });
+    expect(screen.getByRole("button", { name: "PDF" }).getAttribute("aria-pressed")).toBe("true");
+    expect(document.activeElement).toBe(screen.getByRole("searchbox", { name: "Find in PDF" }));
+
+    // 3. From a folded rail (PDF panel unmounted): triggering Find unfolds the rail, selects PDF, and focuses input.
+    vi.useFakeTimers();
+    try {
+      act(() => {
+        setRailShellMode("spine");
+      });
+      act(() => {
+        vi.advanceTimersByTime(120);
+      });
+      expect(screen.queryByRole("searchbox", { name: "Find in PDF" })).toBeNull();
+      act(() => {
+        triggerFind?.();
+      });
+      act(() => {
+        vi.advanceTimersByTime(120);
+      });
+      expect(screen.getByTestId("merged-rail")).toBeTruthy();
+      expect(screen.getByRole("button", { name: "PDF" }).getAttribute("aria-pressed")).toBe("true");
+      expect(document.activeElement).toBe(screen.getByRole("searchbox", { name: "Find in PDF" }));
+    } finally {
+      vi.useRealTimers();
     }
   });
 });

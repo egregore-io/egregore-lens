@@ -213,15 +213,26 @@
 }
 
 .lens-ws-right-toggle {
-  display: grid;
-  place-items: center;
-  width: 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 26px;
   height: 26px;
+  padding: 0 5px;
   border: 0;
   border-radius: var(--lens-radius-md, 8px);
   background: none;
   color: var(--lens-text-secondary);
   cursor: pointer;
+}
+
+.lens-ws-right-toggle-badge {
+  font-size: 0.75rem;
+  font-weight: 560;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  color: var(--lens-text-primary);
 }
 
 .lens-ws-right-toggle:hover {

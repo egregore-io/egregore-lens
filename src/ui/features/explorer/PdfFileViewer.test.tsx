@@ -6,6 +6,13 @@ import { LensRuntimeProvider, createTestRuntime } from "@/runtime";
 import { clearRelocatedSnapshots, markSurfaceRelocating } from "@/stores/workbench/explorer";
 import { FileViewer } from "./FileViewer";
 import { PdfFileViewer } from "./PdfFileViewer";
+import {
+  WholeScreenOwnerContext,
+  WholeScreenRightDrawer,
+  WholeScreenRightToggle,
+  WholeScreenSlotsProvider,
+} from "@/ui/workbench/wholeScreen";
+import type { ReviewFile, ReviewMark } from "@/runtime/types/reviews";
 import { buildPageViewportGeometry } from "./pdf/pdfDocumentModel";
 import { sha256Hex } from "./pdf/pdfSha256";
 import type { PdfEditorBridge } from "./pdf/useBinaryPdfEditing";
@@ -659,5 +666,285 @@ describe("PdfFileViewer + FileViewer binary edit integration", () => {
       expect(beginBinaryFileEdit).toHaveBeenCalledTimes(2);
       expect(screen.getByText("Pages · 3")).toBeTruthy();
     });
+  });
+
+  it("keeps PDF comment pins, drawer jumps, and new non-source comments aligned across insert, reorder, and delete", async () => {
+    const initialBytes = await makeTestPdfBytes(3);
+    const initialDigest = await sha256Hex(initialBytes);
+    const path = "/repo/aligned.pdf";
+
+    let nextThreadNum = 2;
+    const marks: ReviewMark[] = [
+      {
+        number: 1,
+        version: 1,
+        page: 2,
+        rect: [0.15, 0.25, 0.25, 0.05],
+        quote: "Page 2 clause",
+        key: null,
+        sent: true,
+        working: false,
+        resend: false,
+        addressed_version: null,
+        kept_version: null,
+        agent: null,
+        thread: {
+          id: "th_mark_1",
+          ref: "C-1",
+          subject_kind: "file",
+          subject_key: path,
+          subject: {},
+          subject_ref: null,
+          project_id: "proj-1",
+          title: null,
+          state: "open",
+          created_at: 1000,
+          closed_at: null,
+          entry_count: 1,
+        },
+        entries: [
+          {
+            id: "en_mark_1",
+            ref: "C-1.1",
+            thread_id: "th_mark_1",
+            number: 1,
+            kind: "note",
+            author: { type: "user", id: "user-self", label: "Self" },
+            source: "local_user",
+            relay: null,
+            body: "Check page 2 clause.",
+            created_at: 1000,
+            recipients: [],
+          },
+        ],
+      },
+    ];
+
+    const snapshotReview = (createdThreadId: string | null = null): ReviewFile => ({
+      path,
+      project_id: "proj-1",
+      versions: [
+        {
+          number: 1,
+          hash: initialDigest,
+          source_hash: initialDigest,
+          author: "You",
+          created_at: 1000,
+          edits: [],
+          texts: {},
+          kind: "initial",
+          summary: "Initial",
+          merged_count: 1,
+          updated_at: 1000,
+        },
+      ],
+      marks: [...marks],
+      suggestions: [],
+      sidecar_error: null,
+      file_id: "file-aligned",
+      created_thread_id: createdThreadId,
+    });
+
+    const noteSpy = vi.fn(async (input: {
+      page: number;
+      rect: [number, number, number, number];
+      key?: string;
+      quote?: string;
+      body: string;
+    }) => {
+      const num = nextThreadNum++;
+      const threadId = `th_mark_${num}`;
+      marks.push({
+        number: num,
+        version: 1,
+        page: input.page,
+        rect: input.rect,
+        quote: input.quote ?? null,
+        key: input.key ?? null,
+        sent: false,
+        working: false,
+        resend: false,
+        addressed_version: null,
+        kept_version: null,
+        agent: null,
+        thread: {
+          id: threadId,
+          ref: `C-${num}`,
+          subject_kind: "file",
+          subject_key: path,
+          subject: {},
+          subject_ref: null,
+          project_id: "proj-1",
+          title: null,
+          state: "open",
+          created_at: 2000,
+          closed_at: null,
+          entry_count: 1,
+        },
+        entries: [
+          {
+            id: `en_mark_${num}`,
+            ref: `C-${num}.1`,
+            thread_id: threadId,
+            number: 1,
+            kind: "note",
+            author: { type: "user", id: "user-self", label: "Self" },
+            source: "local_user",
+            relay: null,
+            body: input.body,
+            created_at: 2000,
+            recipients: [],
+          },
+        ],
+      });
+      return snapshotReview(threadId);
+    });
+
+    const baseRuntime = createTestRuntime();
+    const runtime = createTestRuntime({
+      workspace: {
+        ...baseRuntime.workspace,
+        readBinaryFile: vi.fn(async () => initialBytes.slice()),
+        beginBinaryFileEdit: vi.fn(async () => ({
+          path,
+          editable: true,
+          reason: null,
+          grant_id: "grant-aligned-1",
+          sha256: initialDigest,
+          size_bytes: initialBytes.byteLength,
+          max_bytes: 64 * 1024 * 1024,
+        })),
+        saveBinaryFileEdit: vi.fn(async () => ({
+          path,
+          status: "saved" as const,
+          refusal: null,
+          message: null,
+          written: true,
+          replayed: false,
+          size_bytes: initialBytes.byteLength,
+          sha256: initialDigest,
+        })),
+      },
+      comments: {
+        ...baseRuntime.comments,
+        review: {
+          ...baseRuntime.comments.review,
+          open: vi.fn(async () => snapshotReview()),
+          note: noteSpy,
+        },
+      },
+    });
+
+    const scrolledPages: string[] = [];
+    const origScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function (this: Element) {
+      const pageNum = this.getAttribute("data-pdf-page-number");
+      if (pageNum) scrolledPages.push(pageNum);
+    };
+
+    try {
+      const { container } = render(
+        <LensRuntimeProvider runtime={runtime}>
+          <WholeScreenSlotsProvider>
+            <WholeScreenOwnerContext.Provider
+              value={{
+                surfaceId: "pdf-pane",
+                wholeScreen: true,
+                ownsLeftRail: true,
+                ownsRightDrawer: true,
+              }}
+            >
+              <PdfFileViewer
+                file={{
+                  path,
+                  contents: "",
+                  lines: 0,
+                  tokens: 0,
+                  size_bytes: initialBytes.byteLength,
+                  truncated: false,
+                  binary: true,
+                }}
+                projectId="proj-1"
+                editable={true}
+              />
+            </WholeScreenOwnerContext.Provider>
+            <WholeScreenRightToggle owner="pdf-pane" />
+            <WholeScreenRightDrawer owner="pdf-pane" />
+          </WholeScreenSlotsProvider>
+        </LensRuntimeProvider>,
+      );
+
+      await waitFor(() => {
+        expect(screen.getByText("Pages · 3")).toBeTruthy();
+        expect(container.querySelector('[data-pdf-page-number="2"] [data-pdf-mark-pin="th_mark_1"]')).not.toBeNull();
+      });
+
+      // Open the whole-screen Comments drawer.
+      fireEvent.click(container.querySelector<HTMLButtonElement>("[data-whole-screen-right-toggle]")!);
+      const commentsPanel = container.querySelector<HTMLElement>('[data-whole-screen-right-tab="comments"]')!;
+      expect(within(commentsPanel).getByText("Page 2")).toBeTruthy();
+
+      // 1. Insert a blank page after page 1 (activePageIdx = 0 -> insertAt = 1):
+      //    display order becomes [source:0, blank, source:1, source:2].
+      fireEvent.click(screen.getByRole("button", { name: "Insert blank page" }));
+      await waitFor(() => expect(screen.getByText("Pages · 4")).toBeTruthy());
+
+      // Pin for source page 2 mark MUST move to display page 3 (NOT stay on blank page 2).
+      expect(container.querySelector('[data-pdf-page-number="2"] [data-pdf-mark-pin="th_mark_1"]')).toBeNull();
+      expect(container.querySelector('[data-pdf-page-number="3"] [data-pdf-mark-pin="th_mark_1"]')).not.toBeNull();
+      expect(within(commentsPanel).getByText("Page 3")).toBeTruthy();
+
+      // Clicking the comment in the drawer jumps to display page 3.
+      scrolledPages.length = 0;
+      fireEvent.click(within(commentsPanel).getByText("Check page 2 clause."));
+      expect(scrolledPages).toEqual(["3"]);
+
+      // 2. Create a new comment on the inserted blank page (display page 2):
+      //    it must persist with a non-source page key and render its pin ONLY on blank page 2.
+      fireEvent.click(screen.getByRole("button", { name: "Comment" }));
+      const blankSheet = container.querySelector<HTMLElement>('[data-pdf-page-number="2"]')!;
+      const blankLayer = blankSheet.querySelector<HTMLElement>(".pdf-overlay-layer")!;
+      blankLayer.getBoundingClientRect = () =>
+        ({ left: 0, top: 0, width: 200, height: 200, right: 200, bottom: 200, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+      fireEvent.pointerDown(blankLayer, { button: 0, clientX: 40, clientY: 50, pointerId: 1 });
+      fireEvent.pointerUp(blankLayer, { button: 0, clientX: 40, clientY: 50, pointerId: 1 });
+
+      const draftCard = await screen.findByRole("dialog", { name: "Note 2" });
+      fireEvent.change(within(draftCard).getByLabelText("What should change, and how?"), {
+        target: { value: "Blank page note." },
+      });
+      fireEvent.click(within(draftCard).getByRole("button", { name: "Save" }));
+
+      await waitFor(() => {
+        expect(noteSpy).toHaveBeenCalledTimes(1);
+        expect(container.querySelector('[data-pdf-page-number="2"] [data-pdf-mark-pin="th_mark_2"]')).not.toBeNull();
+      });
+      expect(noteSpy.mock.calls[0]?.[0]?.key).toMatch(/^pdf-page:/);
+      expect(container.querySelector('[data-pdf-page-number="3"] [data-pdf-mark-pin="th_mark_2"]')).toBeNull();
+      expect(container.querySelector('[data-pdf-page-number="3"] [data-pdf-mark-pin="th_mark_1"]')).not.toBeNull();
+
+      // 3. Reorder blank page down past source page 2 (blank -> display 3, source 2 -> display 2):
+      //    both pins and drawer page labels swap cleanly.
+      fireEvent.click(screen.getByRole("button", { name: "Move page 2 down" }));
+      await waitFor(() => {
+        expect(container.querySelector('[data-pdf-page-number="2"] [data-pdf-mark-pin="th_mark_1"]')).not.toBeNull();
+        expect(container.querySelector('[data-pdf-page-number="3"] [data-pdf-mark-pin="th_mark_2"]')).not.toBeNull();
+      });
+
+      // 4. Delete source page 2 (currently at display page 2):
+      //    pin #1 disappears from every sheet, drawer shows "Page removed", and clicking it does not jump.
+      fireEvent.click(screen.getByRole("button", { name: "Delete page 2" }));
+      await waitFor(() => {
+        expect(container.querySelector('[data-pdf-mark-pin="th_mark_1"]')).toBeNull();
+        expect(within(commentsPanel).getByText("Page removed")).toBeTruthy();
+      });
+      scrolledPages.length = 0;
+      fireEvent.click(within(commentsPanel).getByText("Check page 2 clause."));
+      expect(scrolledPages).toEqual([]);
+      // Blank page comment moved up to display page 2 and still works.
+      expect(container.querySelector('[data-pdf-page-number="2"] [data-pdf-mark-pin="th_mark_2"]')).not.toBeNull();
+    } finally {
+      Element.prototype.scrollIntoView = origScrollIntoView;
+    }
   });
 });

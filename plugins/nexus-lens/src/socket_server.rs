@@ -32,6 +32,8 @@ pub const CLIENT_QUEUE_CAP: usize = 256;
 pub const CLIENT_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 pub const MAX_CONCURRENT_REQUESTS: usize = 16;
 const IDEMPOTENCY_CACHE_CAP: usize = 1024;
+const IDEMPOTENCY_MAX_ENTRY_BYTES: usize = 256 * 1024;
+const IDEMPOTENCY_MAX_TOTAL_BYTES: usize = 4 * 1024 * 1024;
 
 pub const BASE_CAPABILITIES: &[&str] = &[
     "storage_v1",
@@ -66,7 +68,11 @@ struct InFlightWaiter {
 
 enum IdempotencyEntry {
     InFlight(InFlightWaiter),
-    Done { intent_hash: String, value: Value },
+    Done {
+        intent_hash: String,
+        value: Value,
+        approx_bytes: usize,
+    },
 }
 
 enum IdempotencySlot {
@@ -80,14 +86,37 @@ enum IdempotencySlot {
 struct IdempotencyCache {
     entries: HashMap<String, IdempotencyEntry>,
     order: VecDeque<String>,
+    total_bytes: usize,
 }
 
 impl IdempotencyCache {
+    fn evict_done(&mut self, incoming_bytes: usize) {
+        let mut checked = 0usize;
+        let max_checks = self.order.len();
+        while (self.order.len() >= IDEMPOTENCY_CACHE_CAP
+            || self.total_bytes.saturating_add(incoming_bytes) > IDEMPOTENCY_MAX_TOTAL_BYTES)
+            && checked < max_checks
+        {
+            checked += 1;
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(IdempotencyEntry::Done { approx_bytes, .. }) = self.entries.get(&oldest) {
+                let freed = *approx_bytes;
+                self.entries.remove(&oldest);
+                self.total_bytes = self.total_bytes.saturating_sub(freed);
+            } else if self.entries.contains_key(&oldest) {
+                self.order.push_back(oldest);
+            }
+        }
+    }
+
     fn acquire(&mut self, key: String, intent_hash: String) -> IdempotencySlot {
         match self.entries.get(&key) {
             Some(IdempotencyEntry::Done {
                 intent_hash: existing,
                 value,
+                ..
             }) => {
                 if existing != &intent_hash {
                     return IdempotencySlot::Conflict;
@@ -101,16 +130,7 @@ impl IdempotencyCache {
                 IdempotencySlot::Wait(waiter.clone())
             }
             None => {
-                while self.order.len() >= IDEMPOTENCY_CACHE_CAP {
-                    if let Some(oldest) = self.order.pop_front() {
-                        if matches!(self.entries.get(&oldest), Some(IdempotencyEntry::Done { .. })) {
-                            self.entries.remove(&oldest);
-                        } else {
-                            self.order.push_back(oldest);
-                            break;
-                        }
-                    }
-                }
+                self.evict_done(0);
                 let waiter = InFlightWaiter {
                     intent_hash,
                     result: Arc::new((Mutex::new(None), Condvar::new())),
@@ -123,13 +143,25 @@ impl IdempotencyCache {
     }
 
     fn finish_ok(&mut self, key: &str, intent_hash: String, value: Value, waiter: &InFlightWaiter) {
-        self.entries.insert(
-            key.to_string(),
-            IdempotencyEntry::Done {
-                intent_hash,
-                value: value.clone(),
-            },
-        );
+        let approx_bytes = serde_json::to_vec(&value).map_or(usize::MAX, |b| b.len());
+        if approx_bytes <= IDEMPOTENCY_MAX_ENTRY_BYTES {
+            self.evict_done(approx_bytes);
+            if self.total_bytes.saturating_add(approx_bytes) <= IDEMPOTENCY_MAX_TOTAL_BYTES {
+                self.total_bytes = self.total_bytes.saturating_add(approx_bytes);
+                self.entries.insert(
+                    key.to_string(),
+                    IdempotencyEntry::Done {
+                        intent_hash,
+                        value: value.clone(),
+                        approx_bytes,
+                    },
+                );
+            } else {
+                self.entries.remove(key);
+            }
+        } else {
+            self.entries.remove(key);
+        }
         let (lock, cv) = &*waiter.result;
         *lock.lock().unwrap_or_else(|e| e.into_inner()) = Some(Ok(value));
         cv.notify_all();

@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 #[cfg(test)]
@@ -28,6 +28,128 @@ use std::sync::atomic::{AtomicBool, Ordering};
 const TOMBSTONE_PER_SESSION_CAP: usize = 1024;
 const TOMBSTONE_LOG_FILE: &str = "completed-turns.log";
 const MAX_PINNED_FDS: usize = 32;
+const MAX_FALLBACK_IDENTITIES: usize = 512;
+
+/// Compact per-turn deduplication tracker.
+///
+/// Numbered turn pieces (`pieceSeq >= 1`) are stored as sorted, merged inclusive
+/// ranges so a turn with tens of thousands of pieces takes bytes rather than
+/// megabytes of heap-allocated strings. Non-numbered envelope identities fall
+/// back to a bounded FIFO set.
+#[derive(Debug, Clone, Default)]
+struct SeenIdentities {
+    piece_ranges: Vec<(u64, u64)>,
+    fallback_order: VecDeque<String>,
+    fallback_set: HashSet<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum FrameIdentity {
+    PieceSeq(u64),
+    Fallback(String),
+}
+
+impl SeenIdentities {
+    fn contains(&self, id: &FrameIdentity) -> bool {
+        match id {
+            FrameIdentity::PieceSeq(seq) => self.contains_seq(*seq),
+            FrameIdentity::Fallback(key) => self.fallback_set.contains(key),
+        }
+    }
+
+    fn contains_seq(&self, seq: u64) -> bool {
+        let idx = self.piece_ranges.partition_point(|&(_, end)| end < seq);
+        self.piece_ranges
+            .get(idx)
+            .is_some_and(|&(start, end)| seq >= start && seq <= end)
+    }
+
+    fn insert(&mut self, id: FrameIdentity) {
+        match id {
+            FrameIdentity::PieceSeq(seq) => self.insert_seq(seq),
+            FrameIdentity::Fallback(key) => {
+                if self.fallback_set.contains(&key) {
+                    return;
+                }
+                while self.fallback_order.len() >= MAX_FALLBACK_IDENTITIES {
+                    if let Some(old) = self.fallback_order.pop_front() {
+                        self.fallback_set.remove(&old);
+                    }
+                }
+                self.fallback_set.insert(key.clone());
+                self.fallback_order.push_back(key);
+            }
+        }
+    }
+
+    fn insert_seq(&mut self, seq: u64) {
+        let idx = self.piece_ranges.partition_point(|&(_, end)| end.saturating_add(1) < seq);
+        if let Some(&(start, end)) = self.piece_ranges.get(idx) {
+            if seq >= start && seq <= end {
+                return;
+            }
+            if seq.saturating_add(1) < start {
+                self.piece_ranges.insert(idx, (seq, seq));
+                return;
+            }
+            let new_start = start.min(seq);
+            let mut new_end = end.max(seq);
+            let mut merge_to = idx + 1;
+            while let Some(&(nstart, nend)) = self.piece_ranges.get(merge_to) {
+                if nstart <= new_end.saturating_add(1) {
+                    new_end = new_end.max(nend);
+                    merge_to += 1;
+                } else {
+                    break;
+                }
+            }
+            self.piece_ranges[idx] = (new_start, new_end);
+            if merge_to > idx + 1 {
+                self.piece_ranges.drain((idx + 1)..merge_to);
+            }
+        } else {
+            self.piece_ranges.push((seq, seq));
+        }
+    }
+
+    fn extend_from(&mut self, other: &SeenIdentities) {
+        for &(start, end) in &other.piece_ranges {
+            if start == end {
+                self.insert_seq(start);
+            } else {
+                // Insert range boundaries via direct merge helper.
+                self.insert_range(start, end);
+            }
+        }
+        for key in &other.fallback_order {
+            self.insert(FrameIdentity::Fallback(key.clone()));
+        }
+    }
+
+    fn insert_range(&mut self, mut new_start: u64, mut new_end: u64) {
+        let idx = self
+            .piece_ranges
+            .partition_point(|&(_, end)| end.saturating_add(1) < new_start);
+        let mut merge_to = idx;
+        while let Some(&(start, end)) = self.piece_ranges.get(merge_to) {
+            if start <= new_end.saturating_add(1) {
+                new_start = new_start.min(start);
+                new_end = new_end.max(end);
+                merge_to += 1;
+            } else {
+                break;
+            }
+        }
+        if merge_to == idx {
+            self.piece_ranges.insert(idx, (new_start, new_end));
+        } else {
+            self.piece_ranges[idx] = (new_start, new_end);
+            if merge_to > idx + 1 {
+                self.piece_ranges.drain((idx + 1)..merge_to);
+            }
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WalDiagnostic {
@@ -114,7 +236,7 @@ struct WalSegmentMeta {
 struct WalEntry {
     meta: WalEntryMeta,
     segments: Vec<WalSegmentMeta>,
-    seen_identities: HashSet<String>,
+    seen_identities: SeenIdentities,
     /// Minimum client `fromOffset` safe to resume from; raised to `meta.byte_len` whenever an
     /// unreadable prefix segment recovers ahead of newer segments so stale pre-recovery offsets
     /// replay cleanly from byte `0`.
@@ -523,7 +645,7 @@ impl LiveWal {
                     continue;
                 }
             };
-            let read_res = match read_frames_from_file(&mut f, &rec.wal_key, 0, raw_len, 0) {
+            let read_res = match scan_metadata_from_file(&mut f, 0, raw_len) {
                 Ok(res) => res,
                 Err(err) => {
                     if let Some(slot) = st.pending_unreadable.get_mut(&rec.path) {
@@ -537,7 +659,7 @@ impl LiveWal {
             st.pending_unreadable.remove(&rec.path);
             st.preserved_unreadable_paths.remove(&rec.path);
 
-            let id = WalTurnIdentity::from_frames(&read_res.frames);
+            let id = read_res.identity;
             let recovered_sid = (!id.session_id.is_empty()).then(|| id.session_id.clone());
             if let Some(ref tid) = id.primary_turn_id
                 && !id.session_id.is_empty()
@@ -563,15 +685,11 @@ impl LiveWal {
                 });
             }
 
-            if read_res.next_offset == 0 || read_res.frames.is_empty() {
+            if read_res.next_offset == 0 || !read_res.saw_valid_frame {
                 continue;
             }
 
-            let recovered_identities: Vec<String> = read_res
-                .frames
-                .iter()
-                .filter_map(frame_identity)
-                .collect();
+            let recovered_identities = read_res.seen_identities;
 
             if let Some(entry) = st.by_key.get_mut(&rec.wal_key) {
                 let inserted_before_existing = entry
@@ -616,9 +734,7 @@ impl LiveWal {
                 if entry.meta.boot_id.is_none() {
                     entry.meta.boot_id = id.boot_id.clone();
                 }
-                for fid in recovered_identities {
-                    entry.seen_identities.insert(fid);
-                }
+                entry.seen_identities.extend_from(&recovered_identities);
                 let meta_tid = entry.meta.turn_id.clone();
                 let meta_sid = entry.meta.session_id.clone();
                 let meta_hid = entry.meta.helper_id.clone().unwrap_or_default();
@@ -659,7 +775,7 @@ impl LiveWal {
                             logical_start: 0,
                             byte_len: read_res.next_offset,
                         }],
-                        seen_identities: recovered_identities.into_iter().collect(),
+                        seen_identities: recovered_identities,
                         min_safe_resume_offset: 0,
                     },
                 );
@@ -736,12 +852,12 @@ impl LiveWal {
     }
 
     fn scan_existing_wals(dir: &Path, state: &mut WalState) {
-        Self::scan_existing_wals_with_reader(dir, state, read_frames_from_file);
+        Self::scan_existing_wals_with_reader(dir, state, scan_metadata_from_file);
     }
 
     fn scan_existing_wals_with_reader<F>(dir: &Path, state: &mut WalState, mut read_fn: F)
     where
-        F: FnMut(&mut File, &str, u64, u64, u64) -> std::io::Result<WalFileRead>,
+        F: FnMut(&mut File, u64, u64) -> std::io::Result<WalMetadataScan>,
     {
         let entries = match fs::read_dir(dir) {
             Ok(entries) => {
@@ -807,7 +923,9 @@ impl LiveWal {
             }
 
             let max_seg = seg_files.iter().map(|(seg, _)| *seg).max().unwrap_or(0);
-            let mut all_frames: Vec<Value> = Vec::new();
+            let mut saw_valid_frame = false;
+            let mut merged_identity = WalTurnIdentity::default();
+            let mut merged_seen = SeenIdentities::default();
             let mut segments: Vec<WalSegmentMeta> = Vec::new();
             let mut key_corrupted_errors: Vec<WalDiagnostic> = Vec::new();
             let mut logical_cursor: u64 = 0;
@@ -858,7 +976,7 @@ impl LiveWal {
                 };
 
                 // NEVER truncate or empty an existing WAL file on startup.
-                match read_fn(&mut f, &key, 0, raw_len, logical_cursor) {
+                match read_fn(&mut f, 0, raw_len) {
                     Ok(read_res) => {
                         if read_res.corrupted_lines > 0 {
                             eprintln!(
@@ -889,7 +1007,11 @@ impl LiveWal {
                                 byte_len: read_res.next_offset,
                             });
                             logical_cursor = logical_cursor.saturating_add(read_res.next_offset);
-                            all_frames.extend(read_res.frames);
+                            if read_res.saw_valid_frame {
+                                saw_valid_frame = true;
+                            }
+                            merge_turn_identity(&mut merged_identity, &read_res.identity);
+                            merged_seen.extend_from(&read_res.seen_identities);
                         }
                     }
                     Err(err) => {
@@ -918,11 +1040,11 @@ impl LiveWal {
                     .insert(key.clone(), max_seg.saturating_add(1));
             }
 
-            if all_frames.is_empty() {
+            if !saw_valid_frame {
                 state.startup_errors.extend(key_corrupted_errors);
                 continue;
             }
-            let id = WalTurnIdentity::from_frames(&all_frames);
+            let id = merged_identity;
             let parsed_sid = (!id.session_id.is_empty()).then(|| id.session_id.clone());
             for diag in &mut key_corrupted_errors {
                 diag.session_id = parsed_sid.clone();
@@ -942,8 +1064,6 @@ impl LiveWal {
                     continue;
                 }
             }
-            let seen_identities: HashSet<String> =
-                all_frames.iter().filter_map(frame_identity).collect();
             let meta = WalEntryMeta {
                 wal_key: key.clone(),
                 session_id: id.session_id.clone(),
@@ -970,7 +1090,7 @@ impl LiveWal {
                 WalEntry {
                     meta,
                     segments,
-                    seen_identities,
+                    seen_identities: merged_seen,
                     min_safe_resume_offset: 0,
                 },
             );
@@ -1018,6 +1138,79 @@ impl LiveWal {
         st.by_key
             .values()
             .any(|e| e.meta.session_id == session_id && e.meta.helper_id.is_none())
+    }
+
+    pub fn open_foreground_sessions(&self) -> HashSet<String> {
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.by_key
+            .values()
+            .filter(|e| e.meta.helper_id.is_none() && !e.meta.session_id.is_empty())
+            .map(|e| e.meta.session_id.clone())
+            .collect()
+    }
+
+    /// Remove every open WAL entry and on-disk `.wal` / `.seg-*.wal` file whose
+    /// `wal_key` is not in `keep_keys`.
+    ///
+    /// Because `live-wal` is only a transport log for currently open turns (never
+    /// an archive), turns absent from Nexus's authoritative `openTurns` snapshot
+    /// (finished without receipt, broken off, stopped agent, or previous boot)
+    /// are deleted immediately without querying or rescuing.
+    pub fn prune_except(&self, keep_keys: &HashSet<String>) -> usize {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let stale_keys: Vec<String> = st
+            .by_key
+            .keys()
+            .filter(|k| !keep_keys.contains(*k))
+            .cloned()
+            .collect();
+
+        let mut paths_to_remove: HashSet<PathBuf> = HashSet::new();
+        for key in &stale_keys {
+            if let Some(entry) = st.by_key.remove(key) {
+                if let Some(ref tid) = entry.meta.turn_id {
+                    st.by_turn.remove(&(
+                        entry.meta.session_id.clone(),
+                        entry.meta.helper_id.clone().unwrap_or_default(),
+                        tid.clone(),
+                    ));
+                }
+                for seg in &entry.segments {
+                    paths_to_remove.insert(self.path_for_segment(key, seg.segment));
+                }
+            }
+            st.next_write_segment.remove(key);
+            paths_to_remove.insert(self.path_for_key(key));
+        }
+
+        // Also sweep any orphaned `.wal` / `.seg-*.wal` files on disk not indexed
+        // (e.g. empty/corrupt/old-boot files skipped at startup).
+        if let Ok(entries) = fs::read_dir(&self.dir) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if let Some((key, _)) = parse_wal_filename(&name)
+                    && !keep_keys.contains(&key)
+                {
+                    paths_to_remove.insert(entry.path());
+                }
+            }
+        }
+
+        st.startup_errors.retain(|d| keep_keys.contains(&d.wal_key) || d.wal_key == "_dir");
+        st.next_write_segment.retain(|k, _| keep_keys.contains(k));
+
+        let mut removed = stale_keys.len();
+        for path in paths_to_remove {
+            if st.preserved_unreadable_paths.contains(&path) {
+                continue;
+            }
+            if st.active_deferred_replays > 0 {
+                st.deferred_unlinks.push(path);
+            } else if fs::remove_file(&path).is_ok() && stale_keys.is_empty() {
+                removed += 1;
+            }
+        }
+        removed
     }
 
     #[cfg(test)]
@@ -1160,7 +1353,7 @@ impl LiveWal {
                 byte_len: 0,
             },
             segments: Vec::new(),
-            seen_identities: HashSet::new(),
+            seen_identities: SeenIdentities::default(),
             min_safe_resume_offset: 0,
         });
         if let Some(last) = entry
@@ -1783,6 +1976,150 @@ struct WalFileRead {
     trailing_incomplete: bool,
 }
 
+struct WalMetadataScan {
+    identity: WalTurnIdentity,
+    seen_identities: SeenIdentities,
+    saw_valid_frame: bool,
+    next_offset: u64,
+    corrupted_lines: usize,
+    trailing_incomplete: bool,
+}
+
+fn merge_turn_identity(dst: &mut WalTurnIdentity, src: &WalTurnIdentity) {
+    if src.boot_id.is_some() {
+        dst.boot_id = src.boot_id.clone();
+    }
+    if !src.session_id.is_empty() {
+        dst.session_id = src.session_id.clone();
+    }
+    if src.helper_id.is_some() {
+        dst.helper_id = src.helper_id.clone();
+    }
+    if src.agent_id.is_some() {
+        dst.agent_id = src.agent_id.clone();
+    }
+    if src.primary_turn_id.is_some() {
+        dst.primary_turn_id = src.primary_turn_id.clone();
+    }
+    if src.primary_step_id.is_some() {
+        dst.primary_step_id = src.primary_step_id.clone();
+    }
+    if src.primary_client_message_id.is_some() {
+        dst.primary_client_message_id = src.primary_client_message_id.clone();
+    }
+    if let Some(ms) = src.max_step {
+        dst.max_step = Some(dst.max_step.map_or(ms, |cur| cur.max(ms)));
+    }
+}
+
+fn update_identity_from_frame(id: &mut WalTurnIdentity, f: &Value) {
+    if let Some(b) = f["bootId"].as_str().filter(|s| !s.is_empty()) {
+        id.boot_id = Some(b.to_string());
+    }
+    if let Some(s) = f["sessionId"].as_str().filter(|s| !s.is_empty()) {
+        id.session_id = s.to_string();
+    }
+    if let Some(h) = f["helperId"].as_str().filter(|s| !s.trim().is_empty()) {
+        id.helper_id = Some(h.to_string());
+    }
+    if let Some(a) = f["agentId"].as_str().filter(|s| !s.is_empty()) {
+        id.agent_id = Some(a.to_string());
+    }
+    if let Some(t) = f["data"]["turnId"]
+        .as_str()
+        .or_else(|| f["turnId"].as_str())
+        .filter(|s| !s.trim().is_empty())
+    {
+        id.primary_turn_id = Some(t.to_string());
+    }
+    if let Some(si) = f["data"]["stepId"]
+        .as_str()
+        .or_else(|| f["stepId"].as_str())
+        .filter(|s| !s.trim().is_empty())
+    {
+        id.primary_step_id = Some(si.to_string());
+    }
+    if let Some(cm) = f["clientMessageId"]
+        .as_str()
+        .or_else(|| f["data"]["clientMessageId"].as_str())
+        .or_else(|| f["data"]["payload"]["clientMessageId"].as_str())
+        .or_else(|| f["data"]["payload"]["client_message_id"].as_str())
+        .filter(|s| !s.trim().is_empty())
+    {
+        id.primary_client_message_id = Some(cm.to_string());
+    }
+    if let Some(st) = f["step"].as_u64() {
+        id.max_step = Some(id.max_step.map_or(st, |cur| cur.max(st)));
+    }
+}
+
+/// Stream a WAL segment line-by-line to index metadata and compact dedup ranges
+/// without ever buffering the whole file or keeping parsed JSON values in RAM.
+fn scan_metadata_from_file(
+    f: &mut File,
+    start: u64,
+    end: u64,
+) -> std::io::Result<WalMetadataScan> {
+    if start >= end {
+        return Ok(WalMetadataScan {
+            identity: WalTurnIdentity::default(),
+            seen_identities: SeenIdentities::default(),
+            saw_valid_frame: false,
+            next_offset: start,
+            corrupted_lines: 0,
+            trailing_incomplete: false,
+        });
+    }
+    f.seek(SeekFrom::Start(start))?;
+    let mut reader = BufReader::with_capacity(64 * 1024, f.take(end - start));
+    let mut line_buf: Vec<u8> = Vec::with_capacity(4096);
+    let mut identity = WalTurnIdentity::default();
+    let mut seen_identities = SeenIdentities::default();
+    let mut saw_valid_frame = false;
+    let mut pos = start;
+    let mut corrupted_lines: usize = 0;
+    let mut trailing_incomplete = false;
+
+    loop {
+        line_buf.clear();
+        let n = reader.read_until(b'\n', &mut line_buf)?;
+        if n == 0 {
+            break;
+        }
+        if !line_buf.ends_with(b"\n") {
+            trailing_incomplete = true;
+            break;
+        }
+        let trimmed = &line_buf[..line_buf.len() - 1];
+        if trimmed.is_empty() {
+            pos += n as u64;
+            continue;
+        }
+        match serde_json::from_slice::<Value>(trimmed) {
+            Ok(val) => {
+                pos += n as u64;
+                saw_valid_frame = true;
+                update_identity_from_frame(&mut identity, &val);
+                if let Some(fid) = frame_identity(&val) {
+                    seen_identities.insert(fid);
+                }
+            }
+            Err(_) => {
+                pos += n as u64;
+                corrupted_lines = corrupted_lines.saturating_add(1);
+            }
+        }
+    }
+    Ok(WalMetadataScan {
+        identity,
+        seen_identities,
+        saw_valid_frame,
+        next_offset: pos,
+        corrupted_lines,
+        trailing_incomplete,
+    })
+}
+
 fn read_frames_from_file(
     f: &mut File,
     wal_key: &str,
@@ -1799,28 +2136,32 @@ fn read_frames_from_file(
         });
     }
     f.seek(SeekFrom::Start(start))?;
-    let to_read = end - start;
-    let mut raw = Vec::with_capacity(usize::try_from(to_read).unwrap_or(0).min(1024 * 1024));
-    f.take(to_read).read_to_end(&mut raw)?;
+    let mut reader = BufReader::with_capacity(64 * 1024, f.take(end - start));
+    let mut line_buf: Vec<u8> = Vec::with_capacity(4096);
 
     let mut frames = Vec::new();
     let mut pos = start;
     let mut corrupted_lines: usize = 0;
     let mut trailing_incomplete = false;
-    for chunk in raw.split_inclusive(|&b| b == b'\n') {
-        if !chunk.ends_with(b"\n") {
+    loop {
+        line_buf.clear();
+        let n = reader.read_until(b'\n', &mut line_buf)?;
+        if n == 0 {
+            break;
+        }
+        if !line_buf.ends_with(b"\n") {
             // Torn last line after a crash: stop at last newline without truncating the file.
             trailing_incomplete = true;
             break;
         }
-        let trimmed = &chunk[..chunk.len() - 1];
+        let trimmed = &line_buf[..line_buf.len() - 1];
         if trimmed.is_empty() {
-            pos += chunk.len() as u64;
+            pos += n as u64;
             continue;
         }
         match serde_json::from_slice::<Value>(trimmed) {
             Ok(mut val) => {
-                pos += chunk.len() as u64;
+                pos += n as u64;
                 if let Some(obj) = val.as_object_mut() {
                     obj.insert("walKey".into(), json!(wal_key));
                     obj.insert("walOffset".into(), json!(logical_base.saturating_add(pos)));
@@ -1829,7 +2170,7 @@ fn read_frames_from_file(
             }
             Err(_) => {
                 // Malformed complete line: lose ONLY this line and keep recovering later lines.
-                pos += chunk.len() as u64;
+                pos += n as u64;
                 corrupted_lines = corrupted_lines.saturating_add(1);
             }
         }
@@ -1846,9 +2187,9 @@ fn read_frames_from_file(
 /// receiving redelivered pieces across envelopes/boots.
 ///
 /// For numbered turn pieces carrying `(turnId, pieceSeq)`, deduplicates strictly by
-/// `(turnId, pieceSeq)` regardless of envelope `bootId` / `liveSeq`. Falls back to per-boot
-/// envelope identity only for legacy or non-numbered frames.
-pub(crate) fn frame_identity(frame: &Value) -> Option<String> {
+/// `pieceSeq` within the turn's WAL regardless of envelope `bootId` / `liveSeq`.
+/// Falls back to a bounded per-boot envelope identity only for legacy or non-numbered frames.
+fn frame_identity(frame: &Value) -> Option<FrameIdentity> {
     let turn_id = frame["data"]["turnId"]
         .as_str()
         .or_else(|| frame["turnId"].as_str())
@@ -1858,15 +2199,19 @@ pub(crate) fn frame_identity(frame: &Value) -> Option<String> {
         .as_u64()
         .or_else(|| frame["pieceSeq"].as_u64())
         .filter(|&seq| seq >= 1);
-    if let (Some(tid), Some(seq)) = (turn_id, piece_seq) {
-        return Some(format!("piece:{tid}:{seq}"));
+    if turn_id.is_some()
+        && let Some(seq) = piece_seq
+    {
+        return Some(FrameIdentity::PieceSeq(seq));
     }
     let boot_id = frame["bootId"].as_str().filter(|s| !s.is_empty())?;
     if let Some(live_seq) = frame["liveSeq"].as_u64() {
-        return Some(format!("seq:{boot_id}:{live_seq}"));
+        return Some(FrameIdentity::Fallback(format!("seq:{boot_id}:{live_seq}")));
     }
     if let Some(stream_event_id) = frame["streamEventId"].as_i64() {
-        return Some(format!("se:{boot_id}:{stream_event_id}"));
+        return Some(FrameIdentity::Fallback(format!(
+            "se:{boot_id}:{stream_event_id}"
+        )));
     }
     None
 }
@@ -2080,7 +2425,7 @@ mod tests {
 
         // Simulate a mid-read I/O error on a writable 0o600 WAL during startup scan.
         let mut state = WalState::default();
-        LiveWal::scan_existing_wals_with_reader(&dir, &mut state, |_, _, _, _, _| {
+        LiveWal::scan_existing_wals_with_reader(&dir, &mut state, |_, _, _| {
             Err(std::io::Error::other("simulated disk read error"))
         });
 
@@ -2163,5 +2508,71 @@ mod tests {
         assert_eq!(replayed.len(), 2);
         assert_eq!(replayed[0]["data"]["payload"]["text"], "piece-1");
         assert_eq!(replayed[1]["data"]["payload"]["text"], "piece-3-ok");
+    }
+
+    #[test]
+    fn seen_identities_merges_piece_ranges_and_bounds_fallback_keys() {
+        let mut seen = SeenIdentities::default();
+        for seq in (1..=1000u64).rev() {
+            seen.insert(FrameIdentity::PieceSeq(seq));
+        }
+        assert_eq!(
+            seen.piece_ranges,
+            vec![(1, 1000)],
+            "contiguous pieces inserted out of order must collapse to one range"
+        );
+        assert!(seen.contains(&FrameIdentity::PieceSeq(1)));
+        assert!(seen.contains(&FrameIdentity::PieceSeq(500)));
+        assert!(seen.contains(&FrameIdentity::PieceSeq(1000)));
+        assert!(!seen.contains(&FrameIdentity::PieceSeq(1001)));
+
+        for i in 0..(MAX_FALLBACK_IDENTITIES + 200) {
+            seen.insert(FrameIdentity::Fallback(format!("seq:b1:{i}")));
+        }
+        assert_eq!(seen.fallback_set.len(), MAX_FALLBACK_IDENTITIES);
+        assert!(!seen.contains(&FrameIdentity::Fallback("seq:b1:0".into())));
+        assert!(seen.contains(&FrameIdentity::Fallback(format!(
+            "seq:b1:{}",
+            MAX_FALLBACK_IDENTITIES + 199
+        ))));
+    }
+
+    #[test]
+    fn prune_except_removes_stale_previous_boot_and_orphan_files() {
+        let home = tempdir().unwrap();
+        let wal = LiveWal::open(home.path());
+
+        let (k_open, _) = wal
+            .append(
+                "s_open",
+                None,
+                "t_open",
+                &json!({"sessionId": "s_open", "bootId": "boot_2", "data": {"turnId": "t_open", "pieceSeq": 1, "payload": {"text": "live"}}}),
+            )
+            .unwrap();
+        let (k_stale, _) = wal
+            .append(
+                "s_stale",
+                None,
+                "t_stale",
+                &json!({"sessionId": "s_stale", "bootId": "boot_1", "data": {"turnId": "t_stale", "pieceSeq": 1, "payload": {"text": "old boot"}}}),
+            )
+            .unwrap();
+        let orphan_seg = wal.dir().join(format!("{k_stale}.seg-1.wal"));
+        fs::write(&orphan_seg, b"{\"orphan\":true}\n").unwrap();
+        let orphan_legacy = wal.dir().join("legacyorphan000000000001.wal");
+        fs::write(&orphan_legacy, b"{\"legacy\":true}\n").unwrap();
+
+        let mut keep = HashSet::new();
+        keep.insert(k_open.clone());
+        let removed = wal.prune_except(&keep);
+        assert!(removed >= 1);
+
+        assert!(wal.dir().join(format!("{k_open}.wal")).exists());
+        assert!(!wal.dir().join(format!("{k_stale}.wal")).exists());
+        assert!(!orphan_seg.exists());
+        assert!(!orphan_legacy.exists());
+        assert_eq!(wal.open_entries_snapshot().len(), 1);
+        assert_eq!(wal.open_entries_snapshot()[0].wal_key, k_open);
     }
 }

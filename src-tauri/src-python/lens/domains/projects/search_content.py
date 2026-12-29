@@ -21,6 +21,7 @@ from . import docs
 from ._helpers import _project_internal_workspace_dir, _project_mockups_dir, _validate_project_id
 from .action_decisions import action_decisions_list_impl
 from .action_items import _snapshot
+from .search_files import search_files
 
 
 def _hit(kind: str, title: str, snippet: str, link: str) -> dict:
@@ -163,8 +164,13 @@ def _pages(project_id: str, query: str, limit: int) -> list[dict]:
         title = docs._project_doc_title(body, path.stem, docs._document_header(text))
         snippet = _match(query, body, title)
         if snippet:
-            hits.append(_hit("page", title, snippet,
-                             f"lens://project/{project_id}/{path.parent.name}/{path.stem}"))
+            hit = _hit("page", title, snippet,
+                       f"lens://project/{project_id}/{path.parent.name}/{path.stem}")
+            found = docs._search_body(body, query)
+            if found:
+                header = text[:len(text) - len(body)]
+                hit.update(file=str(path), line=len(header.splitlines()) + found[0])
+            hits.append(hit)
             if len(hits) == limit:
                 break
     return hits
@@ -200,6 +206,7 @@ async def search_content(project_id: str, query: str, limit: int, app_handle) ->
     groups = []
     if enabled("lens.project"):
         groups.append(await run_blocking(_pages, project_id, query, limit))
+        groups.append(await run_blocking(search_files, project_id, query, limit))
     if enabled("lens.action-board"):
         groups.append(await _decisions(project_id, query, limit, app_handle))
     if enabled("lens.project") and enabled("lens.mockups"):

@@ -6,6 +6,8 @@ import logging
 import os
 import re
 import sys
+import threading
+import time
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
@@ -844,6 +846,18 @@ def _manual_merged_wire(
     )
 
 
+MERGED_CHECK_WINDOW_MS = 14 * 24 * 60 * 60 * 1000
+
+
+def _line_former_refs(line_cfg: Any) -> tuple[str, ...]:
+    if not isinstance(line_cfg, dict):
+        return ()
+    raw = line_cfg.get("formerRefs")
+    if not isinstance(raw, (list, tuple)):
+        return ()
+    return tuple(str(item).strip() for item in raw if isinstance(item, str) and str(item).strip())
+
+
 class ChangesService:
     """Combines read-only git data, known attribution, builds, and stored annotations."""
 
@@ -854,6 +868,12 @@ class ChangesService:
         self.watcher = GitRefWatcher(self._on_repo_refs_changed)
         self._last_needs_you: dict[str, dict[str, list[dict[str, Any]]]] = {}
         self._on_refs_callbacks: list[Any] = []
+        self._bg_lock = threading.Lock()
+        self._bg_cond = threading.Condition(self._bg_lock)
+        self._bg_stop = False
+        self._bg_queue: dict[tuple[str, str, str, str, str], tuple[int, dict[str, Any]]] = {}
+        self._bg_inflight: set[tuple[str, str, str, str, str]] = set()
+        self._bg_thread: threading.Thread | None = None
 
     def register_refs_callback(self, callback: Any) -> None:
         if callback not in self._on_refs_callbacks:
@@ -894,6 +914,137 @@ class ChangesService:
             repo_stamp_sig=self._repo_stamp_sig(repos),
         )
 
+    def lookup_cached_branch_merged_another_way(
+        self,
+        repo_id: str,
+        *,
+        branch: str,
+        tip_oid: str,
+        line_oid: str,
+        stored_checks: Mapping[tuple[str, str], Any] | None = None,
+        project_id: str = "",
+    ) -> tuple[dict[str, Any] | None, str]:
+        """Pure stored-cache lookup (zero git calls). Returns ``(merged_wire_or_None, state)``.
+
+        ``state`` is ``"merged"``, ``"open"``, or ``"pending"``.
+        """
+        if not branch or not tip_oid or not line_oid:
+            return None, "open"
+        cached = (
+            stored_checks.get((repo_id, branch))
+            if stored_checks is not None
+            else (self.store.get_branch_merge_check(project_id, repo_id, branch) if project_id else None)
+        )
+        if cached is not None and cached.tip_oid == tip_oid:
+            if cached.line_oid == line_oid:
+                if cached.status in ("cherry", "noop_merge"):
+                    return (
+                        _merged_another_way_wire(
+                            method=cached.status,
+                            via_oid=cached.via_oid,
+                            via_title=clean_subject_title(cached.via_subject) if cached.via_subject else None,
+                        ),
+                        "merged",
+                    )
+                return None, "open"
+            if cached.status in ("cherry", "noop_merge"):
+                return None, "carry_forward"
+        return None, "pending"
+
+    def _enqueue_branch_merge_checks(self, tasks: Iterable[dict[str, Any]]) -> None:
+        """Schedule read-only merged-another-way checks off the request path, newest branch first."""
+        to_add = list(tasks)
+        if not to_add:
+            return
+        with self._bg_cond:
+            if self._bg_stop:
+                return
+            added = False
+            for task in to_add:
+                key = (
+                    str(task["projectId"]),
+                    str(task["repoId"]),
+                    str(task["branch"]),
+                    str(task["tipOid"]),
+                    str(task["lineOid"]),
+                )
+                # Drop any stale queued entries for the same branch before enqueuing the current tip/line.
+                stale_keys = [
+                    existing
+                    for existing in self._bg_queue
+                    if existing[:3] == key[:3] and existing != key
+                ]
+                for stale_key in stale_keys:
+                    self._bg_queue.pop(stale_key, None)
+                if key in self._bg_inflight:
+                    continue
+                started = int(task.get("startedAt") or 0)
+                prev = self._bg_queue.get(key)
+                if prev is None or started > prev[0]:
+                    self._bg_queue[key] = (started, task)
+                    added = True
+            if added:
+                if self._bg_thread is None or not self._bg_thread.is_alive():
+                    self._bg_thread = threading.Thread(
+                        target=self._bg_merge_check_worker,
+                        name="lens-activity-merge-check",
+                        daemon=True,
+                    )
+                    self._bg_thread.start()
+                self._bg_cond.notify_all()
+
+    def _bg_merge_check_worker(self) -> None:
+        while True:
+            with self._bg_cond:
+                while not self._bg_stop and not self._bg_queue:
+                    self._bg_cond.wait(timeout=1.0)
+                if self._bg_stop:
+                    return
+                # Always pick the newest branch first.
+                best_key = max(self._bg_queue.keys(), key=lambda k: self._bg_queue[k][0])
+                _, task = self._bg_queue.pop(best_key)
+                self._bg_inflight.add(best_key)
+            try:
+                project_id = str(task["projectId"])
+                repo_id = str(task["repoId"])
+                branch = str(task["branch"])
+                tip_oid = str(task["tipOid"])
+                line_oid = str(task["lineOid"])
+                self.resolve_branch_merged_another_way(
+                    project_id,
+                    repo_id,
+                    str(task["label"]),
+                    str(task["real"]),
+                    branch=branch,
+                    tip_oid=tip_oid,
+                    line_oid=line_oid,
+                    former_line_oids=task.get("formerLineOids") or (),
+                )
+                saved = self.store.get_branch_merge_check(project_id, repo_id, branch)
+                if saved is not None and saved.tip_oid == tip_oid and saved.line_oid == line_oid:
+                    self.store.publish_repo_refresh(project_id, str(task["real"]))
+            except Exception as exc:
+                logger.warning(
+                    "Background merged-another-way check failed for %s: %s",
+                    task.get("branch"),
+                    exc,
+                )
+            finally:
+                with self._bg_cond:
+                    self._bg_inflight.discard(best_key)
+                    self._bg_cond.notify_all()
+
+    def wait_for_background_checks(self, timeout: float = 5.0) -> bool:
+        """Wait until all queued and in-flight background merged-another-way checks finish."""
+        deadline = time.monotonic() + max(0.0, timeout)
+        with self._bg_cond:
+            while not self._bg_stop and (self._bg_queue or self._bg_inflight):
+                rem = deadline - time.monotonic()
+                if rem <= 0:
+                    return False
+                self._bg_cond.wait(timeout=rem)
+            return True
+
     def resolve_branch_merged_another_way(
         self,
         project_id: str,
@@ -904,6 +1055,7 @@ class ChangesService:
         branch: str,
         tip_oid: str,
         line_oid: str,
+        former_line_oids: Iterable[str] = (),
         stored_checks: Mapping[tuple[str, str], Any] | None = None,
     ) -> dict[str, Any] | None:
         """Return wire ``mergedAnotherWay`` dict if ``branch``'s work came into ``line_oid`` another way, else None.
@@ -926,10 +1078,11 @@ class ChangesService:
                         via_title=clean_subject_title(cached.via_subject) if cached.via_subject else None,
                     )
                 return None
-            # Already confirmed merged another way onto an ancestor of the new line: carry forward cheaply.
+            # Already confirmed merged another way onto an ancestor of the new or former line: carry forward cheaply.
             if cached.status in ("cherry", "noop_merge") and cached.line_oid:
                 try:
-                    if self.reader.is_commit_ancestor(real, cached.line_oid, line_oid):
+                    targets = (line_oid, *(str(o) for o in former_line_oids if o))
+                    if any(self.reader.is_commit_ancestor(real, cached.line_oid, t) for t in targets):
                         self.store.save_branch_merge_check(
                             project_id,
                             repo_id,
@@ -994,6 +1147,14 @@ class ChangesService:
         self.watcher.unwatch_project(project_id)
 
     def close(self) -> None:
+        thread: threading.Thread | None = None
+        with self._bg_cond:
+            self._bg_stop = True
+            self._bg_queue.clear()
+            self._bg_cond.notify_all()
+            thread = self._bg_thread
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=2.0)
         self.watcher.close()
         self.reader.clear()
         self._last_needs_you.clear()
@@ -1646,6 +1807,7 @@ class ChangesService:
             line_cfg = config.lines.get(repo.id, {}) if isinstance(config.lines, dict) else {}
             line_ref = line_cfg.get("ref") if isinstance(line_cfg, dict) else None
             line_oid = line_cfg.get("oid") if isinstance(line_cfg, dict) else None
+            former_refs = _line_former_refs(line_cfg)
             data = self.reader.list_repo_changes(
                 repo.id,
                 label,
@@ -1655,6 +1817,7 @@ class ChangesService:
                 include_unmerged=include_unmerged or effective_include_older,
                 line_ref=line_ref,
                 line_oid=line_oid,
+                former_refs=former_refs,
             )
             repo_meta = data["repo"]
             repo_meta_by_id[repo_meta["id"]] = repo_meta
@@ -1668,6 +1831,7 @@ class ChangesService:
                 "defaultBranch": repo_meta["defaultBranch"],
                 "lineRef": repo_meta["lineRef"],
                 "lineOid": repo_meta["lineOid"],
+                "formerLineRefs": list(former_refs),
                 "lineConfigured": bool(line_ref or line_oid),
             })
             any_more_merges = any_more_merges or bool(data["hasMoreMerges"])
@@ -1684,6 +1848,8 @@ class ChangesService:
         needs_you_by_change = self._open_needs_you_by_change(project_id, live_agents=live_agents)
         stored_checks = self.store.list_branch_merge_checks(project_id) if raw_branches else {}
 
+        now_ms = self.store.now_ms()
+        pending_bg_checks: list[dict[str, Any]] = []
         active_branches: list[dict[str, Any]] = []
         older_branches: list[dict[str, Any]] = []
         total_in_progress = 0
@@ -1720,20 +1886,16 @@ class ChangesService:
 
             rmeta = repo_meta_by_id.get(item["repoId"])
             line_oid_val = rmeta.get("lineOid") if rmeta else None
-            auto_merged = (
-                self.resolve_branch_merged_another_way(
-                    project_id,
+            auto_merged: dict[str, Any] | None = None
+            check_state = "open"
+            if rmeta and line_oid_val and item.get("branch") and item.get("oid"):
+                auto_merged, check_state = self.lookup_cached_branch_merged_another_way(
                     item["repoId"],
-                    rmeta["label"],
-                    rmeta["real"],
-                    branch=str(item.get("branch") or ""),
-                    tip_oid=str(item.get("oid") or ""),
+                    branch=str(item["branch"]),
+                    tip_oid=str(item["oid"]),
                     line_oid=str(line_oid_val),
                     stored_checks=stored_checks,
                 )
-                if rmeta and line_oid_val and item.get("branch") and item.get("oid")
-                else None
-            )
             if auto_merged is not None:
                 merged_branch = {
                     **item,
@@ -1745,9 +1907,31 @@ class ChangesService:
                 extra_merged_count += 1
                 continue
 
+            started_at = int(item.get("startedAt") or 0)
+            within_window = started_at > 0 and (now_ms - started_at) <= MERGED_CHECK_WINDOW_MS
+            should_enqueue = (
+                check_state == "carry_forward" or (check_state == "pending" and within_window)
+            )
+            if should_enqueue and rmeta and line_oid_val:
+                item = {**item, "mergeCheckStatus": "pending"}
+                pending_bg_checks.append({
+                    "projectId": project_id,
+                    "repoId": item["repoId"],
+                    "label": rmeta["label"],
+                    "real": rmeta["real"],
+                    "branch": str(item["branch"]),
+                    "tipOid": str(item["oid"]),
+                    "lineOid": str(line_oid_val),
+                    "formerLineOids": list(rmeta.get("formerLineOids") or ()),
+                    "startedAt": started_at,
+                })
+
             active_branches.append(item)
             if stage == "in_progress":
                 total_in_progress += 1
+
+        if pending_bg_checks:
+            self._enqueue_branch_merge_checks(pending_bg_checks)
 
         if total_merges is not None:
             total_merges += extra_merged_count
@@ -1902,6 +2086,7 @@ class ChangesService:
             branch=branch,
             line_ref=line_cfg.get("ref") if isinstance(line_cfg, dict) else None,
             line_oid=line_cfg.get("oid") if isinstance(line_cfg, dict) else None,
+            former_refs=_line_former_refs(line_cfg),
             include_files=include_files,
         )
         gates = self.store.get_gates(project_id)
@@ -2182,6 +2367,7 @@ class ChangesService:
                 linked_branches=linked_branches,
                 line_ref=line_cfg.get("ref") if isinstance(line_cfg, dict) else None,
                 line_oid=line_cfg.get("oid") if isinstance(line_cfg, dict) else None,
+                former_refs=_line_former_refs(line_cfg),
             )
             raw_merges.extend(found["merges"])
             raw_branches.extend(found["branches"])

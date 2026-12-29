@@ -257,6 +257,49 @@ def resolve_line_target(
     return default_rev, (info.default_branch if info.default_branch != "HEAD" else None), resolved
 
 
+def resolve_former_lines(
+    git: _Git,
+    info: RepoInfo,
+    former_refs: Iterable[str] = (),
+) -> tuple[str, ...]:
+    """Resolve optional per-repo former main line refs/tags/commits to unique 40-char commit OIDs.
+
+    Missing or unresolvable refs are ignored so configuring a tag on one machine never breaks another.
+    """
+    resolved: list[str] = []
+    seen: set[str] = set()
+    for raw in former_refs:
+        cand = str(raw or "").strip()
+        if not cand or cand.startswith("-") or any(ch.isspace() for ch in cand):
+            continue
+        oid = ""
+        if _OID_RE.fullmatch(cand):
+            code, out = git.run(info.real, "rev-parse", "--verify", "--quiet", f"{cand}^{{commit}}", ok=(0, 1, 128))
+            if code == 0 and out.strip():
+                oid = out.decode("ascii", "replace").strip()
+        else:
+            try:
+                clean_ref = validate_branch(cand)
+            except ValueError:
+                continue
+            candidates = (
+                (clean_ref,)
+                if clean_ref.startswith("refs/")
+                else (f"refs/tags/{clean_ref}", f"refs/heads/{clean_ref}", f"refs/remotes/{clean_ref}", clean_ref)
+            )
+            for ref_expr in candidates:
+                code, out = git.run(
+                    info.real, "rev-parse", "--verify", "--quiet", f"{ref_expr}^{{commit}}", ok=(0, 1, 128)
+                )
+                if code == 0 and out.strip():
+                    oid = out.decode("ascii", "replace").strip()
+                    break
+        if _OID_RE.fullmatch(oid) and oid not in seen:
+            seen.add(oid)
+            resolved.append(oid)
+    return tuple(resolved)
+
+
 def _count_merges(git: _Git, info: RepoInfo, *, line_rev: str) -> int:
     """Count total first-parent merges on ``line_rev`` in one fast git call."""
     code, raw = git.run(
@@ -622,8 +665,9 @@ def _read_unmerged_branches(
     *,
     line_rev: str | None,
     line_branch: str | None,
+    former_line_oids: Iterable[str] = (),
 ) -> list[dict[str, Any]]:
-    """Read all local branches not contained in ``line_rev`` in one fast for-each-ref call."""
+    """Read all local branches not contained in ``line_rev`` (or any configured former main line)."""
     args: list[str] = ["--no-replace-objects", "for-each-ref"]
     if line_rev:
         args.append(f"--no-merged={line_rev}")
@@ -638,6 +682,26 @@ def _read_unmerged_branches(
         if head_code != 0:
             return []
         raise RuntimeError(f"git for-each-ref failed while reading unmerged branches in {info.label}")
+
+    merged_in_former: set[str] = set()
+    for f_oid in former_line_oids:
+        if not _OID_RE.fullmatch(f_oid):
+            continue
+        f_code, f_raw = git.run(
+            info.real,
+            "--no-replace-objects",
+            "for-each-ref",
+            f"--merged={f_oid}",
+            "--format=%(refname:lstrip=2)",
+            "refs/heads",
+            ok=(0, 128),
+        )
+        if f_code == 0 and f_raw:
+            for line in f_raw.decode("utf-8", "replace").splitlines():
+                name_f = line.strip()
+                if name_f:
+                    merged_in_former.add(name_f)
+
     branches: list[dict[str, Any]] = []
     for line in raw.decode("utf-8", "replace").split("\n"):
         if not line:
@@ -647,6 +711,8 @@ def _read_unmerged_branches(
             continue
         name, oid, when_s, subject, head_flag = parts
         if not name or (line_branch and name == line_branch) or not _OID_RE.fullmatch(oid):
+            continue
+        if name in merged_in_former:
             continue
         when_ms = int(when_s) * 1000 if when_s.isdigit() else 0
         branches.append({
@@ -1793,12 +1859,23 @@ class GitChangesReader:
         include_unmerged: bool = True,
         line_ref: str | None = None,
         line_oid: str | None = None,
+        former_refs: Iterable[str] = (),
     ) -> dict[str, Any]:
         bounded_limit = max(1, min(MAX_PAGE_LIMIT, int(limit)))
+        clean_former_refs = tuple(str(r).strip() for r in former_refs if str(r).strip())
         git = _Git()
         info = self.repo_info(repo_id, label, real, git=git)
         stamp = repo_stamp(info.git_dir, info.common_dir)
-        cache_key = (info.real, stamp, bounded_limit, before_ts, include_unmerged, line_ref or "", line_oid or "")
+        cache_key = (
+            info.real,
+            stamp,
+            bounded_limit,
+            before_ts,
+            include_unmerged,
+            line_ref or "",
+            line_oid or "",
+            clean_former_refs,
+        )
         with self._lock:
             cached = self._list_cache.get(cache_key)
             if cached is not None:
@@ -1808,13 +1885,18 @@ class GitChangesReader:
         line_rev, line_branch, resolved_line_oid = resolve_line_target(
             git, info, line_ref=line_ref, line_oid=line_oid, strict=True
         )
+        former_oids = resolve_former_lines(git, info, clean_former_refs) if clean_former_refs else ()
         line_missing = bool((line_ref or line_oid) and not resolved_line_oid)
         if line_missing:
             merges, has_more_merges = [], False
             total_merges = 0 if before_ts is None else None
             unmerged = (
                 _read_unmerged_branches(
-                    git, info, line_rev=None, line_branch=line_branch or info.default_branch
+                    git,
+                    info,
+                    line_rev=None,
+                    line_branch=line_branch or info.default_branch,
+                    former_line_oids=former_oids,
                 )
                 if include_unmerged
                 else []
@@ -1832,7 +1914,13 @@ class GitChangesReader:
             total_merges = _count_merges(git, info, line_rev=line_rev) if before_ts is None else None
             unmerged = []
             if include_unmerged:
-                unmerged = _read_unmerged_branches(git, info, line_rev=line_rev, line_branch=line_branch)
+                unmerged = _read_unmerged_branches(
+                    git,
+                    info,
+                    line_rev=line_rev,
+                    line_branch=line_branch,
+                    former_line_oids=former_oids,
+                )
 
         payload = {
             "repo": {
@@ -1844,6 +1932,8 @@ class GitChangesReader:
                 "defaultBranch": info.default_branch,
                 "lineRef": line_branch,
                 "lineOid": resolved_line_oid or None,
+                "formerLineRefs": list(clean_former_refs),
+                "formerLineOids": list(former_oids),
             },
             "merges": merges,
             "totalMerges": total_merges,
@@ -2122,10 +2212,13 @@ class GitChangesReader:
         linked_branches: set[str],
         line_ref: str | None = None,
         line_oid: str | None = None,
+        former_refs: Iterable[str] = (),
     ) -> dict[str, Any]:
-        """Find all merges and unmerged branches for one ticket across the repo's full line history."""
+        """Find all merges and unmerged branches for one ticket across the repo's active and former line history."""
         git = _Git()
         info = self.repo_info(repo_id, label, real, git=git)
+        clean_former_refs = tuple(str(r).strip() for r in former_refs if str(r).strip())
+        former_oids = resolve_former_lines(git, info, clean_former_refs) if clean_former_refs else ()
         line_rev, line_branch, resolved_line_oid = resolve_line_target(
             git, info, line_ref=line_ref, line_oid=line_oid, strict=True
         )
@@ -2140,7 +2233,11 @@ class GitChangesReader:
 
             default_rev = f"refs/heads/{info.default_branch}" if info.default_branch != "HEAD" else "HEAD"
             all_unmerged = _read_unmerged_branches(
-                git, info, line_rev=None, line_branch=line_branch or info.default_branch
+                git,
+                info,
+                line_rev=None,
+                line_branch=line_branch or info.default_branch,
+                former_line_oids=former_oids,
             )
             matched_branches: list[dict[str, Any]] = []
             for item in all_unmerged:
@@ -2171,8 +2268,14 @@ class GitChangesReader:
             low = oid.lower()
             return any(low == sha or low.startswith(sha) or sha.startswith(low) for sha in linked_low)
 
-        # 1. Unmerged branches naming or linked to this ticket.
-        all_unmerged = _read_unmerged_branches(git, info, line_rev=resolved_line_oid, line_branch=line_branch)
+        # 1. Unmerged branches naming or linked to this ticket (excluding branches merged in former main lines).
+        all_unmerged = _read_unmerged_branches(
+            git,
+            info,
+            line_rev=resolved_line_oid,
+            line_branch=line_branch,
+            former_line_oids=former_oids,
+        )
         matched_branches: list[dict[str, Any]] = []
         for item in all_unmerged:
             name = str(item.get("branch") or "")
@@ -2184,57 +2287,61 @@ class GitChangesReader:
                 item["ownCommitOids"] = _read_own_commits(git, info, base_oid or None, tip)
                 matched_branches.append(item)
 
-        # 2. Merges on the line whose commit message names the ticket (full history; git errors raise).
+        # 2. Merges on the active line (and configured former main lines) whose commit message names the ticket.
         merges_by_oid: dict[str, dict[str, Any]] = {}
         grep_pat = rf"(^|[^A-Za-z0-9])[Tt]-?{int(ref_number)}([^A-Za-z0-9]|$)"
-        _, raw = git.run(
-            info.real,
-            "--no-replace-objects",
-            "log",
-            "--first-parent",
-            "--merges",
-            "-m",
-            "--shortstat",
-            "--no-color",
-            "--no-renames",
-            "--extended-regexp",
-            f"--grep={grep_pat}",
-            "--format=" + _RECORD_SEP + "%H%x00%P%x00%at%x00%ct%x00%s%x00%b%x00",
-            resolved_line_oid,
-            "--",
-        )
-        if raw:
-            for merge in _parse_merge_records(info, raw):
-                merge["commitOids"] = _read_branch_commits(
-                    git, info, merge["baseOid"], merge["branchTipOid"], max_count=128
-                )
-                merge["ownCommitOids"] = _read_own_commits(git, info, merge["baseOid"], merge["branchTipOid"])
-                merges_by_oid[merge["oid"]] = merge
+        scan_lines = [resolved_line_oid, *(f_oid for f_oid in former_oids if f_oid != resolved_line_oid)]
+        for scan_oid in scan_lines:
+            _, raw = git.run(
+                info.real,
+                "--no-replace-objects",
+                "log",
+                "--first-parent",
+                "--merges",
+                "-m",
+                "--shortstat",
+                "--no-color",
+                "--no-renames",
+                "--extended-regexp",
+                f"--grep={grep_pat}",
+                "--format=" + _RECORD_SEP + "%H%x00%P%x00%at%x00%ct%x00%s%x00%b%x00",
+                scan_oid,
+                "--",
+            )
+            if raw:
+                for merge in _parse_merge_records(info, raw):
+                    if merge["oid"] in merges_by_oid:
+                        continue
+                    merge["commitOids"] = _read_branch_commits(
+                        git, info, merge["baseOid"], merge["branchTipOid"], max_count=128
+                    )
+                    merge["ownCommitOids"] = _read_own_commits(git, info, merge["baseOid"], merge["branchTipOid"])
+                    merges_by_oid[merge["oid"]] = merge
 
-        # 3. Merges on the line containing any commit linked to this ticket in Action Board.
-        # Resolved in memory from one cached rev-list --parents graph per (repo, line_oid).
+        # 3. Merges on the active or former lines containing any commit linked to this ticket in Action Board.
         if linked_low:
-            enclosing, by_prefix7 = self._line_merge_map(git, info.real, resolved_line_oid)
-            target_merges: set[str] = set()
-            for sha in linked_low:
-                if not _OID_RE.fullmatch(sha):
-                    continue
-                if len(sha) == 40:
-                    target = enclosing.get(sha)
-                    if target:
-                        target_merges.add(target)
-                    continue
-                for candidate in by_prefix7.get(sha[:7], ()):
-                    if candidate.startswith(sha):
-                        target = enclosing.get(candidate)
+            for scan_oid in scan_lines:
+                enclosing, by_prefix7 = self._line_merge_map(git, info.real, scan_oid)
+                target_merges: set[str] = set()
+                for sha in linked_low:
+                    if not _OID_RE.fullmatch(sha):
+                        continue
+                    if len(sha) == 40:
+                        target = enclosing.get(sha)
                         if target:
                             target_merges.add(target)
-            for merge_oid in sorted(target_merges):
-                if merge_oid in merges_by_oid:
-                    continue
-                one = self._read_merge_cached(git, info, merge_oid)
-                if one is not None:
-                    merges_by_oid[one["oid"]] = one
+                        continue
+                    for candidate in by_prefix7.get(sha[:7], ()):
+                        if candidate.startswith(sha):
+                            target = enclosing.get(candidate)
+                            if target:
+                                target_merges.add(target)
+                for merge_oid in sorted(target_merges):
+                    if merge_oid in merges_by_oid:
+                        continue
+                    one = self._read_merge_cached(git, info, merge_oid)
+                    if one is not None:
+                        merges_by_oid[one["oid"]] = one
 
         return {"merges": list(merges_by_oid.values()), "branches": matched_branches}
 
@@ -2597,6 +2704,7 @@ class GitChangesReader:
         branch: str | None = None,
         line_ref: str | None = None,
         line_oid: str | None = None,
+        former_refs: Iterable[str] = (),
         include_files: bool = True,
     ) -> dict[str, Any]:
         git = _Git()
@@ -2612,6 +2720,11 @@ class GitChangesReader:
         change["_resolvedLineOid"] = resolved_line_oid
         base_oid = change["baseOid"]
         head_oid = change["headOid"]
+        if change["kind"] == "branch" and not change.get("merged") and head_oid and former_refs:
+            for f_oid in resolve_former_lines(git, info, former_refs):
+                if _is_ancestor(git, info.real, head_oid, f_oid):
+                    change["merged"] = True
+                    break
 
         if include_files:
             all_files, cut = self._read_all_files_cached(git, info, base_oid=base_oid, head_oid=head_oid)

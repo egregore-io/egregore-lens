@@ -170,6 +170,14 @@ class ChangesWorld:
     def tool(self, name: str, who: PluginToolCaller, **arguments: Any) -> Any:
         return asyncio.run(self.tools.call_tool(name, arguments, who, app_handle=self.app))["structuredContent"]
 
+    def wait_for_background_checks(self, timeout: float = 5.0) -> bool:
+        from lens_activity import backend as activity_backend
+
+        svc = activity_backend._ACTIVE_CHANGES_SERVICE
+        if svc is None:
+            return True
+        return svc.wait_for_background_checks(timeout=timeout)
+
     def create_project_with_repo(self, repo_path: Path, *, name: str = "Demo Project", label: str = "demo") -> tuple[str, str]:
         from lens.stores.scaffold_cache import _connect_ui_cache_db
 
@@ -7159,19 +7167,22 @@ def test_branch_merged_another_way_detected_by_patch_and_noop_merge_and_cached(
 ):
     from lens_activity.git_reader import GitChangesReader
 
+    now_s = int(time.time())
+    base_ts = now_s - 600
+
     repo_root = tmp_path / "merged-other-way-repo"
     repo_root.mkdir()
     git(repo_root, "init", "-q", "-b", "main")
     (repo_root / "app.py").write_text("line1 = 1\nline2 = 2\nline3 = 3\nline4 = 4\nline5 = 5\n", encoding="utf-8")
     git(repo_root, "add", "app.py")
-    git(repo_root, "commit", "-q", "-m", "Initial", at=1_700_000_000)
+    git(repo_root, "commit", "-q", "-m", "Initial", at=base_ts)
 
     project_id, repo_id = world.create_project_with_repo(repo_root)
     world.run(
         "activity.change_config_set",
         projectId=project_id,
-        enabledAt=1_699_000_000_000,
-        mergeCloseSince=1_699_000_000_000,
+        enabledAt=(base_ts - 600) * 1000,
+        mergeCloseSince=(base_ts - 600) * 1000,
     )
     # Seed initial tip on main before branches land.
     world.run("activity.changes_list", projectId=project_id)
@@ -7183,10 +7194,10 @@ def test_branch_merged_another_way_detected_by_patch_and_noop_merge_and_cached(
     git(repo_root, "checkout", "-q", "-b", br_cherry)
     (repo_root / "cherry.py").write_text("value = 'cherry'\n", encoding="utf-8")
     git(repo_root, "add", "cherry.py")
-    git(repo_root, "commit", "-q", "-m", "Cherry fix", at=1_700_000_040)
+    git(repo_root, "commit", "-q", "-m", "Cherry fix", at=base_ts + 40)
     cherry_commit = git(repo_root, "rev-parse", "HEAD")
     git(repo_root, "checkout", "-q", "main")
-    git(repo_root, "cherry-pick", cherry_commit, at=1_700_000_060)
+    git(repo_root, "cherry-pick", cherry_commit, at=base_ts + 60)
     main_cherry_oid = git(repo_root, "rev-parse", "HEAD")
 
     # 2. No-op 3-way merge branch (squashed into main with different commit structure + unrelated main edit).
@@ -7194,38 +7205,61 @@ def test_branch_merged_another_way_detected_by_patch_and_noop_merge_and_cached(
     git(repo_root, "checkout", "-q", "-b", br_squash)
     (repo_root / "sq.py").write_text("step = 1\n", encoding="utf-8")
     git(repo_root, "add", "sq.py")
-    git(repo_root, "commit", "-q", "-m", "Part one", at=1_700_000_070)
+    git(repo_root, "commit", "-q", "-m", "Part one", at=base_ts + 70)
     (repo_root / "sq.py").write_text("step = 2\n", encoding="utf-8")
     git(repo_root, "add", "sq.py")
-    git(repo_root, "commit", "-q", "-m", "Part two", at=1_700_000_080)
+    git(repo_root, "commit", "-q", "-m", "Part two", at=base_ts + 80)
     git(repo_root, "checkout", "-q", "main")
     (repo_root / "sq.py").write_text("step = 2\n", encoding="utf-8")
     (repo_root / "other.py").write_text("other = True\n", encoding="utf-8")
     git(repo_root, "add", "sq.py", "other.py")
-    git(repo_root, "commit", "-q", "-m", "Land squashed work and other file", at=1_700_000_090)
+    git(repo_root, "commit", "-q", "-m", "Land squashed work and other file", at=base_ts + 90)
 
     # 3. Empty-commit branch must NOT be falsely flagged as merged another way.
     br_empty = "feat/empty-wip"
     git(repo_root, "checkout", "-q", "-b", br_empty)
-    git(repo_root, "commit", "-q", "--allow-empty", "-m", "Empty placeholder", at=1_700_000_095)
+    git(repo_root, "commit", "-q", "--allow-empty", "-m", "Empty placeholder", at=base_ts + 95)
     git(repo_root, "checkout", "-q", "main")
 
     check_calls = 0
+    sync_calls = 0
+    in_list_call = False
     real_check = GitChangesReader.check_branch_merged_another_way
 
     def _counting_check(self, *args, **kwargs):
-        nonlocal check_calls
+        nonlocal check_calls, sync_calls
         check_calls += 1
+        if in_list_call:
+            sync_calls += 1
         return real_check(self, *args, **kwargs)
 
     with monkeypatch.context() as mp:
         mp.setattr(GitChangesReader, "check_branch_merged_another_way", _counting_check)
-        listed = world.run("activity.changes_list", projectId=project_id)
+        world.events.clear()
+        world.event_signal.clear()
+        in_list_call = True
+        try:
+            first_listed = world.run("activity.changes_list", projectId=project_id)
+        finally:
+            in_list_call = False
 
-        open_branches = {b["branch"] for b in listed["branches"]}
+        # Request path never runs merged-another-way git checks synchronously; unchecked branches report pending.
+        assert sync_calls == 0
+        first_by_branch = {b["branch"]: b for b in first_listed["branches"]}
+        assert first_by_branch[br_cherry].get("mergeCheckStatus") == "pending"
+        assert first_by_branch[br_squash].get("mergeCheckStatus") == "pending"
+        assert first_by_branch[br_empty].get("mergeCheckStatus") == "pending"
+
+        # Background worker completes checks and publishes a refresh so the page updates itself.
+        assert world.wait_for_background_checks(timeout=10.0)
+        assert world.event_signal.is_set()
+
+        listed = world.run("activity.changes_list", projectId=project_id)
+        open_branches = {b["branch"]: b for b in listed["branches"]}
         assert br_cherry not in open_branches
         assert br_squash not in open_branches
         assert br_empty in open_branches
+        assert open_branches[br_empty].get("mergeCheckStatus") is None
 
         merged_by_branch = {m["branch"]: m for m in listed["merges"] if m.get("branch")}
         assert br_cherry in merged_by_branch
@@ -7252,16 +7286,20 @@ def test_branch_merged_another_way_detected_by_patch_and_noop_merge_and_cached(
     git(repo_root, "checkout", "-q", br_cherry)
     (repo_root / "cherry.py").write_text("value = 'cherry-b'\n", encoding="utf-8")
     git(repo_root, "add", "cherry.py")
-    git(repo_root, "commit", "-q", "-m", "Cherry follow-up B", at=1_700_000_120)
+    git(repo_root, "commit", "-q", "-m", "Cherry follow-up B", at=base_ts + 120)
     cherry_commit_b = git(repo_root, "rev-parse", "HEAD")
     _seed_reviewer_pass(world, project_id, f"{repo_id}:branch:{br_cherry}", cherry_commit_b)
     git(repo_root, "checkout", "-q", "main")
 
     assert _read_ticket_status_and_latest_author(t_cherry.id)[0] == "in_review"
     listed_reopened_b = world.run("activity.changes_list", projectId=project_id)
+    assert world.wait_for_background_checks(timeout=10.0)
+    listed_reopened_b = world.run("activity.changes_list", projectId=project_id)
     assert br_cherry in {b["branch"] for b in listed_reopened_b["branches"]}
 
-    git(repo_root, "cherry-pick", cherry_commit_b, at=1_700_000_140)
+    git(repo_root, "cherry-pick", cherry_commit_b, at=base_ts + 140)
+    world.run("activity.changes_list", projectId=project_id)
+    assert world.wait_for_background_checks(timeout=10.0)
     listed_after_b = world.run("activity.changes_list", projectId=project_id)
     assert br_cherry not in {b["branch"] for b in listed_after_b["branches"]}
     assert _read_ticket_status_and_latest_author(t_cherry.id)[0] == "in_review"
@@ -7309,6 +7347,8 @@ def test_merge_autoclose_guards_block_todo_unpassed_merged_another_way_and_other
     git(repo_root, "checkout", "-q", "main")
     git(repo_root, "cherry-pick", cherry_sha, at=base_now_s - 500)
 
+    world.run("activity.changes_list", projectId=project_id)
+    assert world.wait_for_background_checks(timeout=10.0)
     listed_todo = world.run("activity.changes_list", projectId=project_id)
     assert any(m.get("branch") == br_todo_cherry and m.get("merged") for m in listed_todo["merges"])
     assert _read_ticket_status_and_latest_author(todo_ticket.id)[0] == "todo"
@@ -8680,3 +8720,188 @@ def test_changes_list_cursor_handles_tied_multi_repo_merges_long_branches_and_ol
     assert len(dispatched) == 1
     assert dispatched[0][1]["arguments"]["includeOlderBranches"] is True
     assert dispatched[0][1]["arguments"]["olderBranchesCursor"] == older_cursor
+
+
+def test_former_main_lines_mark_old_branches_merged_without_deleting_and_keep_ticket_history(
+    world: ChangesWorld, tmp_path: Path
+):
+    now_s = int(time.time())
+    base_ts = now_s - 3600
+
+    repo_root = tmp_path / "former-line-repo"
+    repo_root.mkdir()
+    git(repo_root, "init", "-q", "-b", "main")
+    (repo_root / "base.txt").write_text("base\n", encoding="utf-8")
+    git(repo_root, "add", "base.txt")
+    git(repo_root, "commit", "-q", "-m", "Base commit", at=base_ts)
+
+    project_id, repo_id = world.create_project_with_repo(repo_root, label="former-demo")
+    world.run("activity.change_config_set", projectId=project_id, enabledAt=(base_ts - 600) * 1000)
+
+    ticket_old = world.create_ticket(project_id, title="Historical shipped work", status="done")
+    old_slug = ticket_old.ref.lower().replace("-", "")
+    old_branch = f"feat/{old_slug}-historical-work"
+
+    git(repo_root, "checkout", "-q", "-b", old_branch)
+    (repo_root / "old.txt").write_text("old shipped\n", encoding="utf-8")
+    git(repo_root, "add", "old.txt")
+    git(repo_root, "commit", "-q", "-m", f"Ship {ticket_old.ref} work", at=base_ts + 60)
+    git(repo_root, "checkout", "-q", "main")
+    git(repo_root, "merge", "-q", "--no-ff", "-m", f"Merge {old_branch}", old_branch, at=base_ts + 120)
+    old_merge_oid = git(repo_root, "rev-parse", "HEAD")
+
+    # Tag the former main line, then switch main onto a new history that does not descend from old_merge_oid.
+    git(repo_root, "tag", "archive-main-line", old_merge_oid)
+    git(repo_root, "checkout", "-q", "--orphan", "fresh-main")
+    git(repo_root, "rm", "-rf", "-q", ".")
+    (repo_root / "base.txt").write_text("fresh main\n", encoding="utf-8")
+    git(repo_root, "add", "base.txt")
+    git(repo_root, "commit", "-q", "-m", "Fresh main line", at=base_ts + 240)
+    git(repo_root, "branch", "-M", "fresh-main", "main")
+
+    # A truly unmerged branch off the current main line.
+    open_branch = "feat/still-open-work"
+    git(repo_root, "checkout", "-q", "-b", open_branch)
+    (repo_root / "open.txt").write_text("open\n", encoding="utf-8")
+    git(repo_root, "add", "open.txt")
+    git(repo_root, "commit", "-q", "-m", "Still open work", at=base_ts + 300)
+    git(repo_root, "checkout", "-q", "main")
+
+    # Before configuring formerRefs, old_branch appears unmerged and ticket_changes misses old_merge_oid.
+    before = world.run("activity.changes_list", projectId=project_id)
+    assert {b["branch"] for b in before["branches"]} == {old_branch, open_branch}
+    before_detail = world.run(
+        "activity.change_detail", projectId=project_id, repoId=repo_id, branch=old_branch, includeFiles=False
+    )
+    assert before_detail["merged"] is False
+    before_ticket = world.run("activity.ticket_changes", itemId=ticket_old.id)
+    assert old_merge_oid not in {c["oid"] for c in (before_ticket["changes"] or [])}
+
+    # Invalid former ref shapes are rejected.
+    with pytest.raises(Exception):
+        world.run("activity.change_line_set", projectId=project_id, repoId=repo_id, formerRefs=["--bad-flag"])
+
+    # Configure per-repo former main line without changing the active line.
+    set_resp = world.run(
+        "activity.change_line_set",
+        projectId=project_id,
+        repoId=repo_id,
+        formerRefs=["archive-main-line"],
+    )
+    assert set_resp["line"]["formerRefs"] == ["archive-main-line"]
+    assert set_resp["line"]["ref"] is None
+
+    after = world.run("activity.changes_list", projectId=project_id)
+    assert after["repos"][0]["formerLineRefs"] == ["archive-main-line"]
+    assert after["repos"][0]["lineConfigured"] is False
+    assert {b["branch"] for b in after["branches"]} == {open_branch}
+
+    # Branches are never deleted by configuring former main lines.
+    assert git(repo_root, "rev-parse", "--verify", f"refs/heads/{old_branch}")
+
+    # Direct detail for the old branch marks it merged, and ticket history still finds its historical merge.
+    after_detail = world.run(
+        "activity.change_detail", projectId=project_id, repoId=repo_id, branch=old_branch, includeFiles=False
+    )
+    assert after_detail["merged"] is True
+    after_ticket = world.run("activity.ticket_changes", itemId=ticket_old.id)
+    ticket_change_oids = {c["oid"] for c in (after_ticket["changes"] or [])}
+    assert old_merge_oid in ticket_change_oids
+    assert all(c["branch"] != old_branch or c["merged"] for c in (after_ticket["changes"] or []))
+
+    # Clearing formerRefs restores previous view without touching active line.
+    cleared = world.run("activity.change_line_set", projectId=project_id, repoId=repo_id, formerRefs=[])
+    assert cleared["line"]["formerRefs"] == []
+
+
+def test_background_merge_checks_prioritize_newest_and_skip_old_branches_until_opened(
+    world: ChangesWorld, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from lens_activity.git_reader import GitChangesReader
+
+    now_s = int(time.time())
+    day_s = 24 * 60 * 60
+
+    repo_root = tmp_path / "bg-order-repo"
+    repo_root.mkdir()
+    git(repo_root, "init", "-q", "-b", "main")
+    (repo_root / "app.txt").write_text("base\n", encoding="utf-8")
+    git(repo_root, "add", "app.txt")
+    git(repo_root, "commit", "-q", "-m", "Base", at=now_s - 30 * day_s)
+
+    project_id, repo_id = world.create_project_with_repo(repo_root, label="bg-order")
+    world.run("activity.change_config_set", projectId=project_id, enabledAt=(now_s - 40 * day_s) * 1000)
+
+    # 1. Branch older than 14 days, cherry-picked into main: skipped by background list checks until opened.
+    br_old = "feat/old-cherry"
+    git(repo_root, "checkout", "-q", "-b", br_old)
+    (repo_root / "old_cherry.txt").write_text("old cherry\n", encoding="utf-8")
+    git(repo_root, "add", "old_cherry.txt")
+    git(repo_root, "commit", "-q", "-m", "Old cherry", at=now_s - 20 * day_s)
+    old_tip = git(repo_root, "rev-parse", "HEAD")
+    git(repo_root, "checkout", "-q", "main")
+    git(repo_root, "cherry-pick", old_tip, at=now_s - 19 * day_s)
+
+    # 2. Recent branch (2 days old).
+    br_mid = "feat/recent-mid"
+    git(repo_root, "checkout", "-q", "-b", br_mid)
+    (repo_root / "mid.txt").write_text("mid\n", encoding="utf-8")
+    git(repo_root, "add", "mid.txt")
+    git(repo_root, "commit", "-q", "-m", "Mid work", at=now_s - 2 * day_s)
+    mid_tip = git(repo_root, "rev-parse", "HEAD")
+    git(repo_root, "checkout", "-q", "main")
+
+    # 3. Newest branch (1 hour old).
+    br_new = "feat/recent-newest"
+    git(repo_root, "checkout", "-q", "-b", br_new)
+    (repo_root / "new.txt").write_text("new\n", encoding="utf-8")
+    git(repo_root, "add", "new.txt")
+    git(repo_root, "commit", "-q", "-m", "Newest work", at=now_s - 3600)
+    new_tip = git(repo_root, "rev-parse", "HEAD")
+    git(repo_root, "checkout", "-q", "main")
+
+    checked_tips: list[str] = []
+    gate = threading.Event()
+    real_check = GitChangesReader.check_branch_merged_another_way
+
+    def _recording_check(self, repo_id_arg, label_arg, real_arg, *, tip_oid, line_oid):
+        gate.wait(timeout=5.0)
+        checked_tips.append(tip_oid)
+        return real_check(self, repo_id_arg, label_arg, real_arg, tip_oid=tip_oid, line_oid=line_oid)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(GitChangesReader, "check_branch_merged_another_way", _recording_check)
+        first = world.run("activity.changes_list", projectId=project_id)
+        by_name = {b["branch"]: b for b in first["branches"]}
+        assert by_name[br_new].get("mergeCheckStatus") == "pending"
+        assert by_name[br_mid].get("mergeCheckStatus") == "pending"
+        assert by_name[br_old].get("mergeCheckStatus") is None
+
+        gate.set()
+        assert world.wait_for_background_checks(timeout=10.0)
+        # Newest branch checked first; >14-day branch was not checked automatically.
+        assert checked_tips == [new_tip, mid_tip]
+
+        # Opening the older branch explicitly checks it and caches the merged-another-way result.
+        detail_old = world.run(
+            "activity.change_detail", projectId=project_id, repoId=repo_id, branch=br_old, includeFiles=False
+        )
+        assert detail_old["merged"] is True
+        assert detail_old["mergedAnotherWay"]["method"] == "cherry"
+        assert old_tip in checked_tips
+
+        after_open = world.run("activity.changes_list", projectId=project_id)
+        assert br_old not in {b["branch"] for b in after_open["branches"]}
+        assert br_old in {m["branch"] for m in after_open["merges"] if m.get("branch")}
+
+        # Advancing main carries forward the confirmed old cherry-pick in background without re-running git diff.
+        (repo_root / "advance.txt").write_text("next\n", encoding="utf-8")
+        git(repo_root, "add", "advance.txt")
+        git(repo_root, "commit", "-q", "-m", "Advance main", at=now_s - 60)
+        calls_before_advance = len(checked_tips)
+        world.run("activity.changes_list", projectId=project_id)
+        assert world.wait_for_background_checks(timeout=10.0)
+        after_advance = world.run("activity.changes_list", projectId=project_id)
+        assert br_old not in {b["branch"] for b in after_advance["branches"]}
+        assert br_old in {m["branch"] for m in after_advance["merges"] if m.get("branch")}
+        assert old_tip not in checked_tips[calls_before_advance:]

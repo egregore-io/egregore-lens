@@ -218,6 +218,7 @@ export type ChangeSummary = Readonly<{
   branch: string | null;
   merged: boolean;
   mergedAnotherWay?: ChangeMergedAnotherWay | null;
+  mergeCheckStatus?: "pending" | null;
   notNeeded?: ChangeNotNeeded | null;
   historical: boolean;
   inProgress?: boolean;

@@ -451,6 +451,11 @@ def _inspect_other_changes(
             line_ref = line_cfg.get("ref") if isinstance(line_cfg, dict) else None
             line_oid = line_cfg.get("oid") if isinstance(line_cfg, dict) else None
             try:
+                former_refs = tuple(
+                    str(x).strip()
+                    for x in (line_cfg.get("formerRefs") or ())
+                    if isinstance(x, str) and str(x).strip()
+                ) if isinstance(line_cfg, dict) else ()
                 listed = service.reader.list_repo_changes(
                     repo.id,
                     label,
@@ -459,6 +464,7 @@ def _inspect_other_changes(
                     include_unmerged=True,
                     line_ref=line_ref,
                     line_oid=line_oid,
+                    former_refs=former_refs,
                 )
                 wt_map = service.reader.branch_worktree_map(
                     repo.real, strict=strict_open_branches

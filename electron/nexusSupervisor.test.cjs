@@ -1726,3 +1726,56 @@ test("supervisor: classifies Gateway schema parity, missing column/table, and di
     assert.equal(summarizeKnownDiagnostics(line).includes(secret), false);
   }
 });
+
+test("supervisor: adopted daemonBootId change emits recovered even below unhealthyThreshold", async (t) => {
+  const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), "lens-sup-boot-change-"));
+  const nexusHome = path.join(tmpDir, "nexus-home");
+  await fsp.mkdir(nexusHome, { recursive: true });
+  const logFilePath = path.join(tmpDir, "sup.log");
+  t.after(() => fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => {}));
+
+  let bootId = "boot-initial";
+  let ipcHealthy = true;
+  const events = [];
+
+  const sup = createNexusSupervisor({
+    nexusHome,
+    adoptOnly: true,
+    logFilePath,
+    writeStderr: null,
+    healthIntervalMs: 60_000,
+    unhealthyThreshold: 3,
+    probeIpc: async () =>
+      ipcHealthy
+        ? { ok: true, daemonBootId: bootId, pid: 4242, socketPath: path.join(nexusHome, "daemon.sock") }
+        : { ok: false, reason: "endpoint_missing" },
+    probeHttp: async () =>
+      ipcHealthy ? { ok: true, status: 200 } : { ok: false, reason: "connection_refused" },
+    onStatusChange: (snapshot) => {
+      events.push({ state: snapshot.state, daemonBootId: snapshot.daemonBootId });
+    },
+  });
+  t.after(() => sup.stop());
+
+  await sup.start();
+  assert.equal(sup.getStatus().ownership, "adopted");
+  assert.equal(sup.getStatus().state, "healthy");
+  assert.equal(sup.getStatus().daemonBootId, "boot-initial");
+
+  // One failed probe (below unhealthyThreshold=3) keeps state === "healthy".
+  ipcHealthy = false;
+  await sup.checkHealth();
+  assert.equal(sup.getStatus().state, "healthy");
+
+  // Daemon returns with a new daemonBootId: supervisor must update daemonBootId and emit recovered.
+  ipcHealthy = true;
+  bootId = "boot-restarted";
+  events.length = 0;
+  await sup.checkHealth();
+  assert.equal(sup.getStatus().state, "healthy");
+  assert.equal(sup.getStatus().daemonBootId, "boot-restarted");
+  assert.ok(
+    events.some((entry) => entry.state === "healthy" && entry.daemonBootId === "boot-restarted"),
+    `expected status push on daemonBootId change, got ${JSON.stringify(events)}`,
+  );
+});

@@ -357,3 +357,70 @@ it("detects an idle Gateway drop from the topic transport without manual refresh
   expect(ui.store.getSnapshot().gatewayOffline).toBe(false);
   expect((channel.getByRole("textbox") as HTMLTextAreaElement).value).toBe("Unsent idle draft");
 });
+
+it("recovers within 2.5s after a 15s local Nexus restart while preserving typed draft text", async () => {
+  const { ui, server, surfaces, emitFleet } = await workbench();
+  const channel = surfaces[0].dom;
+  const agent = surfaces[1].dom;
+  fireEvent.change(channel.getByRole("textbox"), { target: { value: "Keep channel draft" } });
+  fireEvent.change(agent.getByRole("textbox"), { target: { value: "Keep agent draft" } });
+
+  server.offline = true;
+  await act(async () => {
+    emitFleet({ kind: "gateway_connection", gatewayUrl: gateway, state: "disconnected" });
+    await vi.advanceTimersByTimeAsync(25);
+  });
+  expect(ui.store.getSnapshot().gatewayOffline).toBe(true);
+  for (const { dom } of surfaces) {
+    expect(dom.queryAllByText(/Nexus is restarting/).length).toBeGreaterThan(0);
+  }
+
+  // Stay down for 15s (would previously have backed off to 16s-30s).
+  await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+  expect(ui.store.getSnapshot().gatewayOffline).toBe(true);
+
+  // Nexus returns; recovery must complete within 2.5s (well under 5s) with drafts intact.
+  server.offline = false;
+  await act(async () => { await vi.advanceTimersByTimeAsync(2_500); });
+  expect(ui.store.getSnapshot().gatewayOffline).toBe(false);
+  for (const { dom } of surfaces) {
+    expect(dom.queryAllByText(/Nexus is restarting/)).toHaveLength(0);
+  }
+  expect((channel.getByRole("textbox") as HTMLTextAreaElement).value).toBe("Keep channel draft");
+  expect((agent.getByRole("textbox") as HTMLTextAreaElement).value).toBe("Keep agent draft");
+});
+
+it("keeps warm roster and drafts held when health answers before discovery/proof return, then recovers", async () => {
+  const { ui, server, surfaces, rail, emitFleet } = await workbench();
+  const channel = surfaces[0].dom;
+  const agent = surfaces[1].dom;
+  fireEvent.change(channel.getByRole("textbox"), { target: { value: "Draft held through health-before-discovery" } });
+  fireEvent.change(agent.getByRole("textbox"), { target: { value: "Agent draft held" } });
+
+  // Gateway restarts: backend keeps reporting offlineGatewayUrl while /health is up
+  // before gateway.json discovery and operator proof return.
+  server.offline = true;
+  await act(async () => {
+    emitFleet({ kind: "gateway_connection", gatewayUrl: gateway, state: "disconnected" });
+    await vi.advanceTimersByTimeAsync(25);
+  });
+  expect(ui.store.getSnapshot().gatewayOffline).toBe(true);
+
+  // Multiple retries during the health-before-discovery window must never clear the warm roster.
+  await act(async () => { await vi.advanceTimersByTimeAsync(4_500); });
+  expect(ui.store.getSnapshot().gatewayOffline).toBe(true);
+  expect(rail.getByRole("button", { name: /^#\s*ops/i })).toBeTruthy();
+  expect(rail.getByRole("button", { name: /Sender/i })).toBeTruthy();
+  for (const { dom } of surfaces) {
+    expect(dom.queryAllByText(/Nexus is restarting/).length).toBeGreaterThan(0);
+  }
+
+  // Discovery and operator proof return: recovers within 2.5s with warm roster and both drafts intact.
+  server.offline = false;
+  await act(async () => { await vi.advanceTimersByTimeAsync(2_500); });
+  expect(ui.store.getSnapshot().gatewayOffline).toBe(false);
+  expect(rail.getByRole("button", { name: /^#\s*ops/i })).toBeTruthy();
+  expect(rail.getByRole("button", { name: /Sender/i })).toBeTruthy();
+  expect((channel.getByRole("textbox") as HTMLTextAreaElement).value).toBe("Draft held through health-before-discovery");
+  expect((agent.getByRole("textbox") as HTMLTextAreaElement).value).toBe("Agent draft held");
+});

@@ -303,3 +303,49 @@ it.each(["while offline", "during final status"])("gates a concurrent history fa
   expect(count("session_transcript")).toBeGreaterThan(before);
   expect(h.ui.store.getSnapshot().gatewayOffline).toBe(false);
 });
+
+it("caps local loopback offline retry delay at 2s and refreshes immediately on gateway_connection connected or adopted daemon recovery", async () => {
+  vi.useFakeTimers();
+  const h = setup();
+  const supervisorListeners: Array<(status: Record<string, unknown>) => void> = [];
+  const stopWatch = h.ui.store.watchDesktopStartup({
+    onNexusStatus(fn: (status: Record<string, unknown>) => void) {
+      supervisorListeners.push(fn);
+      return () => {
+        const idx = supervisorListeners.indexOf(fn);
+        if (idx >= 0) supervisorListeners.splice(idx, 1);
+      };
+    },
+    getNexusStatus: async () => ({ ownership: "adopted", state: "healthy", daemonBootId: "boot-1" }),
+  } as never);
+  await h.ui.store.refresh();
+  await vi.advanceTimersByTimeAsync(0);
+
+  // Enter offline outage on local loopback Gateway.
+  h.status({ configured: false, connected: false, offlineGatewayUrl: gateway, error: "no healthy nexus gateway" });
+  await h.ui.store.refresh();
+  expect(h.ui.store.getSnapshot().gatewayOffline).toBe(true);
+
+  // Stay offline for 20 seconds (10x 2s cycles): local loopback retry delay must remain <= 2s (never 16s/30s).
+  const readsBefore = h.invoke.mock.calls.filter(([verb]) => verb === "status").length;
+  await vi.advanceTimersByTimeAsync(20_000);
+  const readsAfter = h.invoke.mock.calls.filter(([verb]) => verb === "status").length;
+  expect(readsAfter - readsBefore).toBeGreaterThanOrEqual(8);
+
+  // 1. gateway_connection: connected recovers immediately without waiting for the next 2s timer tick.
+  h.status({ ...viewer, sourceGeneration: "gen-2" });
+  h.ui.store.applyBusEvent({ kind: "gateway_connection", gatewayUrl: gateway, state: "connected" });
+  await vi.waitFor(() => expect(h.ui.store.getSnapshot().gatewayOffline).toBe(false));
+
+  // 2. Adopted supervisor healthy push with new daemonBootId recovers immediately without waiting for retry timer.
+  h.status({ configured: false, connected: false, offlineGatewayUrl: gateway, error: "no healthy nexus gateway" });
+  await h.ui.store.refresh();
+  expect(h.ui.store.getSnapshot().gatewayOffline).toBe(true);
+  h.status({ ...viewer, sourceGeneration: "gen-3" });
+  for (const fn of [...supervisorListeners]) {
+    fn({ ownership: "adopted", state: "healthy", daemonBootId: "boot-2" });
+  }
+  await vi.waitFor(() => expect(h.ui.store.getSnapshot().gatewayOffline).toBe(false));
+
+  stopWatch();
+});

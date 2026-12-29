@@ -41,7 +41,9 @@ from pydantic import StrictBool, StrictInt
 
 from lens_nexus.outbound_guard import (
     OperatorAddressChangedError,
+    OperatorGatewayUnavailableError,
     authorization_header,
+    classify_operator_proof,
     is_proof_valid_for,
     open_httpx_client,
     proof_of,
@@ -951,7 +953,9 @@ async def resolve_gateway_url(
     ):
         raise _GatewayOffline(message, previous_discovery_url, kind="config")
     urls = {url for url, _, _ in tried}
-    if len(urls) == 1 and all(reason == "failed health" for _, _, reason in tried):
+    if len(urls) == 1 and all(
+        reason in ("failed health", "stale — pid not alive") for _, _, reason in tried
+    ):
         raise _GatewayOffline(message, urls.pop(), kind="config")
     raise PluginCommandError(message, kind="config")
 
@@ -2091,11 +2095,14 @@ class NexusBackend:
 
     def _push_local_operator_stream_headers(self, url: str, bearer: str) -> None:
         """Push rotated local-operator bearer headers to active stream readers."""
-        if self._env_bearer_error(url) is not None or not self._is_proven_local_gateway(url):
+        proof_state = self._local_gateway_proof_state(url)
+        if self._env_bearer_error(url) is not None or proof_state == "drifted":
             if self._fleet is not None and self._fleet.base_url.rstrip("/") == url.rstrip("/"):
                 self._fleet.stop()
                 self._fleet = None
                 self._fleet_headers = None
+            return
+        if proof_state != "proven":
             return
         headers = self._fleet_headers_for(bearer, None)
         self._observers.refresh_headers(url, headers)
@@ -2222,6 +2229,7 @@ class NexusBackend:
             scope = self._control_scope
             if scope is None or scope.gateway.rstrip("/") != base_url.rstrip("/"):
                 return
+            _invalidate_gateway_health(base_url)
             current_scope = await self._recording_auth_scope()
             if (
                 current_scope != scope
@@ -2461,6 +2469,14 @@ class NexusBackend:
                 and cookie is None
                 and csrf is None
             )
+            transient_local_unavailable = (
+                self._control_scope is not None
+                and prev_scope[0] == url
+                and bearer is None
+                and cookie is None
+                and csrf is None
+                and self._local_gateway_proof_state(url) == "unavailable"
+            )
             if same_control_rotation:
                 renewal = None
                 if (proof is not None and previous_proof == proof
@@ -2469,6 +2485,17 @@ class NexusBackend:
                     renewal = (NexusAuth(gateway=url, bearer=prev_scope[1]),
                                NexusAuth(gateway=url, bearer=bearer))
                 self._rotate_local_operator_clients(url, bearer, renewal=renewal)
+            elif transient_local_unavailable:
+                # Local Gateway is temporarily absent/restarting: return an unauthenticated
+                # client without tearing down active streams or retiring _control_scope.
+                auth = NexusAuth(bearer=None, human_cookie=None, csrf_token=None, gateway=url)
+                client = Nexus(
+                    gateway=url,
+                    auth=auth,
+                    http_transport=_IntegrationTransport(self, url, auth),
+                )
+                client.sessions.source_generation = self._session_source_generation
+                return client
             else:
                 # Authority or explicit credential change invalidates all session sources.
                 self._invalidate_session_sources(retire_control=self._control_scope is None)
@@ -2614,16 +2641,21 @@ class NexusBackend:
                              csrf_token=csrf, gateway=url)
         elif auth.bearer:
             bearer_proof = proof_of(auth.bearer)
-            if (
-                bearer_proof is not None
-                and not is_proof_valid_for(bearer_proof, url)
-            ) or (
+            proof_state = (
+                classify_operator_proof(bearer_proof, url)
+                if bearer_proof is not None
+                else "valid"
+            )
+            local_state = self._local_gateway_proof_state(url)
+            is_local_control = (
                 getattr(self, "_control_scope", None) is not None
                 and self._control_scope.gateway == url
                 and self._configured_bearer(url) is None
-                and not self._is_proven_local_gateway(url)
-            ):
+            )
+            if proof_state == "drifted" or (is_local_control and local_state == "drifted"):
                 self._retire_drifted_local_operator_auth(url)
+                return
+            if proof_state == "unavailable" or (is_local_control and local_state == "unavailable"):
                 return
         headers = self._fleet_headers_for(auth.bearer, auth.human_cookie)
         if (
@@ -3002,6 +3034,28 @@ class NexusBackend:
 
         return is_proven_local_gateway(url, _gateway_discovery(), pid_alive=_pid_alive)
 
+    def _local_gateway_proof_state(self, url: str) -> str:
+        """Classify `url` against local daemon discovery:
+        - 'proven': matches live discovered loopback Gateway (same origin, live PID).
+        - 'unavailable': valid loopback URL, but discovery is temporarily absent or PID exited.
+        - 'drifted': invalid loopback URL, or discovery names a different live Gateway origin.
+        """
+        from lens_nexus_plugin.recording_auth import canonical_local_gateway_origin
+
+        target = canonical_local_gateway_origin(url)
+        if target is None:
+            return "drifted"
+        discovery = _gateway_discovery()
+        if not isinstance(discovery, dict):
+            return "unavailable"
+        discovered = canonical_local_gateway_origin(discovery.get("url"))
+        if discovered is None:
+            return "unavailable"
+        pid = discovery.get("pid")
+        if pid is not None and not _pid_alive(pid):
+            return "unavailable"
+        return "proven" if target == discovered else "drifted"
+
     def _unbound_env_bearer_error(self) -> str | None:
         """True error when LENS_NEXUS_BEARER is present in env but empty or missing
         LENS_NEXUS_GATEWAY_URL. Rejected immediately before any saved, legacy, or
@@ -3114,10 +3168,15 @@ class NexusBackend:
         scope = getattr(self, "_control_scope", None)
         if configured or scope is None or scope.gateway != url:
             return configured
-        if not self._is_proven_local_gateway(url):
+        proof_state = self._local_gateway_proof_state(url)
+        if proof_state == "drifted":
             # Daemon discovery moved away from this address: discard kept operator credentials
             # and stop active streams bound to the old address.
             self._retire_drifted_local_operator_auth(url)
+            return None
+        if proof_state != "proven":
+            # Local Gateway is temporarily absent/restarting: withhold operator credentials
+            # without permanently tearing down reconnecting streams.
             return None
         # Synchronous readiness never treats expired or replaced authority as live.
         if (
@@ -3291,14 +3350,19 @@ class NexusBackend:
                 self._reset_control_auth_retry()
             self._control_auth_error = env_err
             return
-        if target_url is not None and not self._is_proven_local_gateway(target_url):
-            if self._control_scope is not None:
-                self._cancel_proactive_control_auth_refresh()
-                self._control_auth.invalidate()
-                self._control_scope = None
-                self._last_control_bearer = None
-                self._last_control_proof = None
-            return
+        if target_url is not None:
+            target_state = self._local_gateway_proof_state(target_url)
+            if target_state == "drifted":
+                if self._control_scope is not None:
+                    self._cancel_proactive_control_auth_refresh()
+                    self._control_auth.invalidate()
+                    self._control_scope = None
+                    self._last_control_bearer = None
+                    self._last_control_proof = None
+                return
+            if target_state != "proven":
+                self._gateway_unready_for_auth = True
+                return
         if target_src is not None and target_src not in ("env", "storage", "discovery", "legacy"):
             return
         scope = await self._recording_auth_scope()
@@ -3308,13 +3372,17 @@ class NexusBackend:
         if env_err is not None:
             self._control_auth_error = env_err
             return
-        if not self._is_proven_local_gateway(scope.gateway):
+        scope_state = self._local_gateway_proof_state(scope.gateway)
+        if scope_state == "drifted":
             if self._control_scope is not None:
                 self._cancel_proactive_control_auth_refresh()
                 self._control_auth.invalidate()
                 self._control_scope = None
                 self._last_control_bearer = None
                 self._last_control_proof = None
+            return
+        if scope_state != "proven":
+            self._gateway_unready_for_auth = True
             return
         if self._has_explicit_credentials(scope.gateway):
             return
@@ -3329,6 +3397,15 @@ class NexusBackend:
         current_boot_id = daemon_ipc.peek_daemon_boot_id()
         last_boot_id = getattr(self, "_control_auth_last_boot_id", None)
         backoff_boot_id = getattr(self, "_control_auth_backoff_boot_id", None)
+        if current_boot_id is not None:
+            for owner in (
+                getattr(self, "_control_auth", None),
+                getattr(self, "_recording_auth", None),
+                getattr(self, "_link_auth", None),
+            ):
+                note_boot = getattr(owner, "note_daemon_boot_changed", None)
+                if callable(note_boot):
+                    note_boot(current_boot_id)
         if current_boot_id is not None and (
             (last_boot_id is not None and current_boot_id != last_boot_id)
             or (backoff_boot_id is not None and current_boot_id != backoff_boot_id)
@@ -3374,8 +3451,16 @@ class NexusBackend:
             raise
         except RecordingAuthError as error:
             if not await is_current():
+                proof_state = self._local_gateway_proof_state(scope.gateway)
                 if (
-                    not self._is_proven_local_gateway(scope.gateway)
+                    proof_state == "unavailable"
+                    and self._env_bearer_error(scope.gateway) is None
+                    and isinstance(error, (LocalOperatorUnavailable, TransientAuthError))
+                ):
+                    self._gateway_unready_for_auth = True
+                    return
+                if (
+                    proof_state == "drifted"
                     or self._env_bearer_error(scope.gateway) is not None
                 ):
                     self._cancel_proactive_control_auth_refresh()
@@ -3435,6 +3520,8 @@ class NexusBackend:
                     renewal = (NexusAuth(gateway=scope.gateway, bearer=rotated_from),
                                NexusAuth(gateway=scope.gateway, bearer=new_bearer))
                 self._rotate_local_operator_clients(scope.gateway, new_bearer, renewal=renewal)
+            elif self._has_active_local_operator_streams(scope.gateway):
+                self._push_local_operator_stream_headers(scope.gateway, new_bearer)
             self._schedule_proactive_control_auth_refresh(scope)
 
     async def _check_control_scope(self, scope: RecordingAuthScope, bearer: str) -> None:
@@ -4481,13 +4568,45 @@ class NexusBackend:
             members.append(NexusMember.model_validate(member_payload))
         return NexusMembersResult(members=members)
 
+    def _is_warm_local_restart_awaiting_proof(self, url: str) -> bool:
+        """True when a warm local-operator viewer is bound to `url` with no active
+        explicit credentials, and local discovery is temporarily absent/restarting."""
+        scope = getattr(self, "_control_scope", None)
+        if scope is None or scope.gateway.rstrip("/") != url.rstrip("/"):
+            return False
+        if self._env_bearer_error(url) is not None:
+            return False
+        if self._configured_bearer(url) is not None or self._scoped_pair(url) != (None, None):
+            return False
+        return self._local_gateway_proof_state(url) == "unavailable"
+
     async def status(
         self, body: NexusEmptyArgs, app_handle: "AppHandle"
     ) -> NexusStatusResult:
         if getattr(self, "_local_bridge_mode", False) and not self._is_remote_gateway_override():
             return await self._status_from_local_bridge()
+        was_unready = bool(getattr(self, "_gateway_unready_for_auth", False))
+        if was_unready:
+            # Clear cached negative health probes so status() detects a restarted
+            # Gateway immediately instead of waiting for _HEALTH_FAIL_TTL_S.
+            for cached_url, (_ts, was_healthy) in list(_health_cache.items()):
+                if not was_healthy:
+                    _invalidate_gateway_health(cached_url)
         try:
             url, _source = await self._resolve_gateway()
+            if self._is_warm_local_restart_awaiting_proof(url):
+                # Saved/legacy loopback health can recover before gateway.json is
+                # published with the replacement PID. Keep this warm local restart
+                # offline so the UI holds its proved roster and drafts until
+                # discovery and operator proof return.
+                self._gateway_unready_for_auth = True
+                return NexusStatusResult(
+                    configured=False,
+                    connected=False,
+                    error="Local Nexus Gateway is restarting; waiting for discovery",
+                    offlineGatewayUrl=url,
+                    writeAuthenticated=False,
+                )
             portable = await (await self._nexus()).status()
         except PluginCommandError as err:
             self._gateway_unready_for_auth = True
@@ -4499,10 +4618,18 @@ class NexusBackend:
             )
         if not portable.connected:
             self._gateway_unready_for_auth = True
-        elif getattr(self, "_gateway_unready_for_auth", False):
+        elif self._is_warm_local_restart_awaiting_proof(url):
+            self._gateway_unready_for_auth = True
+            return NexusStatusResult(
+                configured=False,
+                connected=False,
+                error="Local Nexus Gateway is restarting; waiting for discovery",
+                offlineGatewayUrl=url,
+                writeAuthenticated=False,
+            )
+        elif was_unready:
             # Gateway just transitioned from offline/migrating/unready to ready:
             # immediately clear any transient auth backoff and re-acquire local-operator auth.
-            self._gateway_unready_for_auth = False
             if (
                 not self._has_explicit_credentials(url)
                 and not self._control_auth_stopped
@@ -4510,6 +4637,26 @@ class NexusBackend:
             ):
                 self._reset_control_auth_retry()
                 await self._ensure_local_operator_auth((url, _source))
+            if (
+                getattr(self, "_control_scope", None) is not None
+                and self._control_scope.gateway.rstrip("/") == url.rstrip("/")
+                and self._env_bearer_error(url) is None
+                and self._configured_bearer(url) is None
+                and self._scoped_pair(url) == (None, None)
+                and not self._control_auth_stopped
+                and not self._write_authenticated(url)
+            ):
+                # Health and discovery returned, but operator proof is not yet
+                # established after the restart: stay offline until proof returns.
+                self._gateway_unready_for_auth = True
+                return NexusStatusResult(
+                    configured=False,
+                    connected=False,
+                    error="Local Nexus Gateway is restarting; waiting for operator proof",
+                    offlineGatewayUrl=url,
+                    writeAuthenticated=False,
+                )
+            self._gateway_unready_for_auth = False
         explicit_before = self._has_explicit_credentials(url)
         explicit_key_before = self._operator_lifecycle_cache_key(url) if explicit_before else None
         write_auth = self._write_authenticated(url)

@@ -24,6 +24,7 @@ import aiohttp
 import httpx
 from lens_nexus.outbound_guard import (
     OperatorAddressChangedError,
+    OperatorGatewayUnavailableError,
     OperatorToken,
     materialize_ws_refresh_bearer,
     open_aiohttp_session,
@@ -74,6 +75,7 @@ _MAX_OBSERVE_READERS = max(1, int(os.getenv("LENS_NEXUS_MAX_OBSERVERS", "8")))
 _MAX_DEGRADED_QUEUE_LANES = 512
 _BACKOFF_BASE_S = 0.75
 _BACKOFF_MAX_S = 10.0
+_LOCAL_UNAVAILABLE_BACKOFF_MAX_S = 1.0
 _HEARTBEAT_S = 15.0
 #: audit B7: the Gateway's roster change stream (SSE) and its keys.
 MEMBER_EVENTS_PATH = "/api/v1/members/events"
@@ -2830,6 +2832,21 @@ class ObserveReader:
                 self.live = False
                 self.stop()
                 return
+            except OperatorGatewayUnavailableError as err:
+                self.live = False
+                self._close_streak = None
+                backoff = min(backoff, _LOCAL_UNAVAILABLE_BACKOFF_MAX_S)
+                logger.info(
+                    "observe websocket for %s waiting for local Gateway restart: %s (retry in %.2fs)",
+                    self.name, err, backoff,
+                )
+                self._emit_chat_stream_log(
+                    event="chat.observe.reattach",
+                    level="info",
+                    outcome="held",
+                    summary=f"observe websocket for {self.name} waiting for local Gateway restart",
+                    data={"reason": "local_gateway_unavailable", "backoffSec": backoff},
+                )
             except aiohttp.WSServerHandshakeError as err:
                 self.live = False
                 self._close_streak = None
@@ -3156,6 +3173,14 @@ class ObserveReader:
             except OperatorAddressChangedError:
                 self._stall_recording("Gateway address changed, sign in anew")
                 return
+            except OperatorGatewayUnavailableError as error:
+                if self._recording_stalled or self._stop.is_set():
+                    return
+                backoff = min(backoff, _LOCAL_UNAVAILABLE_BACKOFF_MAX_S)
+                logger.info(
+                    "recording subscription for %s waiting for local Gateway restart: %s",
+                    self.name, error,
+                )
             except aiohttp.WSServerHandshakeError as error:
                 if error.status in (401, 403):
                     self._stall_recording(f"Nexus recording authorization rejected: HTTP {error.status}")
@@ -9751,6 +9776,8 @@ class TopicEventReader:
         self.push_unsupported = False
         self.push_unsupported_error: str | None = None
         self._stop = threading.Event()
+        self._reconnect_wake = threading.Event()
+        self._had_disconnect = False
         self._loop_lock = threading.Lock()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._stop_async: asyncio.Event | None = None
@@ -9852,6 +9879,9 @@ class TopicEventReader:
                 return
             self._headers = dict(headers)
             waiter = self._member_headers_waiter
+        wake = getattr(self, "_reconnect_wake", None)
+        if wake is not None:
+            wake.set()
         if waiter is not None:
             loop, changed = waiter
             try:
@@ -9884,7 +9914,11 @@ class TopicEventReader:
 
     def _run(self) -> None:
         backoff = _BACKOFF_BASE_S
+        wake = getattr(self, "_reconnect_wake", None)
         while not self._stop.is_set():
+            if wake is not None:
+                wake.clear()
+            unavailable = False
             try:
                 asyncio.run(self._run_ws_once())
                 backoff = _BACKOFF_BASE_S
@@ -9892,8 +9926,20 @@ class TopicEventReader:
                 self.live = False
                 self.stop()
                 return
+            except OperatorGatewayUnavailableError as err:
+                self.live = False
+                self._had_disconnect = True
+                unavailable = True
+                if self._stop.is_set():
+                    return
+                backoff = min(backoff, _LOCAL_UNAVAILABLE_BACKOFF_MAX_S)
+                logger.info(
+                    "topic event websocket waiting for local Gateway restart: %s (retry in %.2fs)",
+                    err, backoff,
+                )
             except aiohttp.WSServerHandshakeError as err:
                 self.live = False
+                self._had_disconnect = True
                 if self._stop.is_set():
                     return
                 logger.warning(
@@ -9904,6 +9950,7 @@ class TopicEventReader:
                     self._notify_auth_error(getattr(self, "_last_connect_bearer", None))
             except (aiohttp.ClientError, OSError, RuntimeError) as err:
                 self.live = False
+                self._had_disconnect = True
                 if self._stop.is_set():
                     return
                 logger.warning(
@@ -9911,9 +9958,22 @@ class TopicEventReader:
                     err, backoff,
                 )
             self.live = False
-            if self._stop.wait(backoff):
-                return
-            backoff = min(backoff * 2, _BACKOFF_MAX_S)
+            deadline = time.monotonic() + backoff
+            woke_for_headers = False
+            while not self._stop.is_set():
+                if wake is not None and wake.is_set():
+                    wake.clear()
+                    backoff = _BACKOFF_BASE_S
+                    woke_for_headers = True
+                    break
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                if self._stop.wait(min(0.1, remaining)):
+                    return
+            if not woke_for_headers:
+                cap = _LOCAL_UNAVAILABLE_BACKOFF_MAX_S if unavailable else _BACKOFF_MAX_S
+                backoff = min(backoff * 2, cap)
 
     async def _run_ws_once(self) -> None:
         stop_async = asyncio.Event()
@@ -9952,6 +10012,7 @@ class TopicEventReader:
                     self._stop_async = None
             self.live = False
             if not self._stop.is_set():
+                self._had_disconnect = True
                 # Transport evidence only: the UI confirms availability through
                 # status, never inferring Gateway/write authority from a socket.
                 try:
@@ -10037,6 +10098,13 @@ class TopicEventReader:
                     self.member_events_live = False
                     self.stop()
                     return
+                except OperatorGatewayUnavailableError as err:
+                    self.member_events_live = False
+                    backoff = min(backoff, _LOCAL_UNAVAILABLE_BACKOFF_MAX_S)
+                    logger.info(
+                        "roster change stream waiting for local Gateway restart on %s: %s (retry in %.2fs)",
+                        self.base_url, err, backoff,
+                    )
                 except asyncio.CancelledError:
                     self.member_events_live = False
                     raise
@@ -10093,6 +10161,16 @@ class TopicEventReader:
                     for frame in frames:
                         await ws.send_json(frame)
                     self.live = True
+                    if getattr(self, "_had_disconnect", False):
+                        self._had_disconnect = False
+                        try:
+                            await self._emit({
+                                "kind": "gateway_connection",
+                                "gatewayUrl": self.base_url,
+                                "state": "connected",
+                            })
+                        except Exception:  # noqa: BLE001
+                            logger.exception("topic reconnect emit failed")
                     async for message in ws:
                         if self._stop.is_set():
                             return

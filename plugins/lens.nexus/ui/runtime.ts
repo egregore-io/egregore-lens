@@ -1934,11 +1934,22 @@ export class NexusUi {
       return;
     }
     if (this.offlineRetryTimer !== null) return;
+    const rawGateway =
+      snapshot.status?.gatewayUrl ?? snapshot.status?.offlineGatewayUrl ?? "";
+    let isLocal = false;
+    try {
+      const host = rawGateway ? new URL(rawGateway).hostname.toLowerCase() : "";
+      isLocal = host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
+    } catch {
+      isLocal = false;
+    }
+    const maxDelay = isLocal ? 2_000 : 30_000;
+    const delay = Math.min(this.offlineRetryDelay, maxDelay);
     this.offlineRetryTimer = setTimeout(() => {
       this.offlineRetryTimer = null;
-      this.offlineRetryDelay = Math.min(this.offlineRetryDelay * 2, 30_000);
+      this.offlineRetryDelay = Math.min(this.offlineRetryDelay * 2, maxDelay);
       void this.store.refresh().finally(() => this.reconcileOfflineRetry());
-    }, this.offlineRetryDelay);
+    }, delay);
   }
 
   private async readSessionSource<T>(

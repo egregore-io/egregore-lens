@@ -1679,9 +1679,17 @@ export class NexusStore {
     if (event.kind === "gateway_connection") {
       // A dropped socket requests evidence; it cannot itself retire a viewer.
       // Ignore a delayed stream signal for a Gateway this view has left.
-      if (event.state === "disconnected" && typeof event.gatewayUrl === "string" &&
-          event.gatewayUrl && event.gatewayUrl === this.snapshot.status?.gatewayUrl)
-        void this.refresh();
+      if (typeof event.gatewayUrl === "string" &&
+          event.gatewayUrl && event.gatewayUrl === this.snapshot.status?.gatewayUrl) {
+        if (event.state === "disconnected") {
+          void this.refresh();
+        } else if (
+          event.state === "connected" &&
+          (this.snapshot.gatewayOffline || !this.snapshot.status?.connected)
+        ) {
+          void this.refresh();
+        }
+      }
       return;
     }
     if (this.snapshot.gatewayOffline) return;
@@ -2046,6 +2054,7 @@ export class NexusStore {
     const STARTUP_GRACE_MS = 120_000;
     let revision = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let lastHealthyBootId: string | null = null;
     let grace = true;
     let startupExpired = false;
     const bootCutoff = setTimeout(() => {
@@ -2195,8 +2204,28 @@ export class NexusStore {
       if (!starting && !startupExpired) startupExpired = false;
       if (!supervised || status.state !== "healthy") update(starting, firstStart);
       const connected = () => this.snapshot.status?.connected && !this.snapshot.gatewayOffline;
-      if (connected()) return update(false, false);
-      if (!this.snapshot.bootGateway && (!supervised || status.state !== "healthy")) return;
+      const nextBootId =
+        typeof status.daemonBootId === "string" && status.daemonBootId.trim()
+          ? status.daemonBootId.trim()
+          : null;
+      const daemonRestarted = Boolean(
+        status.state === "healthy" &&
+          nextBootId &&
+          lastHealthyBootId &&
+          nextBootId !== lastHealthyBootId,
+      );
+      if (status.state === "healthy" && nextBootId) {
+        lastHealthyBootId = nextBootId;
+      }
+      if (connected()) {
+        update(false, false);
+        if (daemonRestarted) void this.refresh();
+        return;
+      }
+      const adoptedRecovery =
+        status.state === "healthy" &&
+        (Boolean(this.snapshot.gatewayOffline) || daemonRestarted);
+      if (!this.snapshot.bootGateway && !adoptedRecovery && (!supervised || status.state !== "healthy")) return;
       // Do not wait for offline backoff. Only the ordinary status + roster
       // refresh establishes a viewer. A negative Python health probe lasts 2s.
       const read = async (retry: boolean) => {

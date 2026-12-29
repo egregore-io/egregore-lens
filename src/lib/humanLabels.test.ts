@@ -1,18 +1,31 @@
 import { describe, expect, it } from "vitest";
 import {
+  formatSupportDetails,
+  humanAccountName,
   humanAccountStatusLabel,
   humanActionOwnerLabel,
+  humanAgentName,
   humanAgentStatusLabel,
   humanAuthRoleLabel,
   humanDecisionAskerLabel,
+  humanDeviceName,
+  humanDisplayName,
   humanLocalActorName,
+  humanPaneTitle,
+  humanPersonName,
+  humanPluginName,
   humanPriorityLabel,
+  humanProjectName,
+  humanProviderName,
+  humanRoleName,
+  humanSessionName,
   humanTaskTypeLabel,
   humanTrustLevelLabel,
   humanUiPartLabel,
   humanVerdictLabel,
   humanizeEnumToken,
   isOpaqueAgentId,
+  isOpaqueInternalId,
   isOpaqueSessionId,
   shortPathLabel,
 } from "./humanLabels";
@@ -99,6 +112,42 @@ describe("shared human labelers", () => {
         resolve,
       ),
     ).toEqual({ label: "Unknown agent", isAgent: true });
+  });
+
+  it("never falls back to internal IDs in shared entity name helpers", () => {
+    expect(isOpaqueInternalId("a_s_9f8e7d6c")).toBe(true);
+    expect(isOpaqueInternalId("acc_01J9XYZABC")).toBe(true);
+    expect(isOpaqueInternalId("58838ccc278b435c9cb1a7142f505dad")).toBe(true);
+    expect(isOpaqueInternalId("2a16806f-2eb5-481e-8c53-a879afcded34")).toBe(true);
+    expect(isOpaqueInternalId("board-4636b88aaa3b")).toBe(true);
+    expect(isOpaqueInternalId("Planner")).toBe(false);
+    expect(isOpaqueInternalId("work-laptop")).toBe(false);
+
+    expect(humanAgentName("Planner", "a_planner")).toBe("Planner");
+    expect(humanAgentName("", "a_planner")).toBe("Agent without a name");
+    expect(humanAgentName("a_planner", "a_planner")).toBe("Agent without a name");
+    expect(humanAgentName("custom-id-123", "custom-id-123")).toBe("Agent without a name");
+    expect(humanAgentName("2a16806f-2eb5-481e-8c53-a879afcded34")).toBe("Agent without a name");
+
+    expect(humanProjectName("", "58838ccc278b435c9cb1a7142f505dad")).toBe("Project without a name");
+    expect(humanProjectName("Core App", "58838ccc278b435c9cb1a7142f505dad")).toBe("Core App");
+    expect(humanAccountName("acc_01J9XYZABC", "acc_01J9XYZABC")).toBe("Account without a name");
+    expect(humanPersonName("p_1234", "p_1234")).toBe("Person without a name");
+    expect(humanDeviceName("", "node_99ab")).toBe("Linked computer");
+    expect(humanSessionName("s_1234", "s_1234")).toBe("Session without a title");
+    expect(humanProviderName("", "prov-1")).toBe("Provider without a name");
+    expect(humanPluginName("", "lens.demo")).toBe("Plugin without a name");
+    expect(humanRoleName("", "role-1")).toBe("Role");
+    expect(humanPaneTitle("", "surface-1")).toBe("Untitled pane");
+    expect(humanDisplayName("  ", "Fallback")).toBe("Fallback");
+
+    expect(
+      formatSupportDetails([
+        ["Agent", "Planner"],
+        ["Agent ID", "a_planner"],
+        ["Session ID", ""],
+      ]),
+    ).toBe("Agent: Planner\nAgent ID: a_planner");
   });
 
   it("keeps raw a_* IDs out of ticket close notices and hints", () => {

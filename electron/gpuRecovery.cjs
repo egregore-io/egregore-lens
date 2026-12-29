@@ -289,7 +289,10 @@ function createGpuRecovery({
     }
 
     const alreadyDisabledGpu = hasDisableGpuSwitch(argv);
-    const disableGpu = current.crashesInWindow >= softwareThreshold && !alreadyDisabledGpu;
+    const disableGpu =
+      !current.externalTermination &&
+      current.crashesInWindow >= softwareThreshold &&
+      !alreadyDisabledGpu;
     const outcome = disableGpu ? "relaunch_without_gpu" : "relaunch";
     const summary = disableGpu
       ? `Restarting Lens without hardware graphics after ${current.crashesInWindow} GPU crashes in ${Math.round(crashWindowMs / 1000)}s`
@@ -305,6 +308,7 @@ function createGpuRecovery({
       elapsedMs: Math.max(0, Math.round(now() - current.diedAt)),
       crashesInWindow: current.crashesInWindow,
       windowMs: crashWindowMs,
+      externalTermination: Boolean(current.externalTermination),
       disableGpu,
     });
 
@@ -413,6 +417,7 @@ function createGpuRecovery({
     active = {
       episodeId,
       diedAt: at,
+      externalTermination,
       crashesInWindow,
       phase: "waiting_gpu",
       pendingIds,

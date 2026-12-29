@@ -610,6 +610,39 @@ function detectLinuxGraphicsCards({
   return cards;
 }
 
+function isWindowsIntegratedGpu(vendor, name) {
+  const lower = String(name || "").toLowerCase();
+  if (vendor === VENDOR_INTEL) {
+    if (!/\barc\b/.test(lower)) return true;
+    // Discrete Intel Arc GPUs use Pro or a letter-prefixed series (A380, A770M, B580, etc.).
+    if (/\barc(?:\(tm\))?\s+(?:pro\b|[a-z]\d{2,4}[a-z]?\b)/.test(lower)) {
+      return false;
+    }
+    // Integrated Core Ultra Arc GPUs: "Arc(TM) Graphics", "Arc 130V/140V", "Arc 130T/140T".
+    if (/\barc(?:\(tm\))?\s+(?:graphics\b|\d{3}[vt]\b)/.test(lower)) {
+      return true;
+    }
+    return false;
+  }
+  if (vendor === VENDOR_AMD) {
+    // Discrete AMD Radeon models (RX, Pro, FirePro, Instinct, R5/R7/R9) are never integrated.
+    if (/\b(?:rx|pro|firepro|instinct|r[579])\b/.test(lower)) return false;
+    // Integrated AMD APUs: "Radeon(TM) Graphics", "Radeon Graphics", integrated APU series,
+    // RDNA2/3/3.5 mobile APUs (610M/660M/680M/740M/760M/780M/840M/860M/880M/890M),
+    // and Ryzen AI Max integrated graphics (8040S/8050S/8060S).
+    if (
+      /\bradeon(?:\(tm\))?\s+graphics\b/.test(lower) ||
+      /\bvega\b/.test(lower) ||
+      /\bradeon(?:\(tm\))?\s+(?:6[168]0|7[468]0|8[4689]0)m\b/.test(lower) ||
+      /\bradeon(?:\(tm\))?\s+80[456]0s\b/.test(lower)
+    ) {
+      return true;
+    }
+    return false;
+  }
+  return false;
+}
+
 function parseWindowsVideoControllers(stdout) {
   let parsed = null;
   try {
@@ -640,12 +673,7 @@ function parseWindowsVideoControllers(stdout) {
     } else if (Number.isFinite(vramRaw) && vramRaw > 0 && vramRaw < 0xfff00000) {
       vramBytes = vramRaw;
     }
-    const integrated =
-      vendor === VENDOR_INTEL && !/\barc\b/i.test(name)
-        ? true
-        : vendor === VENDOR_AMD && /\bradeon\(tm\)\s*graphics\b|\bvega\b/i.test(name)
-          ? true
-          : false;
+    const integrated = isWindowsIntegratedGpu(vendor, name);
     const normalizedPnp = pnp.toLowerCase();
     const id = normalizedPnp
       ? `win:${normalizedPnp}`
@@ -980,6 +1008,15 @@ function prepareStartupGraphicsSelection({
 
   const builtinCard = pickBuiltinCard(selectableChoices);
   const builtinName = builtinCard?.shortName || "the built-in graphics";
+  const initialSelectedCardId = state.selectedCardId || AUTO_CARD_ID;
+  const initialSelectedCardName =
+    initialSelectedCardId === AUTO_CARD_ID
+      ? "Automatic"
+      : state.selectedCardName ||
+        selectableChoices.find((c) => c.id === initialSelectedCardId)?.shortName ||
+        detectedCards.find((c) => c.id === initialSelectedCardId)?.shortName ||
+        state.tryingCardName ||
+        initialSelectedCardId;
 
   const applyCardForThisStart = (card, nextState, { revertedOnStartup = false, fallbackForThisStart = false } = {}) => {
     const directives = card
@@ -994,6 +1031,8 @@ function prepareStartupGraphicsSelection({
       directives,
       revertedOnStartup,
       fallbackForThisStart,
+      initialSelectedCardId,
+      initialSelectedCardName,
       state: nextState,
     };
   };
@@ -1084,6 +1123,8 @@ function prepareStartupGraphicsSelection({
         directives: emptyDirectives(),
         revertedOnStartup: false,
         fallbackForThisStart: false,
+        initialSelectedCardId,
+        initialSelectedCardName,
         state,
       };
     }
@@ -1112,6 +1153,8 @@ function prepareStartupGraphicsSelection({
         directives: emptyDirectives(),
         revertedOnStartup: false,
         fallbackForThisStart: false,
+        initialSelectedCardId,
+        initialSelectedCardName,
         state,
       };
     }
@@ -1151,6 +1194,8 @@ function prepareStartupGraphicsSelection({
       directives: emptyDirectives(),
       revertedOnStartup: true,
       fallbackForThisStart: false,
+      initialSelectedCardId,
+      initialSelectedCardName,
       state: nextState,
     };
   }
@@ -1179,6 +1224,8 @@ function prepareStartupGraphicsSelection({
       directives: emptyDirectives(),
       revertedOnStartup: false,
       fallbackForThisStart: false,
+      initialSelectedCardId,
+      initialSelectedCardName,
       state,
     };
   }
@@ -1631,8 +1678,18 @@ function createGraphicsController({
   const appliedCard = startupResult?.appliedCard || null;
   const fallbackForThisStart = Boolean(startupResult?.fallbackForThisStart);
   const revertedOnStartup = Boolean(startupResult?.revertedOnStartup);
-  const initialSelectedCardId = state.selectedCardId;
-  const initialSelectedCardName = state.selectedCardName;
+  const initialSelectedCardId = startupResult?.initialSelectedCardId || state.selectedCardId;
+  const initialSelectedCardName =
+    startupResult && "initialSelectedCardName" in startupResult
+      ? startupResult.initialSelectedCardName
+      : state.selectedCardName;
+  let pendingTrial = state.tryingCardId
+    ? {
+        id: state.tryingCardId,
+        name: state.tryingCardName || appliedCard?.shortName || state.selectedCardName || null,
+        fromAuto: state.tryingFromAuto === true || state.selectedCardId === AUTO_CARD_ID,
+      }
+    : null;
   let startupGpuCrashes = 0;
   let firstPaintPromise = null;
   let softwareDetected = false;
@@ -1705,6 +1762,7 @@ function createGraphicsController({
       return false;
     }
     state = nextState;
+    pendingTrial = null;
     emitChange();
     return true;
   }
@@ -1868,8 +1926,8 @@ function createGraphicsController({
     const hardwareOk = !softwareRenderer && isHardwareCompositingEnabled(featureStatus);
     softwareDetected = software;
 
-    const triedId = state.tryingCardId;
-    const triedName = state.tryingCardName;
+    const triedId = state.tryingCardId || pendingTrial?.id || null;
+    const triedName = state.tryingCardName || pendingTrial?.name || null;
     if (!triedId) {
       return { checked: true, reverted: false, software, hardwareOk, mismatch: false };
     }
@@ -1885,7 +1943,7 @@ function createGraphicsController({
 
     const evidence = await resolveActiveEvidence();
     // Re-check in case a startup crash or user selection already resolved the trial while probing.
-    if (state.tryingCardId !== triedId) {
+    if ((state.tryingCardId || pendingTrial?.id || null) !== triedId) {
       return { checked: true, reverted: false, software: false, hardwareOk: true, mismatch: false };
     }
 
@@ -1903,26 +1961,29 @@ function createGraphicsController({
     }
 
     // Workbench painted with hardware compositing enabled and no confirmed adapter mismatch.
-    const nextState = {
-      ...state,
-      tryingCardId: null,
-      tryingCardName: null,
-      tryingFromAuto: false,
-      tryingStartedAt: null,
-    };
-    if (!stateStore.save(nextState)) {
-      return {
-        checked: true,
-        reverted: false,
-        saveFailed: true,
-        software: false,
-        hardwareOk: true,
-        mismatch: false,
-        activeCardId: evidence.activeCard?.id || null,
+    if (state.tryingCardId) {
+      const nextState = {
+        ...state,
+        tryingCardId: null,
+        tryingCardName: null,
+        tryingFromAuto: false,
+        tryingStartedAt: null,
       };
+      if (!stateStore.save(nextState)) {
+        return {
+          checked: true,
+          reverted: false,
+          saveFailed: true,
+          software: false,
+          hardwareOk: true,
+          mismatch: false,
+          activeCardId: evidence.activeCard?.id || null,
+        };
+      }
+      state = nextState;
+      emitChange();
     }
-    state = nextState;
-    emitChange();
+    pendingTrial = null;
     return {
       checked: true,
       reverted: false,
@@ -1963,16 +2024,47 @@ function createGraphicsController({
       return { reverted: false };
     }
     if (isExternalGpuTermination(reason, exitCode, { platform })) {
+      // Clear any pre-paint trial marker on disk so an unpainted recovery restart does not
+      // trigger Guard A and drop the chosen card. Keep pendingTrial in memory so same-process
+      // first paint verification and any subsequent real crash remain protected.
+      if (state.tryingCardId) {
+        const cleared = {
+          ...state,
+          tryingCardId: null,
+          tryingCardName: null,
+          tryingFromAuto: false,
+          tryingStartedAt: null,
+        };
+        if (stateStore.save(cleared)) {
+          state = cleared;
+        }
+      }
       return { reverted: false, ignored: true, externalTermination: true };
     }
-    const activeChoiceId = state.tryingCardId || (appliedCard ? appliedCard.id : null);
+    const activeChoiceId =
+      state.tryingCardId || pendingTrial?.id || (appliedCard ? appliedCard.id : null);
     if (!activeChoiceId || activeChoiceId === AUTO_CARD_ID) {
       return { reverted: false };
     }
     const at = now();
-    const withinStartup = Boolean(state.tryingCardId) || at - startedAtMs <= STARTUP_CRASH_WINDOW_MS;
+    const withinStartup =
+      Boolean(state.tryingCardId || pendingTrial) || at - startedAtMs <= STARTUP_CRASH_WINDOW_MS;
     if (!withinStartup) {
       return { reverted: false };
+    }
+    // Re-arm the pre-paint trial marker if a real GPU crash follows an earlier external kill
+    // before first paint, preserving Guard A incomplete-start protection.
+    if (!firstPaintPromise && !state.tryingCardId && pendingTrial) {
+      const rearmed = {
+        ...state,
+        tryingCardId: pendingTrial.id,
+        tryingCardName: pendingTrial.name,
+        tryingFromAuto: pendingTrial.fromAuto,
+        tryingStartedAt: at,
+      };
+      if (stateStore.save(rearmed)) {
+        state = rearmed;
+      }
     }
     startupGpuCrashes += 1;
     let effectiveCount = startupGpuCrashes;
@@ -2033,6 +2125,7 @@ function createGraphicsController({
       return { ...getSyncSnapshot(), ok: false, error: "save_failed" };
     }
     state = nextState;
+    pendingTrial = null;
     emitChange();
     return { ...getSyncSnapshot(), ok: true, error: null };
   }

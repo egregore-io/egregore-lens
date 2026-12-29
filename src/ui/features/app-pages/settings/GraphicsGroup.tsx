@@ -31,7 +31,13 @@ export function GraphicsGroup() {
     };
   }, []);
 
-  if (!status || !status.supported || status.cards.length < 2) {
+  if (!status) {
+    return null;
+  }
+
+  const showSelector = Boolean(status.supported && status.cards.length >= 2);
+  const hasFallbackNotice = Boolean(status.fallbackNotice);
+  if (!showSelector && !hasFallbackNotice) {
     return null;
   }
 
@@ -46,13 +52,15 @@ export function GraphicsGroup() {
     fallbackCardId && status.cards.some((card) => card.id === fallbackCardId),
   );
   const showRestoreButton = Boolean(
-    status.fallbackNotice &&
+    showSelector &&
+      status.fallbackNotice &&
       fallbackCardAvailable &&
       !status.fallbackNotice.forThisStartOnly &&
       status.selectedCardId !== fallbackCardId,
   );
   const showRetryAutomaticButton = Boolean(
-    status.fallbackNotice &&
+    showSelector &&
+      status.fallbackNotice &&
       status.fallbackNotice.forThisStartOnly &&
       status.selectedCardId === "auto" &&
       !status.restartRequired,
@@ -95,16 +103,30 @@ export function GraphicsGroup() {
 
   return (
     <RowGroup title="Graphics" rowId="graphics">
-      <SettingLine label="Graphics card" hint={hint} rowId="graphics-card" stacked>
-        <OneOf
+      {showSelector ? (
+        <SettingLine label="Graphics card" hint={hint} rowId="graphics-card" stacked>
+          <OneOf
+            label="Graphics card"
+            value={status.selectedCardId}
+            options={options}
+            disabled={saving}
+            testid="graphics-card-choice"
+            onChange={handleSelect}
+          />
+        </SettingLine>
+      ) : status.fallbackNotice ? (
+        <SettingLine
           label="Graphics card"
-          value={status.selectedCardId}
-          options={options}
-          disabled={saving}
-          testid="graphics-card-choice"
-          onChange={handleSelect}
-        />
-      </SettingLine>
+          hint={status.fallbackNotice.message}
+          rowId="graphics-card"
+        >
+          <span data-testid="graphics-fallback-notice" role="status">
+            {status.activeCardName && !status.softwareRendering
+              ? status.activeCardName
+              : "Automatic"}
+          </span>
+        </SettingLine>
+      ) : null}
       {showRestoreButton && status.fallbackNotice ? (
         <div className="lens-row-save" data-testid="graphics-fallback-restore">
           <p role="status">{status.fallbackNotice.message}</p>

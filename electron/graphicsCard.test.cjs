@@ -31,6 +31,7 @@ const {
   parseNvidiaPmonMbForPids,
   parseNvidiaSmiGpus,
   parseWindowsVideoControllers,
+  pickAutomaticCard,
   prepareStartupGraphicsSelection,
   readLinuxFdinfoVramByPci,
   stripManagedGraphicsEnv,
@@ -1591,4 +1592,179 @@ test("Automatic uses the dedicated card by default, falls back to built-in for t
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test("pre-paint external kill preserves chosen card across unpainted restart while keeping real incomplete-start guard", () => {
+  const tmp = makeTempDir();
+  const stateStore = createGraphicsStateStore(path.join(tmp, "state.json"));
+  const cards = sampleTwoCards();
+
+  try {
+    // Manual discrete card killed before first paint -> recovery restart preserves selection.
+    stateStore.save({ selectedCardId: cards[0].id, selectedCardName: cards[0].shortName });
+    const boot1 = prepareStartupGraphicsSelection({ stateStore, cards, platform: "linux", env: {} });
+    assert.equal(boot1.appliedCard?.id, cards[0].id);
+    assert.equal(stateStore.load().tryingCardId, cards[0].id);
+
+    const ctrl1 = createGraphicsController({ stateStore, startupResult: boot1, platform: "linux" });
+    const killRes = ctrl1.noteGpuCrash({ reason: "killed", exitCode: 15 });
+    assert.equal(killRes.externalTermination, true);
+    assert.equal(stateStore.load().tryingCardId, null);
+    assert.equal(stateStore.load().selectedCardId, cards[0].id);
+
+    // Next start after unpainted recovery restart keeps the manual card and arms a fresh trial marker.
+    const boot2 = prepareStartupGraphicsSelection({ stateStore, cards, platform: "linux", env: {} });
+    assert.equal(boot2.appliedCard?.id, cards[0].id);
+    assert.equal(boot2.revertedOnStartup, false);
+    assert.equal(stateStore.load().tryingCardId, cards[0].id);
+
+    // If that next start truly dies before painting without an external kill, Guard A still reverts it.
+    const boot3 = prepareStartupGraphicsSelection({ stateStore, cards, platform: "linux", env: {} });
+    assert.equal(boot3.revertedOnStartup, true);
+    assert.equal(boot3.appliedCard?.id, cards[1].id);
+    assert.equal(boot3.state.fallbackNotice?.reason, "previous_start_incomplete");
+
+    // If a real crash follows an external kill in the same pre-paint start, Guard A is re-armed.
+    stateStore.save({ selectedCardId: cards[0].id, selectedCardName: cards[0].shortName });
+    const boot4 = prepareStartupGraphicsSelection({ stateStore, cards, platform: "linux", env: {} });
+    const ctrl4 = createGraphicsController({ stateStore, startupResult: boot4, platform: "linux" });
+    ctrl4.noteGpuCrash({ reason: "killed", exitCode: 15 });
+    assert.equal(stateStore.load().tryingCardId, null);
+    ctrl4.noteGpuCrash({ reason: "crashed", exitCode: 11 });
+    assert.equal(stateStore.load().tryingCardId, cards[0].id);
+    const boot5 = prepareStartupGraphicsSelection({ stateStore, cards, platform: "linux", env: {} });
+    assert.equal(boot5.revertedOnStartup, true);
+    assert.equal(boot5.appliedCard?.id, cards[1].id);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("startup graphics log preserves original chosen card name across Guard A and Guard B fallbacks", async () => {
+  const tmp = makeTempDir();
+  const stateStore = createGraphicsStateStore(path.join(tmp, "state.json"));
+  const cards = sampleTwoCards();
+
+  try {
+    // Guard A: previous start left tryingCardId for manual NVIDIA -> reverts to AMD, logs NVIDIA as chosen.
+    stateStore.save({
+      selectedCardId: cards[0].id,
+      selectedCardName: cards[0].shortName,
+      tryingCardId: cards[0].id,
+      tryingCardName: cards[0].shortName,
+      tryingFromAuto: false,
+      tryingStartedAt: 1000,
+    });
+    const guardABoot = prepareStartupGraphicsSelection({
+      stateStore,
+      cards,
+      platform: "linux",
+      env: {},
+    });
+    assert.equal(guardABoot.revertedOnStartup, true);
+    const guardALogs = [];
+    const guardACtrl = createGraphicsController({
+      stateStore,
+      startupResult: guardABoot,
+      platform: "linux",
+      getGPUFeatureStatus: () => ({ gpu_compositing: "enabled" }),
+      getGPUInfo: async () => ({
+        gpuDevice: [{ vendorId: 0x1002, deviceId: 0x13c0, active: true }],
+        auxAttributes: { glRenderer: "ANGLE (AMD, AMD Radeon Graphics, OpenGL 4.6)" },
+      }),
+    });
+    await handleGraphicsPainted(guardACtrl, {
+      renderer: "ANGLE (AMD, AMD Radeon Graphics, OpenGL 4.6)",
+      tellLogs: (entry) => guardALogs.push(entry),
+    });
+    const guardALine = guardALogs.find((e) => e.event === "lens.graphics.startup");
+    assert.ok(guardALine);
+    assert.equal(guardALine.data.chosenCardId, cards[0].id);
+    assert.equal(guardALine.data.chosenCardName, cards[0].shortName);
+    assert.equal(guardALine.data.activeCardName, "AMD Radeon");
+    assert.equal(guardALine.data.differs, true);
+    assert.equal(guardALine.data.reason, "previous_start_incomplete");
+
+    // Guard B: chosen NVIDIA card removed leaving only AMD -> reverts to Automatic, logs NVIDIA as chosen.
+    stateStore.save({
+      selectedCardId: cards[0].id,
+      selectedCardName: cards[0].shortName,
+    });
+    const guardBBoot = prepareStartupGraphicsSelection({
+      stateStore,
+      cards: [cards[1]],
+      platform: "linux",
+      env: {},
+    });
+    assert.equal(guardBBoot.revertedOnStartup, true);
+    assert.equal(guardBBoot.state.fallbackNotice?.reason, "card_missing");
+    const guardBLogs = [];
+    const guardBCtrl = createGraphicsController({
+      stateStore,
+      startupResult: guardBBoot,
+      platform: "linux",
+      getGPUFeatureStatus: () => ({ gpu_compositing: "enabled" }),
+      getGPUInfo: async () => ({
+        gpuDevice: [{ vendorId: 0x1002, deviceId: 0x13c0, active: true }],
+        auxAttributes: { glRenderer: "ANGLE (AMD, AMD Radeon Graphics, OpenGL 4.6)" },
+      }),
+    });
+    await handleGraphicsPainted(guardBCtrl, {
+      renderer: "ANGLE (AMD, AMD Radeon Graphics, OpenGL 4.6)",
+      tellLogs: (entry) => guardBLogs.push(entry),
+    });
+    const guardBLine = guardBLogs.find((e) => e.event === "lens.graphics.startup");
+    assert.ok(guardBLine);
+    assert.equal(guardBLine.data.chosenCardId, cards[0].id);
+    assert.equal(guardBLine.data.chosenCardName, cards[0].shortName);
+    assert.equal(guardBLine.data.activeCardName, "AMD Radeon");
+    assert.equal(guardBLine.data.differs, true);
+    assert.equal(guardBLine.data.reason, "card_missing");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("Windows classifier separates modern AMD/Intel integrated GPUs from discrete cards while keeping discrete Arc and RX", () => {
+  // AMD Radeon 780M Graphics (integrated) + NVIDIA RTX -> two distinct choices, Automatic picks RTX.
+  const amdRtx = parseWindowsVideoControllers(
+    JSON.stringify([
+      { Name: "AMD Radeon 780M Graphics", AdapterRAM: 536870912, PNPDeviceID: "PCI\\VEN_1002&DEV_15BF\\1" },
+      { Name: "NVIDIA GeForce RTX 4070 Laptop GPU", QwMemorySize: 8589934592, PNPDeviceID: "PCI\\VEN_10DE&DEV_2820\\1" },
+    ]),
+  );
+  assert.equal(amdRtx.find((c) => /780m/i.test(c.name))?.integrated, true);
+  assert.equal(amdRtx.find((c) => /rtx/i.test(c.name))?.integrated, false);
+  const amdRtxChoices = buildSelectableChoices(amdRtx, { platform: "win32" });
+  assert.equal(amdRtxChoices.length, 2);
+  assert.equal(pickAutomaticCard(amdRtxChoices)?.name, "NVIDIA GeForce RTX 4070 Laptop GPU");
+
+  // Intel Arc 140V GPU (integrated) + NVIDIA RTX -> two distinct choices, Automatic picks RTX.
+  const arc140vRtx = parseWindowsVideoControllers(
+    JSON.stringify([
+      { Name: "Intel(R) Arc(TM) 140V GPU", AdapterRAM: 134217728, PNPDeviceID: "PCI\\VEN_8086&DEV_64A0\\1" },
+      { Name: "NVIDIA GeForce RTX 4060 Laptop GPU", QwMemorySize: 8589934592, PNPDeviceID: "PCI\\VEN_10DE&DEV_28A0\\1" },
+    ]),
+  );
+  assert.equal(arc140vRtx.find((c) => /140v/i.test(c.name))?.integrated, true);
+  assert.equal(arc140vRtx.find((c) => /rtx/i.test(c.name))?.integrated, false);
+  const arc140vChoices = buildSelectableChoices(arc140vRtx, { platform: "win32" });
+  assert.equal(arc140vChoices.length, 2);
+  assert.equal(pickAutomaticCard(arc140vChoices)?.name, "NVIDIA GeForce RTX 4060 Laptop GPU");
+
+  // Genuine discrete Intel Arc (A770, B580, Pro A60) and AMD RX remain discrete alongside integrated GPUs.
+  const discreteMix = parseWindowsVideoControllers(
+    JSON.stringify([
+      { Name: "Intel(R) Arc(TM) Graphics", AdapterRAM: 134217728, PNPDeviceID: "PCI\\VEN_8086&DEV_7D55\\1" },
+      { Name: "Intel(R) Arc(TM) A770 Graphics", QwMemorySize: 17179869184, PNPDeviceID: "PCI\\VEN_8086&DEV_56A0\\1" },
+      { Name: "Intel(R) Arc(TM) B580 Graphics", QwMemorySize: 12884901888, PNPDeviceID: "PCI\\VEN_8086&DEV_E20B\\1" },
+      { Name: "Intel(R) Arc(TM) Pro A60", QwMemorySize: 12884901888, PNPDeviceID: "PCI\\VEN_8086&DEV_56B3\\1" },
+      { Name: "AMD Radeon RX 7600M XT", QwMemorySize: 8589934592, PNPDeviceID: "PCI\\VEN_1002&DEV_7480\\1" },
+    ]),
+  );
+  assert.equal(discreteMix.find((c) => c.name === "Intel(R) Arc(TM) Graphics")?.integrated, true);
+  assert.equal(discreteMix.find((c) => /A770/.test(c.name))?.integrated, false);
+  assert.equal(discreteMix.find((c) => /B580/.test(c.name))?.integrated, false);
+  assert.equal(discreteMix.find((c) => /Pro A60/.test(c.name))?.integrated, false);
+  assert.equal(discreteMix.find((c) => /RX 7600M XT/.test(c.name))?.integrated, false);
 });

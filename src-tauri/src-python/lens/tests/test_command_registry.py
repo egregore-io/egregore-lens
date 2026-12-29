@@ -62,7 +62,6 @@ class CommandRegistryTests(unittest.TestCase):
     def test_unpublished_commands_stay_hidden_by_default(self) -> None:
         names = {spec.name for spec in self.registry.catalog()}
         for hidden in (
-            "search",
             "logs",
             "proj tickets suggest",
             "proj tickets check-duplicates",
@@ -162,6 +161,7 @@ class CommandRegistryTests(unittest.TestCase):
 
         # Verify msg send translated recipient + priority flags and tickets/inbox routed properly.
         self.assertIn(("msg", "", "", "scout"), dispatched)
+        self.assertIn(("search", "", "", None), dispatched)
         self.assertIn(("inbox", "", "list", None), dispatched)
         self.assertIn(("inbox", "", "read", None), dispatched)
         self.assertIn(("projects", "ticket", "show", "T-1"), dispatched)

@@ -13,7 +13,7 @@
   --lv-on: var(--lens-bg-hover, #262626);
   --lv-wait: var(--lens-warning, #f0b04a);
   --lv-good: var(--lens-good, #8fd3b6);
-  --lv-frame-bg: var(--lens-bg-canvas, #000000);
+  --lv-frame-bg: var(--lens-surface-inset, var(--lens-bg-secondary, #040404));
   --lv-go: cubic-bezier(0.2, 0, 0, 1);
 
   box-sizing: border-box;
@@ -231,7 +231,7 @@
   display: flex;
   flex-direction: column;
   border-radius: 0 0 10px 10px;
-  background: var(--lv-frame-bg);
+  background: var(--lv-pane);
   overflow: hidden;
 }
 .lv-right {
@@ -1040,7 +1040,7 @@
 .lv-tl-lane {
   position: relative;
   border-radius: 6px;
-  background: rgba(223, 228, 232, 0.03);
+  background: color-mix(in srgb, var(--lv-ink) 3%, transparent);
 }
 .lv-tl-lane.lv-lane-no { background: none; }
 .lv-tl-lane > * {
@@ -1905,11 +1905,15 @@ span.lv-agent::before { content: "▟"; opacity: 0.75; }
   font-size: 12px;
 }
 .lv-lab-acts {
-  display: inline-flex;
+  display: inline-grid;
+  grid-template-columns: 19px 19px 19px;
   align-items: center;
   gap: 1px;
   flex: none;
 }
+.lv-lab-plus { grid-column: 1; }
+.lv-lab-vis { grid-column: 2; }
+.lv-lab-del { grid-column: 3; }
 .lv-lab-btn {
   display: grid;
   place-items: center;
@@ -2125,28 +2129,32 @@ span.lv-agent::before { content: "▟"; opacity: 0.75; }
   display: none;
 }
 .lv-tl-lane[data-sound-drop="true"] {
-  box-shadow: inset 0 0 0 1.5px var(--lv-good);
-  background: color-mix(in srgb, var(--lv-good) 12%, transparent);
+  box-shadow: inset 0 0 0 1.5px var(--lv-ink);
+  background: color-mix(in srgb, var(--lv-ink) 10%, transparent);
 }
 .lv-snd-clip {
   position: absolute;
-  top: 2px;
-  bottom: 2px;
-  display: flex;
-  align-items: center;
+  top: 0;
+  bottom: 0;
   overflow: hidden;
-  border-radius: 6px;
-  background: color-mix(in srgb, var(--lv-good) 16%, var(--lv-up));
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--lv-good) 36%, var(--lv-edge));
-  color: var(--lv-ink);
+  border-radius: 7px;
+  background: var(--lv-up);
+  box-shadow: inset 0 0 0 1px var(--lv-edge);
+  color: var(--lv-read);
   cursor: grab;
   user-select: none;
+}
+.lv-snd-clip:hover {
+  background: var(--lv-on);
 }
 .lv-snd-clip:active {
   cursor: grabbing;
 }
 .lv-snd-clip[aria-current="true"] {
+  z-index: 2;
+  background: var(--lv-on);
   box-shadow: inset 0 0 0 1.5px var(--lv-ink);
+  color: var(--lv-ink);
 }
 .lv-snd-clip::before,
 .lv-snd-clip::after {
@@ -2154,7 +2162,7 @@ span.lv-agent::before { content: "▟"; opacity: 0.75; }
   position: absolute;
   top: 0;
   bottom: 0;
-  background: rgba(11, 11, 11, 0.72);
+  background: color-mix(in srgb, var(--lv-pane) 76%, transparent);
   pointer-events: none;
   z-index: 1;
 }
@@ -2170,25 +2178,35 @@ span.lv-agent::before { content: "▟"; opacity: 0.75; }
 }
 .lv-snd-wave {
   position: absolute;
-  inset: 1px 0;
+  inset: 12px 0 1px;
   width: 100%;
-  height: calc(100% - 2px);
-  fill: color-mix(in srgb, var(--lv-good) 65%, var(--lv-ink));
-  opacity: 0.75;
+  height: calc(100% - 13px);
+  fill: var(--lv-faint);
+  opacity: 0.85;
   pointer-events: none;
 }
+.lv-snd-clip[aria-current="true"] .lv-snd-wave {
+  fill: var(--lv-read);
+  opacity: 0.9;
+}
 .lv-snd-name {
-  position: relative;
+  position: absolute;
   z-index: 2;
-  padding: 0 8px;
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--lv-ink);
-  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85);
+  left: 8px;
+  top: 0;
+  max-width: calc(100% - 12px);
+  padding: 0 5px 0 0;
+  font-size: 11.5px;
+  font-weight: 400;
+  line-height: 15px;
+  color: var(--lv-read);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   pointer-events: none;
+}
+.lv-snd-clip[aria-current="true"] .lv-snd-name {
+  color: var(--lv-ink);
 }
 .lv-snd-edge {
   position: absolute;
@@ -2214,9 +2232,9 @@ span.lv-agent::before { content: "▟"; opacity: 0.75; }
 .lv-snd-fade {
   position: absolute;
   z-index: 4;
-  top: 0;
+  top: 14px;
+  bottom: 0;
   width: 14px;
-  height: 14px;
   cursor: ew-resize;
   opacity: 0;
   transition: opacity 0.12s var(--lv-go);
@@ -2233,12 +2251,13 @@ span.lv-agent::before { content: "▟"; opacity: 0.75; }
   content: "";
   position: absolute;
   left: 3px;
-  top: 2px;
+  top: 50%;
   width: 8px;
   height: 8px;
+  margin-top: -4px;
   border-radius: 4px;
   background: var(--lv-ink);
-  box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.65);
+  box-shadow: 0 0 0 2px var(--lv-pane);
 }
 .lv-snd-clip:is(:hover, [aria-current="true"]) .lv-snd-fade {
   opacity: 1;

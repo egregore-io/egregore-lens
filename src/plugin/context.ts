@@ -45,6 +45,8 @@ export type Params = Readonly<Record<string, unknown>>;
 
 /** Props every surface renderer receives (revision 1 minimal; aligned with builtins in P1-7). */
 export interface SurfaceRenderProps {
+  /** Exact workbench pane / surface instance id for correlating header descriptors and controls. */
+  surfaceInstanceId?: string;
   /** Current surface params (only manifest-declared `restorableParams` survive). */
   params: Params;
   /** Resolver-owned chat identity for surfaces opened as chat panes. */

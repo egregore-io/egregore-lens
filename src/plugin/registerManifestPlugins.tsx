@@ -1956,8 +1956,11 @@ function makeLazySurface(
       regionId === "main" &&
       props.contract?.chrome?.frame !== "floating" &&
       props.contract?.chrome?.frame !== "native";
+    const surfaceInstanceId =
+      props.contract?.identity?.surfaceId ?? props.pane?.surfaceId ?? props.pane?.id;
     return (
       <binding.Render
+        {...(surfaceInstanceId ? { surfaceInstanceId } : {})}
         params={(props.pane.params ?? {}) as Params}
         {...(props.pane.chatBinding !== undefined
           ? { chatBinding: props.pane.chatBinding }

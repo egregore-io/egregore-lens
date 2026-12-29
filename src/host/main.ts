@@ -31,8 +31,10 @@ export {
   readTakeoverMark,
   runCoreTakeover,
 } from "./coreTakeover";
+export { sharedBoardHost, localBoardHost } from "./sharedBoardHost";
 export { sharedProjectsHost, localProjectsHost } from "./sharedProjectsHost";
 export { sharedSettingsHost, localSettingsHost } from "./sharedSettingsHost";
+export { takeoverLegacyBoard } from "./takeoverLegacyBoard";
 export { legacyProjectsTakeoverKind, takeoverLegacyProjectsAtomic } from "./takeoverLegacyProjects";
 export { legacySettingsTakeoverKind, takeoverLegacySettings, takeoverWindowLook } from "./takeoverLegacySettings";
 export { threadCli } from "./threadCli";

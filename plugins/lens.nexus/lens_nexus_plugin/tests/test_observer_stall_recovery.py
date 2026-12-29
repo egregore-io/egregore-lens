@@ -13,6 +13,7 @@ import pytest
 from lens_nexus_plugin import backend as backend_module, local_operator_auth, recording_auth
 from lens_nexus_plugin.bridge_models import NexusEmptyArgs
 from lens_nexus_plugin.projections import observe as observe_mod
+from lens_nexus_plugin.tests.program_identity import ProgramIdentity, install_program_identity
 
 GATEWAY = "http://localhost:19999"
 SCOPES = [
@@ -79,16 +80,16 @@ def test_local_operator_token_rotation_preserves_observers_and_updates_fleet_hea
     from lens_nexus_plugin import daemon_ipc
 
     async def _fake_ipc(**_kwargs):
-        return daemon_ipc.DaemonOperatorToken(
-            token="nx_op_test", daemon_boot_id="boot-test", name="operator", project="test-project"
+        return ProgramIdentity(
+            token="nx_sys_test", daemon_boot_id="boot-test", name="operator", project="test-project"
         )
 
-    monkeypatch.setattr(daemon_ipc, "fetch_operator_token", _fake_ipc)
+    install_program_identity(monkeypatch, _fake_ipc)
 
     def handler(request: httpx.Request) -> httpx.Response:
         path = request.url.path
         if path == "/api/v1/auth/tokens":
-            assert request.headers.get("x-nexus-operator-token") == "nx_op_test"
+            assert request.headers.get("x-nexus-program-token") == "nx_sys_test"
             return httpx.Response(
                 201,
                 json={
@@ -459,11 +460,11 @@ def test_resolve_client_snapshot_token_rotation_updates_observers_and_fleet_head
     from lens_nexus_plugin import daemon_ipc
 
     async def _fake_ipc(**_kwargs):
-        return daemon_ipc.DaemonOperatorToken(
-            token="nx_op_test", daemon_boot_id="boot-test", name="operator", project="test-project"
+        return ProgramIdentity(
+            token="nx_sys_test", daemon_boot_id="boot-test", name="operator", project="test-project"
         )
 
-    monkeypatch.setattr(daemon_ipc, "fetch_operator_token", _fake_ipc)
+    install_program_identity(monkeypatch, _fake_ipc)
 
     def handler(request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -601,11 +602,11 @@ def test_observer_auth_error_forces_local_operator_refresh_and_fences_stale_gene
     from lens_nexus_plugin import daemon_ipc
 
     async def _fake_ipc(**_kwargs):
-        return daemon_ipc.DaemonOperatorToken(
-            token="nx_op_test", daemon_boot_id="boot-test", name="operator", project="test-project"
+        return ProgramIdentity(
+            token="nx_sys_test", daemon_boot_id="boot-test", name="operator", project="test-project"
         )
 
-    monkeypatch.setattr(daemon_ipc, "fetch_operator_token", _fake_ipc)
+    install_program_identity(monkeypatch, _fake_ipc)
 
     def handler(request: httpx.Request) -> httpx.Response:
         path = request.url.path

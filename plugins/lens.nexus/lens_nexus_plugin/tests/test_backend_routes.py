@@ -900,6 +900,7 @@ def test_prompt_sends_input_over_active_observe_ws(monkeypatch):
             *,
             client_message_id=None,
             model_selection=None,
+            authorship=None,
         ):
             calls.append(
                 (
@@ -1597,7 +1598,7 @@ def test_steer_uses_daemon_adapter_with_stable_client_message_id(monkeypatch):
     sent = {}
 
     class _Reader:
-        def send_steer(self, text, *, client_message_id, agent_id=None):
+        def send_steer(self, text, *, client_message_id, agent_id=None, authorship=None):
             sent.update(
                 text=text,
                 clientMessageId=client_message_id,
@@ -1671,7 +1672,7 @@ def test_steer_timeout_defers_to_exact_completed_durable_receipt(
     sent = {"frames": 0}
 
     class _Reader:
-        def send_steer(self, text, *, client_message_id, agent_id=None):
+        def send_steer(self, text, *, client_message_id, agent_id=None, authorship=None):
             sent["frames"] += 1
             sent["clientMessageId"] = client_message_id
 
@@ -1734,7 +1735,7 @@ def test_steer_post_attempt_error_requires_durable_inspection(monkeypatch):
     backend = _backend(monkeypatch)
 
     class _Reader:
-        def send_steer(self, text, *, client_message_id, agent_id=None):
+        def send_steer(self, text, *, client_message_id, agent_id=None, authorship=None):
             pass
 
         def steer_result(self, client_message_id):
@@ -2415,22 +2416,16 @@ def test_rename_agent_retargets_only_the_stable_observer(monkeypatch):
     backend = _backend(monkeypatch)
     renamed = []
 
-    class _CommandClient:
-        async def command(self, kind, payload):
-            assert kind == "admin.rename"
-            assert payload == {"source": "a_left", "target": "renamed"}
-            return {
-                "agentId": "a_left",
-                "sessionId": "s_left",
-                "name": "renamed",
-                "previous": "worker",
-            }
+    async def rename(source, target):
+        assert (source, target) == ("a_left", "renamed")
+        return {
+            "agentId": "a_left",
+            "sessionId": "s_left",
+            "name": "renamed",
+            "previous": "worker",
+        }
 
-    monkeypatch.setattr(
-        backend,
-        "_command_intent_client",
-        lambda _project: _CommandClient(),
-    )
+    monkeypatch.setattr(backend_module._daemon_ipc, "rename_agent", rename)
     monkeypatch.setattr(
         backend._observers,
         "rename",
@@ -6164,7 +6159,7 @@ def test_session_reader_no_auth_at_all_is_typed_sign_in_failure(monkeypatch):
         _run(backend._session_reader("aesop"))
 
     assert getattr(err.value, "kind", None) == "user"
-    assert "sign in" in str(err.value).lower()
+    assert "not connected to nexus" in str(err.value).lower()
 
 
 # -- gateway-scoped credentials (Maintainer, dm m_27b928a2 / m_3d674045) -----------
@@ -6785,7 +6780,8 @@ def test_thread_writes_send_once_to_the_captured_gateway(monkeypatch, tmp_path, 
     if body is not None:
         assert json.loads(request.content) == body
     _assert_captured_auth(request, auth_kind)
-    assert state["resolutions"] == 2
+    # Typed text checks the Gateway once more, after its author proof.
+    assert state["resolutions"] == (3 if route == "post" else 2)
 
 
 @pytest.mark.parametrize("route", [*_THREAD_WRITES, "set_thread_description"])

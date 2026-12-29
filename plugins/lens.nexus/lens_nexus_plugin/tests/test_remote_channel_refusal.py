@@ -13,6 +13,7 @@ import pytest
 
 from lens.plugin import PluginCommandError
 from lens_nexus_plugin.backend import NexusBackend
+from lens_nexus_plugin.tests.program_identity import ProgramIdentity, install_program_identity
 
 PEER_REASON = "peer workstation requires an owner link to modify thread membership"
 
@@ -43,11 +44,11 @@ async def test_create_thread_403_surfaces_gateway_reason(monkeypatch, tmp_path):
     from lens_nexus_plugin import daemon_ipc
 
     async def _fake_ipc(**_kwargs):
-        return daemon_ipc.DaemonOperatorToken(
-            token="nx_op_test", daemon_boot_id="boot-test", name="Overseer", project="default"
+        return ProgramIdentity(
+            token="nx_sys_test", daemon_boot_id="boot-test", name="Overseer", project="default"
         )
 
-    monkeypatch.setattr(daemon_ipc, "fetch_operator_token", _fake_ipc)
+    install_program_identity(monkeypatch, _fake_ipc)
 
     def handler(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content.decode("utf-8")) if request.content else None
@@ -56,7 +57,7 @@ async def test_create_thread_403_surfaces_gateway_reason(monkeypatch, tmp_path):
         if path == "/api/v1/health":
             return httpx.Response(200, json={"ok": True})
         if path == "/api/v1/auth/tokens":
-            assert request.headers.get("x-nexus-operator-token") == "nx_op_test"
+            assert request.headers.get("x-nexus-program-token") == "nx_sys_test"
             return httpx.Response(201, json={
                 "tokenId": "id-control", "familyId": "fam-control", "accessToken": "control-access",
                 "refreshToken": "ref-control", "expiresAt": now + 900_000,

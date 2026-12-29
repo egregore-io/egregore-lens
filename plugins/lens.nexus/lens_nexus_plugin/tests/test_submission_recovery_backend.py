@@ -32,7 +32,7 @@ async def test_direct_steer_restart_recovers_original_without_second_attempt(tmp
     calls = []
 
     class Reader:
-        def send_steer(self, text, *, client_message_id, agent_id):
+        def send_steer(self, text, *, client_message_id, agent_id, authorship=None):
             calls.append(client_message_id)
             if crash:
                 raise asyncio.CancelledError()
@@ -145,7 +145,7 @@ async def test_missing_write_auth_is_typed_pre_submission_rejection(tmp_path, mo
     monkeypatch.setattr(SessionsResource, "bind", lambda *a, **k: pytest.fail("must not bind/enqueue"))
     outcome = await backend.prompt(prompt_args(), None)
     assert outcome.disposition == "rejected_before_submission"
-    assert "Sign in" in outcome.error
+    assert "not connected to nexus" in outcome.error.lower()
 
 
 @pytest.mark.asyncio
@@ -562,7 +562,7 @@ def answer_steer(backend, monkeypatch, frame, commands):
 
     async def reader(*args, **kwargs):
         return SimpleNamespace(
-            send_steer=lambda text, *, client_message_id, agent_id: sent.append(client_message_id),
+            send_steer=lambda text, *, client_message_id, agent_id, authorship=None: sent.append(client_message_id),
             steer_result=lambda cid: frame and {"t": "steer.err", "clientMessageId": cid, **frame},
             command_receipt=lambda cid: None)
 

@@ -47,6 +47,7 @@ from lens_nexus_plugin import recording_auth
 from lens_nexus_plugin.backend import NexusBackend, _GatewayOffline, resolve_gateway_url
 from lens_nexus_plugin.bridge_models import NexusEmptyArgs, NexusPostArgs
 from lens_nexus_plugin.projections.observe import ObserveReader, TopicEventReader
+from lens_nexus_plugin.tests.program_identity import ProgramIdentity, install_program_identity
 
 GATEWAY = "http://127.0.0.1:19999"
 OTHER_GATEWAY = "http://127.0.0.1:19998"
@@ -168,18 +169,17 @@ def test_temporary_gateway_downtime_withholds_credentials_without_killing_stream
     monkeypatch.setattr(recording_auth, "_MINT_ATTEMPTS", deque())
     monkeypatch.setattr(local_operator_auth, "_CONTROL_MINT_ATTEMPTS", deque())
     monkeypatch.setattr(local_operator_auth, "_LINK_ADMIN_MINT_ATTEMPTS", deque())
-    daemon_ipc.invalidate_operator_token()
 
     discovery_state = [{"url": GATEWAY, "pid": backend_mod.os.getpid()}]
     monkeypatch.setattr(backend_mod, "_gateway_discovery", lambda: discovery_state[0])
     monkeypatch.setattr(backend_mod, "_legacy_config_path", lambda: tmp_path / "absent.json")
 
     async def _op(**_kwargs):
-        return daemon_ipc.DaemonOperatorToken(
-            token="nx_op_1", daemon_boot_id="boot-1", name=LOGIN["name"], project=LOGIN["project"]
+        return ProgramIdentity(
+            token="nx_sys_1", daemon_boot_id="boot-1", name=LOGIN["name"], project=LOGIN["project"]
         )
 
-    monkeypatch.setattr(daemon_ipc, "fetch_operator_token", _op)
+    install_program_identity(monkeypatch, _op)
 
     values: dict[str, object] = {}
     backend = NexusBackend(
@@ -313,7 +313,6 @@ def test_ten_consecutive_local_restarts_recover_and_rotate_streams_without_budge
     monkeypatch.setattr(local_operator_auth, "_CONTROL_MINT_ATTEMPTS", deque())
     monkeypatch.setattr(local_operator_auth, "_LINK_ADMIN_MINT_ATTEMPTS", deque())
     monkeypatch.setattr(httpx, "AsyncClient", REAL_CLIENT)
-    daemon_ipc.invalidate_operator_token()
 
     values: dict[str, object] = {}
     backend = NexusBackend(
@@ -336,6 +335,16 @@ def test_ten_consecutive_local_restarts_recover_and_rotate_streams_without_budge
         "posts": [],
     }
     sock_path = tmp_path / "daemon-ipc.sock"
+
+    async def _program_token(**_kwargs):
+        return ProgramIdentity(
+            token=state["op_token"],
+            daemon_boot_id=state["boot_id"],
+            name=LOGIN["name"],
+            project=LOGIN["project"],
+        )
+
+    install_program_identity(monkeypatch, _program_token)
 
     async def run_scenario():
         async def handle_ipc(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
@@ -400,7 +409,7 @@ def test_ten_consecutive_local_restarts_recover_and_rotate_streams_without_budge
                     self._send(503, {"error": {"code": "restarting"}})
                     return
                 if self.path == "/api/v1/auth/tokens":
-                    if self.headers.get("x-nexus-operator-token") != state["op_token"]:
+                    if self.headers.get("x-nexus-program-token") != state["op_token"]:
                         self._send(401, {"error": {"code": "unauthorized"}})
                         return
                     state["mint_calls"] += 1
@@ -509,7 +518,6 @@ def test_saved_loopback_health_before_discovery_stays_offline_until_proof_return
     monkeypatch.setattr(recording_auth, "_MINT_ATTEMPTS", deque())
     monkeypatch.setattr(local_operator_auth, "_CONTROL_MINT_ATTEMPTS", deque())
     monkeypatch.setattr(local_operator_auth, "_LINK_ADMIN_MINT_ATTEMPTS", deque())
-    daemon_ipc.invalidate_operator_token()
 
     discovery_state: list[dict] = [{"url": GATEWAY, "pid": backend_mod.os.getpid()}]
     monkeypatch.setattr(backend_mod, "_gateway_discovery", lambda: discovery_state[0])
@@ -521,14 +529,14 @@ def test_saved_loopback_health_before_discovery_stays_offline_until_proof_return
     async def _op(**_kwargs):
         if not ipc_ready[0]:
             raise daemon_ipc.DaemonIpcUnavailable("daemon ipc restarting")
-        return daemon_ipc.DaemonOperatorToken(
-            token=f"nx_op_{boot_id[0]}",
+        return ProgramIdentity(
+            token=f"nx_sys_{boot_id[0]}",
             daemon_boot_id=boot_id[0],
             name=LOGIN["name"],
             project=LOGIN["project"],
         )
 
-    monkeypatch.setattr(daemon_ipc, "fetch_operator_token", _op)
+    install_program_identity(monkeypatch, _op)
 
     # Saved manual loopback URL (same origin as local discovered Gateway).
     values: dict[str, object] = {"gatewayUrl": GATEWAY, "gatewayChoice": "manual"}

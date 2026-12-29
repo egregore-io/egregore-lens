@@ -18,6 +18,7 @@ from lens_nexus_plugin.accounts_commands import (
     IdentityProxyGetArgs,
     IdentitySetProxyArgs,
 )
+from lens_nexus_plugin.tests.program_identity import ProgramIdentity, install_program_identity
 
 
 class _StubTransport:
@@ -197,11 +198,10 @@ async def test_end_to_end_backend_accounts_list_uses_narrow_control_token_withou
     tokens_by_bearer: dict[str, set[str]] = {}
     calls: list[tuple[str, str, int]] = []
 
-    monkeypatch.setattr(
-        daemon_ipc,
-        "fetch_operator_token",
+    install_program_identity(
+        monkeypatch,
         lambda *, force_refresh=False: _async_return(
-            daemon_ipc.DaemonOperatorToken(
+            ProgramIdentity(
                 token="op_secret_1",
                 daemon_boot_id="boot_accounts",
                 name="overseer",

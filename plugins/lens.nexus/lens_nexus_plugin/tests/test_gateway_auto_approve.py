@@ -267,7 +267,7 @@ async def test_local_auto_approve_fails_closed_on_malformed_or_unavailable_daemo
     )
     monkeypatch.setattr(
         daemon_ipc,
-        "_query_daemon_ipc_once",
+        "_call_daemon",
         AsyncMock(
             return_value={"entity": "agent", "id": "a_local", "agentId": "a_local", "metadata": {}}
         ),

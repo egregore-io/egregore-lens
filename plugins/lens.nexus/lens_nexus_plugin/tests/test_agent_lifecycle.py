@@ -19,6 +19,7 @@ from lens_nexus_plugin.bridge_models import (
     NexusAgentLifecycleSubmitArgs,
     NexusEmptyArgs,
 )
+from lens_nexus_plugin.tests.program_identity import ProgramIdentity, install_program_identity
 
 GATEWAY = "http://localhost:19999"
 REAL_CLIENT = httpx.AsyncClient
@@ -444,17 +445,17 @@ def test_local_operator_control_credential_authorizes_lifecycle_and_fences_gener
         lambda: {"url": GATEWAY, "pid": backend_module.os.getpid()},
     )
     async def _fake_ipc(**_kwargs):
-        return daemon_ipc.DaemonOperatorToken(
-            token="nx_op_test", daemon_boot_id="boot-test", name="Overseer", project="egregore"
+        return ProgramIdentity(
+            token="nx_sys_test", daemon_boot_id="boot-test", name="Overseer", project="egregore"
         )
-    monkeypatch.setattr(daemon_ipc, "fetch_operator_token", _fake_ipc)
+    install_program_identity(monkeypatch, _fake_ipc)
     seen: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen.append(request)
         path = request.url.path
         if path == "/api/v1/auth/tokens":
-            assert request.headers.get("x-nexus-operator-token") == "nx_op_test"
+            assert request.headers.get("x-nexus-program-token") == "nx_sys_test"
             return httpx.Response(201, json=_control_token())
         if path == "/api/v1/health":
             return httpx.Response(200, json={"ok": True})

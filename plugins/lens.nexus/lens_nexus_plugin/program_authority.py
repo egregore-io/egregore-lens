@@ -1,0 +1,222 @@
+"""Who a Nexus request is from: the Lens program, or the operator typing in Lens.
+
+Every request Lens makes for itself carries the registered Lens program identity.
+Text the operator typed needs proof of the operator as well. Without that proof it
+is refused before anything leaves this process, never sent as the program.
+"""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import logging
+from dataclasses import dataclass, field
+import json
+import os
+from pathlib import Path
+
+_LOG = logging.getLogger(__name__)
+
+PROGRAM_TOKEN_HEADER = "x-nexus-program-token"
+CARRIER_TOKEN_HEADER = "x-nexus-carrier-token"
+OPERATOR_PROOF_HEADER = "x-nexus-operator-proof"
+BOARD_PROGRAM = "lens.action-board"
+HUMAN_DEVICE_TOKEN_PREFIX = "nx_dev_"
+OPERATOR_PROJECT = "default"
+OPERATOR_KEY_LOCKED = "operator key not unlocked in this login session"
+
+_REASONS = {
+    "unavailable": "the local Nexus daemon is unavailable",
+    "wrong_boot": "Nexus restarted; Lens is reconnecting",
+    "not_registered": "Lens is not registered with Nexus",
+    "revoked": "Nexus access for Lens was revoked",
+    "delegation_missing": "Lens has no operator authority in this login session",
+    "operator_session_locked": OPERATOR_KEY_LOCKED,
+    "signer_refused": "the operator key does not accept this copy of Lens",
+    "signer_failed": "the operator key could not sign this",
+    "invalid_response": "Nexus returned an invalid identity for Lens",
+}
+
+
+class ProgramUnavailable(RuntimeError):
+    """The Lens program identity cannot be used now. Never carries a token."""
+
+    def __init__(self, reason: str) -> None:
+        self.reason = reason if reason in _REASONS else "unavailable"
+        super().__init__(_REASONS[self.reason])
+
+
+class OperatorKeyLocked(RuntimeError):
+    def __init__(self) -> None:
+        super().__init__(OPERATOR_KEY_LOCKED)
+
+
+async def program_token(
+    origin: str, child: str | None = None, *, denied: str | None = None,
+) -> str:
+    """A Gateway token for Lens, or for one of its registered children.
+
+    ``denied`` is a token the Gateway just refused, so a fresh one is needed."""
+    from lens.program_identity import ProgramIdentityError, gateway_token
+
+    try:
+        return await asyncio.to_thread(
+            gateway_token, origin, child,
+            force_refresh=denied is not None, denied_token=denied,
+        )
+    except ProgramIdentityError as error:
+        raise ProgramUnavailable(error.reason) from None
+
+
+async def daemon_caller(nexus_home: Path | None = None) -> dict:
+    """The verified caller envelope for the daemon's local socket."""
+    from lens.program_identity import ProgramIdentityError, ipc_auth
+
+    try:
+        return await asyncio.to_thread(ipc_auth, nexus_home)
+    except ProgramIdentityError as error:
+        raise ProgramUnavailable(error.reason) from None
+
+
+async def login_epoch() -> str | None:
+    """Which desktop login Nexus knows now, or None before a sign-in.
+
+    Nexus retires everything a program held when this changes."""
+    from lens.program_identity import ProgramIdentityError, program_info
+
+    try:
+        return (await asyncio.to_thread(program_info)).operator_login_epoch
+    except ProgramIdentityError as error:
+        raise ProgramUnavailable(error.reason) from None
+
+
+def local_operator_name() -> str:
+    """The person this desktop belongs to, by the daemon's own naming rule.
+
+    A display and storage key only (read marks, private history). It proves nothing
+    and is never sent as a credential."""
+    home = Path(os.environ.get("NEXUS_HOME") or Path.home() / ".nexus")
+    try:
+        parsed = json.loads((home / "operator.json").read_text())
+        name = parsed.get("name") if isinstance(parsed, dict) else None
+        if isinstance(name, str) and name.strip():
+            return name.strip()
+    except (OSError, ValueError):
+        pass
+    for key in ("USER", "LOGNAME"):
+        value = os.environ.get(key)
+        if value and value.strip():
+            return value.strip()
+    return "operator"
+
+
+def local_viewer() -> tuple[str, str]:
+    """Whose private copies this Lens keeps. Unchanged by the program identity."""
+    return local_operator_name(), OPERATOR_PROJECT
+
+
+def _digest(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def operator_proof(target: dict, body: str, action: str = "human_send") -> str | None:
+    """Ask this login's signer to vouch for one act. The key never comes here.
+
+    Returns ``None`` in daemon pass-through mode (``enforce_operator_login_proof == False``)
+    when the login signer is locked, stopped, or not installed, logging a ``would_deny`` notice
+    so typed sends continue uninterrupted until enforcement is turned on.
+    """
+    from lens.program_identity import ProgramIdentityError, program_info
+
+    try:
+        from egregore.nexus.program import OperatorSessionLockedError, sign_operator_action_sync
+    except ImportError:
+        try:
+            info = program_info()
+            if not bool(getattr(info, "enforce_operator_login_proof", True)):
+                _LOG.warning(
+                    "auth.operator_proof.would_deny action=%s reason=signer_sdk_missing_passthrough",
+                    action,
+                )
+                return None
+        except ProgramIdentityError:
+            pass
+        raise OperatorKeyLocked() from None
+    try:
+        info = program_info()
+    except ProgramIdentityError as error:
+        raise ProgramUnavailable(error.reason) from None
+    enforce_proof = bool(getattr(info, "enforce_operator_login_proof", True))
+    if not info.operator_session_unlocked:
+        if not enforce_proof:
+            _LOG.warning(
+                "auth.operator_proof.would_deny action=%s reason=operator_session_locked_passthrough",
+                action,
+            )
+            return None
+        raise OperatorKeyLocked()
+    try:
+        proof = sign_operator_action_sync(
+            action=action,
+            daemon_boot_id=info.daemon_boot_id,
+            carrier_agent_id=info.agent_id,
+            target_digest=_digest(json.dumps(
+                target, sort_keys=True, separators=(",", ":"), ensure_ascii=False)),
+            body_sha256=_digest(body),
+        )
+    except OperatorSessionLockedError:
+        if not enforce_proof:
+            _LOG.warning(
+                "auth.operator_proof.would_deny action=%s reason=operator_session_locked_passthrough",
+                action,
+            )
+            return None
+        raise OperatorKeyLocked() from None
+    except Exception as error:  # noqa: BLE001 - signer errors may quote the request
+        # Only its fixed code is used, never its words.
+        code = str(getattr(error, "code", ""))
+        if not enforce_proof and code != "unauthorized_carrier":
+            _LOG.warning(
+                "auth.operator_proof.would_deny action=%s reason=signer_unavailable_passthrough",
+                action,
+            )
+            return None
+        raise ProgramUnavailable(
+            "signer_refused" if code == "unauthorized_carrier" else "signer_failed") from None
+    if not isinstance(proof, str) or not proof or not proof.isascii() or proof != proof.strip():
+        raise ProgramUnavailable("invalid_response")
+    return proof
+
+
+@dataclass(frozen=True)
+class TypedAuthor:
+    """Proof that the operator wrote one message, with Lens as its carrier.
+
+    ``proof`` is None for a signed-in human session: that session authenticates the
+    request itself. Otherwise it is one signature by the key of this login session."""
+
+    carrier: str = field(repr=False)
+    proof: str | None = field(default=None, repr=False)
+
+    def headers(self) -> dict[str, str]:
+        proof = {OPERATOR_PROOF_HEADER: self.proof} if self.proof else {}
+        return {**proof, CARRIER_TOKEN_HEADER: self.carrier}
+
+    def frame_fields(self) -> dict[str, str]:
+        proof = {"operatorProof": self.proof} if self.proof else {}
+        return {**proof, "carrierToken": self.carrier}
+
+
+async def typed_author(
+    origin: str, target: dict, body: str, *, signed_in: bool, action: str = "human_send",
+) -> TypedAuthor:
+    """The one gate for operator-typed text, whichever route it takes.
+
+    ``action`` names the route (human_send, human_prompt or human_steer), so a proof
+    for one can never be used on another."""
+    proof = None if signed_in else await asyncio.to_thread(operator_proof, target, body, action)
+    return TypedAuthor(carrier=await program_token(origin), proof=proof)
+
+
+def session_target(agent_id: str, session_id: str, node: str | None = None) -> dict[str, str]:
+    """What a prompt or redirect is signed for."""
+    return {"agentId": agent_id, "sessionId": session_id, **({"node": node} if node else {})}

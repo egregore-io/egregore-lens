@@ -315,7 +315,7 @@ def test_redirect_for_every_harness_uses_the_daemon_adapter(monkeypatch, tmp_pat
             self.error = error
             self.sent = []
 
-        def send_steer(self, text, *, client_message_id, agent_id=None):
+        def send_steer(self, text, *, client_message_id, agent_id=None, authorship=None):
             self.sent.append((text, client_message_id, agent_id))
 
         def steer_result(self, client_message_id):
@@ -403,7 +403,7 @@ def test_codex_webstream_steer_error_retains_original_for_inspection(monkeypatch
         def __init__(self):
             self.sent = []
 
-        def send_steer(self, text, *, client_message_id, agent_id=None):
+        def send_steer(self, text, *, client_message_id, agent_id=None, authorship=None):
             self.sent.append((text, client_message_id, agent_id))
 
         def steer_result(self, client_message_id):
@@ -465,7 +465,7 @@ def test_unauthenticated_steer_rejects_before_reader_or_journal(monkeypatch, tmp
     assert result.model_dump() == {
         "disposition": "rejected_before_submission", "sessionId": "s_c",
         "clientMessageId": "rejected-original",
-        "error": "Sign in to message agents — no human identity is stored. Complete the Nexus sign-in, then try again.",
+        "error": "Lens is not connected to Nexus yet",
     }
     assert not (tmp_path / "submission-inspection.sqlite3").exists()
 

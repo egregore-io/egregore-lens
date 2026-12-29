@@ -376,7 +376,7 @@ def test_backend_remote_node_forwarding_for_lifecycle_spawn_steer_and_compact(mo
     reader_calls: list[dict] = []
 
     class _Reader:
-        def send_steer(self, text, *, client_message_id, agent_id=None):
+        def send_steer(self, text, *, client_message_id, agent_id=None, authorship=None):
             self._cid = client_message_id
 
         def steer_result(self, client_message_id):

@@ -13,119 +13,11 @@ from unittest.mock import AsyncMock, Mock
 import httpx
 import pytest
 
-
-def _encode_frame(payload: dict) -> bytes:
-    raw = json.dumps(payload).encode("utf-8")
-    return struct.pack(">I", len(raw)) + raw
-
-
-async def _read_frame(reader: asyncio.StreamReader) -> dict:
-    header = await reader.readexactly(4)
-    (length,) = struct.unpack(">I", header)
-    raw = await reader.readexactly(length)
-    return json.loads(raw.decode("utf-8"))
+from lens_nexus_plugin.tests.program_identity import ProgramIdentity, install_program_identity
 
 
 @pytest.mark.asyncio
-async def test_daemon_ipc_fetch_operator_token_protocol_cache_and_errors(monkeypatch, tmp_path):
-    from lens_nexus_plugin import daemon_ipc
-
-    daemon_ipc.invalidate_operator_token()
-    monkeypatch.setenv("NEXUS_HOME", str(tmp_path))
-
-    # Missing endpoint manifest fails cleanly.
-    with pytest.raises(daemon_ipc.DaemonIpcUnavailable):
-        await daemon_ipc.fetch_operator_token()
-
-    sock_path = tmp_path / "daemon-ipc.sock"
-    boot_state = {"boot": "boot-1", "token": "nx_op_secret_1", "calls": 0, "deny": False}
-
-    def write_manifest(boot_id: str) -> None:
-        (tmp_path / "daemon-ipc-endpoint.json").write_text(
-            json.dumps(
-                {
-                    "version": 1,
-                    "path": str(sock_path),
-                    "token": "ipc-boot-token",
-                    "daemonBootId": boot_id,
-                    "createdAt": 1700000000000,
-                }
-            )
-        )
-
-    async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        try:
-            boot_state["calls"] += 1
-            req = await _read_frame(reader)
-            assert req["version"] == 1
-            assert req["token"] == "ipc-boot-token"
-            assert req["caller"]["sessionId"] == "local-operator"
-            assert req["call"] == {"mode": "query", "method": "local.operator.token", "params": None}
-            if boot_state["deny"]:
-                resp = {
-                    "version": 1,
-                    "requestId": req["requestId"],
-                    "error": {"code": "UNAUTHORIZED", "message": "denied"},
-                }
-            else:
-                resp = {
-                    "version": 1,
-                    "requestId": req["requestId"],
-                    "result": {
-                        "token": boot_state["token"],
-                        "daemonBootId": boot_state["boot"],
-                        "name": "Overseer One",
-                        "project": "default",
-                    },
-                }
-            writer.write(_encode_frame(resp))
-            await writer.drain()
-        finally:
-            writer.close()
-
-    server = await asyncio.start_unix_server(handle_client, path=str(sock_path))
-    try:
-        write_manifest("boot-1")
-        first = await daemon_ipc.fetch_operator_token()
-        assert first.token == "nx_op_secret_1"
-        assert first.daemon_boot_id == "boot-1"
-        assert first.name == "Overseer One"
-        assert first.project == "default"
-        assert "nx_op_secret_1" not in repr(first)
-        assert boot_state["calls"] == 1
-
-        # Cached per daemonBootId.
-        second = await daemon_ipc.fetch_operator_token()
-        assert second == first
-        assert boot_state["calls"] == 1
-
-        # force_refresh hits socket again.
-        boot_state["token"] = "nx_op_secret_1b"
-        refreshed = await daemon_ipc.fetch_operator_token(force_refresh=True)
-        assert refreshed.token == "nx_op_secret_1b"
-        assert boot_state["calls"] == 2
-
-        # daemonBootId change invalidates cache automatically.
-        boot_state["boot"] = "boot-2"
-        boot_state["token"] = "nx_op_secret_2"
-        write_manifest("boot-2")
-        rotated = await daemon_ipc.fetch_operator_token()
-        assert rotated.token == "nx_op_secret_2"
-        assert rotated.daemon_boot_id == "boot-2"
-        assert boot_state["calls"] == 3
-
-        # Daemon error surfaces cleanly without leaking secrets.
-        boot_state["deny"] = True
-        with pytest.raises(daemon_ipc.DaemonIpcUnavailable):
-            await daemon_ipc.fetch_operator_token(force_refresh=True)
-    finally:
-        server.close()
-        await server.wait_closed()
-        daemon_ipc.invalidate_operator_token()
-
-
-@pytest.mark.asyncio
-async def test_scoped_auth_uses_daemon_ipc_and_posts_auth_tokens_with_refresh_on_401(monkeypatch):
+async def test_scoped_auth_uses_the_program_token_and_posts_auth_tokens_with_refresh_on_401(monkeypatch):
     from lens_nexus_plugin import backend as backend_module
     from lens_nexus_plugin import daemon_ipc
     from lens_nexus_plugin.local_operator_auth import LINK_ADMIN_SCOPES, LinkAdminAuth, LocalOperatorAuth
@@ -139,8 +31,8 @@ async def test_scoped_auth_uses_daemon_ipc_and_posts_auth_tokens_with_refresh_on
     )
     tokens = iter(
         [
-            daemon_ipc.DaemonOperatorToken(token="nx_op_stale", daemon_boot_id="b1", name="Overseer One", project="default"),
-            daemon_ipc.DaemonOperatorToken(token="nx_op_fresh", daemon_boot_id="b2", name="Overseer One", project="default"),
+            ProgramIdentity(token="nx_sys_stale", daemon_boot_id="b1", name="Overseer One", project="default"),
+            ProgramIdentity(token="nx_sys_fresh", daemon_boot_id="b2", name="Overseer One", project="default"),
         ]
     )
     fetch_calls: list[bool] = []
@@ -149,17 +41,17 @@ async def test_scoped_auth_uses_daemon_ipc_and_posts_auth_tokens_with_refresh_on
         fetch_calls.append(force_refresh)
         return next(tokens)
 
-    monkeypatch.setattr(daemon_ipc, "fetch_operator_token", fake_fetch)
+    install_program_identity(monkeypatch, fake_fetch)
 
     requests: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         requests.append(request)
         assert request.url.path == "/api/v1/auth/tokens"
-        op_hdr = request.headers.get("x-nexus-operator-token")
-        if op_hdr == "nx_op_stale":
+        op_hdr = request.headers.get("x-nexus-program-token")
+        if op_hdr == "nx_sys_stale":
             return httpx.Response(401, json={"error": "stale_operator_token"})
-        assert op_hdr == "nx_op_fresh"
+        assert op_hdr == "nx_sys_fresh"
         scopes = json.loads(request.content)["scopes"]
         return httpx.Response(
             201,
@@ -197,12 +89,11 @@ async def test_scoped_auth_uses_daemon_ipc_and_posts_auth_tokens_with_refresh_on
     assert fetch_calls == [False, True]
 
     # Separate scope isolation for LocalOperatorAuth and LinkAdminAuth.
-    monkeypatch.setattr(
-        daemon_ipc,
-        "fetch_operator_token",
+    install_program_identity(
+        monkeypatch,
         AsyncMock(
-            return_value=daemon_ipc.DaemonOperatorToken(
-                token="nx_op_fresh", daemon_boot_id="b2", name="Overseer One", project="default"
+            return_value=ProgramIdentity(
+                token="nx_sys_fresh", daemon_boot_id="b2", name="Overseer One", project="default"
             )
         ),
     )
@@ -213,9 +104,8 @@ async def test_scoped_auth_uses_daemon_ipc_and_posts_auth_tokens_with_refresh_on
     assert all(r.url.path != "/api/v1/auth/operator-token" for r in requests)
 
     # Daemon IPC unavailable surfaces cleanly as LocalOperatorUnavailable.
-    monkeypatch.setattr(
-        daemon_ipc,
-        "fetch_operator_token",
+    install_program_identity(
+        monkeypatch,
         AsyncMock(side_effect=daemon_ipc.DaemonIpcUnavailable("no daemon")),
     )
     fresh_rec = RecordingAuth(

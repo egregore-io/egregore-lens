@@ -34,6 +34,7 @@ async def test_prompt_metadata_reaches_one_exact_input_without_journal_context(t
     assert frames == [{
         "t": "input", "agentId": "a", "expectedSessionId": "s", "clientMessageId": "original",
         "text": "hello", **extra,
+        "operatorProof": "test-proof", "carrierToken": "nx_sys_test_lens",
     }]
     assert all(b"private draft" not in f.read_bytes() for f in tmp_path.rglob("*") if f.is_file())
 

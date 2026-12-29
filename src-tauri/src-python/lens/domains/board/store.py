@@ -2082,7 +2082,21 @@ def add_link(
                         "actualProjectId": stored_proj,
                     },
                 )
-        if expected_updated_at is not None:
+        if require_ticket and expected_updated_at is not None:
+            # Ticket commands carry the version returned by ref_lookup. Its JSON
+            # timestamp is in milliseconds, while the board has a separate clock.
+            row = conn.execute(
+                "SELECT json_extract(item_json, '$.updatedAt') FROM action_items WHERE id = ?",
+                (from_id,),
+            ).fetchone()
+            actual = row[0] if row else None
+            if expected_updated_at != actual:
+                raise StaleConflictError(
+                    f"Ticket changed before linking work for {from_id}. Reload and retry.",
+                    conflict={"itemId": from_id, "expectedUpdatedAt": expected_updated_at,
+                              "actualUpdatedAt": actual},
+                )
+        elif expected_updated_at is not None:
             exp_num = float(expected_updated_at)
             stored_s = float(item["updatedAt"])
             stored_ms = int(round(stored_s * 1000))

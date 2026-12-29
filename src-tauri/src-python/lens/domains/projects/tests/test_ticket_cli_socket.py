@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 import re
+import shlex
 import sys
 import tempfile
 from pathlib import Path
@@ -85,7 +86,10 @@ async def run(monkeypatch, nexus_cli_identity):
 
 
 @pytest.mark.asyncio
-async def test_message_reaches_disposable_inbox(run):
+async def test_message_reaches_disposable_inbox(run, monkeypatch):
+    from lens.domains.projects import ticket_caller
+
+    monkeypatch.setattr(ticket_caller, "identify", lambda pid, service: ("a_s_sender", "agent"))
     result = await run(
         "msg", "reader", "--topic", "Release", "-m", "Ready for review", ticket=False
     )
@@ -204,10 +208,20 @@ async def test_work_links_and_ticket_links(run, tmp_path):
     source = await _create(run, "Rendering performance")
     target = await _create(run, "Timezone handling")
     assert json.loads(await run("link", source, "relates_to", target))
+    previous = await _read(run, source)
+    await run("title", source, "Faster rendering")
+    client = cli.UnixSocketBoardClient(appspace.LENS_DATA_HOME)
+    with pytest.raises(cli.CliError):
+        await asyncio.to_thread(client._call, "projects.ticket_work_link", {
+            "item_id": previous["id"], "kind": "branch", "target": "fix/outdated",
+            "author": "sender", "expected_project_id": previous["egregoreProjectId"],
+            "expected_updated_at": previous["updatedAt"],
+        })
     branch = "fix/rendering"
     await run("link-work", source, "branch", branch)
     await run("link-work", source, "worktree", str(tmp_path))
     links = json.loads(await run("show", source, "--json", "--links"))["workLinks"]
+    assert all(link["toRef"] != "fix/outdated" for link in links)
     assert {("branch", branch), ("worktree", str(tmp_path))} <= {
         (link["toType"], link["toRef"]) for link in links
     }
@@ -477,3 +491,85 @@ async def test_search_only_returns_projects_proven_for_the_socket_peer(run, monk
     assert "unshared" not in json.dumps(result).lower()
     monkeypatch.setattr(ticket_caller, "identify", lambda pid, service: ("a_s_other", "agent"))
     await run("search", "coral", "--json", ticket=False, refused=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("role", ["agent", "operator", "script"])
+async def test_published_commands_across_caller_and_service_changes(run, monkeypatch, role):
+    from lens.command_registry import build_default_registry
+    from lens.domains.projects import ticket_caller
+
+    first = await _create(run, "Delivery timeout")
+    second = await _create(run, "Offline settings")
+    monkeypatch.setenv("LENS_PROJECT", "Desk")
+    for key in ("NEXUS_SESSION_ID", "NEXUS_AGENT_ID", "NEXUS_NAME"):
+        monkeypatch.delenv(key, raising=False)
+    whoami = Path(os.environ["NEXUS_BIN"])
+    identities = {
+        "agent": dict(id="a_s_sender", agentId="a_s_sender", name="sender", tier="agent", sessionId="s_new"),
+        "operator": dict(id="operator", name="operator", tier="admin", sessionId="local-operator"),
+        "script": dict(id="program", name="program", tier="system", sessionId="s_program"),
+    }
+
+    def identify(pid, service):
+        if role == "agent":
+            return "a_s_sender", "agent"
+        raise ValueError("No locally verified agent")
+
+    monkeypatch.setattr(ticket_caller, "identify", identify)
+    commands = build_default_registry().catalog()
+    offline = {"tool-search", "msg ask"}
+    guarded = {
+        "msg infraction", "msg shadow-ban lift", "msg attention",
+        "proj tickets done-check", "proj tickets review pass",
+        "proj tickets review reject", "proj tickets review merge",
+    }
+    if role != "agent":
+        guarded.update({"search", "msg send"})
+
+    # Replay a missing identity during restart and then the fresh Nexus reply.
+    whoami.write_text("#!/bin/sh\nexit 1\n")
+    for command in commands:
+        words = shlex.split(command.example)[1:]
+        if command.name not in offline:
+            await run(*words, ticket=False, refused=True)
+    whoami.write_text(
+        '#!/bin/sh\n[ "$*" = "--json whoami" ] || exit 2\n'
+        + "echo '" + json.dumps(identities[role]) + "'\n"
+    )
+
+    if role == "agent":
+        with monkeypatch.context() as stale:
+            stale.setenv("NEXUS_SESSION_ID", "s_previous")
+            await run("update", first, "Stale note", refused=True)
+        monkeypatch.setenv("NEXUS_SESSION_ID", identities[role]["sessionId"])
+
+    # A closed profile has no listening socket. Offline commands still work.
+    with monkeypatch.context() as closed:
+        closed.setenv("LENS_DATA_HOME", str(whoami.parent / "closed"))
+        for command in commands:
+            words = shlex.split(command.example)[1:]
+            output = await run(*words, ticket=False, stdin="Investigate retry scheduling",
+                               refused=command.name not in offline)
+            assert output, command.name
+
+    # Exercise the installed launcher, argument translation and real host handlers.
+    params = {"T-1": first, "T-2": second}
+    for command in commands:
+        words = [params.get(word, word) for word in shlex.split(command.example)[1:]]
+        if command.name == "attention request":
+            words[words.index("decision")] = "conversation"
+        result = await run(*words, ticket=False, stdin="Investigate retry scheduling",
+                           refused=command.name in guarded)
+        if command.name == "attention request":
+            params["ny_1"] = json.loads(result)["item"]["id"]
+        if command.name == "attention resolve":
+            assert json.loads(result)["cleared"] is True
+        if command.name == "msg send" and role == "agent":
+            assert json.loads(result)["delivered"] == "inbox"
+        if command.name == "proj tickets note":
+            item = await _read(run, first)
+            notes = [entry for entry in item["updates"] if entry["kind"] == "note"]
+            assert [(entry["body"], entry["author"]) for entry in notes] == [
+                ("Tests green on nightly.", identities[role]["id"])
+            ]

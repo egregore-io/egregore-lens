@@ -6882,6 +6882,31 @@ class NexusBackend:
             and body.expected_source_generation != self._session_source_generation
         ):
             raise PluginCommandError("Gateway source generation changed before read", kind="upstream")
+        expected_gw = (body.expected_gateway_url or "").strip()
+        if expected_gw == "bridge://local" or (
+            not expected_gw
+            and getattr(self, "_local_bridge_mode", False)
+            and not self._is_remote_gateway_override()
+        ):
+            start_gen = self._ensure_local_bridge_read_source()
+            try:
+                payload = await _daemon_ipc.query_message_read(body.id)
+            except _daemon_ipc.DaemonIpcUnavailable as err:
+                raise PluginCommandError(str(err), kind="unavailable") from None
+            self._ensure_local_bridge_read_source(start_gen=start_gen)
+            if (
+                body.expected_source_generation is not None
+                and body.expected_source_generation != self._session_source_generation
+            ):
+                raise PluginCommandError("Gateway source generation changed during read", kind="upstream")
+            if payload is None:
+                return None
+            if not isinstance(payload, dict):
+                raise PluginCommandError("Invalid Nexus message response", kind="upstream")
+            try:
+                return NexusReadMessageResult.model_validate(payload)
+            except ValueError as error:
+                raise PluginCommandError("Invalid Nexus message response", kind="upstream") from error
         if body.expected_gateway_url:
             client, _gateway, _auth = await self._captured_source(
                 body.expected_gateway_url,
@@ -6927,6 +6952,24 @@ class NexusBackend:
     async def search(
         self, body: NexusSearchArgs, app_handle: "AppHandle"
     ) -> NexusSearchResult:
+        if (
+            getattr(self, "_local_bridge_mode", False)
+            and not self._is_remote_gateway_override()
+        ):
+            start_gen = self._ensure_local_bridge_read_source()
+            try:
+                payload = await _daemon_ipc.query_messages_search(
+                    body.query, limit=body.limit
+                )
+            except _daemon_ipc.DaemonIpcUnavailable as err:
+                raise PluginCommandError(str(err), kind="unavailable") from None
+            self._ensure_local_bridge_read_source(start_gen=start_gen)
+            if not isinstance(payload, dict) or not isinstance(payload.get("hits"), list):
+                raise PluginCommandError("Invalid Nexus search response", kind="upstream")
+            try:
+                return NexusSearchResult.model_validate({"hits": payload["hits"]})
+            except ValueError as error:
+                raise PluginCommandError("Invalid Nexus search response", kind="upstream") from error
         page = await (await self._nexus()).messages.search(
             body.query, limit=body.limit
         )
@@ -7549,6 +7592,22 @@ class NexusBackend:
     async def thread_metadata(
         self, body: NexusThreadMetadataArgs, app_handle: "AppHandle"
     ) -> NexusThreadMetadataResult:
+        expected_gw = (body.expected_gateway_url or "").strip()
+        if expected_gw == "bridge://local" or (
+            not expected_gw
+            and getattr(self, "_local_bridge_mode", False)
+            and not self._is_remote_gateway_override()
+        ):
+            start_gen = self._ensure_local_bridge_read_source()
+            try:
+                payload = await _daemon_ipc.query_thread_metadata(body.name)
+            except _daemon_ipc.DaemonIpcUnavailable as err:
+                raise PluginCommandError(str(err), kind="unavailable") from None
+            self._ensure_local_bridge_read_source(start_gen=start_gen)
+            metadata = payload.get("metadata") if isinstance(payload, dict) else None
+            if not isinstance(metadata, dict):
+                raise PluginCommandError("Invalid Nexus thread metadata response", kind="upstream")
+            return NexusThreadMetadataResult(metadata=metadata)
         client = await self._source_client(body.expected_gateway_url)
         metadata = await client.threads.metadata(body.name)
         return NexusThreadMetadataResult(metadata=metadata)
@@ -9757,6 +9816,38 @@ class NexusBackend:
         self, body: NexusDmRecencyArgs, app_handle: "AppHandle"
     ) -> NexusDmRecencyResult:
         """Read operator DM times once and return only requested roster members."""
+        expected_gw = (body.expected_gateway_url or "").strip()
+        if expected_gw == "bridge://local" or (
+            not expected_gw
+            and getattr(self, "_local_bridge_mode", False)
+            and not self._is_remote_gateway_override()
+        ):
+            start_gen = self._ensure_local_bridge_read_source()
+            me = _local_operator_display_name()
+            try:
+                payload = await _daemon_ipc.query_dm_recency(me)
+            except _daemon_ipc.DaemonIpcUnavailable as err:
+                raise PluginCommandError(str(err), kind="unavailable") from None
+            self._ensure_local_bridge_read_source(start_gen=start_gen)
+            peers = payload.get("peers") if isinstance(payload, dict) else None
+            if not isinstance(peers, list):
+                raise PluginCommandError("Invalid Nexus dm recency response", kind="upstream")
+            times: dict[str, int] = {}
+            for peer in peers:
+                if not isinstance(peer, dict):
+                    raise PluginCommandError("Invalid Nexus dm recency response", kind="upstream")
+                name = peer.get("name")
+                when = peer.get("when")
+                if (
+                    not isinstance(name, str)
+                    or not name.strip()
+                    or not isinstance(when, int)
+                    or isinstance(when, bool)
+                ):
+                    raise PluginCommandError("Invalid Nexus dm recency response", kind="upstream")
+                if name in body.names and name not in times:
+                    times[name] = when
+            return NexusDmRecencyResult(gatewayUrl="bridge://local", times=times)
         client, gateway, auth = await self._captured_source(
             body.expected_gateway_url, mismatch="dm gateway no longer matches the captured gateway")
         identity = self._channel_history_identity(gateway)

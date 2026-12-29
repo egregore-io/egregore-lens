@@ -246,6 +246,10 @@ def _windows_named_pipe_round_trip(
     return payload
 
 
+class _IpcNotFound(Exception):
+    """Internal sentinel raised only when a NOT_FOUND-opt-in IPC query returns NOT_FOUND."""
+
+
 async def _call_daemon(
     call: dict,
     *,
@@ -253,6 +257,7 @@ async def _call_daemon(
     nexus_home: Path | None,
     timeout: float,
     expected: type = dict,
+    not_found_returns_none: bool = False,
 ) -> Any:
     endpoint = read_daemon_ipc_endpoint(nexus_home)
     try:
@@ -295,6 +300,11 @@ async def _call_daemon(
         if response.get("version") != 1 or response.get("requestId") != request_id:
             raise DaemonIpcUnavailable("Local Nexus daemon IPC returned a mismatched response")
         if response.get("error") is not None:
+            err = response.get("error")
+            if not_found_returns_none and isinstance(err, dict):
+                code = err.get("code")
+                if code == -32003 or str(code).strip().lower() == "not_found":
+                    raise _IpcNotFound()
             raise DaemonIpcUnavailable(f"Local Nexus daemon IPC refused the {label} request")
         result = response.get("result")
         if not isinstance(result, expected):
@@ -1129,6 +1139,88 @@ async def send_dm_agent(
         metadata=metadata,
         nexus_home=nexus_home,
         before_write=before_write,
+        timeout=timeout,
+    )
+
+
+async def query_message_read(
+    message_id: str,
+    *,
+    nexus_home: Path | None = None,
+    timeout: float = DEFAULT_IPC_TIMEOUT_S,
+) -> dict | None:
+    """Query `messages.read` directly from local Nexus daemon IPC (returns None on NOT_FOUND)."""
+    clean_id = _non_empty_text(message_id, max_len=512)
+    if not clean_id:
+        raise DaemonIpcUnavailable("Message ID is required")
+    try:
+        return await _call_daemon(
+            {"mode": "query", "method": "messages.read", "params": {"id": clean_id}},
+            label="messages.read",
+            nexus_home=nexus_home,
+            timeout=timeout,
+            not_found_returns_none=True,
+        )
+    except _IpcNotFound:
+        return None
+
+
+async def query_messages_search(
+    query: str,
+    *,
+    limit: int | None = None,
+    nexus_home: Path | None = None,
+    timeout: float = DEFAULT_IPC_TIMEOUT_S,
+) -> dict:
+    """Query `messages.search` directly from local Nexus daemon IPC."""
+    clean_query = query.strip() if isinstance(query, str) else ""
+    if not clean_query:
+        raise DaemonIpcUnavailable("Search query is required")
+    params: dict[str, object] = {"query": clean_query}
+    if limit is not None:
+        params["limit"] = limit
+    return await _call_daemon(
+        {"mode": "query", "method": "messages.search", "params": params},
+        label="messages.search",
+        nexus_home=nexus_home,
+        timeout=timeout,
+    )
+
+
+async def query_thread_metadata(
+    name: str,
+    *,
+    nexus_home: Path | None = None,
+    timeout: float = DEFAULT_IPC_TIMEOUT_S,
+) -> dict:
+    """Query `thread.metadata.get` directly from local Nexus daemon IPC."""
+    clean_name = _non_empty_text(name, max_len=256)
+    if not clean_name:
+        raise DaemonIpcUnavailable("Thread name is required")
+    return await _call_daemon(
+        {"mode": "query", "method": "thread.metadata.get", "params": {"name": clean_name}},
+        label="thread.metadata.get",
+        nexus_home=nexus_home,
+        timeout=timeout,
+    )
+
+
+async def query_dm_recency(
+    me: str | None = None,
+    *,
+    limit: int = 200,
+    nexus_home: Path | None = None,
+    timeout: float = DEFAULT_IPC_TIMEOUT_S,
+) -> dict:
+    """Query `dm.recency` directly from local Nexus daemon IPC."""
+    params: dict[str, object] = {"limit": limit}
+    clean_me = me.strip() if isinstance(me, str) else ""
+    if clean_me:
+        params["me"] = clean_me
+    return await _call_daemon(
+        {"mode": "query", "method": "dm.recency", "params": params},
+        label="dm.recency",
+        nexus_home=nexus_home,
         timeout=timeout,
     )
 

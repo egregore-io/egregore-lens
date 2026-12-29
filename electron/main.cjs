@@ -874,13 +874,14 @@ watchHelpers(app, logDeath, {
   onGpuGone: (death) => {
     const crashRes = graphicsController.noteGpuCrash({
       reason: death?.reason,
+      exitCode: death?.exitCode,
       recentCrashTimestamps: gpuCrashStore.load(),
     });
     if (crashRes.reverted) {
       const notice = graphicsController.getSyncSnapshot().fallbackNotice;
       tellLogs({
         event: "lens.graphics.fallback",
-        summary: notice?.message || "Reverted graphics card to Automatic after startup GPU crashes",
+        summary: notice?.message || "Switched graphics card after startup GPU crashes",
         level: "warn",
         component: "lens.electron",
         outcome: "fallback",

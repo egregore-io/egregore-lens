@@ -14,6 +14,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
+const { isExternalGpuTermination } = require("./graphicsCard.cjs");
 
 const GPU_RECOVERY_WAIT_MS = 2_000;
 const GPU_RELOAD_WAIT_MS = 5_000;
@@ -372,6 +373,7 @@ function createGpuRecovery({
     const exitCode = typeof death.exitCode === "number" ? death.exitCode : null;
     if (reason === "clean-exit" || quitting() || relaunchStarted) return;
 
+    const externalTermination = isExternalGpuTermination(reason, exitCode);
     const at = now();
     if (!loadedMarker) {
       loadedMarker = true;
@@ -379,9 +381,13 @@ function createGpuRecovery({
         gpuDeaths = sanitizeCrashTimestamps(crashStore.load(), at, crashWindowMs);
       }
     }
-    gpuDeaths = sanitizeCrashTimestamps([...gpuDeaths, at], at, crashWindowMs);
-    if (crashStore && typeof crashStore.save === "function") {
-      crashStore.save(gpuDeaths);
+    if (!externalTermination) {
+      gpuDeaths = sanitizeCrashTimestamps([...gpuDeaths, at], at, crashWindowMs);
+      if (crashStore && typeof crashStore.save === "function") {
+        crashStore.save(gpuDeaths);
+      }
+    } else {
+      gpuDeaths = sanitizeCrashTimestamps(gpuDeaths, at, crashWindowMs);
     }
     const crashesInWindow = gpuDeaths.length;
 
@@ -413,19 +419,20 @@ function createGpuRecovery({
       timer: null,
     };
 
-    emit(
-      `Waiting up to ${recoveryWaitMs}ms for graphics process and ${pendingIds.size} window(s) to recover`,
-      "warn",
-      "waiting_gpu",
-      {
-        phase: "waiting_gpu",
-        reason,
-        exitCode,
-        windows: pendingIds.size,
-        crashesInWindow,
-        windowMs: crashWindowMs,
-      },
-    );
+      emit(
+        `Waiting up to ${recoveryWaitMs}ms for graphics process and ${pendingIds.size} window(s) to recover`,
+        "warn",
+        "waiting_gpu",
+        {
+          phase: "waiting_gpu",
+          reason,
+          exitCode,
+          externalTermination,
+          windows: pendingIds.size,
+          crashesInWindow,
+          windowMs: crashWindowMs,
+        },
+      );
 
     active.timer = setTimer(() => onWaitExpired(episodeId), recoveryWaitMs);
     active.timer?.unref?.();

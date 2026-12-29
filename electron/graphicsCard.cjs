@@ -29,6 +29,42 @@ const GRAPHICS_OFFLOAD_ENV_KEYS = [
 const STARTUP_CRASH_WINDOW_MS = 60_000;
 const STARTUP_CRASH_THRESHOLD = 2;
 const DEFAULT_PROBE_TIMEOUT_MS = 2_000;
+const EXTERNAL_KILL_REASONS = new Set(["killed", "oom"]);
+const POSIX_EXTERNAL_KILL_EXIT_CODES = new Set([9, 15, 137, 143]);
+
+/**
+ * Return true when Chromium's GPU process was ended from outside (for example by earlyoom
+ * or a system SIGTERM/SIGKILL) rather than crashing because of the graphics card/driver.
+ */
+function isExternalGpuTermination(reason, exitCode = null, { platform = process.platform } = {}) {
+  const normalizedReason = typeof reason === "string" ? reason.trim().toLowerCase() : "";
+  if (EXTERNAL_KILL_REASONS.has(normalizedReason)) {
+    return true;
+  }
+  if (
+    platform !== "win32" &&
+    typeof exitCode === "number" &&
+    Number.isInteger(exitCode) &&
+    POSIX_EXTERNAL_KILL_EXIT_CODES.has(exitCode)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function pickAutomaticCard(selectableChoices) {
+  if (!Array.isArray(selectableChoices) || selectableChoices.length < 2) {
+    return null;
+  }
+  return selectableChoices.find((c) => c && !c.integrated) || null;
+}
+
+function pickBuiltinCard(selectableChoices) {
+  if (!Array.isArray(selectableChoices) || selectableChoices.length === 0) {
+    return null;
+  }
+  return selectableChoices.find((c) => c && c.integrated) || null;
+}
 
 function parseEnvSnapshot(raw) {
   if (typeof raw !== "string" || !raw.trim()) return null;
@@ -193,7 +229,9 @@ function defaultGraphicsState() {
     selectedCardName: null,
     tryingCardId: null,
     tryingCardName: null,
+    tryingFromAuto: false,
     tryingStartedAt: null,
+    skipDedicatedOnce: false,
     fallbackNotice: null,
   };
 }
@@ -213,8 +251,14 @@ function sanitizeGraphicsState(raw) {
   if (typeof raw.tryingCardName === "string" && raw.tryingCardName.trim()) {
     base.tryingCardName = raw.tryingCardName.trim();
   }
+  if (raw.tryingFromAuto === true) {
+    base.tryingFromAuto = true;
+  }
   if (typeof raw.tryingStartedAt === "number" && Number.isFinite(raw.tryingStartedAt)) {
     base.tryingStartedAt = Math.trunc(raw.tryingStartedAt);
+  }
+  if (raw.skipDedicatedOnce === true) {
+    base.skipDedicatedOnce = true;
   }
   if (raw.fallbackNotice && typeof raw.fallbackNotice === "object") {
     const fn = raw.fallbackNotice;
@@ -223,6 +267,9 @@ function sanitizeGraphicsState(raw) {
         cardId: typeof fn.cardId === "string" ? fn.cardId.trim() : "",
         cardName: fn.cardName.trim(),
         reason: typeof fn.reason === "string" ? fn.reason.trim() : "fallback",
+        forThisStartOnly: fn.forThisStartOnly === true,
+        fallbackTargetName:
+          typeof fn.fallbackTargetName === "string" ? fn.fallbackTargetName.trim() : "",
         shown: fn.shown === true,
         at: typeof fn.at === "number" && Number.isFinite(fn.at) ? Math.trunc(fn.at) : 0,
       };
@@ -858,9 +905,16 @@ function buildSelectableChoices(
   return choices;
 }
 
-function formatFallbackMessage(cardName) {
+function formatFallbackMessage(
+  cardName,
+  { forThisStartOnly = false, fallbackTargetName = null } = {},
+) {
   const safe = String(cardName || "").trim() || "the selected graphics card";
-  return `Lens could not draw on ${safe}, so it is back on Automatic.`;
+  const target = String(fallbackTargetName || "").trim() || "the built-in graphics";
+  if (forThisStartOnly) {
+    return `Lens could not draw on ${safe}, so it is using ${target} for this start and will try ${safe} again next time.`;
+  }
+  return `Lens could not draw on ${safe}, so it switched to ${target} for now.`;
 }
 
 /**
@@ -904,60 +958,170 @@ function prepareStartupGraphicsSelection({
     };
   }
 
+  const applyDirectivesToProcess = (directives) => {
+    if (env && typeof env === "object") {
+      clearAppliedGraphicsEnv(env);
+      const shouldMutateEnv =
+        Object.keys(directives.envSet).length > 0 || directives.envDelete.length > 0;
+      if (shouldMutateEnv) {
+        const snapshot = captureGraphicsEnvSnapshot(env);
+        for (const key of directives.envDelete) {
+          delete env[key];
+        }
+        for (const [k, v] of Object.entries(directives.envSet)) {
+          env[k] = v;
+        }
+        env[LENS_GRAPHICS_ENV_APPLIED] = "1";
+        env[LENS_GRAPHICS_ENV_SNAPSHOT] = JSON.stringify(snapshot);
+      }
+    }
+    applyChromiumSwitches(directives, { getSwitchValue, appendSwitch });
+  };
+
+  const builtinCard = pickBuiltinCard(selectableChoices);
+  const builtinName = builtinCard?.shortName || "the built-in graphics";
+
+  const applyCardForThisStart = (card, nextState, { revertedOnStartup = false, fallbackForThisStart = false } = {}) => {
+    const directives = card
+      ? computeLaunchDirectives(card, { platform, icdDirs, fsMod })
+      : emptyDirectives();
+    applyDirectivesToProcess(directives);
+    return {
+      supported: selectableChoices.length >= 2,
+      cards: selectableChoices,
+      detectedCards,
+      appliedCard: card || null,
+      directives,
+      revertedOnStartup,
+      fallbackForThisStart,
+      state: nextState,
+    };
+  };
+
   // Guard A: Previous launch tried a card and never painted a hardware-composited frame.
   if (state.tryingCardId) {
     clearAppliedGraphicsEnv(env);
+    const failedChoice =
+      selectableChoices.find((c) => c.id === state.tryingCardId) ||
+      detectedCards.find((c) => c.id === state.tryingCardId) ||
+      null;
     const failedName =
       state.tryingCardName ||
-      selectableChoices.find((c) => c.id === state.tryingCardId)?.shortName ||
-      detectedCards.find((c) => c.id === state.tryingCardId)?.shortName ||
+      failedChoice?.shortName ||
       state.selectedCardName ||
       "the selected graphics card";
-    const nextState = {
-      ...defaultGraphicsState(),
-      selectedCardId: AUTO_CARD_ID,
-      fallbackNotice: {
-        cardId: state.tryingCardId,
-        cardName: failedName,
-        reason: "previous_start_incomplete",
-        shown: false,
-        at: now(),
-      },
-    };
+    const wasAutomatic = state.tryingFromAuto || state.selectedCardId === AUTO_CARD_ID;
+    const fallbackCard =
+      failedChoice && !failedChoice.integrated && builtinCard ? builtinCard : null;
+    const nextState = wasAutomatic
+      ? {
+          ...defaultGraphicsState(),
+          selectedCardId: AUTO_CARD_ID,
+          skipDedicatedOnce: false,
+          fallbackNotice: {
+            cardId: state.tryingCardId,
+            cardName: failedName,
+            reason: "previous_start_incomplete",
+            forThisStartOnly: true,
+            fallbackTargetName: builtinName,
+            shown: false,
+            at: now(),
+          },
+        }
+      : {
+          ...defaultGraphicsState(),
+          selectedCardId: fallbackCard ? fallbackCard.id : AUTO_CARD_ID,
+          selectedCardName: fallbackCard ? fallbackCard.shortName : null,
+          skipDedicatedOnce: false,
+          fallbackNotice: {
+            cardId: state.tryingCardId,
+            cardName: failedName,
+            reason: "previous_start_incomplete",
+            forThisStartOnly: false,
+            fallbackTargetName: fallbackCard ? fallbackCard.shortName : "Automatic",
+            shown: false,
+            at: now(),
+          },
+        };
     stateStore?.save(nextState);
-    return {
-      supported: selectableChoices.length >= 2,
-      cards: selectableChoices,
-      detectedCards,
-      appliedCard: null,
-      directives: emptyDirectives(),
+    return applyCardForThisStart(fallbackCard, nextState, {
       revertedOnStartup: true,
-      state: nextState,
-    };
+      fallbackForThisStart: wasAutomatic,
+    });
   }
 
-  // Automatic mode: restore any Lens-applied overrides from a prior relaunch and apply nothing.
+  // Automatic mode: default to the dedicated graphics card when one exists, otherwise built-in.
+  // If the previous start triggered a one-start fallback (`skipDedicatedOnce`), run THIS start
+  // on the built-in card and clear the flag immediately so the next start tries dedicated again.
   if (!state.selectedCardId || state.selectedCardId === AUTO_CARD_ID) {
-    clearAppliedGraphicsEnv(env);
-    let nextState = state;
-    // The fallback notice is shown once (in the session right after fallback). Once already
-    // acknowledged and shown, clear it on the next clean start so the row returns to normal.
-    if (state.fallbackNotice?.shown === true) {
-      nextState = { ...state, fallbackNotice: null };
+    if (state.skipDedicatedOnce) {
+      clearAppliedGraphicsEnv(env);
+      const nextState = {
+        ...state,
+        selectedCardId: AUTO_CARD_ID,
+        selectedCardName: null,
+        tryingCardId: null,
+        tryingCardName: null,
+        tryingFromAuto: false,
+        tryingStartedAt: null,
+        skipDedicatedOnce: false,
+      };
       stateStore?.save(nextState);
+      return applyCardForThisStart(builtinCard, nextState, {
+        revertedOnStartup: false,
+        fallbackForThisStart: true,
+      });
     }
-    return {
-      supported: selectableChoices.length >= 2,
-      cards: selectableChoices,
-      detectedCards,
-      appliedCard: null,
-      directives: emptyDirectives(),
-      revertedOnStartup: false,
-      state: nextState,
+
+    const dedicated = pickAutomaticCard(selectableChoices);
+    if (!dedicated) {
+      clearAppliedGraphicsEnv(env);
+      return {
+        supported: selectableChoices.length >= 2,
+        cards: selectableChoices,
+        detectedCards,
+        appliedCard: null,
+        directives: emptyDirectives(),
+        revertedOnStartup: false,
+        fallbackForThisStart: false,
+        state,
+      };
+    }
+
+    // Persist trying marker BEFORE applying dedicated-GPU directives so a crash before paint
+    // falls back cleanly to built-in for the next start without forgetting Automatic.
+    const nextState = {
+      ...state,
+      selectedCardId: AUTO_CARD_ID,
+      selectedCardName: null,
+      tryingCardId: dedicated.id,
+      tryingCardName: dedicated.shortName,
+      tryingFromAuto: true,
+      tryingStartedAt: now(),
+      skipDedicatedOnce: false,
+      fallbackNotice: state.fallbackNotice?.forThisStartOnly ? null : state.fallbackNotice,
     };
+    const markerSaved = stateStore ? stateStore.save(nextState) : true;
+    if (!markerSaved) {
+      clearAppliedGraphicsEnv(env);
+      return {
+        supported: selectableChoices.length >= 2,
+        cards: selectableChoices,
+        detectedCards,
+        appliedCard: null,
+        directives: emptyDirectives(),
+        revertedOnStartup: false,
+        fallbackForThisStart: false,
+        state,
+      };
+    }
+    return applyCardForThisStart(dedicated, nextState, {
+      revertedOnStartup: false,
+      fallbackForThisStart: false,
+    });
   }
 
-  // Guard B: Chosen choice no longer present (or system no longer has >=2 distinguishable choices).
+  // Guard B: Hand-chosen card no longer present (or system no longer has >=2 distinguishable choices).
   const matched =
     selectableChoices.length >= 2
       ? selectableChoices.find((c) => c.id === state.selectedCardId) || null
@@ -972,6 +1136,8 @@ function prepareStartupGraphicsSelection({
         cardId: state.selectedCardId,
         cardName: missingName,
         reason: "card_missing",
+        forThisStartOnly: false,
+        fallbackTargetName: "Automatic",
         shown: false,
         at: now(),
       },
@@ -984,6 +1150,7 @@ function prepareStartupGraphicsSelection({
       appliedCard: null,
       directives: emptyDirectives(),
       revertedOnStartup: true,
+      fallbackForThisStart: false,
       state: nextState,
     };
   }
@@ -997,7 +1164,9 @@ function prepareStartupGraphicsSelection({
     selectedCardName: matched.shortName,
     tryingCardId: matched.id,
     tryingCardName: matched.shortName,
+    tryingFromAuto: false,
     tryingStartedAt: now(),
+    skipDedicatedOnce: false,
   };
   const markerSaved = stateStore ? stateStore.save(nextState) : true;
   if (!markerSaved) {
@@ -1009,40 +1178,15 @@ function prepareStartupGraphicsSelection({
       appliedCard: null,
       directives: emptyDirectives(),
       revertedOnStartup: false,
+      fallbackForThisStart: false,
       state,
     };
   }
 
-  const directives = computeLaunchDirectives(matched, { platform, icdDirs, fsMod });
-  if (env && typeof env === "object") {
-    // Restore original user-inherited values before applying any directives so chained
-    // relaunches never leak or lose inherited user variables.
-    clearAppliedGraphicsEnv(env);
-    const shouldMutateEnv =
-      Object.keys(directives.envSet).length > 0 || directives.envDelete.length > 0;
-    if (shouldMutateEnv) {
-      const snapshot = captureGraphicsEnvSnapshot(env);
-      for (const key of directives.envDelete) {
-        delete env[key];
-      }
-      for (const [k, v] of Object.entries(directives.envSet)) {
-        env[k] = v;
-      }
-      env[LENS_GRAPHICS_ENV_APPLIED] = "1";
-      env[LENS_GRAPHICS_ENV_SNAPSHOT] = JSON.stringify(snapshot);
-    }
-  }
-  applyChromiumSwitches(directives, { getSwitchValue, appendSwitch });
-
-  return {
-    supported: selectableChoices.length >= 2,
-    cards: selectableChoices,
-    detectedCards,
-    appliedCard: matched,
-    directives,
+  return applyCardForThisStart(matched, nextState, {
     revertedOnStartup: false,
-    state: nextState,
-  };
+    fallbackForThisStart: false,
+  });
 }
 
 function parseNvidiaPmonByGpuForPids(stdout, pids) {
@@ -1485,11 +1629,16 @@ function createGraphicsController({
     ? startupResult.detectedCards
     : cards;
   const appliedCard = startupResult?.appliedCard || null;
+  const fallbackForThisStart = Boolean(startupResult?.fallbackForThisStart);
+  const revertedOnStartup = Boolean(startupResult?.revertedOnStartup);
+  const initialSelectedCardId = state.selectedCardId;
+  const initialSelectedCardName = state.selectedCardName;
   let startupGpuCrashes = 0;
   let firstPaintPromise = null;
   let softwareDetected = false;
   let revertedOnCrash = false;
   let reportedWebglRenderer = null;
+  let startupLogged = false;
 
   function emitChange() {
     if (typeof onStatusChange === "function") {
@@ -1504,25 +1653,54 @@ function createGraphicsController({
   function revertToAutomatic(reason, cardId = null, cardName = null) {
     const targetId = cardId || state.tryingCardId || appliedCard?.id || state.selectedCardId;
     if (!targetId || targetId === AUTO_CARD_ID) return false;
+    const failedChoice =
+      cards.find((c) => c.id === targetId) ||
+      detectedCards.find((c) => c.id === targetId) ||
+      appliedCard ||
+      null;
     const targetName =
       cardName ||
       state.tryingCardName ||
       appliedCard?.shortName ||
       state.selectedCardName ||
-      cards.find((c) => c.id === targetId)?.shortName ||
-      detectedCards.find((c) => c.id === targetId)?.shortName ||
+      failedChoice?.shortName ||
       "the selected graphics card";
-    const nextState = {
-      ...defaultGraphicsState(),
-      selectedCardId: AUTO_CARD_ID,
-      fallbackNotice: {
-        cardId: targetId,
-        cardName: targetName,
-        reason,
-        shown: false,
-        at: now(),
-      },
-    };
+    const builtinCard = pickBuiltinCard(cards);
+    const builtinName = builtinCard?.shortName || "the built-in graphics";
+    const isAutomaticFallback =
+      state.selectedCardId === AUTO_CARD_ID || state.tryingFromAuto === true;
+    const fallbackCard =
+      failedChoice && !failedChoice.integrated && builtinCard ? builtinCard : null;
+    const nextState = isAutomaticFallback
+      ? {
+          ...defaultGraphicsState(),
+          selectedCardId: AUTO_CARD_ID,
+          skipDedicatedOnce: true,
+          fallbackNotice: {
+            cardId: targetId,
+            cardName: targetName,
+            reason,
+            forThisStartOnly: true,
+            fallbackTargetName: builtinName,
+            shown: false,
+            at: now(),
+          },
+        }
+      : {
+          ...defaultGraphicsState(),
+          selectedCardId: fallbackCard ? fallbackCard.id : AUTO_CARD_ID,
+          selectedCardName: fallbackCard ? fallbackCard.shortName : null,
+          skipDedicatedOnce: !fallbackCard,
+          fallbackNotice: {
+            cardId: targetId,
+            cardName: targetName,
+            reason,
+            forThisStartOnly: false,
+            fallbackTargetName: fallbackCard ? fallbackCard.shortName : "Automatic",
+            shown: false,
+            at: now(),
+          },
+        };
     if (!stateStore.save(nextState)) {
       return false;
     }
@@ -1729,6 +1907,7 @@ function createGraphicsController({
       ...state,
       tryingCardId: null,
       tryingCardName: null,
+      tryingFromAuto: false,
       tryingStartedAt: null,
     };
     if (!stateStore.save(nextState)) {
@@ -1770,12 +1949,21 @@ function createGraphicsController({
 
   /**
    * Called whenever Chromium's GPU process exits unexpectedly (`onGpuGone`).
-   * If a chosen card causes 2 crashes during startup (or while the trial marker is active),
-   * reverts immediately to Automatic so Lens never gets stuck in a black window.
+   * External kills (`killed`, `oom`, SIGTERM/SIGKILL) never count against the card.
+   * Real crashes count toward the 2-crash startup threshold so a faulty card falls back
+   * cleanly without locking Lens in a black window.
    */
-  function noteGpuCrash({ reason = null, crashesInWindow = null, recentCrashTimestamps = null } = {}) {
+  function noteGpuCrash({
+    reason = null,
+    exitCode = null,
+    crashesInWindow = null,
+    recentCrashTimestamps = null,
+  } = {}) {
     if (reason === "clean-exit") {
       return { reverted: false };
+    }
+    if (isExternalGpuTermination(reason, exitCode, { platform })) {
+      return { reverted: false, ignored: true, externalTermination: true };
     }
     const activeChoiceId = state.tryingCardId || (appliedCard ? appliedCard.id : null);
     if (!activeChoiceId || activeChoiceId === AUTO_CARD_ID) {
@@ -1819,7 +2007,9 @@ function createGraphicsController({
         selectedCardName: null,
         tryingCardId: null,
         tryingCardName: null,
+        tryingFromAuto: false,
         tryingStartedAt: null,
+        skipDedicatedOnce: false,
         fallbackNotice: null,
       };
     } else {
@@ -1833,7 +2023,9 @@ function createGraphicsController({
         selectedCardName: matched.shortName,
         tryingCardId: null,
         tryingCardName: null,
+        tryingFromAuto: false,
         tryingStartedAt: null,
+        skipDedicatedOnce: false,
         fallbackNotice: null,
       };
     }
@@ -1858,7 +2050,14 @@ function createGraphicsController({
 
   function getSyncSnapshot() {
     const appliedId = appliedCard ? appliedCard.id : AUTO_CARD_ID;
-    const restartRequired = state.selectedCardId !== appliedId;
+    const effectiveTargetId =
+      state.selectedCardId === AUTO_CARD_ID
+        ? pickAutomaticCard(cards)?.id || AUTO_CARD_ID
+        : state.selectedCardId;
+    const restartRequired =
+      appliedCard === null && state.selectedCardId === AUTO_CARD_ID
+        ? false
+        : effectiveTargetId !== appliedId;
     return {
       supported: platform !== "darwin" && cards.length >= 2,
       canSelfRestart: Boolean(canSelfRestart),
@@ -1875,13 +2074,95 @@ function createGraphicsController({
       })),
       fallbackNotice: state.fallbackNotice
         ? {
+            cardId: state.fallbackNotice.cardId || "",
             cardName: state.fallbackNotice.cardName,
-            message: formatFallbackMessage(state.fallbackNotice.cardName),
+            message: formatFallbackMessage(state.fallbackNotice.cardName, {
+              forThisStartOnly: state.fallbackNotice.forThisStartOnly === true,
+              fallbackTargetName: state.fallbackNotice.fallbackTargetName || null,
+            }),
             reason: state.fallbackNotice.reason,
+            forThisStartOnly: state.fallbackNotice.forThisStartOnly === true,
             shown: state.fallbackNotice.shown,
           }
         : null,
     };
+  }
+
+  function buildStartupLogEntry(status, verifyRes = null) {
+    const chosenId = initialSelectedCardId || AUTO_CARD_ID;
+    const chosenName =
+      chosenId === AUTO_CARD_ID
+        ? "Automatic"
+        : initialSelectedCardName ||
+          cards.find((c) => c.id === chosenId)?.shortName ||
+          detectedCards.find((c) => c.id === chosenId)?.shortName ||
+          chosenId;
+    const expectedChoice =
+      chosenId === AUTO_CARD_ID
+        ? pickAutomaticCard(cards) || pickBuiltinCard(cards) || null
+        : cards.find((c) => c.id === chosenId) || appliedCard || null;
+    const targetName = appliedCard ? appliedCard.shortName : expectedChoice?.shortName || "Automatic";
+    const activeName = status.softwareRendering
+      ? "Software rendering"
+      : status.activeCardName || "Unknown";
+
+    const expectedAllowedIds = new Set(
+      expectedChoice
+        ? Array.isArray(expectedChoice.matchedCardIds) && expectedChoice.matchedCardIds.length > 0
+          ? expectedChoice.matchedCardIds
+          : [expectedChoice.id]
+        : [],
+    );
+
+    let differs = false;
+    let reason = null;
+    if (verifyRes?.reverted) {
+      differs = true;
+      reason = state.fallbackNotice?.reason || "fallback";
+    } else if (revertedOnStartup || fallbackForThisStart) {
+      differs = true;
+      reason = state.fallbackNotice?.reason || "fallback_for_this_start";
+    } else if (status.softwareRendering) {
+      differs = true;
+      reason = "software_compositing";
+    } else if (expectedAllowedIds.size > 0) {
+      if (!status.activeCardId) {
+        differs = true;
+        reason = "active_card_unknown";
+      } else if (!expectedAllowedIds.has(status.activeCardId)) {
+        differs = true;
+        reason = "active_adapter_mismatch";
+      }
+    }
+
+    const summary = differs
+      ? `Graphics at start: chosen ${chosenName}, using ${activeName} (reason: ${reason})`
+      : `Graphics at start: chosen ${chosenName}, using ${activeName}`;
+
+    return {
+      event: "lens.graphics.startup",
+      summary,
+      level: differs ? "warn" : "info",
+      component: "lens.electron",
+      outcome: differs ? "differs" : "ok",
+      data: {
+        chosenCardId: chosenId,
+        chosenCardName: chosenName,
+        targetCardId: appliedCard?.id || null,
+        targetCardName: targetName,
+        activeCardId: status.activeCardId || null,
+        activeCardName: activeName,
+        softwareRendering: Boolean(status.softwareRendering),
+        differs,
+        reason,
+      },
+    };
+  }
+
+  function consumeStartupLogOnce() {
+    if (startupLogged) return false;
+    startupLogged = true;
+    return true;
   }
 
   async function getStatus() {
@@ -1919,6 +2200,8 @@ function createGraphicsController({
     didRevertOnCrash,
     setSelectedCard,
     acknowledgeFallbackNotice,
+    buildStartupLogEntry,
+    consumeStartupLogOnce,
     getSyncSnapshot,
     getStatus,
   };
@@ -1936,16 +2219,30 @@ async function handleGraphicsSetCard(graphicsController, cardId) {
 
 async function handleGraphicsPainted(graphicsController, { renderer = null, tellLogs } = {}) {
   const verifyRes = await graphicsController.verifyFirstPaint({ renderer });
-  if (verifyRes.reverted && typeof tellLogs === "function") {
-    const notice = graphicsController.getSyncSnapshot().fallbackNotice;
-    tellLogs({
-      event: "lens.graphics.fallback",
-      summary: notice?.message || "Reverted graphics card to Automatic",
-      level: "warn",
-      component: "lens.electron",
-      outcome: "fallback",
-      data: { reason: notice?.reason || "fallback" },
-    });
+  if (typeof tellLogs === "function") {
+    if (verifyRes.reverted) {
+      const notice = graphicsController.getSyncSnapshot().fallbackNotice;
+      tellLogs({
+        event: "lens.graphics.fallback",
+        summary: notice?.message || "Switched graphics card after startup fallback",
+        level: "warn",
+        component: "lens.electron",
+        outcome: "fallback",
+        data: { reason: notice?.reason || "fallback" },
+      });
+    }
+    if (
+      typeof graphicsController.consumeStartupLogOnce === "function" &&
+      typeof graphicsController.buildStartupLogEntry === "function" &&
+      graphicsController.consumeStartupLogOnce()
+    ) {
+      try {
+        const status = await graphicsController.getStatus();
+        tellLogs(graphicsController.buildStartupLogEntry(status, verifyRes));
+      } catch {
+        // never fail first-paint IPC on startup logging
+      }
+    }
   }
   return verifyRes;
 }
@@ -1982,6 +2279,7 @@ module.exports = {
   inferActiveCardFromGpuInfo,
   inferActiveCardFromOpenDeviceFiles,
   isConfirmedAdapterMismatch,
+  isExternalGpuTermination,
   isHardwareCompositingEnabled,
   isSafeGpuLauncherPath,
   isSoftwareCompositingStatus,
@@ -1993,6 +2291,8 @@ module.exports = {
   parseNvidiaSmiGpus,
   parseRendererSignal,
   parseWindowsVideoControllers,
+  pickAutomaticCard,
+  pickBuiltinCard,
   prepareStartupGraphicsSelection,
   readLinuxFdinfoVramByPci,
   readLinuxFdinfoVramBytes,

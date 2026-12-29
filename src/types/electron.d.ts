@@ -150,9 +150,11 @@ export type LensGraphicsStatus = {
   vramLabel?: string | null;
   cards: LensGraphicsCardOption[];
   fallbackNotice: {
+    cardId?: string;
     cardName: string;
     message: string;
     reason: string;
+    forThisStartOnly?: boolean;
     shown: boolean;
   } | null;
   ok?: boolean;

@@ -969,3 +969,43 @@ test("bounded crash marker carries GPU crash count across app.relaunch to trigge
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("external GPU kills (killed / SIGTERM / SIGKILL) never write crash markers or trigger --disable-gpu", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lens-gpu-extkill-"));
+  const markerPath = path.join(dir, "gpu-crashes.json");
+  const clock = fakeClock();
+  const entries = [], relaunches = [], deferred = [];
+
+  try {
+    const recovery = createGpuRecovery({
+      log: createDeathLog({ report: (e) => entries.push(e), write: () => {} }),
+      argv: ["electron", "electron/main.cjs"],
+      flushStorage: () => true,
+      relaunchApp: (opts) => relaunches.push(opts),
+      crashStore: createCrashMarkerStore(markerPath),
+      now: clock.now,
+      setTimer: clock.setTimer,
+      clearTimer: clock.clearTimer,
+      defer: (fn) => deferred.push(fn),
+    });
+    const w = makeWindow(1);
+    recovery.registerWindow(w, { windowId: "main", reload: () => { w.reloads += 1; } });
+
+    for (let i = 0; i < 8; i += 1) {
+      clock.advance(500);
+      recovery.onGpuGone({ reason: "killed", exitCode: i % 2 === 0 ? 15 : 9 });
+    }
+    assert.deepEqual(createCrashMarkerStore(markerPath).load(), []);
+
+    clock.advance(GPU_RECOVERY_WAIT_MS);
+    while (deferred.length) deferred.shift()();
+    clock.advance(GPU_RELOAD_WAIT_MS);
+    await flushMicrotasks();
+
+    assert.deepEqual(relaunches, [{ disableGpu: false }]);
+    assert.equal(entries.at(-1).outcome, "relaunch");
+    assert.equal(entries.at(-1).data.crashesInWindow, 0);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

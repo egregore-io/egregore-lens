@@ -531,7 +531,20 @@ def test_nexus_post_uses_the_messages_route(monkeypatch, tmp_path):
     backend_module = _nexus_env(monkeypatch, tmp_path)
     seen = {}
 
+    # Provide the desktop identity normally supplied by the local daemon.
+    async def carrier(origin):
+        return "nx_sys_test_lens"
+
+    def proof(target, body, action):
+        assert (target, body, action) == ({"verb": "post", "thread": "core-leads"}, "hi", "human_send")
+        return "test-proof"
+
+    monkeypatch.setattr(backend_module.program_authority, "program_token", carrier)
+    monkeypatch.setattr(backend_module.program_authority, "operator_proof", proof)
+
     def handler(request):
+        assert request.headers["x-nexus-carrier-token"] == "nx_sys_test_lens"
+        assert request.headers["x-nexus-operator-proof"] == "test-proof"
         seen["path"] = request.url.path
         seen["body"] = json.loads(request.content)
         return httpx.Response(200, json={"ok": True})

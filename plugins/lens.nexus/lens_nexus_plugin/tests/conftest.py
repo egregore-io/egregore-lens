@@ -2,6 +2,8 @@
 
 No test may reach a real daemon or signer. Tests about a missing key, a revoked
 program or a rotated token replace these stand-ins themselves."""
+from functools import wraps
+
 import pytest
 
 from lens_nexus_plugin import program_authority
@@ -33,3 +35,26 @@ def registered_lens(monkeypatch):
     monkeypatch.setattr(program_authority, "daemon_caller", daemon_caller)
     monkeypatch.setattr(program_authority, "probe_program_auth", probe_program_auth)
     monkeypatch.setattr(program_authority, "operator_proof", lambda *_args: "test-proof")
+
+
+@pytest.fixture(autouse=True)
+def stop_observe_readers(monkeypatch):
+    """A reconnect from a previous test must never consume the next test's socket."""
+    from lens_nexus_plugin.projections.observe import ObserveReader
+
+    readers = []
+    initialize = ObserveReader.__init__
+
+    @wraps(initialize)
+    def track(reader, *args, **kwargs):
+        initialize(reader, *args, **kwargs)
+        readers.append(reader)
+
+    monkeypatch.setattr(ObserveReader, "__init__", track)
+    yield
+    for reader in readers:
+        if reader._thread.is_alive():
+            reader.stop()
+    for reader in readers:
+        reader._thread.join(timeout=2)
+        assert not reader._thread.is_alive(), "observe reader still running after teardown"

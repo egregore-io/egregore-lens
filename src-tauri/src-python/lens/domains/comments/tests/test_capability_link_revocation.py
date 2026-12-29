@@ -505,10 +505,12 @@ def test_a_failed_tidy_is_a_bounded_warning_and_the_remove_still_commits_with_it
     assert "planner" not in {l.target_id for l in detail.runtime_links}
     assert [name for name, _ in store["events"][before_events:]] == ["projects_changed"]
     assert _caps(store["db"])[by["planner"].request_id][1] == "revoked"
-    warnings = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+    records = [r for r in caplog.records if r.levelno >= logging.WARNING]
+    # Count warnings from the synchronous removal, but check every thread for leaks.
+    warnings = [r.getMessage() for r in records if r.thread == threading.get_ident()]
     assert len(warnings) == 1 and "could not tidy 1 " in warnings[0] and len(warnings[0]) <= 200
     for value in secrets:
-        assert all(value not in message for message in warnings)
+        assert all(value not in record.getMessage() for record in records)
     assert Path(by["planner"].credential_path).exists(), "left for reconciliation"
 
 

@@ -23,6 +23,7 @@ export const CORE_SETTINGS_PROJECTION_FILE = "core-settings.json";
 
 export interface SharedSettingsHostParts {
   readonly dataHome: string;
+  readonly bootToken?: string | null;
   readonly storage: (options: { signal: AbortSignal }) => Promise<LensStoreTransport>;
   readonly warn?: (event: string) => void;
   readonly onTakeoverNotice?: (notice: string) => void;
@@ -65,14 +66,18 @@ function renameAtomicSync(tmp: string, target: string): void {
   }
 }
 
-function writeProjectionSnapshot(dataHome: string, snapshot: SettingsSnapshot): void {
+function writeProjectionSnapshot(
+  dataHome: string,
+  snapshot: SettingsSnapshot,
+  bootToken?: string | null,
+): void {
   const target = path.join(dataHome, CORE_SETTINGS_PROJECTION_FILE);
   const tmp = `${target}.${process.pid}.${Date.now()}.tmp`;
   try {
     mkdirSync(dataHome, { recursive: true });
     const payload = JSON.stringify({
       version: snapshot.version,
-      bootToken: process.env.LENS_CORE_BOOT_TOKEN || null,
+      bootToken: bootToken || process.env.LENS_CORE_BOOT_TOKEN || null,
       updatedAt: Date.now(),
       activeProfileId: snapshot.activeProfileId,
       global: snapshot.global,
@@ -121,7 +126,7 @@ export function sharedSettingsHost(parts: SharedSettingsHostParts): SharedSettin
   async function syncProjection(service: CoreSettingsService): Promise<void> {
     try {
       const snapshot = await service.getSnapshot();
-      writeProjectionSnapshot(parts.dataHome, snapshot);
+      writeProjectionSnapshot(parts.dataHome, snapshot, parts.bootToken);
     } catch {
       // ignore transient sync errors
     }
@@ -237,12 +242,14 @@ export function sharedSettingsHost(parts: SharedSettingsHostParts): SharedSettin
 export const localSettingsHost = ({
   nexusHome,
   dataHome,
+  bootToken,
   subscribeSaved,
   warn,
   onTakeoverNotice,
 }: {
   nexusHome: string;
   dataHome: string;
+  bootToken?: string | null;
   subscribeSaved?: Subscribe;
   warn?: (event: string) => void;
   onTakeoverNotice?: (notice: string) => void;
@@ -250,6 +257,7 @@ export const localSettingsHost = ({
   let stopWatch: (() => void) | null = null;
   const host = sharedSettingsHost({
     dataHome,
+    bootToken,
     warn,
     onTakeoverNotice,
     storage: ({ signal }) => {

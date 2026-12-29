@@ -1,4 +1,7 @@
-const { MessageChannelMain } = require("electron");
+function defaultChannelFactory() {
+  const { MessageChannelMain } = require("electron");
+  return new MessageChannelMain();
+}
 
 const DEFAULT_WORKER_READ_COMMANDS = new Set([
   "nexus.observe_tail",
@@ -20,7 +23,7 @@ const WORKER_COMMAND_ALIASES = new Map([
 function createStreamPortBridge({
   invoke,
   allowedCommands = DEFAULT_WORKER_READ_COMMANDS,
-  channelFactory = () => new MessageChannelMain(),
+  channelFactory = defaultChannelFactory,
 } = {}) {
   const ports = new Map();
 

@@ -228,3 +228,23 @@ def test_none_app_handle_does_not_detach_or_reattach_frontend_log_bridge(monkeyp
 
     attached_logs = [r.message for r in caplog.records if "Frontend log bridge attached" in r.message]
     assert len(attached_logs) == 1
+
+
+def test_name_index_rebuilds_when_wire_set_changes_with_same_size(monkeypatch):
+    monkeypatch.setattr(cmd, "_REGISTRY", {})
+    monkeypatch.setattr(cmd, "_NAME_INDEX", {})
+    monkeypatch.setattr(cmd, "_NAME_INDEX_SIZE", -1)
+    monkeypatch.setattr(cmd, "_NAME_INDEX_KEYS", frozenset())
+
+    async def noop(**_kwargs):
+        return None
+
+    cmd._REGISTRY["foo.alpha"] = noop
+    assert cmd.resolve_wire("foo.alpha") == "foo.alpha"
+
+    # Replace with a different wire of identical registry size: cache must not serve stale keys.
+    del cmd._REGISTRY["foo.alpha"]
+    cmd._REGISTRY["foo.beta"] = noop
+    assert cmd.resolve_wire("foo.beta") == "foo.beta"
+    with pytest.raises(KeyError):
+        cmd.resolve_wire("foo.alpha")

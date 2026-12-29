@@ -304,16 +304,17 @@ _RENAME_ALIASES: dict[str, str] = {
 
 _NAME_INDEX: dict[str, str] = {}
 _NAME_INDEX_SIZE = -1
+_NAME_INDEX_KEYS: frozenset[str] = frozenset()
 
 
 def _name_index() -> dict[str, str]:
-    """frontend command name -> wire. Rebuilt only when the registry grows."""
-    global _NAME_INDEX, _NAME_INDEX_SIZE
+    """frontend command name -> wire. Rebuilt whenever the set of registered wires changes."""
+    global _NAME_INDEX, _NAME_INDEX_SIZE, _NAME_INDEX_KEYS
     with _REGISTRY_LOCK:
-        if _NAME_INDEX_SIZE == len(_REGISTRY):
+        if _NAME_INDEX_SIZE == len(_REGISTRY) and _NAME_INDEX_KEYS == _REGISTRY.keys():
             return _NAME_INDEX
         wires = list(_REGISTRY)
-        wire_set = set(wires)
+        wire_set = frozenset(wires)
         index: dict[str, str] = {}
         by_method: dict[str, list[str]] = {}
         for wire in wires:
@@ -325,7 +326,7 @@ def _name_index() -> dict[str, str]:
         for old, new in _RENAME_ALIASES.items():
             if new in wire_set:
                 index[old] = new
-        _NAME_INDEX, _NAME_INDEX_SIZE = index, len(wires)
+        _NAME_INDEX, _NAME_INDEX_SIZE, _NAME_INDEX_KEYS = index, len(wires), wire_set
         return _NAME_INDEX
 
 

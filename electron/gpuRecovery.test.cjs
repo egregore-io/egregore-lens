@@ -383,7 +383,8 @@ test("main.cjs defers render-process-gone auto_reload out of the event with setI
   const slice = source.slice(idx, idx + 420);
   assert.match(slice, /setImmediate\(\(\)\s*=>\s*\{/);
   assert.match(slice, /loadAppWindow\(win,\s*windowId\)/);
-  assert.match(source, /canRelaunch:\s*Boolean\(app\?\.isPackaged\)/);
+  assert.match(source, /const canSelfRestart = detectCanSelfRestart\(\{[\s\S]*?isPackaged:\s*Boolean\(app\?\.isPackaged\)/);
+  assert.match(source, /canRelaunch:\s*canSelfRestart/);
 });
 
 test("deferred reload rechecks episode, pending state, window liveness, and draft safety before reloading", () => {

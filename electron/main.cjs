@@ -212,6 +212,7 @@ class PythonBridge {
         .filter(Boolean)
         .join(path.delimiter),
       ...(usingBundledPython ? { PYTHONNOUSERSITE: "1" } : {}),
+      ...(coreBootToken ? { LENS_CORE_BOOT_TOKEN: coreBootToken } : {}),
     });
     const nexusDir = process.env.LENS_BUNDLED_NEXUS_DIR || path.join(path.dirname(rootDir), "nexus");
     const bin = path.join(nexusDir, "bin");
@@ -494,11 +495,13 @@ function emitTakeoverNotice(kind, notice) {
     sendToWindow(win, "lens:event", { event: "core.takeover_notice", payload });
   }
 }
+let coreBootToken = "";
 const sharedProjects = createSharedProjects({
   load: loadDiscussionsHost,
   parts: {
     get nexusHome() { return nexusSupervisor.getStatus().nexusHome; },
     dataHome: resolveLensDataHome(),
+    get bootToken() { return coreBootToken || null; },
     onTakeoverNotice: (notice) => emitTakeoverNotice("projects", notice),
   },
   warn(event) {
@@ -509,6 +512,7 @@ const coreSettings = createCoreSettingsHost({
   load: () => loadDiscussionsHost().localSettingsHost({
     nexusHome: nexusSupervisor.getStatus().nexusHome,
     dataHome: resolveLensDataHome(),
+    bootToken: coreBootToken || null,
     onTakeoverNotice: (notice) => emitTakeoverNotice("settings", notice),
     warn(event) {
       void invokePython("logs.append_nexus_events", { entries: [{ event, summary: event, level: "warn", component: "lens.electron" }] }).catch(() => {});
@@ -2033,10 +2037,11 @@ function startLens() {
   void nexusSupervisor.start().catch((error) => {
     console.error("Lens Nexus supervisor start error:", error?.message || error);
   });
-  // Stamp a fresh boot token for this Lens launch and clear any stale core projection files
-  // before starting hosts or Python so Python's one-time boot latch never mistakes an old
-  // projection file from an earlier start for an active core on a switch-off or offline restart.
-  process.env.LENS_CORE_BOOT_TOKEN = crypto.randomUUID();
+  // Stamp a fresh boot token for this Lens launch (kept out of process.env so external
+  // processes opened by shell.openExternal stay isolated) and clear any stale core
+  // projection files before starting hosts or Python so Python's one-time boot latch never
+  // mistakes an old projection file from an earlier start for an active core.
+  coreBootToken = crypto.randomUUID();
   clearStaleCoreProjectionFiles(resolveLensDataHome());
   // Settle where comments, core projects, and core settings live BEFORE starting Python
   // (`bridge.start()`) so Python sees fresh projection files when enabled and none when off/offline.

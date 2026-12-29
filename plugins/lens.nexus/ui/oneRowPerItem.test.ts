@@ -121,3 +121,50 @@ it("leaves everything as it is when nothing names another id", () => {
   const rows = [sent, first, work, between, heard(3, { messageId: "msg_1", text: ANSWER }), heard(6, { messageId: "shown-1", text: ANSWER }), heard(7, { messageId: "msg_9", aliases: [], text: "x" })];
   expect(oneRowPerItem(rows, () => false)).toBe(rows);
 });
+
+describe("duplicate live rows without aliases", () => {
+  it("collapses two live rows sharing the exact same non-empty messageId and empty aliases", async () => {
+    const firstCopy = heard(3, { messageId: "msg_1", aliases: [], text: ANSWER });
+    const secondCopy = heard(4, { messageId: "msg_1", aliases: [], text: ANSWER });
+    expect(await drawn([sent, firstCopy, secondCopy])).toEqual(["Is it?", ANSWER]);
+    expect(oneRowPerItem([firstCopy, secondCopy], () => false)).toHaveLength(1);
+  });
+
+  it("collapses a replayed live duplicate sharing messageId even across an operator turn", async () => {
+    const rows = [
+      heard(1, { role: "operator", messageId: "lens:1", text: "Is it?" }),
+      heard(2, { messageId: "msg_1", aliases: [], text: ANSWER }),
+      heard(3, { role: "operator", messageId: "lens:2", text: "And this?" }),
+      heard(4, { messageId: "msg_1", aliases: [], text: ANSWER }),
+    ];
+    expect(await drawn(rows)).toEqual(["Is it?", ANSWER, "And this?"]);
+  });
+
+  it("collapses adjacent partial or incomplete live copies with the same messageId and keeps the fuller text", async () => {
+    const half = ANSWER.slice(0, 30);
+    expect(await drawn([
+      heard(2, { messageId: "msg_1", aliases: [], text: half, settled: false }),
+      heard(3, { messageId: "msg_1", aliases: [], text: ANSWER, settled: true }),
+    ])).toEqual([ANSWER]);
+  });
+
+  it("collapses duplicate live rows with empty aliases and reconciles with a saved aliased copy", async () => {
+    const savedAliased = record(6, "text", { text: ANSWER, itemId: "msg_1", aliases: ["shown-1"] });
+    const rows = [
+      sent,
+      savedAliased,
+      heard(3, { messageId: "msg_1", aliases: [], text: ANSWER }),
+      heard(4, { messageId: "msg_1", aliases: [], text: ANSWER }),
+    ];
+    expect(await drawn(rows)).toEqual(["Is it?", ANSWER]);
+  });
+
+  it("never collapses distinct messageIds by identical text alone", async () => {
+    const rows = [
+      heard(1, { messageId: "msg_1", aliases: [], text: ANSWER }),
+      heard(2, { messageId: "msg_2", aliases: [], text: ANSWER }),
+    ];
+    expect(oneRowPerItem(rows, () => false)).toBe(rows);
+    expect(await drawn(rows)).toEqual([ANSWER, ANSWER]);
+  });
+});

@@ -580,6 +580,21 @@ def _completed_turn_key(rows: list[tuple[dict[str, Any], str | None]]) -> str:
     return f"rows:{digest.hexdigest()}"
 
 
+def _clean_aliases(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    cleaned: list[str] = []
+    for item in value:
+        if not isinstance(item, str):
+            continue
+        alias = item.strip()
+        if 0 < len(alias) <= 512 and alias not in cleaned:
+            cleaned.append(alias)
+        if len(cleaned) >= 16:
+            break
+    return cleaned
+
+
 def _row_pact_aux(
     row: dict[str, Any],
     *,
@@ -604,8 +619,19 @@ def _row_pact_aux(
         ("toolResultMode", "tool_result_mode"),
     ):
         value = row.get(wire_key)
-        if isinstance(value, (str, int)) and str(value):
+        if isinstance(value, (str, int)) and not isinstance(value, bool) and str(value):
             aux[pact_key] = value
+    aliases = _clean_aliases(row.get("aliases"))
+    if aliases:
+        aux["aliases"] = aliases
+    turn_origin = row.get("turnOrigin")
+    if isinstance(turn_origin, str) and turn_origin.strip():
+        aux["turn_origin"] = turn_origin.strip()
+    if row.get("isMeta") is True:
+        aux["is_meta"] = True
+    wakeup_source = row.get("wakeupSource")
+    if isinstance(wakeup_source, str) and wakeup_source.strip():
+        aux["wakeup_source"] = wakeup_source.strip()
     return aux
 
 

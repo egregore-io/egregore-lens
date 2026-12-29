@@ -27,9 +27,38 @@ def _aux(component: dict[str, Any]) -> dict[str, Any]:
 
 def _aux_value(aux: dict[str, Any], key: str) -> str | int | None:
     value = aux.get(key)
-    if isinstance(value, (str, int)) and str(value):
+    if isinstance(value, (str, int)) and not isinstance(value, bool) and str(value):
         return value
     return None
+
+
+def _aux_aliases(aux: dict[str, Any]) -> list[str]:
+    value = aux.get("aliases")
+    if not isinstance(value, list):
+        return []
+    cleaned: list[str] = []
+    for item in value:
+        if not isinstance(item, str):
+            continue
+        alias = item.strip()
+        if 0 < len(alias) <= 512 and alias not in cleaned:
+            cleaned.append(alias)
+        if len(cleaned) >= 16:
+            break
+    return cleaned
+
+
+def _aux_origin_marks(aux: dict[str, Any]) -> dict[str, Any]:
+    marks: dict[str, Any] = {}
+    turn_origin = aux.get("turn_origin")
+    if isinstance(turn_origin, str) and turn_origin.strip():
+        marks["turnOrigin"] = turn_origin.strip()
+    if aux.get("is_meta") is True:
+        marks["isMeta"] = True
+    wakeup_source = aux.get("wakeup_source")
+    if isinstance(wakeup_source, str) and wakeup_source.strip():
+        marks["wakeupSource"] = wakeup_source.strip()
+    return marks
 
 
 def _when_ms(component: dict[str, Any], turn: dict[str, Any]) -> int:
@@ -166,6 +195,7 @@ def _turn_rows(turn: dict[str, Any]) -> list[dict[str, Any]]:
         gap = ({"recordingGap": validate_recording_gap(aux["recording_gap"])}
                if "recording_gap" in aux and kind in {"text_content", "tool_call"}
                else {})
+        aliases = _aux_aliases(aux)
         if kind == "text_content":
             text = component.get("content", "")
             if not isinstance(text, str):
@@ -182,11 +212,13 @@ def _turn_rows(turn: dict[str, Any]) -> list[dict[str, Any]]:
                     **({"occurrenceId": str(aux["occurrence_id"])}
                        if _aux_value(aux, "occurrence_id") else {}),
                     "messageId": str(message_id or row_id),
+                    **({"aliases": aliases} if aliases else {}),
                     **({"turnId": str(turn_id)} if turn_id else {}),
                     "streamEventId": _aux_value(aux, "stream_event_id"),
                     "sourceSeq": _aux_value(aux, "source_seq"),
                     "role": role,
                     **({"channel": "reasoning"} if aux.get("channel") == "reasoning" else {}),
+                    **_aux_origin_marks(aux),
                     "from": _aux_value(aux, "source_from"),
                     "when": _when_ms(component, turn),
                     "text": text,
@@ -228,6 +260,7 @@ def _turn_rows(turn: dict[str, Any]) -> list[dict[str, Any]]:
                 **({"toolResultMode": str(result_mode)}
                    if result_mode in {"none", "append", "replace"} else {}),
                 "messageId": None,
+                **({"aliases": aliases} if aliases else {}),
                 "streamEventId": _aux_value(aux, "stream_event_id"),
                 "sourceSeq": _aux_value(aux, "source_seq"),
                 "role": "tool",

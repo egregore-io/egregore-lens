@@ -3554,6 +3554,79 @@ describe("bridgeHistory", () => {
     hub.stop();
   });
 
+  it("surfaces omittedPrefixes on subscribe and empty-replay live.wal.read without a retry loop", async () => {
+    let walReadCalls = 0;
+    const mock = createMockTransport({
+      capabilities: ["history", "live_wal", "live_wal_read"],
+      onRequest: async (method) => {
+        if (method === "live.wal.read") {
+          walReadCalls += 1;
+          return {
+            sessionId: "s_omit",
+            turns: [],
+            walErrors: [],
+            omittedPrefixes: [
+              {
+                walKey: "0123456789abcdef01234567-m1-g1",
+                sessionId: "s_omit",
+                requestedOffset: 0,
+                availableFrom: 1,
+                reason: "evicted",
+              },
+            ],
+          };
+        }
+        return {
+          sessionId: "s_omit",
+          agentId: "a_omit",
+          livePosition: { bootId: "boot_om", liveSeq: 1 },
+          contiguousFinishedStep: 0,
+          turns: [],
+          openTurn: null,
+          hasMore: false,
+          nextBefore: null,
+        };
+      },
+    });
+
+    const hub = new BridgeLiveHub(mock.transport);
+    const history = new BridgeHistoryController(hub);
+    history.start();
+    hub.start();
+    mock.emitRef.current?.({
+      type: "status",
+      status: { available: true, daemonBootId: "boot_om", capabilities: ["history", "live_wal", "live_wal_read"] },
+    });
+    mock.emitRef.current?.({
+      type: "subscribed",
+      daemonBootId: "boot_om",
+      snapshot: null,
+      replay: [],
+      omittedPrefixes: [
+        {
+          walKey: "0123456789abcdef01234567-m1-g1",
+          sessionId: "s_omit",
+          requestedOffset: 0,
+          availableFrom: 1,
+          reason: "evicted",
+        },
+      ],
+    });
+
+    const close = history.openSession("a_omit", "s_omit");
+    expect(history.sessionState("a_omit", "s_omit")?.walError).toContain("replay buffer");
+    await vi.waitFor(() => {
+      expect(walReadCalls).toBe(1);
+    });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(walReadCalls).toBe(1);
+    expect(history.sessionState("a_omit", "s_omit")?.walError).toContain("replay buffer");
+
+    close();
+    history.stop();
+    hub.stop();
+  });
+
   it("re-runs live.wal.read on same-boot subscribed reconnect and gap while preserving older pages", async () => {
     const walTurns: Array<{ walKey: string; frames: Array<Record<string, unknown>> }> = [];
     let walReadCalls = 0;

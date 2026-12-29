@@ -868,6 +868,8 @@ describe("createBridgeLiveClient", () => {
                   walKey: keyUnknown,
                   nextOffset: 128,
                   frames: [],
+                  omittedPrefix: true,
+                  omittedBeforeOffset: 64,
                 },
               ],
               walErrors: [
@@ -878,6 +880,15 @@ describe("createBridgeLiveClient", () => {
                   reason: "read_error",
                   message: "Permission denied",
                   corruptedLines: 0,
+                },
+              ],
+              omittedPrefixes: [
+                {
+                  walKey: keyS1,
+                  sessionId: "s_1",
+                  requestedOffset: 0,
+                  availableFrom: 64,
+                  reason: "evicted",
                 },
               ],
             },
@@ -920,6 +931,20 @@ describe("createBridgeLiveClient", () => {
         corruptedLines: 0,
       },
     ]);
+    expect(sub?.type === "subscribed" ? sub.omittedPrefixes : undefined).toEqual([
+      {
+        walKey: keyS1,
+        sessionId: "s_1",
+        requestedOffset: 0,
+        availableFrom: 64,
+        reason: "evicted",
+      },
+    ]);
+    expect(
+      sub?.type === "subscribed"
+        ? sub.replay.find((r) => r.walKey === keyUnknown)
+        : undefined,
+    ).toMatchObject({ omittedPrefix: true, omittedBeforeOffset: 64 });
     expect(client.currentOffsets()).toEqual({
       [keyS1]: 256,
       [keyS2]: 512,

@@ -123,6 +123,14 @@ export type BridgeWalErrorEntry = {
   corruptedLines?: number;
 };
 
+export type BridgeOmittedPrefixEntry = {
+  walKey?: string;
+  sessionId?: string | null;
+  requestedOffset?: number;
+  availableFrom?: number;
+  reason?: string;
+};
+
 export type BridgeLiveEvent =
   | { type: "status"; status: BridgeLiveStatus }
   | {
@@ -134,8 +142,11 @@ export type BridgeLiveEvent =
         walKey: string;
         frames: Record<string, unknown>[];
         nextOffset: number;
+        omittedPrefix?: boolean;
+        omittedBeforeOffset?: number;
       }>;
       walErrors?: BridgeWalErrorEntry[];
+      omittedPrefixes?: BridgeOmittedPrefixEntry[];
     }
   | { type: "event"; event: string; data: Record<string, unknown> }
   | { type: "gap"; reason: string };
@@ -692,7 +703,13 @@ export function createBridgeLiveClient(options: BridgeLiveOptions) {
           failures = 0;
 
           const replayRaw = Array.isArray(result.replay) ? result.replay : [];
-          const replay: Array<{ walKey: string; frames: Record<string, unknown>[]; nextOffset: number }> = [];
+          const replay: Array<{
+            walKey: string;
+            frames: Record<string, unknown>[];
+            nextOffset: number;
+            omittedPrefix?: boolean;
+            omittedBeforeOffset?: number;
+          }> = [];
           for (const item of replayRaw) {
             if (!object(item) || typeof item.walKey !== "string") continue;
             const frames = Array.isArray(item.frames) ? item.frames.filter(object) : [];
@@ -704,7 +721,15 @@ export function createBridgeLiveClient(options: BridgeLiveOptions) {
               walKeySessions.set(item.walKey, item.sessionId);
             }
             for (const f of frames) recordWalOffset(f, item.walKey);
-            replay.push({ walKey: item.walKey, frames, nextOffset });
+            replay.push({
+              walKey: item.walKey,
+              frames,
+              nextOffset,
+              ...(item.omittedPrefix === true ? { omittedPrefix: true } : {}),
+              ...(typeof item.omittedBeforeOffset === "number"
+                ? { omittedBeforeOffset: item.omittedBeforeOffset }
+                : {}),
+            });
           }
 
           const walErrorsRaw = Array.isArray(result.walErrors) ? result.walErrors : [];
@@ -725,6 +750,25 @@ export function createBridgeLiveClient(options: BridgeLiveOptions) {
             });
           }
 
+          const omittedRaw = Array.isArray(result.omittedPrefixes) ? result.omittedPrefixes : [];
+          const omittedPrefixes: BridgeOmittedPrefixEntry[] = [];
+          for (const entry of omittedRaw) {
+            if (!object(entry)) continue;
+            omittedPrefixes.push({
+              ...(typeof entry.walKey === "string" ? { walKey: entry.walKey } : {}),
+              ...(typeof entry.sessionId === "string" || entry.sessionId === null
+                ? { sessionId: entry.sessionId }
+                : {}),
+              ...(typeof entry.requestedOffset === "number"
+                ? { requestedOffset: entry.requestedOffset }
+                : {}),
+              ...(typeof entry.availableFrom === "number"
+                ? { availableFrom: entry.availableFrom }
+                : {}),
+              ...(typeof entry.reason === "string" ? { reason: entry.reason } : {}),
+            });
+          }
+
           emitStatus({
             available: true,
             daemonBootId,
@@ -738,6 +782,7 @@ export function createBridgeLiveClient(options: BridgeLiveOptions) {
             snapshot: object(result.snapshot) ? result.snapshot : null,
             replay,
             ...(walErrors.length > 0 ? { walErrors } : {}),
+            ...(omittedPrefixes.length > 0 ? { omittedPrefixes } : {}),
           });
           dispatchQueued(own);
           return;

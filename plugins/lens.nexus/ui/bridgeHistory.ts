@@ -683,6 +683,65 @@ function formatWalErrorsNotice(
     : "Some unsaved live messages could not be read from disk.";
 }
 
+type ParsedOmittedPrefix = {
+  walKey: string;
+  sessionId: string | null;
+  reason: string;
+};
+
+function parseOmittedPrefixes(
+  rawOmitted: unknown,
+  rawReplayOrTurns?: unknown,
+): ParsedOmittedPrefix[] {
+  const out: ParsedOmittedPrefix[] = [];
+  if (Array.isArray(rawOmitted)) {
+    for (const item of rawOmitted) {
+      const obj = asRecord(item);
+      if (!obj) continue;
+      const walKey = asString(obj.walKey).trim();
+      const sessionId =
+        typeof obj.sessionId === "string" && obj.sessionId.trim() ? obj.sessionId.trim() : null;
+      const reason = asString(obj.reason).trim();
+      out.push({ walKey, sessionId, reason });
+    }
+  }
+  if (Array.isArray(rawReplayOrTurns)) {
+    for (const item of rawReplayOrTurns) {
+      const obj = asRecord(item);
+      if (!obj || obj.omittedPrefix !== true) continue;
+      const walKey = asString(obj.walKey).trim();
+      let sessionId: string | null =
+        typeof obj.sessionId === "string" && obj.sessionId.trim() ? obj.sessionId.trim() : null;
+      if (!sessionId && Array.isArray(obj.frames)) {
+        for (const f of obj.frames) {
+          const rec = asRecord(f);
+          if (rec && typeof rec.sessionId === "string" && rec.sessionId.trim()) {
+            sessionId = rec.sessionId.trim();
+            break;
+          }
+        }
+      }
+      out.push({ walKey, sessionId, reason: "omitted_prefix" });
+    }
+  }
+  return out;
+}
+
+function omittedPrefixMatchesSession(entry: ParsedOmittedPrefix, sessionId: string): boolean {
+  if (entry.sessionId) return entry.sessionId === sessionId;
+  // Unscoped omission (e.g. legacy evicted key without sessionId): surface conservatively.
+  return true;
+}
+
+function formatOmittedPrefixesNotice(
+  omissions: readonly ParsedOmittedPrefix[],
+  sessionId: string,
+): string | null {
+  const relevant = omissions.filter((e) => omittedPrefixMatchesSession(e, sessionId));
+  if (relevant.length === 0) return null;
+  return "Some earlier live messages exceeded the in-memory replay buffer — full turn will appear once saved.";
+}
+
 type OpenHistorySession = {
   agentId: string;
   sessionId: string;
@@ -869,6 +928,7 @@ export class BridgeHistoryController {
   private active = false;
   private lastBootId = "";
   private lastSubscribeWalErrors: ParsedWalError[] = [];
+  private lastSubscribeOmittedPrefixes: ParsedOmittedPrefix[] = [];
   private nextGeneration = 1;
   private readonly sessions = new Map<string, OpenHistorySession>();
 
@@ -941,7 +1001,9 @@ export class BridgeHistoryController {
         status: "idle",
         error: null,
         olderError: null,
-        walError: formatWalErrorsNotice(this.lastSubscribeWalErrors, cleanSession),
+        walError:
+          formatWalErrorsNotice(this.lastSubscribeWalErrors, cleanSession) ??
+          formatOmittedPrefixesNotice(this.lastSubscribeOmittedPrefixes, cleanSession),
         loadingOlder: false,
         olderLoadSeq: 0,
         inFlightLoad: null,
@@ -1308,6 +1370,7 @@ export class BridgeHistoryController {
       }
       const rawObj = asRecord(rawWal);
       const readErrors = parseWalErrors(rawObj?.walErrors);
+      const readOmissions = parseOmittedPrefixes(rawObj?.omittedPrefixes, rawObj?.turns);
       let corruptedLines = 0;
       if (Array.isArray(rawObj?.turns)) {
         for (const item of rawObj.turns) {
@@ -1317,11 +1380,24 @@ export class BridgeHistoryController {
           }
         }
       }
+      const omissionNotice =
+        formatOmittedPrefixesNotice(readOmissions, current.sessionId) ??
+        formatOmittedPrefixesNotice(this.lastSubscribeOmittedPrefixes, current.sessionId);
       if (readErrors.length > 0 || corruptedLines > 0) {
         current.walError = formatWalErrorsNotice(readErrors, current.sessionId, corruptedLines);
         // Keep walRehydrated = false while any file remained unreadable so a retry re-reads from byte 0.
         current.walRehydrated = readErrors.length === 0;
         this.hub.notifySessionExternal(current.agentId, current.sessionId);
+      } else if (omissionNotice !== null) {
+        // Incomplete replay buffer prefix: surface notice WITHOUT looping walRehydrated = false.
+        current.walRehydrated = true;
+        this.lastSubscribeWalErrors = this.lastSubscribeWalErrors.filter(
+          (err) => !walErrorMatchesSession(err, current.sessionId),
+        );
+        if (current.walError !== omissionNotice) {
+          current.walError = omissionNotice;
+          this.hub.notifySessionExternal(current.agentId, current.sessionId);
+        }
       } else if (stillNeedsRecovery) {
         current.walRehydrated = false;
         current.walError =
@@ -1541,15 +1617,24 @@ export class BridgeHistoryController {
       this.active = canServe;
       this.hub.setSkipClosedSessionBuffering(canServe);
       this.lastSubscribeWalErrors = parseWalErrors(event.walErrors);
+      this.lastSubscribeOmittedPrefixes = parseOmittedPrefixes(event.omittedPrefixes, event.replay);
       if (!canServe) return;
       const nextBootId = event.daemonBootId ?? "";
       const bootChanged = Boolean(this.lastBootId && nextBootId && this.lastBootId !== nextBootId);
       if (nextBootId) this.lastBootId = nextBootId;
       for (const session of this.sessions.values()) {
         const subNotice = formatWalErrorsNotice(this.lastSubscribeWalErrors, session.sessionId);
+        const omittedNotice = formatOmittedPrefixesNotice(
+          this.lastSubscribeOmittedPrefixes,
+          session.sessionId,
+        );
         if (subNotice !== null) {
           session.walError = subNotice;
           session.walRehydrated = false;
+        } else if (omittedNotice !== null) {
+          session.walError = omittedNotice;
+          // Omitted prefixes are non-retryable buffer losses; avoid reconnect/rehydrate loops.
+          session.walRehydrated = true;
         } else if (session.walError !== null && !this.hub.hasCapability("live_wal_read")) {
           session.walError = null;
         }

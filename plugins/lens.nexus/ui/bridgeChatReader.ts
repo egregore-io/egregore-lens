@@ -2111,8 +2111,14 @@ export type BridgeLiveHubEvent =
       type: "subscribed";
       daemonBootId?: string;
       snapshot?: Record<string, unknown> | null;
-      replay?: Array<{ walKey: string; frames: BridgeFrame[] }>;
+      replay?: Array<{
+        walKey: string;
+        frames: BridgeFrame[];
+        omittedPrefix?: boolean;
+        omittedBeforeOffset?: number;
+      }>;
       walErrors?: readonly Record<string, unknown>[];
+      omittedPrefixes?: readonly Record<string, unknown>[];
     }
   | { type: "gap"; reason?: string }
   | { type: "event"; event: string; data: BridgeFrame };
@@ -2137,8 +2143,14 @@ export type BridgeLiveTransport = {
       capabilities?: readonly string[];
     };
     snapshot?: Record<string, unknown> | null;
-    replay?: Array<{ walKey: string; frames: BridgeFrame[] }>;
+    replay?: Array<{
+      walKey: string;
+      frames: BridgeFrame[];
+      omittedPrefix?: boolean;
+      omittedBeforeOffset?: number;
+    }>;
     walErrors?: readonly Record<string, unknown>[];
+    omittedPrefixes?: readonly Record<string, unknown>[];
     event?: string;
     data?: BridgeFrame;
   }) => void): () => void;
@@ -2310,6 +2322,9 @@ export class BridgeLiveHub {
           snapshot: msg.snapshot,
           replay: msg.replay,
           ...(Array.isArray(msg.walErrors) ? { walErrors: msg.walErrors } : {}),
+          ...(Array.isArray(msg.omittedPrefixes)
+            ? { omittedPrefixes: msg.omittedPrefixes }
+            : {}),
         });
         return;
       }

@@ -12,10 +12,10 @@ import {
 import { createPortal } from "react-dom";
 
 /** Maximum own tabs a surface may place beside Workspace in the left rail. */
-export const MAX_WHOLE_SCREEN_LEFT_TABS = 2;
+export const MAX_WHOLE_SCREEN_LEFT_TABS = 4;
 
-/** Maximum own tool tabs a surface may place in the right drawer. */
-export const MAX_WHOLE_SCREEN_RIGHT_TABS = 3;
+/** Maximum own tool tabs a surface may place in the right side. */
+export const MAX_WHOLE_SCREEN_RIGHT_TABS = 4;
 
 export type WholeScreenLeftTabSpec = Readonly<{
   id: string;

@@ -908,11 +908,11 @@ const GATE_FIXES = {
   },
   "surfaceWholeScreenInvalid": {
     "violation": "surface wholeScreen declaration is invalid",
-    "fix": "Use { eligible?: boolean, leftTabs?: (up to 2), rightTabs?: (up to 3) } with unique id and label on each tab"
+    "fix": "Use { eligible?: boolean, leftTabs?: (up to 4), rightTabs?: (up to 4) } with unique id and label on each tab"
   },
   "fileEditorWholeScreenInvalid": {
     "violation": "file editor wholeScreen declaration is invalid",
-    "fix": "Use { eligible?: boolean, leftTab?: { id, label, icon? }, rightTabs?: (up to 3) } with unique id and label on each tab"
+    "fix": "Use { eligible?: boolean, leftTab?: { id, label, icon? }, rightTabs?: (up to 4) } with unique id and label on each tab"
   },
   "panePickerRegionInvalid": {
     "violation": "defaultRegion must be \"main\", \"right\", or \"floating\"",
@@ -2128,8 +2128,8 @@ export function validateRawPluginManifest(
           !isRecord(ws) ||
           !!firstExtraKey(ws, ["eligible", "leftTabs", "rightTabs"]) ||
           (ws.eligible !== undefined && typeof ws.eligible !== "boolean") ||
-          (ws.leftTabs !== undefined && (!Array.isArray(ws.leftTabs) || ws.leftTabs.length > 2 || !ws.leftTabs.every(validLeftTab) || !uniqueTabIds(ws.leftTabs))) ||
-          (ws.rightTabs !== undefined && (!Array.isArray(ws.rightTabs) || ws.rightTabs.length > 3 || !ws.rightTabs.every(validRightTab) || !uniqueTabIds(ws.rightTabs)))
+          (ws.leftTabs !== undefined && (!Array.isArray(ws.leftTabs) || ws.leftTabs.length > 4 || !ws.leftTabs.every(validLeftTab) || !uniqueTabIds(ws.leftTabs))) ||
+          (ws.rightTabs !== undefined && (!Array.isArray(ws.rightTabs) || ws.rightTabs.length > 4 || !ws.rightTabs.every(validRightTab) || !uniqueTabIds(ws.rightTabs)))
         ) {
           return fail(folder, `${locus}.wholeScreen`, "surfaceWholeScreenInvalid");
         }
@@ -2299,7 +2299,7 @@ export function validateRawPluginManifest(
           !!firstExtraKey(ws, ["eligible", "leftTab", "rightTabs"]) ||
           (ws.eligible !== undefined && typeof ws.eligible !== "boolean") ||
           (ws.leftTab !== undefined && !validLeftTab(ws.leftTab)) ||
-          (ws.rightTabs !== undefined && (!Array.isArray(ws.rightTabs) || ws.rightTabs.length > 3 || !ws.rightTabs.every(validRightTab) || !uniqueRightIds(ws.rightTabs)))
+          (ws.rightTabs !== undefined && (!Array.isArray(ws.rightTabs) || ws.rightTabs.length > 4 || !ws.rightTabs.every(validRightTab) || !uniqueRightIds(ws.rightTabs)))
         ) {
           return fail(folder, `${locus}.wholeScreen`, "fileEditorWholeScreenInvalid");
         }

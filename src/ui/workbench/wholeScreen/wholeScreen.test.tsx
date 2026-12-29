@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { useEffect, useState } from "react";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import * as pluginPublic from "@lens/plugin";
 import { LayoutGrid, ListTree } from "lucide-react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestRuntime, LensRuntimeProvider } from "@/runtime";
@@ -77,6 +78,7 @@ import {
   WholeScreenRightToggle,
   WholeScreenSlotsProvider,
   useSurfaceLeftTabs,
+  useWholeScreenActive,
   useWholeScreenLeftHosted,
   useWholeScreenRightControls,
   useWholeScreenRightHosted,
@@ -603,10 +605,17 @@ describe("plugin manifest wholeScreen schema validation", () => {
             wholeScreen: {
               eligible: true,
               leftTabs: [
-                { id: "list", label: "Items" },
-                { id: "outline", label: "Outline", icon: "ListTree" },
+                { id: "clips", label: "Clips" },
+                { id: "sound", label: "Sound" },
+                { id: "lookbook", label: "Lookbook" },
+                { id: "storyboard", label: "Storyboard", icon: "ListTree" },
               ],
-              rightTabs: [{ id: "notes", label: "Notes", defaultOpen: false }],
+              rightTabs: [
+                { id: "changes", label: "Changes", defaultOpen: false },
+                { id: "look", label: "Look" },
+                { id: "text", label: "Text" },
+                { id: "mixer", label: "Mixer" },
+              ],
             },
           },
         ],
@@ -626,7 +635,8 @@ describe("plugin manifest wholeScreen schema validation", () => {
       },
     });
     expect(valid.error).toBeNull();
-    expect(valid.manifest?.contributes.surfaces?.[0]?.wholeScreen?.leftTabs).toHaveLength(2);
+    expect(valid.manifest?.contributes.surfaces?.[0]?.wholeScreen?.leftTabs).toHaveLength(4);
+    expect(valid.manifest?.contributes.surfaces?.[0]?.wholeScreen?.rightTabs).toHaveLength(4);
     expect(valid.manifest?.contributes.fileEditors?.[0]?.wholeScreen?.rightTabs).toHaveLength(1);
 
     const tooManyLeft = promoteManifest("lens.sample-ws-bad", {
@@ -646,6 +656,8 @@ describe("plugin manifest wholeScreen schema validation", () => {
                 { id: "a", label: "A" },
                 { id: "b", label: "B" },
                 { id: "c", label: "C" },
+                { id: "d", label: "D" },
+                { id: "e", label: "E" },
               ],
             },
           },
@@ -654,6 +666,34 @@ describe("plugin manifest wholeScreen schema validation", () => {
     });
     expect(tooManyLeft.manifest).toBeNull();
     expect(tooManyLeft.error).toContain("wholeScreen");
+
+    const tooManyRight = promoteManifest("lens.sample-ws-bad-right", {
+      id: "lens.sample-ws-bad-right",
+      name: "Sample",
+      version: "0.1.0",
+      contributes: {
+        surfaces: [
+          {
+            id: "board",
+            label: "Board",
+            slot: "main",
+            chrome: "main",
+            headerInset: "offset",
+            wholeScreen: {
+              rightTabs: [
+                { id: "a", label: "A" },
+                { id: "b", label: "B" },
+                { id: "c", label: "C" },
+                { id: "d", label: "D" },
+                { id: "e", label: "E" },
+              ],
+            },
+          },
+        ],
+      },
+    });
+    expect(tooManyRight.manifest).toBeNull();
+    expect(tooManyRight.error).toContain("wholeScreen");
 
     const duplicateRight = promoteManifest("lens.sample-ws-dup", {
       id: "lens.sample-ws-dup",
@@ -1619,5 +1659,124 @@ describe("Files whole-screen left tabs, outline extraction, and right comments d
     } finally {
       globalThis.IntersectionObserver = OriginalIO;
     }
+  });
+});
+
+describe("@lens/plugin whole-screen public contract", () => {
+  it("exports the exact same whole-screen tabs, hooks, and 4/4 caps as Lens uses internally", () => {
+    expect(pluginPublic.WholeScreenLeftTab).toBe(WholeScreenLeftTab);
+    expect(pluginPublic.WholeScreenRightTab).toBe(WholeScreenRightTab);
+    expect(pluginPublic.canTakeWholeScreen).toBe(canTakeWholeScreen);
+    expect(pluginPublic.useWholeScreenActive).toBe(useWholeScreenActive);
+    expect(pluginPublic.useWholeScreenLeftHosted).toBe(useWholeScreenLeftHosted);
+    expect(pluginPublic.useWholeScreenRightHosted).toBe(useWholeScreenRightHosted);
+    expect(pluginPublic.useWholeScreenRightControls).toBe(useWholeScreenRightControls);
+    expect(pluginPublic.MAX_WHOLE_SCREEN_LEFT_TABS).toBe(4);
+    expect(pluginPublic.MAX_WHOLE_SCREEN_RIGHT_TABS).toBe(4);
+  });
+
+  it("supports 4 left tabs in compact icon-with-active-label mode and 4 right tabs", () => {
+    const surfaceId = "plugin-four-tabs";
+    function FourTabSurface() {
+      return (
+        <div>
+          <pluginPublic.WholeScreenLeftTab id="clips" label="Clips" Icon={LayoutGrid} order={0}>
+            <div data-testid="left-clips">Clips list</div>
+          </pluginPublic.WholeScreenLeftTab>
+          <pluginPublic.WholeScreenLeftTab id="sound" label="Sound" Icon={ListTree} order={1}>
+            <div data-testid="left-sound">Sound list</div>
+          </pluginPublic.WholeScreenLeftTab>
+          <pluginPublic.WholeScreenLeftTab id="lookbook" label="Lookbook" Icon={LayoutGrid} order={2}>
+            <div data-testid="left-lookbook">Lookbook list</div>
+          </pluginPublic.WholeScreenLeftTab>
+          <pluginPublic.WholeScreenLeftTab id="storyboard" label="Storyboard" Icon={ListTree} order={3}>
+            <div data-testid="left-storyboard">Storyboard list</div>
+          </pluginPublic.WholeScreenLeftTab>
+          <pluginPublic.WholeScreenRightTab id="changes" label="Changes" defaultOpen order={0}>
+            <div data-testid="right-changes">Changes panel</div>
+          </pluginPublic.WholeScreenRightTab>
+          <pluginPublic.WholeScreenRightTab id="look" label="Look" order={1}>
+            <div data-testid="right-look">Look panel</div>
+          </pluginPublic.WholeScreenRightTab>
+          <pluginPublic.WholeScreenRightTab id="text" label="Text" order={2}>
+            <div data-testid="right-text">Text panel</div>
+          </pluginPublic.WholeScreenRightTab>
+          <pluginPublic.WholeScreenRightTab id="mixer" label="Mixer" order={3}>
+            <div data-testid="right-mixer">Mixer panel</div>
+          </pluginPublic.WholeScreenRightTab>
+        </div>
+      );
+    }
+
+    const { container } = render(
+      <LensRuntimeProvider runtime={createTestRuntime()}>
+        <WholeScreenSlotsProvider>
+          <div style={{ display: "flex" }}>
+            <TestLeftRail surfaceId={surfaceId} wholeScreen={true} />
+            <WholeScreenOwnerContext.Provider
+              value={{
+                surfaceId,
+                wholeScreen: true,
+                ownsLeftRail: true,
+                ownsRightDrawer: true,
+              }}
+            >
+              <FourTabSurface />
+            </WholeScreenOwnerContext.Provider>
+            <WholeScreenRightDrawer owner={surfaceId} />
+          </div>
+        </WholeScreenSlotsProvider>
+      </LensRuntimeProvider>,
+    );
+
+    const ownContainer = container.querySelector<HTMLElement>(".lens-lr-own");
+    expect(ownContainer?.dataset.compact).toBe("true");
+    const ownButtons = [...container.querySelectorAll<HTMLButtonElement>("[data-rail-own-tab]")];
+    expect(ownButtons.map((btn) => btn.getAttribute("title"))).toEqual([
+      "Clips",
+      "Sound",
+      "Lookbook",
+      "Storyboard",
+    ]);
+    expect(ownButtons.map((btn) => btn.getAttribute("aria-label"))).toEqual([
+      "Clips",
+      "Sound",
+      "Lookbook",
+      "Storyboard",
+    ]);
+    expect(ownButtons[0]!.getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByTestId("left-clips")).toBeTruthy();
+
+    fireEvent.click(ownButtons[3]!);
+    expect(ownButtons[3]!.getAttribute("aria-pressed")).toBe("true");
+    expect(ownButtons[0]!.getAttribute("aria-pressed")).toBe("false");
+    expect(screen.getByTestId("left-storyboard")).toBeTruthy();
+
+    const rightTabs = [...container.querySelectorAll<HTMLButtonElement>("[data-right-tab]")];
+    expect(rightTabs.map((btn) => btn.dataset.rightTab)).toEqual([
+      "changes",
+      "look",
+      "text",
+      "mixer",
+    ]);
+
+    vi.useFakeTimers();
+    try {
+      act(() => setRailShellMode("spine"));
+      act(() => {
+        vi.advanceTimersByTime(500);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    const foldedButtons = [...container.querySelectorAll<HTMLButtonElement>(".lens-lr-stack-btn")];
+    // Workspace + all 4 own tabs stacked in the folded rail.
+    expect(foldedButtons.map((btn) => btn.getAttribute("title"))).toEqual([
+      "Workspace",
+      "Clips",
+      "Sound",
+      "Lookbook",
+      "Storyboard",
+    ]);
   });
 });

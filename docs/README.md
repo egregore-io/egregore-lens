@@ -97,3 +97,7 @@ Lens currently registers these built-in scaffolds in `src-tauri/src-python/lens/
 | `task_list` | Claude Code-style pending/in-progress/completed task tracker |
 
 The default profile mounts all registered scaffolds so a fresh Lens session starts as a full workspace rather than a blank chat.
+
+## Multiple Accounts
+
+You can manage several accounts for the same program in Lens. This is purely an experimental feature. We take no responsibility if an account is deactivated or banned.

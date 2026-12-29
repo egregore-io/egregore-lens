@@ -333,4 +333,40 @@ describe("ProviderManagementDeco", () => {
     fireEvent.click(screen.getByRole("button", { name: /Requests today/i }));
     expect(screen.getByTestId("providers-traffic-sheet")).toBeTruthy();
   });
+
+  it("shows the experimental note only on provider cards with two or more accounts", async () => {
+    const { ui } = makeFixtureUi();
+    setAgentAccountStoreForTest(
+      ui,
+      new AgentAccountStore({
+        readAccounts: async () => makeReadyAccounts(),
+        subscribeInvalidation: () => () => {},
+      }),
+    );
+    setProxyActivityStoreForTest(
+      ui,
+      new ProxyActivityStore({
+        readProxyActivity: async () => ({ activity: null, policy: null }),
+        subscribeInvalidation: () => () => {},
+      }),
+    );
+    cleanups.push(() => {
+      setAgentAccountStoreForTest(ui, null);
+      setProxyActivityStoreForTest(ui, null);
+    });
+
+    await act(async () => {
+      render(<ProviderManagementDeco ui={ui} />);
+      await Promise.resolve();
+    });
+
+    const cards = Array.from(document.querySelectorAll<HTMLElement>(".nx-pm-tile[data-provider]"));
+    expect(cards.length).toBeGreaterThan(0);
+    for (const card of cards) {
+      const accountRows = card.querySelectorAll(".nx-pm-row").length;
+      const showAll = card.querySelector(".nx-pm-show-all");
+      const hasMultiple = accountRows >= 2 || Boolean(showAll);
+      expect(card.textContent?.includes("Several accounts: experimental")).toBe(hasMultiple);
+    }
+  });
 });

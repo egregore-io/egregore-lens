@@ -297,6 +297,12 @@
   margin-left: auto;
 }
 
+.nx-pm-experimental-note {
+  margin: 0 0 6px;
+  font-size: 0.78125rem;
+  color: var(--lens-providers-faint);
+}
+
 .nx-pm-mark {
   display: grid;
   place-items: center;

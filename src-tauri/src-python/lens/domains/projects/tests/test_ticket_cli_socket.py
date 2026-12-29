@@ -430,7 +430,7 @@ async def test_release_launchers_use_selected_profile_and_warn_on_override(
 
 
 @pytest.mark.asyncio
-async def test_search_only_returns_projects_proven_for_the_socket_peer(run, monkeypatch):
+async def test_search_only_returns_projects_proven_for_the_socket_peer(run, monkeypatch, tmp_path):
     from lens.domains.projects import ticket_caller
 
     ref = await _create(run, "Coral exporter")
@@ -440,7 +440,7 @@ async def test_search_only_returns_projects_proven_for_the_socket_peer(run, monk
     home = _helpers._project_internal_workspace_dir(project)
     for folder in ("docs", "mockups"):
         (home / folder).mkdir(parents=True, exist_ok=True)
-    (home / "docs/reef.md").write_text("# Reef\nCoral notes")
+    (home / "docs/reef.md").write_text("---\nstatus: active\n---\n# Reef\nCoral notes")
     (home / "mockups/design.html").write_text("<main>Coral design</main>")
     (home / "unshared.md").write_text("Coral unshared")
     (home / "docs/linked.md").symlink_to(home / "unshared.md")
@@ -461,6 +461,20 @@ async def test_search_only_returns_projects_proven_for_the_socket_peer(run, monk
     hidden = await run("create", "--title", "Coral unshared", "--project", "Tools",
                        "--type", "feature", stdin="Coral private notes")
     other = (await _read(run, re.search(r"T-\d+", hidden).group()))["egregoreProjectId"]
+    workspace = tmp_path / "workspace"
+    private = workspace / "other"
+    private.mkdir(parents=True)
+    (workspace / "docs").mkdir()
+    (workspace / "docs/guide.md").write_text("# Guide\n\nCoral examples")
+    (workspace / "reef.py").write_text("# reef\ndef coral(): pass")
+    (private / "notes.md").write_text("Coral unshared")
+    (workspace / "alias.md").symlink_to(private / "notes.md")
+    (workspace / "alias").symlink_to(private, target_is_directory=True)
+    (workspace / "binary.py").write_bytes(b"coral unshared\x00")
+    (workspace / ".hidden.py").write_text("coral unshared")
+    for owner, root in ((project, workspace), (other, private)):
+        await dispatch("projects.link_project_folder", {"project_id": owner, "path": str(root)}, None)
+
     remote = "http://127.0.0.1:4100"
     await add_project_runtime_link_impl(AddProjectRuntimeLinkArgs(
         project_id=other, source=remote, kind="nexus-agent", target_id="a_s_sender",
@@ -484,7 +498,13 @@ async def test_search_only_returns_projects_proven_for_the_socket_peer(run, monk
     monkeypatch.setattr(ticket_caller, "identify", lambda pid, service: ("a_s_sender", "agent"))
     result = json.loads(await run("search", "coral", "--json", ticket=False))
     links = {hit["kind"]: hit["link"] for hit in result["matches"]}
-    assert set(links) == {"ticket", "page", "decision", "mockup", "comment"}
+    assert set(links) == {"ticket", "page", "decision", "mockup", "comment", "code", "document"}
+    files = [(hit["file"], hit["line"]) for hit in result["matches"] if hit["kind"] in ("code", "document")]
+    assert sorted(files) == [(str(workspace / "docs/guide.md"), 3), (str(workspace / "reef.py"), 2)]
+    text = await run("search", "coral", ticket=False)
+    assert "reef.py:2" in text and "guide.md:3" in text
+    page = next(hit for hit in result["matches"] if hit["kind"] == "page")
+    assert (page["file"], page["line"]) == (str(home / "docs/reef.md"), 5)
     assert links["ticket"].endswith("/" + ref)
     assert links["page"] == f"lens://project/{project}/docs/reef"
     assert all(hit["projectId"] == project for hit in result["matches"])

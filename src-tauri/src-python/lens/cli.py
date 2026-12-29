@@ -706,7 +706,8 @@ async def execute(args, client, stdin) -> None:
             print(json.dumps(result, ensure_ascii=False))
         else:
             for hit in result["matches"]:
-                print(f'{hit["kind"]}  {hit["title"]}  {hit["link"]}')
+                location = f'  {hit["file"]}:{hit["line"]}' if "file" in hit else ""
+                print(f'{hit["kind"]}  {hit["title"]}{location}  {hit["link"]}')
                 if hit["snippet"]:
                     print(f'  {hit["snippet"]}')
             if not result["matches"]:
@@ -1530,7 +1531,7 @@ def parser() -> argparse.ArgumentParser:
     root = CommandParser(prog="lens-cmd", description=__doc__)
     root.add_argument("--home", type=Path, help="Lens data home (must match the running Lens)")
     plugins = root.add_subparsers(dest="plugin", required=True)
-    content = plugins.add_parser("search", help="Find readable tickets, pages, decisions, comments, mockups and changes")
+    content = plugins.add_parser("search", help="Find readable tickets, pages, decisions, comments, mockups, changes, documentation and code")
     content.add_argument("query", type=nonempty)
     content.add_argument("--limit", type=int, default=20)
     content.add_argument("--json", action="store_true")

@@ -5282,6 +5282,38 @@ class NexusBackend:
         fenced to that Gateway through its captured client, or refused with
         nothing sent; an uncertain outcome is reported, never retried."""
         sent_at_ms = int(time.time() * 1000)
+        expected_gw = (body.expected_gateway_url or "").strip()
+        if expected_gw == "bridge://local" or (
+            not expected_gw
+            and getattr(self, "_local_bridge_mode", False)
+            and not self._is_remote_gateway_override()
+        ):
+            if getattr(self, "_login_in_progress", 0) > 0:
+                raise PluginCommandError("Sign-in is in progress; nothing was sent", kind="unavailable")
+            start_gen = self._ensure_local_bridge_read_source()
+            voice_meta = body.voice_options().get("metadata")
+            try:
+                await _daemon_ipc.send_message_post(
+                    {"verb": "dm", "name": body.name},
+                    body.message,
+                    metadata=voice_meta if isinstance(voice_meta, dict) else None,
+                )
+            except _daemon_ipc.DaemonIpcUnavailable as err:
+                raise PluginCommandError(str(err), kind="unavailable") from None
+            except _daemon_ipc.DaemonIpcCommandRefused as err:
+                raise PluginCommandError(str(err), kind="user") from None
+            except _daemon_ipc.DaemonIpcCommandUncertain as err:
+                raise PluginCommandError(str(err), kind="upstream") from None
+            source_still_current = True
+            try:
+                self._ensure_local_bridge_read_source(start_gen=start_gen)
+            except PluginCommandError:
+                source_still_current = False
+            if source_still_current:
+                self._note_message_for_questions(
+                    app_handle, body.message, gateway="bridge://local", sent_at_ms=sent_at_ms, agent_name=body.name
+                )
+            return NexusOkResult()
         if body.expected_gateway_url is None:
             client = await self._nexus()
             gateway = client.configured_gateway
@@ -7735,6 +7767,59 @@ class NexusBackend:
         parked contract was never deployed. With `expectedGatewayUrl` the post
         is fenced to that Gateway (`_source_client`); an uncertain outcome is
         reported, never retried."""
+        expected_gw = (body.expected_gateway_url or "").strip()
+        if expected_gw == "bridge://local" or (
+            not expected_gw
+            and getattr(self, "_local_bridge_mode", False)
+            and not self._is_remote_gateway_override()
+        ):
+            if getattr(self, "_login_in_progress", 0) > 0:
+                if body.client_message_id is None:
+                    raise PluginCommandError("Sign-in is in progress; nothing was sent", kind="unavailable")
+                return _dm_refused("Sign-in is in progress; nothing was sent")
+            try:
+                start_gen = self._ensure_local_bridge_read_source()
+            except PluginCommandError as err:
+                if body.client_message_id is None:
+                    raise
+                return _dm_refused(f"{err}; nothing was sent")
+            if (
+                body.expected_source_generation is not None
+                and body.expected_source_generation != start_gen
+            ):
+                if body.client_message_id is None:
+                    raise PluginCommandError("Channel source changed; nothing was sent", kind="user")
+                return _dm_refused("Channel source could not be verified; nothing was sent")
+            voice_meta = body.voice_options().get("metadata")
+            try:
+                message_id = await _daemon_ipc.send_message_post(
+                    {"verb": "post", "thread": body.thread},
+                    body.message,
+                    idempotency_key=body.client_message_id,
+                    expected_thread_id=body.expected_thread_id,
+                    metadata=voice_meta if isinstance(voice_meta, dict) else None,
+                )
+            except _daemon_ipc.DaemonIpcUnavailable as err:
+                if body.client_message_id is None:
+                    raise PluginCommandError(str(err), kind="unavailable") from None
+                return _dm_refused(f"{err}; nothing was sent")
+            except _daemon_ipc.DaemonIpcCommandRefused as err:
+                if body.client_message_id is None:
+                    raise PluginCommandError(str(err), kind="user") from None
+                return _dm_refused(f"{err}; nothing was sent")
+            except _daemon_ipc.DaemonIpcCommandUncertain as err:
+                if body.client_message_id is None:
+                    raise PluginCommandError(str(err), kind="upstream") from None
+                return NexusDmAgentResult(
+                    status="unknown",
+                    reason=(
+                        "Couldn't confirm delivery: Nexus did not confirm the message; "
+                        "it may have been sent. Check before resending."
+                    ),
+                )
+            if body.client_message_id is None:
+                return NexusOkResult()
+            return NexusDmAgentResult(status="accepted", messageId=message_id)
         if body.client_message_id is None:
             client = await self._source_client(body.expected_gateway_url)
             await client.messages.post(body.thread, body.message, **body.voice_options())

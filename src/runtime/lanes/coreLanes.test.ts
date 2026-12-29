@@ -56,10 +56,11 @@ describe("core notice lanes -> window events", () => {
     const handlers: Record<string, Handler> = {};
     const gaps: Record<string, (reason: string) => void> = {};
     const close = vi.fn();
-    subscribeLane.mockImplementation(async (lane: string, handler: Handler, options: { pluginId: string; onGap: (r: string) => void }) => {
+    subscribeLane.mockImplementation(async (lane: string, handler: Handler, options: { pluginId: string; onGap: (r: string) => void; signal: AbortSignal }) => {
       expect(options.pluginId).toBe("lens.core");
       handlers[lane] = handler;
       gaps[lane] = options.onGap;
+      options.signal.addEventListener("abort", close);
       return { channelId: lane, ack: { ok: true }, close };
     });
     const seen: Array<[string, unknown]> = [];

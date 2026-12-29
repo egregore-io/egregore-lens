@@ -179,6 +179,9 @@ class PythonBridge {
     this.pending = new PendingInvokeRegistry({
       timeoutMs: bridgeInvokeTimeoutMs,
       maxPending: maxPendingBridgeInvokes,
+      onAnswersAgain: () => {
+        for (const win of BrowserWindow.getAllWindows()) sendToWindow(win, "lens:bridge-answers");
+      },
     });
     this.child = null;
     this.shuttingDown = false;

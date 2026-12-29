@@ -3,6 +3,7 @@
 No test may reach a real daemon or signer. Tests about a missing key, a revoked
 program or a rotated token replace these stand-ins themselves."""
 from functools import wraps
+from weakref import WeakSet
 
 import pytest
 
@@ -42,19 +43,20 @@ def stop_observe_readers(monkeypatch):
     """A reconnect from a previous test must never consume the next test's socket."""
     from lens_nexus_plugin.projections.observe import ObserveReader
 
-    readers = []
+    tracked = WeakSet()  # Do not extend the lifetime of a finished reader.
     initialize = ObserveReader.__init__
 
     @wraps(initialize)
     def track(reader, *args, **kwargs):
         initialize(reader, *args, **kwargs)
-        readers.append(reader)
+        tracked.add(reader)
 
     monkeypatch.setattr(ObserveReader, "__init__", track)
     yield
+    readers = list(tracked)
     for reader in readers:
         if reader._thread.is_alive():
-            reader.stop()
+            ObserveReader.stop(reader)  # Tests may replace an instance’s stop with a spy.
     for reader in readers:
         if reader._thread.ident is not None:  # Some tests deliberately stub Thread.start.
             reader._thread.join(timeout=2)

@@ -231,6 +231,7 @@ function LaunchDialog(props: Props & { source: LaunchSource; close(): void }) {
           ui.store.getSnapshot().status?.returnWhenStartingAvailable === true;
         const body: NexusAgentLaunchArgs = {
           kind, name: clean, headless: effectiveHeadless, project: source.projectName,
+          ...(projectId ? { projectId } : {}),
           ...(folder && { cwd: folder.path }),
           initialPrompt: launchFirstPrompt(boot, prompt),
           expectedGatewayUrl: source.gatewayUrl,

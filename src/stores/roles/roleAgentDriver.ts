@@ -359,6 +359,38 @@ export type RoleAgentConfigReadResult = Readonly<{
       effectiveSkills: readonly string[];
       jobs: readonly Readonly<{ name: string; run: "each" | "one" }>[];
     }>;
+    roleDelivery?: Readonly<{
+      harness: string;
+      mode: string;
+      instructions: Readonly<{
+        support: "native" | "workaround" | "unsupported";
+        mechanism: string;
+        survivesCompaction: boolean;
+        note?: string;
+      }>;
+      skills: Readonly<{
+        support: "native" | "workaround" | "unsupported";
+        mechanism: string;
+        survivesCompaction: boolean;
+        note?: string;
+      }>;
+      mcpTools: Readonly<{
+        support: "native" | "workaround" | "unsupported";
+        mechanism: string;
+        survivesCompaction: boolean;
+        note?: string;
+      }>;
+      builtinTools: Readonly<{
+        support: "native" | "workaround" | "unsupported";
+        mechanism: string;
+        survivesCompaction: boolean;
+        note?: string;
+      }>;
+      liveUpdateApplied: boolean;
+      restartRequired: boolean;
+      limitations?: readonly string[];
+      missingRoleSkills?: readonly string[];
+    }>;
     projectDelta?: RoleConfigProjectDelta;
     skillWarnings?: readonly RoleSkillWarning[];
     provenance: Readonly<{

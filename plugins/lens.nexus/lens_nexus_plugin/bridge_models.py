@@ -1912,6 +1912,8 @@ class NexusAgentLaunchArgs(_GatewaySelectorArgs):
     #: this rides agent metadata ({"lens":{"project":...}}), never the
     #: daemon's project namespace.
     project: str | None = None
+    #: Canonical Lens project ID used for per-project role membership and role files on disk.
+    project_id: str | None = Field(default=None, alias="projectId")
     expected_source_generation: StrictStr | None = Field(
         default=None, alias="expectedSourceGeneration", min_length=1
     )
@@ -2363,6 +2365,9 @@ class NexusAgentConfigMutationResult(_Camel):
     )
     migrations: dict[str, Any] = Field(default_factory=dict)
     scopes: dict[str, dict[str, Any]]
+    role_delivery: dict[str, Any] | None = Field(
+        default=None, alias="roleDelivery", exclude_if=lambda value: value is None
+    )
 
 
 class NexusAgentLaunchResult(_Camel):

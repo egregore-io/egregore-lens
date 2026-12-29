@@ -157,6 +157,7 @@ describe("Nexus launch surfaces omit Role and project-role info", () => {
     const [verb, payload] = invoke.mock.calls[0]!;
     expect(verb).toBe("agent_launch");
     expect(payload).not.toHaveProperty("role");
+    expect(payload).toMatchObject({ project: "Atlas", projectId: "proj_1" });
     expect(addThreadMember.mock.calls.map(([ch, who]) => [ch, who])).toEqual([
       ["egregore-lens", "Sender"],
       ["nexus-project", "Sender"],

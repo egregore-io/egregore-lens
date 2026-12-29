@@ -452,4 +452,37 @@ describe("Team page", () => {
     renderTeam([], ANALYST, "role", { driver });
     await waitFor(() => expect(readProjectRoles(FIXTURE_PROJECT).memberRoles).toEqual({}));
   });
+
+  it("shows plain role delivery limitations reported by the backend", async () => {
+    const baseDriver = fixtureTeamDriver([]);
+    const readOrig = baseDriver.readAgentConfig!.bind(baseDriver);
+    const driver = {
+      ...baseDriver,
+      readAgentConfig: vi.fn(async (args) => {
+        const res = await readOrig(args);
+        return {
+          ...res,
+          effective: {
+            ...res.effective,
+            roleDelivery: {
+              harness: "codex",
+              mode: "headless",
+              instructions: { support: "workaround" as const, mechanism: "AGENTS.md", survivesCompaction: true },
+              skills: { support: "native" as const, mechanism: "skills", survivesCompaction: true },
+              mcpTools: { support: "workaround" as const, mechanism: "hub", survivesCompaction: true },
+              builtinTools: { support: "unsupported" as const, mechanism: "none", survivesCompaction: false },
+              liveUpdateApplied: true,
+              restartRequired: false,
+              missingRoleSkills: ["missing-skill"],
+              limitations: ["Codex cannot restrict built-in tools per role."],
+            },
+          },
+        };
+      }),
+    };
+
+    renderTeam([], ANALYST, "role", { driver });
+    const notice = await screen.findByTestId("team-role-delivery-limits");
+    expect(notice.textContent).toContain("Codex cannot restrict built-in tools per role.");
+  });
 });

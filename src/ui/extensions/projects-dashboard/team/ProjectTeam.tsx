@@ -695,6 +695,10 @@ function RoleTab(props: MemberProps & {
   const [expanded, setExpanded] = useState(false);
   const canWrite = Boolean(props.driver?.setAgentConfigScope) && props.read.state === "ready";
   const canWriteHub = Boolean(props.driver?.grantMcpAccess && props.driver?.revokeMcpAccess);
+  const roleLimitations =
+    props.read.state === "ready"
+      ? (props.read.read.effective.roleDelivery?.limitations ?? [])
+      : [];
   const warnings = toolWarnings(props.read.state === "ready" ? props.read.read : null, skills, tools, library, props.projectId, member.agentId);
   const visible = (items: TeamItem[]) => items.filter((item) =>
     item.name.toLowerCase().includes(filter.trim().toLowerCase()) && (!onOnly || item.on));
@@ -731,6 +735,11 @@ function RoleTab(props: MemberProps & {
 
   return (
     <>
+      {roleLimitations.length > 0 ? (
+        <div className="tm-caption" role="status" data-testid="team-role-delivery-limits">
+          {roleLimitations.join(" ")}
+        </div>
+      ) : null}
       <div className="tm-cols">
         <ExtraInstructions {...props} />
         <section className="tm-panel tm-changes" aria-label={`Changes in ${projectName}`}>

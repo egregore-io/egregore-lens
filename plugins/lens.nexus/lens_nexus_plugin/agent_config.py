@@ -74,6 +74,18 @@ SUPPORTED_HARNESSES = ("claude", "agy", "codex", "opencode", "hermes")
 LOCKED_MCP_SERVERS = frozenset({"nexus-bus", "nexus_bus"})
 LOCKED_SKILLS = frozenset({"nexus-bus"})
 
+BUILTIN_ROLE_METADATA: dict[str, tuple[str, str]] = {
+    "pm": ("PM", "Hands out the work and answers for the plan."),
+    "designer": ("Designer", "Draws first, builds after a yes."),
+    "builder-backend": ("Builder backend", "Builds backend changes on a branch of their own."),
+    "builder-ui": ("Builder UI", "Builds interface changes on a branch of their own."),
+    "reviewer": ("Reviewer", "Reads a change, explains it and passes or stops it."),
+    "evaluator": ("Evaluator", "Tests behaviour and checks quality before release."),
+    "integrator": ("Integrator", "Brings passed changes into main and nothing else."),
+    "researcher": ("Researcher", "Finds out, with sources, and says what is not known."),
+    "assistant": ("Assistant", "Helps across project work as asked."),
+}
+
 # Agent-safe defaults shipped by the plugin so Operator's global ~/.claude/settings.json
 # never needs agent-specific workarounds.
 SHIPPED_HARNESS_DEFAULTS: dict[str, dict[str, Any]] = {
@@ -954,6 +966,326 @@ def _read_disk_markdown(path: Path) -> tuple[str, str] | None:
     return trimmed, hashlib.sha256(raw).hexdigest()
 
 
+def _humanize_role_label(role_id: str) -> str:
+    base = role_id.split(":", 1)[-1]
+    parts = [p for p in re.split(r"[-_]+", base) if p]
+    return " ".join(p.capitalize() for p in parts) if parts else role_id
+
+
+def _resolve_role_metadata_from_disk(
+    data_home: Path | None,
+    *,
+    project_id: str | None,
+    role_id: str,
+) -> tuple[str, str]:
+    """Resolve `(label, summary)` for one role across built-in defaults, global library, and project overrides."""
+    label, summary = BUILTIN_ROLE_METADATA.get(
+        role_id, (_humanize_role_label(role_id), "")
+    )
+    if data_home is not None:
+        home = Path(data_home)
+        if not home.is_symlink():
+            global_doc = _read_disk_json(home / GLOBAL_ROLE_DEFAULTS_FILENAME)
+            if isinstance(global_doc, dict):
+                g_roles = global_doc.get("roles")
+                if isinstance(g_roles, dict) and isinstance(g_roles.get(role_id), dict):
+                    g_entry = g_roles[role_id]
+                    if isinstance(g_entry.get("label"), str) and g_entry["label"].strip():
+                        label = g_entry["label"].strip()
+                    if isinstance(g_entry.get("summary"), str) and g_entry["summary"].strip():
+                        summary = g_entry["summary"].strip()
+                g_defs = global_doc.get("definitions")
+                if isinstance(g_defs, list):
+                    for item in g_defs:
+                        if isinstance(item, dict) and item.get("id") == role_id:
+                            if isinstance(item.get("label"), str) and item["label"].strip():
+                                label = item["label"].strip()
+                            if isinstance(item.get("summary"), str) and item["summary"].strip():
+                                summary = item["summary"].strip()
+                            break
+            if project_id and _SAFE_PROJECT_ID_RE.fullmatch(project_id):
+                proj_dir = home / "projects" / project_id
+                for fname in (PROJECT_ROLES_FILENAME, TEAM_ROLES_FILENAME):
+                    pdoc = _read_disk_json(proj_dir / fname)
+                    if not isinstance(pdoc, dict):
+                        continue
+                    for bucket_key in ("roles", "overrides", "added", "custom"):
+                        bucket = pdoc.get(bucket_key)
+                        if isinstance(bucket, dict) and isinstance(bucket.get(role_id), dict):
+                            entry = bucket[role_id]
+                            if isinstance(entry.get("label"), str) and entry["label"].strip():
+                                label = entry["label"].strip()
+                            if isinstance(entry.get("summary"), str) and entry["summary"].strip():
+                                summary = entry["summary"].strip()
+                    p_defs = pdoc.get("definitions")
+                    if isinstance(p_defs, list):
+                        for item in p_defs:
+                            if isinstance(item, dict) and item.get("id") == role_id:
+                                if isinstance(item.get("label"), str) and item["label"].strip():
+                                    label = item["label"].strip()
+                                if isinstance(item.get("summary"), str) and item["summary"].strip():
+                                    summary = item["summary"].strip()
+                                break
+    return label, summary
+
+
+def _read_bounded_skill_file(path: Path, *, base_dir: Path | None = None) -> str | None:
+    """Read one skill's `SKILL.md` without following symlinks and within `MAX_LAUNCH_SKILL_BYTES`."""
+    try:
+        if path.is_symlink() or not path.is_file():
+            return None
+        if path.parent.is_symlink() or path.parent.parent.is_symlink():
+            return None
+        if base_dir is not None:
+            resolved_base = base_dir.resolve(strict=True)
+            resolved_path = path.resolve(strict=True)
+            if not resolved_path.is_relative_to(resolved_base):
+                return None
+        raw = path.read_bytes()
+    except OSError:
+        return None
+    if not raw or len(raw) > MAX_LAUNCH_SKILL_BYTES:
+        return None
+    text = raw.decode("utf-8", errors="replace")
+    if "\x00" in text or not text.strip():
+        return None
+    return text
+
+
+def _resolve_named_skill_content(
+    name: str,
+    *,
+    harness: str | None,
+    data_home: Path | None,
+    project_id: str | None,
+    home_dir: Path | None = None,
+) -> str | None:
+    """Locate a named role/scope skill's `SKILL.md` on disk across bundled, project, and user skill dirs."""
+    clean = name.strip()
+    if not clean or not _SKILL_NAME_RE.fullmatch(clean) or clean.lower() in LOCKED_SKILLS:
+        return None
+    candidates: list[tuple[Path, Path]] = [
+        (BUNDLED_SKILLS_DIR, BUNDLED_SKILLS_DIR / clean / "SKILL.md")
+    ]
+    if data_home is not None and project_id and _SAFE_PROJECT_ID_RE.fullmatch(project_id):
+        proj_skills = Path(data_home) / "projects" / project_id / "skills"
+        candidates.append((proj_skills, proj_skills / clean / "SKILL.md"))
+    user_home = home_dir if home_dir is not None else Path.home()
+    norm_harness = (harness or "").strip().lower()
+    if norm_harness == "antigravity":
+        norm_harness = "agy"
+    for rel in HARNESS_HOME_SKILL_DIRS.get(norm_harness, (".agents/skills",)):
+        skills_root = user_home / rel
+        candidates.append((skills_root, skills_root / clean / "SKILL.md"))
+    for base_dir, candidate in candidates:
+        content = _read_bounded_skill_file(candidate, base_dir=base_dir)
+        if content is not None:
+            return content
+    return None
+
+
+def detect_mcp_hub_deny_enforced(nexus_home: Path | None = None) -> bool | None:
+    """Inspect local Nexus MCP Hub `grants.json` read-only for `enforceDenyAll`."""
+    base = nexus_home
+    if base is None:
+        env_home = os.environ.get("NEXUS_HOME", "").strip()
+        base = Path(env_home) if env_home else (Path.home() / ".nexus")
+    doc = _read_disk_json(base / "mcp-hub" / "grants.json")
+    if isinstance(doc, dict) and isinstance(doc.get("enforceDenyAll"), bool):
+        return doc["enforceDenyAll"]
+    return None
+
+
+def role_delivery_capabilities(
+    harness: str | None,
+    *,
+    mode: str | None = None,
+    live_update_applied: bool = False,
+    hub_enforced: bool | None = None,
+    unresolved_skills: Iterable[str] = (),
+) -> dict[str, Any]:
+    """Honest per-harness role delivery capability report matching Nexus's unified role adapter."""
+    h = (harness or "").strip().lower()
+    if h == "antigravity":
+        h = "agy"
+    m = "headed" if (mode or "").strip().lower() == "headed" else "headless"
+    limitations: list[str] = []
+
+    if hub_enforced is False:
+        mcp_note: str | None = (
+            "MCP Hub deny-all enforcement is off (log-only mode); role tool limits are advisory until enforcement is enabled."
+        )
+        limitations.append(mcp_note)
+        mcp_support = "workaround"
+    else:
+        mcp_note = None
+        mcp_support = "native"
+
+    mcp_tools = {
+        "support": mcp_support,
+        "mechanism": "Nexus MCP Hub per-agent grants",
+        "survivesCompaction": True,
+        **({"note": mcp_note} if mcp_note else {}),
+    }
+
+    missing_list = sorted({s.strip() for s in unresolved_skills if isinstance(s, str) and s.strip()})
+    for missing in missing_list:
+        limitations.append(
+            f"Skill '{missing}' is enabled by the role, but no SKILL.md file was found to deliver to this program."
+        )
+
+    if h == "claude":
+        builtin_note = "Claude built-in tools are not restricted per role yet; only instructions, skills, and MCP Hub grants apply."
+        limitations.append(builtin_note)
+        limitations.append(
+            "Claude reads appended system instructions and launch skills at session start; restart the session for a role change to take effect."
+        )
+        instructions = {
+            "support": "native",
+            "mechanism": "Claude --append-system-prompt-file (session bridge)" if m == "headed" else "Claude ACP preset systemPrompt.append",
+            "survivesCompaction": True,
+            "note": "Applies on session start or restart.",
+        }
+        skills = {
+            "support": "native",
+            "mechanism": "Claude session --plugin-dir launch skills",
+            "survivesCompaction": True,
+            "note": "Applies on session start or restart.",
+        }
+        builtin_tools = {
+            "support": "unsupported",
+            "mechanism": "none",
+            "survivesCompaction": False,
+            "note": builtin_note,
+        }
+        restart_required = True
+    elif h == "codex":
+        builtin_note = "Codex cannot restrict built-in tools per role; only instructions, session skills, and MCP Hub grants apply."
+        limitations.append(builtin_note)
+        limitations.append(
+            "Codex reads developer instructions at thread start; restart the session for a role change to take effect."
+        )
+        instructions = {
+            "support": "native",
+            "mechanism": "Codex app-server developer_instructions override" if m == "headed" else "Codex ACP CODEX_CONFIG developer_instructions",
+            "survivesCompaction": True,
+            "note": "Applies on session start or restart.",
+        }
+        skills = {
+            "support": "native",
+            "mechanism": "Isolated Codex session skills directory",
+            "survivesCompaction": True,
+            "note": "Applies on session start or restart.",
+        }
+        builtin_tools = {
+            "support": "unsupported",
+            "mechanism": "none",
+            "survivesCompaction": False,
+            "note": builtin_note,
+        }
+        restart_required = True
+    elif h == "agy":
+        builtin_note = "Antigravity cannot restrict built-in tools per role; only rule-file instructions, session skills, and MCP Hub grants apply."
+        limitations.append(builtin_note)
+        restart_required = not live_update_applied
+        if restart_required:
+            limitations.append(
+                "Session workspace rules update on next start or restart when not yet attached."
+            )
+        instructions = {
+            "support": "workaround",
+            "mechanism": "Antigravity session plugin rules/AGENTS.md (rule-file workaround)" if m == "headed" else "Antigravity session workspace .agents/rules/AGENTS.md (rule-file workaround)",
+            "survivesCompaction": True,
+            "note": "Uses rule-file delivery instead of --agent to avoid custom-agent quota multipliers.",
+        }
+        skills = {
+            "support": "native",
+            "mechanism": "Antigravity session plugin skills directory" if m == "headed" else "Antigravity session workspace .agents/skills directory",
+            "survivesCompaction": True,
+        }
+        builtin_tools = {
+            "support": "unsupported",
+            "mechanism": "none",
+            "survivesCompaction": False,
+            "note": builtin_note,
+        }
+    elif h == "opencode":
+        limitations.append(
+            "OpenCode loads OPENCODE_CONFIG_CONTENT on startup; restart if instructions were newly attached or removed."
+        )
+        instructions = {
+            "support": "native",
+            "mechanism": "OpenCode standing-instructions.md via OPENCODE_CONFIG_CONTENT",
+            "survivesCompaction": True,
+            "note": "Updated on disk; restart if not yet attached to config env.",
+        }
+        skills = {
+            "support": "native",
+            "mechanism": "Isolated OpenCode session skills directory",
+            "survivesCompaction": True,
+        }
+        builtin_tools = {
+            "support": "workaround",
+            "mechanism": "OPENCODE_CONFIG_CONTENT permission settings",
+            "survivesCompaction": True,
+            "note": "Applies on session start or restart when configured.",
+        }
+        restart_required = True
+    elif h == "hermes":
+        builtin_note = "Hermes cannot restrict built-in tools per role; only managed profile instructions, skills, and MCP Hub grants apply."
+        limitations.append(builtin_note)
+        limitations.append(
+            "Hermes loads managed profile instructions at startup; restart the session for a role change to take effect."
+        )
+        instructions = {
+            "support": "workaround",
+            "mechanism": "Hermes managed profile standing instructions",
+            "survivesCompaction": True,
+            "note": "Applies on session start or restart.",
+        }
+        skills = {
+            "support": "native",
+            "mechanism": "Hermes managed profile skills directory",
+            "survivesCompaction": True,
+            "note": "Applies on session start or restart.",
+        }
+        builtin_tools = {
+            "support": "unsupported",
+            "mechanism": "none",
+            "survivesCompaction": False,
+            "note": builtin_note,
+        }
+        restart_required = True
+    else:
+        unsupported_note = (
+            f"Harness '{h or 'unknown'}' has no native role-delivery adapter; role instructions and tools cannot be enforced automatically."
+        )
+        limitations.append(unsupported_note)
+        unsupported = {
+            "support": "unsupported",
+            "mechanism": "none",
+            "survivesCompaction": False,
+            "note": unsupported_note,
+        }
+        instructions = dict(unsupported)
+        skills = dict(unsupported)
+        builtin_tools = dict(unsupported)
+        restart_required = True
+
+    return {
+        "harness": h or "unknown",
+        "mode": m,
+        "instructions": instructions,
+        "skills": skills,
+        "mcpTools": mcp_tools,
+        "builtinTools": builtin_tools,
+        "liveUpdateApplied": bool(live_update_applied),
+        "restartRequired": restart_required,
+        "limitations": limitations,
+        **({"missingRoleSkills": missing_list} if missing_list else {}),
+    }
+
+
 def compile_standing_instructions(
     data_home: Path | None,
     *,
@@ -1021,6 +1353,29 @@ def compile_standing_instructions(
                                     "sha256": file_sha[:12],
                                 }
                             )
+
+    # Tier 3 fallback: when a member has an assigned role but no custom role SKILL.md exists on disk
+    # yet, always deliver the resolved role label and summary so the program knows its role at start.
+    if clean_role and _ROLE_ID_RE.fullmatch(clean_role) and not any(
+        src.get("tier") == "role" for src in sources
+    ):
+        role_label, role_summary = _resolve_role_metadata_from_disk(
+            data_home, project_id=clean_project, role_id=clean_role
+        )
+        default_role_body = (
+            f"**Role:** {role_label}\n\n{role_summary}"
+            if role_summary
+            else f"**Role:** {role_label}"
+        )
+        sections.append(f"## Role Instructions ({clean_role})\n\n{default_role_body}")
+        sources.append(
+            {
+                "tier": "role_default",
+                "roleId": clean_role,
+                "bytes": len(default_role_body.encode("utf-8")),
+                "sha256": hashlib.sha256(default_role_body.encode("utf-8")).hexdigest()[:12],
+            }
+        )
 
     # Tier 4: Optional per-scope / per-agent / per-member standing-instructions addenda (D-116)
     for scope_key, raw_addendum in scope_addenda or []:
@@ -2671,12 +3026,28 @@ class AgentConfigStore:
                 delta_removed["skills"].append(name)
 
         resolved_skills: list[dict[str, str]] = []
+        unresolved_role_skills: list[str] = []
         for name in sorted(skills_merged):
             entry = skills_merged[name]
-            if entry.get("enabled", True) and isinstance(entry.get("content"), str):
+            if not entry.get("enabled", True):
+                continue
+            if isinstance(entry.get("content"), str):
                 _validate_skill_name(name)
                 content = _validate_skill_content(name, entry["content"])
                 resolved_skills.append({"name": name, "content": content})
+            elif name.lower() not in LOCKED_SKILLS:
+                disk_content = _resolve_named_skill_content(
+                    name,
+                    harness=harness,
+                    data_home=effective_data_home,
+                    project_id=eff_project,
+                )
+                if disk_content is not None:
+                    _validate_skill_name(name)
+                    content = _validate_skill_content(name, disk_content)
+                    resolved_skills.append({"name": name, "content": content})
+                else:
+                    unresolved_role_skills.append(name)
         existing_skill_names = {item["name"] for item in resolved_skills}
         disabled_skill_names = {
             name for name, entry in skills_merged.items() if not entry.get("enabled", True)
@@ -2801,6 +3172,12 @@ class AgentConfigStore:
             else None
         )
 
+        role_delivery = role_delivery_capabilities(
+            harness,
+            hub_enforced=detect_mcp_hub_deny_enforced(),
+            unresolved_skills=unresolved_role_skills,
+        )
+
         effective_view: dict[str, Any] = {
             "harness": harness or "",
             "cascade": chain,
@@ -2815,6 +3192,7 @@ class AgentConfigStore:
             "effectiveSkillNames": effective_skill_names,
             "launchConfig": launch_config,
             "roleBundle": role_bundle_summary,
+            "roleDelivery": role_delivery,
             "projectDelta": {
                 "added": delta_added,
                 "removed": delta_removed,

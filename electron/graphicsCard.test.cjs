@@ -891,6 +891,7 @@ test("Linux fallback evidence uses concrete GPU device nodes, ignores generic co
     const statusCtlAmd = await ctrlCtlAmd.getStatus();
     assert.equal(statusCtlAmd.activeCardId, cards[1].id);
     assert.equal(statusCtlAmd.activeCardName, "AMD Radeon");
+    assert.equal(statusCtlAmd.activeCardIntegrated, true);
 
     // 4. Distinct adapter device nodes (/dev/nvidia0 + /dev/dri/renderD128) without renderer/VRAM: ambiguous -> unknown, no false fallback
     store.save({ selectedCardId: cards[1].id, selectedCardName: cards[1].shortName });
@@ -1351,4 +1352,32 @@ test("failed Automatic fallback save after paint does not claim revert or bypass
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test("a computer whose only card is a discrete one offers no choice, yet says which kind it draws on", async () => {
+  const only = { ...sampleTwoCards()[0], bootVga: true };
+  const statusWith = async (extra = {}) => {
+    const startupResult = prepareStartupGraphicsSelection({ cards: [only], platform: "linux", env: {} });
+    return createGraphicsController({
+      startupResult,
+      platform: "linux",
+      getGPUFeatureStatus: () => ({ gpu_compositing: "enabled" }),
+      getGPUInfo: async () => null,
+      getAppMetrics: () => [{ type: "GPU", pid: 4242 }],
+      execFileFn: (_cmd, _args, _opts, cb) =>
+        cb(null, "# gpu pid type fb ccpm command\n 0 4242 G 240 - electron\n"),
+      fsMod: { readdirSync: () => { throw new Error("ENOENT"); } },
+      ...extra,
+    }).getStatus();
+  };
+
+  const known = await statusWith();
+  assert.deepEqual(known.cards, []);
+  assert.equal(known.activeCardIntegrated, false);
+
+  const software = await statusWith({ getGPUFeatureStatus: () => ({ gpu_compositing: "disabled_software" }) });
+  assert.equal(software.activeCardIntegrated, null);
+
+  const unknown = await statusWith({ getAppMetrics: () => [] });
+  assert.equal(unknown.activeCardIntegrated, null);
 });

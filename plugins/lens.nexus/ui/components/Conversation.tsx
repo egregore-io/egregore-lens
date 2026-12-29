@@ -1132,8 +1132,26 @@ export function makeConversation(ui: NexusUi) {
     const dmRecipientKey = params.mode === "dm" && typeof params.agentId === "string" && params.agentId.trim()
       ? JSON.stringify([params.agentId.trim(), typeof params.node === "string" ? params.node.trim().toLowerCase() : ""])
       : undefined;
+    const offlineBridgeSessionReady =
+      Boolean(snapshot.gatewayOffline) &&
+      params.mode === "session" &&
+      !params.me &&
+      !params.node &&
+      typeof params.agentId === "string" &&
+      params.agentId.trim().length > 0 &&
+      typeof params.sessionId === "string" &&
+      params.sessionId.trim().length > 0 &&
+      !ui.store.replacingPublishedAuthority &&
+      typeof ui.canUseBridgeSend === "function" &&
+      ui.canUseBridgeSend(params.agentId.trim(), params.sessionId.trim(), {
+        agentId: params.agentId.trim(),
+        sessionId: params.sessionId.trim(),
+        ...(typeof params.gatewayUrl === "string" && params.gatewayUrl.trim()
+          ? { gatewayUrl: params.gatewayUrl.trim() }
+          : {}),
+      });
     return <MessageVoice ui={ui} active={props.active} epoch={snapshot.sourceEpoch}>
-      {snapshot.gatewayOffline
+      {snapshot.gatewayOffline && !offlineBridgeSessionReady
         ? <OfflineConversation traceChat={traceChat} ui={ui} params={params} snapshot={snapshot} draft={draft} />
         : <LiveConversation key={dmRecipientKey} {...props} traceChat={traceChat} snapshot={snapshot} draft={draft} />}
     </MessageVoice>;
@@ -1336,21 +1354,6 @@ function makeLiveConversation(ui: NexusUi) {
     useEffect(() => {
       if (writeAuthenticated) setSignInOpen(false);
     }, [writeAuthenticated]);
-    // ONE readiness guard for every outbound lane (submit AND steer — Reviewer's
-    // frozen-diff blockers): send-ready is connected===true AND
-    // writeAuthenticated===true. Signed-out on a reachable gateway opens the
-    // in-place sign-in; anything else leaves the gateway affordances as the
-    // signal. The throw keeps the draft in the composer either way.
-    const requireSendReady = useCallback(() => {
-      const connected = status?.connected === true;
-      if (connected && writeAuthenticated) return;
-      if (connected) setSignInOpen(true);
-      throw new Error(
-        connected
-          ? "Sign in to send — complete the Nexus sign-in for this gateway."
-          : "Cannot send — the Nexus gateway is not connected.",
-      );
-    }, [status, writeAuthenticated]);
     const mode =
       params.mode === "session"
         ? "session"
@@ -1533,10 +1536,20 @@ function makeLiveConversation(ui: NexusUi) {
     // Blocked: linked on a Gateway that is not the connected one, or linked
     // without an exact agent session. Nothing loads, no lane, no composer,
     // no controls, and nothing from the connected Gateway is shown.
+    const linkedBridgeOfflineReady =
+      mode === "session" &&
+      Boolean(snapshot.gatewayOffline) &&
+      !viewAs &&
+      Boolean(explicitSessionAuthority) &&
+      !explicitSessionAuthority?.node &&
+      status?.gatewayUrl === linkedGatewayUrl &&
+      !ui.store.replacingPublishedAuthority &&
+      typeof ui.canUseBridgeSend === "function" &&
+      ui.canUseBridgeSend(explicitSessionAuthority!.agentId, explicitSessionAuthority!.sessionId, explicitSessionAuthority);
     const linkedSourceBlocked =
       linkedGatewayUrl !== null &&
       ((mode === "session" && !explicitSessionAuthority) ||
-        status?.connected !== true ||
+        (status?.connected !== true && !linkedBridgeOfflineReady) ||
         status.gatewayUrl !== linkedGatewayUrl);
     // A restored exact pane can paint the backend's viewer-checked local
     // window before its remote roster/status resolves. This grants no live
@@ -2124,23 +2137,71 @@ function makeLiveConversation(ui: NexusUi) {
       if (
         viewAs ||
         !viewerOwnsSession ||
-        !status?.connected ||
-        !status.gatewayUrl ||
+        !status?.gatewayUrl ||
         !approvalAgentId ||
         !approvalSessionId
       ) {
         return null;
       }
-      return {
+      const candidate = {
         gatewayUrl: status.gatewayUrl,
         agentId: approvalAgentId,
         sessionId: approvalSessionId,
         ...(sessionAuthority?.node ? { node: sessionAuthority.node } : {}),
       };
-    }, [approvalAgentId, approvalSessionId, sessionAuthority?.node, viewAs, viewerOwnsSession, status?.connected, status?.gatewayUrl]);
-    const canSendLateAnswer = approvalLane && conversationIdentity && writeAuthenticated &&
-      !snapshot.gatewayOffline && !ui.store.replacingPublishedAuthority &&
-      Boolean(ui.memberForAgent(target, approvalLane));
+      if (status.connected === true) return candidate;
+      if (
+        snapshot.gatewayOffline &&
+        !candidate.node &&
+        typeof ui.canUseBridgeSend === "function" &&
+        ui.canUseBridgeSend(candidate.agentId, candidate.sessionId, candidate)
+      ) {
+        return candidate;
+      }
+      return null;
+    }, [approvalAgentId, approvalSessionId, sessionAuthority?.node, snapshot.gatewayOffline, status?.connected, status?.gatewayUrl, ui, viewAs, viewerOwnsSession]);
+    const localBridgeSendForLane = useCallback(
+      (lane: NexusSessionLaneAuthority | null | undefined): boolean => {
+        if (!lane || lane.node || viewAs) return false;
+        if (typeof ui.canUseBridgeSend !== "function") return false;
+        if (!ui.canUseBridgeSend(lane.agentId, lane.sessionId, lane)) return false;
+        if (typeof ui.laneSourceCurrent === "function" && !ui.laneSourceCurrent(lane)) return false;
+        return !ui.store.replacingPublishedAuthority && Boolean(ui.memberForAgent(target, lane));
+      },
+      [target, ui, viewAs],
+    );
+    // ONE readiness guard for every outbound lane (submit, steer, Stop, and late answer):
+    // send-ready is connected===true AND writeAuthenticated===true, OR the exact local
+    // session lane is ready over the local bridge (never remote or stale lanes).
+    const requireSendReady = useCallback(() => {
+      const connected = status?.connected === true;
+      if (connected && writeAuthenticated) return;
+      if (
+        mode === "session" &&
+        !viewAs &&
+        !linkedSourceBlocked &&
+        !sessionUnretained &&
+        (connected || snapshot.gatewayOffline) &&
+        localBridgeSendForLane(sessionAuthority)
+      ) {
+        return;
+      }
+      if (connected) setSignInOpen(true);
+      throw new Error(
+        connected
+          ? "Sign in to send — complete the Nexus sign-in for this gateway."
+          : "Cannot send — the Nexus gateway is not connected.",
+      );
+    }, [linkedSourceBlocked, localBridgeSendForLane, mode, sessionAuthority, sessionUnretained, snapshot.gatewayOffline, status, viewAs, writeAuthenticated]);
+    const approvalBridgeSendReady =
+      !linkedSourceBlocked && !sessionUnretained && localBridgeSendForLane(approvalLane);
+    const canSendLateAnswer = Boolean(
+      approvalLane &&
+        conversationIdentity &&
+        !ui.store.replacingPublishedAuthority &&
+        ui.memberForAgent(target, approvalLane) &&
+        (approvalBridgeSendReady || (writeAuthenticated && !snapshot.gatewayOffline)),
+    );
     const lateAnswerSend = useRef<((text: string, offer: LateAnswerOffer) => Promise<void>) | null>(null);
     const sendLateAnswer = useCallback(async (text: string, offer: LateAnswerOffer) => {
       const send = lateAnswerSend.current;
@@ -5390,15 +5451,24 @@ function makeLiveConversation(ui: NexusUi) {
           throw new Error("This request belongs to another conversation.");
         }
         const live = ui.store.getSnapshot();
-        if (live.sourceEpoch !== snapshot.sourceEpoch || live.status?.gatewayUrl !== offer.gatewayUrl ||
-            !live.status.connected || !live.status.writeAuthenticated || live.gatewayOffline ||
-            ui.store.replacingPublishedAuthority || !ui.memberForAgent(target, approvalLane)) {
+        const bridgeSendReady =
+          !linkedSourceBlocked &&
+          !sessionUnretained &&
+          localBridgeSendForLane(approvalLane);
+        if (
+          live.sourceEpoch !== snapshot.sourceEpoch ||
+          live.status?.gatewayUrl !== offer.gatewayUrl ||
+          (!bridgeSendReady && (!live.status.connected || !live.status.writeAuthenticated || live.gatewayOffline)) ||
+          (bridgeSendReady && !live.status.connected && !live.gatewayOffline) ||
+          ui.store.replacingPublishedAuthority ||
+          !ui.memberForAgent(target, approvalLane)
+        ) {
           throw new Error("This conversation cannot send.");
         }
         await composer.submit({ text });
       };
       return () => { lateAnswerSend.current = null; };
-    }, [approvalLane, canSendLateAnswer, contract, snapshot.sourceEpoch, target, ui]);
+    }, [approvalLane, canSendLateAnswer, contract, linkedSourceBlocked, localBridgeSendForLane, sessionUnretained, snapshot.sourceEpoch, target, ui]);
 
     const elements = useMemo<InteractiveElementInstance<AskUserElementPayload>[]>(() => {
       if (!conversationIdentity || !interactive || !contract) return [];

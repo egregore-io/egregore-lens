@@ -573,7 +573,7 @@ export function usePermissionControls(
         }),
       ),
       ...lateAnswers.map((request) => {
-        const send = canAnswer && sendLateAnswer &&
+        const send = sendLateAnswer &&
           (lateAnswerRuntimeId === undefined || request.runtimeId === lateAnswerRuntimeId)
           ? async (text: string) => {
               const current = currentLateSender.current;

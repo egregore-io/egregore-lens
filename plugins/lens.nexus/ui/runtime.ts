@@ -1033,6 +1033,11 @@ export class NexusUi {
     string,
     { prefix: string; seq: bigint }
   >();
+  /** Lanes that received ordered live row mutations since the last error/reset. */
+  private readonly laneLiveEventsActive = new Set<string>();
+  /** Lanes requiring a real observe_tail recovery read, keyed to the latest recovery generation. */
+  private readonly laneNeedsTailRecovery = new Map<string, number>();
+  private tailRecoverySeq = 0;
   /** the positively proven viewer key (provenViewerKey of the last published viewer)
    * that the held rows were read under. null = unknown: a rotation then clears, as before. */
   private retainedViewerIdentity: string | null = null;
@@ -3306,6 +3311,8 @@ export class NexusUi {
     this.cachedOnlyLanes.clear();
     this.observedTailRevisions.clear();
     this.laneLiveSourceSeqs.clear();
+    this.laneLiveEventsActive.clear();
+    this.laneNeedsTailRecovery.clear();
     this.observedLiveAnchors.clear();
     this.sessionBootstraps.clear();
     this.sessionPactGenerations.clear();
@@ -3529,7 +3536,12 @@ export class NexusUi {
     this.sessionStream.applyBatch(streamMutations);
     for (const mutation of streamMutations) {
       // From here on no event tells how an unfinished message goes on.
-      if (mutation.op === "stream_error" && mutation.active) this.submissionRecoveryWatches.get(mutation.laneKey?.trim() || mutation.session)?.followUnheard();
+      if (mutation.op === "stream_error" && mutation.active) {
+        const errorLaneKey = mutation.laneKey?.trim() || mutation.session;
+        this.laneLiveEventsActive.delete(errorLaneKey);
+        this.laneNeedsTailRecovery.set(errorLaneKey, ++this.tailRecoverySeq);
+        this.submissionRecoveryWatches.get(errorLaneKey)?.followUnheard();
+      }
     }
     const touchedWarmTranscriptLanes = new Set<string>();
     for (const mutation of routed) {
@@ -3590,6 +3602,8 @@ export class NexusUi {
       if (mutation.op === "cursor_reset") {
         // Observe cursor was rejected by Gateway and reattached without afterId:
         // pull durable saved history immediately to heal any skipped live events.
+        this.laneLiveEventsActive.delete(laneKey);
+        this.laneNeedsTailRecovery.set(laneKey, ++this.tailRecoverySeq);
         transcriptPushLanes.set(
           laneKey,
           Math.max(transcriptPushLanes.get(laneKey) ?? 0, 0),
@@ -3646,7 +3660,20 @@ export class NexusUi {
         const rawSourceSeq =
           mutation.sourceSeq ??
           (mutation.op === "upsert" ? mutation.row?.sourceSeq : undefined);
+        const parsedSourceSeq = NexusUi.parseLiveSourceSeq(rawSourceSeq);
         const seqDrifted = this.observeLiveSourceSeq(laneKey, rawSourceSeq);
+        if (seqDrifted) {
+          this.laneLiveEventsActive.delete(laneKey);
+          this.laneNeedsTailRecovery.set(laneKey, ++this.tailRecoverySeq);
+        } else if (
+          parsedSourceSeq !== null &&
+          !this.laneNeedsTailRecovery.has(laneKey) &&
+          (mutation.op === "upsert" ||
+            mutation.op === "append_text" ||
+            mutation.op === "append_tool_args")
+        ) {
+          this.laneLiveEventsActive.add(laneKey);
+        }
         if (
           !transcriptPushLanes.has(laneKey) &&
           (this.sessionStream.followingHistory(laneKey) || seqDrifted)
@@ -4732,7 +4759,23 @@ export class NexusUi {
     this.pendingTranscriptPushSeq.delete(canonicalKey);
     const historyReadCurrent = this.captureHistoryRead(entry.target, entry.authority);
     const generation = this.sessionPactGenerations.get(canonicalKey) ?? 0;
-    const pending = this.hydrateLatestSessionPage(entry.target, entry.authority);
+    const skipObserveTail =
+      latestSeq > 0 &&
+      !hasMobileBridge() &&
+      !this.laneNeedsTailRecovery.has(canonicalKey) &&
+      this.laneLiveEventsActive.has(canonicalKey) &&
+      this.hydratedSessionLanes.has(canonicalKey) &&
+      !this.unheardChats.has(canonicalKey) &&
+      !this.recordingFallbackLanes.has(canonicalKey) &&
+      !this.cachedOnlyLanes.has(canonicalKey) &&
+      !this.sessionStream.followingHistory(canonicalKey) &&
+      !this.readsEarlier(canonicalKey) &&
+      !streamSnap.hasAfter &&
+      !streamSnap.streamError &&
+      !this.submissionRecoveryWatches.get(canonicalKey)?.wantsKept();
+    const pending = this.hydrateLatestSessionPage(entry.target, entry.authority, {
+      ...(skipObserveTail ? { skipObserveTail: true } : {}),
+    });
     void pending.catch((error) => {
       if ((this.sessionPactGenerations.get(canonicalKey) ?? 0) !== generation) return;
       if (
@@ -5461,6 +5504,8 @@ export class NexusUi {
     this.cachedOnlyLanes.delete(laneKey);
     this.observedTailRevisions.delete(laneKey);
     this.laneLiveSourceSeqs.delete(laneKey);
+    this.laneLiveEventsActive.delete(laneKey);
+    this.laneNeedsTailRecovery.delete(laneKey);
     this.observedLiveAnchors.delete(laneKey);
     this.blockedSessionBeforeCursors.delete(laneKey);
     this.sessionRecordingWarnings.delete(laneKey);
@@ -7122,6 +7167,8 @@ export class NexusUi {
     this.cachedOnlyLanes.clear();
     this.observedTailRevisions.clear();
     this.laneLiveSourceSeqs.clear();
+    this.laneLiveEventsActive.clear();
+    this.laneNeedsTailRecovery.clear();
     this.observedLiveAnchors.clear();
     this.sessionBootstraps.clear();
     this.sessionStream.clearTranscriptRows();
@@ -7553,7 +7600,7 @@ export class NexusUi {
   private hydrateLatestSessionPage(
     target: string,
     authority?: NexusSessionLaneAuthority,
-    options?: { rebase?: boolean; deferWhileMoving?: boolean },
+    options?: { rebase?: boolean; deferWhileMoving?: boolean; skipObserveTail?: boolean },
   ): Promise<void> {
     const isRebase = Boolean(options?.rebase);
     if (this.isSessionUnretained(target, authority)) return Promise.resolve();
@@ -7627,7 +7674,27 @@ export class NexusUi {
     this.lateTails.delete(key);
     const reused = late && late.mountEpoch === capturedMountEpoch && late.current() ? late : undefined;
     const readTail = (args: object) => this.readSessionSource<NexusObservedTail>("observe_tail", args);
-    const observe: Promise<NexusObservedTail> = reused ? reused.promise : observeArgs && phone
+    const skippedObserveTail = Boolean(
+      options?.skipObserveTail &&
+        !isRebase &&
+        !startsAnew &&
+        !phone &&
+        !reused &&
+        observeArgs &&
+        !recovery?.wantsKept(),
+    );
+    const capturedRecoveryGen = skippedObserveTail
+      ? undefined
+      : this.laneNeedsTailRecovery.get(key);
+    const observe: Promise<NexusObservedTail> = skippedObserveTail
+      ? Promise.resolve({
+          events: [],
+          live: true,
+          activityLive: false,
+          turnActive: initialStreamSnap.turnActive,
+          tailUnchanged: true,
+        })
+      : reused ? reused.promise : observeArgs && phone
       ? (async () => {
           await this.openMessagesFirst();
           await saved;
@@ -7647,13 +7714,17 @@ export class NexusUi {
       : Promise.reject(
           new Error("Live session read requires the exact selected agent and runtime session"),
         );
-    void observe.then(value => {
-      this.unheardChats.delete(key);
-      recovery?.tellKept(value?.submissions);
-    }, () => {
-      this.unheardChats.add(key);
-      this.submissionRecoveryWatches.get(key)?.followUnheard();
-    });
+    if (!skippedObserveTail) {
+      void observe.then(value => {
+        this.unheardChats.delete(key);
+        recovery?.tellKept(value?.submissions);
+      }, () => {
+        this.unheardChats.add(key);
+        this.laneLiveEventsActive.delete(key);
+        this.laneNeedsTailRecovery.set(key, ++this.tailRecoverySeq);
+        this.submissionRecoveryWatches.get(key)?.followUnheard();
+      });
+    }
     let tailNow: NexusObservedTail | undefined;
     if (phone) void observe.then(value => { tailNow = value; }, () => {});
     let anchor: NexusStreamCursor | null = null;
@@ -8084,16 +8155,29 @@ export class NexusUi {
         }
         // Acknowledge the live tail only once its rows are installed (or there
         // were none to install); a throw above leaves it unacknowledged.
-        if (observeResult.status === "fulfilled" && observeResult.value.tailRevision)
-          this.observedTailRevisions.set(key, observeResult.value.tailRevision);
+        if (!skippedObserveTail && observeResult.status === "fulfilled") {
+          if (observeResult.value.tailRevision) {
+            this.observedTailRevisions.set(key, observeResult.value.tailRevision);
+          }
+          // Clear recovery only if no newer cursor_reset / seq drift / error arrived
+          // after this real observe_tail read began.
+          if (
+            capturedRecoveryGen !== undefined &&
+            this.laneNeedsTailRecovery.get(key) === capturedRecoveryGen
+          ) {
+            this.laneNeedsTailRecovery.delete(key);
+          }
+        }
         if (tailRows.length > 0) {
           this.syncLiveSourceSeqFromRows(key, tailRows);
         }
         const observationCurrent = tailActivityCurrent();
         const observeActivityLive =
+          !skippedObserveTail &&
           observeResult.status === "fulfilled" &&
           observeResult.value.activityLive === true;
         if (
+          !skippedObserveTail &&
           observeResult.status === "fulfilled" &&
           observeActivityLive &&
           typeof observeResult.value.turnActive === "boolean" &&
@@ -8112,7 +8196,7 @@ export class NexusUi {
         if (pactResult.status === "fulfilled") {
           this.blockedSessionBeforeCursors.delete(key);
         }
-        if (observeResult.status === "fulfilled" && isMountEpochCurrent()) {
+        if (!skippedObserveTail && observeResult.status === "fulfilled" && isMountEpochCurrent()) {
           // A reader parked on a repeating stream error keeps its notice across reloads.
           const parked = observeResult.value.streamError;
           this.sessionStream.apply({

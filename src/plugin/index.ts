@@ -36,9 +36,13 @@ export type {
   PluginAgentToolContribution,
   PluginAgentToolEffect,
   PluginFileEditorContribution,
+  PluginFileEditorWholeScreenDeclaration,
   PluginPanePickerContribution,
   PluginSettingContribution,
   PluginSurfaceContribution,
+  PluginSurfaceWholeScreenDeclaration,
+  PluginWholeScreenLeftTabDeclaration,
+  PluginWholeScreenRightTabDeclaration,
   MainPluginSurfaceContribution,
   OtherPluginSurfaceContribution,
   PluginContributes,
@@ -207,6 +211,25 @@ export { DiscussionBox, DiscussionEntries, saveComment, useDiscussionDraft } fro
 export type { DiscussionDraft, DiscussionFeature } from "@/ui/features/comments/Discussion";
 export { PluginInteropError } from "./interopError";
 export type { PluginInteropErrorCode } from "./interopError";
+
+// Whole-screen surface rail & right-panel slots — same primitives Lens uses itself.
+export {
+  MAX_WHOLE_SCREEN_LEFT_TABS,
+  MAX_WHOLE_SCREEN_RIGHT_TABS,
+  WholeScreenLeftTab,
+  WholeScreenRightTab,
+  canTakeWholeScreen,
+  useWholeScreenActive,
+  useWholeScreenLeftHosted,
+  useWholeScreenRightControls,
+  useWholeScreenRightHosted,
+} from "@/ui/workbench/wholeScreen";
+export type {
+  DockedWholeScreenChat,
+  WholeScreenLeftTabSpec,
+  WholeScreenRightState,
+  WholeScreenRightTabSpec,
+} from "@/ui/workbench/wholeScreen";
 export type {
   InteropJson, InteropValueSchema, PluginInteropAPI, PluginInteropRequest,
   PluginInteropHandler, PluginInteropDeclaration, PluginInteropExport,

@@ -235,11 +235,11 @@
     },
     "surfaceWholeScreenInvalid": {
       "violation": "surface wholeScreen declaration is invalid",
-      "fix": "Use { eligible?: boolean, leftTabs?: (up to 2), rightTabs?: (up to 3) } with unique id and label on each tab"
+      "fix": "Use { eligible?: boolean, leftTabs?: (up to 4), rightTabs?: (up to 4) } with unique id and label on each tab"
     },
     "fileEditorWholeScreenInvalid": {
       "violation": "file editor wholeScreen declaration is invalid",
-      "fix": "Use { eligible?: boolean, leftTab?: { id, label, icon? }, rightTabs?: (up to 3) } with unique id and label on each tab"
+      "fix": "Use { eligible?: boolean, leftTab?: { id, label, icon? }, rightTabs?: (up to 4) } with unique id and label on each tab"
     },
     "panePickerRegionInvalid": {
       "violation": "defaultRegion must be \"main\", \"right\", or \"floating\"",

@@ -493,12 +493,12 @@
         "eligible": { "type": "boolean" },
         "leftTabs": {
           "type": "array",
-          "maxItems": 2,
+          "maxItems": 4,
           "items": { "$ref": "#/$defs/wholeScreenLeftTab" }
         },
         "rightTabs": {
           "type": "array",
-          "maxItems": 3,
+          "maxItems": 4,
           "items": { "$ref": "#/$defs/wholeScreenRightTab" }
         }
       }
@@ -511,7 +511,7 @@
         "leftTab": { "$ref": "#/$defs/wholeScreenLeftTab" },
         "rightTabs": {
           "type": "array",
-          "maxItems": 3,
+          "maxItems": 4,
           "items": { "$ref": "#/$defs/wholeScreenRightTab" }
         }
       }

@@ -4,6 +4,7 @@
 // "not live" mark on screen (the user does not need to
 // know where the rows came from). Fixture: the redacted stuck-lane capture
 // also used by runtimeFollowHistory.test.ts.
+import "@/testing/composerItems";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
@@ -95,7 +96,10 @@ it("shows the saved history's rows when the live stream is stuck, with no saved-
   await pushTranscript();
   expect(ui.sessionFollowingHistory(key)).toBe(true);
   const lane = screen.getByTestId("nexus-conversation");
-  for (const text of savedTexts()) expect(lane.textContent).toContain(text);
+  const kept = ui.sessionConversationRows("coordinator", "me", authority).map((row) => row.body);
+  for (const text of savedTexts()) expect(kept).toContain(text);
+  // The page begins with the newest turns; what is older comes in while somebody scrolls up.
+  expect(lane.textContent).toContain(savedTexts().at(-1));
   expect(screen.queryByTestId("history-follow-banner")).toBeNull();
   expect(lane.textContent).not.toMatch(/saved history/i);
   expect(lane.textContent).not.toMatch(/not live/i);

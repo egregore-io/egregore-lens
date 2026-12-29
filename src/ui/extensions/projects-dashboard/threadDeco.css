@@ -1,5 +1,5 @@
 @layer lens-features {
-  [data-pc-design="deco"][data-threads-layout="conversation"] .pc-discussions.lens-threads-tab {
+  [data-pc-design][data-threads-layout="conversation"] .pc-discussions.lens-threads-tab {
     --thread-pad: var(--pc-form-pad);
     --thread-paper: var(--pc-form-card);
     --thread-active: var(--lens-bg-hover);
@@ -111,6 +111,15 @@
         background: var(--thread-art) center / cover no-repeat;
         mask-image: linear-gradient(to right,transparent,black 30%);
       }
+      &[data-pictures=starlight]::before { content: none; }
+      & > svg[data-source] {
+        position: absolute;
+        z-index: -1;
+        inset: 0 0 0 auto;
+        width: 62%;
+        height: 100%;
+        mask-image: linear-gradient(to right,transparent,black 30%);
+      }
       & h3 { font-size: clamp(1.5rem,2.2cqi,2.5rem); line-height: 1.12; letter-spacing: -.04em; margin: 1rem 0 1.5rem; max-width: 62%; font-weight: 550; }
       & div { display: flex; gap: .85rem; align-items: center; flex-wrap: wrap; font-size: .9em; color: var(--lens-text-secondary); }
       & button {
@@ -140,7 +149,7 @@
 
 @layer lens-features {
   @container projects-dashboard (width > 62.5rem) and (height >= 36rem) {
-    [data-pc-design="deco"][data-threads-layout="conversation"] .pc-discussions.lens-threads-tab .pc-thread-grid > .pc-thread-detail {
+    [data-pc-design][data-threads-layout="conversation"] .pc-discussions.lens-threads-tab .pc-thread-grid > .pc-thread-detail {
       min-height: 0;
       overflow: auto;
     }

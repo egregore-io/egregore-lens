@@ -2,6 +2,7 @@
 // With no Lens runtime installed, the Action Board never reports track or
 // comment work as done: absence shows as an unavailable state and every write
 // is refused visibly. No runtime is installed anywhere in this file.
+import { standOnPhone } from "@/testing/phone";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -11,8 +12,7 @@ import {
   refreshActionBoardTracks,
   writeSelectedActionId,
 } from "@/ui/extensions/action-board/actionBoardStore";
-import {
-  ActionBoardDetailSurface,
+import { ActionBoardDetailSurface,
   ActionBoardSurface,
 } from "@/ui/extensions/action-board/ActionBoardSurface";
 
@@ -55,6 +55,7 @@ function Board() {
 
 describe("Action Board with no runtime", () => {
   it("reports tracks unavailable instead of current, and refuses a track write visibly", async () => {
+    standOnPhone();
     vi.spyOn(console, "warn").mockImplementation(() => undefined);
     await act(async () => {
       await refreshActionBoardTracks();

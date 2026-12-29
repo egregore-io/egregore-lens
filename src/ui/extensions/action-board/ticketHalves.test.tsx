@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// The ticket in two halves, over the real store and comments. Only Obsidian Deco has it.
+// The ticket in two halves, over the real store and comments. Every theme has it.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { installLensRuntime } from "@/runtime/LensRuntimeProvider";
@@ -55,7 +55,6 @@ beforeEach(() => {
   backend.install();
   backend.table.set(crane.id, crane);
   links = [];
-  document.documentElement.dataset.lensTheme = "obsidian-deco";
 });
 
 afterEach(async () => {
@@ -65,13 +64,10 @@ afterEach(async () => {
   delete document.documentElement.dataset.lensTheme;
 });
 
-it("only Obsidian Deco has it", async () => {
-  delete document.documentElement.dataset.lensTheme;
+it.each([undefined, "obsidian-starlight"])("stands under the theme %s too", async (theme) => {
+  if (theme) document.documentElement.dataset.lensTheme = theme;
   await show();
-  expect(document.querySelector("[data-ticket-halves]")).toBeNull();
-  expect(screen.getByRole("button", { name: "Brief" })).toBeTruthy();
-  await act(async () => { document.documentElement.dataset.lensTheme = "obsidian-deco"; });
-  await waitFor(() => expect(document.querySelector("[data-ticket-halves]")).not.toBeNull());
+  expect(document.querySelector("[data-ticket-halves]")).not.toBeNull();
   expect(screen.queryByRole("button", { name: "Brief" })).toBeNull();
 });
 
@@ -345,4 +341,39 @@ it("a link that came with the board as well can still be removed", async () => {
   fireEvent.click(within(await screen.findByRole("group", { name: "D-7" })).getByRole("button"));
   await choose(await screen.findByRole("menu"), "Remove");
   expect(removeBoardLink).toHaveBeenCalledWith(expect.objectContaining({ itemId: pier.id, linkId: "b1" }));
+});
+
+it("puts a conflict with Jira before everything else, and lets the person choose", async () => {
+  const resolve = vi.fn(async () => ({ ok: true }));
+  await show({ jiraResolveConflict: resolve } as never, { ...pier, jira: { state: "linked", link: {
+    issueKey: "DEMO-45", url: "https://demo.example.invalid/browse/DEMO-45", syncState: "error",
+    conflict: { detectedAt: 4_000, issueKey: "DEMO-45", fields: { title: { local: "Our title", remote: "Their title" } } },
+  } } });
+  const panel = screen.getByRole("region", { name: "Jira sync conflict for DEMO-45" });
+  expect(document.querySelector(".ticket-what")!.firstElementChild).toBe(panel);
+  await act(async () => { fireEvent.click(within(panel).getByRole("button", { name: "Use Jira" })); });
+  expect(resolve).toHaveBeenCalledWith({ itemId: pier.id, choices: { title: "remote" } });
+});
+
+it("has the rounds of a review once somebody was asked, and no empty place before", async () => {
+  await show();
+  expect(screen.queryByRole("button", { name: "Review" })).toBeNull();
+  cleanup();
+  await show({}, { ...pier, activeReview: { roundRef: "R-1", round: 2, reviewerId: "a_rev", pin: "abcdef1234", verdict: "HOLD", receipt: null, repro: null } });
+  press("Review");
+  expect((await screen.findByRole("region", { name: "Review rounds" })).textContent).toContain("Round 2");
+});
+
+it("opens every field from the texts, and Done saves what was written there", async () => {
+  await show();
+  press("Edit");
+  press("More fields");
+  const form = screen.getByRole("tabpanel", { name: "Details" });
+  expect(screen.getAllByRole("textbox", { name: "Title" })).toHaveLength(1);
+  fireEvent.change(within(form).getByRole("textbox", { name: "Title" }), { target: { value: "Mend the long pier" } });
+  fireEvent.click(screen.getByRole("tab", { name: "Planning" }));
+  expect(within(screen.getByRole("tabpanel", { name: "Planning" })).getByText("Estimate minutes")).toBeTruthy();
+  await act(async () => { press("Done"); });
+  await waitFor(() => expect(sent("board.item_update")).toHaveLength(1));
+  expect(backend.table.get(pier.id)!.title).toBe("Mend the long pier");
 });

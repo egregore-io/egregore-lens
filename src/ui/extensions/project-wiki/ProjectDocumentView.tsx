@@ -26,7 +26,6 @@ import { createPortal } from "react-dom";
 import { DialogFrame } from "@/ui/design/patterns/frames";
 import { Identicon } from "@/ui/design/primitives";
 import { Button, IconButton } from "@/ui/design/primitives";
-import { useThemeScopeProps } from "@/ui/design/ThemeScope";
 import {
   AssistantMarkdown,
   DocumentNoteField,
@@ -271,7 +270,6 @@ export function ProjectDocumentView({
   const readReceipts = useNerveReadReceipts(nerveApi.markPageRead ? projectId : null);
   const [readSaving, setReadSaving] = useState(false);
   const registry = usePageComponentRegistry();
-  const deco = useThemeScopeProps()["data-pc-design"] === "deco";
   const pageView = useMemo(() => (doc ? readPage(doc) : null), [doc]);
   const [chapter, setChapter] = useState<{ document: string; id: string } | null>(null);
   const [readingMode, setReadingMode] = useState<{ document: string; sectioned: boolean } | null>(null);
@@ -286,7 +284,7 @@ export function ProjectDocumentView({
   const [narrowForContents, setNarrowForContents] = useState(false);
   const needsYouQueue = useNeedsYouQueue();
   const planRequester = useMemo(() => {
-    if (!deco || !doc || doc.kind !== "plans") return null;
+    if (!doc || doc.kind !== "plans") return null;
     for (const item of needsYouQueue.items) {
       if (item.status !== "open") continue;
       if (item.project_id && item.project_id !== projectId) continue;
@@ -297,12 +295,8 @@ export function ProjectDocumentView({
       return { name, seed };
     }
     return null;
-  }, [deco, doc, needsYouQueue.items, projectId]);
+  }, [doc, needsYouQueue.items, projectId]);
   useEffect(() => {
-    if (!deco) {
-      setNarrowForContents(false);
-      return;
-    }
     const el = frameRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
     const syncWidth = () => {
@@ -313,7 +307,7 @@ export function ProjectDocumentView({
     const observer = new ResizeObserver(syncWidth);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [deco]);
+  }, []);
   const navKeysRef = useRef<{
     active: boolean;
     before?: Chapter;
@@ -335,7 +329,7 @@ export function ProjectDocumentView({
           : pageView.paged),
   );
   const typeLayout = useMemo(() => {
-    if (!deco || !doc || !pageView || showComponents) return null;
+    if (!doc || !pageView || showComponents) return null;
     return buildDocumentTypeLayout({
       section: pageSectionId(doc, pageView.page),
       doc,
@@ -347,10 +341,9 @@ export function ProjectDocumentView({
       paged: memoPaged,
       planApproved: planApproval.document === memoDocKey && planApproval.status === "approved",
     });
-  }, [deco, doc, pageView, showComponents, memoPaged, planApproval, memoDocKey]);
+  }, [doc, pageView, showComponents, memoPaged, planApproval, memoDocKey]);
 
   useEffect(() => {
-    if (!deco) return undefined;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
       if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
@@ -374,7 +367,7 @@ export function ProjectDocumentView({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [deco]);
+  }, []);
   const comments = commentState.result?.comments ?? [];
   const openComments = comments.filter((comment) => !comment.resolved && !comment.drifted);
   const driftedComments = comments.filter((comment) => !comment.resolved && comment.drifted);
@@ -561,7 +554,7 @@ export function ProjectDocumentView({
   const compactCover = Boolean(typeLayout && paged && selected && selected.id !== AT_A_GLANCE_ID);
   const visitedForDoc = visitedPages.document === documentKey ? visitedPages.ids : undefined;
   const markVisited = (entryId: string) => {
-    if (!deco || !paged || entryId === AT_A_GLANCE_ID) return;
+    if (!paged || entryId === AT_A_GLANCE_ID) return;
     setVisitedPages((prev) => {
       const base = prev.document === documentKey ? prev.ids : new Set<string>();
       if (base.has(entryId)) return prev;
@@ -618,7 +611,7 @@ export function ProjectDocumentView({
   );
   const currentPageIndex = selected ? distinctPages.findIndex((entry) => entry.start === selected.start) : -1;
   navKeysRef.current = {
-    active: Boolean(deco && paged && mode !== "edit" && !reviewOpen && !sourceOpen && navigation),
+    active: Boolean(paged && mode !== "edit" && !reviewOpen && !sourceOpen && navigation),
     before: currentPageIndex > 0 ? distinctPages[currentPageIndex - 1] : undefined,
     after: currentPageIndex >= 0 && currentPageIndex + 1 < distinctPages.length ? distinctPages[currentPageIndex + 1] : undefined,
     onSelect: navigation?.onSelect,
@@ -963,8 +956,7 @@ export function ProjectDocumentView({
 
   const approvalState = planApproval.document === documentKey ? planApproval.status : "loading";
   const planApprovalWanted = Boolean(
-    deco &&
-      !editing &&
+    !editing &&
       doc.kind === "plans" &&
       doc.sha256 &&
       doc.project_id === projectId &&
@@ -1054,7 +1046,8 @@ export function ProjectDocumentView({
           typeLabel={typeLayout?.typeLabel}
           readingMinutes={typeLayout?.readingMinutes}
           decoExtras={
-            typeLayout ? <DecoCoverExtras layout={typeLayout} onJumpToStep={jumpToCoverStep} /> : undefined
+            typeLayout ? <DecoCoverExtras layout={typeLayout} onJumpToStep={jumpToCoverStep}
+              frame={BlockFrame ? (block, children) => <BlockFrame block={block}>{children}</BlockFrame> : undefined} /> : undefined
           }
           onOpenTicket={onOpenTicket} links={
             <ProjectDocumentHeader
@@ -1206,7 +1199,7 @@ export function ProjectDocumentView({
         data-contents={Boolean(navigation)}
         data-comments={Margin ? "true" : "false"}
       >
-        {navigation && (!deco || narrowForContents || Boolean(Margin)) && <CompanionContent kind="contents">
+        {navigation && (narrowForContents || Boolean(Margin)) && <CompanionContent kind="contents">
           {activeEntries.map(entry => (
             <button key={entry.id} type="button" aria-current={entry.id === selected?.id ? "location" : undefined}
               style={{ paddingInlineStart: 10 + Math.min(4, Math.max(0, entry.depth - 1)) * 12 }}
@@ -1411,8 +1404,7 @@ export function ProjectDocumentView({
           </div>
         ) : null}
       </div>
-      {deco &&
-      !editing &&
+      {!editing &&
       doc.kind === "plans" &&
       doc.sha256 &&
       doc.project_id === projectId &&

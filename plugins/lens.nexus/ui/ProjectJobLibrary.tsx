@@ -22,7 +22,7 @@ type LibraryProps = {
 /** Project job library: one project's jobs under the All jobs | project tabs. */
 export function ProjectJobLibrary({ projectName, jobs, targetLabels, tabs, create, inspect, busy, toggle }: LibraryProps) {
   const scope = useThemeScopeProps();
-  const deco = scope["data-pc-design"] === "deco" && (scope["data-pc-layout"] ?? "comfortable") === "comfortable";
+  const split = (scope["data-pc-layout"] ?? "comfortable") === "comfortable";
   const [filters, setFilters] = useState<JobFilters>(noFilters);
   const filtered = filters !== noFilters && (!!filters.kind || !!filters.agent || !!filters.query.trim());
   const shown = filterJobs(jobs ?? [], filters, targetLabels);
@@ -33,7 +33,7 @@ export function ProjectJobLibrary({ projectName, jobs, targetLabels, tabs, creat
       actions={<Button variant="primary" onClick={create}><Plus size={16} aria-hidden="true" />New job</Button>} />
     {tabs}
     {jobs && <>
-      {deco ? <ProjectJobSplit jobs={jobs} shown={shown} filters={filters} change={setFilters} labels={targetLabels}
+      {split ? <ProjectJobSplit jobs={jobs} shown={shown} filters={filters} change={setFilters} labels={targetLabels}
         inspect={inspect} toggle={toggle} busy={busy} empty={empty} /> : <>
         <JobFilterBar jobs={jobs} filters={filters} change={setFilters} labels={targetLabels} />
         <JobTable label="Project jobs" jobs={shown} labels={targetLabels} open={job => inspect(job.id)} empty={empty} />

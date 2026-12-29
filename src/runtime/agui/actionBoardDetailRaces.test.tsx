@@ -11,11 +11,11 @@ import {
   refreshActionBoardItems,
   writeSelectedActionId,
 } from "@/ui/extensions/action-board/actionBoardStore";
-import { ActionBoardDetailSurface } from "@/ui/extensions/action-board/ActionBoardSurface";
 import { ActionBoardTrackBar, ActionBoardTrackHeader } from "@/ui/extensions/action-board/ActionBoardTracks";
 import { installLensRuntime } from "../LensRuntimeProvider";
 import { createTestRuntime } from "../implementations/testRuntime";
 import type { ActionTrack, PersistedActionItem } from "../implementations/tauriDomains";
+import { ActionBoardDetailSurface } from "@/ui/extensions/action-board/ActionBoardSurface";
 import {
   createFakeActionItemsBackend,
   domainActionItemsRuntime,
@@ -96,6 +96,11 @@ function renderDetail() {
 }
 
 const title = () => screen.getByRole("textbox", { name: "Title" }) as HTMLInputElement;
+/** The keys save again while a save is still on its way; the button waits for it. */
+const save = () => fireEvent.keyDown(title(), { key: "s", ctrlKey: true });
+const unsaved = () => screen.queryByText(/^Not saved yet\.|^What you wrote here is not saved\./);
+/** What is not stored, whether or not a save is still on its way. */
+const owed = () => unsaved() ?? screen.queryByText("Saving…");
 
 describe("detail saves settle only their own request", () => {
   it("keeps the second submitted draft when the first save succeeds and the second is refused", async () => {
@@ -104,13 +109,12 @@ describe("detail saves settle only their own request", () => {
     writeSelectedActionId("a");
     renderDetail();
     fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
-    fireEvent.click(screen.getByRole("button", { name: "More fields" })); // Edit is in place; the full form is behind More fields
     await waitFor(() => expect(title().value).toBe("Original"));
     fireEvent.change(title(), { target: { value: "First" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    save();
     await waitFor(() => expect(pending).toHaveLength(1));
     fireEvent.change(title(), { target: { value: "Second" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    save();
     await waitFor(() => expect(pending).toHaveLength(2));
     await act(async () => {
       const stored = { ...backend.table.get("a")!, ...pending[0].patch, updatedAt: 2 } as PersistedActionItem;
@@ -122,7 +126,7 @@ describe("detail saves settle only their own request", () => {
       pending[1].reject(new Error("Second refused"));
     });
     expect(title().value).toBe("Second");
-    expect(screen.getByText("Unsaved")).toBeTruthy();
+    expect(owed()).toBeTruthy();
     expect(screen.getByRole("alert").textContent).toBe("Not saved: Second refused");
   });
 
@@ -132,13 +136,12 @@ describe("detail saves settle only their own request", () => {
     writeSelectedActionId("a");
     renderDetail();
     fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
-    fireEvent.click(screen.getByRole("button", { name: "More fields" })); // Edit is in place; the full form is behind More fields
     await waitFor(() => expect(title().value).toBe("Original"));
     fireEvent.change(title(), { target: { value: "First" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    save();
     await waitFor(() => expect(pending).toHaveLength(1));
     fireEvent.change(title(), { target: { value: "Second" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    save();
     await waitFor(() => expect(pending).toHaveLength(2));
     await act(async () => {
       pending[0].reject(new Error("First refused"));
@@ -153,9 +156,8 @@ describe("detail saves settle only their own request", () => {
     writeSelectedActionId("a");
     renderDetail();
     fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
-    fireEvent.click(screen.getByRole("button", { name: "More fields" })); // Edit is in place; the full form is behind More fields
     fireEvent.change(title(), { target: { value: "Submitted draft" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    save();
     await waitFor(() => expect(pending).toHaveLength(1));
     act(() => writeSelectedActionId("b"));
     expect(await screen.findByRole("heading", { name: "Other task" })).toBeTruthy();
@@ -163,9 +165,8 @@ describe("detail saves settle only their own request", () => {
     expect(await screen.findByRole("heading", { name: "Stored title" })).toBeTruthy();
     expect(screen.queryByRole("textbox", { name: "Title" })).toBeNull();
     await act(async () => pending[0].reject(new Error("Refused")));
-    expect(screen.getByText("Unsaved")).toBeTruthy();
+    expect(owed()).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
-    fireEvent.click(screen.getByRole("button", { name: "More fields" })); // Edit is in place; the full form is behind More fields
     expect(title().value).toBe("Submitted draft");
   });
 
@@ -178,21 +179,19 @@ describe("detail saves settle only their own request", () => {
     writeSelectedActionId("a");
     renderDetail();
     fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
-    fireEvent.click(screen.getByRole("button", { name: "More fields" })); // Edit is in place; the full form is behind More fields
     await waitFor(() => expect(title().value).toBe("Alpha"));
     fireEvent.change(title(), { target: { value: "Alpha draft" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    save();
     await waitFor(() => expect(pending).toHaveLength(1));
     act(() => writeSelectedActionId("b"));
     fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
-    fireEvent.click(screen.getByRole("button", { name: "More fields" })); // Edit is in place; the full form is behind More fields
     await waitFor(() => expect(title().value).toBe("Beta"));
     await act(async () => {
       pending[0].reject(new Error("Alpha save refused"));
     });
     expect(screen.queryByText("Not saved: Alpha save refused")).toBeNull();
     expect(title().value).toBe("Beta");
-    expect(screen.queryByText("Unsaved")).toBeNull();
+    expect(unsaved()).toBeNull();
   });
 });
 
@@ -200,7 +199,7 @@ describe("detail saves settle by request revision, never by equal values", () =>
   const description = () => screen.getByRole("textbox", { name: "Description" }) as HTMLTextAreaElement;
 
   async function saveNow(pending: unknown[], count: number) {
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    save();
     await waitFor(() => expect(pending).toHaveLength(count));
   }
 
@@ -233,7 +232,6 @@ describe("detail saves settle by request revision, never by equal values", () =>
     writeSelectedActionId("a");
     renderDetail();
     fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
-    fireEvent.click(screen.getByRole("button", { name: "More fields" })); // Edit is in place; the full form is behind More fields
     await waitFor(() => expect(title().value).toBe("Original"));
     fireEvent.change(title(), { target: { value: "First" } });
     await saveNow(pending, 1);
@@ -241,12 +239,11 @@ describe("detail saves settle by request revision, never by equal values", () =>
     await saveNow(pending, 2);
     await accept(pending[1], 2);
     fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
-    fireEvent.click(screen.getByRole("button", { name: "More fields" })); // Edit is in place; the full form is behind More fields
     fireEvent.change(title(), { target: { value: "Original" } });
-    expect(screen.getByText("Unsaved")).toBeTruthy();
+    expect(owed()).toBeTruthy();
 
     await refuse(pending[0], "Older request refused");
-    expect(screen.getByText("Unsaved")).toBeTruthy();
+    expect(owed()).toBeTruthy();
     expect(screen.queryByText("Not saved: Older request refused")).toBeNull();
 
     // A refresh adopts only what the user does not own.
@@ -256,7 +253,7 @@ describe("detail saves settle by request revision, never by equal values", () =>
     expect((screen.getByRole("textbox", { name: "Acceptance criteria" }) as HTMLTextAreaElement).value).toBe(
       "From elsewhere",
     );
-    expect(screen.getByText("Unsaved")).toBeTruthy();
+    expect(owed()).toBeTruthy();
   });
 
   it("keeps the newer refused text when the older save is accepted after it", async () => {
@@ -265,7 +262,6 @@ describe("detail saves settle by request revision, never by equal values", () =>
     writeSelectedActionId("a");
     renderDetail();
     fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
-    fireEvent.click(screen.getByRole("button", { name: "More fields" })); // Edit is in place; the full form is behind More fields
     await waitFor(() => expect(title().value).toBe("Original"));
     fireEvent.change(title(), { target: { value: "First" } });
     await saveNow(pending, 1);
@@ -274,17 +270,17 @@ describe("detail saves settle by request revision, never by equal values", () =>
 
     await refuse(pending[1], "Second refused");
     expect(title().value).toBe("Second");
-    expect(screen.getByText("Unsaved")).toBeTruthy();
+    expect(owed()).toBeTruthy();
     expect(screen.getByRole("alert").textContent).toBe("Not saved: Second refused");
 
     await accept(pending[0], 2);
     expect(title().value).toBe("Second");
-    expect(screen.getByText("Unsaved")).toBeTruthy();
+    expect(owed()).toBeTruthy();
 
     await otherWriterRefresh(3, { description: "Theirs" });
     expect(title().value).toBe("Second");
     expect(description().value).toBe("Theirs");
-    expect(screen.getByText("Unsaved")).toBeTruthy();
+    expect(owed()).toBeTruthy();
   });
 
   it("settles three overlapping saves out of order by revision", async () => {
@@ -293,7 +289,6 @@ describe("detail saves settle by request revision, never by equal values", () =>
     writeSelectedActionId("a");
     renderDetail();
     fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
-    fireEvent.click(screen.getByRole("button", { name: "More fields" })); // Edit is in place; the full form is behind More fields
     await waitFor(() => expect(title().value).toBe("Original"));
     for (const [index, text] of ["A", "B", "C"].entries()) {
       fireEvent.change(title(), { target: { value: text } });
@@ -302,14 +297,14 @@ describe("detail saves settle by request revision, never by equal values", () =>
     // The middle save lands, the newest is refused, the oldest is refused last.
     await accept(pending[1], 2);
     expect(title().value).toBe("C");
-    expect(screen.queryByText("Unsaved")).toBeNull();
+    expect(unsaved()).toBeNull();
     await refuse(pending[2], "C refused");
     expect(title().value).toBe("C");
-    expect(screen.getByText("Unsaved")).toBeTruthy();
+    expect(owed()).toBeTruthy();
     expect(screen.getByRole("alert").textContent).toBe("Not saved: C refused");
     await refuse(pending[0], "A refused");
     expect(title().value).toBe("C");
-    expect(screen.getByText("Unsaved")).toBeTruthy();
+    expect(owed()).toBeTruthy();
     expect(screen.queryByText("Not saved: A refused")).toBeNull();
 
     // The store holds B (the accepted save); the user still owns C.
@@ -317,7 +312,7 @@ describe("detail saves settle by request revision, never by equal values", () =>
     expect(backend.table.get("a")?.title).toBe("B");
     expect(title().value).toBe("C");
     expect(description().value).toBe("Theirs");
-    expect(screen.getByText("Unsaved")).toBeTruthy();
+    expect(owed()).toBeTruthy();
   });
 
   it("ends clean when the newest of three saves lands and the older ones are refused", async () => {
@@ -326,7 +321,6 @@ describe("detail saves settle by request revision, never by equal values", () =>
     writeSelectedActionId("a");
     renderDetail();
     fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
-    fireEvent.click(screen.getByRole("button", { name: "More fields" })); // Edit is in place; the full form is behind More fields
     await waitFor(() => expect(title().value).toBe("Original"));
     for (const [index, text] of ["A", "B", "C"].entries()) {
       fireEvent.change(title(), { target: { value: text } });
@@ -336,9 +330,8 @@ describe("detail saves settle by request revision, never by equal values", () =>
     await refuse(pending[0], "A refused");
     await refuse(pending[1], "B refused");
     fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
-    fireEvent.click(screen.getByRole("button", { name: "More fields" })); // Edit is in place; the full form is behind More fields
     expect(title().value).toBe("C");
-    expect(screen.queryByText("Unsaved")).toBeNull();
+    expect(unsaved()).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
     await otherWriterRefresh(3, { description: "Theirs" });
     expect(title().value).toBe("C");
@@ -351,17 +344,16 @@ describe("detail saves settle by request revision, never by equal values", () =>
     writeSelectedActionId("a");
     renderDetail();
     fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
-    fireEvent.click(screen.getByRole("button", { name: "More fields" })); // Edit is in place; the full form is behind More fields
     await waitFor(() => expect(title().value).toBe("Original"));
     fireEvent.change(title(), { target: { value: "Only try" } });
     await saveNow(pending, 1);
     await refuse(pending[0], "Refused");
     expect(title().value).toBe("Only try");
-    expect(screen.getByText("Unsaved")).toBeTruthy();
+    expect(owed()).toBeTruthy();
     await otherWriterRefresh(2, { description: "Theirs", title: "Original" });
     expect(title().value).toBe("Only try");
     expect(description().value).toBe("Theirs");
-    expect(screen.getByText("Unsaved")).toBeTruthy();
+    expect(owed()).toBeTruthy();
   });
 
   it("keeps an untouched field that was carried by two refused saves the user's when the first carried an edit", async () => {
@@ -370,7 +362,6 @@ describe("detail saves settle by request revision, never by equal values", () =>
     writeSelectedActionId("a");
     renderDetail();
     fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
-    fireEvent.click(screen.getByRole("button", { name: "More fields" })); // Edit is in place; the full form is behind More fields
     await waitFor(() => expect(title().value).toBe("Original"));
     fireEvent.change(title(), { target: { value: "First" } });
     await saveNow(pending, 1);
@@ -381,7 +372,7 @@ describe("detail saves settle by request revision, never by equal values", () =>
     await refuse(pending[1], "Second refused");
     expect(title().value).toBe("First");
     expect(description().value).toBe("More");
-    expect(screen.getByText("Unsaved")).toBeTruthy();
+    expect(owed()).toBeTruthy();
     await otherWriterRefresh(2, { acceptance_criteria: "Theirs" });
     expect(title().value).toBe("First");
     expect(description().value).toBe("More");
@@ -405,23 +396,21 @@ describe("an accepted save settles from its own result, never from a stale cache
     writeSelectedActionId("a");
     renderDetail();
     fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
-    fireEvent.click(screen.getByRole("button", { name: "More fields" })); // Edit is in place; the full form is behind More fields
     await waitFor(() => expect(title().value).toBe("Original"));
     const failing = failItemCacheWrites();
     fireEvent.change(title(), { target: { value: "Accepted title" } });
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      save();
     });
     await waitFor(() => expect(backend.table.get("a")?.title).toBe("Accepted title"));
     fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
-    fireEvent.click(screen.getByRole("button", { name: "More fields" })); // Edit is in place; the full form is behind More fields
     expect(title().value).toBe("Accepted title");
-    expect(screen.queryByText("Unsaved")).toBeNull();
+    expect(unsaved()).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
     failing.mockRestore();
     fireEvent.change(description(), { target: { value: "Next edit" } });
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      save();
     });
     await waitFor(() => expect(backend.table.get("a")?.description).toBe("Next edit"));
     expect(backend.table.get("a")?.title).toBe("Accepted title");
@@ -433,11 +422,10 @@ describe("an accepted save settles from its own result, never from a stale cache
     writeSelectedActionId("a");
     renderDetail();
     fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
-    fireEvent.click(screen.getByRole("button", { name: "More fields" })); // Edit is in place; the full form is behind More fields
     await waitFor(() => expect(title().value).toBe("Original"));
     failItemCacheWrites();
     fireEvent.change(title(), { target: { value: "Accepted title" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    save();
     await waitFor(() => expect(pending).toHaveLength(1));
     await act(async () => {
       const stored = { ...backend.table.get("a")!, ...pending[0].patch, updatedAt: 2 } as PersistedActionItem;
@@ -445,16 +433,15 @@ describe("an accepted save settles from its own result, never from a stale cache
       pending[0].resolve(stored);
     });
     fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
-    fireEvent.click(screen.getByRole("button", { name: "More fields" })); // Edit is in place; the full form is behind More fields
     fireEvent.change(description(), { target: { value: "Refused part" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    save();
     await waitFor(() => expect(pending).toHaveLength(2));
     await act(async () => {
       pending[1].reject(new Error("refused"));
     });
     expect(title().value).toBe("Accepted title");
     expect(description().value).toBe("Refused part");
-    expect(screen.getByText("Unsaved")).toBeTruthy();
+    expect(owed()).toBeTruthy();
   });
 
   it("does not let an older accepted result override a newer save or the user's later edit", async () => {
@@ -463,13 +450,12 @@ describe("an accepted save settles from its own result, never from a stale cache
     writeSelectedActionId("a");
     renderDetail();
     fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
-    fireEvent.click(screen.getByRole("button", { name: "More fields" })); // Edit is in place; the full form is behind More fields
     await waitFor(() => expect(title().value).toBe("Original"));
     fireEvent.change(title(), { target: { value: "First" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    save();
     await waitFor(() => expect(pending).toHaveLength(1));
     fireEvent.change(title(), { target: { value: "Second" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    save();
     await waitFor(() => expect(pending).toHaveLength(2));
     fireEvent.change(description(), { target: { value: "Typing on" } });
     // The newer save lands first, then the older one's late answer.
@@ -481,7 +467,7 @@ describe("an accepted save settles from its own result, never from a stale cache
     });
     expect(title().value).toBe("Second");
     expect(description().value).toBe("Typing on");
-    expect(screen.getByText("Unsaved")).toBeTruthy();
+    expect(owed()).toBeTruthy();
   });
 });
 
@@ -520,16 +506,12 @@ describe("a refusal restores its predecessor's accepted result, not what it sent
     writeSelectedActionId("a");
     renderDetail();
     fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
-    fireEvent.click(screen.getByRole("button", { name: "More fields" })); // Edit is in place; the full form is behind More fields
     await waitFor(() => expect(title().value).toBe("Original"));
-    fireEvent.click(screen.getByRole("tab", { name: "Planning" }));
-    expect(screen.queryByRole("combobox", { name: "Status" })).toBeNull();
-    fireEvent.click(screen.getByRole("tab", { name: "Details" }));
     fireEvent.change(title(), { target: { value: "Updated" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    save();
     await waitFor(() => expect(pending).toHaveLength(1));
     fireEvent.change(description(), { target: { value: "Second request" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    save();
     await waitFor(() => expect(pending).toHaveLength(2));
     await commit(0);
     const completedAt = backend.table.get("a")!.completedAt;
@@ -538,8 +520,8 @@ describe("a refusal restores its predecessor's accepted result, not what it sent
       pending[1].reject(new Error("Second request refused"));
     });
     expect(description().value).toBe("Second request");
-    expect(screen.getByText("Unsaved")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(owed()).toBeTruthy();
+    save();
     await waitFor(() => expect(pending).toHaveLength(3));
     expect((pending[2].args.patch as Record<string, unknown>).completedAt).toBeUndefined();
     await commit(2);
@@ -553,23 +535,18 @@ describe("a refusal restores its predecessor's accepted result, not what it sent
     writeSelectedActionId("a");
     renderDetail();
     fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
-    fireEvent.click(screen.getByRole("button", { name: "More fields" })); // Edit is in place; the full form is behind More fields
     await waitFor(() => expect(title().value).toBe("Original"));
-    fireEvent.click(screen.getByRole("tab", { name: "Planning" }));
-    expect(screen.queryByRole("combobox", { name: "Status" })).toBeNull();
-    fireEvent.click(screen.getByRole("tab", { name: "Details" }));
     fireEvent.change(title(), { target: { value: "Updated" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    save();
     await waitFor(() => expect(pending).toHaveLength(1));
     // Sent without a completion time; the backend assigns one.
     expect((pending[0].args.patch as Record<string, unknown>).completedAt).toBeUndefined();
     await commit(0);
     expect(backend.table.get("a")!.completedAt).toBe(123456);
-    expect(screen.queryByText("Unsaved")).toBeNull();
+    expect(unsaved()).toBeNull();
     fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
-    fireEvent.click(screen.getByRole("button", { name: "More fields" })); // Edit is in place; the full form is behind More fields
     fireEvent.change(description(), { target: { value: "Later" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    save();
     await waitFor(() => expect(pending).toHaveLength(2));
     expect((pending[1].args.patch as Record<string, unknown>).completedAt).toBeUndefined();
   });

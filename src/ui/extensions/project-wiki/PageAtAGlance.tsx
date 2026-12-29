@@ -3,6 +3,7 @@
 // ProjectPageBody slice so file comments and interactive blocks keep working.
 import type { ReactNode } from "react";
 import { ChevronDown } from "lucide-react";
+import type { PageBlockAnchor } from "./pageSlots";
 import type { Chapter } from "./pageFormat/chapters";
 import type {
   DocumentTypeLayout,
@@ -15,25 +16,31 @@ import "./pageAtAGlance.css";
 export function DecoCoverExtras({
   layout,
   onJumpToStep,
+  frame,
 }: {
   layout: DocumentTypeLayout;
   onJumpToStep: (step: RcaChainStep) => void;
+  /** Puts the comments of a part around it. */
+  frame?: (block: PageBlockAnchor, children: ReactNode) => ReactNode;
 }) {
+  const framed = (drawn: ReactNode) =>
+    layout.bottomLineBlock && frame ? <div className="nd-cover-said">{frame(layout.bottomLineBlock, drawn)}</div> : drawn;
+  const bottomLine = layout.bottomLine ? framed(<p className="nd-cover-bl">{layout.bottomLine}</p>) : null;
   if (layout.type === "plans") {
     return (
       <>
-        {layout.bottomLine ? <p className="nd-cover-bl">{layout.bottomLine}</p> : null}
+        {bottomLine}
         {layout.planWay ? <PlanWayTrack steps={layout.planWay} /> : null}
       </>
     );
   }
   if (layout.type === "reports") {
-    return layout.reportOutcome ? <p className="nd-cover-outcome">{layout.reportOutcome}</p> : null;
+    return layout.reportOutcome ? framed(<p className="nd-cover-outcome">{layout.reportOutcome}</p>) : null;
   }
   if (layout.type === "rcas") {
     return (
       <>
-        {layout.bottomLine ? <p className="nd-cover-bl">{layout.bottomLine}</p> : null}
+        {bottomLine}
         {layout.rcaChain ? (
           <ol className="nd-chain" aria-label="Investigation chain">
             {layout.rcaChain.map((step) => {
@@ -58,7 +65,7 @@ export function DecoCoverExtras({
   if (layout.type === "specs" || layout.type === "documents") {
     return null;
   }
-  return layout.bottomLine ? <p className="nd-cover-bl">{layout.bottomLine}</p> : null;
+  return bottomLine;
 }
 
 function PlanWayTrack({ steps }: { steps: readonly PlanWayStep[] }) {

@@ -317,7 +317,7 @@ html[data-lens-phone] {
     & .lens-ws-bar { margin-bottom: 0; }
     & .lens-ws-rule { background: none; }
     & .lens-ws-rule::before { content: none; }
-    & .lens-ws-bar button, & .lens-ws-tab, & .lens-ws-entry, & .lens-ws-more {
+    & .lens-ws-bar button, & .lens-ws-entry, & .lens-ws-more {
       min-height: 44px;
       min-width: 44px;
     }

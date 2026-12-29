@@ -79,7 +79,7 @@ it("scopes project reads and creates a real project reminder with the selected d
 it("in a project's Nexus tab, pairs the All jobs tab with the project's own tab", async () => {
   const { invoke, backend } = fixture();
   const onOpenAllJobs = vi.fn();
-  render(<LoopsPage backend={backend} projectId="lens" projectName="Lens" targets={["coordinator"]} gatewayUrl="http://localhost:7777" onOpenAllJobs={onOpenAllJobs} />);
+  render(<ThemeScope value={{ "data-pc-layout": "compact" }}><LoopsPage backend={backend} projectId="lens" projectName="Lens" targets={["coordinator"]} gatewayUrl="http://localhost:7777" onOpenAllJobs={onOpenAllJobs} /></ThemeScope>);
   await screen.findByText("Branch check");
   expect(invoke).toHaveBeenCalledWith("loops_list", { project: "lens", targets: ["coordinator"], gatewayUrl: "http://localhost:7777" });
   expect(invoke).not.toHaveBeenCalledWith("loops_list", {});
@@ -154,7 +154,7 @@ it("shows project machine jobs as read-only with precise times and the original 
     { ...found, id: "raw", name: "Custom check", schedule: "Mon..Fri 12:00" },
   ];
   const invoke = vi.fn(async (verb: string) => verb === "loops_list" ? { loops: [], candidates } : { entries: [] });
-  render(<LoopsPage projectId="jobs-calendar" backend={{ invoke } as LoopsBackend} onOpenAllJobs={vi.fn()} />);
+  render(<ThemeScope value={{ "data-pc-layout": "compact" }}><LoopsPage projectId="jobs-calendar" backend={{ invoke } as LoopsBackend} onOpenAllJobs={vi.fn()} /></ThemeScope>);
   expect(screen.getByRole("heading", { name: "Job library" })).toBeTruthy();
   await screen.findByText("Every minute");
   expect(screen.getByText("Daily at 03:00")).toBeTruthy();
@@ -170,7 +170,7 @@ it("shows project machine jobs as read-only with precise times and the original 
 
 it("clears empty project filters without reloading jobs", async () => {
   const { invoke, backend } = fixture();
-  render(<LoopsPage projectId="jobs-filter" backend={backend} onOpenAllJobs={vi.fn()} />);
+  render(<ThemeScope value={{ "data-pc-layout": "compact" }}><LoopsPage projectId="jobs-filter" backend={backend} onOpenAllJobs={vi.fn()} /></ThemeScope>);
   await screen.findByText("Branch check");
   fireEvent.click(screen.getByRole("button", { name: /^Scripts/ }));
   expect(screen.getByText("No jobs match.")).toBeTruthy();
@@ -183,7 +183,7 @@ it("clears empty project filters without reloading jobs", async () => {
 it("uses the same agent mark for qualified targets in the list and on the job page", async () => {
   const candidates = [found, { ...found, id: "other", name: "Other watcher", target: "agent:HELPER" }];
   const invoke = vi.fn(async (verb: string) => verb === "loops_list" ? { loops: [], candidates } : { entries: [] });
-  render(<LoopsPage projectId="jobs-icons" backend={{ invoke } as LoopsBackend} onOpenAllJobs={vi.fn()} />);
+  render(<ThemeScope value={{ "data-pc-layout": "compact" }}><LoopsPage projectId="jobs-icons" backend={{ invoke } as LoopsBackend} onOpenAllJobs={vi.fn()} /></ThemeScope>);
   const first = (await screen.findByRole("button", { name: "Inspect ERP PR watch" }));
   const second = screen.getByRole("button", { name: "Inspect Other watcher" });
   const avatar = (row: HTMLElement) => row.querySelector(".nx-identicon")?.outerHTML;
@@ -203,7 +203,7 @@ it("combines collection, name, status and exact target filters without another s
     { ...found, id: "job-42", name: "lens-editor-board", target: "agent:coordinator", attention: null, result: "listening" },
   ];
   const invoke = vi.fn(async () => ({ loops: [{ ...managed, target: "HELPER" }], candidates }));
-  render(<LoopsPage projectId="library" backend={{ invoke } as LoopsBackend} onOpenAllJobs={vi.fn()} />);
+  render(<ThemeScope value={{ "data-pc-layout": "compact" }}><LoopsPage projectId="library" backend={{ invoke } as LoopsBackend} onOpenAllJobs={vi.fn()} /></ThemeScope>);
   const list = await screen.findByRole("list", { name: "Project jobs" });
   const watchers = screen.getByRole("button", { name: /^Watchers/ });
   fireEvent.click(watchers);
@@ -231,7 +231,7 @@ it("opens the matching job from any part of its row", async () => {
     { ...found, id: "earlier", name: "Earlier", last_run: "2026-12-14T16:00:00Z" },
   ];
   const invoke = vi.fn(async (verb: string) => verb === "loops_list" ? { loops: [], candidates } : { entries: [] });
-  render(<LoopsPage projectId="library-time" backend={{ invoke } as LoopsBackend} onOpenAllJobs={vi.fn()} />);
+  render(<ThemeScope value={{ "data-pc-layout": "compact" }}><LoopsPage projectId="library-time" backend={{ invoke } as LoopsBackend} onOpenAllJobs={vi.fn()} /></ThemeScope>);
   const list = await screen.findByRole("list", { name: "Project jobs" });
   expect(within(list).getAllByRole("listitem").map(item => item.querySelector("b")?.textContent)).toEqual(["Later", "Earlier"]);
   fireEvent.click(within(within(list).getAllByRole("listitem")[0]!).getByText("Always on"));
@@ -240,7 +240,7 @@ it("opens the matching job from any part of its row", async () => {
 
 it("keeps managed controls on the job page, returns to the list, and keeps machine jobs read only", async () => {
   const { backend, invoke } = fixture();
-  render(<LoopsPage projectId="library-managed" backend={backend} onOpenAllJobs={vi.fn()} />);
+  render(<ThemeScope value={{ "data-pc-layout": "compact" }}><LoopsPage projectId="library-managed" backend={backend} onOpenAllJobs={vi.fn()} /></ThemeScope>);
   fireEvent.click(await screen.findByRole("button", { name: "Inspect Branch check" }));
   const job = within(await page("Branch check"));
   expect(job.getByRole("button", { name: "Edit" })).toBeTruthy();

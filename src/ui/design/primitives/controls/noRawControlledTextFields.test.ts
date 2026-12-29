@@ -49,7 +49,6 @@ const ALLOWED_LEGACY_FILES = new Set([
   "plugins/lens.nexus/ui/ProjectNexusIntegration.tsx",
   "plugins/lens.nexus/ui/ProviderManagementDeco.tsx",
   "plugins/lens.nexus/ui/channelIntro.tsx",
-  "plugins/lens.nexus/ui/components/AgentBriefView.tsx",
   "plugins/lens.nexus/ui/components/AgentSetupCard.tsx",
   "plugins/lens.nexus/ui/components/DetailPages.tsx",
   "plugins/lens.nexus/ui/components/FirstChatRoles.tsx",

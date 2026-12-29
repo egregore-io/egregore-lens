@@ -3,10 +3,11 @@ import { AlignLeft, ArrowUpDown, ChevronDown, Pin, Plus, RefreshCw, Search } fro
 import { ListEntry } from "@/ui/design/patterns";
 import {
   Button, DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem,
-  DropdownMenuSeparator, DropdownMenuTrigger, EngravedFigure, IconButton, Popover, PopoverContent, PopoverTrigger, Skeleton,
+  DropdownMenuSeparator, DropdownMenuTrigger, IconButton, Popover, PopoverContent, PopoverTrigger, Skeleton,
 } from "@/ui/design/primitives";
 import { openOverlay } from "@/ui/extensions/host";
 import { ArchivedProjects, type ProjectsHomeCardRow } from "./ProjectsHomeCards";
+import { ProjectFigure } from "./ProjectFigure";
 import { useProjectsRoom, type ProjectsRoomList as Room } from "./projectsRoomStore";
 import { waited } from "./projectsToday";
 import "./projectsRoomList.css";
@@ -28,7 +29,7 @@ const Waiting = ({ count }: { count: number }) =>
   <span className="projects-waiting" aria-label={`${count} waiting for you`}>{count}</span>;
 
 const Figure = ({ row }: { row: ProjectsHomeCardRow }) => <>
-  <EngravedFigure seed={row.project.id} className={row.working ? undefined : "projects-figure-resting"} />
+  <ProjectFigure id={row.project.id} cover={row.cover} className={row.working ? undefined : "projects-figure-resting"} />
   {!!row.working && <i className="projects-live" />}
 </>;
 

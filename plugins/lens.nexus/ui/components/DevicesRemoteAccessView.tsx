@@ -315,6 +315,8 @@ export type DevicesRemoteAccessViewProps = {
   onOpenPeerLinks?: () => void;
   /** Open Nexus settings (All Nexus settings, Local connection). */
   onOpenSettings?: (section?: string) => void;
+  /** Where only the passkey is set up: told when it is there, or not wanted. */
+  onPasskeyDone?: () => void;
 };
 
 /** A paired device counts as online when it was seen in the last few minutes. */
@@ -365,6 +367,7 @@ export function DevicesRemoteAccessView({
   onBack: _onBack,
   onOpenPeerLinks,
   onOpenSettings,
+  onPasskeyDone,
 }: DevicesRemoteAccessViewProps) {
   const look = useSettingsLook();
   const snapshot = useNexusSnapshot(ui.store);
@@ -920,12 +923,14 @@ export function DevicesRemoteAccessView({
       go({ kind: "pair" });
       return;
     }
+    if (onPasskeyDone) return onPasskeyDone();
     go({ kind: "devices" });
   };
 
   const cancelSignup = () => {
     setSignupFromPairing(false);
     setSignupStep({ kind: "intro" });
+    if (onPasskeyDone) return onPasskeyDone();
     go({ kind: "devices" });
   };
 
@@ -1028,7 +1033,7 @@ export function DevicesRemoteAccessView({
 
   // In the rows of Settings each page of this view has its own way back.
   const innerHead = (title: ReactNode, subtitle?: ReactNode) =>
-    <InnerHead back="Devices" onBack={() => go({ kind: "devices" })} title={title} say={subtitle} />;
+    <InnerHead back="Devices" onBack={() => (onPasskeyDone ? onPasskeyDone() : go({ kind: "devices" }))} title={title} say={subtitle} />;
   const accessHeader = (
     title: ReactNode,
     subtitle: ReactNode,
@@ -1164,7 +1169,7 @@ export function DevicesRemoteAccessView({
         onCancel={cancelSignup}
         onDone={finishSignup}
         onUseThisMachine={() => void handleStartMachinePasskey()}
-        onChangeRemoteAccess={() => go({ kind: "reach" })}
+        onChangeRemoteAccess={() => (onPasskeyDone ? onPasskeyDone() : go({ kind: "reach" }))}
       />,
       { width: "narrow" },
     );

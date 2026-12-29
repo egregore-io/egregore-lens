@@ -627,7 +627,7 @@ html[data-lens-phone] .lens-surface-frame-general[data-always-visible="true"] .l
   color: var(--color-muted-foreground, var(--lens-text-muted));
 }
 
-:root[data-lens-theme="obsidian-deco"] :is(.lens-surface-frame-menu-icon, .lens-surface-frame-menu-icon > svg) {
+:root:root :is(.lens-surface-frame-menu-icon, .lens-surface-frame-menu-icon > svg) {
   width: 16px;
   height: 16px;
   color: var(--lens-text-muted);

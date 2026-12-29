@@ -121,6 +121,8 @@ export type DocumentTypeLayout = Readonly<{
   typeLabel: string;
   readingMinutes: number;
   bottomLine: string;
+  /** The part of the page the cover took it from, so that it can be commented there. */
+  bottomLineBlock: PageBlockAnchor | null;
   suppressedIndices: ReadonlySet<number>;
   planWay: readonly PlanWayStep[] | null;
   reportOutcome: string;
@@ -557,7 +559,8 @@ export function buildDocumentTypeLayout({
   const readingMinutes = estimateReadingMinutes(source);
   const { text: bottomLine, componentIndex } = extractBottomLine(nodes, page.frontmatter);
   const suppressedIndices = new Set<number>();
-  if (componentIndex !== null) suppressedIndices.add(componentIndex);
+  // It moves to the cover, except where the cover of the type has no place for it.
+  if (componentIndex !== null && type !== "specs" && type !== "documents") suppressedIndices.add(componentIndex);
 
   const { preambleEnd, sections } = collectTopSections(nodes, entries);
   const preamble = buildSlice(nodes, blocks, 0, preambleEnd, { suppress: suppressedIndices });
@@ -683,6 +686,7 @@ export function buildDocumentTypeLayout({
     typeLabel,
     readingMinutes,
     bottomLine,
+    bottomLineBlock: componentIndex !== null && suppressedIndices.has(componentIndex) ? blocks[componentIndex] ?? null : null,
     suppressedIndices,
     planWay,
     reportOutcome,

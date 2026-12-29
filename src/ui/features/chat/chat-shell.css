@@ -101,9 +101,9 @@
     z-index: 10;
   }
 
-  /* Under Obsidian Deco the plate and its light are seen through the chat. The text
+  /* The plate and its light are seen through the chat. The text
      fades out by itself where the header and the message box stand. */
-  :root[data-lens-theme="obsidian-deco"]:not([data-lens-phone]) .lens-tiled-root .lens-chat-shell-root {
+  :root:root:not([data-lens-phone]) .lens-tiled-root .lens-chat-shell-root {
     background: none;
 
     > :is(.lens-chat-shell-occlusion-top, .lens-chat-shell-occlusion-bottom) { background: none; }
@@ -122,11 +122,11 @@
 
   /* The bar over the message box comes and goes with every turn. Its room is always kept, so
      the text above does not move for it. The room lets the pointer through to the text. */
-  :root[data-lens-theme="obsidian-deco"]:not([data-lens-phone]) .lens-tiled-root .lens-chat-shell-root[data-bar-room]:not([data-chat-empty="true"]) {
+  :root:root:not([data-lens-phone]) .lens-tiled-root .lens-chat-shell-root[data-bar-room]:not([data-chat-empty="true"]) {
     > .lens-chat-shell-bottom-chrome { padding-block-start: var(--lens-composer-bar-room); }
     .lens-copilot__messages { --fade-bottom: calc(var(--lens-copilot-bottom-occlusion, 0px) - var(--lens-composer-bar-room)); }
   }
-  :root[data-lens-theme="obsidian-deco"][data-theme="light"]:not([data-lens-phone]) .lens-tiled-root .lens-chat-shell-root {
+  :root:root[data-theme="light"]:not([data-lens-phone]) .lens-tiled-root .lens-chat-shell-root {
     background: var(--lens-paper-light);
   }
 

@@ -1,5 +1,4 @@
 import { useState } from "react";
-import { useDecoTheme } from "@/lib/lensTheme";
 import {
   ArrowUpRight,
   Check,
@@ -30,7 +29,7 @@ import { HarnessMark } from "./HarnessMark";
 import { GatewayOfflineMark } from "./StatusBanner";
 import { memberBinding as binding } from "./AgentActionsMenu";
 import { finishedLabel, useFinishedSubagents } from "./FinishedSubagents";
-import { AgentProfile } from "./AgentProfile";
+import { AgentPageDeco } from "../AgentPageDeco";
 import {
   DetailPage,
   ListRow,
@@ -384,16 +383,14 @@ export function NexusDirectory({
   snapshot,
   params,
 }: Props & { params: Record<string, unknown> }) {
-  const deco = useDecoTheme();
   const profile = params.view === "profile";
   const m = profile && memberFromParams(snapshot, params);
-  if (profile && m && deco) {
+  if (profile && m) {
     return (
       <div className="nx-agent-page-host" data-testid="nexus-page-profile">
-        <AgentProfile
+        <AgentPageDeco
           key={m.agentId || m.sessionId || m.name}
           ui={ui}
-          snapshot={snapshot}
           member={m}
           initialTab={params.tab}
           initialItem={params.item}
@@ -409,37 +406,26 @@ export function NexusDirectory({
         <GatewayOfflineMark onRetry={() => void ui.store.refresh()} />
       )}
       {profile ? (
-        m ? (
-          <AgentProfile
-            key={m.agentId || m.sessionId || m.name}
-            ui={ui}
-            snapshot={snapshot}
-            member={m}
-            initialTab={params.tab}
-            initialItem={params.item}
-          />
-        ) : (
-          <StatePanel
-            tone={snapshot.loading ? "loading" : "empty"}
-            title={snapshot.loading ? "Loading profile…" : "Profile unavailable"}
-            body={
-              snapshot.loading
-                ? undefined
-                : "This session is no longer available. Select the agent again."
-            }
-            actions={
-              <Button
-                variant="outline"
-                onClick={() =>
-                  ui.ctx.nav.openSurface("nexus", { view: "agents" }, { title: "Nexus" })
-                }
-              >
-                All agents
-                <ChevronRight size={15} aria-hidden="true" />
-              </Button>
-            }
-          />
-        )
+        <StatePanel
+          tone={snapshot.loading ? "loading" : "empty"}
+          title={snapshot.loading ? "Loading profile…" : "Profile unavailable"}
+          body={
+            snapshot.loading
+              ? undefined
+              : "This session is no longer available. Select the agent again."
+          }
+          actions={
+            <Button
+              variant="outline"
+              onClick={() =>
+                ui.ctx.nav.openSurface("nexus", { view: "agents" }, { title: "Nexus" })
+              }
+            >
+              All agents
+              <ChevronRight size={15} aria-hidden="true" />
+            </Button>
+          }
+        />
       ) : params.view === "sessions" ? (
         <Sessions ui={ui} snapshot={snapshot} />
       ) : (

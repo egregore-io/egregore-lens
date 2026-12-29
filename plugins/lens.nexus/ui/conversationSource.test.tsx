@@ -5,6 +5,7 @@
 // rebound) when the connected Gateway is a different one. Harness shape as
 // in conversationProvenance.test.tsx: fake backend invoke, real NexusUi,
 // real makeConversation.
+import "@/testing/composerItems";
 import { Profiler } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

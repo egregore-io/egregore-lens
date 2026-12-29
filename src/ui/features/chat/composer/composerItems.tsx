@@ -2,7 +2,7 @@
 // own items the same way, through its extension host.
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
-  AtSign, Cpu, FileText, Gauge, Hash, Info, Layers, MessageSquare, Mic, Monitor, Paperclip, Slash, Terminal, Clock,
+  AtSign, Cpu, FileText, Folder, Gauge, GitBranch, Hash, Info, Layers, MessageSquare, Mic, Monitor, Paperclip, Slash, Terminal, Clock,
 } from "lucide-react";
 import type { ExtensionHost, ExtensionMeta } from "@/ports";
 import { DropdownMenuItem, DropdownMenuLabel } from "@/ui/design/primitives";
@@ -14,6 +14,7 @@ import { DurableQueueRows, useElapsed } from "./AuxiliaryChatBar";
 import { ModelMenuOptions, UsageRing, useUnusualPermission } from "./ComposerInput";
 import { useComposerActivity, useComposerControls, useComposerDrawer, useComposerFrame } from "./composerFrame";
 import { useComposerHost } from "./composerHost";
+import { abbreviatedFolder } from "./WorkingDirectoryScopeBar";
 import { useSharedComposerStop } from "./composerStopContext";
 import { selectOperatorQueue } from "./operatorQueue";
 import { ProjectScopeChip } from "./ProjectScopeBar";
@@ -276,7 +277,8 @@ const Command = () => <PlusRow icon={<Slash aria-hidden="true" />} label="Comman
 
 function ThisChat() {
   const controls = useComposerControls();
-  return controls && (controls.limits.shown || controls.terminal || controls.runtimeMode || controls.brief)
+  const directory = useChatContract().core.composer.workingDirectory;
+  return controls && (controls.limits.shown || controls.terminal || controls.runtimeMode || controls.brief || directory)
     ? <DropdownMenuLabel>This chat</DropdownMenuLabel> : null;
 }
 
@@ -311,6 +313,27 @@ function Brief() {
   return brief ? (
     <PlusRow icon={<Info aria-hidden="true" />} label="Brief" note={brief.disabledReason} testId="composer-brief-button" run={brief.open ?? undefined} />
   ) : null;
+}
+
+/** Where the agent works, as it reported it: to read, not to press. */
+function WorksIn() {
+  const directory = useChatContract().core.composer.workingDirectory;
+  if (!directory) return null;
+  const path = directory.status === "reported" ? directory.path?.trim() : "";
+  const branch = directory.branch?.trim();
+  return (
+    <>
+      <DropdownMenuLabel className="lens-composer-pop-fact" data-testid="composer-folder"
+        title={path ? `Reported working folder: ${path}` : "Working folder is not currently reported"}>
+        <Folder aria-hidden="true" /><span>{path ? abbreviatedFolder(path) : "Folder unavailable"}</span>
+      </DropdownMenuLabel>
+      {branch ? (
+        <DropdownMenuLabel className="lens-composer-pop-fact" data-testid="composer-branch" title={`Branch: ${branch}`}>
+          <GitBranch aria-hidden="true" /><span>{branch}</span>
+        </DropdownMenuLabel>
+      ) : null}
+    </>
+  );
 }
 
 /** Where the box is too narrow for its voice button. */
@@ -348,6 +371,7 @@ export function registerComposerItems({ chips }: Pick<ExtensionHost, "chips">): 
   chips.register({ id: "limits", label: "Context and limits", place: "plus", order: 60, Render: Limits });
   chips.register({ id: "terminal", label: "Terminal", place: "plus", order: 70, Render: OpenTerminal });
   chips.register({ id: "brief", label: "Brief", place: "plus", order: 80, Render: Brief });
+  chips.register({ id: "works-in", label: "Folder and branch", place: "plus", order: 85, Render: WorksIn });
   chips.register({ id: "voice", label: "Voice", place: "plus", order: 90, Render: Voice });
   chips.register({ id: "options", label: "How the model works", place: "model-menu", order: 10, Render: ModelMenuOptions });
 }

@@ -1,11 +1,9 @@
 import { useEffect, useSyncExternalStore } from "react";
 import type { ProjectActionItemsSource } from "@/ports/extensions/ProjectIntegrationPort";
-import type { ProjectDesign } from "./projectDesign";
 import type { ProjectsHomeFleet } from "./ProjectsHomeFleet";
 
-/** Agents that take no input: Obsidian Deco shows them as one matter, the other themes each on its own. */
-export const healthMatters = (alerts: readonly unknown[], design: ProjectDesign) =>
-  design === "deco" ? Number(alerts.length > 0) : alerts.length;
+/** Agents that take no input are shown as one matter. */
+export const healthMatters = (alerts: readonly unknown[]) => Number(alerts.length > 0);
 
 type Counts = Readonly<Record<string, number>>;
 type HomeSnapshot = {

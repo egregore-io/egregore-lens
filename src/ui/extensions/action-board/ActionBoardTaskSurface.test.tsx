@@ -78,23 +78,23 @@ function taskTab(threadRef: string | undefined, bindingThreadRef = threadRef, fr
   return { close, focus, updateParams, reopen };
 }
 
-it("shows the ticket's tags beside its metadata and keeps the story and comment draft in the ticket page", async () => {
+it("shows the ticket's tags, and keeps a comment that is being written while another part is shown", async () => {
   backend.table.set(task.id, { ...task, labels: ["type:bug", "gateway", "release"] });
   taskTab(undefined, undefined, true);
-  const meta = await screen.findByRole("group", { name: "Task details" });
-  expect(within(meta).getByText("gateway")).toBeTruthy();
-  expect(within(meta).getByText("release")).toBeTruthy();
-  expect(within(meta).queryByText("type:bug")).toBeNull();
-  expect(screen.getByRole("heading", { name: "Story" })).toBeTruthy();
-  const field = await screen.findByRole("textbox", { name: "Start a comment thread" });
-  fireEvent.change(field, {target: {value:"Keep my draft"}});
-  const tabs = screen.getByRole("navigation", {name:"Task sections"});
-  for (const tab of ["Review","Updates"]) {
-    fireEvent.click(within(tabs).getByText(tab));
-    expect(screen.queryByRole("textbox")).toBeNull();
-    expect(within(tabs).getByText(tab).getAttribute("aria-pressed")).toBe("true");
+  await screen.findByRole("group", { name: "How it stands" });
+  const belongs = within(screen.getByRole("region", { name: "What belongs to it" }));
+  expect(belongs.getByText("gateway")).toBeTruthy();
+  expect(belongs.getByText("release")).toBeTruthy();
+  const parts = within(screen.getByRole("navigation", { name: "Task sections" }));
+  fireEvent.click(parts.getByRole("button", { name: /^Comments/ }));
+  const field = await screen.findByRole("textbox", { name: "New comment" });
+  fireEvent.change(field, { target: { value: "Keep my draft" } });
+  for (const part of ["Updates", "Details"]) {
+    fireEvent.click(parts.getByRole("button", { name: part }));
+    expect(screen.queryByRole("textbox", { name: "New comment" })).toBeNull();
+    expect(parts.getByRole("button", { name: part }).getAttribute("aria-pressed")).toBe("true");
   }
-  fireEvent.click(within(tabs).getByText("Brief"));
+  fireEvent.click(parts.getByRole("button", { name: /^Comments/ }));
   expect(screen.getByDisplayValue("Keep my draft")).toBe(field);
 });
 
@@ -115,7 +115,7 @@ it("keeps the popped ticket and its source on the same live board theme", async 
   backend.table.set(task.id, { ...task, egregoreProjectId: projectId });
   render(<OverlayHost />);
   taskTab(undefined, undefined, "main");
-  await screen.findByRole("group", { name: "Ticket details" });
+  await screen.findByRole("group", { name: "How it stands" });
   act(() => readSurfaceHeader("ticket-test")!.popOut!());
   const dialog = await screen.findByRole("dialog", { name: task.ref });
   const tickets = () => [...document.querySelectorAll<HTMLElement>(".lens-board-detail-aside")];
@@ -155,24 +155,19 @@ it("returns a popped-out ticket to its exact main pane and discussion", async ()
   expect(discussion.isConnected).toBe(true);
 });
 
-it("the ticket pop-out shows its window × in the header, apart from Close ticket under •••, and closes with × or Esc", async () => {
+it("the ticket pop-out shows its window × in the header, apart from closing the ticket, and closes with × or Esc", async () => {
   act(() => closeTicketPopup({ restoreFocus: false }));
   render(<OverlayHost />);
   const { focus } = taskTab(undefined, undefined, "main");
-  await screen.findByRole("group", { name: "Task details" });
+  await screen.findByRole("group", { name: "How it stands" });
   act(() => readSurfaceHeader("ticket-test")!.popOut!());
   let dialog = await screen.findByRole("dialog", { name: task.ref });
   const row = dialog.querySelector<HTMLElement>('[data-surface-frame-row="overlay"]')!;
   const capsule = row.querySelector<HTMLElement>("[data-frame-general]")!;
   expect(capsule.dataset.alwaysVisible).toBe("true");
   const windowClose = within(capsule).getByRole("button", { name: "Close" });
-  // Close ticket (the status) lives under ••• in the body, with its own words.
-  const more = dialog.querySelector<HTMLElement>("details.ticket-more")!;
-  expect(more.querySelector("summary")!.getAttribute("aria-label")).toBe("More task actions");
-  const closeTicket = within(more).getByRole("button", { name: "Close task" });
-  expect(closeTicket.textContent).toContain("Close task");
-  expect(row.contains(closeTicket)).toBe(false);
-  expect(more.contains(windowClose)).toBe(false);
+  // Closing the ticket is one of the choices of its status, in the page.
+  expect(row.contains(within(dialog).getByRole("button", { name: /^Change status/ }))).toBe(false);
   fireEvent.click(windowClose);
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(focus).toHaveBeenCalledOnce();
@@ -187,14 +182,14 @@ it("in the ticket pop-out an unsaved edit takes Esc first (Discard asks), and th
   act(() => closeTicketPopup({ restoreFocus: false }));
   render(<OverlayHost />);
   taskTab(undefined, undefined, "main");
-  await screen.findByRole("group", { name: "Task details" });
+  await screen.findByRole("group", { name: "How it stands" });
   act(() => readSurfaceHeader("ticket-test")!.popOut!());
   const dialog = await screen.findByRole("dialog", { name: task.ref });
   fireEvent.click(within(dialog).getByRole("button", { name: "Edit task" }));
   const title = await within(dialog).findByDisplayValue(task.title);
   fireEvent.change(title, { target: { value: "Changed title" } });
   fireEvent.keyDown(title, { key: "Escape" });
-  expect(await within(dialog).findByRole("group", { name: "Discard changes" })).toBeTruthy();
+  expect(await within(dialog).findByText("Discard your changes?")).toBeTruthy();
   expect(screen.getByRole("dialog", { name: task.ref })).toBe(dialog);
 });
 
@@ -230,13 +225,12 @@ it("opens the independent right surface at its task and thread, with its title, 
 
   expect(await screen.findByRole("heading", { name: task.title })).toBeTruthy();
   expect(screen.getByText(task.description)).toBeTruthy();
-  expect(screen.getByRole("button", { name: /Blocked/ })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Change status: Blocked" })).toBeTruthy();
   // The ticket's own rail tab: its number and a short title (hand check).
   expect(updateParams).toHaveBeenCalledWith({}, { title: "T-12 · Verify deployment" });
-  // Adapted (task card mock-up): the requested thread is the one on the card; the other is one click away.
-  const discussion = await screen.findByRole("article", { name: "Comment thread TH-2" });
-  expect(screen.getByRole("button", { name: "Show comment thread TH-1" })).toBeTruthy();
-  expect(within(discussion).getByRole("textbox", { name: "Comment on TH-2" })).toBeTruthy();
+  // Both discussions stand there; what is written goes to the requested one.
+  for (const alias of ["TH-1", "TH-2"]) expect(await screen.findByRole("article", { name: `Comment thread ${alias}` })).toBeTruthy();
+  expect(screen.getByRole("textbox", { name: "Comment on TH-2" })).toBeTruthy();
   expect(screen.getAllByRole("textbox")).toHaveLength(1);
   act(() => writeSelectedActionId("changed-elsewhere"));
   expect(screen.getByRole("heading", { name: task.title })).toBeTruthy();
@@ -254,7 +248,7 @@ it("reselects the addressed thread on a repeat open and retains the sibling’s 
   const sibling = await createThread("Another thread");
   const tab = taskTab(cited.ref);
   await screen.findByRole("textbox", { name: "Comment on " + cited.ref });
-  const showSibling = () => fireEvent.click(screen.getByRole("button", { name: "Show comment thread " + sibling.ref }));
+  const showSibling = () => fireEvent.click(within(screen.getByRole("article", { name: "Comment thread " + sibling.ref })).getByRole("button", { name: "Reply" }));
   showSibling();
   const draft = await screen.findByRole("textbox", { name: "Comment on " + sibling.ref });
   fireEvent.change(draft, { target: { value: "A reply for the sibling" } });
@@ -297,24 +291,16 @@ it("a tab that shows another ticket than its title names is re-titled to that ti
   }
 });
 
-it("keeps frame controls, status in the header, owner byline and ticket details", async () => {
+it("says how it stands in the page, and edits from the frame", async () => {
   backend.table.set(task.id, { ...task, priority: "urgent", assignee: { type: "user", id: "navigator" }, labels: ["type:bug"] });
   taskTab(undefined, undefined, true);
   await screen.findByRole("heading", { name: task.title });
   const row = within(document.querySelector<HTMLElement>("[data-surface-frame-row]")!);
-  const body = within(screen.getByRole("group", { name: "Task details" }));
-  expect(body.getByText("navigator")).toBeTruthy();
-  expect(body.queryByText("Urgent")).toBeNull();
-  expect(body.queryByTitle(/Updated/)).toBeNull();
-  const details = within(screen.getByRole("complementary", { name: "Task details" }));
-  expect(details.getByText("Kind").nextElementSibling?.textContent).toBe("Task · Bug");
-  expect(details.getByText("Priority").nextElementSibling?.textContent).toBe("Urgent");
-  const header = within(document.querySelector<HTMLElement>(".lens-board-detail-header-row")!);
-  expect(header.getByRole("button", { name: /Change status/ })).toBeTruthy();
-  expect(row.getByText("Urgent")).toBeTruthy();
-  expect(row.getByTitle(/Updated/)).toBeTruthy();
-  fireEvent.keyDown(row.getByRole("button", { name: "Change owner: navigator" }), { key: "ArrowDown" });
-  expect(await screen.findByRole("menuitem", { name: "No owner" })).toBeTruthy();
+  const stands = within(screen.getByRole("group", { name: "How it stands" }));
+  expect(stands.getByRole("button", { name: /^Change status/ })).toBeTruthy();
+  expect(stands.getByRole("button", { name: "Change priority: Urgent" })).toBeTruthy();
+  fireEvent.keyDown(stands.getByRole("button", { name: "Change owner: navigator" }), { key: "ArrowDown" });
+  expect(await screen.findByRole("menuitem", { name: "Nobody" })).toBeTruthy();
   fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
   fireEvent.click(row.getByRole("button", { name: "Edit task" }));
   expect(screen.getByRole("button", { name: "More fields" })).toBeTruthy();
@@ -325,7 +311,7 @@ it.each(["page", "pop-out"] as const)("%s can reopen a completed ticket from its
   act(() => closeTicketPopup({ restoreFocus: false }));
   render(<OverlayHost />);
   taskTab(undefined, undefined, "main");
-  await screen.findByRole("group", { name: "Task details" });
+  await screen.findByRole("group", { name: "How it stands" });
   if (placement === "pop-out") act(() => readSurfaceHeader("ticket-test")!.popOut!());
   const surface = placement === "pop-out" ? within(await screen.findByRole("dialog", { name: task.ref })) : screen;
   fireEvent.keyDown(await surface.findByRole("button", { name: /^Change status/ }), { key: "Enter" });
@@ -342,11 +328,11 @@ it("the pop-out opens the close form without forcing a status patch", async () =
   act(() => closeTicketPopup({ restoreFocus: false }));
   render(<OverlayHost />);
   taskTab(undefined, undefined, "main");
-  await screen.findByRole("group", { name: "Task details" });
+  await screen.findByRole("group", { name: "How it stands" });
   act(() => readSurfaceHeader("ticket-test")!.popOut!());
   const popup = within(await screen.findByRole("dialog", { name: task.ref }));
   fireEvent.keyDown(await popup.findByRole("button", { name: /^Change status/ }), { key: "Enter" });
-  fireEvent.click(await screen.findByRole("menuitem", { name: "Close…" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Close as done…" }));
   expect(await popup.findByRole("group", { name: "Close outcome" })).toBeTruthy();
   expect(backend.table.get(task.id)?.status).toBe("blocked");
   act(() => closeTicketPopup({ restoreFocus: false }));

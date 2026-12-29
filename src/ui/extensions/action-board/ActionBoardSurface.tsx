@@ -3,7 +3,6 @@ import { said, wordOf } from "@/lib/boardWord";
 import { BoardBar } from "./BoardBar";
 import { FlowingBoard } from "./FlowingBoard";
 import { TicketComing } from "./TicketComing";
-import { useDecoTicket } from "./useDecoTicket";
 import { ProjectThemeScope, useProjectTheme } from "@/ui/extensions/host";
 import { useActionBoardProjects } from "./actionBoardProjectsSource";
 import { checkMove } from "./manualMove";
@@ -307,19 +306,17 @@ function ActionBoard({ historyOwner, active = true, params, setParams, selection
   const theme = useProjectTheme(!lockedProject && projects.some(p => p.id === routeProjectId)
     ? routeProjectId : null, "board");
   const phone = usePhoneBoard();
-  const deco = useDecoTicket(theme) && !phone;
-  // Deco has a list and a kanban; a remembered calendar opens the list.
-  const view = deco && route.view === "calendar" ? "list" : route.view;
+  // A project's own board has a list and a kanban; a remembered calendar opens the list. The phone still has its own views.
+  const view = !phone && lockedProject && route.view === "calendar" ? "list" : route.view;
   // Immediate pull-only Jira refresh when Operator opens the board (compensates for 60s fallback poll).
   useJiraPullOnBoardOpen(active, lockedProject?.id ?? routeProjectId);
   // Only navigable route fields belong in the in-memory stack, never
   // transient search text, drafts, or one-shot task-opening requests.
   const design = useThemeScopeProps();
-  const stackedLanes = lockedProject && design["data-pc-design"] === "deco"
-    && (design["data-pc-layout"] ?? "comfortable") === "comfortable";
+  const stackedLanes = lockedProject && (design["data-pc-layout"] ?? "comfortable") === "comfortable";
   const phoneKanbanList = phone && view === "kanban" && !stackedLanes;
   const viewPrefs = useTicketViewPrefs();
-  const grouping = listGrouping(params.group ?? (!deco ? defaultGrouping(lockedProject, routeProjectId, viewPrefs.groupBy)
+  const grouping = listGrouping(params.group ?? (phone ? defaultGrouping(lockedProject, routeProjectId, viewPrefs.groupBy)
     : viewPrefs.groupBy === "auto" ? "status" : viewPrefs.groupBy));
   usePhonePage(`board:${historyOwner}`, phone && active ? JSON.stringify({
     filter, view, group: grouping, track: routeTrack,
@@ -351,6 +348,8 @@ function ActionBoard({ historyOwner, active = true, params, setParams, selection
     () => (routeProjectId ? items.filter((item) => item.egregoreProjectId === routeProjectId) : []),
     [items, routeProjectId],
   );
+  /** The project whose first track is being named. */
+  const [firstTrackOf, setFirstTrackOf] = useState<string | null>(null);
   const [trackNotice, setTrackNotice] = useState<string | null>(null);
   const [trackError, setTrackError] = useState<string | null>(null);
   useEffect(() => {
@@ -643,7 +642,7 @@ function ActionBoard({ historyOwner, active = true, params, setParams, selection
   // must also be able to reach completed work.
   const showAll = grouping !== "flat" || view !== "list" || search.trim() || openItemId || params.taskRef;
   const stage: LibraryStage = stageChoice?.scope === stageScope ? stageChoice.stage
-    : filter === "done" ? "done" : (deco ? view === "kanban" : showAll) ? "all" : "open";
+    : filter === "done" ? "done" : (phone ? showAll : view === "kanban" || view === "calendar") ? "all" : "open";
 
   useTicketOpenCue();
   const chooseStage = (next: LibraryStage) => setStageChoice({ scope: stageScope, stage: next });
@@ -655,8 +654,8 @@ function ActionBoard({ historyOwner, active = true, params, setParams, selection
         itemsPending || projectsPending || columnsPending || tracksApi.initialPending ? "" : undefined
       }
       className={cn(
-        "lens-board-surface", deco ? "board-deco lens-set" : "ab-library",
-        !lockedProject && !deco && "ab-standalone",
+        "lens-board-surface", phone ? "ab-library" : "board-deco lens-set",
+        !lockedProject && phone && "ab-standalone",
         "u-row u-min-h-0",
       )}
       style={lockedProject ? undefined : { height: "100%" }}
@@ -665,11 +664,12 @@ function ActionBoard({ historyOwner, active = true, params, setParams, selection
         <div className="u-min-h-0 u-flex-1">
           <section className="u-relative u-stack u-min-h-0" style={lockedProject ? undefined : { height: "100%" }}>
             <TaskDiscussionSummaries tasks={summaryTasks}>
-            <div className={cn("lens-board-scroll", !lockedProject && !deco && "u-min-h-0 u-flex-1 u-scroll-y")}>
-            {deco ? <DecoBoardBar key={stageScope} project={lockedProject} projects={projects} params={params} writeParams={setParams} view={view}
+            <div className={cn("lens-board-scroll", !lockedProject && phone && "u-min-h-0 u-flex-1 u-scroll-y")}>
+            {!phone ? <DecoBoardBar key={stageScope} project={lockedProject} projects={projects} params={params} writeParams={setParams} view={view}
               items={lockedProject ? trackItems : filteredItems} matching={filteredItems} whole={listItems} grouping={grouping}
               stage={stage} chooseStage={chooseStage} sort={sort} setSort={setSort} filter={listFilter} setFilter={setListFilter}
-              ideaCount={ideasOf(storeItems, ideaScope).length} onNew={() => createAction()} onAssist={() => setCaptureMode("aided")} />
+              ideaCount={ideasOf(storeItems, ideaScope).length} onNew={() => createAction()} onAssist={() => setCaptureMode("aided")}
+              onFirstTrack={routeProjectId && !tracksOfProject.length && !tracksApi.initialPending ? () => setFirstTrackOf(routeProjectId) : undefined} />
             : <BoardToolbar phone={phone} key={stageScope} project={lockedProject} projects={projects} params={params} writeParams={setParams}
               items={lockedProject ? trackItems : filteredItems} matching={filteredItems} whole={listItems}
               grouping={grouping} stage={stage} chooseStage={chooseStage}
@@ -678,12 +678,14 @@ function ActionBoard({ historyOwner, active = true, params, setParams, selection
               quickCreate={quickCreate} onNewAction={() => setCaptureMode("chooser")} />}
             {phone && storeItems.some(item => item.lean) &&
               <p className="lens-board-phone-lean">Texts and linked files load when you open a ticket.</p>}
-            {!deco && (view === "list" || view === "kanban") && listFilterActive(listFilter) &&
+            {phone && (view === "list" || view === "kanban") && listFilterActive(listFilter) &&
               <FilterChips filter={listFilter} change={setListFilter} />}
-            {routeProjectId && (!deco || tracksOfProject.length > 0) ? (
+            {routeProjectId && (phone || tracksOfProject.length > 0 || firstTrackOf === routeProjectId) ? (
               <ActionBoardTrackBar
                 allTasksFirst={Boolean(lockedProject)}
                 key={routeProjectId}
+                startAdding={firstTrackOf === routeProjectId}
+                onCancelAdding={() => setFirstTrackOf(null)}
                 api={tracksApi}
                 activeTab={trackTab}
                 onSelectTab={trackCallbacks.select}
@@ -722,7 +724,7 @@ function ActionBoard({ historyOwner, active = true, params, setParams, selection
                   }}
                 />
               ) : null}
-              <div className={deco ? "board-deco-page" : cn(view === "kanban" && "ab-library-board",
+              <div className={!phone ? "board-deco-page" : cn(view === "kanban" && "ab-library-board",
                 (view === "list" || phoneKanbanList) && "ab-library-list")}>
               <ProjectBoardFilters scope={boardScope} items={filteredItems} filter={listFilter} stage={stage}>
               {(visible, filtering) => <>
@@ -739,7 +741,7 @@ function ActionBoard({ historyOwner, active = true, params, setParams, selection
                     scope={ideaScope}
                     projectName={lockedProject?.name ?? routeProject}
                   />
-                ) : results && !phoneList ? results(visible) : deco && view === "list" ? (
+                ) : results && !phoneList ? results(visible) : !phone && view === "list" ? (
                   <ActionBoardList
                     falling
                     key={trackTab}
@@ -762,7 +764,7 @@ function ActionBoard({ historyOwner, active = true, params, setParams, selection
                     onMove={moveAction}
                     onCreateSubtask={createSubtask}
                   />
-                ) : deco && view === "kanban" ? (
+                ) : !phone && view === "kanban" ? (
                   <FlowingBoard
                     key={trackTab}
                     items={visible}
@@ -819,7 +821,7 @@ function ActionBoard({ historyOwner, active = true, params, setParams, selection
                   <p className="lens-board-track-note lens-board-track-empty">
                     {trackTab === "none" ? said(boardScope, "Every ticket in this project has a track.") : said(boardScope, "No tickets in this track yet.")}
                   </p>
-                ) : !phoneList && !visible.length ? (
+                ) : !phoneList && !visible.length && view !== "calendar" ? (
                   <EmptyActionBoard
                     projectId={boardScope}
                     onCreate={() => createAction()}
@@ -872,7 +874,7 @@ function ActionBoard({ historyOwner, active = true, params, setParams, selection
               </div>
             </div>
             {/* In Ideas the only way in is the jot box (gate 2, fix 5): no New action there. */}
-            {view === "ideas" || view === "archived" || (deco && captureMode === "idle") ? null : <ActionBoardAssistantBar
+            {view === "ideas" || view === "archived" || (!phone && captureMode === "idle") ? null : <ActionBoardAssistantBar
               projectId={boardScope}
               assistantMessages={assistantMessages}
               assistantSessionId={assistantSessionId}
@@ -1089,7 +1091,7 @@ export const GROUPINGS: ReadonlyArray<{ id: ListGrouping; label: string }> = [
 
 /** Joins the board's own numbers, route and filter to the one line Deco shows over it. */
 function DecoBoardBar({ project, projects, params, writeParams, view, items, matching, whole, filter, setFilter, grouping, stage, chooseStage,
-  sort, setSort, ideaCount, onNew, onAssist }: {
+  sort, setSort, ideaCount, onNew, onAssist, onFirstTrack }: {
   project: LockedProject | null;
   projects: ProjectMeta[];
   params: Record<string, unknown>;
@@ -1108,6 +1110,7 @@ function DecoBoardBar({ project, projects, params, writeParams, view, items, mat
   ideaCount: number;
   onNew(): void;
   onAssist(): void;
+  onFirstTrack?(): void;
 }) {
   const route = boardRoute(params, project);
   const ctx = useListContext(route.routeProjectId || (route.filter === "noproject" ? "" : null));
@@ -1128,7 +1131,7 @@ function DecoBoardBar({ project, projects, params, writeParams, view, items, mat
     stage={stage} onStage={next => { chooseStage(next); if (offBoard) write({ view: "list" }); }} totals={totals}
     sort={sort} onSort={setSort} grouping={grouping} onGroup={group => write({ group })}
     ideas={ideaCount} archived={readTicketViewPrefs().showArchived || view === "archived"}
-    onNew={offBoard ? undefined : onNew} onAssist={offBoard ? undefined : onAssist} />;
+    onNew={offBoard ? undefined : onNew} onAssist={offBoard ? undefined : onAssist} onFirstTrack={offBoard ? undefined : onFirstTrack} />;
 }
 
 /** Both boards use the same visual frame. Opening stays with the host of each action. */
@@ -1563,7 +1566,7 @@ function WholeItemDetail({
   const editing = editingId !== null && editingId === selectedId;
   const fullTicket = placement === "page" || placement === "companion";
   // The page in halves changes every field where it stands, so it needs what can be chosen.
-  const inHalves = useDecoTicket() && fullTicket;
+  const inHalves = fullTicket;
   const { projects } = useActionBoardProjects(editing || inHalves || (fullTicket && Boolean(selected?.egregoreProjectId)));
   const { tracks, status: tracksStatus } = useActionBoardTracks(editing || inHalves || Boolean(selected?.trackId));
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -2074,9 +2077,9 @@ function ProjectTabBoard({
   // Form starts on the illustrated lanes. Explicit routes and the user's
   // own choice win, even when switching project themes.
   const design = useThemeScopeProps();
-  const deco = design["data-pc-design"] === "deco" && (design["data-pc-layout"] ?? "comfortable") === "comfortable";
+  const stacked = (design["data-pc-layout"] ?? "comfortable") === "comfortable";
   const phone = usePhoneBoard();
-  const params = useMemo(() => deco && phone && !saved.view ? { ...saved, view: "kanban" } : saved, [deco, phone, saved]);
+  const params = useMemo(() => stacked && phone && !saved.view ? { ...saved, view: "kanban" } : saved, [stacked, phone, saved]);
   const lockedProject = useMemo<LockedProject>(() => ({ id: projectId, name: projectName, icon: projectIcon, color: projectColor }), [projectId, projectName, projectIcon, projectColor]);
   return (
     <div className="lens-board-project-view u-stack u-min-h-0">

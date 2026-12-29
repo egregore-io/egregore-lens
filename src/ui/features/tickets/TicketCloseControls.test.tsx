@@ -255,6 +255,12 @@ describe("ticket close: a stored name is no owner", () => {
   });
 });
 
+/** Closing and reopening are choices of the status on the ticket's page. */
+async function fromStatus(choice: string) {
+  fireEvent.keyDown(screen.getByRole("button", { name: /^Change status/ }), { key: "Enter" });
+  fireEvent.click(await screen.findByRole("menuitem", { name: choice }));
+}
+
 describe("Seat 1: Ticket Card (ActionDetail)", () => {
   function renderCard(item: ActionItem, onLifecycleUpdate?: (id: string, patch: Partial<PersistedActionItem>, opts: Record<string, unknown>) => Promise<PersistedActionItem>) {
     return render(
@@ -284,7 +290,7 @@ describe("Seat 1: Ticket Card (ActionDetail)", () => {
     const item = makeTicket();
     renderCard(item);
 
-    fireEvent.click(screen.getByRole("button", { name: "Close ticket" }));
+    await fromStatus("Close as done…");
     await waitFor(() => expect(screen.getByText("Notifies Bot")).toBeTruthy());
 
     const noteInput = screen.getByLabelText("Closing note (optional)");
@@ -306,7 +312,7 @@ describe("Seat 1: Ticket Card (ActionDetail)", () => {
 
   it("sends the agent nothing in the person's name when no note was typed", async () => {
     renderCard(makeTicket());
-    fireEvent.click(screen.getByRole("button", { name: "Close ticket" }));
+    await fromStatus("Close as done…");
     await waitFor(() => expect(screen.getByText("Notifies Bot")).toBeTruthy());
     fireEvent.click(screen.getByRole("button", { name: "Close as Done" }));
     await waitFor(() => expect(closeMock).toHaveBeenCalledTimes(1));
@@ -318,7 +324,7 @@ describe("Seat 1: Ticket Card (ActionDetail)", () => {
     const item = makeTicket();
     renderCard(item);
 
-    fireEvent.click(screen.getByRole("button", { name: "Close ticket" }));
+    await fromStatus("Close as done…");
     await waitFor(() => expect(screen.getByText("Notifies Bot")).toBeTruthy());
 
     fireEvent.click(screen.getByRole("button", { name: "Abandon" }));
@@ -348,14 +354,11 @@ describe("Seat 1: Ticket Card (ActionDetail)", () => {
     storedTickets["t-42"] = closed as PersistedActionItem;
     renderCard(closed);
 
-    expect(screen.queryByRole("button", { name: "Close ticket" })).toBeNull();
-    const reopen = screen.getByRole("button", { name: "Reopen ticket" });
-    // Wait for project link load before clicking Reopen
-    await waitFor(() => expect(reopen).toBeTruthy());
+    // The project's links are read before that.
     await act(async () => {
       await Promise.resolve();
     });
-    fireEvent.click(reopen);
+    await fromStatus("Reopen");
 
     await waitFor(() => expect(updateMock).toHaveBeenCalledTimes(1));
     expect(updateMock).toHaveBeenCalledWith(
@@ -375,7 +378,7 @@ describe("Seat 1: Ticket Card (ActionDetail)", () => {
     const failUpdate = vi.fn().mockRejectedValue(new Error("This ticket changed."));
     const { unmount } = renderCard(item, failUpdate);
 
-    fireEvent.click(screen.getByRole("button", { name: "Close ticket" }));
+    await fromStatus("Close as done…");
     await waitFor(() => expect(screen.getByText("Notifies Bot")).toBeTruthy());
     fireEvent.click(screen.getByRole("button", { name: "Close as Done" }));
 
@@ -388,7 +391,7 @@ describe("Seat 1: Ticket Card (ActionDetail)", () => {
       .mockResolvedValueOnce({ status: "refused", reason: "Bus busy" })
       .mockResolvedValueOnce({ status: "accepted", messageId: "msg-2" });
     renderCard(item);
-    fireEvent.click(screen.getByRole("button", { name: "Close ticket" }));
+    await fromStatus("Close as done…");
     await waitFor(() => expect(screen.getByText("Notifies Bot")).toBeTruthy());
     fireEvent.change(screen.getByLabelText("Closing note (optional)"), { target: { value: "Thanks" } });
     fireEvent.click(screen.getByRole("button", { name: "Close as Done" }));
@@ -691,10 +694,10 @@ describe("Seat 3: Ticket Peek (ReferenceText -> TicketPeek)", () => {
       );
 
       if (mode === "close") {
-        fireEvent.click(screen.getByRole("button", { name: "Close ticket" }));
+        await fromStatus("Close as done…");
         fireEvent.click(await screen.findByRole("button", { name: "Close as Done" }));
       } else {
-        fireEvent.click(screen.getByRole("button", { name: "Reopen ticket" }));
+        await fromStatus("Reopen");
       }
 
       // Switch to runtime visit B while visit A's listColumns read is still held!

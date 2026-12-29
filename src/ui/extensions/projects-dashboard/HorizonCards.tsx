@@ -1,4 +1,3 @@
-import { useState } from "react";
 import { ArrowRight, Ban, CircleCheck, CirclePlay, Eye, Pause, Ticket, type LucideIcon } from "lucide-react";
 import { activityCaption, projectAuthor } from "./projectActivityDisplay";
 import { humanizeEnumToken, useOperatorIdentity, knownActionItemKind, type PersistedActionItem, type ProjectActivityEntry } from "@/ui/extensions/host";
@@ -66,14 +65,4 @@ export function RecentActivity({ projectId, actions, open }: { projectId: string
       </button>;
     })}
   </section>;
-}
-
-export function RecentlyClosed({ tickets, open }: { tickets: PersistedActionItem[]; open(id: string): void }) {
-  const [more, setMore] = useState(false);
-  return <details><summary>Recently closed</summary>
-    {!tickets.length && <p>No closed tickets.</p>}
-    {tickets.slice(0, more ? undefined : 5).map(item =>
-      <button key={item.id} onClick={() => open(item.id)}>{item.ref} · {item.title}<HorizonPerson name={item.assignee?.id} projectId={item.egregoreProjectId} /></button>)}
-    {tickets.length > 5 && <button onClick={() => setMore(!more)}>{more ? "Show less" : "Show all"}</button>}
-  </details>;
 }

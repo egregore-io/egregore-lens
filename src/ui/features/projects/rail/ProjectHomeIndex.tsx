@@ -7,7 +7,6 @@ import {
 } from "@/ui/design/primitives";
 import { Chip, EmptyState, Row, SectionHeader, StyledRow } from "@/ui/design/patterns";
 import { Identicon } from "@/ui/design/primitives/display/Identicon";
-import { useLensDesign } from "@/ui/extensions/projects-dashboard/projectDesign";
 import { ListLoading, ProjectsRoomList } from "@/ui/extensions/projects-dashboard/ProjectsRoomList";
 import { useProjectsRoom, useShowsProjectsRoom } from "@/ui/extensions/projects-dashboard/projectsRoomStore";
 import { useProjectsHomeRail } from "@/ui/extensions/projects-dashboard/projectsHomeCounts";
@@ -198,10 +197,9 @@ type IndexProps = {
   onChosen?(): void;
 };
 
-/** The projects of the rail. In Obsidian Deco they are the open Projects Center's own list. */
+/** The projects of the rail. Beside the open Projects Center they are the open Projects Center's own list. */
 export function ProjectHomeIndex({ open = false, onChosen, ...props }: IndexProps) {
-  const deco = useLensDesign() === "deco";
-  return deco && open && props.homePaneId && !props.error
+  return open && props.homePaneId && !props.error
     ? <ProjectsCenterList paneId={props.homePaneId} onOpen={props.onOpenProjectDashboard} onChosen={onChosen} />
     : <AllProjects {...props} />;
 }

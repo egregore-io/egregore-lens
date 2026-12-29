@@ -82,7 +82,7 @@
     isolation: isolate; position: relative; overflow: hidden; min-height: 265px;
     background: linear-gradient(100deg, color-mix(in srgb, var(--collection) 12%, var(--paper)), var(--paper));
   }
-  .lens-nerve-feature .lens-nerve-art, .lens-nerve-feature .sky {
+  .lens-nerve-feature .lens-nerve-art {
     position: absolute; inset: 0 0 0 auto; height: 100%; width: 55%; z-index: -1;
     mask-image: linear-gradient(90deg, transparent, currentColor 50%);
   }
@@ -137,51 +137,6 @@
   .lens-nerve-recent-main small { line-height: 1.5; }
   .lens-nerve-read { display: flex; align-items: center; gap: .35em; color: var(--lens-text-secondary); font-size: .88em; }
   .lens-nerve-bento[data-style="spotlight"] .lens-nerve-recent-item .lens-nerve-person { display: none; }
-
-  /* Arrangement follows the selected library. All variants keep the same
-     project-owned index and page actions. */
-  .lens-nerve-bento[data-style="horizon"] .lens-nerve-feature {
-    --ink: color-mix(in srgb, var(--lens-section-documents) 9%, var(--paper));
-    --sky1: color-mix(in srgb, var(--lens-section-documents) 58%, var(--paper));
-    --sky2: color-mix(in srgb, var(--lens-section-specs) 64%, var(--fg));
-    --horizon: color-mix(in srgb, var(--lens-section-briefs) 45%, var(--fg));
-    --sunlight: var(--lens-section-rcas);
-    min-height: clamp(325px, 25cqi, 575px);
-  }
-  .lens-nerve-feature .sky {
-    width: 82%; mask-image: linear-gradient(90deg, transparent, currentColor 60%);
-  }
-  .lens-nerve-bento[data-style="horizon"] .lens-nerve-stack:first-child {
-    grid-template-rows: 1fr auto;
-  }
-  .lens-nerve-bento[data-style="horizon"] .lens-nerve-feature p { color: var(--fg); }
-  .lens-nerve-bento[data-style="horizon"] .lens-nerve-recent-item:has(.lens-nerve-person) .lens-nerve-read { display: none; }
-  @container lens-nerve (width > 960px) {
-    .lens-nerve-bento[data-style="horizon"] .lens-nerve-stack:last-child {
-      /* Keep the column edges aligned without scaling a single line of credits indefinitely. */
-      grid-template-rows: 1fr minmax(min-content, clamp(112px, 16cqi, 210px));
-    }
-    .lens-nerve-bento[data-style="horizon"] .lens-nerve-recent {
-      gap: clamp(22px, 3cqi, 44px);
-    }
-    .lens-nerve-bento[data-style="horizon"] .lens-nerve-recent-list {
-      /* A short list should not spread two entries across the full height of the rail. */
-      align-content: start;
-      gap: clamp(24px, 2.7cqi, 48px);
-    }
-  }
-  @container lens-nerve (max-width:1500px) {
-    .lens-nerve-bento[data-style="horizon"] .lens-nerve-recent-item i { display: none; }
-  }
-  .lens-nerve-home .lens-nerve-source-note {
-    grid-column: 1/-1; color: var(--quiet); font-size: .86em; line-height: 1.6;
-    padding-block: var(--spacing); border-top: 1px solid var(--lens-border-subtle);
-  }
-  @container lens-nerve (max-width:960px) {
-    .lens-nerve-feature .sky { width: 100%; mask-image: linear-gradient(0deg, transparent, currentColor); }
-    .lens-nerve-bento[data-style="horizon"] .lens-nerve-feature { min-height: 325px; }
-    .lens-nerve-home .lens-nerve-bento[data-style="horizon"] { gap: var(--spacing); }
-  }
   .lens-nerve-home .lens-nerve-bento[data-style="team"] { grid-template-columns: 1fr 1.3fr .84fr; }
   .lens-nerve-bento[data-style="team"] .lens-nerve-stack { align-content: start; }
   .lens-nerve-bento[data-style="team"] .lens-nerve-feature { min-height: clamp(300px,16cqi,410px); }
@@ -283,19 +238,10 @@
     background: linear-gradient(125deg,color-mix(in srgb,var(--collection) 14%, var(--lens-bg-tertiary)),var(--paper));
     border-radius: calc(var(--lens-radius-control) * 2); height: clamp(95px,7cqi,170px);
   }
-  .lens-nerve-bento[data-style="horizon"] .lens-nerve-tile-open[data-section="rcas"],
   .lens-nerve-bento:is([data-style="desk"],[data-style="workbench"],[data-style="library"],[data-style="sections"]) .lens-nerve-tile-open:last-child {
     grid-column: 1/-1; display: grid; grid-template-columns: .75fr 1fr auto; align-items: center; min-height: auto;
   }
-  .lens-nerve-bento[data-style="horizon"] .lens-nerve-tile-open[data-section="rcas"] {
-    column-gap: 1em;
-  }
-  .lens-nerve-bento[data-style="horizon"] .lens-nerve-tile-open[data-section="rcas"] > span {
-    justify-content: start;
-    gap: 1em;
-  }
-  .lens-nerve-bento[data-style="horizon"] .lens-nerve-tile-open[data-section="rcas"] .lens-nerve-art,
-  .lens-nerve-bento:not([data-style="spotlight"],[data-style="horizon"]) .lens-nerve-tile-open:last-child .lens-nerve-art { height: 66px; }
+  .lens-nerve-bento:not([data-style="spotlight"]) .lens-nerve-tile-open:last-child .lens-nerve-art { height: 66px; }
   [data-pc-accent]:not([data-pc-accent=Default]) .lens-nerve-home {
     --blue: var(--lens-accent); --collection: var(--lens-accent);
   }
@@ -328,7 +274,6 @@
     .lens-nerve-gallery-row > .lens-nerve-gallery-label { grid-column: 1/-1; }
     .lens-nerve-bento .lens-nerve-recent-list .lens-nerve-recent-item { gap: .68em; }
     .lens-nerve-bento .lens-nerve-recent-item .lens-nerve-person { display: none; }
-    .lens-nerve-bento[data-style="horizon"] .lens-nerve-recent-item:has(.lens-nerve-person) .lens-nerve-read { display: flex; }
   }
   @container lens-nerve (max-width:1170px) {
     .lens-nerve-tiles .lens-nerve-tile-open[data-section] { padding: 14px; }

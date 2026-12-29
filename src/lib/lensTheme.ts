@@ -30,9 +30,12 @@ export function useChatSenders(): boolean {
   return useSyncExternalStore(subscribe, () => document.documentElement.dataset.chatSenders !== "false", () => true);
 }
 
-/** True while the window wears Obsidian Deco. */
-export function useDecoTheme(): boolean {
-  return useSyncExternalStore(subscribe, () => document.documentElement.dataset.lensTheme === "obsidian-deco", () => false);
+/** The pictures a theme draws with. Layouts never ask for this: every theme has the same screens. */
+export type LookFamily = "deco" | "starlight";
+
+/** Whose pictures the window wears: Starlight has its own, every other theme draws with Deco's. */
+export function useLookFamily(): LookFamily {
+  return useSyncExternalStore(subscribe, () => document.documentElement.dataset.lensTheme === "obsidian-starlight" ? "starlight" : "deco", () => "deco");
 }
 
 /** False when Appearance keeps the drawings behind a page still. Reduced motion is asked separately. */

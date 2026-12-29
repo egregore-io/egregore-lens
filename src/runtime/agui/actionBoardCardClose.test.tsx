@@ -3,6 +3,7 @@
 // opens the shared close controls (Done or Abandon, with an optional note);
 // a closed ticket offers Reopen. The controls are the ticket lane's
 // TicketCloseControls, reused as they are.
+import { fromTicketMenu, openStages } from "@/testing/boardTickets";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -73,18 +74,20 @@ afterEach(async () => {
 async function boardView() {
   render(<Bridge><div data-testid="project-tab"><ActionBoardProjectView projectId="p1" projectName="Project One" /></div></Bridge>);
   await waitFor(() => expect(tab().getByText("Wire it")).toBeTruthy());
-  fireEvent.click(tab().getByRole("button", { name: "Board" }));
-  await waitFor(() => expect(screen.getByTestId("project-tab").querySelector('.lens-board-kanban-card [data-ticket="a1"]')).toBeTruthy());
+  fireEvent.click(tab().getByRole("button", { name: "Kanban" }));
+  await waitFor(() => expect(card("a1")).toBeTruthy());
 }
 
-const card = (id: string) => screen.getByTestId("project-tab").querySelector(`.lens-board-kanban-card:has([data-ticket="${id}"])`) as HTMLElement;
+const card = (id: string) => {
+  openStages();
+  return screen.getByTestId("project-tab").querySelector<HTMLElement>(`.board-card[data-ticket="${id}"]`)!;
+};
 
 describe("Close controls on a board card", () => {
   it("blocks repeat Done submissions after server refusal, but not Abandon", async () => {
     closeBoardItem.mockResolvedValueOnce({ ok: false, code: "NOT_READY", message: "Agent close refused" });
     await boardView();
-    fireEvent.keyDown(within(card("a1")).getByRole("button", { name: "More actions for Wire it" }), { key: "Enter" });
-    fireEvent.click(screen.getByRole("menuitem", { name: /Close/ }));
+    await fromTicketMenu("Wire it", /Close/);
     const dialog = within(await screen.findByRole("dialog", { name: /Close T-41/ }));
     const submit = dialog.getByRole("button", { name: "Close as Done" }) as HTMLButtonElement;
     fireEvent.click(submit);
@@ -103,8 +106,7 @@ describe("Close controls on a board card", () => {
     backend.columns.set("p1", columns);
     closeBoardItem.mockResolvedValueOnce({ ok: true, canonicalItem: { ...ready, status: "done", updatedAt: 4 } });
     await boardView();
-    fireEvent.keyDown(within(card("a1")).getByRole("button", { name: "More actions for Wire it" }), { key: "Enter" });
-    fireEvent.click(screen.getByRole("menuitem", { name: /Close/ }));
+    await fromTicketMenu("Wire it", /Close/);
     const dialog = within(await screen.findByRole("dialog", { name: /Close T-41/ }));
     expect(dialog.getByRole("button", { name: "Done" })).toBeTruthy();
     expect(dialog.getByRole("button", { name: "Abandon" })).toBeTruthy();
@@ -123,6 +125,7 @@ describe("Close controls on a board card", () => {
       expect(found).toBeTruthy();
       return found;
     });
+    fireEvent.focus(done);
     fireEvent.keyDown(within(done).getByRole("button", { name: "More actions for Shipped" }), { key: "Enter" });
     expect(screen.getByRole("menuitem", { name: "Reopen" })).toBeTruthy();
     expect(screen.queryByRole("menuitem", { name: /Close/ })).toBeNull();

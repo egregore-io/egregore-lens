@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { ThemeScope } from "@lens/plugin";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LoopsPage } from "./LoopsPage";
@@ -126,6 +127,7 @@ describe("Jobs and scheduled loops humanization", () => {
     ]);
 
     render(
+      <ThemeScope value={{ "data-pc-layout": "compact" }}>
       <LoopsPage
         backend={{ invoke } as LoopsBackend}
         projectId="00000000000000000000000000000002"
@@ -133,7 +135,8 @@ describe("Jobs and scheduled loops humanization", () => {
         targets={["agent:prober", "agent:a_s_prober123", "thread:ops"]}
         targetLabels={targetLabels}
         onOpenAllJobs={() => {}}
-      />,
+      />
+      </ThemeScope>,
     );
 
     // Library shows human job titles, natural schedules, humanized status, and clean targets.

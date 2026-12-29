@@ -600,17 +600,14 @@ describe("Nexus settings section routing", () => {
     }
   });
 
-  it("renders an unknown settings section as not available, not as Memory & restarts", async () => {
+  it("opens the first page of the settings for an unknown section, not the memory page", async () => {
     const { ui } = makeUi(makeSnapshot());
     const Dashboard = makeDashboard(ui);
     render(
       <Dashboard params={{ view: "settings", section: "pair" }} active updateParams={vi.fn()} />,
     );
-    expect(await screen.findByTestId("nexus-settings-unavailable")).toBeTruthy();
-    expect(screen.queryByTestId("nexus-settings-memory")).toBeNull();
-    expect(screen.getByText("This settings page isn't available yet.")).toBeTruthy();
-    // The section list stays usable: Devices is one click away.
-    fireEvent.click(screen.getByRole("button", { name: "Devices" }));
+    expect(await screen.findByTestId("nexus-settings-general")).toBeTruthy();
+    expect(screen.queryByTestId("nexus-settings-ram")).toBeNull();
   });
 });
 
@@ -669,24 +666,15 @@ describe("memory in use and restart history", () => {
 });
 
 describe("Unified Settings Nexus page", () => {
-  it("uses the host tabs and fetches memory only when selected", async () => {
-    const { ui, invoke } = makeUi(makeSnapshot());
+  it("opens the page that the host names, and the voice settings on their own", async () => {
+    const { ui } = makeUi(makeSnapshot());
     const Page = makeNexusSettings(ui);
-    const updateParams = vi.fn();
-    const page = (sectionId: string) => <Page active params={{ sectionId }} updateParams={updateParams} />;
-    const { container, rerender } = render(page("gateway"));
-    expect(await screen.findByTestId("nexus-settings-gateway")).toBeTruthy();
-    expect(container.querySelector('[data-settings-row="connection"]')).toBeTruthy();
-    fireEvent.click(screen.getByText("Remote access"));
-    expect(updateParams).toHaveBeenCalledWith({ sectionId: "devices" });
-    expect(screen.queryByLabelText("Nexus settings sections")).toBeNull();
-    expect(invoke.mock.calls.some(([cmd]) => cmd === "agent_memory_settings_get")).toBe(false);
+    const page = (sectionId: string) => <Page active params={{ sectionId }} updateParams={vi.fn()} />;
+    const { rerender } = render(page("gateway"));
+    expect(await screen.findByTestId("nexus-settings-connection")).toBeTruthy();
+    expect(screen.queryByTestId("nexus-settings-ram")).toBeNull();
     rerender(page("memory"));
-    expect(await screen.findByLabelText("Slow down at (GB)")).toBeTruthy();
-    expect(screen.getByLabelText("Stop at (GB)")).toBeTruthy();
-    expect(container.querySelector('[data-settings-row="limits"]')).toBeTruthy();
-    rerender(page("devices"));
-    expect(await screen.findByTestId("nexus-settings-devices")).toBeTruthy();
+    expect(await screen.findByTestId("nexus-settings-ram")).toBeTruthy();
     rerender(page("voice"));
     expect(await screen.findByTestId("nexus-settings-voice")).toBeTruthy();
   });

@@ -5,6 +5,8 @@
 // helper, which refuses unless that intent is still current and only then
 // takes the writer. The lane's controls beside Reviewer's: A to B to A, a stale
 // drag and drop, same-visit positives, and "done" as the scope's done-KIND.
+import { fromTicketMenu, openStatusOf, openSubtaskField, takeTicket } from "@/testing/boardTickets";
+import { standOnPhone } from "@/testing/phone";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState, type ComponentType } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -90,7 +92,7 @@ function readyTicket() {
 
 async function closeDialog() {
   await flush();
-  fireEvent.click(await screen.findByRole("button", { name:"Close Wire it…" }));
+  await fromTicketMenu("Wire it", /Close/);
   return screen.findByRole("button", { name:"Close as Done" });
 }
 
@@ -133,6 +135,7 @@ describe("an intent never outlives its visit", () => {
     expect(update).not.toHaveBeenCalled();
   });
   it("df7713: list Reopen uses the new fallback after a local fallback change", async () => {
+    standOnPhone();
     backend.table.set("a1",item("a1",{title:"Wire it",ref:"T-1",status:"done"}));
     const update=vi.fn(async(id:string,patch:Partial<PersistedActionItem>)=>item(id,patch));
     install({update,listColumns:async(scope:string)=>builtInColumns(scope)});
@@ -161,13 +164,10 @@ describe("an intent never outlives its visit", () => {
   it("a drag started on A and dropped after the switch moves nothing", async () => {
     render(<GlobalBoard initial={kanban} />);
     await flush();
-    const transfer = new Map<string, string>();
-    const dataTransfer = { effectAllowed: "", setData: vi.fn(transfer.set.bind(transfer)), getData: transfer.get.bind(transfer) };
-    const card = (await screen.findByText("Wire it")).closest("article")!;
-    fireEvent.dragStart(card.querySelector("[draggable=true]")!, { dataTransfer });
+    const drop = await takeTicket("Wire it");
     const updateB = vi.fn(async (id: string) => item(id));
     act(() => { install({ movePlanning: updateB, update: updateB }); });
-    fireEvent.drop(screen.getByRole("heading", { name: "Backlog" }).closest("section")!, { dataTransfer });
+    drop("backlog");
     await flush();
     expect(updateB).not.toHaveBeenCalled();
   });
@@ -175,11 +175,8 @@ describe("an intent never outlives its visit", () => {
   it("a drag on the same visit moves the ticket (positive control)", async () => {
     render(<GlobalBoard initial={kanban} />);
     await flush();
-    const transfer = new Map<string, string>();
-    const dataTransfer = { effectAllowed: "", setData: vi.fn(transfer.set.bind(transfer)), getData: transfer.get.bind(transfer) };
-    const card = (await screen.findByText("Wire it")).closest("article")!;
-    fireEvent.dragStart(card.querySelector("[draggable=true]")!, { dataTransfer });
-    fireEvent.drop(screen.getByRole("heading", { name: "Backlog" }).closest("section")!, { dataTransfer });
+    const drop = await takeTicket("Wire it");
+    drop("backlog");
     await waitFor(() => expect(backend.table.get("a1")?.status).toBe("backlog"));
   });
 });
@@ -263,15 +260,16 @@ describe("the task detail's writes carry the detail as displayed", () => {
   it("scratch: an open subtask field does not submit after a project move on global board", async () => {
     const create = vi.fn(async (row: PersistedActionItem) => row);
     install({create});
-    render(<GlobalBoard initial={{view:"kanban"}} />);
+    backend.table.set("a1", item("a1", { ref: "T-1", title: "Wire it", kind: "story", updatedAt: 3 }));
+    backend.table.set("child", item("child", { ref: "T-9", title: "Part of it", parent_id: "a1", updatedAt: 1 }));
+    render(<GlobalBoard initial={{ ...list, group: "story" }} />);
     await flush();
-    fireEvent.click(await screen.findByRole("button",{name:"Add subtask to Wire it"}));
-    const input = screen.getByRole("textbox",{name:"Subtask title"});
+    const input = await openSubtaskField("Wire it");
     fireEvent.change(input,{target:{value:"p1 child"}});
     const {updateActionBoardItem} = await import("@/ui/extensions/action-board/actionBoardStore");
     await act(async () => { await updateActionBoardItem("a1",{egregoreProjectId:"p2",project:"Project Two"}); });
     await flush();
-    const remains = screen.queryByRole("textbox",{name:"Subtask title"});
+    const remains = screen.queryByRole("textbox",{name:/^New subtask of/});
     if (remains) fireEvent.keyDown(remains,{key:"Enter"});
     await flush();
     expect(create.mock.calls.map(([row])=>[row.title,row.egregoreProjectId,row.parent_id])).toEqual([]);
@@ -339,14 +337,14 @@ describe("the task detail's writes carry the detail as displayed", () => {
 // controls on the destination still work. Completion surfaces say why they
 // refuse.
 describe("an opened control keeps its opening intent through rerender", () => {
-  it("a card's status menu opened on A and picked after B's repaint writes nowhere", async () => {
-    const view = render(<GlobalBoard initial={kanban} />);
+  it("a ticket's status menu opened on A and picked after B's repaint writes nowhere", async () => {
+    const view = render(<GlobalBoard initial={list} />);
     await flush();
-    fireEvent.keyDown(await screen.findByRole("button", { name: /^Change status of Wire it/ }), { key: "Enter" });
+    await openStatusOf("Wire it");
     await screen.findByRole("menuitem", { name: "Backlog" });
     const updateB = vi.fn(async (id: string) => item(id));
     act(() => { install({ movePlanning: updateB, update: updateB }); });
-    view.rerender(<GlobalBoard initial={kanban} />);
+    view.rerender(<GlobalBoard initial={list} />);
     await flush();
     const remains = screen.queryByRole("menuitem", { name: "Backlog" });
     if (remains) fireEvent.click(remains);
@@ -357,27 +355,24 @@ describe("an opened control keeps its opening intent through rerender", () => {
   it("a drag started on A, repainted on B, then dropped moves nothing", async () => {
     const view = render(<GlobalBoard initial={kanban} />);
     await flush();
-    const transfer = new Map<string, string>();
-    const dataTransfer = { effectAllowed: "", setData: vi.fn(transfer.set.bind(transfer)), getData: transfer.get.bind(transfer) };
-    const card = (await screen.findByText("Wire it")).closest("article")!;
-    fireEvent.dragStart(card.querySelector("[draggable=true]")!, { dataTransfer });
+    const drop = await takeTicket("Wire it");
     const updateB = vi.fn(async (id: string) => item(id));
     act(() => { install({ movePlanning: updateB, update: updateB }); });
     view.rerender(<GlobalBoard initial={kanban} />);
     await flush();
-    fireEvent.drop(screen.getByRole("heading", { name: "Backlog" }).closest("section")!, { dataTransfer });
+    drop("backlog");
     await flush();
     expect(updateB).not.toHaveBeenCalled();
   });
 
   it("a fresh status menu on B after the switch moves the ticket on B (positive control)", async () => {
-    const view = render(<GlobalBoard initial={kanban} />);
+    const view = render(<GlobalBoard initial={list} />);
     await flush();
     const updateB = vi.fn(domainActionItemsRuntime().movePlanning!);
     act(() => { install({ movePlanning: updateB, update: updateB }); });
-    view.rerender(<GlobalBoard initial={kanban} />);
+    view.rerender(<GlobalBoard initial={list} />);
     await flush();
-    fireEvent.keyDown(await screen.findByRole("button", { name: /^Change status of Wire it/ }), { key: "Enter" });
+    await openStatusOf("Wire it");
     fireEvent.click(await screen.findByRole("menuitem", { name: "Backlog" }));
     await waitFor(() => expect(updateB).toHaveBeenCalledTimes(1));
     expect(updateB).toHaveBeenCalledWith("a1", "backlog", {expectedUpdatedAt:3, expectedProjectId:"p1"});
@@ -401,7 +396,7 @@ describe("the detail's edit form belongs to the ticket where it was opened", () 
     const { updateActionBoardItem } = await import("@/ui/extensions/action-board/actionBoardStore");
     await act(async () => { await updateActionBoardItem("a1", { egregoreProjectId: "p2", project: "Project Two" }); });
     const before = backend.state.updateCalls.length;
-    const save = screen.queryByRole("button", { name: "Save" });
+    const save = screen.queryByRole("button", { name: "Done" });
     if (save) await act(async () => { fireEvent.click(save); });
     await flush();
     expect(backend.state.updateCalls.slice(before)).toEqual([]);
@@ -415,7 +410,7 @@ describe("the detail's edit form belongs to the ticket where it was opened", () 
     fireEvent.click(screen.getByRole("button", { name: "More fields" })); // Edit is in place; the full form is behind More fields
     fireEvent.click(screen.getByRole("tab", { name: "Details" }));
     fireEvent.change(screen.getByRole("textbox", { name: "Title" }), { target: { value: "Edited here" } });
-    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Save" })); });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Done" })); });
     await waitFor(() => expect(backend.table.get("a1")?.title).toBe("Edited here"));
   });
 });

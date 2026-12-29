@@ -207,7 +207,7 @@ it("draws some of what stands above the place somebody comes back to, so that no
   const place = document.createElement("div");
   place.innerHTML = '<div data-reading-row="m24"></div>';
   vi.spyOn(place.firstElementChild!, "getBoundingClientRect").mockReturnValue({ top: 0, bottom: 50, height: 50 } as DOMRect);
-  rememberReadingPosition(JSON.stringify([undefined, "s", "long"]), place, 0, undefined, "today");
+  rememberReadingPosition(JSON.stringify([undefined, "s", "long"]), place, 0, undefined, "sleek");
   render(<LensMessageView viewModel={{ ...(model(page(() => {}, false)) as object), chatId: "long", rows, messages: rows } as never} />);
   const drawn = [...document.querySelectorAll<HTMLElement>("[data-reading-row]")].map((row) => row.dataset.readingRow);
   expect(drawn).toContain("m24");

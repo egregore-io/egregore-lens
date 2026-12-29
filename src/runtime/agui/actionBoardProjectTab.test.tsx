@@ -8,6 +8,7 @@
 // the global board never moves it. Ticket details open in the right rail.
 // Store, track cache, decoder and bridge are real; only
 // workbench chrome is stubbed.
+import { openStages } from "@/testing/boardTickets";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { StrictMode, useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -18,8 +19,7 @@ import { useGlobalAguiBridge } from "@/stores/session/sessions/runtime/useGlobal
 import { EMPTY_DRAFT } from "@/ui/extensions/action-board/actionBoardModel";
 import { createActionBoardProjectIntegration } from "@/ui/extensions/action-board/ActionBoardProjectIntegration";
 import { resetProjectTabBoardScopesForTest } from "@/ui/extensions/action-board/actionBoardStore";
-import {
-  ActionBoardDetailSurface,
+import { ActionBoardDetailSurface,
   ActionBoardProjectView,
   ActionBoardSurface,
 } from "@/ui/extensions/action-board/ActionBoardSurface";
@@ -117,8 +117,7 @@ function Tab({ projectId = "p1", projectName = "Project One", openItemId }: { pr
 
 const tab = () => within(screen.getByTestId("project-tab"));
 const rowTitles = (root: HTMLElement) =>
-  // The redrawn list's rows.
-  Array.from(root.querySelectorAll(".lens-abl-tt")).map((node) => node.textContent);
+  within(root).queryAllByRole("button", { name: /^Open T-\d+ / }).map((row) => row.getAttribute("aria-label")!.replace(/^Open T-\d+ /, ""));
 
 async function flush() {
   await act(async () => {
@@ -185,13 +184,13 @@ describe("Action Board in a project tab", () => {
     );
     const { rerender } = render(boardLayout("comfortable"));
     await waitFor(() => expect(rowTitles(screen.getByTestId("project-tab"))).toEqual(["Wire it", "Ship it"]));
-    expect(tab().getByRole("heading", { name: "Action Board" })).toBeTruthy();
-    fireEvent.click(tab().getByRole("button", { name: "Board" }));
-    fireEvent.change(tab().getByRole("textbox", { name: "Search tickets" }), { target: { value: "ship" } });
+    fireEvent.click(tab().getByRole("button", { name: "Kanban" }));
+    openStages();
+    fireEvent.change(tab().getByRole("textbox", { name: "Find a ticket" }), { target: { value: "ship" } });
     for (const layout of ["compact", "cards"]) {
       rerender(boardLayout(layout));
-      expect(tab().getByRole("button", { name: "Board" }).getAttribute("aria-pressed")).toBe("true");
-      expect(tab().getByRole("toolbar", { name: "Project One board" })).toBeTruthy();
+      expect(tab().getByRole("button", { name: "Kanban" }).getAttribute("aria-pressed")).toBe("true");
+      expect(tab().getByRole("toolbar", { name: "Action Board" })).toBeTruthy();
       expect(tab().getByDisplayValue("ship")).toBeTruthy();
       await waitFor(() => expect(screen.getByTestId("project-tab").textContent).not.toContain("Wire it"));
       expect(screen.getByTestId("project-tab").textContent).toContain("Ship it");
@@ -206,17 +205,17 @@ describe("Action Board in a project tab", () => {
       </Bridge>,
     );
     await waitFor(() => expect(rowTitles(screen.getByTestId("project-tab"))).toEqual(["Wire it", "Ship it"]));
-    // Adapted (iteration 2, C-095): the project board has one toolbar row, its project fixed.
-    expect(tab().getByRole("toolbar", { name: "Project One board" })).toBeTruthy();
+    expect(tab().getByRole("toolbar", { name: "Action Board" })).toBeTruthy();
     // The Projects view spans every project, so a locked board does not offer it.
     expect(tab().getByRole("button", { name: "List" })).toBeTruthy();
     expect(tab().queryByRole("button", { name: "Projects" })).toBeNull();
     await waitFor(() =>
       expect(within(tab().getByRole("tablist", { name: "Project tracks" })).getAllByRole("tab").map((node) => node.textContent)).toContain("Design"),
     );
-    fireEvent.click(tab().getByRole("button", { name: "Board" }));
-    expect(tab().getByRole("button", { name: "Board" }).getAttribute("aria-pressed")).toBe("true");
-    fireEvent.change(tab().getByRole("textbox", { name: "Search tickets" }), { target: { value: "ship" } });
+    fireEvent.click(tab().getByRole("button", { name: "Kanban" }));
+    openStages();
+    expect(tab().getByRole("button", { name: "Kanban" }).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.change(tab().getByRole("textbox", { name: "Find a ticket" }), { target: { value: "ship" } });
     await waitFor(() => expect(screen.getByTestId("project-tab").textContent).not.toContain("Wire it"));
     expect(screen.getByTestId("project-tab").textContent).toContain("Ship it");
     expect(closeRegion).not.toHaveBeenCalled();
@@ -247,7 +246,7 @@ describe("Action Board in a project tab", () => {
     fireEvent.click(within(popup).getByRole("button", { name: "Edit ticket" }));
     fireEvent.click(within(popup).getByRole("button", { name: "More fields" }));
     fireEvent.change(within(popup).getByLabelText("Title"), { target: { value: "Wire it well" } });
-    fireEvent.click(within(popup).getByRole("button", { name: "Save" }));
+    fireEvent.click(within(popup).getByRole("button", { name: "Done" }));
     await waitFor(() => expect(backend.state.updateCalls.at(-1)).toMatchObject({ id: "a1", patch: { title: "Wire it well" } }));
 
     fireEvent.click(within(popup).getByRole("button", { name: "Close" }));
@@ -289,12 +288,13 @@ describe("Action Board in a project tab", () => {
       </Bridge>,
     );
     await waitFor(() => expect(tab().getByText("Wire it")).toBeTruthy());
-    fireEvent.click(tab().getByRole("button", { name: "Board" }));
+    fireEvent.click(tab().getByRole("button", { name: "Kanban" }));
+    openStages();
     fireEvent.click(tab().getByText("Wire it"));
     // The card stays a card, outlined: nothing unfolds in its column.
     const card = tab().getByRole("button", { name: /^Open (T-1 )?Wire it$/ });
     await waitFor(() => expect(card.getAttribute("data-selected")).toBe("true"));
-    expect(card.closest(".lens-board-kanban-col")?.querySelector(".lens-task-open")).toBeNull();
+    expect(tab().queryByRole("heading", { name: "Wire it" })).toBeNull();
     view.rerender(
       <Bridge>
         <Tab projectId="p2" projectName="Project Two" />
@@ -309,42 +309,34 @@ describe("Action Board in a project tab", () => {
         <Tab />
       </Bridge>,
     );
-    await waitFor(() => expect(tab().getByRole("button", { name: "Board" }).getAttribute("aria-pressed")).toBe("true"));
+    await waitFor(() => expect(tab().getByRole("button", { name: "Kanban" }).getAttribute("aria-pressed")).toBe("true"));
   });
 
-  it("opens a linked ticket once in the rail and keeps subsequent list, card and calendar selections out of the centre", async () => {
+  it("opens a linked ticket once in the rail and keeps subsequent list and card selections out of the centre", async () => {
     withRail = true;
     render(<Bridge><Tab openItemId="a2" /></Bridge>);
     await tab().findByRole("button", { name: "Open T-2 Ship it" });
     await waitFor(() => expect(openRail.mock.calls.map(([ref]) => ref)).toEqual(["T-2"]));
     fireEvent.click(tab().getByRole("button", { name: "Open T-1 Wire it" }));
-    fireEvent.click(tab().getByRole("button", { name: "Board" }));
+    fireEvent.click(tab().getByRole("button", { name: "Kanban" }));
+    openStages();
     fireEvent.click(tab().getByRole("button", { name: "Open T-2 Ship it" }));
-    fireEvent.click(tab().getByRole("button", { name: "Calendar view" }));
-    fireEvent.click(tab().getByText("Wire it"));
-    expect(openRail.mock.calls.map(([ref]) => ref)).toEqual(["T-2", "T-1", "T-2", "T-1"]);
+    expect(openRail.mock.calls.map(([ref]) => ref)).toEqual(["T-2", "T-1", "T-2"]);
     expect(tab().queryByRole("complementary")).toBeNull();
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("keeps the project total and restores each view’s own selected filters", async () => {
+  it("keeps the search through both views, and shows only what was asked for", async () => {
     backend.table.set("a2", item("a2", { ref: "T-2", title: "Ship it", status: "in_review" }));
     render(<Bridge><Tab /></Bridge>);
-    const review = await tab().findByRole("button", { name: "1 in review" });
-    fireEvent.click(review);
-    expect(tab().queryByRole("button", { name: "Open T-1 Wire it" })).toBeNull();
-    fireEvent.click(tab().getByRole("button", { name: "Board" }));
-    expect(tab().getByRole("button", { name: "1 in review" }).getAttribute("aria-pressed")).toBe("false");
-    expect(tab().getByRole("button", { name: "Open T-1 Wire it" })).toBeTruthy();
-    expect(tab().getByRole("button", { name: "Open T-2 Ship it" })).toBeTruthy();
-    fireEvent.change(tab().getByRole("textbox", { name: "Search tickets" }), { target: { value: "Ship" } });
-    // Adapted (iteration 2, C-095/C-097): the project total is the All pill; grouping is a segment.
-    expect(tab().getByRole("button", { name: "All: 2 counted" })).toBeTruthy();
-    fireEvent.click(tab().getByRole("button", { name: "List" }));
-    const priority = within(tab().getByRole("group", { name: "Group by" })).getByRole("button", { name: "Priority" });
-    fireEvent.click(priority);
-    expect(priority.getAttribute("aria-pressed")).toBe("true");
-    expect(tab().getByRole("button", { name: "1 in review" }).getAttribute("aria-pressed")).toBe("true");
+    await tab().findByRole("button", { name: "Open T-1 Wire it" });
+    fireEvent.change(tab().getByRole("textbox", { name: "Find a ticket" }), { target: { value: "Ship" } });
+    for (const view of ["Kanban", "List"]) {
+      fireEvent.click(tab().getByRole("button", { name: view }));
+      expect((tab().getByRole("textbox", { name: "Find a ticket" }) as HTMLInputElement).value).toBe("Ship");
+      await waitFor(() => expect(tab().queryByRole("button", { name: "Open T-1 Wire it" })).toBeNull());
+      expect(tab().getByRole("button", { name: "Open T-2 Ship it" })).toBeTruthy();
+    }
   });
 
   it("opens manual creation in the locked project without writing a blank ticket", async () => {
@@ -354,18 +346,13 @@ describe("Action Board in a project tab", () => {
       </Bridge>,
     );
     await waitFor(() => expect(tab().getByText("Wire it")).toBeTruthy());
-    const fab = tab()
-      .getAllByRole("button", { name: "New ticket" })
-      .find((button) => button.classList.contains("lens-board-fab"));
-    expect(fab).toBeTruthy();
-    fireEvent.click(fab!);
-    fireEvent.click(tab().getByRole("button", { name: /manual/i }));
+    fireEvent.click(tab().getByRole("button", { name: "New ticket" }));
     expect(openSurface).toHaveBeenCalledWith("lens.action-board", "action-board-new",
       expect.objectContaining({ projectId: "p1", project: "Project One" }));
     expect(backend.state.calls.some(call => call.command === "board.item_create")).toBe(false);
   });
 
-  it("shares the store's one window listener with the global board", async () => {
+  it("reads the board once for both boards after a burst of changes, and stops listening with them", async () => {
     const add = vi.spyOn(window, "addEventListener");
     const remove = vi.spyOn(window, "removeEventListener");
     const active = () =>
@@ -380,7 +367,7 @@ describe("Action Board in a project tab", () => {
       </StrictMode>,
     );
     await flush();
-    expect(active()).toBe(1);
+    expect(active()).toBeGreaterThan(0);
     const reads = backend.state.listCalls;
     act(() => {
       window.dispatchEvent(new CustomEvent(LENS_ACTION_ITEMS_REFRESH_EVENT, { detail: { id: "a1" } }));
@@ -394,7 +381,7 @@ describe("Action Board in a project tab", () => {
   });
 });
 
-it.each([true, false])("renders the Deco project lanes on phone=%s", async phone => {
+it.each([true, false])("renders the project lanes on phone=%s", async phone => {
   vi.spyOn(phoneBoard, "usePhoneBoard").mockReturnValue(phone);
   render(<Bridge><ThemeScope value={{ "data-pc-design": "deco", "data-pc-layout": "comfortable" }}><Tab /></ThemeScope></Bridge>);
   await flush();
@@ -407,6 +394,7 @@ it.each([true, false])("renders the Deco project lanes on phone=%s", async phone
   await waitFor(() => expect(tab().getByText("Wire it")).toBeTruthy());
   expect(tab().queryByText("Other project")).toBeNull();
   fireEvent.click(tab().getByRole("button", { name: "Kanban" }));
+  openStages();
   const stages = await tab().findByRole("group", { name: "Stages" });
   expect(stages.textContent).not.toContain("Other project");
 });

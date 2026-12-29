@@ -37,7 +37,8 @@ const signals = {
 const kinds = Object.keys(signals) as LoopKind[];
 const hex = "M0 -30 26 -15V15L0 30 -26 15V-15Z";
 
-function Network({ kind }: { kind: LoopKind }) {
+/** The kind of a job as a drawing of lines. */
+export function KindNetwork({ kind }: { kind: LoopKind }) {
   return (
     <svg
       aria-hidden="true"
@@ -137,7 +138,7 @@ export function LoopKindStrip({
               aria-pressed={selected === kind}
               onClick={() => choose(selected === kind ? null : kind)}
             >
-              <Network kind={kind} />
+              <KindNetwork kind={kind} />
               <span>
                 <Icon size={17} aria-hidden="true" />
                 {count}

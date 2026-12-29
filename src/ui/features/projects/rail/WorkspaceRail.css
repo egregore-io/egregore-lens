@@ -645,41 +645,9 @@
     max-height: min(70vh, var(--radix-popover-content-available-height));
     overflow: auto;
   }
-
-  /* Plugin tab lists that still use the plain tab row. */
-  .lens-ws-tab {
-    position: relative;
-    display: flex;
-    align-items: center;
-    width: 100%;
-    min-width: 0;
-    padding: 0 10px;
-    gap: 12px;
-    min-height: var(--rail-row, var(--lens-space-8));
-    border: 0;
-    background: transparent;
-    color: var(--lens-text-primary);
-    text-align: left;
-    font-size: var(--lens-text-xs);
-    font-weight: 500;
-    border-radius: var(--rail-radius);
-    cursor: pointer;
-  }
-  .lens-ws-tab:hover,
   .lens-ws-follow[aria-pressed="true"] {
     background: color-mix(in srgb, var(--lens-text-primary) 9%, transparent);
     color: var(--lens-text-primary);
-  }
-  .lens-ws-tab span {
-    flex: 1;
-    overflow: hidden;
-    white-space: nowrap;
-    text-overflow: ellipsis;
-  }
-  .lens-ws-tab svg {
-    width: 1rem;
-    height: 1rem;
-    stroke-width: 1.65;
   }
 
   /* Laid over the page, the words arrive just after the edge has passed them. */
@@ -735,7 +703,6 @@
   @media (pointer: coarse) {
     .lens-ws-bar button,
     .lens-ws-entry,
-    .lens-ws-tab,
     .lens-ws-more {
       min-height: 2.75rem;
     }
@@ -746,8 +713,4 @@
       min-width: 2.5rem;
     }
   }
-}
-.lens-ws-tab small {
-  color: var(--lens-text-muted);
-  font-size: var(--lens-text-micro);
 }

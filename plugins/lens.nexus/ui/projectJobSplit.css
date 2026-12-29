@@ -115,6 +115,8 @@
       margin: calc(-1 * var(--job-inset)) calc(-1 * var(--job-inset)) var(--job-inset);
       background: var(--pc-form-cover, var(--lens-surface-raised));
       border-bottom: 1px solid var(--lens-border-default);
+      & > .nxl-network { display: none; }
+      [data-pc-design="starlight"] & > .nxl-network { position: static; display: block; width: 100%; height: 100%; transform: none; }
     }
     & h2 {
       font-size: clamp(1.5rem,2.2cqi,2.5rem);

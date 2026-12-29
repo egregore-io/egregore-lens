@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { ProjectWelcome } from "./ProjectWelcome";
 
 const test = vi.hoisted(() => {
@@ -24,7 +24,6 @@ vi.mock("@/ui/extensions/host", () => ({
 }));
 
 beforeEach(() => {
-  window.localStorage.clear();
   vi.resetAllMocks();
   test.runtime.info.kind = "electron-python";
   test.discover.mockResolvedValue({ folders: ["/work/North"], harnesses: ["codex"] });
@@ -36,18 +35,13 @@ function mount(existing = false) {
 }
 const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
 
-it("Hop on keeps the workspace usable, discovers once, and never links automatically", async () => {
-  const first = mount();
-  expect(test.discover).not.toHaveBeenCalled();
-  click("Hop on");
-  await waitFor(() => expect(test.discover).toHaveBeenCalledOnce());
-  expect(test.open).not.toHaveBeenCalled();
-  expect(screen.queryByText("Set it up")).toBeNull();
-  first.unmount();
+it("looks around once the guide is open, and never links automatically", async () => {
   mount();
-  expect(screen.queryByText("Hop on")).toBeNull();
-  click("Link your work");
+  expect(screen.getByRole("heading", { name: "Your first project" })).toBeTruthy();
+  expect(test.discover).not.toHaveBeenCalled();
+  click("What can Lens do?");
   await screen.findByRole("button", { name: "/work/North" });
+  expect(test.discover).toHaveBeenCalledOnce();
   expect(test.open).not.toHaveBeenCalled();
   click("/work/North");
   expect(test.open).toHaveBeenCalledWith({ kind: "create-project", suggestedFolder: "/work/North" });
@@ -55,7 +49,7 @@ it("Hop on keeps the workspace usable, discovers once, and never links automatic
 
 it("offers manual setup, launcher and installed plugin destinations with a clear exit", async () => {
   mount();
-  click("Set it up");
+  click("What can Lens do?");
   await screen.findByRole("button", { name: "codex" });
   click("codex");
   expect(test.to).toHaveBeenCalledWith(expect.objectContaining({ extensionId: "lens.nexus", extensionSurfaceId: "nexus", params: { view: "harness-status", harness: "codex" } }));
@@ -64,13 +58,12 @@ it("offers manual setup, launcher and installed plugin destinations with a clear
   click("Create project");
   expect(test.open).toHaveBeenCalledWith({ kind: "create-project" });
   click("Done");
-  expect(screen.queryByText("Set it up")).toBeNull();
+  expect(screen.getByRole("heading", { name: "Your first project" })).toBeTruthy();
 });
 
 it("keeps the guide and real project settings usable even when discovery fails", async () => {
   test.discover.mockRejectedValue(new Error("No desktop"));
   mount(true);
-  expect(screen.queryByText("Hop on")).toBeNull();
   click("What can Lens do?");
   await screen.findByText(/suggestions are unavailable/i);
   click("Open North");
@@ -82,18 +75,14 @@ it("keeps the guide and real project settings usable even when discovery fails",
 it("never asks the desktop to discover folders from a phone", () => {
   test.runtime.info.kind = "remote";
   mount();
-  click("Set it up");
+  click("What can Lens do?");
   expect(test.discover).not.toHaveBeenCalled();
   click("Done");
-  expect(screen.queryByText("What can Lens do?")).toBeNull();
-  expect(screen.getByRole("button", { name: "Link your work" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "New project" })).toBeTruthy();
 });
 
-it("keeps the first project action available after Hop on without fabricating projects", () => {
+it("makes the first project with one button", () => {
   mount();
-  expect(screen.getByRole("heading", { name: "Create your first project" })).toBeTruthy();
-  click("Hop on");
-  expect(screen.getByRole("heading", { name: "Set up your library" })).toBeTruthy();
   click("New project");
   expect(test.open).toHaveBeenCalledWith({ kind: "create-project" });
 });

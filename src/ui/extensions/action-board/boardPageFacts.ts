@@ -11,7 +11,7 @@ export const boardPageFacts: RailPageSource = {
     const items = readActionBoardItems();
     if (items === of) return facts;
     of = items;
-    const count = items.length ? countActionBoardItems(items, true).inbox : null;
+    const count = items.length ? countActionBoardItems(items).inbox : null;
     if (count !== facts.count) facts = { count, waiting: false };
     return facts;
   },

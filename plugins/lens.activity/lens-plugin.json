@@ -347,7 +347,22 @@
             "verdict": { "type": "string", "enum": ["pass", "stop", "withdraw"] },
             "reason": { "type": "string", "maxLength": 1000 },
             "commentId": { "type": "string", "maxLength": 128 },
-            "expectedHeadOid": { "type": "string", "minLength": 7, "maxLength": 64 }
+            "expectedHeadOid": { "type": "string", "minLength": 7, "maxLength": 64 },
+            "expectedPlanRevision": { "type": "integer", "minimum": 0 },
+            "checklist": {
+              "type": "array",
+              "maxItems": 20,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["id", "answer"],
+                "properties": {
+                  "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+                  "answer": { "type": "string", "enum": ["yes", "no", "not_checked"] },
+                  "detail": { "type": "string", "maxLength": 600 }
+                }
+              }
+            }
           }
         },
         "outputSchema": {
@@ -355,6 +370,33 @@
           "additionalProperties": false,
           "required": ["verdict"],
           "properties": { "verdict": { "type": "object", "additionalProperties": true } }
+        }
+      },
+      {
+        "id": "change_architecture_approval",
+        "title": "Approve or reject an architecture-changing plan",
+        "description": "PM or operator tool: approve, reject (with a reason), or clear approval on a change plan marked as changing the architecture.",
+        "command": "activity.change_architecture_approval",
+        "effect": "write",
+        "resourceScope": "mcp:activity/write",
+        "timeoutMs": 15000,
+        "inputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["projectId", "changeKey", "decision"],
+          "properties": {
+            "projectId": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "changeKey": { "type": "string", "minLength": 1, "maxLength": 300 },
+            "decision": { "type": "string", "enum": ["approved", "rejected", "clear"] },
+            "note": { "type": "string", "maxLength": 600 },
+            "expectedPlanRevision": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "outputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["note"],
+          "properties": { "note": { "type": "object", "additionalProperties": true } }
         }
       },
       {

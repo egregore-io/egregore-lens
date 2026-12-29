@@ -79,7 +79,10 @@ BUILTIN_ROLE_METADATA: dict[str, tuple[str, str]] = {
     "designer": ("Designer", "Draws first, builds after a yes."),
     "builder-backend": ("Builder backend", "Builds backend changes on a branch of their own."),
     "builder-ui": ("Builder UI", "Builds interface changes on a branch of their own."),
-    "reviewer": ("Reviewer", "Reads a change, explains it and passes or stops it."),
+    "reviewer": (
+        "Reviewer",
+        "Checks the code and the builder's change document, edits where needed, and passes or stops it.",
+    ),
     "evaluator": ("Evaluator", "Tests behaviour and checks quality before release."),
     "integrator": ("Integrator", "Brings passed changes into main and nothing else."),
     "researcher": ("Researcher", "Finds out, with sources, and says what is not known."),
@@ -1362,11 +1365,14 @@ def compile_standing_instructions(
         role_label, role_summary = _resolve_role_metadata_from_disk(
             data_home, project_id=clean_project, role_id=clean_role
         )
-        default_role_body = (
-            f"**Role:** {role_label}\n\n{role_summary}"
-            if role_summary
-            else f"**Role:** {role_label}"
-        )
+        default_role_parts = [f"**Role:** {role_label}"]
+        if role_summary:
+            default_role_parts.append(role_summary)
+        if clean_role == "reviewer":
+            from lens.domains.projects.review_checklist import default_reviewer_role_guide
+
+            default_role_parts.append(default_reviewer_role_guide())
+        default_role_body = "\n\n".join(default_role_parts)
         sections.append(f"## Role Instructions ({clean_role})\n\n{default_role_body}")
         sources.append(
             {

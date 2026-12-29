@@ -3404,3 +3404,288 @@ it("sends expectedHeadOid on verdict withdraw and resolution clear from the deta
     expectedHeadOid: headOid,
   });
 });
+
+it("renders builder plan details, PM architecture approval gate, and shared reviewer checklist", async () => {
+  const headOid = "d".repeat(40);
+  const verdictCalls: Array<Record<string, unknown>> = [];
+  const archCalls: Array<Record<string, unknown>> = [];
+  let archApproved = false;
+
+  const invoke = vi.fn(async (verb: string, payload?: Record<string, unknown>) => {
+    if (verb === "change_detail") {
+      return makeDetail(headOid, {
+        kind: "branch",
+        branch: "feat/bridge-route",
+        changeKey: "repo-1:branch:feat/bridge-route",
+        merged: false,
+        filesLoaded: true,
+        diagram: "flowchart LR\n  UI --> Bridge",
+        existingUsed: ["sharedThemeTokens"],
+        rulesChecked: [
+          {
+            rule: "UI design tokens",
+            link: "src/ui/design/tokens",
+            status: "followed",
+          },
+        ],
+        changesArchitecture: true,
+        architectureNote: "Introduces a new bridge boundary.",
+        planRevision: 1,
+        architectureApproval: archApproved
+          ? { decision: "approved", by: "operator", byName: "You", at: NOW - 1000, planRevision: 1 }
+          : null,
+        initialPlan: {
+          title: "Initial bridge plan",
+          summary: "Original plan before coding.",
+          diagram: "flowchart LR\n  A --> B",
+          changesArchitecture: true,
+          architectureNote: "Introduces a new bridge boundary.",
+          writtenByName: "Maker",
+          role: "builder",
+          writtenAt: NOW - 120_000,
+        },
+        revisions: [
+          {
+            byName: "Maker",
+            role: "builder",
+            fields: ["title", "diagram"],
+            at: NOW - 120_000,
+          },
+        ],
+        reviewChecklist: [
+          { id: "right_way", number: 1, title: "Right way?", prompt: "Is it needed?" },
+          { id: "as_planned", number: 2, title: "As planned?", prompt: "Matches plan?" },
+          { id: "does_it_hold", number: 3, title: "Does it hold?", prompt: "Edge cases?" },
+          { id: "proof", number: 4, title: "Proof?", prompt: "Verified?" },
+          { id: "side_effects", number: 5, title: "Side effects?", prompt: "Other callers?" },
+          {
+            id: "architecture_claim",
+            number: 6,
+            title: "Architecture change true?",
+            prompt: "Does the answer match the code?",
+          },
+        ],
+        verdicts: [],
+      });
+    }
+    if (verb === "change_architecture_approval") {
+      archCalls.push(payload ?? {});
+      archApproved = payload?.decision === "approved";
+      return { ok: true };
+    }
+    if (verb === "change_verdict") {
+      verdictCalls.push(payload ?? {});
+      return { ok: true };
+    }
+    return { ok: true };
+  });
+
+  const store = createChangesStore({
+    backend: { invoke },
+    lanes: { subscribe: async () => ({ close() {} }) },
+  } as never);
+
+  render(
+    <ChangeDetailView
+      store={store}
+      projectId="proj-1"
+      repoId="repo-1"
+      branch="feat/bridge-route"
+      onOpenDiff={vi.fn()}
+      commentsPort={null}
+      commentDelivery={null}
+    />,
+  );
+
+  expect(await screen.findByText(/UI --> Bridge/)).toBeTruthy();
+  expect(screen.getByText("sharedThemeTokens")).toBeTruthy();
+  expect(screen.getByText("UI design tokens")).toBeTruthy();
+  const archSection = screen.getByLabelText("Architecture impact");
+  expect(within(archSection).getByText(/Introduces a new bridge boundary/)).toBeTruthy();
+  expect(screen.getByText(/First plan \(before building\)/)).toBeTruthy();
+  expect(screen.getByText("1 document edit")).toBeTruthy();
+
+  // Open self-review form: Pass it is disabled until architecture plan is approved.
+  fireEvent.click(screen.getByRole("button", { name: "Review it myself" }));
+  const passBtnBefore = screen.getByRole("button", { name: "Pass it" });
+  expect((passBtnBefore as HTMLButtonElement).disabled).toBe(true);
+
+  // Approve the architecture plan (bound to planRevision=1).
+  fireEvent.click(screen.getByRole("button", { name: "Approve plan" }));
+  await waitFor(() => expect(archCalls).toHaveLength(1));
+  expect(archCalls[0]).toMatchObject({
+    projectId: "proj-1",
+    changeKey: "repo-1:branch:feat/bridge-route",
+    decision: "approved",
+    expectedPlanRevision: 1,
+  });
+  await waitFor(() =>
+    expect((screen.getByRole("button", { name: "Pass it" }) as HTMLButtonElement).disabled).toBe(false),
+  );
+
+  // Incomplete checklist blocks Pass it with an alert.
+  fireEvent.click(screen.getByRole("button", { name: "Pass it" }));
+  expect((await screen.findByRole("alert")).textContent).toMatch(/Answer all review checklist points/);
+  expect(verdictCalls).toHaveLength(0);
+
+  // Selecting "No" on any item disables Pass it even when a reason is provided.
+  const rightWayGroup = screen.getByRole("group", { name: "Right way?" });
+  fireEvent.click(within(rightWayGroup).getByRole("button", { name: "No" }));
+  fireEvent.change(screen.getByLabelText("Right way? detail"), {
+    target: { value: "Uses direct call instead of adapter" },
+  });
+  expect((screen.getByRole("button", { name: "Pass it" }) as HTMLButtonElement).disabled).toBe(true);
+
+  // Switch Right way? to Yes, fill remaining 4 with Yes, leave Architecture change true? Not checked without reason.
+  fireEvent.click(within(rightWayGroup).getByRole("button", { name: "Yes" }));
+  for (const label of ["As planned?", "Does it hold?", "Proof?", "Side effects?"]) {
+    fireEvent.click(within(screen.getByRole("group", { name: label })).getByRole("button", { name: "Yes" }));
+  }
+  const archGroup = screen.getByRole("group", { name: "Architecture change true?" });
+  fireEvent.click(within(archGroup).getByRole("button", { name: "Not checked" }));
+  fireEvent.click(screen.getByRole("button", { name: "Pass it" }));
+  expect((await screen.findByRole("alert")).textContent).toMatch(/Architecture change true/);
+  expect(verdictCalls).toHaveLength(0);
+
+  // Adding a reason for Not checked allows Pass it with all six checklist answers and expectedPlanRevision.
+  fireEvent.change(screen.getByLabelText("Architecture change true? detail"), {
+    target: { value: "Checked boundary doc only" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Pass it" }));
+  await waitFor(() => expect(verdictCalls).toHaveLength(1));
+  expect(verdictCalls[0]).toMatchObject({
+    verdict: "pass",
+    expectedPlanRevision: 1,
+    checklist: [
+      { id: "right_way", title: "Right way?", answer: "yes" },
+      { id: "as_planned", title: "As planned?", answer: "yes" },
+      { id: "does_it_hold", title: "Does it hold?", answer: "yes" },
+      { id: "proof", title: "Proof?", answer: "yes" },
+      { id: "side_effects", title: "Side effects?", answer: "yes" },
+      {
+        id: "architecture_claim",
+        title: "Architecture change true?",
+        answer: "not_checked",
+        detail: "Checked boundary doc only",
+      },
+    ],
+  });
+});
+
+it("resets checklist draft when planRevision or headOid refreshes on the same change", async () => {
+  let headOid = "e".repeat(40);
+  let planRevision = 1;
+  const verdictCalls: Array<Record<string, unknown>> = [];
+  let onLaneEvent: ((event: { type: string; data?: Record<string, unknown> }) => void) | null = null;
+
+  const invoke = vi.fn(async (verb: string, payload?: Record<string, unknown>) => {
+    if (verb === "change_detail") {
+      return makeDetail(headOid, {
+        kind: "branch",
+        branch: "feat/rev-reset",
+        changeKey: "repo-1:branch:feat/rev-reset",
+        headOid,
+        branchTipOid: headOid,
+        merged: false,
+        filesLoaded: true,
+        changesArchitecture: true,
+        architectureNote: `Plan revision ${planRevision}`,
+        planRevision,
+        architectureApproval: {
+          decision: "approved",
+          by: "operator",
+          byName: "You",
+          at: NOW - 1000,
+          planRevision,
+        },
+        reviewChecklist: [
+          { id: "right_way", number: 1, title: "Right way?", prompt: "Is it needed?" },
+          { id: "as_planned", number: 2, title: "As planned?", prompt: "Matches plan?" },
+          { id: "does_it_hold", number: 3, title: "Does it hold?", prompt: "Edge cases?" },
+          { id: "proof", number: 4, title: "Proof?", prompt: "Verified?" },
+          { id: "side_effects", number: 5, title: "Side effects?", prompt: "Other callers?" },
+          {
+            id: "architecture_claim",
+            number: 6,
+            title: "Architecture change true?",
+            prompt: "Matches code?",
+          },
+        ],
+        verdicts: [],
+      });
+    }
+    if (verb === "change_verdict") {
+      verdictCalls.push(payload ?? {});
+      return { ok: true };
+    }
+    return { ok: true };
+  });
+
+  const store = createChangesStore({
+    backend: { invoke },
+    lanes: {
+      subscribe: async (_lane: string, cb: (event: { type: string; data?: Record<string, unknown> }) => void) => {
+        onLaneEvent = cb;
+        return { close() {} };
+      },
+    },
+  } as never);
+
+  render(
+    <ChangeDetailView
+      store={store}
+      projectId="proj-1"
+      repoId="repo-1"
+      branch="feat/rev-reset"
+      onOpenDiff={vi.fn()}
+      commentsPort={null}
+      commentDelivery={null}
+    />,
+  );
+
+  expect(await screen.findByText(/Plan revision 1/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Review it myself" }));
+  const labels = [
+    "Right way?",
+    "As planned?",
+    "Does it hold?",
+    "Proof?",
+    "Side effects?",
+    "Architecture change true?",
+  ];
+  for (const label of labels) {
+    fireEvent.click(within(screen.getByRole("group", { name: label })).getByRole("button", { name: "Yes" }));
+  }
+
+  // Same change refreshes to approved planRevision 2: old rev-1 answers must be cleared.
+  planRevision = 2;
+  await act(async () => {
+    onLaneEvent?.({
+      type: "change.updated",
+      data: { projectId: "proj-1", changeKey: "repo-1:branch:feat/rev-reset" },
+    });
+  });
+  expect(await screen.findByText(/Plan revision 2/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Pass it" }));
+  expect((await screen.findByRole("alert")).textContent).toMatch(/Answer all review checklist points/);
+  expect(verdictCalls).toHaveLength(0);
+
+  // Refill answers at rev 2, then a new commit arrives (headOid advances): answers must clear again.
+  for (const label of labels) {
+    fireEvent.click(within(screen.getByRole("group", { name: label })).getByRole("button", { name: "Yes" }));
+  }
+  headOid = "f".repeat(40);
+  await act(async () => {
+    onLaneEvent?.({
+      type: "change.updated",
+      data: { projectId: "proj-1", changeKey: "repo-1:branch:feat/rev-reset" },
+    });
+  });
+  await waitFor(() => {
+    const rightWayYes = within(screen.getByRole("group", { name: "Right way?" })).getByRole("button", { name: "Yes" });
+    expect(rightWayYes.getAttribute("aria-pressed")).toBe("false");
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Pass it" }));
+  expect((await screen.findByRole("alert")).textContent).toMatch(/Answer all review checklist points/);
+  expect(verdictCalls).toHaveLength(0);
+});

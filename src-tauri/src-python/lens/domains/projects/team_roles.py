@@ -71,7 +71,7 @@ _BUILTIN_SUMMARIES: dict[str, str] = {
     "designer": "Draws first, builds after a yes.",
     "builder-backend": "Builds backend changes on a branch of their own.",
     "builder-ui": "Builds interface changes on a branch of their own.",
-    "reviewer": "Reads a change, explains it and passes or stops it.",
+    "reviewer": "Checks the code and the builder's change document, edits where needed, and passes or stops it.",
     "evaluator": "Tests behaviour and checks quality before release.",
     "integrator": "Brings passed changes into main and nothing else.",
     "researcher": "Finds out, with sources, and says what is not known.",

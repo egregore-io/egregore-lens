@@ -913,15 +913,37 @@ def _register_activity(registry: CommandRegistry) -> None:
         ParamSpec("--older-branches-cursor", "string", "Continue listing older branches."))
     add("note", "Leave a builder handover note.", (BUILDER, PM, OP), '--note "Build checked"',
         ParamSpec("--note", "string", "Handover note.", required=True))
-    add("explain", "Describe a change for review.", (REVIEWER, PM, OP), '--summary "Retry on timeout"',
+    registry.register(CommandSpec(
+        name="activity change template", plugin="activity", thing="change", verb="template",
+        summary="Build a starter change plan template for a ticket or change.",
+        roles=(BUILDER, REVIEWER, PM, OP),
+        example="lens-cmd activity change template --project desk --ticket T-1",
+        params=(project, ParamSpec("--ticket", "string", "Ticket reference."),
+                ParamSpec("--change", "string", "Change key from activity change list.")),
+    ))
+    add("explain", "Write or update the change document (plan, diagram, summary, before/now, rules).",
+        (BUILDER, REVIEWER, PM, OP), '--summary "Retry on timeout"',
         ParamSpec("--title", "string", "Title."), ParamSpec("--summary", "string", "Summary."),
         ParamSpec("--before", "string", "Previous behavior."), ParamSpec("--now", "string", "Current behavior."),
+        ParamSpec("--diagram", "string", "Mermaid or plain-text diagram."),
+        ParamSpec("--existing-used", "array", "Existing utility or pattern reused, repeatable."),
+        ParamSpec("--rule-checked", "array", "Applicable rule checked, repeatable."),
+        ParamSpec("--changes-architecture", "string", "Whether the change alters the architecture.",
+                  choices=("yes", "no")),
+        ParamSpec("--architecture-note", "string", "What architectural part, boundary, or rule changes."),
         ParamSpec("--importance", "string", "Impact.", choices=IMPORTANCE),
         ParamSpec("--tag", "array", "Tag, repeatable."), ParamSpec("--tag-reason", "string", "Reason for tags."))
     add("verdict", "Record or withdraw a review verdict.", (REVIEWER, OP), 'stop --reason "Retry still fails"',
         ParamSpec("verdict", "string", "Verdict.", required=True, choices=VERDICTS),
         ParamSpec("--reason", "string", "Reason for the verdict."),
-        ParamSpec("--comment", "string", "Related comment ID."), head)
+        ParamSpec("--comment", "string", "Related comment ID."), head,
+        ParamSpec("--plan-revision", "integer", "Reject if the plan revision changed."),
+        ParamSpec("--checklist", "array", "Reviewer checklist item answer, repeatable."))
+    add("approve-architecture", "Approve, reject, or clear PM approval for an architecture-changing plan.",
+        (PM, OP), 'approved --plan-revision 1 --note "Fits the bridge boundary"',
+        ParamSpec("decision", "string", "Decision.", required=True, choices=("approved", "rejected", "clear")),
+        ParamSpec("--plan-revision", "integer", "Reviewed plan revision (required for approved/rejected)."),
+        ParamSpec("--note", "string", "Reason (required when rejecting)."))
     add("assign", "Assign a builder or reviewer to a change.", (PM, OP), "--builder builder",
         ParamSpec("--builder", "string", "Builder ID or name, or none to clear."),
         ParamSpec("--reviewer", "string", "Reviewer ID or name, or none to clear."))

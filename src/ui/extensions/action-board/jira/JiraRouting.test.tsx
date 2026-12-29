@@ -218,3 +218,36 @@ it("shows a plain error with Try again when Jira user search fails", async () =>
   fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
   expect(await screen.findByRole("option", { name: /Samira Patel/ })).toBeTruthy();
 });
+
+it("clears project A people immediately when switching to project B while B is delayed or fails", async () => {
+  const { door, state } = fakeJiraDoor();
+  state.peopleByProject.set("a", {
+    you: { personId: "you", name: "You", kind: "member", jiraLinked: true, jiraAccountId: "acc-op", jiraDisplayName: "Samira Patel", jiraAvatarUrl: "" },
+    people: [
+      { personId: "p_a1", name: "Jordan Lee", kind: "contact", jiraLinked: true, jiraAccountId: "acc-1", jiraDisplayName: "Jordan Lee", jiraAvatarUrl: "" },
+    ],
+  });
+  let rejectProjectB: ((err: Error) => void) | null = null;
+  const origListPeople = door.jiraListPeople.getMockImplementation()!;
+  door.jiraListPeople.mockImplementation(async (args: { projectId: string }) => {
+    if (args.projectId === "b") {
+      return await new Promise((_, reject) => {
+        rejectProjectB = reject;
+      });
+    }
+    return origListPeople(args);
+  });
+
+  const { rerender } = render(<JiraRouting projectId="a" door={door} />);
+  await screen.findByText("Jordan Lee");
+
+  // Switch to project B while B's people request is still pending: A's people must vanish immediately.
+  rerender(<JiraRouting projectId="b" door={door} />);
+  await waitFor(() => expect(screen.queryByText("Jordan Lee")).toBeNull());
+  expect(screen.queryByRole("button", { name: /Change Jira user for Samira Patel/ })).toBeNull();
+
+  // Fail project B's request: A's people must stay absent and B shows a plain error.
+  rejectProjectB!(new Error("backend unavailable"));
+  await screen.findByText("Jira can't be reached right now.");
+  expect(screen.queryByText("Jordan Lee")).toBeNull();
+});

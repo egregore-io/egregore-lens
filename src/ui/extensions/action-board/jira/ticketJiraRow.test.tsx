@@ -4,14 +4,19 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, within } from "@testing-library/react";
 import type { LensRuntimeContract } from "@/runtime";
 import { LensRuntimeProvider } from "@/runtime/LensRuntimeProvider";
+import * as host from "@/ui/extensions/host";
 import { EMPTY_DRAFT, normalizeActionItem, type ActionItem } from "../actionBoardModel";
 import type { ListSignals } from "../actionBoardListModel";
+import { ActionDetail } from "../ActionBoardDetail";
 import { TicketPage } from "../TicketPage";
 import { BoardTicketCard } from "../ActionBoardTicketCard";
 import { TicketOwnerMenu } from "../TicketStanding";
 import { fakeJiraDoor } from "./jiraFakeDoor.testkit";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
 
 const URL_45 = "https://fake-demo.example.invalid/browse/DEMO-45";
 const base: ActionItem = {
@@ -226,6 +231,87 @@ describe("Ticket details: Jira row", () => {
     expect(currentItem.getAttribute("data-selected")).toBe("");
     expect(currentItem.querySelector(".lens-owner-menu-check")).toBeTruthy();
     expect(currentItem.querySelector(".lens-task-owner-mark")?.innerHTML).toBe(triggerFaceHtml);
+  });
+
+  it("shows async Link failure outside the closed dropdown and ticks the current agent in ActionDetail", async () => {
+    const { door } = fakeJiraDoor();
+    door.jiraLinkPerson.mockRejectedValueOnce(new Error("HTTP 503 upstream timeout"));
+    const extItem = normalizeActionItem({
+      ...base,
+      egregoreProjectId: "a",
+      assignee: { type: "user", id: "" },
+      metadata: {
+        jira: {
+          issueKey: "DEMO-45",
+          url: URL_45,
+          syncState: "synced",
+          externalAssignee: { source: "jira", accountId: "acc-9", displayName: "Riley Chen" },
+        },
+      },
+    })!;
+    const { container } = render(
+      <LensRuntimeProvider runtime={runtime}>
+        <TicketOwnerMenu item={extItem} name="" owner={null} jiraDoor={door} />
+      </LensRuntimeProvider>,
+    );
+    const linkBtn = within(container).getByRole("button", { name: "Link Riley Chen from Jira" });
+    fireEvent.keyDown(linkBtn, { key: "Enter" });
+    fireEvent.click(await within(document.body).findByRole("menuitem", { name: /Add Riley Chen to project/ }));
+    const alert = await within(container).findByRole("alert");
+    expect(alert.textContent).toContain("Jira can't be reached right now.");
+    expect(alert.textContent).not.toContain("503");
+
+    // Real ActionDetail path must retain the currently assigned agent in ownerControl.candidates so the menu ticks it.
+    cleanup();
+    vi.spyOn(host, "useProjectCommentDelivery").mockReturnValue({
+      targets: [
+        { label: "Builder", recipient: { targetId: "a_s_builder" } },
+        { label: "Reviewer", recipient: { targetId: "a_s_reviewer" } },
+      ],
+    } as ReturnType<typeof host.useProjectCommentDelivery>);
+    const agentItem = normalizeActionItem({
+      ...base,
+      egregoreProjectId: "a",
+      project: "Atlas",
+      assignee: { type: "profile", id: "a_s_builder" },
+    })!;
+    const detailRuntime = {
+      ...runtime,
+      actionItems: {
+        ...runtime.actionItems,
+        listBoardLinks: async () => ({ links: [] }),
+        jiraListPeople: door.jiraListPeople,
+      },
+    } as unknown as LensRuntimeContract;
+    const { container: detailEl } = render(
+      <LensRuntimeProvider runtime={detailRuntime}>
+        <ActionDetail
+          selected={agentItem}
+          stored={agentItem}
+          draft={agentItem}
+          editing={false}
+          pendingSave={false}
+          changingStatus={false}
+          dirty={false}
+          projectNameById={new Map([["a", "Atlas"]])}
+          projects={[]}
+          onAssign={vi.fn()}
+          onChange={vi.fn()}
+          onSave={vi.fn()}
+          onCancel={vi.fn()}
+          onClose={vi.fn()}
+          onStatusChange={vi.fn()}
+          onEdit={vi.fn()}
+          onDelete={vi.fn()}
+          deleteState={{ phase: "idle", error: null }}
+        />
+      </LensRuntimeProvider>,
+    );
+    const ownerTrigger = within(detailEl).getByRole("button", { name: "Change owner: Builder" });
+    fireEvent.keyDown(ownerTrigger, { key: "Enter" });
+    const builderMenuItem = await within(document.body).findByRole("menuitem", { name: /Builder/ });
+    expect(builderMenuItem.getAttribute("data-selected")).toBe("");
+    expect(builderMenuItem.querySelector(".lens-owner-menu-check")).toBeTruthy();
   });
 });
 

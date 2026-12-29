@@ -201,7 +201,7 @@ export function TicketOwnerMenu({ item, name, owner, onOther, jiraDoor }: {
   );
 
   const externalLinkControl = externalAssignee && projectId && resolvedDoor?.jiraLinkPerson ? (
-    <DropdownMenu>
+    <DropdownMenu onOpenChange={(open) => { if (open) setLinkError(null); }}>
       <DropdownMenuTrigger asChild>
         <button
           type="button"
@@ -244,11 +244,12 @@ export function TicketOwnerMenu({ item, name, owner, onOther, jiraDoor }: {
             Link to {person.label}
           </DropdownMenuItem>
         ))}
-        {linkError && (
-          <div className="lens-owner-menu-error" role="alert">{linkError}</div>
-        )}
       </DropdownMenuContent>
     </DropdownMenu>
+  ) : null;
+
+  const externalLinkError = linkError ? (
+    <span className="lens-owner-link-error" role="alert">{linkError}</span>
   ) : null;
 
   if (!owner && !onOther) {
@@ -256,6 +257,7 @@ export function TicketOwnerMenu({ item, name, owner, onOther, jiraDoor }: {
       <span className="lens-owner-word-wrap">
         <span className="ticket-standing-word" data-none={shownName || externalAssignee ? undefined : ""}>{face}</span>
         {externalLinkControl}
+        {externalLinkError}
       </span>
     );
   }
@@ -376,6 +378,7 @@ export function TicketOwnerMenu({ item, name, owner, onOther, jiraDoor }: {
         </DropdownMenuContent>
       </DropdownMenu>
       {externalLinkControl}
+      {externalLinkError}
     </span>
   );
 }

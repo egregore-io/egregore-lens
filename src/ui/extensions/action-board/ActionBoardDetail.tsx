@@ -433,7 +433,7 @@ export function ActionDetail({
   // An owned task can always be given to nobody, and You / project people / agents are offered when editable.
   const ownerControl: TaskOwnerControl | null = onAssign
     ? {
-        candidates: owners.filter((owner) => owner.id !== stored.assignee.id),
+        candidates: owners,
         you: { id: "you", label: "You", jiraLinked: projectPeople.you.jiraLinked },
         people: peopleChoices,
         jiraConnected: projectPeople.jiraConnected,

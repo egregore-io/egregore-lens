@@ -143,7 +143,20 @@ def _resolve_assignee_in_tx(
     if not clean:
         return "", None
     if _is_person_assignee_id(clean):
-        return clean, "user"
+        if clean.lower() in ("you", "me", "operator"):
+            return clean, "user"
+        if not project_id:
+            raise ValueError(f"Unknown project person: {clean}")
+        try:
+            row = conn.execute(
+                "SELECT person_id FROM project_people WHERE project_id = ? AND person_id = ? LIMIT 1",
+                (project_id, clean),
+            ).fetchone()
+        except sqlite3.OperationalError:
+            row = None
+        if row is None or not row[0]:
+            raise ValueError(f"Person {clean} does not belong to project {project_id}")
+        return str(row[0]), "user"
     resolved_id = resolve_stored_agent_id(
         conn,
         clean,

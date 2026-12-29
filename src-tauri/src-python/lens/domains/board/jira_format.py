@@ -157,26 +157,45 @@ def _extract_safe_jira_avatar(raw_user: dict[str, Any]) -> str:
     return direct or ""
 
 
-def extract_jira_assignee(fields: dict[str, Any], site_url: str = "") -> dict[str, str] | None:
-    """Extract a minimal Jira assignee record from ``fields['assignee']``.
+def parse_jira_assignee_field(
+    fields: dict[str, Any], site_url: str = ""
+) -> tuple[str, dict[str, str] | None]:
+    """Classify Jira ``fields['assignee']`` without collapsing absent or malformed payloads to null.
 
-    Stores ONLY ``source``, ``site``, ``accountId``, ``displayName``, and safe ``avatarUrl``.
-    NEVER reads or stores email addresses and NEVER auto-matches Lens users by name or email.
+    Returns ``(state, record)`` where ``state`` is one of:
+    - ``"absent"``: ``'assignee'`` key was omitted from ``fields`` (partial payload; preserve state)
+    - ``"cleared"``: ``fields['assignee'] is None`` (explicit JSON ``null``; unassigned in Jira)
+    - ``"valid"``: dict with a non-empty ``accountId`` (``record`` holds minimal safe metadata)
+    - ``"malformed"``: non-null non-dict or dict missing ``accountId`` (preserve state)
     """
+    if not isinstance(fields, dict) or "assignee" not in fields:
+        return "absent", None
     raw = fields.get("assignee")
+    if raw is None:
+        return "cleared", None
     if not isinstance(raw, dict):
-        return None
+        return "malformed", None
     account_id = str(raw.get("accountId") or "").strip()[:128]
     if not account_id:
-        return None
+        return "malformed", None
     display_name = str(raw.get("displayName") or "").strip()[:200]
-    return {
+    return "valid", {
         "source": "jira",
         "site": str(site_url or "").strip().rstrip("/"),
         "accountId": account_id,
         "displayName": display_name,
         "avatarUrl": _extract_safe_jira_avatar(raw),
     }
+
+
+def extract_jira_assignee(fields: dict[str, Any], site_url: str = "") -> dict[str, str] | None:
+    """Extract a minimal Jira assignee record from ``fields['assignee']``.
+
+    Stores ONLY ``source``, ``site``, ``accountId``, ``displayName``, and safe ``avatarUrl``.
+    NEVER reads or stores email addresses and NEVER auto-matches Lens users by name or email.
+    """
+    _state, record = parse_jira_assignee_field(fields, site_url)
+    return record
 
 
 def normalize_jira_assignable_user(raw: Any) -> dict[str, str] | None:

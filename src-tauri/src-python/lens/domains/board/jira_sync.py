@@ -48,6 +48,7 @@ from lens.domains.board.jira_format import (
     format_external_reporter_label,
     jira_priority_to_board,
     normalize_jira_assignable_user,
+    parse_jira_assignee_field,
     parse_jira_timestamp_ms,
     text_to_adf,
 )
@@ -4536,6 +4537,7 @@ def _detect_field_conflicts(
                         "local": local_owner_label or "Nobody",
                         "remote": f"{remote_assignee_name} (from Jira)" if remote_assignee_name else "Jira user",
                         "localOwnerId": lo,
+                        "localAccountId": la,
                         "remoteOwnerId": "",
                         "remoteAccountId": ra,
                     }
@@ -4548,6 +4550,7 @@ def _detect_field_conflicts(
                         "local": local_owner_label or "Nobody",
                         "remote": remote_mapped_person_name or remote_assignee_name or "Person",
                         "localOwnerId": lo,
+                        "localAccountId": la,
                         "remoteOwnerId": rm_pid,
                         "remoteAccountId": ra,
                     }
@@ -4561,6 +4564,7 @@ def _detect_field_conflicts(
                         "local": local_owner_label or "Nobody",
                         "remote": "Nobody",
                         "localOwnerId": lo,
+                        "localAccountId": la,
                         "remoteOwnerId": "",
                         "remoteAccountId": "",
                     }
@@ -4789,7 +4793,8 @@ def _push_item_locked(
                     r_desc_md, r_desc_lossy = adf_to_markdown(live_fields.get("description"))
                     r_adf_hash = adf_digest(live_fields.get("description"))
                     r_priority = jira_priority_to_board(live_fields.get("priority"))
-                    r_assignee = extract_jira_assignee(live_fields, conn_row["siteUrl"])
+                    r_assignee_state, r_assignee = parse_jira_assignee_field(live_fields, conn_row["siteUrl"])
+                    r_assignee_known = r_assignee_state in ("valid", "cleared")
                     r_acc_id = r_assignee["accountId"] if r_assignee else ""
                     r_acc_name = r_assignee["displayName"] if r_assignee else ""
                     r_acc_avatar = r_assignee["avatarUrl"] if r_assignee else ""
@@ -4808,14 +4813,12 @@ def _push_item_locked(
                             return {"ok": False, "skipped": True, "error": f"Unknown or archived item: {item_id}"}
                         live_owner_info = _resolve_owner_for_jira_conn(conn_m, pid, cid, live_item.get("owner"))
                         live_owner_label = _owner_display_label_conn(conn_m, pid, live_item.get("owner"))
-                        r_mapped = _find_person_for_jira_account_conn(conn_m, pid, cid, r_acc_id)
-                        r_mapped_pid = r_mapped["personId"] if r_mapped else ""
-                        r_mapped_name = r_mapped["name"] if r_mapped else ""
                         live_lrow = conn_m.execute(
                             """
                             SELECT remote_description_adf_hash, remote_description_lossy,
                                    base_title, base_description, base_priority, conflict_json,
-                                   base_assignee_account_id, base_owner
+                                   base_assignee_account_id, base_owner,
+                                   remote_assignee_account_id, remote_assignee_name, remote_assignee_avatar_url
                             FROM jira_issue_links
                             WHERE item_id = ?
                             """,
@@ -4830,6 +4833,10 @@ def _push_item_locked(
                             live_conflict_json = str(live_lrow[5] or "").strip()
                             existing_base_acc_id = str(live_lrow[6] or "").strip()
                             existing_base_owner = str(live_lrow[7] or "").strip()
+                            if not r_assignee_known:
+                                r_acc_id = str(live_lrow[8] or "").strip()
+                                r_acc_name = str(live_lrow[9] or "").strip()
+                                r_acc_avatar = str(live_lrow[10] or "").strip()
                             has_base = bool(
                                 existing_base_title
                                 or existing_base_desc
@@ -4846,6 +4853,13 @@ def _push_item_locked(
                                     "issueKey": issue_key,
                                     "url": existing_url,
                                 }
+                        r_mapped = (
+                            _find_person_for_jira_account_conn(conn_m, pid, cid, r_acc_id)
+                            if r_assignee_known
+                            else None
+                        )
+                        r_mapped_pid = r_mapped["personId"] if r_mapped else ""
+                        r_mapped_name = r_mapped["name"] if r_mapped else ""
 
                         apply_remote, conflicts = _detect_field_conflicts(
                             local_title=live_item["title"],
@@ -4860,7 +4874,7 @@ def _push_item_locked(
                             base_desc_adf_hash=existing_adf_hash,
                             base_priority=existing_base_priority,
                             has_base=has_base,
-                            check_assignee=True,
+                            check_assignee=r_assignee_known,
                             local_owner=live_owner_info["canonicalOwner"],
                             local_owner_label=live_owner_label,
                             local_assignee_account_id=live_owner_info["jiraAccountId"],
@@ -4985,12 +4999,13 @@ def _push_item_locked(
 
                     owner_is_person = bool(owner_info["isPerson"])
                     local_acc_id = str(owner_info["jiraAccountId"] or "").strip()
-                    pushed_remote_acc_id = r_acc_id
-                    pushed_remote_acc_name = r_acc_name
-                    pushed_remote_acc_avatar = r_acc_avatar
-                    if "assignee" in apply_remote:
-                        existing_base_acc_id = r_acc_id
-                        existing_base_owner = owner_info["canonicalOwner"]
+                    if r_assignee_known:
+                        pushed_remote_acc_id = r_acc_id
+                        pushed_remote_acc_name = r_acc_name
+                        pushed_remote_acc_avatar = r_acc_avatar
+                        if "assignee" in apply_remote:
+                            existing_base_acc_id = r_acc_id
+                            existing_base_owner = owner_info["canonicalOwner"]
                     labels = build_jira_labels(item.get("labels"), item.get("owner"), owner_is_person=owner_is_person)
                     summary_text = item["title"] or f"Ticket {ref_label}"
                     priority_name = board_priority_to_jira(item["priority"])
@@ -5037,8 +5052,16 @@ def _push_item_locked(
             local_canon_owner = owner_info["canonicalOwner"]
             owner_moved_locally = local_canon_owner != canonicalize_owner_id(existing_base_owner)
             if force_send_assignee:
-                include_assignee = True
-                send_acc_id: str | None = local_acc_id or None
+                if local_acc_id:
+                    include_assignee = True
+                    send_acc_id: str | None = local_acc_id
+                elif not owner_is_person:
+                    include_assignee = True
+                    send_acc_id = None
+                else:
+                    # Local owner is an unmapped Lens person: never clear Jira's assignee.
+                    include_assignee = False
+                    send_acc_id = None
             elif local_acc_id and (local_acc_id != existing_base_acc_id or local_acc_id != pushed_remote_acc_id):
                 include_assignee = True
                 send_acc_id = local_acc_id
@@ -5904,14 +5927,27 @@ def _apply_inbound_jira_fields_conn(
     remote_priority = jira_priority_to_board(fields.get("priority"))
     remote_updated = str(fields.get("updated") or "").strip()
     reporter_json = str(link_info.get("externalReporterJson") or "")
-    remote_assignee = extract_jira_assignee(fields, site_url)
-    remote_acc_id = remote_assignee["accountId"] if remote_assignee else ""
-    remote_acc_name = remote_assignee["displayName"] if remote_assignee else ""
-    remote_acc_avatar = remote_assignee["avatarUrl"] if remote_assignee else ""
+    prev_remote_acc_id = str(link_info.get("remoteAssigneeAccountId") or "").strip()
+    prev_remote_acc_name = str(link_info.get("remoteAssigneeName") or "").strip()
+    prev_remote_acc_avatar = str(link_info.get("remoteAssigneeAvatarUrl") or "").strip()
+    remote_assignee_state, remote_assignee = parse_jira_assignee_field(fields, site_url)
+    assignee_known = remote_assignee_state in ("valid", "cleared")
+    if assignee_known:
+        remote_acc_id = remote_assignee["accountId"] if remote_assignee else ""
+        remote_acc_name = remote_assignee["displayName"] if remote_assignee else ""
+        remote_acc_avatar = remote_assignee["avatarUrl"] if remote_assignee else ""
+    else:
+        remote_acc_id = prev_remote_acc_id
+        remote_acc_name = prev_remote_acc_name
+        remote_acc_avatar = prev_remote_acc_avatar
 
     owner_info = _resolve_owner_for_jira_conn(conn, pid, eff_cid, item.get("owner"))
     local_owner_label = _owner_display_label_conn(conn, pid, item.get("owner"))
-    remote_mapped = _find_person_for_jira_account_conn(conn, pid, eff_cid, remote_acc_id)
+    remote_mapped = (
+        _find_person_for_jira_account_conn(conn, pid, eff_cid, remote_acc_id)
+        if assignee_known
+        else None
+    )
     remote_mapped_pid = remote_mapped["personId"] if remote_mapped else ""
     remote_mapped_name = remote_mapped["name"] if remote_mapped else ""
 
@@ -5921,8 +5957,6 @@ def _apply_inbound_jira_fields_conn(
     base_adf_hash = str(link_info.get("remoteDescriptionAdfHash") or "")
     base_acc_id = str(link_info.get("baseAssigneeAccountId") or "").strip()
     base_owner = str(link_info.get("baseOwner") or "").strip()
-    prev_remote_acc_id = str(link_info.get("remoteAssigneeAccountId") or "").strip()
-    prev_remote_acc_name = str(link_info.get("remoteAssigneeName") or "").strip()
     has_base = bool(base_title or base_desc or base_priority or base_owner or base_acc_id)
 
     apply_remote, conflicts = _detect_field_conflicts(
@@ -5938,7 +5972,7 @@ def _apply_inbound_jira_fields_conn(
         base_desc_adf_hash=base_adf_hash,
         base_priority=base_priority,
         has_base=has_base,
-        check_assignee=True,
+        check_assignee=assignee_known,
         local_owner=owner_info["canonicalOwner"],
         local_owner_label=local_owner_label,
         local_assignee_account_id=owner_info["jiraAccountId"],
@@ -5976,11 +6010,11 @@ def _apply_inbound_jira_fields_conn(
     next_base_title = base_title if "title" in conflicts else (remote_title if "title" in apply_remote else (base_title or str(new_title or "").strip()))
     next_base_desc = base_desc if "description" in conflicts else (remote_desc_md if "description" in apply_remote else (base_desc or str(new_desc or "").strip()))
     next_base_prio = base_priority if "priority" in conflicts else (remote_priority if "priority" in apply_remote else (base_priority or str(new_prio or "medium").strip().lower()))
-    next_base_owner = base_owner if "assignee" in conflicts else (new_owner if "assignee" in apply_remote else (base_owner or new_owner))
-    next_base_acc_id = base_acc_id if "assignee" in conflicts else remote_acc_id
+    next_base_owner = base_owner if ("assignee" in conflicts or not assignee_known) else (new_owner if "assignee" in apply_remote else (base_owner or new_owner))
+    next_base_acc_id = base_acc_id if ("assignee" in conflicts or not assignee_known) else remote_acc_id
     next_adf_hash = base_adf_hash if "description" in conflicts else remote_adf_hash
     next_desc_lossy = link_info.get("remoteDescriptionLossy", False) if "description" in conflicts else remote_desc_lossy
-    ext_assignee_changed = (remote_acc_id != prev_remote_acc_id) or (remote_acc_name != prev_remote_acc_name)
+    ext_assignee_changed = assignee_known and ((remote_acc_id != prev_remote_acc_id) or (remote_acc_name != prev_remote_acc_name))
 
     if conflicts:
         conflict_payload = {
@@ -6190,7 +6224,7 @@ def resolve_jira_conflict(
         # 2. If any choice will overwrite Jira, fetch the live Jira issue before entering the
         # write transaction, then recompute stale/disjoint merges strictly inside BEGIN IMMEDIATE
         # against the live board_items and jira_issue_links rows.
-        live_snapshot: tuple[str, str, bool, str, str, str, str, str, str] | None = None
+        live_snapshot: tuple[str, str, bool, str, str, str, bool, str, str, str] | None = None
         if wants_local_push and conn_row_pre is not None and issue_key_pre:
             try:
                 client_chk = _client_for_config(conn_row_pre)
@@ -6204,7 +6238,8 @@ def resolve_jira_conflict(
                 r_adf_hash = adf_digest(live_fields.get("description"))
                 r_priority = jira_priority_to_board(live_fields.get("priority"))
                 live_updated = str(live_fields.get("updated") or "").strip()
-                r_assignee = extract_jira_assignee(live_fields, conn_row_pre["siteUrl"])
+                r_assignee_state, r_assignee = parse_jira_assignee_field(live_fields, conn_row_pre["siteUrl"])
+                r_assignee_known = r_assignee_state in ("valid", "cleared")
                 r_acc_id = r_assignee["accountId"] if r_assignee else ""
                 r_acc_name = r_assignee["displayName"] if r_assignee else ""
                 r_acc_avatar = r_assignee["avatarUrl"] if r_assignee else ""
@@ -6215,6 +6250,7 @@ def resolve_jira_conflict(
                     r_adf_hash,
                     r_priority,
                     live_updated,
+                    r_assignee_known,
                     r_acc_id,
                     r_acc_name,
                     r_acc_avatar,
@@ -6277,6 +6313,11 @@ def resolve_jira_conflict(
                 "priority": str(lrow[5] or "").strip().lower(),
             }
             stale_conflicts: dict[str, dict[str, str]] = {}
+            stored_r_acc_id = str(lrow[12] or "").strip()
+            stored_r_acc_name = str(lrow[13] or "").strip()
+            stored_r_acc_avatar = str(lrow[14] or "").strip()
+            live_local_owner = live_owner_info["canonicalOwner"]
+            live_local_acc = str(live_owner_info["jiraAccountId"] or "").strip()
             if live_snapshot is not None:
                 (
                     r_title,
@@ -6285,10 +6326,14 @@ def resolve_jira_conflict(
                     r_adf_hash,
                     r_priority,
                     live_updated,
-                    r_acc_id,
-                    r_acc_name,
-                    r_acc_avatar,
+                    r_assignee_known,
+                    raw_r_acc_id,
+                    raw_r_acc_name,
+                    raw_r_acc_avatar,
                 ) = live_snapshot
+                r_acc_id = raw_r_acc_id if r_assignee_known else stored_r_acc_id
+                r_acc_name = raw_r_acc_name if r_assignee_known else stored_r_acc_name
+                r_acc_avatar = raw_r_acc_avatar if r_assignee_known else stored_r_acc_avatar
                 r_mapped = _find_person_for_jira_account_conn(conn, pid, link_cid, r_acc_id)
                 r_mapped_pid = r_mapped["personId"] if r_mapped else ""
                 r_mapped_name = r_mapped["name"] if r_mapped else ""
@@ -6297,8 +6342,26 @@ def resolve_jira_conflict(
                 for fname, fentry in cfields.items():
                     if fname == "assignee":
                         captured_local_owner = canonicalize_owner_id(fentry.get("localOwnerId"))
+                        captured_local_acc = str(fentry.get("localAccountId") or "").strip()
                         captured_remote_acc = str(fentry.get("remoteAccountId") or "").strip()
-                        if live_owner_info["canonicalOwner"] != captured_local_owner or r_acc_id != captured_remote_acc:
+                        captured_remote_owner = canonicalize_owner_id(fentry.get("remoteOwnerId"))
+                        local_link_moved = (
+                            ("localAccountId" in fentry and live_local_acc != captured_local_acc)
+                            or (
+                                resolved_choices.get("assignee") == "local"
+                                and live_owner_info["isPerson"]
+                                and not live_local_acc
+                                and "localAccountId" not in fentry
+                            )
+                        )
+                        remote_acc_moved = r_assignee_known and (r_acc_id != captured_remote_acc)
+                        remote_link_moved = r_mapped_pid != captured_remote_owner
+                        if (
+                            live_local_owner != captured_local_owner
+                            or local_link_moved
+                            or remote_acc_moved
+                            or remote_link_moved
+                        ):
                             stale_conflicts["assignee"] = {
                                 "local": live_owner_label or "Nobody",
                                 "remote": (
@@ -6306,7 +6369,8 @@ def resolve_jira_conflict(
                                     if r_mapped_pid
                                     else (f"{r_acc_name} (from Jira)" if r_acc_name else "Nobody")
                                 ),
-                                "localOwnerId": live_owner_info["canonicalOwner"],
+                                "localOwnerId": live_local_owner,
+                                "localAccountId": live_local_acc,
                                 "remoteOwnerId": r_mapped_pid,
                                 "remoteAccountId": r_acc_id,
                             }
@@ -6344,10 +6408,10 @@ def resolve_jira_conflict(
                     base_desc_adf_hash=str(lrow[3] or ""),
                     base_priority=str(lrow[9] or ""),
                     has_base=bool(lrow[7] or lrow[8] or lrow[9] or lrow[15] or lrow[16]),
-                    check_assignee=True,
-                    local_owner=live_owner_info["canonicalOwner"],
+                    check_assignee=r_assignee_known,
+                    local_owner=live_local_owner,
                     local_owner_label=live_owner_label,
-                    local_assignee_account_id=live_owner_info["jiraAccountId"],
+                    local_assignee_account_id=live_local_acc,
                     remote_assignee_account_id=r_acc_id,
                     remote_assignee_name=r_acc_name,
                     remote_mapped_person_id=r_mapped_pid,
@@ -6366,16 +6430,40 @@ def resolve_jira_conflict(
                                 live_desc_lossy_override = r_desc_lossy
                                 live_adf_hash_override = r_adf_hash
             else:
-                # Even without a live Jira fetch (all-"remote" choices), verify local values on
-                # conflicted fields did not change since the conflict snapshot was captured.
+                # Even without a live Jira fetch (all-"remote" choices), verify local values AND
+                # both person-to-Jira link mappings did not change since the conflict was captured.
                 for fname, fentry in cfields.items():
                     if fname == "assignee":
                         captured_local_owner = canonicalize_owner_id(fentry.get("localOwnerId"))
-                        if live_owner_info["canonicalOwner"] != captured_local_owner:
+                        captured_local_acc = str(fentry.get("localAccountId") or "").strip()
+                        captured_remote_acc = str(fentry.get("remoteAccountId") or "").strip()
+                        captured_remote_owner = canonicalize_owner_id(fentry.get("remoteOwnerId"))
+                        eff_rem_acc = stored_r_acc_id or captured_remote_acc
+                        r_mapped = _find_person_for_jira_account_conn(conn, pid, link_cid, eff_rem_acc)
+                        r_mapped_pid = r_mapped["personId"] if r_mapped else ""
+                        r_mapped_name = r_mapped["name"] if r_mapped else ""
+                        local_link_moved = "localAccountId" in fentry and live_local_acc != captured_local_acc
+                        remote_link_moved = r_mapped_pid != captured_remote_owner
+                        if (
+                            live_local_owner != captured_local_owner
+                            or local_link_moved
+                            or remote_link_moved
+                        ):
                             stale_conflicts["assignee"] = {
-                                **fentry,
                                 "local": live_owner_label or "Nobody",
-                                "localOwnerId": live_owner_info["canonicalOwner"],
+                                "remote": (
+                                    r_mapped_name
+                                    if r_mapped_pid
+                                    else (
+                                        f"{stored_r_acc_name} (from Jira)"
+                                        if stored_r_acc_name
+                                        else ("Jira user" if eff_rem_acc else "Nobody")
+                                    )
+                                ),
+                                "localOwnerId": live_local_owner,
+                                "localAccountId": live_local_acc,
+                                "remoteOwnerId": r_mapped_pid,
+                                "remoteAccountId": eff_rem_acc,
                             }
                         continue
                     if (
@@ -6401,10 +6489,14 @@ def resolve_jira_conflict(
                         r_adf_hash,
                         r_priority,
                         live_updated,
-                        r_acc_id,
-                        r_acc_name,
-                        r_acc_avatar,
+                        r_assignee_known,
+                        raw_r_acc_id,
+                        raw_r_acc_name,
+                        raw_r_acc_avatar,
                     ) = live_snapshot
+                    r_acc_id = raw_r_acc_id if r_assignee_known else stored_r_acc_id
+                    r_acc_name = raw_r_acc_name if r_assignee_known else stored_r_acc_name
+                    r_acc_avatar = raw_r_acc_avatar if r_assignee_known else stored_r_acc_avatar
                     conn.execute(
                         """
                         UPDATE jira_issue_links
@@ -6486,12 +6578,12 @@ def resolve_jira_conflict(
                         elif fname == "assignee":
                             apply_owner_set = True
                             rem_acc_c = str(cfields[fname].get("remoteAccountId") or "").strip()
-                            rem_mapped_now = _find_person_for_jira_account_conn(conn, pid, link_cid, rem_acc_c)
-                            apply_owner_val = (
-                                rem_mapped_now["personId"]
-                                if rem_mapped_now
-                                else str(cfields[fname].get("remoteOwnerId") or "").strip()
+                            rem_mapped_now = (
+                                _find_person_for_jira_account_conn(conn, pid, link_cid, rem_acc_c)
+                                if rem_acc_c
+                                else None
                             )
+                            apply_owner_val = rem_mapped_now["personId"] if rem_mapped_now else ""
 
                 if apply_title is not None or apply_desc is not None or apply_prio is not None or apply_owner_set:
                     _apply_local_item_fields_conn(
@@ -6518,9 +6610,9 @@ def resolve_jira_conflict(
                 cur_remote_desc = str(disjoint_remote_updates.get("description", lrow[2] or "")).strip()
                 cur_remote_prio = str(disjoint_remote_updates.get("priority", lrow[5] or "")).strip().lower()
                 cur_remote_acc = (
-                    live_snapshot[6]
-                    if live_snapshot is not None
-                    else str(lrow[12] or "").strip()
+                    live_snapshot[7]
+                    if (live_snapshot is not None and live_snapshot[6])
+                    else stored_r_acc_id
                 )
                 prev_base_title = str(lrow[7] or "")
                 prev_base_desc = str(lrow[8] or "")

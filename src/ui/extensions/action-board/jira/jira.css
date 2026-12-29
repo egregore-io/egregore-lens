@@ -313,4 +313,5 @@ a.lens-jira-chip.lens-jira-chip[data-state="pending"] { color: var(--lens-text-m
 .lens-owner-menu-note + .lens-owner-menu-check { margin-inline-start: 6px; }
 .lens-owner-menu-empty { padding: 8px 10px; color: var(--lens-text-muted); font-size: var(--lens-text-xs); }
 .lens-owner-menu-error { padding: 6px 10px; color: var(--lens-warning); font-size: var(--lens-text-micro); }
+.lens-owner-link-error { color: var(--lens-warning); font-size: var(--lens-text-micro); }
 

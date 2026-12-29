@@ -226,7 +226,8 @@ export function useProjectPeople(
   const cleanProjectId = typeof projectId === "string" ? projectId.trim() : "";
   const door = resolveJiraDoor(explicitDoor);
   const available = Boolean(cleanProjectId && typeof door?.jiraListPeople === "function");
-  const [state, setState] = useState<Omit<ProjectPeopleState, "reload">>({
+  const [state, setState] = useState<Omit<ProjectPeopleState, "reload"> & { projectId: string }>({
+    projectId: cleanProjectId,
     loading: available,
     jiraConnected: false,
     you: DEFAULT_YOU_ENTRY,
@@ -242,8 +243,11 @@ export function useProjectPeople(
       if (req !== seq.current) return;
       if (raw?.ok !== true) {
         setState(prev => ({
-          ...prev,
+          projectId: cleanProjectId,
           loading: false,
+          jiraConnected: prev.projectId === cleanProjectId ? prev.jiraConnected : false,
+          you: prev.projectId === cleanProjectId ? prev.you : DEFAULT_YOU_ENTRY,
+          people: prev.projectId === cleanProjectId ? prev.people : [],
           error: "People can't be read right now.",
         }));
         return;
@@ -253,6 +257,7 @@ export function useProjectPeople(
         .map(pickPersonEntry)
         .filter((p): p is ProjectPersonEntry => p !== null);
       setState({
+        projectId: cleanProjectId,
         loading: false,
         jiraConnected: raw.jiraConnected === true,
         you,
@@ -262,24 +267,27 @@ export function useProjectPeople(
     } catch {
       if (req !== seq.current) return;
       setState(prev => ({
-        ...prev,
+        projectId: cleanProjectId,
         loading: false,
+        jiraConnected: prev.projectId === cleanProjectId ? prev.jiraConnected : false,
+        you: prev.projectId === cleanProjectId ? prev.you : DEFAULT_YOU_ENTRY,
+        people: prev.projectId === cleanProjectId ? prev.people : [],
         error: "People can't be read right now.",
       }));
     }
   }, [cleanProjectId, door]);
 
   useEffect(() => {
-    if (!available) {
-      setState({
-        loading: false,
-        jiraConnected: false,
-        you: DEFAULT_YOU_ENTRY,
-        people: [],
-        error: null,
-      });
-      return;
-    }
+    seq.current++;
+    setState({
+      projectId: cleanProjectId,
+      loading: available,
+      jiraConnected: false,
+      you: DEFAULT_YOU_ENTRY,
+      people: [],
+      error: null,
+    });
+    if (!available) return;
     void reload();
     const onChange = (event: Event) => {
       if (isJiraChange(event)) void reload();
@@ -289,9 +297,26 @@ export function useProjectPeople(
       seq.current++;
       window.removeEventListener(LENS_ACTION_ITEMS_REFRESH_EVENT, onChange);
     };
-  }, [available, reload]);
+  }, [available, cleanProjectId, reload]);
 
-  return { ...state, reload };
+  if (state.projectId !== cleanProjectId) {
+    return {
+      loading: available,
+      jiraConnected: false,
+      you: DEFAULT_YOU_ENTRY,
+      people: [],
+      error: null,
+      reload,
+    };
+  }
+  return {
+    loading: state.loading,
+    jiraConnected: state.jiraConnected,
+    you: state.you,
+    people: state.people,
+    error: state.error,
+    reload,
+  };
 }
 
 export function pickSync(raw: unknown): JiraSyncView {

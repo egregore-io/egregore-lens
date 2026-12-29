@@ -3512,3 +3512,296 @@ def test_jira_person_assignee_bidirectional_sync_unknown_users_and_conflicts(
             conn_chk.close()
     finally:
         server.shutdown()
+
+
+@pytest.mark.loopback
+def test_jira_assignee_unknown_payloads_stale_link_conflicts_and_foreign_people(
+    isolated_board_env: Path,
+) -> None:
+    """Verify omitted/malformed vs explicit-null assignee handling, link-change conflict revalidation,
+    unmapped-person local resolution safety, and foreign project person rejection."""
+    tok = "FAKE-jira-test-token-assignee-guards"
+    state = MockJiraState(valid_email="operator@example.com", valid_token=tok)
+    server, base_url = _start_mock_jira(state)
+    svc = BoardService()
+    pid_a = "proj-guard-a"
+    pid_b = "proj-guard-b"
+    _seed_test_projects(pid_a, pid_b)
+
+    try:
+        cid = asyncio.run(
+            svc.jira_connect(_AnyArgs(siteUrl=base_url, email="operator@example.com", token=tok), None)
+        )["connectionId"]
+        assert asyncio.run(
+            svc.jira_link_project(
+                _AnyArgs(projectId=pid_a, connectionId=cid, jiraProjectKey="DEMO", inboundEnabled=True),
+                None,
+            )
+        )["ok"] is True
+
+        # Link two project people in project A.
+        p1_res = asyncio.run(
+            svc.jira_link_person(
+                _AnyArgs(
+                    projectId=pid_a,
+                    personName="Maintainer One",
+                    jiraAccountId="acc-collab-1",
+                    jiraDisplayName="Collaborator Demo",
+                ),
+                None,
+            )
+        )
+        p1_id = p1_res["personId"]
+        p2_res = asyncio.run(
+            svc.jira_link_person(
+                _AnyArgs(
+                    projectId=pid_a,
+                    personName="Maintainer Two",
+                    jiraAccountId="acc-operator-1",
+                    jiraDisplayName="Operator Demo",
+                ),
+                None,
+            )
+        )
+        p2_id = p2_res["personId"]
+
+        # Foreign p_* person ID from project A must be rejected on project B (and accepted on project A).
+        from lens.domains.projects import action_items as proj_action_items
+
+        conn_perm = sc._connect_ui_cache_db()
+        try:
+            with pytest.raises(ValueError, match="does not belong to project"):
+                proj_action_items._resolve_assignee_in_tx(
+                    conn_perm, p1_id, project_id=pid_b, snapshot=None
+                )
+            with pytest.raises(ValueError, match="Unknown project person"):
+                proj_action_items._resolve_assignee_in_tx(
+                    conn_perm, p1_id, project_id=None, snapshot=None
+                )
+            assert proj_action_items._resolve_assignee_in_tx(
+                conn_perm, p1_id, project_id=pid_a, snapshot=None
+            ) == (p1_id, "user")
+        finally:
+            conn_perm.close()
+
+        # Create synced ticket owned by p1_id in project A.
+        created = board_store.create_item(
+            item_type="ticket",
+            title="Guard synced owner",
+            project_id=pid_a,
+            owner=p1_id,
+            actor="operator",
+        )
+        item_id = created["id"]
+        assert jira_sync.push_item(item_id)["ok"] is True
+        issue_key = next(iter(state.issues.keys()))
+        assert state.issues[issue_key]["fields"]["assignee"]["accountId"] == "acc-collab-1"
+
+        # 1a. Poll with omitted 'assignee' key preserves local owner & stored remote account.
+        state.issues[issue_key]["fields"].pop("assignee", None)
+        state.issues[issue_key]["fields"]["updated"] = "2026-12-28T11:00:00.000+0000"
+        assert jira_sync.poll_project(pid_a)["ok"] is True
+        conn_chk = sc._connect_ui_cache_db()
+        try:
+            assert conn_chk.execute("SELECT owner FROM board_items WHERE id = ?", (item_id,)).fetchone()[0] == p1_id
+            lrow = conn_chk.execute(
+                "SELECT remote_assignee_account_id, base_assignee_account_id FROM jira_issue_links WHERE item_id = ?",
+                (item_id,),
+            ).fetchone()
+            assert (lrow[0], lrow[1]) == ("acc-collab-1", "acc-collab-1")
+        finally:
+            conn_chk.close()
+
+        # 1b. Poll with malformed 'assignee' (missing accountId & non-dict) preserves owner & remote account.
+        for bad_val, stamp in (({"displayName": "No Account Id"}, "2026-12-28T11:01:00.000+0000"), ("not-a-dict", "2026-12-28T11:02:00.000+0000")):
+            state.issues[issue_key]["fields"]["assignee"] = bad_val
+            state.issues[issue_key]["fields"]["updated"] = stamp
+            assert jira_sync.poll_project(pid_a)["ok"] is True
+            conn_chk = sc._connect_ui_cache_db()
+            try:
+                assert conn_chk.execute("SELECT owner FROM board_items WHERE id = ?", (item_id,)).fetchone()[0] == p1_id
+                lrow = conn_chk.execute(
+                    "SELECT remote_assignee_account_id, base_assignee_account_id FROM jira_issue_links WHERE item_id = ?",
+                    (item_id,),
+                ).fetchone()
+                assert (lrow[0], lrow[1]) == ("acc-collab-1", "acc-collab-1")
+            finally:
+                conn_chk.close()
+
+        # 1c. Preflight GET during push with omitted 'assignee' preserves owner & remote account.
+        state.issues[issue_key]["fields"].pop("assignee", None)
+        state.issues[issue_key]["fields"]["updated"] = "2026-12-28T11:03:00.000+0000"
+        board_store.update_item(item_id, title="Guard synced owner updated", actor="operator")
+        assert jira_sync.push_item(item_id)["ok"] is True
+        conn_chk = sc._connect_ui_cache_db()
+        try:
+            assert conn_chk.execute("SELECT owner FROM board_items WHERE id = ?", (item_id,)).fetchone()[0] == p1_id
+            assert conn_chk.execute(
+                "SELECT remote_assignee_account_id FROM jira_issue_links WHERE item_id = ?",
+                (item_id,),
+            ).fetchone()[0] == "acc-collab-1"
+        finally:
+            conn_chk.close()
+
+        # 1d. Explicit null 'assignee' on poll DOES clear the synced person owner.
+        state.issues[issue_key]["fields"]["assignee"] = None
+        state.issues[issue_key]["fields"]["updated"] = "2026-12-28T11:04:00.000+0000"
+        assert jira_sync.poll_project(pid_a)["ok"] is True
+        conn_chk = sc._connect_ui_cache_db()
+        try:
+            assert conn_chk.execute("SELECT owner FROM board_items WHERE id = ?", (item_id,)).fetchone()[0] == ""
+            assert conn_chk.execute(
+                "SELECT remote_assignee_account_id FROM jira_issue_links WHERE item_id = ?",
+                (item_id,),
+            ).fetchone()[0] == ""
+        finally:
+            conn_chk.close()
+
+        # Re-establish synced p1_id <-> acc-collab-1, then create an assignee conflict (local=p1_id, remote=p2_id).
+        board_store.update_item(item_id, owner=p1_id, actor="operator")
+        assert jira_sync.push_item(item_id)["ok"] is True
+        assert state.issues[issue_key]["fields"]["assignee"]["accountId"] == "acc-collab-1"
+
+        # Seed a second synced ticket to test conflict refresh with omitted assignee & link-change invalidation.
+        conn_cf = sc._connect_ui_cache_db()
+        try:
+            conn_cf.execute("BEGIN IMMEDIATE")
+            conn_cf.execute(
+                "UPDATE jira_issue_links SET base_owner = '', base_assignee_account_id = '' WHERE item_id = ?",
+                (item_id,),
+            )
+            conn_cf.commit()
+        finally:
+            conn_cf.close()
+        state.issues[issue_key]["fields"]["assignee"] = {
+            "accountId": "acc-operator-1",
+            "displayName": "Operator Demo",
+        }
+        state.issues[issue_key]["fields"]["updated"] = "2026-12-28T11:05:00.000+0000"
+        assert jira_sync.poll_project(pid_a)["ok"] is True
+
+        # 1e. Conflict refresh when live Jira GET omits 'assignee' preserves stored remote account.
+        board_store.update_item(item_id, title="Local title moved", actor="operator")
+        state.issues[issue_key]["fields"]["summary"] = "Remote title moved"
+        state.issues[issue_key]["fields"].pop("assignee", None)
+        res_omitted_cf = asyncio.run(
+            svc.jira_resolve_conflict(_AnyArgs(itemId=item_id, choices={"assignee": "local"}), None)
+        )
+        assert res_omitted_cf["ok"] is False
+        conn_chk = sc._connect_ui_cache_db()
+        try:
+            assert conn_chk.execute(
+                "SELECT remote_assignee_account_id FROM jira_issue_links WHERE item_id = ?",
+                (item_id,),
+            ).fetchone()[0] == "acc-operator-1"
+        finally:
+            conn_chk.close()
+
+        # Restore live assignee and clean single-field conflict (local=p1_id, remote=p2_id).
+        board_store.update_item(item_id, title="Guard synced owner updated", actor="operator")
+        state.issues[issue_key]["fields"]["summary"] = "Guard synced owner updated"
+        state.issues[issue_key]["fields"]["assignee"] = {
+            "accountId": "acc-operator-1",
+            "displayName": "Operator Demo",
+        }
+        conn_cf = sc._connect_ui_cache_db()
+        try:
+            conn_cf.execute("BEGIN IMMEDIATE")
+            conn_cf.execute(
+                "UPDATE jira_issue_links SET conflict_json = '', pending_push = 0, base_owner = '', base_assignee_account_id = '' WHERE item_id = ?",
+                (item_id,),
+            )
+            conn_cf.commit()
+        finally:
+            conn_cf.close()
+        state.issues[issue_key]["fields"]["updated"] = "2026-12-28T11:06:00.000+0000"
+        assert jira_sync.poll_project(pid_a)["ok"] is True
+
+        # 2a. Unlink local person p1_id before choosing 'local': must detect stale conflict and NEVER clear Jira assignee to null.
+        assert asyncio.run(
+            svc.jira_link_person(_AnyArgs(projectId=pid_a, personId=p1_id, jiraAccountId=""), None)
+        )["ok"] is True
+        put_count_before = len([r for r in state.requests if r[0] == "PUT" and f"/issue/{issue_key}" in r[1]])
+        res_stale_local = asyncio.run(
+            svc.jira_resolve_conflict(_AnyArgs(itemId=item_id, choices={"assignee": "local"}), None)
+        )
+        assert res_stale_local["ok"] is False
+        assert len([r for r in state.requests if r[0] == "PUT" and f"/issue/{issue_key}" in r[1]]) == put_count_before
+
+        # Resolving the refreshed conflict as 'local' for the now-unmapped person must NOT send assignee=null to Jira.
+        res_unmapped_local = asyncio.run(
+            svc.jira_resolve_conflict(_AnyArgs(itemId=item_id, choices={"assignee": "local"}), None)
+        )
+        assert res_unmapped_local["ok"] is True
+        assert state.issues[issue_key]["fields"]["assignee"]["accountId"] == "acc-operator-1"
+
+        # 2b. Re-link p1_id, recreate conflict (local=p1_id, remote=p2_id), unlink remote p2_id before choosing 'remote':
+        # must detect stale conflict, refresh remoteOwnerId to '', and second 'remote' pick must NOT assign unlinked p2_id.
+        assert asyncio.run(
+            svc.jira_link_person(
+                _AnyArgs(
+                    projectId=pid_a,
+                    personId=p1_id,
+                    jiraAccountId="acc-collab-1",
+                    jiraDisplayName="Collaborator Demo",
+                ),
+                None,
+            )
+        )["ok"] is True
+        conn_cf = sc._connect_ui_cache_db()
+        try:
+            conn_cf.execute("BEGIN IMMEDIATE")
+            conn_cf.execute(
+                "UPDATE jira_issue_links SET conflict_json = '', pending_push = 0, base_owner = '', base_assignee_account_id = '' WHERE item_id = ?",
+                (item_id,),
+            )
+            conn_cf.commit()
+        finally:
+            conn_cf.close()
+        state.issues[issue_key]["fields"]["updated"] = "2026-12-29T11:07:00.000+0000"
+        assert jira_sync.poll_project(pid_a)["ok"] is True
+        conn_pre = sc._connect_ui_cache_db()
+        try:
+            cf_pre = json.loads(
+                conn_pre.execute(
+                    "SELECT conflict_json FROM jira_issue_links WHERE item_id = ?",
+                    (item_id,),
+                ).fetchone()[0]
+            )
+            assert cf_pre["fields"]["assignee"]["remoteOwnerId"] == p2_id
+        finally:
+            conn_pre.close()
+
+        assert asyncio.run(
+            svc.jira_link_person(_AnyArgs(projectId=pid_a, personId=p2_id, jiraAccountId=""), None)
+        )["ok"] is True
+        res_stale_remote = asyncio.run(
+            svc.jira_resolve_conflict(_AnyArgs(itemId=item_id, choices={"assignee": "remote"}), None)
+        )
+        assert res_stale_remote["ok"] is False
+        conn_chk = sc._connect_ui_cache_db()
+        try:
+            refreshed_cf = json.loads(
+                conn_chk.execute(
+                    "SELECT conflict_json FROM jira_issue_links WHERE item_id = ?",
+                    (item_id,),
+                ).fetchone()[0]
+            )
+            assert refreshed_cf["fields"]["assignee"]["remoteOwnerId"] == ""
+            assert "(from Jira)" in refreshed_cf["fields"]["assignee"]["remote"]
+            assert conn_chk.execute("SELECT owner FROM board_items WHERE id = ?", (item_id,)).fetchone()[0] == p1_id
+        finally:
+            conn_chk.close()
+
+        # Second resolve after seeing refreshed conflict clears local owner to '' instead of stale p2_id.
+        res_unlinked_remote = asyncio.run(
+            svc.jira_resolve_conflict(_AnyArgs(itemId=item_id, choices={"assignee": "remote"}), None)
+        )
+        assert res_unlinked_remote["ok"] is True
+        conn_chk = sc._connect_ui_cache_db()
+        try:
+            assert conn_chk.execute("SELECT owner FROM board_items WHERE id = ?", (item_id,)).fetchone()[0] == ""
+        finally:
+            conn_chk.close()
+    finally:
+        server.shutdown()

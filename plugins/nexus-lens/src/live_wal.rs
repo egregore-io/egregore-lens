@@ -35,6 +35,18 @@ const MAX_EVICTED_TOMBSTONES: usize = 512;
 pub const MAX_BUFFER_BYTES_PER_TURN: usize = 4 * 1024 * 1024;
 pub const MAX_TOTAL_BUFFER_BYTES: usize = 32 * 1024 * 1024;
 
+fn estimate_json_str_bytes(s: &str) -> usize {
+    let mut len = 2usize; // surrounding quotes
+    for b in s.bytes() {
+        len = len.saturating_add(match b {
+            b'"' | b'\\' | b'\n' | b'\r' | b'\t' | 0x08 | 0x0c => 2,
+            0x00..=0x1f => 6,
+            _ => 1,
+        });
+    }
+    len
+}
+
 /// Zero-allocation serialized JSON byte length estimator (counts escapes and structural bytes)
 /// so append accounting avoids running `serde_json::to_vec` under `ingest_lock`.
 fn estimate_json_bytes(value: &Value) -> usize {
@@ -43,17 +55,7 @@ fn estimate_json_bytes(value: &Value) -> usize {
         Value::Bool(true) => 4,
         Value::Bool(false) => 5,
         Value::Number(n) => n.to_string().len(),
-        Value::String(s) => {
-            let mut len = 2usize; // surrounding quotes
-            for b in s.bytes() {
-                len = len.saturating_add(match b {
-                    b'"' | b'\\' | b'\n' | b'\r' | b'\t' | 0x08 | 0x0c => 2,
-                    0x00..=0x1f => 6,
-                    _ => 1,
-                });
-            }
-            len
-        }
+        Value::String(s) => estimate_json_str_bytes(s),
         Value::Array(items) => {
             let mut len = 2usize;
             for (i, item) in items.iter().enumerate() {
@@ -70,7 +72,9 @@ fn estimate_json_bytes(value: &Value) -> usize {
                 if i > 0 {
                     len = len.saturating_add(1);
                 }
-                len = len.saturating_add(2).saturating_add(k.len()).saturating_add(1);
+                len = len
+                    .saturating_add(estimate_json_str_bytes(k))
+                    .saturating_add(1);
                 len = len.saturating_add(estimate_json_bytes(v));
             }
             len
@@ -315,6 +319,13 @@ impl CompletedStore {
         while q.len() >= TOMBSTONE_PER_SESSION_CAP {
             if let Some(evicted) = q.pop_front() {
                 self.wal_keys.remove(&evicted);
+                if let Some(pos) = self
+                    .global_order
+                    .iter()
+                    .position(|(_, k)| k == &evicted)
+                {
+                    self.global_order.remove(pos);
+                }
             }
         }
         self.wal_keys.insert(wal_key.clone());
@@ -629,7 +640,7 @@ impl LiveWal {
             .by_key
             .entry(base_key.clone())
             .or_insert_with(|| {
-                let gen = next_gen.unwrap_or(1);
+                let buf_gen = next_gen.unwrap_or(1);
                 OpenTurnBuffer {
                     meta: WalEntryMeta {
                         wal_key: base_key.clone(),
@@ -640,7 +651,7 @@ impl LiveWal {
                         boot_id: boot_id.map(str::to_string),
                         byte_len: 0,
                     },
-                    wire_wal_key: format!("{base_key}-{inc}-g{gen}"),
+                    wire_wal_key: format!("{base_key}-{inc}-g{buf_gen}"),
                     seen_identities: SeenIdentities::default(),
                     frames: VecDeque::new(),
                     next_offset: 0,
@@ -1327,13 +1338,38 @@ mod tests {
             let tid = format!("t_done_{i}");
             wal.complete_and_unlink(&sid, None, &tid).unwrap();
         }
-        let st = wal.state.lock().unwrap();
-        assert!(
-            st.completed.wal_keys.len() <= TOMBSTONE_GLOBAL_CAP,
-            "wal_keys {} exceeded global cap {}",
-            st.completed.wal_keys.len(),
-            TOMBSTONE_GLOBAL_CAP
-        );
-        assert!(st.completed.per_session.len() <= TOMBSTONE_GLOBAL_CAP);
+        {
+            let st = wal.state.lock().unwrap();
+            assert!(
+                st.completed.wal_keys.len() <= TOMBSTONE_GLOBAL_CAP,
+                "wal_keys {} exceeded global cap {}",
+                st.completed.wal_keys.len(),
+                TOMBSTONE_GLOBAL_CAP
+            );
+            assert!(st.completed.per_session.len() <= TOMBSTONE_GLOBAL_CAP);
+            assert_eq!(st.completed.global_order.len(), st.completed.wal_keys.len());
+        }
+
+        // Single-session burst must also keep global_order strictly bounded (no leak).
+        let wal2 = LiveWal::open(home.path());
+        for i in 0..10_000 {
+            let tid = format!("t_burst_{i}");
+            wal2.complete_and_unlink("s_single_burst", None, &tid).unwrap();
+        }
+        let st2 = wal2.state.lock().unwrap();
+        assert_eq!(st2.completed.wal_keys.len(), TOMBSTONE_PER_SESSION_CAP);
+        assert_eq!(st2.completed.global_order.len(), TOMBSTONE_PER_SESSION_CAP);
+    }
+
+    #[test]
+    fn estimate_json_bytes_escapes_object_keys() {
+        let ctrl_key = "\x01".repeat(800_000);
+        let mut map = serde_json::Map::new();
+        map.insert(ctrl_key, json!(1));
+        let val = Value::Object(map);
+        let est = estimate_json_bytes(&val);
+        let exact = serde_json::to_vec(&val).unwrap().len();
+        assert_eq!(est, exact, "estimator must match escaped object key serialized size");
+        assert!(est > MAX_BUFFER_BYTES_PER_TURN);
     }
 }

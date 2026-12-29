@@ -3627,6 +3627,61 @@ describe("bridgeHistory", () => {
     hub.stop();
   });
 
+  it("deduplicates empty-frame replay omission against scoped omittedPrefixes so unrelated sessions stay clean", async () => {
+    const keyA = "aaaaaaaaaaaaaaaaaaaaaaaa-m1-g1";
+    const mock = createMockTransport({
+      capabilities: ["history", "live_wal", "live_wal_read"],
+      onRequest: async (method, params) => {
+        if (method === "live.wal.read") {
+          return {
+            sessionId: params?.sessionId ?? "",
+            turns: [],
+            walErrors: [],
+            omittedPrefixes: [],
+          };
+        }
+        return {
+          sessionId: params?.sessionId ?? "",
+          agentId: params?.agentId ?? "",
+          livePosition: { bootId: "boot_ab", liveSeq: 1 },
+          contiguousFinishedStep: 0,
+          turns: [],
+          openTurn: null,
+          hasMore: false,
+          nextBefore: null,
+        };
+      },
+    });
+
+    const hub = new BridgeLiveHub(mock.transport);
+    const history = new BridgeHistoryController(hub);
+    history.start();
+    hub.start();
+    mock.emitRef.current?.({
+      type: "status",
+      status: { available: true, daemonBootId: "boot_ab", capabilities: ["history", "live_wal", "live_wal_read"] },
+    });
+    mock.emitRef.current?.({
+      type: "subscribed",
+      daemonBootId: "boot_ab",
+      snapshot: null,
+      replay: [{ walKey: keyA, frames: [], omittedPrefix: true, omittedBeforeOffset: 1 }],
+      omittedPrefixes: [
+        { walKey: keyA, sessionId: "s_a", requestedOffset: 0, availableFrom: 1, reason: "evicted" },
+      ],
+    });
+
+    const closeA = history.openSession("a_a", "s_a");
+    const closeB = history.openSession("a_b", "s_b");
+    expect(history.sessionState("a_a", "s_a")?.walError).toContain("replay buffer");
+    expect(history.sessionState("a_b", "s_b")?.walError).toBeNull();
+
+    closeA();
+    closeB();
+    history.stop();
+    hub.stop();
+  });
+
   it("re-runs live.wal.read on same-boot subscribed reconnect and gap while preserving older pages", async () => {
     const walTurns: Array<{ walKey: string; frames: Array<Record<string, unknown>> }> = [];
     let walReadCalls = 0;

@@ -694,6 +694,7 @@ function parseOmittedPrefixes(
   rawReplayOrTurns?: unknown,
 ): ParsedOmittedPrefix[] {
   const out: ParsedOmittedPrefix[] = [];
+  const scopedKeys = new Set<string>();
   if (Array.isArray(rawOmitted)) {
     for (const item of rawOmitted) {
       const obj = asRecord(item);
@@ -702,6 +703,7 @@ function parseOmittedPrefixes(
       const sessionId =
         typeof obj.sessionId === "string" && obj.sessionId.trim() ? obj.sessionId.trim() : null;
       const reason = asString(obj.reason).trim();
+      if (walKey && sessionId) scopedKeys.add(walKey);
       out.push({ walKey, sessionId, reason });
     }
   }
@@ -721,6 +723,8 @@ function parseOmittedPrefixes(
           }
         }
       }
+      if (!sessionId && walKey && scopedKeys.has(walKey)) continue;
+      if (walKey && sessionId) scopedKeys.add(walKey);
       out.push({ walKey, sessionId, reason: "omitted_prefix" });
     }
   }

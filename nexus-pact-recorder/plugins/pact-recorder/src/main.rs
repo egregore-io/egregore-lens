@@ -3,6 +3,7 @@
 //! Links `pactree` directly with zero Python and zero `egregore` dependencies.
 
 mod codec;
+mod compaction;
 mod delivery_notify;
 mod gap;
 mod history;

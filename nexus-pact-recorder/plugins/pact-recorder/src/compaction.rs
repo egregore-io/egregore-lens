@@ -1,0 +1,435 @@
+// SPDX-License-Identifier: MIT
+//! Signal-driven cooperative compaction worker and OS resource guards for `hook-runner`.
+
+use crate::storage::AgentHookRecorder;
+use pactree::PactAppendFailure;
+use serde_json::{Value, json};
+use std::fs;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::mpsc::Sender;
+use std::time::Instant;
+
+pub const DEFAULT_DISK_HEADROOM_BYTES: u64 = 64 * 1024 * 1024;
+pub const DEFAULT_MIN_AVAILABLE_MEM_BYTES: u64 = 512 * 1024 * 1024;
+
+const CANDIDATE_INFIX: &str = ".repack-";
+const CANDIDATE_SUFFIX: &str = ".tmp";
+
+#[derive(Clone, Debug)]
+pub struct CompactionGuardConfig {
+    pub disk_headroom_bytes: u64,
+    pub min_available_mem_bytes: Option<u64>,
+    pub low_priority: bool,
+}
+
+impl Default for CompactionGuardConfig {
+    fn default() -> Self {
+        Self {
+            disk_headroom_bytes: DEFAULT_DISK_HEADROOM_BYTES,
+            min_available_mem_bytes: Some(DEFAULT_MIN_AVAILABLE_MEM_BYTES),
+            low_priority: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CompactionOutcome {
+    Completed {
+        bytes_before: u64,
+        bytes_after: u64,
+        repacked: bool,
+    },
+    Cancelled {
+        bytes_before: u64,
+    },
+    Failed {
+        bytes_before: u64,
+        error_category: &'static str,
+    },
+    Panicked {
+        bytes_before: u64,
+    },
+}
+
+pub struct CompactionResult {
+    pub request_id: String,
+    pub generation: String,
+    pub agent_id: String,
+    pub key: String,
+    pub outcome: CompactionOutcome,
+    pub duration_ms: u64,
+    pub cpu_ms: u64,
+    pub recorder: Option<AgentHookRecorder>,
+}
+
+pub struct CompactionJob {
+    pub request_id: String,
+    pub generation: String,
+    pub agent_id: String,
+    pub key: String,
+    pub pact_path: PathBuf,
+    pub recorder: AgentHookRecorder,
+    pub cancel: Arc<AtomicBool>,
+    pub low_priority: bool,
+}
+
+pub fn remove_stale_repack_temps(pact_path: &Path) -> u64 {
+    let Some(parent) = pact_path.parent() else {
+        return 0;
+    };
+    let Some(base) = pact_path.file_name().and_then(|n| n.to_str()) else {
+        return 0;
+    };
+    let prefix = format!("{base}{CANDIDATE_INFIX}");
+    let Ok(entries) = fs::read_dir(parent) else {
+        return 0;
+    };
+    let mut removed = 0_u64;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if name_str.starts_with(&prefix)
+            && name_str.ends_with(CANDIDATE_SUFFIX)
+            && fs::remove_file(entry.path()).is_ok()
+        {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+pub fn required_free_bytes(file_bytes: u64, config: &CompactionGuardConfig) -> u64 {
+    let headroom = config.disk_headroom_bytes.max(file_bytes / 10);
+    file_bytes.saturating_add(headroom)
+}
+
+pub fn has_disk_space_for_repack(
+    pact_path: &Path,
+    file_bytes: u64,
+    config: &CompactionGuardConfig,
+) -> bool {
+    let Some(parent) = pact_path.parent() else {
+        return false;
+    };
+    let Some(avail) = available_disk_bytes(parent) else {
+        return false;
+    };
+    avail >= required_free_bytes(file_bytes, config)
+}
+
+pub fn has_memory_headroom(config: &CompactionGuardConfig) -> bool {
+    let Some(min_bytes) = config.min_available_mem_bytes else {
+        return true;
+    };
+    match available_memory_bytes() {
+        Some(avail) => avail >= min_bytes,
+        None => true,
+    }
+}
+
+#[cfg(unix)]
+pub fn available_disk_bytes(dir: &Path) -> Option<u64> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let c_path = CString::new(dir.as_os_str().as_bytes()).ok()?;
+    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+    let rc = unsafe { libc::statvfs(c_path.as_ptr(), &mut stat) };
+    if rc != 0 {
+        return None;
+    }
+    #[allow(clippy::unnecessary_cast)]
+    let bavail = stat.f_bavail as u64;
+    #[allow(clippy::unnecessary_cast)]
+    let frsize = stat.f_frsize as u64;
+    Some(bavail.saturating_mul(frsize))
+}
+
+#[cfg(windows)]
+pub fn available_disk_bytes(dir: &Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let mut wide: Vec<u16> = dir.as_os_str().encode_wide().collect();
+    wide.push(0);
+    let mut free_avail: u64 = 0;
+    let ok = unsafe {
+        GetDiskFreeSpaceExW(
+            wide.as_ptr(),
+            &mut free_avail,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    if ok != 0 { Some(free_avail) } else { None }
+}
+
+#[cfg(target_os = "linux")]
+pub fn available_memory_bytes() -> Option<u64> {
+    let text = fs::read_to_string("/proc/meminfo").ok()?;
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("MemAvailable:") {
+            let kb = rest.split_whitespace().next()?.parse::<u64>().ok()?;
+            return Some(kb.saturating_mul(1024));
+        }
+    }
+    None
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn available_memory_bytes() -> Option<u64> {
+    None
+}
+
+#[cfg(target_os = "linux")]
+pub fn lower_current_thread_priority() {
+    unsafe {
+        // Nice 19 for this compaction thread (Linux NPTL tasks have per-thread nice).
+        let _ = libc::syscall(
+            libc::SYS_setpriority,
+            libc::PRIO_PROCESS as libc::c_long,
+            0_i64,
+            19_i64,
+        );
+        // IOPRIO_WHO_PROCESS = 1, IOPRIO_CLASS_IDLE = 3, shift = 13.
+        let ioprio = (3_i64) << 13;
+        let _ = libc::syscall(libc::SYS_ioprio_set, 1_i64, 0_i64, ioprio);
+    }
+}
+
+#[cfg(windows)]
+pub fn lower_current_thread_priority() {
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_IDLE,
+    };
+    unsafe {
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_IDLE);
+    }
+}
+
+#[cfg(all(not(target_os = "linux"), not(windows)))]
+pub fn lower_current_thread_priority() {}
+
+#[cfg(target_os = "linux")]
+pub fn thread_cpu_time_ms() -> u64 {
+    let mut ts: libc::timespec = unsafe { std::mem::zeroed() };
+    let rc = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) };
+    if rc != 0 {
+        return 0;
+    }
+    let secs = (ts.tv_sec.max(0) as u64).saturating_mul(1_000);
+    let nanos = (ts.tv_nsec.max(0) as u64) / 1_000_000;
+    secs.saturating_add(nanos)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn thread_cpu_time_ms() -> u64 {
+    0
+}
+
+pub fn format_finished_event(protocol: &str, result: &CompactionResult, cancel_wait_ms: Option<u64>) -> Value {
+    let (status, bytes_before, bytes_after, aborted, error_category) = match &result.outcome {
+        CompactionOutcome::Completed {
+            bytes_before,
+            bytes_after,
+            repacked,
+        } => (
+            if *repacked { "repacked" } else { "noop" },
+            *bytes_before,
+            *bytes_after,
+            false,
+            Value::Null,
+        ),
+        CompactionOutcome::Cancelled { bytes_before } => {
+            ("cancelled", *bytes_before, *bytes_before, true, Value::Null)
+        }
+        CompactionOutcome::Failed {
+            bytes_before,
+            error_category,
+        } => (
+            "failed",
+            *bytes_before,
+            *bytes_before,
+            true,
+            Value::String((*error_category).to_string()),
+        ),
+        CompactionOutcome::Panicked { bytes_before } => (
+            "panicked",
+            *bytes_before,
+            *bytes_before,
+            true,
+            Value::String("panic".to_string()),
+        ),
+    };
+    json!({
+        "protocol": protocol,
+        "event": "compact.finished",
+        "requestId": result.request_id,
+        "generation": result.generation,
+        "agentId": result.agent_id,
+        "recordingId": result.key,
+        "result": {
+            "status": status,
+            "aborted": aborted,
+            "bytesBefore": bytes_before,
+            "bytesAfter": bytes_after,
+            "durationMs": result.duration_ms,
+            "cpuMs": result.cpu_ms,
+            "cancelWaitMs": cancel_wait_ms,
+            "error": error_category,
+        },
+    })
+}
+
+/// Ensures the coordinator always receives a completion event even if a worker thread unwinds.
+pub struct CompletionGuard<F: FnOnce(CompactionResult)> {
+    request_id: String,
+    generation: String,
+    agent_id: String,
+    key: String,
+    bytes_before: u64,
+    started_at: Instant,
+    cpu_start_ms: u64,
+    sender: Option<F>,
+}
+
+impl<F: FnOnce(CompactionResult)> CompletionGuard<F> {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        request_id: String,
+        generation: String,
+        agent_id: String,
+        key: String,
+        bytes_before: u64,
+        started_at: Instant,
+        cpu_start_ms: u64,
+        sender: F,
+    ) -> Self {
+        Self {
+            request_id,
+            generation,
+            agent_id,
+            key,
+            bytes_before,
+            started_at,
+            cpu_start_ms,
+            sender: Some(sender),
+        }
+    }
+
+    pub fn complete(mut self, result: CompactionResult) {
+        if let Some(send) = self.sender.take() {
+            send(result);
+        }
+    }
+}
+
+impl<F: FnOnce(CompactionResult)> Drop for CompletionGuard<F> {
+    fn drop(&mut self) {
+        if let Some(send) = self.sender.take() {
+            send(CompactionResult {
+                request_id: self.request_id.clone(),
+                generation: self.generation.clone(),
+                agent_id: self.agent_id.clone(),
+                key: self.key.clone(),
+                outcome: CompactionOutcome::Panicked {
+                    bytes_before: self.bytes_before,
+                },
+                duration_ms: self.started_at.elapsed().as_millis() as u64,
+                cpu_ms: thread_cpu_time_ms().saturating_sub(self.cpu_start_ms),
+                recorder: None,
+            });
+        }
+    }
+}
+
+pub fn run_compaction_job<T: Send + 'static>(
+    job: CompactionJob,
+    tx: Sender<T>,
+    wrap: impl FnOnce(CompactionResult) -> T + Send + 'static,
+) -> std::thread::JoinHandle<()> {
+    let CompactionJob {
+        request_id,
+        generation,
+        agent_id,
+        key,
+        pact_path,
+        mut recorder,
+        cancel,
+        low_priority,
+    } = job;
+    std::thread::Builder::new()
+        .name("pact-compactor".to_string())
+        .spawn(move || {
+            if low_priority {
+                lower_current_thread_priority();
+            }
+            let bytes_before = fs::metadata(&pact_path).map(|m| m.len()).unwrap_or(0);
+            let started_at = Instant::now();
+            let cpu_start_ms = thread_cpu_time_ms();
+            let guard = CompletionGuard::new(
+                request_id.clone(),
+                generation.clone(),
+                agent_id.clone(),
+                key.clone(),
+                bytes_before,
+                started_at,
+                cpu_start_ms,
+                move |res| {
+                    let _ = tx.send(wrap(res));
+                },
+            );
+            let body = catch_unwind(AssertUnwindSafe(move || {
+                let res = recorder.maintain_cancelable(&cancel);
+                let duration_ms = started_at.elapsed().as_millis() as u64;
+                let cpu_ms = thread_cpu_time_ms().saturating_sub(cpu_start_ms);
+                match res {
+                    Ok(report) => CompactionResult {
+                        request_id,
+                        generation,
+                        agent_id,
+                        key,
+                        outcome: CompactionOutcome::Completed {
+                            bytes_before: report.file_bytes_before,
+                            bytes_after: report.file_bytes_after,
+                            repacked: report.repacked,
+                        },
+                        duration_ms,
+                        cpu_ms,
+                        recorder: Some(recorder),
+                    },
+                    Err(PactAppendFailure::Cancelled) => CompactionResult {
+                        request_id,
+                        generation,
+                        agent_id,
+                        key,
+                        outcome: CompactionOutcome::Cancelled { bytes_before },
+                        duration_ms,
+                        cpu_ms,
+                        recorder: Some(recorder),
+                    },
+                    Err(err) => CompactionResult {
+                        request_id,
+                        generation,
+                        agent_id,
+                        key,
+                        outcome: CompactionOutcome::Failed {
+                            bytes_before,
+                            error_category: err.category(),
+                        },
+                        duration_ms,
+                        cpu_ms,
+                        recorder: None,
+                    },
+                }
+            }));
+            if let Ok(result) = body {
+                guard.complete(result);
+            }
+            // If `body` is Err (panicked), `guard` drops and sends CompactionOutcome::Panicked.
+        })
+        .expect("spawn pact-compactor thread")
+}

@@ -12,7 +12,8 @@ use crate::protocol::{
 };
 use pactree::{
     PactAppendExtensionBatch, PactAppendFailure, PactAppendOptions, PactAppendOutcome,
-    PactAppendReceipt, PactAppendWriter, PactExtensionRecord, PactFileVersion, PactMemoryOptions,
+    PactAppendReceipt, PactAppendWriter, PactExtensionRecord, PactFileVersion,
+    PactMaintenanceReport, PactMemoryOptions,
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -1031,6 +1032,17 @@ impl AgentHookRecorder {
             writer,
             checkpoints: HashMap::new(),
         })
+    }
+
+    pub fn pact_path(&self) -> &Path {
+        self.writer.path()
+    }
+
+    pub fn maintain_cancelable(
+        &mut self,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> std::result::Result<PactMaintenanceReport, PactAppendFailure> {
+        self.writer.maintain_cancelable(cancel)
     }
 
     fn current_checkpoint(&mut self, source: &str) -> Result<Option<String>> {

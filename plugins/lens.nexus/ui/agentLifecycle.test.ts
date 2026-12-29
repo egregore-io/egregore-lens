@@ -349,27 +349,53 @@ describe("operator lifecycle authority & availability", () => {
       { commandId: "cmd_d", agentId: "a_reviewer", sessionId: "s_reviewer", action: "restart" },
     );
     expect(withDetail.detail).toBe("background work still running");
-    expect(
-      formatAgentLifecycleStatus(
-        {
-          gatewayUrl: GATEWAY,
-          agentId: "a_reviewer",
-          sessionId: "s_reviewer",
-          action: "restart",
-          idempotencyKey: "k_d",
-          commandId: "cmd_d",
-          receiptStatus: "pending",
-          phase: "failed",
-          reason: "busy",
-          detail: "background work still running",
-          revision: 3,
-          submitting: false,
-          error: null,
-          updatedAt: 1,
-        },
-        "reviewer",
-      ).detailLabel,
-    ).toMatch(/background work still running/i);
+    const plainStatus = formatAgentLifecycleStatus(
+      {
+        gatewayUrl: GATEWAY,
+        agentId: "a_reviewer",
+        sessionId: "s_reviewer",
+        action: "restart",
+        idempotencyKey: "k_d",
+        commandId: "cmd_d",
+        receiptStatus: "pending",
+        phase: "failed",
+        reason: "busy",
+        detail: "background work still running",
+        revision: 3,
+        submitting: false,
+        error: null,
+        updatedAt: 1,
+      },
+      null,
+      "reviewer",
+    );
+    expect(plainStatus.detailLabel).toMatch(/background work still running/i);
+    expect(plainStatus.detailLabel).toMatch(/could not restart reviewer/i);
+
+    // Technical/JSON/ID payloads must never leak into the main human-facing label.
+    const leakyStatus = formatAgentLifecycleStatus(
+      {
+        gatewayUrl: GATEWAY,
+        agentId: "a_reviewer",
+        sessionId: "s_reviewer",
+        action: "restart",
+        idempotencyKey: "k_t",
+        commandId: "cmd_t",
+        receiptStatus: "pending",
+        phase: "failed",
+        reason: null,
+        detail: '{"error":"boom","agentId":"a_s_1234abcd","path":"/api/v1/agents","token":"sk-secret123456"}',
+        revision: 4,
+        submitting: false,
+        error: null,
+        updatedAt: 1,
+      },
+      null,
+      "reviewer",
+    );
+    expect(leakyStatus.detailLabel).toMatch(/could not restart reviewer/i);
+    expect(leakyStatus.detailLabel).not.toMatch(/a_s_1234abcd|\/api\/v1\/|sk-secret|\{"error"/i);
+    expect(leakyStatus.technicalDetail ?? "").not.toContain("sk-secret123456");
     expect(() =>
       parseLifecycleStatus(
         {
@@ -1137,6 +1163,74 @@ describe("AgentLifecycleTracker", () => {
       }
     } finally {
       log.mockRestore();
+      ui.dispose();
+    }
+  });
+
+  it.each([
+    {
+      label: "plain detail",
+      detail: "background work still running",
+      expectedMatch: /background work still running/i,
+      forbiddenMatch: null as RegExp | null,
+    },
+    {
+      label: "technical JSON payload",
+      detail: '{"error":"boom","agentId":"a_s_9999abcd","path":"/api/v1/agents","token":"sk-leak123456"}',
+      expectedMatch: /could not restart reviewer/i,
+      forbiddenMatch: /a_s_9999abcd|\/api\/v1\/|sk-leak|\{"error"/i,
+    },
+  ])("surfaces accepted-then-failed terminal notification safely for $label", async ({ detail, expectedMatch, forbiddenMatch }) => {
+    vi.useFakeTimers();
+    const ctx = {
+      backend: {
+        invoke: vi.fn(async (verb: string) => {
+          if (verb === "status") return { ...OPERATOR_STATUS, agentLifecycleAuthorized: true };
+          if (verb === "members") return { members: [MEMBER_LIVE] };
+          if (verb === "threads") return { threads: [] };
+          if (verb === "runtimes") return { runtimes: [RUNTIME_LIVE] };
+          if (verb === "agent_lifecycle_submit") {
+            return {
+              commandId: "cmd_term_1",
+              status: "pending",
+              createdAt: 100,
+              revision: 1,
+              seq: 1,
+            };
+          }
+          if (verb === "agent_lifecycle_status") {
+            return {
+              commandId: "cmd_term_1",
+              agentId: "a_reviewer",
+              sessionId: "s_reviewer",
+              action: "restart",
+              phase: "failed",
+              reason: null,
+              detail,
+              revision: 2,
+            };
+          }
+          return {};
+        }),
+      },
+      storage: { get: () => undefined, set: () => {} },
+      events: { on: () => Object.assign(() => {}, { ready: Promise.resolve() }) },
+      fail: vi.fn(),
+    } as unknown as PluginContext;
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh();
+      await ui.runAgentLifecycleAction(MEMBER_LIVE, "restart");
+      await vi.advanceTimersByTimeAsync(200);
+      expect(ctx.fail).toHaveBeenCalledTimes(1);
+      const err = (ctx.fail as ReturnType<typeof vi.fn>).mock.calls[0]![1] as Record<symbol, { message: string; technicalDetail: string | null }>;
+      const plain = err[Symbol.for("lens.plainActionError")]!;
+      expect(plain.message).toMatch(expectedMatch);
+      if (forbiddenMatch) {
+        expect(plain.message).not.toMatch(forbiddenMatch);
+        expect(plain.technicalDetail ?? "").not.toContain("sk-leak123456");
+      }
+    } finally {
       ui.dispose();
     }
   });

@@ -7,7 +7,7 @@
 // - Never infer Ready from 202 / done / resumed / memory; canonical runtime/model evidence owns readiness.
 
 import { emitChatStreamLog } from "./chatStreamLog";
-import { formatAgentActionError, redactSecrets } from "./lifecycleErrors";
+import { formatAgentActionError } from "./lifecycleErrors";
 import type {
   NexusMember,
   NexusRuntime,
@@ -791,38 +791,38 @@ export function formatAgentLifecycleStatus(
         isActive: false,
       };
     case "unknown": {
-      const detail = operation.detail?.trim() ? redactSecrets(operation.detail.trim()) : "";
       const formatted = formatAgentActionError({
         action: operation.action,
         agentName,
-        error: operation.error ?? (detail || null),
+        error: operation.error,
         reason: reasonText,
+        detail: operation.detail,
         uncertain: true,
       });
       return {
         shortLabel: `${actionTitle} uncertain`,
-        detailLabel: detail ? `${formatted.summary} ${detail}` : formatted.message,
+        detailLabel: formatted.message,
         tone: "warn",
         isActive: false,
-        technicalDetail: formatted.technicalDetail ?? (detail || null),
+        technicalDetail: formatted.technicalDetail,
         retryLabel: formatted.retryLabel,
       };
     }
     case "failed": {
-      const detail = operation.detail?.trim() ? redactSecrets(operation.detail.trim()) : "";
       const formatted = formatAgentActionError({
         action: operation.action,
         agentName,
-        error: operation.error ?? (detail || null),
+        error: operation.error,
         reason: reasonText,
+        detail: operation.detail,
         uncertain: false,
       });
       return {
         shortLabel: `${actionTitle} failed`,
-        detailLabel: detail ? `${formatted.summary} ${detail}` : formatted.message,
+        detailLabel: formatted.message,
         tone: "error",
         isActive: false,
-        technicalDetail: formatted.technicalDetail ?? (detail || null),
+        technicalDetail: formatted.technicalDetail,
         retryLabel: formatted.retryLabel,
       };
     }

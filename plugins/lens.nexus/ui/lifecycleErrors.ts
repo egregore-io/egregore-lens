@@ -295,22 +295,47 @@ function classifyCause(
   };
 }
 
+function safeHumanDetail(raw: string): string | null {
+  const clean = raw.replace(/\s+/g, " ").trim();
+  if (!clean || clean.length > 200) return null;
+  if (clean.startsWith("{") || clean.startsWith("[")) return null;
+  if (containsTechnicalLeak(clean)) return null;
+  if (redactSecrets(clean) !== clean) return null;
+  if (/\b(?:cmd_[0-9a-z_-]{4,}|pid\s+\d+|session_[0-9a-z_-]{4,}|ri_[0-9a-z_-]{4,}|a_[0-9a-f_-]{6,})\b/i.test(clean)) return null;
+  if (/https?:\/\/|^\s*at\s+\w+|(?:^|\s)(?:\/(?:home|Users|tmp|var|etc)\/|[A-Za-z]:\\)/i.test(clean)) return null;
+  const sentence = clean[0]!.toUpperCase() + clean.slice(1);
+  return /[.!?]$/.test(sentence) ? sentence : `${sentence}.`;
+}
+
 /** Format a failed/uncertain Start, Resume, Restart, Stop, or account switch in plain words. */
 export function formatAgentActionError(input: {
   action: AgentActionKind;
   agentName?: string | null;
   error?: unknown;
   reason?: string | null;
+  detail?: string | null;
   uncertain?: boolean;
 }): PlainAgentActionError {
   const agent = cleanAgentName(input.agentName);
   const rawErr = rawErrorText(input.error);
   const rawReason = (input.reason ?? "").trim();
-  const combinedRaw = [rawErr, rawReason].filter(Boolean).join(" — ");
+  const reasonLower = rawReason.toLowerCase();
+  const isGenericBusy = reasonLower === "busy" || reasonLower === "active turn in progress";
+  const rawDetail = (input.detail ?? "").trim();
+  const combinedRaw = [rawErr, rawReason, rawDetail].filter(Boolean).join(" — ");
   const uncertain = Boolean(input.uncertain) || isUncertainActionError(input.error, rawReason);
 
   const heading = actionHeading(input.action, agent, uncertain);
-  const { why, nextStep } = classifyCause(input.error, combinedRaw, rawReason, input.action, uncertain);
+  const classified = classifyCause(input.error, combinedRaw, rawReason, input.action, uncertain);
+  const safeDetail = safeHumanDetail(rawDetail);
+  const detailClassified = rawDetail
+    ? classifyCause(null, rawDetail, "", input.action, uncertain).why
+    : null;
+  const why =
+    (!classified.why || (isGenericBusy && !detailClassified)) && safeDetail
+      ? safeDetail
+      : classified.why;
+  const nextStep = classified.nextStep;
   const summary = why ? `${heading} ${why}` : heading;
   const retryLabel = retryLabelFor(input.action, uncertain);
   const scrubbed = combinedRaw ? redactSecrets(combinedRaw) : null;

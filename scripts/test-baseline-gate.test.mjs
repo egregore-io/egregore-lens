@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert/strict";
@@ -330,4 +330,36 @@ test("private package accounting requires the listed test and the right missing 
   assert.equal(check("egregore", allowed).ok, false);
   assert.equal(check("pactree", {}).ok, false);
   assert.equal(check("pactree", undefined).ok, false);
+});
+
+test("real Vitest unhandled errors block even a fully known assertion failure", (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), "vitest-report-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const report = join(cwd, "report.json");
+  const baseline = join(cwd, "known.json");
+  const errors = join(cwd, "errors.json");
+  writeFileSync(baseline, JSON.stringify({ vitest: ["sample.test.mjs::known"] }));
+  for (const mixed of [false, true]) {
+    writeFileSync(join(cwd, "sample.test.mjs"), `
+      test("known", () => expect(1).toBe(2));
+      test("passes", async () => {
+        if (${mixed}) Promise.reject(new Error("unhandled"));
+        await new Promise(resolve => setTimeout(resolve, 20));
+      });
+    `);
+    const reporter = join(import.meta.dirname, "vitest-errors.mjs");
+    const run = spawnSync(process.execPath, [
+      join(import.meta.dirname, "../node_modules/vitest/vitest.mjs"), "run", "--globals",
+      "--reporter=json", "--outputFile=" + report,
+      ...(existsSync(reporter) ? ["--reporter=" + reporter] : []),
+    ], { cwd, encoding: "utf8", env: { ...process.env, LENS_VITEST_ERRORS: errors } });
+    assert.equal(run.status, 1, run.stderr + run.stdout);
+    const gate = spawnSync(process.execPath, [
+      join(import.meta.dirname, "test-baseline-gate.mjs"),
+      "--suite", "vitest", "--report", report, "--baseline", baseline, "--exit-code", "1",
+    ], { cwd, encoding: "utf8", env: { ...process.env, LENS_VITEST_ERRORS: errors } });
+    assert.match(gate.stdout, /known=1 new=0/);
+    assert.equal(gate.status, mixed ? 1 : 0, gate.stderr + gate.stdout);
+    if (mixed) assert.match(gate.stderr, /unhandled/i);
+  }
 });

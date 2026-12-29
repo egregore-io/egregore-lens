@@ -13,6 +13,13 @@ export const DEFAULT_MAX_TEXT_CHUNK_CHARS = 4096;
 
 export type StreamRowRole = "user" | "assistant" | "agent" | "tool" | "system" | string;
 
+export type StreamCursor =
+  | string
+  | {
+      readonly row_id: string;
+      readonly seq?: number | null;
+    };
+
 export type ReducedStreamRow = {
   readonly id: string;
   readonly occurrenceId?: string;
@@ -99,11 +106,21 @@ export type RawStreamInput =
       readonly type: "read_reply";
       readonly laneKey: string;
       readonly agentId: string;
-      readonly command: "nexus.observe_tail" | "nexus.session_transcript" | "chat_cache_read";
+      readonly command:
+        | "nexus.observe_tail"
+        | "nexus.session_transcript"
+        | "nexus.chat_cache_read"
+        | "chat_cache_read";
       readonly rows: readonly Omit<ReducedStreamRow, "revision">[];
-      readonly cursor?: string | null;
+      readonly cursor?: StreamCursor | null;
+      readonly hasBefore?: boolean;
+      readonly hasAfter?: boolean;
+      readonly turnActive?: boolean;
+      readonly turnFailed?: boolean;
       readonly laneEpoch?: number;
       readonly startedAtRev?: number;
+      readonly readMetaSeq?: number;
+      readonly turnReadSeq?: number;
     }
   | {
       readonly type: "set_visible";
@@ -123,6 +140,9 @@ export type ChatPatchChunk = {
   readonly metadataUpdates?: readonly RowMetadataPatch[];
   readonly removedIds: readonly string[];
   readonly orderIds?: readonly string[];
+  readonly hasBefore?: boolean;
+  readonly hasAfter?: boolean;
+  readonly cursor?: StreamCursor | null;
   readonly turnActive?: boolean;
   readonly turnFailed?: boolean;
   readonly partial?: boolean;
@@ -153,13 +173,20 @@ type LaneRecord = {
   openEpoch: number;
   turnActive: boolean;
   turnFailed: boolean;
+  turnSeq: number;
+  appliedTurnSeq: number;
   waiting: boolean;
   unread: number;
   currentStep: string | null;
   stepById: Map<string, { when: number; text: string | null }>;
   inputAtById: Map<string, number>;
   toolArgsById: Map<string, { name: string; args: string; when: number }>;
-  cursor: string | null;
+  cursor: StreamCursor | null;
+  hasBefore: boolean;
+  hasAfter: boolean;
+  readMetaSeq: number;
+  appliedReadMetaSeq: number;
+  metaDirty: boolean;
   dirtyRowIds: Set<string>;
   dirtyMetaIds: Set<string>;
   removedRowIds: Set<string>;
@@ -256,6 +283,8 @@ function getOrCreateLane(state: LiveStreamReducerState, laneKey: string, agentId
       openEpoch: 0,
       turnActive: false,
       turnFailed: false,
+      turnSeq: 0,
+      appliedTurnSeq: 0,
       waiting: false,
       unread: 0,
       currentStep: null,
@@ -263,6 +292,11 @@ function getOrCreateLane(state: LiveStreamReducerState, laneKey: string, agentId
       inputAtById: new Map(),
       toolArgsById: new Map(),
       cursor: null,
+      hasBefore: false,
+      hasAfter: false,
+      readMetaSeq: 0,
+      appliedReadMetaSeq: 0,
+      metaDirty: false,
       dirtyRowIds: new Set(),
       dirtyMetaIds: new Set(),
       removedRowIds: new Set(),
@@ -364,6 +398,123 @@ function markVisibleChatDirty(
     state.stats.coalescedWhileAwaitingAck += 1;
   }
   state.dirtyChatLanes.add(lane.laneKey);
+}
+
+export type NormalizedReadReply = {
+  readonly rows: Array<Omit<ReducedStreamRow, "revision">>;
+  readonly cursor?: StreamCursor | null;
+  readonly hasBefore?: boolean;
+  readonly hasAfter?: boolean;
+  readonly turnActive?: boolean;
+  readonly turnFailed?: boolean;
+};
+
+function normalizeStreamCursor(raw: unknown): StreamCursor | null | undefined {
+  if (raw === null) return null;
+  if (typeof raw === "string") return raw;
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    const obj = raw as Record<string, unknown>;
+    if (typeof obj.row_id === "string" && obj.row_id.length > 0) {
+      if (typeof obj.seq === "number" && Number.isFinite(obj.seq)) {
+        return { row_id: obj.row_id, seq: obj.seq };
+      }
+      if (obj.seq === null) {
+        return { row_id: obj.row_id, seq: null };
+      }
+      return { row_id: obj.row_id };
+    }
+  }
+  return undefined;
+}
+
+function streamCursorsEqual(a: StreamCursor | null, b: StreamCursor | null): boolean {
+  if (a === b) return true;
+  if (a === null || b === null) return false;
+  if (typeof a === "string" || typeof b === "string") return a === b;
+  return a.row_id === b.row_id && (a.seq ?? null) === (b.seq ?? null);
+}
+
+/**
+ * Reserve monotonic issue-order sequence numbers for a read on `laneKey`.
+ * Separate from live row revisions so concurrent reads A/B never race each other.
+ */
+export function beginLaneRead(
+  state: LiveStreamReducerState,
+  laneKey: string,
+  agentId: string,
+): { laneEpoch: number; startedAtRev: number; readMetaSeq: number; turnReadSeq: number } {
+  const lane = getOrCreateLane(state, laneKey, agentId);
+  lane.readMetaSeq += 1;
+  lane.turnSeq += 1;
+  return {
+    laneEpoch: lane.openEpoch,
+    startedAtRev: lane.rev,
+    readMetaSeq: lane.readMetaSeq,
+    turnReadSeq: lane.turnSeq,
+  };
+}
+
+/**
+ * Normalize rows and pagination/turn metadata from real wire shapes:
+ * - explicit adapter (`{ rows }`)
+ * - `nexus.observe_tail` (`{ events, turnActive, turnError?, sourceGeneration? }`)
+ * - `nexus.session_transcript` (`{ events, has_before, has_after, cursors: { before, after } }`)
+ * - `nexus.chat_cache_read` (`{ messages, has_before? }`)
+ */
+export function normalizeReadReply(
+  value: unknown,
+  command?:
+    | "nexus.observe_tail"
+    | "nexus.session_transcript"
+    | "nexus.chat_cache_read"
+    | "chat_cache_read",
+): NormalizedReadReply {
+  if (!value || typeof value !== "object") return { rows: [] };
+  const obj = value as Record<string, unknown>;
+  const rows = normalizeReadReplyRows(value);
+  const cursors =
+    obj.cursors && typeof obj.cursors === "object" && !Array.isArray(obj.cursors)
+      ? (obj.cursors as Record<string, unknown>)
+      : null;
+  const hasBefore =
+    typeof obj.has_before === "boolean"
+      ? obj.has_before
+      : typeof obj.hasBefore === "boolean"
+        ? obj.hasBefore
+        : undefined;
+  const hasAfter =
+    typeof obj.has_after === "boolean"
+      ? obj.has_after
+      : typeof obj.hasAfter === "boolean"
+        ? obj.hasAfter
+        : undefined;
+  const explicitCursor = normalizeStreamCursor(obj.cursor);
+  const cursor =
+    explicitCursor !== undefined
+      ? explicitCursor
+      : cursors
+        ? normalizeStreamCursor(cursors.before)
+        : undefined;
+  const turnActive = typeof obj.turnActive === "boolean" ? obj.turnActive : undefined;
+  let turnFailed: boolean | undefined;
+  if (typeof obj.turnFailed === "boolean") {
+    turnFailed = obj.turnFailed;
+  } else if (typeof obj.turnError === "string") {
+    turnFailed = true;
+  } else if (obj.turnError === null) {
+    turnFailed = false;
+  } else if (command === "nexus.observe_tail" && typeof obj.turnActive === "boolean") {
+    // NexusObserveTailResult omits turnError when no failure is latched.
+    turnFailed = false;
+  }
+  return {
+    rows,
+    ...(cursor !== undefined ? { cursor } : {}),
+    ...(hasBefore !== undefined ? { hasBefore } : {}),
+    ...(hasAfter !== undefined ? { hasAfter } : {}),
+    ...(turnActive !== undefined ? { turnActive } : {}),
+    ...(turnFailed !== undefined ? { turnFailed } : {}),
+  };
 }
 
 /**
@@ -689,7 +840,11 @@ export function applyLiveStreamEvent(state: LiveStreamReducerState, input: RawSt
           lane.removedRevisions.clear();
           lane.minValidReadRev = 0;
           lane.orderDirty = false;
+          lane.metaDirty = false;
           lane.immediateDirty = false;
+          lane.hasBefore = false;
+          lane.hasAfter = false;
+          lane.cursor = null;
         }
       }
     }
@@ -712,7 +867,67 @@ export function applyLiveStreamEvent(state: LiveStreamReducerState, input: RawSt
       state.stats.closedLaneEventsDropped += 1;
       return;
     }
-    if (input.cursor !== undefined) lane.cursor = input.cursor;
+    const hasReadMetaFields =
+      input.cursor !== undefined ||
+      typeof input.hasBefore === "boolean" ||
+      typeof input.hasAfter === "boolean";
+    const canApplyReadMeta =
+      hasReadMetaFields &&
+      (input.readMetaSeq !== undefined
+        ? input.readMetaSeq >= lane.appliedReadMetaSeq
+        : input.startedAtRev === undefined || input.startedAtRev >= lane.appliedReadMetaSeq);
+    let readMetaChanged = false;
+    if (canApplyReadMeta) {
+      if (input.readMetaSeq !== undefined) {
+        lane.appliedReadMetaSeq = Math.max(lane.appliedReadMetaSeq, input.readMetaSeq);
+      }
+      if (input.cursor !== undefined && !streamCursorsEqual(lane.cursor, input.cursor)) {
+        lane.cursor = input.cursor;
+        readMetaChanged = true;
+      }
+      if (typeof input.hasBefore === "boolean" && lane.hasBefore !== input.hasBefore) {
+        lane.hasBefore = input.hasBefore;
+        readMetaChanged = true;
+      }
+      if (typeof input.hasAfter === "boolean" && lane.hasAfter !== input.hasAfter) {
+        lane.hasAfter = input.hasAfter;
+        readMetaChanged = true;
+      }
+    }
+    if (readMetaChanged) {
+      lane.rev += 1;
+    }
+    // Never let a delayed read overwrite newer live turnActive/turnFailed evidence,
+    // including identical live confirmations (settle / turn_active(false) / failure clear).
+    const hasTurnFields =
+      typeof input.turnActive === "boolean" || typeof input.turnFailed === "boolean";
+    const canApplyTurnState =
+      hasTurnFields &&
+      (input.turnReadSeq !== undefined
+        ? input.turnReadSeq >= lane.appliedTurnSeq
+        : input.startedAtRev === undefined || input.startedAtRev >= lane.appliedTurnSeq);
+    let turnChanged = false;
+    if (canApplyTurnState) {
+      if (input.turnReadSeq !== undefined) {
+        lane.appliedTurnSeq = Math.max(lane.appliedTurnSeq, input.turnReadSeq);
+      }
+      if (typeof input.turnActive === "boolean" && lane.turnActive !== input.turnActive) {
+        lane.turnActive = input.turnActive;
+        turnChanged = true;
+      }
+      if (typeof input.turnFailed === "boolean" && lane.turnFailed !== input.turnFailed) {
+        lane.turnFailed = input.turnFailed;
+        turnChanged = true;
+      }
+    }
+    if (turnChanged) {
+      lane.rev += 1;
+      markRailIfChanged(state, lane);
+    }
+    if (readMetaChanged || turnChanged) {
+      lane.metaDirty = true;
+      markVisibleChatDirty(state, lane, null, turnChanged);
+    }
     for (const row of input.rows) {
       upsertRow(state, lane, row, false, input.startedAtRev);
     }
@@ -807,8 +1022,13 @@ export function applyLiveStreamEvent(state: LiveStreamReducerState, input: RawSt
           }
         }
       }
+      // Always advance turn evidence fence even when turnActive was already false.
+      lane.turnSeq += 1;
+      lane.appliedTurnSeq = lane.turnSeq;
       if (lane.turnActive) {
         lane.turnActive = false;
+        lane.rev += 1;
+        lane.metaDirty = true;
         markRailIfChanged(state, lane);
         markVisibleChatDirty(state, lane, null, true);
       }
@@ -816,9 +1036,14 @@ export function applyLiveStreamEvent(state: LiveStreamReducerState, input: RawSt
     }
     case "turn_active": {
       const active = Boolean(input.turnActive);
+      // Fence stale in-flight reads even when the live event confirms the same value.
+      lane.turnSeq += 1;
+      lane.appliedTurnSeq = lane.turnSeq;
       if (lane.turnActive !== active) {
         lane.turnActive = active;
         if (active) lane.turnFailed = false;
+        lane.rev += 1;
+        lane.metaDirty = true;
         markRailIfChanged(state, lane);
         markVisibleChatDirty(state, lane, null, !active);
       }
@@ -826,9 +1051,14 @@ export function applyLiveStreamEvent(state: LiveStreamReducerState, input: RawSt
     }
     case "turn_failure": {
       const failed = Boolean(input.turnFailed);
+      // Fence stale in-flight reads even when clearing an already-false failure.
+      lane.turnSeq += 1;
+      lane.appliedTurnSeq = lane.turnSeq;
       if (lane.turnFailed !== failed || (failed && lane.turnActive)) {
         lane.turnFailed = failed;
         if (failed) lane.turnActive = false;
+        lane.rev += 1;
+        lane.metaDirty = true;
         markRailIfChanged(state, lane);
         markVisibleChatDirty(state, lane, null, true);
       }
@@ -1028,6 +1258,8 @@ export function flushLiveStreamPatches(
 
     const orderIds = lane.orderDirty ? [...lane.rowOrder] : undefined;
     lane.orderDirty = false;
+    const includeMeta = lane.metaDirty;
+    lane.metaDirty = false;
     const immediate = lane.immediateDirty;
     lane.immediateDirty = false;
 
@@ -1046,6 +1278,7 @@ export function flushLiveStreamPatches(
       metadataUpdates.length > 0 ||
       removedIds.length > 0 ||
       orderIds ||
+      includeMeta ||
       immediate
     ) {
       chats.push({
@@ -1056,6 +1289,13 @@ export function flushLiveStreamPatches(
         ...(metadataUpdates.length > 0 ? { metadataUpdates } : {}),
         removedIds,
         ...(orderIds ? { orderIds } : {}),
+        ...(includeMeta
+          ? {
+              hasBefore: lane.hasBefore,
+              hasAfter: lane.hasAfter,
+              cursor: lane.cursor,
+            }
+          : {}),
         turnActive: lane.turnActive,
         turnFailed: lane.turnFailed,
         ...(partial ? { partial: true } : {}),

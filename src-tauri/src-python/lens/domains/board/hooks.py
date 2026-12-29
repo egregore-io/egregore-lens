@@ -817,9 +817,8 @@ def process_event(event: dict[str, Any], *, now_ms: int | None = None) -> None:
                 if change_link:
                     pass_extra["changeLink"] = change_link
                 merger_id = role_policies.resolve_merger_id(policy)
-                recipients = _dedupe_agent_recipients(
-                    conn, project_id, [change_builder_id, owner_id, merger_id]
-                )
+                # PASS goes only to the one who acts next (merger, or PM fallback when no merger is configured).
+                recipients = _dedupe_agent_recipients(conn, project_id, [merger_id])
                 if not merger_id:
                     _enqueue_signal(
                         conn,
@@ -983,7 +982,7 @@ def process_event(event: dict[str, Any], *, now_ms: int | None = None) -> None:
                 target = reviewer_id if reviewer_id and reviewer_id not in author_keys else ""
             else:
                 target = owner_id if owner_id and owner_id not in author_keys else ""
-            if target and target not in mentioned_recipients:
+            if target and not mentioned_recipients:
                 reply_text = str(payload.get("body") or payload.get("title") or "").strip()
                 alias_row = conn.execute(
                     "SELECT alias FROM board_aliases WHERE item_id = ? AND is_primary = 1 LIMIT 1",

@@ -612,18 +612,31 @@ async def action_item_update_add_impl(
     item_id = str(body.item_id or "").strip()
     if not item_id:
         raise RuntimeError("item_id cannot be empty")
-    author = (body.author or "").strip() or "user"
+    raw_author = (body.author or "").strip() or "user"
+    author_id = raw_author
+    author = raw_author
     source = (body.source or "ui").strip()
     live_snapshot = await fetch_live_nexus_agents(app_handle) if is_durable_agent_id(author) else None
+    note_event: dict[str, Any] | None = None
     conn = _connect_ui_cache_db()
     try:
         conn.execute("BEGIN IMMEDIATE")
         try:
             row = conn.execute(
-                "SELECT COALESCE(project_id, '') FROM action_items WHERE id = ?",
+                "SELECT COALESCE(project_id, ''), COALESCE(assignee_json, '{}'), COALESCE(title, '') FROM action_items WHERE id = ?",
                 (item_id,),
             ).fetchone()
             item_project_id = str(row[0] or "") if row is not None else ""
+            owner_id = ""
+            item_title = ""
+            if row is not None:
+                try:
+                    assignee_obj = json.loads(row[1]) if row[1] else {}
+                    if isinstance(assignee_obj, dict):
+                        owner_id = str(assignee_obj.get("id") or "").strip()
+                except (TypeError, ValueError):
+                    owner_id = ""
+                item_title = str(row[2] or "").strip()
             if body.expected_project_id is not None:
                 from lens.domains.projects.action_items import ActionItemProjectMismatchError
 
@@ -651,6 +664,34 @@ async def action_item_update_add_impl(
             )
             if created is not None:
                 _stage_update_added(conn, item_id, created)
+                if body.kind == "note":
+                    from lens.domains.board import store as board_store
+
+                    board_store.ensure_board_schema(conn)
+                    if not owner_id:
+                        bi_row = conn.execute(
+                            "SELECT owner FROM board_items WHERE id = ? LIMIT 1",
+                            (item_id,),
+                        ).fetchone()
+                        if bi_row and bi_row[0]:
+                            owner_id = str(bi_row[0]).strip()
+                    note_event = board_store._stage_board_event(
+                        conn,
+                        event_type="item.note",
+                        item_id=item_id,
+                        actor=author_id,
+                        payload={
+                            "itemId": item_id,
+                            "projectId": item_project_id or None,
+                            "title": item_title,
+                            "actor": author,
+                            "actorId": author_id,
+                            "body": created.body,
+                            "auto": False,
+                            "after": {"owner": owner_id},
+                            "mentions": board_store.extract_mentions(created.body),
+                        },
+                    )
             conn.commit()
         except ValueError as exc:
             conn.rollback()
@@ -665,6 +706,14 @@ async def action_item_update_add_impl(
     board_lane.committed()
     if created is None:
         raise RuntimeError("duplicate bus_message_id")
+    if note_event is not None:
+        from lens.domains.board import hooks as board_hooks
+        from lens.stores.blocking import run_blocking
+
+        try:
+            await run_blocking(board_hooks.process_event, note_event)
+        except Exception:  # noqa: BLE001 - notification staging must never lose a committed note
+            pass
     return created
 
 

@@ -129,12 +129,9 @@ def _review(conn, body, item, actor) -> tuple[str, str]:
     reviewer_id = str(active.get("reviewerId") or "").strip()
     is_builder = _is_actor(conn, project_id, actor, owner_id)
     is_named_reviewer = _is_actor(conn, project_id, actor, reviewer_id)
-    if is_builder or not (
-        is_named_reviewer
-        or _project_pm(conn, body.expected_project_id, actor)
-    ):
+    if is_builder or not is_named_reviewer:
         raise ValueError(
-            "Only the named, independent reviewer or the project's PM can review this. "
+            "Only the named, independent reviewer can set the verdict. "
             "To name another one: ticket status <ref> in_review --reviewer <agent>"
         )
     latest = store.latest_check(conn, body.item_id, ["yes", "reject", "pass", "merge"])
@@ -164,6 +161,16 @@ def _review(conn, body, item, actor) -> tuple[str, str]:
     second_thoughts = is_named_reviewer and active["verdict"] == "PASS" and body.verdict == "reject"
     if (active["verdict"] and not second_thoughts) or body.merge_commit:
         raise ValueError("Review already decided or unexpected merge receipt")
+    has_code_link = conn.execute(
+        "SELECT 1 FROM board_links WHERE from_id=? AND state='active' AND ("
+        "kind='implemented_in' OR (kind='review_round' AND to_ref=? AND COALESCE(to_version, '') <> '')"
+        ") LIMIT 1",
+        (body.item_id, round_ref),
+    ).fetchone() is not None
+    if has_code_link and not body.commit:
+        raise ValueError(
+            "Code verdicts require --commit <sha> naming the exact reviewed version"
+        )
     store.record_review_verdict_conn(
         conn,
         item_id=body.item_id,

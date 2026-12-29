@@ -414,6 +414,7 @@ function createBridgeLiveHost({ load, nexusHome, warn = () => {} }) {
 
   function ensureOpenTurnEntry(meta, seedTurn) {
     let entry = openTurnFrames.get(meta.walKey);
+    let inserted = false;
     if (!entry) {
       entry = {
         walKey: meta.walKey,
@@ -433,6 +434,7 @@ function createBridgeLiveHost({ load, nexusHome, warn = () => {} }) {
         frameKeys: new Set(),
       };
       openTurnFrames.set(meta.walKey, entry);
+      inserted = true;
     }
     if (!entry.sessionId && meta.sessionId) entry.sessionId = meta.sessionId;
     if (!entry.agentId && meta.agentId) entry.agentId = meta.agentId;
@@ -442,26 +444,44 @@ function createBridgeLiveHost({ load, nexusHome, warn = () => {} }) {
     if (meta.frameEnded) entry.ended = true;
     if (seedTurn) {
       if (seedTurn.ended === true || seedTurn.completed === true) entry.ended = true;
-      if (seedTurn.framesTruncated === true) entry.framesTruncated = true;
-      if (typeof seedTurn.framesOmitted === "number" && seedTurn.framesOmitted > entry.framesOmitted) {
-        entry.framesOmitted = seedTurn.framesOmitted;
+      const seedOmitted =
+        typeof seedTurn.framesOmitted === "number" && Number.isFinite(seedTurn.framesOmitted)
+          ? Math.max(0, Math.floor(seedTurn.framesOmitted))
+          : 0;
+      const seedTruncated = seedTurn.framesTruncated === true || seedOmitted > 0;
+      const seedHasFrames = Array.isArray(seedTurn.frames) && seedTurn.frames.length > 0;
+      if (!seedTruncated && seedHasFrames) {
+        // Authoritative full snapshot for this turn recovers prior per-turn omissions
+        // while keeping the turn unsaved in `openTurnFrames` until confirmed complete.
+        entry.framesTruncated = false;
+        entry.framesOmitted = 0;
+        entry.omittedFromSeq = null;
+        entry.omittedToSeq = null;
+        entry.truncatedReason = null;
+      } else if (seedTruncated) {
         entry.framesTruncated = true;
+        if (seedOmitted > entry.framesOmitted) {
+          entry.framesOmitted = seedOmitted;
+        }
+        if (typeof seedTurn.omittedFromSeq === "number") {
+          entry.omittedFromSeq =
+            entry.omittedFromSeq === null
+              ? seedTurn.omittedFromSeq
+              : Math.min(entry.omittedFromSeq, seedTurn.omittedFromSeq);
+        }
+        if (typeof seedTurn.omittedToSeq === "number") {
+          entry.omittedToSeq =
+            entry.omittedToSeq === null
+              ? seedTurn.omittedToSeq
+              : Math.max(entry.omittedToSeq, seedTurn.omittedToSeq);
+        }
+        if (typeof seedTurn.truncatedReason === "string" && seedTurn.truncatedReason) {
+          entry.truncatedReason = seedTurn.truncatedReason;
+        }
       }
-      if (typeof seedTurn.omittedFromSeq === "number") {
-        entry.omittedFromSeq =
-          entry.omittedFromSeq === null
-            ? seedTurn.omittedFromSeq
-            : Math.min(entry.omittedFromSeq, seedTurn.omittedFromSeq);
-      }
-      if (typeof seedTurn.omittedToSeq === "number") {
-        entry.omittedToSeq =
-          entry.omittedToSeq === null
-            ? seedTurn.omittedToSeq
-            : Math.max(entry.omittedToSeq, seedTurn.omittedToSeq);
-      }
-      if (typeof seedTurn.truncatedReason === "string" && seedTurn.truncatedReason) {
-        entry.truncatedReason = seedTurn.truncatedReason;
-      }
+    }
+    if (inserted) {
+      enforceOpenTurnBounds(meta.walKey);
     }
     return entry;
   }
@@ -535,7 +555,8 @@ function createBridgeLiveHost({ load, nexusHome, warn = () => {} }) {
     if (Array.isArray(snapData.openTurns)) {
       for (const openTurn of snapData.openTurns) {
         const turnObj = asObj(openTurn);
-        if (!turnObj || !Array.isArray(turnObj.frames)) continue;
+        if (!turnObj) continue;
+        const rawFrames = Array.isArray(turnObj.frames) ? turnObj.frames : [];
         const tid = asStr(turnObj.turnId);
         const sid = asStr(turnObj.sessionId);
         const aid = asStr(turnObj.agentId);
@@ -562,7 +583,7 @@ function createBridgeLiveHost({ load, nexusHome, warn = () => {} }) {
             turnObj,
           );
         }
-        for (const frame of turnObj.frames) {
+        for (const frame of rawFrames) {
           ingestOpenTurnFrame(frame, fallbackMeta);
         }
       }
@@ -887,6 +908,7 @@ function createBridgeLiveHost({ load, nexusHome, warn = () => {} }) {
 
 module.exports = {
   createBridgeLiveHost,
+  MAX_CACHED_OPEN_TURNS,
   MAX_CACHED_BYTES,
   MAX_CACHED_FRAMES,
   STATUS_CHANNEL,

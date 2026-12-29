@@ -877,4 +877,168 @@ describe("bridgeLiveHost IPC request allowlist", () => {
 
     host.stop();
   });
+
+  it("clears per-turn omissions on authoritative full live.snapshot and enforces MAX_CACHED_OPEN_TURNS on empty truncated turns and rejected first frames", () => {
+    const { MAX_CACHED_OPEN_TURNS, MAX_CACHED_BYTES } = require("./bridgeLiveHost.cjs");
+    let emitFromClient = null;
+    const host = createBridgeLiveHost({
+      nexusHome: "/tmp/fake-nexus-home",
+      load: () => ({
+        createBridgeLiveClient: ({ onEvent }) => {
+          emitFromClient = onEvent;
+          return {
+            start() {},
+            stop() {},
+            resetOffsets() {},
+            async request() {
+              return { ok: true };
+            },
+          };
+        },
+      }),
+    });
+
+    const ipcMain = createFakeIpcMain();
+    host.connect(ipcMain, () => {});
+    const makeWin = () => {
+      const received = [];
+      return {
+        received,
+        event: {
+          sender: {
+            isDestroyed: () => false,
+            send(channel, payload) {
+              if (channel === EVENT_CHANNEL) received.push(payload);
+            },
+            once() {},
+          },
+        },
+      };
+    };
+
+    const win1 = makeWin();
+    ipcMain.send(SUBSCRIBE_CHANNEL, win1.event);
+    emitFromClient({
+      type: "status",
+      status: { available: true, daemonBootId: "boot_recover", capabilities: ["live_events"] },
+    });
+    // Subscribe with empty truncated turn A (frames: [], framesTruncated: true, framesOmitted: 1).
+    emitFromClient({
+      type: "subscribed",
+      daemonBootId: "boot_recover",
+      cutoffSeq: 1,
+      snapshot: {
+        event: "live.snapshot",
+        data: {
+          openTurns: [
+            {
+              sessionId: "s_1",
+              agentId: "a_1",
+              turnId: "turn_A",
+              startedAt: 1000,
+              ended: false,
+              framesTruncated: true,
+              framesOmitted: 1,
+              frames: [],
+            },
+          ],
+          recordedTurns: [],
+        },
+      },
+      replay: [],
+    });
+
+    // Authoritative full live.snapshot restores turn A text cleanly (no truncation).
+    emitFromClient({
+      type: "event",
+      event: "live.snapshot",
+      data: {
+        event: "live.snapshot",
+        data: {
+          openTurns: [
+            {
+              sessionId: "s_1",
+              agentId: "a_1",
+              turnId: "turn_A",
+              startedAt: 1000,
+              ended: false,
+              frames: [
+                {
+                  event: "live.piece",
+                  sessionId: "s_1",
+                  agentId: "a_1",
+                  liveSeq: 2,
+                  bridgeSeq: 2,
+                  data: { pieceKind: "text", turnId: "turn_A", pieceSeq: 1, payload: { text: "Restored A" } },
+                },
+              ],
+            },
+          ],
+          recordedTurns: [],
+        },
+      },
+    });
+
+    const win2 = makeWin();
+    ipcMain.send(SUBSCRIBE_CHANNEL, win2.event);
+    const sub2 = win2.received.find((m) => m.type === "subscribed");
+    const open2 = sub2.snapshot?.data?.openTurns || [];
+    assert.equal(open2.length, 1);
+    assert.equal(open2[0].turnId, "turn_A");
+    assert.equal(open2[0].frames.length, 1);
+    assert.equal(open2[0].frames[0].data.payload.text, "Restored A");
+    assert.equal(open2[0].framesTruncated, undefined, "recovered turn must clear stale framesTruncated");
+    assert.equal(open2[0].framesOmitted, undefined, "recovered turn must clear stale framesOmitted");
+
+    // Snapshot with 300 empty truncated turns must strictly enforce MAX_CACHED_OPEN_TURNS (256).
+    const emptyTruncTurns = Array.from({ length: 300 }, (_, i) => ({
+      sessionId: "s_bulk",
+      agentId: "a_bulk",
+      turnId: `turn_empty_${i}`,
+      startedAt: 2000 + i,
+      ended: true,
+      framesTruncated: true,
+      framesOmitted: 1,
+      frames: [],
+    }));
+    emitFromClient({
+      type: "event",
+      event: "live.snapshot",
+      data: {
+        event: "live.snapshot",
+        data: { openTurns: emptyTruncTurns, recordedTurns: [] },
+      },
+    });
+
+    // Also emit an oversized rejected first frame for a new turn -> total entries must stay <= 256.
+    emitFromClient({
+      type: "event",
+      event: "live.piece",
+      data: {
+        event: "live.piece",
+        sessionId: "s_bulk",
+        agentId: "a_bulk",
+        liveSeq: 999,
+        bridgeSeq: 999,
+        data: { pieceKind: "text", turnId: "turn_huge_first", pieceSeq: 1, payload: { text: "x".repeat(MAX_CACHED_BYTES + 1024) } },
+      },
+    });
+
+    const win3 = makeWin();
+    ipcMain.send(SUBSCRIBE_CHANNEL, win3.event);
+    const sub3 = win3.received.find((m) => m.type === "subscribed");
+    const open3 = sub3.snapshot?.data?.openTurns || [];
+    assert.ok(
+      open3.length <= MAX_CACHED_OPEN_TURNS,
+      `expected <= ${MAX_CACHED_OPEN_TURNS} openTurns, got ${open3.length}`,
+    );
+    assert.equal(sub3.snapshot?.data?.openTurnsTruncated, true);
+    assert.ok((sub3.snapshot?.data?.openTurnsOmitted || 0) >= 45);
+    const hugeEntry = open3.find((t) => t.turnId === "turn_huge_first");
+    assert.ok(hugeEntry, "rejected oversized first frame entry should remain tracked with truncation");
+    assert.equal(hugeEntry.framesTruncated, true);
+    assert.equal(hugeEntry.framesOmitted, 1);
+
+    host.stop();
+  });
 });

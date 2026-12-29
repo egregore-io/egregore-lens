@@ -1346,16 +1346,13 @@ export class BridgeChatReader {
       for (const frame of entry.frames) {
         if (this.ingest(frame, source)) applied += 1;
       }
-      if (
-        source === "snapshot" &&
-        entry.turnId &&
-        (entry.framesTruncated === true || (entry.framesOmitted ?? 0) > 0 || entry.ended === true)
-      ) {
+      if (source === "snapshot" && entry.turnId) {
         if (
           this.turnTable.recordSnapshotTurnTruncation({
             turnId: entry.turnId,
             startedAt: entry.startedAt,
             ended: entry.ended,
+            hasFrames: entry.frames.length > 0,
             framesTruncated: entry.framesTruncated,
             framesOmitted: entry.framesOmitted,
             omittedFromSeq: entry.omittedFromSeq,
@@ -2581,7 +2578,6 @@ export class BridgeLiveHub {
         const eventName = typeof msg.event === "string" && msg.event
           ? msg.event
           : (typeof msg.data.event === "string" ? msg.data.event : "live.piece");
-        this.emitBridgeEvent({ type: "event", event: eventName, data: msg.data });
         if (eventName === "live.snapshot") {
           const snapState = extractSnapshotOpenTurnsState(msg.data);
           const snapshotOpenTurns = snapState.entries;
@@ -2595,6 +2591,7 @@ export class BridgeLiveHub {
             this.bufferedReplay.length = 0;
             this.bufferedReplay.push(...snapshotOpenTurns.filter((e) => !e.ended));
           }
+          const notifiedReaders: BridgeChatReader[] = [];
           for (const [key, reader] of this.readers.entries()) {
             let applied = 0;
             if (!this.skipClosedSessionBuffering) {
@@ -2613,11 +2610,16 @@ export class BridgeLiveHub {
               }
             }
             if (applied > 0 || truncChanged) {
-              this.notifySession(reader.agentId, reader.sessionId);
+              notifiedReaders.push(reader);
             }
+          }
+          this.emitBridgeEvent({ type: "event", event: eventName, data: msg.data });
+          for (const reader of notifiedReaders) {
+            this.notifySession(reader.agentId, reader.sessionId);
           }
           return;
         }
+        this.emitBridgeEvent({ type: "event", event: eventName, data: msg.data });
         if (eventName !== "live.piece" && eventName !== "live.turn_recorded") return;
         const frame =
           eventName === "live.turn_recorded"

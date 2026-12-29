@@ -8324,4 +8324,198 @@ describe("bridgeHistory", () => {
     history.stop();
     hub.stop();
   });
+
+  it("clears recovered per-turn omissions in both mounted window 1 and late-joining window 2 before PACT confirmation while keeping the turn unsaved", async () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const hostMod = require("../../../electron/bridgeLiveHost.cjs") as {
+      createBridgeLiveHost: (opts: Record<string, unknown>) => {
+        connect: (ipcMain: unknown, assertMainFrame: () => void) => void;
+        stop: () => void;
+      };
+      EVENT_CHANNEL: string;
+      SUBSCRIBE_CHANNEL: string;
+      REQUEST_CHANNEL: string;
+      STATUS_CHANNEL: string;
+    };
+
+    const T = 1_710_070_000_000;
+    let emitFromClient: ((ev: Record<string, unknown>) => void) | null = null;
+    const host = hostMod.createBridgeLiveHost({
+      nexusHome: "/tmp/fake-nexus-home",
+      load: () => ({
+        createBridgeLiveClient: ({ onEvent }: { onEvent: (ev: Record<string, unknown>) => void }) => {
+          emitFromClient = onEvent;
+          return {
+            start() {},
+            stop() {},
+            resetOffsets() {},
+            async request(method: string, params: Record<string, unknown>) {
+              if (method === "core.query" && params?.method === "session.history") {
+                // PACT has NOT recorded turn_A yet.
+                return {
+                  sessionId: "s_rec",
+                  agentId: "a_rec",
+                  recordingSource: "pact",
+                  livePosition: { bootId: "boot_rec", liveSeq: 5 },
+                  contiguousFinishedStep: 0,
+                  turns: [],
+                  openTurn: null,
+                  hasMore: false,
+                  nextBefore: null,
+                };
+              }
+              return {};
+            },
+          };
+        },
+      }),
+    });
+
+    const handlers = new Map<string, (...args: unknown[]) => unknown>();
+    const listeners = new Map<string, (...args: unknown[]) => unknown>();
+    const fakeIpcMain = {
+      handle(ch: string, fn: (...args: unknown[]) => unknown) { handlers.set(ch, fn); },
+      on(ch: string, fn: (...args: unknown[]) => unknown) { listeners.set(ch, fn); },
+    };
+    host.connect(fakeIpcMain, () => {});
+
+    const createWindowTransport = (): BridgeLiveTransport => {
+      const eventListeners = new Set<(ev: Record<string, unknown>) => void>();
+      const sender = {
+        isDestroyed: () => false,
+        send(ch: string, payload: Record<string, unknown>) {
+          if (ch !== hostMod.EVENT_CHANNEL) return;
+          for (const fn of eventListeners) fn(payload);
+        },
+        once() {},
+      };
+      return {
+        status: () =>
+          Promise.resolve(
+            handlers.get(hostMod.STATUS_CHANNEL)!({ sender }) as {
+              available: boolean;
+              reason?: string;
+              daemonBootId?: string;
+              capabilities?: readonly string[];
+            },
+          ),
+        request: (method, params) =>
+          Promise.resolve(
+            handlers.get(hostMod.REQUEST_CHANNEL)!({ sender }, { method, params }),
+          ) as ReturnType<NonNullable<BridgeLiveTransport["request"]>>,
+        onEvent(listener) {
+          eventListeners.add(listener as (ev: Record<string, unknown>) => void);
+          listeners.get(hostMod.SUBSCRIBE_CHANNEL)!({ sender });
+          return () => {
+            eventListeners.delete(listener as (ev: Record<string, unknown>) => void);
+          };
+        },
+      };
+    };
+
+    // Window 1 mounts and receives initial subscribed with empty truncated running turn_A.
+    const hub1 = new BridgeLiveHub(createWindowTransport());
+    const history1 = new BridgeHistoryController(hub1);
+    history1.start();
+    hub1.start();
+    emitFromClient!({
+      type: "status",
+      status: { available: true, daemonBootId: "boot_rec", capabilities: ["history", "live_events"] },
+    });
+    emitFromClient!({
+      type: "subscribed",
+      daemonBootId: "boot_rec",
+      cutoffSeq: 1,
+      snapshot: {
+        event: "live.snapshot",
+        data: {
+          openTurns: [
+            {
+              sessionId: "s_rec",
+              agentId: "a_rec",
+              turnId: "turn_A",
+              startedAt: T,
+              ended: false,
+              framesTruncated: true,
+              framesOmitted: 1,
+              frames: [],
+            },
+          ],
+          recordedTurns: [],
+        },
+      },
+      replay: [],
+    });
+    const close1 = history1.openSession("a_rec", "s_rec");
+    await vi.waitFor(() => expect(history1.sessionState("a_rec", "s_rec")?.status).toBe("ready"));
+
+    const rows1Before = history1.rowsForSession("a_rec", "s_rec", { author: "worker", me: "operator" }) ?? [];
+    expect(rows1Before.some((r) => r.key === "bridge:turn:turn_A:truncated")).toBe(true);
+    expect(history1.sessionState("a_rec", "s_rec")?.walError).toBeTruthy();
+
+    // Authoritative full live.snapshot restores turn_A text (clean running entry, STILL before PACT).
+    emitFromClient!({
+      type: "event",
+      event: "live.snapshot",
+      data: {
+        event: "live.snapshot",
+        data: {
+          openTurns: [
+            {
+              sessionId: "s_rec",
+              agentId: "a_rec",
+              turnId: "turn_A",
+              startedAt: T,
+              ended: false,
+              frames: [
+                {
+                  event: "live.piece",
+                  bootId: "boot_rec",
+                  liveSeq: 2,
+                  bridgeSeq: 2,
+                  agentId: "a_rec",
+                  sessionId: "s_rec",
+                  step: 1,
+                  occurredAt: T,
+                  data: { pieceKind: "text", turnId: "turn_A", pieceSeq: 1, payload: { text: "Restored running A" } },
+                },
+              ],
+            },
+          ],
+          recordedTurns: [],
+        },
+      },
+    });
+
+    // Window 1 (already mounted, before PACT) clears truncation row & walError and keeps turn_A unsaved.
+    const rows1After = history1.rowsForSession("a_rec", "s_rec", { author: "worker", me: "operator" }) ?? [];
+    expect(rows1After.map((r) => ({ body: r.body, source: r.rowSource, unsaved: r.bridgeUnsaved }))).toEqual([
+      { body: "Restored running A", source: "live", unsaved: true },
+    ]);
+    expect(rows1After.some((r) => r.key.endsWith(":truncated"))).toBe(false);
+    expect(history1.sessionState("a_rec", "s_rec")?.walError).toBeNull();
+
+    // Window 2 opens now (via host catchup, STILL before PACT): also gets clean restored unsaved A with zero stale truncation.
+    const hub2 = new BridgeLiveHub(createWindowTransport());
+    const history2 = new BridgeHistoryController(hub2);
+    history2.start();
+    hub2.start();
+    const close2 = history2.openSession("a_rec", "s_rec");
+    await vi.waitFor(() => expect(history2.sessionState("a_rec", "s_rec")?.status).toBe("ready"));
+
+    const rows2 = history2.rowsForSession("a_rec", "s_rec", { author: "worker", me: "operator" }) ?? [];
+    expect(rows2.map((r) => ({ body: r.body, source: r.rowSource, unsaved: r.bridgeUnsaved }))).toEqual([
+      { body: "Restored running A", source: "live", unsaved: true },
+    ]);
+    expect(rows2.some((r) => r.key.endsWith(":truncated"))).toBe(false);
+    expect(history2.sessionState("a_rec", "s_rec")?.walError).toBeNull();
+
+    close2();
+    history2.stop();
+    hub2.stop();
+    close1();
+    history1.stop();
+    hub1.stop();
+    host.stop();
+  });
 });

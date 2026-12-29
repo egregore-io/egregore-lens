@@ -3018,12 +3018,14 @@ export class BridgeTurnTable {
     };
   }
 
-  /** Record explicit snapshot truncation metadata for an open/ended-unconfirmed turn
-   *  (including empty truncated turns whose frames were completely omitted). */
+  /** Record or clear explicit snapshot truncation metadata for an open/ended-unconfirmed turn
+   *  (including empty truncated turns whose frames were completely omitted, and authoritative
+   *  non-truncated snapshot recovery that clears prior omissions while keeping the turn unsaved). */
   recordSnapshotTurnTruncation(info: {
     turnId: string;
     startedAt?: number;
     ended?: boolean;
+    hasFrames?: boolean;
     framesTruncated?: boolean;
     framesOmitted?: number;
     omittedFromSeq?: number | null;
@@ -3042,6 +3044,20 @@ export class BridgeTurnTable {
       turn.ended = true;
       turn.active = false;
       changed = true;
+    }
+    if (!isTruncated && info.hasFrames) {
+      if (turn.snapshotTruncated || turn.snapshotFramesOmitted > 0) {
+        turn.snapshotTruncated = false;
+        turn.snapshotFramesOmitted = 0;
+        turn.snapshotOmittedFromSeq = null;
+        turn.snapshotOmittedToSeq = null;
+        turn.snapshotTruncatedReason = null;
+        changed = true;
+      }
+      if (this.outstandingGapTurnIds.delete(turnId)) {
+        changed = true;
+      }
+      return changed;
     }
     if (isTruncated) {
       if (!turn.snapshotTruncated) {

@@ -235,7 +235,7 @@ describe("SessionOutgoingRows reply preservation over stale uncertainty", () => 
 
     // Subsequent observe() must NOT fall through to the failed branch.
     outgoing.observe(stream);
-    let row = outgoing.project(LANE, [], "operator")[0];
+    const row = outgoing.project(LANE, [], "operator")[0];
     expect(row?.outgoingStatus).toBe("sent");
     expect(row?.outgoingReason).toBeUndefined();
 
@@ -275,9 +275,9 @@ describe("SessionOutgoingRows reply preservation over stale uncertainty", () => 
     expect(stream.getSnapshot(LANE).queueCommands.get("cmd_term_unc_2")?.deliveryEvidence).toBe("terminal_uncertain");
 
     outgoing.observe(stream);
-    row = outgoing.project(LANE, [], "operator").find((r) => r.clientMessageId === "cm_term_unc_2");
-    expect(row?.outgoingStatus).toBe("sent");
-    expect(row?.outgoingReason).toBeUndefined();
+    const second = outgoing.project(LANE, [], "operator").find((r) => r.clientMessageId === "cm_term_unc_2");
+    expect(second?.outgoingStatus).toBe("sent");
+    expect(second?.outgoingReason).toBeUndefined();
 
     outgoing.clear();
   });

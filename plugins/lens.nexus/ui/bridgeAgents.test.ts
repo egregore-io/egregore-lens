@@ -1298,4 +1298,118 @@ describe("bridgeAgents", () => {
     expect(next.agents[0]?.model).toBe("standin-claude");
     expect(next.agents[0]?.modelReport).toEqual(updatedReport);
   });
+
+  it("awaits set_local_bridge_mode(true) before cold-boot status refresh and serializes toggles", async () => {
+    const mock = createMockTransport();
+    const prevElectron = window.lensElectron;
+    const prevAgents = window.localStorage.getItem(BRIDGE_SWITCH_KEYS.agents);
+    window.localStorage.setItem(BRIDGE_SWITCH_KEYS.agents, "1");
+    const desktopStatusEmitter: {
+      emit: ((status: { state: string; managed?: boolean }) => void) | null;
+    } = { emit: null };
+    Object.defineProperty(window, "lensElectron", {
+      configurable: true,
+      value: {
+        bridgeLive: mock.transport,
+        on: () => () => {},
+        invoke: vi.fn(async () => ({})),
+        getNexusStatus: vi.fn(async () => ({ state: "healthy", managed: true })),
+        onNexusStatus: vi.fn((cb: (status: { state: string; managed?: boolean }) => void) => {
+          desktopStatusEmitter.emit = cb;
+          return () => {
+            if (desktopStatusEmitter.emit === cb) desktopStatusEmitter.emit = null;
+          };
+        }),
+      },
+    });
+
+    const callOrder: string[] = [];
+    let releaseFirstMode!: () => void;
+    const firstModeGate = new Promise<void>((resolve) => {
+      releaseFirstMode = resolve;
+    });
+    let firstModeCalls = 0;
+
+    const invoke = vi.fn(async (verb: string, args?: unknown) => {
+      if (verb === "set_local_bridge_mode") {
+        const enabled = Boolean((args as { enabled?: boolean } | undefined)?.enabled);
+        callOrder.push(`mode:${enabled}`);
+        firstModeCalls += 1;
+        if (firstModeCalls === 1) await firstModeGate;
+        callOrder.push(`mode-done:${enabled}`);
+        return { ok: true };
+      }
+      if (verb === "status") {
+        callOrder.push("status");
+        return { configured: true, connected: true, gatewayUrl: "bridge://local", recordingMode: "bridge" };
+      }
+      return {};
+    });
+
+    const ui = new NexusUi(makeCtx(invoke));
+    try {
+      // status must not fire before set_local_bridge_mode(true) settles, even if desktop
+      // reports a healthy supervised Nexus status while mode sync is still in flight.
+      await Promise.resolve();
+      await Promise.resolve();
+      desktopStatusEmitter.emit?.({ state: "healthy", managed: true });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(callOrder).toEqual(["mode:true"]);
+
+      // Queue false -> true while the initial true is still in flight; they must execute strictly in order.
+      ui.setBridgeFeatureEnabled("agents", false);
+      ui.setBridgeFeatureEnabled("agents", true);
+      releaseFirstMode();
+
+      await vi.waitFor(() => expect(callOrder).toContain("status"));
+      expect(callOrder.indexOf("mode-done:true")).toBeLessThan(callOrder.indexOf("status"));
+      expect(callOrder.slice(0, 2)).toEqual(["mode:true", "mode-done:true"]);
+      expect(callOrder.filter((entry) => entry.startsWith("mode-done:"))).toEqual([
+        "mode-done:true",
+        "mode-done:false",
+        "mode-done:true",
+      ]);
+    } finally {
+      ui.dispose();
+      if (prevAgents !== null) window.localStorage.setItem(BRIDGE_SWITCH_KEYS.agents, prevAgents);
+      else window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.agents);
+      Object.defineProperty(window, "lensElectron", {
+        configurable: true,
+        value: prevElectron,
+      });
+    }
+
+    // Disposing while initial set_local_bridge_mode(true) is pending skips the mount status call.
+    const disposedOrder: string[] = [];
+    let releaseDisposedMode!: () => void;
+    const disposedGate = new Promise<void>((resolve) => {
+      releaseDisposedMode = resolve;
+    });
+    window.localStorage.setItem(BRIDGE_SWITCH_KEYS.agents, "1");
+    const disposedInvoke = vi.fn(async (verb: string, args?: unknown) => {
+      if (verb === "set_local_bridge_mode") {
+        const enabled = Boolean((args as { enabled?: boolean } | undefined)?.enabled);
+        disposedOrder.push(`mode:${enabled}`);
+        if (enabled) await disposedGate;
+        disposedOrder.push(`mode-done:${enabled}`);
+        return { ok: true };
+      }
+      if (verb === "status") {
+        disposedOrder.push("status");
+        return { configured: false, connected: false };
+      }
+      return {};
+    });
+    const disposedUi = new NexusUi(makeCtx(disposedInvoke));
+    try {
+      disposedUi.dispose();
+      releaseDisposedMode();
+      await vi.waitFor(() => expect(disposedOrder).toContain("mode-done:false"));
+      expect(disposedOrder).toEqual(["mode:true", "mode-done:true", "mode:false", "mode-done:false"]);
+    } finally {
+      if (prevAgents !== null) window.localStorage.setItem(BRIDGE_SWITCH_KEYS.agents, prevAgents);
+      else window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.agents);
+    }
+  });
 });

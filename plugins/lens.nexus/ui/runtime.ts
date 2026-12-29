@@ -1419,13 +1419,21 @@ export class NexusUi {
   private disposed = false;
   private readonly disposeMovementWaiters = new Set<() => void>();
   private backendLocalBridgeModeSynced = false;
+  private backendLocalBridgeModeChain: Promise<void> = Promise.resolve();
 
-  private syncBackendLocalBridgeMode(enabled: boolean): void {
-    if (!enabled && !this.backendLocalBridgeModeSynced) return;
+  private syncBackendLocalBridgeMode(enabled: boolean): Promise<void> {
+    if (!enabled && !this.backendLocalBridgeModeSynced) return Promise.resolve();
     this.backendLocalBridgeModeSynced = enabled;
     const invoke = this.ctx?.backend?.invoke;
-    if (typeof invoke !== "function") return;
-    void Promise.resolve(invoke("set_local_bridge_mode", { enabled })).catch(() => {});
+    if (typeof invoke !== "function") return Promise.resolve();
+    const next = this.backendLocalBridgeModeChain.then(() =>
+      Promise.resolve(invoke("set_local_bridge_mode", { enabled })).then(
+        () => undefined,
+        () => undefined,
+      ),
+    );
+    this.backendLocalBridgeModeChain = next;
+    return next;
   }
 
   private matchesLocalBridgeAuthority(expectedGatewayUrl?: string | null): boolean {
@@ -3256,10 +3264,11 @@ export class NexusUi {
           throw err;
         });
     });
+    let localBridgeModeReady: Promise<void> | null = null;
     if (isBridgeFeatureEnabled("agents")) {
       this.bridgeAgents.start();
       this.bridgeAccounts.start();
-      this.syncBackendLocalBridgeMode(true);
+      localBridgeModeReady = this.syncBackendLocalBridgeMode(true);
     }
     if (isBridgeFeatureEnabled("history")) {
       this.bridgeHistory.start();
@@ -3273,8 +3282,16 @@ export class NexusUi {
     // Discover the Gateway while the event bridge subscribes. Only a verified
     // roster can authorize a restored transcript, never the persisted layout.
     if (desktop) {
-      this.eventUnsubscribers.push(this.store.watchDesktopStartup(window.lensElectron!));
-      void this.store.refreshForMount().catch(error => ctx.fail("nexus.startup", error));
+      const startRefresh = () => {
+        if (this.disposed) return;
+        this.eventUnsubscribers.push(this.store.watchDesktopStartup(window.lensElectron!));
+        void this.store.refreshForMount().catch(error => ctx.fail("nexus.startup", error));
+      };
+      if (localBridgeModeReady) {
+        void localBridgeModeReady.then(startRefresh);
+      } else {
+        startRefresh();
+      }
     }
   }
 

@@ -48,22 +48,46 @@ async def _serve_once_post(sock_path: str, expected_thread_id: str, received: li
         raw_len = await reader.readexactly(4)
         (length,) = struct.unpack(">I", raw_len)
         payload = json.loads((await reader.readexactly(length)).decode("utf-8"))
-        received.append(payload)
         call = payload.get("call") or {}
-        params = call.get("params") or {}
         req_id = payload.get("requestId")
-        if params.get("expectedThreadId") != expected_thread_id:
+        if call.get("method") == "local.operator.proof.register":
             resp = {
                 "version": 1,
                 "requestId": req_id,
-                "error": {"code": "conflict", "message": "expectedThreadId mismatch"},
+                "result": {
+                    "ok": True,
+                    "daemonBootId": "boot_test_1",
+                    "attestation": {
+                        "daemonBootId": "boot_test_1",
+                        "pubkey": (call.get("params") or {}).get("pubkey", ""),
+                        "pid": 1234,
+                        "issuedAtMs": 1_000,
+                        "expiresAtMs": 9_999_999_999_999,
+                        "sig": "daemon-attestation-sig",
+                    },
+                },
             }
         else:
-            resp = {
-                "version": 1,
-                "requestId": req_id,
-                "result": {"messageId": "m_ipc_ok"},
-            }
+            received.append(payload)
+            outer_params = call.get("params") or {}
+            inner_params = outer_params.get("params") or {}
+            if inner_params.get("expectedThreadId") != expected_thread_id:
+                resp = {
+                    "version": 1,
+                    "requestId": req_id,
+                    "error": {"code": "conflict", "message": "expectedThreadId mismatch"},
+                }
+            else:
+                resp = {
+                    "version": 1,
+                    "requestId": req_id,
+                    "result": {
+                        "ok": True,
+                        "callId": outer_params.get("callId"),
+                        "status": "done",
+                        "result": {"messageId": "m_ipc_ok"},
+                    },
+                }
         encoded = json.dumps(resp).encode("utf-8")
         writer.write(struct.pack(">I", len(encoded)) + encoded)
         await writer.drain()
@@ -155,6 +179,7 @@ def test_dm_and_post_use_local_daemon_ipc_with_receipt_and_error_mapping(monkeyp
 
 
 def test_post_forwards_expected_thread_id_and_refuses_stale_at_ipc_boundary(tmp_path, monkeypatch):
+    daemon_ipc.clear_live_command_key_cache()
     sock_path = str(tmp_path / "daemon.sock")
     _write_endpoint(tmp_path, sock_path)
     monkeypatch.setenv("NEXUS_HOME", str(tmp_path))
@@ -212,11 +237,17 @@ def test_post_forwards_expected_thread_id_and_refuses_stale_at_ipc_boundary(tmp_
     assert stale_rcpt.status == "refused"
     assert "expectedThreadId mismatch" in (stale_rcpt.reason or "")
     assert plain_err.kind == "user"
-    assert [req["call"]["params"]["expectedThreadId"] for req in received] == [
+    assert [req["call"]["params"]["method"] for req in received] == [
+        "message.post",
+        "message.post",
+        "message.post",
+    ]
+    assert [req["call"]["params"]["params"]["expectedThreadId"] for req in received] == [
         "th_live",
         "th_old",
         "th_old",
     ]
+    assert all("caller" not in req and req["call"]["params"].get("operatorProof") for req in received)
 
 
 def test_dm_refuses_during_login_and_preserves_ack_when_source_rotates(monkeypatch):
@@ -287,3 +318,225 @@ def test_dm_and_post_refuse_bridge_local_when_disabled_or_remote_override(monkey
             )
         )
         assert refused.status == "refused"
+
+
+def test_bridge_local_locked_operator_key_refuses_dm_dm_agent_and_post_with_zero_writes(monkeypatch):
+    from lens_nexus_plugin import program_authority
+    from lens_nexus_plugin.backend import NexusDmAgentArgs
+    from lens_nexus_plugin.program_authority import OperatorKeyLocked
+
+    writes: list[object] = []
+
+    async def boom(*a, **kw):
+        writes.append((a, kw))
+        raise AssertionError("must not touch daemon IPC when operator key is locked")
+
+    def locked(*_args, **_kwargs):
+        raise OperatorKeyLocked()
+
+    monkeypatch.setattr(program_authority, "operator_proof", locked)
+    monkeypatch.setattr(daemon_ipc, "send_message_post", boom)
+    monkeypatch.setattr(daemon_ipc, "send_dm_agent", boom)
+
+    backend = _make_backend()
+    with pytest.raises(PluginCommandError, match="not unlocked") as dm_err:
+        _run(backend.dm(NexusDmArgs(name="worker", message="hello", expectedGatewayUrl="bridge://local"), None))
+    assert dm_err.value.kind == "auth"
+
+    dm_agent_res = _run(
+        backend.dm_agent(
+            NexusDmAgentArgs(agentId="a_1", message="hello", expectedGatewayUrl="bridge://local", idempotencyKey="k_lock"),
+            None,
+        )
+    )
+    assert dm_agent_res.status == "refused"
+    assert "not unlocked" in (dm_agent_res.reason or "")
+
+    with pytest.raises(PluginCommandError, match="not unlocked") as post_err:
+        _run(backend.post(NexusPostArgs(thread="ops", message="hello", expectedGatewayUrl="bridge://local"), None))
+    assert post_err.value.kind == "auth"
+
+    post_rcpt = _run(
+        backend.post(
+            NexusPostArgs(
+                thread="ops",
+                message="hello",
+                clientMessageId="cm_lock",
+                expectedGatewayUrl="bridge://local",
+            ),
+            None,
+        )
+    )
+    assert post_rcpt.status == "refused"
+    assert "not unlocked" in (post_rcpt.reason or "")
+    assert writes == []
+
+
+@pytest.mark.skipif(not hasattr(asyncio, "start_unix_server"), reason="Unix sockets required")
+def test_bridge_local_refuses_before_writing_when_operator_proof_register_unavailable(tmp_path, monkeypatch):
+    from lens_nexus_plugin.backend import NexusDmAgentArgs
+
+    daemon_ipc.clear_live_command_key_cache()
+    sock_path = str(tmp_path / "daemon.sock")
+    _write_endpoint(tmp_path, sock_path)
+    monkeypatch.setenv("NEXUS_HOME", str(tmp_path))
+
+    seen_methods: list[str] = []
+
+    async def scenario():
+        async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+            raw_len = await reader.readexactly(4)
+            (length,) = struct.unpack(">I", raw_len)
+            payload = json.loads((await reader.readexactly(length)).decode("utf-8"))
+            call = payload.get("call") or {}
+            seen_methods.append(call.get("method") or call.get("kind") or "")
+            resp = {
+                "version": 1,
+                "requestId": payload.get("requestId"),
+                "error": {"code": "forbidden", "message": "operator key registration disabled"},
+            }
+            encoded = json.dumps(resp).encode("utf-8")
+            writer.write(struct.pack(">I", len(encoded)) + encoded)
+            await writer.drain()
+            writer.close()
+            await writer.wait_closed()
+
+        server = await asyncio.start_unix_server(handle, path=sock_path)
+        async with server:
+            backend = _make_backend()
+            res = await backend.dm_agent(
+                NexusDmAgentArgs(
+                    agentId="a_1",
+                    message="hello",
+                    expectedGatewayUrl="bridge://local",
+                    idempotencyKey="k_unavail",
+                ),
+                None,
+            )
+            return res
+
+    res = _run(scenario())
+    assert res.status == "refused"
+    assert seen_methods == ["local.operator.proof.register"]
+
+
+@pytest.mark.skipif(not hasattr(asyncio, "start_unix_server"), reason="Unix sockets required")
+def test_bridge_local_source_rotation_during_proof_or_registration_refuses_with_zero_writes(tmp_path, monkeypatch):
+    from lens_nexus_plugin import program_authority
+    from lens_nexus_plugin.backend import NexusDmAgentArgs, NexusRenameAgentArgs
+
+    daemon_ipc.clear_live_command_key_cache()
+    sock_path = str(tmp_path / "daemon.sock")
+    _write_endpoint(tmp_path, sock_path)
+    monkeypatch.setenv("NEXUS_HOME", str(tmp_path))
+
+    # 1. Rotation during login-session operator_proof refuses before touching daemon IPC.
+    backend = _make_backend()
+    ipc_calls: list[str] = []
+
+    def rotating_proof(*_args, **_kwargs):
+        backend._session_source_generation = _GEN_B
+        return "test-proof"
+
+    async def boom(*a, **kw):
+        ipc_calls.append("wrote")
+        raise AssertionError("must not dispatch after source rotated during operator_proof")
+
+    monkeypatch.setattr(program_authority, "operator_proof", rotating_proof)
+    monkeypatch.setattr(daemon_ipc, "send_message_post", boom)
+    monkeypatch.setattr(daemon_ipc, "send_dm_agent", boom)
+
+    with pytest.raises(PluginCommandError, match="source changed"):
+        _run(backend.dm(NexusDmArgs(name="worker", message="hi", expectedGatewayUrl="bridge://local"), None))
+
+    backend._session_source_generation = _GEN_A
+    dm_agent_res = _run(
+        backend.dm_agent(
+            NexusDmAgentArgs(agentId="a_1", message="hi", expectedGatewayUrl="bridge://local", idempotencyKey="k_rot1"),
+            None,
+        )
+    )
+    assert dm_agent_res.status == "refused"
+
+    backend._session_source_generation = _GEN_A
+    post_res = _run(
+        backend.post(
+            NexusPostArgs(thread="ops", message="hi", clientMessageId="cm_rot1", expectedGatewayUrl="bridge://local"),
+            None,
+        )
+    )
+    assert post_res.status == "refused"
+    assert ipc_calls == []
+
+    # 2. Rotation during async local.operator.proof.register refuses before writing live.command.
+    monkeypatch.undo()
+    monkeypatch.setenv("NEXUS_HOME", str(tmp_path))
+    monkeypatch.setattr(program_authority, "operator_proof", lambda *_a, **_kw: "test-proof")
+    daemon_ipc.clear_live_command_key_cache()
+
+    async def scenario_rotate_during_register():
+        seen_methods: list[str] = []
+        backend2 = _make_backend()
+
+        async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+            raw_len = await reader.readexactly(4)
+            (length,) = struct.unpack(">I", raw_len)
+            payload = json.loads((await reader.readexactly(length)).decode("utf-8"))
+            call = payload.get("call") or {}
+            method = call.get("method") or call.get("kind") or ""
+            seen_methods.append(method)
+            # Rotate source generation right as key registration returns.
+            backend2._session_source_generation = _GEN_B
+            resp = {
+                "version": 1,
+                "requestId": payload.get("requestId"),
+                "result": {
+                    "ok": True,
+                    "daemonBootId": "boot_test_1",
+                    "attestation": {
+                        "daemonBootId": "boot_test_1",
+                        "pubkey": (call.get("params") or {}).get("pubkey", ""),
+                        "pid": 1234,
+                        "issuedAtMs": 1_000,
+                        "expiresAtMs": 9_999_999_999_999,
+                        "sig": "daemon-attestation-sig",
+                    },
+                },
+            }
+            encoded = json.dumps(resp).encode("utf-8")
+            writer.write(struct.pack(">I", len(encoded)) + encoded)
+            await writer.drain()
+            writer.close()
+            await writer.wait_closed()
+
+        server = await asyncio.start_unix_server(handle, path=sock_path)
+        async with server:
+            res = await backend2.dm_agent(
+                NexusDmAgentArgs(
+                    agentId="a_1",
+                    message="hi",
+                    expectedGatewayUrl="bridge://local",
+                    idempotencyKey="k_rot_reg",
+                ),
+                None,
+            )
+            return res, seen_methods
+
+    res2, seen_methods = _run(scenario_rotate_during_register())
+    assert res2.status == "refused"
+    assert seen_methods == ["local.operator.proof.register"]
+
+    # 3. Rotation during async daemon_caller lookup on rename_agent refuses before writing admin.rename.
+    backend3 = _make_backend()
+    backend3._invalidate_affordance_cache = lambda *a, **kw: None
+    backend3._observers = type("Obs", (), {"rename": lambda *a, **kw: None})()
+
+    async def rotating_caller(_nexus_home=None):
+        backend3._session_source_generation = _GEN_B
+        return {"name": "lens", "project": "default", "agentId": "a_lens", "sessionId": "s_lens",
+                "runtimeId": "s_lens", "kind": "system", "tier": "system", "locality": "local",
+                "clientKey": "k"}
+
+    monkeypatch.setattr(program_authority, "daemon_caller", rotating_caller)
+    with pytest.raises(PluginCommandError, match="source changed"):
+        _run(backend3.rename_agent(NexusRenameAgentArgs(source="a_1", newName="beta"), None))

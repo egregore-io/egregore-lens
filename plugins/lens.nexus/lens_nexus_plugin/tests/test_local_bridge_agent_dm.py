@@ -23,9 +23,40 @@ def _make_backend() -> NexusBackend:
     backend._local_bridge_mode = True
     backend._is_remote_gateway_override = lambda: False
     backend._login_in_progress = 0
+    backend._session_source_generation = "a1b2c3d4e5f6470089abcdef01234567"
     backend._note_message_for_questions = lambda *a, **kw: None
     backend._invalidate_affordance_cache = lambda *a, **kw: None
     return backend
+
+
+def _verify_signed_live_command(req: dict, expected_pubkey_b64: str, expected_boot_id: str) -> dict:
+    import base64
+    import hashlib
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+    assert "caller" not in req, f"live.command must not claim a system/agent caller: {req}"
+    call = req["call"]
+    assert call["mode"] == "query"
+    assert call["method"] == "live.command"
+    params = call["params"]
+    proof = params["operatorProof"]
+    assert proof["daemonBootId"] == expected_boot_id
+    assert proof["action"] == "live.command"
+    assert proof["attestation"]["pubkey"] == expected_pubkey_b64
+    canonical = json.dumps(
+        {"callId": params["callId"], "method": params["method"], "params": params["params"]},
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    )
+    assert proof["targetDigest"] == hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    signing_bytes = (
+        f"nexus-operator-proof-v1\n{proof['daemonBootId']}\nlive.command\n"
+        f"{proof['targetDigest']}\n{proof['nonce']}\n{proof['issuedAtMs']}"
+    ).encode("utf-8")
+    pub = Ed25519PublicKey.from_public_bytes(base64.b64decode(expected_pubkey_b64))
+    pub.verify(base64.b64decode(proof["sig"]), signing_bytes)
+    return params
 
 
 def test_agent_show_and_affordances_use_local_daemon_ipc(monkeypatch):
@@ -174,6 +205,7 @@ def test_dm_agent_bridge_local_accepted_refused_uncertain_and_remote_guard(monke
 
 @pytest.mark.skipif(not hasattr(asyncio, "start_unix_server"), reason="Unix sockets required")
 def test_send_daemon_ipc_command_roundtrip_unix_socket(tmp_path: Path):
+    daemon_ipc.clear_live_command_key_cache()
     sock_path = tmp_path / "daemon-ipc.sock"
     manifest = tmp_path / "daemon-ipc-endpoint.json"
     manifest.write_text(
@@ -188,6 +220,7 @@ def test_send_daemon_ipc_command_roundtrip_unix_socket(tmp_path: Path):
         encoding="utf-8",
     )
     seen: list[dict] = []
+    registered_pub: list[str] = []
 
     async def run_case():
         async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
@@ -195,11 +228,37 @@ def test_send_daemon_ipc_command_roundtrip_unix_socket(tmp_path: Path):
             (length,) = struct.unpack(">I", header)
             req = json.loads((await reader.readexactly(length)).decode("utf-8"))
             seen.append(req)
-            resp = {
-                "version": 1,
-                "requestId": req["requestId"],
-                "result": {"messageId": "m_ipc_42"},
-            }
+            method = req["call"]["method"]
+            if method == "local.operator.proof.register":
+                pubkey = req["call"]["params"]["pubkey"]
+                registered_pub.append(pubkey)
+                resp = {
+                    "version": 1,
+                    "requestId": req["requestId"],
+                    "result": {
+                        "ok": True,
+                        "daemonBootId": "boot_1",
+                        "attestation": {
+                            "daemonBootId": "boot_1",
+                            "pubkey": pubkey,
+                            "pid": 1234,
+                            "issuedAtMs": 1_000,
+                            "expiresAtMs": 9_999_999_999_999,
+                            "sig": "daemon-attestation-sig",
+                        },
+                    },
+                }
+            else:
+                resp = {
+                    "version": 1,
+                    "requestId": req["requestId"],
+                    "result": {
+                        "ok": True,
+                        "callId": req["call"]["params"]["callId"],
+                        "status": "done",
+                        "result": {"messageId": "m_ipc_42"},
+                    },
+                }
             body = json.dumps(resp).encode("utf-8")
             writer.write(struct.pack(">I", len(body)) + body)
             await writer.drain()
@@ -221,17 +280,16 @@ def test_send_daemon_ipc_command_roundtrip_unix_socket(tmp_path: Path):
 
     msg_id = _run(run_case())
     assert msg_id == "m_ipc_42"
-    assert len(seen) == 1
-    assert seen[0]["call"] == {
-        "mode": "command",
-        "commandId": seen[0]["call"]["commandId"],
-        "kind": "message.post.send",
-        "params": {
-            "to": {"verb": "dm", "agentId": "a_local"},
-            "body": "ping",
-            "mention": [],
-            "idempotencyKey": "idem_99",
-        },
+    assert len(seen) == 2
+    assert seen[0]["call"]["method"] == "local.operator.proof.register"
+    assert "caller" not in seen[0]
+    live_params = _verify_signed_live_command(seen[1], registered_pub[0], "boot_1")
+    assert live_params["callId"] == "idem_99"
+    assert live_params["method"] == "message.dm"
+    assert live_params["params"] == {
+        "agentId": "a_local",
+        "body": "ping",
+        "mention": [],
         "idempotencyKey": "idem_99",
     }
 
@@ -250,6 +308,7 @@ def test_send_daemon_ipc_command_roundtrip_unix_socket(tmp_path: Path):
     ],
 )
 def test_send_daemon_ipc_command_classifies_post_write_errors(tmp_path: Path, error_payload, expected_exc):
+    daemon_ipc.clear_live_command_key_cache()
     sock_path = tmp_path / "daemon-ipc.sock"
     manifest = tmp_path / "daemon-ipc-endpoint.json"
     manifest.write_text(
@@ -269,7 +328,25 @@ def test_send_daemon_ipc_command_classifies_post_write_errors(tmp_path: Path, er
             header = await reader.readexactly(4)
             (length,) = struct.unpack(">I", header)
             req = json.loads((await reader.readexactly(length)).decode("utf-8"))
-            resp = {"version": 1, "requestId": req["requestId"], "error": error_payload}
+            if req["call"]["method"] == "local.operator.proof.register":
+                resp = {
+                    "version": 1,
+                    "requestId": req["requestId"],
+                    "result": {
+                        "ok": True,
+                        "daemonBootId": "boot_1",
+                        "attestation": {
+                            "daemonBootId": "boot_1",
+                            "pubkey": req["call"]["params"]["pubkey"],
+                            "pid": 1234,
+                            "issuedAtMs": 1_000,
+                            "expiresAtMs": 9_999_999_999_999,
+                            "sig": "daemon-attestation-sig",
+                        },
+                    },
+                }
+            else:
+                resp = {"version": 1, "requestId": req["requestId"], "error": error_payload}
             body = json.dumps(resp).encode("utf-8")
             writer.write(struct.pack(">I", len(body)) + body)
             await writer.drain()

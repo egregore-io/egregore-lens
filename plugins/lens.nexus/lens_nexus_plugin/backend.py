@@ -4543,6 +4543,20 @@ class NexusBackend:
             raise PluginCommandError("Local bridge source changed; discard stale read", kind="user")
         return current_gen
 
+    def _recheck_local_bridge_send_source(self, start_gen: str) -> None:
+        if getattr(self, "_login_in_progress", 0) > 0:
+            raise PluginCommandError("Sign-in is in progress; nothing was sent", kind="unavailable")
+        self._ensure_local_bridge_read_source(start_gen=start_gen)
+
+    async def _verify_local_bridge_operator_proof(
+        self, target: dict[str, Any], message: str, *, action: str = "human_send"
+    ) -> None:
+        """Require login-session operator proof before any local-bridge typed message."""
+        try:
+            await asyncio.to_thread(program_authority.operator_proof, target, message, action)
+        except (OperatorKeyLocked, ProgramUnavailable) as error:
+            raise PluginCommandError(str(error), kind="auth") from None
+
     async def threads(
         self, body: NexusThreadsArgs, app_handle: "AppHandle"
     ) -> NexusThreadsResult:
@@ -4991,12 +5005,17 @@ class NexusBackend:
             if getattr(self, "_login_in_progress", 0) > 0:
                 raise PluginCommandError("Sign-in is in progress; nothing was sent", kind="unavailable")
             start_gen = self._ensure_local_bridge_read_source()
+            await self._verify_local_bridge_operator_proof(
+                {"verb": "dm", "name": body.name}, body.message, action="human_send"
+            )
+            self._recheck_local_bridge_send_source(start_gen)
             voice_meta = body.voice_options().get("metadata")
             try:
                 await _daemon_ipc.send_message_post(
                     {"verb": "dm", "name": body.name},
                     body.message,
                     metadata=voice_meta if isinstance(voice_meta, dict) else None,
+                    before_write=lambda: self._recheck_local_bridge_send_source(start_gen),
                 )
             except _daemon_ipc.DaemonIpcUnavailable as err:
                 raise PluginCommandError(str(err), kind="unavailable") from None
@@ -5196,6 +5215,14 @@ class NexusBackend:
                 return _dm_refused("local bridge is not active for this source; nothing was sent")
             if body.node is not None:
                 return _dm_refused("remote peer lanes are not reachable over the local bridge; nothing was sent")
+            try:
+                start_gen = self._ensure_local_bridge_read_source()
+                await self._verify_local_bridge_operator_proof(
+                    {"verb": "dm", "agentId": body.agent_id}, body.message, action="human_send"
+                )
+                self._recheck_local_bridge_send_source(start_gen)
+            except PluginCommandError as error:
+                return _dm_refused(f"{error}; nothing was sent")
             sent_at_ms = int(time.time() * 1000)
             voice_meta = body.voice_options().get("metadata")
             try:
@@ -5204,7 +5231,10 @@ class NexusBackend:
                     body.message,
                     idempotency_key=body.idempotency_key,
                     metadata=voice_meta if isinstance(voice_meta, dict) else None,
+                    before_write=lambda: self._recheck_local_bridge_send_source(start_gen),
                 )
+            except PluginCommandError as error:
+                return _dm_refused(f"{error}; nothing was sent")
             except (_daemon_ipc.DaemonIpcUnavailable, _daemon_ipc.DaemonIpcCommandRefused) as error:
                 return _dm_refused(f"{error}; nothing was sent")
             except _daemon_ipc.DaemonIpcCommandUncertain:
@@ -7575,6 +7605,15 @@ class NexusBackend:
                 if body.client_message_id is None:
                     raise PluginCommandError("Channel source changed; nothing was sent", kind="user")
                 return _dm_refused("Channel source could not be verified; nothing was sent")
+            try:
+                await self._verify_local_bridge_operator_proof(
+                    {"verb": "post", "thread": body.thread}, body.message, action="human_send"
+                )
+                self._recheck_local_bridge_send_source(start_gen)
+            except PluginCommandError as err:
+                if body.client_message_id is None:
+                    raise
+                return _dm_refused(f"{err}; nothing was sent")
             voice_meta = body.voice_options().get("metadata")
             try:
                 message_id = await _daemon_ipc.send_message_post(
@@ -7583,7 +7622,12 @@ class NexusBackend:
                     idempotency_key=body.client_message_id,
                     expected_thread_id=body.expected_thread_id,
                     metadata=voice_meta if isinstance(voice_meta, dict) else None,
+                    before_write=lambda: self._recheck_local_bridge_send_source(start_gen),
                 )
+            except PluginCommandError as err:
+                if body.client_message_id is None:
+                    raise
+                return _dm_refused(f"{err}; nothing was sent")
             except _daemon_ipc.DaemonIpcUnavailable as err:
                 if body.client_message_id is None:
                     raise PluginCommandError(str(err), kind="unavailable") from None
@@ -11826,6 +11870,7 @@ class NexusBackend:
                     kind="admin.rename",
                     params={"source": source, "target": target},
                     idempotency_key=f"rename:{uuid.uuid4().hex}",
+                    before_write=lambda: self._ensure_local_bridge_read_source(start_gen=start_gen),
                 )
             except _daemon_ipc.DaemonIpcUnavailable as err:
                 raise PluginCommandError(str(err), kind="unavailable") from None

@@ -171,16 +171,26 @@ describe("harness notice tiles (the same tile shell as bus messages)", () => {
     expect(chip.firstElementChild?.className).toBe("u-truncate");
   });
 
-  it("truncates a long reported id in the chip and keeps it whole in the name", () => {
-    const id = "a26b2f2c74e33c021a26b2f2c74e33c021";
+  it("hides an opaque reported internal id and truncates a long human sender label in the chip", () => {
+    const opaqueId = "a26b2f2c74e33c021a26b2f2c74e33c021";
+    const { container: opaqueContainer } = render(
+      <HarnessNoticeTurn content={AGENT_SHAPE_A.replace(AGENT_ID, opaqueId)} role="user" />,
+    );
+    const [opaqueTile] = tiles(opaqueContainer);
+    const opaqueChip = head(opaqueTile!).querySelector(".lens-status-badge")!;
+    expect(opaqueChip.textContent).toBe("Agent without a name");
+    expect(opaqueChip.getAttribute("title")).not.toContain(opaqueId);
+    expect(caret(opaqueTile!).getAttribute("aria-label")).not.toContain(opaqueId);
+
+    const longName = "research-coordinator-long-display-name";
     const { container } = render(
-      <HarnessNoticeTurn content={AGENT_SHAPE_A.replace(AGENT_ID, id)} role="user" />,
+      <HarnessNoticeTurn content={AGENT_SHAPE_A.replace(AGENT_ID, longName)} role="user" />,
     );
     const [tile] = tiles(container);
     const chip = head(tile!).querySelector(".lens-status-badge")!;
     expect(chip.textContent).toContain("…");
-    expect(chip.getAttribute("title")).toBe(`reported sender ${id}`);
-    expect(caret(tile!).getAttribute("aria-label")).toBe(`Agent message, reported sender ${id}`);
+    expect(chip.getAttribute("title")).toBe(`reported sender ${longName}`);
+    expect(caret(tile!).getAttribute("aria-label")).toBe(`Agent message, reported sender ${longName}`);
   });
 
   it("toggles exactly once from the caret or the head, and stays open across re-renders", () => {

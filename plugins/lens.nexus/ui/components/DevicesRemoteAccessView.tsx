@@ -449,7 +449,6 @@ export function DevicesRemoteAccessView({
     scopeReady && overview
       ? overview.remoteAccess
       : confirmedPolicy ?? shown?.remoteAccess ?? null;
-  const nodeId = shown?.nodeId ?? confirmedPolicy?.nodeId ?? "";
   const signingFingerprint =
     shown?.signingFingerprint ?? confirmedPolicy?.signingFingerprint ?? "";
   const machineName = peerState.localNode?.trim() || "This computer";

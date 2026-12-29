@@ -538,7 +538,8 @@ describe("Devices & remote access page", () => {
     expect(screen.getByText("See where workstation is reachable and manage its links.")).toBeTruthy();
     expect(screen.queryByText(NODE_ID)).toBeNull();
     fireEvent.focus(await within(card).findByRole("button", { name: "About this machine" }));
-    expect((await screen.findAllByText(NODE_ID)).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText("Node key")).length).toBeGreaterThan(0);
+    expect(screen.queryByText(NODE_ID)).toBeNull();
     const details = document.querySelector(".lens-tooltip-content[data-side]");
     expect(details?.getAttribute("data-side")).toBe("bottom");
     expect(within(card).getByTestId("machine-local-connection").textContent).toContain("This machine · Connected");

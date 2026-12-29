@@ -2097,7 +2097,8 @@ function ProjectNexusLinksView({
   const matching = !agentLaunch || !needle ? railAgents : railAgents.filter(entry => {
     const { resolution, link } = entry;
     if (resolution.state !== "resolved" || resolution.kind !== NEXUS_AGENT_LINK_KIND) {
-      return humanDisplayName(link.metadata?.label, "", link.target_id).toLowerCase().includes(needle);
+      const rawLabel = typeof link.metadata?.label === "string" ? link.metadata.label : null;
+      return humanDisplayName(rawLabel, "", link.target_id).toLowerCase().includes(needle);
     }
     return [resolution.member.name, roleOf(resolution.member), isManager(entry) && "Project manager"]
       .join(" ").toLowerCase().includes(needle);

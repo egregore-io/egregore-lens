@@ -32,3 +32,29 @@ it("lists what plugins bring into a project, and marks it also while another win
   view.rerender(show(null, "acme.other"));
   expect(marked()).toBe(false);
 });
+
+it("unfolds the guides while somebody reads in them, with the chapters of the open one", () => {
+  integrations.list = [];
+  const open = vi.fn();
+  const show = (section: string | null, name = "Lens") => (
+    <ProjectPages projectId="p" projectName={name} place={{ tab: "nerve-center", page: null, section }} windowOwner="lens.projects"
+      nerve={{ kinds: [] } as never} open={open} onMockups={() => {}} bandRef={{ current: null }} />
+  );
+  const view = render(show(null));
+  expect(screen.queryByRole("button", { name: "Video editor" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Knowledge Base" }));
+  expect(open).toHaveBeenLastCalledWith({ tab: "nerve-center", page: null, section: "knowledge-base/" });
+  view.rerender(show("knowledge-base"));
+  expect(screen.queryByRole("button", { name: "Video editor" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Knowledge Base" }).getAttribute("aria-current")).toBeNull();
+  view.rerender(show("knowledge-base/lens/themes"));
+  expect(screen.getByRole("button", { name: "Video editor" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Themes" }).getAttribute("aria-current")).toBe("page");
+  fireEvent.click(screen.getByRole("button", { name: "Chats" }));
+  expect(open).toHaveBeenLastCalledWith({ tab: "nerve-center", page: null, section: "knowledge-base/lens/chats" });
+  view.rerender(show("knowledge-base/nexus/messages", "Nexus"));
+  expect(screen.getByRole("button", { name: "Proxy" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Video editor" })).toBeNull();
+  view.rerender(show(null, "Harbour"));
+  expect(screen.queryByRole("button", { name: "Knowledge Base" })).toBeNull();
+});

@@ -13,6 +13,14 @@ const SECONDS_UNTIL_STILL = 10;
 type Fold = readonly number[];
 const FIRST_FOLD: Fold = [.27, -.16, .085, 5.4, .020, 8.5, .46, 5.2, .70];
 
+/** How a cloth moves. One behind text goes on for as long as somebody looks, but only drifts, and its folds are near each other. */
+type Pace = Readonly<{ follow: number; drift: number; stream: number; light: number; apart: number; rests: boolean }>;
+const LIVELY: Pace = { follow: 3.1, drift: .35, stream: 5.5, light: 1, apart: 1, rests: true };
+const CALM: Pace = { follow: 1.7, drift: .24, stream: 1.1, light: .35, apart: .4, rests: false };
+/** Where the cloth is tinted it wears the colours the theme has for code, from left to right. */
+const WASH = ["number", "keyword", "property", "string", "function"];
+export type ClothMood = Readonly<{ calm?: boolean; tinted?: boolean }>;
+
 /** The same name always gives the same fold; no name gives the one a place starts with. */
 export function foldOf(name: string): Fold {
   if (!name) return FIRST_FOLD;
@@ -40,13 +48,15 @@ void main() {
   gl_Position = vec4(p / size * vec2(2., -2.) + vec2(-1., 1.), 0., 1.);
 }`;
 const FRAGMENT = `#version 300 es
-precision highp float; in float side, bright, lit; uniform vec2 size; uniform float px, thick, small; uniform vec3 ink; out vec4 o;
+precision highp float; in float side, bright, lit; uniform vec2 size; uniform float px, thick, small; uniform vec3 ink, wash[5]; uniform float tint; out vec4 o;
 void main() {
   float reach = thick * .5 + 1., cover = clamp(reach - abs(side) * reach, 0., 1.);
   vec2 p = vec2(gl_FragCoord.x / px / size.x, 1. - gl_FragCoord.y / px / size.y);
   float across = mix(mix(.10, .22, small), 1., smoothstep(.05, .74, p.x)), down = mix(1., .16, smoothstep(.22, .72, p.y));
   float a = min(1., bright * (1. + 1.5 * lit)) * cover * across * down * mix(1., .75, small);
-  o = vec4(ink * a, a);
+  float at = clamp((p.x - .2) / .75, 0., 1.) * 4.;
+  vec3 c = mix(mix(mix(mix(wash[0], wash[1], clamp(at, 0., 1.)), wash[2], clamp(at - 1., 0., 1.)), wash[3], clamp(at - 2., 0., 1.)), wash[4], clamp(at - 3., 0., 1.));
+  o = vec4(mix(ink, c, tint) * a, a);
 }`;
 
 /** Without a graphics card the cloth would keep several cores busy. The browser's own caveat flag does not say so. */
@@ -80,7 +90,7 @@ function program(gl: WebGL2RenderingContext) {
  * stands; another fold lets it stream for a moment, and light passes through.
  * Left alone it slows down until it stands, and then nothing runs any more.
  */
-function hang(box: HTMLElement, first: string) {
+function hang(box: HTMLElement, first: string, mood: ClothMood = {}) {
   const canvas = document.createElement("canvas");
   const gl = canvas.getContext("webgl2", { alpha: true, antialias: false, premultipliedAlpha: true, powerPreference: "low-power" });
   const uniform = gl && !drawnByProcessor(gl) && program(gl);
@@ -89,12 +99,15 @@ function hang(box: HTMLElement, first: string) {
     return null;
   }
   box.append(canvas);
-  const at = Object.fromEntries(["size", "f", "flow", "thick", "light", "px", "small", "ink"].map(name => [name, uniform(name)]));
+  const at = Object.fromEntries(["size", "f", "flow", "thick", "light", "px", "small", "ink", "wash", "tint"].map(name => [name, uniform(name)]));
   const calm = window.matchMedia("(prefers-reduced-motion: reduce)");
-  let goal = foldOf(first);
+  let pace = mood.calm ? CALM : LIVELY;
+  const fit = (name: string): Fold => foldOf(name).map((value, i) => FIRST_FOLD[i] + (value - FIRST_FOLD[i]) * pace.apart);
+  let goal = fit(first);
+  let tint = mood.tinted ? 1 : 0, tintGoal = tint;
   let chain = Array.from({ length: FOLLOWERS }, () => [...goal]);
   let flow = 0, surge = 0, rush = 0, lightAt = 9, lightOn = 0, lightGoal = 0;
-  let frame = 0, last = 0, pace = 1 / 60, undrawn = 0, quiet = 0, breath = 1, seen = true, lost = false;
+  let frame = 0, last = 0, beat = 1 / 60, undrawn = 0, quiet = 0, breath = 1, seen = true, lost = false;
 
   function draw() {
     const { clientWidth: w, clientHeight: h } = box;
@@ -110,41 +123,43 @@ function hang(box: HTMLElement, first: string) {
     gl!.uniform1fv(at.f, chain[FOLLOWERS - 1]);
     gl!.uniform1f(at.flow, flow);
     gl!.uniform1f(at.thick, .8);
-    gl!.uniform2f(at.light, lightAt, lightOn);
+    gl!.uniform2f(at.light, lightAt, lightOn * pace.light);
+    gl!.uniform1f(at.tint, tint);
     gl!.uniform1f(at.px, k);
     gl!.uniform1f(at.small, w < 640 ? 1 : 0);
     gl!.clear(gl!.COLOR_BUFFER_BIT);
     gl!.drawArraysInstanced(gl!.TRIANGLE_STRIP, 0, (COLUMNS + 1) * 2, LINES);
   }
   function step(dt: number) {
-    const near = 1 - Math.exp(-dt * 3.1);
+    const near = 1 - Math.exp(-dt * pace.follow);
     chain.forEach((link, i) => {
       const ahead = i ? chain[i - 1] : goal;
       for (let j = 0; j < link.length; j++) link[j] += (ahead[j] - link[j]) * near;
     });
     rush *= Math.exp(-dt * 1.5);
     surge += (rush - surge) * (1 - Math.exp(-dt * 3.5));
-    breath += (Number(quiet < SECONDS_UNTIL_STILL) - breath) * (1 - Math.exp(-dt * 1.2));
-    flow += dt * (.35 * breath + 5.5 * surge);
+    breath += (Number(!pace.rests || quiet < SECONDS_UNTIL_STILL) - breath) * (1 - Math.exp(-dt * 1.2));
+    flow += dt * (pace.drift * breath + pace.stream * surge);
+    tint += (tintGoal - tint) * (1 - Math.exp(-dt * 2.4));
     lightAt += dt * .62;
     if (lightAt >= 1.25) lightGoal = 0;
     lightOn += (lightGoal - lightOn) * (1 - Math.exp(-dt * 3));
   }
-  const resting = () => rush < .01 && surge < .01 && lightOn < .01
+  const resting = () => rush < .01 && surge < .01 && lightOn < .01 && Math.abs(tintGoal - tint) < .01
     && chain[FOLLOWERS - 1].every((value, j) => Math.abs(goal[j] - value) < .001);
   function run(now: number) {
     const real = Math.min(.05, Math.max(.001, (now - last) / 1000));
     last = now;
     quiet += real;
-    pace += (real - pace) * .12;
+    beat += (real - beat) * .12;
     // The movement goes on in every frame, drawn or not: the way it moves never changes.
-    step(pace);
+    step(beat);
     undrawn += 1;
     if (undrawn >= FRAMES_AT_REST || !resting()) {
       undrawn = 0;
       draw();
     }
-    const stands = quiet > SECONDS_UNTIL_STILL && breath < .01 && resting();
+    const stands = pace.rests && quiet > SECONDS_UNTIL_STILL && breath < .01 && resting();
     frame = stands ? 0 : requestAnimationFrame(run);
   }
   /** Somebody is here: it moves on from where it stands, as softly as it stopped. */
@@ -166,6 +181,7 @@ function hang(box: HTMLElement, first: string) {
     if (calm.matches) {
       chain = chain.map(() => [...goal]);
       lightOn = lightGoal = rush = surge = 0;
+      tint = tintGoal;
     }
     draw();
     wake();
@@ -173,6 +189,13 @@ function hang(box: HTMLElement, first: string) {
   function takeInk() {
     const [r, g, b] = getComputedStyle(box).color.match(/[\d.]+/g)?.map(Number) ?? [0, 0, 0];
     gl!.uniform3f(at.ink, r / 255, g / 255, b / 255);
+    const probe = document.createElement("i");
+    box.append(probe);
+    gl!.uniform3fv(at.wash, WASH.flatMap(name => {
+      probe.style.color = `var(--lens-syntax-${name})`;
+      return (getComputedStyle(probe).color.match(/[\d.]+/g)?.slice(0, 3).map(Number) ?? [r, g, b]).map(part => part / 255);
+    }));
+    probe.remove();
     refresh();
   }
   const sizes = new ResizeObserver(draw);
@@ -208,10 +231,17 @@ function hang(box: HTMLElement, first: string) {
 
   return {
     fold(name: string) {
-      goal = foldOf(name);
+      goal = fit(name);
       rush = Math.min(1.25, rush + 1);
       if (lightOn < .15) lightAt = -.35;
       lightGoal = 1;
+      if (calm.matches) refresh();
+      else wake();
+    },
+    /** Another place may want it calmer, or in colour. */
+    feel(next: ClothMood) {
+      pace = next.calm ? CALM : LIVELY;
+      tintGoal = next.tinted ? 1 : 0;
       if (calm.matches) refresh();
       else wake();
     },
@@ -250,11 +280,12 @@ export function releaseKeptCloth(): void {
   left?.cloth.remove();
 }
 
-function hangUp(box: HTMLElement, fold: string): Hung | null {
+function hangUp(box: HTMLElement, fold: string, mood: ClothMood): Hung | null {
   const again = folded;
   folded = null;
   if (again && !again.cloth.isLost() && again.host.firstElementChild) {
     box.append(again.host);
+    again.cloth.feel(mood);
     if (again.fold !== fold) again.cloth.fold(fold);
     if (again.cloth.resume(box)) return { ...again, fold };
   }
@@ -262,7 +293,7 @@ function hangUp(box: HTMLElement, fold: string): Hung | null {
   const host = document.createElement("div");
   host.className = "lens-cloth-host";
   box.append(host);
-  const cloth = hang(host, fold);
+  const cloth = hang(host, fold, mood);
   if (cloth) return { host, cloth, fold };
   host.remove();
   return null;
@@ -278,12 +309,13 @@ function whenCalm(run: () => void): () => void {
   return () => cancelIdleCallback(asked);
 }
 
-export function ClothBackdrop({ fold = "" }: { fold?: string }) {
+export function ClothBackdrop({ fold = "", calm, tinted }: { fold?: string } & ClothMood) {
   const box = useRef<HTMLDivElement>(null);
   const hung = useRef<Hung | null>(null);
   const shown = useRef(fold);
+  const mood = useRef<ClothMood>({ calm, tinted });
   useEffect(() => {
-    const forget = whenCalm(() => { hung.current = hangUp(box.current!, shown.current); });
+    const forget = whenCalm(() => { hung.current = hangUp(box.current!, shown.current, mood.current); });
     return () => {
       forget();
       const left = hung.current;
@@ -300,5 +332,10 @@ export function ClothBackdrop({ fold = "" }: { fold?: string }) {
     shown.current = fold;
     hung.current?.cloth.fold(fold);
   }, [fold]);
+  useEffect(() => {
+    if (mood.current.calm === calm && mood.current.tinted === tinted) return;
+    mood.current = { calm, tinted };
+    hung.current?.cloth.feel(mood.current);
+  }, [calm, tinted]);
   return <div ref={box} className="lens-cloth" aria-hidden="true" />;
 }

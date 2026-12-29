@@ -683,6 +683,7 @@ export type NerveHomeTracker = Readonly<{
 export function ProjectNerveHome({
   layout = "horizon",
   tools,
+  halves,
   projectId,
   projectName,
   heading,
@@ -701,6 +702,7 @@ export function ProjectNerveHome({
   projectName?: string;
   layout?: Appearance["nerve"]["layout"];
   tools?: ReactNode;
+  halves?: ReactNode;
   /** Read the pages again (after a failed read). */
   onRefresh?: () => void;
   /** The tab's header (title, purpose, folder, Sections and templates, Create). */
@@ -728,6 +730,7 @@ export function ProjectNerveHome({
         sections={sections}
         readPages={readPages}
         tools={tools}
+        halves={halves}
         onOpenSection={onOpenSection}
         onOpenDocument={onOpenDocument}
         onOpenTemplates={onOpenTemplates}

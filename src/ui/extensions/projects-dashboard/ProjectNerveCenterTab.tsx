@@ -4,7 +4,7 @@ import { CoverageDoor } from "../project-wiki/CoverageDoor";
 // opened, its page, all inside the tab. "Open in its own tab" still gives a
 // page a tab of its own. Sections and templates and Create a page open as
 // dialogs over the tab.
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, BookOpen, FolderOpen, Library, Plus, RefreshCw } from "lucide-react";
 import type { Appearance } from "./projectAppearance";
 import { IconButton } from "@/ui/design/primitives";
@@ -35,8 +35,13 @@ import {
   type ProjectWikiKind,
 } from "../project-wiki/projectWikiModel";
 import { nerveSectionLabel } from "../project-wiki/sections";
+import { guidesOf, isKnowledgePlace, knowledgeSection } from "../project-wiki/knowledge/guides";
+import { NerveHalves } from "../project-wiki/knowledge/NerveHalves";
 import type { ProjectTracker } from "./overviewTrackers";
 import "./control-center-tabs.css";
+
+/** Read only when somebody opens it: the guides carry the whole list of tokens. */
+const KnowledgeBase = lazy(() => import("../project-wiki/knowledge/KnowledgeBase").then(({ KnowledgeBase: component }) => ({ default: component })));
 
 export type NerveCenterPage = Readonly<{ kind: ProjectWikiKind; slug: string; title?: string }>;
 
@@ -112,8 +117,12 @@ function NerveCenterTab({
 }) {
   const api = useNerveHomeApi();
   const [indexRevision, setIndexRevision] = useState(0);
-  const section = target.section ?? null;
-  const browsing = !page && !normalizeWikiTarget(target.slug ?? "") ? projectId : null;
+  const guides = useMemo(() => guidesOf(projectName), [projectName]);
+  const asksGuides = isKnowledgePlace(target.section);
+  // Until the project's name is there nobody knows whether it has guides.
+  const knowledge = asksGuides && (guides.length > 0 || projectName === undefined) ? target.section! : null;
+  const section = asksGuides ? null : target.section ?? null;
+  const browsing = !knowledge && !page && !normalizeWikiTarget(target.slug ?? "") ? projectId : null;
   const [catalogueRevision, setCatalogueRevision] = useState(0);
   const directory = useRef<DirectoryVisit | null>(null);
   const [visit, setVisit] = useState<SectionVisit | null>(null);
@@ -285,6 +294,16 @@ function NerveCenterTab({
     );
   }
 
+  if (knowledge) {
+    return (
+      <div className="lens-nerve-tab lens-nerve-knowledge">
+        <Suspense fallback={null}>
+          {guides.length > 0 && <KnowledgeBase guides={guides} place={knowledge} onPlace={(place) => onTarget({ section: place })} onRecords={() => openSection(null)} />}
+        </Suspense>
+      </div>
+    );
+  }
+
   // At narrow widths the left bar is only the spine, so the sections ride
   // along the top of the tab (Visitor: at 736 the section rail is the spine).
   const sectionStrip = (
@@ -360,6 +379,7 @@ function NerveCenterTab({
     );
   }
 
+  const halves = guides.length > 0 && <NerveHalves value="records" onChange={() => openSection(knowledgeSection())} />;
   return (
     <div className="lens-nerve-tab lens-nerve-shell">
       <ProjectNerveHome
@@ -380,6 +400,7 @@ function NerveCenterTab({
         onNewBrief={() => startCreate({ template: "brief", section: "briefs" })}
         onRefresh={refresh}
         layout={layout}
+        halves={halves}
         tools={
           <>
             {nerveRoot ? (
@@ -398,6 +419,7 @@ function NerveCenterTab({
           <header className="lens-nerve-home-head">
             <div className="lens-nerve-heading">
               <h1 className="lens-project-wiki-title">Nerve Center</h1>
+              {halves}
             </div>
             <div className="lens-nerve-home-acts">
               <button type="button" aria-label="Sections and templates" onClick={openTemplates}>

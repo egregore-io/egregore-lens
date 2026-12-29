@@ -183,13 +183,16 @@ const STANDALONE_SCRIPT_OK_RE =
   /^script\s+ok(?:\s*[—:\-]\s*([\s\S]*))?$/i;
 
 const LEADING_IMAGE_MARKERS_RE =
-  /^(?:[ \t]*\[Image #\d+\](?:[ \t]+\[Image #\d+\])*[ \t]*\r?\n(?:[ \t]*\r?\n)*)+/i;
+  /^(?:[ ]{0,3}\[Image #\d+\](?:[ \t]+\[Image #\d+\])*[ \t]*\r?\n(?:[ \t]*\r?\n)*)+/i;
 
-const PASTED_OPEN_RE = /^<pasted_content(?:\s+[^>]*)?>\s*/i;
+const PASTED_OPEN_LINE_RE = /^<pasted_content(?:\s+[^>]*)?>[ \t]*(?:\r?\n(?:[ \t]*\r?\n)*)?/i;
 const PASTED_CLOSE_RE = /\s*<\/pasted(?:_content)?[^>]*$/i;
 
-const NEXUS_BATCH_OPEN_RE = /^<nexus-batch(?![\w-])(\s+[^>]*)?>\s*/i;
-const NEXUS_TAG_OPEN_RE = /^<nexus\s+([^>]+)>/i;
+const NEXUS_BATCH_OPEN_RE = /^<nexus-batch(?![\w-])(\s+[^>]*)?>/i;
+const NEXUS_BATCH_CLOSE_RE = /^<\/nexus-batch>/i;
+const NEXUS_COMPLETE_BLOCK_RE =
+  /^<nexus(?![\w-])\s+([^>]*)>(\s*\{(?:[^"<]|"(?:[^"\\]|\\.)*")*?\}\s*|[\s\S]*?)<\/nexus>/i;
+const NEXUS_TAG_OPEN_RE = /^<nexus(?![\w-])\s+([^>]+)>/i;
 const NEXUS_TAG_TRUNCATED_RE = /^<nexus(?:\s+([^>]*))?$/i;
 const PARTIAL_OPEN_TAG_RE = /^<[a-z-]*$/i;
 
@@ -221,55 +224,166 @@ function hasBatchTransportAttrs(attrs: string): boolean {
   );
 }
 
-function parseInjectedNexusWrapper(trimmed: string): InjectedSystemNotice | null {
-  const unwrapped = trimmed
-    .replace(LEADING_IMAGE_MARKERS_RE, "")
-    .replace(PASTED_OPEN_RE, "")
-    .replace(PASTED_CLOSE_RE, "")
-    .replace(LEADING_IMAGE_MARKERS_RE, "")
-    .trim();
+function skipWs(text: string, at: number): number {
+  while (at < text.length && /\s/.test(text[at]!)) at += 1;
+  return at;
+}
 
-  let rest = unwrapped;
-  const batchMatch = NEXUS_BATCH_OPEN_RE.exec(rest);
-  let batchAttrs = "";
-  let inBatch = false;
-  if (batchMatch) {
-    inBatch = true;
-    batchAttrs = batchMatch[1] ?? "";
-    rest = rest.slice(batchMatch[0].length);
-  } else if (!NEXUS_TAG_OPEN_RE.test(rest)) {
-    return null;
+function stripLeadingMarkersAndCheckIndent(text: string): string | null {
+  // Reject Markdown indented code blocks (4+ leading spaces or a tab),
+  // matching laneInbox.ts envelope rules.
+  const lead = /^(?:[ \t]*\r?\n)*([ \t]*)/.exec(text)!;
+  if (lead[1]!.includes("\t") || lead[1]!.length >= 4) return null;
+  let rest = text.slice(lead[0].length);
+  const img = LEADING_IMAGE_MARKERS_RE.exec(rest);
+  if (img) {
+    rest = rest.slice(img[0].length);
+    const afterImgLead = /^([ \t]*)/.exec(rest)!;
+    if (afterImgLead[1]!.includes("\t") || afterImgLead[1]!.length >= 4) return null;
+    rest = rest.slice(afterImgLead[0].length);
+  }
+  return rest;
+}
+
+function parseInjectedNexusWrapper(raw: string): InjectedSystemNotice | null {
+  const initial = stripLeadingMarkersAndCheckIndent(raw);
+  if (initial === null) return null;
+
+  let rest = initial;
+  const pastedOpen = PASTED_OPEN_LINE_RE.exec(rest);
+  if (pastedOpen) {
+    rest = rest.slice(pastedOpen[0].length).replace(PASTED_CLOSE_RE, "");
+    const inner = stripLeadingMarkersAndCheckIndent(rest);
+    if (inner === null) return null;
+    rest = inner;
   }
 
-  const tagMatch = NEXUS_TAG_OPEN_RE.exec(rest);
-  if (!tagMatch) {
-    // Distinguish a truncated <nexus-batch> transport wrapper from user prose
-    // like "<nexus-batch> wrappers are showing up as me": only accept an
-    // incomplete batch when its opener carries transport attributes and any
-    // trailing fragment is empty or a cut-off opening tag.
-    if (
-      inBatch &&
-      hasBatchTransportAttrs(batchAttrs) &&
-      (rest === "" || NEXUS_TAG_TRUNCATED_RE.test(rest) || PARTIAL_OPEN_TAG_RE.test(rest))
-    ) {
-      const truncMatch = NEXUS_TAG_TRUNCATED_RE.exec(rest);
-      const truncAttrs = truncMatch?.[1] ?? "";
-      const sender = readAttr(truncAttrs, "from") || "nexus";
-      const rawKind = readAttr(truncAttrs, "kind")?.toLowerCase();
-      const kind: "system" | "agent" = rawKind === "agent" ? "agent" : "system";
-      const jobKind = kind === "agent" ? "agent" : classifyJobNotice(sender, "").kind;
-      return {
-        sender,
-        kind,
-        jobKind,
-        body: trimmed,
-        summary: "Incomplete message batch",
-      };
+  let cursor = 0;
+  let sawEnvelope = false;
+  let firstAttrs: string | null = null;
+  let firstInBatch = false;
+  let firstBatchAttrs = "";
+  let hasCompleteBlock = false;
+  let truncated = false;
+  const bodies: string[] = [];
+
+  while (cursor < rest.length) {
+    cursor = skipWs(rest, cursor);
+    if (cursor >= rest.length) break;
+
+    const slice = rest.slice(cursor);
+    const batchMatch = NEXUS_BATCH_OPEN_RE.exec(slice);
+    if (batchMatch) {
+      sawEnvelope = true;
+      const batchAttrs = batchMatch[1] ?? "";
+      if (firstAttrs === null && !firstInBatch) {
+        firstInBatch = true;
+        firstBatchAttrs = batchAttrs;
+      }
+      cursor += batchMatch[0].length;
+
+      let closed = false;
+      for (;;) {
+        cursor = skipWs(rest, cursor);
+        if (cursor >= rest.length) {
+          truncated = true;
+          break;
+        }
+        const innerSlice = rest.slice(cursor);
+        if (NEXUS_BATCH_CLOSE_RE.test(innerSlice)) {
+          cursor += "</nexus-batch>".length;
+          closed = true;
+          break;
+        }
+        const blockMatch = NEXUS_COMPLETE_BLOCK_RE.exec(innerSlice);
+        if (blockMatch) {
+          if (firstAttrs === null) {
+            firstAttrs = blockMatch[1] ?? "";
+            firstInBatch = true;
+            firstBatchAttrs = batchAttrs;
+          }
+          bodies.push((blockMatch[2] ?? "").trim());
+          hasCompleteBlock = true;
+          cursor += blockMatch[0].length;
+          continue;
+        }
+        // Truncated inner <nexus ...> whose closing </nexus> was cut off.
+        const openTagMatch = NEXUS_TAG_OPEN_RE.exec(innerSlice);
+        if (openTagMatch) {
+          if (firstAttrs === null) {
+            firstAttrs = openTagMatch[1] ?? "";
+            firstInBatch = true;
+            firstBatchAttrs = batchAttrs;
+          }
+          bodies.push(innerSlice.slice(openTagMatch[0].length).trim());
+          hasCompleteBlock = true;
+          truncated = true;
+          cursor = rest.length;
+          break;
+        }
+        // Cut-off opening tag (<nexus ... without '>', or partial '<...').
+        if (
+          hasBatchTransportAttrs(batchAttrs) &&
+          (NEXUS_TAG_TRUNCATED_RE.test(innerSlice) || PARTIAL_OPEN_TAG_RE.test(innerSlice))
+        ) {
+          const truncMatch = NEXUS_TAG_TRUNCATED_RE.exec(innerSlice);
+          if (firstAttrs === null) {
+            firstAttrs = truncMatch?.[1] ?? "";
+            firstInBatch = true;
+            firstBatchAttrs = batchAttrs;
+          }
+          truncated = true;
+          cursor = rest.length;
+          break;
+        }
+        // Prose or unexpected content inside <nexus-batch>.
+        return null;
+      }
+
+      if (!closed && truncated) break;
+      continue;
     }
+
+    const blockMatch = NEXUS_COMPLETE_BLOCK_RE.exec(slice);
+    if (blockMatch) {
+      sawEnvelope = true;
+      if (firstAttrs === null) {
+        firstAttrs = blockMatch[1] ?? "";
+      }
+      bodies.push((blockMatch[2] ?? "").trim());
+      hasCompleteBlock = true;
+      cursor += blockMatch[0].length;
+      continue;
+    }
+
+    // Complete envelope followed by trailing prose on the same line or outside
+    // the envelope (or text that does not start with an envelope) is NOT a
+    // notice — matches laneInbox.ts.
     return null;
   }
 
-  const attrs = tagMatch[1] ?? "";
+  if (!sawEnvelope) return null;
+
+  const trimmed = raw.trim();
+
+  // Truncated <nexus-batch> with transport attrs cut off before a message body.
+  if (truncated && !hasCompleteBlock) {
+    if (!firstInBatch || !hasBatchTransportAttrs(firstBatchAttrs)) return null;
+    const attrs = firstAttrs ?? "";
+    const sender = readAttr(attrs, "from") || "nexus";
+    const rawKind = readAttr(attrs, "kind")?.toLowerCase();
+    const kind: "system" | "agent" = rawKind === "agent" ? "agent" : "system";
+    const jobKind = kind === "agent" ? "agent" : classifyJobNotice(sender, "").kind;
+    return {
+      sender,
+      kind,
+      jobKind,
+      body: trimmed,
+      summary: "Incomplete message batch",
+    };
+  }
+
+  const attrs = firstAttrs ?? "";
   const from = readAttr(attrs, "from");
   const rawKind = readAttr(attrs, "kind")?.toLowerCase();
   const hasTransportAttr = Boolean(
@@ -277,18 +391,13 @@ function parseInjectedNexusWrapper(trimmed: string): InjectedSystemNotice | null
       rawKind ||
       readAttr(attrs, "id") ||
       readAttr(attrs, "scope") ||
-      (inBatch && hasBatchTransportAttrs(batchAttrs)),
+      (firstInBatch && hasBatchTransportAttrs(firstBatchAttrs)),
   );
   if (!hasTransportAttr) return null;
 
   const sender = from || "nexus";
   const kind: "system" | "agent" = rawKind === "agent" ? "agent" : "system";
-  const body = rest
-    .slice(tagMatch[0].length)
-    .replace(/<\/nexus>\s*/gi, "\n")
-    .replace(/<\/nexus-batch>\s*/gi, "")
-    .replace(/<nexus\s+[^>]+>/gi, "")
-    .trim();
+  const body = bodies.filter(Boolean).join("\n").trim();
   const effectiveBody = body || trimmed;
   const jobKind = kind === "agent" ? "agent" : classifyJobNotice(sender, effectiveBody).kind;
 
@@ -305,8 +414,8 @@ export function parseInjectedSystemNotice(raw: string): InjectedSystemNotice | n
   const trimmed = raw.trim();
   if (!trimmed) return null;
 
-  if (trimmed.includes("<nexus")) {
-    const wrapped = parseInjectedNexusWrapper(trimmed);
+  if (raw.includes("<nexus")) {
+    const wrapped = parseInjectedNexusWrapper(raw);
     if (wrapped) return wrapped;
   }
 

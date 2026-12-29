@@ -7,6 +7,7 @@ import {
   assertGatewayLibsqlBundled,
   assertKnownBundledDigestsBundled,
   gatewayLibsqlPackageFor,
+  stageOptionalTrayBinary,
 } from "./bundle-electron-nexus.mjs";
 
 test("assertKnownBundledDigestsBundled fails closed when missing or invalid and passes when valid", async () => {
@@ -47,6 +48,36 @@ test("assertGatewayLibsqlBundled fails closed when index.node is missing and pas
     await fs.mkdir(addonDir, { recursive: true });
     await fs.writeFile(path.join(addonDir, "index.node"), "stub");
     assert.equal(await assertGatewayLibsqlBundled(tmp, "linux", "x64"), "@libsql/linux-x64-gnu");
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("stageOptionalTrayBinary stages executable nexus-tray on linux and nexus-tray.exe on win32", async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "lens-tray-stage-"));
+  try {
+    const srcDir = path.join(tmp, "src");
+    const dstDir = path.join(tmp, "dst");
+    await fs.mkdir(path.join(srcDir, "bin"), { recursive: true });
+    await fs.writeFile(path.join(srcDir, "bin", "nexus-tray"), "linux-tray");
+    await fs.writeFile(path.join(srcDir, "bin", "nexus-tray.exe"), "win-tray");
+
+    const linuxRel = await stageOptionalTrayBinary({
+      sourceRootDir: srcDir,
+      destDir: dstDir,
+      platform: "linux",
+    });
+    assert.equal(linuxRel, path.join("bin", "nexus-tray"));
+    const linuxStat = await fs.stat(path.join(dstDir, "bin", "nexus-tray"));
+    assert.equal((linuxStat.mode & 0o111) !== 0, true);
+
+    const winRel = await stageOptionalTrayBinary({
+      sourceRootDir: srcDir,
+      destDir: dstDir,
+      platform: "win32",
+    });
+    assert.equal(winRel, path.join("bin", "nexus-tray.exe"));
+    assert.equal(await fs.readFile(path.join(dstDir, "bin", "nexus-tray.exe"), "utf8"), "win-tray");
   } finally {
     await fs.rm(tmp, { recursive: true, force: true });
   }

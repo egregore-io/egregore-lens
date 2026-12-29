@@ -113,8 +113,10 @@ const { createAppUpdater } = require("./appUpdater.cjs");
 const {
   parseOpenTargetFromArgv,
   recordLensInstallPath,
+  resolvePersistentExecutablePath,
   showFirstCloseNoticeOnce,
 } = require("./openTarget.cjs");
+const { ensureLinuxTrayRunning } = require("./linuxTray.cjs");
 const { answerThreadCli, createSharedDiscussions } = require("./sharedDiscussions.cjs");
 const { createSharedProjects } = require("./sharedProjects.cjs");
 const { createCoreSettingsHost } = require("./coreSettings.cjs");
@@ -859,7 +861,8 @@ const gpuRecovery = createGpuRecovery({
       args.push("--disable-gpu");
     }
     profile?.markClosing?.();
-    app.relaunch({ args });
+    const execPath = resolvePersistentExecutablePath();
+    app.relaunch(execPath ? { execPath, args } : { args });
     app.quit();
   },
 });
@@ -1566,7 +1569,8 @@ ipcMain.handle("lens:restart-app", async (event) => {
   if (canSelfRestart) {
     const args = process.argv.slice(1).filter((arg) => arg !== "--disable-gpu");
     profile?.markClosing?.();
-    app.relaunch({ args });
+    const execPath = resolvePersistentExecutablePath();
+    app.relaunch(execPath ? { execPath, args } : { args });
   }
   app.quit();
   return true;
@@ -2029,10 +2033,23 @@ function startLens() {
   }
   mockups = installMockupHost(session);
   if (app?.isPackaged && typeof process.execPath === "string" && process.execPath) {
+    const nexusHome = nexusSupervisor.getStatus().nexusHome;
+    const persistentExecutablePath = resolvePersistentExecutablePath();
     recordLensInstallPath({
-      nexusHome: nexusSupervisor.getStatus().nexusHome,
-      executablePath: process.execPath,
+      nexusHome,
+      executablePath: persistentExecutablePath || process.execPath,
+      userDataDir: process.env.LENS_ELECTRON_USER_DATA_DIR || undefined,
     });
+    if (process.platform === "linux") {
+      const bundledNexusDir =
+        process.env.LENS_BUNDLED_NEXUS_DIR || path.join(path.dirname(rootDir), "nexus");
+      void ensureLinuxTrayRunning({
+        bundledTrayPath: path.join(bundledNexusDir, "bin", "nexus-tray"),
+        nexusHome,
+      }).catch((error) => {
+        console.warn("Lens Linux tray start error:", error?.message || error);
+      });
+    }
   }
   void nexusSupervisor.start().catch((error) => {
     console.error("Lens Nexus supervisor start error:", error?.message || error);

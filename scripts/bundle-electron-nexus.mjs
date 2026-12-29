@@ -129,6 +129,24 @@ export async function resolveNexusSourceRoot({ root, env = process.env }) {
   return null;
 }
 
+export async function stageOptionalTrayBinary({
+  sourceRootDir,
+  destDir,
+  platform = process.platform,
+}) {
+  if (platform !== "win32" && platform !== "linux") return null;
+  const trayRel = path.join("bin", platform === "win32" ? "nexus-tray.exe" : "nexus-tray");
+  const traySrc = path.join(sourceRootDir, trayRel);
+  if (!(await pathExists(traySrc))) return null;
+  const trayDst = path.join(destDir, trayRel);
+  await fs.mkdir(path.dirname(trayDst), { recursive: true });
+  await fs.copyFile(traySrc, trayDst);
+  if (platform !== "win32") {
+    await fs.chmod(trayDst, 0o755);
+  }
+  return trayRel;
+}
+
 /**
  * Package the version-locked Nexus runtime into `<outDir>/resources/nexus`,
  * write `nexus-bundle-manifest.json`, and audit relocatability + version lock.
@@ -174,16 +192,14 @@ export async function bundleElectronNexus({
     bundledComponents.push(platRel);
   }
 
-  // On Windows, also bundle the console-free native tray service binary when present.
-  if (process.platform === "win32") {
-    const trayRel = path.join("bin", "nexus-tray.exe");
-    const traySrc = path.join(source.rootDir, trayRel);
-    if (await pathExists(traySrc)) {
-      const trayDst = path.join(destDir, trayRel);
-      await fs.mkdir(path.dirname(trayDst), { recursive: true });
-      await fs.copyFile(traySrc, trayDst);
-      bundledComponents.push(trayRel);
-    }
+  // Bundle the native per-user tray host on Windows (`nexus-tray.exe`) and Linux (`nexus-tray`) when present.
+  const stagedTrayRel = await stageOptionalTrayBinary({
+    sourceRootDir: source.rootDir,
+    destDir,
+    platform: process.platform,
+  });
+  if (stagedTrayRel) {
+    bundledComponents.push(stagedTrayRel);
   }
 
   // The proxy is launched via Rust Command::new("node") (which requires a native .exe on Windows).

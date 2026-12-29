@@ -300,7 +300,7 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     reset_default_bus()
     bus = default_bus()
     bus.set_delivery("sync")
-    root = tmp_path / "plugins"
+    root = tmp_path / "bundled-plugins"
     root.mkdir()
     (root / "lens.activity").symlink_to(Path(__file__).resolve().parents[1])
     tools = PluginToolRegistry()

@@ -32,27 +32,84 @@ async function createFakeNexusSource(baseDir, { version = repoVersionLock.nexusV
     path.join(srcDir, "gateway", "package.json"),
     JSON.stringify({ name: "nexus-gateway", version }, null, 2),
   );
-  await fsp.writeFile(path.join(srcDir, "SOURCE-COMMIT"), "deadbeef1234\n");
+  const sourceCommit = "deadbeef1234";
+  await fsp.writeFile(path.join(srcDir, "SOURCE-COMMIT"), `${sourceCommit}\n`);
+  await fsp.writeFile(path.join(srcDir, "NEXUS-VERSION"), `${version}\n`);
   for (const binary of repoVersionLock.requiredBinaries.slice(1)) {
     await fsp.writeFile(path.join(srcDir, binary), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   }
   await fsp.mkdir(path.join(srcDir, "gateway", "scripts"));
   await fsp.writeFile(path.join(srcDir, "gateway", "scripts", "gateway-serve.mjs"), "");
+  const { gatewayLibsqlPackageFor } = await import(
+    path.join(repoRoot, "scripts", "bundle-electron-nexus.mjs")
+  );
+  const libsqlPkg = gatewayLibsqlPackageFor(process.platform, process.arch);
+  const libsqlDir = path.join(srcDir, "gateway", "node_modules", ...libsqlPkg.split("/"));
+  await fsp.mkdir(libsqlDir, { recursive: true });
+  await fsp.writeFile(path.join(libsqlDir, "index.node"), "stub-libsql-addon\n");
+  await fsp.mkdir(path.join(srcDir, "acp"), { recursive: true });
+  const acpManifestText = JSON.stringify({ version });
+  await fsp.writeFile(path.join(srcDir, "acp", "manifest.json"), acpManifestText);
+  const acpSumsText = `${require("node:crypto").createHash("sha256").update(acpManifestText).digest("hex")}  manifest.json\n`;
+  await fsp.writeFile(path.join(srcDir, "acp", "SHA256SUMS"), acpSumsText);
   await fsp.writeFile(path.join(srcDir, "PACT-MEMORY-COMMIT"), "a".repeat(40));
+  const digests = {};
   for (const id of repoVersionLock.bundledPlugins) {
     const dir = path.join(srcDir, "plugins", id);
     await fsp.mkdir(path.join(dir, "bin"), { recursive: true });
     await fsp.writeFile(path.join(dir, "bin", "test"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
     const digest = require("node:crypto").createHash("sha256").update(await fsp.readFile(path.join(dir, "bin/test"))).digest("hex");
     await fsp.writeFile(path.join(dir, "nexus-plugin.json"), JSON.stringify({ id, binary: "bin/test", files: { "bin/test": digest } }));
+    digests[id] = [digest];
   }
+  await fsp.writeFile(
+    path.join(srcDir, "plugins", "known-bundled-digests.json"),
+    JSON.stringify({ schemaVersion: 1, digests }, null, 2),
+  );
   const nexusBin = path.join(srcDir, "bin", "nexus");
+  const baseScript = script || `#!/usr/bin/env bash\necho "nexus ${version}"\n`;
+  const commentPrefix = baseScript.startsWith("#!") && baseScript.split("\n", 1)[0].includes("node") ? "//" : "#";
   await fsp.writeFile(
     nexusBin,
-    script || `#!/usr/bin/env bash\necho "nexus ${version}"\n`,
+    `${baseScript}\n${commentPrefix} ${acpManifestText}\n`,
     { mode: 0o755 },
   );
+
+  // Build matching SHA256SUMS and test-local nexus-version-lock.json so real Linux release verification runs end-to-end.
+  const shaLines = [];
+  const walkSums = async (rel) => {
+    const entries = await fsp.readdir(path.join(srcDir, rel), { withFileTypes: true });
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      const next = rel ? `${rel}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) {
+        await walkSums(next);
+      } else if (next !== "SHA256SUMS" && next !== "acp/SHA256SUMS") {
+        const digest = require("node:crypto").createHash("sha256").update(await fsp.readFile(path.join(srcDir, next))).digest("hex");
+        shaLines.push(`${digest}  ${next}`);
+      }
+    }
+  };
+  await walkSums("");
+  const sumsText = `${shaLines.join("\n")}\n`;
+  await fsp.writeFile(path.join(srcDir, "SHA256SUMS"), sumsText);
+
+  const lockRoot = path.join(baseDir, "lock-root");
+  await fsp.mkdir(lockRoot, { recursive: true });
+  const testLock = {
+    ...repoVersionLock,
+    linuxX64Release: {
+      sourceCommit,
+      checksumsSha256: require("node:crypto").createHash("sha256").update(sumsText).digest("hex"),
+      acpChecksumsSha256: require("node:crypto").createHash("sha256").update(acpSumsText).digest("hex"),
+    },
+  };
+  await fsp.writeFile(path.join(lockRoot, "nexus-version-lock.json"), JSON.stringify(testLock, null, 2));
   return srcDir;
+}
+
+function fakeLockRoot(baseDir) {
+  return path.join(baseDir, "lock-root");
 }
 
 function readJsonl(filePath) {
@@ -84,7 +141,7 @@ test("bundler: bundles version-locked Nexus runtime, verifies SHA-256, and audit
     await fsp.mkdir(outDir, { recursive: true });
 
     const result = await bundleElectronNexus({
-      root: repoRoot,
+      root: fakeLockRoot(tmp),
       outDir,
       packageJson: repoPackageJson,
       env: { ...process.env, LENS_BUNDLE_NEXUS_DIR: srcDir },
@@ -152,7 +209,7 @@ test("bundler: rejects mismatched Nexus version against nexus-version-lock.json"
     await assert.rejects(
       () =>
         bundleElectronNexus({
-          root: repoRoot,
+          root: fakeLockRoot(tmp),
           outDir,
           packageJson: repoPackageJson,
           env: { ...process.env, LENS_BUNDLE_NEXUS_DIR: srcDir },
@@ -191,7 +248,7 @@ test("supervisor: refuses version-mismatched or checksum-tampered bundle and log
     const outDir = path.join(tmp, "out");
     await fsp.mkdir(outDir, { recursive: true });
     const bundled = await bundleElectronNexus({
-      root: repoRoot,
+      root: fakeLockRoot(tmp),
       outDir,
       packageJson: repoPackageJson,
       env: { ...process.env, LENS_BUNDLE_NEXUS_DIR: srcDir },
@@ -494,7 +551,7 @@ process.on("SIGINT", shutdown);
     const outDir = path.join(tmp, "out");
     await fsp.mkdir(outDir, { recursive: true });
     const bundled = await bundleElectronNexus({
-      root: repoRoot,
+      root: fakeLockRoot(tmp),
       outDir,
       packageJson: repoPackageJson,
       env: { ...process.env, LENS_BUNDLE_NEXUS_DIR: srcDir },
@@ -791,7 +848,7 @@ test("supervisor systemd adopt-only: never spawns when systemd unit exists even 
   const outDir = path.join(root, "out");
   await fsp.mkdir(outDir, { recursive: true });
   const bundled = await bundleElectronNexus({
-    root: repoRoot,
+    root: fakeLockRoot(root),
     outDir,
     packageJson: repoPackageJson,
     env: { ...process.env, LENS_BUNDLE_NEXUS_DIR: srcDir },
@@ -1078,7 +1135,7 @@ test("bundler requires the recorder and includes the separately staged memory pl
   await fsp.mkdir(path.join(source, "staged-plugins"));
   await fsp.rename(path.join(source, "plugins/pact"), path.join(source, "staged-plugins/pact"));
   const stage = () => bundleElectronNexus({
-    root: repoRoot, outDir: path.join(root, "out"), packageJson: repoPackageJson,
+    root: fakeLockRoot(root), outDir: path.join(root, "out"), packageJson: repoPackageJson,
     env: { LENS_BUNDLE_NEXUS_DIR: source },
   });
   const result = await stage();
@@ -1098,7 +1155,7 @@ test("bundler refuses unrendered proxy hashes and changed plugin payloads", asyn
     manifest.files = { "bin/test": digest };
     await fsp.writeFile(file, JSON.stringify(manifest));
     await assert.rejects(bundleElectronNexus({
-      root: repoRoot, outDir: path.join(root, "out"), packageJson: repoPackageJson,
+      root: fakeLockRoot(root), outDir: path.join(root, "out"), packageJson: repoPackageJson,
       env: { LENS_BUNDLE_NEXUS_DIR: source },
     }), /proxy.*bin\/test.*SHA-256/);
   }

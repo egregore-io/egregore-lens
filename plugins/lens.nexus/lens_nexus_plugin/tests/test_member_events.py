@@ -143,7 +143,7 @@ def test_reader_turns_roster_changed_into_a_notice_and_resyncs_after_a_reconnect
         assert emitted[0] == {"kind": "roster_changed", "keys": ["permissions"], "gatewayUrl": base}
         assert emitted[1] == {"kind": "roster_changed", "keys": ["peer-links"], "gatewayUrl": base}
         # After a reconnect, changes may have been missed: re-read everything once.
-        assert emitted[2] == {"kind": "roster_changed", "keys": ["fleet-roster", "runtimes", "peer-links", "permissions"],
+        assert emitted[2] == {"kind": "roster_changed", "keys": list(observe.MEMBER_EVENT_KEYS),
                               "gatewayUrl": base, "resync": True}
         assert seen_auth[0] == "Bearer t"
 
@@ -346,7 +346,7 @@ def test_the_resync_survives_a_topic_socket_restart(monkeypatch):
         assert [e for e in emitted if e.get("resync")] == [
             {
                 "kind": "roster_changed",
-                "keys": ["fleet-roster", "runtimes", "peer-links", "permissions"],
+                "keys": list(observe.MEMBER_EVENT_KEYS),
                 "gatewayUrl": f"http://127.0.0.1:{port}",
                 "resync": True,
             }

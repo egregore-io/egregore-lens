@@ -78,15 +78,22 @@ function loadMain(extraEnv = {}) {
     electron: {
       app,
       BrowserWindow,
-      ipcMain: { handle: (channel, callback) => handlers.set(channel, callback) },
+      ipcMain: { handle: (channel, callback) => handlers.set(channel, callback), on() {} },
       dialog: {},
-      session: {},
+      nativeImage: { createFromPath: () => ({ isEmpty: () => true }) },
+      nativeTheme: { shouldUseDarkColors: true },
+      Notification: class Notification {},
+      screen: { getPrimaryDisplay: () => ({ workAreaSize: { width: 1280, height: 800 } }), getAllDisplays: () => [] },
+      session: { defaultSession: {} },
       shell: {
         async openExternal(...args) {
           externalCalls.push({ args, env: { ...fakeProcess.env } });
         },
       },
+      utilityProcess: {},
+      webContents: { getAllWebContents: () => [] },
     },
+    "node:crypto": require("node:crypto"),
     "node:fs": {
       existsSync: () => false,
       mkdirSync: (dir, options) => calls.push(["mkdirSync", dir, { ...options }]),
@@ -105,7 +112,27 @@ function loadMain(extraEnv = {}) {
         return child;
       },
     },
+    "./closingLens.cjs": { ...require("./closingLens.cjs"), profileOf: () => ({ take: () => "ours", markClosing() {} }) },
+    "./graphicsCard.cjs": {
+      GRAPHICS_STATE_FILE: "graphics.json",
+      clearAppliedGraphicsEnv() {},
+      createGraphicsController: () => ({
+        getSyncSnapshot: () => ({ fallbackNotice: null }),
+        noteGpuCrash: () => ({ reverted: false }),
+        didRevertOnCrash: () => false,
+      }),
+      createGraphicsStateStore: () => ({ load: () => ({}), save() {} }),
+      detectCanSelfRestart: () => false,
+      detectGraphicsCards: () => [],
+      handleGraphicsPainted() {},
+      handleGraphicsSetCard: async () => ({ ok: true }),
+      prepareStartupGraphicsSelection: () => ({ applied: null }),
+      stripManagedGraphicsEnv: (e) => ({ ...e }),
+    },
+    "./commentFileService.cjs": { createCommentFileService: () => ({ limits: {}, fromWindow: async () => null, stop: async () => {} }) },
     "./imageAttachmentTemp.cjs": {},
+    "./attachmentRetention.cjs": require("./attachmentRetention.cjs"),
+    "./mobileDesktop.cjs": { getActiveUploadPaths: () => [], ensurePrivateSubdir() {} },
     "./dataHome.cjs": { ...require("./dataHome.cjs"), prepareDataHome() {} },
     "./imageDataUrl.cjs": {},
     "./artifactServer.cjs": { createArtifactServerRegistry: () => ({}) },
@@ -115,13 +142,101 @@ function loadMain(extraEnv = {}) {
         return {};
       },
     },
+    "./browserGuestDownloads.cjs": { noteTypedAddress() {} },
     "./browserGuestSecurity.cjs": { installBrowserGuestSecurity() {} },
+    "./browserGuestShortcuts.cjs": { installBrowserGuestShortcuts() {} },
+    "./terminalIpc.cjs": { createTerminalIpc: () => ({ install() {}, trackWindow() {}, dispose() {} }) },
+    "./externalLinks.cjs": { installExternalLinkHandler() {} },
     "./terminalPtyHost.cjs": {},
     "./pendingInvokes.cjs": require("./pendingInvokes.cjs"),
+    "./invokeErrors.cjs": require("./invokeErrors.cjs"),
     "./bridgeShutdown.cjs": require("./bridgeShutdown.cjs"),
     "./storageFlush.cjs": {
       installStorageFlush() { calls.push(["installStorageFlush"]); },
     },
+    "./processDeaths.cjs": {
+      createDeathLog: () => ({ write() {}, record() {} }),
+      createReloadGuard: () => ({ decide: () => "auto_reload" }),
+      watchHelpers() {},
+      watchPage() {},
+    },
+    "./gpuRecovery.cjs": {
+      createCrashMarkerStore: () => ({ load: () => [], save() {} }),
+      createGpuRecovery: () => ({
+        registerWindow() {},
+        noteHeartbeat() {},
+        onGpuGone() {},
+        isRecovering: () => false,
+      }),
+    },
+    "./systemMenu.cjs": { keepSystemMenuAway() {} },
+    "./rendererWatchdog.cjs": { installRendererWatchdog() {} },
+    "./rendererWatch.cjs": { watchRenderer() {} },
+    "./openExternal.cjs": {
+      browserOpener: () => ({}),
+      openExternalWebUrl: async (rawUrl) => {
+        const parsed = new URL(String(rawUrl));
+        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+          throw new Error(`Unsupported external URL scheme: ${parsed.protocol}`);
+        }
+        await modules.electron.shell.openExternal(parsed.toString());
+        return { ok: true };
+      },
+      openExternalPath() {},
+    },
+    "./exportSlidesPdf.cjs": { exportSlidesPdf() {} },
+    "./reviewSnapshot.cjs": { createReviewSnapshotHandler: () => async () => ({}) },
+    "./mockupHost.cjs": { installMockupHost: () => ({ isPartition: () => false, guardGuest() {} }) },
+    "./mockupHostCore.cjs": {
+      resolveMockupRoot: () => null,
+      readMockupVersion: () => null,
+      readSharedMockupVersion: () => null,
+      hardenMockupWebviewPreferences() {},
+    },
+    "./mockupPicker.cjs": { createMockupPicking: () => ({}) },
+    "./mockupChoices.cjs": { readChoices: () => ({}), saveChoice() {} },
+    "./workbenchWindows.cjs": {
+      createWorkbenchWindows: () => ({
+        install() {},
+        attachMain() {},
+        restore: async () => {},
+        beginQuit() {},
+      }),
+    },
+    "./nexusSupervisor.cjs": {
+      createNexusSupervisor: () => ({
+        start: async () => ({ state: "disabled", ownership: "none" }),
+        stop: async () => ({ forced: false, alreadyExited: true }),
+        restart: async () => ({ state: "disabled", ownership: "none" }),
+        checkHealth: async () => ({ state: "disabled", ownership: "none" }),
+        isRunning: () => false,
+        getStatus: () => ({ state: "disabled", ownership: "none" }),
+      }),
+    },
+    "./appUpdater.cjs": {
+      createAppUpdater: () => ({
+        getStatus: () => ({ state: "idle" }),
+        checkForUpdates: async () => ({ state: "idle" }),
+        downloadAndVerifyUpdate: async () => ({ ok: false }),
+        installReadyUpdate: async () => ({ ok: false }),
+        dismissOutcome: () => ({ ok: true }),
+        confirmUpdateStartup: () => null,
+        reconcilePendingUpdateOnStartup: () => null,
+      }),
+    },
+    "./openTarget.cjs": require("./openTarget.cjs"),
+    "./sharedDiscussions.cjs": require("./__tests__/quietDiscussions.cjs"),
+    "./sharedProjects.cjs": require("./__tests__/quietProjects.cjs"),
+    "./coreSettings.cjs": require("./__tests__/quietSettings.cjs"),
+    "./coreFeatureSwitches.cjs": require("./coreFeatureSwitches.cjs"),
+    "./coreBridgeHost.cjs": { createCoreBridgeHost: () => ({ connect() {}, handle() {}, close() {} }) },
+    "./bridgeLiveHost.cjs": { createBridgeLiveHost: () => ({ connect() {}, handle() {}, close() {}, forwardEvent() {}, observe() {} }) },
+    "./streamPortBridge.cjs": { createStreamPortBridge: () => ({ attach() {}, detach() {}, forwardEvent: () => 0, closeAll() {} }) },
+    "./pluginRegistry.cjs": { registerPluginRegistryIpc() {} },
+    "./fileWatch.cjs": { createFileWatch: () => ({ watch() {}, unwatch() {}, closeAll() {} }) },
+    "./vendorView.cjs": { registerVendorView() {} },
+    "./firstPrograms.cjs": { firstPrograms: async () => null },
+    "./mobileServer.cjs": { startMobileServer: async () => null },
   };
   vm.runInNewContext(mainSource, {
     require(id) {
@@ -133,6 +248,10 @@ function loadMain(extraEnv = {}) {
     URL,
     URLSearchParams,
     console,
+    setTimeout,
+    clearTimeout,
+    setImmediate,
+    clearImmediate,
   }, { filename: mainPath });
   return {
     calls,
@@ -202,8 +321,12 @@ test("Python startup inherits desktop XDG and only extends PYTHONPATH", async ()
   const child = main.spawns[0];
   assert.equal(child.command, "python3");
   assert.deepEqual(child.args, ["-m", "lens.electron_bridge"]);
-  assert.deepEqual({ ...child.options.env }, {
+  const { LENS_CORE_BOOT_TOKEN, ...restEnv } = child.options.env;
+  assert.match(String(LENS_CORE_BOOT_TOKEN || ""), /^[0-9a-f-]{36}$/i);
+  assert.deepEqual(restEnv, {
     ...main.inheritedEnv,
+    MALLOC_ARENA_MAX: "2",
+    MALLOC_MMAP_THRESHOLD_: "131072",
     PYTHONPATH: [path.join(__dirname, "..", "src-tauri", "src-python"), desktopEnv.PYTHONPATH].join(path.delimiter),
   });
   main.assertEnvUnchanged();

@@ -21,6 +21,7 @@ import pytest
 from aiohttp import WSMsgType, web
 from pydantic import BaseModel
 
+from lens.domains.board.service import BoardService
 from lens.domains.comments.service import CommentsService
 from lens.domains.comments.tests.test_comment_admission import (
     _FakeHandle,
@@ -45,6 +46,7 @@ _METHODS = frozenset({
     "projects.action_item_create", "projects.action_item_update",
     "projects.action_item_update_add", "projects.action_item_updates_list",
     "projects.action_item_link_add", "projects.action_item_associations_list",
+    "board.shared_discussions_enabled",
     "comments.thread_resolve", "comments.threads_list", "comments.entries_list", "comments.agent_reply",
 })
 
@@ -70,6 +72,7 @@ def cdp_store(store, monkeypatch):
     # Keep the real schema, command registration, validation, transaction and
     # persistence paths; replace only the absent native window's event sink.
     monkeypatch.setattr("lens.log_bridge.install_frontend_log_handler", lambda *args: None)
+    BoardService()
     ProjectsService()
     CommentsService()
     owner = project("CLI fixture project")

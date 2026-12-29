@@ -19,23 +19,26 @@ function stopChildGracefully(child, options = {}) {
 
   return new Promise((resolve) => {
     let settled = false;
+    let forced = false;
     let timer = null;
+    let killGuardTimer = null;
 
     const finish = (outcome) => {
       if (settled) return;
       settled = true;
       if (timer) clearTimeout(timer);
+      if (killGuardTimer) clearTimeout(killGuardTimer);
       child.removeListener("exit", onExit);
       child.removeListener("error", onError);
       resolve(outcome);
     };
 
     const onExit = (code, signal) => {
-      finish({ forced: false, code, signal });
+      finish({ forced, code, signal });
     };
 
     const onError = () => {
-      finish({ forced: false, errored: true });
+      finish({ forced, errored: true });
     };
 
     child.once("exit", onExit);
@@ -58,12 +61,20 @@ function stopChildGracefully(child, options = {}) {
     }
 
     timer = setTimeout(() => {
+      forced = true;
       try {
         child.kill("SIGKILL");
       } catch {
         // Process already gone.
+        finish({ forced: true });
+        return;
       }
-      finish({ forced: true });
+      // Wait briefly for the kernel to reap the killed child so locks/sockets
+      // are released before quit completes, without hanging on unkillable D-state.
+      killGuardTimer = setTimeout(() => {
+        finish({ forced: true });
+      }, 500);
+      if (typeof killGuardTimer.unref === "function") killGuardTimer.unref();
     }, timeoutMs);
     if (typeof timer.unref === "function") timer.unref();
   });

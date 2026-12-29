@@ -18,6 +18,7 @@ export const CORE_PROJECTS_PROJECTION_FILE = "core-projects.json";
 
 export interface SharedProjectsHostParts {
   readonly dataHome: string;
+  readonly bootToken?: string | null;
   readonly storage: (options: { signal: AbortSignal }) => Promise<LensStoreTransport>;
   readonly warn?: (event: string) => void;
   readonly onTakeoverNotice?: (notice: string) => void;
@@ -58,14 +59,18 @@ function renameAtomicSync(tmp: string, target: string): void {
   }
 }
 
-function writeProjectionSnapshot(dataHome: string, projects: readonly Project[]): void {
+function writeProjectionSnapshot(
+  dataHome: string,
+  projects: readonly Project[],
+  bootToken?: string | null,
+): void {
   const target = path.join(dataHome, CORE_PROJECTS_PROJECTION_FILE);
   const tmp = `${target}.${process.pid}.${Date.now()}.tmp`;
   try {
     mkdirSync(dataHome, { recursive: true });
     const payload = JSON.stringify({
       version: 1,
-      bootToken: process.env.LENS_CORE_BOOT_TOKEN || null,
+      bootToken: bootToken || process.env.LENS_CORE_BOOT_TOKEN || null,
       updatedAt: Date.now(),
       projects: projects.map(p => ({
         id: p.id,
@@ -114,7 +119,7 @@ export function sharedProjectsHost(parts: SharedProjectsHostParts): SharedProjec
   async function syncProjection(service: ProjectService): Promise<void> {
     try {
       const list = await service.listProjects();
-      writeProjectionSnapshot(parts.dataHome, list);
+      writeProjectionSnapshot(parts.dataHome, list, parts.bootToken);
     } catch {
       // ignore transient sync error
     }
@@ -219,12 +224,14 @@ export function sharedProjectsHost(parts: SharedProjectsHostParts): SharedProjec
 export const localProjectsHost = ({
   nexusHome,
   dataHome,
+  bootToken,
   subscribeSaved,
   warn,
   onTakeoverNotice,
 }: {
   nexusHome: string;
   dataHome: string;
+  bootToken?: string | null;
   subscribeSaved?: Subscribe;
   warn?: (event: string) => void;
   onTakeoverNotice?: (notice: string) => void;
@@ -232,6 +239,7 @@ export const localProjectsHost = ({
   let stopWatch: (() => void) | null = null;
   const host = sharedProjectsHost({
     dataHome,
+    bootToken,
     warn,
     onTakeoverNotice,
     storage: ({ signal }) => {

@@ -30,8 +30,9 @@ test("Windows NSIS installer uses zlib, single-instance mutex, staged atomic swa
   assert.match(nsi, /RMDir\s+\/r\s+\/REBOOTOK\s+"\$BackupDir"/, "must clean up backup directory without blocking launch");
 
   const stopPs1 = await fs.readFile(path.join(root, "scripts", "windows", "stop-own-processes.ps1"), "utf8");
-  assert.match(stopPs1, /ExecutablePath\.StartsWith/, "must scope process termination strictly to InstallDir");
-  assert.match(stopPs1, /daemon stop/, "must gracefully stop our own bundled Nexus before killing");
+  assert.match(stopPs1, /\$exePath\.StartsWith\(\$root,\s*\[System\.StringComparison\]::OrdinalIgnoreCase\)/, "must scope process termination strictly to owned roots including InstallDir");
+  assert.match(stopPs1, /Test-OwnedPath\s+\(\[string\]\$p\.ExecutablePath\)/, "must check each process ExecutablePath against owned roots");
+  assert.match(stopPs1, /@\(\s*'daemon'\s*,\s*'stop'\s*\)|daemon stop/, "must gracefully stop our own bundled Nexus before killing");
 
   assert.match(nsi, /remove-own-nexus-service\.ps1/, "uninstall must clean up Lens-managed Windows Nexus service");
   const removeSvcPs1 = await fs.readFile(

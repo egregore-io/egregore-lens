@@ -1238,7 +1238,7 @@ impl LiveWal {
                 if let Some((key, _)) = parse_wal_filename(&name)
                     && !kept_keys.contains(&key)
                     && !preserved_unreadable_keys.contains(&key)
-                    && !(preserve_unidentified && !st.by_key.contains_key(&key))
+                    && (!preserve_unidentified || st.by_key.contains_key(&key))
                 {
                     paths_to_remove.insert(entry.path());
                 }

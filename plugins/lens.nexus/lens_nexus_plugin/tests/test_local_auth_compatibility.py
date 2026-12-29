@@ -609,6 +609,8 @@ async def test_daemon_restart_re_evaluates_auth_mode_and_upgrades_to_program_tok
         ({"error": {"code": -32001, "message": "unauthorized: unknown method"}}, LocalOperatorUnavailable),
         ({"error": {"code": -32004, "message": "forbidden: method not found"}}, LocalOperatorUnavailable),
         ({"error": {"code": -32601, "message": "caller is required"}}, LocalOperatorUnavailable),
+        ({"error": {"code": -32601}}, LocalOperatorUnavailable),
+        ({"error": {"code": -32601, "message": None}}, LocalOperatorUnavailable),
         ({"result": {}}, TransientAuthError),
         ({"result": {"enforceOperatorLoginProof": "false"}}, TransientAuthError),
     ],

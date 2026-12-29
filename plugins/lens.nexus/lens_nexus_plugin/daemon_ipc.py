@@ -114,8 +114,6 @@ def _is_verified_legacy_method_not_found(err: object, *, method: str) -> bool:
     if type(err.get("code")) is not int or err["code"] != -32601:
         return False
     msg = err.get("message")
-    if msg is None:
-        return True
     if not isinstance(msg, str):
         return False
     normalized = msg.strip().lower()

@@ -364,6 +364,22 @@ describe("a few words to an agent", () => {
     expect(screen.getByRole("textbox", { name: "Message mason" })).toHaveProperty("value", "");
   });
 
+  it("says how much of the page an open chat covers, and nothing once it is closed", async () => {
+    const room = () => document.documentElement.style.getPropertyValue("--lens-corner-room");
+    const tall = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(300);
+    try {
+      const menu = await fan();
+      expect(room()).toBe("");
+      fireEvent.click(within(menu).getByRole("menuitem", { name: /mason/ }));
+      expect(parseInt(room(), 10)).toBeGreaterThanOrEqual(338);
+      escape();
+      fireEvent.pointerDown(document.body);
+      expect(room()).toBe("");
+    } finally {
+      tall.mockRestore();
+    }
+  });
+
   it("keeps a pinned chat open, with the menu within reach, until it is let go", async () => {
     fireEvent.click(within(await fan()).getByRole("menuitem", { name: /mason/ }));
     fireEvent.click(screen.getByRole("button", { name: "Pin this chat" }));

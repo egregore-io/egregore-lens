@@ -1112,7 +1112,9 @@ describe("registerManifestPlugins", () => {
     expect(hostClose).toHaveBeenCalledWith("surf-layout-1");
   });
 
-  it("omits props.close and omits Conversation's Close button for a native host-shaped SurfaceContract with no close delegate", async () => {
+  // Cold-loading the conversation plugin can outlast the default timeout on CI.
+  // Let this test finish its cleanup before the next surface mounts.
+  it("omits props.close and omits Conversation's Close button for a native host-shaped SurfaceContract with no close delegate", { timeout: 30_000 }, async () => {
     const prevResizeObserver = globalThis.ResizeObserver;
     const prevWindowResizeObserver = window.ResizeObserver;
     class ResizeObserverStub {

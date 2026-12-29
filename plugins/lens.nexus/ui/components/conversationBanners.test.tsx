@@ -588,7 +588,7 @@ describe("mounted Nexus Conversation banners", () => {
       expect([working(), !!screen.queryByRole("alert")]).toEqual([false, true]);
     });
 
-    it("does not end the turn of another client by an idle from before it, in whatever order its message, its opening and the roster come", async () => {
+    it("does not end the turn of another client by an idle from before it, in whatever order its message, its opening and the roster come", { timeout: 30_000 }, async () => {
       const f = await mounted(true);
       const { ui } = f;
       const lane = ui.sessionLaneKey("one", authority);

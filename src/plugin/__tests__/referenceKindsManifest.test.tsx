@@ -5,7 +5,7 @@
 // registers the kind while that activation is current, opens only the
 // declared surface with the params the owner confirms, and unbinds it when
 // the plugin is deactivated: plain text again, no stale opener.
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import {
   listRegisteredExtensions,
@@ -29,6 +29,11 @@ import { __resetPluginActivations, registerManifestPlugins } from "../registerMa
 import { bindProjectIntegrationSideOpener } from "../projectIntegrationSideOpen";
 import type { LensPlugin } from "../plugin";
 import type { PluginContext } from "../context";
+
+// Resolve the real lazy renderer before hover can start overlapping module loads.
+beforeAll(async () => {
+  await import("@/ui/features/chat/rendering/StreamdownMarkdown");
+}, 30_000);
 
 const PLUGIN_ID = "lens.testrefs";
 const KIND = `${PLUGIN_ID}/agent`;

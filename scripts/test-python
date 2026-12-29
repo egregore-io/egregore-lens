@@ -142,6 +142,12 @@ printf 'test-python: sandbox %s (deleted on exit)\n' "$sandbox" >&2
 mkdir -m 700 "$sandbox/home" "$sandbox/tmp" "$sandbox/roots" "$sandbox/lib"
 # The guard, loaded as a pytest plugin from a private copy of this checkout's file.
 cp -- "$guard" "$sandbox/lib/lens_test_sandbox_guard.py"
+ci_shard_plugin="$tree/scripts/pytest_ci_shard.py"
+ci_shard_args=()
+if [[ -f "$ci_shard_plugin" ]]; then
+  cp -- "$ci_shard_plugin" "$sandbox/lib/lens_pytest_ci_shard.py"
+  ci_shard_args=(-p lens_pytest_ci_shard)
+fi
 if [[ "$network" == loopback ]]; then
   # Loopback mode's in-namespace steps, written into the private sandbox for
   # this run only: raise (root: lo up) -> verify (dropped: measure) -> run
@@ -277,7 +283,7 @@ if [[ -n "${TERM:-}" ]]; then safe_env+=(TERM="$TERM"); fi
 # addopts from any config, -o or PYTEST_ADDOPTS (all applied before the
 # command line); a short path also keeps tmp_path-based AF_UNIX socket paths
 # under 108 bytes. The guard plugin checks the effective value regardless.
-pytest_args=(-P -B -m pytest -p no:cacheprovider -p lens_test_sandbox_guard --basetemp "$sandbox/p")
+pytest_args=(-P -B -m pytest -p no:cacheprovider -p lens_test_sandbox_guard "${ci_shard_args[@]}" --basetemp "$sandbox/p")
 
 if [[ "$network" == loopback ]]; then
   # One chain: raise, verify, then the catalog check and pytest in that same

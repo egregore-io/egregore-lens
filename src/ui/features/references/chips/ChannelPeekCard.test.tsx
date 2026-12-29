@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { ReferenceScope, ReferenceText } from "../ReferenceLink";
 import {
@@ -9,6 +9,11 @@ import {
 } from "../references";
 import { resetReferenceDataForTests } from "./referenceData";
 import { resetAgentPeekDraftsForTests } from "./agentPeekDrafts";
+
+// Resolve the real lazy renderer before hover can start overlapping module loads.
+beforeAll(async () => {
+  await import("@/ui/features/chat/rendering/StreamdownMarkdown");
+}, 30_000);
 
 function createControlledChannelSession(initial: ChannelPeekLiveState | null) {
   let state = initial;

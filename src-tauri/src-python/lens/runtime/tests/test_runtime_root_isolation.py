@@ -228,8 +228,11 @@ def test_child_refuses_to_run_outside_a_network_namespace(tmp_path):
 
 def test_runner_refuses_when_the_network_namespace_cannot_be_created(tmp_path):
     base = tmp_path / "run"
+    # Reach the namespace probe even on workers without a bundled catalog.
+    catalog = tmp_path / "models.json"
+    catalog.write_text('{"local":{"models":{"demo":{}}}}')
     with pytest.raises(RealRootGuardError, match="network namespace setup"):
-        run_isolated("dispatch", base, namespace_cmd=["false"])
+        run_isolated("dispatch", base, namespace_cmd=["false"], models_path=catalog)
     assert not base.exists() and not base.is_symlink()  # nothing was created or launched
 
 

@@ -545,6 +545,7 @@ function ExplainedPane({
   onAddDocumentNote?: (input: {
     text: string;
     kind: ChangeDocumentAdditionKind;
+    expectedPlanRevision: number | null;
   }) => Promise<void>;
   onApproveArchitecture?: (input: {
     decision: "approved" | "rejected" | "clear";
@@ -603,6 +604,7 @@ function ExplainedPane({
   const [stopRuleRef, setStopRuleRef] = useState("");
   const [stopSuggestedRule, setStopSuggestedRule] = useState("");
   const [docNoteOpen, setDocNoteOpen] = useState(false);
+  const [docNoteOpenedRevision, setDocNoteOpenedRevision] = useState<number | null>(null);
   const [docNoteKind, setDocNoteKind] = useState<ChangeDocumentAdditionKind>("note");
   const [docNoteText, setDocNoteText] = useState("");
   const [docNoteBusy, setDocNoteBusy] = useState(false);
@@ -631,6 +633,7 @@ function ExplainedPane({
     setStopRuleRef("");
     setStopSuggestedRule("");
     setDocNoteOpen(false);
+    setDocNoteOpenedRevision(null);
     setDocNoteKind("note");
     setDocNoteText("");
     setDocNoteBusy(false);
@@ -1382,80 +1385,111 @@ function ExplainedPane({
             )}
             {!through && onAddDocumentNote ? (
               docNoteOpen ? (
-                <div className="chg-arch-reject">
-                  <select
-                    aria-label="Document note kind"
-                    value={docNoteKind}
-                    disabled={docNoteBusy}
-                    onChange={(e) => setDocNoteKind(e.target.value as ChangeDocumentAdditionKind)}
-                  >
-                    <option value="note">Note</option>
-                    <option value="better_way">Better way</option>
-                    <option value="existing_code">What exists already</option>
-                    <option value="forgotten">Forgotten</option>
-                    <option value="reply">Reply</option>
-                  </select>
-                  <input
-                    type="text"
-                    className="chg-checklist-detail"
-                    aria-label="Add note to change document"
-                    placeholder="Add a better way, existing code to reuse, or what is missing…"
-                    value={docNoteText}
-                    disabled={docNoteBusy}
-                    onChange={(e) => {
-                      setDocNoteText(e.target.value);
-                      setDocNoteError(null);
-                    }}
-                  />
-                  <div className="chg-vd">
-                    <button
-                      type="button"
-                      className="chg-btn chg-btn-sm chg-btn-main"
-                      disabled={docNoteBusy || !docNoteText.trim()}
-                      onClick={() => {
-                        const trimmed = docNoteText.trim();
-                        if (!trimmed) return;
-                        setDocNoteBusy(true);
-                        setDocNoteError(null);
-                        void onAddDocumentNote({ text: trimmed, kind: docNoteKind })
-                          .then(() => {
-                            setDocNoteText("");
-                            setDocNoteKind("note");
+                (() => {
+                  const currentPlanRev = detail.planRevision ?? null;
+                  const docNoteStale = docNoteOpenedRevision !== currentPlanRev;
+                  return (
+                    <div className="chg-arch-reject">
+                      {docNoteStale ? (
+                        <div className="chg-files-err" role="alert">
+                          <span className="chg-sm">
+                            The plan changed while you were writing this note. Review the updated plan before adding it.
+                          </span>
+                          <button
+                            type="button"
+                            className="chg-btn chg-btn-sm"
+                            disabled={docNoteBusy}
+                            onClick={() => {
+                              setDocNoteOpenedRevision(currentPlanRev);
+                              setDocNoteError(null);
+                            }}
+                          >
+                            Use updated plan
+                          </button>
+                        </div>
+                      ) : null}
+                      <select
+                        aria-label="Document note kind"
+                        value={docNoteKind}
+                        disabled={docNoteBusy}
+                        onChange={(e) => setDocNoteKind(e.target.value as ChangeDocumentAdditionKind)}
+                      >
+                        <option value="note">Note</option>
+                        <option value="better_way">Better way</option>
+                        <option value="existing_code">What exists already</option>
+                        <option value="forgotten">Forgotten</option>
+                        <option value="reply">Reply</option>
+                      </select>
+                      <input
+                        type="text"
+                        className="chg-checklist-detail"
+                        aria-label="Add note to change document"
+                        placeholder="Add a better way, existing code to reuse, or what is missing…"
+                        value={docNoteText}
+                        disabled={docNoteBusy}
+                        onChange={(e) => {
+                          setDocNoteText(e.target.value);
+                          setDocNoteError(null);
+                        }}
+                      />
+                      <div className="chg-vd">
+                        <button
+                          type="button"
+                          className="chg-btn chg-btn-sm chg-btn-main"
+                          disabled={docNoteBusy || docNoteStale || !docNoteText.trim()}
+                          onClick={() => {
+                            const trimmed = docNoteText.trim();
+                            if (!trimmed || docNoteStale) return;
+                            setDocNoteBusy(true);
+                            setDocNoteError(null);
+                            void onAddDocumentNote({
+                              text: trimmed,
+                              kind: docNoteKind,
+                              expectedPlanRevision: docNoteOpenedRevision,
+                            })
+                              .then(() => {
+                                setDocNoteText("");
+                                setDocNoteKind("note");
+                                setDocNoteOpenedRevision(null);
+                                setDocNoteOpen(false);
+                              })
+                              .catch((err) =>
+                                setDocNoteError(err instanceof Error ? err.message : "Could not save note."),
+                              )
+                              .finally(() => setDocNoteBusy(false));
+                          }}
+                        >
+                          Add to document
+                        </button>
+                        <button
+                          type="button"
+                          className="chg-btn chg-btn-sm"
+                          disabled={docNoteBusy}
+                          onClick={() => {
                             setDocNoteOpen(false);
-                          })
-                          .catch((err) =>
-                            setDocNoteError(err instanceof Error ? err.message : "Could not save note."),
-                          )
-                          .finally(() => setDocNoteBusy(false));
-                      }}
-                    >
-                      Add to document
-                    </button>
-                    <button
-                      type="button"
-                      className="chg-btn chg-btn-sm"
-                      disabled={docNoteBusy}
-                      onClick={() => {
-                        setDocNoteOpen(false);
-                        setDocNoteText("");
-                        setDocNoteError(null);
-                      }}
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                  {docNoteError ? (
-                    <p className="chg-sm chg-bad" role="alert">
-                      {docNoteError}
-                    </p>
-                  ) : null}
-                </div>
+                            setDocNoteOpenedRevision(null);
+                            setDocNoteText("");
+                            setDocNoteError(null);
+                          }}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                      {docNoteError ? (
+                        <p className="chg-sm chg-bad" role="alert">
+                          {docNoteError}
+                        </p>
+                      ) : null}
+                    </div>
+                  );
+                })()
               ) : (
                 <div className="chg-vd">
                   <button
                     type="button"
                     className="chg-btn chg-btn-sm"
                     onClick={() => {
+                      setDocNoteOpenedRevision(detail.planRevision ?? null);
                       setDocNoteOpen(true);
                       setDocNoteError(null);
                     }}
@@ -2569,11 +2603,16 @@ export function ChangeDetailView({
   );
 
   const handleAddDocumentNote = useCallback(
-    async (input: { text: string; kind: ChangeDocumentAdditionKind }) => {
+    async (input: {
+      text: string;
+      kind: ChangeDocumentAdditionKind;
+      expectedPlanRevision: number | null;
+    }) => {
       if (!detail) return;
       await store.addDocumentNote(projectId, detail.changeKey, {
-        ...input,
-        expectedPlanRevision: detail.planRevision ?? null,
+        text: input.text,
+        kind: input.kind,
+        expectedPlanRevision: input.expectedPlanRevision,
       });
       activeQuery.reload();
     },

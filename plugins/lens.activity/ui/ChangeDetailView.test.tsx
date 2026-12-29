@@ -3694,6 +3694,8 @@ it("renders and submits attributed document additions and enforces rule citation
   const docOid = "d".repeat(40);
   const verdictCalls: Array<Record<string, unknown>> = [];
   const docAddCalls: Array<Record<string, unknown>> = [];
+  let planRevision = 2;
+  let onLaneEvent: ((event: { type: string; data?: Record<string, unknown> }) => void) | null = null;
 
   const openThread: CommentThreadView = {
     id: "th-doc-stop",
@@ -3757,7 +3759,7 @@ it("renders and submits attributed document additions and enforces rule citation
           },
         ],
         filesCount: 1,
-        planRevision: 2,
+        planRevision,
         documentAdditions: [
           {
             id: "add-1",
@@ -3802,7 +3804,10 @@ it("renders and submits attributed document additions and enforces rule citation
   const store = createChangesStore({
     backend: { invoke },
     lanes: {
-      subscribe: async () => ({ close() {} }),
+      subscribe: async (_lane: string, cb: (event: { type: string; data?: Record<string, unknown> }) => void) => {
+        onLaneEvent = cb;
+        return { close() {} };
+      },
     },
   } as never);
 
@@ -3824,12 +3829,27 @@ it("renders and submits attributed document additions and enforces rule citation
   expect(screen.getByText(/AGENTS\.md — theme utilities/)).toBeTruthy();
   expect(screen.getByText(/Clarify token helper usage in style guide\./)).toBeTruthy();
 
-  // Adding a new note straight into the change document sends kind, text, and expectedPlanRevision.
+  // Adding a new note pins opening revision; if the plan refreshes to rev 3 mid-draft,
+  // submitting is blocked with a visible alert until the user explicitly reviews the updated plan.
   fireEvent.click(screen.getByRole("button", { name: "Add note" }));
   fireEvent.change(screen.getByLabelText("Document note kind"), { target: { value: "better_way" } });
   fireEvent.change(screen.getByLabelText("Add note to change document"), {
     target: { value: "Extract a shared hook." },
   });
+  planRevision = 3;
+  await act(async () => {
+    onLaneEvent?.({
+      type: "change.updated",
+      data: { projectId: "proj-1", changeKey: "repo-1:branch:feat/doc-notes" },
+    });
+  });
+  expect((await screen.findByRole("alert")).textContent).toMatch(/plan changed while you were writing/);
+  expect((screen.getByRole("button", { name: "Add to document" }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "Add to document" }));
+  expect(docAddCalls).toHaveLength(0);
+
+  fireEvent.click(screen.getByRole("button", { name: "Use updated plan" }));
+  expect((screen.getByRole("button", { name: "Add to document" }) as HTMLButtonElement).disabled).toBe(false);
   fireEvent.click(screen.getByRole("button", { name: "Add to document" }));
   await waitFor(() => {
     expect(docAddCalls).toHaveLength(1);
@@ -3839,7 +3859,7 @@ it("renders and submits attributed document additions and enforces rule citation
     changeKey: "repo-1:branch:feat/doc-notes",
     kind: "better_way",
     text: "Extract a shared hook.",
-    expectedPlanRevision: 2,
+    expectedPlanRevision: 3,
   });
 
   // Wrong-way hold requires citing a rule or suggesting a guide rule before submitting.

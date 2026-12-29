@@ -1979,7 +1979,7 @@ class ChangesService:
         explicit_files = [
             m.group(0).strip("`'\".,;:()[]")
             for m in re.finditer(
-                r"[A-Za-z0-9_./-]+\.(?:py|ts|tsx|js|jsx|mjs|cjs|rs|css|sql|json)",
+                r"[A-Za-z0-9_./-]+\.(?:tsx|ts|jsx|json|js|mjs|cjs|py|rs|css|sql)(?![A-Za-z0-9_-])",
                 combined,
             )
         ]

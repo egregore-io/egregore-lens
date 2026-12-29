@@ -1932,7 +1932,11 @@ class ChangesStore:
                     )
                 )
             else:
-                additions = [*stored.document_additions, entry][-50:]
+                if len(stored.document_additions) >= 50:
+                    raise ValueError(
+                        "Change document has reached the maximum of 50 additions; update the main change document instead."
+                    )
+                additions = [*stored.document_additions, entry]
                 stored = col.update(
                     rec_id,
                     expected_revision=stored.revision,

@@ -1889,9 +1889,73 @@ class BoardService(CommandService):
             topic=str(d.get("topic") or ""),
             body=str(d.get("body") or d.get("message") or ""),
             priority=str(d.get("priority") or "normal"),
+            urgency=str(d["urgency"]) if d.get("urgency") is not None else None,
+            reason=str(d["reason"]) if d.get("reason") is not None else None,
+            answer_expected=bool(d.get("answerExpected", False)),
+            reply_with=str(d.get("replyWith") or ""),
+            link=str(d.get("link") or ""),
+            envelope=bool(d.get("envelope", False)),
             sender_id=str(d.get("sender") or d.get("from") or "user"),
             sender=sender,
         )
+
+    @register_command
+    async def msg_infraction_record(self, body: _AnyArgs, app_handle: "AppHandle") -> dict[str, Any]:
+        """wire: board.msg_infraction_record"""
+        from lens.domains.board import inbox as board_inbox
+        from lens.stores.blocking import run_blocking
+
+        d = body.model_dump()
+        return await run_blocking(
+            board_inbox.record_infraction,
+            agent_id=str(d.get("agentId") or d.get("agent") or ""),
+            reason=str(d.get("reason") or ""),
+            issued_by=str(d.get("issuedBy") or d.get("who") or "pm"),
+            message_id=str(d["messageId"]) if d.get("messageId") is not None else None,
+            note=str(d.get("note") or ""),
+        )
+
+    @register_command
+    async def msg_shadow_ban_lift(self, body: _AnyArgs, app_handle: "AppHandle") -> dict[str, Any]:
+        """wire: board.msg_shadow_ban_lift"""
+        from lens.domains.board import inbox as board_inbox
+        from lens.stores.blocking import run_blocking
+
+        d = body.model_dump()
+        return await run_blocking(
+            board_inbox.lift_shadow_ban,
+            agent_id=str(d.get("agentId") or d.get("agent") or ""),
+            lifted_by=str(d.get("liftedBy") or d.get("who") or "pm"),
+        )
+
+    @register_command
+    async def msg_attention_list(self, body: _AnyArgs, app_handle: "AppHandle") -> dict[str, Any]:
+        """wire: board.msg_attention_list"""
+        from lens.domains.board import inbox as board_inbox
+        from lens.stores.blocking import run_blocking
+
+        d = body.model_dump()
+        items = await run_blocking(
+            board_inbox.list_attention_items,
+            recipient_id=str(d["recipient"]) if d.get("recipient") is not None else None,
+            unreported_only=bool(d.get("unreportedOnly", True)),
+            limit=int(d.get("limit") or 200),
+        )
+        return {"items": items}
+
+    @register_command
+    async def msg_attention_mark_reported(self, body: _AnyArgs, app_handle: "AppHandle") -> dict[str, Any]:
+        """wire: board.msg_attention_mark_reported"""
+        from lens.domains.board import inbox as board_inbox
+        from lens.stores.blocking import run_blocking
+
+        d = body.model_dump()
+        raw_ids = d.get("ids") or []
+        count = await run_blocking(
+            board_inbox.mark_attention_reported,
+            ids=[str(x) for x in raw_ids],
+        )
+        return {"markedReported": count}
 
     @register_command
     async def inbox_list(self, body: _AnyArgs, app_handle: "AppHandle") -> dict[str, Any]:

@@ -374,6 +374,43 @@ _DDL_STATEMENTS: tuple[str, ...] = (
     )
     """,
     """
+    CREATE TABLE IF NOT EXISTS board_msg_infractions (
+        id TEXT PRIMARY KEY,
+        agent_id TEXT NOT NULL,
+        message_id TEXT,
+        reason TEXT NOT NULL,
+        note TEXT NOT NULL DEFAULT '',
+        issued_by TEXT NOT NULL,
+        created_at_ms INTEGER NOT NULL
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_board_msg_infractions_agent ON board_msg_infractions (agent_id, created_at_ms DESC)",
+    """
+    CREATE TABLE IF NOT EXISTS board_msg_shadow_bans (
+        agent_id TEXT PRIMARY KEY,
+        banned_at_ms INTEGER NOT NULL,
+        infraction_count INTEGER NOT NULL DEFAULT 0,
+        lifted_at_ms INTEGER,
+        lifted_by TEXT
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS board_msg_attention_queue (
+        id TEXT PRIMARY KEY,
+        sender_id TEXT NOT NULL,
+        recipient_id TEXT NOT NULL,
+        topic TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        body TEXT NOT NULL,
+        link TEXT NOT NULL DEFAULT '',
+        answer_expected INTEGER NOT NULL DEFAULT 0,
+        reply_with TEXT NOT NULL DEFAULT '',
+        created_at_ms INTEGER NOT NULL,
+        reported_at_ms INTEGER
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_board_msg_attention_unreported ON board_msg_attention_queue (recipient_id, reported_at_ms, created_at_ms ASC)",
+    """
     CREATE TABLE IF NOT EXISTS board_active_windows (
         id TEXT PRIMARY KEY,
         agent_id TEXT NOT NULL,
@@ -1221,6 +1258,9 @@ def ensure_board_schema(conn: Any) -> None:
         and _table_exists(conn, "board_deleted_tickets")
         and _table_exists(conn, "board_links")
         and _table_exists(conn, "board_inbox_messages")
+        and _table_exists(conn, "board_msg_infractions")
+        and _table_exists(conn, "board_msg_shadow_bans")
+        and _table_exists(conn, "board_msg_attention_queue")
         and _table_exists(conn, "board_active_windows")
         and _table_exists(conn, "board_link_tombstones")
         and _table_exists(conn, "board_activity_events")

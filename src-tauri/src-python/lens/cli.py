@@ -136,7 +136,7 @@ def _windows_unsupported_message(
     if (plugin == "projects" and noun == "mockups") or (method and method.startswith("projects.project_mockups_")):
         return "This lens-cmd mockups command does not work on Windows yet; use bare 'lens-cmd mockups check|publish' or ask the person for the folder instead."
     if (
-        plugin in ("thread", "msg", "inbox")
+        plugin in ("thread", "msg", "msg-admin", "inbox")
         or noun == "thread"
         or (method and method.startswith("comments."))
     ):
@@ -419,6 +419,10 @@ class UnixSocketBoardClient:
         "board.inbox_list": "board_inbox_list",
         "board.inbox_read": "board_inbox_read",
         "board.msg_send": "board_msg_send",
+        "board.msg_infraction_record": "board_msg_infraction_record",
+        "board.msg_shadow_ban_lift": "board_msg_shadow_ban_lift",
+        "board.msg_attention_list": "board_msg_attention_list",
+        "board.msg_attention_mark_reported": "board_msg_attention_mark_reported",
         "projects.needs_you_request": "needs_you_request",
         "projects.needs_you_resolve": "needs_you_resolve",
         "projects.needs_you_list": "needs_you_list",
@@ -717,18 +721,78 @@ async def execute(args, client, stdin) -> None:
     if args.plugin == "thread":
         return await _execute_thread_command(args, client, stdin)
     if args.plugin == "msg":
+        if getattr(args, "require_urgency", False) and not getattr(args, "urgency", None):
+            raise CliError(
+                "--urgency is required for 'lens-cmd msg send' (choices: normal, high). Nothing was sent."
+            )
+        if getattr(args, "urgency", None) is not None and not str(getattr(args, "reason", "") or "").strip():
+            raise CliError("--reason is required with --urgency. Nothing was sent.")
         body_text = args.message if args.message is not None else stdin.read().strip()
         if not body_text.strip():
             raise CliError("provide a message with -m or stdin")
-        res = await client.invoke("board.msg_send", {
+        payload = {
             "to": args.to,
             "priority": args.priority,
             "topic": args.topic,
             "body": body_text,
             "sender": args.caller.name,
-        })
+        }
+        if getattr(args, "urgency", None) is not None:
+            payload["urgency"] = args.urgency
+        if getattr(args, "reason", None) is not None:
+            payload["reason"] = args.reason
+        if getattr(args, "expect_answer", False):
+            payload["answerExpected"] = True
+        if getattr(args, "reply_with", ""):
+            payload["replyWith"] = args.reply_with
+        if getattr(args, "link", ""):
+            payload["link"] = args.link
+        if getattr(args, "envelope", False):
+            payload["envelope"] = True
+        res = await client.invoke("board.msg_send", payload)
         print(json.dumps(res, ensure_ascii=False))
         return
+    if args.plugin == "msg-admin":
+        if args.verb == "infraction":
+            payload = {
+                "agentId": args.agent,
+                "reason": args.reason,
+                "issuedBy": args.caller.name,
+            }
+            if args.message_id:
+                payload["messageId"] = args.message_id
+            if args.note:
+                payload["note"] = args.note
+            res = await client.invoke("board.msg_infraction_record", payload)
+            print(json.dumps(res, ensure_ascii=False))
+            return
+        if args.verb == "shadow-ban-lift":
+            res = await client.invoke("board.msg_shadow_ban_lift", {
+                "agentId": args.agent,
+                "liftedBy": args.caller.name,
+            })
+            print(json.dumps(res, ensure_ascii=False))
+            return
+        if args.verb == "attention":
+            payload = {
+                "unreportedOnly": not args.all,
+            }
+            if args.recipient:
+                payload["recipient"] = args.recipient
+            if args.limit is not None:
+                payload["limit"] = args.limit
+            res = await client.invoke("board.msg_attention_list", payload)
+            if args.json:
+                print(json.dumps(res, ensure_ascii=False))
+                return
+            items = res.get("items") or []
+            if not items:
+                print("(no held attention items)")
+                return
+            for item in items:
+                link_part = f" ({item['link']})" if item.get("link") else ""
+                print(f"{item['id']}  {item['from']}: {item['reason']} — {item['line']}{link_part}")
+            return
     if args.plugin == "inbox":
         recipient = (args.recipient or args.caller.name).strip()
         if not recipient:
@@ -1675,8 +1739,28 @@ def parser() -> argparse.ArgumentParser:
     msg_cmd = plugins.add_parser("msg")
     msg_cmd.add_argument("to", type=nonempty)
     msg_cmd.add_argument("--priority", choices=("urgent", "normal"), default="normal")
+    msg_cmd.add_argument("--urgency", choices=("normal", "high"), default=None)
+    msg_cmd.add_argument("--reason", default=None)
+    msg_cmd.add_argument("--expect-answer", action="store_true")
+    msg_cmd.add_argument("--reply-with", default="")
+    msg_cmd.add_argument("--link", default="")
+    msg_cmd.add_argument("--envelope", action="store_true", help=argparse.SUPPRESS)
+    msg_cmd.add_argument("--require-urgency", action="store_true", help=argparse.SUPPRESS)
     msg_cmd.add_argument("--topic", required=True, type=nonempty)
     msg_cmd.add_argument("-m", "--message")
+    msg_admin_cmds = plugins.add_parser("msg-admin", help=argparse.SUPPRESS).add_subparsers(dest="verb", required=True)
+    msg_inf = msg_admin_cmds.add_parser("infraction")
+    msg_inf.add_argument("agent", type=nonempty)
+    msg_inf.add_argument("--reason", required=True, type=nonempty)
+    msg_inf.add_argument("--message-id", default=None)
+    msg_inf.add_argument("--note", default="")
+    msg_lift = msg_admin_cmds.add_parser("shadow-ban-lift")
+    msg_lift.add_argument("agent", type=nonempty)
+    msg_attn = msg_admin_cmds.add_parser("attention")
+    msg_attn.add_argument("--recipient", default=None)
+    msg_attn.add_argument("--all", action="store_true")
+    msg_attn.add_argument("--limit", type=positive, default=None)
+    msg_attn.add_argument("--json", action="store_true")
     inbox_cmds = plugins.add_parser("inbox").add_subparsers(dest="verb", required=True)
     inbox_list = inbox_cmds.add_parser("list")
     inbox_list.add_argument("recipient", nargs="?", default=None)
@@ -1850,6 +1934,9 @@ def main(argv: list[str] | None = None) -> int:
             (sub == "send" and bool(tail) and not tail[0].startswith("-"))
             or (sub == "inbox" and bool(tail) and tail[0] in ("list", "read", "-h", "--help"))
             or (sub == "ask" and not has_topic_flag)
+            or (sub == "infraction" and bool(tail) and not tail[0].startswith("-") and not has_topic_flag)
+            or (sub == "shadow-ban" and len(tail) >= 2 and tail[0] == "lift" and not has_topic_flag)
+            or (sub == "attention" and not has_topic_flag)
         )
         if is_plugin_msg:
             from lens.command_registry import translate_plugin_first_argv
@@ -1888,10 +1975,17 @@ def main(argv: list[str] | None = None) -> int:
             )
         if args.plugin == "projects" and args.noun == "ticket" and args.verb == "update":
             update_body(args.text)
+        if args.plugin == "msg":
+            if getattr(args, "require_urgency", False) and not getattr(args, "urgency", None):
+                raise CliError(
+                    "--urgency is required for 'lens-cmd msg send' (choices: normal, high). Nothing was sent."
+                )
+            if getattr(args, "urgency", None) is not None and not str(getattr(args, "reason", "") or "").strip():
+                raise CliError("--reason is required with --urgency. Nothing was sent.")
         args.caller = resolve_caller()
         home = _command_home(args.home)
 
-        if args.plugin in ("search", "inbox", "msg", "attention", "task-board", "activity"):
+        if args.plugin in ("search", "inbox", "msg", "msg-admin", "attention", "task-board", "activity"):
             # Pure-stdlib path over the running Lens's 0600 Unix socket: works on Python 3.10+
             # with zero third-party deps (no aiohttp, no pydantic, no CDP port needed).
             board_client = UnixSocketBoardClient(home)

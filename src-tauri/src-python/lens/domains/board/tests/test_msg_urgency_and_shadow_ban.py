@@ -1,0 +1,220 @@
+"""Tests for message urgency, structured envelopes, infractions, and shadow bans."""
+from __future__ import annotations
+
+import json
+import sqlite3
+from pathlib import Path
+
+import pytest
+
+from lens.domains.board import inbox as board_inbox
+from lens.stores import scaffold_cache
+from lens.stores.board_schema import ensure_board_schema
+
+
+@pytest.fixture()
+def temp_board_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    db_path = tmp_path / "ui-cache.sqlite3"
+    monkeypatch.setattr(scaffold_cache, "UI_CACHE_DB_PATH", db_path)
+    conn = scaffold_cache._connect_ui_cache_db()
+    try:
+        ensure_board_schema(conn)
+    finally:
+        conn.close()
+    return db_path
+
+
+def test_envelope_build_and_legacy_fallback() -> None:
+    env = board_inbox.build_message_envelope(
+        sender_id="builder",
+        topic="review",
+        body="Ready for look",
+        urgency="high",
+        reason="Blocking release",
+        answer_expected=True,
+        reply_with="ticket note",
+        link="lens://ticket/T-1",
+    )
+    assert env["type"] == "agent-message"
+    assert env["source"] == "builder"
+    assert env["payload"] == {
+        "urgency": "high",
+        "reason": "Blocking release",
+        "topic": "review",
+        "body": "Ready for look",
+        "answerExpected": True,
+        "replyWith": "ticket note",
+        "link": "lens://ticket/T-1",
+    }
+    raw = json.dumps(env)
+    assert board_inbox.parse_message_envelope(raw) == env
+    assert board_inbox.parse_message_envelope("plain legacy message") is None
+    assert board_inbox.parse_message_envelope('{"type":"other","source":"x","payload":{}}') is None
+
+
+def test_urgency_validation_and_delivery(temp_board_db: Path) -> None:
+    sent: list[dict[str, object]] = []
+
+    def fake_send(to: str, body: str, *, priority: str = "normal", idempotency_key: str = "") -> str:
+        sent.append({"to": to, "body": body, "priority": priority, "key": idempotency_key})
+        return f"m_{len(sent)}"
+
+    with pytest.raises(ValueError, match="--urgency must be one of: normal, high"):
+        board_inbox.send_message(to="pm", topic="t", body="hi", urgency="critical", reason="bad", sender_id="a", sender=fake_send)
+
+    with pytest.raises(ValueError, match="--reason is required"):
+        board_inbox.send_message(to="pm", topic="t", body="hi", urgency="high", reason="  ", sender_id="a", sender=fake_send)
+
+    res_norm = board_inbox.send_message(
+        to="pm",
+        topic="status",
+        body="All quiet",
+        urgency="normal",
+        reason="Routine note",
+        envelope=True,
+        sender_id="scout",
+        sender=fake_send,
+        now_ms=1000,
+    )
+    assert res_norm["delivered"] == "inbox"
+    assert res_norm["urgency"] == "normal"
+    assert sent == []
+    items = board_inbox.list_inbox("pm", unread_only=True)
+    assert len(items) == 1
+    parsed_norm = board_inbox.parse_message_envelope(items[0]["body"])
+    assert parsed_norm is not None
+    assert parsed_norm["payload"]["urgency"] == "normal"
+    assert parsed_norm["payload"]["reason"] == "Routine note"
+
+    res_high = board_inbox.send_message(
+        to="pm",
+        topic="release",
+        body="Signing key expires",
+        urgency="high",
+        reason="Release blocked tonight",
+        answer_expected=True,
+        reply_with="Approve rotation",
+        link="lens://ticket/T-2",
+        envelope=True,
+        sender_id="scout",
+        sender=fake_send,
+        now_ms=2000,
+    )
+    assert res_high["delivered"] == "immediate"
+    assert res_high["urgency"] == "high"
+    assert len(sent) == 1
+    parsed_high = board_inbox.parse_message_envelope(str(sent[0]["body"]))
+    assert parsed_high is not None
+    assert parsed_high["source"] == "scout"
+    assert parsed_high["payload"]["urgency"] == "high"
+    assert parsed_high["payload"]["answerExpected"] is True
+    assert parsed_high["payload"]["link"] == "lens://ticket/T-2"
+
+
+def test_infractions_activate_silent_shadow_ban_and_lift_resets_window(temp_board_db: Path) -> None:
+    sent: list[dict[str, object]] = []
+
+    def fake_send(to: str, body: str, *, priority: str = "normal", idempotency_key: str = "") -> str:
+        sent.append({"to": to, "body": body, "priority": priority})
+        return f"m_{len(sent)}"
+
+    # First two infractions do NOT activate shadow ban.
+    inf1 = board_inbox.record_infraction(agent_id="noisy", reason="routine ping", issued_by="pm", now_ms=100)
+    assert inf1["activeInfractions"] == 1
+    assert inf1["shadowBanned"] is False
+    inf2 = board_inbox.record_infraction(agent_id="noisy", reason="another routine ping", issued_by="pm", now_ms=200)
+    assert inf2["activeInfractions"] == 2
+    assert inf2["shadowBanned"] is False
+
+    res_before = board_inbox.send_message(
+        to="pm",
+        topic="check",
+        body="Still pushes on 2",
+        urgency="high",
+        reason="Testing threshold",
+        envelope=True,
+        sender_id="noisy",
+        sender=fake_send,
+        now_ms=250,
+    )
+    assert len(sent) == 1
+
+    # Third infraction activates silent shadow ban.
+    inf3 = board_inbox.record_infraction(agent_id="noisy", reason="third non-urgent push", issued_by="pm", now_ms=300)
+    assert inf3["activeInfractions"] == 3
+    assert inf3["shadowBanned"] is True
+    assert board_inbox.is_shadow_banned("noisy") is True
+
+    # Shadow-banned high message does NOT push, queues for PM summary, and leaks nothing.
+    res_banned = board_inbox.send_message(
+        to="pm",
+        topic="check",
+        body="Held silently for the 20m summary",
+        urgency="high",
+        reason="Claims urgent",
+        link="lens://ticket/T-3",
+        envelope=True,
+        sender_id="noisy",
+        sender=fake_send,
+        now_ms=400,
+    )
+    assert len(sent) == 1  # No push occurred!
+    assert set(res_banned.keys()) == set(res_before.keys())
+    assert res_banned["delivered"] == res_before["delivered"]
+    assert res_banned["priority"] == res_before["priority"]
+    assert res_banned["urgency"] == res_before["urgency"]
+    assert "shadowBanned" not in res_banned
+    assert "held" not in str(res_banned).lower()
+
+    attn = board_inbox.list_attention_items(recipient_id="pm", unreported_only=True)
+    assert len(attn) == 1
+    assert attn[0]["from"] == "noisy"
+    assert attn[0]["reason"] == "Claims urgent"
+    assert attn[0]["line"] == "Held silently for the 20m summary"
+    assert attn[0]["link"] == "lens://ticket/T-3"
+
+    marked = board_inbox.mark_attention_reported(ids=[attn[0]["id"]], now_ms=500)
+    assert marked == 1
+    assert board_inbox.list_attention_items(recipient_id="pm", unreported_only=True) == []
+    assert len(board_inbox.list_attention_items(recipient_id="pm", unreported_only=False)) == 1
+
+    # Lifting resets the infraction window: 1 new infraction does NOT re-ban.
+    lift = board_inbox.lift_shadow_ban(agent_id="noisy", lifted_by="pm", now_ms=600)
+    assert lift["lifted"] is True
+    assert board_inbox.is_shadow_banned("noisy") is False
+
+    inf4 = board_inbox.record_infraction(agent_id="noisy", reason="post-lift slip", issued_by="pm", now_ms=700)
+    assert inf4["activeInfractions"] == 1
+    assert inf4["shadowBanned"] is False
+
+    board_inbox.send_message(
+        to="pm",
+        topic="after-lift",
+        body="Pushes again after lift",
+        urgency="high",
+        reason="Really blocked",
+        envelope=True,
+        sender_id="noisy",
+        sender=fake_send,
+        now_ms=800,
+    )
+    assert len(sent) == 2
+
+
+def test_existing_db_without_msg_urgency_tables_auto_migrates(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    db_path = tmp_path / "legacy-ui-cache.sqlite3"
+    monkeypatch.setattr(scaffold_cache, "UI_CACHE_DB_PATH", db_path)
+    conn = sqlite3.connect(str(db_path))
+    try:
+        ensure_board_schema(conn)
+        conn.execute("DROP TABLE board_msg_infractions")
+        conn.execute("DROP TABLE board_msg_shadow_bans")
+        conn.execute("DROP TABLE board_msg_attention_queue")
+        conn.commit()
+    finally:
+        conn.close()
+
+    assert board_inbox.is_shadow_banned("anyone") is False
+    assert board_inbox.list_attention_items() == []
+    inf = board_inbox.record_infraction(agent_id="anyone", reason="test", issued_by="pm", now_ms=10)
+    assert inf["activeInfractions"] == 1

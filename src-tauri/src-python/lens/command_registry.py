@@ -254,17 +254,62 @@ def _register_core(registry: CommandRegistry) -> None:
             plugin="msg",
             thing="",
             verb="send",
-            summary="Send a message to another participant.",
+            summary="Send a message with mandatory urgency and reason.",
             params=(
                 ParamSpec("to", "string", "Recipient name or agent id.", required=True),
                 ParamSpec("--topic", "string", "Short topic label.", required=True),
-                ParamSpec("--priority", "string", "Message priority.", choices=("urgent", "normal")),
+                ParamSpec("--urgency", "string", "Urgency level (high pushes to the PM; normal waits).", required=True, choices=("normal", "high")),
+                ParamSpec("--reason", "string", "Why this message is being sent at this urgency.", required=True),
+                ParamSpec("--expect-answer", "boolean", "Whether an answer is expected."),
+                ParamSpec("--reply-with", "string", "How the receiver should reply."),
+                ParamSpec("--link", "string", "Optional ticket or PR link."),
                 ParamSpec("-m", "string", "Message body."),
             ),
             roles=ALL_ROLES,
-            example='lens-cmd msg send scout --topic review --priority normal -m "Ready."',
+            example='lens-cmd msg send scout --topic review --urgency normal --reason "Ready for check" -m "Ready."',
             aliases=("msg",),
             legacy_prefix=("msg",),
+        ),
+        CommandSpec(
+            name="msg infraction",
+            plugin="msg",
+            thing="",
+            verb="infraction",
+            summary="Record a non-urgent-push infraction for an agent (3 activate silent summary routing).",
+            params=(
+                ParamSpec("agent", "string", "Agent name or id.", required=True),
+                ParamSpec("--reason", "string", "Why the message did not warrant a push.", required=True),
+                ParamSpec("--message-id", "string", "Optional offending message id."),
+                ParamSpec("--note", "string", "Optional note for the PM record."),
+            ),
+            roles=(OP, PM),
+            example='lens-cmd msg infraction scout --reason "Routine update did not need a push"',
+        ),
+        CommandSpec(
+            name="msg shadow-ban lift",
+            plugin="msg",
+            thing="shadow-ban",
+            verb="lift",
+            summary="Lift an agent's active shadow ban and reset the infraction window.",
+            params=(
+                ParamSpec("agent", "string", "Agent name or id.", required=True),
+            ),
+            roles=(OP, PM),
+            example="lens-cmd msg shadow-ban lift scout",
+        ),
+        CommandSpec(
+            name="msg attention",
+            plugin="msg",
+            thing="",
+            verb="attention",
+            summary="List held high-urgency messages waiting for the PM summary.",
+            params=(
+                ParamSpec("--recipient", "string", "Filter by recipient name or id."),
+                ParamSpec("--all", "boolean", "Include already-reported items."),
+                ParamSpec("--json", "boolean", "Print JSON output."),
+            ),
+            roles=(OP, PM),
+            example="lens-cmd msg attention --json",
         ),
         CommandSpec(
             name="msg ask",
@@ -747,7 +792,13 @@ def translate_plugin_first_argv(argv: list[str]) -> list[str]:
         if sub == "inbox":
             return ["inbox", *rest]
         if sub == "send":
-            return ["msg", *rest]
+            return ["msg", "--require-urgency", "--envelope", *rest]
+        if sub == "infraction":
+            return ["msg-admin", "infraction", *rest]
+        if sub == "shadow-ban" and rest and rest[0] == "lift":
+            return ["msg-admin", "shadow-ban-lift", *rest[1:]]
+        if sub == "attention":
+            return ["msg-admin", "attention", *rest]
         return argv
     if len(argv) < 2 or argv[0] != "proj" or argv[1] != "tickets":
         return argv

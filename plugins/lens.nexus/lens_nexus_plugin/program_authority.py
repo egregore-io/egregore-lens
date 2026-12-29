@@ -39,6 +39,12 @@ _REASONS = {
 }
 
 _ENFORCED_GUIDANCE = {
+    "sdk_missing": (
+        "Nexus requires program identity authentication, but this Lens runtime is missing the Nexus Python SDK. Update or reinstall Lens, then try again."
+    ),
+    "unsupported": (
+        "Nexus requires program identity authentication, but this Lens runtime could not negotiate it. Update Lens, then try again."
+    ),
     "not_registered": (
         "Lens is not registered with Nexus yet. Open Settings -> Nexus to register Lens, then try again."
     ),
@@ -120,7 +126,7 @@ async def daemon_caller(nexus_home: Path | None = None) -> dict:
 
 async def probe_program_auth(nexus_home: Path | None = None) -> ProgramAuthProbe:
     """Decide whether local Gateway auth should use Lens's program token or fall back
-    to the legacy local operator token when enforcement is off."""
+    to the legacy local operator token when enforcement is authoritatively off."""
     from lens.program_identity import ProgramIdentityError, probe_program_info
     from lens_nexus_plugin import daemon_ipc
 
@@ -129,10 +135,39 @@ async def probe_program_auth(nexus_home: Path | None = None) -> ProgramAuthProbe
         info = await asyncio.to_thread(probe_program_info, nexus_home=nexus_home)
     except ProgramIdentityError as error:
         if error.reason in ("sdk_missing", "unsupported"):
+            # SDK absence or an unsupported-method error never proves enforcement is off
+            # on its own; confirm authoritative policy and matching daemon boot over IPC.
+            try:
+                policy = await daemon_ipc.query_local_policy(nexus_home)
+            except daemon_ipc.DaemonIpcUnavailable:
+                return ProgramAuthProbe(
+                    mode="unavailable",
+                    reason="unavailable",
+                    boot_id=None,
+                    enforced=False,
+                    user_message=_REASONS["unavailable"],
+                )
+            current_boot = daemon_ipc.peek_daemon_boot_id(nexus_home)
+            if not policy.daemon_boot_id or current_boot != policy.daemon_boot_id:
+                return ProgramAuthProbe(
+                    mode="unavailable",
+                    reason="wrong_boot",
+                    boot_id=None,
+                    enforced=False,
+                    user_message=_REASONS["wrong_boot"],
+                )
+            if policy.enforced:
+                return ProgramAuthProbe(
+                    mode="enforced_refused",
+                    reason=error.reason,
+                    boot_id=policy.daemon_boot_id,
+                    enforced=True,
+                    user_message=enforced_guidance(error.reason),
+                )
             return ProgramAuthProbe(
                 mode="operator_fallback",
                 reason=error.reason,
-                boot_id=boot_id,
+                boot_id=policy.daemon_boot_id,
                 enforced=False,
             )
         if error.reason in ("unavailable", "wrong_boot"):
@@ -152,6 +187,15 @@ async def probe_program_auth(nexus_home: Path | None = None) -> ProgramAuthProbe
         )
 
     enforced = bool(getattr(info, "enforce_operator_login_proof", False))
+    current_boot = daemon_ipc.peek_daemon_boot_id(nexus_home)
+    if not info.daemon_boot_id or (current_boot is not None and current_boot != info.daemon_boot_id):
+        return ProgramAuthProbe(
+            mode="unavailable",
+            reason="wrong_boot",
+            boot_id=None,
+            enforced=False,
+            user_message=_REASONS["wrong_boot"],
+        )
     delegated = (
         info.delegation_scope == "full_operator"
         and info.operator_session_unlocked is True
@@ -160,7 +204,7 @@ async def probe_program_auth(nexus_home: Path | None = None) -> ProgramAuthProbe
         return ProgramAuthProbe(
             mode="program",
             reason="delegated",
-            boot_id=info.daemon_boot_id or boot_id,
+            boot_id=info.daemon_boot_id,
             enforced=enforced,
         )
 
@@ -171,16 +215,24 @@ async def probe_program_auth(nexus_home: Path | None = None) -> ProgramAuthProbe
         else ("operator_session_locked" if not info.operator_session_unlocked else "not_delegated")
     )
     if not enforced:
+        if current_boot != info.daemon_boot_id:
+            return ProgramAuthProbe(
+                mode="unavailable",
+                reason="wrong_boot",
+                boot_id=None,
+                enforced=False,
+                user_message=_REASONS["wrong_boot"],
+            )
         return ProgramAuthProbe(
             mode="operator_fallback",
             reason=drop_reason,
-            boot_id=info.daemon_boot_id or boot_id,
+            boot_id=info.daemon_boot_id,
             enforced=False,
         )
     return ProgramAuthProbe(
         mode="enforced_refused",
         reason=drop_reason,
-        boot_id=info.daemon_boot_id or boot_id,
+        boot_id=info.daemon_boot_id,
         enforced=True,
         user_message=enforced_guidance(drop_reason),
     )
@@ -329,10 +381,27 @@ async def typed_author(
     """The one gate for operator-typed text, whichever route it takes.
 
     ``action`` names the route (human_send, human_prompt or human_steer), so a proof
-    for one can never be used on another."""
-    probe = await probe_program_auth()
-    if probe.mode == "operator_fallback" and probe.reason in ("sdk_missing", "unsupported"):
-        return TypedAuthor(carrier=None, proof=None)
+    for one can never be used on another.
+
+    Local operator fallback applies only to the proven local Gateway when enforcement
+    is authoritatively off for the active daemon boot; remote Gateways and enforced
+    daemons always require full proof and program carrier verification."""
+    from lens_nexus_plugin import daemon_ipc
+    from lens_nexus_plugin.recording_auth import is_proven_local_gateway
+
+    if is_proven_local_gateway(origin):
+        probe = await probe_program_auth()
+        if probe.mode == "operator_fallback" and not probe.enforced:
+            current_boot = daemon_ipc.peek_daemon_boot_id()
+            if not probe.boot_id or current_boot != probe.boot_id:
+                raise ProgramUnavailable("wrong_boot")
+            return TypedAuthor(carrier=None, proof=None)
+        if probe.mode == "enforced_refused":
+            if probe.reason == "operator_session_locked" and not signed_in:
+                raise OperatorKeyLocked()
+            raise ProgramUnavailable(probe.reason)
+        if probe.mode == "unavailable":
+            raise ProgramUnavailable(probe.reason)
     proof = None if signed_in else await asyncio.to_thread(operator_proof, target, body, action)
     return TypedAuthor(carrier=await program_token(origin), proof=proof)
 

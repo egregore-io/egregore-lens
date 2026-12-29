@@ -16,7 +16,9 @@ import pytest
 from lens import program_identity as identity_api
 from lens_nexus_plugin import backend as backend_module
 from lens_nexus_plugin import daemon_ipc, program_authority
+from lens_nexus_plugin.bridge_models import NexusDmArgs
 from lens_nexus_plugin.local_operator_auth import LinkAdminAuth, LocalOperatorAuth
+from lens_nexus_plugin.program_authority import OperatorKeyLocked, ProgramUnavailable
 from lens_nexus_plugin.recording_auth import (
     LocalAuthModeCache,
     LocalOperatorUnavailable,
@@ -27,19 +29,23 @@ from lens_nexus_plugin.recording_auth import (
 
 
 GATEWAY = "http://127.0.0.1:19998"
+REMOTE_GATEWAY = "https://remote.example.test"
 NOW_MS = 1_000_000
 REAL_PROBE_PROGRAM_AUTH = program_authority.probe_program_auth
 REAL_DAEMON_CALLER = program_authority.daemon_caller
+REAL_OPERATOR_PROOF = program_authority.operator_proof
+REAL_PROGRAM_TOKEN = program_authority.program_token
 
 
-def _mint_payload(scopes: list[str], idx: int) -> dict:
+def _mint_payload(scopes: list[str], idx: int, *, now_ms: int | None = None) -> dict:
+    base = NOW_MS if now_ms is None else now_ms
     return {
         "tokenId": f"tid_{idx}",
         "familyId": f"fam_{idx}",
         "accessToken": f"acc_{idx}",
         "refreshToken": f"ref_{idx}",
-        "expiresAt": NOW_MS + 900_000,
-        "refreshExpiresAt": NOW_MS + 3_600_000,
+        "expiresAt": base + 900_000,
+        "refreshExpiresAt": base + 3_600_000,
         "scopes": scopes,
     }
 
@@ -70,6 +76,31 @@ def _auth_owners(handler, cache: LocalAuthModeCache):
     )
 
 
+def _write_endpoint(home, sock_path, boot_id: str) -> None:
+    (home / "daemon-ipc-endpoint.json").write_text(
+        json.dumps({
+            "version": 1,
+            "path": str(sock_path),
+            "token": "ep",
+            "daemonBootId": boot_id,
+            "createdAt": int(time.time() * 1000),
+        })
+    )
+
+
+async def _start_ipc_server(sock_path, responder):
+    async def serve(reader, writer):
+        size, = struct.unpack(">I", await reader.readexactly(4))
+        req = json.loads(await reader.readexactly(size))
+        reply = responder(req)
+        raw = json.dumps({"version": 1, "requestId": req["requestId"], **reply}).encode()
+        writer.write(struct.pack(">I", len(raw)) + raw)
+        await writer.drain()
+        writer.close()
+
+    return await asyncio.start_unix_server(serve, path=str(sock_path))
+
+
 @pytest.fixture(autouse=True)
 def _clean_ipc_caches(monkeypatch):
     daemon_ipc.invalidate_operator_token()
@@ -85,13 +116,15 @@ def _clean_ipc_caches(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_missing_sdk_falls_back_to_operator_token_once_per_boot(monkeypatch, tmp_path, caplog):
-    """When the Nexus Python SDK is absent, all three local auth owners decide once per boot,
-    log one line, and mint via x-nexus-operator-token without any loop."""
+async def test_missing_sdk_falls_back_only_after_authoritative_unenforced_policy(
+    monkeypatch, tmp_path, caplog
+):
+    """When the Nexus Python SDK is absent, Lens queries local.operator.session.status
+    over daemon IPC to confirm enforcement is off on the active boot, then decides once
+    per boot, logs one line, and mints via x-nexus-operator-token without any loop."""
     monkeypatch.setenv("NEXUS_HOME", str(tmp_path))
-    (tmp_path / "daemon-ipc-endpoint.json").write_text(
-        json.dumps({"version": 1, "path": str(tmp_path / "d.sock"), "token": "ep", "daemonBootId": "boot-no-sdk"})
-    )
+    sock = tmp_path / "policy.sock"
+    _write_endpoint(tmp_path, sock, "boot-no-sdk")
     monkeypatch.setitem(sys.modules, "egregore.nexus.program", None)
 
     def _raise_import(**_kw):
@@ -100,61 +133,126 @@ async def test_missing_sdk_falls_back_to_operator_token_once_per_boot(monkeypatc
     monkeypatch.setattr(identity_api, "_connect", _raise_import)
     monkeypatch.setattr(program_authority, "probe_program_auth", REAL_PROBE_PROGRAM_AUTH)
 
-    op_calls = [0]
+    policy_queries = [0]
 
-    async def fake_fetch_op(*, force_refresh: bool = False, **_kw):
-        op_calls[0] += 1
-        return daemon_ipc.DaemonOperatorToken(
-            token="nx_op_legacy", daemon_boot_id="boot-no-sdk", name="operator", project="default"
+    def responder(req):
+        method = req["call"]["method"]
+        if method == "local.operator.session.status":
+            policy_queries[0] += 1
+            assert "caller" not in req
+            return {"result": {"enforceOperatorLoginProof": False, "daemonBootId": "boot-no-sdk"}}
+        if method == "local.operator.token":
+            return {"result": {"token": "nx_op_legacy", "daemonBootId": "boot-no-sdk", "name": "operator", "project": "default"}}
+        return {"result": {"ok": True}}
+
+    server = await _start_ipc_server(sock, responder)
+    try:
+        seen_headers: list[dict[str, str]] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen_headers.append(dict(request.headers))
+            assert request.headers.get("x-nexus-operator-token") == "nx_op_legacy"
+            assert "x-nexus-program-token" not in request.headers
+            scopes = json.loads(request.content)["scopes"]
+            return httpx.Response(201, json=_mint_payload(scopes, len(seen_headers)))
+
+        cache = LocalAuthModeCache()
+        rec, ctrl, link = _auth_owners(handler, cache)
+        caplog.set_level(logging.INFO, logger="lens_nexus_plugin.recording_auth")
+
+        await rec.acquire(_scope(), _always_current)
+        await ctrl.acquire(_scope(), _always_current)
+        await link.acquire(_scope(), _always_current)
+
+        assert policy_queries[0] == 1
+        assert len(seen_headers) == 3
+        mode_logs = [r.message for r in caplog.records if "auth.local_gateway.mode" in r.message]
+        assert len(mode_logs) == 1
+        assert "mode=operator_token" in mode_logs[0]
+        assert "reason=sdk_missing" in mode_logs[0]
+
+        author = await program_authority.typed_author(
+            GATEWAY, {"verb": "dm"}, "hello", signed_in=False, action="human_send"
         )
+        assert author.headers() == {}
+    finally:
+        server.close()
+        await server.wait_closed()
 
-    monkeypatch.setattr(daemon_ipc, "fetch_operator_token", fake_fetch_op)
 
-    seen_headers: list[dict[str, str]] = []
+@pytest.mark.asyncio
+async def test_missing_sdk_refuses_when_daemon_enforces_policy(monkeypatch, tmp_path):
+    """SDK absence alone never establishes enforcement off: if the local daemon reports
+    enforceOperatorLoginProof=true, both Gateway auth and daemon IPC fail closed."""
+    monkeypatch.setenv("NEXUS_HOME", str(tmp_path))
+    sock = tmp_path / "enforced.sock"
+    _write_endpoint(tmp_path, sock, "boot-enforced")
+    monkeypatch.setitem(sys.modules, "egregore.nexus.program", None)
+    monkeypatch.setattr(identity_api, "_connect", lambda **_kw: (_ for _ in ()).throw(ImportError("missing")))
+    monkeypatch.setattr(program_authority, "probe_program_auth", REAL_PROBE_PROGRAM_AUTH)
+    monkeypatch.setattr(program_authority, "daemon_caller", REAL_DAEMON_CALLER)
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen_headers.append(dict(request.headers))
-        assert request.headers.get("x-nexus-operator-token") == "nx_op_legacy"
-        assert "x-nexus-program-token" not in request.headers
-        scopes = json.loads(request.content)["scopes"]
-        return httpx.Response(201, json=_mint_payload(scopes, len(seen_headers)))
+    seen_methods: list[str] = []
+
+    def responder(req):
+        method = req["call"]["method"]
+        seen_methods.append(method)
+        if method == "local.operator.session.status":
+            return {"result": {"enforceOperatorLoginProof": True, "daemonBootId": "boot-enforced"}}
+        raise AssertionError(f"unexpected daemon method while enforced: {method}")
+
+    server = await _start_ipc_server(sock, responder)
+    try:
+        async def forbidden_fetch_op(**_kw):
+            raise AssertionError("fetch_operator_token must not run when enforced")
+
+        monkeypatch.setattr(daemon_ipc, "fetch_operator_token", forbidden_fetch_op)
+
+        def forbidden_http(_req):
+            raise AssertionError("no HTTP token exchange may run when enforced")
+
+        cache = LocalAuthModeCache()
+        rec, _ctrl, _link = _auth_owners(forbidden_http, cache)
+        with pytest.raises(TransientAuthError, match="Nexus Python SDK"):
+            await rec.acquire(_scope(), _always_current)
+
+        with pytest.raises(daemon_ipc.DaemonIpcUnavailable, match="verified program identity"):
+            await daemon_ipc.query_whoami(nexus_home=tmp_path)
+
+        assert seen_methods == ["local.operator.session.status", "local.operator.session.status"]
+    finally:
+        server.close()
+        await server.wait_closed()
+
+
+@pytest.mark.asyncio
+async def test_missing_sdk_fails_closed_when_daemon_unreachable(monkeypatch, tmp_path):
+    """SDK absence with an unreachable daemon never falls back to operator token."""
+    monkeypatch.setenv("NEXUS_HOME", str(tmp_path))
+    _write_endpoint(tmp_path, tmp_path / "missing.sock", "boot-down")
+    monkeypatch.setitem(sys.modules, "egregore.nexus.program", None)
+    monkeypatch.setattr(identity_api, "_connect", lambda **_kw: (_ for _ in ()).throw(ImportError("missing")))
+    monkeypatch.setattr(program_authority, "probe_program_auth", REAL_PROBE_PROGRAM_AUTH)
+
+    async def forbidden_fetch_op(**_kw):
+        raise AssertionError("fetch_operator_token must not run without daemon policy confirmation")
+
+    monkeypatch.setattr(daemon_ipc, "fetch_operator_token", forbidden_fetch_op)
 
     cache = LocalAuthModeCache()
-    rec, ctrl, link = _auth_owners(handler, cache)
-    caplog.set_level(logging.INFO, logger="lens_nexus_plugin.recording_auth")
-
-    await rec.acquire(_scope(), _always_current)
-    await ctrl.acquire(_scope(), _always_current)
-    await link.acquire(_scope(), _always_current)
-
-    assert len(seen_headers) == 3
-    mode_logs = [r.message for r in caplog.records if "auth.local_gateway.mode" in r.message]
-    assert len(mode_logs) == 1
-    assert "mode=operator_token" in mode_logs[0]
-    assert "reason=sdk_missing" in mode_logs[0]
-
-    # typed_author also passes through cleanly without SDK when unsupported/missing
-    author = await program_authority.typed_author(
-        GATEWAY, {"verb": "dm"}, "hello", signed_in=False, action="human_send"
-    )
-    assert author.headers() == {}
+    rec, _ctrl, _link = _auth_owners(lambda _req: (_ for _ in ()).throw(AssertionError("no HTTP")), cache)
+    with pytest.raises(LocalOperatorUnavailable):
+        await rec.acquire(_scope(), _always_current)
 
 
 @pytest.mark.asyncio
 async def test_legacy_daemon_without_system_mint_falls_back_cleanly(monkeypatch, tmp_path, caplog):
-    """An older Nexus daemon returning unknown-method for local.system.mint falls back once
-    per boot to x-nexus-operator-token and legacy daemon IPC caller."""
+    """An older Nexus daemon returning unknown-method for both local.system.mint and
+    local.operator.session.status falls back once per boot to x-nexus-operator-token
+    and the legacy daemon IPC caller."""
     monkeypatch.setenv("NEXUS_HOME", str(tmp_path))
     sock = tmp_path / "legacy.sock"
-    (tmp_path / "daemon-ipc-endpoint.json").write_text(
-        json.dumps({
-            "version": 1,
-            "path": str(sock),
-            "token": "ep",
-            "daemonBootId": "boot-legacy",
-            "createdAt": int(time.time() * 1000),
-        })
-    )
+    _write_endpoint(tmp_path, sock, "boot-legacy")
 
     def unsupported_mint(**_kw):
         err = RuntimeError("unknown daemon IPC query method: local.system.mint")
@@ -167,29 +265,22 @@ async def test_legacy_daemon_without_system_mint_falls_back_cleanly(monkeypatch,
 
     ipc_requests = []
 
-    async def serve(reader, writer):
-        size, = struct.unpack(">I", await reader.readexactly(4))
-        req = json.loads(await reader.readexactly(size))
+    def responder(req):
         ipc_requests.append(req)
         method = req["call"]["method"]
+        if method == "local.operator.session.status":
+            return {"error": {"code": -32601, "message": "unknown daemon IPC query method: local.operator.session.status"}}
         if method == "local.operator.token":
-            res = {"token": "nx_op_from_socket", "daemonBootId": "boot-legacy", "name": "operator", "project": "default"}
-        else:
-            res = {"name": "operator", "project": "default", "tier": "admin"}
-        raw = json.dumps({"version": 1, "requestId": req["requestId"], "result": res}).encode()
-        writer.write(struct.pack(">I", len(raw)) + raw)
-        await writer.drain()
-        writer.close()
+            return {"result": {"token": "nx_op_from_socket", "daemonBootId": "boot-legacy", "name": "operator", "project": "default"}}
+        return {"result": {"name": "operator", "project": "default", "tier": "admin"}}
 
-    server = await asyncio.start_unix_server(serve, path=str(sock))
+    server = await _start_ipc_server(sock, responder)
     try:
         caplog.set_level(logging.INFO)
-        # 1. Legacy daemon IPC query works via one-shot legacy operator caller fallback
         who = await daemon_ipc.query_whoami(nexus_home=tmp_path)
         assert who["name"] == "operator"
         assert ipc_requests[-1]["caller"]["sessionId"] == "local-operator"
 
-        # 2. Gateway token minting uses x-nexus-operator-token fetched over the same daemon socket
         headers_seen = []
 
         def handler(request: httpx.Request) -> httpx.Response:
@@ -215,15 +306,14 @@ async def test_legacy_daemon_without_system_mint_falls_back_cleanly(monkeypatch,
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("session_unlocked,login_epoch", [(False, None), (True, "epoch-1")])
-async def test_unregistered_unenforced_falls_back_without_hitting_403(
+async def test_unregistered_unenforced_local_auth_and_typed_send_succeed_while_remote_stays_strict(
     monkeypatch, tmp_path, caplog, session_unlocked, login_epoch
 ):
-    """When Nexus supports program identities, Lens is unregistered, and enforcement is off,
-    Lens falls back directly to x-nexus-operator-token (once per boot, zero 403s)."""
+    """When Lens is unregistered and enforcement is off (both locked and unlocked),
+    Gateway auth falls back once per boot, local typed sends succeed for both signed-in
+    and signed-out callers, and remote Gateways stay strictly gated."""
     monkeypatch.setenv("NEXUS_HOME", str(tmp_path))
-    (tmp_path / "daemon-ipc-endpoint.json").write_text(
-        json.dumps({"version": 1, "path": str(tmp_path / "d.sock"), "token": "ep", "daemonBootId": "boot-unregistered"})
-    )
+    _write_endpoint(tmp_path, tmp_path / "d.sock", "boot-unregistered")
     unregistered = SimpleNamespace(
         name="lens",
         agent_id="a_lens",
@@ -248,6 +338,8 @@ async def test_unregistered_unenforced_falls_back_without_hitting_403(
 
     monkeypatch.setattr(identity_api, "_connect", fake_connect)
     monkeypatch.setattr(program_authority, "probe_program_auth", REAL_PROBE_PROGRAM_AUTH)
+    monkeypatch.setattr(program_authority, "operator_proof", REAL_OPERATOR_PROOF)
+    monkeypatch.setattr(program_authority, "program_token", REAL_PROGRAM_TOKEN)
 
     async def fake_fetch_op(*, force_refresh: bool = False, **_kw):
         return daemon_ipc.DaemonOperatorToken(
@@ -260,10 +352,17 @@ async def test_unregistered_unenforced_falls_back_without_hitting_403(
 
     def handler(request: httpx.Request) -> httpx.Response:
         reqs.append(request)
-        assert request.headers.get("x-nexus-operator-token") == "nx_op_fallback"
-        assert "x-nexus-program-token" not in request.headers
-        scopes = json.loads(request.content)["scopes"]
-        return httpx.Response(201, json=_mint_payload(scopes, len(reqs)))
+        if request.url.path == "/api/v1/auth/tokens":
+            assert request.headers.get("x-nexus-operator-token") == "nx_op_fallback"
+            assert "x-nexus-program-token" not in request.headers
+            scopes = json.loads(request.content)["scopes"]
+            return httpx.Response(201, json=_mint_payload(scopes, len(reqs)))
+        if request.url.path == "/api/v1/messages":
+            assert request.headers.get("authorization", "").startswith("Bearer acc_")
+            assert "x-nexus-operator-proof" not in request.headers
+            assert "x-nexus-carrier-token" not in request.headers
+            return httpx.Response(201, json={"messageId": "m_local_ok"})
+        return httpx.Response(200, json={"ok": True})
 
     cache = LocalAuthModeCache()
     rec, ctrl, link = _auth_owners(handler, cache)
@@ -280,15 +379,48 @@ async def test_unregistered_unenforced_falls_back_without_hitting_403(
     assert "mode=operator_token" in mode_logs[0]
     assert "reason=unregistered" in mode_logs[0]
 
+    # Local typed sends work after fallback for both signed-out and signed-in callers
+    for signed_in in (False, True):
+        author = await program_authority.typed_author(
+            GATEWAY, {"verb": "dm", "name": "worker"}, "hello", signed_in=signed_in, action="human_send"
+        )
+        assert author.headers() == {}
+
+    # Full local backend DM dispatch succeeds after fallback
+    host = SimpleNamespace(storage=SimpleNamespace(get=lambda _k, *_a: None), storage_dir=tmp_path)
+    backend = backend_module.NexusBackend(host)
+    backend._control_auth._now_ms = lambda: NOW_MS
+    backend._control_auth._monotonic = lambda: 100.0
+    async def resolve_local():
+        return GATEWAY, "storage"
+    monkeypatch.setattr(backend, "_resolve_gateway", resolve_local)
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx, "AsyncClient",
+        lambda **kwargs: real_client(**{**kwargs, "transport": httpx.MockTransport(handler)}),
+    )
+    sent = await backend.dm(NexusDmArgs(name="worker", message="hello local"), None)
+    assert sent.ok is True
+    assert any(r.url.path == "/api/v1/messages" for r in reqs)
+
+    # Remote Gateway NEVER uses local fallback: signed-out fails proof, signed-in fails carrier
+    monkeypatch.setitem(sys.modules, "egregore.nexus.program", None)
+    with pytest.raises((OperatorKeyLocked, ProgramUnavailable)):
+        await program_authority.typed_author(
+            REMOTE_GATEWAY, {"verb": "dm", "name": "worker"}, "hello", signed_in=False, action="human_send"
+        )
+    with pytest.raises(ProgramUnavailable):
+        await program_authority.typed_author(
+            REMOTE_GATEWAY, {"verb": "dm", "name": "worker"}, "hello", signed_in=True, action="human_send"
+        )
+
 
 @pytest.mark.asyncio
 async def test_unenforced_gateway_403_falls_back_once_and_does_not_loop(monkeypatch, tmp_path, caplog):
     """If Lens is delegated with enforcement off and Gateway still returns 403 on the program
     token, fall back once to x-nexus-operator-token and cache the decision for this boot."""
     monkeypatch.setenv("NEXUS_HOME", str(tmp_path))
-    (tmp_path / "daemon-ipc-endpoint.json").write_text(
-        json.dumps({"version": 1, "path": str(tmp_path / "d.sock"), "token": "ep", "daemonBootId": "boot-403"})
-    )
+    _write_endpoint(tmp_path, tmp_path / "d.sock", "boot-403")
 
     async def probe_unenforced(_home=None):
         return program_authority.ProgramAuthProbe(
@@ -333,21 +465,19 @@ async def test_unenforced_gateway_403_falls_back_once_and_does_not_loop(monkeypa
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "drop_reason,expected_phrase",
+    "drop_reason,expected_phrase,typed_exc",
     [
-        ("unregistered", "Settings -> Nexus"),
-        ("operator_session_locked", "locked"),
+        ("unregistered", "Settings -> Nexus", ProgramUnavailable),
+        ("operator_session_locked", "locked", OperatorKeyLocked),
     ],
 )
-async def test_enforced_refuses_without_operator_token_detour_and_gives_plain_guidance(
-    monkeypatch, tmp_path, drop_reason, expected_phrase
+async def test_enforced_refuses_without_operator_token_detour_and_blocks_typed_send(
+    monkeypatch, tmp_path, drop_reason, expected_phrase, typed_exc
 ):
     """When enforcement is on and Lens is not registered/unlocked, never fall back to
-    x-nexus-operator-token and surface a plain sentence telling the user what to do."""
+    x-nexus-operator-token, block local typed sends, and give a plain actionable message."""
     monkeypatch.setenv("NEXUS_HOME", str(tmp_path))
-    (tmp_path / "daemon-ipc-endpoint.json").write_text(
-        json.dumps({"version": 1, "path": str(tmp_path / "d.sock"), "token": "ep", "daemonBootId": "boot-enf"})
-    )
+    _write_endpoint(tmp_path, tmp_path / "d.sock", "boot-enf")
     info = SimpleNamespace(
         name="lens",
         agent_id="a_lens",
@@ -383,16 +513,49 @@ async def test_enforced_refuses_without_operator_token_detour_and_gives_plain_gu
     assert expected_phrase in msg
     assert "403" not in msg
 
+    with pytest.raises(typed_exc):
+        await program_authority.typed_author(
+            GATEWAY, {"verb": "dm", "name": "worker"}, "blocked", signed_in=False, action="human_send"
+        )
+
+
+@pytest.mark.asyncio
+async def test_boot_change_during_fallback_aborts_without_sending_operator_token(monkeypatch, tmp_path):
+    """If Nexus restarts (daemonBootId changes) between policy probe and operator-token
+    minting, fallback aborts and never sends x-nexus-operator-token across boots."""
+    monkeypatch.setenv("NEXUS_HOME", str(tmp_path))
+    _write_endpoint(tmp_path, tmp_path / "d.sock", "boot-old")
+
+    async def probe_old(_home=None):
+        return program_authority.ProgramAuthProbe(
+            mode="operator_fallback", reason="unregistered", boot_id="boot-old", enforced=False
+        )
+
+    monkeypatch.setattr(program_authority, "probe_program_auth", probe_old)
+
+    async def rotating_fetch_op(*, force_refresh: bool = False, **_kw):
+        _write_endpoint(tmp_path, tmp_path / "d.sock", "boot-new")
+        return daemon_ipc.DaemonOperatorToken(
+            token="nx_op_old_boot", daemon_boot_id="boot-old", name="operator", project="default"
+        )
+
+    monkeypatch.setattr(daemon_ipc, "fetch_operator_token", rotating_fetch_op)
+
+    def forbidden_http(_req):
+        raise AssertionError("stale-boot operator token must never be posted to Gateway")
+
+    cache = LocalAuthModeCache()
+    rec, _ctrl, _link = _auth_owners(forbidden_http, cache)
+    with pytest.raises(LocalOperatorUnavailable, match="restarted"):
+        await rec.acquire(_scope(), _always_current)
+
 
 @pytest.mark.asyncio
 async def test_daemon_restart_re_evaluates_auth_mode_and_upgrades_to_program_token(monkeypatch, tmp_path):
     """When daemonBootId changes (Nexus restart), the cached fallback clears and Lens
     immediately uses x-nexus-program-token once registered and delegated."""
     monkeypatch.setenv("NEXUS_HOME", str(tmp_path))
-    ep_file = tmp_path / "daemon-ipc-endpoint.json"
-    ep_file.write_text(
-        json.dumps({"version": 1, "path": str(tmp_path / "d.sock"), "token": "ep", "daemonBootId": "boot-1"})
-    )
+    _write_endpoint(tmp_path, tmp_path / "d.sock", "boot-1")
     state = {"boot": "boot-1", "delegated": False}
 
     async def dynamic_probe(_home=None):
@@ -426,12 +589,9 @@ async def test_daemon_restart_re_evaluates_auth_mode_and_upgrades_to_program_tok
     await rec.acquire(_scope("g1"), _always_current)
     assert headers_seen[-1].get("x-nexus-operator-token") == "nx_op_b1"
 
-    # Simulate Nexus restart with Lens now registered & delegated
     state["boot"] = "boot-2"
     state["delegated"] = True
-    ep_file.write_text(
-        json.dumps({"version": 1, "path": str(tmp_path / "d.sock"), "token": "ep", "daemonBootId": "boot-2"})
-    )
+    _write_endpoint(tmp_path, tmp_path / "d.sock", "boot-2")
     ctrl.note_daemon_boot_changed("boot-1")
     ctrl.note_daemon_boot_changed("boot-2")
 

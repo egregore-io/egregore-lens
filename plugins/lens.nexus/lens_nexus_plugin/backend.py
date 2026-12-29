@@ -4605,12 +4605,18 @@ class NexusBackend:
         self, target: dict[str, Any], message: str, *, action: str = "human_send"
     ) -> None:
         """Require login-session operator proof before any local-bridge typed message."""
-        probe = await program_authority.probe_program_auth()
-        if probe.mode == "operator_fallback" and probe.reason in ("sdk_missing", "unsupported"):
-            return
         try:
             await asyncio.to_thread(program_authority.operator_proof, target, message, action)
+            return
         except (OperatorKeyLocked, ProgramUnavailable) as error:
+            probe = await program_authority.probe_program_auth()
+            if probe.mode == "operator_fallback" and not probe.enforced:
+                current_boot = _daemon_ipc.peek_daemon_boot_id()
+                if probe.boot_id and current_boot == probe.boot_id:
+                    return
+                raise PluginCommandError("Nexus restarted; retry sending", kind="unavailable") from None
+            if probe.mode == "enforced_refused" and probe.user_message:
+                raise PluginCommandError(probe.user_message, kind="auth") from None
             raise PluginCommandError(str(error), kind="auth") from None
 
     async def threads(

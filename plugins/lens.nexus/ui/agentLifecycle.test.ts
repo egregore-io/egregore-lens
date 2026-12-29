@@ -335,6 +335,56 @@ describe("operator lifecycle authority & availability", () => {
     expect(ok.reboundIncarnation).toEqual(INC_NEW);
     expect(ok.memory?.state).toBe("available");
 
+    const withDetail = parseLifecycleStatus(
+      {
+        commandId: "cmd_d",
+        agentId: "a_reviewer",
+        sessionId: "s_reviewer",
+        action: "restart",
+        phase: "failed",
+        reason: "busy",
+        detail: "background work still running",
+        revision: 3,
+      },
+      { commandId: "cmd_d", agentId: "a_reviewer", sessionId: "s_reviewer", action: "restart" },
+    );
+    expect(withDetail.detail).toBe("background work still running");
+    expect(
+      formatAgentLifecycleStatus(
+        {
+          gatewayUrl: GATEWAY,
+          agentId: "a_reviewer",
+          sessionId: "s_reviewer",
+          action: "restart",
+          idempotencyKey: "k_d",
+          commandId: "cmd_d",
+          receiptStatus: "pending",
+          phase: "failed",
+          reason: "busy",
+          detail: "background work still running",
+          revision: 3,
+          submitting: false,
+          error: null,
+          updatedAt: 1,
+        },
+        "reviewer",
+      ).detailLabel,
+    ).toMatch(/background work still running/i);
+    expect(() =>
+      parseLifecycleStatus(
+        {
+          commandId: "cmd_d",
+          agentId: "a_reviewer",
+          sessionId: "s_reviewer",
+          action: "restart",
+          phase: "failed",
+          detail: 123,
+          revision: 3,
+        },
+        { commandId: "cmd_d", agentId: "a_reviewer", sessionId: "s_reviewer", action: "restart" },
+      ),
+    ).toThrow(/detail/i);
+
     // Stop must never carry reboundIncarnation.
     expect(() =>
       parseLifecycleStatus(

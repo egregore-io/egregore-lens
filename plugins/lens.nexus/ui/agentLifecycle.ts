@@ -7,7 +7,7 @@
 // - Never infer Ready from 202 / done / resumed / memory; canonical runtime/model evidence owns readiness.
 
 import { emitChatStreamLog } from "./chatStreamLog";
-import { formatAgentActionError } from "./lifecycleErrors";
+import { formatAgentActionError, redactSecrets } from "./lifecycleErrors";
 import type {
   NexusMember,
   NexusRuntime,
@@ -103,6 +103,7 @@ export type RuntimeLifecycleStatus = {
   action: RuntimeLifecycleAction;
   phase: RuntimeLifecyclePhase;
   reason?: RuntimeLifecycleReason | null;
+  detail?: string | null;
   memory?: RuntimeLifecycleMemory | null;
   reboundIncarnation?: RuntimeIncarnation | null;
   revision: number;
@@ -126,6 +127,7 @@ export type AgentLifecycleOperation = Readonly<{
   receiptStatus: RuntimeLifecycleJournalStatus | null;
   phase: RuntimeLifecyclePhase;
   reason: RuntimeLifecycleReason | null;
+  detail?: string | null;
   memory?: RuntimeLifecycleMemory | null;
   reboundIncarnation?: RuntimeIncarnation | null;
   /** Highest applied status revision (-1 before first GET status response). */
@@ -789,36 +791,38 @@ export function formatAgentLifecycleStatus(
         isActive: false,
       };
     case "unknown": {
+      const detail = operation.detail?.trim() ? redactSecrets(operation.detail.trim()) : "";
       const formatted = formatAgentActionError({
         action: operation.action,
         agentName,
-        error: operation.error,
+        error: operation.error ?? (detail || null),
         reason: reasonText,
         uncertain: true,
       });
       return {
         shortLabel: `${actionTitle} uncertain`,
-        detailLabel: formatted.message,
+        detailLabel: detail ? `${formatted.summary} ${detail}` : formatted.message,
         tone: "warn",
         isActive: false,
-        technicalDetail: formatted.technicalDetail,
+        technicalDetail: formatted.technicalDetail ?? (detail || null),
         retryLabel: formatted.retryLabel,
       };
     }
     case "failed": {
+      const detail = operation.detail?.trim() ? redactSecrets(operation.detail.trim()) : "";
       const formatted = formatAgentActionError({
         action: operation.action,
         agentName,
-        error: operation.error,
+        error: operation.error ?? (detail || null),
         reason: reasonText,
         uncertain: false,
       });
       return {
         shortLabel: `${actionTitle} failed`,
-        detailLabel: formatted.message,
+        detailLabel: detail ? `${formatted.summary} ${detail}` : formatted.message,
         tone: "error",
         isActive: false,
-        technicalDetail: formatted.technicalDetail,
+        technicalDetail: formatted.technicalDetail ?? (detail || null),
         retryLabel: formatted.retryLabel,
       };
     }
@@ -880,6 +884,7 @@ export function parseLifecycleStatus(
     "action",
     "phase",
     "reason",
+    "detail",
     "memory",
     "reboundIncarnation",
     "revision",
@@ -915,6 +920,13 @@ export function parseLifecycleStatus(
   ) {
     throw new Error("Invalid lifecycle status reason");
   }
+  if (
+    wire.detail !== undefined &&
+    wire.detail !== null &&
+    typeof wire.detail !== "string"
+  ) {
+    throw new Error("Invalid lifecycle status detail");
+  }
   const memory =
     wire.memory !== undefined && wire.memory !== null
       ? parseLifecycleMemory(wire.memory)
@@ -940,6 +952,9 @@ export function parseLifecycleStatus(
     action: wire.action as RuntimeLifecycleAction,
     phase: wire.phase as RuntimeLifecyclePhase,
     reason: (wire.reason ?? null) as RuntimeLifecycleReason | null,
+    ...(typeof wire.detail === "string" && wire.detail.trim()
+      ? { detail: wire.detail.trim() }
+      : {}),
     ...(memory !== null ? { memory } : {}),
     ...(reboundIncarnation !== null ? { reboundIncarnation } : {}),
     revision: wire.revision,
@@ -1791,6 +1806,7 @@ export class AgentLifecycleTracker {
       receiptStatus: null,
       phase: "queued",
       reason: null,
+      detail: null,
       memory: null,
       reboundIncarnation: null,
       revision: -1,
@@ -1994,6 +2010,7 @@ export class AgentLifecycleTracker {
         ...latest,
         phase: status.phase,
         reason: status.reason ?? null,
+        detail: status.detail ?? null,
         memory: status.memory ?? null,
         reboundIncarnation: status.reboundIncarnation ?? null,
         revision: status.revision,

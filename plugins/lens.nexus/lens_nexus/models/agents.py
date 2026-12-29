@@ -173,6 +173,9 @@ class RuntimeLifecycleStatus(WireModel):
     reason: RuntimeLifecycleReason | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    detail: StrictStr | None = Field(
+        default=None, max_length=2000, exclude_if=lambda value: value is None
+    )
     memory: RuntimeLifecycleMemory | None = Field(
         default=None, exclude_if=lambda value: value is None
     )

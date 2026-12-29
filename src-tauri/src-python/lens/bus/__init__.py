@@ -86,7 +86,9 @@ def default_bus() -> LaneBus:
                 _DEFAULT.close()
             # Outside the app (CLI, MCP) the bus keeps events and nudges the
             # app; the app's start() switches it to threaded delivery.
-            _DEFAULT = LaneBus(root, deliver="none")
+            from lens.program_identity import tell_identity
+
+            _DEFAULT = LaneBus(root, deliver="none", on_identity=tell_identity)
         return _DEFAULT
 
 

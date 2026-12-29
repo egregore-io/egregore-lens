@@ -676,3 +676,76 @@ async def test_unproven_local_port_never_receives_fallback_operator_token(monkey
     rec, _ctrl, _link = _auth_owners(forbidden_http, cache)
     with pytest.raises(LocalOperatorUnavailable):
         await rec.acquire(_scope(gateway="http://127.0.0.1:29999"), _always_current)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("identity", ["unregistered", "sdk_missing", "enforced", "refused"])
+async def test_local_notifications_follow_the_send_policy(tmp_path, monkeypatch, identity):
+    from lens_nexus_plugin.bridge_models import NexusBoardNotificationArgs
+
+    monkeypatch.setenv("NEXUS_HOME", str(tmp_path))
+    sock = tmp_path / "daemon.sock"
+    _write_endpoint(tmp_path, sock, "boot")
+
+    def connect(**kwargs):
+        if identity != "unregistered":
+            raise ImportError
+        assert kwargs["child"] is None
+        return SimpleNamespace(
+            name="lens", agent_id="a_lens", session_id="s_lens", mint_id="mint",
+            daemon_boot_id="boot", kind="system", tier="system", content_changed=False,
+            delegation_scope=None, delegation_drop_reason="unregistered",
+            operator_session_unlocked=False, operator_login_epoch=None,
+            enforce_operator_login_proof=False,
+        )
+
+    def ipc(req):
+        if identity == "refused":
+            return {"error": {"code": -32001, "message": "unauthorized"}}
+        if req["call"]["method"] == "local.operator.session.status":
+            return {"result": {"enforceOperatorLoginProof": identity == "enforced"}}
+        return {"result": {"token": "nx_op_local", "daemonBootId": "boot",
+                           "name": "operator", "project": "default"}}
+
+    notices = []
+
+    def handler(request):
+        payload = json.loads(request.content)
+        if request.url.path == "/api/v1/auth/tokens":
+            return httpx.Response(201, json=_mint_payload(payload["scopes"], 1))
+        assert request.url.path == "/api/v1/notifications"
+        assert "x-nexus-program-token" not in request.headers
+        notices.append((payload["source"], payload["idempotencyKey"]))
+        return httpx.Response(201, json={"messageId": "m_local"})
+
+    monkeypatch.setattr(identity_api, "_connect", connect)
+    monkeypatch.setattr(program_authority, "probe_program_auth", REAL_PROBE_PROGRAM_AUTH)
+    monkeypatch.setattr(program_authority, "program_token", REAL_PROGRAM_TOKEN)
+    host = SimpleNamespace(storage=SimpleNamespace(get=lambda *_a: None), storage_dir=tmp_path)
+    backend = backend_module.NexusBackend(host)
+    backend._control_auth._now_ms = lambda: NOW_MS
+    backend._control_auth._monotonic = lambda: 100.0
+
+    async def resolve():
+        return GATEWAY, "storage"
+
+    monkeypatch.setattr(backend, "_resolve_gateway", resolve)
+    client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(
+        **{**kw, "transport": httpx.MockTransport(handler)}))
+    server = await _start_ipc_server(sock, ipc)
+    try:
+        result = await backend.notify_board_agent(NexusBoardNotificationArgs(
+            agentId="a_worker", message="Review", idempotencyKey="review", expectedGatewayUrl=GATEWAY,
+        ), None)
+        if identity in ("enforced", "refused"):
+            assert result.status == "refused" and not notices
+        else:
+            assert result.status == "accepted", result
+            await backend._notify_as_program(
+                GATEWAY, "a_worker", "Quota", source="lens.usage", idempotency_key="quota",
+            )
+            assert notices == [("lens.action-board", "review"), ("lens.usage", "quota")]
+    finally:
+        server.close()
+        await server.wait_closed()

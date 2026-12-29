@@ -4610,9 +4610,8 @@ class NexusBackend:
             return
         except (OperatorKeyLocked, ProgramUnavailable) as error:
             probe = await program_authority.probe_program_auth()
-            if probe.mode == "operator_fallback" and not probe.enforced:
-                current_boot = _daemon_ipc.peek_daemon_boot_id()
-                if probe.boot_id and current_boot == probe.boot_id:
+            if probe.mode == "operator_fallback":
+                if program_authority.current_local_operator(probe):
                     return
                 raise PluginCommandError("Nexus restarted; retry sending", kind="unavailable") from None
             if probe.mode == "enforced_refused" and probe.user_message:
@@ -7081,8 +7080,24 @@ class NexusBackend:
         self, gateway: str, agent_id: str, message: str, *,
         source: str, idempotency_key: str, child: str | None = None,
     ) -> MessageSent:
-        """One notification from Lens itself: only the program token, whoever is signed in."""
+        """Keep the notification source and idempotency key on either local auth mode."""
         generation = self._session_source_generation
+        if self._is_proven_local_gateway(gateway):
+            probe = await program_authority.probe_program_auth()
+            if probe.mode == "operator_fallback":
+                client, _, _ = await self._captured_source(
+                    gateway, expected_source_generation=generation,
+                )
+                await self._require_same_source(gateway, generation)
+                if (not self._is_proven_local_gateway(gateway) or getattr(self, "_login_in_progress", 0)
+                        or not program_authority.current_local_operator(probe)):
+                    raise PluginCommandError("Nexus changed before notification", kind="auth")
+                self._require_csrf_for_cookie_writes(gateway)
+                return await client.messages.notify_agent(
+                    agent_id, message, source=source, idempotency_key=idempotency_key,
+                )
+            if probe.mode != "program":
+                raise PluginCommandError(probe.user_message or probe.reason, kind="auth")
         path = "/api/v1/notifications"
         payload = {
             "target": {"kind": "agent", "agentId": agent_id}, "body": message,

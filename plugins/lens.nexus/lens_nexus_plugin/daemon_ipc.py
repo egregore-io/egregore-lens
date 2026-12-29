@@ -17,6 +17,9 @@ import time
 from typing import Any
 import uuid
 
+from lens.program_identity import (
+    LocalPolicyProbe, LEGACY_LOCAL_OPERATOR_CALLER, local_operator_caller,
+)
 from lens_nexus_plugin import program_authority
 from lens_nexus_plugin.program_authority import ProgramUnavailable
 
@@ -66,21 +69,6 @@ class DaemonOperatorToken:
     project: str
 
 
-@dataclass(frozen=True)
-class LocalPolicyProbe:
-    enforced: bool
-    daemon_boot_id: str
-    reason: str
-
-
-_LEGACY_LOCAL_OPERATOR_CALLER: dict[str, str] = {
-    "name": "lens",
-    "project": "default",
-    "sessionId": "local-operator",
-    "kind": "human",
-    "locality": "local",
-    "tier": "admin",
-}
 _TOKEN_CACHE: dict[str, DaemonOperatorToken] = {}
 _CALLER_MODE_LOCK = threading.Lock()
 _CALLER_MODE_CACHE: dict[tuple[str, str], str] = {}
@@ -201,16 +189,7 @@ async def query_local_policy(
     result = response.get("result")
     if not isinstance(result, dict):
         raise DaemonIpcUnavailable("Local Nexus daemon IPC returned an invalid policy result")
-    returned_boot = _non_empty_text(result.get("daemonBootId"), max_len=128)
-    if returned_boot is not None and returned_boot != boot_before:
-        raise DaemonIpcUnavailable("Local Nexus daemon restarted during policy check")
-    enforced_raw = result.get("enforceOperatorLoginProof")
-    enforced = enforced_raw if isinstance(enforced_raw, bool) else True
-    return LocalPolicyProbe(
-        enforced=enforced,
-        daemon_boot_id=boot_before,
-        reason="enforced" if enforced else "pass_through",
-    )
+    return LocalPolicyProbe.from_status(result, boot_before)
 
 
 async def _resolve_daemon_caller(
@@ -220,23 +199,16 @@ async def _resolve_daemon_caller(
     home = resolve_nexus_home(nexus_home)
     home_key = str(home)
     cache_key = (home_key, endpoint.daemon_boot_id)
-    with _CALLER_MODE_LOCK:
-        cached_mode = _CALLER_MODE_CACHE.get(cache_key)
-    if cached_mode == "legacy_operator":
-        if peek_daemon_boot_id(home) != endpoint.daemon_boot_id:
-            invalidate_daemon_caller_mode(home)
-            raise DaemonIpcUnavailable("Local Nexus daemon restarted before IPC call")
-        return dict(_LEGACY_LOCAL_OPERATOR_CALLER)
     try:
         return await program_authority.daemon_caller(nexus_home)
     except ProgramUnavailable as error:
         if error.reason in ("sdk_missing", "unsupported"):
             policy = await query_local_policy(home)
-            if (
-                policy.enforced
-                or policy.daemon_boot_id != endpoint.daemon_boot_id
-                or peek_daemon_boot_id(home) != endpoint.daemon_boot_id
-            ):
+            caller = local_operator_caller(
+                policy, endpoint.daemon_boot_id, peek_daemon_boot_id(home), error.reason,
+                purpose="daemon",
+            )
+            if caller is None:
                 raise DaemonIpcUnavailable(
                     "Local Nexus daemon requires verified program identity"
                 ) from None
@@ -253,7 +225,7 @@ async def _resolve_daemon_caller(
                     endpoint.daemon_boot_id,
                     error.reason,
                 )
-            return dict(_LEGACY_LOCAL_OPERATOR_CALLER)
+            return caller
         raise DaemonIpcUnavailable(str(error)) from None
 
 
@@ -587,7 +559,7 @@ async def _query_operator_token_once(
         label="local.operator.token",
         nexus_home=nexus_home,
         timeout=timeout,
-        caller_override=_LEGACY_LOCAL_OPERATOR_CALLER,
+        caller_override=LEGACY_LOCAL_OPERATOR_CALLER,
     )
     op_token = _non_empty_text(result.get("token"), max_len=4096)
     boot_id = _non_empty_text(result.get("daemonBootId"), max_len=128) or endpoint.daemon_boot_id

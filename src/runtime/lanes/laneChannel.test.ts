@@ -355,4 +355,46 @@ describe("lane channel", () => {
       vi.useRealTimers();
     }
   });
+
+  describe("with events of more than one computer", () => {
+    const from = (device: string, seq: number) => encoded({ t: "event", event: { ...envelope(seq), id: `${device}-${seq}`, origin: { ...envelope(seq).origin, device } } });
+    const opened = async (ack: object) => {
+      let native: ((event: { payload: unknown }) => void) | undefined;
+      listen.mockImplementation(async (_channel: string, handler: typeof native) => { native = handler; return vi.fn(); });
+      send.mockResolvedValue(ack);
+      const seen: string[] = [];
+      const sub = await subscribeLane("lens.board/items", (event) => seen.push(event.id), { pluginId: "lens.core" });
+      return { seen, sub, hears: (payload: unknown) => native?.({ payload }) };
+    };
+
+    it("counts each one by itself, in either order, and drops what comes again", async () => {
+      const { seen, sub, hears } = await opened({ ok: true, kind: "event", headSeq: 99, resync: false });
+      for (const [device, seq] of [["here", 100], ["there", 1], ["here", 100], ["there", 100], ["here", 101], ["there", 100], ["there", 101], ["here", 7]] as const) hears(from(device, seq));
+      expect(seen).toEqual(["here-100", "there-1", "there-100", "here-101", "there-101"]);
+      sub.close();
+    });
+
+    it("begins again for all of them after a reset", async () => {
+      const { seen, sub, hears } = await opened({ ok: true, kind: "event", headSeq: 0, resync: false });
+      hears(from("here", 50));
+      hears(from("there", 60));
+      hears(encoded({ t: "gap", reason: "evicted" }));
+      hears(from("there", 60));
+      hears(encoded({ t: "gap", reason: "reset" }));
+      hears(from("there", 1));
+      hears(from("here", 1));
+      expect(seen).toEqual(["here-50", "there-60", "there-1", "here-1"]);
+      sub.close();
+    });
+
+    it("keeps one count for a lane that only says how things are now", async () => {
+      const { seen, sub, hears } = await opened({ ok: true, kind: "now", headSeq: 10, snapshot: [] });
+      hears(from("there", 10));
+      hears(from("there", 11));
+      hears(from("here", 11));
+      hears(from("here", 12));
+      expect(seen).toEqual(["there-11", "here-12"]);
+      sub.close();
+    });
+  });
 });

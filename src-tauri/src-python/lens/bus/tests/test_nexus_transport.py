@@ -692,6 +692,10 @@ def test_idle_backoff_lazy_live_subscriptions_and_no_idle_live_receive(tmp_path:
             "lens.board/items",
             lambda e: (live_seen.append(str(e.key)), live_woke.set()),
         )
+        # Soon, and without holding up whoever subscribes.
+        t_sub = time.monotonic()
+        while counting.count("subscribe", name_prefix="lens.live:") < 1 and time.monotonic() - t_sub < 1.0:
+            time.sleep(0.01)
         assert counting.count("subscribe", name_prefix="lens.live:") >= 1
         bus.publish("lens.board", "lens.board/items", "item.changed", {"itemId": "wake_live_1"})
         assert live_woke.wait(timeout=1.5)

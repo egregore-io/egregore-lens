@@ -556,8 +556,7 @@ class ScopedAuth:
         effective_boot = probe.boot_id or boot_id
         decision_key = (gateway_key, scope.generation, effective_boot)
         if probe.mode == "operator_fallback":
-            current_boot = daemon_ipc.peek_daemon_boot_id()
-            if not effective_boot or current_boot != effective_boot:
+            if not program_authority.current_local_operator(probe):
                 self._auth_mode_cache.clear()
                 raise LocalOperatorUnavailable(
                     "Gateway recording unavailable: Nexus restarted during authentication"
@@ -630,11 +629,16 @@ class ScopedAuth:
         async def handle_403(error: AuthHTTPError):
             from lens_nexus_plugin import daemon_ipc
 
+            from lens.program_identity import LocalPolicyProbe, local_operator_caller
+
             if not enforced:
                 if self._mint_attempts:
                     self._mint_attempts.pop()
-                current_boot = daemon_ipc.peek_daemon_boot_id()
-                if not expected_boot_id or current_boot != expected_boot_id:
+                policy = LocalPolicyProbe(enforced, expected_boot_id or "", "gateway_refused_403")
+                if local_operator_caller(
+                    policy, policy.daemon_boot_id, daemon_ipc.peek_daemon_boot_id(),
+                    policy.reason, purpose="gateway",
+                ) is None:
                     self._auth_mode_cache.clear()
                     raise LocalOperatorUnavailable(
                         "Gateway recording unavailable: Nexus restarted during authentication"

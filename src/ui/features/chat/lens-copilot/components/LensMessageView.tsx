@@ -542,6 +542,17 @@ export function LensMessageView({
   // between would move everything below that turn, and nobody would make up for it.
   const placed = useRef({ heights, sizes: new Map<string, number>() });
   if (placed.current.heights !== heights) placed.current = { heights, sizes: new Map() };
+  const recordMeasuredHeight = (
+    targetHeights: Map<string, number>,
+    key: string,
+    height: number,
+  ) => {
+    if (!(height > 0)) return;
+    rememberTurnHeight(targetHeights, key, height);
+    if (placed.current.heights === targetHeights) {
+      placed.current.sizes.set(key, height);
+    }
+  };
   const placedHeight = (index: number) => {
     const turn = visibleTurns[index]!;
     const { sizes } = placed.current;
@@ -618,7 +629,7 @@ export function LensMessageView({
       const height = entry.borderBoxSize?.[0]?.blockSize ?? el.getBoundingClientRect().height;
       const turn = visibleTurns[index];
       if (turn && height > 0) {
-        rememberTurnHeight(heights, turn.key, height);
+        recordMeasuredHeight(heights, turn.key, height);
         measuredVirtualKeysRef.current.keys.add(turn.key);
         if (el.hasAttribute("data-virtual-unmeasured")) {
           el.removeAttribute("data-virtual-unmeasured");
@@ -704,7 +715,6 @@ export function LensMessageView({
     if (!pinnedRef.current) comesBack.current = true;
     const capturedHeights = heights;
     let cancelled = false;
-    let rafId: number | null = null;
     let unsubMovement: (() => void) | null = null;
 
     const runSweep = () => {
@@ -713,76 +723,20 @@ export function LensMessageView({
         return;
       }
       const drawn = contentRef.current.querySelectorAll<HTMLElement>(":scope > [data-index]");
-      const sizes: Array<readonly [string, number, HTMLElement, number]> = [];
+      const sizes: Array<readonly [string, number, HTMLElement]> = [];
       for (const row of drawn) {
         const key = row.dataset.turnKey!;
         const height = row.getBoundingClientRect().height;
-        sizes.push([key, height, row, Number(row.dataset.index)]);
+        sizes.push([key, height, row]);
       }
-      const visibleUpdates: Array<readonly [string, number, HTMLElement]> = [];
-      const deferredUpdates: Array<readonly [string, number, HTMLElement, number]> = [];
-      const scrollerTop = scrollEl ? scrollEl.scrollTop : 0;
-      const scrollerBottom = scrollEl ? scrollerTop + scrollEl.clientHeight : Infinity;
-      for (const entry of sizes) {
-        const [key, height, row, index] = entry;
-        rememberTurnHeight(capturedHeights, key, height);
-        if (height > 0) placed.current.sizes.set(key, height);
-        const top = Number.parseFloat(row.style.transform.match(/translateY\(([-\d.]+)px\)/)?.[1] ?? "0");
-        if (!scrollEl || (top + height >= scrollerTop && top <= scrollerBottom)) {
-          visibleUpdates.push([key, height, row]);
-        } else {
-          deferredUpdates.push([key, height, row, index]);
-        }
-      }
-      for (const [key, height, row] of visibleUpdates) {
+      for (const [key, height, row] of sizes) {
+        recordMeasuredHeight(capturedHeights, key, height);
         if (height > 0 && row.hasAttribute("data-virtual-unmeasured")) {
           measuredVirtualKeysRef.current.keys.add(key);
           row.removeAttribute("data-virtual-unmeasured");
         }
       }
       virtualizerRef.current.measure();
-      if (deferredUpdates.length === 0 || typeof window === "undefined") {
-        for (const [key, height, row] of deferredUpdates) {
-          if (height > 0 && row.hasAttribute("data-virtual-unmeasured")) {
-            measuredVirtualKeysRef.current.keys.add(key);
-            row.removeAttribute("data-virtual-unmeasured");
-          }
-        }
-        return;
-      }
-      let cursor = 0;
-      const flushBatch = () => {
-        rafId = null;
-        // Bail immediately if the width/version map changed since measurement.
-        if (sizedFor.current !== capturedHeights || placed.current.heights !== capturedHeights) {
-          return;
-        }
-        const end = Math.min(deferredUpdates.length, cursor + 6);
-        for (; cursor < end; cursor += 1) {
-          const [key, height, row, index] = deferredUpdates[cursor]!;
-          if (
-            !(height > 0) ||
-            !row.isConnected ||
-            row.dataset.turnKey !== key ||
-            Number(row.dataset.index) !== index ||
-            turnKeyAtRef.current(index) !== key ||
-            placed.current.sizes.get(key) !== height
-          ) {
-            continue;
-          }
-          // `placed.current.sizes` and `virtualizerRef.current.measure()` already
-          // applied this height synchronously; avoid a redundant deferred
-          // `resizeItem(index, height)` that could write to a shifted index.
-          if (row.hasAttribute("data-virtual-unmeasured")) {
-            measuredVirtualKeysRef.current.keys.add(key);
-            row.removeAttribute("data-virtual-unmeasured");
-          }
-        }
-        if (cursor < deferredUpdates.length) {
-          rafId = window.requestAnimationFrame(flushBatch);
-        }
-      };
-      rafId = window.requestAnimationFrame(flushBatch);
     };
 
     // Defer the width/version row sweep while movement is active when ResizeObserver
@@ -801,7 +755,6 @@ export function LensMessageView({
 
     return () => {
       cancelled = true;
-      if (rafId !== null) window.cancelAnimationFrame(rafId);
       unsubMovement?.();
     };
   }, [heights, virtualize, scrollEl]);
@@ -823,15 +776,18 @@ export function LensMessageView({
       const measured: Array<{ row: HTMLElement; key: string; height: number; index: number }> = [];
       for (const row of rows) {
         const key = row.dataset.turnKey;
-        if (!key || heights.has(key)) continue;
+        if (!key) continue;
         const { height } = row.getBoundingClientRect();
         if (height > 0) measured.push({ row, key, height, index: Number(row.dataset.index) });
       }
       for (const { row, key, height, index } of measured) {
         measuredVirtualKeysRef.current.keys.add(key);
-        rememberTurnHeight(heights, key, height);
+        const prior = heights.get(key);
+        recordMeasuredHeight(heights, key, height);
         row.removeAttribute("data-virtual-unmeasured");
-        virtualizerRef.current.resizeItem(index, height);
+        if (prior === undefined || Math.abs(prior - height) > 0.5) {
+          virtualizerRef.current.resizeItem(index, height);
+        }
       }
     };
     // When ResizeObserver is active during a tab switch / movement, let it deliver
@@ -1574,10 +1530,23 @@ export function LensMessageView({
           : ":scope > [data-index][data-virtual-unmeasured]";
       const rows = content.querySelectorAll<HTMLElement>(selector);
       if (rows.length > 0) {
-        measureRenderedVirtualRows(
-          rows,
-          (index, size) => virtualizerRef.current.resizeItem(index, size),
-        );
+        const byIndex = new Map<number, HTMLElement>();
+        for (const row of rows) {
+          const idx = Number(row.dataset.index);
+          if (Number.isInteger(idx) && idx >= 0) byIndex.set(idx, row);
+        }
+        measureRenderedVirtualRows(rows, (index, size) => {
+          const row = byIndex.get(index);
+          const key = row?.dataset.turnKey;
+          if (key) {
+            measuredVirtualKeysRef.current.keys.add(key);
+            recordMeasuredHeight(placed.current.heights, key, size);
+          }
+          if (row && row.hasAttribute("data-virtual-unmeasured")) {
+            row.removeAttribute("data-virtual-unmeasured");
+          }
+          virtualizerRef.current.resizeItem(index, size);
+        });
       }
       if (pinnedRef.current && performance.now() < initialSettleUntilRef.current) scrollToBottom();
     };
@@ -1901,11 +1870,11 @@ export function LensMessageView({
         wasHiddenRef.current = false;
         if (virtualize) {
           if (contentRef.current) {
-            const unmeasuredRows = contentRef.current.querySelectorAll<HTMLElement>(
-              ".lens-copilot__virtual-row[data-virtual-unmeasured]",
+            const mountedRows = contentRef.current.querySelectorAll<HTMLElement>(
+              ":scope > .lens-copilot__virtual-row[data-index]",
             );
             const revealed: Array<{ row: HTMLElement; key: string; height: number }> = [];
-            for (const row of unmeasuredRows) {
+            for (const row of mountedRows) {
               const key = row.dataset.turnKey;
               if (!key) continue;
               const { height } = row.getBoundingClientRect();
@@ -1913,9 +1882,10 @@ export function LensMessageView({
             }
             for (const { row, key, height } of revealed) {
               measuredVirtualKeysRef.current.keys.add(key);
-              rememberTurnHeight(placed.current.heights, key, height);
-              row.removeAttribute("data-virtual-unmeasured");
-              virtualizerRef.current.resizeItem(Number(row.dataset.index), height);
+              recordMeasuredHeight(placed.current.heights, key, height);
+              if (row.hasAttribute("data-virtual-unmeasured")) {
+                row.removeAttribute("data-virtual-unmeasured");
+              }
             }
           }
           virtualizerRef.current.measure();

@@ -781,4 +781,158 @@ describe("viewport-measured screenful paint, scroll physics, and URL wrapping", 
       window.cancelAnimationFrame = origCancelRaf;
     }
   });
+
+  it("keeps updated row heights across hidden-to-visible reveal without leaving empty gaps or stuck unmeasured rows", async () => {
+    const observers: Array<{
+      callback: ResizeObserverCallback;
+      targets: Set<Element>;
+      obs: ResizeObserver;
+    }> = [];
+
+    class TrackingResizeObserver {
+      private entry: {
+        callback: ResizeObserverCallback;
+        targets: Set<Element>;
+        obs: ResizeObserver;
+      };
+      constructor(callback: ResizeObserverCallback) {
+        this.entry = {
+          callback,
+          targets: new Set(),
+          obs: this as unknown as ResizeObserver,
+        };
+        observers.push(this.entry);
+      }
+      observe(target: Element) {
+        this.entry.targets.add(target);
+      }
+      unobserve(target: Element) {
+        this.entry.targets.delete(target);
+      }
+      disconnect() {
+        this.entry.targets.clear();
+      }
+    }
+
+    vi.stubGlobal("ResizeObserver", TrackingResizeObserver);
+
+    let row10Height = 400;
+    const origGetBoundingClientRect = HTMLElement.prototype.getBoundingClientRect;
+    HTMLElement.prototype.getBoundingClientRect = function () {
+      if (this.classList?.contains("lens-copilot__virtual-row")) {
+        const h = this.dataset.index === "10" ? row10Height : 100;
+        return {
+          width: 720,
+          height: h,
+          top: 0,
+          left: 0,
+          right: 720,
+          bottom: h,
+          x: 0,
+          y: 0,
+          toJSON() { return {}; },
+        } as DOMRect;
+      }
+      return origGetBoundingClientRect.call(this);
+    };
+
+    try {
+      const messages = makeMessages(120, false, "HiddenRevealGap");
+      const view = render(
+        <LensMessageView
+          viewModel={{
+            ...makeViewModel(messages),
+            chatId: "hidden-reveal-gap-chat",
+          }}
+        />,
+      );
+      const scroller = view.container.querySelector("[data-lens-copilot-messages]") as HTMLElement;
+      let scrollerClientHeight = 600;
+      let scrollTopVal = 0;
+      Object.defineProperty(scroller, "clientHeight", {
+        configurable: true,
+        get: () => scrollerClientHeight,
+      });
+      Object.defineProperty(scroller, "clientWidth", { configurable: true, value: 760 });
+      Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 12000 });
+      Object.defineProperty(scroller, "scrollTop", {
+        configurable: true,
+        get: () => scrollTopVal,
+        set: (v: number) => { scrollTopVal = v; },
+      });
+      scroller.scrollTo = ((arg: ScrollToOptions | number) => {
+        if (typeof arg === "number") scrollTopVal = arg;
+        else if (typeof arg?.top === "number") scrollTopVal = arg.top;
+      }) as typeof scroller.scrollTo;
+
+      const notifyResize = (el: HTMLElement, width: number, height: number) => {
+        act(() => {
+          for (const entry of observers) {
+            for (const target of entry.targets) {
+              if (target === el) {
+                entry.callback(
+                  [
+                    {
+                      target,
+                      contentRect: { width, height } as DOMRectReadOnly,
+                      borderBoxSize: [{ inlineSize: width, blockSize: height }],
+                      contentBoxSize: [{ inlineSize: width, blockSize: height }],
+                      devicePixelContentBoxSize: [],
+                    } as unknown as ResizeObserverEntry,
+                  ],
+                  entry.obs,
+                );
+              }
+            }
+          }
+        });
+      };
+
+      // Expand to > 50 turns so virtualizer activates, then scroll to top so rows 10 & 11 mount.
+      await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
+      act(() => { fireEvent.keyDown(scroller, { key: "Home" }); });
+      for (let i = 0; i < 4; i += 1) {
+        await act(async () => {
+          scrollTopVal = 0;
+          fireEvent.scroll(scroller);
+          await new Promise((r) => setTimeout(r, 25));
+        });
+      }
+      notifyResize(scroller, 760, 600);
+
+      const row10 = view.container.querySelector<HTMLElement>('.lens-copilot__virtual-row[data-index="10"]');
+      const row11 = view.container.querySelector<HTMLElement>('.lens-copilot__virtual-row[data-index="11"]');
+      expect(row10).not.toBeNull();
+      expect(row11).not.toBeNull();
+
+      // Measure row 10 at initial 400px, then fold it down to 80px.
+      notifyResize(row10!, 720, 400);
+      row10Height = 80;
+      notifyResize(row10!, 720, 80);
+
+      // Simulate an already-known row left with data-virtual-unmeasured="true" in the DOM.
+      row11!.setAttribute("data-virtual-unmeasured", "true");
+
+      // Hide the chat tab (clientHeight = 0), then reveal it again (clientHeight = 600).
+      scrollerClientHeight = 0;
+      notifyResize(scroller, 760, 0);
+      scrollerClientHeight = 600;
+      notifyResize(scroller, 760, 600);
+
+      const row10After = view.container.querySelector<HTMLElement>('.lens-copilot__virtual-row[data-index="10"]');
+      const row11After = view.container.querySelector<HTMLElement>('.lens-copilot__virtual-row[data-index="11"]');
+      expect(row10After).not.toBeNull();
+      expect(row11After).not.toBeNull();
+
+      const y10 = Number.parseFloat(row10After!.style.transform.match(/translateY\(([\d.]+)px\)/)?.[1] ?? "NaN");
+      const y11 = Number.parseFloat(row11After!.style.transform.match(/translateY\(([\d.]+)px\)/)?.[1] ?? "NaN");
+      // Gap between folded row 10 (80px) and row 11 must be TURN_GAP_PX (12px), never stale 400px -> 332px empty space.
+      expect(y11 - (y10 + 80)).toBe(12);
+      // And no mounted row may stay hidden with data-virtual-unmeasured="true" (opacity: 0).
+      expect(row11After!.getAttribute("data-virtual-unmeasured")).toBeNull();
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = origGetBoundingClientRect;
+      vi.stubGlobal("ResizeObserver", ResizeObserverStub);
+    }
+  });
 });

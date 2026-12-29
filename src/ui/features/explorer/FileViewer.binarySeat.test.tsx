@@ -289,7 +289,7 @@ describe("FileViewer binary fileEditors seat + C30 binary save flow", () => {
     expect(editBar.getAttribute("data-error")).toBe("false");
     expect(within(editBar).getByText("Save changes to q4-lens-launch.pptx?")).toBeTruthy();
     expect(
-      within(editBar).getByText(/officecli validate: 0 errors · atomic rename/),
+      within(editBar).getByText(/officecli validate: no new errors · atomic rename/),
     ).toBeTruthy();
     expect(onSaveBinaryFileEdit).not.toHaveBeenCalled();
 

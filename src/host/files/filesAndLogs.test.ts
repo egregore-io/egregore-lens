@@ -75,6 +75,27 @@ afterEach(() => {
 });
 
 describe("core files service", () => {
+  it("never publishes an empty upload for a staged presentation save", async () => {
+    const root = makeTempDir("lens-core-slides-");
+    const deck = path.join(root, "presentation.pptx");
+    const original = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x0a, 0x1a]);
+    fs.writeFileSync(deck, original);
+    const files = createCoreFilesService({ defaultCwd: root });
+    const upload = await files.invoke("workspace.begin_binary_file_edit", { path: deck }) as { grant_id: string };
+    const result = await files.invoke("workspace.save_staged_binary_file_edit", {
+      path: deck,
+      grant_id: upload.grant_id,
+      staged_path: path.join(root, "staged.pptx"),
+      action_id: "save-deck",
+      confirmed: true,
+    });
+    expect(fs.readFileSync(deck)).toEqual(original);
+    expect(result).toMatchObject({ status: "refused", written: false });
+    await expect(files.invoke("workspace.begin_staged_binary_file_edit", { path: deck }))
+      .resolves.toMatchObject({ editable: false, grant_id: null });
+  });
+
+
   it("lists workspace tree, hides build directories, and reads text and binary files", async () => {
     const root = makeTempDir("lens-core-files-");
     fs.mkdirSync(path.join(root, "node_modules"));

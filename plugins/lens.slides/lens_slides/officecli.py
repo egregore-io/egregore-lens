@@ -1,16 +1,11 @@
-"""Subprocess wrapper, binary resolver, and OOXML deck parser for officecli v1.0.87."""
+"""Subprocess wrapper, binary resolver, and OOXML deck parser for officecli."""
 
 from __future__ import annotations
 
 import json
 import logging
 import os
-try:
-    import pwd
-except ImportError:  # Windows
-    pwd = None  # type: ignore[assignment]
 import re
-import shutil
 import subprocess
 import xml.etree.ElementTree as ET
 import zipfile
@@ -25,12 +20,13 @@ _DEFAULT_TIMEOUT_SECONDS = 30.0
 _CLOSE_TIMEOUT_SECONDS = 10.0
 _VERSION_TIMEOUT_SECONDS = 5.0
 
-_LENGTH_RE = re.compile(r"^\s*(-?\d+(?:\.\d+)?)\s*(cm|mm|in|pt|px)?\s*$", re.IGNORECASE)
+_LENGTH_RE = re.compile(r"^\s*(-?\d+(?:\.\d+)?)\s*(cm|mm|in|pt|px|emu)?\s*$", re.IGNORECASE)
 _NOTES_PATH_RE = re.compile(r"^/slide\[(\d+)\]/notes$")
 _SLIDE_PATH_RE = re.compile(r"^/slide\[(\d+)\]$")
 
 # Unit conversion factors to typographic points (1 in = 72 pt, 1 in = 2.54 cm).
 _UNIT_TO_PT = {
+    "emu": 1 / 12700,
     "pt": 1.0,
     "in": 72.0,
     "cm": 72.0 / 2.54,
@@ -52,15 +48,7 @@ def _is_executable_file(path: Path) -> bool:
 
 
 def resolve_officecli_path() -> Path | None:
-    """Resolve the officecli binary in deterministic priority order:
-
-    1. ``LENS_OFFICECLI_PATH`` (if present in env — an empty or missing path
-       explicitly disables discovery so tests/config can override cleanly).
-    2. Bundled plugin/app sidecar locations.
-    3. ``~/.local/bin/officecli``.
-    4. ``shutil.which("officecli")``.
-    5. Passwd-entry home ``.local/bin/officecli`` (handles sandboxed ``HOME``).
-    """
+    """Use the packaged sidecar or an explicit development/test binary."""
     if "LENS_OFFICECLI_PATH" in os.environ:
         override = os.environ.get("LENS_OFFICECLI_PATH", "").strip()
         if not override:
@@ -69,33 +57,8 @@ def resolve_officecli_path() -> Path | None:
         return candidate if _is_executable_file(candidate) else None
 
     plugin_root = Path(__file__).resolve().parents[1]
-    repo_root = Path(__file__).resolve().parents[3]
-    candidates = [
-        plugin_root / "bin" / "officecli",
-        repo_root / "resources" / "bin" / "officecli",
-        repo_root / "src-tauri" / "binaries" / "officecli",
-        Path.home() / ".local" / "bin" / "officecli",
-    ]
-    for candidate in candidates:
-        if _is_executable_file(candidate):
-            return candidate
-
-    found = shutil.which("officecli")
-    if found:
-        found_path = Path(found)
-        if _is_executable_file(found_path):
-            return found_path
-
-    if pwd is not None and hasattr(os, "getuid"):
-        try:
-            pw_home = Path(pwd.getpwuid(os.getuid()).pw_dir)
-            pw_candidate = pw_home / ".local" / "bin" / "officecli"
-            if _is_executable_file(pw_candidate):
-                return pw_candidate
-        except (KeyError, OSError):
-            pass
-
-    return None
+    binary = plugin_root / "bin" / ("officecli.exe" if os.name == "nt" else "officecli")
+    return binary if _is_executable_file(binary) else None
 
 
 def run_officecli(
@@ -111,7 +74,9 @@ def run_officecli(
     try:
         proc = subprocess.run(
             [str(exe), *args],
+            env={**os.environ, "OFFICECLI_SKIP_UPDATE": "1"},
             capture_output=True,
+            encoding="utf-8",
             text=True,
             shell=False,
             timeout=timeout,
@@ -141,12 +106,11 @@ def run_officecli_json(
         except json.JSONDecodeError:
             parsed = None
     if isinstance(parsed, dict):
-        if parsed.get("success") is False:
-            msg = parsed.get("error") or parsed.get("message") or stderr.strip() or "officecli command failed"
-            raise OfficeCliError(str(msg))
-        if rc != 0 and parsed.get("success") is not True:
-            msg = parsed.get("error") or parsed.get("message") or stderr.strip() or f"officecli exited with {rc}"
-            raise OfficeCliError(str(msg))
+        if rc != 0 or parsed.get("success") is not True:
+            msg = parsed.get("error") or parsed.get("message") or stderr.strip()
+            if isinstance(msg, dict):
+                msg = msg.get("error") or msg.get("message")
+            raise OfficeCliError(str(msg or "officecli could not complete the command."))
         return parsed
     if rc != 0:
         detail = stderr.strip() or raw or f"officecli exited with {rc}"
@@ -208,6 +172,52 @@ def get_officecli_status() -> dict[str, Any]:
         return {"available": False, "version": None, "path": str(exe)}
     version = stdout.strip().splitlines()[0].strip() if stdout.strip() else None
     return {"available": True, "version": version, "path": str(exe)}
+
+
+def require_supported_version(version: str | None) -> None:
+    # Both the legacy node and the newer single-result envelope are supported.
+    match = re.fullmatch(r"(?:officecli\s+)?v?1\.0\.(\d+)", version or "", re.I)
+    if not match or match[1] != "168":
+        raise OfficeCliError(
+            "Lens cannot read this version of officecli. Restore the bundled officecli 1.0.168 or open the file in PowerPoint."
+        )
+
+
+def get_node(pptx_path: Path, data_path: str, *, binary: Path, depth: int | None = None) -> dict[str, Any]:
+    args = ["get", str(pptx_path), data_path]
+    if depth is not None:
+        args.extend(["--depth", str(depth)])
+    data = run_officecli_json(args, binary=binary).get("data")
+    if isinstance(data, dict) and "results" in data:
+        results = data["results"]
+        data = results[0] if isinstance(results, list) and len(results) == 1 else None
+    if not isinstance(data, dict) or not data.get("path"):
+        raise OfficeCliError("Lens could not read the presentation data from officecli. Open the file in PowerPoint.")
+    return data
+
+
+def presentation_node(path: Path, *, binary: Path) -> dict[str, Any]:
+    root = get_node(path, "/", binary=binary)
+    slides = root.get("children")
+    if (root["path"] != "/" or root.get("type") != "presentation"
+            or not isinstance(slides, list) or type(root.get("childCount")) is not int
+            or root["childCount"] != len(slides)
+            or any(not isinstance(slide, dict) or slide.get("path") != f"/slide[{i}]"
+                   for i, slide in enumerate(slides, 1))):
+        raise OfficeCliError("Lens could not verify the slide list. Reopen the presentation in PowerPoint.")
+    if not slides:
+        # A zero result enables Add first slide. Require independent evidence of an empty deck.
+        try:
+            with zipfile.ZipFile(path) as archive:
+                member = archive.getinfo("ppt/presentation.xml")
+                if member.file_size > 4 * 1024 * 1024:
+                    raise ValueError
+                document = ET.fromstring(archive.read(member))
+                if not document.tag.endswith("}presentation") or document.find(".//{*}sldId") is not None:
+                    raise ValueError
+        except (KeyError, OSError, ValueError, zipfile.BadZipFile, ET.ParseError) as exc:
+            raise OfficeCliError("Lens could not confirm that this presentation is empty. Open it in PowerPoint.") from exc
+    return root
 
 
 def parse_length_to_pt(value: Any) -> float | None:
@@ -335,8 +345,8 @@ def _parse_element(node: dict[str, Any]) -> dict[str, Any] | None:
         text = ""
     font_size = parse_length_to_pt(fmt.get("size") or fmt.get("effective.size"))
     bold = _parse_bool(fmt.get("bold") if "bold" in fmt else fmt.get("effective.bold"))
-    italic = _parse_bool(fmt.get("italic"))
-    align_raw = fmt.get("align")
+    italic = _parse_bool(fmt.get("italic", fmt.get("effective.italic")))
+    align_raw = fmt.get("align") or fmt.get("effective.align")
     align = str(align_raw).lower() if isinstance(align_raw, str) and align_raw else None
     color_raw = fmt.get("color") or fmt.get("effective.color")
     color = str(color_raw) if isinstance(color_raw, str) and color_raw else None
@@ -349,10 +359,10 @@ def _parse_element(node: dict[str, Any]) -> dict[str, Any] | None:
         "kind": kind,
         "name": str(fmt.get("name") or ""),
         "text": text,
-        "x": parse_length_to_pt(fmt.get("x")),
-        "y": parse_length_to_pt(fmt.get("y")),
-        "width": parse_length_to_pt(fmt.get("width")),
-        "height": parse_length_to_pt(fmt.get("height")),
+        "x": parse_length_to_pt(fmt.get("x", fmt.get("effective.x"))),
+        "y": parse_length_to_pt(fmt.get("y", fmt.get("effective.y"))),
+        "width": parse_length_to_pt(fmt.get("width", fmt.get("effective.width"))),
+        "height": parse_length_to_pt(fmt.get("height", fmt.get("effective.height"))),
         "fontSizePt": font_size,
         "bold": bold,
         "italic": italic,
@@ -371,11 +381,7 @@ def inspect_pptx_file(
 ) -> dict[str, Any]:
     """Inspect a ``.pptx`` via officecli and return structured deck metadata + sanitized per-slide HTML."""
     try:
-        root_env = run_officecli_json(["get", str(pptx_path), "/"], binary=binary)
-        root_data = root_env.get("data")
-        if not isinstance(root_data, dict):
-            raise OfficeCliError("Unexpected officecli get / payload")
-
+        root_data = presentation_node(pptx_path, binary=binary)
         pres_fmt = root_data.get("format") if isinstance(root_data.get("format"), dict) else {}
         width_pt = parse_length_to_pt(pres_fmt.get("slideWidth")) or 960.0
         height_pt = parse_length_to_pt(pres_fmt.get("slideHeight")) or 540.0
@@ -410,7 +416,7 @@ def inspect_pptx_file(
         slide_html_reports = extract_slide_html_reports(full_html)
 
         slides_out: list[dict[str, Any]] = []
-        raw_slides = root_data.get("children") if isinstance(root_data.get("children"), list) else []
+        raw_slides = root_data["children"]
         for pos, slide_node in enumerate(raw_slides, start=1):
             if not isinstance(slide_node, dict):
                 continue
@@ -483,6 +489,9 @@ def validate_pptx_file(pptx_path: Path, *, binary: Path) -> dict[str, Any]:
             errors = [str(item) for item in data]
         elif isinstance(data, dict) and isinstance(data.get("errors"), list):
             errors = [str(item) for item in data["errors"]]
+        elif not success and isinstance(parsed.get("warnings"), list):
+            errors = [str(w.get("message") or w) if isinstance(w, dict) else str(w)
+                      for w in parsed["warnings"]]
         elif not success:
             err_msg = parsed.get("error") or parsed.get("message") or (str(data) if data else None)
             if err_msg:
@@ -491,6 +500,4 @@ def validate_pptx_file(pptx_path: Path, *, binary: Path) -> dict[str, Any]:
             success = False
         return {"valid": bool(success), "errors": errors}
 
-    if rc == 0:
-        return {"valid": True, "errors": []}
-    return {"valid": False, "errors": [stderr.strip() or raw or f"Validation failed (exit {rc})"]}
+    return {"valid": False, "errors": ["officecli could not verify the presentation. Try opening it in PowerPoint."]}

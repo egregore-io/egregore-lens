@@ -35,40 +35,14 @@ type ResizeDragState = {
 const MIN_BOX_WIDTH_PT = 40;
 const MIN_BOX_HEIGHT_PT = 24;
 
-function fallbackBoundsFor(
-  element: SlideElement,
-  index: number,
-  widthPt: number,
-  heightPt: number,
-): ElementBoundsPt {
+function elementBounds({ x, y, width, height }: SlideElement): ElementBoundsPt | null {
   if (
-    typeof element.x === "number" &&
-    typeof element.y === "number" &&
-    typeof element.width === "number" &&
-    typeof element.height === "number" &&
-    element.width > 0 &&
-    element.height > 0
+    x === null || y === null || width === null || height === null ||
+    ![x, y, width, height].every(Number.isFinite) || width <= 0 || height <= 0
   ) {
-    return {
-      x: element.x,
-      y: element.y,
-      width: element.width,
-      height: element.height,
-    };
+    return null;
   }
-  if (element.kind === "title") {
-    return { x: widthPt * 0.07, y: heightPt * 0.1, width: widthPt * 0.86, height: heightPt * 0.16 };
-  }
-  if (element.kind === "subtitle" || element.kind === "body") {
-    return { x: widthPt * 0.07, y: heightPt * 0.3, width: widthPt * 0.86, height: heightPt * 0.45 };
-  }
-  const offset = (index % 4) * 28;
-  return {
-    x: Math.min(widthPt - 220, 80 + offset),
-    y: Math.min(heightPt - 100, 120 + offset),
-    width: Math.min(320, widthPt * 0.4),
-    height: Math.min(84, heightPt * 0.18),
-  };
+  return { x, y, width, height };
 }
 
 function computeResizedBounds(
@@ -381,9 +355,11 @@ export function SlideStage({
 
         {editable ? (
           <div className="sl-overlay-layer" data-testid="slides-overlay-layer">
-            {slide.elements.map((el, index) => {
+            {slide.elements.map((el) => {
               const isSelected = el.dataPath === selectedDataPath;
-              const baseBounds = fallbackBoundsFor(el, index, safeWidthPt, safeHeightPt);
+              const baseBounds = elementBounds(el);
+              // Never turn an estimated box into persisted coordinates on resize.
+              if (!baseBounds) return null;
               const bounds =
                 resizeDrag && resizeDrag.dataPath === el.dataPath
                   ? resizeDrag.current

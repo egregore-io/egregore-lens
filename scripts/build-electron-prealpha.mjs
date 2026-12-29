@@ -1,3 +1,4 @@
+import { bundleOfficeCli } from "./bundle-officecli.mjs";
 import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -86,6 +87,7 @@ await copyAppEntry(path.join("node_modules", "ws"));
 await copyNodePty();
 await copyAppEntry(path.join("src-tauri", "src-python"));
 await copyAppEntry("plugins");
+await bundleOfficeCli(appDir);
 // The lens-cmd command (shell shims for POSIX / Git Bash, plus .cmd shims for cmd / PowerShell).
 await copyAppEntry(path.join("scripts", "lens-cmd"));
 await copyAppEntry(path.join("scripts", "lens"));

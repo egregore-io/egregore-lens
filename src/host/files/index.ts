@@ -97,8 +97,20 @@ export function createCoreFilesService(options: {
         case "workspace.rename_workspace_file":
           return editor.renameFile(String(args.path ?? ""), String(args.name ?? ""));
 
-        case "workspace.begin_binary_file_edit":
+        // The slides plugin needs a private path and a grant verified by the same host.
+        // A chunk upload has neither. Publishing one as a staged file can truncate the deck.
         case "workspace.begin_staged_binary_file_edit":
+          return {
+            path: String(args.path ?? ""),
+            editable: false,
+            reason: "This host cannot stage a private copy for editing. Open the file in another editor.",
+            grant_id: null,
+            staged_path: null,
+            size_bytes: null,
+            sha256: null,
+          };
+
+        case "workspace.begin_binary_file_edit":
           return editor.beginBinaryEdit({
             path: String(args.path ?? ""),
             cwd: (args.cwd as string | null | undefined) ?? null,
@@ -118,8 +130,18 @@ export function createCoreFilesService(options: {
             bytes_base64: String(args.bytes_base64 ?? ""),
           });
 
-        case "workspace.save_binary_file_edit":
         case "workspace.save_staged_binary_file_edit":
+          return {
+            path: String(args.path ?? ""),
+            status: "refused",
+            refusal: "stage_invalid",
+            message: "This host cannot verify the staged file. The original is unchanged.",
+            written: false,
+            replayed: false,
+            size_bytes: null,
+          };
+
+        case "workspace.save_binary_file_edit":
           return editor.saveBinaryEdit({
             grant_id: String(args.grant_id ?? ""),
             path: String(args.path ?? ""),

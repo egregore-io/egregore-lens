@@ -1,3 +1,5 @@
+import slideContentCss from "./slideContent.css?raw";
+
 export type SlideElementKind =
   | "title"
   | "subtitle"
@@ -510,6 +512,7 @@ export function buildExportPdfHtml(deck: {
 <meta charset="utf-8">
 <title>${escapeHtmlText(deck.title)}</title>
 <style>
+${slideContentCss}
 @page { size: ${widthIn}in ${heightIn}in; margin: 0; }
 * { box-sizing: border-box; }
 html, body { margin: 0; padding: 0; width: 100%; background: white; }

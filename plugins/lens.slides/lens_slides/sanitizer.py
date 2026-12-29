@@ -9,14 +9,17 @@ string safely below the Electron bridge's 500,000-character string ceiling.
 
 from __future__ import annotations
 
+import base64
 import html
+import io
 import re
 from dataclasses import dataclass
 from html.parser import HTMLParser
 
 # Well below Electron bridge's MAX_BRIDGE_STRING_CHARS (500_000).
 MAX_SLIDE_HTML_CHARS = 380_000
-MAX_INLINE_DATA_URI_CHARS = 180_000
+MAX_PREVIEW_IMAGE_BYTES = 25_000_000
+MAX_PREVIEW_PIXELS = 32_000_000
 
 
 @dataclass(frozen=True)
@@ -241,14 +244,49 @@ _SVG_LOCAL_URL_RE = re.compile(r"^url\(#([A-Za-z0-9_.-]{1,128})\)$")
 _CLASS_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
 
-def _sanitize_data_image_uri(value: str, *, allow_large: bool = True) -> str | None:
-    cleaned = value.strip()
-    if not _SAFE_DATA_IMAGE_RE.match(cleaned):
+def _resize_preview(uri: str, limit: int) -> str | None:
+    """Keep raster previews within the bridge budget without touching the deck."""
+    from PIL import Image
+
+    if limit < 256 or len(uri) > MAX_PREVIEW_IMAGE_BYTES * 4 // 3 + 32:
         return None
-    compact = re.sub(r"\s+", "", cleaned)
-    if not allow_large and len(compact) > MAX_INLINE_DATA_URI_CHARS:
+    try:
+        raw = base64.b64decode(uri.partition(",")[2], validate=True)
+        with Image.open(io.BytesIO(raw), formats=["PNG", "JPEG", "GIF", "WEBP", "BMP"]) as image:
+            if image.width * image.height > MAX_PREVIEW_PIXELS:
+                return None
+            image.thumbnail((1600, 1600))
+            preview = image.convert("RGBA")
+            preview.info.clear()
+            for edge in (1600, 1024, 640, 384, 192, 96):
+                preview.thumbnail((edge, edge))
+                encoded = io.BytesIO()
+                preview.save(encoded, format="WEBP", quality=85)
+                result = "data:image/webp;base64," + base64.b64encode(encoded.getvalue()).decode("ascii")
+                if len(result) <= limit:
+                    return result
+    except (Image.DecompressionBombError, OSError, ValueError, SyntaxError, KeyError):
+        # A corrupt or unsupported picture must not prevent opening the deck.
         return None
-    return compact
+    return None
+
+
+@dataclass
+class _SlideImages:
+    limit: int | None = None
+    count: int = 0
+    chars: int = 0
+
+    def sanitize(self, value: str) -> str | None:
+        cleaned = value.strip()
+        if not _SAFE_DATA_IMAGE_RE.match(cleaned):
+            return None
+        compact = re.sub(r"\s+", "", cleaned)
+        self.count += 1
+        self.chars += len(compact)
+        if self.limit is not None and len(compact) > self.limit:
+            return _resize_preview(compact, self.limit)
+        return compact
 
 
 def _split_css_declarations(css_text: str) -> list[str]:
@@ -297,7 +335,7 @@ def _split_css_declarations(css_text: str) -> list[str]:
 def _sanitize_css_style(
     style_value: str,
     *,
-    allow_large_data_uri: bool = True,
+    images: _SlideImages,
 ) -> tuple[str, int, list[str]]:
     stripped = _CSS_COMMENT_RE.sub("", style_value)
     safe_decls: list[str] = []
@@ -326,7 +364,7 @@ def _sanitize_css_style(
         def _check_url(match: re.Match[str]) -> str:
             nonlocal unsafe_url, omitted_images
             inner = match.group(1).strip().strip("\"'")
-            safe_uri = _sanitize_data_image_uri(inner, allow_large=allow_large_data_uri)
+            safe_uri = images.sanitize(inner)
             if safe_uri is None:
                 omitted_images += 1
                 if _SAFE_DATA_IMAGE_RE.match(inner):
@@ -350,7 +388,7 @@ def _sanitize_attrs(
     tag: str,
     attrs: list[tuple[str, str | None]],
     *,
-    allow_large_data_uri: bool = True,
+    images: _SlideImages,
 ) -> tuple[list[tuple[str, str]], int, list[str]]:
     out: list[tuple[str, str]] = []
     omitted_image_marker: str | None = None
@@ -370,7 +408,7 @@ def _sanitize_attrs(
             if tag != "img":
                 continue
             cleaned_src = val.strip()
-            safe_uri = _sanitize_data_image_uri(val, allow_large=allow_large_data_uri)
+            safe_uri = images.sanitize(val)
             if safe_uri is None:
                 if cleaned_src:
                     omitted_count += 1
@@ -395,7 +433,7 @@ def _sanitize_attrs(
 
         if name == "style":
             safe_style, css_omitted, css_reasons = _sanitize_css_style(
-                val, allow_large_data_uri=allow_large_data_uri
+                val, images=images
             )
             omitted_count += css_omitted
             omitted_reasons.extend(css_reasons)
@@ -430,9 +468,9 @@ def _sanitize_attrs(
 
 
 class _SanitizingSerializer(HTMLParser):
-    def __init__(self, *, allow_large_data_uri: bool = True) -> None:
+    def __init__(self, *, image_limit: int | None = None) -> None:
         super().__init__(convert_charrefs=False)
-        self._allow_large_data_uri = allow_large_data_uri
+        self.images = _SlideImages(limit=image_limit)
         self._out: list[str] = []
         self._drop_depth = 0
         self._open_stack: list[str] = []
@@ -458,7 +496,7 @@ class _SanitizingSerializer(HTMLParser):
                 self.omitted_reasons.append("blocked-media")
             return
         safe_attrs, omitted_count, reasons = _sanitize_attrs(
-            tag, attrs, allow_large_data_uri=self._allow_large_data_uri
+            tag, attrs, images=self.images
         )
         self.omitted_image_count += omitted_count
         self.omitted_reasons.extend(reasons)
@@ -466,11 +504,14 @@ class _SanitizingSerializer(HTMLParser):
             f' {k}="{html.escape(v, quote=True)}"' for k, v in safe_attrs
         )
         serialized_tag = _SVG_TAG_CASE.get(tag, tag)
-        if self_closing or tag in _VOID_TAGS:
-            self._out.append(f"<{serialized_tag}{attr_str}>")
+        self._out.append(f"<{serialized_tag}{attr_str}>")
+        if tag in _VOID_TAGS:
+            return
+        if self_closing:
+            # A bare <line> would swallow every following bar and label in a chart.
+            self._out.append(f"</{serialized_tag}>")
         else:
             self._open_stack.append(serialized_tag)
-            self._out.append(f"<{serialized_tag}{attr_str}>")
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         self._emit_tag(tag.lower(), attrs, self_closing=False)
@@ -521,7 +562,7 @@ def sanitize_slide_html_with_report(
     max_chars: int = MAX_SLIDE_HTML_CHARS,
 ) -> SanitizedSlideHtml:
     """Strictly sanitize a slide HTML fragment and report any omitted images or truncation."""
-    parser = _SanitizingSerializer(allow_large_data_uri=True)
+    parser = _SanitizingSerializer()
     parser.feed(fragment)
     parser.close()
     cleaned = parser.result()
@@ -533,9 +574,11 @@ def sanitize_slide_html_with_report(
             omitted_reasons=tuple(dict.fromkeys(parser.omitted_reasons)),
         )
 
-    # Re-sanitize omitting oversized inline base64 images to stay well under
-    # Electron bridge's 500,000-character string cap without corrupting HTML.
-    compact_parser = _SanitizingSerializer(allow_large_data_uri=False)
+    # Reserve space for the entire slide first. Many individually small photos
+    # can exceed the bridge limit together, so share the remainder across them.
+    markup_chars = len(cleaned) - parser.images.chars
+    image_limit = max(0, max_chars - markup_chars) // max(1, parser.images.count)
+    compact_parser = _SanitizingSerializer(image_limit=image_limit)
     compact_parser.feed(fragment)
     compact_parser.close()
     cleaned = compact_parser.result()

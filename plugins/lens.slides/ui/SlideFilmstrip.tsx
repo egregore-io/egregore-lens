@@ -6,6 +6,7 @@ export type SlideFilmstripProps = {
   activeSlideIndex: number;
   open: boolean;
   loading: boolean;
+  unavailable: boolean;
   editable: boolean;
   busy: boolean;
   liveTitleOverride: string | null;
@@ -22,6 +23,7 @@ export function SlideFilmstrip({
   activeSlideIndex,
   open,
   loading,
+  unavailable,
   editable,
   busy,
   liveTitleOverride,
@@ -41,7 +43,7 @@ export function SlideFilmstrip({
     >
       <div className="sl-film-head">
         <span className="sl-film-title" data-testid="slides-filmstrip-count">
-          {loading ? "Slides · …" : `Slides · ${slides.length}`}
+          {loading ? "Slides · …" : unavailable ? "Slides" : `Slides · ${slides.length}`}
         </span>
         {editable ? (
           <button

@@ -2,11 +2,11 @@
 // (shared window handling): what each OS window runs. It takes the tabs Lens main delivers and
 // acknowledges them; focuses a tab another window asked for; a pop-out returns every tab
 // to the main window when closed, and closes itself once it holds nothing.
-import { act, cleanup, render, screen, fireEvent } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LayoutPort } from "@/ports";
 import type { LensWindowDelivery } from "@/types/electron";
-import { installLensRuntime } from "@/runtime/LensRuntimeProvider";
+import { installLensRuntime, LensRuntimeProvider } from "@/runtime/LensRuntimeProvider";
 import { createTestRuntime } from "@/runtime/implementations/testRuntime";
 import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
 import { LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
@@ -14,7 +14,10 @@ import { resetOsWindowsForTests } from "@/stores/workbench/windows/osWindows";
 import { windowTabIds, type SurfaceOpenInput } from "@/ui/workbench/protocol";
 import { EXEMPT_PANE_TAB_OPEN } from "@/ui/workbench/contracts/conformanceGate";
 import { useOsWindowHost } from "./useOsWindowHost";
-import { WindowRail, windowHasRail } from "./WindowRail";
+import { WorkbenchShell } from "@/ui/workbench/chrome/WorkbenchShell";
+import { SettingsProvider } from "@/stores/workbench/appChrome";
+import { SessionStoreProvider } from "@/stores/session/sessions";
+import { WindowStoreProvider } from "@/stores/workbench/windows";
 import { serializeLayout } from "@/stores/workbench/layout/persistence";
 import { buildEscapeCoordinator } from "@/ui/workbench/overlays/escapeCoordinator";
 import { adoptTab, createIdFactory, createPopoutLayout } from "@/ui/workbench/protocol";
@@ -38,18 +41,20 @@ function electronStub(inbox: { deliveries: LensWindowDelivery[]; awaitingTabs?: 
     onFocusWindowTab: vi.fn((handler) => { handlers.focus = handler; return () => {}; }),
     onWindowsChanged: vi.fn(() => () => {}),
     onWindowCloseRequested: vi.fn((handler) => { handlers.close = handler; return () => {}; }),
+    on: vi.fn(() => () => {}),
+    invoke: vi.fn(async () => undefined),
   };
   vi.stubGlobal("lensElectron", api);
   return { api, handlers };
 }
 
-function mountWindow(windowId: string, withRail = false) {
+function mountWindow(windowId: string) {
   installLensRuntime(createTestRuntime());
   let port!: LayoutPort;
   function Host() {
     port = useLayoutPort();
     useOsWindowHost(port);
-    return withRail && windowHasRail(port.state) ? <WindowRail port={port} /> : null;
+    return null;
   }
   render(
     <WorkbenchEngineProvider>
@@ -143,35 +148,58 @@ describe("an OS window's part in the window model", () => {
     expect(port().state.activeSurfaceId).toBe("surface-tech");
   });
 
-  it("a chat pop-out draws its own slim rail: this window's tabs and a Main window row; it takes no drops", async () => {
-    const delivery: LensWindowDelivery = {
+  it("separate windows (chat or file) render pop-out chrome with no left rail and no rail-toggle", async () => {
+    const chatDelivery: LensWindowDelivery = {
       requestId: "tabs-1",
       tabs: [{ surfaceId: "surface-tech", input: { ...architect, surfaceId: "surface-tech" }, state: {} }],
     };
-    const { api } = electronStub({ deliveries: [delivery], awaitingTabs: true });
-    mountWindow(POPOUT, true);
+    electronStub({ deliveries: [chatDelivery], awaitingTabs: true });
+    const testRuntime = createTestRuntime();
+    installLensRuntime(testRuntime);
+    const { container } = render(
+      <LensRuntimeProvider runtime={testRuntime}>
+        <WorkbenchEngineProvider>
+          <WindowStoreProvider>
+            <SessionStoreProvider>
+              <SettingsProvider>
+                <WorkbenchShell windowId={POPOUT} />
+              </SettingsProvider>
+            </SessionStoreProvider>
+          </WindowStoreProvider>
+        </WorkbenchEngineProvider>
+      </LensRuntimeProvider>,
+    );
     await flush();
-    const rail = screen.getByRole("navigation", { name: "This window" });
-    expect(rail.querySelector('[data-window-rail-tab="surface-tech"]')?.textContent).toContain("Tech");
-    fireEvent.click(rail.querySelector("[data-window-rail-main]")!);
-    expect(api.focusWindow).toHaveBeenCalledWith("main");
-    const dragOver = new Event("dragover", { bubbles: true, cancelable: true }) as Event & { dataTransfer: unknown };
-    Object.defineProperty(dragOver, "dataTransfer", { value: { dropEffect: "move", types: ["application/x-lens-pane-tab"] } });
-    rail.dispatchEvent(dragOver);
-    expect(dragOver.defaultPrevented).toBe(false);
-  });
+    expect(container.querySelector('[data-lens-window="popout"]')).not.toBeNull();
+    expect(container.querySelector(".lens-window-body")).toBeNull();
+    expect(screen.queryByRole("navigation", { name: "This window" })).toBeNull();
+    expect(screen.queryByTestId("rail-toggle")).toBeNull();
+    expect(screen.getByRole("button", { name: "Back" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Forward" })).toBeTruthy();
+    cleanup();
 
-  it("a file-only pop-out has no rail", async () => {
-    const delivery: LensWindowDelivery = {
-      requestId: "tabs-1",
+    const fileDelivery: LensWindowDelivery = {
+      requestId: "tabs-2",
       tabs: [{ surfaceId: "surface-files", input: { kind: "files", title: "Files", surfaceId: "surface-files" }, state: {} }],
     };
-    electronStub({ deliveries: [delivery], awaitingTabs: true });
-    const port = mountWindow(POPOUT, true);
+    electronStub({ deliveries: [fileDelivery], awaitingTabs: true });
+    const fileView = render(
+      <LensRuntimeProvider runtime={testRuntime}>
+        <WorkbenchEngineProvider>
+          <WindowStoreProvider>
+            <SessionStoreProvider>
+              <SettingsProvider>
+                <WorkbenchShell windowId={POPOUT} />
+              </SettingsProvider>
+            </SessionStoreProvider>
+          </WindowStoreProvider>
+        </WorkbenchEngineProvider>
+      </LensRuntimeProvider>,
+    );
     await flush();
-    expect(windowTabIds(port().state)).toEqual(["surface-files"]);
-    expect(windowHasRail(port().state)).toBe(false);
+    expect(fileView.container.querySelector('[data-lens-window="popout"]')).not.toBeNull();
     expect(screen.queryByRole("navigation", { name: "This window" })).toBeNull();
+    expect(screen.queryByTestId("rail-toggle")).toBeNull();
   });
 
   it.each([POPOUT, "main"])("Escape that nobody takes never closes a window (%s)", async (windowId) => {

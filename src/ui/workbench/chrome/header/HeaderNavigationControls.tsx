@@ -4,6 +4,7 @@ import { HeaderIcon, RailToggleIcon } from "./HeaderIcons";
 type HeaderNavigationControlsProps = {
   canGoBack: boolean;
   canGoForward: boolean;
+  hideRailToggle?: boolean;
   onBack: () => void;
   onForward: () => void;
   onToggleRail: () => void;
@@ -14,6 +15,7 @@ type HeaderNavigationControlsProps = {
 export function HeaderNavigationControls({
   canGoBack,
   canGoForward,
+  hideRailToggle = false,
   onBack,
   onForward,
   onToggleRail,
@@ -22,15 +24,17 @@ export function HeaderNavigationControls({
 }: HeaderNavigationControlsProps) {
   return (
     <div className="lens-header-pill-group">
-      <HeaderIcon
-        title={railOpen ? "Hide sidebar" : "Show sidebar"}
-        disabled={railToggleDisabled}
-        onClick={onToggleRail}
-        active={railOpen}
-        data-testid="rail-toggle"
-      >
-        <RailToggleIcon open={railOpen} />
-      </HeaderIcon>
+      {hideRailToggle ? null : (
+        <HeaderIcon
+          title={railOpen ? "Hide sidebar" : "Show sidebar"}
+          disabled={railToggleDisabled}
+          onClick={onToggleRail}
+          active={railOpen}
+          data-testid="rail-toggle"
+        >
+          <RailToggleIcon open={railOpen} />
+        </HeaderIcon>
+      )}
       <HeaderIcon title="Back" disabled={!canGoBack} onClick={onBack}>
         <ChevronLeft className="lens-shell-glyph-sm" />
       </HeaderIcon>

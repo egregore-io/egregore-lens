@@ -18,6 +18,7 @@ import {
   useLayoutPort,
 } from "@/stores/workbench/layout";
 import { setRailShellMode, useRailShell } from "@/stores/workbench/railShell";
+import { isPopoutWindowId } from "@/stores/workbench/windows/osWindows";
 import {
   appHeaderStyleVars,
   buildChromeContract,
@@ -89,6 +90,7 @@ export function AppHeader() {
     sessionEpisode,
   } = sessionChrome;
   const layout = useLayoutPort();
+  const isPopout = isPopoutWindowId(layout.windowId);
 
   const leftRegion = layout.state.regions.left;
   const rightRegion = layout.state.regions.right;
@@ -677,6 +679,7 @@ export function AppHeader() {
             <HeaderNavigationControls
               canGoBack={canGoBack}
               canGoForward={canGoForward}
+              hideRailToggle={isPopout}
               onBack={back}
               onForward={forward}
               onToggleRail={onToggleRail}
@@ -730,6 +733,7 @@ export function AppHeader() {
             <HeaderNavigationControls
               canGoBack={canGoBack}
               canGoForward={canGoForward}
+              hideRailToggle={isPopout}
               onBack={back}
               onForward={forward}
               onToggleRail={onToggleRail}

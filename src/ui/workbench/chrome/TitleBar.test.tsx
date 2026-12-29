@@ -276,6 +276,31 @@ describe("TitleBar File menu", () => {
     expect(getRailShellState().mode).toBe("expanded");
     expect(mockRestoreRegion).toHaveBeenCalledWith("left");
   });
+
+  it("offers Main window and omits rail-toggle in a separate window file menu", () => {
+    const focusWindow = vi.fn(async () => true);
+    const prevElectron = (window as { lensElectron?: unknown }).lensElectron;
+    (window as { lensElectron?: unknown }).lensElectron = { focusWindow };
+    try {
+      const popoutContract = buildTitlebarContract({
+        activeContribution: null,
+        activeProfileName: null,
+        activeSurface: null,
+        cwd: null,
+        leftOpen: false,
+        leftLocked: true,
+        popout: true,
+        rightOpen: false,
+        session: { cycle: null, title: "Separate chat" },
+      });
+      render(<TitleBar contract={popoutContract} />);
+      expect(screen.queryByRole("button", { name: /hide sidebar|show sidebar/i })).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: /main window/i }));
+      expect(focusWindow).toHaveBeenCalledWith("main");
+    } finally {
+      (window as { lensElectron?: unknown }).lensElectron = prevElectron;
+    }
+  });
 });
 
 function defaultTitlebarContract() {

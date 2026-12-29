@@ -1,3 +1,4 @@
+import { humanSessionName } from "@/lib/humanLabels";
 import type { SessionMeta } from "@/runtime/types/sessions";
 
 export function recentProjectSessions(
@@ -11,7 +12,7 @@ export function recentProjectSessions(
 }
 
 export function sessionDisplayTitle(session: SessionMeta): string {
-  return session.title?.trim() || session.id;
+  return humanSessionName(session.title, session.id);
 }
 
 function sessionTime(session: SessionMeta): number {

@@ -1,3 +1,4 @@
+import { humanDisplayName } from "@/lib/humanLabels";
 import type { LensRow } from "@/threads/storage/transport";
 
 export const TASKS_SUBJECT = "tasks";
@@ -341,7 +342,9 @@ export function parseAssigneeJson(raw: unknown): TaskAssignee | null {
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
     const obj = parsed as Record<string, unknown>;
-    const name = String(obj.name ?? obj.label ?? obj.id ?? "").trim();
+    const rawName = String(obj.name ?? obj.label ?? "").trim();
+    const idText = typeof obj.id === "string" ? obj.id : null;
+    const name = rawName ? humanDisplayName(rawName, "Column", idText) : "";
     if (!name) return null;
     return {
       id: typeof obj.id === "string" ? obj.id : null,

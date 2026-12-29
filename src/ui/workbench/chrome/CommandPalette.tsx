@@ -1,3 +1,4 @@
+import { humanSessionName } from "@/lib/humanLabels";
 import {
   useCallback,
   useEffect,
@@ -197,7 +198,7 @@ export function CommandPalette({ close }: OverlayRenderProps<"command-palette">)
           return {
             id: `session-${session.id}`,
             kind: "session",
-            label: `Open session: ${session.title || session.id.slice(0, 8)}`,
+            label: `Open session: ${humanSessionName(session.title, session.id)}`,
             hint: "session",
             recentAt,
             run: () => navigation.to({ kind: "session", sessionId: session.id }),

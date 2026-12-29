@@ -1,3 +1,4 @@
+import { humanProjectName } from "@/lib/humanLabels";
 import { fileIdentities, watchFirst, type FileReference } from "@/files/identity";
 import { locationKey, resolveFileLocation, windowsPath } from "@/files/location";
 import type { CommentFileSeen } from "@/runtime/types/comments";
@@ -152,7 +153,7 @@ export function fileDiscussions(connection: LensStoreTransport, all: Projects, f
       ? (await projects.list()).projects.find(({ id }) => id === kept.projectId) : undefined;
     return {
       path: shown, target: path, project_id: projectId, file_id: ref?.fileId ?? null, renames: renamesOf(path),
-      ...(kept && home ? { earlier: { file_id: kept.fileId, project_id: home.id, project_name: home.name || home.id } } : {}),
+      ...(kept && home ? { earlier: { file_id: kept.fileId, project_id: home.id, project_name: humanProjectName(home.name, home.id) } } : {}),
     };
   }
 

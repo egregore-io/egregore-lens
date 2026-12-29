@@ -1,3 +1,4 @@
+import { humanDisplayName } from "@/lib/humanLabels";
 import type {
   ProfileBundle,
   ProfileMeta,
@@ -37,7 +38,7 @@ export function formatScaffoldProfileName(profile: ScaffoldProfileMeta): string 
   ) {
     return "Default scaffolds";
   }
-  return name || profile.id;
+  return humanDisplayName(name, "Profile without a name", profile.id);
 }
 
 export function getDraftAuxiliaries(

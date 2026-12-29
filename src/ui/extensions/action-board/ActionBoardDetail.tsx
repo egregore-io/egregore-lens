@@ -1,3 +1,4 @@
+import { formatSupportDetails } from "@/lib/humanLabels";
 import { useThemeScopeProps } from "@/ui/design/ThemeScope";
 import { boardTags } from "./actionBoardListModel";
 import { FileFollowUp } from "./FileFollowUp";
@@ -1073,10 +1074,28 @@ export function ActionDetail({
                       <details className="lens-board-detail-subcard">
                         <summary className="lens-board-detail-subcard-title">Diagnostics</summary>
                         <dl className="u-stack u-gap-2">
-                          {draft.runId ? <div><dt>Run ID</dt><dd><code>{draft.runId}</code></dd></div> : null}
-                          {draft.sessionId ? <div><dt>Session ID</dt><dd><code>{draft.sessionId}</code></dd></div> : null}
                           {draft.lastAgentStatus ? <div><dt>Last agent status</dt><dd>{draft.lastAgentStatus}</dd></div> : null}
                           {draft.lastAgentError ? <div><dt>Last agent error</dt><dd>{draft.lastAgentError}</dd></div> : null}
+                          {(draft.runId || draft.sessionId) ? (
+                            <div>
+                              <dt>Support details</dt>
+                              <dd>
+                                <button
+                                  type="button"
+                                  className="lens-button lens-button-ghost lens-button-sm"
+                                  onClick={() => {
+                                    const details = formatSupportDetails([
+                                      ["Run ID", draft.runId],
+                                      ["Session ID", draft.sessionId],
+                                    ]);
+                                    if (details) void navigator.clipboard?.writeText?.(details);
+                                  }}
+                                >
+                                  Copy details
+                                </button>
+                              </dd>
+                            </div>
+                          ) : null}
                         </dl>
                       </details>
                     ) : null}

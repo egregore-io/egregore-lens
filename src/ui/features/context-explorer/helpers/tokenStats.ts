@@ -1,3 +1,4 @@
+import { humanDisplayName } from "@/lib/humanLabels";
 import type { ContextSnapshot } from "@/lib/types";
 import {
   estimateTokenCountFromChars,
@@ -24,7 +25,7 @@ export function extractScaffoldTokenStats(
     return {
       id: scaffold.id || "?",
       type: scaffold.type || "scaffold",
-      label: scaffold.type || scaffold.id || "scaffold",
+      label: humanDisplayName(scaffold.type, "Scaffold", scaffold.id),
       summary: scaffold.summary || "",
       coord: scaffold.coord || "",
       tokens,

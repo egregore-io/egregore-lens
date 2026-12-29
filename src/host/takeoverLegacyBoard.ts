@@ -1,3 +1,4 @@
+import { humanDisplayName } from "../lib/humanLabels";
 import fs from "node:fs";
 import path from "node:path";
 import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
@@ -114,7 +115,9 @@ function normalizeAssigneeJson(rawCol: unknown, itemObj: Record<string, unknown>
     fromItem && typeof fromItem === "object" && !Array.isArray(fromItem)
       ? (fromItem as Record<string, unknown>)
       : parseJsonObject(rawCol);
-  const name = String(candidate.name ?? candidate.label ?? candidate.id ?? "").trim();
+  const rawName = String(candidate.name ?? candidate.label ?? "").trim();
+  const idText = typeof candidate.id === "string" ? candidate.id : null;
+  const name = rawName ? humanDisplayName(rawName, "Column", idText) : "";
   if (!name) return null;
   return JSON.stringify({
     id: typeof candidate.id === "string" ? candidate.id : null,

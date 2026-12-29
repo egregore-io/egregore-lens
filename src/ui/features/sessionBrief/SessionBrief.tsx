@@ -313,6 +313,7 @@ function SessionBriefHero({ contract }: { contract: SessionBriefContract }) {
                   </DropdownMenuContent>
                 </DropdownMenu>
               ) : (
+                // lens-id-allow: model identifier recognized by users
                 <code>{model.id}</code>
               )}
             </span>

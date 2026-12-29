@@ -4,6 +4,7 @@
 // in the file viewer header and lets the user change it with one click. Persists
 // exclusively in Lens SQLite (plus read-only legacy .mockup-owner fallback) and
 // never mutates any file on disk.
+import { humanAgentName } from "@/lib/humanLabels";
 import "./file-ownership.css";
 import { Check, ChevronDown } from "lucide-react";
 import { Identicon, Popover, PopoverContent, PopoverTrigger } from "@/ui/design/primitives";
@@ -65,7 +66,7 @@ export function FileOwnerMenuContent({
   const provenanceHint = ownerProvenanceHint(ownership, ownerMissing, display, autoPickReason);
   const labelCounts = new Map<string, number>();
   for (const target of choices) {
-    const clean = (target.label.replace(/^@/, "").trim() || target.recipient.targetId).toLowerCase();
+    const clean = humanAgentName(target.label.replace(/^@/, ""), target.recipient.targetId).toLowerCase();
     labelCounts.set(clean, (labelCounts.get(clean) ?? 0) + 1);
   }
 
@@ -84,10 +85,10 @@ export function FileOwnerMenuContent({
           choices.map((target) => {
             const selected = resolvedTarget !== null && resolvedTarget.linkId === target.linkId;
             const isPm = pmLinkId === target.linkId;
-            const cleanName = target.label.replace(/^@/, "").trim() || target.recipient.targetId;
+            const cleanName = humanAgentName(target.label.replace(/^@/, ""), target.recipient.targetId);
             const duplicateLabel = (labelCounts.get(cleanName.toLowerCase()) ?? 0) > 1;
             const baseRole = isPm ? `Project PM · ${target.state}` : target.state;
-            const roleNote = duplicateLabel ? `${baseRole} · ${target.recipient.projectId}` : baseRole;
+            const roleNote = duplicateLabel ? `${baseRole} · another project` : baseRole;
             return (
               <button
                 key={target.linkId}

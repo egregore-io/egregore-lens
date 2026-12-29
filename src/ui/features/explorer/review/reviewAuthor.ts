@@ -1,5 +1,5 @@
 import type { CommentAuthor } from "@/runtime/types/comments";
-import { humanLocalActorName, isGenericLocalActor, isOpaqueAgentId } from "@/lib/humanLabels";
+import { humanLocalActorName, isGenericLocalActor, isOpaqueAgentId, isOpaqueInternalId } from "@/lib/humanLabels";
 
 /**
  * Resolve display author and `authorType` for a stored review comment entry.
@@ -12,7 +12,8 @@ export function reviewEntryAuthor(
   operatorName?: string | null,
 ): { author: string; authorType: "user" | "agent" } {
   if (author.type === "user") {
-    const raw = author.label?.trim() || author.id?.trim() || "";
+    const idFallback = author.id?.trim() && !isOpaqueInternalId(author.id) ? author.id.trim() : "";
+    const raw = author.label?.trim() || idFallback;
     return {
       author: isGenericLocalActor(raw) ? humanLocalActorName(raw, operatorName) : raw,
       authorType: "user",

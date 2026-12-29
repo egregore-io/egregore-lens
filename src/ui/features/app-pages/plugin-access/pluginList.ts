@@ -1,3 +1,4 @@
+import { humanPluginName } from "@/lib/humanLabels";
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { getPluginInteropManagement } from "@/plugin/interop";
 import { getRegisteredPluginManifest } from "@/plugin/registerManifestPlugins";
@@ -140,7 +141,7 @@ export function usePlugins(): {
 
   const plugins = useMemo(() => {
     const catalog = data?.catalog ?? [];
-    const nameOf = (id: string) => catalog.find((entry) => entry.pluginId === id)?.name ?? listRegisteredExtensions().find((entry) => entry.id === id)?.name ?? id;
+    const nameOf = (id: string) => humanPluginName(catalog.find((entry) => entry.pluginId === id)?.name ?? listRegisteredExtensions().find((entry) => entry.id === id)?.name, id);
     const known = new Map<string, { id: string; name: string; description: string }>();
     for (const extension of listRegisteredExtensions()) if (extension.id !== "lens.chat") known.set(extension.id, extension);
     for (const entry of catalog) if (!known.has(entry.pluginId)) known.set(entry.pluginId, { id: entry.pluginId, name: entry.name, description: getRegisteredPluginManifest(entry.pluginId)?.description ?? "" });

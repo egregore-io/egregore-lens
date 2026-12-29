@@ -1,3 +1,4 @@
+import { humanPaneTitle } from "@/lib/humanLabels";
 import type { CSSProperties, ReactNode } from "react";
 import { X } from "lucide-react";
 import { paneTabShortcutTarget, paneTabStripShortcuts } from "@/ui/design/patterns/navigation/tabShortcuts";
@@ -90,11 +91,11 @@ function renderRailComposition(
                   type="button"
                 >
                   <span className="lens-rail-tab-title">
-                    {pane.title ?? id}
+                    {humanPaneTitle(pane.title, id)}
                   </span>
                   {canClose && contract.actions.closePane ? (
                     <span
-                      aria-label={`Close ${pane.title ?? id}`}
+                      aria-label={`Close ${humanPaneTitle(pane.title, id)}`}
                       className="lens-rail-tab-close"
                       onClick={(event) => {
                         event.preventDefault();
@@ -103,7 +104,7 @@ function renderRailComposition(
                       }}
                       role="button"
                       tabIndex={-1}
-                      title={`Close ${pane.title ?? id}`}
+                      title={`Close ${humanPaneTitle(pane.title, id)}`}
                     >
                       <X className="lens-rail-control-icon" />
                     </span>
@@ -159,7 +160,7 @@ function RailTileNode({
     if (!pane) return null;
     const showFrame = contract.chrome.controls === "tile-frame";
     const id = railPaneId(pane);
-    const title = pane.title ?? id;
+    const title = humanPaneTitle(pane.title, id);
     return (
       <div
         className={showFrame ? "lens-rail-tile-frame" : "lens-rail-pane"}

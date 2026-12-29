@@ -1,3 +1,4 @@
+import { humanProjectName } from "@/lib/humanLabels";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   CheckCheck,
@@ -252,7 +253,7 @@ function AlwaysAllow({ request }: { request: WaitingAgentRequest }) {
       variant="outline"
       size="xs"
       disabled={request.control.answering}
-      title={`Saves a rule: ${request.agent.name} may run ${label} in ${request.project?.name ?? offer.projectId} without asking`}
+      title={`Saves a rule: ${request.agent.name} may run ${label} in ${humanProjectName(request.project?.name, offer.projectId)} without asking`}
       onClick={() => {
         fireUserAction(async () => {
           const result = await offer.confirm();

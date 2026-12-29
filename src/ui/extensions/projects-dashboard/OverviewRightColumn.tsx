@@ -1,3 +1,4 @@
+import { humanSessionName } from "@/lib/humanLabels";
 import { TrackDial } from "./ProjectHorizon";
 import { useEffect, useState, type ReactNode } from "react";
 import { egregoreChatEnabled } from "@/lib/buildFeatures";
@@ -95,7 +96,7 @@ export function useOverviewFleet({ projectId, detail, sessions, onOpenSession }:
   // A saved conversation alone makes no claim about an idle agent.
   for (const session of egregoreChatEnabled ? sessions ?? [] : []) {
     if (session.project_id !== projectId || session.archived_at || (!session.is_running && !session.awaiting_assistant)) continue;
-    const label = session.agent_name?.trim() || session.profile_name?.trim() || session.title?.trim() || session.id;
+    const label = humanSessionName(session.agent_name?.trim() || session.profile_name?.trim() || session.title?.trim(), session.id);
     rows.push({ id: session.id, name: label, text: session.title !== label ? session.title || null : null,
       taskId: session.active_task_id, state: session.is_running ? "working" : "waiting", open: () => onOpenSession(session.id) });
   }

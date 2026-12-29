@@ -24,9 +24,9 @@ it("does not overwrite a confirmed agent pause with a late focus refresh", async
   await act(async () => { render(<AgentNudges agentId="bot" />); });
   fireEvent.focus(window);
   fireEvent.click(screen.getByRole("button"));
-  await screen.findByText("Resume idle nudges for bot");
+  await screen.findByText("Resume idle nudges for Agent without a name");
   await act(async () => release());
-  expect(screen.getByText("Resume idle nudges for bot")).toBeTruthy();
+  expect(screen.getByText("Resume idle nudges for Agent without a name")).toBeTruthy();
   expect(api.setNudgePause).toHaveBeenCalledExactlyOnceWith({ agentId: "bot", paused: true });
 });
 
@@ -38,5 +38,5 @@ it("leaves a refusal visible until retry", async () => {
   await screen.findByRole("alert");
   expect(api.getNudgePause).toHaveBeenCalledTimes(1);
   fireEvent.click(screen.getByText("Retry"));
-  await screen.findByText("Pause idle nudges for bot");
+  await screen.findByText("Pause idle nudges for Agent without a name");
 });

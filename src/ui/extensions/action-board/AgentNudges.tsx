@@ -1,3 +1,4 @@
+import { humanAgentName } from "@/lib/humanLabels";
 import { useEffect, useRef, useState } from "react";
 import { useLensRuntimeOptional } from "../../../runtime";
 import { currentBoardVisit, isBoardVisitCurrent } from "./actionBoardStore";
@@ -71,7 +72,7 @@ export function useIdleReminders(agentId: string) {
 
 export function AgentNudges({ agentId, projectId }: { agentId: string; projectId?: string | null }) {
   const ownerDisplay = useTicketOwnerDisplay();
-  const displayName = ownerDisplay(projectId, agentId).name || agentId;
+  const displayName = humanAgentName(ownerDisplay(projectId, agentId).name, agentId);
   const reminders = useIdleReminders(agentId);
   if (!reminders) return null;
   const { paused, ready, failed, toggle, again } = reminders;

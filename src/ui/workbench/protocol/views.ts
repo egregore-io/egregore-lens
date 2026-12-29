@@ -1,3 +1,4 @@
+import { humanPaneTitle } from "@/lib/humanLabels";
 import type {
   OpenPaneInput,
   PaneParams,
@@ -331,7 +332,7 @@ function openPaneInputForRailPane(
     sessionId: pane.sessionId,
     slot: regionId,
     surfaceId: pane.surfaceId,
-    title: pane.title ?? pane.surfaceId,
+    title: humanPaneTitle(pane.title, pane.surfaceId),
     ...(pane.associations !== undefined ? { associations: pane.associations } : {}),
     ...(pane.closable !== undefined ? { closable: pane.closable } : {}),
   };

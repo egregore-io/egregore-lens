@@ -352,4 +352,38 @@ describe("ask-user element", () => {
     expect(screen.queryByRole("button", { name: "Send answers" })).toBeNull();
     expect(sendPrompt).not.toHaveBeenCalled();
   });
+
+  it("renders a human label instead of the raw set ID on resolved and unresolved question references", async () => {
+    const pendingElement = instance();
+    const view = render(<Chat element={pendingElement} />);
+    const transcript = screen.getByTestId("transcript");
+    expect(transcript.textContent).not.toContain("ask_0123456789ab");
+    const chipButton = within(transcript).getByRole("button", { name: /Question/ });
+    expect(chipButton.textContent).toContain("Question");
+    expect(chipButton.textContent).not.toContain("ask_0123456789ab");
+    expect(chipButton.getAttribute("aria-label") ?? "").not.toContain("ask_0123456789ab");
+
+    // Hovering opens the preview with a human label while still resolving by the original set ID.
+    fireEvent.pointerEnter(chipButton, { pointerType: "mouse" });
+    const preview = await screen.findByRole("dialog", { name: "Question preview" }, { timeout: 4000 });
+    expect(preview.getAttribute("data-peek")).toBe("question");
+    expect(preview.textContent).not.toContain("ask_0123456789ab");
+    expect(document.body.innerHTML).not.toContain("ask_0123456789ab preview");
+    view.unmount();
+
+    // Unresolved reference (different ownerKey): falls back to human children without the raw set ID.
+    function UnresolvedSummary() {
+      const desc = askUserElementType.useDescription(pendingElement);
+      return (
+        <InteractiveElementsProvider ownerKey="chat:other" elements={[pendingElement]}>
+          <div data-testid="unresolved-summary">{desc.summary}</div>
+        </InteractiveElementsProvider>
+      );
+    }
+    render(<UnresolvedSummary />);
+    const unresolved = screen.getByTestId("unresolved-summary");
+    expect(unresolved.textContent).toContain("Question");
+    expect(unresolved.textContent).not.toContain("ask_0123456789ab");
+    expect(within(unresolved).queryByRole("button")).toBeNull();
+  });
 });

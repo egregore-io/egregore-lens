@@ -1,3 +1,4 @@
+import { humanDisplayName, humanPersonName } from "@/lib/humanLabels";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { LENS_ACTION_ITEMS_REFRESH_EVENT } from "@/lib/protocol";
 import { missedEvents } from "@/runtime/lanes/laneChannel";
@@ -166,7 +167,7 @@ export function pickStatuses(raw: unknown): JiraWorkflowStatus[] {
   return raw.flatMap(row => {
     const r = record(row);
     const id = str(r?.id);
-    return id ? [{ id, name: str(r?.name) ?? id, category: str(r?.category) ?? "indeterminate" }] : [];
+    return id ? [{ id, name: humanDisplayName(str(r?.name), "Unnamed status", id), category: str(r?.category) ?? "indeterminate" }] : [];
   });
 }
 
@@ -176,7 +177,7 @@ export function pickJiraUsers(raw: unknown): JiraAssignableUser[] {
     const r = record(row);
     const accountId = str(r?.accountId);
     if (!accountId) return [];
-    const displayName = str(r?.displayName) ?? accountId;
+    const displayName = humanPersonName(str(r?.displayName), accountId);
     const avatarUrl = str(r?.avatarUrl);
     return [{ accountId, displayName, ...(avatarUrl ? { avatarUrl } : {}) }];
   });

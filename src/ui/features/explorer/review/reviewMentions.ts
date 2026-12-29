@@ -242,6 +242,7 @@ export function reviewNoteSentTo(entries: readonly CommentEntry[]): ReviewSentTo
     const out: ReviewSentTo[] = [];
     for (const row of accepted) {
       const label = (row.label ?? "").replace(/^@/, "").trim() || "Agent";
+      // lens-id-allow: non-display avatar seed
       if (!out.some((known) => known.label === label)) out.push({ label, seed: row.agent_id ?? row.recipient.target_id });
     }
     return out;

@@ -1,3 +1,4 @@
+import { humanDisplayName } from "@/lib/humanLabels";
 import type { LensRuntimeContract } from "@/runtime";
 import type {
   ActiveProfileResult,
@@ -148,7 +149,7 @@ export function profileBundleFromRecord(
     bundle: {
       id,
       source_profile_id: stringFromUnknown(raw.source_profile_id) ?? id,
-      name: stringFromUnknown(raw.name) ?? id,
+      name: humanDisplayName(stringFromUnknown(raw.name), "Profile without a name", id),
       provider:
         stringFromUnknown(raw.provider) ?? fallbackProvider ?? "",
       scaffold_profile_id:
@@ -431,7 +432,7 @@ export function ensureActiveProfileMeta(
   const existing = profiles.find((profile) => profile.id === id);
   const meta: ProfileMeta = {
     id,
-    name: active.bundle.name || id,
+    name: humanDisplayName(active.bundle.name, "Profile without a name", id),
     provider: active.bundle.provider,
     scaffold_profile_id: active.bundle.scaffold_profile_id ?? null,
     scaffolds: active.bundle.scaffolds,

@@ -1816,8 +1816,8 @@ export function DesignRunView(props: DesignRunViewProps) {
     ...defaultHistory(run),
     ...(props.approvalHistory
       ? props.approvalHistory.map((e) => `${e.kind === "approved" ? "Approved" : "Reopened"} ${runRevision(run, e.revision)?.label ?? e.revision}`)
-      : [...approved].map((id) => `Approved ${runRevision(run, id)?.label ?? id}`)),
-    ...[...(props.superseded ?? [])].map((id) => `${runRevision(run, id)?.label ?? id} changed after approval · In review again`),
+      : [...approved].map((id) => `Approved ${runRevision(run, id)?.label ?? "revision"}`)),
+    ...[...(props.superseded ?? [])].map((id) => `${runRevision(run, id)?.label ?? "Revision"} changed after approval · In review again`),
   ];
   const sheetBody = (() => {
     if (!sheet) return null;

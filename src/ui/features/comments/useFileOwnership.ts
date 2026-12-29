@@ -7,6 +7,7 @@
 // Waiting comments are enumerated across ALL open entries via `port.listFileUnsent`;
 // Send hands each to `sendComment` (owner plus its own @mentions, resolved at the click).
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { humanAgentName, isOpaqueInternalId } from "@/lib/humanLabels";
 import { humanErrorMessage } from "@/lib/humanErrors";
 import type {
   CommentDelivery,
@@ -88,7 +89,7 @@ export function resolveOwnerTarget(
 }
 
 export function fileOwnerForTarget(target: CommentDeliveryTarget): CommentFileOwnerView {
-  const name = target.label.replace(/^@/, "").trim() || target.recipient.targetId;
+  const name = humanAgentName(target.label.replace(/^@/, ""), target.recipient.targetId);
   return { kind: "agent", id: name, label: name,
     ...(target.direct ? { direct: target.direct } : { recipient: target.recipient }) };
 }
@@ -96,7 +97,11 @@ export function fileOwnerForTarget(target: CommentDeliveryTarget): CommentFileOw
 export function formatOwnerDisplay(owner: CommentFileOwnerView | null): string {
   if (!owner) return "Unassigned";
   if (owner.kind === "human") return humanOwner(owner).label;
-  const clean = (owner.label || owner.id).replace(/^@/, "").trim();
+  const rawLabel = owner.label?.replace(/^@/, "").trim() || "";
+  const rawId = owner.id?.replace(/^@/, "").trim() || "";
+  const internalId = owner.recipient?.targetId ?? (isOpaqueInternalId(rawId) ? rawId : null);
+  const candidate = rawLabel || (!isOpaqueInternalId(rawId) ? rawId : null);
+  const clean = humanAgentName(candidate, internalId);
   return clean ? `@${clean}` : "Unassigned";
 }
 
@@ -509,7 +514,7 @@ export function useFileOwnership({
   const effectiveOwnership = useMemo<CommentFileOwnershipView | null>(() => {
     if (!own.ownership) return null;
     if (!autoPick) return own.ownership;
-    const cleanName = autoPick.target.label.replace(/^@/, "").trim() || autoPick.target.recipient.targetId;
+    const cleanName = humanAgentName(autoPick.target.label.replace(/^@/, ""), autoPick.target.recipient.targetId);
     return {
       ...own.ownership,
       owner: {
@@ -686,7 +691,7 @@ export function useFileOwnership({
     if (!pmTarget) return false;
     return setOwner({
       kind: "agent",
-      id: pmTarget.label.replace(/^@/, "").trim() || pmTarget.recipient.targetId,
+      id: humanAgentName(pmTarget.label.replace(/^@/, ""), pmTarget.recipient.targetId),
       label: pmTarget.label,
       recipient: pmTarget.recipient,
     });

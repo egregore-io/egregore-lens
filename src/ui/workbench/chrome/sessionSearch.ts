@@ -1,3 +1,4 @@
+import { humanSessionName } from "@/lib/humanLabels";
 import type { SessionMeta } from "@/ports";
 
 function normalize(value: unknown): string {
@@ -41,7 +42,7 @@ export function filterSessionSearchResults(
 }
 
 export function sessionSearchTitle(session: SessionMeta): string {
-  return session.title?.trim() || session.id.slice(0, 8);
+  return humanSessionName(session.title, session.id);
 }
 
 export function sessionSearchHint(session: SessionMeta): string {

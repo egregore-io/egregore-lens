@@ -37,6 +37,7 @@ import { ProtocolPeekCard } from "./ProtocolPeekCard";
 import { ReferencePeek } from "./ReferencePeek";
 import PeekCard from "./peekCards";
 import { loadPeekCardsModule } from "./peekCardsLoader";
+import { ReferenceScope } from "../ReferenceScope";
 import {
   registerScopedReferenceKind,
   type Reference,
@@ -723,5 +724,84 @@ describe("Shared Peek Protocol Host (18 acceptance checks)", () => {
     }
     expect(validated!.actions).toHaveLength(MAX_PEEK_ACTIONS);
     expect([...validated!.allowedActionIds]).toEqual(["a1", "a2", "a3", "a4"]);
+  });
+
+  it("replaces opaque nested ref and person IDs with human labels while preserving human references and avoiding agent collisions", async () => {
+    const gatewayUrl = "http://127.0.0.1:4100";
+    const openSpy = vi.fn(() => true);
+    const disposeAgents = registerScopedReferenceKind({
+      id: "test.nexus/opaque-person-collision",
+      grammar: { type: "sigil-name", sigil: "@" },
+      provider: {
+        index: (scope) =>
+          scope.gateway === gatewayUrl
+            ? new Map<string, ScopedReferenceEntry>([
+                ["Agent", { id: "unrelated", label: "Agent" }],
+                ["Tech", { id: "tech-lane", label: "Tech" }],
+              ])
+            : null,
+        confirm: (token) => ({ target: token }),
+      },
+      open: openSpy,
+    });
+
+    try {
+      const opaqueVisit = makeStoreVisit({
+        header: { title: "Opaque field check" },
+        sections: [
+          {
+            type: "fields",
+            rows: [
+              { label: "Assignee", value: { kind: "person", target: { plugin: "lens.nexus", kind: "agent", id: "a_s_9f8e7d6c" } } },
+              { label: "Reviewer", value: { kind: "person", target: { plugin: "lens.nexus", kind: "agent", id: "Tech" } } },
+              { label: "Human ref", value: { kind: "ref", target: { plugin: "lens.action-board", kind: "ticket", id: "T-35" } } },
+              { label: "Opaque ticket", value: { kind: "ref", target: { plugin: "lens.action-board", kind: "ticket", id: "board-4636b88aaa3b" } } },
+              { label: "Opaque question", value: { kind: "ref", target: { plugin: "lens.nexus", kind: "question", id: "ask_0123456789ab" } } },
+            ],
+          },
+        ],
+        actions: [],
+      });
+
+      registerBuiltinPeekOwner(
+        "lens.action-board",
+        { id: "ticket", version: 1, mode: "description" },
+        { peekProvider: { resolve: async () => opaqueVisit.visit } },
+      );
+
+      const { container } = render(
+        <ReferenceScope value={{ gateway: gatewayUrl }}>
+          <ProtocolPeekCard
+            target={{ plugin: "lens.action-board", kind: "ticket", id: "T-99" }}
+            scope={{ projectId: "alpha", gateway: gatewayUrl }}
+            actions={{ open: vi.fn(), label: "Open" }}
+            expanded={false}
+            onExpand={() => {}}
+            onClose={() => {}}
+          />
+        </ReferenceScope>,
+      );
+
+      await screen.findByText("Opaque field check");
+      expect(container.querySelector('[data-peek-ref="lens.action-board:ticket:T-35"]')?.textContent).toBe("T-35");
+      expect(container.querySelector('[data-peek-ref="lens.action-board:ticket:board-4636b88aaa3b"]')?.textContent).toBe("Ticket");
+      expect(container.querySelector('[data-peek-ref="lens.nexus:question:ask_0123456789ab"]')?.textContent).toBe("Question");
+      expect(container.textContent).not.toContain("a_s_9f8e7d6c");
+      expect(container.textContent).not.toContain("board-4636b88aaa3b");
+      expect(container.textContent).not.toContain("ask_0123456789ab");
+
+      // Opaque assignee renders inert fallback "Agent" and never resolves or opens unrelated @Agent.
+      expect(screen.queryByRole("button", { name: /Agent/i })).toBeNull();
+      fireEvent.click(screen.getByText("Agent"));
+      expect(openSpy).not.toHaveBeenCalled();
+
+      // Named reviewer "Tech" still resolves and opens its lane.
+      const techChip = screen.getByRole("button", { name: /Tech/i });
+      fireEvent.click(techChip);
+      expect(openSpy).toHaveBeenCalledTimes(1);
+      expect(openSpy).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ id: "tech-lane" }));
+    } finally {
+      disposeAgents();
+    }
   });
 });

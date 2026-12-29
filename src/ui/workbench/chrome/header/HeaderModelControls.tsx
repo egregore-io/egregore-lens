@@ -1,3 +1,4 @@
+import { humanDisplayName } from "@/lib/humanLabels";
 import { ChevronDown, ListEnd, Play } from "lucide-react";
 import {
   Button,
@@ -94,7 +95,9 @@ function ModelChip() {
   // overlays) are not user-pickable — keep them out of the chat profile menu.
   const selectable = selectableProfiles(profiles);
   const provider = activeProfile?.bundle.provider ?? null;
-  const label = activeProfile?.bundle.name || activeProfile?.profile_id || "-";
+  const label = activeProfile
+    ? humanDisplayName(activeProfile.bundle.name, "Profile without a name", activeProfile.profile_id)
+    : "-";
   const activeId = activeProfile?.profile_id ?? null;
 
   return (

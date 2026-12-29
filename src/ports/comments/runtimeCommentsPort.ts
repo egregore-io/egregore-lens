@@ -1,6 +1,7 @@
 // The one adapter between the comments port and the `comments` runtime
 // namespace (C39 wire shapes). Every wire field name lives in this file; the
 // shared UI sees only the port's types (CommentsPort.ts).
+import { humanAgentName } from "@/lib/humanLabels";
 import type { CommentSendResult } from "@/runtime/types/comments";
 import type { AttachmentRef } from "../attachments/AttachmentStore";
 import { useMemo } from "react";
@@ -774,7 +775,7 @@ function lastSentView(lastSent: CommentLastSent | null | undefined): CommentLast
   const identity = recipientIdentity(lastSent.recipient);
   // A comment can go to an agent directly, outside every project.
   if ((!identity.projectId && !isDirectRecipient(identity)) || !identity.kind || !identity.source || !identity.targetId) return null;
-  return { ...identity, label: lastSent.label || identity.targetId, sentAt: lastSent.sent_at };
+  return { ...identity, label: humanAgentName(lastSent.label, identity.targetId), sentAt: lastSent.sent_at };
 }
 
 function recipientView(recipient: CommentThreadRecipient): CommentRecipientView {

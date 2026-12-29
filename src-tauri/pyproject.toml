@@ -14,7 +14,7 @@ dependencies = [
     "python-dotenv >= 1.0",
     "pactree",
     "markdown-it-py == 4.*",
-    "mcp >= 1.0",
+    "mcp >= 1.0, < 2",
 ]
 
 [project.entry-points.pytauri]

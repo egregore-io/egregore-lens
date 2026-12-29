@@ -131,6 +131,7 @@ _CLI_INVOKE_ALLOWED_METHODS = frozenset({
     "projects.action_items_list",
     "projects.action_items_archived_list",
     "projects.search_content",
+    "projects.command_scope",
     "projects.action_items_search",
     "projects.action_items_search_rebuild",
     "projects.action_item_create",
@@ -1219,6 +1220,9 @@ class ReplyIngress:
                     if ":" in str(args_dict.get("ref", "")):
                         raise ValueError("A discussion entry address requires shared discussions")
                     raw = await dispatch(method, args_dict, self._app_handle)
+            elif method == "projects.command_scope":
+                from lens.domains.projects.command_scope import for_peer
+                raw = await for_peer(pid, args_dict, self._app_handle)
             elif method == "projects.search_content":
                 from lens.domains.projects.search import search_for_peer
                 raw = await search_for_peer(pid, args_dict, self._app_handle)

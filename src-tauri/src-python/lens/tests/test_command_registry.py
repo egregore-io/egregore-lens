@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import io
 import json
+import shlex
 import sys
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
@@ -60,6 +62,9 @@ class CommandRegistryTests(unittest.TestCase):
     def test_unpublished_commands_stay_hidden_by_default(self) -> None:
         names = {spec.name for spec in self.registry.catalog()}
         for hidden in (
+            "search",
+            "logs",
+            "proj tickets suggest",
             "proj tickets check-duplicates",
             "proj tickets dedupe-sweep",
             "proj tickets backfill-git-work",
@@ -71,6 +76,9 @@ class CommandRegistryTests(unittest.TestCase):
             self.assertNotIn(hidden, search_names)
         all_names = {spec.name for spec in self.registry.catalog(include_unpublished=True)}
         self.assertIn("proj tickets dedupe-sweep", all_names)
+        self.assertIn("proj tickets suggest", all_names)
+        self.assertIn("search", all_names)
+        self.assertIn("logs", all_names)
 
     def test_roles_recorded_without_enforcement(self) -> None:
         logs_spec, is_alias = self.registry.get("logs")
@@ -102,9 +110,88 @@ class CommandRegistryTests(unittest.TestCase):
             translate_plugin_first_argv(["proj", "tickets", "review", "pass", "T-1", "--note", "ok"]),
             ["projects", "ticket", "review", "T-1", "pass", "--note", "ok"],
         )
-        # Old names pass through unchanged.
+        self.assertEqual(
+            translate_plugin_first_argv(["msg", "send", "scout", "--topic", "review", "--urgency", "now", "-m", "Hi"]),
+            ["msg", "scout", "--topic", "review", "--priority", "urgent", "-m", "Hi"],
+        )
+        self.assertEqual(
+            translate_plugin_first_argv(["msg", "send", "scout", "--topic", "review", "--urgency", "next", "-m", "Hi"]),
+            ["msg", "scout", "--topic", "review", "--priority", "normal", "-m", "Hi"],
+        )
+        self.assertEqual(
+            translate_plugin_first_argv(["msg", "inbox", "list", "--all"]),
+            ["inbox", "list", "--all"],
+        )
+        self.assertEqual(
+            translate_plugin_first_argv(["msg", "ask", "--source", "agent"]),
+            ["ask", "--source", "agent"],
+        )
         legacy = ["projects", "ticket", "show", "T-1"]
         self.assertEqual(translate_plugin_first_argv(legacy), legacy)
+
+    def test_every_published_example_dispatches_through_cli_main(self) -> None:
+        caller = cli.Caller(id="a_test", name="tester", session_id="s_test", kind="agent")
+        dispatched: list[tuple[str, str, str, object]] = []
+
+        async def fake_execute(args, _client, _stdin):
+            dispatched.append((
+                getattr(args, "plugin", ""),
+                getattr(args, "noun", "") or "",
+                getattr(args, "verb", "") or "",
+                getattr(args, "to", None)
+                or getattr(args, "ref", None)
+                or getattr(args, "a", None),
+            ))
+
+        published = self.registry.catalog(include_unpublished=False)
+        self.assertGreater(len(published), 15)
+
+        with (
+            mock.patch.object(cli, "resolve_caller", return_value=caller),
+            mock.patch.object(cli, "_command_home", return_value=Path("/tmp/synthetic-lens-home")),
+            mock.patch.object(cli, "_supports_local_peer_transport", return_value=True),
+            mock.patch.object(cli, "UnixSocketBoardClient", side_effect=lambda home: object()),
+            mock.patch.object(cli, "execute", side_effect=fake_execute),
+            mock.patch.dict("os.environ", {}, clear=False),
+        ):
+            for spec in published:
+                tokens = shlex.split(spec.example)
+                self.assertEqual(tokens[0], "lens-cmd", f"bad example prefix on {spec.name}")
+                argv = tokens[1:]
+                out = io.StringIO()
+                err = io.StringIO()
+                with self.subTest(command=spec.name), redirect_stdout(out), redirect_stderr(err):
+                    rc = cli.main(argv)
+                self.assertEqual(rc, 0, f"{spec.name} ({spec.example}) failed: stderr={err.getvalue()}")
+
+        # Verify msg send translated recipient + urgency flags and tickets/inbox routed properly.
+        self.assertIn(("msg", "", "", "scout"), dispatched)
+        self.assertIn(("inbox", "", "list", None), dispatched)
+        self.assertIn(("inbox", "", "read", None), dispatched)
+        self.assertIn(("projects", "ticket", "show", "T-1"), dispatched)
+        self.assertIn(("projects", "ticket", "update", "T-1"), dispatched)
+        self.assertIn(("projects", "ticket", "title", "T-1"), dispatched)
+        self.assertIn(("projects", "ticket", "review", "T-1"), dispatched)
+
+    def test_msg_send_preserves_recipient_and_priority_flags(self) -> None:
+        ap = cli.parser()
+        urgent_args = ap.parse_args(
+            translate_plugin_first_argv(
+                ["msg", "send", "scout", "--topic", "release", "--urgency", "now", "-m", "Ping"]
+            )
+        )
+        self.assertEqual(urgent_args.plugin, "msg")
+        self.assertEqual(urgent_args.to, "scout")
+        self.assertEqual(urgent_args.topic, "release")
+        self.assertEqual(urgent_args.priority, "urgent")
+        self.assertEqual(urgent_args.message, "Ping")
+
+        next_args = ap.parse_args(
+            translate_plugin_first_argv(
+                ["msg", "send", "scout", "--topic", "release", "--urgency", "next", "-m", "Later"]
+            )
+        )
+        self.assertEqual(next_args.priority, "normal")
 
     def test_suggest_and_tool_search_cli(self) -> None:
         self.assertEqual(self.registry.suggest("proj tickets get", limit=1)[0].name, "proj tickets show")

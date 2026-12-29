@@ -1819,6 +1819,10 @@ def main(argv: list[str] | None = None) -> int:
     if words[:1] == ["tool-search"]:
         from lens.command_registry import run_tool_search
         return run_tool_search(words[1:])
+    if len(words) >= 2 and words[0] == "msg" and words[1] in ("send", "ask", "inbox"):
+        from lens.command_registry import translate_plugin_first_argv
+        words = translate_plugin_first_argv(words)
+        argv = words
     if words[:2] == ["proj", "tickets"]:
         from lens.command_registry import default_registry, translate_plugin_first_argv
         if len(words) == 2 or words[2] in ("-h", "--help"):

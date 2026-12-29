@@ -227,25 +227,27 @@ def _register_core(registry: CommandRegistry) -> None:
             plugin="core",
             thing="",
             verb="search",
-            summary="Search project content: tickets, pages, decisions, comments, mock-ups, and changes.",
+            summary="Search project content (excluded until host search route lands).",
             params=(
                 ParamSpec("query", "string", "Words to search across readable projects.", required=True),
                 ParamSpec("--json", "boolean", "Output results as JSON."),
             ),
             roles=ALL_ROLES,
             example='lens-cmd search "delivery timeout"',
+            published=False,
         ),
         CommandSpec(
             name="logs",
             plugin="core",
             thing="",
             verb="logs",
-            summary="Read Lens or Nexus logs (PM and operator only).",
+            summary="Read Lens or Nexus logs (PM and operator only; excluded until handler lands).",
             params=(
                 ParamSpec("--tail", "integer", "Number of recent log lines to return."),
             ),
             roles=(OP, PM),
             example="lens-cmd logs --tail 100",
+            published=False,
         ),
         CommandSpec(
             name="msg send",
@@ -272,9 +274,12 @@ def _register_core(registry: CommandRegistry) -> None:
             summary="Print an ask-user Nexus chat card envelope without contacting Lens.",
             params=(
                 ParamSpec("--source", "string", "Sender label shown on the card."),
+                ParamSpec("--header", "string", "Short card header."),
+                ParamSpec("--question", "string", "Question text."),
+                ParamSpec("--option", "string[]", "Answer option (repeat at least twice)."),
             ),
             roles=ALL_ROLES,
-            example="lens-cmd msg ask --source agent",
+            example='lens-cmd msg ask --source agent --header Mode --question "Which?" --option A --option B',
             aliases=("ask",),
             legacy_prefix=("ask",),
         ),
@@ -429,7 +434,7 @@ def _register_proj_tickets(registry: CommandRegistry) -> None:
             plugin="proj",
             thing="tickets",
             verb="suggest",
-            summary="Propose a new ticket or fault to the PM without waking anyone unless urgent.",
+            summary="Propose a new ticket to the PM (excluded until proposal handler lands).",
             params=(
                 ParamSpec("title", "string", "Short summary of the fault or wish.", required=True),
                 ParamSpec("--project", "string", "Project id or name."),
@@ -438,6 +443,7 @@ def _register_proj_tickets(registry: CommandRegistry) -> None:
             ),
             roles=ALL_ROLES,
             example='lens-cmd proj tickets suggest "Status command wipes list"',
+            published=False,
         ),
         CommandSpec(
             name="proj tickets create",
@@ -589,7 +595,7 @@ def _register_proj_tickets(registry: CommandRegistry) -> None:
                 ParamSpec("--note", "string", "Supporting note."),
             ),
             roles=(OP, PM, BUILDER),
-            example="lens-cmd proj tickets done-check T-1 yes --reviewer rev_1",
+            example="lens-cmd proj tickets done-check T-1 yes --request req_1 --reviewer rev_1",
             aliases=("projects ticket done-check",),
             legacy_prefix=("projects", "ticket", "done-check"),
         ),
@@ -727,11 +733,38 @@ def default_registry() -> CommandRegistry:
 
 
 def translate_plugin_first_argv(argv: list[str]) -> list[str]:
-    """Translate plugin-first `proj tickets ...` forms to existing handler argv.
+    """Translate plugin-first CLI forms to existing handler argv.
 
-    Old `projects ticket ...` names pass through unchanged so existing callers
-    continue to work identically.
+    Supported namespaces: ``proj tickets ...``, ``msg send ...``, ``msg ask ...``,
+    and ``msg inbox list|read ...``. Old names pass through unchanged so existing
+    callers continue to work identically.
     """
+    if len(argv) >= 2 and argv[0] == "msg":
+        sub = argv[1]
+        rest = argv[2:]
+        if sub == "ask":
+            return ["ask", *rest]
+        if sub == "inbox":
+            return ["inbox", *rest]
+        if sub == "send":
+            out: list[str] = ["msg"]
+            idx = 0
+            while idx < len(rest):
+                token = rest[idx]
+                if token == "--urgency" and idx + 1 < len(rest):
+                    urgency = rest[idx + 1]
+                    out.extend(["--priority", "urgent" if urgency == "now" else "normal"])
+                    idx += 2
+                    continue
+                if token.startswith("--urgency="):
+                    urgency = token.split("=", 1)[1]
+                    out.extend(["--priority", "urgent" if urgency == "now" else "normal"])
+                    idx += 1
+                    continue
+                out.append(token)
+                idx += 1
+            return out
+        return argv
     if len(argv) < 2 or argv[0] != "proj" or argv[1] != "tickets":
         return argv
     rest = argv[2:]

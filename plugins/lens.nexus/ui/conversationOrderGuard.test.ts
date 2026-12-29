@@ -19,13 +19,14 @@ function collectNonTestTsFiles(dir: string): string[] {
   return out;
 }
 
-describe("static guard: deliveryOrder.ts is the sole conversation-order authority", () => {
+describe("static guard: conversationOrder.ts is the sole conversation-order authority", () => {
   const allFiles = collectNonTestTsFiles(UI_ROOT);
   const nonOrderFiles = allFiles.filter(
-    (file) => path.resolve(file) !== path.resolve(UI_ROOT, "deliveryOrder.ts"),
+    (file) => path.resolve(file) !== path.resolve(UI_ROOT, "conversationOrder.ts"),
   );
 
-  it("forbids deleted duplicate ordering helpers outside deliveryOrder.ts", () => {
+  it("forbids retired deliveryOrder module and duplicate ordering helpers", () => {
+    expect(fs.existsSync(path.join(UI_ROOT, "deliveryOrder.ts"))).toBe(false);
     const forbiddenSymbols = [
       "resolvePrePactInsertIndex",
       "sortRecordedRowsByPactOrder",
@@ -36,6 +37,9 @@ describe("static guard: deliveryOrder.ts is the sole conversation-order authorit
     const violations: string[] = [];
     for (const file of nonOrderFiles) {
       const text = fs.readFileSync(file, "utf8");
+      if (/from\s+["']\.\.?\/deliveryOrder["']/.test(text)) {
+        violations.push(`${path.relative(UI_ROOT, file)}: imports deleted deliveryOrder.ts`);
+      }
       for (const sym of forbiddenSymbols) {
         if (new RegExp(`\\b${sym}\\b`).test(text)) {
           violations.push(`${path.relative(UI_ROOT, file)}: references deleted symbol ${sym}`);
@@ -45,7 +49,7 @@ describe("static guard: deliveryOrder.ts is the sole conversation-order authorit
     expect(violations).toEqual([]);
   });
 
-  it("forbids sorting or splicing conversation rows outside deliveryOrder.ts", () => {
+  it("forbids sorting or splicing conversation rows outside conversationOrder.ts", () => {
     const forbiddenPatterns: Array<{ name: string; re: RegExp }> = [
       {
         name: "direct conversation row .sort(...)",
@@ -56,7 +60,7 @@ describe("static guard: deliveryOrder.ts is the sole conversation-order authorit
         re: /\b(?:rows|messages|reconciled|canonicalRows|transcriptRows)\s*\.splice\s*\([^)]*,\s*0\s*,/,
       },
       {
-        name: "direct PACT revision comparison outside deliveryOrder.ts",
+        name: "direct PACT revision comparison outside conversationOrder.ts",
         re: /\bentry\.revision\s*-\s*[a-zA-Z0-9_.]+\.revision\b/,
       },
     ];
@@ -73,10 +77,9 @@ describe("static guard: deliveryOrder.ts is the sole conversation-order authorit
     expect(violations).toEqual([]);
   });
 
-  it("deliveryOrder.ts never branches on harness name", () => {
-    const deliveryOrderSrc = fs.readFileSync(path.join(UI_ROOT, "deliveryOrder.ts"), "utf8");
-    // Strip comments so doc comments explaining the architecture do not trigger false positives.
-    const withoutComments = deliveryOrderSrc
+  it("conversationOrder.ts never branches on harness name", () => {
+    const orderSrc = fs.readFileSync(path.join(UI_ROOT, "conversationOrder.ts"), "utf8");
+    const withoutComments = orderSrc
       .replace(/\/\*[\s\S]*?\*\//g, "")
       .replace(/\/\/[^\n]*/g, "");
     const harnessBranchRe = /\b(?:claude|codex|antigravity|agy|opencode|hermes)\b/i;

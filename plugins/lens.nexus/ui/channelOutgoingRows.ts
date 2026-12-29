@@ -1,5 +1,7 @@
 import type { NexusConversationRow } from "./chatContract";
-import { orderConversationRows } from "./deliveryOrder";
+import {
+  orderConversationRows,
+} from "./conversationOrder";
 
 type Status = "sent" | "delivered" | "unconfirmed" | "failed";
 type Receipt = { status?: string; messageId?: string | null; reason?: string };

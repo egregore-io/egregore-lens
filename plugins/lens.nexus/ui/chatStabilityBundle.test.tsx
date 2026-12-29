@@ -10,7 +10,10 @@ import {
   SESSION_STREAM_ROW_LIMIT,
   type NexusStreamRow,
 } from "./sessionStreamStore";
-import { orderConversationRows, SessionOrderAuditor } from "./deliveryOrder";
+import {
+  orderConversationRows,
+  SessionOrderAuditor,
+} from "./conversationOrder";
 import { flushChatStreamLogsNow } from "./chatStreamLog";
 import { formatLoadErrorBanner } from "./components/conversationBanners";
 import type { NexusConversationRow } from "./chatContract";

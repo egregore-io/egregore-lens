@@ -4,8 +4,10 @@ import type { NexusConversationRow } from "./chatContract";
 import {
   isNexusDeliveryConfirmed,
   nexusConfirmationTier,
+} from "./deliveryStatus";
+import {
   orderConversationRows,
-} from "./deliveryOrder";
+} from "./conversationOrder";
 import { reconcileCachedConversationRows } from "./localChatCache";
 import type { RecordingEvidence } from "./recordingEvidence";
 import { SessionOutgoingRows } from "./sessionOutgoing";

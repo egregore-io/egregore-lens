@@ -162,6 +162,14 @@ export type NexusConversationRow = {
   turnOrigin?: string | null;
   isMeta?: boolean;
   wakeupSource?: string | null;
+  /** Monotonic Nexus core step/helper fields passed through verbatim from Nexus. */
+  stepNumber?: number | null;
+  stepId?: string | null;
+  turnId?: string | null;
+  helperId?: string | null;
+  parentTurnId?: string | null;
+  /** Synthetic API/transport error flag carried from the stream projection. */
+  isApiErrorMessage?: boolean;
   /** Delivery outcome when an accepted operator turn was subsequently rewound
    * or cancelled before reply. Never hides the bubble — renders Not delivered
    * with Resend. */

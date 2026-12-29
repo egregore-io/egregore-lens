@@ -6,7 +6,9 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import type { NexusUi } from "./runtime";
 import { peerDeliveryFailureLine, peerDeliveryFailureOf } from "./peerDeliveryFailure";
 import { readRelayedComment, type RelayedComment } from "./actionBoardRelay";
-import { orderConversationRows } from "./deliveryOrder";
+import {
+  orderConversationRows,
+} from "./conversationOrder";
 import type { NexusConversationRow } from "./chatContract";
 
 /** `comment`: the body is a comment made in Lens and relayed, drawn as a card. */

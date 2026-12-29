@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { BridgeHistoryController } from "./bridgeHistory";
 import { BridgeLiveHub, joinHistoryWithBridgeRows, type BridgeLiveTransport } from "./bridgeChatReader";
-import { orderConversationRows } from "./deliveryOrder";
+import {
+  orderConversationRows,
+} from "./conversationOrder";
 
 type Listener = Parameters<BridgeLiveTransport["onEvent"]>[0];
 type Json = Record<string, unknown>;
@@ -159,7 +161,7 @@ describe("a chat put together from what is saved and what is live", () => {
     n.asked[1]!.answer(page([turn("t_5", [block(5, "five")]), turn("t_4", [block(4, "four")])], { hasMore: true, nextBefore: "before four" })); await n.settle();
     void n.chat.loadEarlier(WHERE.agentId, WHERE.sessionId); await n.settle();
     expect(n.asked[2]!.params).toMatchObject({ before: "before four" });
-    n.asked[2]!.answer(page([turn("t_3", [block(null, "three")]), turn("t_2", [block(null, "two")]), turn("t_1", [block(1, "one")])])); await n.settle();
+    n.asked[2]!.answer(page([turn("t_3", [block(3, "three")]), turn("t_2", [block(2, "two")]), turn("t_1", [block(1, "one")])])); await n.settle();
     expect(n.texts()).toEqual(["one", "two", "three", "four", "five"]);
   });
 

@@ -27,7 +27,9 @@ import {
   type ChatPipelineResponse,
   type ChatPipelineResultResponse,
 } from "./chatPipelineTypes";
-import { orderConversationRows } from "./deliveryOrder";
+import {
+  orderConversationRows,
+} from "./conversationOrder";
 
 export const DEFAULT_MAIN_THREAD_SLICE_MS = 6;
 export const MAX_FALLBACK_ORDER_ROWS = 256;

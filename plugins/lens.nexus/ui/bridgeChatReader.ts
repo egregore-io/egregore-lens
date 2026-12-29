@@ -3,7 +3,9 @@
 // connected bridge advertises `live_wal` with `liveStatus === "connected"`.
 import { emitNexusPluginLog } from "./chatStreamLog";
 import type { NexusConversationRow } from "./chatContract";
-import { orderConversationRows } from "./deliveryOrder";
+import {
+  orderConversationRows,
+} from "./conversationOrder";
 import { sayStopped, saysStopped } from "./refusal";
 import {
   BridgeTurnTable,

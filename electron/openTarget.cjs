@@ -139,21 +139,67 @@ function showFirstCloseNoticeOnce({
   return false;
 }
 
+const DEB_INSTALL_PREFIX = "/opt/egregore-lens/";
+const DEB_LAUNCHER_PATH = "/opt/egregore-lens/egregore-lens-launcher";
+
+/**
+ * Resolve the persistent executable path for Lens across platforms so relaunches and
+ * `<nexusHome>/lens-install.json` never point at an ephemeral AppImage mount (`/tmp/.mount_*`)
+ * or a raw `.deb` binary that skips its environment launcher wrapper.
+ */
+function resolvePersistentExecutablePath({
+  platform = process.platform,
+  execPath = process.execPath,
+  env = process.env,
+  fsMod = fs,
+} = {}) {
+  const rawExec = typeof execPath === "string" ? execPath.trim() : "";
+  if (platform === "linux") {
+    const appImage = typeof env?.APPIMAGE === "string" ? env.APPIMAGE.trim() : "";
+    if (appImage.startsWith("/") && !/[\x00-\x1f\x7f]/.test(appImage)) {
+      try {
+        if (fsMod.statSync(appImage).isFile()) return appImage;
+      } catch {
+        // Fall through to execPath resolution.
+      }
+    }
+    if (rawExec.startsWith(DEB_INSTALL_PREFIX)) {
+      try {
+        if (fsMod.statSync(DEB_LAUNCHER_PATH).isFile()) return DEB_LAUNCHER_PATH;
+      } catch {
+        // Fall through to rawExec when launcher wrapper is absent.
+      }
+    }
+  }
+  return rawExec;
+}
+
 /**
  * Record Lens's installed executable path in `<nexusHome>/lens-install.json` so `nexus-tray`
  * can open or focus Lens reliably from the taskbar icon.
  */
-function recordLensInstallPath({ nexusHome, executablePath, fsMod = fs } = {}) {
+function recordLensInstallPath({ nexusHome, executablePath, userDataDir, fsMod = fs } = {}) {
   if (!nexusHome || !executablePath || typeof executablePath !== "string") return false;
   const trimmed = executablePath.trim();
   if (!trimmed) return false;
+  const trimmedUserDataDir =
+    typeof userDataDir === "string" &&
+    userDataDir.trim() &&
+    !/[\x00-\x1f\x7f]/.test(userDataDir.trim())
+      ? userDataDir.trim()
+      : undefined;
   try {
     fsMod.mkdirSync(nexusHome, { recursive: true, mode: 0o700 });
     const target = path.join(nexusHome, LENS_INSTALL_FILE);
     const tmp = path.join(nexusHome, `${LENS_INSTALL_FILE}.${process.pid}.tmp`);
+    const payload = {
+      executablePath: trimmed,
+      ...(trimmedUserDataDir ? { userDataDir: trimmedUserDataDir } : {}),
+      updatedAt: new Date().toISOString(),
+    };
     fsMod.writeFileSync(
       tmp,
-      `${JSON.stringify({ executablePath: trimmed, updatedAt: new Date().toISOString() }, null, 2)}\n`,
+      `${JSON.stringify(payload, null, 2)}\n`,
       { encoding: "utf8", mode: 0o600 },
     );
     fsMod.renameSync(tmp, target);
@@ -173,5 +219,6 @@ module.exports = {
   sanitizeOpenTarget,
   formatFirstCloseNotice,
   showFirstCloseNoticeOnce,
+  resolvePersistentExecutablePath,
   recordLensInstallPath,
 };

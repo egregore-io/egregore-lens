@@ -99,19 +99,22 @@ jobs:
             echo "ERROR: Clean runner requires nexus_runtime_url_linux + nexus_runtime_sha256_linux (no local ../egregore-nexus/dist-runtime/bin/nexus found)." >&2
             exit 1
           fi
-      - name: Build Electron AppImage
+      - name: Build Electron AppImage and Debian package
         env:
           NODE_OPTIONS: --max-old-space-size=4096
         run: |
           npm run electron:appimage
+          appimage=$(ls -1 dist-electron/Egregore_Lens-*.AppImage | head -n 1)
+          npm run electron:deb -- --appimage "$appimage"
           cd dist-electron
-          sha256sum Egregore_Lens-*.AppImage > SHA256SUMS-linux-x64.txt
+          sha256sum Egregore_Lens-*.AppImage egregore-lens_*.deb > SHA256SUMS-linux-x64.txt
           cat SHA256SUMS-linux-x64.txt
       - uses: actions/upload-artifact@v4
         with:
           name: egregore-lens-linux-x64
           path: |
             ${{ inputs.lens_subdir }}/dist-electron/Egregore_Lens-*.AppImage
+            ${{ inputs.lens_subdir }}/dist-electron/egregore-lens_*.deb
             ${{ inputs.lens_subdir }}/dist-electron/SHA256SUMS-linux-x64.txt
           if-no-files-found: error
 

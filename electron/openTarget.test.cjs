@@ -14,6 +14,7 @@ const {
   formatFirstCloseNotice,
   parseOpenTargetFromArgv,
   recordLensInstallPath,
+  resolvePersistentExecutablePath,
   showFirstCloseNoticeOnce,
 } = require("./openTarget.cjs");
 
@@ -97,13 +98,14 @@ test("showFirstCloseNoticeOnce shows once and persists state", () => {
   }
 });
 
-test("recordLensInstallPath writes executablePath atomically into nexusHome", () => {
+test("recordLensInstallPath writes executablePath and optional userDataDir atomically into nexusHome", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lens-install-path-"));
   try {
     assert.equal(
       recordLensInstallPath({
         nexusHome: dir,
         executablePath: "C:\\Users\\op\\AppData\\Local\\Programs\\Egregore Lens\\egregore-lens.exe",
+        userDataDir: "/tmp/lens-profile",
       }),
       true,
     );
@@ -111,6 +113,49 @@ test("recordLensInstallPath writes executablePath atomically into nexusHome", ()
     assert.equal(
       saved.executablePath,
       "C:\\Users\\op\\AppData\\Local\\Programs\\Egregore Lens\\egregore-lens.exe",
+    );
+    assert.equal(saved.userDataDir, "/tmp/lens-profile");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("resolvePersistentExecutablePath prefers APPIMAGE and .deb launcher over ephemeral or raw paths on Linux", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lens-persist-exe-"));
+  const fakeAppImage = path.join(dir, "Egregore_Lens.AppImage");
+  fs.writeFileSync(fakeAppImage, "stub");
+  try {
+    assert.equal(
+      resolvePersistentExecutablePath({
+        platform: "linux",
+        execPath: "/tmp/.mount_Egrego12345/usr/lib/egregore-lens/egregore-lens",
+        env: { APPIMAGE: fakeAppImage },
+      }),
+      fakeAppImage,
+    );
+    assert.equal(
+      resolvePersistentExecutablePath({
+        platform: "linux",
+        execPath: "/opt/egregore-lens/egregore-lens",
+        env: {},
+        fsMod: {
+          statSync(candidate) {
+            if (candidate === "/opt/egregore-lens/egregore-lens-launcher") {
+              return { isFile: () => true };
+            }
+            throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+          },
+        },
+      }),
+      "/opt/egregore-lens/egregore-lens-launcher",
+    );
+    assert.equal(
+      resolvePersistentExecutablePath({
+        platform: "win32",
+        execPath: "C:\\Program Files\\Egregore Lens\\egregore-lens.exe",
+        env: { APPIMAGE: fakeAppImage },
+      }),
+      "C:\\Program Files\\Egregore Lens\\egregore-lens.exe",
     );
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

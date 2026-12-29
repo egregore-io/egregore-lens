@@ -10,10 +10,12 @@ the CLI requires an explicit `--home` and warns about the difference.
 
 ## Projects and tickets
 
-Use `lens-cmd projects ticket` for project work. For writes that require a
-speaker, set `LENS_WHO` or supply the deprecated `--who NAME`. This label
-grants no permissions. The review and done-check commands use the verified
-caller. Examples assume a project named Lens and an existing ticket `$TICKET`.
+Use `lens-cmd projects ticket` for project work. Lens uses the caller verified
+by the running Nexus. Run `nexus --json whoami` in the same session to check
+your identity. If verification fails, reconnect to Nexus and check again
+before retrying the write.
+
+Examples assume a project named Lens and an existing ticket `$TICKET`.
 
 ```sh
 lens-cmd projects ticket list --status done --json

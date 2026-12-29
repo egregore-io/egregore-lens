@@ -196,6 +196,8 @@ def test_backend_label_add_replace_remove_and_create_validation(tmp_path, monkey
 
 
 def test_cli_and_mcp_label_commands(tmp_path, monkeypatch, capsys):
+    from lens.tests.test_lens_cli import connected_args
+
     _setup_db(tmp_path, monkeypatch)
     item = _create_ticket("cli-1", "Ticket for CLI and MCP label tests", labels=["ui"])
 
@@ -215,24 +217,24 @@ def test_cli_and_mcp_label_commands(tmp_path, monkeypatch, capsys):
     client = _LocalClient()
 
     # CLI add impact:bug
-    add_args = cli.parser().parse_args(["projects", "ticket", "label", "add", item.ref, "impact:bug", "--who", "validator"])
+    add_args = connected_args(["projects", "ticket", "label", "add", item.ref, "impact:bug"])
     _run(cli.execute(add_args, client, io.StringIO()))
     added = json.loads(capsys.readouterr().out)
     assert added["labels"] == ["ui", "impact:bug"]
 
     # CLI replace with impact:polish
-    rep_args = cli.parser().parse_args(["projects", "ticket", "label", "add", item.ref, "impact:polish", "--who", "validator"])
+    rep_args = connected_args(["projects", "ticket", "label", "add", item.ref, "impact:polish"])
     _run(cli.execute(rep_args, client, io.StringIO()))
     replaced = json.loads(capsys.readouterr().out)
     assert replaced["labels"] == ["ui", "impact:polish"]
 
     # CLI reject invalid impact:*
-    bad_args = cli.parser().parse_args(["projects", "ticket", "label", "add", item.ref, "impact:nope", "--who", "validator"])
+    bad_args = connected_args(["projects", "ticket", "label", "add", item.ref, "impact:nope"])
     with pytest.raises(cli.CliError, match="invalid impact label"):
         _run(cli.execute(bad_args, client, io.StringIO()))
 
     # CLI remove impact:polish
-    rm_args = cli.parser().parse_args(["projects", "ticket", "label", "remove", item.ref, "impact:polish", "--who", "validator"])
+    rm_args = connected_args(["projects", "ticket", "label", "remove", item.ref, "impact:polish"])
     _run(cli.execute(rm_args, client, io.StringIO()))
     removed = json.loads(capsys.readouterr().out)
     assert removed["labels"] == ["ui"]

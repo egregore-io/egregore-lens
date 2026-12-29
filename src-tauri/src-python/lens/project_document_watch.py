@@ -68,7 +68,7 @@ def check_saved_page(path: str, content: str, *, sources=None) -> list[Issue]:
 def _guide(issue: Issue) -> dict[str, str]:
     if issue.rule == "decision_links":
         return {"guide_ref": "docs/nerve-center/README.md#link-review-questions",
-                "example": "lens-cmd projects page link-decisions PROJECT SLUG --expected-sha256 HASH --who AGENT"}
+                "example": "lens-cmd projects page link-decisions PROJECT SLUG --expected-sha256 HASH"}
     if issue.rule in {"reference", "plugins"}:
         return {"guide_ref": "docs/nerve-center/README.md#write-the-source",
                 "example": '---\nplugins: [action-board]\n---\n# References\n\n<Ticket id="T-12" />\n<Decision id="D-7" />'}

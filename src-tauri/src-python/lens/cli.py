@@ -13,11 +13,12 @@ import re
 import socket
 import stat
 import struct
+import subprocess
 import sys
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, NamedTuple
 from urllib.parse import parse_qs, urlsplit
 
 if __name__ == "__main__":
@@ -37,6 +38,70 @@ class CliError(RuntimeError):
     def __init__(self, message: str, code: int = 2):
         super().__init__(message)
         self.code = code
+
+
+class Caller(NamedTuple):
+    id: str
+    name: str
+    session_id: str
+    kind: str
+
+
+def resolve_caller() -> Caller:
+    """Ask Nexus once per invocation. Only Nexus handles the session proof."""
+    try:
+        result = subprocess.run(
+            [os.environ.get("NEXUS_BIN") or "nexus", "--json", "whoami"],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=5, check=True,
+        )
+        identity = json.loads(result.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        raise CliError("Cannot verify the caller. Start Nexus and check nexus --json whoami.") from exc
+    if not isinstance(identity, dict):
+        raise CliError("Invalid Nexus response. Check nexus --json whoami.")
+    session = identity.get("sessionId")
+    actor = identity.get("id")
+    name = identity.get("name") or actor
+    if any(not isinstance(value, str) or not value.strip() or not value.isprintable()
+           for value in (session, actor, name)):
+        raise CliError("Nexus did not return a verified identity. Update Nexus and run nexus --json whoami.")
+    agent = identity.get("agentId")
+    if session == "local-operator":
+        kind = "user"
+        if agent or identity.get("tier") != "admin" or any(
+            os.environ.get(key) for key in ("NEXUS_SESSION_ID", "NEXUS_AGENT_ID", "NEXUS_CLIENT_KEY", "NEXUS_NAME")
+        ):
+            raise CliError("Nexus returned the operator for an agent session. Reopen the agent in Nexus.")
+    elif identity.get("tier") == "system":
+        kind = "script"
+    elif agent == actor:
+        kind = "agent"
+    else:
+        raise CliError("Nexus identity is incomplete. Reopen the session in Nexus.")
+    if any(os.environ.get(key) and os.environ[key] != actual for key, actual in (
+        ("NEXUS_SESSION_ID", session), ("NEXUS_AGENT_ID", actor),
+    )):
+        raise CliError("Nexus session changed. Reopen the session and check nexus --json whoami.")
+    return Caller(actor, name if len(name) <= 120 else actor, session, kind)
+
+
+def checked_result(value: Any) -> Any:
+    """A successful transport can still carry a refused command."""
+    if isinstance(value, dict) and value.get("cleared") is False:
+        verification = value.get("verification")
+        if isinstance(verification, dict) and verification.get("status") == "failed":
+            detail = verification.get("detail") or "Action verification failed"
+            raise CliError(f"Action still open: {detail}. Complete the action and retry with --verify.")
+        # Resolving an already cleared item is an idempotent success.
+        item = value.get("item")
+        if isinstance(item, dict) and item.get("status") == "open":
+            raise CliError("Action still open. Check lens-cmd attention list and retry.")
+    if isinstance(value, dict) and (
+        value.get("ok") is False or value.get("success") is False or value.get("isError") is True
+        or value.get("status") == "refused"
+    ):
+        raise CliError(str(value.get("message") or value.get("error") or value.get("code") or "Lens refused the command"))
+    return value
 
 
 class UnsupportedSocketKindError(CliError):
@@ -237,7 +302,7 @@ class LensClient:
     """One local CDP connection; no fallback target and no mutation retries.
 
     CDP access is the interim command's trusted local-user transport, not agent
-    authentication. --who supplies attribution only.
+    authentication. Nexus supplies attribution.
     """
     def __init__(self, home: Path, endpoint: str):
         from lens.domains.comments.authority import profile_binding_for_home
@@ -325,7 +390,7 @@ class LensClient:
                 value = evaluation.get("result", {})
                 if "value" not in value:
                     raise CliError("Lens IPC returned no result (not retried)")
-                return value["value"]
+                return checked_result(value["value"])
             raise CliError("Lens IPC closed; outcome may be unknown, not retried")
 
         return await asyncio.wait_for(_eval(), timeout=30)
@@ -503,8 +568,8 @@ class UnixSocketBoardClient:
                 raise UnsupportedSocketKindError("Running Lens predates cli_invoke over reply.sock")
             raise CliError(str(message or code or "Lens refused the local CLI request"))
         if is_cli_invoke:
-            return response.get("result")
-        return response
+            return checked_result(response.get("result"))
+        return checked_result(response)
 
     async def invoke(self, method: str, args: dict):
         return self._call(method, args)
@@ -574,7 +639,7 @@ async def _execute_thread_command(args: argparse.Namespace, client: Any, stdin: 
         result = await client.invoke("comments.agent_reply", {
             "ref": ref,
             "body": body,
-            "who": args.who,
+            "who": args.caller.name,
             "expected_profile_binding": client.binding,
         })
         print(json.dumps(result, ensure_ascii=False))
@@ -641,14 +706,14 @@ async def execute(args, client, stdin) -> None:
             "priority": args.priority,
             "topic": args.topic,
             "body": body_text,
-            "sender": args.who,
+            "sender": args.caller.name,
         })
         print(json.dumps(res, ensure_ascii=False))
         return
     if args.plugin == "inbox":
-        recipient = (args.recipient or "").strip()
+        recipient = (args.recipient or args.caller.name).strip()
         if not recipient:
-            raise CliError("recipient is required (pass <recipient> or set NEXUS_NAME / LENS_WHO)")
+            raise CliError("Pass a nonempty recipient.")
         if args.verb == "list":
             res = await client.invoke("board.inbox_list", {
                 "recipient": recipient,
@@ -682,7 +747,7 @@ async def execute(args, client, stdin) -> None:
             payload: dict = {
                 "type": args.type,
                 "reason": args.reason,
-                "who": args.who,
+                "who": args.caller.name,
             }
             if args.link:
                 payload["link"] = args.link
@@ -730,7 +795,7 @@ async def execute(args, client, stdin) -> None:
             if not args.id and not args.dedupe_key:
                 raise CliError("provide --id or --dedupe-key to resolve an attention item")
             payload = {
-                "who": args.who,
+                "who": args.caller.name,
                 "dismiss": bool(args.dismiss),
             }
             if args.id:
@@ -768,7 +833,7 @@ async def execute(args, client, stdin) -> None:
             result = await client.invoke("projects.project_mockups_new", {
                 "project_id": project_id,
                 "topic": args.topic,
-                "owner": args.owner or None,
+                "owner": args.caller.name,
             })
         print(result["path"])
         return
@@ -777,7 +842,7 @@ async def execute(args, client, stdin) -> None:
         from lens.project_decision_links import link_decisions
         result = await link_decisions(
             client, home=(args.home or resolve_lens_data_home()).expanduser(),
-            project=args.project, slug=args.slug, who=args.who, expected_sha256=args.expected_sha256,
+            project=args.project, slug=args.slug, who=args.caller.name, expected_sha256=args.expected_sha256,
         )
         print(json.dumps(result, ensure_ascii=False))
         return
@@ -789,7 +854,7 @@ async def execute(args, client, stdin) -> None:
             raise CliError("Provide the existing page slug when updating with --expected-sha256.")
         result = await client.invoke("projects.project_doc_write", {
             "project_id": args.project, "kind": args.kind, "slug": args.slug or "",
-            "author": args.who, "content": content,
+            "author": args.caller.name, "content": content,
             **({"create_only": True} if args.create_only else {"expected_sha256": args.expected_sha256}),
         })
         payload = {"path": result["path"], "sha256": result["sha256"]}
@@ -804,7 +869,7 @@ async def execute(args, client, stdin) -> None:
             raise CliError("Provide --title (to generate the new file name) or a target slug.")
         result = await client.invoke("projects.project_doc_rename", {
             "project_id": args.project, "kind": args.kind, "slug": args.slug,
-            "new_slug": args.new_slug or "", "author": args.who,
+            "new_slug": args.new_slug or "", "author": args.caller.name,
             **({"new_title": args.title} if args.title else {}),
             **({"expected_sha256": args.expected_sha256} if args.expected_sha256 else {}),
         })
@@ -977,7 +1042,7 @@ async def execute(args, client, stdin) -> None:
             res = await client.invoke("projects.action_dedupe_sweep_schedule_set", {
                 "paused": bool(args.pause),
                 "max_open": args.max_open,
-                "actor": args.who,
+                "actor": args.caller.name,
             })
             print(json.dumps(res, ensure_ascii=False))
             return
@@ -985,7 +1050,7 @@ async def execute(args, client, stdin) -> None:
             "project_id": args.project,
             "dry_run": bool(args.dry_run),
             "max_open": args.max_open,
-            "actor": args.who,
+            "actor": args.caller.name,
         })
         print(json.dumps(res, ensure_ascii=False))
         return
@@ -1141,7 +1206,7 @@ async def execute(args, client, stdin) -> None:
                 "labels": validated_labels, "parent_id": parent["id"] if parent else None,
                 "metadata": {"ticketType": args.type}, "idea": args.type == "idea",
                 "egregoreProjectId": project_id, "project": project_name,
-                "origin": {"type": "agent", "id": args.who}}
+                "origin": {"type": "user" if args.caller.kind == "user" else "agent", "id": args.caller.id}}
         if args.assignee:
             item["assignee"] = {"type": "user", "id": args.assignee}
         create_payload: dict[str, Any] = {"item": item}
@@ -1240,16 +1305,14 @@ async def execute(args, client, stdin) -> None:
         result = await client.invoke(_TICKET_COMMANDS[verb], payload)
     elif verb == "link-work":
         result = await client.invoke("projects.ticket_work_link", {
-            "item_id": item["id"], "kind": args.kind, "target": args.target, "author": args.who,
+            "item_id": item["id"], "kind": args.kind, "target": args.target, "author": args.caller.name,
             "expected_project_id": item.get("egregoreProjectId") or "", "expected_updated_at": item["updatedAt"],
         })
     elif verb == "update":
-        body = " ".join(args.text.split())
-        if not body or len(body) > 500:
-            raise CliError("update must contain 1–500 characters after whitespace normalization")
+        body = update_body(args.text)
         check_manual_entry("update", args.text)
         result = await client.invoke("projects.action_item_update_add", {
-            "item_id": item["id"], "body": body, "kind": args.kind, "author": args.who, "source": "cli",
+            "item_id": item["id"], "body": body, "kind": args.kind, "author": args.caller.name, "source": "cli",
             "expected_project_id": item.get("egregoreProjectId") or "",
         })
     elif verb == "archive":
@@ -1260,7 +1323,7 @@ async def execute(args, client, stdin) -> None:
         result = await client.invoke("projects.action_item_archive", {
             "id": item["id"],
             "reason": args.reason,
-            "actor": args.who,
+            "actor": args.caller.name,
             "canonical_item_id": canonical_id,
             "link_kind": args.link_kind,
             "expected_project_id": item.get("egregoreProjectId") or "",
@@ -1268,14 +1331,14 @@ async def execute(args, client, stdin) -> None:
     elif verb == "restore":
         result = await client.invoke("projects.action_item_restore", {
             "id": item["id"],
-            "actor": args.who,
+            "actor": args.caller.name,
             "note": args.note or "",
             "expected_project_id": item.get("egregoreProjectId") or "",
         })
     elif verb == "link":
         target = await load(client, args.b)
         result = await client.invoke("projects.action_item_link_add", {
-            "source_item_id": item["id"], "target_item_id": target["id"], "kind": args.kind, "created_by": args.who,
+            "source_item_id": item["id"], "target_item_id": target["id"], "kind": args.kind, "created_by": args.caller.name,
             "expected_source_project_id": item.get("egregoreProjectId") or "",
             "expected_target_project_id": target.get("egregoreProjectId") or "",
         })
@@ -1291,7 +1354,7 @@ async def execute(args, client, stdin) -> None:
             "label": normalized_label,
             "expected_updated_at": item["updatedAt"],
             "expected_project_id": item.get("egregoreProjectId") or "",
-            "update_author": args.who,
+            "update_author": args.caller.name,
             "update_source": "cli",
         })
     else:
@@ -1318,7 +1381,7 @@ async def execute(args, client, stdin) -> None:
         update_payload: dict[str, Any] = {
             "id": item["id"], "patch": patch, "expected_updated_at": item["updatedAt"],
             "expected_project_id": item.get("egregoreProjectId") or "",
-            "update_author": args.who, "update_source": "cli",
+            "update_author": args.caller.name, "update_source": "cli",
         }
         if note is not None:
             update_payload["update_note"] = note
@@ -1339,8 +1402,47 @@ def positive(value: str) -> int:
     return number
 
 
+def update_body(text: str) -> str:
+    body = " ".join(text.split())
+    if not 1 <= len(body) <= 500:
+        raise CliError(f"Update not stored ({len(body)} characters). Use 1–500 characters or split it into separate updates.")
+    return body
+
+
+class CommandParser(argparse.ArgumentParser):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, allow_abbrev=False, **kwargs)
+
+    def parse_known_args(self, args=None, namespace=None):
+        parsed, extra = super().parse_known_args(args, namespace)
+        if not hasattr(parsed, "_command"):
+            parsed._command = self.prog
+        return parsed, extra
+
+    def _check_value(self, action, value):
+        if isinstance(action, argparse._SubParsersAction) and value not in action.choices:
+            nearest = difflib.get_close_matches(value, action.choices, n=1, cutoff=0.45)
+            if self.prog.endswith("projects ticket") and value == "get":
+                nearest = ["show"]
+            hint = f"{self.prog} {nearest[0]}" if nearest else self.prog
+            self.error(f"Unknown command {value!r}. Try {hint} --help.")
+        super()._check_value(action, value)
+
+    def parse_args(self, args=None, namespace=None):
+        parsed, extra = self.parse_known_args(args, namespace)
+        if extra:
+            if any(word.split("=", 1)[0] == "--who" for word in extra):
+                self.error("Remove --who. Nexus identifies the caller.")
+            self.error(f"Unexpected argument {extra[0]!r}. Try {parsed._command} --help.")
+        return parsed
+
+    def error(self, message):
+        hint = "" if "--help" in message else f" Try {self.prog} --help."
+        self.exit(2, f"lens-cmd: {message}{hint}\n")
+
+
 def parser() -> argparse.ArgumentParser:
-    root = argparse.ArgumentParser(prog="lens-cmd", description=__doc__)
+    root = CommandParser(prog="lens-cmd", description=__doc__)
     root.add_argument("--home", type=Path, help="Lens data home (must match the running Lens)")
     plugins = root.add_subparsers(dest="plugin", required=True)
     from lens import cli_task_board
@@ -1353,7 +1455,6 @@ def parser() -> argparse.ArgumentParser:
     save.add_argument("project", type=nonempty)
     save.add_argument("kind", choices=("plans", "docs", "reports", "templates"))
     save.add_argument("slug", nargs="?", type=nonempty, help="Optional on --create-only (generated from title)")
-    save.add_argument("--who", help="Deprecated attribution label. Nexus will supply caller identity.", default=os.environ.get("LENS_WHO"))
     guard = save.add_mutually_exclusive_group(required=True)
     guard.add_argument("--create-only", action="store_true")
     guard.add_argument("--expected-sha256", type=nonempty)
@@ -1361,7 +1462,6 @@ def parser() -> argparse.ArgumentParser:
     links.add_argument("project", type=nonempty)
     links.add_argument("slug", type=nonempty)
     links.add_argument("--expected-sha256", required=True, type=nonempty)
-    links.add_argument("--who", help="Deprecated attribution label. Nexus will supply caller identity.", default=os.environ.get("LENS_WHO"))
     rename = pages.add_parser("rename", help="Rename a page and keep a redirect from its old slug")
     rename.add_argument("project", type=nonempty)
     rename.add_argument("kind", choices=("plans", "docs", "reports", "templates"))
@@ -1369,7 +1469,6 @@ def parser() -> argparse.ArgumentParser:
     rename.add_argument("new_slug", nargs="?", type=nonempty, help="Optional when --title is provided (generated from title)")
     rename.add_argument("--title", type=nonempty)
     rename.add_argument("--expected-sha256", type=nonempty)
-    rename.add_argument("--who", help="Deprecated attribution label. Nexus will supply caller identity.", default=os.environ.get("LENS_WHO"))
     pages.add_parser("check", help="Check Markdown or print a starter without contacting Lens")
     tickets = nouns.add_parser("ticket").add_subparsers(dest="verb", required=True)
     for verb in (
@@ -1485,7 +1584,6 @@ def parser() -> argparse.ArgumentParser:
                 lcmd = label_actions.add_parser(laction)
                 lcmd.add_argument("ref")
                 lcmd.add_argument("label", type=nonempty)
-                lcmd.add_argument("--who", help="Deprecated attribution label. Nexus will supply caller identity.", default=os.environ.get("LENS_WHO"))
         if verb == "create":
             command.add_argument("--type", required=True, choices=("issue","bug","feature","idea","research","other"))
             command.add_argument("--parent", type=nonempty)
@@ -1499,16 +1597,12 @@ def parser() -> argparse.ArgumentParser:
             command.add_argument("--link-kind", choices=("relates_to", "regression_of", "supersedes", "duplicates"), default="relates_to")
             command.add_argument("--distinct-reason", type=nonempty, help="Required rationale when filing a distinct ticket despite a strong match")
             command.add_argument("--force", action="store_true", help=argparse.SUPPRESS)
-        if verb not in ("list", "show", "search", "check-duplicates", "backfill-git-work", "label", *_TICKET_COMMANDS):
-            command.add_argument("--who", help="Deprecated attribution label. Nexus will supply caller identity.", default=os.environ.get("LENS_WHO"))
     mockups = nouns.add_parser("mockups", help="A project's own mock-ups folder").add_subparsers(dest="verb", required=True)
     mockups_path = mockups.add_parser("path", help="Print the project's mock-ups folder")
     mockups_path.add_argument("project", type=nonempty, help="Project id or name")
     mockups_new = mockups.add_parser("new", help="Create <topic>-mockups/ with .mockup-owner (idempotent) and print its path")
     mockups_new.add_argument("project", type=nonempty, help="Project id or name")
     mockups_new.add_argument("topic", type=mockup_topic, help="kebab-case topic, e.g. t1747-project-folder")
-    mockups_new.add_argument("--owner", default=os.environ.get("LENS_WHO") or os.environ.get("NEXUS_NAME") or "",
-                             help="Who made the mock-ups (default: LENS_WHO or NEXUS_NAME)")
     for owner in (nouns, plugins):
         discussion = owner.add_parser("thread", help="Read or reply on a Lens comment thread").add_subparsers(dest="verb", required=True)
         for verb in ("history", "reply"):
@@ -1516,7 +1610,6 @@ def parser() -> argparse.ArgumentParser:
             command.add_argument("ref", type=nonempty)
             if verb == "reply":
                 command.add_argument("text", nargs="?", default=None, help="Reply body (reads stdin when omitted)")
-                command.add_argument("--who", help="Deprecated attribution label. Nexus will supply caller identity.", default=os.environ.get("LENS_WHO") or os.environ.get("NEXUS_NAME"))
     jira_cmds = nouns.add_parser("jira", help="Action Board <-> Jira Cloud sync").add_subparsers(dest="verb", required=True)
     for jverb in (
         "connections",
@@ -1561,14 +1654,12 @@ def parser() -> argparse.ArgumentParser:
     msg_cmd.add_argument("--priority", choices=("urgent", "normal"), default="normal")
     msg_cmd.add_argument("--topic", required=True, type=nonempty)
     msg_cmd.add_argument("-m", "--message")
-    msg_cmd.add_argument("--who", help="Deprecated attribution label. Nexus will supply caller identity.", default=os.environ.get("LENS_WHO", "user"))
     inbox_cmds = plugins.add_parser("inbox").add_subparsers(dest="verb", required=True)
-    default_recipient = os.environ.get("NEXUS_NAME") or os.environ.get("LENS_WHO") or ""
     inbox_list = inbox_cmds.add_parser("list")
-    inbox_list.add_argument("recipient", nargs="?", default=default_recipient)
+    inbox_list.add_argument("recipient", nargs="?", default=None)
     inbox_list.add_argument("--all", action="store_true")
     inbox_read = inbox_cmds.add_parser("read")
-    inbox_read.add_argument("recipient", nargs="?", default=default_recipient)
+    inbox_read.add_argument("recipient", nargs="?", default=None)
     inbox_read.add_argument("ids", nargs="*")
     attention_cmds = plugins.add_parser("attention").add_subparsers(dest="verb", required=True)
     att_req = attention_cmds.add_parser("request", help="Request the operator's attention (Needs you)")
@@ -1589,7 +1680,6 @@ def parser() -> argparse.ArgumentParser:
     att_req.add_argument("--ask-user", default=None, help="JSON object of an AskUser question set")
     att_req.add_argument("--ask-user-set-id", default=None, help="Reference to an AskUser set id")
     att_req.add_argument("--metadata", default=None, help="JSON object of extra metadata")
-    att_req.add_argument("--who", help="Deprecated attribution label. Nexus will supply caller identity.", default=os.environ.get("LENS_WHO") or os.environ.get("NEXUS_NAME"))
     att_res = attention_cmds.add_parser("resolve", help="Clear or dismiss an open Needs-you item")
     att_res.add_argument("--id", default=None)
     att_res.add_argument("--dedupe-key", default=None)
@@ -1598,7 +1688,6 @@ def parser() -> argparse.ArgumentParser:
     att_res.add_argument("--verify", action="store_true", default=None, help="Verify action completion before clearing")
     att_res.add_argument("--force", action="store_true", help="Clear even if verification fails (marks unverified)")
     att_res.add_argument("--notify-agent", action="store_true", default=None, help="Notify requesting agent over Nexus")
-    att_res.add_argument("--who", help="Deprecated attribution label. Nexus will supply caller identity.", default=os.environ.get("LENS_WHO") or os.environ.get("NEXUS_NAME") or "user")
     att_list = attention_cmds.add_parser("list", help="List cross-project Needs-you items oldest-first")
     att_list.add_argument("--project", default=None)
     att_list.add_argument("--type", choices=("decision", "conversation", "action"), default=None)
@@ -1635,7 +1724,7 @@ def _run_ask_command(argv: list[str]) -> int:
     control_re = re.compile(r"[\x00-\x1f\x7f]")
     set_id_re = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
-    ask_parser = argparse.ArgumentParser(
+    ask_parser = CommandParser(
         prog="lens-cmd ask",
         description=(
             "Print one ask-user Lens command. Send the printed line, unchanged and alone, as an "
@@ -1746,10 +1835,9 @@ def main(argv: list[str] | None = None) -> int:
                     noun=getattr(args, "noun", None),
                 )
             )
-        if hasattr(args, "who"):
-            args.who = (args.who or "").strip()
-            if not args.who or len(args.who) > 120 or any(ord(c) < 32 or 127 <= ord(c) < 160 for c in args.who):
-                raise CliError("--who NAME or LENS_WHO is required for writes (1–120 characters, no controls)")
+        if args.plugin == "projects" and args.noun == "ticket" and args.verb == "update":
+            update_body(args.text)
+        args.caller = resolve_caller()
         home = _command_home(args.home)
 
         if args.plugin in ("inbox", "msg", "attention", "task-board", "activity"):
@@ -1787,7 +1875,10 @@ def main(argv: list[str] | None = None) -> int:
                 pass
 
         async def run():
-            import aiohttp
+            try:
+                import aiohttp
+            except ImportError as exc:
+                raise CliError("This command needs the Lens Python runtime. Use the bundled lens-cmd.") from exc
             try:
                 async def _inner():
                     async with LensClient(home.expanduser(), os.environ.get("LENS_CDP_URL", "http://127.0.0.1:9463")) as client:
@@ -1802,8 +1893,8 @@ def main(argv: list[str] | None = None) -> int:
         asyncio.run(run())
         return 0
     except (CliError, OSError, RuntimeError, ValueError, TimeoutError, asyncio.TimeoutError) as exc:
-        print(f"lens-cmd: {exc}", file=sys.stderr)
-        return exc.code if isinstance(exc, CliError) else 2
+        print(f"lens-cmd: {exc} Try {args._command} --help.", file=sys.stderr)
+        return (exc.code or 2) if isinstance(exc, CliError) else 2
 
 
 if __name__ == "__main__":

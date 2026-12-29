@@ -312,10 +312,9 @@ def test_cli_projects_page_rename_dispatches_command(capsys):
             "New title",
             "--expected-sha256",
             "b" * 64,
-            "--who",
-            "engineer",
         ]
     )
+    parsed.caller = lens_cli.Caller("a_engineer", "engineer", "s_engineer", "agent")
     asyncio.run(lens_cli.execute(parsed, FakeClient(), io.StringIO()))
     assert calls == [
         (

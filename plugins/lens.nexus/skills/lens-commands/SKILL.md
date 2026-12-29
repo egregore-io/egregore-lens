@@ -5,7 +5,7 @@ description: Use lens-cmd for tickets, general items, operator attention, commen
 
 # Lens commands
 
-Use the release's `lens-cmd` with Lens running. Check `--help` on a verb. For legacy attribution set `LENS_WHO` or pass deprecated `--who NAME`. Neither grants access.
+Use the release's `lens-cmd` with Lens running. Check `--help` on a verb. Lens uses the caller verified by the running Nexus. Run `nexus --json whoami` in the same session to check your identity.
 
 ## Project tickets
 

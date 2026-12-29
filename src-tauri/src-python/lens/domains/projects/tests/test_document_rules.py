@@ -83,7 +83,7 @@ def test_hook_and_staged_checks_use_different_snapshots(tmp_path):
 def test_cli_agent_save_has_explicit_project_and_guard(capsys):
     from lens.tests.test_lens_cli import execute
     calls = execute(
-        ["save", "p", "plans", "the-plan", "--create-only", "--who", "Tester"],
+        ["save", "p", "plans", "the-plan", "--create-only"],
         replies=[("projects.project_doc_write", {"path": "plans/the-plan.md", "sha256": "1"*64})],
         stdin="# The plan", noun="page",
     )
@@ -96,8 +96,8 @@ def test_cli_advisory_and_rejection_before_save(capsys):
     from lens.tests.test_lens_cli import execute, ticket
     from lens.cli import CliError
     with pytest.raises(CliError, match="urgency"):
-        execute(["update", "T-12", "Urgent!", "--who", "Tester"], replies=[("projects.ref_lookup", {"task": ticket()})])
-    execute(["update", "T-12", "ask Ana for ticket 32", "--who", "Tester"],
+        execute(["update", "T-12", "Urgent!"], replies=[("projects.ref_lookup", {"task": ticket()})])
+    execute(["update", "T-12", "ask Ana for ticket 32"],
             replies=[("projects.ref_lookup", {"task": ticket()}), ("projects.action_item_update_add", {})])
     output = capsys.readouterr().err
     assert "mentions" in output and "prefix" in output

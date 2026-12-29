@@ -34,6 +34,7 @@ def isolated_reply_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path
 
 @pytest.mark.asyncio
 async def test_reply_sock_cli_invoke_roundtrip_allowlist_and_large_payload(
+    nexus_cli_identity,
     isolated_reply_home: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -271,6 +272,7 @@ async def test_logs_service_append_perf_marks_writes_0600_jsonl_and_rejects_syml
 
 @pytest.mark.asyncio
 async def test_shared_thread_cli_private_frames_and_socket_authority(
+    nexus_cli_identity,
     isolated_reply_home: Path, monkeypatch: pytest.MonkeyPatch, capsys,
 ) -> None:
     from lens import electron_bridge
@@ -313,7 +315,7 @@ async def test_shared_thread_cli_private_frames_and_socket_authority(
         args = {"ref": "TH-1:0af", "body": "Hi", "who": "somebody else"}
         monkeypatch.setenv("LENS_CDP_URL", "http://localhost:9999")
         monkeypatch.setattr(cli, "_command_home", lambda home: isolated_reply_home)
-        assert await asyncio.to_thread(cli.main, ["thread", "reply", args["ref"], args["body"], "--who", args["who"]]) == 0
+        assert await asyncio.to_thread(cli.main, ["thread", "reply", args["ref"], args["body"]]) == 0
         assert json.loads(capsys.readouterr().out) == {"id": "e"}
         assert await asyncio.to_thread(cli.main, ["projects", "thread", "history", args["ref"]]) == 0
         assert [json.loads(line) for line in capsys.readouterr().out.splitlines()] == [

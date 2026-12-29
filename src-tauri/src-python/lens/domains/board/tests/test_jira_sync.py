@@ -869,8 +869,9 @@ def test_cli_allowlist_and_jira_subcommands(tmp_path: Path, capsys: pytest.Captu
 
     tok_file = tmp_path / "jira.tok"
     tok_file.write_text("CLI_SECRET_TOKEN_XYZ\n", encoding="utf-8")
-    p = cli.parser()
-    args = p.parse_args([
+    from lens.tests.test_lens_cli import connected_args
+
+    args = connected_args([
         "projects", "jira", "connect",
         "--project", "Demo",
         "--site-url", "https://operatorworkspace-44931117.atlassian.net",
@@ -884,7 +885,7 @@ def test_cli_allowlist_and_jira_subcommands(tmp_path: Path, capsys: pytest.Captu
     assert connect_call[1]["projectId"] == "proj-1"
     assert connect_call[1]["token"] == "CLI_SECRET_TOKEN_XYZ"
 
-    args_sp = p.parse_args(["projects", "jira", "set-project", "DEMO", "--project", "Demo"])
+    args_sp = connected_args(["projects", "jira", "set-project", "DEMO", "--project", "Demo"])
     asyncio.run(cli.execute(args_sp, FakeClient(), io.StringIO("")))
     sp_call = next(c for c in calls if c[0] == "board.jira_set_project")
     assert sp_call[1]["projectId"] == "proj-1"
@@ -1258,6 +1259,7 @@ def test_jira_polish_retry_null_key_error_count_and_events(
 @pytest.mark.loopback
 @pytest.mark.asyncio
 async def test_cli_jira_live_unix_socket_bridge(
+    nexus_cli_identity,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

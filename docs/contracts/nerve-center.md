@@ -1278,7 +1278,7 @@ run from the command line.
 lens-cmd projects page check --starter plan
 lens-cmd projects page check --source ../app --source ../api plans/design.md
 lens-cmd projects page check --message update < update.txt
-lens-cmd projects page save PROJECT_ID plans design --create-only --who Writer < design.md
+lens-cmd projects page save PROJECT_ID plans design --create-only < design.md
 lens-cmd projects page save PROJECT_ID plans design --expected-sha256 SHA < design.md
 ```
 

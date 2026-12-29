@@ -11,6 +11,8 @@ This autouse fixture makes every test hermetic: each test starts from the
 registry state it imported and its writes are rolled back afterwards.
 """
 
+import os
+
 import pytest
 
 from lens.runtime import command as _command
@@ -25,3 +27,25 @@ def _isolate_wire_registry():
     _command._REGISTRY.update(saved_registry)
     _command._EXTRA_DOMAINS.clear()
     _command._EXTRA_DOMAINS.update(saved_domains)
+
+
+@pytest.fixture
+def nexus_cli_identity(tmp_path, monkeypatch):
+    """Replay the Nexus whoami response for CLI subprocesses in an isolated home."""
+    for key in list(os.environ):
+        if key.startswith("NEXUS_"):
+            monkeypatch.delenv(key)
+    home = tmp_path / "nexus-home"
+    home.mkdir(mode=0o700)
+    executable = tmp_path / "nexus-caller"
+    executable.write_text(
+        "#!/bin/sh\n"
+        '[ "$*" = "--json whoami" ] || exit 2\n'
+        """echo '{"id":"a_s_sender","name":"sender","agentId":"a_s_sender","sessionId":"s_sender","tier":"agent","project":"default","presence":"online"}'\n"""
+    )
+    executable.chmod(0o700)
+    monkeypatch.setenv("NEXUS_BIN", str(executable))
+    monkeypatch.setenv("NEXUS_HOME", str(home))
+    monkeypatch.setenv("NEXUS_SESSION_ID", "s_sender")
+    monkeypatch.setenv("NEXUS_AGENT_ID", "a_s_sender")
+    monkeypatch.setenv("NEXUS_NAME", "sender")

@@ -1192,7 +1192,7 @@ def evaluate_missing_link_at_handoff(
             "tier": "annotate",
             "itemId": item_id,
             "ref": ref,
-            "text": f"Reminder ({ref}): no branch, worktree, or doc is linked yet. Name your branch <type>/t{num}-<slug> or run 'lens-cmd projects ticket link-work {ref} branch <branch-name> --who <agent>' so reviewers can find your work.",
+            "text": f"Reminder ({ref}): no branch, worktree, or doc is linked yet. Name your branch <type>/t{num}-<slug> or run 'lens-cmd projects ticket link-work {ref} branch <branch-name>' so reviewers can find your work.",
         }
     except Exception:
         conn.rollback()
@@ -1250,7 +1250,7 @@ def evaluate_unlinked_work_on_idle(
             "tier": "annotate",
             "itemId": item_id,
             "ref": ref,
-            "text": f"Reminder ({ref}): recent edits/commits were not auto-linked to a branch or doc. Use <type>/t{num}-<slug> or link manually with 'lens-cmd projects ticket link-work {ref} branch <branch-name> --who <agent>'.",
+            "text": f"Reminder ({ref}): recent edits/commits were not auto-linked to a branch or doc. Use <type>/t{num}-<slug> or link manually with 'lens-cmd projects ticket link-work {ref} branch <branch-name>'.",
         }
     except Exception:
         conn.rollback()

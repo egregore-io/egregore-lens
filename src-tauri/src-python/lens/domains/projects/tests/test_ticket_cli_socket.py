@@ -25,13 +25,12 @@ from lens.stores import scaffold_cache
 
 
 @pytest_asyncio.fixture
-async def run(monkeypatch):
+async def run(monkeypatch, nexus_cli_identity):
     # Keep the pathname below AF_UNIX's limit even on long pytest build paths.
     with tempfile.TemporaryDirectory(dir="/tmp") as temp:
         home = Path(temp)
         db = home / "ui-cache.sqlite3"
         monkeypatch.setenv("LENS_DATA_HOME", temp)
-        monkeypatch.setenv("LENS_WHO", "builder")
         monkeypatch.setenv("LENS_BOARD_SCHEDULER_DISABLED", "1")
         monkeypatch.setenv("LENS_TICKET_SEARCH_DISABLE_VECTOR", "1")
         monkeypatch.setenv("LENS_DEDUPE_DISABLE_VECTOR", "1")
@@ -298,7 +297,9 @@ async def test_completion_and_independent_review(run, monkeypatch, tmp_path):
         doctor.chmod(0o700)
 
     roster("builder")
-    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
+    from lens.domains.projects import ticket_caller
+
+    monkeypatch.setattr(ticket_caller, "_running_nexus", lambda: str(doctor))
     monkeypatch.setenv("LENS_DONE_CHECK_KEY", os.urandom(32).hex())
     ref = await _create(
         run, "Review workflow", "--assignee", "builder", "--status", "in_progress"

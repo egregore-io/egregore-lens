@@ -44,10 +44,11 @@ Replace everything in double curly brackets. Leave out a section that has nothin
 
 Check first whether the command `lens-cmd` exists on this computer and Lens is running (works on Linux and Windows).
 
-- It exists and connects: check and save the page in the project, then send the link it prints.
+- If it connects, check your Nexus identity, check and save the page in the project, then send the link it prints.
 
+      nexus --json whoami
       lens-cmd projects page check draft.md
-      lens-cmd projects page save <project id> reports --create-only --who <your name> < draft.md
+      lens-cmd projects page save "$PROJECT_ID" reports --create-only < draft.md
 
   Use `plans` for plans and `reports` for RCAs and reports. Repair what the check refuses.
 

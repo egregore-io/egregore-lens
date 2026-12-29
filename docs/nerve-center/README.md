@@ -136,22 +136,22 @@ Use a top-level `html-lens` fence for a visual comparison, an illustrated list o
 
 ## Save without overwriting another edit
 
-With Lens running, set `PROJECT_ID` to the destination project and `AUTHOR` to your identity. For a new page, omit the slug — Lens generates it from your title and returns `slug`, `path`, `sha256`, and `link`.
+With Lens running, set `PROJECT_ID` to the destination project. Lens uses the author verified by Nexus. Check your identity with `nexus --json whoami`. For a new page, omit the slug — Lens generates it from your title and returns `slug`, `path`, `sha256`, and `link`.
 
 ```sh
-lens-cmd projects page save "$PROJECT_ID" plans --create-only --who "$AUTHOR" < draft.md
+lens-cmd projects page save "$PROJECT_ID" plans --create-only < draft.md
 ```
 
 For an existing page, pass its current slug and `--expected-sha256 "$BASE_SHA"`. Use the hash of the original version you read. If the page has changed, compare revisions, merge your edits and check again before saving.
 
 ```sh
-lens-cmd projects page save "$PROJECT_ID" plans agent-handoff --expected-sha256 "$BASE_SHA" --who "$AUTHOR" < draft.md
+lens-cmd projects page save "$PROJECT_ID" plans agent-handoff --expected-sha256 "$BASE_SHA" < draft.md
 ```
 
 To rename a page, pass `--title` and let Lens regenerate the slug and keep a redirect from the old link:
 
 ```sh
-lens-cmd projects page rename "$PROJECT_ID" plans old-slug --title "New clear title" --expected-sha256 "$BASE_SHA" --who "$AUTHOR"
+lens-cmd projects page rename "$PROJECT_ID" plans old-slug --title "New clear title" --expected-sha256 "$BASE_SHA"
 ```
 
 The save and rename commands print JSON with `slug`, `path`, `sha256`, and `link`.
@@ -194,10 +194,10 @@ Under `## Decisions`, give each question and its proposal a row. The heading `##
 | Which example should we use? | Agent identities |
 ```
 
-After saving the plan, the writer can run this correction with the project ID, plan slug, returned revision hash and agent identity.
+After saving the plan, the writer can run this correction with the project ID, plan slug and returned revision hash.
 
 ```sh
-lens-cmd projects page link-decisions "$PROJECT_ID" "$SLUG" --expected-sha256 "$BASE_SHA" --who "$AUTHOR"
+lens-cmd projects page link-decisions "$PROJECT_ID" "$SLUG" --expected-sha256 "$BASE_SHA"
 ```
 
 This creates an open Board decision for each new question and writes the returned references in a Decision column. Lens renders them as interactive chips. Reordering rows and revising proposals preserve the Board’s original question and ruling. Keep the plan slug stable. A changed question with an existing reference needs reconciliation. If saving fails, read the plan again before rerunning. The command recognizes decisions created before an interrupted save.

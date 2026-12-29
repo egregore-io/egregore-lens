@@ -15,7 +15,7 @@ In the project folder you work in:
 
 - `<topic>`: lowercase words with hyphens, for example `login-screen`.
 - Put a file named `.mockup-owner` in it, with one line: your own agent name. Notes on the mock-ups then go to you.
-- If the command `lens-cmd` exists on this computer and Lens is running, `lens-cmd projects mockups new "<project>" <topic> --owner <your name>` makes a folder and prints its path (works on Linux and Windows). Use that path instead. If `lens-cmd` is unavailable, make the folder yourself.
+- If the command `lens-cmd` exists on this computer and Lens is running, `lens-cmd projects mockups new "<project>" <topic>` creates a folder owned by the verified Nexus caller and prints its path (works on Linux and Windows). Use that path instead. If `lens-cmd` is unavailable, make the folder yourself.
 
 ## 2. Make the pages
 

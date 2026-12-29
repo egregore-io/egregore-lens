@@ -957,7 +957,7 @@ def test_cli_parser_accepts_reattribute_and_backfill_git_work() -> None:
     from lens import cli
 
     p = cli.parser()
-    a1 = p.parse_args(["projects", "ticket", "reattribute", "deadbeef9", "T-54", "--from", "T-43", "--who", "engineer"])
+    a1 = p.parse_args(["projects", "ticket", "reattribute", "deadbeef9", "T-54", "--from", "T-43"])
     assert a1.verb == "reattribute"
     assert a1.subject == "deadbeef9"
     assert a1.target == "T-54"

@@ -44,9 +44,10 @@ def test_link_reorder_and_retry(events, tmp_path, capsys):
     def correct(base):
         args = cli.parser().parse_args([
             "--home", str(tmp_path), "projects", "page", "link-decisions", target["project_id"],
-            target["slug"], "--expected-sha256", base, "--who", "writer",
+            target["slug"], "--expected-sha256", base,
         ])
         capsys.readouterr()
+        args.caller = cli.Caller("a_writer", "writer", "s_writer", "agent")
         _run(cli.execute(args, client, io.StringIO()))
         return json.loads(capsys.readouterr().out)
 

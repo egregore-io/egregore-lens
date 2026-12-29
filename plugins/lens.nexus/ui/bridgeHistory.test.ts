@@ -11,6 +11,7 @@ import {
   BridgeLiveHub,
   BridgeTurnTable,
   joinHistoryWithBridgeRows,
+  resetBridgeChatEnabledCacheForTests,
   type BridgeLiveTransport,
 } from "./bridgeChatReader";
 import { BRIDGE_SWITCH_KEYS } from "./bridgeSwitches";
@@ -5545,6 +5546,486 @@ describe("bridgeHistory", () => {
       close();
       history.stop();
       hub.stop();
+    }
+  });
+
+  it("loads full history over local Gateway and drops stale leftover WAL when bridge status reports proven-alive localGatewayUrl and daemon omits recordingSource", async () => {
+    const bootId = "boot_bridge_local_gw";
+    const localGatewayUrl = "http://127.0.0.1:4100";
+    const staleWalFrame = {
+      event: "live.piece",
+      bootId: "boot_hours_ago",
+      liveSeq: 1,
+      bridgeSeq: 1,
+      agentId: "a_worker",
+      sessionId: "s_worker",
+      step: 1,
+      occurredAt: 1_700_000_000_000,
+      data: {
+        pieceKind: "text",
+        turnId: "turn_leftover_hours_ago",
+        pieceSeq: 1,
+        stepId: "st_leftover",
+        payload: { text: "Leftover finished WAL from hours ago" },
+      },
+    };
+    const staleWalEnd = {
+      event: "live.piece",
+      bootId: "boot_hours_ago",
+      liveSeq: 2,
+      bridgeSeq: 2,
+      agentId: "a_worker",
+      sessionId: "s_worker",
+      step: 1,
+      occurredAt: 1_700_000_001_000,
+      data: {
+        pieceKind: "turn_end",
+        turnId: "turn_leftover_hours_ago",
+        pieceSeq: 2,
+        stepId: "st_leftover_end",
+        payload: {},
+      },
+    };
+
+    const mock = createMockTransport({
+      capabilities: ["agents", "history", "live_wal", "send"],
+      onRequest: async (_method, params) => {
+        if (params?.method === "whoami") {
+          return { name: "operator", project: "default", nodeId: "node_local_bridge" };
+        }
+        if (params?.method === "agents.roster") {
+          return {
+            livePosition: { bootId, liveSeq: 10 },
+            agents: [
+              {
+                agentId: "a_worker",
+                sessionId: "s_worker",
+                name: "worker",
+                harness: "claude",
+                mode: "headless",
+                computer: "local",
+                project: "default",
+                avatar: null,
+                presence: "online",
+                currentWork: null,
+                turnActive: false,
+                backgroundTasks: 0,
+                subagents: [],
+                openQuestions: [],
+                lastActiveAt: 1_700_020_002_000,
+              },
+            ],
+          };
+        }
+        if (params?.method === "local.sessionQueue.read") {
+          return { commands: [], seq: 0, revision: 0 };
+        }
+        if (params?.method === "session.history") {
+          // Legacy daemon omits recordingSource completely.
+          return {
+            sessionId: "s_worker",
+            agentId: "a_worker",
+            livePosition: { bootId, liveSeq: 10 },
+            contiguousFinishedStep: 10,
+            turns: [],
+            hasMore: false,
+          };
+        }
+        return {};
+      },
+    });
+
+    const invoke = vi.fn(async (verb: string, args?: Record<string, unknown>) => {
+      if (verb === "status") {
+        return {
+          configured: true,
+          connected: true,
+          gatewayUrl: "bridge://local",
+          localGatewayUrl,
+          nodeId: "node_local_bridge",
+          recordingMode: "bridge",
+          writeAuthenticated: true,
+          agentLifecycleAuthorized: true,
+          localOperatorName: "operator",
+          localOperatorProject: "default",
+        };
+      }
+      if (verb === "channels") return { channels: [] };
+      if (verb === "threads") return { threads: [] };
+      if (verb === "inbox" || verb === "hook_requests_global") return { items: [] };
+      if (verb === "observe_tail") return { events: [] };
+      if (verb === "queue_snapshot") return { sessionId: "s_worker", queue: [] };
+      if (verb === "submission_recovery") {
+        return { sessionId: "s_worker", sourceGeneration: "gen-1", entries: [], dismissed: [] };
+      }
+      if (verb === "session_transcript") {
+        if (args?.anchorRowId === "cursor_page_1") {
+          return {
+            mode: "append",
+            head: { root_id: "root_local_gw", revision: 4 },
+            events: [
+              { id: "gw_old_1", role: "user", when: 1_700_010_000_000, text: "Older page question" },
+              { id: "gw_old_2", role: "agent", when: 1_700_010_001_000, text: "Older page answer" },
+            ],
+            has_before: false,
+            cursors: {
+              before: { row_id: "cursor_page_0", seq: 1 },
+              after: { row_id: "cursor_page_1", seq: 2 },
+            },
+          };
+        }
+        return {
+          mode: "replace",
+          head: { root_id: "root_local_gw", revision: 4 },
+          events: [
+            { id: "gw_new_1", role: "user", when: 1_700_020_000_000, text: "Latest question" },
+            { id: "gw_new_2", role: "agent", when: 1_700_020_001_000, text: "Latest saved answer" },
+          ],
+          has_before: true,
+          cursors: {
+            before: { row_id: "cursor_page_1", seq: 3 },
+            after: { row_id: "cursor_latest", seq: 4 },
+          },
+        };
+      }
+      return {};
+    });
+
+    const prevElectron = window.lensElectron;
+    Object.defineProperty(window, "lensElectron", {
+      configurable: true,
+      value: { bridgeLive: mock.transport },
+    });
+    window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.agents);
+    window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.history);
+    window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.send);
+    window.localStorage.setItem("lens.bridgeChat.agents", JSON.stringify(["a_worker"]));
+    resetBridgeChatEnabledCacheForTests();
+
+    const ctx = {
+      backend: { invoke },
+      storage: { get: (_: string, v: unknown) => v, set: () => {} },
+      events: { on: () => () => {} },
+      fail: vi.fn(),
+    } as unknown as PluginContext;
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh();
+      mock.connect(bootId);
+      // Replay stale finished WAL turn from hours ago over bridgeLive.
+      mock.emitRef.current?.({
+        type: "subscribed",
+        daemonBootId: bootId,
+        snapshot: null,
+        replay: [{ walKey: "wal_leftover_old", frames: [staleWalFrame, staleWalEnd] }],
+      });
+      await vi.waitFor(() => expect(ui.store.getSnapshot().members).toHaveLength(1));
+
+      expect(ui.store.gatewayHistoryUrl()).toBe(localGatewayUrl);
+      expect(ui.store.isGatewayHistoryAvailable()).toBe(true);
+
+      const gatewayUrl = ui.store.getSnapshot().status?.gatewayUrl ?? "bridge://local";
+      const authority = { agentId: "a_worker", sessionId: "s_worker", gatewayUrl };
+      const unsub = ui.subscribeBridgeLiveSession("a_worker", "s_worker", () => {});
+      await ui.bootstrapSession("worker", "s_worker", true, authority);
+
+      const latestRows = ui.sessionConversationRows("worker", "operator", authority);
+      expect(latestRows.map((r) => r.body)).toEqual(["Latest question", "Latest saved answer"]);
+      expect(latestRows.some((r) => Boolean((r as { bridgeUnsaved?: boolean }).bridgeUnsaved))).toBe(false);
+
+      // Earlier pages must also load over Gateway when bridge history fell back.
+      await ui.loadEarlierSessionPage("worker", authority);
+      const fullRows = ui.sessionConversationRows("worker", "operator", authority);
+      expect(fullRows.map((r) => r.body)).toEqual([
+        "Older page question",
+        "Older page answer",
+        "Latest question",
+        "Latest saved answer",
+      ]);
+      expect(fullRows.some((r) => Boolean((r as { bridgeUnsaved?: boolean }).bridgeUnsaved))).toBe(false);
+
+      // An actively streaming live turn on bridgeLive must still appear alongside Gateway history.
+      mock.emitRef.current?.({
+        type: "event",
+        event: "live.piece",
+        data: {
+          event: "live.piece",
+          bootId,
+          liveSeq: 11,
+          bridgeSeq: 11,
+          agentId: "a_worker",
+          sessionId: "s_worker",
+          step: 20,
+          occurredAt: 1_700_020_005_000,
+          data: {
+            pieceKind: "text",
+            turnId: "turn_active_live",
+            pieceSeq: 1,
+            stepId: "st_active_live",
+            payload: { text: "Streaming live answer" },
+          },
+        },
+      });
+      const withLive = ui.sessionConversationRows("worker", "operator", authority);
+      expect(withLive.map((r) => r.body)).toEqual([
+        "Older page question",
+        "Older page answer",
+        "Latest question",
+        "Latest saved answer",
+        "Streaming live answer",
+      ]);
+      unsub();
+    } finally {
+      ui.dispose();
+      window.localStorage.removeItem("lens.bridgeChat.agents");
+      resetBridgeChatEnabledCacheForTests();
+      Object.defineProperty(window, "lensElectron", {
+        configurable: true,
+        value: prevElectron,
+      });
+    }
+  });
+
+  it("refuses non-PACT bridge history when bridge status has no localGatewayUrl and flips availability false when local Gateway stops", async () => {
+    const bootId = "boot_bridge_gw_stops";
+    let localGatewayUrl: string | null = "http://127.0.0.1:4100";
+    const mock = createMockTransport({
+      capabilities: ["agents", "history", "live_wal", "send"],
+      onRequest: async (_method, params) => {
+        if (params?.method === "whoami") {
+          return { name: "operator", project: "default", nodeId: "node_local_stops" };
+        }
+        if (params?.method === "agents.roster") {
+          return {
+            livePosition: { bootId, liveSeq: 1 },
+            agents: [
+              {
+                agentId: "a_worker",
+                sessionId: "s_worker",
+                name: "worker",
+                harness: "claude",
+                mode: "headless",
+                computer: "local",
+                project: "default",
+                avatar: null,
+                presence: "online",
+                currentWork: null,
+                turnActive: false,
+                backgroundTasks: 0,
+                subagents: [],
+                openQuestions: [],
+                lastActiveAt: 1_700_020_002_000,
+              },
+            ],
+          };
+        }
+        if (params?.method === "local.sessionQueue.read") {
+          return { commands: [], seq: 0, revision: 0 };
+        }
+        if (params?.method === "session.history") {
+          return {
+            sessionId: "s_worker",
+            agentId: "a_worker",
+            livePosition: { bootId, liveSeq: 1 },
+            contiguousFinishedStep: 1,
+            turns: [],
+            hasMore: false,
+          };
+        }
+        return {};
+      },
+    });
+
+    const invoke = vi.fn(async (verb: string) => {
+      if (verb === "status") {
+        return {
+          configured: true,
+          connected: true,
+          gatewayUrl: "bridge://local",
+          localGatewayUrl,
+          nodeId: "node_local_stops",
+          recordingMode: "bridge",
+          writeAuthenticated: true,
+          localOperatorName: "operator",
+          localOperatorProject: "default",
+        };
+      }
+      return {};
+    });
+
+    const prevElectron = window.lensElectron;
+    Object.defineProperty(window, "lensElectron", {
+      configurable: true,
+      value: { bridgeLive: mock.transport },
+    });
+    window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.agents);
+    window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.history);
+    window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.send);
+
+    const ctx = {
+      backend: { invoke },
+      storage: { get: (_: string, v: unknown) => v, set: () => {} },
+      events: { on: () => () => {} },
+      fail: vi.fn(),
+    } as unknown as PluginContext;
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh();
+      mock.connect(bootId);
+      await vi.waitFor(() => expect(ui.store.getSnapshot().members).toHaveLength(1));
+      expect(ui.store.isGatewayHistoryAvailable()).toBe(true);
+
+      // Local Gateway stops: backend omits localGatewayUrl -> availability flips false.
+      localGatewayUrl = null;
+      await ui.store.refresh();
+      expect(ui.store.gatewayHistoryUrl()).toBeNull();
+      expect(ui.store.isGatewayHistoryAvailable()).toBe(false);
+
+      const gatewayUrl = ui.store.getSnapshot().status?.gatewayUrl ?? "bridge://local";
+      const authority = { agentId: "a_worker", sessionId: "s_worker", gatewayUrl };
+      invoke.mockClear();
+      await expect(ui.bootstrapSession("worker", "s_worker", true, authority)).rejects.toThrow(
+        /PACT history/i,
+      );
+      expect(invoke.mock.calls.filter(([v]) => v === "session_transcript")).toHaveLength(0);
+    } finally {
+      ui.dispose();
+      Object.defineProperty(window, "lensElectron", {
+        configurable: true,
+        value: prevElectron,
+      });
+    }
+  });
+
+  it("probes status on cold boot when bridge roster arrives before status and falls back to proven-alive localGatewayUrl", async () => {
+    const bootId = "boot_cold_race";
+    const localGatewayUrl = "http://127.0.0.1:4100";
+    const mock = createMockTransport({
+      capabilities: ["agents", "history", "live_wal", "send"],
+      onRequest: async (_method, params) => {
+        if (params?.method === "whoami") {
+          return { name: "operator", project: "default", nodeId: "node_cold_race" };
+        }
+        if (params?.method === "agents.roster") {
+          return {
+            livePosition: { bootId, liveSeq: 1 },
+            agents: [
+              {
+                agentId: "a_worker",
+                sessionId: "s_worker",
+                name: "worker",
+                harness: "claude",
+                mode: "headless",
+                computer: "local",
+                project: "default",
+                avatar: null,
+                presence: "online",
+                currentWork: null,
+                turnActive: false,
+                backgroundTasks: 0,
+                subagents: [],
+                openQuestions: [],
+                lastActiveAt: 1_700_020_002_000,
+              },
+            ],
+          };
+        }
+        if (params?.method === "local.sessionQueue.read") {
+          return { commands: [], seq: 0, revision: 0 };
+        }
+        if (params?.method === "session.history") {
+          return {
+            sessionId: "s_worker",
+            agentId: "a_worker",
+            livePosition: { bootId, liveSeq: 1 },
+            contiguousFinishedStep: 1,
+            turns: [],
+            hasMore: false,
+          };
+        }
+        return {};
+      },
+    });
+
+    let releaseStatus!: () => void;
+    const statusGate = new Promise<void>((resolve) => {
+      releaseStatus = resolve;
+    });
+    const invoke = vi.fn(async (verb: string) => {
+      if (verb === "status") {
+        await statusGate;
+        return {
+          configured: true,
+          connected: true,
+          gatewayUrl: "bridge://local",
+          localGatewayUrl,
+          nodeId: "node_cold_race",
+          recordingMode: "bridge",
+          writeAuthenticated: true,
+          localOperatorName: "operator",
+          localOperatorProject: "default",
+        };
+      }
+      if (verb === "queue_snapshot") return { sessionId: "s_worker", queue: [] };
+      if (verb === "observe_tail") return { events: [] };
+      if (verb === "submission_recovery") {
+        return { sessionId: "s_worker", sourceGeneration: "gen-1", entries: [], dismissed: [] };
+      }
+      if (verb === "session_transcript") {
+        return {
+          mode: "replace",
+          events: [
+            { id: "gw_cold_1", role: "agent", when: 1_700_030_000_000, text: "Recovered via Gateway after cold-boot status probe" },
+          ],
+          has_before: false,
+        };
+      }
+      return {};
+    });
+
+    const prevElectron = window.lensElectron;
+    Object.defineProperty(window, "lensElectron", {
+      configurable: true,
+      value: { bridgeLive: mock.transport },
+    });
+    window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.agents);
+    window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.history);
+    window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.send);
+
+    const ctx = {
+      backend: { invoke },
+      storage: { get: (_: string, v: unknown) => v, set: () => {} },
+      events: { on: () => () => {} },
+      fail: vi.fn(),
+    } as unknown as PluginContext;
+    const ui = new NexusUi(ctx);
+    try {
+      // Bridge roster connects BEFORE nexus.status has resolved.
+      mock.connect(bootId);
+      await vi.waitFor(() => expect(ui.store.getSnapshot().members).toHaveLength(1));
+      expect(ui.store.hasProbedGatewayStatus()).toBe(false);
+
+      const initialAuthority = {
+        agentId: "a_worker",
+        sessionId: "s_worker",
+        gatewayUrl: ui.store.getSnapshot().status?.gatewayUrl ?? "bridge://local",
+      };
+      const bootPromise = ui.bootstrapSession("worker", "s_worker", true, initialAuthority);
+      releaseStatus();
+      await bootPromise;
+
+      const liveGateway = ui.store.getSnapshot().status?.gatewayUrl ?? localGatewayUrl;
+      const liveAuthority = { agentId: "a_worker", sessionId: "s_worker", gatewayUrl: liveGateway };
+      expect(ui.store.isGatewayHistoryAvailable()).toBe(true);
+      expect(ui.sessionConversationRows("worker", "operator", liveAuthority).map((r) => r.body)).toEqual([
+        "Recovered via Gateway after cold-boot status probe",
+      ]);
+    } finally {
+      ui.dispose();
+      Object.defineProperty(window, "lensElectron", {
+        configurable: true,
+        value: prevElectron,
+      });
     }
   });
 });

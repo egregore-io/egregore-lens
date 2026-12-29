@@ -96,6 +96,7 @@ export type RenderedTurnSegment =
 export type RenderedTurn = Readonly<{
   turnId: string;
   saved: boolean;
+  walOnly: boolean;
   ended: boolean;
   stopped: boolean;
   expectedPieces: number | null;
@@ -177,6 +178,8 @@ export type TurnTableConversationRow = {
   bridgeExpectedPieces?: number | null;
   bridgeTurnComplete?: boolean;
   bridgeUnsaved?: boolean;
+  bridgeWalOnly?: boolean;
+  bridgeTurnEnded?: boolean;
   bridgeFinalizedAt?: number | null;
   bridgeMissingPieceSeqs?: readonly number[];
   bridgeStepId?: string | null;
@@ -3033,6 +3036,7 @@ export class BridgeTurnTable {
     return {
       turnId: turn.turnId,
       saved: turn.saved,
+      walOnly: turn.walOnly,
       ended: turn.ended,
       stopped: turn.stopped,
       expectedPieces: turn.expectedPieces,
@@ -3279,6 +3283,17 @@ export class BridgeTurnTable {
           terminalRow.liveTurnEnded = true;
         } else if (turn.ended && turn.saved) {
           terminalRow.recordedTurnEnded = true;
+        }
+      }
+
+      if (turn.walOnly && !turn.saved) {
+        for (const row of turnRows) {
+          row.bridgeWalOnly = true;
+          if (turn.ended) row.bridgeTurnEnded = true;
+        }
+      } else if (turn.ended && !turn.saved) {
+        for (const row of turnRows) {
+          row.bridgeTurnEnded = true;
         }
       }
 

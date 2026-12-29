@@ -1463,6 +1463,7 @@ export class BridgeChatReader {
         ...(expectedPieces !== null ? { bridgeExpectedPieces: expectedPieces } : {}),
         bridgeTurnComplete: false,
         ...(!isUser ? { bridgeUnsaved: true } : {}),
+        ...(item.walOnly ? { bridgeWalOnly: true } : {}),
         bridgeStepId: item.stepId,
         bridgePartIndex: item.partIndex,
         bridgeFinished: false,
@@ -2163,7 +2164,20 @@ export function joinHistoryWithBridgeRows<T extends SeamJoinRow>(
 
   // Insert unconsumed live rows in step order relative to stepped saved rows
   // (falling back to timestamp order if step numbers reset across a daemon restart),
-  // while leaving rows without step numbers in their chronological place.
+  // while dropping stale leftover WAL-only replay rows older than finalized saved history.
+  const STALE_WAL_JOIN_GRACE_MS = 60_000;
+  let newestSavedWhen = 0;
+  for (const saved of savedRows) {
+    const isPending =
+      saved.bridgeFinished !== true &&
+      (Boolean(saved.outgoingStatus) ||
+        saved.deliveryStatus === "not_delivered" ||
+        Boolean(saved.systemLine));
+    if (isPending) continue;
+    if (typeof saved.when === "number" && Number.isFinite(saved.when) && saved.when > newestSavedWhen) {
+      newestSavedWhen = saved.when;
+    }
+  }
   for (let i = 0; i < liveRows.length; i += 1) {
     if (consumedLive.has(i)) continue;
     const liveRow = liveRows[i]!;
@@ -2171,6 +2185,14 @@ export function joinHistoryWithBridgeRows<T extends SeamJoinRow>(
       typeof liveRow.when === "number" && Number.isFinite(liveRow.when) && liveRow.when > 0
         ? liveRow.when
         : 0;
+    if (liveRow.bridgeWalOnly === true && newestSavedWhen > 0 && liveWhen > 0) {
+      if (
+        (liveRow.bridgeTurnEnded === true && liveWhen <= newestSavedWhen) ||
+        liveWhen + STALE_WAL_JOIN_GRACE_MS < newestSavedWhen
+      ) {
+        continue;
+      }
+    }
     if (liveRow.order?.kind === "step") {
       const liveStep = liveRow.order.step;
       const stepConflictWithTime =

@@ -4699,7 +4699,7 @@ export class NexusUi {
     if (
       this.disposed ||
       this.store.getSnapshot().gatewayOffline ||
-      this.store.getSnapshot().status?.recordingMode !== "gateway"
+      !this.canReadGatewayHistory()
     ) {
       return;
     }
@@ -5048,7 +5048,7 @@ export class NexusUi {
       this.sessionLoginPending ||
       this.awaitingGenerationProof !== null ||
       this.store.getSnapshot().gatewayOffline ||
-      this.store.getSnapshot().status?.recordingMode !== "gateway"
+      !this.canReadGatewayHistory()
     ) {
       return;
     }
@@ -5060,7 +5060,12 @@ export class NexusUi {
         !entry.authority?.node &&
         entry.gateway === gateway &&
         !entry.historyFailureCurrent?.() &&
-        !this.isSessionObserverUnretained(entry),
+        !this.isSessionObserverUnretained(entry) &&
+        !this.canUseBridgeHistory(
+          entry.authority?.agentId ?? null,
+          entry.authority?.sessionId ?? entry.sessionId ?? null,
+          entry.authority,
+        ),
     );
     if (!hasEligible) return;
     this.mountedGatewayRehydrateTimer = globalThis.setTimeout(() => {
@@ -5070,7 +5075,7 @@ export class NexusUi {
         this.sessionLoginPending ||
         this.awaitingGenerationProof !== null ||
         this.store.getSnapshot().gatewayOffline ||
-        this.store.getSnapshot().status?.recordingMode !== "gateway"
+        !this.canReadGatewayHistory()
       ) {
         return;
       }
@@ -5163,7 +5168,7 @@ export class NexusUi {
     if (
       this.disposed ||
       this.store.getSnapshot().gatewayOffline ||
-      this.store.getSnapshot().status?.recordingMode !== "gateway"
+      !this.canReadGatewayHistory()
     ) {
       return;
     }
@@ -6974,16 +6979,31 @@ export class NexusUi {
             // When Nexus answers `session.history` without PACT (e.g. daemon without recording
             // root or older Nexus without `recordingSource: "pact"`), take the Gateway for
             // history whenever the Gateway is online instead of rendering partial history.
-            if (this.store.getSnapshot().status === null && !this.store.getSnapshot().gatewayOffline) {
+            if (
+              (this.store.getSnapshot().status === null ||
+                this.store.hasProbedGatewayStatus?.() === false) &&
+              !this.store.getSnapshot().gatewayOffline
+            ) {
               await this.store.refresh().catch(() => {});
             }
-            if (this.canFallBackToGatewayHistory(exact ?? authority)) {
+            let fallbackAuthority: NexusSessionLaneAuthority | undefined = exact ?? authority;
+            const liveGateway = this.store.getSnapshot().status?.gatewayUrl?.trim();
+            if (
+              fallbackAuthority &&
+              fallbackAuthority.gatewayUrl === "bridge://local" &&
+              liveGateway &&
+              liveGateway !== "bridge://local" &&
+              isLocalOrBridgeGatewayUrl(liveGateway)
+            ) {
+              fallbackAuthority = { ...fallbackAuthority, gatewayUrl: liveGateway };
+            }
+            if (this.canFallBackToGatewayHistory(fallbackAuthority)) {
               release();
               return this.switchRejectedBridgeLaneToGateway(
                 target,
                 bridgeAgentId!,
                 bridgeSessionId!,
-                exact ?? authority,
+                fallbackAuthority,
               );
             }
           }
@@ -7019,7 +7039,7 @@ export class NexusUi {
         !this.sessionLoginPending &&
         !existingObserver?.historyFailureCurrent &&
         currentStatus?.connected === true &&
-        currentStatus.recordingMode === "gateway" &&
+        this.canReadGatewayHistory(exact ?? authority) &&
         (!gateway || currentStatus.gatewayUrl === gateway) &&
         (!exact || Boolean(this.memberForAgent(target, exact))) &&
         Boolean(knownSessionId);
@@ -8755,8 +8775,7 @@ export class NexusUi {
     }
     const state = this.sessionStream.getSnapshot(key);
     const generation = this.sessionPactGenerations.get(key) ?? 0;
-    const isGatewayRecording =
-      this.store.getSnapshot().status?.recordingMode === "gateway";
+    const isGatewayRecording = this.canReadGatewayHistory(authority);
     const syntheticCursorDetected = Boolean(
       state.beforeCursor && isSyntheticGatewayCursor(state.beforeCursor),
     );
@@ -10024,21 +10043,44 @@ export class NexusUi {
   }
 
   private handleBridgePactRejected(agentId: string, sessionId: string): void {
-    if (this.disposed || !this.canFallBackToGatewayHistory()) return;
-    const status = this.store.getSnapshot().status;
-    const gatewayUrl = status?.gatewayUrl ?? undefined;
-    const member = this.store
-      .getSnapshot()
-      .members.find((m) => m.agentId === agentId && (!m.sessionId || m.sessionId === sessionId));
-    if (!member) return;
-    const authority: NexusSessionLaneAuthority = {
-      agentId,
-      sessionId,
-      ...(gatewayUrl ? { gatewayUrl } : {}),
+    if (this.disposed) return;
+    const run = async (): Promise<void> => {
+      if (
+        (this.store.getSnapshot().status === null ||
+          this.store.hasProbedGatewayStatus?.() === false) &&
+        !this.store.getSnapshot().gatewayOffline
+      ) {
+        await this.store.refresh().catch(() => {});
+      }
+      if (this.disposed || !this.canFallBackToGatewayHistory()) return;
+      const status = this.store.getSnapshot().status;
+      const gatewayUrl = status?.gatewayUrl ?? undefined;
+      const member = this.store
+        .getSnapshot()
+        .members.find((m) => m.agentId === agentId && (!m.sessionId || m.sessionId === sessionId));
+      if (!member) return;
+      const authority: NexusSessionLaneAuthority = {
+        agentId,
+        sessionId,
+        ...(gatewayUrl ? { gatewayUrl } : {}),
+      };
+      await this.switchRejectedBridgeLaneToGateway(member.name, agentId, sessionId, authority);
     };
-    void this.switchRejectedBridgeLaneToGateway(member.name, agentId, sessionId, authority).catch(
-      () => {},
-    );
+    void run().catch(() => {});
+  }
+
+  private canReadGatewayHistory(authority?: NexusSessionLaneAuthority): boolean {
+    const status = this.store.getSnapshot().status;
+    if (!status || status.connected !== true) return false;
+    if (status.recordingMode === "gateway") return true;
+    if (
+      status.recordingMode === "bridge" &&
+      !normalizeSessionLaneAuthority(authority)?.node &&
+      this.store.isGatewayHistoryAvailable?.()
+    ) {
+      return true;
+    }
+    return false;
   }
 
   private canFallBackToGatewayHistory(authority?: NexusSessionLaneAuthority): boolean {
@@ -11452,7 +11494,7 @@ export class NexusUi {
     if (!this.laneSourceCurrent(authority) || !this.memberForAgent(target, authority)) return {};
     const retained = collect(this.sessionConversationRows(target, this.identityName(), authority));
     if (retained.lastMessage && retained.steps && retained.steps.length >= 4) return retained;
-    if (this.store.getSnapshot().status?.recordingMode !== "gateway") return retained;
+    if (!this.canReadGatewayHistory(authority)) return retained;
     const isCurrent = this.captureHistoryRead(target, authority);
     try {
       const page = await this.readSessionHistory(target, authority, { limit: 32 });
@@ -18856,7 +18898,7 @@ export class NexusUi {
     }
     // Reject only the history read. Live observation and input/control retain
     // their own authority and must still hydrate when recording is unavailable.
-    if (this.store.getSnapshot().status?.recordingMode !== "gateway") {
+    if (!this.canReadGatewayHistory(authority)) {
       return Promise.reject(new Error("Gateway recording unavailable: this backend does not advertise Gateway-owned recording"));
     }
     if (!this.laneSourceCurrent(authority)) {
@@ -18926,7 +18968,7 @@ export class NexusUi {
     if (this.disposed || this.awaitingGenerationProof !== null) return false;
     if (normalizeSessionLaneAuthority(authority)?.node) return false;
     const snap = this.store.getSnapshot();
-    if (snap.gatewayOffline || snap.status?.recordingMode !== "gateway") return false;
+    if (snap.gatewayOffline || !this.canReadGatewayHistory(authority)) return false;
     if (
       isInterruptedHistoryRead(error) ||
       isStaleSourceRead(error) ||

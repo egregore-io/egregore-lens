@@ -219,6 +219,8 @@ export type NexusConversationRow = {
   bridgeExpectedPieces?: number | null;
   bridgeTurnComplete?: boolean;
   bridgeUnsaved?: boolean;
+  bridgeWalOnly?: boolean;
+  bridgeTurnEnded?: boolean;
   bridgeFinalizedAt?: number | null;
   bridgeMissingPieceSeqs?: readonly number[];
   bridgeStepId?: string | null;

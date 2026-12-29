@@ -5,12 +5,12 @@
   "minNexusVersion": "0.3.7",
   "maxNexusVersion": "0.3.x",
   "pythonSdk": {
-    "sourceCommit": "16e56040416a7cd2c0ec71d37b3835a74fa16fa3",
-    "contentsSha256": "40dcaff23fed850766f9511c3862837b09685f496bc6f69108069414b8fdaeb4"
+    "sourceCommit": "9ea7152c0e5425a7bb5d5217acac06984f47f669",
+    "contentsSha256": "754fd6fff384d7a2e97e9d51967cc894b74cb92de7ca33a1d8b41380e0b5f1a6"
   },
   "linuxX64Release": {
-    "sourceCommit": "16e56040416a7cd2c0ec71d37b3835a74fa16fa3",
-    "checksumsSha256": "c6132640d1d18d9560ed481d870296a764a78121c861ac4b72f61d508ec84fc4",
+    "sourceCommit": "9ea7152c0e5425a7bb5d5217acac06984f47f669",
+    "checksumsSha256": "ed41f5fb666402c3bcc32a19342e8e578f88430c8aa2ecb12e8e3215aec7aa69",
     "acpChecksumsSha256": "53595d10bc6cc004917b316a87f2d20f589fa4d228c206edbd52cae25e87c850"
   },
   "win32X64Release": {
@@ -60,9 +60,33 @@
       }
     ]
   },
-  "requiredBinaries": ["bin/nexus", "bin/nexus-identities", "bin/nexus-mcp-hub"],
-  "requiredComponents": ["gateway", "acp", "PACT-MEMORY-COMMIT", "plugins/known-bundled-digests.json"],
-  "bundledPlugins": ["identities", "mcp-hub", "proxy", "accounts", "pact-recorder", "pact"],
-  "optionalComponents": ["nexus-proxy", "share/runtime-subsystems.json", "ACCOUNTS-PLUGIN-COMMIT", "IDENTITIES-COMMIT", "PROXY-COMMIT", "RECORDER-COMMIT", "BRIDGE-COMMIT"],
+  "requiredBinaries": [
+    "bin/nexus",
+    "bin/nexus-identities",
+    "bin/nexus-mcp-hub"
+  ],
+  "requiredComponents": [
+    "gateway",
+    "acp",
+    "PACT-MEMORY-COMMIT",
+    "plugins/known-bundled-digests.json"
+  ],
+  "bundledPlugins": [
+    "identities",
+    "mcp-hub",
+    "proxy",
+    "accounts",
+    "pact-recorder",
+    "pact"
+  ],
+  "optionalComponents": [
+    "nexus-proxy",
+    "share/runtime-subsystems.json",
+    "ACCOUNTS-PLUGIN-COMMIT",
+    "IDENTITIES-COMMIT",
+    "PROXY-COMMIT",
+    "RECORDER-COMMIT",
+    "BRIDGE-COMMIT"
+  ],
   "healthPath": "/api/v1/health"
 }

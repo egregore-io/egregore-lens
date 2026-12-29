@@ -1,0 +1,279 @@
+"""Backend-only access to Nexus's verified program SDK. The SDK owns all caches."""
+
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+import json
+import os
+from pathlib import Path
+from threading import BoundedSemaphore, Lock
+import time
+from urllib.parse import urlsplit
+
+
+# The editable framework is a regular package. Add just the private
+# snapshot's child-package directory, never a general sys.path entry.
+_sdk = Path(__file__).resolve().parents[3] / ".lens-sdk" / "egregore"
+if _sdk.is_dir():
+    import egregore
+
+    if str(_sdk) not in egregore.__path__:
+        egregore.__path__.insert(0, str(_sdk))
+
+
+class ProgramIdentityError(RuntimeError):
+    def __init__(self, reason: str = "unavailable"):
+        self.reason = reason
+        super().__init__(reason)
+
+
+@dataclass(frozen=True)
+class ProgramInfo:
+    agent_id: str
+    name: str
+    project: str
+    daemon_boot_id: str
+    delegation_scope: str | None
+    operator_session_unlocked: bool
+    operator_login_epoch: str | None
+    enforce_operator_login_proof: bool = True
+
+
+_workers = ThreadPoolExecutor(max_workers=4, thread_name_prefix="program-auth")
+_slots = BoundedSemaphore(4)
+_rotation = Lock()
+
+
+def _connect(**kwargs):
+    from egregore.nexus.program import connect_program_sync
+
+    return connect_program_sync(**kwargs)
+
+
+def _integrity_notice(name):
+    from lens.domains.projects.needs_you import needs_you_request_sync
+    from lens.schemas import NeedsYouRequestArgs
+
+    needs_you_request_sync(
+        NeedsYouRequestArgs(
+            type="action",
+            agent_id="lens",
+            agent_name="Lens",
+            reason=f"Verify the changed executable for {name} before restoring Nexus access",
+            detail="Check the installed entrypoint and its hash before refreshing the program registration.",
+            link="lens://settings",
+            dedupe_key=f"program_integrity_changed:{name}",
+            metadata={"kind": "program_integrity_changed", "program": name},
+        )
+    )
+
+
+def _boot(home):
+    with (home / "daemon-ipc-endpoint.json").open("rb") as stream:
+        data = json.loads(stream.read(8194))
+    return data["daemonBootId"]
+
+
+def _text(value):
+    return isinstance(value, str) and bool(value) and value.strip() == value
+
+
+def _validated(prog, home, name):
+    if prog.content_changed is True:
+        try:
+            _integrity_notice(name)
+        except Exception:
+            # Failure of the attention store must never restore delegation.
+            raise ProgramIdentityError("delegation_missing") from None
+        raise ProgramIdentityError("delegation_missing")
+    enforce_proof = bool(getattr(prog, "enforce_operator_login_proof", True))
+    if prog.operator_session_unlocked is False:
+        if prog.operator_login_epoch is not None:
+            raise ProgramIdentityError("operator_session_locked")
+        if enforce_proof and prog.delegation_scope is not None:
+            raise ProgramIdentityError("operator_session_locked")
+    elif prog.operator_session_unlocked is not True or not _text(
+        prog.operator_login_epoch
+    ):
+        raise ProgramIdentityError("invalid_response")
+    elif prog.delegation_scope != "full_operator":
+        raise ProgramIdentityError("delegation_missing")
+    if (
+        prog.content_changed is not False
+        or prog.name != name
+        or prog.kind != "system"
+        or prog.tier != "system"
+        or not all(
+            map(
+                _text,
+                (prog.agent_id, prog.session_id, prog.mint_id, prog.daemon_boot_id),
+            )
+        )
+    ):
+        raise ProgramIdentityError("invalid_response")
+    if prog.daemon_boot_id != _boot(home):
+        raise ProgramIdentityError("wrong_boot")
+
+
+def _run(nexus_home, child, operation, *, fresh=False):
+    """``fresh`` asks the daemon again. The SDK remembers an identity until the daemon
+    restarts, so it would miss a desktop sign-in, a sign-out or a new login key."""
+    if child not in (None, "lens.action-board"):
+        raise ProgramIdentityError("invalid_response")
+    home = Path(nexus_home or os.environ.get("NEXUS_HOME") or Path.home() / ".nexus")
+
+    def call():
+        prog = _connect(
+            name="lens", child=child, nexus_home=home, project="default", force_refresh=fresh
+        )
+        _validated(prog, home, child or "lens")
+        result = operation(prog)
+        if _boot(home) != prog.daemon_boot_id:
+            raise ProgramIdentityError("wrong_boot")
+        return result
+
+    # Bound queued work as well as caller latency during a daemon outage.
+    deadline = time.monotonic() + 3
+    if not _slots.acquire(timeout=3):
+        raise ProgramIdentityError()
+    try:
+        future = _workers.submit(call)
+    except RuntimeError:
+        _slots.release()
+        raise ProgramIdentityError() from None
+    future.add_done_callback(lambda _: _slots.release())
+    try:
+        return future.result(timeout=max(0, deadline - time.monotonic()))
+    except ProgramIdentityError:
+        raise
+    except Exception as exc:
+        code = str(getattr(exc, "code", getattr(exc, "reason", ""))).lower()
+        if code in (
+            "operator_session_locked",
+            "revoked",
+            "not_registered",
+            "wrong_boot",
+            "delegation_missing",
+            "invalid_response",
+        ):
+            raise ProgramIdentityError(code) from None
+        if code == "forbidden":
+            raise ProgramIdentityError("delegation_missing") from None
+        if isinstance(exc, (KeyError, ValueError, AttributeError, TypeError)):
+            raise ProgramIdentityError("invalid_response") from None
+        raise ProgramIdentityError() from None
+
+
+def program_info(child=None, *, nexus_home=None) -> ProgramInfo:
+    return _run(
+        nexus_home,
+        child,
+        lambda p: ProgramInfo(
+            p.agent_id,
+            p.name,
+            "default",
+            p.daemon_boot_id,
+            p.delegation_scope,
+            p.operator_session_unlocked,
+            p.operator_login_epoch,
+            bool(getattr(p, "enforce_operator_login_proof", False)),
+        ),
+        fresh=True,
+    )
+
+
+def ipc_auth(nexus_home=None) -> dict:
+    def caller(p):
+        data = p.daemon_ipc_caller(project="default")
+        expected = dict(
+            name=p.name,
+            project="default",
+            agentId=p.agent_id,
+            sessionId=p.session_id,
+            runtimeId=p.session_id,
+            kind="system",
+            tier="system",
+            locality="local",
+        )
+        if not _text(data.get("clientKey")) or any(
+            data.get(k) != v for k, v in expected.items()
+        ):
+            raise ProgramIdentityError("invalid_response")
+        return dict(expected, clientKey=data["clientKey"])
+
+    return _run(nexus_home, None, caller, fresh=True)
+
+
+def gateway_token(
+    origin: str,
+    child: str | None = None,
+    *,
+    nexus_home=None,
+    force_refresh=False,
+    denied_token=None,
+) -> str:
+    try:
+        url = urlsplit(origin)
+        if (
+            url.scheme not in ("http", "https")
+            or not url.hostname
+            or url.username is not None
+            or origin
+            not in (f"{url.scheme}://{url.netloc}", f"{url.scheme}://{url.netloc}/")
+            or any(c.isspace() for c in origin)
+            or "\\" in origin
+            or url.port == 0
+        ):
+            raise ValueError
+    except (ValueError, TypeError, AttributeError):
+        raise ProgramIdentityError("invalid_response") from None
+    origin = origin.rstrip("/")
+
+    def exchange(p):
+        def read(refresh):
+            tok = p.gateway_token_sync(origin=origin, force_refresh=refresh)
+            tok_changed = getattr(tok, "content_changed", False)
+            if tok_changed is True:
+                try:
+                    _integrity_notice(child or "lens")
+                except Exception:
+                    raise ProgramIdentityError("delegation_missing") from None
+                raise ProgramIdentityError("delegation_missing")
+            if tok_changed is not False:
+                raise ProgramIdentityError("invalid_response")
+            if tok.daemon_boot_id != p.daemon_boot_id:
+                raise ProgramIdentityError("wrong_boot")
+            if tok.delegation_scope != p.delegation_scope:
+                raise ProgramIdentityError("delegation_missing")
+            if (
+                tok.origin != origin
+                or tok.name != p.name
+                or tok.agent_id != p.agent_id
+                or tok.session_id != p.session_id
+                or tok.kind != "system"
+                or tok.tier != "system"
+                or not _text(tok.token)
+                or not tok.token.startswith("nx_sys_")
+                or not tok.token.isascii()
+                or not tok.token.isprintable()
+                or " " in tok.token
+                or len(tok.token) <= len("nx_sys_")
+                or not time.time() * 1000
+                < tok.expires_at
+                <= (time.time() + 3601) * 1000
+            ):
+                raise ProgramIdentityError("invalid_response")
+            return tok.token
+
+        if not force_refresh:
+            return read(False)
+        with _rotation:
+            if denied_token is not None:
+                current = read(False)
+                if current != denied_token:
+                    return current
+            return read(True)
+
+    # A refused token may belong to an identity that a new sign-in has replaced.
+    return _run(nexus_home, child, exchange, fresh=force_refresh)

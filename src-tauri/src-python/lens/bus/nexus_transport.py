@@ -7,7 +7,7 @@ Speaks Nexus's established consumer-bus protocol (``bus.create``, ``bus.register
 1. :class:`NexusDaemonIpcTransport` — direct local Unix-socket daemon IPC via
    ``$NEXUS_HOME/daemon-ipc-endpoint.json`` (production desktop Lens).
 2. :class:`NexusGatewayHttpTransport` — Nexus Gateway HTTP ``POST /api/v1/bus/*``
-   (when a loopback Gateway URL + bearer/operator token is configured).
+   (when a loopback Gateway URL and registered program is configured).
 3. :class:`SqliteConsumerBusTransport` — faithful local SQLite implementation of
    the exact Nexus ``consumer_bus.sql`` schema (``lens-transport.db``) used in
    isolated unit tests and offline sandboxes without a running Nexus daemon.
@@ -32,6 +32,8 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Protocol
+
+from lens import program_identity
 
 logger = logging.getLogger("lens.bus.nexus")
 
@@ -356,21 +358,9 @@ class NexusDaemonIpcTransport:
         self,
         nexus_home: Path,
         *,
-        caller_name: str = "lens",
-        project: str = "default",
-        session_id: str = "local-operator",
-        client_key: str | None = None,
-        caller_kind: str = "human",
-        caller_tier: str = "admin",
         timeout_s: float = DEFAULT_IPC_TIMEOUT_S,
     ) -> None:
         self._nexus_home = Path(nexus_home)
-        self._caller_name = caller_name
-        self._project = project
-        self._session_id = session_id
-        self._client_key = client_key
-        self._caller_kind = caller_kind
-        self._caller_tier = caller_tier
         self._timeout_s = max(0.2, float(timeout_s))
         self._lock = threading.Lock()
         self._endpoint: _IpcEndpoint | None = None
@@ -418,16 +408,10 @@ class NexusDaemonIpcTransport:
         for attempt in range(2):
             ep = self._get_endpoint(refresh=attempt > 0)
             req_id = str(uuid.uuid4())
-            caller_obj: dict[str, Any] = {
-                "name": self._caller_name,
-                "project": self._project,
-                "sessionId": self._session_id,
-                "kind": self._caller_kind,
-                "locality": "local",
-                "tier": self._caller_tier,
-            }
-            if self._client_key:
-                caller_obj["clientKey"] = self._client_key
+            try:
+                caller_obj = program_identity.ipc_auth(self._nexus_home)
+            except program_identity.ProgramIdentityError as exc:
+                raise NexusTransportUnavailable(f"Nexus program identity: {exc.reason}") from None
             frame_obj = {
                 "version": 1,
                 "requestId": req_id,
@@ -573,6 +557,11 @@ class NexusDaemonIpcTransport:
 # 2. Gateway HTTP transport: POST /api/v1/bus/{op}
 # ---------------------------------------------------------------------------
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
 class NexusGatewayHttpTransport:
     """Nexus Gateway HTTP transport for ``POST /api/v1/bus/{op}``."""
 
@@ -582,8 +571,7 @@ class NexusGatewayHttpTransport:
         self,
         gateway_url: str,
         *,
-        bearer_token: str | None = None,
-        operator_token: str | None = None,
+        nexus_home: Path | None = None,
         timeout_s: float = DEFAULT_IPC_TIMEOUT_S,
         allow_remote: bool = False,
     ) -> None:
@@ -591,8 +579,8 @@ class NexusGatewayHttpTransport:
         if not allow_remote and not _is_loopback_url(url):
             raise ValueError(f"Refusing non-loopback Nexus Gateway URL: {url!r}")
         self._gateway_url = url
-        self._bearer_token = bearer_token.strip() if bearer_token else None
-        self._operator_token = operator_token.strip() if operator_token else None
+        self._nexus_home = nexus_home
+        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
         self._timeout_s = max(0.2, float(timeout_s))
         self._lock = threading.Lock()
         self._boot = f"gw_{uuid.uuid4().hex[:10]}"
@@ -614,7 +602,7 @@ class NexusGatewayHttpTransport:
         url = f"{self._gateway_url}/api/v1/health"
         req = urllib.request.Request(url, headers={"Accept": "application/json"}, method="GET")
         try:
-            with urllib.request.urlopen(req, timeout=min(1.0, self._timeout_s)) as resp:
+            with self._opener.open(req, timeout=min(1.0, self._timeout_s)) as resp:
                 raw = resp.read()
                 doc = json.loads(raw.decode("utf-8")) if raw else {}
             epoch = None
@@ -643,13 +631,15 @@ class NexusGatewayHttpTransport:
             "Content-Type": "application/json",
             "Accept": "application/json",
         }
-        if self._bearer_token:
-            headers["Authorization"] = f"Bearer {self._bearer_token}"
-        if self._operator_token:
-            headers["X-Nexus-Operator-Token"] = self._operator_token
+        try:
+            headers["X-Nexus-Program-Token"] = program_identity.gateway_token(
+                self._gateway_url, nexus_home=self._nexus_home
+            )
+        except program_identity.ProgramIdentityError as exc:
+            raise NexusTransportUnavailable(f"Nexus program identity: {exc.reason}") from None
         req = urllib.request.Request(url, data=body, headers=headers, method="POST")
         try:
-            with urllib.request.urlopen(req, timeout=self._timeout_s) as resp:
+            with self._opener.open(req, timeout=self._timeout_s) as resp:
                 raw = resp.read()
                 decoded = json.loads(raw.decode("utf-8")) if raw else {}
                 return decoded if isinstance(decoded, dict) else {"result": decoded}
@@ -1555,8 +1545,7 @@ def resolve_nexus_bus_transport(
     if explicit_url:
         return NexusGatewayHttpTransport(
             explicit_url,
-            bearer_token=os.environ.get("LENS_BUS_NEXUS_BEARER_TOKEN"),
-            operator_token=os.environ.get("LENS_BUS_NEXUS_OPERATOR_TOKEN"),
+            nexus_home=nexus_home,
         )
 
     if nexus_home is not None:

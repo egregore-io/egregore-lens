@@ -10,7 +10,6 @@ from pathlib import Path
 import queue
 import re
 import socket
-import struct
 import threading
 import time
 from typing import Any
@@ -20,9 +19,10 @@ from urllib import request as urllib_request
 import uuid
 
 from lens.appspace import LOGS_ROOT
+from lens.program_identity import ProgramIdentityError, gateway_token
 
 NEXUS_TRACE_HEADER = "X-Nexus-Trace-Id"
-NEXUS_OPERATOR_TOKEN_HEADER = "X-Nexus-Operator-Token"
+NEXUS_PROGRAM_TOKEN_HEADER = "X-Nexus-Program-Token"
 LENS_NEXUS_LOG_FILE = "lens-nexus.jsonl"
 LENS_NEXUS_CHAT_LOG_FILE = "lens-nexus-chat.jsonl"
 LENS_NEXUS_CHAT_COMPONENT = "lens.nexus.chat"
@@ -31,14 +31,11 @@ MAX_ROTATE_BYTES = 10 * 1024 * 1024
 MAX_ROTATE_BACKUPS = 3
 MAX_INGEST_HTTP_BATCH = 200
 MAX_INGEST_HTTP_BYTES = 512 * 1024
-_IPC_MAX_FRAME_BYTES = 1024 * 1024
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 _CURRENT_TRACE_ID: ContextVar[str | None] = ContextVar("lens_nexus_trace_id", default=None)
 _WRITE_LOCK = threading.Lock()
 _SPOOL_LOCK = threading.Lock()
-_TOKEN_CACHE_LOCK = threading.Lock()
-_OPERATOR_TOKEN_CACHE: dict[str, tuple[str, str]] = {}
 _HOSTNAME = socket.gethostname()
 
 
@@ -93,133 +90,6 @@ def _resolve_local_gateway_url(nexus_home: Path, explicit_url: str | None = None
     return None
 
 
-def _recv_exact(sock: socket.socket, count: int) -> bytes:
-    buf = bytearray()
-    while len(buf) < count:
-        chunk = sock.recv(count - len(buf))
-        if not chunk:
-            raise EOFError("unexpected EOF reading daemon IPC frame")
-        buf.extend(chunk)
-    return bytes(buf)
-
-
-def _fetch_local_operator_token(
-    nexus_home: Path,
-    *,
-    force_refresh: bool = False,
-    denied_token: str | None = None,
-) -> str | None:
-    """Fetch local daemon-minted `nx_op_...` operator token over `$NEXUS_HOME/daemon-ipc-endpoint.json`."""
-    cache_key = str(nexus_home)
-    if force_refresh:
-        # Invalidate the denied/stale entry upfront under lock so every early return
-        # (invalid frame length, non-object result, missing token, or socket error)
-        # cannot leave a rejected token cached. When denied_token is supplied:
-        # - if another thread already cached a different (newer) token, return it
-        #   immediately without evicting it or making a redundant IPC call;
-        # - if cached matches denied_token, evict it and proceed to IPC.
-        with _TOKEN_CACHE_LOCK:
-            cached = _OPERATOR_TOKEN_CACHE.get(cache_key)
-            if cached is not None:
-                if denied_token is None:
-                    _OPERATOR_TOKEN_CACHE.pop(cache_key, None)
-                elif cached[1] == denied_token:
-                    _OPERATOR_TOKEN_CACHE.pop(cache_key, None)
-                else:
-                    return cached[1]
-
-    manifest_path = nexus_home / "daemon-ipc-endpoint.json"
-    try:
-        raw = manifest_path.read_bytes()
-        if not raw or len(raw) > 8193:
-            return None
-        entry = json.loads(raw.decode("utf-8"))
-        if not isinstance(entry, dict) or entry.get("version") != 1:
-            return None
-        sock_path = entry.get("path")
-        ipc_token = entry.get("token")
-        boot_id = entry.get("daemonBootId")
-        if not (
-            isinstance(sock_path, str) and sock_path.strip()
-            and isinstance(ipc_token, str) and ipc_token.strip()
-            and isinstance(boot_id, str) and boot_id.strip()
-        ):
-            return None
-    except (OSError, ValueError, UnicodeDecodeError):
-        return None
-
-    if not force_refresh:
-        with _TOKEN_CACHE_LOCK:
-            cached = _OPERATOR_TOKEN_CACHE.get(cache_key)
-            if cached is not None and cached[0] == boot_id:
-                return cached[1]
-
-    request_id = str(uuid.uuid4())
-    req_payload = {
-        "version": 1,
-        "requestId": request_id,
-        "token": ipc_token,
-        "caller": {
-            "name": "lens",
-            "project": "default",
-            "sessionId": "local-operator",
-            "kind": "human",
-            "locality": "local",
-            "tier": "admin",
-        },
-        "call": {
-            "mode": "query",
-            "method": "local.operator.token",
-            "params": None,
-        },
-    }
-    encoded = json.dumps(req_payload, separators=(",", ":")).encode("utf-8")
-    if len(encoded) > _IPC_MAX_FRAME_BYTES:
-        return None
-    frame = struct.pack(">I", len(encoded)) + encoded
-
-    af_unix = getattr(socket, "AF_UNIX", None)
-    if af_unix is None:
-        return None
-    try:
-        with socket.socket(af_unix, socket.SOCK_STREAM) as sock:
-            sock.settimeout(0.75)
-            sock.connect(sock_path)
-            sock.sendall(frame)
-            (resp_len,) = struct.unpack(">I", _recv_exact(sock, 4))
-            if resp_len <= 0 or resp_len > _IPC_MAX_FRAME_BYTES:
-                return None
-            resp = json.loads(_recv_exact(sock, resp_len).decode("utf-8"))
-    except (OSError, ValueError, EOFError):
-        return None
-
-    # DaemonIpcResponse wire contract: { version: 1, requestId, result, error: null }
-    # (never includes a top-level "ok" boolean).
-    if (
-        not isinstance(resp, dict)
-        or resp.get("version") != 1
-        or resp.get("requestId") != request_id
-        or resp.get("error") is not None
-    ):
-        return None
-    result = resp.get("result")
-    if not isinstance(result, dict):
-        return None
-    op_token = result.get("token")
-    if not isinstance(op_token, str) or not op_token.strip():
-        return None
-    live_boot_id = result.get("daemonBootId")
-    cache_boot_id = (
-        live_boot_id.strip()
-        if isinstance(live_boot_id, str) and live_boot_id.strip()
-        else boot_id
-    )
-
-    with _TOKEN_CACHE_LOCK:
-        _OPERATOR_TOKEN_CACHE[cache_key] = (cache_boot_id, op_token)
-    return op_token
-
-
 def _append_records_to_spool(nexus_home: Path, records: list[dict[str, Any]]) -> None:
     """Append unsent Lens records to `$NEXUS_HOME/logs/spool-lens.jsonl` for Nexus owner drain."""
     if not records:
@@ -238,19 +108,23 @@ def _append_records_to_spool(nexus_home: Path, records: list[dict[str, Any]]) ->
         pass
 
 
-_NO_PROXY_OPENER = urllib_request.build_opener(urllib_request.ProxyHandler({}))
+class _NoRedirect(urllib_request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+_NO_PROXY_OPENER = urllib_request.build_opener(urllib_request.ProxyHandler({}), _NoRedirect())
 
 
 def _post_batch_once(
     endpoint_url: str,
     payload_bytes: bytes,
     *,
-    operator_token: str | None,
+    program_token: str,
     timeout: float = 1.5,
 ) -> int:
     headers = {"Content-Type": "application/json"}
-    if operator_token:
-        headers[NEXUS_OPERATOR_TOKEN_HEADER] = operator_token
+    headers[NEXUS_PROGRAM_TOKEN_HEADER] = program_token
     req = urllib_request.Request(
         endpoint_url,
         data=payload_bytes,
@@ -281,7 +155,11 @@ def _deliver_records_to_nexus(
         return
 
     endpoint = f"{resolved_url}/api/v1/logs"
-    op_token = _fetch_local_operator_token(nexus_home)
+    try:
+        token = gateway_token(resolved_url, nexus_home=nexus_home)
+    except ProgramIdentityError:
+        _append_records_to_spool(nexus_home, records)
+        return
 
     # Split into chunks bounded by both record count and payload byte size.
     idx = 0
@@ -304,21 +182,17 @@ def _deliver_records_to_nexus(
             default=str,
         ).encode("utf-8")
 
-        status = _post_batch_once(endpoint, payload_bytes, operator_token=op_token)
+        status = _post_batch_once(endpoint, payload_bytes, program_token=token)
         if status == 401:
-            if op_token is None:
-                # First lookup returned None: check cache (a concurrent thread may have
-                # populated a fresh token) or fetch without evicting any newer entry.
-                refreshed = _fetch_local_operator_token(nexus_home, force_refresh=False)
-            else:
-                refreshed = _fetch_local_operator_token(
-                    nexus_home,
-                    force_refresh=True,
-                    denied_token=op_token,
+            try:
+                refreshed = gateway_token(
+                    resolved_url, nexus_home=nexus_home, force_refresh=True, denied_token=token
                 )
-            if refreshed and refreshed != op_token:
-                op_token = refreshed
-                status = _post_batch_once(endpoint, payload_bytes, operator_token=op_token)
+            except ProgramIdentityError:
+                refreshed = None
+            if refreshed and refreshed != token:
+                token = refreshed
+                status = _post_batch_once(endpoint, payload_bytes, program_token=token)
 
         if not (200 <= status < 300):
             # Gateway unavailable or rejected: fall back to owner-drained spool for remaining records.
@@ -416,7 +290,7 @@ _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (
         re.compile(
             r"\b(authorization|cookie|set-cookie|x-nexus-csrf|x-nexus-client-key|"
-            r"x-nexus-local-ipc-token|api[-_]?key|access[-_]?token|refresh[-_]?token|"
+            r"x-nexus-(?:program|carrier|local-ipc)-token|api[-_]?key|access[-_]?token|refresh[-_]?token|"
             r"client[-_]?secret)\s*[:=]\s*[^\s,;'\")\}\]]+",
             re.IGNORECASE,
         ),
@@ -431,6 +305,12 @@ _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     ),
     (
         re.compile(
+            r"(?<![A-Za-z0-9_.-])nx_sys_[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*(?![A-Za-z0-9_-])"
+        ),
+        "[REDACTED]",
+    ),
+    (
+        re.compile(
             r"\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{16,}|"
             r"xox[baprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,})\b"
         ),
@@ -440,7 +320,7 @@ _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 
 _SENSITIVE_KEY_RE = re.compile(
     r"(?:token|secret|password|passwd|authorization|cookie|csrf|"
-    r"client_key|api_key|private_key|credential|prompt_body|message_body)",
+    r"client_?key|api_key|private_key|credential|prompt_body|message_body)",
     re.IGNORECASE,
 )
 

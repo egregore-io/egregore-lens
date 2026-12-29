@@ -2172,11 +2172,43 @@ function makeLiveConversation(ui: NexusUi) {
       () => ui.sessionStream.getSnapshot(sessionLaneKey),
       [sessionLaneKey, ui.sessionStream],
     );
-    const streamSnapshot = useSyncExternalStore(
+    const liveStreamSnapshot = useSyncExternalStore(
       subscribeLaneStream,
       readLaneStream,
       readLaneStream,
     );
+    // Defer transcript row recomputation & rendering so React yields every ~5 ms
+    // to urgent keystrokes instead of committing synchronously from useSyncExternalStore.
+    const deferredStreamSnapshot = useDeferredValue(liveStreamSnapshot);
+    const streamSnapshot = liveStreamSnapshot;
+    const projectionEpochRef = useRef<{
+      key: string;
+      staleDeferred: typeof liveStreamSnapshot | null;
+    }>({
+      key: "",
+      staleDeferred: null,
+    });
+    const projectionEpochKey = `${keptClearVersion}|${swrViewerKey ?? ""}|${swrIdentityGateway ?? ""}|${sessionLaneKey ?? ""}`;
+    const projectionEpochChanged = projectionEpochRef.current.key !== projectionEpochKey;
+    if (projectionEpochChanged) {
+      projectionEpochRef.current = {
+        key: projectionEpochKey,
+        staleDeferred:
+          deferredStreamSnapshot !== liveStreamSnapshot ? deferredStreamSnapshot : null,
+      };
+    } else if (
+      projectionEpochRef.current.staleDeferred !== null &&
+      deferredStreamSnapshot !== projectionEpochRef.current.staleDeferred
+    ) {
+      projectionEpochRef.current.staleDeferred = null;
+    }
+    // Never serve stale deferred rows across a clearKeptSessions, viewer, source, or lane change.
+    const effectiveStreamSnapshot =
+      projectionEpochChanged ||
+      (projectionEpochRef.current.staleDeferred !== null &&
+        deferredStreamSnapshot === projectionEpochRef.current.staleDeferred)
+        ? liveStreamSnapshot
+        : deferredStreamSnapshot;
     const bridgeAgentId = sessionAuthority?.agentId ?? laneMember?.agentId ?? null;
     const bridgeSessionId = sessionAuthority?.sessionId ?? laneMember?.sessionId ?? null;
     const subscribeBridgeLive = useCallback(
@@ -3841,19 +3873,22 @@ function makeLiveConversation(ui: NexusUi) {
         bridgeLiveRev,
         channelOutgoing,
         channelOutgoingVersion,
+        keptClearVersion,
         outgoingRevision,
         outgoingScope,
         mode,
         operator,
         rows,
         sessionAuthority,
-        streamSnapshot.deliveryEvents,
-        streamSnapshot.followingHistory,
-        streamSnapshot.openRowIds,
-        streamSnapshot.queueCommands,
-        streamSnapshot.rowRevisions,
-        streamSnapshot.rows,
-        streamSnapshot.settledRowRevisions,
+        swrIdentityGateway,
+        swrViewerKey,
+        effectiveStreamSnapshot.deliveryEvents,
+        effectiveStreamSnapshot.followingHistory,
+        effectiveStreamSnapshot.openRowIds,
+        effectiveStreamSnapshot.queueCommands,
+        effectiveStreamSnapshot.rowRevisions,
+        effectiveStreamSnapshot.rows,
+        effectiveStreamSnapshot.settledRowRevisions,
         target,
         ui,
       ],

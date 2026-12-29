@@ -44,7 +44,8 @@ export type NexusAgentPeekRuntime = {
     getSnapshot(): NexusSnapshot;
     subscribe(listener: () => void): () => void;
   };
-  sessionStream: Pick<NexusSessionStreamStore, "getSnapshot" | "subscribe">;
+  sessionStream: Pick<NexusSessionStreamStore, "getSnapshot" | "subscribe"> &
+    Partial<Pick<NexusSessionStreamStore, "subscribeLane">>;
   hookRequests: Pick<HookRequestStore, "watchLane" | "forLane" | "subscribe" | "reply" | "alwaysAllow">;
   identityName(): string;
   sessionLaneKey(target: string, authority?: { agentId: string; sessionId: string; gatewayUrl?: string; node?: string }): string;
@@ -702,12 +703,16 @@ export function createNexusAgentPeekSession(
     const phone = typeof document !== "undefined" && document.documentElement.hasAttribute("data-lens-phone");
     const timer = phone ? setTimeout(() => { if (currentOpenMember()) beginLive(); }, 300) : undefined;
     const offStore = runtime.store.subscribe(recompute);
-    const offStream = runtime.sessionStream.subscribe(() => {
+    const streamListener = () => {
       const nextStream = runtime.sessionStream.getSnapshot(laneKey);
       if (nextStream === lastStream) return;
       lastStream = nextStream;
       recompute();
-    });
+    };
+    const offStream =
+      typeof runtime.sessionStream.subscribeLane === "function"
+        ? runtime.sessionStream.subscribeLane(laneKey, streamListener)
+        : runtime.sessionStream.subscribe(streamListener);
     const offHooks = runtime.hookRequests.subscribe(recompute);
     cleanupFns = [
       () => clearTimeout(timer),

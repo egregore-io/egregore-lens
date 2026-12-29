@@ -1241,6 +1241,7 @@ export class NexusUi {
   private blockedSessionBeforeCursors = new Map<string, Set<string>>();
   private pendingSessionMutations: NexusSessionStreamMutation[] = [];
   private sessionMutationFlush: ReturnType<typeof setTimeout> | null = null;
+  private sessionMutationFlushDelayMs = 0;
   private compactionReceiveSequence = 0;
   private sessionSourceEpoch = {};
   private sessionAuthFenceEpoch = {};
@@ -2666,10 +2667,15 @@ export class NexusUi {
       this.pendingSessionMutations.push(fenced.op === "compaction_state"
         ? { ...fenced, compactionReceiveSequence: ++this.compactionReceiveSequence }
         : fenced);
-      if (this.sessionMutationFlush !== null) return;
+      const delayMs = this.isFlowingTextMutation(fenced) ? 80 : 16;
+      if (this.sessionMutationFlush !== null) {
+        if (delayMs >= this.sessionMutationFlushDelayMs) return;
+        globalThis.clearTimeout(this.sessionMutationFlush);
+      }
+      this.sessionMutationFlushDelayMs = delayMs;
       this.sessionMutationFlush = globalThis.setTimeout(
         () => this.flushSessionMutations(),
-        16,
+        delayMs,
       );
     };
     const unsubscribeSessionStream = ctx.events.on<NexusSessionStreamMutation>(
@@ -3209,6 +3215,7 @@ export class NexusUi {
     if (this.sessionMutationFlush !== null) {
       globalThis.clearTimeout(this.sessionMutationFlush);
       this.sessionMutationFlush = null;
+      this.sessionMutationFlushDelayMs = 0;
     }
     this.liveTextPreviews.reset();
     this.pendingSessionMutations = [];
@@ -3335,8 +3342,41 @@ export class NexusUi {
     }
   }
 
+  private isFlowingTextMutation(mutation: NexusSessionStreamMutation): boolean {
+    const bound = this.bindIncomingSessionMutation(mutation);
+    if (!bound) return false;
+    const laneKey = bound.laneKey?.trim() || bound.session;
+    if (bound.op === "append_tool_args") return true;
+    if (bound.op === "text_preview") {
+      // Only coalesce continuing deltas for the exact same active preview ID.
+      const frame = bound.preview;
+      if (!frame || !("delta" in frame) || frame.offset <= 0) return false;
+      const prev = this.liveTextPreviews.get(laneKey);
+      return Boolean(prev && prev.id === frame.id && prev.text.length > 0);
+    }
+    if (bound.op === "append_text") {
+      const id = bound.rowId;
+      if (!id) return false;
+      const existing = this.sessionStream.getSnapshot(laneKey).rows.get(id);
+      return Boolean(existing && typeof existing.text === "string" && existing.text.length > 0);
+    }
+    if (bound.op === "upsert") {
+      const row = bound.row;
+      if (!row || !row.id) return false;
+      if (row.turnFailed || row.settled || row.turnEnded) return false;
+      const role = (row.role ?? "").trim().toLowerCase();
+      if (role === "user") return false;
+      const existing = this.sessionStream.getSnapshot(laneKey).rows.get(row.id);
+      if (!existing) return false;
+      // Only coalesce updates to an already-started non-user row.
+      return Boolean((existing.text && existing.text.length > 0) || existing.tool);
+    }
+    return false;
+  }
+
   private flushSessionMutations(): void {
     this.sessionMutationFlush = null;
+    this.sessionMutationFlushDelayMs = 0;
     const mutations = this.pendingSessionMutations.splice(0);
     const routed = mutations
       .map((mutation) => this.fenceSessionMutation(mutation))

@@ -1014,7 +1014,9 @@ export function createProjectNexusIntegrationBinding(
       subscribe: (listener) => {
         const unsubStore = ui.store.subscribe(listener);
         const unsubAttention = subscribeLaneAttention(listener);
-        const unsubStream = ui.sessionStream?.subscribe(listener);
+        const unsubStream =
+          ui.sessionStream?.subscribeCompactionState?.(listener) ??
+          ui.sessionStream?.subscribe(listener);
         return () => {
           unsubStore();
           unsubAttention();

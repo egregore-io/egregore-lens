@@ -551,8 +551,12 @@ export function useChatFilesFact(
   const stream = ui.sessionStream;
   const subscribe = useCallback(
     (listener: () => void) =>
-      typeof stream?.subscribe === "function" ? stream.subscribe(listener) : NOOP_UNSUB,
-    [stream],
+      typeof stream?.subscribeLane === "function"
+        ? stream.subscribeLane(laneKey, listener)
+        : typeof stream?.subscribe === "function"
+          ? stream.subscribe(listener)
+          : NOOP_UNSUB,
+    [stream, laneKey],
   );
   const readRevision = useCallback(
     () => stream?.getArtifactRevision?.(laneKey) ?? stream?.getSnapshot(laneKey).revision ?? 0,
@@ -574,8 +578,12 @@ export function useChatInboxFact(
 
   const subscribeStream = useCallback(
     (listener: () => void) =>
-      typeof stream?.subscribe === "function" ? stream.subscribe(listener) : NOOP_UNSUB,
-    [stream],
+      typeof stream?.subscribeLane === "function"
+        ? stream.subscribeLane(target.laneKey, listener)
+        : typeof stream?.subscribe === "function"
+          ? stream.subscribe(listener)
+          : NOOP_UNSUB,
+    [stream, target.laneKey],
   );
   const readInboxRevision = useCallback(
     () =>
@@ -1242,8 +1250,12 @@ export function useAgentWaitingFact(
   const stream = ui.sessionStream;
   const subscribeStream = useCallback(
     (listener: () => void) =>
-      typeof stream?.subscribe === "function" ? stream.subscribe(listener) : NOOP_UNSUB,
-    [stream],
+      typeof stream?.subscribeLane === "function"
+        ? stream.subscribeLane(target.laneKey, listener)
+        : typeof stream?.subscribe === "function"
+          ? stream.subscribe(listener)
+          : NOOP_UNSUB,
+    [stream, target.laneKey],
   );
   const readTimelineRev = useCallback(
     () =>
@@ -1272,8 +1284,12 @@ export function useChatTimelineFact(
   const stream = ui.sessionStream;
   const subscribe = useCallback(
     (listener: () => void) =>
-      typeof stream?.subscribe === "function" ? stream.subscribe(listener) : NOOP_UNSUB,
-    [stream],
+      typeof stream?.subscribeLane === "function"
+        ? stream.subscribeLane(laneKey, listener)
+        : typeof stream?.subscribe === "function"
+          ? stream.subscribe(listener)
+          : NOOP_UNSUB,
+    [stream, laneKey],
   );
   const readRevision = useCallback(
     () =>
@@ -1295,8 +1311,12 @@ export function useCurrentStepFact(ui: NexusUi, laneKey: string): string | null 
   const stream = ui.sessionStream;
   const subscribe = useCallback(
     (listener: () => void) =>
-      typeof stream?.subscribe === "function" ? stream.subscribe(listener) : NOOP_UNSUB,
-    [stream],
+      typeof stream?.subscribeLane === "function"
+        ? stream.subscribeLane(laneKey, listener)
+        : typeof stream?.subscribe === "function"
+          ? stream.subscribe(listener)
+          : NOOP_UNSUB,
+    [stream, laneKey],
   );
   const readRevision = useCallback(
     () =>

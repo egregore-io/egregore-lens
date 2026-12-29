@@ -1132,7 +1132,7 @@ async def test_plugin_tools_ipc_commands_and_mcp_server_dispatch(
             "NEXUS_PROJECT",
         ):
             monkeypatch.delenv(key, raising=False)
-        no_caller_tools = await mcp_server.handle_list_tools()
+        no_caller_tools = await mcp_server._diagnostic_tools()
         assert not any(t.name.startswith("action_board__") for t in no_caller_tools)
         unauth = await mcp_server.run_tool("action_board__list_items", {})
         assert unauth["ok"] is False
@@ -1142,7 +1142,7 @@ async def test_plugin_tools_ipc_commands_and_mcp_server_dispatch(
         monkeypatch.setenv("LENS_MCP_AGENT_ID", "agent-triager")
         monkeypatch.setenv("LENS_MCP_AGENT_NAME", "Triager")
         monkeypatch.setenv("LENS_MCP_ORIGIN", "local")
-        mcp_tools = await mcp_server.handle_list_tools()
+        mcp_tools = await mcp_server._diagnostic_tools()
         mcp_names = {t.name for t in mcp_tools}
         assert "action_board__list_items" in mcp_names
         assert "action_board__close_item" in mcp_names
@@ -1159,7 +1159,7 @@ async def test_plugin_tools_ipc_commands_and_mcp_server_dispatch(
         # MCP server hides plugin tools and refuses calls for remote (or unknown non-local) origin
         for bad_origin in ("remote", "REMOTE", "external"):
             monkeypatch.setenv("LENS_MCP_ORIGIN", bad_origin)
-            remote_tools = await mcp_server.handle_list_tools()
+            remote_tools = await mcp_server._diagnostic_tools()
             assert not any(t.name.startswith("action_board__") for t in remote_tools)
             remote_res = await mcp_server.run_tool("action_board__list_items", {})
             assert remote_res["ok"] is False
@@ -1187,7 +1187,7 @@ async def test_soft_focus_hides_but_does_not_deny_known_local_mcp_call(
     monkeypatch.setenv("LENS_MCP_ORIGIN", "local")
     set_default_tool_registry(action_board_registry)
     try:
-        assert wire in {tool.name for tool in await mcp_server.handle_list_tools()}
+        assert wire in {tool.name for tool in await mcp_server._diagnostic_tools()}
         if focus_kind == "plugin":
             action_board_registry.permissions.set_plugin_focus(
                 agent_id=agent_id, plugin_id="lens.action-board", enabled=False,
@@ -1196,7 +1196,7 @@ async def test_soft_focus_hides_but_does_not_deny_known_local_mcp_call(
             action_board_registry.permissions.set_tool_focus(
                 agent_id=agent_id, tool_name=wire, enabled=False,
             )
-        assert wire not in {tool.name for tool in await mcp_server.handle_list_tools()}
+        assert wire not in {tool.name for tool in await mcp_server._diagnostic_tools()}
         call = await mcp_server.run_tool(wire, {"type": "issue", "title": "Known local tool", "projectId": "proj-a"})
         assert call["ok"] is True, call
         audit = action_board_registry.permissions.list_audit(agent_id=agent_id, limit=1)
@@ -1237,7 +1237,7 @@ async def test_stdio_does_not_advertise_plugin_tools_without_a_caller(
         if not cold:
             refused = await mcp_server.run_tool("action_board__list_items", {})
             assert refused["ok"] is False and refused["errorCode"] == "unauthenticated"
-        advertised = {tool.name for tool in await mcp_server.handle_list_tools()}
+        advertised = {tool.name for tool in await mcp_server._diagnostic_tools()}
         assert set(mcp_server.TOOL_SPECS) <= advertised
         assert not any(name.startswith("action_board__") for name in advertised), advertised
     finally:
@@ -1265,7 +1265,7 @@ async def test_cold_manifest_discovery_respects_local_focus_hide(
     )
     set_default_tool_registry(cold_registry)
     try:
-        advertised = {tool.name for tool in await mcp_server.handle_list_tools()}
+        advertised = {tool.name for tool in await mcp_server._diagnostic_tools()}
         assert "action_board__list_items" in advertised
         assert "action_board__delete_item" not in advertised
     finally:
@@ -1316,7 +1316,7 @@ async def test_inherited_nexus_env_allows_local_tool_discovery_and_calls(
     cold_registry = PluginToolRegistry(permission_store=action_board_registry.permissions)
     set_default_tool_registry(cold_registry)
     try:
-        cold_names = {tool.name for tool in await mcp_server.handle_list_tools()}
+        cold_names = {tool.name for tool in await mcp_server._diagnostic_tools()}
         assert "action_board__list_items" in cold_names
         assert "action_board__create_item" in cold_names
     finally:
@@ -1329,7 +1329,7 @@ async def test_inherited_nexus_env_allows_local_tool_discovery_and_calls(
         from lens.domains.projects.crud import create_project_impl
         from lens.schemas.projects import CreateProjectArgs
 
-        warm_names = {tool.name for tool in await mcp_server.handle_list_tools()}
+        warm_names = {tool.name for tool in await mcp_server._diagnostic_tools()}
         assert "action_board__create_item" in warm_names
 
         project = await create_project_impl(CreateProjectArgs(name="Review board"), mcp_server.APP_HANDLE)
@@ -1393,7 +1393,7 @@ async def test_inherited_nexus_env_allows_local_tool_discovery_and_calls(
         monkeypatch.setenv("LENS_MCP_ORIGIN", "remote")
         assert not any(
             tool.name.startswith("action_board__")
-            for tool in await mcp_server.handle_list_tools()
+            for tool in await mcp_server._diagnostic_tools()
         )
         refused = await mcp_server.run_tool("action_board__list_items", {})
         assert refused["ok"] is False

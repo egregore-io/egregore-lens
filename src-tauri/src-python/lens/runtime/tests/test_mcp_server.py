@@ -6,7 +6,7 @@ from lens.runtime.tests._isolation import run_isolated
 
 @pytest.mark.asyncio
 async def test_mcp_lists_runtime_debug_tools():
-    tools = await mcp_server.handle_list_tools()
+    tools = await mcp_server._diagnostic_tools()
     names = {tool.name for tool in tools}
 
     assert "lens_start_turn" in names
@@ -165,7 +165,7 @@ sys.path.insert(0, %r)
 from lens.mcp import server
 
 async def main():
-    tools = await server.handle_list_tools()
+    tools = await server._diagnostic_tools()
     logs_res = await server.run_tool("lens_logs_sources", {})
     sess_res = await server.run_tool("lens_session_events", {"session_id": "s-readonly"})
     return {
@@ -227,7 +227,7 @@ sys.path.insert(0, %r)
 from lens.mcp import server
 
 async def main():
-    tools = await server.handle_list_tools()
+    tools = await server._diagnostic_tools()
     return {
         "names": sorted(t.name for t in tools),
         "egregore_loaded": "egregore" in sys.modules,

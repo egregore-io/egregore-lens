@@ -26,6 +26,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from lens import program_identity
 from lens.domains.board import attribution as board_attribution
 from lens.stores.board_schema import ensure_board_schema
 
@@ -100,25 +101,22 @@ def _call_daemon_bus_query(
     method: str,
     params: dict[str, Any],
     *,
+    nexus_home: Path | None = None,
     timeout: float = _IPC_TIMEOUT_S,
 ) -> dict[str, Any] | None:
     af_unix = getattr(socket, "AF_UNIX", None)
     if af_unix is None:
         return None
     request_id = str(uuid.uuid4())
+    try:
+        caller = program_identity.ipc_auth(nexus_home)
+    except program_identity.ProgramIdentityError:
+        return None
     req_payload = {
         "version": 1,
         "requestId": request_id,
         "token": ipc_token,
-        "caller": {
-            "name": BOARD_TOOL_BUS_CONSUMER,
-            "project": "default",
-            "sessionId": "local-operator",
-            "kind": "human",
-            "locality": "local",
-            "access": "local-operator",
-            "tier": "admin",
-        },
+        "caller": caller,
         "call": {
             "mode": "query",
             "method": method,
@@ -207,7 +205,7 @@ def _save_recovery_until_ms(deadline_ms: int) -> None:
     _save_meta_int(BOARD_TOOL_BUS_RECOVERY_UNTIL_KEY, deadline_ms)
 
 
-def _ensure_subscribed(sock_path: str, ipc_token: str, boot_id: str) -> bool:
+def _ensure_subscribed(sock_path: str, ipc_token: str, boot_id: str, home: Path) -> bool:
     key = (sock_path, boot_id)
     with _SUBSCRIBED_LOCK:
         if key in _SUBSCRIBED_ENDPOINTS:
@@ -217,6 +215,7 @@ def _ensure_subscribed(sock_path: str, ipc_token: str, boot_id: str) -> bool:
         ipc_token,
         "bus.register",
         {"name": BOARD_TOOL_BUS_CONSUMER},
+        nexus_home=home,
     )
     if reg is None:
         return False
@@ -225,6 +224,7 @@ def _ensure_subscribed(sock_path: str, ipc_token: str, boot_id: str) -> bool:
         ipc_token,
         "bus.create",
         {"channel": PACT_TOOL_EVENTS_CHANNEL, "channelType": "normal"},
+        nexus_home=home,
     )
     if created is None:
         return False
@@ -233,6 +233,7 @@ def _ensure_subscribed(sock_path: str, ipc_token: str, boot_id: str) -> bool:
         ipc_token,
         "bus.subscribe",
         {"channel": PACT_TOOL_EVENTS_CHANNEL, "name": BOARD_TOOL_BUS_CONSUMER},
+        nexus_home=home,
     )
     if sub is None:
         return False
@@ -286,6 +287,8 @@ def _release_unsettled_suffix(
     ipc_token: str,
     unsettled: list[dict[str, Any]],
     fallback_now_ms: int,
+    *,
+    home: Path,
     lease_ms: int = _DEFAULT_LEASE_MS,
 ) -> tuple[bool, int]:
     """Attempt to `bus.nack` all unsettled deliveries (current + suffix) so they don't sit
@@ -312,6 +315,7 @@ def _release_unsettled_suffix(
             ipc_token,
             "bus.nack",
             {"ids": chunk, "name": BOARD_TOOL_BUS_CONSUMER},
+            nexus_home=home,
         )
         if not isinstance(resp, dict) or int(resp.get("count") or 0) < len(chunk):
             all_nacked = False
@@ -355,7 +359,7 @@ def drain_pact_tool_bus_events(
             "cursor": _load_cursor(),
         }
     sock_path, ipc_token, boot_id = endpoint
-    if not _ensure_subscribed(sock_path, ipc_token, boot_id):
+    if not _ensure_subscribed(sock_path, ipc_token, boot_id, home):
         return {
             "available": False,
             "consumed": 0,
@@ -395,6 +399,7 @@ def drain_pact_tool_bus_events(
                 "limit": batch_limit,
                 "leaseMs": eff_lease_ms,
             },
+            nexus_home=home,
         )
         if page is None:
             # Anchor recovery deadline to failure detection time (AFTER the call returned),
@@ -451,7 +456,7 @@ def drain_pact_tool_bus_events(
                     exc,
                 )
                 all_nacked, max_lease_until = _release_unsettled_suffix(
-                    sock_path, ipc_token, deliveries[idx:], int(time.time() * 1000), lease_ms=eff_lease_ms
+                    sock_path, ipc_token, deliveries[idx:], int(time.time() * 1000), home=home, lease_ms=eff_lease_ms
                 )
                 if not all_nacked and max_lease_until > recovery_until_ms:
                     recovery_until_ms = max_lease_until
@@ -465,6 +470,7 @@ def drain_pact_tool_bus_events(
                 ipc_token,
                 "bus.ack",
                 {"ids": [delivery_id], "name": BOARD_TOOL_BUS_CONSUMER},
+                nexus_home=home,
             )
             if (
                 not isinstance(ack_resp, dict)
@@ -477,7 +483,7 @@ def drain_pact_tool_bus_events(
                     ack_resp,
                 )
                 all_nacked, max_lease_until = _release_unsettled_suffix(
-                    sock_path, ipc_token, deliveries[idx:], int(time.time() * 1000), lease_ms=eff_lease_ms
+                    sock_path, ipc_token, deliveries[idx:], int(time.time() * 1000), home=home, lease_ms=eff_lease_ms
                 )
                 if not all_nacked and max_lease_until > recovery_until_ms:
                     recovery_until_ms = max_lease_until
@@ -505,7 +511,7 @@ def drain_pact_tool_bus_events(
                         exc,
                     )
                     all_nacked, max_lease_until = _release_unsettled_suffix(
-                        sock_path, ipc_token, deliveries[idx + 1 :], int(time.time() * 1000), lease_ms=eff_lease_ms
+                        sock_path, ipc_token, deliveries[idx + 1 :], int(time.time() * 1000), home=home, lease_ms=eff_lease_ms
                     )
                     if not all_nacked and max_lease_until > recovery_until_ms:
                         recovery_until_ms = max_lease_until

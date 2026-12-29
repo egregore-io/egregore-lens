@@ -402,7 +402,8 @@ def test_phone_and_desktop_receive_same_lane_events_in_same_order(tmp_path: Path
         shared_transport.close()
 
 
-def test_nexus_daemon_ipc_transport_framing_and_boot_rotation(tmp_path: Path) -> None:
+def test_nexus_daemon_ipc_transport_framing_and_boot_rotation(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr("lens.program_identity.ipc_auth", lambda home: {"name": "lens", "kind": "system"})
     """Verify NexusDaemonIpcTransport speaks Nexus's exact 4-byte length-prefixed
     AF_UNIX JSON-RPC wire format and recovers across daemon boot_id rotation."""
     nexus_home = tmp_path / "nexus-home"
@@ -754,7 +755,8 @@ def test_required_nack_exponential_backoff(tmp_path: Path, monkeypatch) -> None:
         inner.close()
 
 
-def test_stale_boot_id_and_fresh_backing_db_recovery(tmp_path: Path) -> None:
+def test_stale_boot_id_and_fresh_backing_db_recovery(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr("lens.program_identity.ipc_auth", lambda home: {"name": "lens", "kind": "system"})
     """Finding 2: after Nexus restarts against a fresh backing DB (new daemonBootId),
     NexusDaemonIpcTransport.boot_id() refreshes via manifest stat and LaneBus
     automatically re-creates channels, re-registers consumers, re-subscribes, and delivers."""
@@ -1078,7 +1080,7 @@ def _register_external_pull_agent(nexus_home: Path, name: str, client_key: str, 
     return str(resp["result"]["sessionId"])
 
 
-def test_real_sandbox_nexus_daemon_end_to_end_and_fresh_db_restart(tmp_path: Path) -> None:
+def test_real_sandbox_nexus_daemon_end_to_end_and_fresh_db_restart(tmp_path: Path, monkeypatch) -> None:
     """Finding 2 & 4: run NexusDaemonIpcTransport against a REAL spawned Nexus daemon
     in an isolated temp NEXUS_HOME (never touching ~/.nexus or port 4100), verifying
     create, register, subscribe, send, receive, nack, ack, bus.dlq (list/peek/requeue/discard),
@@ -1098,15 +1100,19 @@ def test_real_sandbox_nexus_daemon_end_to_end_and_fresh_db_restart(tmp_path: Pat
         agent_name = "lens-transport-e2e"
         client_key = "ck_lens_transport_sandbox_e2e"
         session_id = _register_external_pull_agent(nexus_home, agent_name, client_key, tmp_path)
-        transport = NexusDaemonIpcTransport(
-            nexus_home,
-            caller_name=agent_name,
-            session_id=session_id,
-            client_key=client_key,
-            caller_kind="agent",
-            caller_tier="agent",
-            timeout_s=3.0,
+        monkeypatch.setattr(
+            "lens.program_identity.ipc_auth",
+            lambda home: dict(
+                name=agent_name,
+                sessionId=session_id,
+                clientKey=client_key,
+                kind="agent",
+                tier="agent",
+                locality="local",
+                project="default",
+            ),
         )
+        transport = NexusDaemonIpcTransport(nexus_home, timeout_s=3.0)
         try:
             boot1 = transport.boot_id()
             assert boot1.startswith("boot_")
@@ -1174,7 +1180,7 @@ def test_real_sandbox_nexus_daemon_end_to_end_and_fresh_db_restart(tmp_path: Pat
 
             # Re-register on the fresh DB and confirm transport resumes cleanly
             session_id2 = _register_external_pull_agent(nexus_home, agent_name, client_key, tmp_path)
-            transport._session_id = session_id2
+            session_id = session_id2
             transport.create_channel(ch, "normal")
             transport.register_consumer(agent_name, ttl_ms=60_000)
             transport.subscribe_channel(agent_name, ch)

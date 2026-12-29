@@ -21,6 +21,11 @@ from lens.domains.board.scheduler import BoardScheduler
 from lens.stores import scaffold_cache as sc
 
 
+@pytest.fixture(autouse=True)
+def registered_program(monkeypatch):
+    monkeypatch.setattr("lens.program_identity.ipc_auth", lambda home: {"name": "lens", "kind": "system"})
+
+
 def _b64_json(obj: dict[str, Any]) -> str:
     return base64.b64encode(json.dumps(obj).encode("utf-8")).decode("ascii")
 

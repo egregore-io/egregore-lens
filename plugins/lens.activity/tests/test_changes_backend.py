@@ -231,6 +231,7 @@ class ChangesWorld:
         project_id: str,
         title: str = "Track change",
         *,
+        description: str = "",
         status: str = "in_progress",
         parent_id: str | None = None,
     ) -> Any:
@@ -241,6 +242,7 @@ class ChangesWorld:
         item = ActionItem(
             id=f"item-{time.time_ns()}",
             title=title,
+            description=description,
             status=status,
             createdAt=now,
             updatedAt=now,

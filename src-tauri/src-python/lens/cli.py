@@ -1815,7 +1815,35 @@ def _command_home(explicit: Path | None) -> Path:
 
 
 def main(argv: list[str] | None = None) -> int:
-    words = sys.argv[1:] if argv is None else argv
+    words = list(sys.argv[1:] if argv is None else argv)
+    if words[:1] == ["tool-search"]:
+        from lens.command_registry import run_tool_search
+        return run_tool_search(words[1:])
+    if len(words) >= 2 and words[0] == "msg":
+        sub = words[1]
+        tail = words[2:]
+        has_topic_flag = any(tok == "--topic" or tok.startswith("--topic=") for tok in tail)
+        is_plugin_msg = (
+            (sub == "send" and bool(tail) and not tail[0].startswith("-"))
+            or (sub == "inbox" and bool(tail) and tail[0] in ("list", "read", "-h", "--help"))
+            or (sub == "ask" and not has_topic_flag)
+        )
+        if is_plugin_msg:
+            from lens.command_registry import translate_plugin_first_argv
+            words = translate_plugin_first_argv(words)
+            argv = words
+    if words[:2] == ["proj", "tickets"]:
+        from lens.command_registry import default_registry, translate_plugin_first_argv
+        if len(words) == 2 or words[2] in ("-h", "--help"):
+            words = ["projects", "ticket", "--help"]
+        else:
+            if words[2] == "get":
+                sug = default_registry().suggest("proj tickets get", limit=1)
+                hint = sug[0].name if sug else "proj tickets show"
+                print(f"lens-cmd: Unknown command 'get'. Try lens-cmd {hint} --help.", file=sys.stderr)
+                return 2
+            words = translate_plugin_first_argv(words)
+            argv = words
     if words[:3] == ["projects", "page", "check"]:
         from lens.project_document_rules import main as check
         return check(words[3:])
@@ -1826,7 +1854,7 @@ def main(argv: list[str] | None = None) -> int:
     if words[:1] == ["ask"]:
         # Build ask-user Nexus chat envelopes offline (works identically on Linux, macOS, Windows).
         return _run_ask_command(words[1:])
-    args = parser().parse_args(argv)
+    args = parser().parse_args(words)
     try:
         if not _supports_local_peer_transport() and not os.environ.get("LENS_CDP_URL"):
             raise CliError(

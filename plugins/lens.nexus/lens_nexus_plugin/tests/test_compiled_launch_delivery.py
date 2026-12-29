@@ -376,3 +376,377 @@ def test_set_agent_job_role_with_project_updates_only_that_project_member(
     )
     assert eff_cleared["memberInstructions"] is None
     assert eff_cleared["provenance"]["instructions"]["hasMemberInstructions"] is False
+
+
+def test_role_change_and_removal_sync_live_launch_config_and_canonical_project_id(
+    tmp_path: Path, monkeypatch
+):
+    from lens_nexus_plugin.bridge_models import NexusAgentConfigSetProjectMemberArgs
+
+    data_home = tmp_path / "lens-data"
+    (data_home / "team-rules.md").parent.mkdir(parents=True, exist_ok=True)
+    (data_home / "team-rules.md").write_text("# Team Rules\nFollow checks.", encoding="utf-8")
+
+    host = _FakeHost(_MemStorage())
+    backend = backend_module.NexusBackend(host)
+    monkeypatch.setattr(
+        backend, "_standing_instructions_data_home", staticmethod(lambda: data_home)
+    )
+
+    # 1. Launching with projectId stores membership under canonical projectId while tagging display project name.
+    spawn_calls: list[dict] = []
+    affordance_patches: list[tuple[str, dict]] = []
+
+    async def fake_spawn(spawn_req, **_kw):
+        spawn_calls.append(spawn_req)
+        return {"sessionId": "s_worker_1", "agentId": "a_worker_1", "name": "worker"}
+
+    async def fake_patch_affordances(agent_ref, patch, **_kw):
+        affordance_patches.append((agent_ref, patch))
+
+    monkeypatch.setattr(backend, "_launch_via_cli_parity_ingress", fake_spawn)
+    monkeypatch.setattr(backend, "_patch_lens_agent_affordances", fake_patch_affordances)
+
+    asyncio.run(
+        backend.agent_launch(
+            NexusAgentLaunchArgs(
+                kind="agy",
+                name="worker",
+                project="Workspace Display",
+                projectId="proj-uuid-1",
+                role="reviewer",
+            ),
+            None,  # type: ignore[arg-type]
+        )
+    )
+    snap = backend._agent_config_store().snapshot()
+    assert snap["projectMembers"]["proj-uuid-1"]["a_worker_1"]["roleId"] == "reviewer"
+    assert "Workspace Display" not in snap["projectMembers"]
+    assert affordance_patches == [("worker", {"project": "Workspace Display", "role": "reviewer"})]
+    assert spawn_calls[0]["launchConfig"]["instructions"]["projectId"] == "proj-uuid-1"
+    assert spawn_calls[0]["launchConfig"]["instructions"]["roleId"] == "reviewer"
+
+    # 2. Live role switch and removal push PUT /api/v1/agents/:id/launch-config with updated or cleared role.
+    put_calls: list[tuple[str, dict]] = []
+
+    class _Shown:
+        def model_dump(self, by_alias: bool = True):
+            return {
+                "agent": {"agentId": "a_worker_1", "defaultHarness": "agy"},
+                "runtimes": [
+                    {
+                        "runtimeId": "s_worker_1",
+                        "harness": "agy",
+                        "transport": "acp",
+                        "active": True,
+                        "remote": False,
+                    }
+                ],
+            }
+
+    class _Agents:
+        async def show(self, agent_id: str):
+            return _Shown()
+
+    class _Nexus:
+        agents = _Agents()
+
+    async def fake_nexus():
+        return _Nexus()
+
+    async def fake_put(path: str, payload: dict, **_kw):
+        put_calls.append((path, payload))
+        return {
+            "sessionId": payload["sessionId"],
+            "applied": True,
+            "report": {
+                "harness": "agy",
+                "mode": "headless",
+                "instructions": {
+                    "support": "workaround",
+                    "mechanism": "AGENTS.md",
+                    "survivesCompaction": True,
+                },
+                "skills": {"support": "native", "mechanism": "skills", "survivesCompaction": True},
+                "mcpTools": {"support": "native", "mechanism": "hub", "survivesCompaction": True},
+                "builtinTools": {
+                    "support": "unsupported",
+                    "mechanism": "none",
+                    "survivesCompaction": False,
+                },
+                "liveUpdateApplied": True,
+                "restartRequired": False,
+                "limitations": ["Antigravity cannot restrict built-in tools per role."],
+            },
+        }
+
+    monkeypatch.setattr(backend, "_nexus", fake_nexus)
+    monkeypatch.setattr(backend, "_put_json", fake_put)
+
+    changed = asyncio.run(
+        backend.agent_config_set_project_member(
+            NexusAgentConfigSetProjectMemberArgs(
+                projectId="proj-uuid-1",
+                agentId="a_worker_1",
+                roleId="designer",
+            ),
+            None,  # type: ignore[arg-type]
+        )
+    )
+    assert changed.role_delivery is not None
+    assert changed.role_delivery["liveUpdateApplied"] is True
+    assert len(put_calls) == 1
+    assert put_calls[0][0] == "/api/v1/agents/a_worker_1/launch-config"
+    assert put_calls[0][1]["sessionId"] == "s_worker_1"
+    assert put_calls[0][1]["launchConfig"]["instructions"]["roleId"] == "designer"
+    assert "Designer" in put_calls[0][1]["launchConfig"]["instructions"]["text"]
+
+    # Remove the role: pushed launchConfig drops roleId and role text cleanly.
+    asyncio.run(
+        backend.agent_config_set_project_member(
+            NexusAgentConfigSetProjectMemberArgs(
+                projectId="proj-uuid-1",
+                agentId="a_worker_1",
+                roleId=None,
+            ),
+            None,  # type: ignore[arg-type]
+        )
+    )
+    assert len(put_calls) == 2
+    cleared_inst = put_calls[1][1]["launchConfig"]["instructions"]
+    assert "roleId" not in cleared_inst
+    assert "Designer" not in cleared_inst["text"]
+    assert "Follow checks." in cleared_inst["text"]
+
+    # 3. Two-project isolation during live sync: secondary project edit does not overwrite active
+    # project's live session, while removing the active default project promotes and syncs the
+    # remaining project's role.
+    asyncio.run(
+        backend.agent_config_set_project_member(
+            NexusAgentConfigSetProjectMemberArgs(
+                projectId="proj-uuid-2",
+                agentId="a_worker_1",
+                roleId="reviewer",
+            ),
+            None,  # type: ignore[arg-type]
+        )
+    )
+    assert len(put_calls) == 2  # proj-uuid-1 is still default, so proj-uuid-2 did not overwrite live session
+
+    asyncio.run(
+        backend.agent_config_set_project_member(
+            NexusAgentConfigSetProjectMemberArgs(
+                projectId="proj-uuid-1",
+                agentId="a_worker_1",
+                remove=True,
+            ),
+            None,  # type: ignore[arg-type]
+        )
+    )
+    assert len(put_calls) == 3
+    promoted_inst = put_calls[2][1]["launchConfig"]["instructions"]
+    assert promoted_inst["projectId"] == "proj-uuid-2"
+    assert promoted_inst["roleId"] == "reviewer"
+    assert "Reviewer" in promoted_inst["text"]
+
+
+def test_live_role_sync_rejects_gateway_or_viewer_switch_ambiguous_or_inactive_runtime_and_compile_error(
+    tmp_path: Path, monkeypatch
+):
+    import httpx
+    from lens_nexus_plugin.bridge_models import NexusAgentConfigSetProjectMemberArgs
+
+    # 1. Gateway / viewer switch between agents.show and PUT refuses PUT while keeping saved membership.
+    storage = _MemStorage(
+        {
+            "gatewayUrl": "http://127.0.0.1:4100",
+            "authGatewayUrl": "http://127.0.0.1:4100",
+            "humanCookie": "cookie_operator_a",
+            "csrfToken": "csrf_operator_a",
+        }
+    )
+    host = _FakeHost(storage)
+    backend = backend_module.NexusBackend(host)
+    monkeypatch.setattr(backend, "_standing_instructions_data_home", staticmethod(lambda: tmp_path))
+    monkeypatch.setattr(backend, "_ensure_local_operator_auth", lambda *_a, **_kw: asyncio.sleep(0))
+
+    seen_requests: list[tuple[str, str]] = []
+    switch_mode = {"kind": "viewer"}
+
+    def _switch_handler(request: httpx.Request) -> httpx.Response:
+        seen_requests.append((request.method, str(request.url)))
+        if request.method == "GET" and request.url.path == "/api/v1/agents/a_switch":
+            # Simulate a viewer or Gateway switch landing mid-sync before PUT is dispatched.
+            if switch_mode["kind"] == "viewer":
+                storage.set("humanCookie", "cookie_operator_b")
+                storage.set("csrfToken", "csrf_operator_b")
+            else:
+                storage.set("gatewayUrl", "http://127.0.0.1:4200")
+            return httpx.Response(
+                200,
+                json={
+                    "agent": {
+                        "agentId": "a_switch",
+                        "name": "switcher",
+                        "defaultHarness": "agy",
+                    },
+                    "runtimes": [
+                        {
+                            "runtimeId": "s_switch_1",
+                            "harness": "agy",
+                            "transport": "acp",
+                            "active": True,
+                            "remote": False,
+                        }
+                    ],
+                },
+            )
+        return httpx.Response(500, json={"error": "unexpected PUT after switch"})
+
+    real_async_client = backend_module.httpx.AsyncClient
+
+    def _mock_async_client(**kwargs):
+        kwargs["transport"] = httpx.MockTransport(_switch_handler)
+        return real_async_client(**kwargs)
+
+    async def _fake_resolve_gateway():
+        return storage.get("gatewayUrl"), "configured"
+
+    monkeypatch.setattr(backend_module.httpx, "AsyncClient", _mock_async_client)
+    monkeypatch.setattr(backend, "_resolve_gateway", _fake_resolve_gateway)
+
+    switch_res = asyncio.run(
+        backend.agent_config_set_project_member(
+            NexusAgentConfigSetProjectMemberArgs(
+                projectId="proj-switch",
+                agentId="a_switch",
+                roleId="reviewer",
+            ),
+            None,  # type: ignore[arg-type]
+        )
+    )
+    assert switch_res.project_members["proj-switch"]["a_switch"]["roleId"] == "reviewer"
+    assert switch_res.role_delivery is not None
+    assert switch_res.role_delivery["liveUpdateApplied"] is False
+    assert any(method == "GET" and "/api/v1/agents/a_switch" in url for method, url in seen_requests)
+    assert all(method != "PUT" for method, _ in seen_requests)
+
+    # 1b. Gateway URL switch mid-sync also refuses PUT while keeping saved membership.
+    seen_requests.clear()
+    switch_mode["kind"] = "gateway"
+    gw_switch_res = asyncio.run(
+        backend.agent_config_set_project_member(
+            NexusAgentConfigSetProjectMemberArgs(
+                projectId="proj-switch",
+                agentId="a_switch",
+                roleId="designer",
+            ),
+            None,  # type: ignore[arg-type]
+        )
+    )
+    assert gw_switch_res.project_members["proj-switch"]["a_switch"]["roleId"] == "designer"
+    assert gw_switch_res.role_delivery is not None
+    assert gw_switch_res.role_delivery["liveUpdateApplied"] is False
+    assert any(method == "GET" and "/api/v1/agents/a_switch" in url for method, url in seen_requests)
+    assert all(method != "PUT" for method, _ in seen_requests)
+
+    # 2. Inactive-only and ambiguous (2 active local) runtimes never dispatch PUT.
+    put_calls: list[tuple[str, dict]] = []
+    runtimes_fixture: list[dict] = []
+
+    class _Shown:
+        def model_dump(self, by_alias: bool = True):
+            return {
+                "agent": {"agentId": "a_rt", "defaultHarness": "agy"},
+                "runtimes": list(runtimes_fixture),
+            }
+
+    class _Agents:
+        async def show(self, agent_id: str):
+            return _Shown()
+
+    class _Nexus:
+        agents = _Agents()
+
+    async def _fake_nexus():
+        backend._portable_scope = None
+        return _Nexus()
+
+    async def _fake_put(path: str, payload: dict, **_kw):
+        put_calls.append((path, payload))
+        return {"applied": True}
+
+    host2 = _FakeHost(_MemStorage())
+    backend2 = backend_module.NexusBackend(host2)
+    monkeypatch.setattr(backend2, "_standing_instructions_data_home", staticmethod(lambda: tmp_path))
+    monkeypatch.setattr(backend2, "_nexus", _fake_nexus)
+    monkeypatch.setattr(backend2, "_put_json", _fake_put)
+
+    # 2a. Only inactive local runtime -> deferred, no PUT.
+    runtimes_fixture[:] = [
+        {
+            "runtimeId": "s_offline",
+            "harness": "agy",
+            "transport": "acp",
+            "active": False,
+            "remote": False,
+        }
+    ]
+    inactive_res = asyncio.run(
+        backend2.agent_config_set_project_member(
+            NexusAgentConfigSetProjectMemberArgs(
+                projectId="proj-rt",
+                agentId="a_rt",
+                roleId="reviewer",
+            ),
+            None,  # type: ignore[arg-type]
+        )
+    )
+    assert inactive_res.project_members["proj-rt"]["a_rt"]["roleId"] == "reviewer"
+    assert inactive_res.role_delivery is not None
+    assert inactive_res.role_delivery["liveUpdateApplied"] is False
+    assert put_calls == []
+
+    # 2b. Two active local runtimes (ambiguous) -> deferred, no PUT.
+    runtimes_fixture[:] = [
+        {"runtimeId": "s_act_1", "harness": "agy", "transport": "acp", "active": True, "remote": False},
+        {"runtimeId": "s_act_2", "harness": "agy", "transport": "acp", "active": True, "remote": False},
+    ]
+    ambig_res = asyncio.run(
+        backend2.agent_config_set_project_member(
+            NexusAgentConfigSetProjectMemberArgs(
+                projectId="proj-rt",
+                agentId="a_rt",
+                roleId="designer",
+            ),
+            None,  # type: ignore[arg-type]
+        )
+    )
+    assert ambig_res.project_members["proj-rt"]["a_rt"]["roleId"] == "designer"
+    assert ambig_res.role_delivery is not None
+    assert ambig_res.role_delivery["liveUpdateApplied"] is False
+    assert put_calls == []
+
+    # 3. Compilation error after membership save returns saved membership with live update deferred.
+    runtimes_fixture[:] = [
+        {"runtimeId": "s_act_only", "harness": "agy", "transport": "acp", "active": True, "remote": False},
+    ]
+
+    def _boom_compile(**_kw):
+        raise ValueError("compiled standing instructions exceed limit")
+
+    monkeypatch.setattr(backend2, "resolve_agent_launch_config", _boom_compile)
+    compile_err_res = asyncio.run(
+        backend2.agent_config_set_project_member(
+            NexusAgentConfigSetProjectMemberArgs(
+                projectId="proj-rt",
+                agentId="a_rt",
+                roleId="pm",
+            ),
+            None,  # type: ignore[arg-type]
+        )
+    )
+    assert compile_err_res.project_members["proj-rt"]["a_rt"]["roleId"] == "pm"
+    assert compile_err_res.role_delivery is not None
+    assert compile_err_res.role_delivery["liveUpdateApplied"] is False
+    assert put_calls == []

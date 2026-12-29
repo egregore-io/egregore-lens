@@ -6675,14 +6675,25 @@ class NexusBackend:
         # A first-chat label must never select a role's launch settings,
         # tools or grants, or write a durable role assignment.
         config_role = None if body.display_role_only else body.role
-        resolved_launch_project = body.project
+        canonical_launch_project = (
+            (body.project_id or "").strip()
+            or self._resolve_canonical_project_id(body.project)
+        )
+        resolved_launch_project = canonical_launch_project
         if not resolved_launch_project and prelaunch_agent_id and store is not None:
             snap = store.snapshot()
             resolved_launch_project = snap.get("agentDefaultProject", {}).get(
                 prelaunch_agent_id
             ) or snap.get("agentProjects", {}).get(prelaunch_agent_id)
+            if resolved_launch_project:
+                resolved_launch_project = (
+                    self._resolve_canonical_project_id(resolved_launch_project)
+                    or resolved_launch_project
+                )
         if not resolved_launch_project:
-            resolved_launch_project = self._host.storage.get("project")
+            resolved_launch_project = self._resolve_canonical_project_id(
+                self._host.storage.get("project")
+            )
         setup = body.setup.scope_patch() if body.setup is not None else {}
         try:
             if setup:
@@ -6754,10 +6765,10 @@ class NexusBackend:
                         "the chosen agent settings were not kept for %s (launch OK)",
                         minted_agent_id,
                     )
-            if body.project:
+            if canonical_launch_project:
                 try:
                     store.set_project_member(
-                        body.project,
+                        canonical_launch_project,
                         minted_agent_id,
                         role_id=config_role,
                         # Add new members normally, preserving an existing
@@ -7116,6 +7127,131 @@ class NexusBackend:
         if response.status_code >= 400:
             raise _gateway_http_error(path, response)
         return response.json() if response.content else {}
+
+    async def _put_json(
+        self,
+        path: str,
+        payload: dict[str, Any],
+        *,
+        captured_scope: tuple[str, NexusAuth] | None = None,
+        dispatch_guard: Callable[[], None] | None = None,
+    ) -> Any:
+        client, url = await self._client()
+        self._check_captured_http_auth(client, url, captured_scope)
+        if dispatch_guard is not None:
+            dispatch_guard()
+        self._require_csrf_for_cookie_writes(url)
+        hooks = getattr(client, "event_hooks", None)
+        request_hooks: list[Any] | None = None
+        guard_hook: Any = None
+        if (
+            dispatch_guard is not None
+            and isinstance(hooks, dict)
+            and isinstance(hooks.get("request"), list)
+        ):
+            async def _guard_request(_request: httpx.Request) -> None:
+                self._check_captured_http_auth(client, url, captured_scope)
+                dispatch_guard()
+
+            request_hooks = hooks["request"]
+            guard_hook = _guard_request
+            request_hooks.append(guard_hook)
+        try:
+            async with client:
+                self._check_captured_http_auth(client, url, captured_scope)
+                if dispatch_guard is not None:
+                    dispatch_guard()
+                req_headers: dict[str, str] = {}
+                try:
+                    from lens.trace_context import inject_trace_header
+
+                    req_headers = inject_trace_header({})
+                except Exception:
+                    pass
+                response = await client.put(
+                    path,
+                    json=payload,
+                    **({"headers": req_headers} if req_headers else {}),
+                )
+        except httpx.HTTPError as err:
+            _invalidate_gateway_health(url)
+            raise PluginCommandError(
+                f"nexus gateway unreachable at {url}: {err}", kind="upstream"
+            ) from err
+        finally:
+            if request_hooks is not None and guard_hook in request_hooks:
+                request_hooks.remove(guard_hook)
+        if response.status_code >= 400:
+            raise _gateway_http_error(path, response)
+        return response.json() if response.content else {}
+
+    def _resolve_canonical_project_id(self, raw_project: str | None) -> str | None:
+        """Resolve a project identifier or unique display name to its canonical Lens project ID."""
+        if not isinstance(raw_project, str) or not raw_project.strip():
+            return None
+        clean = raw_project.strip()
+        data_home = self._standing_instructions_data_home()
+        if data_home is None:
+            return clean
+        db_path = Path(data_home) / "cache" / "ui-cache.sqlite3"
+        if not db_path.is_file() or db_path.is_symlink():
+            return clean
+        try:
+            import sqlite3
+
+            conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+            try:
+                exact = conn.execute(
+                    "SELECT id FROM projects WHERE id = ? LIMIT 1", (clean,)
+                ).fetchone()
+                if exact and isinstance(exact[0], str) and exact[0].strip():
+                    return exact[0].strip()
+                by_name = conn.execute(
+                    "SELECT id FROM projects WHERE lower(name) = lower(?) AND status != 'archived'",
+                    (clean,),
+                ).fetchall()
+                if len(by_name) == 1 and isinstance(by_name[0][0], str) and by_name[0][0].strip():
+                    return by_name[0][0].strip()
+            finally:
+                conn.close()
+        except Exception:
+            return clean
+        return clean
+
+    def _unique_linked_project_for_agent(self, agent_id: str) -> str | None:
+        """Return the project ID when `agent_id` is unambiguously linked to exactly one active project."""
+        clean_agent = agent_id.strip() if isinstance(agent_id, str) else ""
+        if not clean_agent:
+            return None
+        data_home = self._standing_instructions_data_home()
+        if data_home is None:
+            return None
+        db_path = Path(data_home) / "cache" / "ui-cache.sqlite3"
+        if not db_path.is_file() or db_path.is_symlink():
+            return None
+        try:
+            import sqlite3
+
+            conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+            try:
+                rows = conn.execute(
+                    """
+                    SELECT DISTINCT l.project_id
+                    FROM project_runtime_links l
+                    JOIN projects p ON p.id = l.project_id
+                    WHERE l.kind = 'nexus-agent'
+                      AND l.target_id = ?
+                      AND p.status != 'archived'
+                    """,
+                    (clean_agent,),
+                ).fetchall()
+                if len(rows) == 1 and isinstance(rows[0][0], str) and rows[0][0].strip():
+                    return rows[0][0].strip()
+            finally:
+                conn.close()
+        except Exception:
+            return None
+        return None
 
     async def _delete_json(
         self,
@@ -12323,16 +12459,21 @@ class NexusBackend:
                 submit_kwargs["node"] = body.node
             if body.action in ("resume", "restart"):
                 try:
-                    resolved_project = body.project
+                    resolved_project = self._resolve_canonical_project_id(body.project)
                     if not resolved_project:
                         store = self._agent_config_store()
                         if store is not None:
                             snap = store.snapshot()
-                            resolved_project = snap.get("agentDefaultProject", {}).get(
+                            raw_proj = snap.get("agentDefaultProject", {}).get(
                                 body.agent_id
                             ) or snap.get("agentProjects", {}).get(body.agent_id)
+                            resolved_project = self._resolve_canonical_project_id(raw_proj)
                     if not resolved_project:
-                        resolved_project = self._host.storage.get("project")
+                        resolved_project = self._unique_linked_project_for_agent(body.agent_id)
+                    if not resolved_project:
+                        resolved_project = self._resolve_canonical_project_id(
+                            self._host.storage.get("project")
+                        )
                     launch_config = self.resolve_agent_launch_config(
                         harness=normalize_harness(body.harness),
                         project=resolved_project,
@@ -13269,6 +13410,167 @@ class NexusBackend:
             self._agent_config_mutation_payload(snap)
         )
 
+    async def _sync_session_launch_config_after_role_change(
+        self,
+        *,
+        project_id: str,
+        agent_id: str,
+        snap: dict[str, Any],
+        removed: bool = False,
+        prev_default_project: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Push freshly compiled launchConfig to Nexus when an agent's active-project role changes.
+
+        Best-effort: never rolls back a saved role assignment if Nexus is offline or predates the
+        `PUT /api/v1/agents/:id/launch-config` endpoint; returns an honest capability report instead.
+        """
+        from .agent_config import detect_mcp_hub_deny_enforced, role_delivery_capabilities
+
+        raw_new_default = snap.get("agentDefaultProject", {}).get(agent_id) or snap.get(
+            "agentProjects", {}
+        ).get(agent_id)
+        canonical_new_default = (
+            self._resolve_canonical_project_id(raw_new_default) or raw_new_default
+            if raw_new_default
+            else None
+        )
+        canonical_prev_default = (
+            self._resolve_canonical_project_id(prev_default_project) or prev_default_project
+            if prev_default_project
+            else None
+        )
+        if removed:
+            if canonical_prev_default and canonical_prev_default != project_id:
+                return None
+            sync_project = canonical_new_default
+        else:
+            if canonical_new_default and canonical_new_default != project_id:
+                return None
+            sync_project = project_id
+
+        session_id: str | None = None
+        harness: str | None = None
+        mode: str | None = None
+        captured_scope: tuple[str, NexusAuth] | None = None
+        captured_gen = getattr(self, "_session_source_generation", None)
+        deferred_reason: str | None = None
+
+        def _dispatch_guard() -> None:
+            if (
+                getattr(self, "_login_in_progress", 0)
+                or getattr(self, "_session_source_generation", None) != captured_gen
+            ):
+                raise PluginCommandError(
+                    "Gateway source generation changed before dispatch", kind="user"
+                )
+
+        def _deferred_report(*, extra_note: str | None = None) -> dict[str, Any]:
+            report = role_delivery_capabilities(
+                harness,
+                mode=mode,
+                live_update_applied=False,
+                hub_enforced=detect_mcp_hub_deny_enforced(),
+            )
+            if extra_note:
+                limits = list(report.get("limitations") or [])
+                if extra_note not in limits:
+                    limits.append(extra_note)
+                report["limitations"] = limits
+            return report
+
+        try:
+            if getattr(self, "_login_in_progress", 0):
+                return _deferred_report()
+            portable = await self._nexus()
+            captured_gen = getattr(self, "_session_source_generation", None)
+            _dispatch_guard()
+            raw_scope = getattr(self, "_portable_scope", None)
+            if raw_scope is not None:
+                gateway_hint = (
+                    portable.configured_gateway
+                    if isinstance(getattr(portable, "configured_gateway", None), str)
+                    and portable.configured_gateway
+                    else raw_scope[0]
+                )
+                pinned_client, pinned_url, pinned_auth = await self._captured_source(
+                    gateway_hint,
+                    expected_source_generation=captured_gen,
+                )
+                captured_scope = (pinned_url, pinned_auth)
+                shown = await pinned_client.agents.show(agent_id)
+                await self._check_captured_source(pinned_url, pinned_auth)
+                _dispatch_guard()
+            else:
+                shown = await portable.agents.show(agent_id)
+                _dispatch_guard()
+            payload = shown.model_dump(by_alias=True)
+            agent_obj = payload.get("agent") if isinstance(payload, dict) else None
+            if isinstance(agent_obj, dict):
+                harness = normalize_harness(agent_obj.get("defaultHarness"))
+            runtimes = payload.get("runtimes") if isinstance(payload, dict) else None
+            if isinstance(runtimes, list):
+                active_local: list[dict[str, Any]] = []
+                for rt in runtimes:
+                    if not isinstance(rt, dict):
+                        continue
+                    if rt.get("active") is not True or rt.get("remote") is True:
+                        continue
+                    raw_sid = rt.get("runtimeId") or rt.get("sessionId")
+                    if isinstance(raw_sid, str) and raw_sid.strip():
+                        active_local.append(rt)
+                if len(active_local) == 1:
+                    chosen = active_local[0]
+                    raw_sid = chosen.get("runtimeId") or chosen.get("sessionId")
+                    session_id = str(raw_sid).strip()
+                    if isinstance(chosen.get("harness"), str) and chosen["harness"].strip():
+                        harness = normalize_harness(chosen["harness"])
+                    raw_transport = str(chosen.get("transport") or "").strip().lower()
+                    raw_mode = str(chosen.get("mode") or "").strip().lower()
+                    if raw_mode in ("headed", "headless"):
+                        mode = raw_mode
+                    elif raw_transport == "acp":
+                        mode = "headless"
+                    elif raw_transport:
+                        mode = "headed"
+                elif len(active_local) > 1:
+                    deferred_reason = (
+                        "Multiple active local runtimes exist for this agent; live role update "
+                        "was deferred and will apply on next start or restart."
+                    )
+        except Exception:
+            return _deferred_report()
+
+        if not session_id:
+            return _deferred_report(extra_note=deferred_reason)
+
+        try:
+            launch_config = self.resolve_agent_launch_config(
+                harness=harness,
+                project=sync_project,
+                agent_id=agent_id,
+            )
+            if captured_scope is not None:
+                await self._check_captured_source(*captured_scope)
+            _dispatch_guard()
+            resp = await self._put_json(
+                f"/api/v1/agents/{quote(agent_id, safe='')}/launch-config",
+                {"sessionId": session_id, "launchConfig": launch_config},
+                captured_scope=captured_scope,
+                dispatch_guard=_dispatch_guard,
+            )
+            if captured_scope is not None:
+                await self._check_captured_source(*captured_scope)
+            _dispatch_guard()
+            if isinstance(resp, dict) and isinstance(resp.get("report"), dict):
+                return resp["report"]
+        except Exception:
+            logger.debug(
+                "live launch-config sync deferred for %s/%s; role applies on next start",
+                agent_id,
+                session_id,
+            )
+        return _deferred_report()
+
     async def agent_config_set_project_member(
         self, body: NexusAgentConfigSetProjectMemberArgs, app_handle: "AppHandle"
     ) -> NexusAgentConfigMutationResult:
@@ -13276,10 +13578,15 @@ class NexusBackend:
         from .agent_config import ProjectMemberRoleConflict
 
         store = self._require_agent_config_store()
+        canonical_project = self._resolve_canonical_project_id(body.project_id) or body.project_id
+        prev_snap = store.snapshot()
+        prev_default = prev_snap.get("agentDefaultProject", {}).get(body.agent_id) or prev_snap.get(
+            "agentProjects", {}
+        ).get(body.agent_id)
         try:
             if body.remove:
                 store.remove_project_member(
-                    body.project_id,
+                    canonical_project,
                     body.agent_id,
                     clear_overrides=body.clear_overrides,
                     expected_member_present=body.expected_member_present,
@@ -13287,7 +13594,7 @@ class NexusBackend:
                 )
             else:
                 store.set_project_member(
-                    body.project_id,
+                    canonical_project,
                     body.agent_id,
                     role_id=body.role_id,
                     set_default_project=body.set_default_project,
@@ -13299,9 +13606,17 @@ class NexusBackend:
             raise PluginCommandError(str(error), kind="conflict") from error
         except ValueError as error:
             raise PluginCommandError(str(error), kind="user") from error
-        return NexusAgentConfigMutationResult.model_validate(
-            self._agent_config_mutation_payload(snap)
+        role_delivery = await self._sync_session_launch_config_after_role_change(
+            project_id=canonical_project,
+            agent_id=body.agent_id,
+            snap=snap,
+            removed=body.remove,
+            prev_default_project=prev_default,
         )
+        payload = self._agent_config_mutation_payload(snap)
+        if role_delivery is not None:
+            payload["roleDelivery"] = role_delivery
+        return NexusAgentConfigMutationResult.model_validate(payload)
 
     def _check_lifecycle_source_fence(
         self, expected_source_generation: str | None

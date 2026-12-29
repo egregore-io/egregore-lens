@@ -467,6 +467,8 @@ export type NexusAgentLaunchArgs = {
   cwd?: string;
   /** Lens project affordance persisted as agent metadata.lens.project. */
   project?: string;
+  /** Canonical Lens project ID used for per-project role membership and role files. */
+  projectId?: string;
   /** Headless = ACP + MCP, no TUI (wire: Mode toggle; default headed PTY). */
   headless?: boolean;
   /** Ask Nexus to return once the starting session exists (only when Gateway supports it). */

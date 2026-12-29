@@ -93,6 +93,9 @@ def test_agent_launch_sends_cli_parity_spawn_request(monkeypatch):
         "name": "analyst",
         "sessionId": "s_analyst",
     }
+    assert len(calls) == 1
+    actual = calls[0]
+    lc = actual.pop("launchConfig")
     expected_spawn = {
         "kind": "codex",
         "name": "analyst",
@@ -104,10 +107,14 @@ def test_agent_launch_sends_cli_parity_spawn_request(monkeypatch):
         "headless": False,
         "backend": "pty",
     }
+    assert actual == expected_spawn
+    assert lc["version"] == 1
     codex_skills = load_bundled_lens_skills("codex")
     if codex_skills:
-        expected_spawn["launchConfig"] = {"version": 1, "skills": codex_skills}
-    assert calls == [expected_spawn]
+        assert lc["skills"] == codex_skills
+    assert lc["instructions"]["roleId"] == "reviewer"
+    assert lc["instructions"]["projectId"] == "lens"
+    assert "Reviewer" in lc["instructions"]["text"]
 
 
 def test_agent_launch_accepts_hermes(monkeypatch):

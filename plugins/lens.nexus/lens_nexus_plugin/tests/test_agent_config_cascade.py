@@ -1405,6 +1405,108 @@ def test_a_new_agents_own_setup_goes_with_its_start_and_is_kept_as_its_settings(
     assert [row["name"] for row in plain_codex["skills"]] == list(BUNDLED_LENS_SKILLS)
 
 
+def test_role_instructions_named_skills_project_isolation_and_capability_report(tmp_path: Path, monkeypatch):
+    data_home = tmp_path / "lens-data"
+    proj_a_dir = data_home / "projects" / "proj-a"
+    proj_b_dir = data_home / "projects" / "proj-b"
+    proj_a_dir.mkdir(parents=True)
+    proj_b_dir.mkdir(parents=True)
+
+    # Project A gives reviewer a named skill that exists on disk and one missing skill; no custom role SKILL.md.
+    (proj_a_dir / "team-roles.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "uses": ["reviewer"],
+                "roles": {
+                    "reviewer": {
+                        "source": "lens",
+                        "skillsAdd": ["review-gate", "ghost-skill"],
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    review_skill = proj_a_dir / "skills" / "review-gate" / "SKILL.md"
+    review_skill.parent.mkdir(parents=True)
+    review_skill.write_text("# Review Gate\nVerify diff hygiene.", encoding="utf-8")
+
+    # Project B gives builder-backend its own custom skill and role brief.
+    (proj_b_dir / "team-roles.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "uses": ["builder-backend"],
+                "roles": {
+                    "builder-backend": {
+                        "source": "lens",
+                        "skillsAdd": ["backend-build"],
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    build_skill = proj_b_dir / "skills" / "backend-build" / "SKILL.md"
+    build_skill.parent.mkdir(parents=True)
+    build_skill.write_text("# Backend Build\nRun unit tests.", encoding="utf-8")
+    builder_brief = proj_b_dir / "skills" / "role-builder-backend" / "SKILL.md"
+    builder_brief.parent.mkdir(parents=True)
+    builder_brief.write_text("# Builder Backend\nOwn backend migrations.", encoding="utf-8")
+
+    # Point NEXUS_HOME at a temp hub config with enforceDenyAll=false so capability reporting surfaces it.
+    fake_nexus = tmp_path / "nexus-home"
+    (fake_nexus / "mcp-hub").mkdir(parents=True)
+    (fake_nexus / "mcp-hub" / "grants.json").write_text(
+        json.dumps({"version": 1, "defaultPolicy": "deny_all", "enforceDenyAll": False, "grants": []}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("NEXUS_HOME", str(fake_nexus))
+
+    store = AgentConfigStore(HostStorage(tmp_path / "plugin" / "storage.json"), data_home=data_home)
+    store.set_project_member("proj-a", "a_multi", role_id="reviewer", set_default_project=True)
+    store.set_project_member("proj-b", "a_multi", role_id="builder-backend")
+
+    view_a = store.resolve_effective_view(harness="agy", project="proj-a", agent_id="a_multi")
+    lc_a = view_a["launchConfig"]
+    assert lc_a["instructions"]["roleId"] == "reviewer"
+    assert lc_a["instructions"]["projectId"] == "proj-a"
+    assert "Reviewer" in lc_a["instructions"]["text"]
+    assert "Reads a change" in lc_a["instructions"]["text"]
+    assert "Own backend migrations." not in lc_a["instructions"]["text"]
+    skill_names_a = [s["name"] for s in lc_a["skills"]]
+    assert "review-gate" in skill_names_a
+    assert "backend-build" not in skill_names_a
+    assert view_a["roleDelivery"]["instructions"]["support"] == "workaround"
+    assert view_a["roleDelivery"]["builtinTools"]["support"] == "unsupported"
+    assert view_a["roleDelivery"]["missingRoleSkills"] == ["ghost-skill"]
+    assert any("ghost-skill" in item for item in view_a["roleDelivery"]["limitations"])
+    assert any("log-only" in item for item in view_a["roleDelivery"]["limitations"])
+
+    view_b = store.resolve_effective_view(harness="codex", project="proj-b", agent_id="a_multi")
+    lc_b = view_b["launchConfig"]
+    assert lc_b["instructions"]["roleId"] == "builder-backend"
+    assert lc_b["instructions"]["projectId"] == "proj-b"
+    assert "Own backend migrations." in lc_b["instructions"]["text"]
+    assert "Reads a change" not in lc_b["instructions"]["text"]
+    skill_names_b = [s["name"] for s in lc_b["skills"]]
+    assert "backend-build" in skill_names_b
+    assert "review-gate" not in skill_names_b
+
+    # Remove role in proj-a: role text and role skills are gone in proj-a, untouched in proj-b.
+    store.set_project_member("proj-a", "a_multi", role_id=None)
+    cleared_a = store.resolve_effective_view(harness="agy", project="proj-a", agent_id="a_multi")
+    assert cleared_a["roleId"] is None
+    lc_cleared = cleared_a["launchConfig"]
+    assert lc_cleared is None or "instructions" not in lc_cleared
+    assert not any(s["name"] == "review-gate" for s in (lc_cleared or {}).get("skills", []))
+
+    still_b = store.resolve_effective_view(harness="codex", project="proj-b", agent_id="a_multi")
+    assert still_b["roleId"] == "builder-backend"
+    assert "Own backend migrations." in still_b["launchConfig"]["instructions"]["text"]
+
+
 def test_a_setup_that_cannot_be_kept_is_refused_before_the_start(tmp_path: Path, monkeypatch):
     backend = NexusBackend(_Host(tmp_path))
 

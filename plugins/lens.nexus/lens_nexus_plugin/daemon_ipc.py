@@ -18,6 +18,14 @@ class DaemonIpcUnavailable(RuntimeError):
     """Sanitized failure when the local Nexus daemon IPC endpoint is absent or refuses auth."""
 
 
+class DaemonIpcCommandRefused(RuntimeError):
+    """The local Nexus daemon explicitly refused a command (nothing was committed)."""
+
+
+class DaemonIpcCommandUncertain(RuntimeError):
+    """The command frame may have reached the local Nexus daemon, so its outcome is uncertain."""
+
+
 @dataclass(frozen=True)
 class DaemonIpcEndpoint:
     path: str
@@ -222,9 +230,16 @@ def _open_windows_named_pipe(path: str, timeout: float):
             raise
 
 
-def _windows_named_pipe_round_trip(path: str, frame: bytes, timeout: float) -> dict:
+def _windows_named_pipe_round_trip(
+    path: str,
+    frame: bytes,
+    timeout: float,
+    on_written=None,
+) -> dict:
     with _open_windows_named_pipe(path, timeout) as pipe:
         pipe.write(frame)
+        if on_written is not None:
+            on_written()
         pipe.flush()
         header = _read_exact_pipe(pipe, 4)
         (frame_len,) = struct.unpack(">I", header)
@@ -517,6 +532,235 @@ def bridge_advertises_capability(capability: str, nexus_home: Path | None = None
         return True
     except (OSError, ValueError, UnicodeDecodeError):
         return False
+
+
+async def send_daemon_ipc_command(
+    endpoint: DaemonIpcEndpoint,
+    *,
+    kind: str,
+    params: dict,
+    idempotency_key: str,
+    command_id: str | None = None,
+    caller_name: str | None = None,
+    timeout: float = DEFAULT_IPC_TIMEOUT_S,
+) -> dict:
+    """Send a single command over local daemon IPC, distinguishing pre-send vs uncertain failures."""
+    request_id = str(uuid.uuid4())
+    cmd_id = _non_empty_text(command_id, max_len=256) or str(uuid.uuid4())
+    idem_key = _non_empty_text(idempotency_key, max_len=512)
+    if not idem_key:
+        raise DaemonIpcUnavailable("Command idempotency key is required")
+    clean_caller = (caller_name or "").strip() or "operator"
+    request_payload = {
+        "version": 1,
+        "requestId": request_id,
+        "token": endpoint.token,
+        "caller": {
+            "name": clean_caller,
+            "project": "default",
+            "sessionId": "local-operator",
+            "runtimeId": "local-operator",
+            "kind": "human",
+            "locality": "local",
+            "tier": "admin",
+        },
+        "call": {
+            "mode": "command",
+            "commandId": cmd_id,
+            "kind": kind,
+            "params": params,
+            "idempotencyKey": idem_key,
+        },
+    }
+    written = False
+    dispatched_thread = False
+
+    async def _round_trip() -> dict:
+        nonlocal written, dispatched_thread
+        frame = _encode_ipc_frame(request_payload)
+        if _is_windows_pipe_path(endpoint.path) or not hasattr(asyncio, "open_unix_connection"):
+            def _mark_written() -> None:
+                nonlocal written
+                written = True
+
+            dispatched_thread = True
+            response = await asyncio.to_thread(
+                _windows_named_pipe_round_trip,
+                endpoint.path,
+                frame,
+                timeout,
+                _mark_written,
+            )
+        else:
+            writer: asyncio.StreamWriter | None = None
+            try:
+                reader, writer = await asyncio.open_unix_connection(endpoint.path)
+                writer.write(frame)
+                written = True
+                await writer.drain()
+                response = await _read_ipc_frame(reader)
+            finally:
+                if writer is not None:
+                    writer.close()
+                    try:
+                        await writer.wait_closed()
+                    except OSError:
+                        pass
+
+        if response.get("version") != 1 or response.get("requestId") != request_id:
+            raise DaemonIpcCommandUncertain(
+                f"Local Nexus daemon IPC returned a mismatched {kind} response"
+            )
+        error = response.get("error")
+        if error is not None:
+            message = error.get("message") if isinstance(error, dict) else None
+            code = error.get("code") if isinstance(error, dict) else None
+            clean_msg = message.strip() if isinstance(message, str) and message.strip() else f"Local Nexus daemon refused {kind}"
+            code_str = str(code).strip().lower() if code is not None else ""
+            is_explicit_refusal = (
+                code_str in {
+                    "invalid_params",
+                    "invalid_request",
+                    "bad_request",
+                    "not_found",
+                    "forbidden",
+                    "unauthorized",
+                    "permission_denied",
+                    "refused",
+                    "rejected",
+                    "conflict",
+                    "-32600",
+                    "-32601",
+                    "-32602",
+                    "-32001",
+                    "-32007",
+                }
+                or (isinstance(code, int) and not isinstance(code, bool) and 400 <= code < 500)
+            )
+            if is_explicit_refusal:
+                raise DaemonIpcCommandRefused(clean_msg)
+            raise DaemonIpcCommandUncertain(clean_msg)
+        result = response.get("result")
+        if not isinstance(result, dict):
+            raise DaemonIpcCommandUncertain(
+                f"Local Nexus daemon IPC returned an invalid {kind} result"
+            )
+        return result
+
+    try:
+        return await asyncio.wait_for(_round_trip(), timeout=timeout)
+    except (DaemonIpcCommandRefused, DaemonIpcCommandUncertain):
+        raise
+    except DaemonIpcUnavailable as err:
+        if written:
+            raise DaemonIpcCommandUncertain(str(err)) from None
+        raise
+    except TimeoutError:
+        if written or dispatched_thread:
+            raise DaemonIpcCommandUncertain(
+                f"Local Nexus daemon IPC timed out while sending {kind}"
+            ) from None
+        raise DaemonIpcUnavailable("Local Nexus daemon IPC connection failed") from None
+    except (OSError, EOFError, asyncio.IncompleteReadError, ValueError, UnicodeDecodeError):
+        if written:
+            raise DaemonIpcCommandUncertain(
+                f"Local Nexus daemon IPC lost connection after sending {kind}"
+            ) from None
+        raise DaemonIpcUnavailable("Local Nexus daemon IPC connection failed") from None
+
+
+async def query_agent_show(
+    agent_id: str,
+    *,
+    nexus_home: Path | None = None,
+    timeout: float = DEFAULT_IPC_TIMEOUT_S,
+) -> dict:
+    """Query `agent.show` directly from the local Nexus daemon IPC."""
+    clean_id = _validate_agent_selector(agent_id)
+    endpoint = read_daemon_ipc_endpoint(nexus_home)
+    return await _query_daemon_ipc_once(
+        endpoint,
+        method="agent.show",
+        params={"agentId": clean_id},
+        timeout=timeout,
+    )
+
+
+async def query_agent_metadata(
+    agent_id: str,
+    *,
+    nexus_home: Path | None = None,
+    timeout: float = DEFAULT_IPC_TIMEOUT_S,
+) -> dict:
+    """Read an agent's metadata dict directly from the local Nexus daemon IPC."""
+    clean_id = _validate_agent_selector(agent_id)
+    endpoint = read_daemon_ipc_endpoint(nexus_home)
+    return await _query_daemon_ipc_once(
+        endpoint,
+        method="metadata.get",
+        params={"entity": "agent", "id": clean_id},
+        timeout=timeout,
+    )
+
+
+async def set_agent_metadata(
+    agent_id: str,
+    metadata: dict,
+    *,
+    nexus_home: Path | None = None,
+    timeout: float = DEFAULT_IPC_TIMEOUT_S,
+) -> dict:
+    """Write agent metadata keys directly through the local Nexus daemon IPC."""
+    clean_id = _validate_agent_selector(agent_id)
+    if not isinstance(metadata, dict):
+        raise DaemonIpcUnavailable("Agent metadata payload must be an object")
+    endpoint = read_daemon_ipc_endpoint(nexus_home)
+    return await _query_daemon_ipc_once(
+        endpoint,
+        method="metadata.set",
+        params={"entity": "agent", "id": clean_id, "metadata": metadata},
+        timeout=timeout,
+    )
+
+
+async def send_dm_agent(
+    agent_id: str,
+    body: str,
+    *,
+    idempotency_key: str | None = None,
+    caller_name: str | None = None,
+    metadata: dict | None = None,
+    nexus_home: Path | None = None,
+    timeout: float = DEFAULT_IPC_TIMEOUT_S,
+) -> str:
+    """Send an operator DM to a local agent over daemon IPC and return the messageId."""
+    clean_id = _validate_agent_selector(agent_id)
+    if not isinstance(body, str) or not body:
+        raise DaemonIpcCommandRefused("Message body is empty")
+    endpoint = read_daemon_ipc_endpoint(nexus_home)
+    idem_key = _non_empty_text(idempotency_key, max_len=512) or f"dm:{uuid.uuid4().hex}"
+    params: dict[str, object] = {
+        "to": {"verb": "dm", "agentId": clean_id},
+        "body": body,
+        "mention": [],
+        "idempotencyKey": idem_key,
+    }
+    if isinstance(metadata, dict) and metadata:
+        params["metadata"] = metadata
+    result = await send_daemon_ipc_command(
+        endpoint,
+        kind="message.post.send",
+        params=params,
+        idempotency_key=idem_key,
+        caller_name=caller_name,
+        timeout=timeout,
+    )
+    message_id = _non_empty_text(result.get("messageId"), max_len=512)
+    if not message_id:
+        raise DaemonIpcCommandUncertain(
+            "Local Nexus daemon accepted DM without returning a messageId"
+        )
+    return message_id
 
 
 async def query_accounts_ipc(

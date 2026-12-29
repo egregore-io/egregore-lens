@@ -1,0 +1,265 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  evaluateBaselineGate,
+  extractPytestResults,
+  extractVitestResults,
+  parseArgs,
+} from "./test-baseline-gate.mjs";
+
+test("allows known baseline failures and blocks any new Vitest failure", () => {
+  const report = {
+    numTotalTests: 3,
+    testResults: [
+      {
+        name: "/repo/src/a.test.ts",
+        status: "failed",
+        assertionResults: [
+          { fullName: "suite passes", status: "passed" },
+          { fullName: "suite known red", status: "failed" },
+          { fullName: "suite brand new red", status: "failed" },
+        ],
+      },
+    ],
+  };
+
+  const results = extractVitestResults(report, "/repo");
+  const blocked = evaluateBaselineGate({
+    suite: "vitest",
+    results,
+    baselineEntries: ["src/a.test.ts::suite known red"],
+    runnerExitCode: 1,
+  });
+  assert.equal(blocked.ok, false);
+  assert.deepEqual(blocked.knownFailures, ["src/a.test.ts::suite known red"]);
+  assert.deepEqual(blocked.unexpectedFailures, ["src/a.test.ts::suite brand new red"]);
+
+  const allowed = evaluateBaselineGate({
+    suite: "vitest",
+    results,
+    baselineEntries: ["src/a.test.ts::suite known red", "src/a.test.ts::suite brand new red"],
+    runnerExitCode: 1,
+  });
+  assert.equal(allowed.ok, true);
+  assert.deepEqual(allowed.unexpectedFailures, []);
+});
+
+test("captures file-level Vitest suite errors and pytest collection errors", () => {
+  const vitestResults = extractVitestResults(
+    {
+      numTotalTests: 1,
+      testResults: [
+        { name: "/repo/src/broken.test.ts", status: "failed", assertionResults: [] },
+        {
+          name: "/repo/src/ok.test.ts",
+          status: "passed",
+          assertionResults: [{ fullName: "ok", status: "passed" }],
+        },
+      ],
+    },
+    "/repo",
+  );
+  assert.deepEqual(vitestResults.failed, ["src/broken.test.ts::<suite-error>"]);
+
+  const pytestResults = extractPytestResults({
+    collected: 1,
+    passed: ["tests/test_ok.py::test_pass"],
+    skipped: [],
+    failed: [],
+    collectionErrors: ["collect::tests/test_bad_import.py"],
+    internalErrors: [],
+  });
+  const verdict = evaluateBaselineGate({
+    suite: "pytest",
+    results: pytestResults,
+    baselineEntries: [],
+    runnerExitCode: 2,
+  });
+  assert.equal(verdict.ok, false);
+  assert.deepEqual(verdict.unexpectedFailures, ["collect::tests/test_bad_import.py"]);
+});
+
+test("rejects empty test runs and unrecorded runner crashes", () => {
+  const emptyVerdict = evaluateBaselineGate({
+    suite: "pytest",
+    results: { total: 0, passed: [], failed: [], skipped: [], internalErrors: [] },
+    baselineEntries: [],
+    runnerExitCode: 0,
+  });
+  assert.equal(emptyVerdict.ok, false);
+
+  const crashVerdict = evaluateBaselineGate({
+    suite: "vitest",
+    results: { total: 5, passed: ["src/a.test.ts::ok"], failed: [], skipped: [], internalErrors: [] },
+    baselineEntries: [],
+    runnerExitCode: 137,
+  });
+  assert.equal(crashVerdict.ok, false);
+});
+
+test("reports newly passing baseline entries for ratcheting", () => {
+  const verdict = evaluateBaselineGate({
+    suite: "pytest",
+    results: {
+      total: 2,
+      collected: 2,
+      executed: 2,
+      passed: ["tests/test_a.py::test_fixed", "tests/test_a.py::test_ok"],
+      failed: [],
+      skipped: [],
+      collectionErrors: [],
+      internalErrors: [],
+    },
+    baselineEntries: ["tests/test_a.py::test_fixed"],
+    runnerExitCode: 0,
+  });
+  assert.equal(verdict.ok, true);
+  assert.deepEqual(verdict.newlyPassing, ["tests/test_a.py::test_fixed"]);
+});
+
+test("rejects abnormal exit codes and truncated pytest runs even when known failures exist", () => {
+  const vitestOom = evaluateBaselineGate({
+    suite: "vitest",
+    results: extractVitestResults(
+      {
+        numTotalTests: 1,
+        testResults: [
+          {
+            name: "/repo/src/a.test.ts",
+            status: "failed",
+            assertionResults: [{ fullName: "known red", status: "failed" }],
+          },
+        ],
+      },
+      "/repo",
+    ),
+    baselineEntries: ["src/a.test.ts::known red"],
+    runnerExitCode: 134,
+  });
+  assert.equal(vitestOom.ok, false);
+  assert.match(vitestOom.errors.join("\n"), /abnormal code 134/);
+
+  const pytestTruncated = evaluateBaselineGate({
+    suite: "pytest",
+    results: extractPytestResults({
+      collected: 10,
+      passed: ["tests/test_a.py::test_1"],
+      skipped: [],
+      failed: ["tests/test_a.py::test_known"],
+      collectionErrors: [],
+      internalErrors: [],
+    }),
+    baselineEntries: ["tests/test_a.py::test_known"],
+    runnerExitCode: 2,
+  });
+  assert.equal(pytestTruncated.ok, false);
+  assert.match(pytestTruncated.errors.join("\n"), /executed only 2 of 10/);
+  assert.match(pytestTruncated.errors.join("\n"), /abnormal code 2/);
+
+  const pytestCollectionOnly = evaluateBaselineGate({
+    suite: "pytest",
+    results: extractPytestResults({
+      collected: 1,
+      passed: ["tests/test_ok.py::test_pass"],
+      skipped: [],
+      failed: [],
+      collectionErrors: ["collect::tests/test_missing_dep.py"],
+      internalErrors: [],
+    }),
+    baselineEntries: ["collect::tests/test_missing_dep.py"],
+    runnerExitCode: 2,
+  });
+  assert.equal(pytestCollectionOnly.ok, true);
+});
+
+test("rejects truncated or incomplete Vitest reports and counts raw assertions before deduplication", () => {
+  // Exact truncation repro: numTotalTests=10 with only 1 recorded assertion (a known failure), exit 1.
+  const truncatedVitest = evaluateBaselineGate({
+    suite: "vitest",
+    results: extractVitestResults(
+      {
+        numTotalTests: 10,
+        testResults: [
+          {
+            name: "/repo/src/a.test.ts",
+            status: "failed",
+            assertionResults: [{ fullName: "known red", status: "failed" }],
+          },
+        ],
+      },
+      "/repo",
+    ),
+    baselineEntries: ["src/a.test.ts::known red"],
+    runnerExitCode: 1,
+  });
+  assert.equal(truncatedVitest.ok, false);
+  assert.match(truncatedVitest.errors.join("\n"), /recorded 1 of 10/);
+
+  // Missing numTotalTests or missing assertionResults array is rejected.
+  const missingTotal = evaluateBaselineGate({
+    suite: "vitest",
+    results: extractVitestResults(
+      {
+        testResults: [
+          {
+            name: "/repo/src/a.test.ts",
+            status: "passed",
+            assertionResults: [{ fullName: "ok", status: "passed" }],
+          },
+        ],
+      },
+      "/repo",
+    ),
+    baselineEntries: [],
+    runnerExitCode: 0,
+  });
+  assert.equal(missingTotal.ok, false);
+
+  const missingAssertions = evaluateBaselineGate({
+    suite: "vitest",
+    results: extractVitestResults(
+      {
+        numTotalTests: 1,
+        testResults: [{ name: "/repo/src/a.test.ts", status: "passed" }],
+      },
+      "/repo",
+    ),
+    baselineEntries: [],
+    runnerExitCode: 0,
+  });
+  assert.equal(missingAssertions.ok, false);
+
+  // Duplicate assertion titles in one file still match numTotalTests via raw count before deduplication.
+  const duplicateNames = evaluateBaselineGate({
+    suite: "vitest",
+    results: extractVitestResults(
+      {
+        numTotalTests: 2,
+        numPassedTests: 2,
+        numFailedTests: 0,
+        numPendingTests: 0,
+        numTodoTests: 0,
+        testResults: [
+          {
+            name: "/repo/src/dup.test.ts",
+            status: "passed",
+            assertionResults: [
+              { fullName: "same name", status: "passed" },
+              { fullName: "same name", status: "passed" },
+            ],
+          },
+        ],
+      },
+      "/repo",
+    ),
+    baselineEntries: [],
+    runnerExitCode: 0,
+  });
+  assert.equal(duplicateNames.ok, true);
+});
+
+test("rejects missing or malformed CLI flag values", () => {
+  assert.throws(() => parseArgs(["--suite", "--report", "r.json"]), /Missing value for --suite/);
+  assert.throws(() => parseArgs(["--baseline"]), /Missing value for --baseline/);
+  assert.throws(() => parseArgs(["--exit-code", "abc"]), /Invalid integer for --exit-code/);
+});

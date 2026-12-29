@@ -20,6 +20,7 @@ jobs:
   lens-build-and-contracts:
     name: Lens build and contracts
     runs-on: ubuntu-22.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
@@ -61,6 +62,227 @@ jobs:
             scripts/bundle-electron-nexus.test.mjs \
             scripts/build-electron-deb.test.mjs \
             scripts/check-no-internal-ids.test.mjs \
+            scripts/test-baseline-gate.test.mjs \
             electron/nexusRuntimeStore.test.cjs \
             electron/openTarget.test.cjs \
             electron/linuxTray.test.cjs
+
+  lens-vitest:
+    name: Lens Vitest (${{ matrix.shard }}/6)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run Vitest shard ${{ matrix.shard }}/6
+        id: vitest
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
+        run: |
+          set +e
+          npx vitest run \
+            --shard=${{ matrix.shard }}/6 \
+            --reporter=default \
+            --reporter=json \
+            --outputFile="$RUNNER_TEMP/vitest-shard-${{ matrix.shard }}.json"
+          rc=$?
+          set -e
+          echo "exit_code=$rc" >> "$GITHUB_OUTPUT"
+
+      - name: Gate Vitest shard against known-failures baseline
+        run: |
+          node scripts/test-baseline-gate.mjs \
+            --suite vitest \
+            --report "$RUNNER_TEMP/vitest-shard-${{ matrix.shard }}.json" \
+            --baseline .github/ci-known-failures.json \
+            --exit-code "${{ steps.vitest.outputs.exit_code }}" \
+            --shard "shard ${{ matrix.shard }}/6"
+
+      - name: Upload Vitest shard report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vitest-report-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/vitest-shard-${{ matrix.shard }}.json
+          retention-days: 3
+          if-no-files-found: ignore
+
+  lens-python:
+    name: Lens Python (${{ matrix.shard }}/4)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Node.js (baseline gate)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python test dependencies
+        run: |
+          python -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --upgrade pip
+          "$RUNNER_TEMP/venv/bin/pip" install \
+            "pytauri==0.8.*" \
+            "pydantic==2.*" \
+            "pydantic-settings>=2" \
+            "pillow>=11.3" \
+            "anyio==4.*" \
+            "aiohttp>=3.11.0,<4" \
+            "uvloop>=0.21.0,<0.23" \
+            "python-dotenv>=1.0" \
+            "markdown-it-py==4.*" \
+            "mcp>=1.0,<2" \
+            "httpx>=0.27" \
+            "PyJWT>=2.8" \
+            "cryptography>=42" \
+            "PyYAML>=6" \
+            "jsonschema>=4" \
+            "requests>=2.31" \
+            "ag-ui-protocol>=0.1" \
+            "pytest>=8.3" \
+            "pytest-asyncio>=1.3" \
+            "pytest-timeout>=2.3" \
+            "git+https://github.com/egregore-io/egregore-nexus.git@nightly#subdirectory=sdk/python"
+
+      - name: Run Python shard ${{ matrix.shard }}/4
+        id: pytest
+        env:
+          LENS_TEST_PYTHON: ${{ runner.temp }}/venv/bin/python
+          LENS_TEST_MODELS_PATH: ${{ github.workspace }}/tests/fixtures/models-catalog.json
+        run: |
+          set +e
+          scripts/test-python \
+            --continue-on-collection-errors \
+            --timeout=60 \
+            --timeout-method=signal \
+            -m "not loopback" \
+            --ci-shard-index=${{ matrix.shard }} \
+            --ci-shard-total=4 \
+            --ci-json-report="$RUNNER_TEMP/pytest-shard-${{ matrix.shard }}.json" \
+            -q
+          rc=$?
+          set -e
+          echo "exit_code=$rc" >> "$GITHUB_OUTPUT"
+
+      - name: Gate Python shard against known-failures baseline
+        run: |
+          node scripts/test-baseline-gate.mjs \
+            --suite pytest \
+            --report "$RUNNER_TEMP/pytest-shard-${{ matrix.shard }}.json" \
+            --baseline .github/ci-known-failures.json \
+            --exit-code "${{ steps.pytest.outputs.exit_code }}" \
+            --shard "shard ${{ matrix.shard }}/4"
+
+      - name: Upload Python shard report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pytest-report-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/pytest-shard-${{ matrix.shard }}.json
+          retention-days: 3
+          if-no-files-found: ignore
+
+  lens-python-loopback:
+    name: Lens Python (loopback)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Node.js (baseline gate)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python test dependencies
+        run: |
+          python -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --upgrade pip
+          "$RUNNER_TEMP/venv/bin/pip" install \
+            "pytauri==0.8.*" \
+            "pydantic==2.*" \
+            "pydantic-settings>=2" \
+            "pillow>=11.3" \
+            "anyio==4.*" \
+            "aiohttp>=3.11.0,<4" \
+            "uvloop>=0.21.0,<0.23" \
+            "python-dotenv>=1.0" \
+            "markdown-it-py==4.*" \
+            "mcp>=1.0,<2" \
+            "httpx>=0.27" \
+            "PyJWT>=2.8" \
+            "cryptography>=42" \
+            "PyYAML>=6" \
+            "jsonschema>=4" \
+            "requests>=2.31" \
+            "ag-ui-protocol>=0.1" \
+            "pytest>=8.3" \
+            "pytest-asyncio>=1.3" \
+            "pytest-timeout>=2.3" \
+            "git+https://github.com/egregore-io/egregore-nexus.git@nightly#subdirectory=sdk/python"
+
+      - name: Run Python loopback suite
+        id: pytest_loopback
+        env:
+          LENS_TEST_NETWORK: loopback
+          LENS_TEST_PYTHON: ${{ runner.temp }}/venv/bin/python
+          LENS_TEST_MODELS_PATH: ${{ github.workspace }}/tests/fixtures/models-catalog.json
+        run: |
+          set +e
+          scripts/test-python \
+            --continue-on-collection-errors \
+            --timeout=60 \
+            --timeout-method=signal \
+            -m loopback \
+            --ci-json-report="$RUNNER_TEMP/pytest-loopback.json" \
+            -q
+          rc=$?
+          set -e
+          echo "exit_code=$rc" >> "$GITHUB_OUTPUT"
+
+      - name: Gate Python loopback suite against known-failures baseline
+        run: |
+          node scripts/test-baseline-gate.mjs \
+            --suite pytest \
+            --report "$RUNNER_TEMP/pytest-loopback.json" \
+            --baseline .github/ci-known-failures.json \
+            --exit-code "${{ steps.pytest_loopback.outputs.exit_code }}" \
+            --shard "loopback"
+
+      - name: Upload Python loopback report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pytest-report-loopback
+          path: ${{ runner.temp }}/pytest-loopback.json
+          retention-days: 3
+          if-no-files-found: ignore

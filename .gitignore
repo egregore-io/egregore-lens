@@ -55,6 +55,8 @@ prototypes/
 .superpowers/**/state/
 .github/workflows/*
 !.github/workflows/release-electron.yml
+!.github/workflows/pr-hygiene.yml
+!.github/workflows/required-checks.yml
 tmp/
 PRODUCT.md
 wishlist.md

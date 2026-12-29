@@ -1238,6 +1238,7 @@ export function ComposerInput({
       aria-controls={matchingCommands.length ? commandMenuId : undefined}
       aria-activedescendant={activeCommandId}
       aria-describedby={inputHint ? commandHintId : undefined}
+      data-command-menu-open={showCommandMenu ? "true" : undefined}
       {...mentions.fieldProps}
       onBlur={() => {
         mentions.fieldProps.onBlur?.();

@@ -1,4 +1,4 @@
-"""Offline local speech recognition for lens.video captions (D-79)."""
+"""Offline local speech recognition for lens.video captions."""
 import json
 import os
 import re

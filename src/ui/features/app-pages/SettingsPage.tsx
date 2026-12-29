@@ -232,16 +232,24 @@ function usePageList(
       id: group.id, label: group.label,
       items: group.items.map((page) => {
         const isProfile = page.route.pageId === "profile";
+        const trimmedName = profileName.trim();
+        const profileSubtitle =
+          trimmedName && trimmedName !== "You" ? trimmedName : undefined;
         return {
           id: page.id,
-          label: isProfile ? profileName : page.rail.label,
-          ...(isProfile ? { subtitle: "Your profile", featured: true } : {}),
+          label: isProfile ? "You" : page.rail.label,
+          ...(isProfile
+            ? {
+                featured: true,
+                ...(profileSubtitle ? { subtitle: profileSubtitle } : {}),
+              }
+            : {}),
           icon: isProfile ? (
             <OperatorFace
               avatar={profileSnapshot.profile?.avatar}
               identityId={profileSnapshot.profile?.id}
               name={profileName}
-              size={32}
+              size={34}
             />
           ) : (
             settingsNavGraphic(page)
@@ -934,7 +942,7 @@ function settingsNavGraphic(contribution: SettingsContribution): ReactNode {
   }
   if (contribution.rail.icon === "plugin" && contribution.owner.startsWith("plugin:")) {
     const Icon = getRegisteredExtension(contribution.owner.slice("plugin:".length))?.Icon ?? Puzzle;
-    return <Icon aria-hidden="true" style={{ width: 16, height: 16 }} />;
+    return <Icon aria-hidden="true" className="lens-settings-nav-icon" />;
   }
   if (contribution.rail.glyph) {
     return (
@@ -951,5 +959,5 @@ function settingsIcon(iconName: string | undefined): ReactNode {
     iconName && iconName in SETTINGS_ICONS
       ? SETTINGS_ICONS[iconName as keyof typeof SETTINGS_ICONS]
       : Palette;
-  return <Icon style={{ width: 16, height: 16 }} />;
+  return <Icon aria-hidden="true" className="lens-settings-nav-icon" />;
 }

@@ -124,34 +124,40 @@ export function AudioTools({
     return () => ctl.abort();
   }, [url, range, sequence, cutting, transcribe, model]);
 
-  return <section className="lv-inspector">
-    <h2>{tool}</h2>
+  return <section className="lv-tool-panel">
+    <div className="lv-tool-head">
+      <h3>{tool}</h3>
+      <button type="button" className="lv-key lv-key-bare" onClick={onClose}>Close</button>
+    </div>
     {!cutting && (
-      <label>Speech model
-        <select
-          aria-label="Speech model"
-          value={model}
-          onChange={(e) => {
-            setModel(e.target.value);
-            onSpeechModel?.(e.target.value);
-          }}
-        >
-          {models.map((m) => (
-            <option key={m.id} value={m.id}>{m.label}{m.cached ? "" : " (not cached)"}</option>
-          ))}
-        </select>
-      </label>
+      <details className="lv-model-disclosure">
+        <summary>Speech model · {models.find((m) => m.id === model)?.label ?? model}</summary>
+        <label>
+          <select
+            aria-label="Speech model"
+            value={model}
+            onChange={(e) => {
+              setModel(e.target.value);
+              onSpeechModel?.(e.target.value);
+            }}
+          >
+            {models.map((m) => (
+              <option key={m.id} value={m.id}>{m.label}{m.cached ? "" : " (not cached)"}</option>
+            ))}
+          </select>
+        </label>
+      </details>
     )}
-    <p role="status">{status}</p>
-    {items.map((item, i) => <label key={i}>{timecode(item.start)} – {timecode(item.end)}
-      {!cutting && <textarea aria-label={"Caption " + (i + 1)} maxLength={120} value={item.text}
+    <p className="lv-hint" role="status">{status}</p>
+    {items.map((item, i) => <label key={i} className="lv-tool-item"><span>{timecode(item.start)} – {timecode(item.end)}</span>
+      {!cutting && <textarea className="lv-write" rows={2} aria-label={"Caption " + (i + 1)} maxLength={120} value={item.text}
         onChange={(e) => set(items.map((x, n) => n === i ? { ...x, text: e.target.value } : x))} />}</label>)}
     <div className="lv-actions">
-      {items.length > 0 && <button className="lv-primary" onClick={() => {
+      {items.length > 0 && <button type="button" className="lv-key lv-key-main" onClick={() => {
         if (cutting) onCut(items.reduceRight((s, item) => trim(s, item, true), sequence));
         else onCaptions(items.filter((i) => i.text.trim()));
       }}>{cutting ? "Ripple delete pauses" : "Apply captions"}</button>}
-      <button onClick={onClose}>Cancel</button>
+      <button type="button" className="lv-key" onClick={onClose}>Cancel</button>
     </div>
   </section>;
 }

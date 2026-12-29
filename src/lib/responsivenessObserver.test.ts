@@ -81,6 +81,10 @@ describe("responsivenessObserver", () => {
       expect(summary.details?.max_ms).toBe(68);
       expect(summary.details?.over_16_count).toBe(3);
       expect(summary.details?.over_50_count).toBe(1);
+      expect(summary.details?.field_kind).toBe("other-text-field");
+      expect(summary.details?.text_len_step).toBe(0);
+      expect(summary.details?.picker_open).toBe(false);
+      expect(summary.details?.visible_chats).toBe(0);
       const serialized = JSON.stringify(summary);
       expect(serialized).not.toContain('"s"');
       expect(serialized).not.toContain('"e"');
@@ -88,6 +92,139 @@ describe("responsivenessObserver", () => {
       expect(serialized).not.toContain('"r"');
     } finally {
       textarea.remove();
+    }
+  });
+
+  it("buckets typing summaries by fixed field kind, length step, picker state, and visible chats without leaking text", () => {
+    let clock = 100;
+    vi.spyOn(performance, "now").mockImplementation(() => clock);
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      clock += 3;
+      cb(clock);
+      return 1;
+    });
+    installResponsivenessObserver();
+
+    const chatPane = document.createElement("div");
+    chatPane.setAttribute("data-lens-pane", "chat");
+    const composerChrome = document.createElement("div");
+    composerChrome.className = "lens-composer-chrome";
+    const composer = document.createElement("textarea");
+    composer.className = "lens-composer-input";
+    composer.value = "x".repeat(1200);
+    composerChrome.appendChild(composer);
+    chatPane.appendChild(composerChrome);
+    const hiddenChat = document.createElement("div");
+    hiddenChat.setAttribute("data-lens-pane", "chat");
+    hiddenChat.setAttribute("hidden", "");
+
+    const commentWrap = document.createElement("div");
+    commentWrap.className = "lens-comments-mention-field";
+    const commentBox = document.createElement("textarea");
+    commentBox.value = "secret private comment text".repeat(10);
+    const listbox = document.createElement("div");
+    listbox.setAttribute("role", "listbox");
+    commentWrap.appendChild(commentBox);
+    commentWrap.appendChild(listbox);
+
+    document.body.appendChild(chatPane);
+    document.body.appendChild(hiddenChat);
+    document.body.appendChild(commentWrap);
+    try {
+      const ev1 = new KeyboardEvent("keydown", { key: "a", bubbles: true });
+      Object.defineProperty(ev1, "timeStamp", { value: clock });
+      composer.dispatchEvent(ev1);
+
+      const ev2 = new KeyboardEvent("keydown", { key: "b", bubbles: true });
+      Object.defineProperty(ev2, "timeStamp", { value: clock });
+      commentBox.dispatchEvent(ev2);
+
+      flushTypingSummary();
+      const marks = getLensPerfMarks().filter((m) => m.kind === "interaction_paint");
+      expect(marks).toHaveLength(2);
+      expect(marks[0]!.details).toMatchObject({
+        field_kind: "composer",
+        text_len_step: 1000,
+        picker_open: false,
+        visible_chats: 1,
+      });
+      expect(marks[1]!.details).toMatchObject({
+        field_kind: "comment-field",
+        text_len_step: 100,
+        picker_open: true,
+        visible_chats: 1,
+      });
+      expect(JSON.stringify(marks)).not.toContain("secret private comment");
+    } finally {
+      chatPane.remove();
+      hiddenChat.remove();
+      commentWrap.remove();
+    }
+  });
+
+  it("prioritizes ticket fields over mention wrappers, matches real settings pages, and detects portalled slash menus", () => {
+    let clock = 100;
+    vi.spyOn(performance, "now").mockImplementation(() => clock);
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      clock += 2;
+      cb(clock);
+      return 1;
+    });
+    installResponsivenessObserver();
+
+    // Ticket title and body wrapped inside .lens-comments-mention-field (TaskTextField -> MentionField).
+    const titleWrap = document.createElement("div");
+    titleWrap.className = "lens-comments-mention-field";
+    const titleField = document.createElement("textarea");
+    titleField.className = "lens-task-title-field";
+    titleWrap.appendChild(titleField);
+
+    const bodyWrap = document.createElement("div");
+    bodyWrap.className = "lens-comments-mention-field";
+    const bodyField = document.createElement("textarea");
+    bodyField.className = "lens-task-text-field";
+    bodyWrap.appendChild(bodyField);
+
+    // Real settings page wrapper with a profile text input.
+    const settingsPage = document.createElement("div");
+    settingsPage.className = "lens-settings-page lens-page-root";
+    const settingsMain = document.createElement("main");
+    settingsMain.className = "lens-settings-main";
+    const profileInput = document.createElement("input");
+    profileInput.type = "text";
+    profileInput.className = "lens-yp-name-input";
+    settingsMain.appendChild(profileInput);
+    settingsPage.appendChild(settingsMain);
+
+    // Desktop composer textarea outside .lens-composer-chrome with portalled slash command menu.
+    const desktopComposer = document.createElement("textarea");
+    desktopComposer.className = "lens-composer-input";
+    desktopComposer.setAttribute("data-command-menu-open", "true");
+    const portalMenu = document.createElement("div");
+    portalMenu.setAttribute("data-testid", "composer-command-menu");
+
+    document.body.append(titleWrap, bodyWrap, settingsPage, desktopComposer, portalMenu);
+    try {
+      for (const el of [titleField, bodyField, profileInput, desktopComposer]) {
+        const ev = new KeyboardEvent("keydown", { key: "x", bubbles: true });
+        Object.defineProperty(ev, "timeStamp", { value: clock });
+        el.dispatchEvent(ev);
+      }
+      flushTypingSummary();
+      const marks = getLensPerfMarks().filter((m) => m.kind === "interaction_paint");
+      expect(marks.map((m) => m.details?.field_kind)).toEqual([
+        "ticket-title",
+        "ticket-field",
+        "settings-field",
+        "composer",
+      ]);
+      expect(marks[3]!.details?.picker_open).toBe(true);
+    } finally {
+      titleWrap.remove();
+      bodyWrap.remove();
+      settingsPage.remove();
+      desktopComposer.remove();
+      portalMenu.remove();
     }
   });
 

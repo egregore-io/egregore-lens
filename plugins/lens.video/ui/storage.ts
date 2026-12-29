@@ -27,6 +27,7 @@ export type BackendRenderRequest = {
   clips: Array<{ start: number; end: number }>;
   speed?: number;
   crop?: string;
+  cropSpans?: Array<{ start: number; end: number; crop: string }>;
   filter?: string;
   contrast?: number;
   saturation?: number;

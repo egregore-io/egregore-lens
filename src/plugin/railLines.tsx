@@ -10,24 +10,62 @@ export function RailLines({ label, children }: { label: string; children: ReactN
   return <nav className="lens-lr-lines" aria-label={label}>{children}</nav>;
 }
 
-export function RailLine({ label, count, icon, current, indented, note, testid, onOpen }: {
+export function RailLine({
+  label,
+  subtitle,
+  featured,
+  count,
+  icon,
+  current,
+  indented,
+  branch,
+  note,
+  testid,
+  onOpen,
+}: {
   label: string;
+  subtitle?: string;
+  featured?: boolean;
   count?: number | null;
   icon?: ReactNode;
   current?: boolean;
   indented?: boolean;
+  branch?: "middle" | "end";
   note?: ReactNode;
   testid?: string;
   /** Without it the line is there, but leads nowhere yet. */
   onOpen?: () => void;
 }) {
+  const shownIcon = indented ? null : icon;
   return (
-    <button type="button" className="lens-lr-row" title={label} disabled={!onOpen} data-indented={indented || undefined}
-      aria-current={current ? "page" : undefined} data-testid={testid} onClick={onOpen}>
-      {icon}
-      <span>{label}</span>
-      {note ? <small>{note}</small> : null}
-      {count === null || count === undefined ? null : <small>{count}</small>}
+    <button
+      type="button"
+      className="lens-lr-row"
+      title={label}
+      disabled={!onOpen}
+      data-featured={featured ? "true" : undefined}
+      data-indented={indented || undefined}
+      data-branch={branch}
+      aria-current={current ? "page" : undefined}
+      data-testid={testid}
+      onClick={onOpen}
+    >
+      {branch ? <i className="lens-lr-branch" aria-hidden="true" /> : null}
+      {shownIcon ? (
+        <i className={featured ? "lens-lr-face" : "lens-lr-mark"} aria-hidden="true">
+          {shownIcon}
+        </i>
+      ) : null}
+      {featured ? (
+        <span className="lens-lr-featured-text">
+          <b className="lens-lr-featured-name">{label}</b>
+          {subtitle ? <small className="lens-lr-featured-sub">{subtitle}</small> : null}
+        </span>
+      ) : (
+        <span>{label}</span>
+      )}
+      {!featured && note ? <small>{note}</small> : null}
+      {!featured && (count === null || count === undefined) ? null : !featured ? <small>{count}</small> : null}
     </button>
   );
 }

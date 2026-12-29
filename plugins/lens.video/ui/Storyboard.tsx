@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { Check, ChevronRight, Clapperboard, FileText, Lock, SlidersHorizontal } from "lucide-react";
 import { Artwork, scenes } from "./Artwork";
-import { FPS, timecode } from "./cut";
+import { FPS, shortClock } from "./cut";
+import { AgentFace } from "./EditorIcons";
 import type { Project } from "./Project";
 
 export function SampleHeader({ page, back }: { page: string; back: () => void }) {
@@ -15,7 +16,12 @@ export function SampleHeader({ page, back }: { page: string; back: () => void })
   </>;
 }
 export const SampleFooter = () => <footer>Local library · sample projects use the 44-second brief.</footer>;
-export const Agent = ({ name = "Agent" }: { name?: string }) => <span className="lv-agent">{name}</span>;
+export const Agent = ({ name = "Editor", seed }: { name?: string; seed?: string }) => (
+  <span className="lv-agent-inline">
+    <AgentFace name={name} seed={seed} />
+    <b>{name}</b>
+  </span>
+);
 
 const titles = ["Title", "Structure", "Capabilities", "Branching", "Outro"];
 const covers = ["Context trees", "Agent memory", "What it gives you", "Branch · Rewind · Replay", "Context trees"];
@@ -26,13 +32,13 @@ export function SceneCover({ index }: { index: number }) {
     {index === 3 ? <svg viewBox="0 0 320 180" aria-hidden="true">
       <path d="M32 91H270 M135 91C183 91 172 57 216 57H270 M135 91C183 91 172 125 216 125H270" fill="none" stroke="currentColor" />
       {[[32, 91], [84, 91], [135, 91], [210, 57], [270, 57], [210, 91], [270, 91], [210, 125], [270, 125]].map(([x, y]) =>
-        <circle key={x + "-" + y} cx={x} cy={y} r="3" stroke="currentColor" fill="var(--lens-bg-secondary)" />)}
+        <circle key={x + "-" + y} cx={x} cy={y} r="3" stroke="currentColor" fill="#0b0e14" />)}
     </svg> : <Artwork source={scenes[index].start} />}
     <strong>{index === 3 ? <><em>Branch</em> · Rewind · Replay</> : covers[index]}<small>{subtitles[index]}</small></strong>
   </div>;
 }
 
-const stamp = (frame: number) => timecode(frame).slice(0, 5);
+const stamp = (frame: number) => shortClock(frame);
 
 function ImportedCover({ url, seconds, name, index, label }: { url?: string; seconds: number; name: string; index: number; label: string }) {
   const canvas = useRef<HTMLCanvasElement>(null);

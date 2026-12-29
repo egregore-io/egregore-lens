@@ -1,0 +1,48 @@
+name: required-checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  lens-build-and-contracts:
+    name: Lens build and contracts
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Verify plugin schema
+        run: npm run check:plugin-schema
+
+      - name: Verify vim core artifact
+        run: node vendor/codemirror-vim-core/verify.mjs .
+
+      - name: Production build
+        run: npm run build
+
+      - name: Fast script and Electron runtime tests
+        run: |
+          node --test \
+            scripts/electron-dev.test.mjs \
+            scripts/setup-dev.test.mjs \
+            scripts/stage-win32-nexus-runtime.test.mjs \
+            scripts/bundle-electron-nexus.test.mjs \
+            electron/nexusRuntimeStore.test.cjs \
+            electron/openTarget.test.cjs

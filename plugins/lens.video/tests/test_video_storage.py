@@ -68,6 +68,13 @@ class VideoStoreTest(unittest.IsolatedAsyncioTestCase):
         media = await self.call("media_begin", mime="video/mp4", size=1)
         await self.call("media_abort", **media)
         self.assertFalse(list(self.root.glob("*.part")))
-        (self.root / "library.json").symlink_to(self.root / ".lock")
+        target = self.root / "library.json"
+        try:
+            target.symlink_to(self.root / ".lock")
+        except OSError as exc:
+            # Windows without Developer Mode or SeCreateSymbolicLinkPrivilege denies symlink creation.
+            if getattr(exc, "winerror", None) == 1314:
+                self.skipTest("Symlink creation requires Developer Mode or elevated privilege on Windows")
+            raise
         with self.assertRaises(ValueError):
             await self.call("library_load")

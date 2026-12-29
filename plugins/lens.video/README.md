@@ -1,29 +1,76 @@
-# Video ·  AI-assisted local video editor
+# Lens Video (`lens.video`)
 
-Choose **Video** in the pane picker or open the **Video** tab inside any Lens project.
-Projects, range comments, audio stems, and rendered outputs are stored per project in scoped
-`lens.video` plugin storage and persist across reloads and restarts.
+Local AI-assisted video editor plugin for Lens. Edit clips by time range, review structured agent proposals side-by-side, manage audio stems and offline captions, and export MP4 files locally.
 
-## Workflow
+## Maintainers
 
-- **Projects & Storyboard:** Create a new project or import local video media (`MP4`, `WebM`, `MOV`, `MKV`).
-  Edit the project brief, visual direction, and 5-scene storyboard. Approving the storyboard and direction
-  unlocks Export; any edit reopens approval.
-- **Range editing & Timeline:** Drag the range handles (or focus a slider and use Arrow keys, Shift for 1s,
-  Home/End). Split at playhead, Trim to selection, Ripple delete (with confirmation when notes would be removed),
-  toggle Snap, place Markers, and Undo cuts or accepted edits.
-- **Agent range edits (`lens.nexus.range@1`):** Pick any online local agent and a curated video skill
-  (default `lens-video`), write a range comment, and dispatch. Live agent activity streams inline with a
-  **Watch live** shortcut to open the agent's conversation. Returned structured JSON edits are strictly
-  validated (no executable commands or arbitrary media paths) and previewed side-by-side in **Compare**
-  before accepting only the selected range or sending back for revision.
-- **Picture & Sound:** Direct adjustments with diamond keyframes (Position, Scale, Opacity, Volume),
-  Crop/reframe (`16:9`, `9:16`, `1:1`, plus fast auto-reframe `9:16`), Speed (`0.5×`–`2×`), Transitions
-  (`Cut`, `Dissolve`, `Fade`, `Slide`), Colour controls, Text/Caption styling, independent `Voice`/`Music`/`Effects`
-  audio stems with timeline waveforms, ducking, noise reduction, real audio-transient **Detect beats**,
-  **Cut silences**, and offline **Auto captions** powered by cached local Whisper models (default `openai/whisper-base`,
-  switchable per-pane and in **Video settings**).
-- **Local FFmpeg Export:** Renders real H.264/AAC `.mp4` files (plus `.vtt` sidecar captions when selected)
-  through a background queue with live progress, cancellation, retry, and restart recovery. Uses system
-  `ffmpeg` when available; otherwise downloads a pinned, SHA-256-verified LGPL build into plugin-managed
-  `runtime` storage on first export without modifying `PATH` or requiring admin privileges.
+- `@arjaynotorio1`
+- `@earldennison`
+
+Either maintainer may merge changes once CI checks pass on both Linux and Windows.
+
+## Features
+
+- **Projects & Storyboard:** Create a project or import local video media (`MP4`, `WebM`, `MOV`, `MKV`). Edit the brief, visual direction, and storyboard; approving unlocks export.
+- **Range editing & Timeline:** Drag or keyboard-adjust range handles (`Arrow`, `Shift+Arrow` for 1s, `Home`/`End`), split at playhead, trim, ripple delete, snap, place markers, and undo cuts or accepted edits.
+- **Agent range edits (`lens.nexus.range@1`):** Pick an online agent and a video skill (default `lens-video`), write a range note, and dispatch. Returned structured JSON edits are strictly validated and previewed side-by-side in **Compare** before accepting only the selected range or sending back.
+- **Picture & Sound:** Keyframed position/scale/opacity/volume, crop/reframe (`16:9`, `9:16`, `1:1` + auto-reframe), speed (`0.5×`–`2×`), transitions, colour controls, caption styling, `Voice`/`Music`/`Effects` stems with waveforms, ducking, noise reduction, beat detection, silence cutting, and offline auto-captions via cached local Whisper models.
+- **Local FFmpeg Export:** Renders H.264/AAC `.mp4` files (plus optional `.vtt` sidecar captions) through a background queue with live progress, cancellation, retry, and restart recovery.
+
+## Quickstart (Windows 10 & Linux)
+
+This repository builds and tests completely standalone — no Lens checkout or shell scripts required.
+
+### Prerequisites
+
+- Node.js 22+
+- Python 3.11+ with `pydantic` (`python -m pip install pydantic`)
+
+### Run all checks
+
+```bash
+npm install
+npm test
+```
+
+Individual commands (identical on Windows PowerShell, Command Prompt, and Linux):
+
+```bash
+npm run check:imports   # verify only @lens/plugin and permitted packages are imported
+npm run typecheck       # TypeScript strict check against the embedded @lens/plugin-sdk
+npm run test:ui         # Vitest UI & component suite
+npm run test:python     # Python backend & storage unit tests
+npm run pack:plugin     # build deterministic dist/lens.video-<version>.tgz + .sha256
+```
+
+## Developing alongside Lens
+
+If you also have a local checkout of `egregore-lens`, link this repository into Lens so Vite and Python load your edits directly:
+
+```bash
+# Inside your egregore-lens checkout:
+node scripts/link-plugin.mjs /path/to/lens-video
+```
+
+On Windows 10 this creates a directory junction (no Administrator privileges or Developer Mode required). To return Lens to its pinned bundled archive:
+
+```bash
+node scripts/link-plugin.mjs --unlink lens.video
+```
+
+## Releases
+
+Lens consumes a pinned, SHA-256-verified release archive of `lens.video`. Tagging a commit `vX.Y.Z` (matching `lens-plugin.json` `version`) triggers GitHub Actions to run tests on Linux and Windows and attach `lens.video-X.Y.Z.tgz` and `lens.video-X.Y.Z.tgz.sha256` to the GitHub Release.
+
+## Third-party notices
+
+- **FFmpeg (`ffmpeg` / `ffprobe`):** Not contained in this repository. When system `ffmpeg` is not on `PATH`, the plugin downloads a pinned, SHA-256-verified **LGPL-2.1-or-later** build on first export into plugin-managed `runtime` storage without modifying `PATH`:
+  - Linux & Windows builds: [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds) (`LGPL-2.1-or-later`)
+  - macOS builds: [genesis-webagentur-org/ffmpeg-lgpl-macos](https://github.com/genesis-webagentur-org/ffmpeg-lgpl-macos) (`LGPL-2.1-or-later`)
+- **Whisper speech models:** Not contained in this repository. Offline auto-captions read locally cached Whisper models (default `openai/whisper-base`, MIT License) from the local Hugging Face cache when used.
+- **Icons:** Provided by `lucide-react` (ISC License) in standalone tests and mapped by Lens at app build time.
+- **Embedded SDK (`sdk/lens-plugin-sdk/`):** Generated from Lens's `@lens/plugin` public contract (MIT License).
+
+## License
+
+MIT — see [LICENSE](./LICENSE).

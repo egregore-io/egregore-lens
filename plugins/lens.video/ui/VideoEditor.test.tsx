@@ -1,26 +1,47 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { VideoEditor } from "./VideoEditor";
+import { sampleProject } from "./Project";
+import { createWorkspace } from "./useEditorWorkspace";
 import { FRAMES, picture, sample, timecode } from "./cut";
 
 afterEach(cleanup);
-const click = (name: string | RegExp) => fireEvent.click(screen.getByRole("button", { name }));
+
+const clickButton = (name: string | RegExp) => fireEvent.click(screen.getByRole("button", { name }));
+const clickTab = (name: string | RegExp) => {
+  const tabs = screen.getAllByRole("tab", { name });
+  fireEvent.click(tabs[0]);
+};
 const slider = (name: string) => screen.getByRole("slider", { name });
 const value = (name: string) => Number(slider(name).getAttribute("aria-valuenow"));
 const move = (name: string, key: string, shiftKey = false) =>
   fireEvent.keyDown(slider(name), { key, shiftKey });
 
-describe("Video range review", () => {
-  it("opens the review and picture controls above a previously scrolled queue", () => {
+describe("Video editor layout and range review", () => {
+  it("renders four left tabs, four right tabs, in-picture stage, and resets right scroll on switch", () => {
     const { container } = render(<VideoEditor />);
-    const inspector = container.querySelector("aside")!;
-    inspector.scrollTop = 300;
-    click("Compare");
-    expect(inspector.scrollTop).toBe(0);
-    inspector.scrollTop = 180;
-    click("Picture");
-    expect(inspector.scrollTop).toBe(0);
+    const leftTablist = screen.getByRole("tablist", { name: "Film materials tabs" });
+    const rightTablist = screen.getByRole("tablist", { name: "Inspector tabs" });
+    expect(within(leftTablist).getAllByRole("tab").map((t) => t.textContent)).toEqual([
+      "Clips",
+      "Sound",
+      "Lookbook",
+      "Storyboard",
+    ]);
+    expect(
+      within(rightTablist)
+        .getAllByRole("tab")
+        .map((t) => t.textContent?.replace(/\d+$/, "").trim()),
+    ).toEqual(["Changes", "Look", "Text", "Mixer"]);
+
+    const rightScroll = container.querySelector(".lv-right .lv-scroll") as HTMLElement;
+    rightScroll.scrollTop = 240;
+    clickTab("Look");
+    expect(rightScroll.scrollTop).toBe(0);
+    rightScroll.scrollTop = 180;
+    clickTab("Text");
+    expect(rightScroll.scrollTop).toBe(0);
   });
 
   it("keeps the end exclusive and allows a single frame at either edge", () => {
@@ -38,44 +59,53 @@ describe("Video range review", () => {
     expect(timecode(FRAMES - 1)).toBe("00:43:29");
   });
 
-  it("compares on one clock, limits seeking and commits the proposed fork only within its span", () => {
+  it("compares in-picture on one clock with wipe split, audition in Mixer, and commits proposal cleanly", () => {
     const { container } = render(<VideoEditor />);
-    click("Compare");
+    // Open the Ready change from Changes -> activates in-picture Compare wipe.
+    fireEvent.click(screen.getByRole("button", { name: /Sync the fork to “branch”/ }));
     expect(container.querySelectorAll("video")).toHaveLength(1);
-    expect(container.querySelectorAll("canvas")).toHaveLength(1);
-    const monitorBtn = screen.getByRole("button", { name: "Monitor audio" });
-    expect(monitorBtn.textContent).toBe("Audio: Proposed");
-    fireEvent.click(monitorBtn);
-    expect(monitorBtn.textContent).toBe("Audio: Before");
-    fireEvent.click(monitorBtn);
-    expect(monitorBtn.textContent).toBe("Audio: Proposed");
-    const fork = () => container.querySelectorAll('[data-fork="true"]').length;
-    expect(fork()).toBe(1);
+    expect(container.querySelectorAll(".lv-film-new canvas")).toHaveLength(1);
+    expect(screen.getByRole("slider", { name: "Compare split" })).toBeTruthy();
+
+    // Audio audition lives in Mixer while comparing.
+    clickTab("Mixer");
+    const auditionGroup = screen.getByRole("group", { name: "Monitor audio" });
+    const proposedBtn = within(auditionGroup).getByRole("button", { name: "Proposed" });
+    const beforeBtn = within(auditionGroup).getByRole("button", { name: "Before" });
+    expect(proposedBtn.getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(beforeBtn);
+    expect(beforeBtn.getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(proposedBtn);
+    expect(proposedBtn.getAttribute("aria-pressed")).toBe("true");
+
+    // Proposal fork renders only within its cue/range.
+    const forkCount = () => container.querySelectorAll('[data-fork="true"]').length;
+    expect(forkCount()).toBe(1);
     move("Playhead", "Home");
     expect(value("Playhead")).toBe(930);
-    expect(fork()).toBe(0);
+    expect(forkCount()).toBe(0);
     move("Playhead", "End");
     expect(value("Playhead")).toBe(1139);
-    click("Accept range");
-    expect(screen.getByText("Accepted · 00:31 – 00:38")).toBeTruthy();
-    click("Range");
-    expect(container.querySelector("canvas")).toBeNull();
-    expect(fork()).toBe(1);
-    click("Next frame");
-    expect(fork()).toBe(0);
+
+    clickButton("Use it");
+    expect(screen.queryByRole("slider", { name: "Compare split" })).toBeNull();
+    expect(forkCount()).toBe(1);
+    clickButton("Next frame");
+    expect(forkCount()).toBe(0);
   });
 
-  it.each(["Edit","Send back"])("returns %s to the range instruction", async action => {
-    render(<VideoEditor/>);
-    fireEvent.change(screen.getByLabelText("Range comment"),{target:{value:"Keep music"}});
-    click("Compare");
+  it("returns Ask again to the range comment composer with draft preserved", async () => {
+    render(<VideoEditor />);
+    fireEvent.change(screen.getByLabelText("Range comment"), { target: { value: "Keep music" } });
+    fireEvent.click(screen.getByRole("button", { name: /Sync the fork to “branch”/ }));
     expect(value("Playhead")).toBe(990);
-    expect(screen.getAllByText("Proposed · v2")).toHaveLength(2);
-    move("Playhead","ArrowLeft");
+    expect(screen.getByText("Before")).toBeTruthy();
+    expect(screen.getByText("New · v2")).toBeTruthy();
+    move("Playhead", "ArrowLeft");
     expect(document.querySelector('[data-fork="true"]')).toBeNull();
-    click(action);
-    const input=screen.getByDisplayValue("Keep music");
-    await new Promise(resolve=>requestAnimationFrame(resolve));
+    clickButton("Ask again");
+    const input = screen.getByDisplayValue("Sync the fork to “branch”.");
+    await new Promise((resolve) => requestAnimationFrame(resolve));
     expect(document.activeElement).toBe(input);
   });
 
@@ -89,102 +119,147 @@ describe("Video range review", () => {
 
 it("keeps the playhead at zero when the handle is clamped", () => {
   render(<VideoEditor />);
-  move("Range start","Home");
-  move("Range start","ArrowLeft");
+  move("Range start", "Home");
+  move("Range start", "ArrowLeft");
   expect(value("Playhead")).toBe(0);
 });
 
-it("blocks acceptance of an old proposal after a split",()=>{
-  render(<VideoEditor/>);
-  click("Split");
-  click("Compare");
-  expect((screen.getByText("Accept range") as HTMLButtonElement).disabled).toBe(true);
+it("blocks acceptance of an old proposal after a split", () => {
+  render(<VideoEditor />);
+  clickButton("Split");
+  fireEvent.click(screen.getByRole("button", { name: /Sync the fork to “branch”/ }));
+  expect((screen.getByRole("button", { name: "Use it" }) as HTMLButtonElement).disabled).toBe(true);
 });
 
-it("keeps three inline comments and no unapproved navigation",()=>{
-  render(<VideoEditor/>);
-  expect(screen.getByText("Range comments · 3").tagName).toBe("H3");
-  expect(Array.from(document.querySelectorAll(".lv-note small"), item => item.getAttribute("data-state"))).toEqual(["Ready","Editing","Done"]);
-  expect(screen.getByText("Being edited")).toBeTruthy();
-  expect(screen.getByText("Open")).toBeTruthy();
-  expect(screen.queryByText("Selected comment")).toBeNull();
-  click("Sample");
-  expect(screen.queryByText("Comment queue")).toBeNull();
-  expect(screen.queryByText("Project")).toBeNull();
-});
-
-it("applies adjustments directly without creating comments and restricts them to the selection",()=>{
-  render(<VideoEditor/>);
-  click("Sound");
-  fireEvent.change(screen.getByLabelText("Caption text"), {target:{value:"New caption"}});
-  click("Picture");
-  fireEvent.change(slider("Contrast"),{target:{value:"80"}});
-  expect(screen.queryByText("Preview adjustments")).toBeNull();
-  expect(screen.queryByText("Discard")).toBeNull();
-  click("Range");
+it("applies direct Look and Text adjustments without creating comments and restricts them to the selection", () => {
+  render(<VideoEditor />);
+  clickTab("Text");
+  fireEvent.change(screen.getByLabelText("Caption text"), { target: { value: "New caption" } });
+  clickTab("Look");
+  fireEvent.change(slider("Contrast"), { target: { value: "80" } });
+  fireEvent.click(screen.getByRole("button", { name: "Upright" }));
+  expect((document.querySelector(".lv-film") as HTMLElement).style.getPropertyValue("--lv-ar")).toBe("9 / 16");
+  expect((document.querySelector(".lv-layer") as HTMLElement).style.clipPath).toBe("");
+  clickTab(/^Changes/);
   expect(document.querySelector(".lv-caption")?.textContent).toBe("New caption");
-  expect(screen.getByText("Range comments · 3")).toBeTruthy();
-  const layer=()=> (document.querySelector(".lv-layer") as HTMLElement).style.filter;
+  expect(screen.getByText("Changes · 3")).toBeTruthy();
+  const layer = () => (document.querySelector(".lv-layer") as HTMLElement).style.filter;
   expect(layer()).toContain("contrast(80%)");
-  move("Playhead","Home");
+  move("Playhead", "Home");
   expect(layer()).toContain("contrast(100%)");
   expect(document.querySelector(".lv-caption")).toBeNull();
 });
 
-it("preserves drafts per project",()=>{
-  render(<VideoEditor/>);
-  fireEvent.change(screen.getByLabelText("Range comment"),{target:{value:"Please retime"}});
-  click("Projects");
-  click("New project");
-  expect(screen.getByText("Range comments · 0")).toBeTruthy();
-  fireEvent.change(screen.getByLabelText("Sample project"),{target:{value:"0"}});
+it("preserves drafts per project across Projects view and film menu", () => {
+  render(<VideoEditor />);
+  fireEvent.change(screen.getByLabelText("Range comment"), { target: { value: "Please retime" } });
+  fireEvent.click(screen.getByRole("button", { name: "Context trees" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "All projects…" }));
+  clickButton("New project");
+  expect(screen.getByText("Changes · 0")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: /^Untitled/ }));
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "Context trees" }));
   expect(screen.getByDisplayValue("Please retime")).toBeTruthy();
 });
 
-it("shows source scenes, captions and effect cues and opens transition editing",()=>{
-  const {container} = render(<VideoEditor/>);
-  expect(container.querySelectorAll(".lv-asset .lv-art")).toHaveLength(5);
+it("shows clips, captions, and opens Look transition editing from timeline", () => {
+  const { container } = render(<VideoEditor />);
+  expect(container.querySelectorAll(".lv-clip-card .lv-art")).toHaveLength(5);
   expect(container.querySelectorAll('[data-track="Video"] svg')).toHaveLength(5);
   expect(container.querySelectorAll('[data-track="Captions"] span')).toHaveLength(3);
   expect(screen.getByText("Impact")).toBeTruthy();
-  click("Transition");
-  expect(screen.getByLabelText("Transition")).toBeTruthy();
-});
-it("opens the five-scene storyboard, reopens approval on changes and reflects approval in Export",()=>{
-  const {container} = render(<VideoEditor/>);
-  click("Direction · Storyboard approved");
-  expect(container.querySelectorAll(".lv-scene")).toHaveLength(5);
-  expect(container.querySelectorAll(".lv-swatches i")).toHaveLength(4);
-  click("Request changes");
-  expect(screen.getByText("Awaiting approval")).toBeTruthy();
-  click("Approve both");
-  fireEvent.change(screen.getByLabelText("Branching"), {target:{value:"Delay the fork."}});
-  expect(screen.getByText("Awaiting approval")).toBeTruthy();
-  click("Video");
-  click("Export");
-  click("Approve storyboard & direction");
-  expect(screen.getByDisplayValue("Delay the fork.")).toBeTruthy();
-  click("Approve both");
-  click("Video");
-  expect(screen.getByText("✓ Storyboard & direction approved")).toBeTruthy();
+  clickButton("Transition");
+  expect(screen.getByRole("group", { name: "Transition" })).toBeTruthy();
 });
 
-it("uses sample keyframes and caption text only in the source range",()=>{
-  const {container} = render(<VideoEditor/>);
-  click("Picture");
-  const keys=container.querySelectorAll(".lv-keyline button");
+it("edits storyboard inline in LeftRail, reopens approval on change, and reflects approval in Export popover", () => {
+  render(<VideoEditor />);
+  clickTab("Storyboard");
+  fireEvent.click(screen.getByRole("button", { name: /Approved · Request changes/ }));
+  expect(screen.getByText("Awaiting approval")).toBeTruthy();
+  clickButton("Approve both");
+  fireEvent.change(screen.getByLabelText("Branching"), { target: { value: "Delay the fork." } });
+  expect(screen.getByText("Awaiting approval")).toBeTruthy();
+
+  clickButton("Export");
+  const dialog = screen.getByRole("dialog", { name: "Export" });
+  expect(within(dialog).getByRole("group", { name: "Frame rate" })).toBeTruthy();
+  fireEvent.click(within(dialog).getByRole("button", { name: /Approve the storyboard/ }));
+  expect(screen.getByDisplayValue("Delay the fork.")).toBeTruthy();
+  clickButton("Approve both");
+  clickButton("Export");
+  expect(screen.queryByText(/Approve the storyboard/)).toBeNull();
+});
+
+it("uses sample keyframes in Look and caption text in Text only in the source range", () => {
+  const { container } = render(<VideoEditor />);
+  clickTab("Look");
+  const keys = container.querySelectorAll(".lv-keyline button");
   expect(keys).toHaveLength(3);
   fireEvent.click(keys[1]);
   expect(value("Playhead")).toBe(1035);
-  click("Sound");
+  clickTab("Text");
   expect(screen.getByDisplayValue("Branch, rewind and replay.")).toBeTruthy();
-  move("Range end","ArrowLeft");
+  move("Range end", "ArrowLeft");
   expect((screen.getByLabelText("Caption text") as HTMLTextAreaElement).value).toBe("");
 });
 
-it("moves the selected tab underline to Media when the bin is open",()=>{
-  render(<VideoEditor/>);
-  click("Media");
-  expect(screen.getByRole("button",{name:"Media"}).getAttribute("aria-pressed")).toBe("true");
-  expect(screen.getByRole("button",{name:"Range"}).getAttribute("aria-pressed")).toBe("false");
+it("tucks speech model behind a disclosure inside Text Auto captions and folds rails via drawer buttons", () => {
+  const { container } = render(<VideoEditor />);
+  clickTab("Text");
+  clickButton("Write captions from the voice");
+  const disclosure = container.querySelector("details.lv-model-disclosure") as HTMLDetailsElement;
+  expect(disclosure).toBeTruthy();
+  expect(disclosure.open).toBe(false);
+
+  clickButton("Clips, sound and plan");
+  expect(container.querySelector(".lv-ed")?.getAttribute("data-open")).toBe("left");
+  clickButton("Changes and settings");
+  expect(container.querySelector(".lv-ed")?.getAttribute("data-open")).toBe("right");
+});
+
+it("keeps untouched ultrawide source uncropped until Wide is explicitly selected", async () => {
+  const base = createWorkspace(
+    {
+      ...sampleProject(),
+      id: "wide-src",
+      name: "Ultrawide",
+      approved: true,
+      media: { id: "m1", name: "wide.mp4", frames: 300, width: 2560, height: 1080 },
+      storyboard: [],
+      direction: "",
+    },
+    false,
+  );
+  const ultrawide = {
+    version: 1,
+    index: 0,
+    projects: [
+      {
+        ...base,
+        frame: 0,
+        range: { start: 0, end: 300 },
+        cut: {
+          ...base.cut,
+          sequence: { ...base.cut.sequence, clips: [{ start: 0, end: 300 }] },
+        },
+      },
+    ],
+  };
+  const store = {
+    load: async <T,>() => ({ revision: 1, state: structuredClone(ultrawide) as T }),
+    save: async (_v: unknown, r: number) => r + 1,
+    putMedia: async () => "m1",
+    getMedia: async () => new Blob(),
+  };
+  render(<VideoEditor store={store} />);
+  await screen.findByRole("button", { name: "Ultrawide" });
+  const film = () => document.querySelector(".lv-film") as HTMLElement;
+  const layer = () => document.querySelector(".lv-layer") as HTMLElement;
+  expect(film().style.getPropertyValue("--lv-ar")).toBe("2560 / 1080");
+  expect(layer().style.clipPath).toBe("");
+  clickTab("Look");
+  fireEvent.click(screen.getByRole("button", { name: "Wide" }));
+  expect(film().style.getPropertyValue("--lv-ar")).toBe("16 / 9");
+  expect(layer().style.clipPath).toBe("");
 });

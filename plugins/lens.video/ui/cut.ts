@@ -31,14 +31,21 @@ export type Note = Span & {
 };
 
 export const sample: Note[] = [
-  { id: 1, start: 90, end: 210, body: "Hold the opening title.", status: "Done", title: "Context trees", revision: 1 },
-  { id: 2, start: 360, end: 480, body: "Lower music during narration.", status: "Editing", revision: 1 },
-  { id: 3, start: 930, end: 1140, body: "Sync the fork to “branch”.", status: "Ready", fork: true, cue: 990, base: 1, revision: 2 },
+  { id: 1, start: 90, end: 210, body: "Hold the opening title.", status: "Done", title: "Context trees", agentName: "Editor", revision: 1 },
+  { id: 2, start: 360, end: 480, body: "Lower music during narration.", status: "Editing", agentName: "Mixer", revision: 1 },
+  { id: 3, start: 930, end: 1140, body: "Sync the fork to “branch”.", status: "Ready", fork: true, cue: 990, agentName: "Lead", base: 1, revision: 2 },
 ];
 
 export function timecode(f: number) {
   const pair = (n: number) => String(n).padStart(2, "0");
   return [Math.floor(f / (FPS * 60)), Math.floor(f / FPS) % 60, f % FPS].map(pair).join(":");
+}
+
+export function shortClock(f: number) {
+  const totalSec = Math.max(0, Math.floor(f / FPS));
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return `${mins}:${String(secs).padStart(2, "0")}`;
 }
 
 export function contains({ start, end }: Span, frame: number) {

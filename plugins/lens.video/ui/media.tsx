@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { VideoStorage } from "./storage";
 import { FPS } from "./cut";
+import { PlusIcon } from "./EditorIcons";
 
 export type Media = { id:string; name:string; width:number; height:number; frames:number };
 
@@ -44,7 +45,15 @@ async function probe(file:File,signal:AbortSignal) {
   }
 }
 
-export function ImportMedia({store,add}:{store?:VideoStorage;add:(media:Media)=>void}) {
+export function ImportMedia({
+  store,
+  add,
+  variant,
+}: {
+  store?: VideoStorage;
+  add: (media: Media) => void;
+  variant?: "tile";
+}) {
   const input=useRef<HTMLInputElement>(null),task=useRef<AbortController>();
   const [status,set]=useState("");
   useEffect(()=>()=>task.current?.abort(),[]);
@@ -61,6 +70,21 @@ export function ImportMedia({store,add}:{store?:VideoStorage;add:(media:Media)=>
   }
   return <><input hidden type="file" aria-label="Import as new project" accept="video/webm,video/mp4,video/ogg,video/quicktime" ref={input}
     onChange={e=>{void upload(e.target.files?.[0]);e.target.value="";}}/>
-    <button className="lv-push" title="Import as new project" disabled={!store||!!task.current} onClick={()=>input.current?.click()}>+ Import</button>
+    <button
+      type="button"
+      className={variant === "tile" ? "lv-drop" : "lv-push"}
+      title={store ? "Add a clip" : "Open in Lens to add a clip"}
+      disabled={!store||!!task.current}
+      onClick={()=>input.current?.click()}
+    >
+      {variant === "tile" ? (
+        <>
+          <PlusIcon size={16} />
+          <span>Add a clip</span>
+        </>
+      ) : (
+        "+ Import"
+      )}
+    </button>
     {status&&<small role="status">{status}</small>}</>;
 }

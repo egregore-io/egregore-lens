@@ -327,6 +327,10 @@
     color: var(--lens-danger);
   }
 
+  .lens-yp-quiet {
+    color: var(--lens-text-muted);
+  }
+
   .lens-yp-error {
     margin-top: 0.5rem;
     font-size: 0.84375rem;
@@ -498,6 +502,11 @@
   .lens-yp-har li.lens-yp-off > .lens-yp-t::before {
     background: none;
     box-shadow: inset 0 0 0 1.5px var(--lens-danger);
+  }
+
+  .lens-yp-har li.lens-yp-off-quiet > .lens-yp-t::before {
+    background: none;
+    box-shadow: inset 0 0 0 1.5px var(--lens-border-strong);
   }
 
   .lens-yp-har li b {

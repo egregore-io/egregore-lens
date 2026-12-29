@@ -25,12 +25,17 @@ export function settingsSearchEntries(
       pageId: page.route.pageId,
       pageLabel: page.rail.label,
     };
+    const pageEntryLabel = page.rail.hidden ? page.title : page.rail.label;
+    const pageKeywords =
+      page.title !== pageEntryLabel
+        ? [...(page.keywords ?? []), page.title]
+        : (page.keywords ?? []);
     entries.push({
       ...base,
       key: `${page.id}`,
       kind: "page",
-      label: page.title,
-      keywords: page.keywords ?? [],
+      label: pageEntryLabel,
+      keywords: pageKeywords,
     });
     const titles = new Map<string, string>();
     for (const section of page.sections ?? []) {

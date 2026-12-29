@@ -92,9 +92,9 @@ const nativeSettingsContributions: readonly SettingsContribution[] = [
     title: "Your profile",
     description: "Who you are in Lens, for your agents and for people you work with.",
     category: "core",
-    keywords: ["profile", "name", "picture", "avatar", "email", "passkey", "devices", "accounts"],
+    keywords: ["profile", "your profile", "name", "picture", "avatar", "email", "passkey", "devices", "accounts"],
     route: { pageId: "profile" },
-    rail: { label: "Your profile", icon: "UserRound", glyph: "\u25c9", order: 0 },
+    rail: { label: "You", icon: "UserRound", glyph: "\u25c9", order: 0 },
     dataBoundary: { kind: "runtime" },
     render: { componentId: "profile" },
     sections: [

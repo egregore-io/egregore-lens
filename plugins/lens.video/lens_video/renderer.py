@@ -1,7 +1,9 @@
-"""Background local ffmpeg MP4 render engine with progress, cancel, and restart recovery (D-76)."""
+"""Background local ffmpeg MP4 render engine with progress, cancel, and restart recovery."""
 from __future__ import annotations
 
+from fractions import Fraction
 import json
+import math
 import os
 import re
 import shutil
@@ -319,12 +321,50 @@ class RenderManager:
                 if has_src_audio:
                     filters.append(f"{a_labels[0]}anull[acat]")
 
-            # Video filters: speed, aspect/scale, color/filter, burn-in subtitles
+            # Video filters: speed, aspect/scale, explicit crop inset (uniform or per-span), color/filter, burn-in subtitles
             v_chain = []
             if abs(speed - 1.0) > 1e-3:
                 v_chain.append(f"setpts=PTS/{speed:.4f}")
             v_chain.append(f"scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height}")
-            v_chain.append(f"fps={fps}")
+            crop_ratios = {"16:9": 16.0 / 9.0, "1:1": 1.0, "9:16": 9.0 / 16.0}
+            container_ratio = width / float(height) if height > 0 else 0.0
+            raw_spans = req.get("cropSpans")
+            if isinstance(raw_spans, list) and raw_spans and container_ratio > 0.0:
+                v_chain.append(f"fps={fps}")
+                for span in raw_spans:
+                    target_ratio = crop_ratios.get(str(span.get("crop") or ""))
+                    s_frame = max(0, int(span.get("start", 0)))
+                    e_frame = max(s_frame, int(span.get("end", 0)))
+                    if not target_ratio or e_frame <= s_frame:
+                        continue
+                    speed_frac = Fraction(str(speed))
+                    n_first = math.ceil(Fraction(s_frame * fps, 30) / speed_frac)
+                    n_last = math.ceil(Fraction(e_frame * fps, 30) / speed_frac) - 1
+                    if n_last < n_first:
+                        continue
+                    enable = f"between(n\\,{n_first}\\,{n_last})"
+                    if container_ratio > target_ratio + 0.01:
+                        cw = max(2, int(round(height * target_ratio)) & ~1)
+                        ix = max(0, (width - cw) // 2)
+                        if ix > 0:
+                            v_chain.append(f"drawbox=x=0:y=0:w={ix}:h={height}:color=#050505:t=fill:enable='{enable}'")
+                            v_chain.append(f"drawbox=x={width - ix}:y=0:w={ix}:h={height}:color=#050505:t=fill:enable='{enable}'")
+                    elif container_ratio < target_ratio - 0.01:
+                        ch = max(2, int(round(width / target_ratio)) & ~1)
+                        iy = max(0, (height - ch) // 2)
+                        if iy > 0:
+                            v_chain.append(f"drawbox=x=0:y=0:w={width}:h={iy}:color=#050505:t=fill:enable='{enable}'")
+                            v_chain.append(f"drawbox=x=0:y={height - iy}:w={width}:h={iy}:color=#050505:t=fill:enable='{enable}'")
+            else:
+                target_ratio = crop_ratios.get(str(req.get("crop") or ""))
+                if target_ratio and container_ratio > 0.0:
+                    if container_ratio > target_ratio + 0.01:
+                        cw = max(2, int(round(height * target_ratio)) & ~1)
+                        v_chain.append(f"crop={cw}:{height},pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=#050505")
+                    elif container_ratio < target_ratio - 0.01:
+                        ch = max(2, int(round(width / target_ratio)) & ~1)
+                        v_chain.append(f"crop={width}:{ch},pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=#050505")
+                v_chain.append(f"fps={fps}")
 
             contrast = max(0.0, min(2.0, float(req.get("contrast", 100)) / 100.0))
             saturation = max(0.0, min(2.0, float(req.get("saturation", 100)) / 100.0))

@@ -67,6 +67,7 @@ export function atFrame(edits: Note[], frame: number, sequence: Sequence) {
       }
       if (group === "Picture") {
         output.style = layer.style;
+        if (layer.crop !== undefined) output.crop = layer.crop;
         output.framing = layer.framing;
         output.dissolve = layer.dissolve;
         output.speed = layer.speed;

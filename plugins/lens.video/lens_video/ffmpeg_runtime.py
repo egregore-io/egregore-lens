@@ -1,4 +1,4 @@
-"""Managed LGPL ffmpeg/ffprobe resolution and SHA-256-verified provisioning (D-76)."""
+"""Managed LGPL ffmpeg/ffprobe resolution and SHA-256-verified provisioning."""
 from __future__ import annotations
 
 import gzip

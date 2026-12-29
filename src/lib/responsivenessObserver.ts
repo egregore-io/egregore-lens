@@ -30,11 +30,88 @@ const NON_TEXT_INPUT_TYPES = new Set([
 const TYPING_SUMMARY_INTERVAL_MS = 2000;
 const MAX_TYPING_SAMPLES = 256;
 
+type TypingContext = {
+  fieldKind: string;
+  textLenStep: 0 | 100 | 1000 | 10000;
+  pickerOpen: boolean;
+  visibleChats: number;
+};
+
 type TypingSample = {
   totalMs: number;
   queueWaitMs: number;
   handlerToPaintMs: number;
 };
+
+const TEXT_FIELDS: readonly (readonly [selector: string, name: string])[] = [
+  ["textarea.lens-composer-input", "composer"],
+  [".lens-task-title-field", "ticket-title"],
+  [".lens-task-text-field", "ticket-field"],
+  [".lens-comments-mention-field textarea, .lens-comments-mention-field input", "comment-field"],
+  [".lens-task-open textarea, .lens-task-open input, .ticket-brief textarea, .ticket-brief input, .ticket-say-box textarea, .ticket-field-edit textarea", "ticket-field"],
+  ["[data-lens-pane='settings'] textarea, [data-lens-pane='settings'] input, .lens-settings-page textarea, .lens-settings-page input, .lens-settings-main textarea, .lens-settings-main input, .lens-settings textarea, .lens-settings input", "settings-field"],
+  ["[role='dialog'] textarea, [role='dialog'] input, [aria-modal='true'] textarea, [aria-modal='true'] input", "dialog-field"],
+  ["input[type='search'], [role='searchbox']", "search-field"],
+  [".lens-page-frame textarea, .lens-page-frame input", "page-field"],
+];
+
+function classifyTextField(target: EventTarget | null): string {
+  if (!(target instanceof Element)) return "other-text-field";
+  for (const [selector, name] of TEXT_FIELDS) {
+    if (target.matches(selector)) return name;
+  }
+  return "other-text-field";
+}
+
+function textLengthStep(target: EventTarget | null): 0 | 100 | 1000 | 10000 {
+  let len = 0;
+  if (target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement) {
+    len = target.value.length;
+  } else if (target instanceof HTMLElement && target.isContentEditable) {
+    len = target.textContent?.length ?? 0;
+  }
+  if (len >= 10000) return 10000;
+  if (len >= 1000) return 1000;
+  if (len >= 100) return 100;
+  return 0;
+}
+
+function isPickerOpenForField(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false;
+  if (target.getAttribute("aria-expanded") === "true") return true;
+  if (target.getAttribute("data-command-menu-open") === "true") return true;
+  const scope = target.closest(".lens-composer-chrome, .lens-comments-mention-field");
+  if (scope?.querySelector("[role='listbox']:not([hidden])")) return true;
+  return false;
+}
+
+function countVisibleChats(): number {
+  if (typeof document === "undefined") return 0;
+  let count = 0;
+  for (const el of document.querySelectorAll(".lens-chat-shell-root, [data-lens-pane='chat']")) {
+    if (!el.hasAttribute("hidden") && !el.closest("[hidden],[inert]")) count += 1;
+  }
+  return count;
+}
+
+function captureTypingContext(target: EventTarget | null): TypingContext {
+  return {
+    fieldKind: classifyTextField(target),
+    textLenStep: textLengthStep(target),
+    pickerOpen: isPickerOpenForField(target),
+    visibleChats: countVisibleChats(),
+  };
+}
+
+function sameTypingContext(a: TypingContext | null, b: TypingContext): boolean {
+  return Boolean(
+    a &&
+      a.fieldKind === b.fieldKind &&
+      a.textLenStep === b.textLenStep &&
+      a.pickerOpen === b.pickerOpen &&
+      a.visibleChats === b.visibleChats,
+  );
+}
 
 // What was pressed, from the program's own names. Never a label or a text.
 const CONTROLS: readonly (readonly [selector: string, name: string])[] = [
@@ -80,6 +157,7 @@ let keyListener: ((event: Event) => void) | null = null;
 let pageHideListener: (() => void) | null = null;
 let visibilityListener: (() => void) | null = null;
 let typingSamples: TypingSample[] = [];
+let typingContext: TypingContext | null = null;
 let typingFlushTimer: ReturnType<typeof setTimeout> | null = null;
 let paintEpoch = 0;
 let lastLoafLogAt = 0;
@@ -285,7 +363,9 @@ export function flushTypingSummary(): void {
   }
   if (typingSamples.length === 0) return;
   const batch = typingSamples;
+  const ctx = typingContext;
   typingSamples = [];
+  typingContext = null;
   const totals = batch.map((s) => s.totalMs);
   const queues = batch.map((s) => s.queueWaitMs);
   const handlers = batch.map((s) => s.handlerToPaintMs);
@@ -297,12 +377,19 @@ export function flushTypingSummary(): void {
     details: {
       trigger: "typing_summary",
       surface,
+      ...(ctx
+        ? {
+            field_kind: ctx.fieldKind,
+            text_len_step: ctx.textLenStep,
+            picker_open: ctx.pickerOpen,
+            visible_chats: ctx.visibleChats,
+          }
+        : {}),
       count: batch.length,
       p50_ms: p50,
       p95_ms: percentileMs(totals, 95),
       max_ms: +Math.max(...totals).toFixed(1),
       queue_wait_p50_ms: percentileMs(queues, 50),
-      queue_wait_p95_ms: percentileMs(queues, 95),
       queue_wait_max_ms: +Math.max(...queues).toFixed(1),
       handler_to_paint_p50_ms: percentileMs(handlers, 50),
       handler_to_paint_p95_ms: percentileMs(handlers, 95),
@@ -312,7 +399,11 @@ export function flushTypingSummary(): void {
   });
 }
 
-function recordTypingSample(sample: TypingSample): void {
+function recordTypingSample(sample: TypingSample, ctx: TypingContext): void {
+  if (typingContext && !sameTypingContext(typingContext, ctx)) {
+    flushTypingSummary();
+  }
+  if (!typingContext) typingContext = ctx;
   if (typingSamples.length >= MAX_TYPING_SAMPLES) typingSamples.shift();
   typingSamples.push(sample);
   if (typingFlushTimer === null) {
@@ -346,13 +437,17 @@ function scheduleAfterPaint(callback: () => void): void {
 
 function scheduleTypingKeyPaint(event: Event): void {
   const { startedAt, handlerStart, queueWaitMs } = measureEventStart(event);
+  const ctx = captureTypingContext(event.target);
   scheduleAfterPaint(() => {
     const now = typeof performance !== "undefined" ? performance.now() : Date.now();
-    recordTypingSample({
-      totalMs: Math.max(0, now - startedAt),
-      queueWaitMs,
-      handlerToPaintMs: Math.max(0, now - handlerStart),
-    });
+    recordTypingSample(
+      {
+        totalMs: Math.max(0, now - startedAt),
+        queueWaitMs,
+        handlerToPaintMs: Math.max(0, now - handlerStart),
+      },
+      ctx,
+    );
   });
 }
 
@@ -561,6 +656,7 @@ export function resetResponsivenessObserverForTest(): void {
     typingFlushTimer = null;
   }
   typingSamples = [];
+  typingContext = null;
   if (longTaskObserver) {
     try {
       longTaskObserver.disconnect();

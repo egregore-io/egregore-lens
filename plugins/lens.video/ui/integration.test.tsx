@@ -30,13 +30,14 @@ it("persists a draft and anchored comment, and revisits the same project", async
   const { store, first } = memory();
   const view = render(<VideoEditor store={store} />);
   fireEvent.change(await screen.findByLabelText("Range comment"), { target: { value: "Fix the title" } });
-  fireEvent.click(screen.getByText("Save note"));
+  fireEvent.click(screen.getByRole("button", { name: "Add or save note" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Save note" }));
   fireEvent.change(screen.getByLabelText("Range comment"), { target: { value: "Second instruction" } });
   view.unmount();
   expect(first()?.cut.notes[0].anchor).toEqual({ media: "sample", fps: 30, start: 930, end: 1140, revision: 1 });
   render(<VideoEditor store={store} />);
   await screen.findByDisplayValue("Second instruction");
-  expect(screen.getByText("Range comments · 4")).toBeTruthy();
+  expect(screen.getByText("Changes · 4")).toBeTruthy();
 });
 
 it("picks any online agent, persists pending send before dispatch, and never resubmits on reload", async () => {
@@ -61,7 +62,7 @@ it("picks any online agent, persists pending send before dispatch, and never res
   });
   const plugins = { invoke } as unknown as PluginInteropAPI;
   const view = render(<VideoEditor store={store} plugins={plugins} />);
-  fireEvent.click(await screen.findByText("Send to verifier"));
+  fireEvent.click(await screen.findByRole("button", { name: "Send to verifier" }));
   await screen.findByText(/Text only/);
   expect(dispatches).toBe(0);
   fireEvent.click(screen.getByText("Confirm send to verifier"));

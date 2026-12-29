@@ -12,7 +12,7 @@ export function Inspector({stems,width=480,height=270, quick,start, tab, effects
   const [beatStatus, setBeatStatus] = useState("");
   const patch = (d: Partial<Effects>) => onChange({ ...e, ...d }, Object.keys(d).some(k => k.startsWith("caption") || k === "preset") ? "Captions" : tab);
   const options = (key: "preset" | "captionMode" | "filter" | "crop", label: string, items: string[]) =>
-    <label>{label}<select value={e[key]} onChange={ev => patch({[key]: ev.target.value,...(key==="crop"?{follow:false}:{})})}>
+    <label>{label}<select value={e[key] ?? (key === "crop" ? "16:9" : "")} onChange={ev => patch({[key]: ev.target.value,...(key==="crop"?{follow:false}:{})})}>
       {items.map(v => <option key={v}>{v}</option>)}</select></label>;
   const slider = (label: string, value: number, min: number, max: number, set: (n: number) => void) =>
     <label>{label} <output>{Math.round(value)}{label.startsWith("Fade") ? "f" : "%"}</output>

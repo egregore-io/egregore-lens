@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { AgentAccountStore, setAgentAccountStoreForTest } from "./agentAccountStore";
-import type { AccountView } from "./nexusManagerApi";
+import { ACCOUNTS_CHANGED, type AccountView } from "./nexusManagerApi";
 import { OperatorProfileStore } from "./operatorProfileStore";
 import { ProfileAccountsSection } from "./ProfileAccountsSection";
 import type { NexusUi } from "./runtime";
@@ -88,14 +88,135 @@ describe("ProfileAccountsSection", () => {
     expect(container.querySelector('[data-testid="profile-accounts-section"]')).toBeNull();
   });
 
-  it("sorts programs and accounts needing sign-in first and caps both at 3 with Show all", async () => {
+  it("orders signed-in programs first by most agents then name, with signed-out programs last", async () => {
     const accounts: AccountView[] = [
+      makeAccount({ id: "oc1", label: "opencode-default", harness: "opencode", status: "pending_signin" }),
+      makeAccount({ id: "hm1", label: "hermes-default", harness: "hermes", status: "pending_signin" }),
+      makeAccount({
+        id: "cx1",
+        label: "codex-main",
+        harness: "codex",
+        status: "active",
+        attachedIdentities: [{ agentId: "a_1", name: "builder", presence: "online" }],
+      }),
+      makeAccount({
+        id: "cl1",
+        label: "claude-main",
+        harness: "claude",
+        status: "active",
+        attachedIdentities: [
+          { agentId: "a_1", name: "builder", presence: "online" },
+          { agentId: "a_2", name: "reviewer", presence: "online" },
+          { agentId: "a_3", name: "planner", presence: "online" },
+        ],
+      }),
       makeAccount({
         id: "ag1",
         label: "personal",
         harness: "antigravity",
         status: "active",
-        expectedHandle: "owner@example.com",
+        attachedIdentities: [{ agentId: "a_4", name: "tester", presence: "online" }],
+      }),
+    ];
+    const { ui } = createFakeUi(accounts, true);
+    render(<ProfileAccountsSection ui={ui} />);
+
+    await screen.findByText("Your accounts");
+    fireEvent.click(screen.getByRole("button", { name: "Show all 5 programs" }));
+    const headings = [...document.querySelectorAll(".lens-yp-har .lens-yp-fold b")].map((el) => el.textContent);
+    // Signed-in first: Claude (3 agents), then Antigravity & Codex (1 agent each, alphabetical), then signed-out (Hermes, OpenCode).
+    expect(headings).toEqual(["Claude Code", "Antigravity", "Codex", "Hermes", "OpenCode"]);
+  });
+
+  it("orders signed-in accounts first by most agents inside a program", async () => {
+    const accounts: AccountView[] = [
+      makeAccount({ id: "ag1", label: "idle-account", harness: "antigravity", status: "active" }),
+      makeAccount({
+        id: "ag2",
+        label: "heavy-account",
+        harness: "antigravity",
+        status: "active",
+        attachedIdentities: [
+          { agentId: "a_1", name: "builder", presence: "online" },
+          { agentId: "a_2", name: "reviewer", presence: "online" },
+          { agentId: "a_3", name: "planner", presence: "online" },
+        ],
+      }),
+      makeAccount({
+        id: "ag3",
+        label: "light-account",
+        harness: "antigravity",
+        status: "active",
+        attachedIdentities: [{ agentId: "a_4", name: "tester", presence: "online" }],
+      }),
+    ];
+    const { ui } = createFakeUi(accounts, true);
+    render(<ProfileAccountsSection ui={ui} />);
+
+    await screen.findByText("heavy-account");
+    const labels = [...document.querySelectorAll(".lens-yp-har li b")].map((el) => el.textContent);
+    expect(labels).toEqual(["heavy-account", "light-account", "idle-account"]);
+  });
+
+  it("renders signed-out accounts with no agents as quiet grey Not signed in behind Show all", async () => {
+    const accounts: AccountView[] = [
+      makeAccount({ id: "ag1", label: "acct-one", harness: "antigravity", status: "active", attachedIdentities: [{ agentId: "a_1", name: "builder", presence: "online" }] }),
+      makeAccount({ id: "ag2", label: "acct-two", harness: "antigravity", status: "active" }),
+      makeAccount({ id: "ag3", label: "acct-three", harness: "antigravity", status: "active" }),
+      makeAccount({ id: "ag4", label: "unused-off", harness: "antigravity", status: "pending_signin" }),
+    ];
+    const { ui } = createFakeUi(accounts, true);
+    render(<ProfileAccountsSection ui={ui} />);
+
+    await screen.findByText("acct-one");
+    // Signed-out account with 0 agents lies behind "Show all"
+    expect(screen.queryByText("unused-off")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show all 4 accounts" }));
+    const row = screen.getByText("unused-off").closest("li")!;
+    expect(row.className).toContain("lens-yp-off-quiet");
+    expect(row.className).not.toContain("lens-yp-off ");
+    expect(row.querySelector(".lens-yp-bad")).toBeNull();
+    expect(row.textContent).toContain("Not signed in");
+  });
+
+  it("keeps signed-out accounts used by agents red after signed-in ones and never hides them behind Show all", async () => {
+    const accounts: AccountView[] = [
+      makeAccount({ id: "ag1", label: "acct-a", harness: "antigravity", status: "active", attachedIdentities: [{ agentId: "a_1", name: "builder", presence: "online" }, { agentId: "a_2", name: "reviewer", presence: "online" }] }),
+      makeAccount({ id: "ag2", label: "acct-b", harness: "antigravity", status: "active", attachedIdentities: [{ agentId: "a_3", name: "planner", presence: "online" }] }),
+      makeAccount({ id: "ag3", label: "acct-c", harness: "antigravity", status: "active" }),
+      makeAccount({ id: "ag4", label: "acct-d", harness: "antigravity", status: "active" }),
+      makeAccount({
+        id: "ag5",
+        label: "expired-active",
+        harness: "antigravity",
+        status: "pending_signin",
+        attachedIdentities: [
+          { agentId: "a_4", name: "worker-1", presence: "online" },
+          { agentId: "a_5", name: "worker-2", presence: "online" },
+          { agentId: "a_6", name: "worker-3", presence: "online" },
+        ],
+      }),
+    ];
+    const { ui } = createFakeUi(accounts, true);
+    render(<ProfileAccountsSection ui={ui} />);
+
+    await screen.findByText("acct-a");
+    // Visible without expanding "Show all", stands after the 3 signed-in ones, red with exact count copy.
+    const labels = [...document.querySelectorAll(".lens-yp-har li b")].map((el) => el.textContent);
+    expect(labels).toEqual(["acct-a", "acct-b", "acct-c", "expired-active"]);
+    const row = screen.getByText("expired-active").closest("li")!;
+    expect(row.className).toContain("lens-yp-off");
+    expect(row.querySelector(".lens-yp-bad")?.textContent).toBe("3 agents need a new sign-in");
+    expect(screen.getByRole("button", { name: "Show all 5 accounts" })).toBeTruthy();
+  });
+
+  it("keeps order frozen while live agent counts change and re-sorts after removal", async () => {
+    let liveAccounts: AccountView[] = [
+      makeAccount({
+        id: "ag1",
+        label: "first-acct",
+        harness: "antigravity",
+        status: "active",
         attachedIdentities: [
           { agentId: "a_1", name: "builder", presence: "online" },
           { agentId: "a_2", name: "reviewer", presence: "online" },
@@ -103,57 +224,190 @@ describe("ProfileAccountsSection", () => {
       }),
       makeAccount({
         id: "ag2",
-        label: "work",
+        label: "second-acct",
         harness: "antigravity",
         status: "active",
-        expectedHandle: "work@example.com",
+        attachedIdentities: [{ agentId: "a_3", name: "planner", presence: "online" }],
       }),
       makeAccount({
         id: "ag3",
-        label: "studio",
+        label: "third-acct",
         harness: "antigravity",
         status: "active",
-        expectedHandle: "studio@example.com",
+      }),
+    ];
+    const invalidators = new Set<() => void>();
+    const triggerInvalidation = () => {
+      for (const fn of invalidators) fn();
+    };
+    const store = new AgentAccountStore({
+      readAccounts: async () => ({ providerAvailable: true, canRemove: true, accounts: liveAccounts }),
+      subscribeInvalidation: (fn) => {
+        invalidators.add(fn);
+        return () => { invalidators.delete(fn); };
+      },
+    });
+    const nexusSnapshot = {
+      status: { connected: true, gatewayUrl: "http://127.0.0.1:4100", writeAuthenticated: true },
+      members: [],
+      runtimes: [],
+      threads: [],
+      sourceEpoch: 1,
+      gatewayOffline: false,
+    };
+    const ui = {
+      store: {
+        getSnapshot: () => nexusSnapshot,
+        subscribe: () => () => undefined,
+      },
+      ctx: {
+        backend: {
+          invoke: vi.fn(async (cmd: string) => {
+            if (cmd === "accounts_removal") {
+              return { removable: true, revision: 1, onlyCopyInFolder: false, agents: [] };
+            }
+            if (cmd === "accounts_remove") {
+              liveAccounts = liveAccounts.filter((a) => a.id !== "ag1");
+              return { outcome: "removed", folderRemoved: true };
+            }
+            return {};
+          }),
+        },
+      },
+    } as unknown as NexusUi;
+    setAgentAccountStoreForTest(ui, store);
+
+    render(<ProfileAccountsSection ui={ui} />);
+    await screen.findByText("first-acct");
+    expect([...document.querySelectorAll(".lens-yp-har li b")].map((el) => el.textContent)).toEqual([
+      "first-acct",
+      "second-acct",
+      "third-acct",
+    ]);
+
+    // Live agent activity flips counts so third-acct now has the most agents -> order MUST NOT jump!
+    liveAccounts = [
+      makeAccount({ id: "ag1", label: "first-acct", harness: "antigravity", status: "active" }),
+      makeAccount({
+        id: "ag2",
+        label: "second-acct",
+        harness: "antigravity",
+        status: "active",
+        attachedIdentities: [{ agentId: "a_1", name: "builder", presence: "online" }],
       }),
       makeAccount({
-        id: "ag4",
-        label: "expired-laptop",
+        id: "ag3",
+        label: "third-acct",
         harness: "antigravity",
-        status: "pending_signin",
+        status: "active",
+        attachedIdentities: [
+          { agentId: "a_2", name: "reviewer", presence: "online" },
+          { agentId: "a_3", name: "planner", presence: "online" },
+          { agentId: "a_4", name: "tester", presence: "online" },
+        ],
       }),
+    ];
+    triggerInvalidation();
+    await waitFor(() => expect(screen.getByText("3 agents")).toBeTruthy());
+    expect([...document.querySelectorAll(".lens-yp-har li b")].map((el) => el.textContent)).toEqual([
+      "first-acct",
+      "second-acct",
+      "third-acct",
+    ]);
+
+    // Removing first-acct triggers a re-sort once the refreshed account list arrives -> third-acct moves above second-acct!
+    const onAccountsChanged = () => triggerInvalidation();
+    window.addEventListener(ACCOUNTS_CHANGED, onAccountsChanged);
+    try {
+      const removeButtons = screen.getAllByRole("button", { name: "Remove" });
+      fireEvent.click(removeButtons[0]!);
+      await screen.findByTestId("nexus-remove-account");
+      const dialog = screen.getByRole("dialog");
+      fireEvent.click(within(dialog).getByRole("button", { name: "Remove" }));
+      await waitFor(() =>
+        expect([...document.querySelectorAll(".lens-yp-har li b")].map((el) => el.textContent)).toEqual([
+          "third-acct",
+          "second-acct",
+        ]),
+      );
+    } finally {
+      window.removeEventListener(ACCOUNTS_CHANGED, onAccountsChanged);
+    }
+  });
+
+  it("starts programs without a signed-in account folded and signed-in programs open", async () => {
+    const accounts: AccountView[] = [
+      makeAccount({ id: "cl1", label: "claude-main", harness: "claude", status: "active" }),
+      makeAccount({ id: "oc1", label: "opencode-idle", harness: "opencode", status: "pending_signin" }),
+    ];
+    const { ui } = createFakeUi(accounts, true);
+    render(<ProfileAccountsSection ui={ui} />);
+
+    await screen.findByText("Claude Code");
+    const claudeBtn = document.querySelector<HTMLButtonElement>('[data-provider="claude"] .lens-yp-fold')!;
+    const openCodeBtn = document.querySelector<HTMLButtonElement>('[data-provider="opencode"] .lens-yp-fold')!;
+    expect(claudeBtn.getAttribute("aria-expanded")).toBe("true");
+    expect(openCodeBtn.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.getByText("claude-main")).toBeTruthy();
+    expect(screen.queryByText("opencode-idle")).toBeNull();
+
+    // Expanding the folded signed-out program reveals its quiet row.
+    fireEvent.click(openCodeBtn);
+    expect(openCodeBtn.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByText("opencode-idle")).toBeTruthy();
+  });
+
+  it("never hides a program with blocked agents behind Show all programs", async () => {
+    const accounts: AccountView[] = [
       makeAccount({
         id: "cl1",
         label: "claude-main",
         harness: "claude",
         status: "active",
-        expectedHandle: "owner@example.com",
+        attachedIdentities: [
+          { agentId: "a_1", name: "builder", presence: "online" },
+          { agentId: "a_2", name: "reviewer", presence: "online" },
+        ],
+      }),
+      makeAccount({
+        id: "ag1",
+        label: "ag-main",
+        harness: "antigravity",
+        status: "active",
+        attachedIdentities: [{ agentId: "a_3", name: "planner", presence: "online" }],
       }),
       makeAccount({
         id: "cx1",
-        label: "codex-default",
+        label: "codex-main",
         harness: "codex",
         status: "active",
+        attachedIdentities: [{ agentId: "a_4", name: "tester", presence: "online" }],
       }),
       makeAccount({
         id: "oc1",
-        label: "opencode-default",
+        label: "opencode-blocked",
         harness: "opencode",
-        status: "active",
+        status: "pending_signin",
+        attachedIdentities: [{ agentId: "a_5", name: "worker", presence: "online" }],
+      }),
+      makeAccount({
+        id: "hm1",
+        label: "hermes-idle",
+        harness: "hermes",
+        status: "pending_signin",
       }),
     ];
     const { ui } = createFakeUi(accounts, true);
     render(<ProfileAccountsSection ui={ui} />);
 
-    await screen.findByText("Your accounts");
-    // Needs sign-in account is never hidden behind the 3-account cap
-    expect(screen.getByText("expired-laptop")).toBeTruthy();
-    expect(screen.getByText("Signed out")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Show all 4 accounts" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Show all 4 programs" })).toBeTruthy();
-
-    // Expanding shows the 4th program and 4th account
-    fireEvent.click(screen.getByRole("button", { name: "Show all 4 programs" }));
+    await screen.findByText("Claude Code");
+    // OpenCode is the 4th program but has a blocked agent, so it is shown open right away with its red warning.
     expect(screen.getByText("OpenCode")).toBeTruthy();
+    expect(screen.getByText("opencode-blocked")).toBeTruthy();
+    expect(screen.getAllByText(/1 agent needs a new sign-in/).length).toBeGreaterThan(0);
+    // Hermes has no signed-in accounts and no blocked agents, so it remains behind Show all.
+    expect(screen.queryByText("Hermes")).toBeNull();
+    expect(screen.getByRole("button", { name: "Show all 5 programs" })).toBeTruthy();
   });
 
   it("replaces profile state across Gateway switches even when identity ID matches and revision is lower", async () => {

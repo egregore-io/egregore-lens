@@ -6,6 +6,7 @@ import json
 import os
 import stat
 import struct
+import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
@@ -73,6 +74,13 @@ class RenderStem(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
 
 
+class RenderCropSpan(BaseModel):
+    start: int = Field(ge=0)
+    end: int = Field(gt=0)
+    crop: str = Field(default="", max_length=16)
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+
 class RenderStart(RenderJobRef):
     mediaId: str | None = Field(default=None, pattern="^[a-f0-9]{32}$")
     width: int = Field(ge=16, le=4096)
@@ -82,7 +90,8 @@ class RenderStart(RenderJobRef):
     end: int = Field(gt=0)
     clips: list[RenderClip] = Field(min_length=1, max_length=256)
     speed: float = Field(default=1.0, ge=0.25, le=2.0)
-    crop: str = Field(default="16:9", max_length=16)
+    crop: str = Field(default="", max_length=16)
+    cropSpans: list[RenderCropSpan] | None = Field(default=None, max_length=256)
     filter: str = Field(default="Original", max_length=32)
     contrast: int = Field(default=100, ge=0, le=200)
     saturation: int = Field(default=100, ge=0, le=200)
@@ -116,14 +125,40 @@ def _file(path, mode):
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             raise ValueError("Invalid video storage entry")
+        locked_nt = False
         if mode == "lock":
             if os.name == "nt":
                 import msvcrt
+                os.lseek(fd, 0, os.SEEK_SET)
                 msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+                locked_nt = True
             else:
                 import fcntl
                 fcntl.flock(fd, fcntl.LOCK_EX)
-        yield stream
+        try:
+            yield stream
+        finally:
+            if locked_nt:
+                import msvcrt
+                os.lseek(fd, 0, os.SEEK_SET)
+                try:
+                    msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+                except OSError:
+                    pass
+
+
+def _replace_file(src: Path, dst: Path) -> None:
+    if os.name != "nt":
+        os.replace(src, dst)
+        return
+    for attempt in range(6):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if attempt == 5:
+                raise
+            time.sleep(0.015 * (attempt + 1))
 
 
 def _read(root: Path):
@@ -153,7 +188,7 @@ def _save(root, body):
                 stream.write(b'{"revision":' + str(revision).encode() + b',"state":' + state + b'}')
                 stream.flush()
                 os.fsync(stream.fileno())
-            os.replace(temp, root / "library.json")
+            _replace_file(temp, root / "library.json")
         finally:
             temp.unlink(missing_ok=True)
         return {"revision": revision, "conflict": False}
@@ -197,7 +232,7 @@ def _transfer(root, body, operation):
             raise ValueError("Incomplete video")
         with _file(part, "ab") as out:
             os.fsync(out.fileno())
-        os.replace(part, media)
+        _replace_file(part, media)
     return {}
 
 

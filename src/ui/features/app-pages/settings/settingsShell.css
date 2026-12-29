@@ -52,6 +52,12 @@
     color: var(--lens-text-muted);
   }
 
+  :where(.lens-settings-nav-icon) {
+    width: 16px; /* lens-style-allow: icon size */
+    height: 16px; /* lens-style-allow: icon size */
+    flex: none;
+  }
+
   .lens-settings-nav .lens-settings-nav-group {
     display: flex;
     flex-direction: column;

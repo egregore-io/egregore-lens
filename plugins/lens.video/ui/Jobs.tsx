@@ -1,6 +1,8 @@
 import { exportOptions } from "./exportOptions";
 import { sidecar } from "./subtitles";
 import { atFrame, committed } from "./composition";
+import type { Note } from "./cut";
+import type { Sequence } from "./sequence";
 import { useEffect, useRef, useState } from "react";
 import type { Workspace } from "./VideoEditor";
 import type { BackendRenderRequest, VideoStorage } from "./storage";
@@ -21,11 +23,52 @@ export type Job = {
   output?: string;
 };
 
-function buildBackendRequest(w: Workspace, jobId: string): { req: BackendRenderRequest; vtt?: string } {
+export type CropSpan = { start: number; end: number; crop: string };
+
+export function collectCropSpans(
+  edits: Note[],
+  sequence: Sequence,
+  start: number,
+  end: number,
+): CropSpan[] {
+  if (end <= start) return [];
+  const cuts = new Set<number>([start, end]);
+  for (const edit of edits) {
+    if (!edit.effects?.groups.includes("Picture")) continue;
+    const s = Math.max(start, Math.min(end, edit.start));
+    const e = Math.max(start, Math.min(end, edit.end));
+    if (s < e) {
+      cuts.add(s);
+      cuts.add(e);
+    }
+  }
+  const points = Array.from(cuts).sort((a, b) => a - b);
+  const merged: CropSpan[] = [];
+  for (let i = 0; i < points.length - 1; i += 1) {
+    const a = points[i]!;
+    const b = points[i + 1]!;
+    if (b <= a) continue;
+    const fx = atFrame(edits, a, sequence);
+    const crop = fx.framing.follow ? "" : (fx.crop ?? "");
+    const relStart = a - start;
+    const relEnd = b - start;
+    const prev = merged[merged.length - 1];
+    if (prev && prev.crop === crop && prev.end === relStart) {
+      prev.end = relEnd;
+    } else {
+      merged.push({ start: relStart, end: relEnd, crop });
+    }
+  }
+  return merged;
+}
+
+export function buildBackendRequest(w: Workspace, jobId: string): { req: BackendRenderRequest; vtt?: string } {
   const opts = exportOptions(w.project, w.range, w.cut);
   const edits = committed(w.cut);
   const mid = Math.floor((opts.start + opts.end) / 2);
   const fx = atFrame(edits, mid, w.cut.sequence);
+  const cropSpans = collectCropSpans(edits, w.cut.sequence, opts.start, opts.end);
+  const uniformCrop = cropSpans.length === 1 ? cropSpans[0]!.crop : "";
   const vtt = sidecar(w.cut, opts);
   const captionsMode = w.project.captions ?? "Burn in";
   const stems: BackendRenderRequest["stems"] = {};
@@ -45,7 +88,8 @@ function buildBackendRequest(w: Workspace, jobId: string): { req: BackendRenderR
     end: opts.end,
     clips: w.cut.sequence.clips.map((c) => ({ start: c.start, end: c.end })),
     speed: fx.speed,
-    crop: e?.crop ?? "16:9",
+    crop: uniformCrop,
+    ...(cropSpans.length > 1 ? { cropSpans } : {}),
     filter: e?.filter ?? "Original",
     contrast: e?.contrast ?? 100,
     saturation: e?.saturation ?? 100,
@@ -117,7 +161,7 @@ export function useRender(
     };
     update(baseJob);
 
-    // Preferred path (D-76): local plugin-backend ffmpeg MP4 render with managed auto-provisioning.
+    // Preferred path: local plugin-backend ffmpeg MP4 render with managed auto-provisioning.
     if (useBackend && store.renderStart && store.renderStatus) {
       try {
         const { req, vtt } = buildBackendRequest(w, jobId);

@@ -25,6 +25,13 @@ import { rankPaletteItems } from "@/ui/workbench/chrome/paletteSearch";
 import { useCommandPaletteHotkey } from "@/ui/workbench/chrome/useCommandPaletteHotkey";
 import { registerOverlay } from "@/ui/workbench/overlays/overlayRegistry";
 import { SettingsContentPane, SettingsPage, SettingsRailPane } from "../SettingsPage";
+import { registerOperatorProfileProvider } from "@/stores/extensions/operatorProfile";
+import {
+  CompanionTarget,
+  MainRailOwner,
+  RailCompanions,
+  useRailCompanion,
+} from "@/ui/workbench/RailCompanion";
 import { registerNativeSettingsContributions } from "./nativeSettingsContributions";
 import { BrowserPage } from "./BrowserPage";
 import { ContextExplorerSettingsPage, ExperimentalPage } from "./SettingsPanels";
@@ -137,6 +144,15 @@ vi.mock("@/stores/extensions", () => ({
     if (!surfaces.has(surfaceId)) surfaces.set(surfaceId, fakeSurface(surfaceId));
     return surfaces.get(surfaceId);
   },
+  getRegisteredExtension: (id: string) => ({
+    id,
+    name: id,
+    description: "",
+    status: "installed",
+    Icon: ({ className }: { className?: string }) => (
+      <span aria-hidden="true" className={["lens-plugin-logo", className].filter(Boolean).join(" ")} />
+    ),
+  }),
 }));
 
 function fakeSurface(surfaceId: string) {
@@ -700,5 +716,154 @@ describe("the quiet look", () => {
     render(<SettingsPage />);
     expect(screen.getAllByTestId("settings-finder").length).toBe(1);
     expect(screen.queryByRole("combobox", { name: "Find a setting" })).toBeNull();
+  });
+
+  it("shows icons, featured profile, branch lines for Nexus children, and omits Back to Lens in the wide rail", () => {
+    registerSettingsContribution(
+      page("plugin:lens.nexus:settings", {
+        owner: "plugin:lens.nexus",
+        title: "Nexus",
+        rail: { label: "Nexus", order: 12 },
+      }),
+    );
+    registerSettingsContribution(
+      page("plugin:lens.nexus:providers", {
+        owner: "plugin:lens.nexus",
+        title: "Provider Management",
+        rail: {
+          label: "Provider Management",
+          icon: "KeyRound",
+          order: 13,
+          parentId: "plugin:lens.nexus:settings",
+        },
+      }),
+    );
+    registerSettingsContribution(
+      page("plugin:lens.nexus:machines-devices", {
+        owner: "plugin:lens.nexus",
+        title: "Machines and Devices",
+        rail: {
+          label: "Machines and Devices",
+          icon: "Network",
+          order: 14,
+          parentId: "plugin:lens.nexus:settings",
+        },
+      }),
+    );
+    registerSettingsContribution(
+      page("plugin:lens.action-board:settings", {
+        owner: "plugin:lens.action-board",
+        title: "Action Board",
+        rail: { label: "Action Board", order: 50 },
+      }),
+    );
+
+    function WideRail() {
+      const brought = useRailCompanion("settings");
+      return (
+        <aside data-testid="wide-rail">
+          {brought ? <CompanionTarget owner="settings" kind={brought.kind} /> : null}
+        </aside>
+      );
+    }
+
+    const profileSnapshot = {
+      status: "ready" as const,
+      connected: true,
+      profile: {
+        id: "h_owner01",
+        internalName: "host-owner",
+        displayName: "Studio Owner",
+        name: "Studio Owner",
+        avatar: { kind: "identicon" as const, seed: "seed-1" },
+        email: "",
+        revision: 1,
+        source: "http://127.0.0.1:4100",
+      },
+      fallbackName: "host-owner",
+      devicesStatus: "ready" as const,
+      passkeys: [],
+      devices: [],
+      error: null,
+      devicesError: null,
+    };
+    const unregisterProfile = registerOperatorProfileProvider({
+      getSnapshot: () => profileSnapshot,
+      subscribe: () => () => undefined,
+      refresh: async () => undefined,
+      updateProfile: async () => {
+        throw new Error("not used");
+      },
+      revokeDevice: async () => undefined,
+      revokePasskey: async () => undefined,
+      openMachinesAndDevices: () => undefined,
+    });
+
+    try {
+      render(
+        <RailCompanions>
+          <WideRail />
+          <MainRailOwner.Provider value="settings">
+            <SettingsPage />
+          </MainRailOwner.Provider>
+        </RailCompanions>,
+      );
+
+      const rail = screen.getByTestId("wide-rail");
+
+      // Featured profile entry: 34px face, "You" label, name beneath it, hairline, no "Lens" heading above it.
+      const profileRow = within(rail).getByTestId("settings-nav-profile");
+      expect(profileRow.getAttribute("data-featured")).toBe("true");
+      expect(profileRow.querySelector(".lens-lr-face .lens-operator-face")).not.toBeNull();
+      expect(profileRow.querySelector(".lens-lr-featured-name")?.textContent).toBe("You");
+      expect(profileRow.querySelector(".lens-lr-featured-sub")?.textContent).toBe("Studio Owner");
+      expect(rail.querySelector("hr.lens-lr-sep")).not.toBeNull();
+      expect(within(rail).queryByRole("heading", { name: "Lens" })).toBeNull();
+      expect(within(rail).getByRole("heading", { name: "Plugins" })).toBeTruthy();
+
+      // Icons on regular lines and plugin marks.
+      expect(within(rail).getByTestId("settings-nav-appearance").querySelector(".lens-lr-mark svg")).not.toBeNull();
+      expect(
+        within(rail)
+          .getByTestId("settings-nav-plugin:lens.nexus:settings")
+          .querySelector(".lens-lr-mark .lens-plugin-logo"),
+      ).not.toBeNull();
+      expect(
+        within(rail)
+          .getByTestId("settings-nav-plugin:lens.action-board:settings")
+          .querySelector(".lens-lr-mark svg"),
+      ).not.toBeNull();
+
+      // Indented Nexus children: no icon, branch lines with middle/end markers.
+      const providersRow = within(rail).getByTestId("settings-nav-plugin:lens.nexus:providers");
+      const machinesRow = within(rail).getByTestId("settings-nav-plugin:lens.nexus:machines-devices");
+      expect(providersRow.getAttribute("data-branch")).toBe("middle");
+      expect(providersRow.querySelector(".lens-lr-mark")).toBeNull();
+      expect(providersRow.querySelector(".lens-lr-branch")).not.toBeNull();
+      expect(machinesRow.getAttribute("data-branch")).toBe("end");
+      expect(machinesRow.querySelector(".lens-lr-mark")).toBeNull();
+      expect(machinesRow.querySelector(".lens-lr-branch")).not.toBeNull();
+
+      // No "Back to Lens" button in the wide rail.
+      expect(within(rail).queryByRole("button", { name: "Back to Lens" })).toBeNull();
+
+      // Opening "You" keeps the page title "Your profile".
+      fireEvent.click(profileRow);
+      expect(screen.getByRole("heading", { level: 1, name: "Your profile" })).toBeTruthy();
+
+      // Searching "profile" finds "You" with its icon.
+      const find = within(rail).getByLabelText("Find a setting");
+      fireEvent.change(find, { target: { value: "profile" } });
+      const profileHit = within(rail).getByTestId("settings-finder-hit-core.profile");
+      expect(profileHit.textContent).toBe("You");
+      expect(profileHit.querySelector(".lens-lr-mark svg")).not.toBeNull();
+
+      // Search hits on other pages carry icons too.
+      fireEvent.change(find, { target: { value: "Appearance" } });
+      const hit = within(rail).getByTestId("settings-finder-hit-core.appearance");
+      expect(hit.querySelector(".lens-lr-mark svg")).not.toBeNull();
+    } finally {
+      unregisterProfile();
+    }
   });
 });

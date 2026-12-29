@@ -21,6 +21,7 @@ import {
   type PluginInteropAPI,
 } from "@lens/plugin";
 import { contains, FPS, type Note } from "./cut";
+import { AgentFace, MicIcon, PlusIcon, SendUpIcon, TickIcon } from "./EditorIcons";
 
 const ALLOWED_KEYS = new Set([
   "project", "base", "id", "revision", "start", "end",
@@ -395,6 +396,7 @@ export function Send({
   save,
   settle,
   flush,
+  mentionButton,
 }: {
   memory?: Project;
   note: Note;
@@ -412,16 +414,27 @@ export function Send({
   save: (n: Note) => void;
   settle: (id: number, delivery: NonNullable<Note["delivery"]>) => void;
   flush: () => Promise<void>;
+  mentionButton?: React.ReactNode;
 }) {
   const [destination, setTarget] = useState<(PreparedEditor & { brief: string })>();
   const [status, setStatus] = useState("");
   const [pending, setPending] = useState(false);
+  const [openMenu, setOpenMenu] = useState<"plus" | "agent" | null>(null);
   const busy = useRef<AbortController>();
+  const rowRef = useRef<HTMLDivElement>(null);
   const brief = instruction(note, revision, project, memory, selectedSkill);
   const target = destination?.brief === brief ? destination : undefined;
 
   useEffect(() => { setTarget(undefined); setStatus(""); }, [brief, selectedAgentId]);
   useEffect(() => () => busy.current?.abort(), []);
+  useEffect(() => {
+    if (!openMenu) return;
+    const onDown = (ev: MouseEvent) => {
+      if (!rowRef.current?.contains(ev.target as Node)) setOpenMenu(null);
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [openMenu]);
 
   const mentionCandidates = editorMentionCandidates(editors);
   const mentionedCandidate = mentionCandidates.length
@@ -432,6 +445,7 @@ export function Send({
     : undefined;
   const mentionName = extractMentionedAgentName(note.body);
   const chosen = mentionedEditor ?? editors.find((e) => e.agentId === selectedAgentId) ?? editors[0];
+  const agentLabel = chosen?.name || mentionName || "Editor";
   const label = chosen ? `Send to ${chosen.name}` : "Send to agent";
 
   async function openAccessReview() {
@@ -445,6 +459,7 @@ export function Send({
 
   async function send() {
     if (!plugins || busy.current) return;
+    setOpenMenu(null);
     setPending(true);
     const ctl = busy.current = new AbortController();
     try {
@@ -491,40 +506,162 @@ export function Send({
     finally { busy.current = undefined; setPending(false); }
   }
 
-  return <>
-    {editors.length > 0 && (
-      <label className="lv-picker">Agent
-        <select aria-label="Editing agent" value={chosen?.agentId ?? ""} onChange={(e) => {
-          const hit = editors.find((item) => item.agentId === e.target.value);
-          if (hit) onAgent(hit.agentId, hit.name);
-        }}>
-          {editors.map((e) => (
-            <option key={e.agentId} value={e.agentId}>{e.name}{e.harness ? ` · ${e.harness}` : ""}</option>
-          ))}
-        </select>
-      </label>
-    )}
-    {skills.length > 0 && (
-      <label className="lv-picker">Skill
-        <select aria-label="Video skill" value={selectedSkill} onChange={(e) => onSkill(e.target.value)}>
-          {skills.map((s) => (
-            <option key={s.id} value={s.id} title={s.summary}>{s.label}</option>
-          ))}
-        </select>
-      </label>
-    )}
-    <button disabled={!note.body || pending} onClick={() => save(note)}>Save note</button>
-    <button className="lv-primary" disabled={!plugins || !note.body || pending} onClick={() => void send()}>
-      {target ? `Confirm send to ${target.name}` : label}
-    </button>
-    {accessDenied && plugins && (
-      <button type="button" onClick={() => void openAccessReview()}>Review access</button>
-    )}
-    {target && <div style={{ overflowWrap: "anywhere" }}>
-      Text only · Skill: {selectedSkill} · {target.name} · {target.sessionId}
-      <details><summary>Review brief and project context</summary>{brief}</details>
-      <button onClick={() => setTarget(undefined)}>Cancel</button>
-    </div>}
-    {status && <small role="status">{status}</small>}
-  </>;
+  return (
+    <div ref={rowRef} className="lv-composer-foot">
+      {target && (
+        <div className="lv-confirm-inline">
+          <p className="lv-confirm-meta">
+            Text only · Skill: {selectedSkill} · {target.name} · {target.sessionId}
+          </p>
+          <details>
+            <summary>Review brief and project context</summary>
+            <pre className="lv-brief-pre">{brief}</pre>
+          </details>
+          <div className="lv-actions">
+            <button type="button" className="lv-key lv-key-bare" onClick={() => setTarget(undefined)}>
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="lv-key lv-key-main"
+              disabled={pending}
+              onClick={() => void send()}
+            >
+              Confirm send to {target.name}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {accessDenied && plugins && (
+        <div className="lv-access-inline">
+          <button type="button" className="lv-key" onClick={() => void openAccessReview()}>
+            Review access
+          </button>
+        </div>
+      )}
+
+      {status && <small className="lv-send-status" role="status">{status}</small>}
+
+      <div className="lv-box-row">
+        <div className="lv-menu-anchor">
+          <button
+            type="button"
+            className="lv-tool"
+            aria-label="Add or save note"
+            aria-haspopup="menu"
+            aria-expanded={openMenu === "plus"}
+            title="Save note"
+            onClick={() => setOpenMenu((m) => (m === "plus" ? null : "plus"))}
+          >
+            <PlusIcon size={16} />
+          </button>
+          {openMenu === "plus" && (
+            <div className="lv-menu lv-menu-up" role="menu" aria-label="Note actions">
+              <button
+                type="button"
+                role="menuitem"
+                disabled={!note.body || pending}
+                onClick={() => {
+                  save(note);
+                  setOpenMenu(null);
+                }}
+              >
+                Save note
+              </button>
+            </div>
+          )}
+        </div>
+
+        <div className="lv-menu-anchor">
+          <button
+            type="button"
+            className="lv-chip lv-agent-chip"
+            aria-label="Who does it and skill"
+            aria-haspopup="menu"
+            aria-expanded={openMenu === "agent"}
+            title="Who does it and skill"
+            onClick={() => setOpenMenu((m) => (m === "agent" ? null : "agent"))}
+          >
+            <AgentFace name={agentLabel} seed={chosen?.agentId || agentLabel} />
+            <span>{agentLabel}</span>
+          </button>
+          {openMenu === "agent" && (
+            <div className="lv-menu lv-menu-up lv-menu-wide" role="menu" aria-label="Agent and skill">
+              <div className="lv-menu-head">Who does it</div>
+              {editors.length > 0 ? (
+                editors.map((e) => (
+                  <button
+                    key={e.agentId}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={chosen?.agentId === e.agentId}
+                    onClick={() => {
+                      onAgent(e.agentId, e.name);
+                      setOpenMenu(null);
+                    }}
+                  >
+                    <AgentFace name={e.name} seed={e.agentId} />
+                    <span className="lv-menu-label">{e.name}</span>
+                    {chosen?.agentId === e.agentId && <TickIcon size={13} />}
+                  </button>
+                ))
+              ) : (
+                <div className="lv-menu-note">
+                  {accessDenied ? "Allow Nexus access to pick an online agent." : "No online agents yet."}
+                </div>
+              )}
+              {skills.length > 0 && (
+                <>
+                  <div className="lv-menu-sep" />
+                  <div className="lv-menu-head">Skill</div>
+                  {skills.map((s) => (
+                    <button
+                      key={s.id}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={selectedSkill === s.id}
+                      title={s.summary}
+                      onClick={() => {
+                        onSkill(s.id);
+                        setOpenMenu(null);
+                      }}
+                    >
+                      <span className="lv-menu-label">{s.label}</span>
+                      {selectedSkill === s.id && <TickIcon size={13} />}
+                    </button>
+                  ))}
+                </>
+              )}
+            </div>
+          )}
+        </div>
+
+        {mentionButton}
+
+        <span className="lv-g" />
+
+        <button
+          type="button"
+          className="lv-tool"
+          aria-label="Speak"
+          title="Speak"
+          disabled
+        >
+          <MicIcon size={16} />
+        </button>
+
+        <button
+          type="button"
+          className="lv-send"
+          aria-label={target ? `Confirm send to ${target.name}` : label}
+          title={target ? `Confirm send to ${target.name}` : label}
+          disabled={!plugins || !note.body || pending}
+          onClick={() => void send()}
+        >
+          <SendUpIcon size={16} />
+        </button>
+      </div>
+    </div>
+  );
 }

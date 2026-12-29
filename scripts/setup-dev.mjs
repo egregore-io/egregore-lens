@@ -612,6 +612,97 @@ function hashSdkArchiveWithPython(pythonBin, archivePath, acceptedHashes) {
   return { ok: res.status === 0, status: res.status, actual: (res.stdout || "").trim() };
 }
 
+function isFullHexCommit(ref) {
+  return typeof ref === "string" && /^[0-9a-f]{40}$/i.test(ref);
+}
+
+export function fetchPublicNexusSdkArchive(pythonBin, commit, outZipPath, acceptedHashes) {
+  if (!isFullHexCommit(commit)) {
+    return { ok: false, error: `invalid commit hash ${String(commit)}` };
+  }
+  const url = `https://codeload.github.com/egregore-io/egregore-nexus/zip/${commit}`;
+  fs.mkdirSync(path.dirname(outZipPath), { recursive: true });
+  const code = [
+    "import hashlib, io, json, os, pathlib, sys, tempfile, urllib.request, zipfile",
+    "url, out_path, expected_raw = sys.argv[1], sys.argv[2], sys.argv[3]",
+    "expected = set(json.loads(expected_raw))",
+    "max_bytes = 64 * 1024 * 1024",
+    "req = urllib.request.Request(url, headers={'User-Agent': 'egregore-lens-setup-dev'})",
+    "with urllib.request.urlopen(req, timeout=60) as resp:",
+    "    chunks, total = [], 0",
+    "    while True:",
+    "        chunk = resp.read(65536)",
+    "        if not chunk: break",
+    "        total += len(chunk)",
+    "        if total > max_bytes:",
+    "            sys.stderr.write('archive exceeds 64 MiB limit\\n')",
+    "            sys.exit(5)",
+    "        chunks.append(chunk)",
+    "data = b''.join(chunks)",
+    "src = zipfile.ZipFile(io.BytesIO(data))",
+    "names = src.namelist()",
+    "if not names or '/' not in names[0]:",
+    "    sys.stderr.write('unexpected archive layout\\n')",
+    "    sys.exit(4)",
+    "prefix = names[0].split('/', 1)[0] + '/'",
+    "keep = sorted(n for n in names if not n.endswith('/') and (n.startswith(prefix + 'sdk/python/src/') or n == prefix + 'sdk/python/LICENSE'))",
+    "if not keep:",
+    "    sys.stderr.write('sdk/python missing from downloaded archive\\n')",
+    "    sys.exit(4)",
+    "out_dir = os.path.dirname(os.path.abspath(out_path))",
+    "os.makedirs(out_dir, exist_ok=True)",
+    "fd, tmp_path = tempfile.mkstemp(prefix='.nexus-sdk-', suffix='.zip', dir=out_dir)",
+    "os.close(fd)",
+    "try:",
+    "    h = hashlib.sha256()",
+    "    with zipfile.ZipFile(tmp_path, 'w', compression=zipfile.ZIP_STORED) as dst:",
+    "        for n in keep:",
+    "            rel = n[len(prefix):]",
+    "            parts = pathlib.PurePosixPath(rel).parts",
+    "            if not rel or rel.startswith('/') or '..' in parts:",
+    "                sys.stderr.write(f'unsafe path in archive: {rel}\\n')",
+    "                sys.exit(6)",
+    "            raw = src.read(n)",
+    "            h.update(rel.encode() + b'\\0' + hashlib.sha256(raw).digest())",
+    "            dst.writestr(rel, raw)",
+    "    actual = h.hexdigest()",
+    "    if actual not in expected:",
+    "        sys.stderr.write(f'contentsSha256 mismatch (got {actual})\\n')",
+    "        sys.exit(3)",
+    "    os.replace(tmp_path, out_path)",
+    "    print(actual)",
+    "except BaseException:",
+    "    if os.path.exists(tmp_path): os.unlink(tmp_path)",
+    "    raise",
+  ].join("\n");
+  const res = spawnSync(pythonBin, ["-I", "-B", "-c", code, url, outZipPath, JSON.stringify(acceptedHashes)], {
+    encoding: "utf8",
+    windowsHide: true,
+    timeout: 90_000,
+  });
+  if (res.status === 0 && fs.existsSync(outZipPath)) {
+    return { ok: true, actual: (res.stdout || "").trim() };
+  }
+  const detail = (res.stderr || res.error?.message || `exit ${res.status}`).trim().split(/\r?\n/).pop();
+  return { ok: false, error: detail || `exit ${res.status}` };
+}
+
+export function stageNexusSdkIntoVenv(venvPython, stageScript, sdkZip, lockPath, venvSite, { cwd, env } = {}) {
+  const pkgDir = path.join(venvSite, "egregore", "nexus");
+  fs.rmSync(pkgDir, { recursive: true, force: true });
+  const res = spawnSync(venvPython, ["-I", "-B", stageScript, sdkZip, lockPath, venvSite], {
+    cwd,
+    env,
+    encoding: "utf8",
+    windowsHide: true,
+  });
+  if (res.status === 0) {
+    return { ok: true };
+  }
+  const detail = (res.stderr || res.stdout || res.error?.message || `exit ${res.status}`).trim().split(/\r?\n/).pop();
+  return { ok: false, error: detail || `exit ${res.status}` };
+}
+
 function verifyGitSdkRef(siblingNexus, ref, pythonBin, acceptedHashes) {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "lens-sdk-check-"));
   const tmpZip = path.join(tmpDir, "sdk.zip");
@@ -686,7 +777,13 @@ function copyEntryRecursive(src, dst) {
 
 export function runSetup(
   opts,
-  { env = process.env, platform = process.platform, arch = process.arch, readVersion = readPythonVersion } = {},
+  {
+    env = process.env,
+    platform = process.platform,
+    arch = process.arch,
+    readVersion = readPythonVersion,
+    fetchPublicSdk = fetchPublicNexusSdkArchive,
+  } = {},
 ) {
   const root = opts.root || path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const lockPath = path.join(root, "nexus-version-lock.json");
@@ -858,7 +955,8 @@ export function runSetup(
   // 5. Nexus Python SDK archive (verified by content hash; commit id is only a hint)
   const sdkSpec = lock.pythonSdk;
   const acceptedSdkHashes = acceptedSdkHashesFor(sdkSpec);
-  const sdkHint = `Need Nexus ${lock.nexusVersion} sdk/python (hint commit ${sdkSpec.sourceCommit.slice(0, 9)}) from https://github.com/egregore-io/egregore-nexus or --nexus-sdk-zip.`;
+  const shortSdkCommit = sdkSpec.sourceCommit.slice(0, 9);
+  const sdkHint = `Need Nexus ${lock.nexusVersion} sdk/python (hint commit ${shortSdkCommit}) from https://github.com/egregore-io/egregore-nexus or --nexus-sdk-zip.`;
   let sdkZip = opts.nexusSdkZip || (env.LENS_BUNDLE_NEXUS_SDK_ZIP ? path.resolve(env.LENS_BUNDLE_NEXUS_SDK_ZIP) : null);
   const cacheSdkZip = path.join(root, ".cache", "setup-dev", "nexus-sdk.zip");
   const siblingNexus = path.join(root, "..", "egregore-nexus");
@@ -868,32 +966,111 @@ export function runSetup(
     }
   }
   if (!sdkZip && fs.existsSync(siblingNexus)) {
-    const hasHintCommit = spawnSync("git", ["-C", siblingNexus, "cat-file", "-e", sdkSpec.sourceCommit], {
+    let hasHintCommit = spawnSync("git", ["-C", siblingNexus, "cat-file", "-e", sdkSpec.sourceCommit], {
       stdio: "ignore",
       windowsHide: true,
     }).status === 0;
-    const candidateRef = hasHintCommit ? sdkSpec.sourceCommit : "HEAD";
-    const check = verifyGitSdkRef(siblingNexus, candidateRef, pythonBin, acceptedSdkHashes);
-    if (check.ok === true) {
-      if (opts.dryRun) {
-        record("nexus-sdk", "ok", `would archive ${candidateRef === "HEAD" ? "HEAD" : candidateRef.slice(0, 9)} from ${siblingNexus} (contentsSha256 verified)`);
-      } else {
-        fs.mkdirSync(path.dirname(cacheSdkZip), { recursive: true });
-        const archRes = spawnSync(
-          "git",
-          ["-C", siblingNexus, "-c", "core.autocrlf=false", "archive", "--format=zip", "-0", "-o", cacheSdkZip, candidateRef, "sdk/python/src", "sdk/python/LICENSE"],
-          { cwd: root, env, windowsHide: true },
+    let candidateRef = hasHintCommit ? sdkSpec.sourceCommit : "HEAD";
+    let check = verifyGitSdkRef(siblingNexus, candidateRef, pythonBin, acceptedSdkHashes);
+    let fetchAttempted = false;
+    let fetchFailed = false;
+    const hasOriginRemote =
+      spawnSync("git", ["-C", siblingNexus, "remote", "get-url", "origin"], {
+        stdio: "ignore",
+        windowsHide: true,
+      }).status === 0;
+
+    if (!hasHintCommit && check.ok === false && isFullHexCommit(sdkSpec.sourceCommit) && hasOriginRemote) {
+      if (opts.dryRun && !opts.offline) {
+        record(
+          "nexus-sdk",
+          "ok",
+          `would fetch locked commit ${shortSdkCommit} in ${siblingNexus} and archive sdk/python (contentsSha256 verified)`,
         );
-        if (archRes.status === 0) sdkZip = cacheSdkZip;
+      } else if (!opts.offline && !opts.dryRun) {
+        fetchAttempted = true;
+        const fetchRes = spawnSync(
+          "git",
+          ["-C", siblingNexus, "fetch", "--no-tags", "--depth", "1", "origin", sdkSpec.sourceCommit],
+          {
+            cwd: root,
+            env: { ...env, GIT_TERMINAL_PROMPT: "0" },
+            stdio: "ignore",
+            windowsHide: true,
+            timeout: 60_000,
+          },
+        );
+        hasHintCommit =
+          fetchRes.status === 0 &&
+          spawnSync("git", ["-C", siblingNexus, "cat-file", "-e", sdkSpec.sourceCommit], {
+            stdio: "ignore",
+            windowsHide: true,
+          }).status === 0;
+        if (hasHintCommit) {
+          candidateRef = sdkSpec.sourceCommit;
+          check = verifyGitSdkRef(siblingNexus, candidateRef, pythonBin, acceptedSdkHashes);
+        } else {
+          fetchFailed = true;
+        }
       }
-    } else if (check.ok === null) {
-      record("nexus-sdk", "warn", `found sdk/python at ${siblingNexus} (${candidateRef}), but Python is missing so contentsSha256 could not be verified`);
-    } else {
-      record(
-        "nexus-sdk",
-        "miss",
-        `sdk/python in ${siblingNexus} (${candidateRef}) did not match locked contentsSha256 (got ${check.actual || "missing sdk/python"}). ${sdkHint}`,
-      );
+    }
+
+    if (!steps.some((s) => s.name === "nexus-sdk")) {
+      if (check.ok === true) {
+        if (opts.dryRun) {
+          record("nexus-sdk", "ok", `would archive ${candidateRef === "HEAD" ? "HEAD" : candidateRef.slice(0, 9)} from ${siblingNexus} (contentsSha256 verified)`);
+        } else {
+          fs.mkdirSync(path.dirname(cacheSdkZip), { recursive: true });
+          const archRes = spawnSync(
+            "git",
+            ["-C", siblingNexus, "-c", "core.autocrlf=false", "archive", "--format=zip", "-0", "-o", cacheSdkZip, candidateRef, "sdk/python/src", "sdk/python/LICENSE"],
+            { cwd: root, env, windowsHide: true },
+          );
+          if (archRes.status === 0) sdkZip = cacheSdkZip;
+        }
+      } else if (check.ok === null) {
+        record("nexus-sdk", "warn", `found sdk/python at ${siblingNexus} (${candidateRef}), but Python is missing so contentsSha256 could not be verified`);
+      } else if (!hasHintCommit && hasOriginRemote && (opts.offline || fetchFailed)) {
+        const why = opts.offline ? "offline mode prevented fetching it" : "fetching it from origin failed";
+        record(
+          "nexus-sdk",
+          "miss",
+          `Missing locked Nexus ${lock.nexusVersion} commit ${shortSdkCommit} in ${siblingNexus} (${why}); fetch ${shortSdkCommit} from https://github.com/egregore-io/egregore-nexus or pass --nexus-sdk-zip.`,
+        );
+      } else if (fetchAttempted) {
+        record(
+          "nexus-sdk",
+          "miss",
+          `Fetched commit ${shortSdkCommit} in ${siblingNexus} did not match locked contentsSha256 (got ${check.actual || "missing sdk/python"}). ${sdkHint}`,
+        );
+      } else {
+        record(
+          "nexus-sdk",
+          "miss",
+          `sdk/python in ${siblingNexus} (${candidateRef}) did not match locked contentsSha256 (got ${check.actual || "missing sdk/python"}). ${sdkHint}`,
+        );
+      }
+    }
+  } else if (!sdkZip && !steps.some((s) => s.name === "nexus-sdk")) {
+    if (opts.dryRun) {
+      if (!opts.offline && pythonBin && isFullHexCommit(sdkSpec.sourceCommit)) {
+        record(
+          "nexus-sdk",
+          "ok",
+          `would download Nexus ${lock.nexusVersion} sdk/python (${shortSdkCommit}) from https://github.com/egregore-io/egregore-nexus and verify contentsSha256`,
+        );
+      }
+    } else if (!opts.offline && pythonBin && isFullHexCommit(sdkSpec.sourceCommit)) {
+      const fetched = fetchPublicSdk(pythonBin, sdkSpec.sourceCommit, cacheSdkZip, acceptedSdkHashes);
+      if (fetched.ok) {
+        sdkZip = cacheSdkZip;
+      } else {
+        record(
+          "nexus-sdk",
+          "miss",
+          `Missing Nexus ${lock.nexusVersion} Python SDK commit ${shortSdkCommit} (download from https://github.com/egregore-io/egregore-nexus failed: ${fetched.error}); pass --nexus-sdk-zip or clone egregore-nexus beside this repo.`,
+        );
+      }
     }
   }
   if (sdkZip && fs.existsSync(sdkZip)) {
@@ -911,7 +1088,7 @@ export function runSetup(
     record("nexus-sdk", "miss", `Missing Nexus Python SDK. ${sdkHint}`);
   }
 
-  // 6. Optional .venv setup reusing installed Lens python + verified pactree*
+  // 6. Optional .venv setup reusing installed Lens python + verified pactree* + locked Nexus SDK
   if (opts.installVenv) {
     const priorFailed = steps.filter((s) => s.status === "miss").map((s) => s.name);
     if (opts.offline && !opts.dryRun) {
@@ -925,7 +1102,7 @@ export function runSetup(
       }
     } else if (opts.dryRun) {
       const venvPythonPreview = resolveVenvPythonBin(path.join(root, ".venv"), platform);
-      record("venv", "ok", `would create .venv (${venvPythonPreview}) using ${pythonBin}, copy [${installedPactree.entries.join(", ")}], and install hash-verified exported deps without ../pactree-py`);
+      record("venv", "ok", `would create .venv (${venvPythonPreview}) using ${pythonBin}, copy [${installedPactree.entries.join(", ")}], install hash-verified exported deps without ../pactree-py, and stage locked Nexus Python SDK`);
     } else {
       const uvBin = platform === "win32" ? "uv.exe" : "uv";
       const venvDir = path.join(root, ".venv");
@@ -957,10 +1134,20 @@ export function runSetup(
               stdio: opts.json ? "ignore" : "inherit",
               windowsHide: true,
             });
-            if (pipRes.status === 0) {
-              record("venv", "ok", `${venvDir} created with matched Python and copied pactree*`, "LENS_PYTHON", venvPython);
-            } else {
+            if (pipRes.status !== 0) {
               record("venv", "miss", "uv pip install --require-hashes failed for .venv");
+            } else {
+              const stageScript = path.join(root, "scripts", "stage-nexus-sdk.py");
+              if (!sdkZip || !fs.existsSync(sdkZip) || !fs.existsSync(stageScript)) {
+                record("venv", "miss", "Missing verified Nexus SDK archive or scripts/stage-nexus-sdk.py for .venv staging");
+              } else {
+                const staged = stageNexusSdkIntoVenv(venvPython, stageScript, sdkZip, lockPath, venvSite, { cwd: root, env });
+                if (staged.ok) {
+                  record("venv", "ok", `${venvDir} created with matched Python, copied pactree*, and staged Nexus Python SDK`, "LENS_PYTHON", venvPython);
+                } else {
+                  record("venv", "miss", `Failed to stage locked Nexus Python SDK into .venv (${staged.error})`);
+                }
+              }
             }
           } finally {
             fs.rmSync(tmpDir, { recursive: true, force: true });

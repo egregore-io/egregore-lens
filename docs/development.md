@@ -4,14 +4,40 @@ This document covers the day-to-day development paths for Egregore Lens.
 
 ## Prerequisites
 
-Lens is a mixed TypeScript, Rust, and Python project. A working checkout needs:
+Lens is an Electron desktop app backed by a local Python host (`src-tauri/src-python/lens/`) and a React/Vite frontend (with an optional Tauri/Rust host). A working checkout needs:
 
-- Node/npm for the React/Vite frontend.
-- Rust and Cargo for the Tauri host.
-- Python 3.11+ with a virtualenv for the pytauri bridge.
-- The sibling `../egregore-v2` checkout, because `src-tauri/pyproject.toml` uses editable path dependencies.
+- Node.js 20+ and npm for the React/Vite frontend and Electron host.
+- Python 3.11+ and `uv` for the local Python environment (`.venv`).
+- On Windows, either an installed Egregore Lens release (which provides the verified `resources/nexus`, `resources/python`, and `pactree` artifacts) or a sibling `../pactree-py` checkout.
+- Rust and Cargo only when building the Tauri host (`npm run tauri:dev`).
 
 The Python dependencies are declared in `src-tauri/pyproject.toml`; frontend dependencies are declared in `package.json`.
+
+## Windows From Source
+
+With Egregore Lens installed on Windows 11 (providing `resources/nexus`, `resources/python`, and `pactree`), plus Node.js 20+, Git, and `uv`:
+
+```powershell
+git clone -b nightly https://github.com/egregore-io/egregore-lens.git
+cd egregore-lens
+npm ci
+node scripts/setup-dev.mjs --install-venv
+npm run electron:dev
+```
+
+What `node scripts/setup-dev.mjs --install-venv` does:
+
+- Verifies Node.js, the installed Lens `resources/nexus` runtime, and `pactree` + matched Python against `nexus-version-lock.json`.
+- Obtains and hash-verifies the locked Nexus Python SDK (`sdk/python`) from a sibling `../egregore-nexus` checkout (fetching the locked commit automatically if the sibling is a shallow clone) or downloads it directly from `https://github.com/egregore-io/egregore-nexus` into `.cache/setup-dev/nexus-sdk.zip`.
+- Creates `.venv` using the ABI-matched Python, copies verified `pactree*`, installs hash-verified Python dependencies, and stages `egregore.nexus` into `.venv\Lib\site-packages`.
+
+To keep your development checkout's data and config completely separate from an installed Lens on the same machine, set `LENS_DATA_HOME` and `LENS_CONFIG_DIR` before `npm run electron:dev`:
+
+```powershell
+$env:LENS_DATA_HOME = "$PWD\.dev-data"
+$env:LENS_CONFIG_DIR = "$PWD\.dev-config"
+npm run electron:dev
+```
 
 ## Common Commands
 
@@ -193,8 +219,7 @@ compact JSON; otherwise use the default sorted, newline-terminated object JSON.
 
 ### App Does Not Boot
 
-- Confirm the Python virtualenv is active and `VIRTUAL_ENV` is set for Tauri dev.
-- Confirm `../egregore-v2` exists relative to `src-tauri/pyproject.toml`.
+- Confirm `.venv` was created and has `egregore.nexus` staged (`node scripts/setup-dev.mjs --install-venv`), and that `VIRTUAL_ENV` is set when using Tauri dev.
 - Check `~/.local/share/egregore-lens/logs/lens.log` or the `LENS_DATA_HOME` equivalent.
 - If pytauri imports fail in tests, some modules intentionally install no-op stubs so pure unit tests can still run.
 

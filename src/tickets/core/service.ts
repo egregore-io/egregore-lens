@@ -38,6 +38,7 @@ export interface TicketService {
   countTickets(options?: { projectId?: string; includeArchived?: boolean }): Promise<number>;
   createTicket(input: CreateTaskInput & {
     kind?: TicketKind;
+    refNumber?: number | null;
     trackId?: string | null;
     repo?: string | null;
     acceptanceCriteria?: string;
@@ -52,6 +53,8 @@ export interface TicketService {
     repo?: string | null;
     acceptanceCriteria?: string;
     reviewer?: string | null;
+    originJson?: string | null;
+    metadataJson?: string;
   }): Promise<TicketView>;
   updateTicket(taskId: string, patch: UpdateTaskInput & {
     kind?: TicketKind;
@@ -104,12 +107,20 @@ export interface TicketService {
 }
 
 const PAGE_LIMIT = 2000;
+const READ_TRIES = 8;
 
-async function readAll(transport: LensStoreTransport, table: string): Promise<{ rows: LensRow[]; seq: number; revision: number; bootEpoch: string }> {
+interface ReadAllResult {
+  rows: LensRow[];
+  seq: number;
+  revision: number;
+  bootEpoch: string;
+}
+
+async function readAll(transport: LensStoreTransport, table: string): Promise<ReadAllResult | null> {
   const rows: LensRow[] = [];
   let seq = 0;
-  let revision = 0;
-  let bootEpoch = "";
+  let revision: number | null = null;
+  let bootEpoch: string | null = null;
   for (;;) {
     const page = await transport.read({
       subject: TICKETS_SUBJECT,
@@ -118,12 +129,18 @@ async function readAll(transport: LensStoreTransport, table: string): Promise<{ 
       offset: rows.length,
       orderBy: [{ col: "insertion_order", dir: "asc" }],
     });
-    seq = page.seq;
-    revision = page.revision;
-    bootEpoch = page.bootEpoch;
+    if (revision === null) {
+      revision = page.revision;
+      bootEpoch = page.bootEpoch;
+      seq = page.seq;
+    } else if (page.revision !== revision || page.bootEpoch !== bootEpoch) {
+      return null;
+    } else {
+      seq = Math.min(seq, page.seq);
+    }
     rows.push(...page.rows);
     if (!page.truncated || page.rows.length === 0) {
-      return { rows, seq, revision, bootEpoch };
+      return { rows, seq, revision, bootEpoch: bootEpoch ?? "" };
     }
   }
 }
@@ -263,71 +280,123 @@ export function createTicketService({
 
   async function loadSnapshot(force = false): Promise<TicketSnapshot> {
     if (snapshot && !force) return snapshot;
-    const [tRes, lRes, rRes, trRes, cRes, dRes, decRes] = await Promise.all([
-      readAll(transport, "project_tickets"),
-      readAll(transport, "ticket_links"),
-      readAll(transport, "ticket_reviews"),
-      readAll(transport, "project_tracks"),
-      readAll(transport, "ticket_ref_counters"),
-      readAll(transport, "deleted_ticket_refs"),
-      readAll(transport, "project_decisions"),
-    ]);
+    for (let attempt = 0; attempt < READ_TRIES; attempt++) {
+      const [tRes, lRes, rRes, trRes, cRes, dRes, decRes] = await Promise.all([
+        readAll(transport, "project_tickets"),
+        readAll(transport, "ticket_links"),
+        readAll(transport, "ticket_reviews"),
+        readAll(transport, "project_tracks"),
+        readAll(transport, "ticket_ref_counters"),
+        readAll(transport, "deleted_ticket_refs"),
+        readAll(transport, "project_decisions"),
+      ]);
 
-    const ticketsByTaskId = new Map<string, ProjectTicket>();
-    const taskIdByRef = new Map<number, string>();
-    for (const row of tRes.rows) {
-      const ticket = toProjectTicket(row);
-      ticketsByTaskId.set(ticket.taskId, ticket);
-      if (ticket.refNumber !== null && ticket.refNumber > 0) {
-        taskIdByRef.set(ticket.refNumber, ticket.taskId);
+      if (!tRes || !lRes || !rRes || !trRes || !cRes || !dRes || !decRes) {
+        await giveWay(attempt);
+        continue;
       }
-    }
 
-    const linksByTask = new Map<string, TicketLink[]>();
-    for (const row of lRes.rows) {
-      const link = toLink(row);
-      const src = linksByTask.get(link.sourceTaskId);
-      if (src) src.push(link);
-      else linksByTask.set(link.sourceTaskId, [link]);
-    }
+      const { revision, bootEpoch } = tRes;
+      if (
+        lRes.revision !== revision ||
+        lRes.bootEpoch !== bootEpoch ||
+        rRes.revision !== revision ||
+        rRes.bootEpoch !== bootEpoch ||
+        trRes.revision !== revision ||
+        trRes.bootEpoch !== bootEpoch ||
+        cRes.revision !== revision ||
+        cRes.bootEpoch !== bootEpoch ||
+        dRes.revision !== revision ||
+        dRes.bootEpoch !== bootEpoch ||
+        decRes.revision !== revision ||
+        decRes.bootEpoch !== bootEpoch
+      ) {
+        await giveWay(attempt);
+        continue;
+      }
 
-    const reviewsByTask = new Map<string, TicketReview[]>();
-    for (const row of rRes.rows) {
-      const rev = toReview(row);
-      const list = reviewsByTask.get(rev.taskId);
-      if (list) list.push(rev);
-      else reviewsByTask.set(rev.taskId, [rev]);
-    }
+      const ticketsByTaskId = new Map<string, ProjectTicket>();
+      const taskIdByRef = new Map<number, string>();
+      for (const row of tRes.rows) {
+        const ticket = toProjectTicket(row);
+        ticketsByTaskId.set(ticket.taskId, ticket);
+        if (ticket.refNumber !== null && ticket.refNumber > 0) {
+          taskIdByRef.set(ticket.refNumber, ticket.taskId);
+        }
+      }
 
-    const counters = new Map<string, number>();
-    for (const row of cRes.rows) {
-      counters.set(String(row.name), rowNumber(row, "value"));
-    }
+      const linksByTask = new Map<string, TicketLink[]>();
+      for (const row of lRes.rows) {
+        const link = toLink(row);
+        const src = linksByTask.get(link.sourceTaskId);
+        if (src) src.push(link);
+        else linksByTask.set(link.sourceTaskId, [link]);
+      }
 
-    const deletedRefs = new Set<number>();
-    const deletedTaskIds = new Set<string>();
-    for (const row of dRes.rows) {
-      deletedTaskIds.add(String(row.task_id));
-      const refNum = nullableNumber(row.ref_number);
-      if (refNum !== null && refNum > 0) deletedRefs.add(refNum);
-    }
+      const reviewsByTask = new Map<string, TicketReview[]>();
+      for (const row of rRes.rows) {
+        const rev = toReview(row);
+        const list = reviewsByTask.get(rev.taskId);
+        if (list) list.push(rev);
+        else reviewsByTask.set(rev.taskId, [rev]);
+      }
 
-    snapshot = {
-      seq: Math.max(tRes.seq, lRes.seq, rRes.seq, trRes.seq, cRes.seq, dRes.seq, decRes.seq),
-      revision: tRes.revision,
-      bootEpoch: tRes.bootEpoch,
-      ticketsByTaskId,
-      taskIdByRef,
-      linksByTask,
-      reviewsByTask,
-      tracks: trRes.rows.map(toTrack),
-      decisions: decRes.rows.map(toDecision),
-      counters,
-      deletedRefs,
-      deletedTaskIds,
-    };
-    attachContributor();
-    return snapshot;
+      const counters = new Map<string, number>();
+      for (const row of cRes.rows) {
+        counters.set(String(row.name), rowNumber(row, "value"));
+      }
+
+      const deletedRefs = new Set<number>();
+      const deletedTaskIds = new Set<string>();
+      for (const row of dRes.rows) {
+        deletedTaskIds.add(String(row.task_id));
+        const refNum = nullableNumber(row.ref_number);
+        if (refNum !== null && refNum > 0) deletedRefs.add(refNum);
+      }
+
+      snapshot = {
+        seq: Math.min(tRes.seq, lRes.seq, rRes.seq, trRes.seq, cRes.seq, dRes.seq, decRes.seq),
+        revision,
+        bootEpoch,
+        ticketsByTaskId,
+        taskIdByRef,
+        linksByTask,
+        reviewsByTask,
+        tracks: trRes.rows.map(toTrack),
+        decisions: decRes.rows.map(toDecision),
+        counters,
+        deletedRefs,
+        deletedTaskIds,
+      };
+      attachContributor();
+      return snapshot;
+    }
+    throw new LensStoreError("stale_revision", "Failed to read a consistent ticket snapshot");
+  }
+
+  function validateExplicitRefNumber(refNumber: number, snap: TicketSnapshot, taskId: string): void {
+    if (!Number.isSafeInteger(refNumber) || refNumber <= 0) {
+      throw new LensStoreError(
+        "invalid_params",
+        `Invalid ticket refNumber: ${String(refNumber)}. Must be a positive safe integer or null.`,
+        { refNumber },
+      );
+    }
+    const existingOwner = snap.taskIdByRef.get(refNumber);
+    if (existingOwner !== undefined && existingOwner !== taskId) {
+      throw new LensStoreError(
+        "precondition_failed",
+        `Ticket refNumber ${refNumber} is already in use by task ${existingOwner}`,
+        { refNumber, ownerTaskId: existingOwner },
+      );
+    }
+    if (snap.deletedRefs.has(refNumber)) {
+      throw new LensStoreError(
+        "precondition_failed",
+        `Ticket refNumber ${refNumber} is reserved by a deleted ticket and cannot be reused`,
+        { refNumber },
+      );
+    }
   }
 
   function allocateNextRef(snap: TicketSnapshot, counterName: "task" | "track" | "decision"): number {
@@ -478,13 +547,20 @@ export function createTicketService({
       return list.length;
     },
     async createTicket(input) {
+      if (input.refNumber !== undefined && input.refNumber !== null) {
+        const snap = await loadSnapshot(true);
+        validateExplicitRefNumber(input.refNumber, snap, "");
+      }
       const task = await tasks.createTask(input);
       return service.promoteTaskToTicket(task.id, {
         kind: input.kind ?? (input.isIdea ? "idea" : "issue"),
+        refNumber: input.refNumber,
         trackId: input.trackId,
         repo: input.repo,
         acceptanceCriteria: input.acceptanceCriteria,
         reviewer: input.reviewer,
+        originJson: input.originJson,
+        metadataJson: input.metadataJson,
       });
     },
     async promoteTaskToTicket(taskId, input = {}) {
@@ -501,8 +577,15 @@ export function createTicketService({
         if (snap.ticketsByTaskId.has(taskId)) {
           throw new LensStoreError("precondition_failed", `Ticket for task ${taskId} already exists`);
         }
-        const refNumber =
-          input.refNumber !== undefined ? input.refNumber : allocateNextRef(snap, "task");
+        let refNumber: number | null;
+        if (input.refNumber !== undefined) {
+          if (input.refNumber !== null) {
+            validateExplicitRefNumber(input.refNumber, snap, taskId);
+          }
+          refNumber = input.refNumber;
+        } else {
+          refNumber = allocateNextRef(snap, "task");
+        }
         const ops: LensWriteOp[] = [
           {
             table: "project_tickets",
@@ -515,8 +598,8 @@ export function createTicketService({
               repo: input.repo ?? null,
               acceptance_criteria: input.acceptanceCriteria ?? "",
               reviewer: input.reviewer ?? null,
-              origin_json: null,
-              metadata_json: "{}",
+              origin_json: input.originJson ?? null,
+              metadata_json: input.metadataJson ?? "{}",
               created_at: now,
               updated_at: now,
               revision: 1,
@@ -536,6 +619,11 @@ export function createTicketService({
       return (await service.getTicket(taskId))!;
     },
     async updateTicket(taskId, patch) {
+      const preSnap = await loadSnapshot(true);
+      if (!preSnap.ticketsByTaskId.has(taskId)) {
+        throw new LensStoreError("precondition_failed", `Ticket for task ${taskId} not found`);
+      }
+
       const hasTaskFields =
         patch.title !== undefined ||
         patch.description !== undefined ||

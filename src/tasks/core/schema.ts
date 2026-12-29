@@ -294,7 +294,7 @@ export interface TaskChangeEvent {
 
 export function classifyStageEvent(toStatus: string, isCreate = false): TaskStageEventKind {
   if (isCreate) return "created";
-  const norm = toStatus.trim().toLowerCase();
+  const norm = toStatus.trim().toLowerCase().replace(/[\s-]+/g, "_");
   if (norm === "in_progress" || norm === "active" || norm === "doing") return "started";
   if (norm === "in_review" || norm === "review") return "sent_to_review";
   if (norm === "done" || norm === "closed" || norm === "dropped" || norm === "cancelled") {

@@ -21,7 +21,7 @@ export const ticketTables = [
       { name: "updated_at", type: "INTEGER", notNull: true },
       { name: "revision", type: "INTEGER", notNull: true, default: 1 },
     ],
-    unique: [["task_id"]],
+    unique: [["task_id"], ["ref_number"]],
   },
   {
     name: "ticket_links",

@@ -1,7 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
-import type { LensRow, LensStoreTransport, LensWriteOp } from "@/threads/storage/transport";
+import {
+  LensStoreError,
+  giveWay,
+  type LensRow,
+  type LensStoreTransport,
+  type LensWriteOp,
+} from "@/threads/storage/transport";
 import {
   TASKS_SUBJECT,
   classifyStageEvent,
@@ -10,13 +16,15 @@ import {
 import { TICKETS_SUBJECT } from "@/tickets/core/schema";
 import {
   fingerprintParts,
+  readTakeoverMark,
   runCoreTakeover,
   type CoreTakeoverReport,
   type LegacyReadResult,
   type UnreadableLegacyItem,
 } from "./coreTakeover";
 
-const EXPLICIT_TICKET_KINDS = new Set(["issue", "bug", "feature", "research"]);
+const READ_TRIES = 8;
+const DELETE_IN_LIMIT = 256;
 
 function loadDatabaseSync():
   | (new (location: string, options?: { readOnly?: boolean }) => DatabaseSyncType)
@@ -118,12 +126,17 @@ function parseStageTransitionBody(
   body: string,
   fallbackStatus: string,
 ): { fromStatus: string | null; toStatus: string } {
-  const trimmed = body.trim();
-  const arrowMatch = /^([^\s->→]+)\s*(?:->|→)\s*([^\s->→]+)/.exec(trimmed);
+  const firstLine = body.trim().split(/\r?\n/, 1)[0]?.trim() ?? "";
+  const stripped = firstLine.replace(/^status\s*:?\s+/i, "").trim();
+  const arrowMatch = /^(.+?)\s*(?:->|→)\s*(.+)$/.exec(stripped);
   if (arrowMatch) {
-    return { fromStatus: arrowMatch[1].trim(), toStatus: arrowMatch[2].trim() };
+    const fromStatus = arrowMatch[1].trim();
+    const toStatus = arrowMatch[2].trim();
+    if (fromStatus && toStatus) {
+      return { fromStatus, toStatus };
+    }
   }
-  const toMatch = /\bto\s+([a-z0-9_-]+)/i.exec(trimmed);
+  const toMatch = /\bto\s+([a-z0-9][a-z0-9 _-]*)$/i.exec(stripped);
   if (toMatch) {
     return { fromStatus: null, toStatus: toMatch[1].trim() };
   }
@@ -346,16 +359,7 @@ function readLegacyBoard(sourcePath: string): ParsedLegacyBoard {
       revision: Math.max(1, toNullableInt(itemObj.revision) ?? 1),
     });
 
-    const hasExplicitTicketKind =
-      rawKind !== null && EXPLICIT_TICKET_KINDS.has(rawKind.toLowerCase());
-    const hasTicketPart =
-      refNumber !== null ||
-      (projectId !== null &&
-        (trackId !== null ||
-          repo !== null ||
-          acceptanceCriteria.trim().length > 0 ||
-          reviewer !== null ||
-          hasExplicitTicketKind));
+    const hasTicketPart = refNumber !== null || projectId !== null;
 
     if (hasTicketPart) {
       ticketRows.push({
@@ -524,8 +528,20 @@ function readLegacyBoard(sourcePath: string): ParsedLegacyBoard {
     const taskId = nullableString(row.id);
     if (!taskId) continue;
     const recordsObj = parseJsonObject(row.records);
+    const archivedItems = Array.isArray(recordsObj.action_items) ? recordsObj.action_items : [];
+    const firstActionItem =
+      archivedItems.length > 0 &&
+      archivedItems[0] &&
+      typeof archivedItems[0] === "object" &&
+      !Array.isArray(archivedItems[0])
+        ? (archivedItems[0] as Record<string, unknown>)
+        : null;
     const refFromRecords = toNullableInt(
-      recordsObj.ref_number ?? recordsObj.refNumber ?? row.ref_number,
+      firstActionItem?.ref_number ??
+        firstActionItem?.refNumber ??
+        recordsObj.ref_number ??
+        recordsObj.refNumber ??
+        row.ref_number,
     );
     if (refFromRecords !== null && refFromRecords > maxTaskRef) {
       maxTaskRef = refFromRecords;
@@ -533,7 +549,13 @@ function readLegacyBoard(sourcePath: string): ParsedLegacyBoard {
     deletedRefRows.push({
       task_id: taskId,
       ref_number: refFromRecords,
-      deleted_at: toEpochMs(recordsObj.deleted_at ?? recordsObj.deletedAt, 0),
+      deleted_at: toEpochMs(
+        recordsObj.deleted_at ??
+          recordsObj.deletedAt ??
+          firstActionItem?.deleted_at ??
+          firstActionItem?.updated_at,
+        0,
+      ),
     });
   }
 
@@ -613,6 +635,531 @@ function buildUpsertOp(table: string, conflictColumns: string[], rows: LensRow[]
     conflictColumns,
     rows,
   };
+}
+
+function buildDeleteInOps(table: string, col: string, ids: readonly string[]): LensWriteOp[] {
+  const ops: LensWriteOp[] = [];
+  for (let i = 0; i < ids.length; i += DELETE_IN_LIMIT) {
+    const slice = ids.slice(i, i + DELETE_IN_LIMIT);
+    if (slice.length === 0) continue;
+    ops.push({
+      table,
+      op: "delete",
+      filter: [{ col, op: "in", value: slice }],
+    });
+  }
+  return ops;
+}
+
+async function readTableAllConsistent(
+  transport: LensStoreTransport,
+  subject: string,
+  table: string,
+): Promise<{ rows: LensRow[]; revision: number; bootEpoch: string } | null> {
+  const rows: LensRow[] = [];
+  let revision: number | null = null;
+  let bootEpoch: string | null = null;
+  for (;;) {
+    const page = await transport.read({
+      subject,
+      table,
+      limit: 2000,
+      offset: rows.length,
+      orderBy: [{ col: "insertion_order", dir: "asc" }],
+    });
+    if (revision === null) {
+      revision = page.revision;
+      bootEpoch = page.bootEpoch;
+    } else if (page.revision !== revision || page.bootEpoch !== bootEpoch) {
+      return null;
+    }
+    rows.push(...page.rows);
+    if (!page.truncated || page.rows.length === 0) {
+      return { rows, revision, bootEpoch: bootEpoch ?? "" };
+    }
+  }
+}
+
+async function readTablesConsistent(
+  transport: LensStoreTransport,
+  subject: string,
+  tables: readonly string[],
+): Promise<Record<string, LensRow[]>> {
+  for (let attempt = 0; attempt < READ_TRIES; attempt++) {
+    const results = await Promise.all(
+      tables.map((table) => readTableAllConsistent(transport, subject, table)),
+    );
+    if (results.some((res) => res === null)) {
+      await giveWay(attempt);
+      continue;
+    }
+    const first = results[0];
+    if (!first) {
+      return {};
+    }
+    const consistent = results.every(
+      (res) => res !== null && res.revision === first.revision && res.bootEpoch === first.bootEpoch,
+    );
+    if (!consistent) {
+      await giveWay(attempt);
+      continue;
+    }
+    const out: Record<string, LensRow[]> = {};
+    tables.forEach((table, idx) => {
+      out[table] = results[idx]?.rows ?? [];
+    });
+    return out;
+  }
+  throw new LensStoreError("stale_revision", `Failed to read consistent ${subject} snapshot for resync`);
+}
+
+function isExistingNewer(existing: LensRow, incoming: LensRow): boolean {
+  const existingUpdated = toEpochMs(existing.updated_at, 0);
+  const incomingUpdated = toEpochMs(incoming.updated_at, 0);
+  if (existingUpdated !== incomingUpdated) {
+    return existingUpdated > incomingUpdated;
+  }
+  return (toNullableInt(existing.revision) ?? 1) > (toNullableInt(incoming.revision) ?? 1);
+}
+
+function shouldDeleteMissing(
+  existing: LensRow,
+  prevCompletedAt: number,
+  legacyDeletedAt: number | undefined,
+): boolean {
+  const createdAt = toEpochMs(existing.created_at, 0);
+  const updatedAt = toEpochMs(existing.updated_at, createdAt);
+  if (createdAt > prevCompletedAt && legacyDeletedAt === undefined) {
+    return false;
+  }
+  if (updatedAt > prevCompletedAt) {
+    return false;
+  }
+  if (legacyDeletedAt !== undefined && legacyDeletedAt > 0 && updatedAt > legacyDeletedAt) {
+    return false;
+  }
+  return true;
+}
+
+function isSuppressedByNewStoreDeletion(
+  incoming: LensRow,
+  existingDeletedRow: LensRow | undefined,
+): boolean {
+  if (!existingDeletedRow) return false;
+  const deletedAt = toEpochMs(existingDeletedRow.deleted_at, 0);
+  if (deletedAt === 0) return true;
+  const incomingUpdated = toEpochMs(incoming.updated_at, 0);
+  return incomingUpdated <= deletedAt;
+}
+
+async function buildTaskResyncOps(
+  data: ParsedLegacyBoard,
+  taskTransport: LensStoreTransport,
+  ticketTransport: LensStoreTransport,
+): Promise<{ ops: LensWriteOp[]; importedCount: number }> {
+  const [{ mark: prevMark }, existingTaskTables, existingTicketDeleted] = await Promise.all([
+    readTakeoverMark(taskTransport, TASKS_SUBJECT, "tasks"),
+    readTablesConsistent(taskTransport, TASKS_SUBJECT, [
+      "tasks",
+      "task_dependencies",
+      "task_updates",
+      "task_stage_history",
+      "task_documents",
+      "board_columns",
+      "board_column_scopes",
+    ]),
+    readTablesConsistent(ticketTransport, TICKETS_SUBJECT, ["deleted_ticket_refs"]),
+  ]);
+  const prevCompletedAt = prevMark?.completedAt ?? 0;
+
+  const existingTasks = new Map<string, LensRow>();
+  for (const row of existingTaskTables.tasks) {
+    const id = nullableString(row.id);
+    if (id) existingTasks.set(id, row);
+  }
+  const existingDeletedById = new Map<string, LensRow>();
+  for (const row of existingTicketDeleted.deleted_ticket_refs) {
+    const id = nullableString(row.task_id);
+    if (id) existingDeletedById.set(id, row);
+  }
+  const legacyDeletedAtById = new Map<string, number>();
+  for (const row of data.deletedRefRows) {
+    const id = nullableString(row.task_id);
+    if (id) legacyDeletedAtById.set(id, toEpochMs(row.deleted_at, 0));
+  }
+
+  const incomingTaskIds = new Set<string>();
+  const suppressedTaskIds = new Set<string>();
+  const protectedTaskIds = new Set<string>();
+  const tasksToUpsert: LensRow[] = [];
+
+  for (const incoming of data.taskRows) {
+    const id = String(incoming.id);
+    incomingTaskIds.add(id);
+    const existing = existingTasks.get(id);
+    if (!existing && isSuppressedByNewStoreDeletion(incoming, existingDeletedById.get(id))) {
+      suppressedTaskIds.add(id);
+      continue;
+    }
+    if (existing && isExistingNewer(existing, incoming)) {
+      protectedTaskIds.add(id);
+      continue;
+    }
+    tasksToUpsert.push(incoming);
+  }
+
+  const deletedTaskIds: string[] = [];
+  for (const [id, existing] of existingTasks) {
+    if (incomingTaskIds.has(id)) continue;
+    if (shouldDeleteMissing(existing, prevCompletedAt, legacyDeletedAtById.get(id))) {
+      deletedTaskIds.push(id);
+    } else {
+      protectedTaskIds.add(id);
+    }
+  }
+  const deletedTaskIdSet = new Set(deletedTaskIds);
+
+  const ops: LensWriteOp[] = [];
+  const pushUpsert = (table: string, conflictColumns: string[], rows: LensRow[]) => {
+    const op = buildUpsertOp(table, conflictColumns, rows);
+    if (op) ops.push(op);
+  };
+
+  pushUpsert("tasks", ["id"], tasksToUpsert);
+  ops.push(...buildDeleteInOps("task_dependencies", "task_id", deletedTaskIds));
+  ops.push(...buildDeleteInOps("task_dependencies", "depends_on_task_id", deletedTaskIds));
+  ops.push(...buildDeleteInOps("task_updates", "task_id", deletedTaskIds));
+  ops.push(...buildDeleteInOps("task_stage_history", "task_id", deletedTaskIds));
+  ops.push(...buildDeleteInOps("task_documents", "task_id", deletedTaskIds));
+  ops.push(...buildDeleteInOps("tasks", "id", deletedTaskIds));
+
+  // Dependencies
+  const legacyDepKeys = new Set<string>();
+  const depsToUpsert: LensRow[] = [];
+  for (const row of data.dependencyRows) {
+    const tid = String(row.task_id);
+    const depId = String(row.depends_on_task_id);
+    legacyDepKeys.add(`${tid}\u0000${depId}`);
+    if (suppressedTaskIds.has(tid) || suppressedTaskIds.has(depId)) continue;
+    if (protectedTaskIds.has(tid)) continue;
+    depsToUpsert.push(row);
+  }
+  pushUpsert("task_dependencies", ["task_id", "depends_on_task_id"], depsToUpsert);
+  for (const existing of existingTaskTables.task_dependencies) {
+    const tid = String(existing.task_id);
+    const depId = String(existing.depends_on_task_id);
+    if (deletedTaskIdSet.has(tid) || deletedTaskIdSet.has(depId)) continue;
+    if (protectedTaskIds.has(tid)) continue;
+    if (legacyDepKeys.has(`${tid}\u0000${depId}`)) continue;
+    if (toEpochMs(existing.created_at, 0) <= prevCompletedAt) {
+      ops.push({
+        table: "task_dependencies",
+        op: "delete",
+        filter: [
+          { col: "task_id", op: "eq", value: tid },
+          { col: "depends_on_task_id", op: "eq", value: depId },
+        ],
+      });
+    }
+  }
+
+  // Updates
+  const legacyUpdateIds = new Set<string>();
+  const updatesToUpsert: LensRow[] = [];
+  for (const row of data.taskUpdateRows) {
+    const id = String(row.id);
+    const tid = String(row.task_id);
+    legacyUpdateIds.add(id);
+    if (suppressedTaskIds.has(tid)) continue;
+    updatesToUpsert.push(row);
+  }
+  pushUpsert("task_updates", ["id"], updatesToUpsert);
+  const updateIdsToDelete: string[] = [];
+  for (const existing of existingTaskTables.task_updates) {
+    const id = String(existing.id);
+    const tid = String(existing.task_id);
+    if (deletedTaskIdSet.has(tid) || protectedTaskIds.has(tid) || legacyUpdateIds.has(id)) continue;
+    if (toEpochMs(existing.created_at, 0) <= prevCompletedAt) {
+      updateIdsToDelete.push(id);
+    }
+  }
+  ops.push(...buildDeleteInOps("task_updates", "id", updateIdsToDelete));
+
+  // Stage history (only delete migrated entries missing from legacy)
+  const legacyHistoryIds = new Set<string>();
+  const historyToUpsert: LensRow[] = [];
+  for (const row of data.stageHistoryRows) {
+    const id = String(row.id);
+    const tid = String(row.task_id);
+    legacyHistoryIds.add(id);
+    if (suppressedTaskIds.has(tid)) continue;
+    historyToUpsert.push(row);
+  }
+  pushUpsert("task_stage_history", ["id"], historyToUpsert);
+  const historyIdsToDelete: string[] = [];
+  for (const existing of existingTaskTables.task_stage_history) {
+    const id = String(existing.id);
+    const tid = String(existing.task_id);
+    if (deletedTaskIdSet.has(tid) || protectedTaskIds.has(tid) || legacyHistoryIds.has(id)) continue;
+    if (id.startsWith("sh_mig_") && toEpochMs(existing.at, 0) <= prevCompletedAt) {
+      historyIdsToDelete.push(id);
+    }
+  }
+  ops.push(...buildDeleteInOps("task_stage_history", "id", historyIdsToDelete));
+
+  // Documents
+  const legacyDocIds = new Set<string>();
+  const docsToUpsert: LensRow[] = [];
+  for (const row of data.documentRows) {
+    const id = String(row.id);
+    const tid = String(row.task_id);
+    legacyDocIds.add(id);
+    if (suppressedTaskIds.has(tid)) continue;
+    docsToUpsert.push(row);
+  }
+  pushUpsert("task_documents", ["id"], docsToUpsert);
+  const docIdsToDelete: string[] = [];
+  for (const existing of existingTaskTables.task_documents) {
+    const id = String(existing.id);
+    const tid = String(existing.task_id);
+    if (deletedTaskIdSet.has(tid) || protectedTaskIds.has(tid) || legacyDocIds.has(id)) continue;
+    if (toEpochMs(existing.created_at, 0) <= prevCompletedAt) {
+      docIdsToDelete.push(id);
+    }
+  }
+  ops.push(...buildDeleteInOps("task_documents", "id", docIdsToDelete));
+
+  // Columns
+  const existingColumns = new Map<string, LensRow>();
+  for (const row of existingTaskTables.board_columns) {
+    existingColumns.set(`${String(row.scope)}\u0000${String(row.id)}`, row);
+  }
+  const legacyColumnKeys = new Set<string>();
+  const colsToUpsert: LensRow[] = [];
+  for (const row of data.columnRows) {
+    const key = `${String(row.scope)}\u0000${String(row.id)}`;
+    legacyColumnKeys.add(key);
+    const existing = existingColumns.get(key);
+    if (existing && isExistingNewer(existing, row)) continue;
+    colsToUpsert.push(row);
+  }
+  pushUpsert("board_columns", ["scope", "id"], colsToUpsert);
+  for (const [key, existing] of existingColumns) {
+    if (legacyColumnKeys.has(key)) continue;
+    if (shouldDeleteMissing(existing, prevCompletedAt, undefined)) {
+      ops.push({
+        table: "board_columns",
+        op: "delete",
+        filter: [
+          { col: "scope", op: "eq", value: String(existing.scope) },
+          { col: "id", op: "eq", value: String(existing.id) },
+        ],
+      });
+    }
+  }
+
+  // Column scopes
+  const existingScopes = new Map<string, LensRow>();
+  for (const row of existingTaskTables.board_column_scopes) {
+    existingScopes.set(String(row.scope), row);
+  }
+  const legacyScopeKeys = new Set<string>();
+  const scopesToUpsert: LensRow[] = [];
+  for (const row of data.columnScopeRows) {
+    const scope = String(row.scope);
+    legacyScopeKeys.add(scope);
+    const existing = existingScopes.get(scope);
+    if (existing && isExistingNewer(existing, row)) continue;
+    scopesToUpsert.push(row);
+  }
+  pushUpsert("board_column_scopes", ["scope"], scopesToUpsert);
+  const scopesToDelete: string[] = [];
+  for (const [scope, existing] of existingScopes) {
+    if (legacyScopeKeys.has(scope)) continue;
+    if (toEpochMs(existing.updated_at, 0) <= prevCompletedAt) {
+      scopesToDelete.push(scope);
+    }
+  }
+  ops.push(...buildDeleteInOps("board_column_scopes", "scope", scopesToDelete));
+
+  return { ops, importedCount: tasksToUpsert.length };
+}
+
+async function buildTicketResyncOps(
+  data: ParsedLegacyBoard,
+  ticketTransport: LensStoreTransport,
+): Promise<{ ops: LensWriteOp[]; importedCount: number }> {
+  const [{ mark: prevMark }, existingTables] = await Promise.all([
+    readTakeoverMark(ticketTransport, TICKETS_SUBJECT, "tickets"),
+    readTablesConsistent(ticketTransport, TICKETS_SUBJECT, [
+      "project_tickets",
+      "ticket_links",
+      "ticket_reviews",
+      "project_tracks",
+      "ticket_ref_counters",
+      "deleted_ticket_refs",
+    ]),
+  ]);
+  const prevCompletedAt = prevMark?.completedAt ?? 0;
+
+  const existingTickets = new Map<string, LensRow>();
+  for (const row of existingTables.project_tickets) {
+    const tid = nullableString(row.task_id);
+    if (tid) existingTickets.set(tid, row);
+  }
+  const existingDeletedById = new Map<string, LensRow>();
+  for (const row of existingTables.deleted_ticket_refs) {
+    const tid = nullableString(row.task_id);
+    if (tid) existingDeletedById.set(tid, row);
+  }
+  const legacyDeletedAtById = new Map<string, number>();
+  for (const row of data.deletedRefRows) {
+    const tid = nullableString(row.task_id);
+    if (tid) legacyDeletedAtById.set(tid, toEpochMs(row.deleted_at, 0));
+  }
+
+  const incomingTicketIds = new Set<string>();
+  const suppressedTicketIds = new Set<string>();
+  const protectedTicketIds = new Set<string>();
+  const ticketsToUpsert: LensRow[] = [];
+
+  for (const incoming of data.ticketRows) {
+    const tid = String(incoming.task_id);
+    incomingTicketIds.add(tid);
+    const existing = existingTickets.get(tid);
+    if (!existing && isSuppressedByNewStoreDeletion(incoming, existingDeletedById.get(tid))) {
+      suppressedTicketIds.add(tid);
+      continue;
+    }
+    if (existing && isExistingNewer(existing, incoming)) {
+      protectedTicketIds.add(tid);
+      continue;
+    }
+    ticketsToUpsert.push(incoming);
+  }
+
+  const deletedTicketIds: string[] = [];
+  for (const [tid, existing] of existingTickets) {
+    if (incomingTicketIds.has(tid)) continue;
+    if (shouldDeleteMissing(existing, prevCompletedAt, legacyDeletedAtById.get(tid))) {
+      deletedTicketIds.push(tid);
+    } else {
+      protectedTicketIds.add(tid);
+    }
+  }
+  const deletedTicketIdSet = new Set(deletedTicketIds);
+
+  const ops: LensWriteOp[] = [];
+  const pushUpsert = (table: string, conflictColumns: string[], rows: LensRow[]) => {
+    const op = buildUpsertOp(table, conflictColumns, rows);
+    if (op) ops.push(op);
+  };
+
+  pushUpsert("project_tickets", ["task_id"], ticketsToUpsert);
+  ops.push(...buildDeleteInOps("ticket_links", "source_task_id", deletedTicketIds));
+  ops.push(...buildDeleteInOps("ticket_links", "target_task_id", deletedTicketIds));
+  ops.push(...buildDeleteInOps("ticket_reviews", "task_id", deletedTicketIds));
+  ops.push(...buildDeleteInOps("project_tickets", "task_id", deletedTicketIds));
+
+  // Ticket links
+  const legacyLinkIds = new Set<string>();
+  const linksToUpsert: LensRow[] = [];
+  for (const row of data.ticketLinkRows) {
+    const id = String(row.id);
+    const srcId = String(row.source_task_id);
+    const tgtId = nullableString(row.target_task_id);
+    legacyLinkIds.add(id);
+    if (suppressedTicketIds.has(srcId) || (tgtId !== null && suppressedTicketIds.has(tgtId))) {
+      continue;
+    }
+    if (protectedTicketIds.has(srcId)) continue;
+    linksToUpsert.push(row);
+  }
+  pushUpsert("ticket_links", ["id"], linksToUpsert);
+  const linkIdsToDelete: string[] = [];
+  for (const existing of existingTables.ticket_links) {
+    const id = String(existing.id);
+    const srcId = String(existing.source_task_id);
+    const tgtId = nullableString(existing.target_task_id);
+    if (
+      deletedTicketIdSet.has(srcId) ||
+      (tgtId !== null && deletedTicketIdSet.has(tgtId)) ||
+      protectedTicketIds.has(srcId) ||
+      legacyLinkIds.has(id)
+    ) {
+      continue;
+    }
+    if (toEpochMs(existing.created_at, 0) <= prevCompletedAt) {
+      linkIdsToDelete.push(id);
+    }
+  }
+  ops.push(...buildDeleteInOps("ticket_links", "id", linkIdsToDelete));
+
+  // Tracks
+  const existingTracks = new Map<string, LensRow>();
+  for (const row of existingTables.project_tracks) {
+    const id = nullableString(row.id);
+    if (id) existingTracks.set(id, row);
+  }
+  const legacyTrackIds = new Set<string>();
+  const tracksToUpsert: LensRow[] = [];
+  for (const row of data.trackRows) {
+    const id = String(row.id);
+    legacyTrackIds.add(id);
+    const existing = existingTracks.get(id);
+    if (existing && isExistingNewer(existing, row)) continue;
+    tracksToUpsert.push(row);
+  }
+  pushUpsert("project_tracks", ["id"], tracksToUpsert);
+  const trackIdsToDelete: string[] = [];
+  for (const [id, existing] of existingTracks) {
+    if (legacyTrackIds.has(id)) continue;
+    if (shouldDeleteMissing(existing, prevCompletedAt, undefined)) {
+      trackIdsToDelete.push(id);
+    }
+  }
+  ops.push(...buildDeleteInOps("project_tracks", "id", trackIdsToDelete));
+
+  // Counters (monotonic: never decrease a counter on resync)
+  const existingCounters = new Map<string, number>();
+  for (const row of existingTables.ticket_ref_counters) {
+    existingCounters.set(String(row.name), toNullableInt(row.value) ?? 0);
+  }
+  const countersToUpsert: LensRow[] = [];
+  for (const row of data.counterRows) {
+    const name = String(row.name);
+    const incomingVal = Math.max(0, toNullableInt(row.value) ?? 0);
+    const existingVal = existingCounters.get(name) ?? 0;
+    if (incomingVal > existingVal) {
+      countersToUpsert.push({ name, value: incomingVal });
+    }
+  }
+  pushUpsert("ticket_ref_counters", ["name"], countersToUpsert);
+
+  // Deleted ticket refs (monotonic tombstones: merge, never drop existing)
+  const deletedRefsToUpsert: LensRow[] = [];
+  for (const row of data.deletedRefRows) {
+    const tid = String(row.task_id);
+    const existing = existingDeletedById.get(tid);
+    const incomingRef = toNullableInt(row.ref_number);
+    const existingRef = existing ? toNullableInt(existing.ref_number) : null;
+    const incomingDeletedAt = toEpochMs(row.deleted_at, 0);
+    const existingDeletedAt = existing ? toEpochMs(existing.deleted_at, 0) : 0;
+    if (
+      !existing ||
+      (incomingRef !== null && incomingRef !== existingRef) ||
+      incomingDeletedAt > existingDeletedAt
+    ) {
+      deletedRefsToUpsert.push({
+        task_id: tid,
+        ref_number: incomingRef ?? existingRef,
+        deleted_at: Math.max(incomingDeletedAt, existingDeletedAt),
+      });
+    }
+  }
+  pushUpsert("deleted_ticket_refs", ["task_id"], deletedRefsToUpsert);
+
+  return { ops, importedCount: ticketsToUpsert.length };
 }
 
 export interface LegacyBoardCounts {
@@ -698,8 +1245,11 @@ export async function takeoverLegacyBoard(
           unreadable: parsed.taskUnreadable,
         };
       },
-      toOps(data) {
+      async toOps(data, ctx) {
         if (!data) return { ops: [], importedCount: 0 };
+        if (ctx.isResync) {
+          return buildTaskResyncOps(data, taskTransport, ticketTransport);
+        }
         const ops = [
           buildUpsertOp("tasks", ["id"], data.taskRows),
           buildUpsertOp("task_dependencies", ["task_id", "depends_on_task_id"], data.dependencyRows),
@@ -733,8 +1283,11 @@ export async function takeoverLegacyBoard(
           unreadable: parsed.ticketUnreadable,
         };
       },
-      toOps(data) {
+      async toOps(data, ctx) {
         if (!data) return { ops: [], importedCount: 0 };
+        if (ctx.isResync) {
+          return buildTicketResyncOps(data, ticketTransport);
+        }
         const ops = [
           buildUpsertOp("project_tickets", ["task_id"], data.ticketRows),
           buildUpsertOp("ticket_links", ["id"], data.ticketLinkRows),

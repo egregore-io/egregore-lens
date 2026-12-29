@@ -314,11 +314,19 @@ function seedSyntheticLegacyDb(dbPath: string, options: { includeCorruptRow?: bo
       );
     }
 
-    // Updates on task-ticket-42 (one status_change, one assignee_change, one note)
+    // Updates on task-ticket-42 (status_change variants including "Status: ..." and multiword arrow, assignee_change, note)
     db.prepare(`
       INSERT INTO action_item_updates (id, item_id, kind, body, findings_json, author, source, auto, created_at, bus_message_id)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run("upd-1", "task-ticket-42", "status_change", "todo -> in_progress", null, "builder-a", "auto", 1, t0 + 5_000, null);
+    db.prepare(`
+      INSERT INTO action_item_updates (id, item_id, kind, body, findings_json, author, source, auto, created_at, bus_message_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run("upd-1b", "task-ticket-42", "status_change", "Status: todo -> in_review", null, "builder-a", "auto", 1, t0 + 5_200, null);
+    db.prepare(`
+      INSERT INTO action_item_updates (id, item_id, kind, body, findings_json, author, source, auto, created_at, bus_message_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run("upd-1c", "task-ticket-42", "status_change", "In Progress → In Review", null, "builder-a", "auto", 1, t0 + 5_400, null);
     db.prepare(`
       INSERT INTO action_item_updates (id, item_id, kind, body, findings_json, author, source, auto, created_at, bus_message_id)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -364,13 +372,30 @@ function seedSyntheticLegacyDb(dbPath: string, options: { includeCorruptRow?: bo
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run("trk-1", "proj-alpha", 1, "Reliability", "Core stability work", 0, "active", t0, t0);
 
-    // Counters + deleted ticket ref (43 must never be reused)
+    // Counters + deleted ticket ref (43 must never be reused; production deleted_tickets.py shape)
     db.prepare("INSERT INTO ref_counters (name, value) VALUES (?, ?)").run("task", 42);
     db.prepare("INSERT INTO ref_counters (name, value) VALUES (?, ?)").run("track", 1);
     db.prepare("INSERT INTO board_deleted_tickets (id, deletion, records) VALUES (?, ?, ?)").run(
       "deleted-task-43",
       "del-43",
-      JSON.stringify({ ref_number: 43, deleted_at: t0 + 1_500 }),
+      JSON.stringify({
+        board_items: [],
+        board_aliases: [],
+        jira_issue_links: [],
+        action_items: [
+          {
+            id: "deleted-task-43",
+            title: "Deleted item",
+            ref_number: 43,
+            updated_at: t0 + 1_500,
+          },
+        ],
+        action_item_updates: [],
+        action_item_documents: [],
+        action_item_links: [],
+        pruned: [],
+        refs: {},
+      }),
     );
   } finally {
     db.close();
@@ -399,9 +424,9 @@ describe("tasks and tickets split storage + unified coreTakeover", () => {
     expect(report.ticketsReport.status).toBe("imported");
     expect(report.before).toEqual({
       tasks: 4,
-      tickets: 1,
-      updates: 3,
-      stageHistory: 1,
+      tickets: 2,
+      updates: 5,
+      stageHistory: 3,
       dependencies: 1,
       ticketLinks: 2,
       documents: 1,
@@ -432,9 +457,13 @@ describe("tasks and tickets split storage + unified coreTakeover", () => {
     const ticketService = createTicketService({ transport: ticketTransport, tasks: taskService });
 
     const initialTickets = await ticketService.listTickets();
-    expect(initialTickets).toHaveLength(1);
-    expect(initialTickets[0].ticket.refNumber).toBe(42);
-    expect(initialTickets[0].links).toHaveLength(2);
+    expect(initialTickets).toHaveLength(2);
+    const numberedTicket = initialTickets.find((t) => t.task.id === "task-ticket-42")!;
+    expect(numberedTicket.ticket.refNumber).toBe(42);
+    expect(numberedTicket.links).toHaveLength(2);
+    const projectOnlyTicket = initialTickets.find((t) => t.task.id === "task-proj-noticket")!;
+    expect(projectOnlyTicket.ticket.refNumber).toBeNull();
+    expect(projectOnlyTicket.task.projectId).toBe("proj-alpha");
 
     const allTasks = await taskService.listTasks();
     expect(allTasks).toHaveLength(4);
@@ -448,21 +477,41 @@ describe("tasks and tickets split storage + unified coreTakeover", () => {
     expect(byId.get("task-ticket-42")!.lastActor).toBe("builder-a");
     expect(byId.get("task-ticket-42")!.lastUpdateText).toBe("Captured failing trace");
     expect(byId.get("task-proj-noticket")!.projectId).toBe("proj-alpha");
-    expect(byId.get("task-proj-noticket")!.hasTicket).toBe(false);
+    expect(byId.get("task-proj-noticket")!.hasTicket).toBe(true);
+    expect(byId.get("task-proj-noticket")!.ticket?.refNumber).toBeNull();
 
     expect(await taskService.countTasks()).toBe(3);
-    expect(await ticketService.countTickets()).toBe(1);
+    expect(await ticketService.countTickets()).toBe(2);
 
     const history = await taskService.listStageHistory();
-    expect(history).toHaveLength(1);
-    expect(history[0].eventKind).toBe("started");
+    expect(history).toHaveLength(3);
+    const historyById = new Map(history.map((h) => [h.id, h]));
+    expect(historyById.get("sh_mig_upd-1")).toMatchObject({
+      fromStatus: "todo",
+      toStatus: "in_progress",
+      eventKind: "started",
+    });
+    expect(historyById.get("sh_mig_upd-1b")).toMatchObject({
+      fromStatus: "todo",
+      toStatus: "in_review",
+      eventKind: "sent_to_review",
+    });
+    expect(historyById.get("sh_mig_upd-1c")).toMatchObject({
+      fromStatus: "In Progress",
+      toStatus: "In Review",
+      eventKind: "sent_to_review",
+    });
 
     const createdTicket = await ticketService.createTicket({
       title: "Add retry jitter",
       projectId: "proj-alpha",
       kind: "feature",
+      originJson: JSON.stringify({ source: "cli" }),
+      metadataJson: JSON.stringify({ area: "sync" }),
     });
     expect(createdTicket.ticket.refNumber).toBe(44);
+    expect(createdTicket.ticket.originJson).toBe(JSON.stringify({ source: "cli" }));
+    expect(createdTicket.ticket.metadataJson).toBe(JSON.stringify({ area: "sync" }));
 
     const events: Array<{ operation: string; taskId?: string }> = [];
     const unsubscribe = taskService.subscribe((ev) => {
@@ -531,7 +580,7 @@ describe("tasks and tickets split storage + unified coreTakeover", () => {
     ]);
     expect(recovered.tasksReport.notice).toContain("corrupt-row-1");
     expect(recovered.after.tasks).toBe(4);
-    expect(recovered.after.tickets).toBe(1);
+    expect(recovered.after.tickets).toBe(2);
 
     // 3. Back and forward again: a new item written in the legacy DB triggers a clean resync.
     const db = new DatabaseSync(legacyDbPath);
@@ -571,6 +620,460 @@ describe("tasks and tickets split storage + unified coreTakeover", () => {
     expect(resynced.tasksReport.status).toBe("resynced");
     expect(resynced.ticketsReport.status).toBe("resynced");
     expect(resynced.after.tasks).toBe(5);
-    expect(resynced.after.tickets).toBe(2);
+    expect(resynced.after.tickets).toBe(3);
+  });
+
+  it("enforces originJson/metadataJson preservation, explicit refNumber validation, uniqueness, and atomic updateTicket membership checks", async () => {
+    const dataHome = makeTempDataHome();
+    const legacyDbPath = path.join(dataHome, "cache", "ui-cache.sqlite3");
+    seedSyntheticLegacyDb(legacyDbPath);
+
+    const taskStore = guardedStore(taskSchemaSql);
+    const ticketStore = guardedStore(ticketSchemaSql);
+    const taskTransport = taskStore.client("lens-tasks");
+    const ticketTransport = ticketStore.client("lens-tickets");
+
+    await takeoverLegacyBoard({ dataHome, taskTransport, ticketTransport });
+
+    const taskService = createTaskService({ transport: taskTransport });
+    const ticketService = createTicketService({ transport: ticketTransport, tasks: taskService });
+
+    const plainTaskBefore = await taskService.getTask("task-plain-1");
+    expect(plainTaskBefore?.title).toBe("Buy office adapters");
+
+    // updateTicket on a plain task must reject BEFORE modifying any task field.
+    await expect(
+      ticketService.updateTicket("task-plain-1", {
+        title: "Mutated plain title",
+        reviewer: "reviewer-b",
+      }),
+    ).rejects.toThrow("Ticket for task task-plain-1 not found");
+    expect((await taskService.getTask("task-plain-1"))?.title).toBe("Buy office adapters");
+
+    await expect(
+      ticketService.updateTicket("task-plain-1", {
+        title: "Mutated task-only title",
+      }),
+    ).rejects.toThrow("Ticket for task task-plain-1 not found");
+    expect((await taskService.getTask("task-plain-1"))?.title).toBe("Buy office adapters");
+
+    // promoteTaskToTicket preserves originJson and metadataJson and rejects invalid/duplicate/deleted refs.
+    await expect(
+      ticketService.promoteTaskToTicket("task-plain-1", { refNumber: 0 }),
+    ).rejects.toThrow("Invalid ticket refNumber");
+    await expect(
+      ticketService.promoteTaskToTicket("task-plain-1", { refNumber: -3 }),
+    ).rejects.toThrow("Invalid ticket refNumber");
+    await expect(
+      ticketService.promoteTaskToTicket("task-plain-1", { refNumber: 1.5 }),
+    ).rejects.toThrow("Invalid ticket refNumber");
+    await expect(
+      ticketService.promoteTaskToTicket("task-plain-1", { refNumber: 42 }),
+    ).rejects.toThrow("already in use");
+    await expect(
+      ticketService.promoteTaskToTicket("task-plain-1", { refNumber: 43 }),
+    ).rejects.toThrow("reserved by a deleted ticket");
+
+    const taskCountBefore = (await taskService.listTasks()).length;
+    await expect(
+      ticketService.createTicket({
+        id: "task-orphan-check",
+        title: "Should not create orphan task",
+        refNumber: 42,
+      }),
+    ).rejects.toThrow("already in use");
+    await expect(
+      ticketService.createTicket({
+        id: "task-orphan-del",
+        title: "Should not reuse deleted ref",
+        refNumber: 43,
+      }),
+    ).rejects.toThrow("reserved by a deleted ticket");
+    expect((await taskService.listTasks()).length).toBe(taskCountBefore);
+    expect(await taskService.getTask("task-orphan-check")).toBeNull();
+    expect(await taskService.getTask("task-orphan-del")).toBeNull();
+
+    const promoted = await ticketService.promoteTaskToTicket("task-plain-1", {
+      refNumber: 50,
+      originJson: JSON.stringify({ source: "import" }),
+      metadataJson: JSON.stringify({ originTag: "promoted" }),
+    });
+    expect(promoted.ticket.refNumber).toBe(50);
+    expect(promoted.ticket.originJson).toBe(JSON.stringify({ source: "import" }));
+    expect(promoted.ticket.metadataJson).toBe(JSON.stringify({ originTag: "promoted" }));
+    expect((await ticketService.getTicket(50))?.task.id).toBe("task-plain-1");
+
+    // Storage-level UNIQUE constraint rejects a direct duplicate ref_number while allowing multiple NULLs.
+    await expect(
+      ticketTransport.batch({
+        subject: "tickets",
+        mutationId: "dup-ref-test",
+        expectedRevision: 2,
+        operation: "test.dup",
+        operations: [
+          {
+            table: "project_tickets",
+            op: "insert",
+            row: {
+              task_id: "idea-plain-1",
+              ref_number: 50,
+              kind: "idea",
+              track_id: null,
+              repo: null,
+              acceptance_criteria: "",
+              reviewer: null,
+              origin_json: null,
+              metadata_json: "{}",
+              created_at: 1,
+              updated_at: 1,
+              revision: 1,
+            },
+          },
+        ],
+      }),
+    ).rejects.toThrow();
+
+    const nullRef = await ticketService.promoteTaskToTicket("idea-plain-1", {
+      refNumber: null,
+      originJson: JSON.stringify({ source: "manual" }),
+      metadataJson: JSON.stringify({ note: "unnumbered" }),
+    });
+    expect(nullRef.ticket.refNumber).toBeNull();
+    expect(nullRef.ticket.originJson).toBe(JSON.stringify({ source: "manual" }));
+    expect(nullRef.ticket.metadataJson).toBe(JSON.stringify({ note: "unnumbered" }));
+
+    ticketService.stop();
+    taskService.stop();
+  });
+
+  it("retries readAll and loadSnapshot on interleaved writes across pages and boot epoch changes", async () => {
+    const taskStore = guardedStore(taskSchemaSql);
+    const taskBase = taskStore.client("lens-tasks");
+    const now = 1_700_000_000_000;
+
+    // Seed 2001 tasks so readAll must read two pages (offset 0 and offset 2000).
+    const makeTaskRow = (idx: number) => ({
+      id: `tsk_${String(idx).padStart(4, "0")}`,
+      title: `Task ${idx}`,
+      description: "",
+      project_id: "proj-alpha",
+      is_idea: 0,
+      tags_json: "[]",
+      status: "todo",
+      priority: "medium",
+      assignee_json: null,
+      parent_id: null,
+      position: idx,
+      blocked_reason: null,
+      planned_start: null,
+      planned_end: null,
+      estimate_minutes: null,
+      due_at: null,
+      status_changed_at: now,
+      assigned_at: null,
+      completed_at: null,
+      archived_at: null,
+      archived_by: null,
+      archive_reason: null,
+      created_at: now,
+      updated_at: now,
+      revision: 1,
+    });
+
+    const firstBatchRes = await taskBase.batch({
+      subject: "tasks",
+      mutationId: "seed-tasks-1",
+      expectedRevision: 0,
+      operation: "seed",
+      operations: [{ table: "tasks", op: "insert", rows: Array.from({ length: 1001 }, (_, i) => makeTaskRow(i)) }],
+    });
+    const secondBatchRes = await taskBase.batch({
+      subject: "tasks",
+      mutationId: "seed-tasks-2",
+      expectedRevision: firstBatchRes.revision,
+      operation: "seed",
+      operations: [{ table: "tasks", op: "insert", rows: Array.from({ length: 1000 }, (_, i) => makeTaskRow(1001 + i)) }],
+    });
+
+    let taskPage0Reads = 0;
+    let interleavedTaskWrite = false;
+    let restartedOnce = false;
+    const taskTransport: LensStoreTransport = {
+      ...taskBase,
+      async read(req) {
+        if (req.table === "tasks" && (req.offset ?? 0) === 0) {
+          taskPage0Reads += 1;
+        }
+        if (req.table === "tasks" && req.offset === 2000 && !interleavedTaskWrite) {
+          interleavedTaskWrite = true;
+          await taskBase.batch({
+            subject: "tasks",
+            mutationId: "interleaved-task-page1-edit",
+            expectedRevision: secondBatchRes.revision,
+            operation: "concurrent.edit",
+            operations: [
+              {
+                table: "tasks",
+                op: "update",
+                set: { title: "Concurrent edit on page 1", updated_at: now + 1000, revision: 2 },
+                filter: [{ col: "id", op: "eq", value: "tsk_0000" }],
+              },
+            ],
+          });
+        }
+        if (req.table === "task_updates" && !restartedOnce) {
+          restartedOnce = true;
+          taskStore.restart();
+        }
+        return taskBase.read(req);
+      },
+    };
+
+    const taskService = createTaskService({ transport: taskTransport });
+    const updatedTask = await taskService.updateTask("tsk_0000", {
+      description: "Caller description update",
+    });
+
+    expect(interleavedTaskWrite).toBe(true);
+    expect(restartedOnce).toBe(true);
+    expect(taskPage0Reads).toBeGreaterThanOrEqual(2);
+    expect(updatedTask.title).toBe("Concurrent edit on page 1");
+    expect(updatedTask.description).toBe("Caller description update");
+
+    // Seed 2001 project tickets and interleave a page-1 write during page-2 read.
+    const ticketStore = guardedStore(ticketSchemaSql);
+    const ticketBase = ticketStore.client("lens-tickets");
+    const makeTicketRow = (idx: number) => ({
+      task_id: `tsk_${String(idx).padStart(4, "0")}`,
+      ref_number: idx + 1,
+      kind: "issue",
+      track_id: null,
+      repo: null,
+      acceptance_criteria: "",
+      reviewer: "initial-reviewer",
+      origin_json: null,
+      metadata_json: "{}",
+      created_at: now,
+      updated_at: now,
+      revision: 1,
+    });
+
+    const firstTicketBatch = await ticketBase.batch({
+      subject: "tickets",
+      mutationId: "seed-tickets-first",
+      expectedRevision: 0,
+      operation: "seed",
+      operations: [{ table: "project_tickets", op: "insert", rows: Array.from({ length: 1001 }, (_, i) => makeTicketRow(i)) }],
+    });
+    const secondTicketBatch = await ticketBase.batch({
+      subject: "tickets",
+      mutationId: "seed-tickets-second",
+      expectedRevision: firstTicketBatch.revision,
+      operation: "seed",
+      operations: [{ table: "project_tickets", op: "insert", rows: Array.from({ length: 1000 }, (_, i) => makeTicketRow(1001 + i)) }],
+    });
+
+    let ticketPage0Reads = 0;
+    let interleavedTicketWrite = false;
+    const ticketTransport: LensStoreTransport = {
+      ...ticketBase,
+      async read(req) {
+        if (req.table === "project_tickets" && (req.offset ?? 0) === 0) {
+          ticketPage0Reads += 1;
+        }
+        if (req.table === "project_tickets" && req.offset === 2000 && !interleavedTicketWrite) {
+          interleavedTicketWrite = true;
+          await ticketBase.batch({
+            subject: "tickets",
+            mutationId: "interleaved-ticket-page1-edit",
+            expectedRevision: secondTicketBatch.revision,
+            operation: "concurrent.edit",
+            operations: [
+              {
+                table: "project_tickets",
+                op: "update",
+                set: { reviewer: "concurrent-reviewer", updated_at: now + 1000, revision: 2 },
+                filter: [{ col: "task_id", op: "eq", value: "tsk_0000" }],
+              },
+            ],
+          });
+        }
+        return ticketBase.read(req);
+      },
+    };
+
+    const ticketService = createTicketService({ transport: ticketTransport, tasks: taskService });
+    const updatedTicket = await ticketService.updateTicket("tsk_0000", {
+      acceptanceCriteria: "Updated criteria",
+    });
+
+    expect(interleavedTicketWrite).toBe(true);
+    expect(ticketPage0Reads).toBeGreaterThanOrEqual(2);
+    expect(updatedTicket.ticket.reviewer).toBe("concurrent-reviewer");
+    expect(updatedTicket.ticket.acceptanceCriteria).toBe("Updated criteria");
+
+    ticketService.stop();
+    taskService.stop();
+  });
+
+  it("resync removes legacy-deleted tasks without resurrecting deletions or overwriting newer new-store edits", async () => {
+    const dataHome = makeTempDataHome();
+    const legacyDbPath = path.join(dataHome, "cache", "ui-cache.sqlite3");
+    seedSyntheticLegacyDb(legacyDbPath);
+
+    const taskTransport = guardedStore(taskSchemaSql).client("lens-tasks");
+    const ticketTransport = guardedStore(ticketSchemaSql).client("lens-tickets");
+
+    const initial = await takeoverLegacyBoard({
+      dataHome,
+      taskTransport,
+      ticketTransport,
+      now: () => 1_700_000_100_000,
+    });
+    expect(initial.after.tasks).toBe(4);
+    expect(initial.after.tickets).toBe(2);
+
+    const taskService = createTaskService({ transport: taskTransport });
+    const ticketService = createTicketService({ transport: ticketTransport, tasks: taskService });
+
+    // 1. Edit unrelated task and ticket in the new store.
+    await taskService.updateTask("task-plain-1", { title: "New store plain edit" });
+    await ticketService.updateTicket("task-ticket-42", { reviewer: "new-store-reviewer" });
+
+    // 2. Create a brand-new ticket in the new store (advances counter to 44).
+    const createdInNewStore = await ticketService.createTicket({
+      id: "task-created-new",
+      title: "Created in new store",
+      projectId: "proj-alpha",
+    });
+    expect(createdInNewStore.ticket.refNumber).toBe(44);
+
+    // 3. Delete a legacy-imported item in the new store and record its tombstone (must not resurrect).
+    const tombstoneRes = await ticketTransport.read({
+      subject: "tickets",
+      table: "deleted_ticket_refs",
+      limit: 1,
+    });
+    const dbSeedTombstone = new DatabaseSync(legacyDbPath);
+    try {
+      dbSeedTombstone.prepare(`
+        INSERT INTO action_items (
+          id, title, description, status, priority, assignee_json, acceptance_criteria,
+          origin_json, parent_id, project_id, repo, metadata_json, item_json,
+          created_at, updated_at, completed_at, track_id, ref_number, status_changed_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        "task-deleted-in-new",
+        "Deleted in new store",
+        "",
+        "todo",
+        "medium",
+        "{}",
+        "",
+        "{}",
+        null,
+        "proj-alpha",
+        "",
+        "{}",
+        "{}",
+        1_700_000_001_000,
+        1_700_000_001_000,
+        null,
+        null,
+        41,
+        1_700_000_001_000,
+      );
+    } finally {
+      dbSeedTombstone.close();
+    }
+    await ticketTransport.batch({
+      subject: "tickets",
+      mutationId: "new-store-tombstone",
+      expectedRevision: tombstoneRes.revision,
+      operation: "ticket.delete",
+      operations: [
+        {
+          table: "deleted_ticket_refs",
+          op: "upsert",
+          conflictColumns: ["task_id"],
+          row: { task_id: "task-deleted-in-new", ref_number: 41, deleted_at: Date.now() },
+        },
+      ],
+    });
+
+    // 4. Modify the legacy DB: delete task-proj-noticket (with production tombstone) and idea-plain-1
+    //    (without tombstone), and write an older stale edit to task-plain-1.
+    const db = new DatabaseSync(legacyDbPath);
+    try {
+      db.prepare("DELETE FROM action_items WHERE id = ?").run("task-proj-noticket");
+      db.prepare("INSERT INTO board_deleted_tickets (id, deletion, records) VALUES (?, ?, ?)").run(
+        "task-proj-noticket",
+        "del-proj-noticket",
+        JSON.stringify({
+          board_items: [],
+          board_aliases: [],
+          jira_issue_links: [],
+          action_items: [
+            {
+              id: "task-proj-noticket",
+              title: "Draft release notes",
+              ref_number: null,
+              updated_at: 1_700_000_004_000,
+            },
+          ],
+          action_item_updates: [],
+          action_item_documents: [],
+          action_item_links: [],
+          pruned: [],
+          refs: {},
+        }),
+      );
+      db.prepare("DELETE FROM action_items WHERE id = ?").run("idea-plain-1");
+      db.prepare("UPDATE action_items SET title = ?, updated_at = ? WHERE id = ?").run(
+        "Stale legacy edit",
+        1_700_000_002_000,
+        "task-plain-1",
+      );
+    } finally {
+      db.close();
+    }
+
+    // 5. Resync from legacy DB.
+    const resynced = await takeoverLegacyBoard({
+      dataHome,
+      taskTransport,
+      ticketTransport,
+      now: () => 1_700_000_200_000,
+    });
+    expect(resynced.tasksReport.status).toBe("resynced");
+    expect(resynced.ticketsReport.status).toBe("resynced");
+
+    taskService.invalidate();
+    ticketService.invalidate();
+
+    // Deleted legacy items are removed.
+    expect(await taskService.getTask("task-proj-noticket")).toBeNull();
+    expect(await ticketService.getTicket("task-proj-noticket")).toBeNull();
+    expect(await taskService.getTask("idea-plain-1")).toBeNull();
+
+    // New-store deletion is not resurrected.
+    expect(await taskService.getTask("task-deleted-in-new")).toBeNull();
+    expect(await ticketService.getTicket("task-deleted-in-new")).toBeNull();
+
+    // Newer new-store edits are preserved.
+    expect((await taskService.getTask("task-plain-1"))?.title).toBe("New store plain edit");
+    expect((await ticketService.getTicket("task-ticket-42"))?.ticket.reviewer).toBe("new-store-reviewer");
+
+    // Brand-new new-store ticket survives and counter did not regress below 44.
+    expect((await taskService.getTask("task-created-new"))?.title).toBe("Created in new store");
+    expect((await ticketService.getTicket("task-created-new"))?.ticket.refNumber).toBe(44);
+    const nextTicket = await ticketService.createTicket({
+      title: "After resync ticket",
+      projectId: "proj-alpha",
+    });
+    expect(nextTicket.ticket.refNumber).toBe(45);
+
+    ticketService.stop();
+    taskService.stop();
   });
 });

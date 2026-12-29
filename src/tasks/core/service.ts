@@ -91,13 +91,21 @@ export interface TaskService {
 }
 
 const PAGE_LIMIT = 2000;
+const READ_TRIES = 8;
 const TERMINAL_STATUSES = new Set(["done", "closed", "dropped", "cancelled"]);
 
-async function readAll(transport: LensStoreTransport, table: string): Promise<{ rows: LensRow[]; seq: number; revision: number; bootEpoch: string }> {
+interface ReadAllResult {
+  rows: LensRow[];
+  seq: number;
+  revision: number;
+  bootEpoch: string;
+}
+
+async function readAll(transport: LensStoreTransport, table: string): Promise<ReadAllResult | null> {
   const rows: LensRow[] = [];
   let seq = 0;
-  let revision = 0;
-  let bootEpoch = "";
+  let revision: number | null = null;
+  let bootEpoch: string | null = null;
   for (;;) {
     const page = await transport.read({
       subject: TASKS_SUBJECT,
@@ -106,12 +114,18 @@ async function readAll(transport: LensStoreTransport, table: string): Promise<{ 
       offset: rows.length,
       orderBy: [{ col: "insertion_order", dir: "asc" }],
     });
-    seq = page.seq;
-    revision = page.revision;
-    bootEpoch = page.bootEpoch;
+    if (revision === null) {
+      revision = page.revision;
+      bootEpoch = page.bootEpoch;
+      seq = page.seq;
+    } else if (page.revision !== revision || page.bootEpoch !== bootEpoch) {
+      return null;
+    } else {
+      seq = Math.min(seq, page.seq);
+    }
     rows.push(...page.rows);
     if (!page.truncated || page.rows.length === 0) {
-      return { rows, seq, revision, bootEpoch };
+      return { rows, seq, revision, bootEpoch: bootEpoch ?? "" };
     }
   }
 }
@@ -244,66 +258,91 @@ export function createTaskService({
 
   async function loadSnapshot(force = false): Promise<Snapshot> {
     if (snapshot && !force) return snapshot;
-    const [taskRes, depRes, updRes, histRes, docRes, colRes] = await Promise.all([
-      readAll(transport, "tasks"),
-      readAll(transport, "task_dependencies"),
-      readAll(transport, "task_updates"),
-      readAll(transport, "task_stage_history"),
-      readAll(transport, "task_documents"),
-      readAll(transport, "board_columns"),
-    ]);
+    for (let attempt = 0; attempt < READ_TRIES; attempt++) {
+      const [taskRes, depRes, updRes, histRes, docRes, colRes] = await Promise.all([
+        readAll(transport, "tasks"),
+        readAll(transport, "task_dependencies"),
+        readAll(transport, "task_updates"),
+        readAll(transport, "task_stage_history"),
+        readAll(transport, "task_documents"),
+        readAll(transport, "board_columns"),
+      ]);
 
-    const tasks = new Map<string, LensRow>();
-    for (const row of taskRes.rows) {
-      tasks.set(String(row.id), row);
+      if (!taskRes || !depRes || !updRes || !histRes || !docRes || !colRes) {
+        await giveWay(attempt);
+        continue;
+      }
+
+      const { revision, bootEpoch } = taskRes;
+      if (
+        depRes.revision !== revision ||
+        depRes.bootEpoch !== bootEpoch ||
+        updRes.revision !== revision ||
+        updRes.bootEpoch !== bootEpoch ||
+        histRes.revision !== revision ||
+        histRes.bootEpoch !== bootEpoch ||
+        docRes.revision !== revision ||
+        docRes.bootEpoch !== bootEpoch ||
+        colRes.revision !== revision ||
+        colRes.bootEpoch !== bootEpoch
+      ) {
+        await giveWay(attempt);
+        continue;
+      }
+
+      const tasks = new Map<string, LensRow>();
+      for (const row of taskRes.rows) {
+        tasks.set(String(row.id), row);
+      }
+
+      const dependencies = new Map<string, string[]>();
+      for (const row of depRes.rows) {
+        const tid = String(row.task_id);
+        const dep = String(row.depends_on_task_id);
+        const list = dependencies.get(tid);
+        if (list) list.push(dep);
+        else dependencies.set(tid, [dep]);
+      }
+
+      const updatesByTask = new Map<string, TaskUpdate[]>();
+      for (const row of updRes.rows) {
+        const u = toTaskUpdate(row);
+        const list = updatesByTask.get(u.taskId);
+        if (list) list.push(u);
+        else updatesByTask.set(u.taskId, [u]);
+      }
+      for (const list of updatesByTask.values()) {
+        list.sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+      }
+
+      const stageHistory = histRes.rows.map(toStageHistory);
+      stageHistory.sort((a, b) => a.at - b.at || a.id.localeCompare(b.id));
+
+      const documentsByTask = new Map<string, TaskDocument[]>();
+      for (const row of docRes.rows) {
+        const d = toDocument(row);
+        const list = documentsByTask.get(d.taskId);
+        if (list) list.push(d);
+        else documentsByTask.set(d.taskId, [d]);
+      }
+
+      const columns = colRes.rows.map(toColumn);
+      columns.sort((a, b) => a.position - b.position || a.id.localeCompare(b.id));
+
+      snapshot = {
+        seq: Math.min(taskRes.seq, depRes.seq, updRes.seq, histRes.seq, docRes.seq, colRes.seq),
+        revision,
+        bootEpoch,
+        tasks,
+        dependencies,
+        updatesByTask,
+        stageHistory,
+        documentsByTask,
+        columns,
+      };
+      return snapshot;
     }
-
-    const dependencies = new Map<string, string[]>();
-    for (const row of depRes.rows) {
-      const tid = String(row.task_id);
-      const dep = String(row.depends_on_task_id);
-      const list = dependencies.get(tid);
-      if (list) list.push(dep);
-      else dependencies.set(tid, [dep]);
-    }
-
-    const updatesByTask = new Map<string, TaskUpdate[]>();
-    for (const row of updRes.rows) {
-      const u = toTaskUpdate(row);
-      const list = updatesByTask.get(u.taskId);
-      if (list) list.push(u);
-      else updatesByTask.set(u.taskId, [u]);
-    }
-    for (const list of updatesByTask.values()) {
-      list.sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
-    }
-
-    const stageHistory = histRes.rows.map(toStageHistory);
-    stageHistory.sort((a, b) => a.at - b.at || a.id.localeCompare(b.id));
-
-    const documentsByTask = new Map<string, TaskDocument[]>();
-    for (const row of docRes.rows) {
-      const d = toDocument(row);
-      const list = documentsByTask.get(d.taskId);
-      if (list) list.push(d);
-      else documentsByTask.set(d.taskId, [d]);
-    }
-
-    const columns = colRes.rows.map(toColumn);
-    columns.sort((a, b) => a.position - b.position || a.id.localeCompare(b.id));
-
-    snapshot = {
-      seq: Math.max(taskRes.seq, depRes.seq, updRes.seq, histRes.seq, docRes.seq, colRes.seq),
-      revision: taskRes.revision,
-      bootEpoch: taskRes.bootEpoch,
-      tasks,
-      dependencies,
-      updatesByTask,
-      stageHistory,
-      documentsByTask,
-      columns,
-    };
-    return snapshot;
+    throw new LensStoreError("stale_revision", "Failed to read a consistent task snapshot");
   }
 
   async function commit<T>(

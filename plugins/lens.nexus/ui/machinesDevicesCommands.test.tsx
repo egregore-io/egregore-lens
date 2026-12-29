@@ -5,6 +5,8 @@ import {
   approveOwnerPhoneEnrollmentCommand,
   approvePendingDeviceCommand,
   DeviceApprovalRollbackError,
+  isLocalGatewayUnavailableError,
+  LOCAL_GATEWAY_NEEDED_MESSAGE,
   sanitizeReachError,
   saveRemoteAccessWayCommand,
 } from "./machinesDevicesCommands";
@@ -330,5 +332,32 @@ describe("machinesDevicesCommands security invariants", () => {
 
     setDevicesStoreForTest(ui, null);
     setPeerLinksStoreForTest(ui, null);
+  });
+
+  it("maps local Gateway unavailability to a clear notice while keeping auth and wrong-source errors distinct", () => {
+    const gatewayOff = new Error("Start the local Gateway to use this feature.");
+    expect(isLocalGatewayUnavailableError(gatewayOff)).toBe(true);
+    expect(sanitizeReachError(gatewayOff)).toBe(LOCAL_GATEWAY_NEEDED_MESSAGE);
+
+    const legacyUnconfigured = new Error(
+      "nexus gateway not configured — set LENS_NEXUS_GATEWAY_URL, run `nexus gateway start`",
+    );
+    expect(isLocalGatewayUnavailableError(legacyUnconfigured)).toBe(true);
+    expect(sanitizeReachError(legacyUnconfigured)).toBe(LOCAL_GATEWAY_NEEDED_MESSAGE);
+    expect(sanitizeReachError(legacyUnconfigured)).not.toContain("LENS_NEXUS_GATEWAY_URL");
+
+    const auth401 = new Error("HTTP 401: not logged in");
+    expect(isLocalGatewayUnavailableError(auth401)).toBe(false);
+    expect(sanitizeReachError(auth401)).not.toBe(LOCAL_GATEWAY_NEEDED_MESSAGE);
+
+    const forbidden = new Error(
+      "PluginCommandError: [forbidden] owner device management requires a local human admin",
+    );
+    expect(isLocalGatewayUnavailableError(forbidden)).toBe(false);
+    expect(sanitizeReachError(forbidden)).not.toBe(LOCAL_GATEWAY_NEEDED_MESSAGE);
+
+    const wrongSource = new Error("link/thread gateway no longer matches the captured gateway");
+    expect(isLocalGatewayUnavailableError(wrongSource)).toBe(false);
+    expect(sanitizeReachError(wrongSource)).not.toBe(LOCAL_GATEWAY_NEEDED_MESSAGE);
   });
 });

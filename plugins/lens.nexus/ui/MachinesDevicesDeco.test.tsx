@@ -744,4 +744,60 @@ describe("MachinesDevicesDeco", () => {
     );
     expect(screen.queryByTestId("reach-open-way")).toBeNull();
   });
+
+  it("shows a clear Gateway-needed notice when local Gateway is off, keeping auth and wrong-source errors distinct", async () => {
+    const setupErrorCase = (errorText: string) => {
+      const { ui } = makeMockUi();
+      setDevicesStoreForTest(
+        ui,
+        new DevicesStore({
+          readDevices: async () => {
+            throw new Error(errorText);
+          },
+          subscribeInvalidation: () => () => {},
+        }),
+      );
+      setPeerLinksStoreForTest(
+        ui,
+        new PeerLinksStore({
+          readLinksAndInvites: async () => {
+            throw new Error(errorText);
+          },
+          readLinkDetail: async () => null,
+          subscribeInvalidation: () => () => {},
+        }),
+      );
+      return ui;
+    };
+
+    const offUi = setupErrorCase("Start the local Gateway to use this feature.");
+    const first = render(<MachinesDevicesDeco ui={offUi} />);
+    await waitFor(() => {
+      expect(screen.getByTestId("reach-gateway-needed")).toBeTruthy();
+    });
+    expect(screen.getByTestId("reach-gateway-needed").textContent).toMatch(
+      /Start the local Gateway/i,
+    );
+    expect(screen.queryByTestId("reach-load-error")).toBeNull();
+    first.unmount();
+
+    const authUi = setupErrorCase("HTTP 401: not logged in");
+    const second = render(<MachinesDevicesDeco ui={authUi} />);
+    await waitFor(() => {
+      expect(screen.getByTestId("reach-load-error")).toBeTruthy();
+    });
+    expect(screen.queryByTestId("reach-gateway-needed")).toBeNull();
+    expect(screen.getByTestId("reach-load-error").textContent).not.toMatch(
+      /Start the local Gateway/i,
+    );
+    second.unmount();
+
+    const sourceUi = setupErrorCase("link/thread gateway no longer matches the captured gateway");
+    render(<MachinesDevicesDeco ui={sourceUi} />);
+    await waitFor(() => {
+      expect(screen.getByTestId("reach-load-error")).toBeTruthy();
+    });
+    expect(screen.queryByTestId("reach-gateway-needed")).toBeNull();
+    expect(screen.getByTestId("reach-load-error").textContent).toMatch(/no longer matches/i);
+  });
 });

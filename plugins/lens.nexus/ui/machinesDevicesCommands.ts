@@ -57,16 +57,37 @@ export class DeviceApprovalRollbackError extends Error {
   }
 }
 
+export const LOCAL_GATEWAY_NEEDED_MESSAGE =
+  "Start the local Gateway to manage paired devices and link other computers or phones.";
+
+const REACH_AUTH_OR_SOURCE_PATTERN =
+  /\b40[13]\b|not logged in|unauthorized|forbidden|operator key|local human admin|permission denied|no longer matches|scope changed|authority changed|operator changed|source changed|gateway changed|captured gateway/i;
+
+const LOCAL_GATEWAY_UNAVAILABLE_PATTERN =
+  /start the local gateway to use this feature|nexus gateway not configured|no healthy nexus gateway|local gateway is unavailable/i;
+
+function rawReachErrorText(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (typeof error === "string") return error;
+  if (typeof error === "object" && error !== null) {
+    try {
+      return JSON.stringify(error);
+    } catch {
+      return "";
+    }
+  }
+  return "";
+}
+
+/** True only when the local Gateway itself is not running/configured — never for auth or wrong-source errors. */
+export function isLocalGatewayUnavailableError(error: unknown): boolean {
+  const raw = rawReachErrorText(error);
+  if (!raw || REACH_AUTH_OR_SOURCE_PATTERN.test(raw)) return false;
+  return LOCAL_GATEWAY_UNAVAILABLE_PATTERN.test(raw);
+}
+
 export function isRelayConsentRequiredError(error: unknown): boolean {
-  const raw =
-    error instanceof Error
-      ? error.message
-      : typeof error === "string"
-        ? error
-        : typeof error === "object" && error !== null
-          ? JSON.stringify(error)
-          : "";
-  return /relay_consent_required|relayConsentAccepted/i.test(raw);
+  return /relay_consent_required|relayConsentAccepted/i.test(rawReachErrorText(error));
 }
 
 const RAW_CODE_OR_FIELD_PATTERNS: readonly RegExp[] = [
@@ -83,6 +104,9 @@ export function sanitizeReachError(
 ): string {
   if (isRelayConsentRequiredError(error)) {
     return "Confirm that you want to use the Egregore relay before turning it on.";
+  }
+  if (isLocalGatewayUnavailableError(error)) {
+    return LOCAL_GATEWAY_NEEDED_MESSAGE;
   }
   const cleaned = accountErrorText(error, fallback);
   if (/relay_url_required|\brelayUrl\b/i.test(cleaned)) {

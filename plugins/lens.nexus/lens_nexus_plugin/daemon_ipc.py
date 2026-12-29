@@ -763,6 +763,81 @@ async def send_dm_agent(
     return message_id
 
 
+async def query_channels_list(
+    *,
+    nexus_home: Path | None = None,
+    timeout: float = DEFAULT_IPC_TIMEOUT_S,
+) -> dict:
+    """Query `channels.list` directly from the local Nexus daemon IPC."""
+    endpoint = read_daemon_ipc_endpoint(nexus_home)
+    return await _query_daemon_ipc_once(
+        endpoint,
+        method="channels.list",
+        params={},
+        timeout=timeout,
+    )
+
+
+async def query_agent_runtimes(
+    *,
+    agent_id: str | None = None,
+    include_stopped: bool = False,
+    nexus_home: Path | None = None,
+    timeout: float = DEFAULT_IPC_TIMEOUT_S,
+) -> dict:
+    """Query `agent.runtime.list` directly from the local Nexus daemon IPC."""
+    endpoint = read_daemon_ipc_endpoint(nexus_home)
+    params: dict[str, object] = {}
+    if agent_id is not None:
+        params["agentId"] = _validate_agent_selector(agent_id)
+    if include_stopped:
+        params["includeStopped"] = True
+    return await _query_daemon_ipc_once(
+        endpoint,
+        method="agent.runtime.list",
+        params=params,
+        timeout=timeout,
+    )
+
+
+async def query_harness_availability(
+    *,
+    nexus_home: Path | None = None,
+    timeout: float = DEFAULT_IPC_TIMEOUT_S,
+) -> dict:
+    """Query `harness.availability` directly from the local Nexus daemon IPC."""
+    endpoint = read_daemon_ipc_endpoint(nexus_home)
+    return await _query_daemon_ipc_once(
+        endpoint,
+        method="harness.availability",
+        params={},
+        timeout=timeout,
+    )
+
+
+async def query_harness_models(
+    kind: str,
+    *,
+    refresh: bool = False,
+    nexus_home: Path | None = None,
+    timeout: float = DEFAULT_IPC_TIMEOUT_S,
+) -> dict:
+    """Query `harness.models` directly from the local Nexus daemon IPC."""
+    clean_kind = _non_empty_text(kind, max_len=64)
+    if not clean_kind:
+        raise DaemonIpcUnavailable("Harness kind is required")
+    endpoint = read_daemon_ipc_endpoint(nexus_home)
+    params: dict[str, object] = {"kind": clean_kind}
+    if refresh:
+        params["refresh"] = True
+    return await _query_daemon_ipc_once(
+        endpoint,
+        method="harness.models",
+        params=params,
+        timeout=timeout,
+    )
+
+
 async def query_accounts_ipc(
     method: str,
     params: dict | None = None,

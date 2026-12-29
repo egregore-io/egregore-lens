@@ -128,6 +128,7 @@ import { createRuntimeReportState } from "../runtimeReportState";
 import { normalizeFleetModelReport } from "../runtimeTelemetry";
 import type { RuntimeSnapshotRow } from "../runtimeSnapshot";
 import type { RuntimeSnapshotState } from "../runtimeSnapshotState";
+import { sameNexus, nexusAddress } from "@/lib/nexusIdentity";
 import { lastSeenUnwell, normalizeGatewayUrl } from "../runtimeSnapshotState";
 import { composerAccountSource, reportedLogin } from "../composerAccount";
 import { buildComposerTelemetry } from "../telemetryBrief";
@@ -759,7 +760,14 @@ export function makeConversation(ui: NexusUi) {
     const needsAppHeaderInset = frameUnderAppHeader ?? true;
     const viewer = ui.store.cacheAuthority;
     const frameSurfaceId = useContext(SurfaceFrameContext)?.key ?? null;
-    const params = props.params;
+    const local = snapshot.status?.recordingMode === "bridge"
+      ? snapshot.status.localGatewayUrl ?? snapshot.status.gatewayUrl : null;
+    const params = useMemo(() => {
+      const saved = props.params.gatewayUrl;
+      if (typeof saved !== "string" || !local) return props.params;
+      const address = nexusAddress(saved, local);
+      return saved === address ? props.params : { ...props.params, gatewayUrl: address };
+    }, [props.params, local]);
     const { mode, gatewayUrl, target: rawTarget, agentId, sessionId, me, sourceSurfaceId } = params;
     const target = typeof rawTarget === "string" ? rawTarget : "";
     // Layout precedes child passive effects even on a warm cache hit.
@@ -779,7 +787,7 @@ export function makeConversation(ui: NexusUi) {
       exact &&
       !mismatched &&
       snapshot.status?.connected === true &&
-      snapshot.status.gatewayUrl === exact.gatewayUrl
+      sameNexus(snapshot.status.gatewayUrl, exact.gatewayUrl, local)
         ? ui.memberForAgent(target, {
             agentId: exact.agentId,
             sessionId: exact.sessionId,
@@ -861,7 +869,7 @@ export function makeConversation(ui: NexusUi) {
         typeof gatewayUrl === "string" &&
         gatewayUrl.trim() &&
         gateway &&
-        gateway !== gatewayUrl,
+        !sameNexus(gateway, gatewayUrl, local),
     );
     const drafts = useMemo(() => {
       const canReuse = (
@@ -880,8 +888,8 @@ export function makeConversation(ui: NexusUi) {
           ? true
           : !held.viewer || held.viewer === viewer;
         const sameGateway = capturedDmGatewayMismatch
-          ? !held.gateway || held.gateway === resolvedGateway
-          : !held.gateway || !gateway || held.gateway === gateway;
+          ? !held.gateway || sameNexus(held.gateway, resolvedGateway, local)
+          : !held.gateway || !gateway || sameNexus(held.gateway, gateway, local);
         return sameViewer && sameGateway;
       };
       const transferArmed = Boolean(
@@ -1154,7 +1162,7 @@ export function makeConversation(ui: NexusUi) {
     return <MessageVoice ui={ui} active={props.active} epoch={snapshot.sourceEpoch}>
       {snapshot.gatewayOffline && !offlineBridgeSessionReady
         ? <OfflineConversation traceChat={traceChat} ui={ui} params={params} snapshot={snapshot} draft={draft} />
-        : <LiveConversation key={dmRecipientKey} {...props} traceChat={traceChat} snapshot={snapshot} draft={draft} />}
+        : <LiveConversation key={dmRecipientKey} {...props} params={params} traceChat={traceChat} snapshot={snapshot} draft={draft} />}
     </MessageVoice>;
   };
 }
@@ -1186,7 +1194,7 @@ function OfflineConversation({ ui, params, snapshot, draft, traceChat }: {
   const mode = params.mode === "session" || params.mode === "dm" ? params.mode : "thread";
   const gateway = snapshot.status?.gatewayUrl;
   const captured = typeof params.gatewayUrl === "string" ? params.gatewayUrl.trim() : "";
-  const sameGateway = Boolean(gateway && (!captured || captured === gateway));
+  const sameGateway = Boolean(gateway && (!captured || sameNexus(captured, gateway)));
   const operator = ui.identityName();
   useSyncExternalStore(
     ui.localChatCache?.subscribe ?? NO_LOCAL_CACHE_SUB,
@@ -1543,7 +1551,7 @@ function makeLiveConversation(ui: NexusUi) {
       !viewAs &&
       Boolean(explicitSessionAuthority) &&
       !explicitSessionAuthority?.node &&
-      status?.gatewayUrl === linkedGatewayUrl &&
+      sameNexus(status?.gatewayUrl, linkedGatewayUrl) &&
       !ui.store.replacingPublishedAuthority &&
       typeof ui.canUseBridgeSend === "function" &&
       ui.canUseBridgeSend(explicitSessionAuthority!.agentId, explicitSessionAuthority!.sessionId, explicitSessionAuthority);
@@ -1551,12 +1559,12 @@ function makeLiveConversation(ui: NexusUi) {
       linkedGatewayUrl !== null &&
       ((mode === "session" && !explicitSessionAuthority) ||
         (status?.connected !== true && !linkedBridgeOfflineReady) ||
-        status.gatewayUrl !== linkedGatewayUrl);
+        !sameNexus(status?.gatewayUrl, linkedGatewayUrl));
     // A restored exact pane can paint the backend's viewer-checked local
     // window before its remote roster/status resolves. This grants no live
     // read, send, queue or model authority.
     const waitingForRoster = mode === "session" && Boolean(linkedGatewayUrl && explicitSessionAuthority) &&
-      !snapshot.status && (!status || (status.connected && status.gatewayUrl === linkedGatewayUrl));
+      !snapshot.status && (!status || (status.connected && sameNexus(status.gatewayUrl, linkedGatewayUrl)));
     // Linked session bootstrap, live observer retention, and lane claim
     // must wait for the shared store's published connected status for that
     // Gateway (never race ahead on Conversation's private localStatus while
@@ -1566,7 +1574,7 @@ function makeLiveConversation(ui: NexusUi) {
       mode !== "session" ||
       linkedGatewayUrl === null ||
       (snapshot.status?.connected === true &&
-        snapshot.status.gatewayUrl === linkedGatewayUrl);
+        sameNexus(snapshot.status.gatewayUrl, linkedGatewayUrl));
     useEffect(() => {
       if (!waitingForRoster || !explicitSessionAuthority) return;
       if (phoneCacheActive()) {
@@ -5922,7 +5930,7 @@ function makeLiveConversation(ui: NexusUi) {
     const gone = linkedHere && status !== null && status.connected !== true &&
       nexusIsHere(status.gatewayUrl || status.offlineGatewayUrl || snapshot.bootGateway);
     useLayoutEffect(() => {
-      if (linkedHere && status?.connected === true && status.gatewayUrl === linkedGatewayUrl) rememberLive(ui, linkedGatewayUrl!);
+      if (linkedHere && status?.connected === true && sameNexus(status.gatewayUrl, linkedGatewayUrl)) rememberLive(ui, linkedGatewayUrl!);
     }, [linkedHere, linkedGatewayUrl, status?.connected, status?.gatewayUrl]);
     // What it showed last goes on standing there, also when the store lets go of it together with Nexus.
     const stood = useRef<{ of: string; rows: readonly NexusConversationRow[] } | null>(null);

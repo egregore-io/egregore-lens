@@ -2416,3 +2416,61 @@ def test_a_captured_send_survives_a_new_login_and_names_a_locked_one(setup, monk
     asyncio.run(exercise())
     assert [r.url.path for r in setup.requests].count("/api/v1/messages") == 2
     assert len(minted) >= 2
+
+
+@pytest.mark.parametrize("page", ["owner_auth_state", "devices_overview", "operator_profile_get", "mcp_grants_effective"])
+def test_bridge_selector_uses_only_the_discovered_gateway(setup, monkeypatch, page):
+    from lens.plugin import PluginCommandError
+    from lens_nexus_plugin import bridge_models as models
+
+    backend = setup.backend
+    backend._local_bridge_mode = True
+    source = {"expectedGatewayUrl": "bridge://local"}
+    args = {
+        "owner_auth_state": models.NexusOwnerAuthStateArgs(**source),
+        "devices_overview": models.NexusDevicesOverviewArgs(**source),
+        "operator_profile_get": models.NexusOperatorProfileGetArgs(**source),
+        "mcp_grants_effective": models.NexusMcpGrantsEffectiveArgs(agent="worker", **source),
+    }
+    seen = []
+    replies = {
+        "/api/login": {"ok": True},
+        "/api/v1/device-auth/info": {"nodeId": "local", "keyEpoch": 1, "ownerEnrolled": False,
+                                     "remoteAccessEnabled": False},
+        "/api/v1/devices": {"nodeId": "local", "keyEpoch": 1, "signingFingerprint": "fingerprint",
+                            "publicKeySpkiB64": "AA==", "remoteAccess": {"enabled": False,
+                            "carrierMode": "proxy", "policyRevision": 1, "updatedAt": 1}},
+        "/api/v1/identities/resolve": {"route": {"id": "h_person", "name": "person"}},
+        "/api/v1/agents/h_person/metadata": {"metadata": {"displayName": "Operator"}, "revision": 7},
+        "/api/v1/mcp/grants/effective": {"revision": 1, "agentId": "a_worker", "origin": "local",
+                                        "defaultPolicy": "allow"},
+    }
+
+    def handler(request):
+        path = request.url.path
+        if path == "/api/v1/auth/tokens":
+            return httpx.Response(201, json=token(scopes=json.loads(request.content)["scopes"]))
+        seen.append(path)
+        return httpx.Response(200, json=replies[path])
+
+    setup.install(handler)
+
+    async def exercise():
+        read = getattr(backend, page)
+        result = await read(args[page], None)
+        assert seen and result
+        if page == "operator_profile_get":
+            assert result.name == "Operator" and result.revision == 7
+            assert result.source == "bridge://local"
+        seen.clear()
+        setup.selected[0] = "http://127.0.0.1:14100"
+        with pytest.raises(PluginCommandError):
+            await read(args[page], None)
+        assert not seen
+        setup.selected[0] = GATEWAY
+        monkeypatch.setattr(backend_module, "_gateway_discovery", lambda: {})
+        with pytest.raises(PluginCommandError, match="local Gateway"):
+            await read(args[page], None)
+        assert not seen
+
+    asyncio.run(exercise())

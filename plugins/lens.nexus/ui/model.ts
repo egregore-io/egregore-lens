@@ -307,6 +307,8 @@ export type NexusStatus = {
   localOperatorProject?: string | null;
   /** Durable Nexus node identity used to match the local bridge to the same Nexus. */
   nodeId?: string | null;
+  /** Local discovery only. Never an address selected by a screen. */
+  localGatewayUrl?: string | null;
   recordingMode?: string;
   configured: boolean;
   connected: boolean;

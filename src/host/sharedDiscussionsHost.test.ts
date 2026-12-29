@@ -812,4 +812,13 @@ it("keeps discussions live on bridge://local without a Gateway token and reconne
   tell();
   await vi.waitFor(() => expect(host.visit()?.source).toBe(GATEWAY), { timeout: 6000 });
   expect(host.visit()?.id).not.toBe(first.id);
+  const followup = await host.comments.append(thread.id, { kind: "ask", body: "After reconnect" });
+  const { recipients } = await host.comments.deliver!(followup.id, {
+    recipients: ["bridge://local", "http://127.0.0.1:14100"].map((source, i) => ({
+      agent_id: "worker_" + i, label: "Worker " + i,
+      recipient: { project_id: "", kind: "direct-agent:lens.nexus", source,
+        target_id: JSON.stringify(["worker_" + i, null]) },
+    })),
+  });
+  expect(recipients.map(r => r.state)).toEqual(["sent", "refused"]);
 }, 9000);

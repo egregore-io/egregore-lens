@@ -110,6 +110,7 @@ export type DiscussionVisit = {
   store: LensStoreTransport;
   /** The Gateway as the recipients of comments name it. */
   source: string;
+  localGateway?: string | null;
   ticket(id: string): Promise<Owner>;
   links(projectId: string | null): Promise<Links>;
   /** The agent's name as Nexus knows it, else its ID. */
@@ -342,6 +343,7 @@ export function sharedDiscussionsHost(parts: Parts) {
   const delivery = commentDelivery({
     messages: parts.messages, person: personNow, elsewhere, warn,
     source: () => visit?.source ?? null, live: currentId,
+    localGateway: () => visit?.localGateway ?? null,
     deliveryStatesEnabled: deliveryStatesOn,
     address: (entryId, recipients) => comments.address(entryId, recipients),
     addressTogether: (sends) => comments.addressTogether!(sends),
@@ -424,11 +426,14 @@ export function sharedDiscussionsHost(parts: Parts) {
         : { table: "ref_counters", op: "insert", row: { name: "thread", value }, expectChanges }] });
   }
 
+  let local: { boot: string; url: string } | null = null;
   async function connect(): Promise<Connection> {
     const found = await parts.gateway();
     if (!running || !found) throw changed();
     const right = latest = access(sourceOf(found.url), found.token, found.daemonBootId);
     const { source, live } = right;
+    if (!found.daemonBootId || local?.boot !== found.daemonBootId) local = null;
+    if (found.daemonBootId && found.token) local = { boot: found.daemonBootId, url: source };
     let storage: ReturnType<typeof storeFeed>;
     try {
       storage = storeFeed(await parts.storage(right), live, right.signal);
@@ -464,7 +469,7 @@ export function sharedDiscussionsHost(parts: Parts) {
       } });
       return { ...await find(query), owner: owner! };
     }
-    return { right, feed, now: { id: right.live() ?? 0, store, source, links, lookup,
+    return { right, feed, now: { id: right.live() ?? 0, store, source, localGateway: local?.url ?? null, links, lookup,
       name: async agentId => await name(agentId) ?? agentId,
       ticket: key => boardOwner(board, live, "task", key),
       async resolve(discussion) {

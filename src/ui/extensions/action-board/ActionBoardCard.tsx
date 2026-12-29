@@ -10,6 +10,7 @@ import {
 } from "./actionBoardModel";
 import { ActionStatusChip, CopyAlias, PriorityGlyph, StatusRing } from "./ActionBoardShared";
 import { ActionItemAssociationMeta, ActionItemCardBlockedMark } from "./ActionBoardBlockedMark";
+import { readExternalAssignee } from "./jira/readJiraLink";
 import { TaskTypeGlyph } from "./ActionBoardTaskOpen";
 import { ActionItemLatestUpdateMark } from "./ActionBoardLatestUpdateMark";
 import { formatAge } from "./actionBoardListModel";
@@ -45,6 +46,7 @@ export function ActionItemSignals({ item }: { item: ActionItem }) {
 export function ActionItemMeta({ item, ownerLabelId, ageLabelId, subtasks, library, variant = "row" }: TaskMetaProps) {
   const table = library && variant === "row";
   const assignee = item.assignee.id;
+  const externalAssignee = !assignee ? readExternalAssignee(item) : null;
   const reviewer = item.activeReview?.reviewerId?.trim();
   // the owner reads by name; an unknown agent shows its id only on hover.
   const owner = useTicketOwnerDisplay()(item.egregoreProjectId, assignee);
@@ -62,8 +64,19 @@ export function ActionItemMeta({ item, ownerLabelId, ageLabelId, subtasks, libra
           </span>
         </PeekFor>
       )}
+      {!assignee && externalAssignee && (
+        <span className="lens-project-action-avatar" title={`${externalAssignee.displayName} (from Jira)`}
+          style={variant === "card" || table ? { "--board-owner": identiconMark(externalAssignee.displayName).color } as React.CSSProperties : undefined}>
+          {externalAssignee.avatarUrl ? (
+            <img src={externalAssignee.avatarUrl} alt="" className="lens-project-action-avatar-mark" referrerPolicy="no-referrer" />
+          ) : (
+            <Identicon seed={externalAssignee.displayName} className="lens-project-action-avatar-mark" />
+          )}
+          <span id={ownerLabelId} className={variant === "card" || table ? "lens-board-card-owner" : "lens-project-action-sr"}>{externalAssignee.displayName}</span>
+        </span>
+      )}
       {variant === "card" && reviewer && reviewer !== assignee && <LinkedReviewer reviewer={reviewer} />}
-      {library && !assignee && <span className="ab-unassigned">Unassigned</span>}
+      {library && !assignee && !externalAssignee && <span className="ab-unassigned">Unassigned</span>}
     </>
   );
   return (

@@ -333,6 +333,11 @@ def _enqueue_signal(
         return
 
     target = recipient_id.strip()
+    # Human people (the local operator or project contacts `p_...`) are not Nexus bus agents.
+    from lens.domains.projects.needs_badge import PERSON_ASSIGNEES
+
+    if target.lower() in PERSON_ASSIGNEES or (len(target) > 2 and target.startswith("p_") and not any(ch.isspace() for ch in target)):
+        return
     # Hard revision 2 rule: NEVER notify the actor of their own change!
     # Compare strictly by ID via the shared identity comparison so two distinct
     # agents sharing a display name never silence each other.

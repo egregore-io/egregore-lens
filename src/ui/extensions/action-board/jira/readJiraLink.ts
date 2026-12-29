@@ -1,5 +1,6 @@
 import type {
   JiraConflictField,
+  JiraExternalAssignee,
   JiraExternalReporter,
   JiraIssueLink,
   JiraSyncConflict,
@@ -65,6 +66,20 @@ function parseExternalReporter(raw: unknown): JiraExternalReporter | null {
   };
 }
 
+function parseExternalAssignee(raw: unknown): JiraExternalAssignee | null {
+  if (!isRecord(raw) || raw.source !== "jira") return null;
+  const accountId = typeof raw.accountId === "string" ? raw.accountId.trim() : "";
+  const displayName = typeof raw.displayName === "string" ? raw.displayName.trim() : "";
+  if (!accountId && !displayName) return null;
+  const avatarUrl = webUrl(raw.avatarUrl, true);
+  return {
+    source: "jira",
+    accountId,
+    displayName: displayName || "Jira user",
+    ...(avatarUrl ? { avatarUrl } : {}),
+  };
+}
+
 function parseConflict(raw: unknown): JiraSyncConflict | null {
   if (!isRecord(raw) || !isRecord(raw.fields)) return null;
   const issueKey = typeof raw.issueKey === "string" ? raw.issueKey.trim() : "";
@@ -74,10 +89,32 @@ function parseConflict(raw: unknown): JiraSyncConflict | null {
   for (const [fname, entry] of Object.entries(raw.fields)) {
     if (!isRecord(entry)) continue;
     if (typeof entry.local !== "string" || typeof entry.remote !== "string") continue;
-    fields[fname] = { local: entry.local, remote: entry.remote };
+    fields[fname] = {
+      local: entry.local,
+      remote: entry.remote,
+      ...(typeof entry.localOwnerId === "string" ? { localOwnerId: entry.localOwnerId } : {}),
+      ...(typeof entry.remoteOwnerId === "string" ? { remoteOwnerId: entry.remoteOwnerId } : {}),
+      ...(typeof entry.remoteAccountId === "string" ? { remoteAccountId: entry.remoteAccountId } : {}),
+    };
   }
   if (!Object.keys(fields).length) return null;
   return { detectedAt, issueKey, fields };
+}
+
+export function readExternalAssignee(
+  item: { metadata?: unknown; jira?: { state?: string; link?: JiraIssueLink } | null } | null | undefined,
+): JiraExternalAssignee | null {
+  try {
+    if (item?.jira?.state === "linked" && item.jira.link?.externalAssignee) {
+      return item.jira.link.externalAssignee;
+    }
+    const metadata = item?.metadata;
+    if (!isRecord(metadata)) return null;
+    const jira = decode(metadata.jira);
+    return jira ? parseExternalAssignee(jira.externalAssignee) : null;
+  } catch {
+    return null;
+  }
 }
 
 export function formatExternalReporterLabel(reporter: JiraExternalReporter | null | undefined): string {
@@ -157,6 +194,8 @@ export function readJiraLink(item: { metadata?: unknown } | null | undefined): J
       link.externalReporter = reporter;
       link.externalReporterLabel = formatExternalReporterLabel(reporter);
     }
+    const externalAssignee = parseExternalAssignee(jira.externalAssignee);
+    if (externalAssignee) link.externalAssignee = externalAssignee;
     return link;
   } catch {
     return null;

@@ -262,6 +262,10 @@ export interface LensActionItemsRuntime {
   jiraListStatuses?: typeof Domain.listJiraStatuses;
   jiraSetProject?: typeof Domain.setJiraProject;
   jiraSetStatusMapping?: typeof Domain.setJiraStatusMapping;
+  jiraListUsers?: typeof Domain.listJiraUsers;
+  jiraListPeople?: typeof Domain.listJiraPeople;
+  jiraUpsertPerson?: typeof Domain.upsertJiraPerson;
+  jiraLinkPerson?: typeof Domain.linkJiraPerson;
   jiraDisconnectImpact?: typeof Domain.getJiraDisconnectImpact;
   jiraDisconnect?: typeof Domain.disconnectJira;
   jiraSyncNow?: typeof Domain.syncJiraNow;

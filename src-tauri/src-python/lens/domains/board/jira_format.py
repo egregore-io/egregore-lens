@@ -142,6 +142,101 @@ def format_external_reporter_label(reporter: dict[str, Any] | None) -> str:
     return "Jira"
 
 
+def _extract_safe_jira_avatar(raw_user: dict[str, Any]) -> str:
+    avatars = raw_user.get("avatarUrls")
+    if isinstance(avatars, dict):
+        for size_key in ("48x48", "32x32", "24x24", "16x16"):
+            candidate = _safe_web_url(avatars.get(size_key), require_https=True)
+            if candidate:
+                return candidate
+        for val in avatars.values():
+            candidate = _safe_web_url(val, require_https=True)
+            if candidate:
+                return candidate
+    direct = _safe_web_url(raw_user.get("avatarUrl"), require_https=True)
+    return direct or ""
+
+
+MAX_JIRA_ACCOUNT_ID_LEN = 128
+
+
+def _parse_jira_account_id(raw_value: Any) -> str | None:
+    """Validate a Jira Cloud accountId strictly as a non-empty string within the length limit."""
+    if not isinstance(raw_value, str):
+        return None
+    cleaned = raw_value.strip()
+    if not cleaned or len(cleaned) > MAX_JIRA_ACCOUNT_ID_LEN:
+        return None
+    return cleaned
+
+
+def parse_jira_assignee_field(
+    fields: dict[str, Any], site_url: str = ""
+) -> tuple[str, dict[str, str] | None]:
+    """Classify Jira ``fields['assignee']`` without collapsing absent or malformed payloads to null.
+
+    Returns ``(state, record)`` where ``state`` is one of:
+    - ``"absent"``: ``'assignee'`` key was omitted from ``fields`` (partial payload; preserve state)
+    - ``"cleared"``: ``fields['assignee'] is None`` (explicit JSON ``null``; unassigned in Jira)
+    - ``"valid"``: dict with a non-empty string ``accountId`` within length limits
+    - ``"malformed"``: non-null non-dict or dict with missing/invalid ``accountId`` (preserve state)
+    """
+    if not isinstance(fields, dict) or "assignee" not in fields:
+        return "absent", None
+    raw = fields.get("assignee")
+    if raw is None:
+        return "cleared", None
+    if not isinstance(raw, dict):
+        return "malformed", None
+    account_id = _parse_jira_account_id(raw.get("accountId"))
+    if not account_id:
+        return "malformed", None
+    raw_display = raw.get("displayName")
+    display_name = raw_display.strip()[:200] if isinstance(raw_display, str) else ""
+    return "valid", {
+        "source": "jira",
+        "site": str(site_url or "").strip().rstrip("/"),
+        "accountId": account_id,
+        "displayName": display_name,
+        "avatarUrl": _extract_safe_jira_avatar(raw),
+    }
+
+
+def extract_jira_assignee(fields: dict[str, Any], site_url: str = "") -> dict[str, str] | None:
+    """Extract a minimal Jira assignee record from ``fields['assignee']``.
+
+    Stores ONLY ``source``, ``site``, ``accountId``, ``displayName``, and safe ``avatarUrl``.
+    NEVER reads or stores email addresses and NEVER auto-matches Lens users by name or email.
+    """
+    _state, record = parse_jira_assignee_field(fields, site_url)
+    return record
+
+
+def normalize_jira_assignable_user(raw: Any) -> dict[str, str] | None:
+    """Normalize one Jira Cloud assignable user entry, dropping email and non-human accounts."""
+    if not isinstance(raw, dict):
+        return None
+    if raw.get("active") is False:
+        return None
+    raw_type = raw.get("accountType")
+    if raw_type is not None:
+        if not isinstance(raw_type, str):
+            return None
+        account_type = raw_type.strip().lower()
+        if account_type and account_type != "atlassian":
+            return None
+    account_id = _parse_jira_account_id(raw.get("accountId"))
+    if not account_id:
+        return None
+    raw_display = raw.get("displayName")
+    display_name = (raw_display.strip()[:200] if isinstance(raw_display, str) else "") or account_id
+    return {
+        "accountId": account_id,
+        "displayName": display_name,
+        "avatarUrl": _extract_safe_jira_avatar(raw),
+    }
+
+
 def adf_to_markdown(raw_desc: Any) -> tuple[str, bool]:
     """Convert a Jira Cloud ADF document (or plain string) to readable Markdown.
 

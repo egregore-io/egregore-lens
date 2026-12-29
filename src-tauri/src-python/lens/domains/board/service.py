@@ -2503,6 +2503,83 @@ class BoardService(CommandService):
         )
 
     @register_command
+    async def jira_list_users(self, body: _AnyArgs, app_handle: "AppHandle") -> dict[str, Any]:
+        """wire: board.jira_list_users"""
+        from lens.domains.board import jira_sync
+        from lens.stores.blocking import run_blocking
+
+        d = body.model_dump()
+        project_id = d.get("projectId") if "projectId" in d else d.get("project_id")
+        connection_id = d.get("connectionId") if "connectionId" in d else d.get("connection_id")
+        jira_project_key = (
+            d.get("jiraProjectKey")
+            if "jiraProjectKey" in d
+            else d.get("jira_project_key", d.get("projectKey", d.get("project_key")))
+        )
+        query = str(d.get("query") or "")
+        return await run_blocking(
+            jira_sync.list_jira_assignable_users,
+            project_id,
+            connection_id=connection_id,
+            jira_project_key=jira_project_key,
+            query=query,
+        )
+
+    @register_command
+    async def jira_list_people(self, body: _AnyArgs, app_handle: "AppHandle") -> dict[str, Any]:
+        """wire: board.jira_list_people"""
+        from lens.domains.board import jira_sync
+        from lens.stores.blocking import run_blocking
+
+        d = body.model_dump()
+        project_id = d.get("projectId") if "projectId" in d else d.get("project_id")
+        return await run_blocking(jira_sync.list_project_people, project_id)
+
+    @register_command
+    async def jira_upsert_person(self, body: _AnyArgs, app_handle: "AppHandle") -> dict[str, Any]:
+        """wire: board.jira_upsert_person"""
+        from lens.domains.board import jira_sync
+        from lens.stores.blocking import run_blocking
+
+        d = body.model_dump()
+        project_id = d.get("projectId") if "projectId" in d else d.get("project_id")
+        person_id = d.get("personId") if "personId" in d else d.get("person_id")
+        name = d.get("name")
+        kind = str(d.get("kind") or "contact")
+        return await run_blocking(
+            jira_sync.upsert_project_person,
+            project_id,
+            person_id=str(person_id) if person_id is not None else None,
+            name=str(name) if name is not None else None,
+            kind=kind,
+        )
+
+    @register_command
+    async def jira_link_person(self, body: _AnyArgs, app_handle: "AppHandle") -> dict[str, Any]:
+        """wire: board.jira_link_person"""
+        from lens.domains.board import jira_sync
+        from lens.stores.blocking import run_blocking
+
+        d = body.model_dump()
+        project_id = d.get("projectId") if "projectId" in d else d.get("project_id")
+        person_id = d.get("personId") if "personId" in d else d.get("person_id")
+        jira_account_id = d.get("jiraAccountId") if "jiraAccountId" in d else d.get("jira_account_id")
+        jira_display_name = d.get("jiraDisplayName") if "jiraDisplayName" in d else d.get("jira_display_name")
+        jira_avatar_url = d.get("jiraAvatarUrl") if "jiraAvatarUrl" in d else d.get("jira_avatar_url")
+        person_name = d.get("personName") if "personName" in d else d.get("person_name")
+        person_kind = str(d.get("personKind") or d.get("person_kind") or "contact")
+        return await run_blocking(
+            jira_sync.link_jira_person,
+            project_id,
+            person_id=str(person_id) if person_id is not None else None,
+            jira_account_id=str(jira_account_id) if jira_account_id is not None else None,
+            jira_display_name=str(jira_display_name) if jira_display_name is not None else None,
+            jira_avatar_url=str(jira_avatar_url) if jira_avatar_url is not None else None,
+            person_name=str(person_name) if person_name is not None else None,
+            person_kind=person_kind,
+        )
+
+    @register_command
     async def jira_set_project(self, body: _AnyArgs, app_handle: "AppHandle") -> dict[str, Any]:
         """wire: board.jira_set_project"""
         from lens.domains.board import jira_sync

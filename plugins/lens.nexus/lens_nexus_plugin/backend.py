@@ -6316,18 +6316,23 @@ class NexusBackend:
     async def agent_show(
         self, body: NexusAgentArgs, app_handle: "AppHandle"
     ) -> NexusAgentShowResult:
+        local_start_gen: str | None = None
         if (
             getattr(self, "_local_bridge_mode", False)
             and not self._is_remote_gateway_override()
         ):
+            local_start_gen = self._ensure_local_bridge_read_source()
             try:
                 raw_payload = await _daemon_ipc.query_agent_show(body.agent_id)
             except _daemon_ipc.DaemonIpcUnavailable as err:
                 raise PluginCommandError(str(err), kind="unavailable") from None
-            raw_agent = raw_payload.get("agent")
+            self._ensure_local_bridge_read_source(start_gen=local_start_gen)
+            raw_agent = raw_payload.get("agent") if isinstance(raw_payload, dict) else None
             if not isinstance(raw_agent, dict):
                 raise PluginCommandError("Local Nexus daemon returned an invalid agent payload", kind="upstream")
             raw_runtimes = raw_payload.get("runtimes")
+            if raw_runtimes is not None and not isinstance(raw_runtimes, list):
+                raise PluginCommandError("Local Nexus daemon returned an invalid runtimes payload", kind="upstream")
             payload = {
                 "agent": raw_agent,
                 "runtimes": raw_runtimes if isinstance(raw_runtimes, list) else [],
@@ -6338,10 +6343,18 @@ class NexusBackend:
         is_remote = payload.get("agent", {}).get("remote") is True
         if is_remote:
             lens_metadata = {}
-        elif getattr(self._lens_agent_affordances, "__func__", None) is NexusBackend._lens_agent_affordances:
-            lens_metadata = await self._lens_agent_affordances(body.agent_id, bypass_cache=True)
         else:
-            lens_metadata = await self._lens_agent_affordances(body.agent_id)
+            try:
+                if getattr(self._lens_agent_affordances, "__func__", None) is NexusBackend._lens_agent_affordances:
+                    lens_metadata = await self._lens_agent_affordances(body.agent_id, bypass_cache=True)
+                else:
+                    lens_metadata = await self._lens_agent_affordances(body.agent_id)
+            except _daemon_ipc.DaemonIpcUnavailable as err:
+                if local_start_gen is not None:
+                    raise PluginCommandError(str(err), kind="unavailable") from None
+                raise
+            if local_start_gen is not None:
+                self._ensure_local_bridge_read_source(start_gen=local_start_gen)
         agent_payload = {
             **payload["agent"],
             "project": lens_metadata.get("project"),
@@ -6354,14 +6367,38 @@ class NexusBackend:
             ),
         }
         runtimes = payload["runtimes"]
-        return NexusAgentShowResult(
-            agent=NexusAgent.model_validate(agent_payload),
-            runtimes=[NexusRuntime.model_validate(row) for row in runtimes],
-        )
+        try:
+            return NexusAgentShowResult(
+                agent=NexusAgent.model_validate(agent_payload),
+                runtimes=[NexusRuntime.model_validate(row) for row in runtimes],
+            )
+        except ValueError as error:
+            if local_start_gen is not None:
+                raise PluginCommandError("Local Nexus daemon returned an invalid agent payload", kind="upstream") from error
+            raise
 
     async def agent_runtimes(
         self, body: NexusAgentRuntimesArgs, app_handle: "AppHandle"
     ) -> NexusRuntimesResult:
+        expected_gw = (body.expected_gateway_url or "").strip()
+        if expected_gw == "bridge://local" or (
+            not expected_gw
+            and getattr(self, "_local_bridge_mode", False)
+            and not self._is_remote_gateway_override()
+        ):
+            start_gen = self._ensure_local_bridge_read_source()
+            try:
+                payload = await _daemon_ipc.query_agent_runtimes(agent_id=body.agent_id)
+            except _daemon_ipc.DaemonIpcUnavailable as err:
+                raise PluginCommandError(str(err), kind="unavailable") from None
+            self._ensure_local_bridge_read_source(start_gen=start_gen)
+            raw_runtimes = payload.get("runtimes") if isinstance(payload, dict) else None
+            if not isinstance(raw_runtimes, list):
+                raise PluginCommandError("Invalid Nexus runtimes response", kind="upstream")
+            try:
+                return NexusRuntimesResult.model_validate({"runtimes": raw_runtimes})
+            except ValueError as error:
+                raise PluginCommandError("Invalid Nexus runtimes response", kind="upstream") from error
         if body.expected_gateway_url:
             client = await self._source_client(body.expected_gateway_url)
             agent = await client.agents.show(body.agent_id)
@@ -11900,12 +11937,37 @@ class NexusBackend:
                 "agent rename requires a stable source and non-empty name",
                 kind="user",
             )
-        client = self._command_intent_client(self._configured_project())
-        payload = await client.command(
-            _ADMIN_RENAME_KIND,
-            {"source": source, "target": target},
-        )
-        result = NexusRenameAgentResult.model_validate(payload)
+        used_local_bridge = False
+        if getattr(self, "_local_bridge_mode", False) and not self._is_remote_gateway_override():
+            used_local_bridge = True
+            start_gen = self._ensure_local_bridge_read_source()
+            try:
+                endpoint = _daemon_ipc.read_daemon_ipc_endpoint()
+                payload = await _daemon_ipc.send_daemon_ipc_command(
+                    endpoint,
+                    kind=_ADMIN_RENAME_KIND,
+                    params={"source": source, "target": target},
+                    idempotency_key=f"rename:{uuid.uuid4().hex}",
+                )
+            except _daemon_ipc.DaemonIpcUnavailable as err:
+                raise PluginCommandError(str(err), kind="unavailable") from None
+            except _daemon_ipc.DaemonIpcCommandRefused as err:
+                raise PluginCommandError(str(err), kind="user") from None
+            except _daemon_ipc.DaemonIpcCommandUncertain as err:
+                raise PluginCommandError(str(err), kind="upstream") from None
+            self._ensure_local_bridge_read_source(start_gen=start_gen)
+        else:
+            client = self._command_intent_client(self._configured_project())
+            payload = await client.command(
+                _ADMIN_RENAME_KIND,
+                {"source": source, "target": target},
+            )
+        try:
+            result = NexusRenameAgentResult.model_validate(payload)
+        except ValueError as error:
+            if used_local_bridge:
+                raise PluginCommandError("Local Nexus daemon returned an invalid rename payload", kind="upstream") from error
+            raise
         for ref in {source, result.agent_id, result.previous, result.name}:
             if isinstance(ref, str) and ref.strip():
                 self._invalidate_affordance_cache(agent_ref=ref.strip(), reason="rename_agent")
@@ -11926,17 +11988,30 @@ class NexusBackend:
             raise PluginCommandError("agentRef must not be empty", kind="user")
         clean = body.job_role.strip() if isinstance(body.job_role, str) else ""
         clean_role = clean or None
-        client = await self._source_client(body.expected_gateway_url)
-        captured = (
-            (client.configured_gateway, client.auth)
-            if client.configured_gateway
-            else None
-        )
-        await self._patch_json(
-            f"/api/v1/agents/{quote(target_ref, safe='')}/metadata",
-            {"metadata": {"role": clean_role}},
-            **({"captured_scope": captured} if captured is not None else {}),
-        )
+        expected_gw = (body.expected_gateway_url or "").strip()
+        if expected_gw == "bridge://local" or (
+            not expected_gw
+            and getattr(self, "_local_bridge_mode", False)
+            and not self._is_remote_gateway_override()
+        ):
+            start_gen = self._ensure_local_bridge_read_source()
+            try:
+                await _daemon_ipc.set_agent_metadata(target_ref, {"role": clean_role})
+            except _daemon_ipc.DaemonIpcUnavailable as err:
+                raise PluginCommandError(str(err), kind="unavailable") from None
+            self._ensure_local_bridge_read_source(start_gen=start_gen)
+        else:
+            client = await self._source_client(body.expected_gateway_url)
+            captured = (
+                (client.configured_gateway, client.auth)
+                if client.configured_gateway
+                else None
+            )
+            await self._patch_json(
+                f"/api/v1/agents/{quote(target_ref, safe='')}/metadata",
+                {"metadata": {"role": clean_role}},
+                **({"captured_scope": captured} if captured is not None else {}),
+            )
         self._invalidate_affordance_cache(agent_ref=target_ref, reason="set_agent_job_role")
         store = self._agent_config_store()
         if store is not None:

@@ -47,6 +47,11 @@ import { Avatar } from "./components/NexusDirectory";
 import { InviteComputer } from "./linking/InviteComputer";
 import { JoinComputer } from "./linking/JoinComputer";
 import { OpenTheWay, PanelHead, useSeenChoice, WhoTheySee } from "./linking/linkParts";
+import {
+  isLocalGatewayUnavailableError,
+  LOCAL_GATEWAY_NEEDED_MESSAGE,
+  sanitizeReachError,
+} from "./machinesDevicesCommands";
 import { PairPhone } from "./linking/PairPhone";
 import { useNexusSnapshot } from "./hooks";
 import type { NexusUi } from "./runtime";
@@ -1320,6 +1325,27 @@ export function MachinesDevicesDeco({
             </button>
           ) : null}
         </div>
+      ) : state.error ? (
+        isLocalGatewayUnavailableError(state.error) ? (
+          <div
+            className="nx-md-notice"
+            role="status"
+            data-testid="reach-gateway-needed"
+          >
+            <span className="nx-md-notice-text">{LOCAL_GATEWAY_NEEDED_MESSAGE}</span>
+          </div>
+        ) : (
+          <div
+            className="nx-md-notice"
+            data-tone="error"
+            role="alert"
+            data-testid="reach-load-error"
+          >
+            <span className="nx-md-notice-text">
+              {sanitizeReachError(state.error, "Could not load devices and linked computers.")}
+            </span>
+          </div>
+        )
       ) : null}
 
       {state.loading && model.devices.length === 0 && model.machines.length === 0 ? (

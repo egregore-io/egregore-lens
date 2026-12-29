@@ -305,7 +305,13 @@ _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     ),
     (
         re.compile(
-            r"\b(?:sk-[A-Za-z0-9_-]{12,}|nx_sys_[A-Za-z0-9_-]+|gh[pousr]_[A-Za-z0-9]{16,}|"
+            r"(?<![A-Za-z0-9_.-])nx_sys_[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*(?![A-Za-z0-9_-])"
+        ),
+        "[REDACTED]",
+    ),
+    (
+        re.compile(
+            r"\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{16,}|"
             r"xox[baprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,})\b"
         ),
         "[REDACTED]",

@@ -615,6 +615,9 @@ import importlib.util, pathlib, sys, tempfile, tomllib
 import pydantic, aiohttp, anyio, PIL, markdown_it, mcp, dotenv, pactree
 import egregore.nexus
 from egregore.nexus import BufferLimitError, Client, GatewayError
+import egregore.nexus.program as nexus_program
+for needed in ("connect_program_sync", "sign_operator_action_sync", "OperatorSessionLockedError"):
+    assert hasattr(nexus_program, needed), f"egregore.nexus.program lacks {needed}"
 import lens.electron_bridge
 import lens_nexus_plugin.backend
 import lens_action_board.backend
@@ -634,7 +637,7 @@ assert {pathlib.Path(p).resolve() for p in egregore.__path__} == {namespace}
 assert {p.name for p in namespace.iterdir()} == {"nexus"}, "unexpected egregore namespace contents"
 for forbidden in ("egregore_claude_code", "egregore_codex", "egregore_gemini_cli", "ag_ui"):
     assert importlib.util.find_spec(forbidden) is None, f"forbidden package bundled: {forbidden}"
-for mod in (pydantic, aiohttp, anyio, pactree, egregore.nexus):
+for mod in (pydantic, aiohttp, anyio, pactree, egregore.nexus, nexus_program):
     mod_path = pathlib.Path(mod.__file__).resolve()
     assert expected_root in mod_path.parents, f"{mod.__name__} loaded outside bundle: {mod_path}"
 eng_file = getattr(pactree_engine, "__file__", None)

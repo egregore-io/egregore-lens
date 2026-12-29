@@ -119,6 +119,21 @@ def test_program_tokens_redacted():
         assert "nx_sys_secret" not in logs.scrub_secrets(
             f"x-nexus-{role}-token: nx_sys_secret"
         )
+    bare = "Bearer dropped; token nx_sys_eyJ2IjoxfQ.sig_part- failed."
+    scrubbed = logs.scrub_secrets(bare)
+    assert "nx_sys_" not in scrubbed
+    assert "eyJ2IjoxfQ" not in scrubbed
+    assert "sig_part" not in scrubbed
+    assert scrubbed.endswith(" [REDACTED] failed.")
+
+
+def test_gateway_exchange_content_changed_reports_attention(program, monkeypatch):
+    report = Mock()
+    monkeypatch.setattr(api, "_integrity_notice", report)
+    program.gateway_token_sync.return_value.content_changed = True
+    with pytest.raises(api.ProgramIdentityError, match="delegation_missing"):
+        api.gateway_token(ORIGIN)
+    report.assert_called_once_with("lens")
 
 
 def test_integrity_card_roundtrip():

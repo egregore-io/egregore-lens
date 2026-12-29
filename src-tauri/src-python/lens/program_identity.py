@@ -233,6 +233,15 @@ def gateway_token(
     def exchange(p):
         def read(refresh):
             tok = p.gateway_token_sync(origin=origin, force_refresh=refresh)
+            tok_changed = getattr(tok, "content_changed", False)
+            if tok_changed is True:
+                try:
+                    _integrity_notice(child or "lens")
+                except Exception:
+                    raise ProgramIdentityError("delegation_missing") from None
+                raise ProgramIdentityError("delegation_missing")
+            if tok_changed is not False:
+                raise ProgramIdentityError("invalid_response")
             if tok.daemon_boot_id != p.daemon_boot_id:
                 raise ProgramIdentityError("wrong_boot")
             if tok.delegation_scope != p.delegation_scope:

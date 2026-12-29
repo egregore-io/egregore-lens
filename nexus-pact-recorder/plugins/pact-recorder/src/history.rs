@@ -12,7 +12,7 @@ use crate::protocol::{
 };
 use crate::storage::{
     AGENT_PACT_FILENAME, SESSION_PACT_FILENAME, check_private_path, read_json_file,
-    validate_agent_manifest, validate_v4_manifest,
+    validate_agent_manifest, validate_legacy_session_manifest,
 };
 use pactree::{PACT_APPEND_RECEIPT_KIND, PactExtensionCursor, PactExtensionRow, PactFileReadHandle};
 use serde_json::{Map, Value, json};
@@ -226,7 +226,7 @@ fn load_legacy_session_layout(root: &Path, binding: &Value) -> Result<Option<Lay
     let session_pact = directory.join("pact").join(SESSION_PACT_FILENAME);
     check_private_path(&session_pact, false)?;
     let manifest = read_json_file(&directory.join("manifest.json"), 16_384)?;
-    validate_v4_manifest(&manifest, &directory, &rec_id, &source)?;
+    validate_legacy_session_manifest(&manifest, &directory, &rec_id, &source)?;
     let file_identity = manifest["file_identity"]
         .as_str()
         .ok_or_else(|| RecorderError::new("corrupt_state"))?

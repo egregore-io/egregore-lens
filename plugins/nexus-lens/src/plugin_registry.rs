@@ -578,7 +578,7 @@ pub fn sync_manifest_with_fault(
             if *enabled == 0 {
                 initial_enabled = 0;
             }
-            if state == "ready" {
+            if matches!(state.as_str(), "ready" | "upgrading") {
                 ready_tables.push(tbl.clone());
             }
         }
@@ -633,7 +633,10 @@ pub fn sync_manifest_with_fault(
                      ON CONFLICT(plugin, store, tbl) DO UPDATE SET
                         version = excluded.version,
                         file = excluded.file,
-                        state = 'applying',
+                        state = CASE
+                            WHEN plugin_tables.state IN ('ready', 'upgrading') THEN 'upgrading'
+                            ELSE 'applying'
+                        END,
                         updated_at_ms = excluded.updated_at_ms",
                     params![plugin, store.slug, tbl, version, file_str, initial_enabled, ts],
                 )?;
@@ -1315,6 +1318,49 @@ mod tests {
             "expected missing_ready_store, got {err_file:?}"
         );
         assert!(!path.exists(), "must not recreate missing ready store file");
+
+        // Interrupted upgrade must preserve ready provenance (`upgrading`) and still refuse
+        // recreating a table or store file that disappeared while the upgrade was in flight.
+        let up_dir = TempDir::new().unwrap();
+        let up_store = open_test_store(up_dir.path());
+        let up_db = up_store.lock().unwrap();
+        sync_manifest(up_db.conn(), up_dir.path(), &json!({"manifest": manifest})).unwrap();
+        let up_path = store_file_path(up_dir.path(), "demo.loss", "items").unwrap();
+        let faulted = sync_manifest_with_fault(
+            up_db.conn(),
+            up_dir.path(),
+            &json!({"manifest": manifest}),
+            Some(FaultPoint::AfterMarkingApplying),
+        );
+        assert!(faulted.is_err());
+        let listed = list_tables(up_db.conn(), &json!({"plugin": "demo.loss"})).unwrap();
+        assert!(
+            listed["tables"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|r| r["state"] == "upgrading"),
+            "previously ready rows must preserve provenance as upgrading, got {listed}"
+        );
+        assert!(writable_tables(up_db.conn(), "demo.loss", "items").unwrap().is_empty());
+        {
+            let conn = Connection::open(&up_path).unwrap();
+            conn.execute("DROP TABLE col_beta", []).unwrap();
+        }
+        let err_up_tbl = sync_manifest(up_db.conn(), up_dir.path(), &json!({"manifest": manifest}))
+            .unwrap_err();
+        assert!(
+            matches!(err_up_tbl, Error::Refused("missing_ready_table", _)),
+            "expected missing_ready_table after interrupted upgrade, got {err_up_tbl:?}"
+        );
+        fs::remove_file(&up_path).unwrap();
+        let err_up_file = sync_manifest(up_db.conn(), up_dir.path(), &json!({"manifest": manifest}))
+            .unwrap_err();
+        assert!(
+            matches!(err_up_file, Error::Refused("missing_ready_store", _)),
+            "expected missing_ready_store after interrupted upgrade, got {err_up_file:?}"
+        );
+        assert!(!up_path.exists(), "must not recreate missing store after interrupted upgrade");
     }
 
     #[test]

@@ -8819,6 +8819,7 @@ export class NexusUi {
     const sessionId = this.sessionForAgent(target, authority);
     const rows: HistoryRow[] = [];
     const tools = new Map<string, HistoryRow>();
+    const toolsById = new Map<string, HistoryRow[]>();
     const textItems = new Map<string, HistoryRow>();
     const textItemMeta = new Map<HistoryRow, SavedTextItemMeta>();
     const rowAnchorMeta = new Map<HistoryRow, SavedAnchorEntry>();
@@ -9484,7 +9485,24 @@ export class NexusUi {
         openUnkeyed = null;
       } else if (kind === "tool_call" && typeof data.id === "string" && data.id) {
         lastUnansweredUserInput = undefined;
-        const existing = tools.get(data.id);
+        const nativeToolTurnId =
+          (typeof data.turnId === "string" && data.turnId.trim()) ||
+          (typeof data.turn_id === "string" && data.turn_id.trim()) ||
+          (typeof event.turnId === "string" && event.turnId.trim()) ||
+          null;
+        const toolMapKey = `${nativeToolTurnId ?? ""}\u0000${data.id}`;
+        const sameIdRows = toolsById.get(data.id) ?? [];
+        let existing = tools.get(toolMapKey);
+        if (!existing) {
+          if (sameIdRows.length === 1) {
+            const candidate = sameIdRows[0]!;
+            const candidateTurn = (candidate.nativeTurnId ?? "").trim();
+            // Allow untagged fallback only when unambiguous across this tool ID.
+            if (!candidateTurn || !nativeToolTurnId) {
+              existing = candidate;
+            }
+          }
+        }
         const previous = existing?.tool;
         const input = data.input == null ? undefined
           : typeof data.input === "string" ? data.input : JSON.stringify(data.input);
@@ -9495,15 +9513,12 @@ export class NexusUi {
           args: input ?? previous?.args ?? "",
           result: typeof data.content === "string" ? data.content : previous?.result ?? "",
         };
-        const nativeToolTurnId =
-          (typeof data.turnId === "string" && data.turnId.trim()) ||
-          (typeof data.turn_id === "string" && data.turn_id.trim()) ||
-          (typeof event.turnId === "string" && event.turnId.trim()) ||
-          null;
         if (existing) {
           existing.tool = tool;
           if (!existing.nativeTurnId && nativeToolTurnId) {
+            tools.delete(`\u0000${data.id}`);
             existing.nativeTurnId = nativeToolTurnId;
+            tools.set(toolMapKey, existing);
           }
           updateSavedAnchor(existing, savedProducerOccurrenceId(event, data));
           continue;
@@ -9518,7 +9533,9 @@ export class NexusUi {
           body: "",
           tool,
         };
-        tools.set(data.id, row);
+        tools.set(toolMapKey, row);
+        sameIdRows.push(row);
+        toolsById.set(data.id, sameIdRows);
         finalTool = row;
         const toolAnchorId = data.id.trim();
         recordSavedAnchor(

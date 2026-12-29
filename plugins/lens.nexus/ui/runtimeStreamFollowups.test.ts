@@ -285,4 +285,58 @@ describe("unique producer anchor occurrence mismatch fallback", () => {
     const rows = await createUi(saved, live);
     expect(rows.filter((r) => r.tool?.id === "tool_same_turn")).toHaveLength(1);
   });
+
+  it("keeps distinct saved tool_call turns separate and applies later completions to the matching turn", async () => {
+    const saved = [
+      hookRecord(
+        1,
+        "tool_call",
+        {
+          id: "tool_saved_reuse",
+          turnId: "turn_a",
+          tool: "read",
+          status: "running",
+          input: { path: "a.ts" },
+        },
+        10,
+      ),
+      hookRecord(
+        2,
+        "tool_call",
+        {
+          id: "tool_saved_reuse",
+          turnId: "turn_b",
+          tool: "read",
+          status: "done",
+          input: { path: "b.ts" },
+          content: "result-b",
+        },
+        20,
+      ),
+      hookRecord(
+        3,
+        "tool_call",
+        {
+          id: "tool_saved_reuse",
+          turnId: "turn_a",
+          tool: "read",
+          status: "done",
+          input: { path: "a.ts" },
+          content: "result-a",
+        },
+        30,
+      ),
+    ];
+    const rows = await createUi(saved, []);
+    const toolRows = rows.filter((r) => r.tool?.id === "tool_saved_reuse");
+    expect(toolRows).toHaveLength(2);
+    expect(toolRows.map((r) => ({
+      turnId: r.nativeTurnId,
+      status: r.tool?.status,
+      result: r.tool?.result,
+    }))).toEqual([
+      { turnId: "turn_a", status: "done", result: "result-a" },
+      { turnId: "turn_b", status: "done", result: "result-b" },
+    ]);
+  });
 });

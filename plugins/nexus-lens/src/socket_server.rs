@@ -31,6 +31,8 @@ pub const CLIENT_QUEUE_CAP: usize = 256;
 pub const CLIENT_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 pub const MAX_CONCURRENT_REQUESTS: usize = 16;
 const IDEMPOTENCY_CACHE_CAP: usize = 1024;
+const IDEMPOTENCY_MAX_ENTRY_BYTES: usize = 256 * 1024;
+const IDEMPOTENCY_MAX_TOTAL_BYTES: usize = 4 * 1024 * 1024;
 
 pub const BASE_CAPABILITIES: &[&str] = &[
     "storage_v1",
@@ -65,13 +67,21 @@ struct InFlightWaiter {
 
 enum IdempotencyEntry {
     InFlight(InFlightWaiter),
-    Done { intent_hash: String, value: Value },
+    Done {
+        intent_hash: String,
+        value: Value,
+        approx_bytes: usize,
+    },
+    DoneNoPayload {
+        intent_hash: String,
+    },
 }
 
 enum IdempotencySlot {
     Run(InFlightWaiter),
     Wait(InFlightWaiter),
     Cached(Value),
+    CompletedWithoutPayload,
     Conflict,
 }
 
@@ -79,19 +89,61 @@ enum IdempotencySlot {
 struct IdempotencyCache {
     entries: HashMap<String, IdempotencyEntry>,
     order: VecDeque<String>,
+    total_bytes: usize,
 }
 
 impl IdempotencyCache {
+    fn evict_done(&mut self, incoming_bytes: usize) {
+        let mut checked = 0usize;
+        let max_checks = self.order.len();
+        while (self.order.len() >= IDEMPOTENCY_CACHE_CAP
+            || self.total_bytes.saturating_add(incoming_bytes) > IDEMPOTENCY_MAX_TOTAL_BYTES)
+            && checked < max_checks
+        {
+            checked += 1;
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            match self.entries.get(&oldest) {
+                Some(IdempotencyEntry::Done { approx_bytes, .. }) => {
+                    let freed = *approx_bytes;
+                    self.entries.remove(&oldest);
+                    self.total_bytes = self.total_bytes.saturating_sub(freed);
+                }
+                Some(IdempotencyEntry::DoneNoPayload { .. }) => {
+                    if self.order.len() + 1 >= IDEMPOTENCY_CACHE_CAP {
+                        self.entries.remove(&oldest);
+                    } else {
+                        self.order.push_back(oldest);
+                    }
+                }
+                Some(IdempotencyEntry::InFlight(_)) => {
+                    self.order.push_back(oldest);
+                }
+                None => {}
+            }
+        }
+    }
+
     fn acquire(&mut self, key: String, intent_hash: String) -> IdempotencySlot {
         match self.entries.get(&key) {
             Some(IdempotencyEntry::Done {
                 intent_hash: existing,
                 value,
+                ..
             }) => {
                 if existing != &intent_hash {
                     return IdempotencySlot::Conflict;
                 }
                 IdempotencySlot::Cached(value.clone())
+            }
+            Some(IdempotencyEntry::DoneNoPayload {
+                intent_hash: existing,
+            }) => {
+                if existing != &intent_hash {
+                    return IdempotencySlot::Conflict;
+                }
+                IdempotencySlot::CompletedWithoutPayload
             }
             Some(IdempotencyEntry::InFlight(waiter)) => {
                 if waiter.intent_hash != intent_hash {
@@ -100,16 +152,7 @@ impl IdempotencyCache {
                 IdempotencySlot::Wait(waiter.clone())
             }
             None => {
-                while self.order.len() >= IDEMPOTENCY_CACHE_CAP {
-                    if let Some(oldest) = self.order.pop_front() {
-                        if matches!(self.entries.get(&oldest), Some(IdempotencyEntry::Done { .. })) {
-                            self.entries.remove(&oldest);
-                        } else {
-                            self.order.push_back(oldest);
-                            break;
-                        }
-                    }
-                }
+                self.evict_done(0);
                 let waiter = InFlightWaiter {
                     intent_hash,
                     result: Arc::new((Mutex::new(None), Condvar::new())),
@@ -122,13 +165,29 @@ impl IdempotencyCache {
     }
 
     fn finish_ok(&mut self, key: &str, intent_hash: String, value: Value, waiter: &InFlightWaiter) {
-        self.entries.insert(
-            key.to_string(),
-            IdempotencyEntry::Done {
-                intent_hash,
-                value: value.clone(),
-            },
-        );
+        let approx_bytes = serde_json::to_vec(&value).map_or(usize::MAX, |b| b.len());
+        if approx_bytes <= IDEMPOTENCY_MAX_ENTRY_BYTES {
+            self.evict_done(approx_bytes);
+            if self.total_bytes.saturating_add(approx_bytes) <= IDEMPOTENCY_MAX_TOTAL_BYTES {
+                self.total_bytes = self.total_bytes.saturating_add(approx_bytes);
+                self.entries.insert(
+                    key.to_string(),
+                    IdempotencyEntry::Done {
+                        intent_hash,
+                        value: value.clone(),
+                        approx_bytes,
+                    },
+                );
+            } else {
+                // Keep bounded completion receipt so repeats/conflicts never re-execute.
+                self.entries
+                    .insert(key.to_string(), IdempotencyEntry::DoneNoPayload { intent_hash });
+            }
+        } else {
+            // Keep bounded completion receipt so repeats/conflicts never re-execute.
+            self.entries
+                .insert(key.to_string(), IdempotencyEntry::DoneNoPayload { intent_hash });
+        }
         let (lock, cv) = &*waiter.result;
         *lock.lock().unwrap_or_else(|e| e.into_inner()) = Some(Ok(value));
         cv.notify_all();
@@ -922,6 +981,18 @@ impl BridgeService {
                 match slot {
                     IdempotencySlot::Cached(cached) => {
                         return (json!({"id": id, "result": cached}), false);
+                    }
+                    IdempotencySlot::CompletedWithoutPayload => {
+                        return (
+                            error_frame(
+                                id,
+                                Error::Refused(
+                                    "idempotency_result_too_large",
+                                    "request already completed; response exceeded replay cache limit".into(),
+                                ),
+                            ),
+                            false,
+                        );
                     }
                     IdempotencySlot::Conflict => {
                         return (
@@ -1834,7 +1905,10 @@ fn handle_unix_client(mut stream: std::os::unix::net::UnixStream, service: Arc<B
 
 #[cfg(test)]
 mod waiting_messages_lane_tests {
-    use super::{extract_command_lane, BridgeService, EventHub};
+    use super::{
+        BridgeService, EventHub, IDEMPOTENCY_MAX_ENTRY_BYTES, IdempotencyCache, IdempotencySlot,
+        extract_command_lane,
+    };
     use crate::database::Store;
     use crate::live_stream::{CoreLiveStatus, LiveBridge};
     use crate::nexus_ipc::RealNexusAuthority;
@@ -1897,5 +1971,26 @@ mod waiting_messages_lane_tests {
             );
             assert_eq!(session_lane, "session:s_queue_worker", "method={method}");
         }
+    }
+
+    #[test]
+    fn idempotency_cache_keeps_bounded_receipt_for_large_success() {
+        let mut cache = IdempotencyCache::default();
+        let waiter = match cache.acquire("boot:k1".into(), "intent-a".into()) {
+            IdempotencySlot::Run(w) => w,
+            _ => panic!("expected Run slot"),
+        };
+        let huge = json!({"payload": "x".repeat(IDEMPOTENCY_MAX_ENTRY_BYTES + 1024)});
+        cache.finish_ok("boot:k1", "intent-a".into(), huge, &waiter);
+        assert_eq!(cache.total_bytes, 0, "large payload bytes must not be retained");
+
+        assert!(matches!(
+            cache.acquire("boot:k1".into(), "intent-a".into()),
+            IdempotencySlot::CompletedWithoutPayload
+        ));
+        assert!(matches!(
+            cache.acquire("boot:k1".into(), "intent-b".into()),
+            IdempotencySlot::Conflict
+        ));
     }
 }

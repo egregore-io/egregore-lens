@@ -508,6 +508,8 @@ fn two_hundred_piece_mid_turn_stream_survives_client_bridge_and_core_kills() {
     let active_srv = Arc::clone(&active_live_stream);
     let current_boot = Arc::new(Mutex::new("boot-1".to_string()));
     let boot_srv = Arc::clone(&current_boot);
+    let open_turns: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let open_turns_srv = Arc::clone(&open_turns);
 
     let daemon_thread = std::thread::spawn(move || {
         while !stop_srv.load(Ordering::Relaxed) {
@@ -522,6 +524,7 @@ fn two_hundred_piece_mid_turn_stream_survives_client_bridge_and_core_kills() {
                                 &encode_frame(&json!({"result": {"token": op_token}})).unwrap(),
                             );
                         } else if method == "live.subscribe" {
+                            let turns_now = open_turns_srv.lock().unwrap().clone();
                             let _ = s.write_all(
                                 &encode_frame(&json!({"result": {"bootId": bid}})).unwrap(),
                             );
@@ -529,7 +532,7 @@ fn two_hundred_piece_mid_turn_stream_survives_client_bridge_and_core_kills() {
                                 &encode_frame(&json!({
                                     "event": "live.snapshot",
                                     "bootId": bid,
-                                    "data": {"agents": [], "openTurns": []}
+                                    "data": {"agents": [], "openTurns": turns_now}
                                 }))
                                 .unwrap(),
                             );
@@ -667,12 +670,19 @@ fn two_hundred_piece_mid_turn_stream_survives_client_bridge_and_core_kills() {
         }
         drop(client);
 
-        // Hard SIGKILL bridge worker at piece 100!
+        // Hard SIGKILL bridge worker at piece 100 while Nexus still reports turn-b open!
+        *open_turns.lock().unwrap() = vec![json!({
+            "agentId": "a_standin",
+            "sessionId": "s_standin",
+            "turnId": "turn-b",
+            "startedAt": 1000,
+            "frames": []
+        })];
         *active_live_stream.lock().unwrap() = None;
         worker.kill().unwrap();
         let _ = worker.wait();
 
-        // Respawn bridge worker on the same NEXUS_HOME -> live.wal preserves pieces 1..=100!
+        // Respawn bridge worker on the same NEXUS_HOME -> live.wal preserves open turn-b pieces 1..=100!
         worker = spawn_bridge_worker(home.path());
         wait_live_connected(&active_live_stream);
         std::thread::sleep(Duration::from_millis(100));
@@ -714,6 +724,7 @@ fn two_hundred_piece_mid_turn_stream_survives_client_bridge_and_core_kills() {
         assert_eq!(full_from_wal, expected, "live.wal must preserve pieces 1..=100 across bridge SIGKILL");
 
         // Cut off turn-b.
+        open_turns.lock().unwrap().clear();
         {
             let mut guard = active_live_stream.lock().unwrap();
             let s = guard.as_mut().unwrap();
@@ -760,22 +771,28 @@ fn two_hundred_piece_mid_turn_stream_survives_client_bridge_and_core_kills() {
         }
         drop(client);
 
-        // Simulate Nexus core restart: drop old core stream, bump daemonBootId to boot-2.
+        // Simulate Nexus core restart: drop old core stream, bump daemonBootId to boot-2
+        // with openTurns: [] — old boot-1 turn-c WAL must be pruned immediately.
+        open_turns.lock().unwrap().clear();
         *current_boot.lock().unwrap() = "boot-2".to_string();
         write_mock_daemon_endpoint(home.path(), &daemon_sock, "boot-2");
         *active_live_stream.lock().unwrap() = None;
 
-        // CoreLiveRunner auto-reconnects to restarted core!
+        // CoreLiveRunner auto-reconnects to restarted core and receives boot-2 snapshot!
         wait_live_connected(&active_live_stream);
+        std::thread::sleep(Duration::from_millis(100));
 
         let (mut client2, sub2) = connect_real_bridge(&bridge_sock, op_token, &offsets);
-        for turn in sub2["replay"].as_array().unwrap() {
-            for rf in turn["frames"].as_array().unwrap() {
-                if rf["data"]["turnId"] == "turn-c" {
-                    assembled.push(rf["data"]["payload"]["text"].as_str().unwrap().to_string());
-                }
-            }
-        }
+        let stale_replayed = sub2["replay"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["turnId"] == "turn-c");
+        assert!(
+            !stale_replayed,
+            "old boot-1 WAL absent from boot-2 openTurns must be pruned on reconnect"
+        );
+        let mut post_restart: Vec<String> = Vec::new();
         {
             let mut guard = active_live_stream.lock().unwrap();
             let s = guard.as_mut().unwrap();
@@ -783,13 +800,17 @@ fn two_hundred_piece_mid_turn_stream_survives_client_bridge_and_core_kills() {
                 send_piece_to_stream(s, "boot-2", "turn-c", i);
             }
         }
-        while assembled.len() < 200 {
+        while post_restart.len() < 100 {
             let f = read_frame(&mut client2).unwrap().unwrap();
             if f["event"] == "live.piece" && f["data"]["data"]["turnId"] == "turn-c" {
-                assembled.push(f["data"]["data"]["payload"]["text"].as_str().unwrap().to_string());
+                post_restart.push(f["data"]["data"]["payload"]["text"].as_str().unwrap().to_string());
             }
         }
-        assert_eq!(assembled, expected, "Kill C (core restart at 100) must assemble 1..=200 exactly");
+        assert_eq!(
+            post_restart,
+            expected[100..].to_vec(),
+            "Kill C (core restart to boot-2) must stream post-restart pieces cleanly"
+        );
         drop(client2);
     }
 

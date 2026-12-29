@@ -3175,7 +3175,8 @@ mod tests {
         assert_eq!(pub_turns, vec!["t_open"]);
 
         // Cached snapshot and subsequent subscribe replay must never include finished or leftover turns.
-        let cached_turns: Vec<&str> = bridge2.latest_snapshot().unwrap()["data"]["openTurns"]
+        let cached_snap = bridge2.latest_snapshot().unwrap();
+        let cached_turns: Vec<&str> = cached_snap["data"]["openTurns"]
             .as_array()
             .unwrap()
             .iter()

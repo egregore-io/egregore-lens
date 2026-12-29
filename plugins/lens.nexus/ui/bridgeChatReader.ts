@@ -1505,11 +1505,22 @@ function isStoppedMarkerSeamRow(row: SeamJoinRow): boolean {
   );
 }
 
+function seamRowsHaveConflictingTurnIds(a: SeamJoinRow, b: SeamJoinRow): boolean {
+  const ta = (a.bridgeTurnId ?? "").trim();
+  const tb = (b.bridgeTurnId ?? "").trim();
+  return Boolean(ta && tb && ta !== tb);
+}
+
 function dedupeStoppedMarkerSeamRows<T extends SeamJoinRow>(rows: readonly T[]): T[] {
   const deduped: T[] = [];
   for (const row of rows) {
     const prev = deduped.at(-1);
-    if (prev && isStoppedMarkerSeamRow(prev) && isStoppedMarkerSeamRow(row)) {
+    if (
+      prev &&
+      isStoppedMarkerSeamRow(prev) &&
+      isStoppedMarkerSeamRow(row) &&
+      !seamRowsHaveConflictingTurnIds(prev, row)
+    ) {
       continue;
     }
     deduped.push(row);
@@ -1816,12 +1827,21 @@ export function joinHistoryWithBridgeRows<T extends SeamJoinRow>(
   // untagged fallback only fires when unambiguous across both sides.
   const savedStepBaseOwners = new Map<string, Set<string>>();
   const savedCallBaseOwners = new Map<string, Set<string>>();
+  const savedStoppedStepOwners = new Map<number, Set<string>>();
   for (const row of savedRows) {
     const tid = (row.bridgeTurnId ?? "").trim();
     const stepBase = bridgeStepBaseIdentityKey(row);
     if (stepBase) addOwner(savedStepBaseOwners, stepBase, tid);
     const callBase = bridgeToolCallBaseIdentityKey(row);
     if (callBase) addOwner(savedCallBaseOwners, callBase, tid);
+    if (row.systemLine === true && row.turnFailed === true && row.order?.kind === "step") {
+      let owners = savedStoppedStepOwners.get(row.order.step);
+      if (!owners) {
+        owners = new Set<string>();
+        savedStoppedStepOwners.set(row.order.step, owners);
+      }
+      owners.add(tid);
+    }
   }
 
   const liveByTurnId = new Map<string, Array<{ idx: number; row: T }>>();
@@ -1830,7 +1850,8 @@ export function joinHistoryWithBridgeRows<T extends SeamJoinRow>(
   const liveByCallId = new Map<string, Array<{ idx: number; row: T }>>();
   const liveByCallBaseId = new Map<string, Array<{ idx: number; row: T }>>();
   const liveByMessageId = new Map<string, { idx: number; row: T }>();
-  const liveStoppedByStep = new Map<number, number>();
+  const liveStoppedByTurnStep = new Map<string, Array<{ idx: number; row: T }>>();
+  const liveStoppedByStep = new Map<number, Array<{ idx: number; row: T }>>();
 
   for (let i = 0; i < liveRows.length; i += 1) {
     const row = liveRows[i]!;
@@ -1847,7 +1868,13 @@ export function joinHistoryWithBridgeRows<T extends SeamJoinRow>(
     if (row.messageId) liveByMessageId.set(`m:${row.messageId}`, { idx: i, row });
     if (row.clientMessageId) liveByMessageId.set(`c:${row.clientMessageId}`, { idx: i, row });
     if (row.systemLine === true && row.turnFailed === true && row.order?.kind === "step") {
-      liveStoppedByStep.set(row.order.step, i);
+      let atStep = liveStoppedByStep.get(row.order.step);
+      if (!atStep) {
+        atStep = [];
+        liveStoppedByStep.set(row.order.step, atStep);
+      }
+      atStep.push({ idx: i, row });
+      if (tid) pushEntry(liveStoppedByTurnStep, `${row.order.step}\u0000${tid}`, { idx: i, row });
     }
   }
 
@@ -1923,9 +1950,26 @@ export function joinHistoryWithBridgeRows<T extends SeamJoinRow>(
     }
 
     if (saved.systemLine === true && saved.turnFailed === true && saved.order?.kind === "step") {
-      const liveStopIdx = liveStoppedByStep.get(saved.order.step);
-      if (liveStopIdx !== undefined) {
-        consumedLive.add(liveStopIdx);
+      const step = saved.order.step;
+      const exactStops = savedTid
+        ? (liveStoppedByTurnStep.get(`${step}\u0000${savedTid}`) ?? []).filter(
+            (cand) => !consumedLive.has(cand.idx),
+          )
+        : [];
+      if (exactStops.length > 0) {
+        for (const cand of exactStops) consumedLive.add(cand.idx);
+      } else {
+        const savedOwners = savedStoppedStepOwners.get(step);
+        if (savedOwners?.size === 1) {
+          const candidates = (liveStoppedByStep.get(step) ?? []).filter((cand) => {
+            if (consumedLive.has(cand.idx) || turnsConflict(saved, cand.row)) return false;
+            const liveTid = (cand.row.bridgeTurnId ?? "").trim();
+            return !savedTid || !liveTid;
+          });
+          if (candidates.length === 1) {
+            consumedLive.add(candidates[0]!.idx);
+          }
+        }
       }
     }
 

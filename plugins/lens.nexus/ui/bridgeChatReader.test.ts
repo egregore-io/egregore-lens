@@ -1352,6 +1352,51 @@ describe("headless bridge chat reader", () => {
     ).toHaveLength(1);
   });
 
+  it("keeps distinct turn stops at the same step when joining saved and live rows", () => {
+    const savedStopA: NexusConversationRow = {
+      key: "bridge:turn-stopped:tA",
+      rowSource: "pact",
+      order: { kind: "step", step: 1, liveSeq: Number.MAX_SAFE_INTEGER },
+      channel: null,
+      author: "claude",
+      authorKind: "agent",
+      sessionId: "s_1",
+      bridgeAgentId: "a_1",
+      bridgeTurnId: "tA",
+      bridgeFinished: true,
+      mine: false,
+      when: 100,
+      body: "Stopped.",
+      systemLine: true,
+      turnFailed: true,
+    };
+    const liveStopA: NexusConversationRow = {
+      ...savedStopA,
+      key: "live:turn-stopped:tA",
+      rowSource: "live",
+      bridgeFinished: false,
+    };
+    const liveStopB: NexusConversationRow = {
+      ...savedStopA,
+      key: "live:turn-stopped:tB",
+      rowSource: "live",
+      bridgeTurnId: "tB",
+      bridgeFinished: false,
+      when: 200,
+    };
+
+    const joined = joinHistoryWithBridgeRows([savedStopA], [liveStopA, liveStopB]);
+    const stops = joined.filter((r) => r.body === "Stopped.");
+    expect(stops).toHaveLength(2);
+    expect(stops.map((r) => r.bridgeTurnId)).toEqual(["tA", "tB"]);
+    expect(stops.map((r) => r.key)).toEqual(["bridge:turn-stopped:tA", "live:turn-stopped:tB"]);
+
+    const conflicting = joinHistoryWithBridgeRows([savedStopA], [liveStopB]);
+    const conflictingStops = conflicting.filter((r) => r.body === "Stopped.");
+    expect(conflictingStops).toHaveLength(2);
+    expect(conflictingStops.map((r) => r.bridgeTurnId)).toEqual(["tA", "tB"]);
+  });
+
   it("isolates tool calls sharing a callId or fallback step id across turns", () => {
     const reader = new BridgeChatReader("a_scout", "s_scout");
     // Reused explicit callId across two turns.

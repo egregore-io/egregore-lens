@@ -9,6 +9,7 @@ import {
 import {
   BridgeChatReader,
   BridgeLiveHub,
+  BridgeTurnTable,
   joinHistoryWithBridgeRows,
   type BridgeLiveTransport,
 } from "./bridgeChatReader";
@@ -4868,6 +4869,495 @@ describe("bridgeHistory", () => {
           value: prevElectron,
         });
       }
+    }
+  });
+
+  it("preserves an ended unconfirmed live turn when a later unrelated turn is saved without a receipt for the live turn", async () => {
+    for (const hasMore of [false, true]) {
+      const ts = 1_798_500_000_000;
+      const delayMs = hasMore ? 2_000 : 90_000;
+      let recorded = false;
+      const mock = createMockTransport({
+        capabilities: ["history", "live_wal"],
+        onRequest: async () => ({
+          sessionId: "s_worker",
+          agentId: "a_worker",
+          recordingSource: "pact",
+          livePosition: { bootId: "boot_live", liveSeq: recorded ? 4 : 0 },
+          contiguousFinishedStep: 0,
+          turns: recorded
+            ? [
+                {
+                  turnId: "turn_B",
+                  status: "finalized",
+                  complete: true,
+                  firstStep: 2,
+                  lastStep: 2,
+                  startedAt: ts + delayMs,
+                  finalizedAt: ts + delayMs + 5_000,
+                  messages: [
+                    {
+                      id: "m_B",
+                      role: "assistant",
+                      author: "worker",
+                      ordinal: 0,
+                      createdAt: ts + delayMs,
+                      finalizedAt: ts + delayMs + 5_000,
+                      blocks: [
+                        {
+                          blockId: "b_B",
+                          type: "text",
+                          stepNumber: 2,
+                          stepId: "st_B",
+                          pieceSeq: 1,
+                          helperId: null,
+                          callId: null,
+                          finished: true,
+                          truncated: false,
+                          text: "Saved B",
+                          createdAt: ts + delayMs,
+                        },
+                      ],
+                    },
+                  ],
+                },
+              ]
+            : [],
+          openTurn: null,
+          hasMore,
+          nextBefore: hasMore ? "cursor_more" : null,
+        }),
+      });
+      const hub = new BridgeLiveHub(mock.transport);
+      const history = new BridgeHistoryController(hub);
+      history.start();
+      hub.start();
+      mock.connect("boot_live");
+      const close = history.openSession("a_worker", "s_worker");
+      try {
+        await vi.waitFor(() => expect(history.sessionState("a_worker", "s_worker")?.status).toBe("ready"));
+        const bodies = () =>
+          history.rowsForSession("a_worker", "s_worker", { author: "worker", me: "person" })?.map((r) => r.body) ?? [];
+        for (const [i, pieceKind] of (["text", "turn_end"] as const).entries()) {
+          mock.emitRef.current?.({
+            type: "event",
+            event: "live.piece",
+            data: {
+              event: "live.piece",
+              bootId: "boot_live",
+              liveSeq: i + 1,
+              bridgeSeq: i + 1,
+              agentId: "a_worker",
+              sessionId: "s_worker",
+              step: 1,
+              occurredAt: ts + i * 1_000,
+              data: {
+                pieceKind,
+                turnId: "turn_A",
+                stepId: "st_A",
+                pieceSeq: i + 1,
+                payload: i ? { status: "completed" } : { text: "Live A" },
+              },
+            },
+          });
+        }
+        expect(bodies()).toContain("Live A");
+        recorded = true;
+        mock.emitRef.current?.({
+          type: "event",
+          event: "live.turn_recorded",
+          data: {
+            bootId: "boot_live",
+            liveSeq: 4,
+            agentId: "a_worker",
+            sessionId: "s_worker",
+            turnId: "turn_B",
+          },
+        });
+        await vi.waitFor(() => expect(bodies()).toContain("Saved B"));
+        expect(bodies()).toContain("Live A");
+      } finally {
+        close();
+        history.stop();
+        hub.stop();
+      }
+    }
+  });
+
+  it("protects an active open snapshot turn from age pruning so subsequent live pieces still apply", () => {
+    const baseTs = 1_798_500_000_000;
+    const table = new BridgeTurnTable({ agentId: "a_snap", sessionId: "s_snap" });
+    table.addLiveFrame(
+      {
+        event: "live.piece",
+        agentId: "a_snap",
+        sessionId: "s_snap",
+        bootId: "boot_snap",
+        step: 1,
+        liveSeq: 1,
+        occurredAt: baseTs,
+        data: { pieceKind: "text", turnId: "turn_active_snap", pieceSeq: 1, stepId: "st_1", payload: { text: "Part 1 " } },
+      },
+      "snapshot",
+    );
+    expect(table.activeTurnId()).toBe("turn_active_snap");
+    table.pruneStaleLiveTurns({
+      hasMore: false,
+      savedTurnIds: new Set(["turn_other"]),
+      completeTurnIds: new Set(["turn_other"]),
+      savedClientMessageIds: new Set(),
+      savedStepIds: new Set(),
+      oldestSavedAt: baseTs + 70_000,
+      newestSavedAt: baseTs + 80_000,
+      newestSavedStartedAt: baseTs + 70_000,
+    });
+    expect(
+      table.addLiveFrame(
+        {
+          event: "live.piece",
+          agentId: "a_snap",
+          sessionId: "s_snap",
+          bootId: "boot_snap",
+          step: 1,
+          liveSeq: 2,
+          occurredAt: baseTs + 90_000,
+          data: { pieceKind: "text", turnId: "turn_active_snap", pieceSeq: 2, stepId: "st_1", payload: { text: "Part 2" } },
+        },
+        "live",
+      ),
+    ).toBe(true);
+    expect(table.toConversationRows().map((r) => r.body)).toEqual(["Part 1 Part 2"]);
+  });
+
+  it("keeps chronological order through both renderTurns and orderConversationRows across a 10s step-reset restart", () => {
+    const baseTs = 1_798_500_000_000;
+    const table = new BridgeTurnTable({ agentId: "a_rst", sessionId: "s_rst" });
+    table.addLiveFrame({
+      event: "live.piece",
+      agentId: "a_rst",
+      sessionId: "s_rst",
+      bootId: "boot_before",
+      step: 1_000_000_100,
+      liveSeq: 1,
+      occurredAt: baseTs,
+      data: { pieceKind: "text", turnId: "before", pieceSeq: 1, stepId: "st_before", payload: { text: "before" } },
+    });
+    table.addLiveFrame({
+      event: "live.piece",
+      agentId: "a_rst",
+      sessionId: "s_rst",
+      bootId: "boot_after",
+      step: 1,
+      liveSeq: 1,
+      occurredAt: baseTs + 10_000,
+      data: { pieceKind: "text", turnId: "after", pieceSeq: 1, stepId: "st_after", payload: { text: "after" } },
+    });
+    const rows = table.toConversationRows();
+    expect(rows.map((r) => r.body)).toEqual(["before", "after"]);
+    expect(orderConversationRows(rows).map((r) => r.body)).toEqual(["before", "after"]);
+  });
+
+  it("switches an open chat from bridge to Gateway on mid-chat non-PACT page 2 without blanking while replacement loads", async () => {
+    for (const mode of ["sqlite", "omitted"] as const) {
+      const bootId = `boot_mid_${mode}`;
+      let historyCalls = 0;
+      let releaseTranscript!: () => void;
+      const transcriptGate = new Promise<void>((resolve) => {
+        releaseTranscript = resolve;
+      });
+      let transcriptStartedResolve!: () => void;
+      const transcriptStarted = new Promise<void>((resolve) => {
+        transcriptStartedResolve = resolve;
+      });
+
+      const mock = createMockTransport({
+        capabilities: ["agents", "history", "live_wal", "send"],
+        onRequest: async (_method, params) => {
+          if (params?.method === "whoami") {
+            return { name: "person", project: "main-project", nodeId: "node_local_mid" };
+          }
+          if (params?.method === "agents.roster") {
+            return {
+              livePosition: { bootId, liveSeq: 2 },
+              agents: [
+                {
+                  agentId: "a_worker",
+                  sessionId: "s_worker",
+                  name: "worker",
+                  harness: "claude",
+                  mode: "headless",
+                  computer: "local",
+                  project: "main-project",
+                  avatar: null,
+                  presence: "online",
+                  currentWork: null,
+                  turnActive: false,
+                  backgroundTasks: 0,
+                  subagents: [],
+                  openQuestions: [],
+                  lastActiveAt: 1700000005000,
+                },
+              ],
+            };
+          }
+          if (params?.method === "local.sessionQueue.read") {
+            return { commands: [], seq: 0, revision: 0 };
+          }
+          historyCalls += 1;
+          return {
+            sessionId: "s_worker",
+            agentId: "a_worker",
+            ...(historyCalls === 1 ? { recordingSource: "pact" } : mode === "sqlite" ? { recordingSource: "sqlite" } : {}),
+            livePosition: { bootId, liveSeq: 2 },
+            contiguousFinishedStep: 1,
+            turns: [
+              {
+                turnId: "t_page_one",
+                status: "finalized",
+                complete: true,
+                firstStep: 1,
+                lastStep: 1,
+                startedAt: 1000,
+                finalizedAt: 2000,
+                messages: [
+                  {
+                    id: "m_p1",
+                    ordinal: 0,
+                    role: "assistant",
+                    author: "worker",
+                    createdAt: 1000,
+                    finalizedAt: 2000,
+                    blocks: [
+                      {
+                        blockId: "m_p1:0",
+                        type: "text",
+                        stepNumber: 1,
+                        stepId: "st_p1",
+                        helperId: null,
+                        callId: null,
+                        finished: true,
+                        truncated: false,
+                        text: "First page",
+                        createdAt: 1000,
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+            openTurn: null,
+            hasMore: true,
+            nextBefore: "cursor_p2",
+          };
+        },
+      });
+
+      const gatewayUrl = "http://127.0.0.1:4199";
+      const invoke = vi.fn(async (verb: string) => {
+        if (verb === "status") {
+          return {
+            configured: true,
+            connected: true,
+            gatewayUrl,
+            nodeId: "node_local_mid",
+            recordingMode: "gateway",
+            writeAuthenticated: true,
+          };
+        }
+        if (verb === "members") {
+          return {
+            members: [
+              {
+                agentId: "a_worker",
+                sessionId: "s_worker",
+                name: "worker",
+                presence: "online",
+                harness: "claude",
+                mode: "headless",
+              },
+            ],
+          };
+        }
+        if (verb === "channels") return { channels: [] };
+        if (verb === "threads") return { threads: [] };
+        if (verb === "inbox" || verb === "hook_requests_global") return { items: [] };
+        if (verb === "observe_tail") return { events: [] };
+        if (verb === "session_transcript") {
+          transcriptStartedResolve();
+          await transcriptGate;
+          return {
+            events: [
+              { id: "gw_1", role: "agent", when: 5000, text: "Complete PACT history from Gateway" },
+            ],
+          };
+        }
+        if (verb === "submission_recovery") {
+          return { sessionId: "s_worker", sourceGeneration: "gen-1", entries: [], dismissed: [] };
+        }
+        return {};
+      });
+
+      const prevElectron = window.lensElectron;
+      Object.defineProperty(window, "lensElectron", {
+        configurable: true,
+        value: { bridgeLive: mock.transport },
+      });
+      window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.agents);
+      window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.history);
+      window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.send);
+
+      const ctx = {
+        backend: { invoke },
+        storage: { get: (_: string, v: unknown) => v, set: () => {} },
+        events: { on: () => () => {} },
+        fail: vi.fn(),
+      } as unknown as PluginContext;
+      const ui = new NexusUi(ctx);
+      try {
+        await ui.store.refresh();
+        mock.connect(bootId);
+        await vi.waitFor(() => expect(ui.store.getSnapshot().members).toHaveLength(1));
+
+        const authority = { agentId: "a_worker", sessionId: "s_worker", gatewayUrl };
+        const unsub = ui.subscribeBridgeLiveSession("a_worker", "s_worker", () => {});
+        await ui.bootstrapSession("worker", "s_worker", true, authority);
+        expect(ui.sessionConversationRows("worker", "person", authority).map((r) => r.body)).toEqual([
+          "First page",
+        ]);
+
+        invoke.mockClear();
+        const loadingEarlier = ui.loadEarlierSessionPage("worker", authority);
+        await transcriptStarted;
+        // While Gateway replacement is in flight, previously validated PACT rows stay visible (never blank).
+        expect(ui.sessionConversationRows("worker", "person", authority).map((r) => r.body)).toEqual([
+          "First page",
+        ]);
+        releaseTranscript();
+        await loadingEarlier;
+
+        expect(invoke.mock.calls.filter(([v]) => v === "session_transcript")).toHaveLength(1);
+        expect(ui.sessionConversationRows("worker", "person", authority).map((r) => r.body)).toEqual([
+          "Complete PACT history from Gateway",
+        ]);
+        unsub();
+      } finally {
+        ui.dispose();
+        Object.defineProperty(window, "lensElectron", {
+          configurable: true,
+          value: prevElectron,
+        });
+      }
+    }
+  });
+
+  it("invalidates Gateway history availability when a status probe throws while bridge agents remain active", async () => {
+    let throwStatus = false;
+    const bootId = "boot_thrown_status";
+    const mock = createMockTransport({
+      capabilities: ["agents", "history", "live_wal", "send"],
+      onRequest: async (_method, params) => {
+        if (params?.method === "whoami") {
+          return { name: "person", project: "main-project", nodeId: "node_local_thr" };
+        }
+        if (params?.method === "agents.roster") {
+          return {
+            livePosition: { bootId, liveSeq: 2 },
+            agents: [
+              {
+                agentId: "a_worker",
+                sessionId: "s_worker",
+                name: "worker",
+                harness: "claude",
+                mode: "headless",
+                computer: "local",
+                project: "main-project",
+                avatar: null,
+                presence: "online",
+                currentWork: null,
+                turnActive: false,
+                backgroundTasks: 0,
+                subagents: [],
+                openQuestions: [],
+                lastActiveAt: 1700000005000,
+              },
+            ],
+          };
+        }
+        if (params?.method === "local.sessionQueue.read") {
+          return { commands: [], seq: 0, revision: 0 };
+        }
+        return {
+          sessionId: "s_worker",
+          agentId: "a_worker",
+          recordingSource: "sqlite",
+          livePosition: { bootId, liveSeq: 2 },
+          contiguousFinishedStep: 1,
+          turns: [],
+          openTurn: null,
+          hasMore: false,
+          nextBefore: null,
+        };
+      },
+    });
+
+    const gatewayUrl = "http://127.0.0.1:4199";
+    const invoke = vi.fn(async (verb: string) => {
+      if (verb === "status") {
+        if (throwStatus) throw new Error("offline");
+        return {
+          configured: true,
+          connected: true,
+          gatewayUrl,
+          nodeId: "node_local_thr",
+          recordingMode: "gateway",
+          writeAuthenticated: true,
+        };
+      }
+      if (verb === "channels") return { channels: [] };
+      if (verb === "threads") return { threads: [] };
+      if (verb === "inbox" || verb === "hook_requests_global") return { items: [] };
+      return {};
+    });
+
+    const prevElectron = window.lensElectron;
+    Object.defineProperty(window, "lensElectron", {
+      configurable: true,
+      value: { bridgeLive: mock.transport },
+    });
+    window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.agents);
+    window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.history);
+    window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.send);
+
+    const ctx = {
+      backend: { invoke },
+      storage: { get: (_: string, v: unknown) => v, set: () => {} },
+      events: { on: () => () => {} },
+      fail: vi.fn(),
+    } as unknown as PluginContext;
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh();
+      mock.connect(bootId);
+      await vi.waitFor(() => expect(ui.store.getSnapshot().members).toHaveLength(1));
+      expect(ui.store.isGatewayHistoryAvailable()).toBe(true);
+
+      // Gateway status probe throws while bridge agents stay connected -> Gateway availability clears immediately.
+      throwStatus = true;
+      await ui.store.refresh();
+      expect(ui.store.isGatewayHistoryAvailable()).toBe(false);
+
+      const authority = { agentId: "a_worker", sessionId: "s_worker", gatewayUrl };
+      const unsubOff = ui.subscribeBridgeLiveSession("a_worker", "s_worker", () => {});
+      await expect(ui.bootstrapSession("worker", "s_worker", true, authority)).rejects.toThrow(
+        /not serving saved PACT history/i,
+      );
+      unsubOff();
+    } finally {
+      ui.dispose();
+      Object.defineProperty(window, "lensElectron", {
+        configurable: true,
+        value: prevElectron,
+      });
     }
   });
 });

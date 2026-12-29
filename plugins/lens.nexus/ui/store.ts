@@ -2654,6 +2654,7 @@ export class NexusStore {
       status = confirmedStatus ?? await this.ctx.backend.invoke<NexusStatus>("status");
     } catch (error) {
       if (this.disposed || requestEpoch !== this.snapshot.sourceEpoch) return;
+      this.lastGatewayProbeConnected = false;
       if (this.bridgeAgentsSource?.isActive()) {
         await this.bridgeAgentsSource.refresh();
         return;

@@ -1176,7 +1176,9 @@ export class BridgeTurnTable {
       let stale = false;
       if (this.turnMatchesSavedIds(turn, watermark)) {
         stale = true;
-      } else {
+      } else if (!turn.hasLiveFrame) {
+        // Never prune a turn observed live in this session without authoritative
+        // PACT ID coverage, and never prune an active open snapshot turn.
         const turnTs = this.turnMaxTimestamp(turn);
         if (turnTs > 0) {
           const predatesLoadedPage =
@@ -1188,9 +1190,8 @@ export class BridgeTurnTable {
             ) {
               stale = true;
             }
-          } else if (!turn.hasLiveFrame) {
-            // Unended leftover WAL/snapshot replay from an earlier turn that never
-            // received a live streaming event on this connection.
+          } else if (turn.walOnly) {
+            // Unended leftover WAL-only turn from disk (crashed prior turn; never an active snapshot).
             if (
               predatesLoadedPage ||
               (watermark.newestSavedStartedAt > 0 &&

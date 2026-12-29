@@ -3289,6 +3289,11 @@ export class NexusUi {
     if (isBridgeFeatureEnabled("history")) {
       this.bridgeHistory.start();
     }
+    this.eventUnsubscribers.push(
+      this.bridgeHistory.onPactRejected((agentId, sessionId) => {
+        this.handleBridgePactRejected(agentId, sessionId);
+      }),
+    );
     if (anyBridgeKindEnabled()) {
       this.bridgeChannels.start();
     }
@@ -3374,6 +3379,8 @@ export class NexusUi {
     this.bridgeAccounts.stop();
     registerBridgeAccountsForBackend(this.ctx?.backend, null);
     this.bridgeHistory.stop();
+    this.gatewayHandoffLanes.clear();
+    this.gatewayHandoffPromises.clear();
     this.bridgeAgents.stop();
     this.syncBackendLocalBridgeMode(false);
     this.store.attachBridgeAgents(null);
@@ -6972,7 +6979,12 @@ export class NexusUi {
             }
             if (this.canFallBackToGatewayHistory(exact ?? authority)) {
               release();
-              return this.bootstrapSession(target, runtimeSessionId, verifyRuntime, authority);
+              return this.switchRejectedBridgeLaneToGateway(
+                target,
+                bridgeAgentId!,
+                bridgeSessionId!,
+                exact ?? authority,
+              );
             }
           }
           if (st?.error) {
@@ -8717,7 +8729,17 @@ export class NexusUi {
     const bridgeAgentId = authority?.agentId ?? bridgeMember?.agentId ?? null;
     const bridgeSessionId = authority?.sessionId ?? bridgeMember?.sessionId ?? null;
     if (this.canUseBridgeHistory(bridgeAgentId, bridgeSessionId, authority)) {
-      return this.bridgeHistory.loadEarlier(bridgeAgentId!, bridgeSessionId!);
+      return this.bridgeHistory.loadEarlier(bridgeAgentId!, bridgeSessionId!).then(() => {
+        const st = this.bridgeHistory.sessionState(bridgeAgentId, bridgeSessionId);
+        if (st?.pactSourceUnavailable && this.canFallBackToGatewayHistory(authority)) {
+          return this.switchRejectedBridgeLaneToGateway(
+            target,
+            bridgeAgentId!,
+            bridgeSessionId!,
+            authority,
+          );
+        }
+      });
     }
     const key = this.sessionLaneKey(target, authority);
     const historyReadCurrent = this.captureHistoryRead(target, authority);
@@ -9971,6 +9993,54 @@ export class NexusUi {
     };
   }
 
+  private readonly gatewayHandoffLanes = new Set<string>();
+  private readonly gatewayHandoffPromises = new Map<string, Promise<void>>();
+
+  private switchRejectedBridgeLaneToGateway(
+    target: string,
+    agentId: string,
+    sessionId: string,
+    authority?: NexusSessionLaneAuthority,
+  ): Promise<void> {
+    const exact = normalizeSessionLaneAuthority(authority) ?? {
+      agentId,
+      sessionId,
+      ...(this.store.getSnapshot().status?.gatewayUrl
+        ? { gatewayUrl: this.store.getSnapshot().status!.gatewayUrl! }
+        : {}),
+    };
+    const key = this.sessionLaneKey(target, exact);
+    const existing = this.gatewayHandoffPromises.get(key);
+    if (existing) return existing;
+    this.gatewayHandoffLanes.add(key);
+    const pending = this.bootstrapSession(target, sessionId, true, exact).finally(() => {
+      this.gatewayHandoffLanes.delete(key);
+      if (this.gatewayHandoffPromises.get(key) === pending) {
+        this.gatewayHandoffPromises.delete(key);
+      }
+    });
+    this.gatewayHandoffPromises.set(key, pending);
+    return pending;
+  }
+
+  private handleBridgePactRejected(agentId: string, sessionId: string): void {
+    if (this.disposed || !this.canFallBackToGatewayHistory()) return;
+    const status = this.store.getSnapshot().status;
+    const gatewayUrl = status?.gatewayUrl ?? undefined;
+    const member = this.store
+      .getSnapshot()
+      .members.find((m) => m.agentId === agentId && (!m.sessionId || m.sessionId === sessionId));
+    if (!member) return;
+    const authority: NexusSessionLaneAuthority = {
+      agentId,
+      sessionId,
+      ...(gatewayUrl ? { gatewayUrl } : {}),
+    };
+    void this.switchRejectedBridgeLaneToGateway(member.name, agentId, sessionId, authority).catch(
+      () => {},
+    );
+  }
+
   private canFallBackToGatewayHistory(authority?: NexusSessionLaneAuthority): boolean {
     if (!this.store.isGatewayHistoryAvailable?.()) return false;
     if (authority?.gatewayUrl && !this.laneSourceCurrent(authority)) return false;
@@ -10285,6 +10355,7 @@ export class NexusUi {
     const isObserved = this.isSessionLaneObserved(key);
     const canMemoize =
       isObserved &&
+      !this.gatewayHandoffLanes.has(key) &&
       !compactPrompts?.size &&
       state.queueCommands.size === 0 &&
       !this.apiErrorAutoContinue.getNotice(key);
@@ -10311,6 +10382,17 @@ export class NexusUi {
       me,
       authority,
     );
+    const handoffRows =
+      bridgeHistoryRows === null &&
+      legacyRows.length === 0 &&
+      this.gatewayHandoffLanes.has(key) &&
+      bridgeAgentId &&
+      bridgeSessionId
+        ? (this.bridgeHistory.retainedPactRowsForSession(bridgeAgentId, bridgeSessionId, {
+            author: target,
+            me,
+          }) as HistoryRow[])
+        : null;
     const result = answersOnce(
       bridgeHistoryRows !== null
         ? (() => {
@@ -10326,9 +10408,11 @@ export class NexusUi {
               bridgeHistoryRows as HistoryRow[],
             );
           })()
-        : bridgeRows
-          ? joinHistoryWithBridgeRows(legacyRows, bridgeRows as HistoryRow[])
-          : legacyRows,
+        : handoffRows && handoffRows.length > 0
+          ? handoffRows
+          : bridgeRows
+            ? joinHistoryWithBridgeRows(legacyRows, bridgeRows as HistoryRow[])
+            : legacyRows,
     );
     if (canMemoize) {
       this.activeLaneRowsMemo.set(key, {

@@ -788,6 +788,7 @@ type OpenHistorySession = {
   recordingSource: BridgeHistoryRecordingSource | null;
   pactSourceUnavailable: boolean;
   turns: BridgeHistoryTurn[];
+  preservedPactTurns: BridgeHistoryTurn[];
   loadedOlderPages: boolean;
   walRehydrated: boolean;
   hasMore: boolean;
@@ -967,6 +968,7 @@ export class BridgeHistoryController {
   private lastSubscribeWalErrors: ParsedWalError[] = [];
   private nextGeneration = 1;
   private readonly nonPactBootIds = new Set<string>();
+  private readonly pactRejectedListeners = new Set<(agentId: string, sessionId: string) => void>();
   private readonly sessions = new Map<string, OpenHistorySession>();
 
   constructor(private readonly hub: BridgeLiveHub) {}
@@ -1012,16 +1014,26 @@ export class BridgeHistoryController {
     return Boolean(bootId && this.nonPactBootIds.has(bootId));
   }
 
+  onPactRejected(listener: (agentId: string, sessionId: string) => void): () => void {
+    this.pactRejectedListeners.add(listener);
+    return () => {
+      this.pactRejectedListeners.delete(listener);
+    };
+  }
+
   private markNonPactSession(
     session: OpenHistorySession,
     bootId: string,
     recordingSource: BridgeHistoryRecordingSource | null,
+    options?: { preserveTurns?: boolean },
   ): void {
     if (bootId) this.nonPactBootIds.add(bootId);
     session.bootId = bootId || session.bootId;
     session.reloadingBootId = null;
     session.recordingSource = recordingSource;
     session.pactSourceUnavailable = true;
+    session.preservedPactTurns =
+      options?.preserveTurns && session.turns.length > 0 ? [...session.turns] : [];
     session.turns = [];
     session.loadedOlderPages = false;
     session.hasMore = false;
@@ -1034,6 +1046,13 @@ export class BridgeHistoryController {
     session.cachedSavedNamesKey = "";
     session.cachedSavedRows = [];
     this.hub.notifySessionExternal(session.agentId, session.sessionId);
+    for (const listener of [...this.pactRejectedListeners]) {
+      try {
+        listener(session.agentId, session.sessionId);
+      } catch {
+        // Listener errors must never break non-PACT session rejection.
+      }
+    }
   }
 
   isActive(): boolean {
@@ -1072,6 +1091,7 @@ export class BridgeHistoryController {
         recordingSource: null,
         pactSourceUnavailable: false,
         turns: [],
+        preservedPactTurns: [],
         loadedOlderPages: false,
         walRehydrated: false,
         hasMore: false,
@@ -1206,6 +1226,7 @@ export class BridgeHistoryController {
             live,
             parsed.livePosition.bootId || live.bootId || this.hub.daemonBootId() || "",
             parsed.recordingSource,
+            { preserveTurns: true },
           );
           return;
         }
@@ -1422,6 +1443,26 @@ export class BridgeHistoryController {
     return joinHistoryWithBridgeRows(savedRows, liveRows);
   }
 
+  /**
+   * Already-validated PACT rows preserved across a mid-chat non-PACT rejection
+   * so an open chat can retain visible rows while switching to Gateway history.
+   */
+  retainedPactRowsForSession(
+    agentId: string | null | undefined,
+    sessionId: string | null | undefined,
+    names: { author: string; me: string },
+  ): NexusConversationRow[] {
+    if (!agentId || !sessionId) return [];
+    const session = this.sessions.get(historyKey(agentId.trim(), sessionId.trim()));
+    if (!session || session.preservedPactTurns.length === 0) return [];
+    return bridgeHistoryTurnsToRows(session.preservedPactTurns, {
+      agentId: session.agentId,
+      sessionId: session.sessionId,
+      author: names.author,
+      me: names.me,
+    });
+  }
+
   /** On a new daemon boot, keep existing saved & unsaved WAL rows visible while fetching the new page 1. */
   private reloadAfterBootChange(session: OpenHistorySession, nextBootId: string): void {
     session.generation = this.nextGeneration++;
@@ -1429,6 +1470,7 @@ export class BridgeHistoryController {
     session.liveSeq = 0;
     session.pactSourceUnavailable = false;
     session.recordingSource = null;
+    session.preservedPactTurns = [];
     session.error = null;
     session.olderError = null;
     session.loadingOlder = false;
@@ -1595,7 +1637,9 @@ export class BridgeHistoryController {
 
         const nextBootId = parsed.livePosition.bootId || this.hub.daemonBootId() || "";
         if (parsed.recordingSource !== "pact") {
-          this.markNonPactSession(current, nextBootId, parsed.recordingSource);
+          this.markNonPactSession(current, nextBootId, parsed.recordingSource, {
+            preserveTurns: current.turns.length > 0,
+          });
           return;
         }
 
@@ -1612,6 +1656,7 @@ export class BridgeHistoryController {
         currentAfterWal.liveSeq = parsed.livePosition.liveSeq;
         currentAfterWal.recordingSource = "pact";
         currentAfterWal.pactSourceUnavailable = false;
+        currentAfterWal.preservedPactTurns = [];
 
         const previousNextBefore = currentAfterWal.nextBefore;
         const maxWindow = currentAfterWal.loadedOlderPages

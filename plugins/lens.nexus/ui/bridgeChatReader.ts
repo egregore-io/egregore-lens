@@ -481,6 +481,7 @@ type AccumulatedStep = {
   wakeupSource?: string | null;
   occurredAt: number;
   hasLiveFrame?: boolean;
+  walOnly?: boolean;
   text: string;
   chunks?: TextChunk[];
   seenPieceSeqs?: Set<number>;
@@ -752,7 +753,7 @@ export class BridgeChatReader {
           watermark.savedStepIds.has(entry.stepId)
         ) {
           stale = true;
-        } else if (entry.occurredAt > 0) {
+        } else if (entry.occurredAt > 0 && !entry.hasLiveFrame) {
           const predatesLoadedPage =
             watermark.hasMore && watermark.oldestSavedAt > 0 && entry.occurredAt < watermark.oldestSavedAt;
           const isEnded =
@@ -765,7 +766,7 @@ export class BridgeChatReader {
             ) {
               stale = true;
             }
-          } else if (!entry.hasLiveFrame) {
+          } else if (entry.walOnly === true) {
             if (
               predatesLoadedPage ||
               (watermark.newestSavedStartedAt > 0 &&
@@ -1059,6 +1060,7 @@ export class BridgeChatReader {
               clientMessageId: null,
               occurredAt: piece.occurredAt,
               hasLiveFrame: source === "live",
+              walOnly: source === "wal",
               text: sayStopped(false),
               role: "assistant",
               channel: null,
@@ -1117,6 +1119,7 @@ export class BridgeChatReader {
         }
         if (status) existingTool.tool.status = mergeToolStatus(existingTool.tool.status, status);
         if (source === "live") existingTool.hasLiveFrame = true;
+        if (source !== "wal") existingTool.walOnly = false;
         if (!existingTool.stepId && piece.stepId) existingTool.stepId = piece.stepId;
         if (piece.liveSeq > existingTool.liveSeq) existingTool.liveSeq = piece.liveSeq;
         if (piece.bridgeSeq > existingTool.bridgeSeq) existingTool.bridgeSeq = piece.bridgeSeq;
@@ -1140,6 +1143,7 @@ export class BridgeChatReader {
         clientMessageId: piece.clientMessageId,
         occurredAt: piece.occurredAt,
         hasLiveFrame: source === "live",
+        walOnly: source === "wal",
         text: "",
         role: "assistant",
         channel: null,
@@ -1174,6 +1178,7 @@ export class BridgeChatReader {
         }
         existingTool.tool.status = mergeToolStatus(existingTool.tool.status, status);
         if (source === "live") existingTool.hasLiveFrame = true;
+        if (source !== "wal") existingTool.walOnly = false;
         if (!existingTool.stepId && piece.stepId) existingTool.stepId = piece.stepId;
         if (piece.liveSeq > existingTool.liveSeq) existingTool.liveSeq = piece.liveSeq;
         if (piece.bridgeSeq > existingTool.bridgeSeq) existingTool.bridgeSeq = piece.bridgeSeq;
@@ -1203,6 +1208,7 @@ export class BridgeChatReader {
         clientMessageId: piece.clientMessageId,
         occurredAt: piece.occurredAt,
         hasLiveFrame: source === "live",
+        walOnly: source === "wal",
         text: "",
         role: "assistant",
         channel: null,
@@ -1281,6 +1287,7 @@ export class BridgeChatReader {
         }
       }
       if (source === "live") existing.hasLiveFrame = true;
+      if (source !== "wal") existing.walOnly = false;
       if (!existing.explicitTurnId && piece.explicitTurnId) existing.explicitTurnId = piece.explicitTurnId;
       if (existing.pieceSeq === null && piece.pieceSeq !== null) existing.pieceSeq = piece.pieceSeq;
       if (!existing.stepId && piece.stepId) existing.stepId = piece.stepId;
@@ -1328,6 +1335,7 @@ export class BridgeChatReader {
       ...(wakeupSource ? { wakeupSource } : {}),
       occurredAt: piece.occurredAt,
       hasLiveFrame: source === "live",
+      walOnly: source === "wal",
       text: chunkText,
       ...(!isUserInput && chunkText
         ? {

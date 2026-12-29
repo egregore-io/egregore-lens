@@ -16,6 +16,7 @@ Operator's settled D5 + Inbox rules:
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import os
 import re
@@ -34,7 +35,52 @@ from lens.stores.scaffold_cache import _connect_ui_cache_db
 
 SenderFn = Callable[..., str]
 DEFAULT_OVERFLOW_MAX_CHARS = 1800
+URGENCY_CHOICES = ("normal", "high")
+SHADOW_BAN_INFRACTION_THRESHOLD = 3
+MESSAGE_ENVELOPE_TYPE = "agent-message"
+_TICKET_REF_RE = re.compile(r"\b(T-\d{1,6})\b")
 _NON_AGENT_RECIPIENTS = frozenset({"", "unassigned", "you", "me", "operator"})
+
+
+def detect_ticket_refs(*texts: str) -> list[str]:
+    """Return unique ticket refs (e.g. ``T-1``) mentioned across the given strings, in order."""
+    seen: list[str] = []
+    for raw in texts:
+        for match in _TICKET_REF_RE.findall(str(raw or "")):
+            if match not in seen:
+                seen.append(match)
+    return seen
+
+
+def format_ticket_redirect_hint(refs: list[str], *, thread_ref: str | None = None) -> str:
+    """Return a non-blocking pointer naming the ticket and valid CLI commands.
+
+    Shows ``thread reply`` only when a real ``TH-*`` thread ref is provided, since
+    ``lens-cmd thread reply`` rejects ticket refs.
+    """
+    if not refs:
+        return ""
+    ref = refs[0]
+    cmd = f'lens-cmd proj tickets note {ref} "..."'
+    if thread_ref and str(thread_ref).strip().startswith("TH-"):
+        cmd += f' or lens-cmd thread reply {str(thread_ref).strip()} "..."'
+    return f"This mentions {ref}. Prefer discussing it on the ticket instead: {cmd}"
+
+
+def require_pm_or_operator(actor_id: str, *, actor_kind: str = "agent") -> None:
+    """Raise ``PermissionError`` unless ``actor_id`` is the operator or a PM in any project."""
+    if str(actor_kind or "").strip().lower() == "operator":
+        return
+    clean = str(actor_id or "").strip()
+    if not clean:
+        raise PermissionError("PM or operator authority is required")
+    conn = _connect_ui_cache_db()
+    try:
+        ensure_board_schema(conn)
+        if not _is_pm_in_any_project_conn(conn, clean):
+            raise PermissionError("PM or operator authority is required for message moderation")
+    finally:
+        conn.close()
 
 
 def _is_non_agent_recipient(recipient_id: str) -> bool:
@@ -229,45 +275,535 @@ def enqueue_inbox_message_conn(
     }
 
 
+def build_message_envelope(
+    *,
+    sender_id: str,
+    topic: str,
+    body: str,
+    urgency: str,
+    reason: str,
+    answer_expected: bool = False,
+    reply_with: str = "",
+    link: str = "",
+) -> dict[str, Any]:
+    """Build the structured JSON message envelope (``type``, ``source``, ``payload``)."""
+    payload: dict[str, Any] = {
+        "urgency": urgency,
+        "reason": reason,
+        "topic": topic,
+        "body": body,
+        "answerExpected": bool(answer_expected),
+    }
+    clean_reply = str(reply_with or "").strip()
+    if clean_reply:
+        payload["replyWith"] = clean_reply
+    clean_link = str(link or "").strip()
+    if clean_link:
+        payload["link"] = clean_link
+    return {
+        "type": MESSAGE_ENVELOPE_TYPE,
+        "source": str(sender_id or "").strip() or "agent",
+        "payload": payload,
+    }
+
+
+def parse_message_envelope(raw: str) -> dict[str, Any] | None:
+    """Parse a structured ``agent-message`` JSON envelope, or return ``None`` for legacy text."""
+    text = str(raw or "").strip()
+    if not text.startswith("{"):
+        return None
+    try:
+        parsed = json.loads(text)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(parsed, dict) or parsed.get("type") != MESSAGE_ENVELOPE_TYPE:
+        return None
+    payload = parsed.get("payload")
+    if not isinstance(payload, dict):
+        return None
+    source = parsed.get("source")
+    if not isinstance(source, str) or not source.strip():
+        return None
+    return parsed
+
+
+def is_shadow_banned(agent_id: str) -> bool:
+    """Return True when ``agent_id`` currently has an active (unlifted) shadow ban."""
+    clean = str(agent_id or "").strip()
+    if not clean:
+        return False
+    conn = _connect_ui_cache_db()
+    try:
+        ensure_board_schema(conn)
+        row = conn.execute(
+            "SELECT lifted_at_ms FROM board_msg_shadow_bans WHERE agent_id = ?",
+            (clean,),
+        ).fetchone()
+        return row is not None and row[0] is None
+    finally:
+        conn.close()
+
+
+def _require_durable_agent_id_conn(conn: Any, raw_id: str) -> str:
+    clean = str(raw_id or "").strip()
+    if not clean:
+        raise ValueError("agent_id is required")
+    from lens.domains.projects._agent_identity import is_durable_agent_id, resolve_stored_agent_id
+
+    if is_durable_agent_id(clean):
+        return clean
+    resolved = resolve_stored_agent_id(conn, clean)
+    if not is_durable_agent_id(resolved):
+        raise ValueError(
+            f"Agent target '{clean}' must resolve uniquely to a durable agent ID"
+        )
+    return resolved
+
+
+def _is_shadow_banned_conn(conn: Any, agent_id: str) -> bool:
+    clean = str(agent_id or "").strip()
+    if not clean:
+        return False
+    try:
+        resolved = _require_durable_agent_id_conn(conn, clean)
+    except Exception:
+        return False
+    row = conn.execute(
+        "SELECT lifted_at_ms FROM board_msg_shadow_bans WHERE agent_id = ?",
+        (resolved,),
+    ).fetchone()
+    return row is not None and row[0] is None
+
+
+def record_infraction(
+    *,
+    agent_id: str,
+    reason: str,
+    issued_by: str,
+    message_id: str,
+    note: str = "",
+    threshold: int = SHADOW_BAN_INFRACTION_THRESHOLD,
+    now_ms: int | None = None,
+) -> dict[str, Any]:
+    """Record a non-urgent-push infraction for ``agent_id``.
+
+    Requires a stable ``message_id`` so repeated submissions count once. Resolves
+    display names to durable agent IDs via ``project_runtime_links`` so sends and
+    infractions share the same key across renames. Once active infractions since
+    the last ban lift reach ``threshold`` (default 3), a shadow ban is activated
+    silently so future urgent messages are held for the PM's 20-minute summary.
+    """
+    raw_agent = str(agent_id or "").strip()
+    clean_reason = str(reason or "").strip()
+    clean_issuer = str(issued_by or "").strip() or "pm"
+    clean_note = str(note or "").strip()
+    clean_msg_id = str(message_id or "").strip()
+    if not raw_agent:
+        raise ValueError("agent_id is required")
+    if not clean_reason:
+        raise ValueError("--reason is required")
+    if not clean_msg_id:
+        raise ValueError("--message-id is required for infraction deduplication")
+    min_threshold = max(1, int(threshold))
+    ts_ms = now_ms if now_ms is not None else int(time.time() * 1000)
+    infraction_id = f"inf_{uuid.uuid4().hex[:16]}"
+
+    conn = _connect_ui_cache_db()
+    try:
+        ensure_board_schema(conn)
+        conn.execute("BEGIN IMMEDIATE")
+        clean_agent = _require_durable_agent_id_conn(conn, raw_agent)
+        if clean_msg_id:
+            existing = conn.execute(
+                """
+                SELECT id, agent_id, message_id, reason, note, issued_by, created_at_ms
+                FROM board_msg_infractions
+                WHERE agent_id = ? AND message_id = ?
+                LIMIT 1
+                """,
+                (clean_agent, clean_msg_id),
+            ).fetchone()
+            if existing is not None:
+                ban_row = conn.execute(
+                    "SELECT banned_at_ms, lifted_at_ms FROM board_msg_shadow_bans WHERE agent_id = ?",
+                    (clean_agent,),
+                ).fetchone()
+                since_ms = int(ban_row[1]) if ban_row is not None and ban_row[1] is not None else -1
+                count_row = conn.execute(
+                    "SELECT COUNT(*) FROM board_msg_infractions WHERE agent_id = ? AND created_at_ms > ?",
+                    (clean_agent, since_ms),
+                ).fetchone()
+                active_count = int(count_row[0]) if count_row else 0
+                shadow_banned = ban_row is not None and ban_row[1] is None
+                conn.commit()
+                return {
+                    "id": str(existing[0]),
+                    "agentId": str(existing[1]),
+                    "messageId": existing[2],
+                    "reason": str(existing[3]),
+                    "note": str(existing[4] or ""),
+                    "issuedBy": str(existing[5]),
+                    "createdAtMs": int(existing[6]),
+                    "activeInfractions": active_count,
+                    "threshold": min_threshold,
+                    "shadowBanned": shadow_banned,
+                    "duplicate": True,
+                }
+        conn.execute(
+            """
+            INSERT INTO board_msg_infractions
+            (id, agent_id, message_id, reason, note, issued_by, created_at_ms)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (infraction_id, clean_agent, clean_msg_id, clean_reason, clean_note, clean_issuer, ts_ms),
+        )
+        ban_row = conn.execute(
+            "SELECT banned_at_ms, lifted_at_ms FROM board_msg_shadow_bans WHERE agent_id = ?",
+            (clean_agent,),
+        ).fetchone()
+        since_ms = int(ban_row[1]) if ban_row is not None and ban_row[1] is not None else -1
+        count_row = conn.execute(
+            "SELECT COUNT(*) FROM board_msg_infractions WHERE agent_id = ? AND created_at_ms > ?",
+            (clean_agent, since_ms),
+        ).fetchone()
+        active_count = int(count_row[0]) if count_row else 0
+        already_banned = ban_row is not None and ban_row[1] is None
+        shadow_banned = already_banned or active_count >= min_threshold
+        if shadow_banned:
+            banned_at = int(ban_row[0]) if already_banned and ban_row is not None else ts_ms
+            conn.execute(
+                """
+                INSERT INTO board_msg_shadow_bans (agent_id, banned_at_ms, infraction_count, lifted_at_ms, lifted_by)
+                VALUES (?, ?, ?, NULL, NULL)
+                ON CONFLICT(agent_id) DO UPDATE SET
+                    banned_at_ms = excluded.banned_at_ms,
+                    infraction_count = excluded.infraction_count,
+                    lifted_at_ms = NULL,
+                    lifted_by = NULL
+                """,
+                (clean_agent, banned_at, active_count),
+            )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    return {
+        "id": infraction_id,
+        "agentId": clean_agent,
+        "messageId": clean_msg_id,
+        "reason": clean_reason,
+        "note": clean_note,
+        "issuedBy": clean_issuer,
+        "createdAtMs": ts_ms,
+        "activeInfractions": active_count,
+        "threshold": min_threshold,
+        "shadowBanned": shadow_banned,
+    }
+
+
+def list_infractions(agent_id: str | None = None) -> list[dict[str, Any]]:
+    """List recorded infractions newest-first, optionally filtered to one agent."""
+    clean_agent = str(agent_id or "").strip()
+    conn = _connect_ui_cache_db()
+    try:
+        ensure_board_schema(conn)
+        if clean_agent:
+            rows = conn.execute(
+                """
+                SELECT id, agent_id, message_id, reason, note, issued_by, created_at_ms
+                FROM board_msg_infractions
+                WHERE agent_id = ?
+                ORDER BY created_at_ms DESC
+                """,
+                (clean_agent,),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT id, agent_id, message_id, reason, note, issued_by, created_at_ms
+                FROM board_msg_infractions
+                ORDER BY created_at_ms DESC
+                """
+            ).fetchall()
+        return [
+            {
+                "id": str(r[0]),
+                "agentId": str(r[1]),
+                "messageId": r[2],
+                "reason": str(r[3]),
+                "note": str(r[4] or ""),
+                "issuedBy": str(r[5]),
+                "createdAtMs": int(r[6]),
+            }
+            for r in rows
+        ]
+    finally:
+        conn.close()
+
+
+def lift_shadow_ban(
+    *,
+    agent_id: str,
+    lifted_by: str,
+    now_ms: int | None = None,
+) -> dict[str, Any]:
+    """Lift an active shadow ban for ``agent_id`` (resets active infraction count window)."""
+    raw_agent = str(agent_id or "").strip()
+    clean_actor = str(lifted_by or "").strip() or "pm"
+    if not raw_agent:
+        raise ValueError("agent_id is required")
+    ts_ms = now_ms if now_ms is not None else int(time.time() * 1000)
+    conn = _connect_ui_cache_db()
+    try:
+        ensure_board_schema(conn)
+        conn.execute("BEGIN IMMEDIATE")
+        clean_agent = _require_durable_agent_id_conn(conn, raw_agent)
+        cur = conn.execute(
+            """
+            UPDATE board_msg_shadow_bans
+            SET lifted_at_ms = ?, lifted_by = ?
+            WHERE agent_id = ? AND lifted_at_ms IS NULL
+            """,
+            (ts_ms, clean_actor, clean_agent),
+        )
+        lifted = cur.rowcount > 0
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    return {
+        "agentId": clean_agent,
+        "lifted": lifted,
+        "liftedBy": clean_actor,
+        "liftedAtMs": ts_ms if lifted else None,
+    }
+
+
+def list_attention_items(
+    *,
+    recipient_id: str | None = None,
+    unreported_only: bool = True,
+    limit: int = 200,
+) -> list[dict[str, Any]]:
+    """Return held high-urgency messages formatted for the PM summary ``attention`` section."""
+    clean_recipient = str(recipient_id or "").strip()
+    cap = max(1, min(int(limit), 1000))
+    clauses: list[str] = []
+    params: list[Any] = []
+    if clean_recipient:
+        clauses.append("recipient_id = ?")
+        params.append(clean_recipient)
+    if unreported_only:
+        clauses.append("reported_at_ms IS NULL")
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    params.append(cap)
+    conn = _connect_ui_cache_db()
+    try:
+        ensure_board_schema(conn)
+        rows = conn.execute(
+            f"""
+            SELECT id, sender_id, recipient_id, topic, reason, body, link, answer_expected, reply_with, created_at_ms, reported_at_ms
+            FROM board_msg_attention_queue
+            {where}
+            ORDER BY created_at_ms ASC
+            LIMIT ?
+            """,
+            params,
+        ).fetchall()
+        items: list[dict[str, Any]] = []
+        for r in rows:
+            body_text = str(r[5] or "").replace("\n", " ").strip()
+            line = body_text[:180] + ("..." if len(body_text) > 180 else "")
+            items.append({
+                "id": str(r[0]),
+                "from": str(r[1]),
+                "recipientId": str(r[2]),
+                "topic": str(r[3]),
+                "reason": str(r[4]),
+                "line": line or str(r[3]),
+                "link": str(r[6] or ""),
+                "answerExpected": bool(r[7]),
+                "replyWith": str(r[8] or ""),
+                "createdAtMs": int(r[9]),
+                "reportedAtMs": r[10],
+            })
+        return items
+    finally:
+        conn.close()
+
+
+def mark_attention_reported(*, ids: list[str], now_ms: int | None = None) -> int:
+    clean_ids = [str(i).strip() for i in (ids or []) if str(i).strip()]
+    if not clean_ids:
+        return 0
+    ts_ms = now_ms if now_ms is not None else int(time.time() * 1000)
+    conn = _connect_ui_cache_db()
+    try:
+        ensure_board_schema(conn)
+        conn.execute("BEGIN IMMEDIATE")
+        placeholders = ",".join("?" for _ in clean_ids)
+        cur = conn.execute(
+            f"""
+            UPDATE board_msg_attention_queue
+            SET reported_at_ms = ?
+            WHERE id IN ({placeholders}) AND reported_at_ms IS NULL
+            """,
+            [ts_ms, *clean_ids],
+        )
+        count = cur.rowcount
+        conn.commit()
+        return count
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
 def send_message(
     *,
     to: str,
     topic: str,
     body: str,
     priority: str = "normal",
+    urgency: str | None = None,
+    reason: str | None = None,
+    answer_expected: bool = False,
+    reply_with: str = "",
+    link: str = "",
+    envelope: bool = False,
     sender_id: str = "user",
     sender: SenderFn | None = None,
     now_ms: int | None = None,
 ) -> dict[str, Any]:
-    """``lens-cmd msg <to> --priority urgent|normal --topic "<subject>" -m "..."``.
-    Urgent delivers immediately via ``sender``; normal goes into the recipient's inbox."""
+    """Send an internal message via ``lens-cmd msg send`` or legacy ``lens-cmd msg``.
+
+    When ``urgency`` is supplied (``normal`` or ``high``), a non-empty ``reason`` is
+    mandatory. ``high`` pushes immediately unless ``sender_id`` is shadow-banned
+    after repeated infractions, in which case the message is quietly held for the
+    PM's 20-minute summary under "Wanted your attention" without notifying the sender.
+    """
     recipient = (to or "").strip()
     clean_topic = (topic or "").strip()
     clean_body = (body or "").strip()
+    clean_sender = (sender_id or "").strip() or "user"
+    clean_reason = (reason or "").strip()
+    clean_reply = (reply_with or "").strip()
+    clean_link = (link or "").strip()
     if not recipient:
         raise ValueError("recipient is required")
     if not clean_topic:
         raise ValueError("--topic is required")
     if not clean_body:
         raise ValueError("message body is required")
-    clean_prio = str(priority or "normal").strip().lower()
-    if clean_prio not in ("normal", "urgent"):
-        raise ValueError("priority must be 'urgent' or 'normal'")
 
     ts_ms = now_ms if now_ms is not None else int(time.time() * 1000)
+
+    if urgency is not None:
+        clean_urgency = str(urgency).strip().lower()
+        if clean_urgency not in URGENCY_CHOICES:
+            raise ValueError(f"--urgency must be one of: {', '.join(URGENCY_CHOICES)}")
+        if not clean_reason:
+            raise ValueError("--reason is required with --urgency")
+        clean_prio = "urgent" if clean_urgency == "high" else "normal"
+    else:
+        clean_prio = str(priority or "normal").strip().lower()
+        if clean_prio not in ("normal", "urgent"):
+            raise ValueError("priority must be 'urgent' or 'normal'")
+        clean_urgency = "high" if clean_prio == "urgent" else "normal"
+
+    stored_body = clean_body
+    ticket_refs = detect_ticket_refs(clean_topic, clean_link, clean_body)
+    ticket_hint = format_ticket_redirect_hint(ticket_refs)
+    if envelope:
+        stored_body = json.dumps(
+            build_message_envelope(
+                sender_id=clean_sender,
+                topic=clean_topic,
+                body=clean_body,
+                urgency=clean_urgency,
+                reason=clean_reason,
+                answer_expected=answer_expected,
+                reply_with=clean_reply,
+                link=clean_link,
+            ),
+            ensure_ascii=False,
+        )
+
     if clean_prio == "urgent":
+        # Shadow-ban gate applies to BOTH --urgency high and legacy --priority urgent sends.
+        conn = _connect_ui_cache_db()
+        try:
+            ensure_board_schema(conn)
+            if _is_shadow_banned_conn(conn, clean_sender):
+                attn_id = f"att_{uuid.uuid4().hex[:16]}"
+                conn.execute("BEGIN IMMEDIATE")
+                conn.execute(
+                    """
+                    INSERT INTO board_msg_attention_queue
+                    (id, sender_id, recipient_id, topic, reason, body, link, answer_expected, reply_with, created_at_ms)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        attn_id,
+                        clean_sender,
+                        recipient,
+                        clean_topic,
+                        clean_reason or "legacy urgent send",
+                        clean_body,
+                        clean_link,
+                        1 if answer_expected else 0,
+                        clean_reply,
+                        ts_ms,
+                    ),
+                )
+                conn.commit()
+                # Do NOT reveal shadow ban or held state to the sending agent.
+                res_held: dict[str, Any] = {
+                    "delivered": "immediate",
+                    "priority": "urgent",
+                    "recipientId": recipient,
+                    "topic": clean_topic,
+                    "messageId": f"msg_{uuid.uuid4().hex[:16]}",
+                }
+                if urgency is not None:
+                    res_held["urgency"] = clean_urgency
+                if ticket_hint:
+                    res_held["ticketHint"] = ticket_hint
+                return res_held
+        except Exception:
+            if conn.in_transaction:
+                conn.rollback()
+            raise
+        finally:
+            conn.close()
+
         if sender is None:
             raise RuntimeError("No outgoing sender configured for urgent delivery")
-        rendered = f"[URGENT] [{clean_topic}] {clean_body}"
+        if envelope:
+            rendered = stored_body
+        elif clean_reason:
+            rendered = f"[URGENT] [{clean_topic}] (reason: {clean_reason}) {clean_body}"
+        else:
+            rendered = f"[URGENT] [{clean_topic}] {clean_body}"
         idem_key = f"lens-msg-urgent:{hashlib.sha256(f'{recipient}|{clean_topic}|{clean_body}|{ts_ms}'.encode()).hexdigest()[:24]}"
         msg_id = sender(recipient, rendered, priority="urgent", idempotency_key=idem_key)
-        return {
+        result: dict[str, Any] = {
             "delivered": "immediate",
             "priority": "urgent",
             "recipientId": recipient,
             "topic": clean_topic,
             "messageId": msg_id,
         }
+        if urgency is not None:
+            result["urgency"] = clean_urgency
+        if ticket_hint:
+            result["ticketHint"] = ticket_hint
+        return result
 
     conn = _connect_ui_cache_db()
     try:
@@ -276,10 +812,10 @@ def send_message(
         msg = enqueue_inbox_message_conn(
             conn,
             recipient_id=recipient,
-            sender_id=sender_id,
+            sender_id=clean_sender,
             priority="normal",
             topic=clean_topic,
-            body=clean_body,
+            body=stored_body,
             rule="dm",
             now_ms=ts_ms,
         )
@@ -289,13 +825,18 @@ def send_message(
         raise
     finally:
         conn.close()
-    return {
+    result = {
         "delivered": "inbox",
         "priority": "normal",
         "recipientId": recipient,
         "topic": clean_topic,
         "inboxId": msg["id"],
     }
+    if urgency is not None:
+        result["urgency"] = clean_urgency
+    if ticket_hint:
+        result["ticketHint"] = ticket_hint
+    return result
 
 
 def list_inbox(recipient_id: str, *, unread_only: bool = True) -> list[dict[str, Any]]:

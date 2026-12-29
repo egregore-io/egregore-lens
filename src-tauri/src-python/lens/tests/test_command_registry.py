@@ -110,8 +110,10 @@ class CommandRegistryTests(unittest.TestCase):
             ["projects", "ticket", "review", "T-1", "pass", "--note", "ok"],
         )
         self.assertEqual(
-            translate_plugin_first_argv(["msg", "send", "scout", "--topic", "review", "--priority", "normal", "-m", "Hi"]),
-            ["msg", "scout", "--topic", "review", "--priority", "normal", "-m", "Hi"],
+            translate_plugin_first_argv(
+                ["msg", "send", "scout", "--topic", "review", "--urgency", "normal", "--reason", "FYI", "-m", "Hi"]
+            ),
+            ["msg", "--require-urgency", "--envelope", "scout", "--topic", "review", "--urgency", "normal", "--reason", "FYI", "-m", "Hi"],
         )
         self.assertEqual(
             translate_plugin_first_argv(["msg", "inbox", "list", "--all"]),
@@ -169,25 +171,70 @@ class CommandRegistryTests(unittest.TestCase):
         self.assertIn(("projects", "ticket", "title", "T-1"), dispatched)
         self.assertIn(("projects", "ticket", "review", "T-1"), dispatched)
 
-    def test_msg_send_preserves_recipient_and_priority_flags(self) -> None:
+    def test_msg_send_requires_urgency_and_reason_and_preserves_legacy_priority(self) -> None:
         ap = cli.parser()
-        urgent_args = ap.parse_args(
+        high_args = ap.parse_args(
             translate_plugin_first_argv(
-                ["msg", "send", "scout", "--topic", "release", "--priority", "urgent", "-m", "Ping"]
+                [
+                    "msg", "send", "scout",
+                    "--topic", "release",
+                    "--urgency", "high",
+                    "--reason", "Release blocked on signing",
+                    "--expect-answer",
+                    "--reply-with", "ticket note",
+                    "--link", "lens://ticket/T-1",
+                    "-m", "Ping",
+                ]
             )
         )
-        self.assertEqual(urgent_args.plugin, "msg")
-        self.assertEqual(urgent_args.to, "scout")
-        self.assertEqual(urgent_args.topic, "release")
-        self.assertEqual(urgent_args.priority, "urgent")
-        self.assertEqual(urgent_args.message, "Ping")
+        self.assertEqual(high_args.plugin, "msg")
+        self.assertEqual(high_args.to, "scout")
+        self.assertEqual(high_args.topic, "release")
+        self.assertEqual(high_args.urgency, "high")
+        self.assertEqual(high_args.reason, "Release blocked on signing")
+        self.assertTrue(high_args.expect_answer)
+        self.assertEqual(high_args.reply_with, "ticket note")
+        self.assertEqual(high_args.link, "lens://ticket/T-1")
+        self.assertTrue(high_args.require_urgency)
+        self.assertTrue(high_args.envelope)
+        self.assertEqual(high_args.message, "Ping")
 
         normal_args = ap.parse_args(
             translate_plugin_first_argv(
-                ["msg", "send", "scout", "--topic", "release", "--priority", "normal", "-m", "Later"]
+                ["msg", "send", "scout", "--topic", "release", "--urgency", "normal", "--reason", "FYI", "-m", "Later"]
             )
         )
-        self.assertEqual(normal_args.priority, "normal")
+        self.assertEqual(normal_args.urgency, "normal")
+
+        called = False
+
+        async def fail_execute(_args, _client, _stdin):
+            nonlocal called
+            called = True
+
+        with (
+            mock.patch.object(cli, "resolve_caller", side_effect=AssertionError("should fail before caller lookup")),
+            mock.patch.object(cli, "_supports_local_peer_transport", return_value=True),
+            mock.patch.object(cli, "execute", side_effect=fail_execute),
+        ):
+            for bad_argv, expected in (
+                (["msg", "send", "scout", "--topic", "release", "-m", "No urgency"], "normal, high"),
+                (["msg", "send", "scout", "--topic", "release", "--urgency", "high", "-m", "No reason"], "--reason"),
+                (["msg", "send", "scout", "--topic", "release", "--urgency", "high", "--reason", "   ", "-m", "Blank"], "--reason"),
+            ):
+                err = io.StringIO()
+                with self.subTest(argv=bad_argv), redirect_stderr(err):
+                    rc = cli.main(bad_argv)
+                self.assertEqual(rc, 2)
+                self.assertIn(expected, err.getvalue())
+                self.assertFalse(called)
+
+        # Builder role is not declared on PM-only infraction / shadow-ban / attention commands.
+        specs_by_name = {s.name: s for s in self.registry.catalog()}
+        for admin_cmd in ("msg infraction", "msg shadow-ban lift", "msg attention"):
+            self.assertIn(admin_cmd, specs_by_name)
+            self.assertNotIn("builder", specs_by_name[admin_cmd].roles)
+            self.assertIn("pm", specs_by_name[admin_cmd].roles)
 
     def test_legacy_msg_recipient_named_send_ask_or_inbox_preserved(self) -> None:
         caller = cli.Caller(id="a_test", name="tester", session_id="s_test", kind="agent")
@@ -203,11 +250,11 @@ class CommandRegistryTests(unittest.TestCase):
             mock.patch.object(cli, "UnixSocketBoardClient", side_effect=lambda home: object()),
             mock.patch.object(cli, "execute", side_effect=fake_execute),
         ):
-            for name in ("send", "ask", "inbox"):
+            for name in ("send", "ask", "inbox", "infraction", "attention"):
                 with self.subTest(recipient=name):
                     rc = cli.main(["msg", name, "--topic", "status", "-m", "Hi"])
                     self.assertEqual(rc, 0)
-        self.assertEqual(recipients, ["send", "ask", "inbox"])
+        self.assertEqual(recipients, ["send", "ask", "inbox", "infraction", "attention"])
 
     def test_suggest_and_tool_search_cli(self) -> None:
         self.assertEqual(self.registry.suggest("proj tickets get", limit=1)[0].name, "proj tickets show")

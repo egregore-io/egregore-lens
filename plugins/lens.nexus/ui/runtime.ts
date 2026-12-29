@@ -9821,12 +9821,17 @@ export class NexusUi {
     authority?: NexusSessionLaneAuthority,
   ): boolean {
     if (!agentId || !sessionId || authority?.node) return false;
+    if (!isLocalOrBridgeGatewayUrl(authority?.gatewayUrl)) return false;
     if (!this.bridgeHistory.isActive()) return false;
     const status = this.store.getSnapshot().status;
-    const bridgeNodeId = this.bridgeAgents.nodeId() ?? status?.nodeId ?? null;
-    if (!bridgeNodeId) return false;
+    const bridgeNodeId = this.bridgeAgents.nodeId()?.trim() || null;
+    const statusNodeId = status?.nodeId?.trim() || null;
+    if (bridgeNodeId && statusNodeId && bridgeNodeId !== statusNodeId) return false;
+    if (status?.recordingMode === "bridge") return true;
+    const effectiveBridgeNodeId = bridgeNodeId ?? statusNodeId;
+    if (!effectiveBridgeNodeId) return false;
     return canBridgeTakeOverLocalNode({
-      bridgeNodeId,
+      bridgeNodeId: effectiveBridgeNodeId,
       gatewayStatus: status,
     });
   }
@@ -9837,12 +9842,17 @@ export class NexusUi {
     authority?: NexusSessionLaneAuthority,
   ): boolean {
     if (!agentId || !sessionId || authority?.node) return false;
+    if (!isLocalOrBridgeGatewayUrl(authority?.gatewayUrl)) return false;
     if (!isBridgeFeatureEnabled("send") || !this.bridgeCommands.isAvailable()) return false;
     const status = this.store.getSnapshot().status;
-    const bridgeNodeId = this.bridgeAgents.nodeId() ?? status?.nodeId ?? null;
-    if (!bridgeNodeId) return false;
+    const bridgeNodeId = this.bridgeAgents.nodeId()?.trim() || null;
+    const statusNodeId = status?.nodeId?.trim() || null;
+    if (bridgeNodeId && statusNodeId && bridgeNodeId !== statusNodeId) return false;
+    if (status?.recordingMode === "bridge") return true;
+    const effectiveBridgeNodeId = bridgeNodeId ?? statusNodeId;
+    if (!effectiveBridgeNodeId) return false;
     return canBridgeTakeOverLocalNode({
-      bridgeNodeId,
+      bridgeNodeId: effectiveBridgeNodeId,
       gatewayStatus: status,
     });
   }

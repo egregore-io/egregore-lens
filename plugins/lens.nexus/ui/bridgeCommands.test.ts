@@ -6,6 +6,7 @@ import {
   parseBridgeCommandOutcome,
 } from "./bridgeCommands";
 import { HookRequestStore } from "./hookRequests";
+import { NexusUi } from "./runtime";
 import { SessionOutgoingRows } from "./sessionOutgoing";
 import { NexusStore } from "./store";
 
@@ -566,5 +567,112 @@ describe("messages that arrived over the direct way", () => {
     const asked = mock.requests.length;
     await moved();
     expect(mock.requests).toHaveLength(asked);
+  });
+
+  it("allows local bridge history and send when recordingMode is bridge even without bridgeAgents nodeId, while rejecting remote authorities", () => {
+    const store = new Map<string, string>([
+      ["lens.bridge.send", "1"],
+      ["lens.bridge.history", "1"],
+    ]);
+    const prevWindow = (globalThis as { window?: unknown }).window;
+    Object.defineProperty(globalThis, "window", {
+      configurable: true,
+      writable: true,
+      value: {
+        localStorage: {
+          getItem: (key: string) => store.get(key) ?? null,
+          setItem: (key: string, value: string) => { store.set(key, value); },
+          removeItem: (key: string) => { store.delete(key); },
+        },
+      },
+    });
+    const fakeUi = {
+      bridgeHistory: { isActive: () => true },
+      bridgeCommands: { isAvailable: () => true },
+      bridgeAgents: { nodeId: () => null },
+      store: {
+        getSnapshot: () => ({
+          status: {
+            configured: true,
+            connected: true,
+            gatewayUrl: "bridge://local",
+            recordingMode: "bridge",
+          },
+        }),
+      },
+    };
+    const canUseHistory = (
+      NexusUi.prototype as unknown as {
+        canUseBridgeHistory: (
+          agentId: string,
+          sessionId: string,
+          authority?: { gatewayUrl?: string; node?: string },
+        ) => boolean;
+      }
+    ).canUseBridgeHistory;
+    try {
+      const baseAuthority = { agentId: "a_1", sessionId: "s_1" };
+      expect(canUseHistory.call(fakeUi, "a_1", "s_1")).toBe(true);
+      expect(canUseHistory.call(fakeUi, "a_1", "s_1", { ...baseAuthority, gatewayUrl: "bridge://local" })).toBe(true);
+      expect(canUseHistory.call(fakeUi, "a_1", "s_1", { ...baseAuthority, gatewayUrl: "http://127.0.0.1:4100" })).toBe(true);
+      expect(canUseHistory.call(fakeUi, "a_1", "s_1", { ...baseAuthority, gatewayUrl: "http://[::1]:4100" })).toBe(true);
+      expect(canUseHistory.call(fakeUi, "a_1", "s_1", { ...baseAuthority, gatewayUrl: "https://remote.example.com" })).toBe(false);
+      expect(canUseHistory.call(fakeUi, "a_1", "s_1", { ...baseAuthority, node: "peer-node" })).toBe(false);
+
+      expect(NexusUi.prototype.canUseBridgeSend.call(fakeUi, "a_1", "s_1")).toBe(true);
+      expect(NexusUi.prototype.canUseBridgeSend.call(fakeUi, "a_1", "s_1", { ...baseAuthority, gatewayUrl: "bridge://local" })).toBe(true);
+      expect(NexusUi.prototype.canUseBridgeSend.call(fakeUi, "a_1", "s_1", { ...baseAuthority, gatewayUrl: "http://127.0.0.1:4100" })).toBe(true);
+      expect(NexusUi.prototype.canUseBridgeSend.call(fakeUi, "a_1", "s_1", { ...baseAuthority, gatewayUrl: "http://[::1]:4100" })).toBe(true);
+      expect(NexusUi.prototype.canUseBridgeSend.call(fakeUi, "a_1", "s_1", { ...baseAuthority, gatewayUrl: "https://remote.example.com" })).toBe(false);
+      expect(NexusUi.prototype.canUseBridgeSend.call(fakeUi, "a_1", "s_1", { ...baseAuthority, node: "peer-node" })).toBe(false);
+
+      // Known unequal node IDs must be rejected even when recordingMode is bridge;
+      // matching node IDs over IPv6 loopback must succeed.
+      const mismatchedUi = {
+        ...fakeUi,
+        bridgeAgents: { nodeId: () => "node_local" },
+        store: {
+          getSnapshot: () => ({
+            status: {
+              configured: true,
+              connected: true,
+              nodeId: "node_other",
+              gatewayUrl: "bridge://local",
+              recordingMode: "bridge",
+            },
+          }),
+        },
+      };
+      expect(canUseHistory.call(mismatchedUi, "a_1", "s_1", { ...baseAuthority, gatewayUrl: "http://[::1]:4100" })).toBe(false);
+      expect(NexusUi.prototype.canUseBridgeSend.call(mismatchedUi, "a_1", "s_1", { ...baseAuthority, gatewayUrl: "http://[::1]:4100" })).toBe(false);
+
+      const matchedUi = {
+        ...fakeUi,
+        bridgeAgents: { nodeId: () => "node_local" },
+        store: {
+          getSnapshot: () => ({
+            status: {
+              configured: true,
+              connected: true,
+              nodeId: "node_local",
+              gatewayUrl: "bridge://local",
+              recordingMode: "bridge",
+            },
+          }),
+        },
+      };
+      expect(canUseHistory.call(matchedUi, "a_1", "s_1", { ...baseAuthority, gatewayUrl: "http://[::1]:4100" })).toBe(true);
+      expect(NexusUi.prototype.canUseBridgeSend.call(matchedUi, "a_1", "s_1", { ...baseAuthority, gatewayUrl: "http://[::1]:4100" })).toBe(true);
+    } finally {
+      if (prevWindow === undefined) {
+        delete (globalThis as { window?: unknown }).window;
+      } else {
+        Object.defineProperty(globalThis, "window", {
+          configurable: true,
+          writable: true,
+          value: prevWindow,
+        });
+      }
+    }
   });
 });

@@ -148,6 +148,7 @@ export function LeftRailHost({
   const createProjectNow = useStable(createProject);
   return (
     <LeftRail {...rail} pages={pages} half={halves[0] ?? null} halves={halves} wholeScreen={wholeScreen}
+      slotOwnerId={surface?.id ?? null}
       windowId={`${surface?.id ?? ""}/${project?.id ?? ""}/${wholeScreen ? "whole" : "norm"}`}
       settings={{ active: settingsOpen, open: openSettings }}
       workspace={{

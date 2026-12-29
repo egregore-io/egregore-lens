@@ -14,6 +14,10 @@ import {
 import { Home, Lock, Plus, Search, Settings } from "lucide-react";
 import { StampedIcon } from "@/ui/design/icons/StampedIcon";
 import { FoldMotion } from "@/ui/features/projects/rail/FoldMotion";
+import {
+  useLeftRevealRequest,
+  useWholeScreenSlotsStore,
+} from "@/ui/workbench/wholeScreen/surfaceSlots";
 import { PagesDrawer } from "./PagesDrawer";
 import type { RailPage } from "./railPages";
 import { useSlidingPlate } from "./useSlidingPlate";
@@ -36,6 +40,8 @@ export type LeftRailProps = {
   search(): void;
   newSession?: { active: boolean; open(): void };
   settings: { active: boolean; open(): void };
+  /** Bare surface id owning WholeScreenSlots (distinct from composite `windowId` used for tab choice). */
+  slotOwnerId?: string | null;
   /** Which window owns the rail now. Another window brings its own tabs. */
   windowId: string;
   /** Single-tab shorthand (backward compatible). */
@@ -55,6 +61,7 @@ export function LeftRail({
   search,
   newSession,
   settings,
+  slotOwnerId,
   windowId,
   half = null,
   halves: givenHalves,
@@ -126,6 +133,49 @@ export function LeftRail({
   const latest = useRef(toggle);
   latest.current = toggle;
   const unfold = useCallback(() => latest.current(), []);
+
+  const slotsStore = useWholeScreenSlotsStore();
+  const leftReveal = useLeftRevealRequest();
+  const handledRevealNonceRef = useRef(0);
+  const slotOwner = slotOwnerId !== undefined ? slotOwnerId : windowId;
+
+  // Register this rail host and report its active own tab (when unfolded) so surfaces
+  // can tell when their left tab is visible and non-inert.
+  useLayoutEffect(() => {
+    if (!slotsStore || !slotOwner) return undefined;
+    return slotsStore.registerLeftRailHost(slotOwner);
+  }, [slotsStore, slotOwner]);
+
+  useLayoutEffect(() => {
+    if (!slotsStore || !slotOwner) return undefined;
+    if (folded || !activeOwnTab) {
+      slotsStore.setActiveLeftTab(slotOwner, null);
+      return undefined;
+    }
+    const prefix = `${slotOwner}/`;
+    const tabId = activeOwnTab.id.startsWith(prefix)
+      ? activeOwnTab.id.slice(prefix.length)
+      : activeOwnTab.id;
+    slotsStore.setActiveLeftTab(slotOwner, tabId);
+    return () => {
+      slotsStore.setActiveLeftTab(slotOwner, null);
+    };
+  }, [slotsStore, slotOwner, folded, activeOwnTab]);
+
+  // Honor explicit reveal requests from the active surface (e.g. Ctrl/Cmd+F while on
+  // Files, Workspace, or a folded rail).
+  useLayoutEffect(() => {
+    if (!leftReveal || leftReveal.nonce === handledRevealNonceRef.current) return;
+    if (!slotOwner || leftReveal.owner !== slotOwner) return;
+    const expectedId = `${leftReveal.owner}/${leftReveal.tabId}`;
+    const matched = ownTabs.find(
+      (tab) => tab.id === expectedId || tab.id === leftReveal.tabId,
+    );
+    if (!matched) return;
+    handledRevealNonceRef.current = leftReveal.nonce;
+    setChoice({ windowId, tab: matched.id });
+    if (folded) unfold();
+  }, [leftReveal, slotOwner, windowId, ownTabs, folded, unfold]);
 
   const showTwoShape = ownTabs.length > 1 || wholeScreen;
 

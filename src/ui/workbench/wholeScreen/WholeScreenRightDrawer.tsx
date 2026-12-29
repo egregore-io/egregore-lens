@@ -29,17 +29,24 @@ export function WholeScreenRightToggle({ owner }: { owner: string }) {
   const tabs = useSurfaceRightTabs(owner);
   const state = useSurfaceRightState(owner);
   if (!store || (tabs.length === 0 && !state.dockedChat)) return null;
+  const badgeTotal = tabs.reduce((sum, tab) => {
+    const n = typeof tab.badge === "number" ? tab.badge : 0;
+    return sum + (n > 0 ? n : 0);
+  }, 0);
+  const showBadge = !state.open && badgeTotal > 0;
   return (
     <button
       type="button"
       className="lens-ws-right-toggle"
       aria-pressed={state.open}
-      aria-label="Right side of this window"
+      aria-label={showBadge ? `Right side of this window (${badgeTotal})` : "Right side of this window"}
       title="Right side of this window"
       data-whole-screen-right-toggle=""
+      data-has-badge={showBadge ? "true" : undefined}
       onClick={() => store.toggleRightDrawer(owner)}
     >
       <PanelRight aria-hidden="true" />
+      {showBadge ? <span className="lens-ws-right-toggle-badge">{badgeTotal}</span> : null}
     </button>
   );
 }

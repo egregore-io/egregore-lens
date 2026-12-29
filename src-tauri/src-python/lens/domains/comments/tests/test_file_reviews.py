@@ -1668,3 +1668,51 @@ def test_a_review_opens_where_path_and_open_file_report_different_fields(tmp_pat
     assert data == b"<p>one</p>"
     assert stamp == file_reviews.file_stamp(os.stat(page))
     assert file_reviews._hash_and_maybe_read(str(page))[1] == stamp
+
+
+def test_review_record_save_persists_pdf_mark_rebinds_across_reopen(store):
+    doc = store["tmp"] / "rebind.pdf"
+    doc.write_bytes(b"%PDF-1.4\n%original\n")
+    opened = call("open", path=str(doc))
+    initial_version = opened.versions[-1].number
+
+    m_deleted = call(
+        "note",
+        path=str(doc),
+        version=initial_version,
+        page=2,
+        rect=[0.1, 0.2, 0.3, 0.1],
+        body="Deleted page note",
+    ).marks[-1]
+    m_blank = call(
+        "note",
+        path=str(doc),
+        version=initial_version,
+        page=2,
+        rect=[0.1, 0.2, 0.3, 0.1],
+        key="pdf-page:blank-1",
+        body="Blank page note",
+    ).marks[-1]
+
+    doc.write_bytes(b"%PDF-1.4\n%reordered-and-saved\n")
+    saved = _dispatch(
+        "comments.review_record_save",
+        {
+            "path": str(doc),
+            "author": "You",
+            "summary": "Reorder pages",
+            "kind": "manual",
+            "mark_rebinds": [
+                {"thread_id": m_deleted.thread.id, "page": 2, "key": "pdf-page-removed"},
+                {"thread_id": m_blank.thread.id, "page": 3, "key": None},
+            ],
+        },
+    )
+    by_id = {m.thread.id: (m.page, m.key) for m in saved.marks}
+    assert by_id[m_deleted.thread.id] == (2, "pdf-page-removed")
+    assert by_id[m_blank.thread.id] == (3, None)
+
+    reopened = call("open", path=str(doc))
+    reopened_by_id = {m.thread.id: (m.page, m.key) for m in reopened.marks}
+    assert reopened_by_id[m_deleted.thread.id] == (2, "pdf-page-removed")
+    assert reopened_by_id[m_blank.thread.id] == (3, None)

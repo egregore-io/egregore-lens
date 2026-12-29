@@ -486,7 +486,7 @@
 .pdf-thumb-foot {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: center;
   gap: 4px;
 }
 
@@ -497,9 +497,25 @@
 }
 
 .pdf-thumb-ops {
-  display: inline-flex;
+  position: absolute;
+  inset: auto 4px 4px 4px;
+  display: flex;
   align-items: center;
-  gap: 1px;
+  justify-content: center;
+  gap: 2px;
+  padding: 2px 3px;
+  border-radius: var(--lens-radius-xs);
+  border: 1px solid var(--lens-border-default);
+  background: color-mix(in srgb, var(--lens-bg-primary) 90%, transparent);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease;
+}
+
+.pdf-thumb-item:hover .pdf-thumb-ops,
+.pdf-thumb-item:focus-within .pdf-thumb-ops {
+  opacity: 1;
+  pointer-events: auto;
 }
 
 .pdf-thumb-op {
@@ -509,7 +525,7 @@
   border: 0;
   border-radius: var(--lens-radius-xs);
   background: transparent;
-  color: var(--lens-text-muted);
+  color: var(--lens-text-secondary);
   font-size: var(--lens-text-micro);
   cursor: pointer;
   display: inline-grid;
@@ -2040,7 +2056,11 @@
     opacity: 0;
     pointer-events: none;
   }
-  & .review-send-island { bottom: 4.25rem; }
+  & .review-send-island {
+    bottom: 5.25rem;
+    right: var(--lens-space-3);
+    max-width: calc(100% - 1.5rem);
+  }
 }
 .pane-dock [data-attention] { position: relative; }
 .pane-dock [data-attention]::after {

@@ -706,6 +706,7 @@ def record_save_with_conflicts(
     merge_window_sec: float = 120.0,
     expected_sha256: str | None = None,
     accepted_suggestion_ids: list[str] | tuple[str, ...] | None = None,
+    mark_rebinds: list[tuple[str, int, str | None]] | tuple[tuple[str, int, str | None], ...] | None = None,
     now: float | None = None,
 ) -> tuple[int, list[str]]:
     if kind not in VERSION_KINDS:
@@ -811,6 +812,24 @@ def record_save_with_conflicts(
                 ).fetchone()
                 if existing is None or existing[0] != "accepted":
                     conflict_ids.append(sid)
+    if mark_rebinds:
+        for thread_id, new_page, new_key in mark_rebinds:
+            row = conn.execute(
+                """SELECT t.subject_json
+                   FROM review_marks m
+                   JOIN comment_threads t ON t.id = m.thread_id
+                   WHERE m.thread_id = ? AND m.path = ?""",
+                (thread_id, path),
+            ).fetchone()
+            if row is None:
+                continue
+            subject = json.loads(row[0])
+            subject["page"] = int(new_page)
+            subject["key"] = new_key
+            conn.execute(
+                "UPDATE comment_threads SET subject_json = ? WHERE id = ?",
+                (json.dumps(subject, ensure_ascii=False), thread_id),
+            )
     return version_number, conflict_ids
 
 
@@ -825,6 +844,7 @@ def record_save(
     merge_window_sec: float = 120.0,
     expected_sha256: str | None = None,
     accepted_suggestion_ids: list[str] | tuple[str, ...] | None = None,
+    mark_rebinds: list[tuple[str, int, str | None]] | tuple[tuple[str, int, str | None], ...] | None = None,
     now: float | None = None,
 ) -> int:
     version_number, _ = record_save_with_conflicts(

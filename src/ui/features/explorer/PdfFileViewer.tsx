@@ -35,6 +35,7 @@ import { useLensRuntimeOptional } from "@/runtime";
 import type {
   ReviewFile,
   ReviewMark,
+  ReviewMarkPageRebind,
   ReviewSuggestion,
   ReviewSuggestionStatus,
   ReviewVersionKind,
@@ -88,6 +89,7 @@ import {
   type PdfAnnotation,
   type PdfEditSnapshot,
   type PdfFormFieldMeta,
+  type PdfPageItem,
   type PdfPageViewportGeometry,
   type PdfTool,
   type PdfUndoEntry,
@@ -110,6 +112,19 @@ import {
   verifySuggestionAgainstDiskRendition,
 } from "./pdf/pdfRenditionProof";
 import type { PdfCommitBaselineOptions, PdfEditorBridge } from "./pdf/useBinaryPdfEditing";
+import { PdfWholeScreenSlots } from "./pdf/PdfWholeScreenSlots";
+import {
+  applyMarkRebindsToReviewFile,
+  computeMarkRebindsForStructuralSave,
+  resolveMarkDisplayIndex,
+} from "./pdf/pdfPageIdentity";
+import {
+  useWholeScreenActive,
+  useWholeScreenLeftHosted,
+  useWholeScreenLeftRailMounted,
+  useWholeScreenLeftReveal,
+  useWholeScreenLeftTabActive,
+} from "@/ui/workbench/wholeScreen";
 import "./pdf/PdfEditor.css";
 
 pdfjs.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
@@ -350,6 +365,8 @@ export function PdfFileViewer({
   const diskEncryptedRef = useRef(false);
   const lastSavedDiskShaRef = useRef<string | null>(null);
   const lastSerializedAcceptedIdsRef = useRef<string[]>([]);
+  const lastSerializedPagesRef = useRef<readonly PdfPageItem[] | null>(null);
+  const lastSavedMarkRebindsRef = useRef<readonly ReviewMarkPageRebind[]>([]);
   const extraSourcesRef = useRef<Map<string, Uint8Array>>(
     new Map(initialRelocated?.extraSources ?? []),
   );
@@ -382,6 +399,11 @@ export function PdfFileViewer({
   const [editRevision, setEditRevision] = useState(() => initialRelocated?.editRevision ?? 0);
 
   const [railOpen, setRailOpen] = useState(false);
+  const wholeScreenActive = useWholeScreenActive();
+  const pdfLeftHosted = useWholeScreenLeftHosted("pdf");
+  const pdfLeftRailMounted = useWholeScreenLeftRailMounted();
+  const pdfLeftTabActive = useWholeScreenLeftTabActive("pdf");
+  const revealWholeScreenLeftTab = useWholeScreenLeftReveal();
   const toolsId = useId();
   const [toolsOpen, setToolsOpen] = useState(false);
   const [toolsPinned, setToolsPinned] = useState(false);
@@ -648,6 +670,8 @@ export function PdfFileViewer({
     suggestionSyncSeqRef.current.clear();
     lastSavedDiskShaRef.current = null;
     lastSerializedAcceptedIdsRef.current = [];
+    lastSerializedPagesRef.current = null;
+    lastSavedMarkRebindsRef.current = [];
     pendingSaveMetaRef.current = null;
   }, [file.path]);
 
@@ -966,6 +990,8 @@ export function PdfFileViewer({
     diskEncryptedRef.current = false;
     lastSavedDiskShaRef.current = null;
     lastSerializedAcceptedIdsRef.current = [];
+    lastSerializedPagesRef.current = null;
+    lastSavedMarkRebindsRef.current = [];
     setCurrentBaseSha256(null);
     pageViewportsRef.current.clear();
     loadStateRef.current = "loading";
@@ -1265,6 +1291,7 @@ export function PdfFileViewer({
       startPathSession: number,
       savedSha256: string,
       acceptedSuggestionIds: string[],
+      markRebinds: readonly ReviewMarkPageRebind[],
     ) => {
       if (initiatedByPerformSave || !externalMeta) return;
       if (!reviewApiRef.current?.recordSave) {
@@ -1283,6 +1310,7 @@ export function PdfFileViewer({
           kind: externalMeta.kind,
           expectedSha256: savedSha256,
           ...(acceptedSuggestionIds.length > 0 ? { acceptedSuggestionIds } : {}),
+          ...(markRebinds.length > 0 ? { markRebinds } : {}),
         });
         if (filePathRef.current === targetPath && pathSessionRef.current === startPathSession) {
           if (updated.conflict_suggestion_ids && updated.conflict_suggestion_ids.length > 0) {
@@ -1351,6 +1379,7 @@ export function PdfFileViewer({
           snapshotRef.current,
           reviewFileRef.current,
         );
+        lastSerializedPagesRef.current = snapshotRef.current.pages;
         const disk = diskBytesRef.current ?? base;
         const diskSha = diskSha256Ref.current ?? baseSha256Ref.current;
         return {
@@ -1372,6 +1401,8 @@ export function PdfFileViewer({
             ? [...lastSerializedAcceptedIdsRef.current]
             : collectAcceptedSuggestionIds(snapshotRef.current, reviewFileRef.current);
         lastSerializedAcceptedIdsRef.current = [];
+        const savedPages = lastSerializedPagesRef.current ?? snapshotRef.current.pages;
+        lastSerializedPagesRef.current = null;
         const rawExternalMeta = initiatedByPerformSave
           ? null
           : deriveSaveMeta(undoStackRef.current);
@@ -1393,6 +1424,7 @@ export function PdfFileViewer({
           setCurrentBaseSha256(sha256);
           diskBytesRef.current = savedBytes;
           diskSha256Ref.current = sha256;
+          lastSavedMarkRebindsRef.current = [];
           await recordExternalSaveIfNeeded(
             initiatedByPerformSave,
             externalMeta,
@@ -1400,6 +1432,7 @@ export function PdfFileViewer({
             startPathSession,
             sha256,
             acceptedIds,
+            [],
           );
           return { loaded: true };
         }
@@ -1420,6 +1453,7 @@ export function PdfFileViewer({
             reloadingBaselineRef.current = false;
             setReloadingBaseline(false);
             syncCanMutateRef();
+            lastSavedMarkRebindsRef.current = [];
             await recordExternalSaveIfNeeded(
               initiatedByPerformSave,
               externalMeta,
@@ -1427,15 +1461,27 @@ export function PdfFileViewer({
               startPathSession,
               sha256,
               acceptedIds,
+              [],
             );
             return { loaded: true };
           }
+          const markRebinds = computeMarkRebindsForStructuralSave(
+            reviewFileRef.current?.marks ?? [],
+            savedPages,
+          );
           const loadedRes = await openBytesIntoViewerRef.current(savedBytes, sha256, {
             resetSnapshot: true,
             expectedSnapshotRevision: options?.snapshotRevision,
             recordAsDiskBaseline: true,
           });
           if (loadedRes.loaded) {
+            if (markRebinds.length > 0 && reviewFileRef.current) {
+              const rebound = applyMarkRebindsToReviewFile(reviewFileRef.current, markRebinds);
+              if (rebound && rebound !== reviewFileRef.current) {
+                publishReviewFileRef.current(rebound);
+              }
+            }
+            lastSavedMarkRebindsRef.current = initiatedByPerformSave ? markRebinds : [];
             await recordExternalSaveIfNeeded(
               initiatedByPerformSave,
               externalMeta,
@@ -1443,6 +1489,7 @@ export function PdfFileViewer({
               startPathSession,
               sha256,
               acceptedIds,
+              markRebinds,
             );
           }
           return loadedRes;
@@ -1494,15 +1541,21 @@ export function PdfFileViewer({
 
   const [findRequested, setFindRequested] = useState(false);
   const revealFind = useCallback(() => {
+    if (wholeScreenActive) {
+      revealWholeScreenLeftTab("pdf");
+    }
     setToolsOpen(true);
     setFindRequested(true);
-  }, []);
+  }, [wholeScreenActive, revealWholeScreenLeftTab]);
   useLayoutEffect(() => {
     if (!findRequested) return;
-    findInputRef.current?.focus();
-    findInputRef.current?.select();
+    if (wholeScreenActive && pdfLeftRailMounted && !pdfLeftTabActive) return;
+    const input = findInputRef.current;
+    if (!input || input.closest("[inert]")) return;
+    input.focus();
+    input.select();
     setFindRequested(false);
-  }, [findRequested]);
+  }, [findRequested, wholeScreenActive, pdfLeftRailMounted, pdfLeftTabActive]);
 
   // Register Cmd/Ctrl+F Find callback with FileViewer surface header.
   useEffect(() => {
@@ -1891,10 +1944,12 @@ export function PdfFileViewer({
         reviewFileRef.current,
       );
       let savedSha256: string | null = null;
+      let markRebinds: readonly ReviewMarkPageRebind[] = [];
 
       if (onSavePdf) {
         pendingSaveMetaRef.current = { kind, summary };
         lastSavedDiskShaRef.current = null;
+        lastSavedMarkRebindsRef.current = [];
         let res: { ok: boolean; error: string | null };
         try {
           res = await onSavePdf();
@@ -1907,6 +1962,8 @@ export function PdfFileViewer({
           return { ok: false, error: msg };
         }
         savedSha256 = lastSavedDiskShaRef.current ?? diskSha256Ref.current;
+        markRebinds = lastSavedMarkRebindsRef.current;
+        lastSavedMarkRebindsRef.current = [];
       } else if (runtime?.workspace?.beginBinaryFileEdit && runtime?.workspace?.saveBinaryFileEdit) {
         try {
           const base = baseBytesRef.current;
@@ -1917,6 +1974,7 @@ export function PdfFileViewer({
             setActionError(msg);
             return { ok: false, error: msg };
           }
+          const pagesBeforeSave = snapshotRef.current.pages;
           const built = await applyPdfEditsToBytes(base, snapshotRef.current, {
             extraPdfSources: extraSourcesRef.current,
             password: unlockedPasswordRef.current,
@@ -1946,10 +2004,20 @@ export function PdfFileViewer({
           lastSavedDiskShaRef.current = savedSha256;
           bytesDirtyRef.current = false;
           setBytesDirty(false);
-          await openBytesIntoViewerRef.current(built.bytes, savedSha256, {
+          markRebinds = computeMarkRebindsForStructuralSave(
+            reviewFileRef.current?.marks ?? [],
+            pagesBeforeSave,
+          );
+          const loaded = await openBytesIntoViewerRef.current(built.bytes, savedSha256, {
             resetSnapshot: true,
             recordAsDiskBaseline: true,
           });
+          if (loaded.loaded && markRebinds.length > 0 && reviewFileRef.current) {
+            const rebound = applyMarkRebindsToReviewFile(reviewFileRef.current, markRebinds);
+            if (rebound && rebound !== reviewFileRef.current) {
+              publishReviewFile(rebound);
+            }
+          }
         } catch (err) {
           const msg = err instanceof Error ? err.message : "Could not save PDF.";
           setActionError(msg);
@@ -1972,6 +2040,7 @@ export function PdfFileViewer({
             kind,
             ...(savedSha256 ? { expectedSha256: savedSha256 } : {}),
             ...(acceptedSuggestionIds.length > 0 ? { acceptedSuggestionIds } : {}),
+            ...(markRebinds.length > 0 ? { markRebinds } : {}),
           });
           if (updated.conflict_suggestion_ids && updated.conflict_suggestion_ids.length > 0) {
             setHistoryNotice(
@@ -2146,6 +2215,7 @@ export function PdfFileViewer({
     pathSession: number;
     nonce: number;
     page: number;
+    key?: string | null;
   } | null>(null);
 
   useEffect(() => {
@@ -2190,28 +2260,24 @@ export function PdfFileViewer({
       loadedDoc.pathSession === currentPathSession &&
       snapshot.pages.length > 0;
     const pageIdx = docReadyForFile
-      ? snapshot.pages.findIndex(
-          (p) => p.origin === "source" && p.sourceIndex === matched.page - 1,
-        )
-      : -1;
-    const clampedIdx = docReadyForFile
-      ? Math.max(
-          0,
-          Math.min(snapshot.pages.length - 1, pageIdx >= 0 ? pageIdx : matched.page - 1),
-        )
-      : -1;
-    const targetPageId = docReadyForFile ? snapshot.pages[clampedIdx]?.id : undefined;
-    if (docReadyForFile && targetPageId && pageElsRef.current.has(targetPageId)) {
+      ? resolveMarkDisplayIndex(matched, snapshot.pages)
+      : null;
+    const targetPageId =
+      docReadyForFile && pageIdx !== null ? snapshot.pages[pageIdx]?.id : undefined;
+    if (docReadyForFile && pageIdx !== null && targetPageId && pageElsRef.current.has(targetPageId)) {
       pendingFocusPageRef.current = null;
-      scrollToPage(clampedIdx);
-    } else {
+      scrollToPage(pageIdx);
+    } else if (!docReadyForFile) {
       pendingFocusPageRef.current = {
         path: file.path,
         fileVisit,
         pathSession: currentPathSession,
         nonce: requestedThreadFocus.nonce,
         page: matched.page,
+        key: matched.key ?? null,
       };
+    } else {
+      pendingFocusPageRef.current = null;
     }
   }, [file.path, fileVisit, loadState, loadedDoc, requestedThreadFocus, reviewFile, scrollToPage, snapshot.pages]);
 
@@ -2237,17 +2303,15 @@ export function PdfFileViewer({
     ) {
       return;
     }
-    const pageIdx = snapshot.pages.findIndex(
-      (p) => p.origin === "source" && p.sourceIndex === pending.page - 1,
-    );
-    const clampedIdx = Math.max(
-      0,
-      Math.min(snapshot.pages.length - 1, pageIdx >= 0 ? pageIdx : pending.page - 1),
-    );
-    const targetPageId = snapshot.pages[clampedIdx]?.id;
+    const pageIdx = resolveMarkDisplayIndex(pending, snapshot.pages);
+    if (pageIdx === null) {
+      pendingFocusPageRef.current = null;
+      return;
+    }
+    const targetPageId = snapshot.pages[pageIdx]?.id;
     if (!targetPageId || !pageElsRef.current.has(targetPageId)) return;
     pendingFocusPageRef.current = null;
-    scrollToPage(clampedIdx);
+    scrollToPage(pageIdx);
   }, [file.path, fileVisit, loadState, loadedDoc, mountedPageTick, scrollToPage, snapshot.pages]);
 
   const stepSearch = (delta: number) => {
@@ -3486,16 +3550,18 @@ export function PdfFileViewer({
           </button>
         </div>
         <div className="pdf-tb-grp">
-          <button
-            type="button"
-            className="pdf-tb-btn"
-            aria-pressed={railOpen}
-            title="Toggle page thumbnails"
-            onClick={() => setRailOpen((v) => !v)}
-          >
-            <PanelLeft size={14} aria-hidden="true" />
-            <span className="pdf-tb-lbl">Pages</span>
-          </button>
+          {pdfLeftHosted ? null : (
+            <button
+              type="button"
+              className="pdf-tb-btn"
+              aria-pressed={railOpen}
+              title="Toggle page thumbnails"
+              onClick={() => setRailOpen((v) => !v)}
+            >
+              <PanelLeft size={14} aria-hidden="true" />
+              <span className="pdf-tb-lbl">Pages</span>
+            </button>
+          )}
           <span className="pdf-version-badge" title="Current saved version">
             v{currentVersionNumber}
           </span>
@@ -3688,6 +3754,7 @@ export function PdfFileViewer({
             </span>
           </button>
 
+          {pdfLeftHosted ? null : (
           <div className="pdf-find-wrap">
             <Search size={12} aria-hidden="true" />
             <input
@@ -3731,6 +3798,7 @@ export function PdfFileViewer({
               </>
             ) : null}
           </div>
+          )}
 
           <div className="pdf-zoom-seg pdf-hide-narrow" role="group" aria-label="PDF zoom">
             {(["fit", "75", "100", "125"] as const).map((z) => (
@@ -3890,7 +3958,84 @@ export function PdfFileViewer({
       ) : null}
 
       {/* Main Split: Collapsible Thumbnail Rail + Stage Shell + History Drawer */}
+      <input
+        ref={insertFileRef}
+        type="file"
+        accept="application/pdf,.pdf"
+        disabled={!canMutate}
+        hidden
+        onChange={(e) => void handleInsertPdfFile(e)}
+      />
+      <PdfWholeScreenSlots
+        pdfDoc={pdfDoc}
+        pages={snapshot.pages}
+        activePageIdx={activePageIdx}
+        findQuery={findQuery}
+        onFindQueryChange={setFindQuery}
+        findInputRef={findInputRef}
+        searchHitCount={searchHits.length}
+        currentHitIdx={currentHitIdx}
+        onStepSearch={stepSearch}
+        editable={editable}
+        canMutate={canMutate}
+        onInsertBlankPage={insertBlankPage}
+        onTriggerInsertPdf={() => insertFileRef.current?.click()}
+        renderPageThumb={(item, idx) => {
+          const docForPage =
+            item.origin === "inserted" && item.extraSourceId
+              ? extraPdfDocs.get(item.extraSourceId) ?? null
+              : pdfDoc;
+          return (
+            <PdfPageThumb
+              key={item.id}
+              pdfDoc={docForPage}
+              item={item}
+              displayNumber={idx + 1}
+              active={idx === activePageIdx}
+              editable={editable}
+              saving={isBusySaving}
+              canMoveUp={idx > 0}
+              canMoveDown={idx < snapshot.pages.length - 1}
+              canDelete={snapshot.pages.length > 1}
+              onSelect={() => scrollToPage(idx)}
+              onMoveUp={() => movePage(idx, -1)}
+              onMoveDown={() => movePage(idx, 1)}
+              onRotate={() => rotatePage(idx)}
+              onDelete={() => deletePage(idx)}
+            />
+          );
+        }}
+        marks={marks}
+        activeMarkId={activeMarkId}
+        onSelectMark={(mark) => {
+          const displayIdx = resolveMarkDisplayIndex(mark, snapshot.pages);
+          if (displayIdx !== null) {
+            scrollToPage(displayIdx);
+          }
+          setActiveMarkId(mark.thread.id);
+          setDraftAnchor(null);
+          setCardMinimized(false);
+          setCardJumpSeq((s) => s + 1);
+        }}
+        sendFooter={
+          wholeScreenActive ? (
+            <ReviewSendIsland
+              waiting={waitingItems.length}
+              routes={routing.routes}
+              peerWarning={routing.peerWarning}
+              numberOf={(id) => marks.find((m) => m.thread.id === id)?.number ?? 0}
+              disabledReason={sendWaitingReason}
+              busy={sendingMarkedPages}
+              phase={sendIsland.phase}
+              onSend={() => void handleSendWaiting()}
+            />
+          ) : null
+        }
+        annotations={snapshot.annotations}
+        onSelectPage={scrollToPage}
+      />
       <div className="pdf-workspace">
+        {pdfLeftHosted ? null : (
         <aside
           className={`pdf-rail${!railOpen || loadState !== "ready" ? " is-collapsed" : ""}`}
           aria-label="PDF pages"
@@ -3918,14 +4063,6 @@ export function PdfFileViewer({
                 >
                   PDF
                 </button>
-                <input
-                  ref={insertFileRef}
-                  type="file"
-                  accept="application/pdf,.pdf"
-                  disabled={!canMutate}
-                  hidden
-                  onChange={(e) => void handleInsertPdfFile(e)}
-                />
               </div>
             ) : null}
           </div>
@@ -3957,6 +4094,7 @@ export function PdfFileViewer({
             })}
           </div>
         </aside>
+        )}
 
         <div className="pdf-stage-shell" ref={stageShellRef}>
           {docked ? (
@@ -4121,16 +4259,18 @@ export function PdfFileViewer({
             }}
           />
 
-          {/* slice 1: the page's one Send island, bottom right. */}
-          <ReviewSendIsland
-            waiting={waitingItems.length}
-            routes={routing.routes} peerWarning={routing.peerWarning}
-            numberOf={(id) => marks.find((m) => m.thread.id === id)?.number ?? 0}
-            disabledReason={sendWaitingReason}
-            busy={sendingMarkedPages}
-            phase={sendIsland.phase}
-            onSend={() => void handleSendWaiting()}
-          />
+          {/* The page's one Send island, bottom right (docked inside the Comments drawer in whole-screen). */}
+          {wholeScreenActive ? null : (
+            <ReviewSendIsland
+              waiting={waitingItems.length}
+              routes={routing.routes} peerWarning={routing.peerWarning}
+              numberOf={(id) => marks.find((m) => m.thread.id === id)?.number ?? 0}
+              disabledReason={sendWaitingReason}
+              busy={sendingMarkedPages}
+              phase={sendIsland.phase}
+              onSend={() => void handleSendWaiting()}
+            />
+          )}
 
           {/* Beside-Mark Floating Comment Card */}
           <PdfMarkFloatingCard
@@ -4138,6 +4278,7 @@ export function PdfFileViewer({
             scrollRef={stageRef}
             positionKey={file.path}
             pageCount={pageCount}
+            pages={snapshot.pages}
             displayWidth={zoomWidthPx}
             zoom={zoomFactor}
             jumpSeq={cardJumpSeq}

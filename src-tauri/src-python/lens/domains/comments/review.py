@@ -347,6 +347,10 @@ def record_save(body):
             merge_window_sec=body.merge_window_sec,
             expected_sha256=body.expected_sha256,
             accepted_suggestion_ids=body.accepted_suggestion_ids,
+            mark_rebinds=[
+                (item.thread_id, item.page, item.key)
+                for item in body.mark_rebinds
+            ],
         )
     _publish_review_change(path, "saved")
     view = _view_export(path)

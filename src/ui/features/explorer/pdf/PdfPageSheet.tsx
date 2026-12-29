@@ -3,6 +3,7 @@ import type * as pdfjs from "pdfjs-dist/legacy/build/pdf.mjs";
 import type { ReviewMark, ReviewSuggestion } from "@/runtime/types/reviews";
 import type { ReviewAnchor } from "../review/reviewTypes";
 import { PdfPageMarksLayer } from "./PdfMarkOverlay";
+import { createPdfCommentAnchorPage } from "./pdfPageIdentity";
 import type { PdfInlineAskSelection } from "./PdfInlineAskPopover";
 import { PdfTrackedSuggestionsOverlay } from "./PdfTrackedSuggestionsOverlay";
 import {
@@ -84,12 +85,36 @@ export function PdfPageThumb({
   onRotate: () => void;
   onDelete: () => void;
 }) {
+  const itemRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [visible, setVisible] = useState(
+    () => typeof IntersectionObserver !== "function",
+  );
+
+  useEffect(() => {
+    if (visible) return;
+    const node = itemRef.current;
+    if (!node || typeof IntersectionObserver !== "function") {
+      setVisible(true);
+      return;
+    }
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setVisible(true);
+          io.disconnect();
+        }
+      },
+      { rootMargin: "200px 0px" },
+    );
+    io.observe(node);
+    return () => io.disconnect();
+  }, [visible]);
 
   useEffect(() => {
     let cancelled = false;
     const canvas = canvasRef.current;
-    if (!canvas || !pdfDoc || item.origin === "blank") return;
+    if (!visible || !canvas || !pdfDoc || item.origin === "blank") return;
     let renderTask: pdfjs.RenderTask | null = null;
 
     void pdfDoc
@@ -118,10 +143,11 @@ export function PdfPageThumb({
       cancelled = true;
       renderTask?.cancel();
     };
-  }, [pdfDoc, item.origin, item.sourceIndex, item.rotationDelta]);
+  }, [visible, pdfDoc, item.origin, item.sourceIndex, item.rotationDelta]);
 
   return (
     <div
+      ref={itemRef}
       className={`pdf-thumb-item${active ? " is-active" : ""}`}
       role="button"
       tabIndex={0}
@@ -140,12 +166,6 @@ export function PdfPageThumb({
         ) : (
           <canvas ref={canvasRef} aria-label={`Thumbnail page ${displayNumber}`} />
         )}
-      </div>
-      <div className="pdf-thumb-foot">
-        <span className="pdf-thumb-num">
-          {displayNumber}
-          {item.rotationDelta ? ` · ${item.rotationDelta}°` : ""}
-        </span>
         {editable ? (
           <div className="pdf-thumb-ops" onClick={(e) => e.stopPropagation()}>
             <button
@@ -190,6 +210,12 @@ export function PdfPageThumb({
             </button>
           </div>
         ) : null}
+      </div>
+      <div className="pdf-thumb-foot">
+        <span className="pdf-thumb-num">
+          {displayNumber}
+          {item.rotationDelta ? ` · ${item.rotationDelta}°` : ""}
+        </span>
       </div>
     </div>
   );
@@ -609,8 +635,9 @@ export function PdfPageSheet({
         const width = isDrag ? Math.min(1 - x, Math.max(0.04, dx)) : 0.22;
         const height = isDrag ? Math.min(1 - y, Math.max(0.025, dy)) : 0.04;
         const quote = captureQuoteInRect(x, y, width, height);
+        const anchorIdentity = createPdfCommentAnchorPage(item, displayNumber);
         onStartCommentAnchor({
-          page: displayNumber,
+          ...anchorIdentity,
           x,
           y,
           width,
@@ -757,9 +784,10 @@ export function PdfPageSheet({
           />
         ) : null}
 
-        {/* Persisted beside-mark comment pins (always visible) */}
+        {/* Persisted beside-mark comment pins (always visible, bound via unified page identity) */}
         <PdfPageMarksLayer
           pageNumber={displayNumber}
+          pageItem={item}
           marks={marks}
           activeMarkId={activeMarkId}
           draftAnchor={draftAnchor}

@@ -197,3 +197,54 @@ def test_observe_reader_emits_cursor_reset_on_resume_cursor_rejected():
     asyncio.run(reader._run_live_connections())
 
     assert any(m.get("op") == "cursor_reset" for m in mutations)
+
+
+def test_cursorless_resync_emits_cursor_reset_and_clears_dedupe_caches():
+    from lens_nexus_plugin.projections.observe import _RecordingTurn
+
+    mutations: list[dict] = []
+    reader = ObserveReader(
+        GATEWAY,
+        {},
+        "coordinator",
+        on_mutation=mutations.append,
+    )
+    reader._ws_sent_after_id = False
+    reader._settled_messages.add("m-1")
+    reader._settled_tools.add("tool-1")
+    reader._seen_event_keys.add("ev-1")
+
+    reader._consume_message(
+        json.dumps({
+            "type": "CUSTOM",
+            "name": "nexus.session.resync",
+            "value": {"reason": "empty_ring"},
+        })
+    )
+
+    assert any(m.get("op") == "cursor_reset" for m in mutations)
+    assert reader._settled_messages == set()
+    assert reader._settled_tools == set()
+    assert reader._seen_event_keys == set()
+
+    turn = _RecordingTurn()
+    turn.consume({
+        "type": "TEXT_MESSAGE_START",
+        "messageId": "m-origin",
+        "role": "user",
+        "streamEventId": 10,
+        "timestamp": 1000,
+        "turnOrigin": "scheduled",
+        "isMeta": True,
+        "wakeupSource": "cron",
+    })
+    rows, _ = turn.consume({
+        "type": "TEXT_MESSAGE_END",
+        "messageId": "m-origin",
+        "streamEventId": 11,
+        "timestamp": 1001,
+    })
+    assert len(rows) == 1
+    assert rows[0]["turnOrigin"] == "scheduled"
+    assert rows[0]["isMeta"] is True
+    assert rows[0]["wakeupSource"] == "cron"

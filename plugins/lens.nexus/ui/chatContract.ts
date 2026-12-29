@@ -482,6 +482,14 @@ function splitCodexAcpCompactionBody(body: string): readonly CodexCompactionSegm
   return segments;
 }
 
+function hasOperatorClientMessageId(clientMessageId?: string | null): boolean {
+  const trimmed = clientMessageId?.trim();
+  if (!trimmed) return false;
+  // Gateway synthesizes `nexus_prompt_<id>` fallbacks for non-operator prompts,
+  // so that prefix does not establish human operator provenance.
+  return !trimmed.startsWith("nexus_prompt_");
+}
+
 export function toChatMessage(
   row: NexusConversationRow,
   mode: ConversationMode = "thread",
@@ -872,7 +880,7 @@ export function buildNexusChatContract(options: {
         openGroup = null;
         const harnessNotice = parseHarnessNotice(typed);
         const markedNotice = harnessNotice ? null : classifyMarkedSystemRow(typed, row);
-        const hasOperatorProvenance = Boolean(row.clientMessageId?.trim());
+        const hasOperatorProvenance = hasOperatorClientMessageId(row.clientMessageId);
         const systemNotice =
           markedNotice ??
           (harnessNotice || hasOperatorProvenance
@@ -1115,7 +1123,7 @@ export function buildNexusChatContract(options: {
       markedSystemNotice ??
       (options.mode === "session" &&
       effectiveRow.mine &&
-      !effectiveRow.clientMessageId?.trim() &&
+      !hasOperatorClientMessageId(effectiveRow.clientMessageId) &&
       !effectiveRow.evidence &&
       !effectiveRow.channel &&
       !parseHarnessNotice(effectiveRow.body)

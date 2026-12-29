@@ -192,4 +192,56 @@ describe("injected Nexus system/transport content never renders as an operator b
     expect(row.role).toBe("assistant");
     expect(row.renderKind).toBeUndefined();
   });
+
+  it("classifies injected system notices even when clientMessageId uses the synthesized nexus_prompt_ prefix", () => {
+    const standalone = projectSessionRows([
+      makeRow({
+        key: "synth-standalone",
+        clientMessageId: "nexus_prompt_abc123",
+        body: "[build-queue] job bq-99 finished (rc=0)",
+      }),
+    ]);
+    expect(standalone).toHaveLength(1);
+    const first = standalone[0]!;
+    expect(first.kind).toBe("message");
+    if (first.kind !== "message") throw new Error("expected message row");
+    expect(first.role).toBe("system");
+    expect(first.renderKind).toBe("nexus_system_notice");
+    expect(first.metadata?.systemNoticeSender).toBe("build-queue");
+
+    const trailingBatch = projectSessionRows([
+      makeRow({
+        key: "synth-trailing",
+        clientMessageId: "nexus_prompt_def456",
+        body: [
+          '<nexus-batch dms="1" thread="0" total="1" receiver="s_worker">',
+          '  <nexus from="helper" kind="agent" scope="dm" id="m_1">ping</nexus>',
+          "</nexus-batch>",
+          "",
+          "[stuck-watch] Agent worker idle for 15m",
+        ].join("\n"),
+      }),
+    ]);
+    expect(trailingBatch).toHaveLength(1);
+    const second = trailingBatch[0]!;
+    expect(second.kind).toBe("message");
+    if (second.kind !== "message") throw new Error("expected message row");
+    expect(second.role).toBe("system");
+    expect(second.renderKind).toBe("nexus_system_notice");
+    expect(second.metadata?.systemNoticeSender).toBe("stuck-watch");
+
+    const prose = projectSessionRows([
+      makeRow({
+        key: "synth-prose",
+        clientMessageId: "nexus_prompt_ghi789",
+        body: "check if stuck-watch fired on worker",
+      }),
+    ]);
+    expect(prose).toHaveLength(1);
+    const third = prose[0]!;
+    expect(third.kind).toBe("message");
+    if (third.kind !== "message") throw new Error("expected message row");
+    expect(third.role).toBe("user");
+    expect(third.renderKind).toBeUndefined();
+  });
 });

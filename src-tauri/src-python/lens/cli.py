@@ -750,6 +750,8 @@ async def execute(args, client, stdin) -> None:
         if getattr(args, "envelope", False):
             payload["envelope"] = True
         res = await client.invoke("board.msg_send", payload)
+        if isinstance(res, dict) and res.get("ticketHint"):
+            print(f"lens-cmd: {res['ticketHint']}", file=sys.stderr)
         print(json.dumps(res, ensure_ascii=False))
         return
     if args.plugin == "msg-admin":

@@ -132,6 +132,7 @@ def test_infractions_activate_silent_shadow_ban_and_lift_resets_window(temp_boar
         body="Still pushes on 2",
         urgency="high",
         reason="Testing threshold",
+        link="lens://ticket/T-3",
         envelope=True,
         sender_id="noisy",
         sender=fake_send,
@@ -199,6 +200,64 @@ def test_infractions_activate_silent_shadow_ban_and_lift_resets_window(temp_boar
         now_ms=800,
     )
     assert len(sent) == 2
+
+
+def test_ticket_mention_points_to_ticket_and_never_refuses_send(temp_board_db: Path) -> None:
+    sent: list[dict[str, object]] = []
+
+    def fake_send(to: str, body: str, *, priority: str = "normal", idempotency_key: str = "") -> str:
+        sent.append({"to": to, "body": body, "priority": priority})
+        return f"m_{len(sent)}"
+
+    res_norm = board_inbox.send_message(
+        to="reviewer",
+        topic="Question about T-7",
+        body="Can you check line 4?",
+        urgency="normal",
+        reason="Follow-up",
+        envelope=True,
+        sender_id="builder",
+        sender=fake_send,
+        now_ms=1000,
+    )
+    assert res_norm["delivered"] == "inbox"
+    assert "T-7" in res_norm["ticketHint"]
+    assert 'lens-cmd proj tickets note T-7 "..."' in res_norm["ticketHint"]
+    assert 'lens-cmd thread reply T-7 "..."' in res_norm["ticketHint"]
+
+    res_high = board_inbox.send_message(
+        to="pm",
+        topic="Status",
+        body="Blocked on T-9 cert",
+        urgency="high",
+        reason="Release blocked",
+        envelope=True,
+        sender_id="builder",
+        sender=fake_send,
+        now_ms=2000,
+    )
+    assert res_high["delivered"] == "immediate"
+    assert len(sent) == 1
+    assert "T-9" in res_high["ticketHint"]
+
+    # Shadow-banned agent still gets the same non-blocking hint and no refusal/leak.
+    for i in range(3):
+        board_inbox.record_infraction(agent_id="builder", reason=f"inf {i}", issued_by="pm", now_ms=3000 + i)
+    res_banned = board_inbox.send_message(
+        to="pm",
+        topic="Status",
+        body="Update on T-9",
+        urgency="high",
+        reason="Checking in",
+        envelope=True,
+        sender_id="builder",
+        sender=fake_send,
+        now_ms=4000,
+    )
+    assert len(sent) == 1
+    assert set(res_banned.keys()) == set(res_high.keys())
+    assert "T-9" in res_banned["ticketHint"]
+    assert "shadowBanned" not in res_banned
 
 
 def test_existing_db_without_msg_urgency_tables_auto_migrates(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

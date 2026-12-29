@@ -38,7 +38,29 @@ DEFAULT_OVERFLOW_MAX_CHARS = 1800
 URGENCY_CHOICES = ("normal", "high")
 SHADOW_BAN_INFRACTION_THRESHOLD = 3
 MESSAGE_ENVELOPE_TYPE = "agent-message"
+_TICKET_REF_RE = re.compile(r"\b(T-\d{1,6})\b")
 _NON_AGENT_RECIPIENTS = frozenset({"", "unassigned", "you", "me", "operator"})
+
+
+def detect_ticket_refs(*texts: str) -> list[str]:
+    """Return unique ticket refs (e.g. ``T-1``) mentioned across the given strings, in order."""
+    seen: list[str] = []
+    for raw in texts:
+        for match in _TICKET_REF_RE.findall(str(raw or "")):
+            if match not in seen:
+                seen.append(match)
+    return seen
+
+
+def format_ticket_redirect_hint(refs: list[str]) -> str:
+    """Return a non-blocking pointer naming the ticket and ready ticket commands."""
+    if not refs:
+        return ""
+    ref = refs[0]
+    return (
+        f"This mentions {ref}. Prefer discussing it on the ticket instead: "
+        f'lens-cmd proj tickets note {ref} "..." or lens-cmd thread reply {ref} "..."'
+    )
 
 
 def _is_non_agent_recipient(recipient_id: str) -> bool:
@@ -613,6 +635,8 @@ def send_message(
         clean_urgency = "high" if clean_prio == "urgent" else "normal"
 
     stored_body = clean_body
+    ticket_refs = detect_ticket_refs(clean_topic, clean_link, clean_body)
+    ticket_hint = format_ticket_redirect_hint(ticket_refs)
     if envelope:
         stored_body = json.dumps(
             build_message_envelope(
@@ -658,7 +682,7 @@ def send_message(
                     )
                     conn.commit()
                     # Do NOT reveal shadow ban or held state to the sending agent.
-                    return {
+                    res_held: dict[str, Any] = {
                         "delivered": "immediate",
                         "priority": "urgent",
                         "urgency": "high",
@@ -666,6 +690,9 @@ def send_message(
                         "topic": clean_topic,
                         "messageId": f"msg_{uuid.uuid4().hex[:16]}",
                     }
+                    if ticket_hint:
+                        res_held["ticketHint"] = ticket_hint
+                    return res_held
             except Exception:
                 if conn.in_transaction:
                     conn.rollback()
@@ -692,6 +719,8 @@ def send_message(
         }
         if urgency is not None:
             result["urgency"] = clean_urgency
+        if ticket_hint:
+            result["ticketHint"] = ticket_hint
         return result
 
     conn = _connect_ui_cache_db()
@@ -723,6 +752,8 @@ def send_message(
     }
     if urgency is not None:
         result["urgency"] = clean_urgency
+    if ticket_hint:
+        result["ticketHint"] = ticket_hint
     return result
 
 

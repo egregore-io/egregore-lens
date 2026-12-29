@@ -134,6 +134,7 @@
   width: 100%;
   flex: 1;
   min-width: 0;
+  min-height: 0;
   border-left: 0;
   background: transparent;
 }
@@ -142,6 +143,14 @@
 }
 .lens-ws-right-slot .dr-notes.is-hosted .dr-filter {
   margin-top: 0;
+}
+/* The corner button and its small chat stand over the lower end of this side: the last note scrolls clear of them. */
+:root[data-lens-access] .lens-ws-right-slot .dr-notes.is-hosted .dr-notes-list {
+  padding-bottom: var(--lens-corner-room, 34px);
+  scroll-padding-bottom: var(--lens-corner-room, 34px);
+}
+:root[data-lens-access] .lens-ws-right-slot .dr-notes.is-hosted .dr-sidefoot {
+  padding-inline-end: 74px;
 }
 
 /* Board head */

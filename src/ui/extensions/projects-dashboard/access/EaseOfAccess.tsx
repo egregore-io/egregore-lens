@@ -40,6 +40,7 @@ import { AgentPicker, FaceHead, NoticeList, WaitingList } from "./lists";
 import { nearlyUsedUp, useNotices, type Notice } from "./notices";
 import { SmallChat, type LookedAt } from "./SmallChat";
 import { TurningOutline } from "./TurningOutline";
+import { useCornerRoom } from "./useCornerRoom";
 import { useMorph } from "./useMorph";
 import { useStepsBack } from "./useStepsBack";
 import { lineFor, useWaitingForPerson, type Waiting } from "./useWaitingForPerson";
@@ -317,6 +318,7 @@ function Corner({ requests, limits, reach, layout, cover, agents, recent }: Prop
     page.dataset.lensAccess = "";
     return () => { delete page.dataset.lensAccess; };
   }, [shown]);
+  useCornerRoom(body, shown && face !== null && face.at !== "fan");
   useMorph(body, !shown ? "none" : face ? `${face.at}${face.at === "talk" ? chatOpen : ""}` : "button");
 
   // Not looked at, it folds by itself: never with words in it, and never a card somebody has opened.

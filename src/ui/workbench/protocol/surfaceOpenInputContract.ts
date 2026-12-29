@@ -41,6 +41,7 @@ export const OPEN_INPUT_FIELD_POLICY = {
   sessionId: { class: "per-open" },
   surfaceId: { class: "per-open" },
   title: { class: "per-open" },
+  wholeScreenRight: { class: "per-open" },
 } satisfies Record<keyof SurfaceOpenInput, OpenInputFieldPolicy>;
 
 export type RegisteredCarriedField =

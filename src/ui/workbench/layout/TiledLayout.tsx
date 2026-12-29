@@ -1,6 +1,14 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { LayoutPort } from "@/ports";
-import { surfaceIdsInTree } from "@/ui/workbench/protocol";
+import { surfaceIdsInTree, wholeScreenRightSizeKey } from "@/ui/workbench/protocol";
+import {
+  canTakeWholeScreen,
+  resolveWholeScreenRightSelection,
+  useSurfaceRightState,
+  useSurfaceRightTabs,
+  useWholeScreenSlotsStore,
+  WholeScreenRightTarget,
+} from "@/ui/workbench/wholeScreen";
 import {
   appHeaderStyleVars,
   buildChromeContract,
@@ -35,6 +43,8 @@ import { useGrowsInPlace, useRoomToGrow } from "@/ui/workbench/frame/useGrowsInP
 import { useSurfacePreferredRailShare } from "@/ui/workbench/frame/surfaceHeader";
 import { surfaceForDisplay } from "@/ui/workbench/surfaces/surfaceForDisplay";
 import { regionContainsSurface, type RenderSurface } from "./TiledRegion";
+import { RegionErrorBoundary } from "./RegionErrorBoundary";
+import { SurfaceVisibilityProvider } from "./surfaceVisibility";
 import { watchTabs } from "./tabInHand";
 import { startBeat } from "@/ui/design/motion/beat";
 import { watchDetails } from "@/ui/design/motion/watchDetails";
@@ -302,6 +312,75 @@ export function TiledLayout({
     regionContainsSurface(bottom, maximizedSurfaceId);
   const hasMaximized =
     mainHasMaximized || rightHasMaximized || bottomHasMaximized;
+  const slotsStore = useWholeScreenSlotsStore();
+  const maximizedSurface =
+    typeof maximizedSurfaceId === "string"
+      ? port.state.surfaces[maximizedSurfaceId]
+      : undefined;
+  const wholeScreenOwnerId =
+    slotsStore != null &&
+    !phone &&
+    railShell.narrow !== true &&
+    hasMaximized &&
+    !bottomHasMaximized &&
+    maximizedSurface &&
+    canTakeWholeScreen(maximizedSurface)
+      ? maximizedSurface.id
+      : null;
+  const wholeScreenOwnRightTabs = useSurfaceRightTabs(wholeScreenOwnerId);
+  const wholeScreenRightState = useSurfaceRightState(wholeScreenOwnerId);
+  const wholeScreenDockedIds = useMemo(() => {
+    if (!wholeScreenOwnerId) return [] as string[];
+    const ids = port.state.maximized?.wholeScreenRestore?.dockedRightSurfaceIds ?? [];
+    return ids.filter((id) => Boolean(port.state.surfaces[id]));
+  }, [port.state.maximized?.wholeScreenRestore?.dockedRightSurfaceIds, port.state.surfaces, wholeScreenOwnerId]);
+  const wholeScreenDockedSurfaces = useMemo(
+    () =>
+      wholeScreenDockedIds
+        .map((id) => surfaceForDisplay(port.state.surfaces[id]))
+        .filter((surface): surface is NonNullable<typeof surface> => Boolean(surface)),
+    [port.state.surfaces, wholeScreenDockedIds],
+  );
+  const wholeScreenDockedInspector = useMemo(
+    () => wholeScreenDockedSurfaces.find((surface) => surface.presentation === "inspector") ?? null,
+    [wholeScreenDockedSurfaces],
+  );
+  const wholeScreenDockedTabIds = useMemo(
+    () =>
+      wholeScreenDockedSurfaces
+        .filter((surface) => surface.presentation !== "inspector")
+        .map((surface) => surface.id),
+    [wholeScreenDockedSurfaces],
+  );
+  const wholeScreenRightSelection = useMemo(
+    () =>
+      wholeScreenOwnerId
+        ? resolveWholeScreenRightSelection(
+            wholeScreenOwnRightTabs,
+            wholeScreenRightState,
+            wholeScreenDockedTabIds,
+            wholeScreenDockedInspector?.id ?? null,
+          )
+        : ({ kind: "none" } as const),
+    [
+      wholeScreenDockedInspector?.id,
+      wholeScreenDockedTabIds,
+      wholeScreenOwnRightTabs,
+      wholeScreenOwnerId,
+      wholeScreenRightState,
+    ],
+  );
+  const wholeScreenRightOpen = Boolean(
+    wholeScreenOwnerId &&
+      wholeScreenRightState.open &&
+      wholeScreenRightSelection.kind !== "none",
+  );
+  const wholeScreenRightSize = useMemo(() => {
+    if (!wholeScreenOwnerId || !maximizedSurface) return right.size;
+    const saved = right.kindSizes?.[wholeScreenRightSizeKey(maximizedSurface)];
+    return typeof saved === "number" && Number.isFinite(saved) ? saved : right.size;
+  }, [maximizedSurface, right.kindSizes, right.size, wholeScreenOwnerId]);
+  const wholeScreenRightFlexPercent = wholeScreenRightSize * 100;
   const rightVisible = right.mode === "open" && right.tree != null;
   const bottomVisible = bottom.mode === "open" && bottom.tree != null;
   const showBottom = bottomVisible || bottomHasMaximized;
@@ -432,7 +511,8 @@ export function TiledLayout({
   // A brief is a special kind of rail: it always has the same share of the window, whatever width the other tabs have.
   const rightIsBrief = right.tree?.type === "leaf" && !!right.activeSurfaceId &&
     port.state.surfaces[right.activeSurfaceId]?.presentation === "inspector";
-  const rightLarge = useRoomToGrow() && rightHasMaximized && rightVisible;
+  const roomToGrow = useRoomToGrow();
+  const rightLarge = !wholeScreenOwnerId && roomToGrow && rightHasMaximized && rightVisible;
 
   // Deco: center and right side hang from one bar, including when a right-rail pane takes the whole screen.
   const sharedBar = deco && !phone && !bottomHasMaximized;
@@ -543,8 +623,20 @@ export function TiledLayout({
   // Overlays float above the centre: the header keeps the centre's full width.
   // A stepped-aside rail is hidden (zero width) and reserves no header room; nor
   // does a pane that is large in a narrow window, which has its own row.
-  usePublishRegionWidths(rootRef, railRef, sideRef, renderLeftRail && !leftOverlay, showRight && !rightOverlay && !rightStashed && !rightBehindMaximized && !(narrow && rightHasMaximized),
-    `${right.tree?.id ?? ""}:${right.activeSurfaceId ?? ""}:${rightHasMaximized ? "1" : "0"}`);
+  const showRightForHeader = wholeScreenOwnerId
+    ? wholeScreenRightOpen
+    : showRight && !rightOverlay && !rightStashed && !rightBehindMaximized && !(narrow && rightHasMaximized);
+  const shownInSideKey = wholeScreenOwnerId
+    ? `ws:${wholeScreenOwnerId}:${wholeScreenRightOpen ? "1" : "0"}:${wholeScreenRightSelection.kind}:${wholeScreenRightFlexPercent}`
+    : `${right.tree?.id ?? ""}:${right.activeSurfaceId ?? ""}:${rightHasMaximized ? "1" : "0"}`;
+  usePublishRegionWidths(
+    rootRef,
+    railRef,
+    sideRef,
+    renderLeftRail && !leftOverlay,
+    showRightForHeader,
+    shownInSideKey,
+  );
   // buildChromeContract only reads left/right open state and whether right has a
   // tree (not numeric sizes or split ratios). Key on those structural booleans
   // and memoize each region chrome so releasing a drag never invalidates every
@@ -621,6 +713,8 @@ export function TiledLayout({
       <div
         className="lens-tiled-content"
         data-has-maximized={hasMaximized ? "true" : undefined}
+        data-whole-screen-layout={wholeScreenOwnerId ? "true" : undefined}
+        data-whole-screen-right-open={wholeScreenRightOpen ? "true" : undefined}
       >
         {rightLarge ? (
           <GrownPaneEdge
@@ -634,7 +728,23 @@ export function TiledLayout({
           />
         ) : null}
         <div className="lens-tiled-content-row">
-          {sharedBar ? <SharedBar stamp={port.state} /> : null}
+          {sharedBar ? (
+            <SharedBar
+              stamp={
+                wholeScreenOwnerId
+                  ? [
+                      port.state,
+                      wholeScreenOwnerId,
+                      wholeScreenRightOpen,
+                      wholeScreenRightState.activeTabId,
+                      wholeScreenOwnRightTabs.length,
+                      Boolean(wholeScreenRightState.dockedChat),
+                      wholeScreenDockedIds.join(","),
+                    ]
+                  : port.state
+              }
+            />
+          ) : null}
           <div className="lens-tiled-main" hidden={hideMain}
             data-behind-maximized={mainBehindMaximized || undefined}
             ref={node => { if (node) node.inert = filesDrawer || mainBehindMaximized; }}
@@ -680,7 +790,7 @@ export function TiledLayout({
                 <div className="lens-files-scrim" data-narrow-rail-control=""
                   aria-hidden="true" onClick={closePhoneFilesDrawer} />
               )}
-              {phone || rightOverlay || rightStashed ? null : rightIsBrief ? (
+              {phone || rightOverlay || rightStashed || wholeScreenOwnerId ? null : rightIsBrief ? (
                 <div className="lens-tile-split-handle lens-tile-split-handle-row" data-fixed="" aria-hidden="true" />
               ) : (
                 <SplitHandle
@@ -704,13 +814,19 @@ export function TiledLayout({
               )}
               <div
                 ref={(node) => {
-                  sideRef.current = node;
-                  sideOverlayRef.current = rightOverlay ? node : null;
+                  if (!wholeScreenOwnerId) {
+                    sideRef.current = node;
+                    sideOverlayRef.current = rightOverlay ? node : null;
+                    applyLastSideWidthToElement(node);
+                  }
                   if (node) node.inert = rightStashed || rightBehindMaximized;
-                  applyLastSideWidthToElement(node);
                 }}
-                className={phone ? "lens-tiled-main" : "lens-tiled-side"}
-                data-lens-slot="side"
+                className={
+                  phone || (wholeScreenOwnerId && rightHasMaximized)
+                    ? "lens-tiled-main"
+                    : "lens-tiled-side"
+                }
+                data-lens-slot={wholeScreenOwnerId && rightHasMaximized ? undefined : "side"}
                 data-region="right-wrap"
                 data-phone-files-drawer={filesDrawer || undefined}
                 role={filesDrawer ? "region" : undefined}
@@ -718,13 +834,13 @@ export function TiledLayout({
                 data-narrow-overlay={rightOverlay && !phone ? "true" : undefined}
                 data-narrow-stashed={rightStashed ? "true" : undefined}
                 data-behind-maximized={rightBehindMaximized || undefined}
-                data-rail-pair={rightPairedSideBySide ? "row" : undefined}
+                data-rail-pair={rightPairedSideBySide && !wholeScreenOwnerId ? "row" : undefined}
                 hidden={rightStashed || undefined}
                 aria-hidden={rightStashed || undefined}
                 style={
                   rightStashed
                     ? { display: "none" }
-                    : phone
+                    : phone || (wholeScreenOwnerId && rightHasMaximized)
                       ? { flex: "1 1 0%" }
                       : rightOverlay
                         ? undefined
@@ -749,6 +865,96 @@ export function TiledLayout({
                     renderSurface={renderSurface}
                   />
                 </PhoneDrawerContext.Provider>
+              </div>
+            </>
+          ) : null}
+          {wholeScreenOwnerId && wholeScreenRightOpen ? (
+            <>
+              <SplitHandle
+                axis="row"
+                onResizeRatio={(r) => {
+                  port.resizeRegion("right", 1 - r);
+                }}
+              />
+              <div
+                ref={(node) => {
+                  sideRef.current = node;
+                  applyLastSideWidthToElement(node);
+                }}
+                className="lens-tiled-side"
+                data-lens-slot="side"
+                data-whole-screen-side="true"
+                data-region="whole-screen-right"
+                style={{ flex: `0 0 ${wholeScreenRightFlexPercent}%` }}
+              >
+                <div className="lens-ws-right-body">
+                  {wholeScreenOwnRightTabs.map((tab) => (
+                    <WholeScreenRightTarget
+                      key={tab.id}
+                      owner={wholeScreenOwnerId}
+                      tabId={tab.id}
+                      shown={
+                        wholeScreenRightSelection.kind === "own" &&
+                        wholeScreenRightSelection.tabId === tab.id
+                      }
+                    />
+                  ))}
+                  {wholeScreenRightState.dockedChat ? (
+                    <div
+                      className="lens-ws-right-slot"
+                      data-whole-screen-right-tab="@chat"
+                      hidden={wholeScreenRightSelection.kind !== "chat" || undefined}
+                      aria-hidden={wholeScreenRightSelection.kind !== "chat" || undefined}
+                      ref={(node) => {
+                        if (node) node.inert = wholeScreenRightSelection.kind !== "chat";
+                      }}
+                    >
+                      {wholeScreenRightState.dockedChat.content}
+                    </div>
+                  ) : null}
+                  {wholeScreenDockedSurfaces.map((dockedSurface) => {
+                    const shown =
+                      wholeScreenRightSelection.kind === "surface" &&
+                      wholeScreenRightSelection.surfaceId === dockedSurface.id;
+                    return (
+                      <div
+                        key={dockedSurface.id}
+                        className="lens-ws-right-slot"
+                        data-whole-screen-right-surface={dockedSurface.id}
+                        hidden={!shown || undefined}
+                        aria-hidden={!shown || undefined}
+                        ref={(node) => {
+                          if (node) node.inert = !shown;
+                        }}
+                      >
+                        <TileFrame
+                          chrome={rightChrome}
+                          surface={dockedSurface}
+                          active={shown}
+                          regionId="right"
+                          placement="rail"
+                          port={port}
+                          seat="header"
+                          onFocus={() => port.focusSurface(dockedSurface.id)}
+                        >
+                          <SurfaceVisibilityProvider visible={shown}>
+                            <RegionErrorBoundary
+                              label={`Surface ${dockedSurface.id}`}
+                              resetKey={dockedSurface.id}
+                            >
+                              {renderSurface(dockedSurface, {
+                                frame: "tile",
+                                header: chrome.header,
+                                regionId: "right",
+                                safeAreaClassName: rightChrome.safeAreaClassName,
+                              })}
+                            </RegionErrorBoundary>
+                          </SurfaceVisibilityProvider>
+                        </TileFrame>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             </>
           ) : null}
@@ -781,11 +987,25 @@ export function TiledLayout({
 
       <SideMotion
         root={rootRef}
-        side={showRight && !narrow && !phone ? right.activeSurfaceId ?? null : null}
-        width={rightIsBrief ? "brief" : `${rightFlexPercent}`}
+        side={
+          wholeScreenOwnerId
+            ? wholeScreenRightOpen
+              ? wholeScreenOwnerId
+              : null
+            : showRight && !narrow && !phone
+              ? right.activeSurfaceId ?? null
+              : null
+        }
+        width={
+          wholeScreenOwnerId
+            ? `${wholeScreenRightFlexPercent}`
+            : rightIsBrief
+              ? "brief"
+              : `${rightFlexPercent}`
+        }
         foot={showBottom && !phone ? "foot" : null}
         page={main.activeSurfaceId ?? null}
-        covered={hasMaximized || narrow || phone}
+        covered={(hasMaximized && !wholeScreenOwnerId) || narrow || phone}
       />
       {!phone && <FloatingSurfaceLayer
         chrome={chrome}

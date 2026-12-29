@@ -17,7 +17,7 @@ import { useRoomToGrow } from "./useGrowsInPlace";
 import { surfaceForDisplay } from "@/ui/workbench/surfaces/surfaceForDisplay";
 import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import { useRailShell } from "@/stores/workbench/railShell";
-import { WholeScreenRightToggle, useCanTakeWholeScreen } from "@/ui/workbench/wholeScreen";
+import { useCanTakeWholeScreen } from "@/ui/workbench/wholeScreen";
 
 export function SurfaceFrameRailSeat({
   surface,
@@ -57,7 +57,6 @@ export function SurfaceFrameRailSeat({
       }
       toolbar={toolbar}
       sizeInSight={large}
-      beforeCapsule={wholeScreen ? <WholeScreenRightToggle owner={surface.id} /> : undefined}
     />
   );
 }

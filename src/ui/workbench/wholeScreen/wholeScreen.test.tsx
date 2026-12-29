@@ -6,6 +6,8 @@ import { LayoutGrid, ListTree } from "lucide-react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestRuntime, LensRuntimeProvider } from "@/runtime";
 import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
+import { SettingsProvider } from "@/stores/workbench/appChrome";
+import { SessionStoreProvider } from "@/stores/session/sessions";
 import { LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
 import {
   registerAgentReach,
@@ -45,6 +47,7 @@ import {
   buildRailContract,
   createUnavailableCapabilities,
 } from "@/ui/workbench/contracts";
+import { markNavDriven } from "@/ui/workbench/contracts/conformanceGate";
 import {
   closeSurface,
   createDefaultLayout,
@@ -52,14 +55,15 @@ import {
   maximizeSurface,
   openSurface,
   restoreMaximizedSurface,
+  wholeScreenRightSizeKey,
 } from "@/ui/workbench/protocol";
+import { AppHeader } from "@/ui/workbench/chrome/AppHeader";
 import { TiledLayout } from "@/ui/workbench/layout/TiledLayout";
 import { OverlayHost } from "@/ui/workbench/overlays/OverlayHost";
 import { LeftRail, type WindowHalf } from "@/ui/features/left-rail/LeftRail";
 import {
   clearMovements,
   isMovementActive,
-  subscribeMovementActive,
 } from "@/ui/workbench/routing/panelDragSignals";
 import { DesignRunView } from "@/ui/features/mockups/designRun/DesignRunView";
 import type { DesignRunManifest } from "@/ui/features/mockups/designRun/designRunModel";
@@ -73,11 +77,13 @@ import {
   WholeScreenLeftTab,
   WholeScreenLeftTarget,
   WholeScreenOwnerContext,
-  WholeScreenRightDrawer,
   WholeScreenRightTab,
-  WholeScreenRightToggle,
+  WholeScreenRightTarget,
   WholeScreenSlotsProvider,
+  resolveWholeScreenRightSelection,
   useSurfaceLeftTabs,
+  useSurfaceRightState,
+  useSurfaceRightTabs,
   useWholeScreenActive,
   useWholeScreenLeftHosted,
   useWholeScreenRightControls,
@@ -324,14 +330,33 @@ describe("layout restore on leave, close, and pop-out", () => {
 });
 
 describe("whole-screen slots, left rail multi-tab, right drawer, docked chat, and Escape", () => {
-  function mountWorkbench(options?: { twoLeftTabs?: boolean }) {
+  function mountWorkbench(options?: {
+    twoLeftTabs?: boolean;
+    noRightTabs?: boolean;
+    surfaceKind?: "mockups" | "files";
+    surfaceRegion?: "main" | "right";
+    preOpenRightFile?: boolean;
+  }) {
     const ids = createIdFactory();
-    const opened = openSurface(createDefaultLayout(ids), {
-      kind: "mockups",
-      title: "Mock-ups",
-      regionAffinity: "right",
+    let seed = createDefaultLayout(ids);
+    let preOpenedRightId: string | null = null;
+    if (options?.preOpenRightFile) {
+      const pre = openSurface(seed, {
+        kind: "files",
+        title: "Prior Right File",
+        regionAffinity: "right",
+        placement: "tab",
+      }, ids);
+      seed = pre.state;
+      preOpenedRightId = pre.surfaceId;
+    }
+    const opened = openSurface(seed, {
+      kind: options?.surfaceKind ?? "mockups",
+      title: options?.surfaceKind === "files" ? "Files" : "Mock-ups",
+      regionAffinity: options?.surfaceRegion ?? "right",
       placement: "tab",
-      cardinality: 1,
+      cardinality: options?.surfaceKind === "files" ? undefined : 1,
+      ...(options?.surfaceRegion === "main" ? { navProvenance: markNavDriven("to") } : {}),
     }, ids);
     const rail = buildRailContract({
       id: "left",
@@ -368,12 +393,16 @@ describe("whole-screen slots, left rail multi-tab, right drawer, docked chat, an
               <div data-testid="portaled-left-outline">Document outline</div>
             </WholeScreenLeftTab>
           ) : null}
-          <WholeScreenRightTab id="notes" label="Notes" badge={2}>
-            <div data-testid="portaled-right-notes">Notes drawer content</div>
-          </WholeScreenRightTab>
-          <WholeScreenRightTab id="marks" label="Marks">
-            <div data-testid="portaled-right-marks">Marks drawer content</div>
-          </WholeScreenRightTab>
+          {!options?.noRightTabs ? (
+            <>
+              <WholeScreenRightTab id="notes" label="Notes" badge={2}>
+                <div data-testid="portaled-right-notes">Notes drawer content</div>
+              </WholeScreenRightTab>
+              <WholeScreenRightTab id="marks" label="Marks">
+                <div data-testid="portaled-right-marks">Marks drawer content</div>
+              </WholeScreenRightTab>
+            </>
+          ) : null}
           <button type="button" onClick={() => rightControls.openTab("notes")}>
             Open notes from body
           </button>
@@ -408,7 +437,16 @@ describe("whole-screen slots, left rail multi-tab, right drawer, docked chat, an
             )}
             renderSurface={(surface) => {
               const isOwner = surface.id === ownerId;
-              const body = surface.id === opened.surfaceId ? <MockSurface /> : <div>Chat</div>;
+              const body =
+                surface.id === opened.surfaceId ? (
+                  <MockSurface />
+                ) : surface.id === preOpenedRightId ? (
+                  <div data-testid="stashed-prior-right">Prior Right File Body</div>
+                ) : surface.kind === "picker" ? (
+                  <div data-testid="docked-picker-body">New pane picker</div>
+                ) : (
+                  <div data-testid={`surface-body-${surface.id}`}>{surface.title}</div>
+                );
               return (
                 <WholeScreenOwnerContext.Provider
                   value={{
@@ -423,6 +461,7 @@ describe("whole-screen slots, left rail multi-tab, right drawer, docked chat, an
               );
             }}
           />
+          <AppHeader />
           <OverlayHost />
         </>
       );
@@ -431,17 +470,22 @@ describe("whole-screen slots, left rail multi-tab, right drawer, docked chat, an
     render(
       <LensRuntimeProvider runtime={createTestRuntime()}>
         <WorkbenchEngineProvider>
-          <WholeScreenSlotsProvider>
-            <LayoutStoreProvider ephemeral initialLayout={opened.state}>
-              <Harness />
-            </LayoutStoreProvider>
-          </WholeScreenSlotsProvider>
+          <SessionStoreProvider>
+            <SettingsProvider>
+              <WholeScreenSlotsProvider>
+                <LayoutStoreProvider ephemeral initialLayout={opened.state}>
+                  <Harness />
+                </LayoutStoreProvider>
+              </WholeScreenSlotsProvider>
+            </SettingsProvider>
+          </SessionStoreProvider>
         </WorkbenchEngineProvider>
       </LensRuntimeProvider>,
     );
 
     return {
       surfaceId: opened.surfaceId,
+      preOpenedRightId,
       layout: () => layout,
       slots: () => slotsStore,
       mountCount: () => surfaceMountCount,
@@ -481,20 +525,22 @@ describe("whole-screen slots, left rail multi-tab, right drawer, docked chat, an
     expect(screen.getByRole("button", { name: "Mock-ups" })).toBeTruthy();
   });
 
-  it("hosts right tool tabs and docked chat, and returns docked chat without losing state when leaving whole-screen", async () => {
+  it("hosts own right tabs in the regular right rail alongside docked chat and + tabs, and returns docked chat on leave", async () => {
     const wb = mountWorkbench();
     act(() => wb.layout().maximizeSurface(wb.surfaceId));
 
-    const motionStates: boolean[] = [];
-    const unsubscribe = subscribeMovementActive((active) => motionStates.push(active));
-
+    // No second right-drawer button exists; the regular side-panel button opens it.
+    expect(document.querySelector("[data-whole-screen-right-toggle]")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Open notes from body" }));
-    expect(screen.getByRole("complementary", { name: "Right side of this window" })).toBeTruthy();
+    expect(document.querySelector('[data-whole-screen-side="true"]')).not.toBeNull();
     expect(screen.getByTestId("portaled-right-notes")).toBeTruthy();
-    expect(document.documentElement.dataset.lensWholeScreenRight).toBe("open");
+    expect(screen.getByRole("tab", { name: /Notes/i }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByRole("tab", { name: /Marks/i })).toBeTruthy();
+    // Own tabs are unclosable.
+    expect(screen.getByRole("tab", { name: /Notes/i }).querySelector("button")).toBeNull();
+    // No hairline divider yet while only own tabs exist.
+    expect(document.querySelector(".lens-ws-right-tab-sep")).toBeNull();
     expect(wb.mountCount()).toBe(1);
-    expect(motionStates.includes(true)).toBe(true);
-    unsubscribe();
 
     const onUndock = vi.fn();
     let draftText = "unsent draft line";
@@ -515,10 +561,23 @@ describe("whole-screen slots, left rail multi-tab, right drawer, docked chat, an
       });
     });
 
+    // Hairline divider appears between own tabs and docked chat.
+    expect(document.querySelector(".lens-ws-right-tab-sep")).not.toBeNull();
     const composer = screen.getByLabelText("Docked chat composer") as HTMLTextAreaElement;
     expect(composer.value).toBe("unsent draft line");
     fireEvent.change(composer, { target: { value: "still typing before Esc" } });
     expect(draftText).toBe("still typing before Esc");
+
+    // + opens a real docked pane alongside own tabs without leaving whole-screen.
+    fireEvent.click(screen.getByTestId("header-add-pane"));
+    expect(wb.layout().state.maximized?.surfaceId).toBe(wb.surfaceId);
+    expect(screen.getByTestId("docked-picker-body")).toBeTruthy();
+
+    // Hide/Show uses the single regular side-panel toggle.
+    fireEvent.click(screen.getByTitle("Hide side panel"));
+    expect(document.querySelector('[data-whole-screen-side="true"]')).toBeNull();
+    fireEvent.click(screen.getByTitle("Show side panel"));
+    expect(document.querySelector('[data-whole-screen-side="true"]')).not.toBeNull();
 
     act(() => wb.slots().returnAllDockedChats());
     await act(async () => {
@@ -527,6 +586,47 @@ describe("whole-screen slots, left rail multi-tab, right drawer, docked chat, an
     expect(onUndock).toHaveBeenCalledTimes(1);
     expect(draftText).toBe("still typing before Esc");
     expect(isMovementActive()).toBe(false);
+  });
+
+  it("starts right rail shut for a surface without own tabs, opens picker on Show side panel, and restores prior right rail on Esc", () => {
+    const wb = mountWorkbench({
+      noRightTabs: true,
+      surfaceKind: "files",
+      surfaceRegion: "main",
+      preOpenRightFile: true,
+    });
+    const priorRightId = wb.preOpenedRightId!;
+    const beforeSize = wb.layout().state.regions.right.size;
+
+    act(() => wb.layout().maximizeSurface(wb.surfaceId));
+    expect(document.querySelector('[data-whole-screen-side="true"]')).toBeNull();
+    // Stashed pre-expand right rail remains mounted behind maximized.
+    const stashed = screen.getByTestId("stashed-prior-right");
+    expect(stashed.closest("[data-behind-maximized]")).not.toBeNull();
+
+    // Regular Show side panel opens the New-pane picker into the whole-screen right rail.
+    fireEvent.click(screen.getByTitle("Show side panel"));
+    expect(document.querySelector('[data-whole-screen-side="true"]')).not.toBeNull();
+    expect(screen.getByTestId("docked-picker-body")).toBeTruthy();
+
+    // Resizing while large remembers width per surface kind without permanently overwriting regular right width.
+    act(() => wb.layout().resizeRegion("right", 0.42));
+    const maxSurface = wb.layout().state.surfaces[wb.surfaceId]!;
+    expect(wb.layout().state.regions.right.kindSizes?.[wholeScreenRightSizeKey(maxSurface)]).toBeCloseTo(0.42, 4);
+
+    // Leaving via Esc drops the transient picker and restores prior right tab and width.
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(wb.layout().state.maximized).toBeNull();
+    expect(wb.layout().state.regions.right.mode).toBe("open");
+    expect(wb.layout().state.regions.right.activeSurfaceId).toBe(priorRightId);
+    expect(wb.layout().state.regions.right.size).toBeCloseTo(beforeSize, 4);
+    expect(screen.queryByTestId("docked-picker-body")).toBeNull();
+
+    // Re-entering whole-screen for the same kind remembers the chosen 0.42 width.
+    act(() => wb.layout().maximizeSurface(wb.surfaceId));
+    fireEvent.click(screen.getByTitle("Show side panel"));
+    const sideEl = document.querySelector<HTMLElement>('[data-whole-screen-side="true"]');
+    expect(sideEl?.style.flex).toContain("42%");
   });
 
   it("yields Escape to search boxes, editors, and dialogs, and leaves whole-screen only when pane owns it", () => {
@@ -1152,6 +1252,54 @@ describe("docked small chat live session replacement and scroll follow", () => {
     };
     const stopReach = registerAgentReach(reach);
 
+    function TestRightRailHost({ owner }: { owner: string }) {
+      const store = useWholeScreenSlotsStore()!;
+      const tabs = useSurfaceRightTabs(owner);
+      const state = useSurfaceRightState(owner);
+      const selection = resolveWholeScreenRightSelection(tabs, state, [], null);
+      if (!state.open || selection.kind === "none") return null;
+      return (
+        <div data-whole-screen-side="true">
+          <div role="tablist">
+            {tabs.map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={selection.kind === "own" && selection.tabId === tab.id}
+                onClick={() => store.openRightTab(owner, tab.id)}
+              >
+                {tab.label}
+              </button>
+            ))}
+            {state.dockedChat ? (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={selection.kind === "chat"}
+                onClick={() => store.openRightTab(owner, "@chat")}
+              >
+                {state.dockedChat.title}
+              </button>
+            ) : null}
+          </div>
+          {tabs.map((tab) => (
+            <WholeScreenRightTarget
+              key={tab.id}
+              owner={owner}
+              tabId={tab.id}
+              shown={selection.kind === "own" && selection.tabId === tab.id}
+            />
+          ))}
+          {state.dockedChat ? (
+            <div hidden={selection.kind !== "chat" || undefined}>
+              {state.dockedChat.content}
+            </div>
+          ) : null}
+        </div>
+      );
+    }
+
     function DockHarness() {
       return (
         <>
@@ -1167,7 +1315,7 @@ describe("docked small chat live session replacement and scroll follow", () => {
               <div>Notes body</div>
             </WholeScreenRightTab>
           </WholeScreenOwnerContext.Provider>
-          <WholeScreenRightDrawer owner={mockups.surfaceId} />
+          <TestRightRailHost owner={mockups.surfaceId} />
           <EaseOfAccess popout requests={[]} />
         </>
       );
@@ -1329,6 +1477,49 @@ describe("Files whole-screen left tabs, outline extraction, and right comments d
       leave: () => {},
       setWidth: () => {},
     };
+    function TestFilesRightRail({ owner }: { owner: string }) {
+      const store = useWholeScreenSlotsStore()!;
+      const tabs = useSurfaceRightTabs(owner);
+      const state = useSurfaceRightState(owner);
+      const selection = resolveWholeScreenRightSelection(tabs, state, [], null);
+      return (
+        <>
+          <button
+            type="button"
+            title={state.open ? "Hide side panel" : "Show side panel"}
+            onClick={() => store.toggleRightDrawer(owner)}
+          >
+            Side panel
+          </button>
+          {state.open ? (
+            <div data-whole-screen-side="true">
+              <div role="tablist">
+                {tabs.map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={selection.kind === "own" && selection.tabId === tab.id}
+                    onClick={() => store.openRightTab(owner, tab.id)}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+              {tabs.map((tab) => (
+                <WholeScreenRightTarget
+                  key={tab.id}
+                  owner={owner}
+                  tabId={tab.id}
+                  shown={selection.kind === "own" && selection.tabId === tab.id}
+                />
+              ))}
+            </div>
+          ) : null}
+        </>
+      );
+    }
+
     const runtime = createTestRuntime();
     const renderHarness = (wholeScreen: boolean) => (
       <LensRuntimeProvider runtime={runtime}>
@@ -1377,8 +1568,7 @@ describe("Files whole-screen left tabs, outline extraction, and right comments d
                 }}
               />
             </WholeScreenOwnerContext.Provider>
-            <WholeScreenRightToggle owner={surfaceId} />
-            <WholeScreenRightDrawer owner={surfaceId} />
+            {wholeScreen ? <TestFilesRightRail owner={surfaceId} /> : null}
           </div>
         </WholeScreenSlotsProvider>
       </LensRuntimeProvider>
@@ -1413,10 +1603,8 @@ describe("Files whole-screen left tabs, outline extraction, and right comments d
     expect(secondScroll).toHaveBeenCalledTimes(1);
     expect(firstScroll).not.toHaveBeenCalled();
 
-    // Open the workbench right drawer and verify Comments sits inside with zero duplicate inline aside.
-    const rightToggle = container.querySelector<HTMLButtonElement>("[data-whole-screen-right-toggle]")!;
-    expect(rightToggle).not.toBeNull();
-    fireEvent.click(rightToggle);
+    // Open the regular right rail and verify Comments sits inside with zero duplicate inline aside.
+    fireEvent.click(screen.getByTitle("Show side panel"));
     expect(container.querySelector(".list-pane-aside")).toBeNull();
     expect(container.querySelectorAll('[data-testid="hosted-comments-body"]').length).toBe(1);
     expect(screen.getByRole("tab", { name: /Comments/i })).toBeTruthy();
@@ -1833,6 +2021,29 @@ describe("@lens/plugin whole-screen public contract", () => {
       );
     }
 
+    function FourTabRightProbe({ owner }: { owner: string }) {
+      const tabs = useSurfaceRightTabs(owner);
+      const state = useSurfaceRightState(owner);
+      const selection = resolveWholeScreenRightSelection(tabs, state, [], null);
+      return (
+        <div>
+          {tabs.map((tab) => (
+            <button key={tab.id} type="button" data-right-tab={tab.id}>
+              {tab.label}
+            </button>
+          ))}
+          {tabs.map((tab) => (
+            <WholeScreenRightTarget
+              key={tab.id}
+              owner={owner}
+              tabId={tab.id}
+              shown={selection.kind === "own" && selection.tabId === tab.id}
+            />
+          ))}
+        </div>
+      );
+    }
+
     const { container } = render(
       <LensRuntimeProvider runtime={createTestRuntime()}>
         <WholeScreenSlotsProvider>
@@ -1848,7 +2059,7 @@ describe("@lens/plugin whole-screen public contract", () => {
             >
               <FourTabSurface />
             </WholeScreenOwnerContext.Provider>
-            <WholeScreenRightDrawer owner={surfaceId} />
+            <FourTabRightProbe owner={surfaceId} />
           </div>
         </WholeScreenSlotsProvider>
       </LensRuntimeProvider>,

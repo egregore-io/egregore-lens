@@ -135,15 +135,34 @@
   background: var(--color-background, var(--lens-bg-primary));
 }
 
-.lens-tiled-content[data-has-maximized="true"] .lens-tiled-main,
-.lens-tiled-content[data-has-maximized="true"] .lens-tiled-side,
-.lens-tiled-content[data-has-maximized="true"] .lens-tiled-dock,
-.lens-tiled-content[data-has-maximized="true"] .lens-tile-pane {
+.lens-tiled-content[data-has-maximized="true"]:not([data-whole-screen-layout="true"]) .lens-tiled-main,
+.lens-tiled-content[data-has-maximized="true"]:not([data-whole-screen-layout="true"]) .lens-tiled-side,
+.lens-tiled-content[data-has-maximized="true"]:not([data-whole-screen-layout="true"]) .lens-tiled-dock,
+.lens-tiled-content[data-has-maximized="true"]:not([data-whole-screen-layout="true"]) .lens-tile-pane {
   position: static;
   overflow: visible;
 }
 
-.lens-tiled-content[data-has-maximized="true"] .lens-tile-split-handle {
+.lens-tiled-content[data-has-maximized="true"]:not([data-whole-screen-layout="true"]) .lens-tile-split-handle {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+/* Whole-screen layout: the expanded pane owns the main plate while the
+   regular right rail stands beside it with its own split handle. Stashed
+   regions stay mounted off-flow so their scroll positions survive. */
+.lens-tiled-content[data-whole-screen-layout="true"] > .lens-tiled-content-row > [data-behind-maximized] {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+}
+
+.lens-tiled-content[data-whole-screen-layout="true"] .lens-tiled-main:not([data-behind-maximized]) .lens-tile-pane {
+  position: static;
+  overflow: visible;
+}
+
+.lens-tiled-content[data-whole-screen-layout="true"] .lens-tiled-main:not([data-behind-maximized]) .lens-tile-split-handle {
   visibility: hidden;
   pointer-events: none;
 }

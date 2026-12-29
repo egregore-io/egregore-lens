@@ -226,6 +226,11 @@ export type WholeScreenRestoreSnapshot = {
   leftChromeMode?: LeftRailChromeMode;
   rightMode?: RegionMode;
   rightSize?: number;
+  rightActiveSurfaceId?: string | null;
+  /** Surfaces present in `regions.right` before entering whole-screen (put away until leaving). */
+  stashedRightSurfaceIds?: readonly string[];
+  /** Surfaces explicitly docked into the regular right rail during whole-screen. */
+  dockedRightSurfaceIds?: readonly string[];
   previousActiveRegionId?: RegionId;
   previousActiveSurfaceId?: string;
 };
@@ -319,6 +324,11 @@ export type SurfaceOpenInput = {
    * Never stored on the surface.
    */
   behind?: boolean;
+  /**
+   * Per-open: open into the regular right rail alongside an active whole-screen
+   * surface without leaving whole-screen mode. Never stored on the surface.
+   */
+  wholeScreenRight?: boolean;
   /** Optional explicit surface id; otherwise the reducer mints one. */
   surfaceId?: string;
   /** How the user exits this surface when it exclusively claims a region or

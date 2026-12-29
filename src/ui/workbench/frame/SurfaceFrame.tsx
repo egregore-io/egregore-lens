@@ -16,12 +16,6 @@ import {
 } from "react";
 import { cn } from "@/lib/utils";
 import {
-  WholeScreenRightDrawer,
-  WholeScreenRightToggle,
-  useSurfaceRightState,
-  useSurfaceRightTabs,
-} from "@/ui/workbench/wholeScreen";
-import {
   SurfaceFrameContext,
   useSurfaceHeaderDeclaration,
   type SurfacePlacement,
@@ -245,20 +239,6 @@ export function SurfaceFrame({
   const actions = surfaceFrameActions(input);
   const menuActions = surfaceFrameMenuActions(input);
   const expand = actions.find((action) => action.id === "expand" && action.enabled);
-  const rightTabs = useSurfaceRightTabs(wholeScreen ? frameKey : null);
-  const rightState = useSurfaceRightState(wholeScreen ? frameKey : null);
-  const hasRightDrawer =
-    wholeScreen && (rightTabs.length > 0 || Boolean(rightState.dockedChat));
-  const rightToggle = hasRightDrawer ? <WholeScreenRightToggle owner={frameKey} /> : null;
-  const combinedBeforeCapsule =
-    rightToggle && beforeCapsule ? (
-      <>
-        {beforeCapsule}
-        {rightToggle}
-      </>
-    ) : (
-      rightToggle ?? beforeCapsule
-    );
   const bodyNode = warmPanels ? (
     warmPanels.map((panel) => (
       <SurfaceWarmPanel
@@ -306,13 +286,12 @@ export function SurfaceFrame({
             companionControls={companionControls}
             identityFallback={identityFallback}
             extraTools={decl ? undefined : extraTools}
-            beforeCapsule={combinedBeforeCapsule}
+            beforeCapsule={beforeCapsule}
             quiet={quietRow}
             {...rowProps}
           />
         ) : null}
         {bodyNode}
-        {hasRightDrawer ? <WholeScreenRightDrawer owner={frameKey} /> : null}
         {frameOverlay}
       </section>
     </SurfaceFrameContext.Provider>

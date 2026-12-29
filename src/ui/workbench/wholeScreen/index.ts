@@ -16,6 +16,8 @@ export {
   WholeScreenRightTab,
   WholeScreenRightTarget,
   WholeScreenSlotsProvider,
+  parseWholeScreenRightSurfaceTabId,
+  resolveWholeScreenRightSelection,
   useSurfaceLeftTabs,
   useSurfaceRightState,
   useSurfaceRightTabs,
@@ -24,14 +26,12 @@ export {
   useWholeScreenRightControls,
   useWholeScreenRightHosted,
   useWholeScreenSlotsStore,
+  wholeScreenRightSurfaceTabId,
   type DockedWholeScreenChat,
   type WholeScreenLeftTabSpec,
   type WholeScreenOwnerValue,
+  type WholeScreenRightSelection,
   type WholeScreenRightState,
   type WholeScreenRightTabSpec,
   type WholeScreenSlotsStore,
 } from "./surfaceSlots";
-export {
-  WholeScreenRightDrawer,
-  WholeScreenRightToggle,
-} from "./WholeScreenRightDrawer";

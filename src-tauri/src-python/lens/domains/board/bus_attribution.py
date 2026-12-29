@@ -19,14 +19,14 @@ import os
 import select
 import socket
 import stat
-import struct
 import threading
 import time
-import uuid
 from pathlib import Path
 from typing import Any
 
-from lens import program_identity
+from functools import lru_cache
+
+from lens.bus.nexus_transport import NexusDaemonIpcTransport, NexusTransportError
 from lens.domains.board import attribution as board_attribution
 from lens.stores.board_schema import ensure_board_schema
 
@@ -38,7 +38,6 @@ BOARD_TOOL_BUS_CURSOR_KEY = "board_pact_tool_bus_cursor"
 BOARD_TOOL_BUS_RECOVERY_UNTIL_KEY = "board_pact_tool_bus_recovery_until_ms"
 PACT_TOOL_EVENTS_WAKE_SOCK = "pact-tool-events-wake.sock"
 
-_IPC_MAX_FRAME_BYTES = 16 * 1024 * 1024
 _IPC_TIMEOUT_S = 1.5
 _DEFAULT_RECEIVE_LIMIT = 100
 _MAX_BATCHES_PER_DRAIN = 10
@@ -85,14 +84,9 @@ def _read_daemon_ipc_endpoint(nexus_home: Path) -> tuple[str, str, str] | None:
         return None
 
 
-def _recv_exact(sock: socket.socket, n: int) -> bytes:
-    buf = bytearray()
-    while len(buf) < n:
-        chunk = sock.recv(n - len(buf))
-        if not chunk:
-            raise EOFError("unexpected EOF reading daemon IPC frame")
-        buf.extend(chunk)
-    return bytes(buf)
+@lru_cache(maxsize=4)
+def _board_bus(home: Path, timeout: float) -> NexusDaemonIpcTransport:
+    return NexusDaemonIpcTransport(home, timeout_s=timeout)
 
 
 def _call_daemon_bus_query(
@@ -104,50 +98,14 @@ def _call_daemon_bus_query(
     nexus_home: Path | None = None,
     timeout: float = _IPC_TIMEOUT_S,
 ) -> dict[str, Any] | None:
-    af_unix = getattr(socket, "AF_UNIX", None)
-    if af_unix is None:
+    if not hasattr(socket, "AF_UNIX") or not method.startswith("bus."):
         return None
-    request_id = str(uuid.uuid4())
     try:
-        caller = program_identity.ipc_auth(nexus_home)
-    except program_identity.ProgramIdentityError:
+        return _board_bus(_resolve_nexus_home(nexus_home), timeout)._call(
+            method.removeprefix("bus."), params, attribution_endpoint=(sock_path, ipc_token),
+        )
+    except NexusTransportError:
         return None
-    req_payload = {
-        "version": 1,
-        "requestId": request_id,
-        "token": ipc_token,
-        "caller": caller,
-        "call": {
-            "mode": "query",
-            "method": method,
-            "params": params,
-        },
-    }
-    encoded = json.dumps(req_payload, separators=(",", ":")).encode("utf-8")
-    if len(encoded) > _IPC_MAX_FRAME_BYTES:
-        return None
-    frame = struct.pack(">I", len(encoded)) + encoded
-    try:
-        with socket.socket(af_unix, socket.SOCK_STREAM) as sock:
-            sock.settimeout(timeout)
-            sock.connect(sock_path)
-            sock.sendall(frame)
-            (resp_len,) = struct.unpack(">I", _recv_exact(sock, 4))
-            if resp_len <= 0 or resp_len > _IPC_MAX_FRAME_BYTES:
-                return None
-            resp = json.loads(_recv_exact(sock, resp_len).decode("utf-8"))
-    except (OSError, ValueError, EOFError):
-        return None
-
-    if (
-        not isinstance(resp, dict)
-        or resp.get("version") != 1
-        or resp.get("requestId") != request_id
-        or resp.get("error") is not None
-    ):
-        return None
-    result = resp.get("result")
-    return result if isinstance(result, dict) else None
 
 
 def _load_meta_int(key: str) -> int:

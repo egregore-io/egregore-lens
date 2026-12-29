@@ -124,10 +124,18 @@ async def daemon_caller(nexus_home: Path | None = None) -> dict:
         raise ProgramUnavailable(error.reason) from None
 
 
+def current_local_operator(probe: ProgramAuthProbe) -> bool:
+    """Recheck a previously selected route immediately before using it."""
+    from lens_nexus_plugin import daemon_ipc
+
+    return (probe.mode == "operator_fallback" and not probe.enforced and bool(probe.boot_id)
+            and daemon_ipc.peek_daemon_boot_id() == probe.boot_id)
+
+
 async def probe_program_auth(nexus_home: Path | None = None) -> ProgramAuthProbe:
     """Decide whether local Gateway auth should use Lens's program token or fall back
     to the legacy local operator token when enforcement is authoritatively off."""
-    from lens.program_identity import ProgramIdentityError, probe_program_info
+    from lens.program_identity import LocalPolicyProbe, ProgramIdentityError, local_operator_caller, probe_program_info
     from lens_nexus_plugin import daemon_ipc
 
     boot_id = daemon_ipc.peek_daemon_boot_id(nexus_home)
@@ -156,7 +164,9 @@ async def probe_program_auth(nexus_home: Path | None = None) -> ProgramAuthProbe
                     enforced=False,
                     user_message=_REASONS["wrong_boot"],
                 )
-            if policy.enforced:
+            if local_operator_caller(
+                policy, policy.daemon_boot_id, current_boot, error.reason, purpose="gateway",
+            ) is None:
                 return ProgramAuthProbe(
                     mode="enforced_refused",
                     reason=error.reason,
@@ -186,7 +196,7 @@ async def probe_program_auth(nexus_home: Path | None = None) -> ProgramAuthProbe
             user_message=enforced_guidance(error.reason),
         )
 
-    enforced = bool(getattr(info, "enforce_operator_login_proof", False))
+    enforced = getattr(info, "enforce_operator_login_proof", None) is not False
     current_boot = daemon_ipc.peek_daemon_boot_id(nexus_home)
     if not info.daemon_boot_id or (current_boot is not None and current_boot != info.daemon_boot_id):
         return ProgramAuthProbe(
@@ -214,15 +224,13 @@ async def probe_program_auth(nexus_home: Path | None = None) -> ProgramAuthProbe
         and info.delegation_drop_reason
         else ("operator_session_locked" if not info.operator_session_unlocked else "not_delegated")
     )
-    if not enforced:
-        if current_boot != info.daemon_boot_id:
-            return ProgramAuthProbe(
-                mode="unavailable",
-                reason="wrong_boot",
-                boot_id=None,
-                enforced=False,
-                user_message=_REASONS["wrong_boot"],
-            )
+    if current_boot is None and not enforced:
+        return ProgramAuthProbe(mode="unavailable", reason="wrong_boot", boot_id=None,
+                                enforced=False, user_message=_REASONS["wrong_boot"])
+    if local_operator_caller(
+        LocalPolicyProbe(enforced, info.daemon_boot_id, "undelegated"),
+        info.daemon_boot_id, current_boot, drop_reason, purpose="gateway",
+    ) is not None:
         return ProgramAuthProbe(
             mode="operator_fallback",
             reason=drop_reason,
@@ -391,9 +399,8 @@ async def typed_author(
 
     if is_proven_local_gateway(origin):
         probe = await probe_program_auth()
-        if probe.mode == "operator_fallback" and not probe.enforced:
-            current_boot = daemon_ipc.peek_daemon_boot_id()
-            if not probe.boot_id or current_boot != probe.boot_id:
+        if probe.mode == "operator_fallback":
+            if not current_local_operator(probe):
                 raise ProgramUnavailable("wrong_boot")
             return TypedAuthor(carrier=None, proof=None)
         if probe.mode == "enforced_refused":

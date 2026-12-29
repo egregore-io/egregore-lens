@@ -53,6 +53,21 @@ class NexusTransportError(RuntimeError):
 class NexusTransportUnavailable(NexusTransportError):
     """Nexus daemon/gateway is temporarily unreachable or restarting."""
 
+    # Why Nexus does not take Lens for Lens. Empty when it just cannot be reached.
+    identity_reason: str = ""
+
+
+# Not among them: a Nexus that is away or still starting, and a person who is not signed in.
+_LASTING_IDENTITY_REASONS = frozenset(
+    {"sdk_missing", "unsupported", "not_registered", "revoked", "delegation_missing", "invalid_response", "refused"}
+)
+
+
+def _refused_identity(reason: str) -> NexusTransportUnavailable:
+    err = NexusTransportUnavailable(f"Nexus program identity: {reason}")
+    err.identity_reason = reason if reason in _LASTING_IDENTITY_REASONS else ""
+    return err
+
 
 class NexusTransportConflict(NexusTransportError):
     """Nexus reported a conflict (e.g. channel already exists or idempotency mismatch)."""
@@ -327,7 +342,9 @@ def _open_windows_named_pipe(path: str, timeout_s: float) -> Any:
             raise
 
 
-def _ipc_roundtrip(path: str, encoded: bytes, timeout_s: float) -> bytes:
+def _ipc_roundtrip(
+    path: str, encoded: bytes, timeout_s: float, limit: int = MAX_IPC_FRAME_BYTES,
+) -> bytes:
     frame = struct.pack(">I", len(encoded)) + encoded
     if _is_windows_pipe_path(path) or not hasattr(socket, "AF_UNIX"):
         with _open_windows_named_pipe(path, timeout_s) as pipe:
@@ -335,7 +352,7 @@ def _ipc_roundtrip(path: str, encoded: bytes, timeout_s: float) -> bytes:
             pipe.flush()
             header = _read_exact_stream(pipe, 4)
             (length,) = struct.unpack(">I", header)
-            if length <= 0 or length > MAX_IPC_FRAME_BYTES:
+            if length <= 0 or length > limit:
                 raise NexusTransportUnavailable("IPC response frame size out of range")
             return _read_exact_stream(pipe, length)
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
@@ -344,7 +361,7 @@ def _ipc_roundtrip(path: str, encoded: bytes, timeout_s: float) -> bytes:
         sock.sendall(frame)
         header = _recv_exact(sock, 4)
         (length,) = struct.unpack(">I", header)
-        if length <= 0 or length > MAX_IPC_FRAME_BYTES:
+        if length <= 0 or length > limit:
             raise NexusTransportUnavailable("IPC response frame size out of range")
         return _recv_exact(sock, length)
 
@@ -366,6 +383,9 @@ class NexusDaemonIpcTransport:
         self._endpoint: _IpcEndpoint | None = None
         self._manifest_stat: tuple[int, int, int] | None = None
         self._last_boot_id = ""
+        # A registration binds its consumer, never other lanes or publishers.
+        self._owners: dict[str, str] = {}
+        self._logged_modes: set[str] = set()
         self._closed = False
 
     def _get_endpoint(self, *, refresh: bool = False) -> _IpcEndpoint:
@@ -382,6 +402,9 @@ class NexusDaemonIpcTransport:
         with self._lock:
             self._endpoint = ep
             self._manifest_stat = stat_key
+            if ep.daemon_boot_id != self._last_boot_id:
+                self._owners.clear()
+                self._logged_modes.clear()
             self._last_boot_id = ep.daemon_boot_id
         return ep
 
@@ -401,17 +424,73 @@ class NexusDaemonIpcTransport:
             with self._lock:
                 return self._last_boot_id
 
-    def _call(self, op: str, params: dict[str, Any]) -> dict[str, Any]:
+    def _local_caller(self, ep: _IpcEndpoint, reason: str) -> dict[str, str]:
+        request_id = str(uuid.uuid4())
+        frame = {
+            "version": 1, "requestId": request_id, "token": ep.token,
+            "call": {"mode": "query", "method": "local.operator.session.status", "params": {}},
+        }
+        try:
+            raw = _ipc_roundtrip(ep.path, json.dumps(frame).encode(), self._timeout_s)
+            reply = json.loads(raw.decode())
+            current = self._get_endpoint(refresh=True)
+        except (OSError, EOFError, ValueError, NexusTransportUnavailable):
+            raise _refused_identity("refused") from None
+        if (
+            current != ep or not isinstance(reply, dict)
+            or type(reply.get("version")) is not int or reply["version"] != 1
+            or reply.get("requestId") != request_id or reply.get("error") is not None
+            or not isinstance(reply.get("result"), dict)
+        ):
+            raise _refused_identity("refused")
+        policy = program_identity.LocalPolicyProbe.from_status(reply["result"], ep.daemon_boot_id)
+        caller = program_identity.local_operator_caller(
+            policy, ep.daemon_boot_id, current.daemon_boot_id, reason, purpose="bus",
+        )
+        if caller is None:
+            raise _refused_identity("refused")
+        with self._lock:
+            if reason not in self._logged_modes:
+                self._logged_modes.add(reason)
+                logger.info("bus.caller.mode boot=%s mode=legacy_operator reason=%s",
+                            ep.daemon_boot_id, reason)
+        return caller
+
+    def _call(
+        self, op: str, params: dict[str, Any], *, attribution_endpoint: tuple[str, str] | None = None,
+    ) -> dict[str, Any]:
         if self._closed:
             raise NexusTransportUnavailable("Nexus IPC transport is closed")
         last_err: Exception | None = None
+        attribution = attribution_endpoint is not None
+        name = params.get("name")
+        if attribution:
+            # The board creates its restricted channel under the registered owner too.
+            if op == "create" and params.get("channel") == "pact.tool_events":
+                name = "lens-board-attribution"
+            if name != "lens-board-attribution":
+                raise _refused_identity("refused")
+        refused_at = None
         for attempt in range(2):
             ep = self._get_endpoint(refresh=attempt > 0)
+            if attribution and attribution_endpoint != (ep.path, ep.token):
+                raise NexusTransportUnavailable("Nexus changed during board attribution")
+            with self._lock:
+                owner = self._owners.get(name) if name else None
+            if refused_at is not None and (ep != refused_at or owner is not None):
+                raise _refused_identity("refused")
+            mode = "register_unauthorized" if refused_at else owner
+            if mode in (None, "program"):
+                try:
+                    caller_obj = program_identity.ipc_auth(self._nexus_home)
+                    mode = "program"
+                except program_identity.ProgramIdentityError as exc:
+                    if owner or attempt or exc.reason != "sdk_missing":
+                        raise _refused_identity(exc.reason) from None
+                    mode = exc.reason
+            if mode != "program":
+                caller_obj = self._local_caller(ep, mode)
             req_id = str(uuid.uuid4())
-            try:
-                caller_obj = program_identity.ipc_auth(self._nexus_home)
-            except program_identity.ProgramIdentityError as exc:
-                raise NexusTransportUnavailable(f"Nexus program identity: {exc.reason}") from None
             frame_obj = {
                 "version": 1,
                 "requestId": req_id,
@@ -427,21 +506,44 @@ class NexusDaemonIpcTransport:
             if len(encoded) > MAX_IPC_FRAME_BYTES:
                 raise NexusTransportError(f"bus.{op} frame exceeds IPC limit")
             try:
-                raw = _ipc_roundtrip(ep.path, encoded, self._timeout_s)
+                if attribution:
+                    raw = _ipc_roundtrip(ep.path, encoded, self._timeout_s, 16 * 1024 * 1024)
+                else:
+                    raw = _ipc_roundtrip(ep.path, encoded, self._timeout_s)
                 response = json.loads(raw.decode("utf-8"))
             except (OSError, EOFError, TimeoutError, ValueError, UnicodeDecodeError) as exc:
                 self._invalidate_endpoint()
+                if attribution or mode != "program":
+                    raise NexusTransportUnavailable(f"Nexus IPC unavailable for bus.{op}") from None
                 last_err = exc
                 continue
             if not isinstance(response, dict) or response.get("requestId") != req_id:
                 self._invalidate_endpoint()
+                if attribution or mode != "program":
+                    raise _refused_identity("refused")
                 last_err = NexusTransportUnavailable("mismatched Nexus daemon IPC response")
                 continue
+            if attribution and response.get("version") != 1:
+                raise _refused_identity("invalid_response")
             error = response.get("error")
             if error is not None:
                 code = error.get("code") if isinstance(error, dict) else None
                 msg = str(error.get("message") if isinstance(error, dict) else error)
-                if code == -32001 and attempt == 0:
+                registration_refusal = (
+                    "pact.tool_events channel and board attribution consumer are restricted "
+                    "to local operator principals"
+                ) if attribution else "unauthorized"
+                if code == -32001 and msg == registration_refusal:
+                    if (
+                        attempt == 0 and op == "register" and name and owner is None
+                        and mode == "program" and type(code) is int
+                        and type(response.get("version")) is int and response["version"] == 1
+                        and response.get("result") is None
+                    ):
+                        refused_at = ep
+                        continue
+                    raise _refused_identity("refused")
+                if code == -32001 and attempt == 0 and mode == "program" and not attribution:
                     # Daemon may have rotated its boot token across a restart.
                     self._invalidate_endpoint()
                     last_err = NexusTransportUnavailable(msg)
@@ -450,10 +552,21 @@ class NexusDaemonIpcTransport:
                     raise NexusTransportConflict(msg)
                 if code == -32004 or _is_not_found_message(msg):
                     raise NexusTransportNotFound(msg)
-                if code in (-32001, -32000):
+                if code == -32001:
+                    raise _refused_identity("refused")
+                if code == -32000:
                     raise NexusTransportUnavailable(msg)
                 raise NexusTransportError(f"bus.{op} failed: {msg}")
             result = response.get("result")
+            if attribution and not isinstance(result, dict):
+                raise _refused_identity("invalid_response")
+            if op == "register":
+                if (not isinstance(result, dict) or result.get("registered") is not True
+                        or result.get("name") != name):
+                    raise _refused_identity("invalid_response")
+                with self._lock:
+                    if self._last_boot_id != ep.daemon_boot_id or self._owners.setdefault(name, mode) != mode:
+                        raise _refused_identity("refused")
             return result if isinstance(result, dict) else {"result": result}
         raise NexusTransportUnavailable(f"Nexus daemon IPC unavailable for bus.{op}: {last_err}")
 
@@ -636,7 +749,7 @@ class NexusGatewayHttpTransport:
                 self._gateway_url, nexus_home=self._nexus_home
             )
         except program_identity.ProgramIdentityError as exc:
-            raise NexusTransportUnavailable(f"Nexus program identity: {exc.reason}") from None
+            raise _refused_identity(exc.reason) from None
         req = urllib.request.Request(url, data=body, headers=headers, method="POST")
         try:
             with self._opener.open(req, timeout=self._timeout_s) as resp:

@@ -130,13 +130,13 @@ function Header() {
   return <HeaderControls pane={HOME_PANE} paneId={HOME_PANE.id} slot="main" />;
 }
 
-function renderSurface(extension: RegisteredExtension) {
+function renderSurface(extension: RegisteredExtension, pane: WorkbenchPane = { params: {} } as unknown as WorkbenchPane) {
   const Render = extension.surfaces.find((surface) => surface.id === "home")!.Render;
   const props = {
     chat: null,
     contract: {} as ExtensionSurfaceRenderProps["contract"],
     extension: {} as ExtensionSurfaceRenderProps["extension"],
-    pane: { params: {} } as unknown as WorkbenchPane,
+    pane,
     surface: {} as ExtensionSurfaceRenderProps["surface"],
     updateParams: () => {},
   } satisfies ExtensionSurfaceRenderProps;
@@ -178,9 +178,13 @@ describe("C36 manifest header descriptor seat", () => {
 
   it("renders the bound descriptor after lazy activation, beside HeaderRightControls", async () => {
     const provider = innerProvider(() => ({ title: "bot", subtitle: "claude" }));
+    let seenInstanceId: string | undefined;
     const extension = register(
       manifest({ header: "descriptor", headerRightControls: true }),
-      plugin((ctx) => ctx.surfaces.bind("home", () => <div />, {
+      plugin((ctx) => ctx.surfaces.bind("home", ({ surfaceInstanceId }) => {
+        seenInstanceId = surfaceInstanceId;
+        return <div data-testid="bound-surface" />;
+      }, {
         header: provider.factory,
         HeaderRightControls: () => <div>right-controls</div>,
       })),
@@ -188,6 +192,9 @@ describe("C36 manifest header descriptor seat", () => {
     render(<Header />);
     await waitFor(() => expect(chip()).toBe("bot|claude"));
     expect(provider.factory).toHaveBeenCalledWith({ surfaceInstanceId: "home-1", params: { target: "bot" } });
+    renderSurface(extension, HOME_PANE);
+    await waitFor(() => expect(screen.getByTestId("bound-surface")).toBeTruthy());
+    expect(seenInstanceId).toBe(HOME_PANE.id);
     const Right = extension.surfaces.find((surface) => surface.id === "home")!.HeaderRightControls!;
     render(<Right pane={HOME_PANE} updateParams={() => {}} />);
     await waitFor(() => expect(screen.getByText("right-controls")).toBeTruthy());
@@ -198,7 +205,7 @@ describe("C36 manifest header descriptor seat", () => {
       manifest({ header: "descriptor" }),
       plugin((ctx) => ctx.surfaces.bind("home", () => <div />)),
     );
-    renderSurface(extension);
+    renderSurface(extension, HOME_PANE);
     const panel = await screen.findByTestId("plugin-gate-error");
     expect(panel.textContent).toContain('surface "home" declares "header": "descriptor"');
     expect(panel.textContent).toContain("did not bind a header factory");
@@ -211,7 +218,7 @@ describe("C36 manifest header descriptor seat", () => {
         header: () => ({ getSnapshot: () => null, subscribe: () => () => undefined }),
       })),
     );
-    renderSurface(extension);
+    renderSurface(extension, HOME_PANE);
     const panel = await screen.findByTestId("plugin-gate-error");
     expect(panel.textContent).toContain('surfaces.bind("home") binds a header factory');
     expect(panel.textContent).toContain('does not declare "header": "descriptor"');
@@ -224,7 +231,7 @@ describe("C36 manifest header descriptor seat", () => {
         header: { getSnapshot: () => null } as unknown as SurfaceHeaderFactory,
       })),
     );
-    renderSurface(extension);
+    renderSurface(extension, HOME_PANE);
     const panel = await screen.findByTestId("plugin-gate-error");
     expect(panel.textContent).toContain("header must be a factory function");
   });

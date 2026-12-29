@@ -1079,6 +1079,77 @@
   font-size: 0.8125rem;
 }
 
+/* Choosing an agent: the name first and whole, its account below it. */
+.nx-pm-choose {
+  display: flex;
+  flex-direction: column;
+  width: 340px;
+  max-height: min(440px, 60vh);
+  overflow: hidden;
+}
+
+.nx-pm-choose-find {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 38px;
+  margin-bottom: 6px;
+  padding: 0 12px;
+  border-radius: var(--lens-radius-field);
+  background: var(--lens-surface-inset);
+  box-shadow: inset 0 0 0 1px var(--lens-providers-edge);
+  color: var(--lens-providers-muted);
+}
+
+.nx-pm-choose-find input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  color: var(--lens-providers-title);
+  font: inherit;
+  font-size: 0.90625rem;
+}
+
+.nx-pm-choose-find:focus-within {
+  box-shadow: inset 0 0 0 1px var(--lens-providers-muted);
+}
+
+.nx-pm-choose-list {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.nx-pm-choose-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: var(--lens-radius-field);
+  color: var(--lens-providers-title);
+  font-size: 0.9375rem;
+  text-align: left;
+}
+
+.nx-pm-choose-row[aria-selected="true"] {
+  background: var(--lens-providers-hover);
+}
+
+.nx-pm-choose-words {
+  flex: 1;
+  min-width: 0;
+}
+
+.nx-pm-choose-words small {
+  color: var(--lens-providers-muted);
+  font-size: 0.8125rem;
+}
+
 .nx-pm-pop-form {
   display: flex;
   gap: 7px;

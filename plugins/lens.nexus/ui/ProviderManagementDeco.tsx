@@ -32,6 +32,7 @@ import { LineFigure, type LineSheet } from "@/ui/design/primitives/display/LineF
 import { useSettingsLook } from "@/ui/design/patterns/settingRows";
 import { sameHarness, signInHostFromUi } from "./accountSignIn";
 import { getAgentAccountStore } from "./agentAccountStore";
+import { AgentForAccount } from "./AgentForAccount";
 import { AccountSignInDialog, type SignInTarget } from "./components/AccountSignIn";
 import { HarnessMark } from "./components/HarnessMark";
 import { Avatar } from "./components/NexusDirectory";
@@ -270,6 +271,7 @@ function AccountDetailContent({
   const [proxyDraft, setProxyDraft] = useState(account.proxyUrl ?? "");
   const [moveAgentOpen, setMoveAgentOpen] = useState<string | null>(null);
   const [giveAgentOpen, setGiveAgentOpen] = useState(false);
+  const closeGiveAgent = useCallback(() => setGiveAgentOpen(false), []);
   const [folderNotice, setFolderNotice] = useState<string | null>(null);
 
   useEffect(() => {
@@ -307,6 +309,7 @@ function AccountDetailContent({
             agentId: ag.agentId,
             name: ag.name,
             fromLabel: other.label,
+            member: ag.member,
           })),
         ),
     [allAccounts, account.id, account.raw.harness],
@@ -648,27 +651,16 @@ function AccountDetailContent({
             Give it an agent
           </button>
           {giveAgentOpen ? (
-            <div className="nx-pm-pop" data-align="left" role="menu">
-              <p className="nx-pm-pop-head">
-                {agentsOnOtherAccounts.length > 0
-                  ? "Which agent"
-                  : `Every ${account.providerLabel} agent is here already`}
-              </p>
-              {agentsOnOtherAccounts.slice(0, 30).map((item) => (
-                <button
-                  key={item.agentId}
-                  type="button"
-                  className="nx-pm-pop-item"
-                  onClick={() => {
-                    setGiveAgentOpen(false);
-                    void actions.moveAgent(item.agentId, account.id);
-                  }}
-                >
-                  <span className="nx-pm-cut">{item.name}</span>
-                  <b>{item.fromLabel}</b>
-                </button>
-              ))}
-            </div>
+            <AgentForAccount
+              agents={agentsOnOtherAccounts}
+              providerLabel={account.providerLabel}
+              snapshot={snapshot}
+              close={closeGiveAgent}
+              choose={(agentId) => {
+                closeGiveAgent();
+                void actions.moveAgent(agentId, account.id);
+              }}
+            />
           ) : null}
         </span>
       </section>

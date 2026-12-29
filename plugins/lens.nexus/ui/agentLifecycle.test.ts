@@ -369,33 +369,42 @@ describe("operator lifecycle authority & availability", () => {
       null,
       "reviewer",
     );
-    expect(plainStatus.detailLabel).toMatch(/background work still running/i);
+    expect(plainStatus.detailLabel).toMatch(/background work is still running/i);
     expect(plainStatus.detailLabel).toMatch(/could not restart reviewer/i);
 
-    // Technical/JSON/ID payloads must never leak into the main human-facing label.
-    const leakyStatus = formatAgentLifecycleStatus(
-      {
-        gatewayUrl: GATEWAY,
-        agentId: "a_reviewer",
-        sessionId: "s_reviewer",
-        action: "restart",
-        idempotencyKey: "k_t",
-        commandId: "cmd_t",
-        receiptStatus: "pending",
-        phase: "failed",
-        reason: null,
-        detail: '{"error":"boom","agentId":"a_s_1234abcd","path":"/api/v1/agents","token":"sk-secret123456"}',
-        revision: 4,
-        submitting: false,
-        error: null,
-        updatedAt: 1,
-      },
-      null,
-      "reviewer",
-    );
-    expect(leakyStatus.detailLabel).toMatch(/could not restart reviewer/i);
-    expect(leakyStatus.detailLabel).not.toMatch(/a_s_1234abcd|\/api\/v1\/|sk-secret|\{"error"/i);
-    expect(leakyStatus.technicalDetail ?? "").not.toContain("sk-secret123456");
+    // Unknown, technical, ID, UUID, path, or JSON payloads must never leak into the main human-facing label.
+    for (const [label, detail, forbidden] of [
+      ["agent id sentence", "Agent a_reviewer is unavailable", /a_reviewer/i],
+      ["runtime id sentence", "Runtime r_1234567890abcdef is unavailable", /r_1234567890abcdef/i],
+      ["embedded uuid", "Session 550e8400-e29b-41d4-a716-446655440000 is unavailable", /550e8400-e29b-41d4-a716-446655440000/i],
+      ["filesystem path", "Failed executing /opt/egregore-lens/bin/nexus", /\/opt\/egregore-lens\/bin\/nexus/i],
+      ["json payload with secret", '{"error":"boom","agentId":"a_s_1234abcd","path":"/api/v1/agents","token":"sk-secret123456"}', /a_s_1234abcd|\/api\/v1\/|sk-secret|\{"error"/i],
+    ] as const) {
+      const status = formatAgentLifecycleStatus(
+        {
+          gatewayUrl: GATEWAY,
+          agentId: "a_reviewer",
+          sessionId: "s_reviewer",
+          action: "restart",
+          idempotencyKey: `k_${label}`,
+          commandId: "cmd_t",
+          receiptStatus: "pending",
+          phase: "failed",
+          reason: null,
+          detail,
+          revision: 4,
+          submitting: false,
+          error: null,
+          updatedAt: 1,
+        },
+        null,
+        "reviewer",
+      );
+      expect(status.detailLabel, label).toMatch(/could not restart reviewer/i);
+      expect(status.detailLabel, label).toMatch(/open Details/i);
+      expect(status.detailLabel, label).not.toMatch(forbidden);
+      expect(status.technicalDetail ?? "", label).not.toContain("sk-secret123456");
+    }
     expect(() =>
       parseLifecycleStatus(
         {
@@ -1171,13 +1180,37 @@ describe("AgentLifecycleTracker", () => {
     {
       label: "plain detail",
       detail: "background work still running",
-      expectedMatch: /background work still running/i,
+      expectedMatch: /background work is still running/i,
       forbiddenMatch: null as RegExp | null,
+    },
+    {
+      label: "agent id sentence",
+      detail: "Agent a_reviewer is unavailable",
+      expectedMatch: /could not restart reviewer.*open Details/i,
+      forbiddenMatch: /a_reviewer/i,
+    },
+    {
+      label: "runtime id sentence",
+      detail: "Runtime r_1234567890abcdef is unavailable",
+      expectedMatch: /could not restart reviewer.*open Details/i,
+      forbiddenMatch: /r_1234567890abcdef/i,
+    },
+    {
+      label: "embedded uuid",
+      detail: "Session 550e8400-e29b-41d4-a716-446655440000 is unavailable",
+      expectedMatch: /could not restart reviewer.*open Details/i,
+      forbiddenMatch: /550e8400-e29b-41d4-a716-446655440000/i,
+    },
+    {
+      label: "filesystem path",
+      detail: "Failed executing /opt/egregore-lens/bin/nexus",
+      expectedMatch: /could not restart reviewer.*open Details/i,
+      forbiddenMatch: /\/opt\/egregore-lens\/bin\/nexus/i,
     },
     {
       label: "technical JSON payload",
       detail: '{"error":"boom","agentId":"a_s_9999abcd","path":"/api/v1/agents","token":"sk-leak123456"}',
-      expectedMatch: /could not restart reviewer/i,
+      expectedMatch: /could not restart reviewer.*open Details/i,
       forbiddenMatch: /a_s_9999abcd|\/api\/v1\/|sk-leak|\{"error"/i,
     },
   ])("surfaces accepted-then-failed terminal notification safely for $label", async ({ detail, expectedMatch, forbiddenMatch }) => {

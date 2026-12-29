@@ -239,6 +239,44 @@ function classifyCause(
     };
   }
 
+  // 8b. Specific known lifecycle holds/conflicts before generic busy.
+  if (/background\s+work\b|background\s+(?:process|job|task)s?\s+(?:still\s+)?running/i.test(lower)) {
+    return {
+      why: "Background work is still running for this agent.",
+      nextStep: "Wait for it to finish, then try again.",
+    };
+  }
+  if (/\bsubagents?\s+(?:still\s+)?running/i.test(lower) || reasonLower === "subagents") {
+    return {
+      why: "Subagents are still running for this agent.",
+      nextStep: "Wait for them to finish, then try again.",
+    };
+  }
+  if (/pending\s+input/i.test(lower) || reasonLower === "pending_input") {
+    return {
+      why: "There is queued input waiting for this agent.",
+      nextStep: "Wait for it to finish, then try again.",
+    };
+  }
+  if (/unsent\s+draft|draft[_ ]present/i.test(lower) || reasonLower === "draft_present") {
+    return {
+      why: "There is an unsent draft in the agent's terminal.",
+      nextStep: "Send or clear the draft, then try again.",
+    };
+  }
+  if (/approval[_ ]pending|approval\s+pending/i.test(lower) || reasonLower === "approval_pending") {
+    return {
+      why: "An approval is waiting for an answer.",
+      nextStep: "Answer the approval, then try again.",
+    };
+  }
+  if (/external[_ ]holder/i.test(lower)) {
+    return {
+      why: "Another program is currently holding this agent's session.",
+      nextStep: "Close that program or check Details, then try again.",
+    };
+  }
+
   // 9. Busy / conflict (HTTP 409 or structured busy reason).
   if (status === 409 || reasonLower === "busy" || /active turn|already running|conflict/i.test(lower)) {
     return {
@@ -295,18 +333,6 @@ function classifyCause(
   };
 }
 
-function safeHumanDetail(raw: string): string | null {
-  const clean = raw.replace(/\s+/g, " ").trim();
-  if (!clean || clean.length > 200) return null;
-  if (clean.startsWith("{") || clean.startsWith("[")) return null;
-  if (containsTechnicalLeak(clean)) return null;
-  if (redactSecrets(clean) !== clean) return null;
-  if (/\b(?:cmd_[0-9a-z_-]{4,}|pid\s+\d+|session_[0-9a-z_-]{4,}|ri_[0-9a-z_-]{4,}|a_[0-9a-f_-]{6,})\b/i.test(clean)) return null;
-  if (/https?:\/\/|^\s*at\s+\w+|(?:^|\s)(?:\/(?:home|Users|tmp|var|etc)\/|[A-Za-z]:\\)/i.test(clean)) return null;
-  const sentence = clean[0]!.toUpperCase() + clean.slice(1);
-  return /[.!?]$/.test(sentence) ? sentence : `${sentence}.`;
-}
-
 /** Format a failed/uncertain Start, Resume, Restart, Stop, or account switch in plain words. */
 export function formatAgentActionError(input: {
   action: AgentActionKind;
@@ -319,23 +345,12 @@ export function formatAgentActionError(input: {
   const agent = cleanAgentName(input.agentName);
   const rawErr = rawErrorText(input.error);
   const rawReason = (input.reason ?? "").trim();
-  const reasonLower = rawReason.toLowerCase();
-  const isGenericBusy = reasonLower === "busy" || reasonLower === "active turn in progress";
   const rawDetail = (input.detail ?? "").trim();
   const combinedRaw = [rawErr, rawReason, rawDetail].filter(Boolean).join(" — ");
   const uncertain = Boolean(input.uncertain) || isUncertainActionError(input.error, rawReason);
 
   const heading = actionHeading(input.action, agent, uncertain);
-  const classified = classifyCause(input.error, combinedRaw, rawReason, input.action, uncertain);
-  const safeDetail = safeHumanDetail(rawDetail);
-  const detailClassified = rawDetail
-    ? classifyCause(null, rawDetail, "", input.action, uncertain).why
-    : null;
-  const why =
-    (!classified.why || (isGenericBusy && !detailClassified)) && safeDetail
-      ? safeDetail
-      : classified.why;
-  const nextStep = classified.nextStep;
+  const { why, nextStep } = classifyCause(input.error, combinedRaw, rawReason, input.action, uncertain);
   const summary = why ? `${heading} ${why}` : heading;
   const retryLabel = retryLabelFor(input.action, uncertain);
   const scrubbed = combinedRaw ? redactSecrets(combinedRaw) : null;

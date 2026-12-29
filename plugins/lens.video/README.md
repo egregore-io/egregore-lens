@@ -4,10 +4,9 @@ Local AI-assisted video editor plugin for Lens. Edit clips by time range, review
 
 ## Maintainers
 
-- `@arjaynotorio1`
 - `@earldennison`
 
-Either maintainer may merge changes once CI checks pass on both Linux and Windows.
+Changes are merged once CI checks pass on both Linux and Windows.
 
 ## Features
 

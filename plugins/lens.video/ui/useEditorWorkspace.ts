@@ -5,7 +5,7 @@ import { FPS, type Span } from "./cut";
 import { useRender, type Job } from "./Jobs";
 import { useLibrary } from "./library";
 import type { Media } from "./media";
-import { sampleProject, type Project } from "./Project";
+import type { Project } from "./Project";
 import { loadStems, tracks as stemTracks, type Track } from "./Stems";
 import type { SpeechModelOption, VideoStorage } from "./storage";
 
@@ -32,17 +32,77 @@ export function createWorkspace(project: Project, example = false) {
 
 export type Workspace = ReturnType<typeof createWorkspace>;
 
+export function createEmptyWorkspace(name: string): Workspace {
+  const project: Project = {
+    id: crypto.randomUUID(),
+    name,
+    brief: "",
+    direction: "",
+    storyboard: [],
+    approved: false,
+    preset: "Source",
+  };
+  return {
+    project,
+    undoCut: undefined,
+    job: undefined,
+    outputs: [],
+    events: [],
+    undo: undefined,
+    revising: null,
+    cut: { sequence: { clips: [], markers: [] }, notes: [], accepted: [], layers: [] },
+    revision: 1,
+    selected: null,
+    range: { start: 0, end: 0 },
+    frame: 0,
+    body: "",
+    tab: "Range",
+  };
+}
+
+export function createMediaWorkspace(media: Media): Workspace {
+  const project: Project = {
+    id: crypto.randomUUID(),
+    name: media.name,
+    media,
+    brief: "",
+    direction: "",
+    storyboard: [],
+    approved: true,
+    preset: "Source",
+  };
+  return {
+    project,
+    undoCut: undefined,
+    job: undefined,
+    outputs: [],
+    events: recordActivityEvent([], `Imported ${media.name}`),
+    undo: undefined,
+    revising: null,
+    cut: { sequence: { clips: [{ start: 0, end: media.frames }], markers: [] }, notes: [], accepted: [], layers: [] },
+    revision: 1,
+    selected: null,
+    range: { start: 0, end: Math.min(media.frames, 7 * FPS) },
+    frame: 0,
+    body: "",
+    tab: "Range",
+  };
+}
+
 export function recordActivityEvent(prev: ActivityItem[] | undefined, text: string, agent?: string): ActivityItem[] {
   const at = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   return [{ at, text, ...(agent ? { agent } : {}) }, ...(prev ?? [])].slice(0, 20);
 }
 
-export function useEditorWorkspace(store?: VideoStorage, initialSpeechModel?: string) {
-  const { projects, setProjects, index, setIndex, ready, error, flush } = useLibrary(store, () => [
-    createWorkspace(sampleProject(), true),
-    createWorkspace({ ...sampleProject(), id: "memory", name: "Agent memory" }),
-    createWorkspace({ ...sampleProject(), id: "playback", name: "Playback study" }),
-  ]);
+export function useEditorWorkspace(
+  store?: VideoStorage,
+  initialSpeechModel?: string,
+  initialProjects?: Workspace[],
+) {
+  const { projects, setProjects, index, setIndex, ready, error, flush } = useLibrary(
+    store,
+    () => (initialProjects ? [...initialProjects] : []),
+  );
 
   const [speechModels, setSpeechModels] = useState<SpeechModelOption[]>();
   const [activeSpeechModel, setActiveSpeechModel] = useState(initialSpeechModel || "openai/whisper-base");
@@ -50,15 +110,18 @@ export function useEditorWorkspace(store?: VideoStorage, initialSpeechModel?: st
   useEffect(() => {
     if (!store?.speechModels) return;
     let alive = true;
-    void store.speechModels().then((res) => {
-      if (alive && res?.models?.length) setSpeechModels(res.models);
-    }).catch(() => {});
+    void store
+      .speechModels()
+      .then((res) => {
+        if (alive && res?.models?.length) setSpeechModels(res.models);
+      })
+      .catch(() => {});
     return () => {
       alive = false;
     };
   }, [store]);
 
-  const current = projects[index];
+  const current: Workspace | undefined = index >= 0 ? projects[index] : undefined;
   const patch = (delta: Partial<Workspace>) =>
     setProjects((all) => all.map((p, i) => (i === index ? { ...p, ...delta } : p)));
   const mutate = (fn: (w: Workspace) => Workspace) =>
@@ -94,44 +157,35 @@ export function useEditorWorkspace(store?: VideoStorage, initialSpeechModel?: st
   );
 
   function addMedia(media: Media) {
-    const w = createWorkspace({
-      ...sampleProject(),
-      id: crypto.randomUUID(),
-      name: media.name,
-      media,
-      approved: false,
-      brief: "Edit " + media.name,
-      direction: "Keep source framing and timing.",
-      storyboard: [
-        "Opening shot of " + media.name,
-        "Key moment",
-        "Main sequence",
-        "Highlight beat",
-        "Closing beat",
-      ],
-    });
-    w.cut.sequence = { clips: [{ start: 0, end: media.frames }], markers: [] };
-    w.frame = 0;
-    w.range = { start: 0, end: Math.min(media.frames, 7 * FPS) };
-    w.events = recordActivityEvent([], `Imported ${media.name}`);
+    if (current && !current.project.media && current.cut.sequence.clips.length === 0) {
+      const keepName = current.project.name && !/^Untitled(\s+\d+)?$/.test(current.project.name);
+      patch({
+        project: {
+          ...current.project,
+          name: keepName ? current.project.name : media.name,
+          media,
+          approved: true,
+        },
+        cut: {
+          ...current.cut,
+          sequence: { clips: [{ start: 0, end: media.frames }], markers: [] },
+        },
+        frame: 0,
+        range: { start: 0, end: Math.min(media.frames, 7 * FPS) },
+        revision: current.revision + 1,
+        events: recordActivityEvent(current.events, `Imported ${media.name}`),
+      });
+      return;
+    }
+    const w = createMediaWorkspace(media);
     setProjects((all) => [...all, w]);
     setIndex(projects.length);
   }
 
   function createNewProject() {
-    const id = crypto.randomUUID();
-    setProjects((all) => [
-      ...all,
-      createWorkspace({
-        ...sampleProject(),
-        id,
-        approved: false,
-        name: "Untitled " + (all.length + 1),
-        brief: "",
-        direction: "",
-        storyboard: sampleProject().storyboard.map(() => ""),
-      }),
-    ]);
+    const label = projects.length === 0 ? "Untitled" : `Untitled ${projects.length + 1}`;
+    const w = createEmptyWorkspace(label);
+    setProjects((all) => [...all, w]);
     setIndex(projects.length);
   }
 

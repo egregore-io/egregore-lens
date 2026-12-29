@@ -10,13 +10,13 @@ import { emptyEffects, type Effects } from "./effects";
 import { ExportPopover } from "./ExportPopover";
 import { buildEditorMentionControl, useEditors } from "./Handoff";
 import { LeftRail, LEFT_TABS } from "./LeftRail";
-import { useMedia } from "./media";
+import { importVideoFile, useMedia, type Media } from "./media";
 import { PictureStage } from "./PictureStage";
 import { RightRail, RIGHT_TABS } from "./RightRail";
 import { indexOfSource, lengthOf, mapSpan, sourceFrame, type Sequence } from "./sequence";
 import { resolveCuratedSkills, type VideoSkill } from "./skills";
 import { loadStems } from "./Stems";
-import { Agent, SampleFooter, SampleHeader, SceneCover, Storyboard } from "./Storyboard";
+import { Agent, SampleHeader, SceneCover, Storyboard } from "./Storyboard";
 import type { VideoStorage } from "./storage";
 import { TimelinePane } from "./TimelinePane";
 import { useEditorLayout } from "./useEditorLayout";
@@ -41,14 +41,76 @@ type Props = {
   onSpeechModel?: (model: string) => void;
   skills?: VideoSkill[];
   projectScope?: string;
+  /** Optional initial workspaces for tests; production starts empty when storage has no films. */
+  initialProjects?: Workspace[];
 };
 
+function useFileDrop(store: VideoStorage | undefined, onAddMedia: (media: Media) => void) {
+  const [dragging, setDragging] = useState(false);
+  const [dropStatus, setDropStatus] = useState("");
+  const dropTask = useRef<AbortController>();
+  const dragDepth = useRef(0);
+
+  useEffect(() => () => dropTask.current?.abort(), []);
+
+  const onDragEnter = (e: React.DragEvent) => {
+    if (!e.dataTransfer?.types?.includes("Files")) return;
+    e.preventDefault();
+    dragDepth.current += 1;
+    setDragging(true);
+  };
+  const onDragOver = (e: React.DragEvent) => {
+    if (!e.dataTransfer?.types?.includes("Files")) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+  };
+  const onDragLeave = (e: React.DragEvent) => {
+    if (!e.dataTransfer?.types?.includes("Files")) return;
+    e.preventDefault();
+    dragDepth.current = Math.max(0, dragDepth.current - 1);
+    if (dragDepth.current === 0) setDragging(false);
+  };
+  const onDrop = async (e: React.DragEvent) => {
+    dragDepth.current = 0;
+    setDragging(false);
+    const file = e.dataTransfer?.files?.[0];
+    if (!file) return;
+    e.preventDefault();
+    if (!store) {
+      setDropStatus("Open in Lens to import a film.");
+      return;
+    }
+    if (dropTask.current) return;
+    const ctl = (dropTask.current = new AbortController());
+    setDropStatus("Importing…");
+    try {
+      const media = await importVideoFile(file, store, ctl.signal);
+      if (!ctl.signal.aborted) {
+        setDropStatus("");
+        onAddMedia(media);
+      }
+    } catch (err) {
+      if (!ctl.signal.aborted) {
+        setDropStatus(err instanceof Error ? err.message : "Could not import this file.");
+      }
+    } finally {
+      dropTask.current = undefined;
+    }
+  };
+
+  return {
+    dragging,
+    dropStatus,
+    dropHandlers: { onDragEnter, onDragOver, onDragLeave, onDrop },
+  };
+}
+
 export function VideoEditor(props: Props = {}) {
-  const ws = useEditorWorkspace(props.store, props.speechModel);
+  const ws = useEditorWorkspace(props.store, props.speechModel, props.initialProjects);
   const [library, setLibrary] = useState(false);
   const [story, setStory] = useState(false);
   const [selectedAgentId, setSelectedAgentId] = useState("");
-  const [selectedAgentName, setSelectedAgentName] = useState("Agent");
+  const [selectedAgentName, setSelectedAgentName] = useState("");
   const [selectedSkill, setSelectedSkill] = useState("lens-video");
   const skills = useMemo(
     () => (props.skills?.length ? props.skills : resolveCuratedSkills()),
@@ -58,12 +120,12 @@ export function VideoEditor(props: Props = {}) {
 
   if (!ws.ready) return <p role="status">{ws.error || "Opening video projects…"}</p>;
 
-  if (story) {
+  if (story && ws.current) {
     return (
       <Storyboard
         project={ws.current.project}
         sourceUrl={storySource?.url}
-        agentName={selectedAgentName}
+        agentName={selectedAgentName || "Agent"}
         change={(project) => ws.patch({ project })}
         back={() => setStory(false)}
       />
@@ -85,69 +147,57 @@ export function VideoEditor(props: Props = {}) {
                 setLibrary(false);
               }}
             >
-              <Plus size={15} aria-hidden="true" /> New project
+              <Plus size={15} aria-hidden="true" /> New film
             </button>
           </div>
-          <div className="lv-grid">
-            {ws.projects.map(({ project, cut }, i) => (
-              <button
-                key={project.id}
-                type="button"
-                className="lv-project"
-                onClick={() => {
-                  ws.setIndex(i);
-                  setLibrary(false);
-                  setStory(!project.approved);
-                }}
-              >
-                {project.media ? (
-                  <div className="lv-cover">{project.media.name}</div>
-                ) : (
-                  <SceneCover index={i === 2 ? 3 : i === 1 ? 1 : 0} />
-                )}
-                <span className="lv-row">
-                  <b>{project.name}</b>
-                  <Agent name={selectedAgentName} />
-                </span>
-                <span className="lv-row">
-                  <span className="lv-status" data-approved={project.approved}>
-                    {project.approved ? "Editing" : "Awaiting approval"}
+          {ws.projects.length === 0 ? (
+            <p className="lv-hint">No films yet.</p>
+          ) : (
+            <div className="lv-grid">
+              {ws.projects.map(({ project, cut }, i) => (
+                <button
+                  key={project.id}
+                  type="button"
+                  className="lv-project"
+                  onClick={() => {
+                    ws.setIndex(i);
+                    setLibrary(false);
+                  }}
+                >
+                  {project.media ? (
+                    <div className="lv-cover">{project.media.name}</div>
+                  ) : cut.sequence.clips.length > 0 ? (
+                    <SceneCover index={0} />
+                  ) : (
+                    <div className="lv-cover lv-cover-empty">No clip yet</div>
+                  )}
+                  <span className="lv-row">
+                    <b>{project.name}</b>
+                    {selectedAgentName && <Agent name={selectedAgentName} />}
                   </span>
-                  <time>{shortClock(lengthOf(cut.sequence))}</time>
-                </span>
-              </button>
-            ))}
-          </div>
-          <section className="lv-recent">
-            <h3>Recent activity</h3>
-            {ws.projects.flatMap((w) =>
-              (w.events ?? []).map((ev, idx) => ({ ...ev, key: `${w.project.id}-${idx}` })),
-            ).length > 0
-              ? ws.projects
-                  .flatMap((w) =>
-                    (w.events ?? []).map((ev, idx) => (
-                      <div className="lv-activity" key={`${w.project.id}-${idx}`}>
-                        <Agent name={ev.agent || selectedAgentName} />
-                        <span>{ev.text}</span>
-                        <small>{ev.at}</small>
-                      </div>
-                    )),
-                  )
-                  .slice(0, 8)
-              : ws.projects.map(({ project, revision, cut, job }) => (
-                  <div className="lv-activity" key={project.id}>
-                    <Agent name={selectedAgentName} />
-                    <span>
-                      {project.name} · {cut.notes.length} range comments
-                      {job?.status === "complete" ? " · exported" : ""}
+                  <span className="lv-row">
+                    <span className="lv-status" data-approved={project.approved}>
+                      {project.approved ? "Editing" : "Draft"}
                     </span>
-                    <small>v{revision}</small>
-                  </div>
-                ))}
-          </section>
-          <SampleFooter />
+                    {lengthOf(cut.sequence) > 0 && <time>{shortClock(lengthOf(cut.sequence))}</time>}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
         </section>
       </div>
+    );
+  }
+
+  if (!ws.current) {
+    return (
+      <EmptyEditorShell
+        store={props.store}
+        error={ws.error}
+        onAddMedia={ws.addMedia}
+        onNewFilm={ws.createNewProject}
+      />
     );
   }
 
@@ -160,7 +210,7 @@ export function VideoEditor(props: Props = {}) {
       selectedAgentName={selectedAgentName}
       onAgent={(id, name) => {
         setSelectedAgentId(id);
-        setSelectedAgentName(name || "Agent");
+        setSelectedAgentName(name || "");
       }}
       selectedSkill={selectedSkill}
       onSkill={setSelectedSkill}
@@ -174,6 +224,7 @@ export function VideoEditor(props: Props = {}) {
       projectIndex={ws.index}
       onSelectProject={ws.setIndex}
       onOpenLibrary={() => setLibrary(true)}
+      onNewFilm={ws.createNewProject}
       state={ws.current}
       jobs={ws.jobs}
       busy={ws.busy}
@@ -183,6 +234,248 @@ export function VideoEditor(props: Props = {}) {
       mutate={ws.mutate}
       patch={ws.patch}
     />
+  );
+}
+
+const EMPTY_SEQUENCE: Sequence = { clips: [], markers: [] };
+const EMPTY_PROJECT_STUB = {
+  id: "",
+  name: "",
+  brief: "",
+  direction: "",
+  storyboard: [] as string[],
+  approved: false,
+  preset: "Source",
+};
+const EMPTY_NOTE_STUB: Note = {
+  id: 0,
+  start: 0,
+  end: 0,
+  body: "",
+  status: "Open",
+  revision: 1,
+};
+
+function EmptyEditorShell({
+  store,
+  error,
+  onAddMedia,
+  onNewFilm,
+}: {
+  store?: VideoStorage;
+  error: string;
+  onAddMedia: (media: Media) => void;
+  onNewFilm: () => void;
+}) {
+  const layout = useEditorLayout();
+  const { dragging, dropStatus, dropHandlers } = useFileDrop(store, onAddMedia);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const rangeFieldRef = useRef<HTMLTextAreaElement>(null);
+  const emptyMentions = useMemo(
+    () => ({
+      list: (node: React.ReactNode) => node,
+      button: null,
+      fieldProps: {},
+      handleKeyDown: () => {},
+      handleChange: () => {},
+    }),
+    [],
+  );
+
+  return (
+    <div
+      className="lv-editor lv-shell"
+      data-drop={dragging ? "true" : undefined}
+      {...dropHandlers}
+    >
+      {(error || dropStatus) && (
+        <p className="lv-banner-err" role="status">
+          {error || dropStatus}
+        </p>
+      )}
+      <div
+        ref={layout.shellRef}
+        className="lv-ed"
+        data-empty="1"
+        data-l={layout.leftOpen ? "1" : "0"}
+        data-r={layout.rightOpen ? "1" : "0"}
+        data-open={layout.drawer}
+        style={
+          {
+            "--lv-l": `${layout.leftWidth}px`,
+            "--lv-r": `${layout.rightWidth}px`,
+          } as React.CSSProperties
+        }
+      >
+        <div className="lv-topbar" aria-hidden="true" />
+
+        <div className="lv-h lv-hl" role="tablist" aria-label="Film materials tabs">
+          {LEFT_TABS.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className="lv-tab"
+              role="tab"
+              aria-selected={layout.leftTab === item.id}
+              onClick={() => layout.setLeftTab(item.id)}
+            >
+              {item.label}
+            </button>
+          ))}
+          <span className="lv-g" />
+        </div>
+
+        <div className="lv-h lv-hm">
+          <button
+            type="button"
+            className="lv-tool lv-small-only"
+            aria-label="Clips, sound and plan"
+            aria-pressed={layout.drawer === "left"}
+            onClick={() => layout.toggleDrawer("left")}
+          >
+            <Film size={16} aria-hidden="true" />
+          </button>
+
+          <span className="lv-g" />
+
+          <button
+            type="button"
+            className="lv-tool lv-small-only lv-small-right"
+            aria-label="Changes and settings"
+            aria-pressed={layout.drawer === "right"}
+            onClick={() => layout.toggleDrawer("right")}
+          >
+            <MessageSquare size={16} aria-hidden="true" />
+          </button>
+        </div>
+
+        <div className="lv-h lv-hr" role="tablist" aria-label="Inspector tabs">
+          {RIGHT_TABS.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className="lv-tab"
+              role="tab"
+              aria-selected={layout.rightTab === item.id}
+              onClick={() => layout.setRightTab(item.id)}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+
+        <LeftRail
+          tab={layout.leftTab}
+          onTab={layout.setLeftTab}
+          store={store}
+          duration={0}
+          frame={0}
+          onAddMedia={onAddMedia}
+          onNewFilm={onNewFilm}
+          onSelectRange={() => {}}
+          onStartResize={(x, el, pid) => layout.startResize("left", x, el, pid)}
+        />
+
+        <PictureStage
+          empty
+          store={store}
+          onAddMedia={onAddMedia}
+          onNewFilm={onNewFilm}
+          sequence={EMPTY_SEQUENCE}
+          initialLoop={true}
+          frame={0}
+          range={{ start: 0, end: 0 }}
+          accepted={[]}
+          proposalAgentName=""
+          proposalOutdated={false}
+          compareSplit={50}
+          audition="proposed"
+          aspectRatio="16 / 9"
+          onCompareSplit={() => {}}
+          onAcceptProposal={() => {}}
+          onKeepBefore={() => {}}
+          onAskAgain={() => {}}
+          onFrame={() => {}}
+          seek={() => {}}
+          video={videoRef}
+        />
+
+        <RightRail
+          empty
+          tab={layout.rightTab}
+          onTab={layout.setRightTab}
+          tool={undefined}
+          onTool={() => {}}
+          waitingCount={0}
+          notes={[]}
+          selectedNoteId={null}
+          draftNote={EMPTY_NOTE_STUB}
+          body=""
+          onBody={() => {}}
+          range={{ start: 0, end: 0 }}
+          total={0}
+          frame={0}
+          revision={1}
+          project={EMPTY_PROJECT_STUB}
+          sequence={EMPTY_SEQUENCE}
+          sourceUrl=""
+          effects={emptyEffects()}
+          onAdjust={() => {}}
+          onSeekRelative={() => {}}
+          onOpenNote={() => {}}
+          onEditInstruction={() => {}}
+          onWholeFilmRange={() => {}}
+          onReframe={() => {}}
+          onCutSequence={() => {}}
+          onApplyCaptions={() => {}}
+          onDetectBeats={async () => 0}
+          comparing={false}
+          audition="proposed"
+          onAudition={() => {}}
+          speechModel=""
+          onSpeechModel={() => {}}
+          editors={[]}
+          accessDenied={false}
+          onAccessDenied={() => {}}
+          skills={[]}
+          selectedSkill=""
+          onSkill={() => {}}
+          selectedAgentId=""
+          selectedAgentName=""
+          onAgent={() => {}}
+          onSaveNote={() => {}}
+          onSettleNote={() => {}}
+          onFlush={async () => {}}
+          onPreviewHandoff={() => {}}
+          mentions={emptyMentions}
+          rangeFieldRef={rangeFieldRef}
+          onStartResize={(x, el, pid) => layout.startResize("right", x, el, pid)}
+        />
+
+        <TimelinePane
+          empty
+          notes={[]}
+          selectedNoteId={null}
+          defaultAgentName=""
+          frame={0}
+          start={0}
+          end={0}
+          sequence={EMPTY_SEQUENCE}
+          onSequence={() => {}}
+          captions={[]}
+          beats={[]}
+          locked={true}
+          snap={true}
+          onSnap={() => {}}
+          zoom={1}
+          onZoom={() => {}}
+          onTransition={() => {}}
+          onOpenNote={() => {}}
+          onSeek={() => {}}
+          onRange={() => {}}
+        />
+      </div>
+    </div>
   );
 }
 
@@ -201,6 +494,7 @@ function EditorStudio({
   projectIndex,
   onSelectProject,
   onOpenLibrary,
+  onNewFilm,
   skills,
   selectedAgentId,
   selectedAgentName,
@@ -225,6 +519,7 @@ function EditorStudio({
   projectIndex: number;
   onSelectProject: (index: number) => void;
   onOpenLibrary: () => void;
+  onNewFilm: () => void;
   skills: VideoSkill[];
   selectedAgentId: string;
   selectedAgentName: string;
@@ -237,9 +532,12 @@ function EditorStudio({
 }) {
   const { project, cut, revision, selected, body, range, frame } = state;
   const { notes, sequence } = cut;
+  const hasFootage = Boolean(project.media || sequence.clips.length > 0);
+  const isLegacySampleFilm = Boolean(!project.media && sequence.clips.length > 0);
   const source = useMedia(store, project.media?.id);
   const stemPeaks = useStemWaveforms(store, project.stems);
   const layout = useEditorLayout();
+  const { dragging, dropStatus, dropHandlers } = useFileDrop(store, addMedia);
   const [pendingCut, setPendingCut] = useState<{ next: Cut; count: number }>();
   const [projectMenuOpen, setProjectMenuOpen] = useState(false);
   const projectMenuRef = useRef<HTMLDivElement>(null);
@@ -281,6 +579,7 @@ function EditorStudio({
   const waitingCount = notes.filter((n) => n.status === "Ready").length;
 
   function adjust(nextEffects: Effects, group: Effects["groups"][number]) {
+    if (!hasFootage) return;
     const nextLayer: Note = {
       ...range,
       id: -1,
@@ -298,8 +597,10 @@ function EditorStudio({
   }
 
   function seek(target: number, restrict = !!proposal, seq = sequence) {
+    const len = lengthOf(seq);
+    if (len <= 0) return;
     const min = restrict ? range.start : 0;
-    const max = restrict ? range.end - 1 : lengthOf(seq) - 1;
+    const max = restrict ? range.end - 1 : len - 1;
     const clamped = Math.max(min, Math.min(max, Math.round(target)));
     patch({ frame: clamped });
     if (video.current) video.current.currentTime = sourceFrame(seq, clamped) / FPS;
@@ -486,6 +787,8 @@ function EditorStudio({
   return (
     <div
       className="lv-editor lv-shell"
+      data-drop={dragging ? "true" : undefined}
+      {...dropHandlers}
       onClick={(e) => {
         if (
           layout.exportOpen &&
@@ -496,9 +799,9 @@ function EditorStudio({
         }
       }}
     >
-      {error && (
+      {(error || dropStatus) && (
         <p className="lv-banner-err" role="alert">
-          {error}
+          {error || dropStatus}
         </p>
       )}
 
@@ -633,6 +936,7 @@ function EditorStudio({
             type="button"
             className="lv-key lv-key-main"
             data-act="export"
+            disabled={!hasFootage}
             aria-expanded={layout.exportOpen}
             onClick={() => layout.setExportOpen(!layout.exportOpen)}
           >
@@ -671,6 +975,7 @@ function EditorStudio({
           duration={total}
           frame={frame}
           onAddMedia={addMedia}
+          onNewFilm={onNewFilm}
           onChangeProject={(next) =>
             mutate((w) => ({
               ...w,
@@ -688,6 +993,9 @@ function EditorStudio({
         />
 
         <PictureStage
+          empty={!hasFootage}
+          onAddMedia={addMedia}
+          onNewFilm={onNewFilm}
           store={store}
           stems={project.stems}
           media={project.media}
@@ -732,6 +1040,7 @@ function EditorStudio({
         />
 
         <RightRail
+          empty={!hasFootage}
           tab={layout.rightTab}
           onTab={layout.setRightTab}
           tool={layout.tool}
@@ -751,7 +1060,7 @@ function EditorStudio({
           project={project}
           stems={project.stems}
           sequence={sequence}
-          sourceUrl={project.media ? (source?.url ?? "") : sampleSource}
+          sourceUrl={project.media ? (source?.url ?? "") : isLegacySampleFilm ? sampleSource : ""}
           effects={effects}
           onAdjust={adjust}
           onSeekRelative={(f) => seek(range.start + f, true)}
@@ -762,6 +1071,7 @@ function EditorStudio({
           onCutSequence={changeSequence}
           onApplyCaptions={applyCaptions}
           onDetectBeats={async () => {
+            if (!hasFootage) return 0;
             let musicBuf: AudioBuffer | undefined;
             if (store && project.stems?.Music) {
               try {
@@ -772,12 +1082,9 @@ function EditorStudio({
                 /* fall back to source audio */
               }
             }
-            const found = await detectAudioBeats(
-              project.media ? (source?.url ?? "") : sampleSource,
-              range,
-              sequence,
-              musicBuf,
-            );
+            const audioUrl = project.media ? (source?.url ?? "") : isLegacySampleFilm ? sampleSource : "";
+            if (!audioUrl) return 0;
+            const found = await detectAudioBeats(audioUrl, range, sequence, musicBuf);
             if (found.length) adjust({ ...effects, beats: found }, "Sound");
             return found.length;
           }}
@@ -815,7 +1122,8 @@ function EditorStudio({
         />
 
         <TimelinePane
-          sample={!project.media}
+          empty={!hasFootage}
+          sample={isLegacySampleFilm}
           sourceUrl={source?.url}
           stems={project.stems}
           stemPeaks={stemPeaks}
@@ -828,7 +1136,7 @@ function EditorStudio({
           sequence={sequence}
           onSequence={changeSequence}
           {...marks}
-          locked={false}
+          locked={!hasFootage}
           snap={layout.snap}
           onSnap={layout.setSnap}
           zoom={layout.zoom}
@@ -841,30 +1149,32 @@ function EditorStudio({
           onRange={changeRange}
         />
 
-        <ExportPopover
-          open={layout.exportOpen}
-          project={project}
-          cut={cut}
-          range={range}
-          duration={total}
-          job={state.job}
-          outputs={state.outputs}
-          showAllOutputs={layout.showAllOutputs}
-          onShowAllOutputs={layout.setShowAllOutputs}
-          busy={busy}
-          store={store}
-          error={error}
-          onChange={(p) => patch({ project: p })}
-          onStartExport={() => {
-            video.current?.pause();
-            void jobs.start(state);
-          }}
-          onCancelExport={jobs.cancel}
-          onOpenStoryboard={() => {
-            layout.setExportOpen(false);
-            layout.setLeftTab("plan");
-          }}
-        />
+        {hasFootage && (
+          <ExportPopover
+            open={layout.exportOpen}
+            project={project}
+            cut={cut}
+            range={range}
+            duration={total}
+            job={state.job}
+            outputs={state.outputs}
+            showAllOutputs={layout.showAllOutputs}
+            onShowAllOutputs={layout.setShowAllOutputs}
+            busy={busy}
+            store={store}
+            error={error}
+            onChange={(p) => patch({ project: p })}
+            onStartExport={() => {
+              video.current?.pause();
+              void jobs.start(state);
+            }}
+            onCancelExport={jobs.cancel}
+            onOpenStoryboard={() => {
+              layout.setExportOpen(false);
+              layout.setLeftTab("plan");
+            }}
+          />
+        )}
       </div>
     </div>
   );

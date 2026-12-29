@@ -59,6 +59,7 @@ type MentionsHandle = {
 };
 
 type Props = {
+  empty?: boolean;
   tab: RightTab;
   onTab: (tab: RightTab) => void;
   tool: ActiveTool;
@@ -118,6 +119,7 @@ type Props = {
 
 export function RightRail(props: Props) {
   const {
+    empty = false,
     tab,
     onTab,
     tool,
@@ -302,6 +304,26 @@ export function RightRail(props: Props) {
       </div>
 
       <div ref={scrollRef} className="lv-scroll">
+        {empty ? (
+          tab === "changes" ? (
+            <div className="lv-rail-empty">
+              <p>Say what should change, an agent does it.</p>
+            </div>
+          ) : tab === "look" ? (
+            <div className="lv-rail-empty">
+              <p>Choose a film to adjust its look.</p>
+            </div>
+          ) : tab === "text" ? (
+            <div className="lv-rail-empty">
+              <p>Choose a film to write titles or captions.</p>
+            </div>
+          ) : (
+            <div className="lv-rail-empty">
+              <p>Choose a film to mix its sound.</p>
+            </div>
+          )
+        ) : (
+          <>
         {tab === "changes" && (
           <>
             {tool === "Cut silences" ? (
@@ -756,10 +778,12 @@ export function RightRail(props: Props) {
             )}
           </div>
         )}
+          </>
+        )}
       </div>
 
       <div className="lv-say" hidden={tab !== "changes"}>
-        {!tool && (
+        {!empty && !tool && (
           <div className="lv-sug">
             <button
               type="button"
@@ -779,55 +803,70 @@ export function RightRail(props: Props) {
           </div>
         )}
 
-        <div className="lv-box">
-          <span className="lv-chip">
-            {isWholeFilm ? "The whole film" : stamp(range)}
-            {!isWholeFilm && (
-              <button
-                type="button"
-                aria-label="Ask about the whole film"
-                title="Ask about the whole film"
-                onClick={onWholeFilmRange}
-              >
-                <X size={12} aria-hidden="true" />
-              </button>
-            )}
-          </span>
-          {mentions.list(
+        <div className="lv-box" data-waiting={empty ? "true" : undefined}>
+          {!empty && (
+            <span className="lv-chip">
+              {isWholeFilm ? "The whole film" : stamp(range)}
+              {!isWholeFilm && (
+                <button
+                  type="button"
+                  aria-label="Ask about the whole film"
+                  title="Ask about the whole film"
+                  onClick={onWholeFilmRange}
+                >
+                  <X size={12} aria-hidden="true" />
+                </button>
+              )}
+            </span>
+          )}
+          {empty ? (
             <textarea
-              ref={rangeFieldRef}
               aria-label="Range comment"
               rows={2}
-              maxLength={2000}
+              disabled
               placeholder="What should change here?"
-              value={body}
-              {...mentions.fieldProps}
-              onKeyDown={(ev) => mentions.handleKeyDown(ev)}
-              onChange={(ev) => {
-                onBody(ev.target.value);
-                mentions.handleChange(ev);
-              }}
-            />,
+              value=""
+              readOnly
+            />
+          ) : (
+            <>
+              {mentions.list(
+                <textarea
+                  ref={rangeFieldRef}
+                  aria-label="Range comment"
+                  rows={2}
+                  maxLength={2000}
+                  placeholder="What should change here?"
+                  value={body}
+                  {...mentions.fieldProps}
+                  onKeyDown={(ev) => mentions.handleKeyDown(ev)}
+                  onChange={(ev) => {
+                    onBody(ev.target.value);
+                    mentions.handleChange(ev);
+                  }}
+                />,
+              )}
+              <Send
+                memory={project}
+                plugins={activePlugins}
+                editors={editors}
+                accessDenied={accessDenied}
+                onAccessDenied={onAccessDenied}
+                skills={skills}
+                selectedSkill={selectedSkill}
+                onSkill={onSkill}
+                selectedAgentId={selectedAgentId}
+                onAgent={onAgent}
+                note={draftNote}
+                revision={revision}
+                project={project.id}
+                save={onSaveNote}
+                settle={onSettleNote}
+                flush={onFlush}
+                mentionButton={mentions.button}
+              />
+            </>
           )}
-          <Send
-            memory={project}
-            plugins={activePlugins}
-            editors={editors}
-            accessDenied={accessDenied}
-            onAccessDenied={onAccessDenied}
-            skills={skills}
-            selectedSkill={selectedSkill}
-            onSkill={onSkill}
-            selectedAgentId={selectedAgentId}
-            onAgent={onAgent}
-            note={draftNote}
-            revision={revision}
-            project={project.id}
-            save={onSaveNote}
-            settle={onSettleNote}
-            flush={onFlush}
-            mentionButton={mentions.button}
-          />
         </div>
       </div>
     </aside>

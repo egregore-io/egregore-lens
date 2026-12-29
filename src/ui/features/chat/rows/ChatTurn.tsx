@@ -558,9 +558,12 @@ function UserBubble({
       : status === "sent"
         ? (outgoingTier === "proxy" ? "Model received" : "Sent")
         : undefined;
+  const stoppedAfterSend = status === "not_delivered"
+    && (deliveryReason === "Interrupted before reply" || deliveryReason === "Cancelled before reply");
   const statusLabel = waitingLabel
     ? waitingLabel
     : status === "sending" ? "Sending…"
+    : stoppedAfterSend ? deliveryReason
     : status === "not_delivered" && deliveryRecipient ? `Not delivered to ${deliveryRecipient}`
     : status === "not_delivered" || status === "failed" ? "Not delivered"
     : status === "unconfirmed" ? "Delivery unconfirmed"
@@ -632,7 +635,7 @@ function UserBubble({
           >
             <span className={statusIsCheckmark ? "lens-chat-user-delivery-check" : "lens-chat-user-delivery-label"}>
               {statusLabel}
-              {!statusIsCheckmark && !peerWaiting && deliveryReason ? ` · ${humanErrorMessage(deliveryReason, "")}` : ""}
+              {!statusIsCheckmark && !peerWaiting && !stoppedAfterSend && deliveryReason ? ` · ${humanErrorMessage(deliveryReason, "")}` : ""}
             </span>
             {handleResend ? (
               <button

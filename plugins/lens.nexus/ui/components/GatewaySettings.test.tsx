@@ -67,6 +67,9 @@ it("shows the not-available state when the probe command is missing, and saves a
 
 it("shows the offline lead and tells local from remote Gateways", () => {
   expect(isLocalGateway("http://localhost:4100")).toBe(true);
+  expect(isLocalGateway("bridge://local")).toBe(true);
+  expect(isLocalGateway("bridge://other")).toBe(false);
+  expect(isLocalGateway("bridge://local/extra")).toBe(false);
   expect(isLocalGateway("https://studio.example:4100")).toBe(false);
   const { ui } = makeUi(async () => ({ node: null, links: [] }), false);
   render(<GatewaySettings ui={ui} onSetGateway={vi.fn()} onDevices={vi.fn()} />);

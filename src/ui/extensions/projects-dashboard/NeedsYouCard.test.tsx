@@ -319,10 +319,28 @@ it("lets a question that is no decision of the board be answered in words, asked
   await pass();
 });
 
+it("lets a question on this computer be answered over bridge://local", async () => {
+  vi.useFakeTimers();
+  mocks.roster = [{ ...reachable[0], direct: { ...reachable[0].direct, agentId: "a_sender", gatewayUrl: "bridge://local" } }];
+  const { row, resolve } = request({
+    type: "decision", decision: null, action: null, agent_id: "sender", reason: "Which harbour first?",
+  });
+  render(<Card row={row} />);
+  await write("The north one");
+  expect(mocks.deliver).toHaveBeenCalledWith(
+    expect.objectContaining({ direct: expect.objectContaining({ agentId: "a_sender", gatewayUrl: "bridge://local" }) }),
+    expect.objectContaining({ text: "The north one" }),
+  );
+  expect(resolve).toHaveBeenCalledWith({ id: "ask", resolution_reason: "answered in own words" });
+  await pass();
+});
+
 it.each([
   ["two agents of one name", () => [onThisComputer(), { ...onThisComputer("a_other"), linkId: "l2" }]],
   ["a person of that name", () => [{ ...onThisComputer(), memberKind: "human" }]],
   ["an agent on another computer", () => [{ ...reachable[0], direct: { ...reachable[0].direct, gatewayUrl: "https://remote.example" } }]],
+  ["a non-local bridge authority", () => [{ ...reachable[0], direct: { ...reachable[0].direct, gatewayUrl: "bridge://other" } }]],
+  ["a bridge authority with extra path", () => [{ ...reachable[0], direct: { ...reachable[0].direct, gatewayUrl: "bridge://local/extra" } }]],
   ["an address that only looks like this computer", () => [{ ...reachable[0], direct: { ...reachable[0].direct, gatewayUrl: "https://127.0.0.1.remote.example" } }]],
 ] as const)("without a Gateway sends nothing to %s", async (_who, roster) => {
   vi.useFakeTimers();

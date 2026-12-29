@@ -41,6 +41,8 @@ function sameGateway(a: string, b: string): boolean {
 
 /** Only an address of this very computer counts; one that cannot be read does not. */
 function onThisComputer(gatewayUrl: string): boolean {
+  const normalized = gatewayUrl.trim().replace(/\/+$/, "").toLowerCase();
+  if (normalized === "bridge://local") return true;
   try {
     return /^(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])$/.test(new URL(gatewayUrl).hostname);
   } catch {

@@ -2179,6 +2179,32 @@ function makeLiveConversation(ui: NexusUi) {
       readLaneStream,
       readLaneStream,
     );
+    const workerEnabled =
+      typeof ui.isStreamWorkerEnabled === "function" && ui.isStreamWorkerEnabled();
+    const subscribeWorkerChat = useCallback(
+      (listener: () => void) => {
+        if (!workerEnabled || !sessionLaneKey) return () => {};
+        const unsubState = ui.subscribeWorkerChatState(sessionLaneKey, listener);
+        const unsubReset = ui.subscribeWorkerRailReset(listener);
+        return () => {
+          unsubState();
+          unsubReset();
+        };
+      },
+      [workerEnabled, sessionLaneKey, ui],
+    );
+    const readWorkerChat = useCallback(
+      () =>
+        workerEnabled && sessionLaneKey
+          ? ui.getWorkerChatState(sessionLaneKey)
+          : undefined,
+      [workerEnabled, sessionLaneKey, ui],
+    );
+    const workerChatState = useSyncExternalStore(
+      subscribeWorkerChat,
+      readWorkerChat,
+      () => undefined,
+    );
     // Defer transcript row recomputation & rendering so React yields every ~5 ms
     // to urgent keystrokes instead of committing synchronously from useSyncExternalStore.
     const deferredStreamSnapshot = useDeferredValue(liveStreamSnapshot);
@@ -3389,6 +3415,10 @@ function makeLiveConversation(ui: NexusUi) {
         sessionLaneKey && typeof ui.retainMountedConversationTab === "function"
           ? ui.retainMountedConversationTab(sessionLaneKey)
           : () => undefined;
+      const releaseWorkerLane =
+        sessionLaneKey && typeof ui.retainWorkerVisibleLane === "function"
+          ? ui.retainWorkerVisibleLane(sessionLaneKey)
+          : () => undefined;
       const releaseObserver = ui.retainSessionObserver(
         target,
         runtimeSessionId,
@@ -3396,6 +3426,7 @@ function makeLiveConversation(ui: NexusUi) {
       );
       return () => {
         releaseTab();
+        releaseWorkerLane();
         releaseObserver();
       };
     }, [
@@ -4564,7 +4595,11 @@ function makeLiveConversation(ui: NexusUi) {
       !sessionUnretained &&
       typeof ui.bridgeSessionTurnActive === "function" &&
       ui.bridgeSessionTurnActive(bridgeAgentId, bridgeSessionId);
-    const turnRunning = !stoppedSession && (streamSnapshot.turnActive || bridgeTurnActive || (mode === "session" &&
+    const effectiveTurnActive =
+      workerEnabled && workerChatState !== undefined
+        ? workerChatState.turnActive
+        : streamSnapshot.turnActive;
+    const turnRunning = !stoppedSession && (effectiveTurnActive || bridgeTurnActive || (mode === "session" &&
       !linkedSourceBlocked && !sessionUnretained && status?.connected === true && !snapshot.gatewayOffline &&
       nexusReportsTurn(streamSnapshot, laneMember)));
     const answerSince = useAwaitedAnswer(

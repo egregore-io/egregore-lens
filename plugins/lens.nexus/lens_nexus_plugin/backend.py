@@ -192,6 +192,9 @@ from lens_nexus_plugin.recording_auth import LocalOperatorUnavailable, Recording
 
 _CONTROL_AUTH_RETRY_BASE_S = 1.0
 _CONTROL_AUTH_RETRY_MAX_S = 30.0
+#: How long Lens may miss a desktop sign-in or sign-out outside typed messages.
+_LOGIN_CHECK_S = 3.0
+_NO_LOGIN_SEEN = object()
 from lens_nexus_plugin.local_operator_auth import LinkAdminAuth, LocalOperatorAuth
 
 _RECOVERY_READ_BUDGET_S = 8.0
@@ -233,6 +236,18 @@ from lens_nexus_plugin.agent_skills import (
     normalize_harness,
 )
 from lens_nexus_plugin import daemon_ipc as _daemon_ipc
+from lens_nexus.models import MessageSent
+from lens_nexus_plugin.program_authority import (
+    BOARD_PROGRAM,
+    HUMAN_DEVICE_TOKEN_PREFIX,
+    PROGRAM_TOKEN_HEADER,
+    OperatorKeyLocked,
+    ProgramUnavailable,
+    TypedAuthor,
+    local_operator_name as _local_operator_display_name,
+    session_target,
+)
+from lens_nexus_plugin import program_authority
 from lens_nexus_plugin import skill_packs
 from lens_nexus_plugin import skill_shelf
 from lens_nexus_plugin.custom_mcp_tools import (
@@ -635,11 +650,6 @@ _COMPACT_AFFIRMATIVE_REFUSAL_MARKERS = (
     "can't compact",
     "command rejected before execution",
 )
-_LOCAL_OPERATOR_SESSION_ID = "local-operator"
-_ADMIN_RENAME_KIND = "admin.rename"
-_COMMAND_SEQUENCE = 0
-
-
 _LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1", "[::1]")
 
 
@@ -971,324 +981,6 @@ def _legacy_config_path() -> Path:
 def _nexus_home() -> Path:
     configured = os.environ.get("NEXUS_HOME")
     return Path(configured).expanduser() if configured else Path.home() / ".nexus"
-
-
-def _expand_tilde(value: str) -> str:
-    if value == "~":
-        return str(Path.home())
-    if value.startswith("~/"):
-        return str(Path.home() / value[2:])
-    if value.startswith("file:~/"):
-        return "file:" + str(Path.home() / value[len("file:~/"):])
-    return value
-
-
-def _load_toml(path: Path) -> dict[str, object]:
-    if not path.is_file():
-        return {}
-    try:
-        data = tomllib.loads(path.read_text())
-    except (OSError, tomllib.TOMLDecodeError) as err:
-        logger.error("nexus config unreadable at %s: %s", path, err)
-        return {}
-    return data if isinstance(data, dict) else {}
-
-
-def _nexus_store_config() -> tuple[str, str | None]:
-    config: dict[str, object] = {
-        "db_path": "~/.nexus/nexus.db",
-        "db_url": None,
-        "db_auth_token": "",
-    }
-    config.update(_load_toml(_nexus_home() / "nexus.toml"))
-    config.update(_load_toml(Path("nexus.toml")))
-    if os.environ.get("NEXUS_DB_PATH"):
-        config["db_path"] = os.environ["NEXUS_DB_PATH"]
-    if os.environ.get("NEXUS_DB_URL"):
-        config["db_url"] = os.environ["NEXUS_DB_URL"]
-    if os.environ.get("NEXUS_DB_AUTH_TOKEN"):
-        config["db_auth_token"] = os.environ["NEXUS_DB_AUTH_TOKEN"]
-
-    db_url = config.get("db_url")
-    location = str(db_url).strip() if db_url is not None else ""
-    if not location:
-        location = str(config.get("db_path") or "~/.nexus/nexus.db")
-    location = _expand_tilde(location)
-    if not (
-        location == ":memory:"
-        or location.startswith(("file:", "http://", "https://", "libsql://"))
-    ):
-        location = f"file:{location}"
-    token = str(config.get("db_auth_token") or "").strip() or None
-    return location, token
-
-
-def _local_operator_display_name() -> str:
-    operator_path = _nexus_home() / "operator.json"
-    if operator_path.is_file():
-        try:
-            parsed = json.loads(operator_path.read_text())
-            name = parsed.get("name") if isinstance(parsed, dict) else None
-            if isinstance(name, str) and name.strip():
-                return name.strip()
-        except (OSError, json.JSONDecodeError):
-            pass
-    for key in ("USER", "LOGNAME"):
-        value = os.environ.get(key)
-        if value and value.strip():
-            return value.strip()
-    return "operator"
-
-
-def _now_ms() -> int:
-    return int(time.time() * 1000)
-
-
-def _new_command_id(kind: str) -> str:
-    global _COMMAND_SEQUENCE
-    _COMMAND_SEQUENCE += 1
-    sanitized = kind.replace(".", "_")
-    return f"cmd_{sanitized}_{_now_ms()}_{os.getpid()}_{_COMMAND_SEQUENCE}"
-
-
-def _contract_error_kind(code: str, message: str) -> str:
-    lowered = f"{code} {message}".lower()
-    if "conflict" in lowered or "already" in lowered or "taken" in lowered:
-        return "conflict"
-    if "unauthorized" in lowered:
-        return "unauthorized"
-    if "not_found" in lowered or "not found" in lowered:
-        return "not_found"
-    return "upstream"
-
-
-class _CommandIntentClient:
-    def __init__(
-        self,
-        *,
-        location: str,
-        auth_token: str | None,
-        project: str,
-    ):
-        self.location = location
-        self.auth_token = auth_token
-        self.project = project
-        self.caller_name = _local_operator_display_name()
-
-    async def command(self, kind: str, request: dict[str, object | None]) -> dict:
-        command_id = _new_command_id(kind)
-        request_json = json.dumps(request, separators=(",", ":"))
-        await self._insert_pending(command_id, kind, request_json)
-        return await self._poll_result(command_id)
-
-    async def _insert_pending(
-        self, command_id: str, kind: str, request_json: str
-    ) -> None:
-        params: list[object | None] = [
-            command_id,
-            kind,
-            self.project,
-            self.caller_name,
-            _LOCAL_OPERATOR_SESSION_ID,
-            None,
-            _LOCAL_OPERATOR_SESSION_ID,
-            None,
-            "human",
-            "admin",
-            None,
-            request_json,
-            _now_ms(),
-        ]
-        sql = (
-            "INSERT INTO command_intents (command_id, kind, status, project, "
-            "caller_name, caller_session_id, caller_agent_id, "
-            "caller_runtime_id, caller_client_key, caller_kind, caller_tier, "
-            "idempotency_key, request_json, result_json, error_json, attempts, "
-            "created_at, claimed_at, lease_until, completed_at) VALUES "
-            "(?1, ?2, 'pending', ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, "
-            "?12, NULL, NULL, 0, ?13, NULL, NULL, NULL)"
-        )
-        await self._execute(sql, params)
-
-    async def _poll_result(self, command_id: str) -> dict:
-        deadline = time.monotonic() + _LAUNCH_TIMEOUT_S
-        while time.monotonic() < deadline:
-            row = await self._query_one(
-                "SELECT status, result_json, error_json FROM command_intents "
-                "WHERE command_id = ?1",
-                [command_id],
-            )
-            if row is None:
-                raise PluginCommandError(
-                    f"command intent disappeared: {command_id}",
-                    kind="upstream",
-                )
-            status, result_json, error_json = row
-            if status == "done":
-                if not isinstance(result_json, str) or not result_json:
-                    raise PluginCommandError(
-                        f"command intent completed without result: {command_id}",
-                        kind="upstream",
-                    )
-                parsed = json.loads(result_json)
-                return parsed if isinstance(parsed, dict) else {}
-            if status == "error":
-                parsed_error = (
-                    json.loads(error_json)
-                    if isinstance(error_json, str) and error_json
-                    else {}
-                )
-                code = str(parsed_error.get("code") or "upstream")
-                message = str(parsed_error.get("message") or "daemon launch failed")
-                raise PluginCommandError(
-                    message, kind=_contract_error_kind(code, message)
-                )
-            await asyncio.sleep(_COMMAND_POLL_INTERVAL_S)
-        raise PluginCommandError(
-            f"timed out waiting for command intent: {command_id}", kind="upstream"
-        )
-
-    async def _execute(self, sql: str, params: list[object | None]) -> None:
-        if self.location.startswith(("http://", "https://")):
-            await self._hrana_execute(sql, params)
-            return
-        from lens.plugin.data import open_external_sqlite
-
-        path = self._sqlite_path()
-        with closing(
-            open_external_sqlite(
-                path,
-                caller_plugin="lens.nexus",
-                reason="nexus_command_ingress",
-                mode="rw",
-                timeout=10.0,
-            )
-        ) as conn, conn:
-            conn.execute(sql, params)
-
-    async def _query_one(
-        self, sql: str, params: list[object | None]
-    ) -> tuple[object | None, object | None, object | None] | None:
-        if self.location.startswith(("http://", "https://")):
-            return await self._hrana_query_one(sql, params)
-        from lens.plugin.data import open_external_sqlite
-
-        path = self._sqlite_path()
-        with closing(
-            open_external_sqlite(
-                path,
-                caller_plugin="lens.nexus",
-                reason="nexus_command_ingress",
-                mode="rw",
-                timeout=10.0,
-            )
-        ) as conn, conn:
-            row = conn.execute(sql, params).fetchone()
-        if row is None:
-            return None
-        return (row[0], row[1], row[2])
-
-    def _sqlite_path(self) -> str:
-        if self.location.startswith("file:"):
-            return _expand_tilde(self.location[len("file:"):])
-        if self.location == ":memory:":
-            return self.location
-        if self.location.startswith("libsql://"):
-            raise PluginCommandError(
-                "libsql:// Nexus stores need the nexus daemon's HTTP db_url "
-                "for plugin command ingress",
-                kind="config",
-            )
-        return _expand_tilde(self.location)
-
-    async def _hrana_execute(self, sql: str, params: list[object | None]) -> None:
-        await self._hrana_pipeline(sql, params, want_rows=False)
-
-    async def _hrana_query_one(
-        self, sql: str, params: list[object | None]
-    ) -> tuple[object | None, object | None, object | None] | None:
-        result = await self._hrana_pipeline(sql, params, want_rows=True)
-        rows = result.get("rows") if isinstance(result, dict) else None
-        if not isinstance(rows, list) or not rows:
-            return None
-        row = rows[0]
-        if not isinstance(row, list):
-            return None
-        values = [_hrana_value(item) for item in row[:3]]
-        while len(values) < 3:
-            values.append(None)
-        return (values[0], values[1], values[2])
-
-    async def _hrana_pipeline(
-        self, sql: str, params: list[object | None], *, want_rows: bool
-    ) -> dict:
-        headers: dict[str, str] = {}
-        if self.auth_token:
-            headers["Authorization"] = f"Bearer {self.auth_token}"
-        stmt = {
-            "sql": sql,
-            "args": [_hrana_arg(param) for param in params],
-            "want_rows": want_rows,
-        }
-        async with open_httpx_client(url=self.location, headers=headers, client_cls=httpx.AsyncClient, timeout=_LAUNCH_TIMEOUT_S) as client:
-            response = await client.post(
-                self.location.rstrip("/") + "/v2/pipeline",
-                headers=headers,
-                # `close` releases the Hrana stream in the same pipeline. Without
-                # it every call leaves a dangling open stream (non-null baton);
-                # sqld then hands a later request a connection abandoned
-                # mid-implicit-transaction and its cleanup COMMIT fails with
-                # "cannot commit - no transaction is active" (live-gate hit).
-                json={
-                    "requests": [
-                        {"type": "execute", "stmt": stmt},
-                        {"type": "close"},
-                    ]
-                },
-            )
-        if response.status_code >= 400:
-            raise PluginCommandError(
-                f"nexus store {response.status_code} on command ingress: "
-                f"{without_keys(response.text)[:200]}",
-                kind="upstream",
-            )
-        payload = response.json()
-        results = payload.get("results") if isinstance(payload, dict) else None
-        first = results[0] if isinstance(results, list) and results else None
-        if not isinstance(first, dict) or first.get("type") != "ok":
-            raise PluginCommandError(
-                f"nexus store command ingress failed: {payload}",
-                kind="upstream",
-            )
-        item = first.get("response")
-        if not isinstance(item, dict):
-            return {}
-        result = item.get("result")
-        return result if isinstance(result, dict) else {}
-
-
-def _hrana_arg(value: object | None) -> dict[str, object]:
-    if value is None:
-        return {"type": "null"}
-    if isinstance(value, bool):
-        return {"type": "integer", "value": "1" if value else "0"}
-    if isinstance(value, int):
-        return {"type": "integer", "value": str(value)}
-    if isinstance(value, float):
-        return {"type": "float", "value": value}
-    return {"type": "text", "value": str(value)}
-
-
-def _hrana_value(value: object) -> object | None:
-    if isinstance(value, dict):
-        kind = value.get("type")
-        if kind == "null":
-            return None
-        if kind == "integer":
-            raw = value.get("value")
-            return int(raw) if isinstance(raw, str) and raw.isdigit() else raw
-        return value.get("value")
-    return value
 
 
 #: Frontend `ctx.events.on("terminal", ...)` receives payloads emitted here.
@@ -3320,6 +3012,28 @@ class NexusBackend:
         self._control_auth_error = detail
         return failures, delay
 
+    async def _follow_login(self, *, now: bool = False) -> None:
+        """Renew Lens's credentials when the operator signed in, out, or in again.
+
+        Without this the first action after every sign-in would be refused. Nexus is
+        asked at most every few seconds, and always before a typed message."""
+        if getattr(self, "_control_scope", None) is None or self._has_explicit_credentials():
+            return
+        clock = time.monotonic()
+        if not now and clock < getattr(self, "_login_checked_until", 0.0):
+            return
+        self._login_checked_until = clock + _LOGIN_CHECK_S
+        try:
+            epoch = await program_authority.login_epoch()
+        except ProgramUnavailable:
+            return  # The credential path reports this, with back-off.
+        known = getattr(self, "_control_login_epoch", _NO_LOGIN_SEEN)
+        self._control_login_epoch = epoch
+        if known is not _NO_LOGIN_SEEN and known != epoch:
+            self._control_auth.invalidate()
+            self._link_auth.invalidate()
+            self._reset_control_auth_retry()
+
     async def _ensure_local_operator_auth(
         self,
         expected_source: tuple[str, str] | None = None,
@@ -3394,6 +3108,7 @@ class NexusBackend:
         self._control_scope = scope
         if self._control_auth_stopped:
             return
+        await self._follow_login()
         current_boot_id = daemon_ipc.peek_daemon_boot_id()
         last_boot_id = getattr(self, "_control_auth_last_boot_id", None)
         backoff_boot_id = getattr(self, "_control_auth_backoff_boot_id", None)
@@ -3410,9 +3125,8 @@ class NexusBackend:
             (last_boot_id is not None and current_boot_id != last_boot_id)
             or (backoff_boot_id is not None and current_boot_id != backoff_boot_id)
         ):
-            # Daemon restarted with a new boot ID: drop stale cached operator token
+            # Daemon restarted with a new boot ID: drop the old credentials
             # and clear backoff immediately so the first request after ready succeeds.
-            daemon_ipc.invalidate_operator_token()
             self._reset_control_auth_retry()
             if last_boot_id is not None and current_boot_id != last_boot_id:
                 self._control_auth.invalidate()
@@ -3470,6 +3184,7 @@ class NexusBackend:
                     self._last_control_proof = None
                 raise
             detail = str(error).replace("recording", "control")
+            self._control_auth_reason = detail.partition("unavailable: ")[2] or detail
             if isinstance(error, (LocalOperatorUnavailable, TransientAuthError)):
                 deferred = self._defer_control_auth_retry(
                     None if isinstance(error, LocalOperatorUnavailable) else detail,
@@ -3500,6 +3215,7 @@ class NexusBackend:
         self._control_auth_error = None
         self._control_auth_rejected_bearer = None
         self._gateway_unready_for_auth = False
+        self._control_auth_reason = None
         self._control_auth_last_boot_id = current_boot_id or daemon_ipc.peek_daemon_boot_id()
         new_bearer = self._control_auth.bearer(scope)
         if new_bearer and await is_current():
@@ -3548,7 +3264,6 @@ class NexusBackend:
 
         self._cancel_proactive_control_auth_refresh()
         self._control_auth.invalidate()
-        daemon_ipc.invalidate_operator_token()
         self._control_auth_rejected_bearer = getattr(self, "_last_control_bearer", None)
         self._last_control_bearer = None
         self._last_control_proof = None
@@ -3600,10 +3315,7 @@ class NexusBackend:
             pass
 
     def _reject_link_auth(self, status: int) -> None:
-        from lens_nexus_plugin import daemon_ipc
-
         self._link_auth.invalidate()
-        daemon_ipc.invalidate_operator_token()
         if status in (401, 503):
             self._link_auth_stopped = False
             self._link_auth_error = None
@@ -3838,8 +3550,11 @@ class NexusBackend:
                         await self._check_control_scope(scope, bearer)
                         return
                     self._reject_control_auth(response.status_code)
-                    raise PluginCommandError(
+                    refused = PluginCommandError(
                         f"Gateway control request unavailable: HTTP {response.status_code}", kind="user")
+                    # The Gateway did not act on it, so callers can say nothing was sent.
+                    refused.status_code = response.status_code
+                    raise refused
                 if response.status_code == 403:
                     # a 403 can be the Gateway's (or a linked peer's)
                     # typed refusal. Keep its code and message so callers show
@@ -4223,15 +3938,6 @@ class NexusBackend:
         except Exception:  # noqa: BLE001 — evidence must never break the read
             pass
 
-    def _configured_project(self) -> str:
-        stored = self._host.storage.get("project")
-        if isinstance(stored, str) and stored.strip():
-            return stored.strip()
-        env_project = os.environ.get("NEXUS_PROJECT")
-        if env_project and env_project.strip():
-            return env_project.strip()
-        return "default"
-
     @staticmethod
     def _identity_policy_for_name(name: str | None) -> str:
         if not name:
@@ -4239,14 +3945,6 @@ class NexusBackend:
         if name.startswith("a_"):
             return "explicitAgentId"
         return "explicitName"
-
-    def _command_intent_client(self, project: str) -> _CommandIntentClient:
-        location, auth_token = _nexus_store_config()
-        return _CommandIntentClient(
-            location=location,
-            auth_token=auth_token,
-            project=project,
-        )
 
     async def _launch_via_cli_parity_ingress(
         self, spawn_request: dict[str, object | None], *,
@@ -4845,6 +4543,20 @@ class NexusBackend:
             raise PluginCommandError("Local bridge source changed; discard stale read", kind="user")
         return current_gen
 
+    def _recheck_local_bridge_send_source(self, start_gen: str) -> None:
+        if getattr(self, "_login_in_progress", 0) > 0:
+            raise PluginCommandError("Sign-in is in progress; nothing was sent", kind="unavailable")
+        self._ensure_local_bridge_read_source(start_gen=start_gen)
+
+    async def _verify_local_bridge_operator_proof(
+        self, target: dict[str, Any], message: str, *, action: str = "human_send"
+    ) -> None:
+        """Require login-session operator proof before any local-bridge typed message."""
+        try:
+            await asyncio.to_thread(program_authority.operator_proof, target, message, action)
+        except (OperatorKeyLocked, ProgramUnavailable) as error:
+            raise PluginCommandError(str(error), kind="auth") from None
+
     async def threads(
         self, body: NexusThreadsArgs, app_handle: "AppHandle"
     ) -> NexusThreadsResult:
@@ -5281,6 +4993,8 @@ class NexusBackend:
         With `expectedGatewayUrl` (answers to a DM's list items) the send is
         fenced to that Gateway through its captured client, or refused with
         nothing sent; an uncertain outcome is reported, never retried."""
+        # Before credentials are captured: a new login replaces them.
+        await self._follow_login(now=True)
         sent_at_ms = int(time.time() * 1000)
         expected_gw = (body.expected_gateway_url or "").strip()
         if expected_gw == "bridge://local" or (
@@ -5291,12 +5005,17 @@ class NexusBackend:
             if getattr(self, "_login_in_progress", 0) > 0:
                 raise PluginCommandError("Sign-in is in progress; nothing was sent", kind="unavailable")
             start_gen = self._ensure_local_bridge_read_source()
+            await self._verify_local_bridge_operator_proof(
+                {"verb": "dm", "name": body.name}, body.message, action="human_send"
+            )
+            self._recheck_local_bridge_send_source(start_gen)
             voice_meta = body.voice_options().get("metadata")
             try:
                 await _daemon_ipc.send_message_post(
                     {"verb": "dm", "name": body.name},
                     body.message,
                     metadata=voice_meta if isinstance(voice_meta, dict) else None,
+                    before_write=lambda: self._recheck_local_bridge_send_source(start_gen),
                 )
             except _daemon_ipc.DaemonIpcUnavailable as err:
                 raise PluginCommandError(str(err), kind="unavailable") from None
@@ -5391,7 +5110,6 @@ class NexusBackend:
         try:
             gateway, _ = await self._resolve_gateway()
             client, _, _ = await self._captured_source(gateway)
-            self._require_csrf_for_cookie_writes(gateway)
             roster = await client.members.list()
         except (PluginCommandError, NexusError, ValueError):
             return NexusQuotaNotificationResult(delivered=False)
@@ -5406,8 +5124,9 @@ class NexusBackend:
             # The daemon owns deduplication even if our acknowledgement was lost.
             key = uuid.uuid5(uuid.NAMESPACE_URL, json.dumps([body.provider, body.event_id, target]))
             try:
-                await client.messages.notify_agent(
-                    target, body.message, source="lens.usage", idempotency_key=f"lens-usage:{key}",
+                await self._notify_as_program(
+                    gateway, target, body.message,
+                    source="lens.usage", idempotency_key=f"lens-usage:{key}",
                 )
             except (PluginCommandError, NexusError, ValueError):
                 delivered = False
@@ -5496,6 +5215,14 @@ class NexusBackend:
                 return _dm_refused("local bridge is not active for this source; nothing was sent")
             if body.node is not None:
                 return _dm_refused("remote peer lanes are not reachable over the local bridge; nothing was sent")
+            try:
+                start_gen = self._ensure_local_bridge_read_source()
+                await self._verify_local_bridge_operator_proof(
+                    {"verb": "dm", "agentId": body.agent_id}, body.message, action="human_send"
+                )
+                self._recheck_local_bridge_send_source(start_gen)
+            except PluginCommandError as error:
+                return _dm_refused(f"{error}; nothing was sent")
             sent_at_ms = int(time.time() * 1000)
             voice_meta = body.voice_options().get("metadata")
             try:
@@ -5504,7 +5231,10 @@ class NexusBackend:
                     body.message,
                     idempotency_key=body.idempotency_key,
                     metadata=voice_meta if isinstance(voice_meta, dict) else None,
+                    before_write=lambda: self._recheck_local_bridge_send_source(start_gen),
                 )
+            except PluginCommandError as error:
+                return _dm_refused(f"{error}; nothing was sent")
             except (_daemon_ipc.DaemonIpcUnavailable, _daemon_ipc.DaemonIpcCommandRefused) as error:
                 return _dm_refused(f"{error}; nothing was sent")
             except _daemon_ipc.DaemonIpcCommandUncertain:
@@ -5521,6 +5251,8 @@ class NexusBackend:
                 about_something_else=not body.from_chat,
             )
             return NexusDmAgentResult(status="accepted", messageId=message_id)
+        # Before credentials are captured: a new login replaces them.
+        await self._follow_login(now=True)
         try:
             client, _, _ = await self._captured_source(
                 body.expected_gateway_url, mismatch="the agent is linked on another Gateway"
@@ -5584,14 +5316,11 @@ class NexusBackend:
         if getattr(self, "_login_in_progress", 0) > 0:
             return _dm_refused("Sign-in is in progress; nothing was sent")
         try:
-            if body.expected_gateway_url is not None:
-                client, gateway, _ = await self._captured_source(
-                    body.expected_gateway_url, mismatch="the agent is linked on another Gateway"
-                )
-            else:
-                gateway, _ = await self._resolve_gateway()
-                client, _, _ = await self._captured_source(gateway)
-            self._require_csrf_for_cookie_writes(gateway)
+            gateway, _ = await self._resolve_gateway()
+            _assert_loopback(gateway)
+            if (body.expected_gateway_url is not None
+                    and body.expected_gateway_url.rstrip("/") != gateway.rstrip("/")):
+                raise PluginCommandError("the agent is linked on another Gateway", kind="user")
         except PluginCommandError as error:
             return _dm_refused(f"{error}; nothing was sent")
         except Exception:  # noqa: BLE001 - not connected: nothing was sent
@@ -5599,10 +5328,9 @@ class NexusBackend:
         if getattr(self, "_login_in_progress", 0) > 0:
             return _dm_refused("Sign-in is in progress; nothing was sent")
         try:
-            sent = await client.messages.notify_agent(
-                body.agent_id,
-                body.message,
-                source="lens.action-board",
+            sent = await self._notify_as_program(
+                gateway, body.agent_id, body.message,
+                source=BOARD_PROGRAM, child=BOARD_PROGRAM,
                 idempotency_key=body.idempotency_key,
             )
         except (PluginCommandError, NexusUpstreamError) as error:
@@ -7233,11 +6961,93 @@ class NexusBackend:
                 "try again.",
                 kind="user",
             )
-        raise PluginCommandError(
-            "Sign in to use this gateway — no write credentials are stored "
-            "for it. Complete the Nexus sign-in, then try again.",
-            kind="user",
-        )
+        raise PluginCommandError(self._no_credentials_words(), kind="user")
+
+    def _no_credentials_words(self) -> str:
+        """Why nothing can be sent. The local desktop needs no sign-in in Lens."""
+        if self._has_explicit_credentials():
+            return ("Sign in to use this gateway — no write credentials are stored "
+                    "for it. Complete the Nexus sign-in, then try again.")
+        reason = getattr(self, "_control_auth_reason", None)
+        return "Lens is not connected to Nexus yet" + (f": {reason}" if reason else "")
+
+    def _signed_in_human(self, gateway: str) -> bool:
+        """True only for a person's own credential: a full session, or their device token.
+
+        Any other configured bearer may belong to a program or an agent, so typed
+        text sent with it still needs the operator's login proof."""
+        cookie, csrf = self._scoped_pair(gateway)
+        bearer = self._configured_bearer(gateway)
+        return bool((cookie and csrf) or (bearer and bearer.startswith(HUMAN_DEVICE_TOKEN_PREFIX)))
+
+    async def _typed_author(
+        self, gateway: str, target: dict[str, Any], message: str, *, action: str = "human_send",
+    ) -> TypedAuthor:
+        """Prove who typed ``message`` before anything is recorded or sent."""
+        generation = self._session_source_generation
+        try:
+            author = await program_authority.typed_author(
+                gateway, target, message, signed_in=self._signed_in_human(gateway), action=action)
+        except (OperatorKeyLocked, ProgramUnavailable) as error:
+            raise PluginCommandError(str(error), kind="auth") from None
+        await self._require_same_source(gateway, generation)
+        return author
+
+    async def _require_same_source(self, gateway: str, generation: str) -> None:
+        current, _source = await self._resolve_gateway()
+        if (current.rstrip("/") != gateway.rstrip("/")
+                or generation != self._session_source_generation):
+            raise PluginCommandError(
+                "Gateway changed before dispatch; nothing was sent", kind="user")
+
+    async def _notify_as_program(
+        self, gateway: str, agent_id: str, message: str, *,
+        source: str, idempotency_key: str, child: str | None = None,
+    ) -> MessageSent:
+        """One notification from Lens itself: only the program token, whoever is signed in."""
+        generation = self._session_source_generation
+        path = "/api/v1/notifications"
+        payload = {
+            "target": {"kind": "agent", "agentId": agent_id}, "body": message,
+            "source": source, "idempotencyKey": idempotency_key,
+        }
+        denied: str | None = None
+        while True:
+            try:
+                token = await program_authority.program_token(gateway, child, denied=denied)
+            except ProgramUnavailable as error:
+                raise PluginCommandError(str(error), kind="auth") from None
+            await self._require_same_source(gateway, generation)
+            try:
+                async with open_httpx_client(
+                    url=gateway,
+                    base_url=gateway,
+                    timeout=_TIMEOUT_S,
+                    trust_env=False,
+                    follow_redirects=False,
+                    client_cls=httpx.AsyncClient,
+                ) as client:
+                    response = await client.post(
+                        path, json=payload, headers={PROGRAM_TOKEN_HEADER: token})
+            except httpx.HTTPError as error:
+                _invalidate_gateway_health(gateway)
+                raise PluginCommandError(
+                    f"nexus gateway unreachable at {gateway}: {error}", kind="upstream",
+                ) from error
+            if response.status_code == 401 and denied is None:
+                denied = token
+                continue
+            break
+        if response.status_code >= 400:
+            raise _gateway_http_error(path, response)
+        try:
+            answer = response.json()
+            if not str(answer["messageId"]).strip():
+                raise ValueError("empty message id")
+            return MessageSent.model_validate(answer)
+        except (KeyError, TypeError, ValueError):
+            raise NexusProtocolError(
+                "the Gateway acknowledged the notification without a message id") from None
 
     @staticmethod
     def _check_captured_http_auth(client, url, captured_scope) -> None:
@@ -7260,6 +7070,8 @@ class NexusBackend:
         expected_status: int | tuple[int, ...] | None = None,
         dispatch_guard: Callable[[], None] | None = None,
     ) -> Any:
+        if path == "/api/v1/messages":
+            await self._follow_login(now=True)
         client, url = await self._client()
         # A captured scope is checked first: a request that resolved to another
         # Gateway or credential is refused as a scope change, not as sign-in.
@@ -7267,6 +7079,9 @@ class NexusBackend:
         if dispatch_guard is not None:
             dispatch_guard()
         self._require_csrf_for_cookie_writes(url)
+        if path == "/api/v1/messages":
+            author = await self._typed_author(url, payload["to"], payload["body"])
+            headers = {**(headers or {}), **author.headers()}
         hooks = getattr(client, "event_hooks", None)
         request_hooks: list[Any] | None = None
         guard_hook: Any = None
@@ -7790,6 +7605,15 @@ class NexusBackend:
                 if body.client_message_id is None:
                     raise PluginCommandError("Channel source changed; nothing was sent", kind="user")
                 return _dm_refused("Channel source could not be verified; nothing was sent")
+            try:
+                await self._verify_local_bridge_operator_proof(
+                    {"verb": "post", "thread": body.thread}, body.message, action="human_send"
+                )
+                self._recheck_local_bridge_send_source(start_gen)
+            except PluginCommandError as err:
+                if body.client_message_id is None:
+                    raise
+                return _dm_refused(f"{err}; nothing was sent")
             voice_meta = body.voice_options().get("metadata")
             try:
                 message_id = await _daemon_ipc.send_message_post(
@@ -7798,7 +7622,12 @@ class NexusBackend:
                     idempotency_key=body.client_message_id,
                     expected_thread_id=body.expected_thread_id,
                     metadata=voice_meta if isinstance(voice_meta, dict) else None,
+                    before_write=lambda: self._recheck_local_bridge_send_source(start_gen),
                 )
+            except PluginCommandError as err:
+                if body.client_message_id is None:
+                    raise
+                return _dm_refused(f"{err}; nothing was sent")
             except _daemon_ipc.DaemonIpcUnavailable as err:
                 if body.client_message_id is None:
                     raise PluginCommandError(str(err), kind="unavailable") from None
@@ -7820,6 +7649,8 @@ class NexusBackend:
             if body.client_message_id is None:
                 return NexusOkResult()
             return NexusDmAgentResult(status="accepted", messageId=message_id)
+        # Before credentials are captured: a new login replaces them.
+        await self._follow_login(now=True)
         if body.client_message_id is None:
             client = await self._source_client(body.expected_gateway_url)
             await client.messages.post(body.thread, body.message, **body.voice_options())
@@ -8672,11 +8503,7 @@ class NexusBackend:
                 kind="user",
             )
         if not bearer and not (cookie and csrf):
-            raise PluginCommandError(
-                "Sign in to message agents — no human identity is stored. "
-                "Complete the Nexus sign-in, then try again.",
-                kind="user",
-            )
+            raise PluginCommandError(self._no_credentials_words(), kind="user")
 
     async def models(
         self, body: NexusSessionModelsArgs, app_handle: "AppHandle"
@@ -9042,11 +8869,7 @@ class NexusBackend:
                 kind="user",
             )
         else:
-            raise PluginCommandError(
-                "Sign in to message agents — no human identity is stored. "
-                "Complete the Nexus sign-in, then try again.",
-                kind="user",
-            )
+            raise PluginCommandError(self._no_credentials_words(), kind="user")
         return url, headers, protocols, bearer, cookie, csrf
 
     async def _session_reader(
@@ -9205,6 +9028,7 @@ class NexusBackend:
             self._bind_session_stream_emitter(app_handle)
             if selection is not None and selection.expected_session_id != body.session_id:
                 raise PluginCommandError("configured prompt selection belongs to a different runtime session", kind="user")
+            await self._follow_login(now=True)
             client = await self._nexus()
             gateway = client.configured_gateway
             if body.expected_gateway_url is not None and body.expected_gateway_url.rstrip("/") != str(gateway).rstrip("/"):
@@ -9212,6 +9036,12 @@ class NexusBackend:
             if not isinstance(gateway, str) or not gateway:
                 raise PluginCommandError("Nexus gateway is not configured for this session", kind="upstream")
             self._require_portable_session_write_auth(gateway)
+            author = await self._typed_author(
+                gateway,
+                session_target(body.agent_id, body.session_id, getattr(body, "node", None)),
+                body.message,
+                action="human_prompt",
+            )
             source_generation = client.sessions.source_generation
             body_node = getattr(body, "node", None)
             if not body_node:
@@ -9257,6 +9087,7 @@ class NexusBackend:
                 body.message,
                 client_message_id=client_message_id,
                 model_selection=selection,
+                authorship=author.frame_fields(),
                 **({"retry": True} if body.retry else {}),
                 **body.voice_options(),
             )
@@ -10077,11 +9908,18 @@ class NexusBackend:
         generation = self._session_source_generation
         try:
             self._bind_session_stream_emitter(app_handle)
+            await self._follow_login(now=True)
             client = await self._nexus()
             gateway = client.configured_gateway
             if body.expected_gateway_url is not None and body.expected_gateway_url.rstrip("/") != gateway.rstrip("/"):
                 raise PluginCommandError("session gateway no longer matches the captured gateway", kind="user")
             self._require_portable_session_write_auth(gateway)
+            author = await self._typed_author(
+                gateway,
+                session_target(body.agent_id, body.session_id, getattr(body, "node", None)),
+                body.message,
+                action="human_steer",
+            )
             generation = client.sessions.source_generation
             scope = self._submission_scope(gateway)
             if not getattr(body, "node", None):
@@ -10116,7 +9954,7 @@ class NexusBackend:
         try:
             result = await self._steer_attempt(
                 body.model_copy(update={"client_message_id": client_message_id}), app_handle,
-                gateway=gateway, scope=scope, generation=generation,
+                gateway=gateway, scope=scope, generation=generation, author=author,
             )
             if generation != self._session_source_generation or scope != self._submission_scope(gateway):
                 raise RuntimeError("redirect source changed")
@@ -10176,7 +10014,7 @@ class NexusBackend:
 
     async def _steer_attempt(
         self, body: NexusSteerArgs, app_handle: "AppHandle", *,
-        gateway: str, scope: str, generation: str,
+        gateway: str, scope: str, generation: str, author: TypedAuthor,
     ) -> NexusSteerResult:
         """Redirect now through the daemon-advertised harness adapter."""
         self._bind_session_stream_emitter(app_handle)
@@ -10197,6 +10035,7 @@ class NexusBackend:
                     body.message,
                     client_message_id=client_message_id,
                     agent_id=body.agent_id,
+                    authorship=author.frame_fields(),
                 )
             except RuntimeError as err:
                 raise PluginCommandError(
@@ -12013,7 +11852,7 @@ class NexusBackend:
         Lens supplies the stable ``a_*`` identity (or exact ``s_*`` fallback),
         never a mutable display name. The daemon remains the sole authority for
         uniqueness and atomic identity/session reference updates.
-        wire: nexus.rename_agent -> command intent ``admin.rename``
+        wire: nexus.rename_agent -> daemon command ``admin.rename``, as the Lens program
         """
         source = body.source.strip()
         target = body.new_name.strip()
@@ -12022,17 +11861,16 @@ class NexusBackend:
                 "agent rename requires a stable source and non-empty name",
                 kind="user",
             )
-        used_local_bridge = False
         if getattr(self, "_local_bridge_mode", False) and not self._is_remote_gateway_override():
-            used_local_bridge = True
             start_gen = self._ensure_local_bridge_read_source()
             try:
                 endpoint = _daemon_ipc.read_daemon_ipc_endpoint()
                 payload = await _daemon_ipc.send_daemon_ipc_command(
                     endpoint,
-                    kind=_ADMIN_RENAME_KIND,
+                    kind="admin.rename",
                     params={"source": source, "target": target},
                     idempotency_key=f"rename:{uuid.uuid4().hex}",
+                    before_write=lambda: self._ensure_local_bridge_read_source(start_gen=start_gen),
                 )
             except _daemon_ipc.DaemonIpcUnavailable as err:
                 raise PluginCommandError(str(err), kind="unavailable") from None
@@ -12041,18 +11879,19 @@ class NexusBackend:
             except _daemon_ipc.DaemonIpcCommandUncertain as err:
                 raise PluginCommandError(str(err), kind="upstream") from None
             self._ensure_local_bridge_read_source(start_gen=start_gen)
+            try:
+                result = NexusRenameAgentResult.model_validate(payload)
+            except ValueError as error:
+                raise PluginCommandError(
+                    "Local Nexus daemon returned an invalid rename payload",
+                    kind="upstream",
+                ) from error
         else:
-            client = self._command_intent_client(self._configured_project())
-            payload = await client.command(
-                _ADMIN_RENAME_KIND,
-                {"source": source, "target": target},
-            )
-        try:
+            try:
+                payload = await _daemon_ipc.rename_agent(source, target)
+            except _daemon_ipc.DaemonIpcUnavailable as error:
+                raise PluginCommandError(str(error), kind="upstream") from None
             result = NexusRenameAgentResult.model_validate(payload)
-        except ValueError as error:
-            if used_local_bridge:
-                raise PluginCommandError("Local Nexus daemon returned an invalid rename payload", kind="upstream") from error
-            raise
         for ref in {source, result.agent_id, result.previous, result.name}:
             if isinstance(ref, str) and ref.strip():
                 self._invalidate_affordance_cache(agent_ref=ref.strip(), reason="rename_agent")

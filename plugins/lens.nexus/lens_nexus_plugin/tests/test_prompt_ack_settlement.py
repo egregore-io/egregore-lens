@@ -79,6 +79,11 @@ def _make_backend(tmp_path) -> tuple[NexusBackend, _StubClient, list[SessionStre
         return client
 
     backend._nexus = _nexus  # type: ignore[method-assign]
+
+    async def resolve_gateway():
+        return GATEWAY, "test"
+
+    backend._resolve_gateway = resolve_gateway
     return backend, client, created_streams
 
 

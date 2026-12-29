@@ -8,6 +8,7 @@ import threading
 from pathlib import Path
 from types import SimpleNamespace
 
+from lens_nexus_plugin import program_authority
 from lens_nexus_plugin import backend as backend_mod
 from lens_nexus_plugin.bridge_models import (
     NexusObserveArgs,
@@ -25,6 +26,16 @@ def _make_backend(monkeypatch, tmp_path: Path, *, max_readers: int = 4) -> backe
     be = backend_mod.NexusBackend(host)
     be._observers = observe.ObserveRegistry(max_readers=max_readers)
     be._session_source_generation = be._observers.source_generation
+
+    # Threads never start here, so the author proof cannot use one.
+    async def typed_author(*_args, **_kwargs):
+        return program_authority.TypedAuthor(carrier="nx_sys_test_lens", proof="test-proof")
+
+    async def resolve_gateway():
+        return "http://127.0.0.1:4100", "test"
+
+    monkeypatch.setattr(program_authority, "typed_author", typed_author)
+    monkeypatch.setattr(be, "_resolve_gateway", resolve_gateway)
     return be
 
 

@@ -31,14 +31,16 @@ def test_active_matching_harnesses_only_and_stable_per_recipient_retry(monkeypat
 
     def gateway(req):
         nonlocal fail
-        assert req.headers["authorization"] == "Bearer tok_routes"
         if req.url.path == "/api/v1/members":
+            assert req.headers["authorization"] == "Bearer tok_routes"
             return httpx.Response(200, json={"members": [
                 row("a_one", harness), row("a_one", harness), row("a_two", harness, presence="busy", kind="local.agent"),
                 row("a_sleep", harness, presence="offline"), row("a_human", harness, kind="human"),
                 row("a_other", "unknown"), row(None, harness),
             ]})
         assert req.url.path == "/api/v1/notifications" and req.method == "POST"
+        assert req.headers["x-nexus-program-token"] == "nx_sys_test_lens"
+        assert "authorization" not in req.headers
         body = json.loads(req.content)
         calls.append(body)
         if fail and body["target"]["agentId"] == "a_two":

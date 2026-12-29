@@ -361,11 +361,7 @@ def test_agent_launch_ingress_uses_selected_authenticated_gateway_not_store(
         calls.append((path, payload, timeout_s))
         return {"sessionId": "s_analyst"}
 
-    def forbidden_store(_project):
-        raise AssertionError("launch must not write the daemon store directly")
-
     monkeypatch.setattr(backend, "_post_json", post_json)
-    monkeypatch.setattr(backend, "_command_intent_client", forbidden_store)
 
     result = _run(
         backend._launch_via_cli_parity_ingress(
@@ -476,10 +472,6 @@ def test_agent_launch_options_reach_gateway_unchanged(
         return {"sessionId": "s_analyst"}
 
     monkeypatch.setattr(backend, "_post_json", post_json)
-    monkeypatch.setattr(
-        backend, "_command_intent_client",
-        lambda *_args: pytest.fail("launch must not bypass the Gateway"),
-    )
     result = _run(backend.agent_launch(
         NexusAgentLaunchArgs(
             kind=kind, name="analyst", cwd="/repo", headless=headless,
@@ -570,125 +562,6 @@ def test_agent_launch_leaves_out_an_empty_first_message(monkeypatch):
     if codex_skills:
         expected["launchConfig"] = {"version": 1, "skills": codex_skills}
     assert calls == [expected]
-
-
-def test_command_intent_client_writes_harness_launch_and_polls_result(tmp_path):
-    db = tmp_path / "nexus.db"
-    with sqlite3.connect(db) as conn:
-        conn.execute(
-            "CREATE TABLE command_intents ("
-            "command_id TEXT PRIMARY KEY, kind TEXT NOT NULL, "
-            "status TEXT NOT NULL, project TEXT NOT NULL, "
-            "caller_name TEXT NOT NULL, caller_session_id TEXT, "
-            "caller_agent_id TEXT, caller_runtime_id TEXT, "
-            "caller_client_key TEXT, caller_kind TEXT, caller_tier TEXT, "
-            "idempotency_key TEXT, request_json TEXT NOT NULL, "
-            "result_json TEXT, error_json TEXT, attempts INTEGER NOT NULL, "
-            "created_at INTEGER NOT NULL, claimed_at INTEGER, "
-            "lease_until INTEGER, completed_at INTEGER)"
-        )
-
-    client = backend_module._CommandIntentClient(
-        location=f"file:{db}",
-        auth_token=None,
-        project="lens",
-    )
-
-    async def daemon_worker():
-        while True:
-            with sqlite3.connect(db) as conn:
-                row = conn.execute(
-                    "SELECT command_id, kind, project, caller_kind, "
-                    "caller_tier, request_json FROM command_intents"
-                ).fetchone()
-                if row:
-                    request = json.loads(row[5])
-                    assert row[1] == "harness.launch"
-                    assert row[2] == "lens"
-                    assert row[3] == "human"
-                    assert row[4] == "admin"
-                    assert request["kind"] == "codex"
-                    assert request["headless"] is False
-                    conn.execute(
-                        "UPDATE command_intents SET status = 'done', "
-                        "result_json = ?2 WHERE command_id = ?1",
-                        (row[0], json.dumps({"sessionId": "s_analyst"})),
-                    )
-                    conn.commit()
-                    return
-            await asyncio.sleep(0.01)
-
-    async def scenario():
-        worker = asyncio.create_task(daemon_worker())
-        result = await client.command(
-            "harness.launch",
-            {
-                "kind": "codex",
-                "name": "analyst",
-                "identityPolicy": "explicitName",
-                "cwd": "/repo",
-                "project": "lens",
-                "role": None,
-                "initialPrompt": None,
-                "resume": None,
-                "harnessArgs": [],
-                "headless": False,
-                "backend": "pty",
-            },
-        )
-        await worker
-        return result
-
-    assert _run(scenario()) == {"sessionId": "s_analyst"}
-
-
-def test_hrana_pipeline_closes_its_stream(monkeypatch):
-    """Every Hrana pipeline must bundle a `close` request. Without it each
-    call leaves a dangling open stream (non-null baton); sqld later hands a
-    new request a connection abandoned mid-implicit-transaction and its
-    cleanup COMMIT fails with "cannot commit - no transaction is active"
-    (caught live against the real sqld store)."""
-    captured: list[dict] = []
-
-    class _Response:
-        status_code = 200
-
-        @staticmethod
-        def json():
-            return {
-                "results": [
-                    {
-                        "type": "ok",
-                        "response": {"type": "execute", "result": {"rows": []}},
-                    }
-                ]
-            }
-
-    class _Client:
-        def __init__(self, *args, **kwargs):
-            pass
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *exc):
-            return False
-
-        async def post(self, url, headers=None, json=None):
-            captured.append(json)
-            return _Response()
-
-    monkeypatch.setattr(backend_module.httpx, "AsyncClient", _Client)
-    client = backend_module._CommandIntentClient(
-        location="http://127.0.0.1:4141",
-        auth_token=None,
-        project="lens",
-    )
-    _run(client._hrana_execute("SELECT 1", []))
-
-    assert len(captured) == 1
-    kinds = [request["type"] for request in captured[0]["requests"]]
-    assert kinds == ["execute", "close"]
 
 
 def test_agent_launch_without_name_returns_the_a_handle(monkeypatch):

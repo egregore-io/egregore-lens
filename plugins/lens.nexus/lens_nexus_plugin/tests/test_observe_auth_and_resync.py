@@ -12,6 +12,7 @@ import httpx
 from lens_nexus_plugin import backend as backend_module
 from lens_nexus_plugin import local_operator_auth, recording_auth
 from lens_nexus_plugin.projections.observe import ObserveReader, _ResumeCursorRejectedError
+from lens_nexus_plugin.tests.program_identity import ProgramIdentity, install_program_identity
 
 
 GATEWAY = "http://127.0.0.1:4100"
@@ -53,14 +54,14 @@ def test_proactive_bearer_refresh_rotates_active_observer_before_expiry(monkeypa
     from lens_nexus_plugin import daemon_ipc
 
     async def _fake_ipc(**_kwargs):
-        return daemon_ipc.DaemonOperatorToken(
-            token="nx_op_test",
+        return ProgramIdentity(
+            token="nx_sys_test",
             daemon_boot_id="boot-test",
             name="operator",
             project="test-project",
         )
 
-    monkeypatch.setattr(daemon_ipc, "fetch_operator_token", _fake_ipc)
+    install_program_identity(monkeypatch, _fake_ipc)
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/api/v1/auth/tokens":

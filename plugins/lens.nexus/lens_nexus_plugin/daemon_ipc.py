@@ -1,13 +1,22 @@
-"""Local Nexus daemon Unix-socket IPC client for fail-closed operator auth bootstrap."""
+"""Local Nexus daemon socket client. Every call is made as the Lens program."""
 from __future__ import annotations
 
 import asyncio
+import base64
+from collections.abc import Callable
 from dataclasses import dataclass, field
+import hashlib
 import json
 import os
 from pathlib import Path
+import secrets
 import struct
+import time
+from typing import Any
 import uuid
+
+from lens_nexus_plugin import program_authority
+from lens_nexus_plugin.program_authority import ProgramUnavailable
 
 MAX_MANIFEST_BYTES = 8193
 MAX_IPC_FRAME_BYTES = 1024 * 1024
@@ -32,17 +41,6 @@ class DaemonIpcEndpoint:
     token: str = field(repr=False)
     daemon_boot_id: str
     created_at: int | None = None
-
-
-@dataclass(frozen=True)
-class DaemonOperatorToken:
-    token: str = field(repr=False)
-    daemon_boot_id: str
-    name: str
-    project: str
-
-
-_TOKEN_CACHE: dict[str, DaemonOperatorToken] = {}
 
 
 def _non_empty_text(value: object, *, max_len: int = 4096) -> str | None:
@@ -86,13 +84,6 @@ def read_daemon_ipc_endpoint(nexus_home: Path | None = None) -> DaemonIpcEndpoin
         )
     except (OSError, ValueError, UnicodeDecodeError):
         raise DaemonIpcUnavailable("Local Nexus daemon IPC endpoint is unavailable") from None
-
-
-def invalidate_operator_token(nexus_home: Path | None = None) -> None:
-    if nexus_home is None:
-        _TOKEN_CACHE.clear()
-        return
-    _TOKEN_CACHE.pop(str(resolve_nexus_home(nexus_home)), None)
 
 
 def peek_daemon_boot_id(nexus_home: Path | None = None) -> str | None:
@@ -235,8 +226,11 @@ def _windows_named_pipe_round_trip(
     frame: bytes,
     timeout: float,
     on_written=None,
+    before_write: Callable[[], None] | None = None,
 ) -> dict:
     with _open_windows_named_pipe(path, timeout) as pipe:
+        if before_write is not None:
+            before_write()
         pipe.write(frame)
         if on_written is not None:
             on_written()
@@ -252,34 +246,29 @@ def _windows_named_pipe_round_trip(
     return payload
 
 
-async def _query_daemon_ipc_once(
-    endpoint: DaemonIpcEndpoint,
+async def _call_daemon(
+    call: dict,
     *,
-    method: str,
-    params: dict | None,
+    label: str,
+    nexus_home: Path | None,
     timeout: float,
-) -> dict:
+    expected: type = dict,
+) -> Any:
+    endpoint = read_daemon_ipc_endpoint(nexus_home)
+    try:
+        caller = await program_authority.daemon_caller(nexus_home)
+    except ProgramUnavailable as error:
+        raise DaemonIpcUnavailable(str(error)) from None
     request_id = str(uuid.uuid4())
     request_payload = {
         "version": 1,
         "requestId": request_id,
         "token": endpoint.token,
-        "caller": {
-            "name": "lens",
-            "project": "default",
-            "sessionId": "local-operator",
-            "kind": "human",
-            "locality": "local",
-            "tier": "admin",
-        },
-        "call": {
-            "mode": "query",
-            "method": method,
-            "params": params,
-        },
+        "caller": caller,
+        "call": call,
     }
 
-    async def _round_trip() -> dict:
+    async def _round_trip() -> Any:
         frame = _encode_ipc_frame(request_payload)
         if _is_windows_pipe_path(endpoint.path) or not hasattr(asyncio, "open_unix_connection"):
             response = await asyncio.to_thread(
@@ -306,10 +295,10 @@ async def _query_daemon_ipc_once(
         if response.get("version") != 1 or response.get("requestId") != request_id:
             raise DaemonIpcUnavailable("Local Nexus daemon IPC returned a mismatched response")
         if response.get("error") is not None:
-            raise DaemonIpcUnavailable(f"Local Nexus daemon IPC refused {method} request")
+            raise DaemonIpcUnavailable(f"Local Nexus daemon IPC refused the {label} request")
         result = response.get("result")
-        if not isinstance(result, dict):
-            raise DaemonIpcUnavailable(f"Local Nexus daemon IPC returned an invalid {method} result")
+        if not isinstance(result, expected):
+            raise DaemonIpcUnavailable(f"Local Nexus daemon IPC returned an invalid {label} result")
         return result
 
     try:
@@ -320,31 +309,6 @@ async def _query_daemon_ipc_once(
         raise DaemonIpcUnavailable("Local Nexus daemon IPC connection failed") from None
 
 
-async def _query_operator_token_once(
-    endpoint: DaemonIpcEndpoint,
-    *,
-    timeout: float,
-) -> DaemonOperatorToken:
-    result = await _query_daemon_ipc_once(
-        endpoint,
-        method="local.operator.token",
-        params=None,
-        timeout=timeout,
-    )
-    op_token = _non_empty_text(result.get("token"), max_len=4096)
-    boot_id = _non_empty_text(result.get("daemonBootId"), max_len=128) or endpoint.daemon_boot_id
-    name = _non_empty_text(result.get("name"), max_len=256)
-    project = _non_empty_text(result.get("project"), max_len=256)
-    if not op_token or not name or not project:
-        raise DaemonIpcUnavailable("Local Nexus daemon IPC returned incomplete operator identity")
-    return DaemonOperatorToken(
-        token=op_token,
-        daemon_boot_id=boot_id,
-        name=name,
-        project=project,
-    )
-
-
 async def query_agents_doctor(
     *,
     name: str | None = None,
@@ -353,15 +317,14 @@ async def query_agents_doctor(
     timeout: float = DEFAULT_IPC_TIMEOUT_S,
 ) -> dict:
     """Query live `agent.doctor` truth directly from the local Nexus daemon IPC."""
-    endpoint = read_daemon_ipc_endpoint(nexus_home)
     params: dict[str, object] = {"includeStopped": bool(include_stopped)}
     clean_name = name.strip() if isinstance(name, str) else ""
     if clean_name:
         params["name"] = clean_name
-    return await _query_daemon_ipc_once(
-        endpoint,
-        method="agent.doctor",
-        params=params,
+    return await _call_daemon(
+        {"mode": "query", "method": "agent.doctor", "params": params},
+        label="agent.doctor",
+        nexus_home=nexus_home,
         timeout=timeout,
     )
 
@@ -371,12 +334,11 @@ async def query_whoami(
     nexus_home: Path | None = None,
     timeout: float = DEFAULT_IPC_TIMEOUT_S,
 ) -> dict:
-    """Query operator `whoami` directly from the local Nexus daemon IPC."""
-    endpoint = read_daemon_ipc_endpoint(nexus_home)
-    return await _query_daemon_ipc_once(
-        endpoint,
-        method="whoami",
-        params={},
+    """Query `whoami` directly from the local Nexus daemon IPC."""
+    return await _call_daemon(
+        {"mode": "query", "method": "whoami", "params": {}},
+        label="whoami",
+        nexus_home=nexus_home,
         timeout=timeout,
     )
 
@@ -387,12 +349,49 @@ async def query_agents_roster(
     timeout: float = DEFAULT_IPC_TIMEOUT_S,
 ) -> dict:
     """Query `agents.roster` directly from the local Nexus daemon IPC."""
-    endpoint = read_daemon_ipc_endpoint(nexus_home)
-    return await _query_daemon_ipc_once(
-        endpoint,
-        method="agents.roster",
-        params={},
+    return await _call_daemon(
+        {"mode": "query", "method": "agents.roster", "params": {}},
+        label="agents.roster",
+        nexus_home=nexus_home,
         timeout=timeout,
+    )
+
+
+async def rename_agent(
+    source: str,
+    target: str,
+    *,
+    nexus_home: Path | None = None,
+    timeout: float = 15.0,
+) -> dict:
+    """Rename one agent through the daemon's durable `admin.rename` command."""
+    return await _call_daemon(
+        {
+            "mode": "command",
+            "commandId": f"cmd_admin_rename_{uuid.uuid4().hex}",
+            "kind": "admin.rename",
+            "params": {"source": source, "target": target},
+        },
+        label="agent rename",
+        nexus_home=nexus_home,
+        timeout=timeout,
+    )
+
+
+async def system_call(
+    verb: str,
+    params: dict | None = None,
+    *,
+    nexus_home: Path | None = None,
+    timeout: float = DEFAULT_IPC_TIMEOUT_S,
+) -> Any:
+    """One `local.system.*` query about registered programs, made as Lens."""
+    return await _call_daemon(
+        {"mode": "query", "method": f"local.system.{verb}", "params": params},
+        label=f"program {verb}",
+        nexus_home=nexus_home,
+        timeout=timeout,
+        expected=list if verb == "list" else dict,
     )
 
 
@@ -452,11 +451,10 @@ async def query_agent_auto_approve(
 ) -> bool:
     """Read an agent's `autoApprovePermissions` setting directly from the local Nexus daemon."""
     clean_id = _validate_agent_selector(agent_id)
-    endpoint = read_daemon_ipc_endpoint(nexus_home)
-    result = await _query_daemon_ipc_once(
-        endpoint,
-        method="metadata.get",
-        params={"entity": "agent", "id": clean_id},
+    result = await _call_daemon(
+        {"mode": "query", "method": "metadata.get", "params": {"entity": "agent", "id": clean_id}},
+        label="metadata.get",
+        nexus_home=nexus_home,
         timeout=timeout,
     )
     return parse_agent_auto_approve_metadata(result, expected_agent_id=clean_id, require_explicit=False)
@@ -473,15 +471,18 @@ async def set_agent_auto_approve(
     clean_id = _validate_agent_selector(agent_id)
     if not isinstance(enabled, bool):
         raise DaemonIpcUnavailable("autoApprovePermissions value must be a boolean")
-    endpoint = read_daemon_ipc_endpoint(nexus_home)
-    result = await _query_daemon_ipc_once(
-        endpoint,
-        method="metadata.set",
-        params={
-            "entity": "agent",
-            "id": clean_id,
-            "metadata": {"autoApprovePermissions": enabled},
+    result = await _call_daemon(
+        {
+            "mode": "query",
+            "method": "metadata.set",
+            "params": {
+                "entity": "agent",
+                "id": clean_id,
+                "metadata": {"autoApprovePermissions": enabled},
+            },
         },
+        label="metadata.set",
+        nexus_home=nexus_home,
         timeout=timeout,
     )
     confirmed = parse_agent_auto_approve_metadata(
@@ -542,6 +543,8 @@ async def send_daemon_ipc_command(
     idempotency_key: str,
     command_id: str | None = None,
     caller_name: str | None = None,
+    nexus_home: Path | None = None,
+    before_write: Callable[[], None] | None = None,
     timeout: float = DEFAULT_IPC_TIMEOUT_S,
 ) -> dict:
     """Send a single command over local daemon IPC, distinguishing pre-send vs uncertain failures."""
@@ -550,20 +553,18 @@ async def send_daemon_ipc_command(
     idem_key = _non_empty_text(idempotency_key, max_len=512)
     if not idem_key:
         raise DaemonIpcUnavailable("Command idempotency key is required")
-    clean_caller = (caller_name or "").strip() or "operator"
+    del caller_name  # Verified program identity is authoritative on daemon IPC.
+    try:
+        caller = await program_authority.daemon_caller(nexus_home)
+    except ProgramUnavailable as error:
+        raise DaemonIpcUnavailable(str(error)) from None
+    if before_write is not None:
+        before_write()
     request_payload = {
         "version": 1,
         "requestId": request_id,
         "token": endpoint.token,
-        "caller": {
-            "name": clean_caller,
-            "project": "default",
-            "sessionId": "local-operator",
-            "runtimeId": "local-operator",
-            "kind": "human",
-            "locality": "local",
-            "tier": "admin",
-        },
+        "caller": caller,
         "call": {
             "mode": "command",
             "commandId": cmd_id,
@@ -590,11 +591,14 @@ async def send_daemon_ipc_command(
                 frame,
                 timeout,
                 _mark_written,
+                before_write,
             )
         else:
             writer: asyncio.StreamWriter | None = None
             try:
                 reader, writer = await asyncio.open_unix_connection(endpoint.path)
+                if before_write is not None:
+                    before_write()
                 writer.write(frame)
                 written = True
                 await writer.drain()
@@ -677,11 +681,10 @@ async def query_agent_show(
 ) -> dict:
     """Query `agent.show` directly from the local Nexus daemon IPC."""
     clean_id = _validate_agent_selector(agent_id)
-    endpoint = read_daemon_ipc_endpoint(nexus_home)
-    return await _query_daemon_ipc_once(
-        endpoint,
-        method="agent.show",
-        params={"agentId": clean_id},
+    return await _call_daemon(
+        {"mode": "query", "method": "agent.show", "params": {"agentId": clean_id}},
+        label="agent.show",
+        nexus_home=nexus_home,
         timeout=timeout,
     )
 
@@ -694,11 +697,10 @@ async def query_agent_metadata(
 ) -> dict:
     """Read an agent's metadata dict directly from the local Nexus daemon IPC."""
     clean_id = _validate_agent_selector(agent_id)
-    endpoint = read_daemon_ipc_endpoint(nexus_home)
-    return await _query_daemon_ipc_once(
-        endpoint,
-        method="metadata.get",
-        params={"entity": "agent", "id": clean_id},
+    return await _call_daemon(
+        {"mode": "query", "method": "metadata.get", "params": {"entity": "agent", "id": clean_id}},
+        label="metadata.get",
+        nexus_home=nexus_home,
         timeout=timeout,
     )
 
@@ -714,13 +716,326 @@ async def set_agent_metadata(
     clean_id = _validate_agent_selector(agent_id)
     if not isinstance(metadata, dict):
         raise DaemonIpcUnavailable("Agent metadata payload must be an object")
-    endpoint = read_daemon_ipc_endpoint(nexus_home)
-    return await _query_daemon_ipc_once(
-        endpoint,
-        method="metadata.set",
-        params={"entity": "agent", "id": clean_id, "metadata": metadata},
+    return await _call_daemon(
+        {
+            "mode": "query",
+            "method": "metadata.set",
+            "params": {"entity": "agent", "id": clean_id, "metadata": metadata},
+        },
+        label="metadata.set",
+        nexus_home=nexus_home,
         timeout=timeout,
     )
+
+
+_LIVE_COMMAND_KEYS: dict[tuple[str, str], tuple[Any, dict[str, Any]]] = {}
+_EXPLICIT_IPC_REFUSAL_CODES = frozenset(
+    {
+        "invalid_params",
+        "invalid_request",
+        "bad_request",
+        "not_found",
+        "forbidden",
+        "unauthorized",
+        "permission_denied",
+        "refused",
+        "rejected",
+        "conflict",
+        "missing_operator_proof",
+        "malformed_operator_proof",
+        "wrong_boot",
+        "proof_expired",
+        "proof_replayed",
+        "untrusted_attestation",
+        "target_digest_mismatch",
+        "action_mismatch",
+        "invalid_signature",
+        "-32600",
+        "-32601",
+        "-32602",
+        "-32001",
+        "-32007",
+    }
+)
+_RETRYABLE_ATTESTATION_CODES = frozenset({"wrong_boot", "proof_expired", "untrusted_attestation"})
+
+
+def clear_live_command_key_cache() -> None:
+    """Drop cached per-boot local-operator Ed25519 key attestations."""
+    _LIVE_COMMAND_KEYS.clear()
+
+
+def _canonical_target_digest(value: Any) -> str:
+    canonical = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _is_explicit_ipc_refusal(code: object) -> bool:
+    code_str = str(code).strip().lower() if code is not None else ""
+    return code_str in _EXPLICIT_IPC_REFUSAL_CODES or (
+        isinstance(code, int) and not isinstance(code, bool) and 400 <= code < 500
+    )
+
+
+async def _raw_ipc_round_trip(
+    endpoint: DaemonIpcEndpoint,
+    request_payload: dict[str, Any],
+    *,
+    kind: str,
+    timeout: float,
+    mark_uncertain_after_write: bool,
+    before_write: Callable[[], None] | None = None,
+) -> dict[str, Any]:
+    written = False
+    dispatched_thread = False
+
+    async def _round_trip() -> dict[str, Any]:
+        nonlocal written, dispatched_thread
+        frame = _encode_ipc_frame(request_payload)
+        if _is_windows_pipe_path(endpoint.path) or not hasattr(asyncio, "open_unix_connection"):
+            def _mark_written() -> None:
+                nonlocal written
+                written = True
+
+            dispatched_thread = True
+            response = await asyncio.to_thread(
+                _windows_named_pipe_round_trip,
+                endpoint.path,
+                frame,
+                timeout,
+                _mark_written,
+                before_write,
+            )
+        else:
+            writer: asyncio.StreamWriter | None = None
+            try:
+                reader, writer = await asyncio.open_unix_connection(endpoint.path)
+                if before_write is not None:
+                    before_write()
+                writer.write(frame)
+                written = True
+                await writer.drain()
+                response = await _read_ipc_frame(reader)
+            finally:
+                if writer is not None:
+                    writer.close()
+                    try:
+                        await writer.wait_closed()
+                    except OSError:
+                        pass
+        return response
+
+    try:
+        return await asyncio.wait_for(_round_trip(), timeout=timeout)
+    except DaemonIpcUnavailable as err:
+        if mark_uncertain_after_write and written:
+            raise DaemonIpcCommandUncertain(str(err)) from None
+        raise
+    except TimeoutError:
+        if mark_uncertain_after_write and (written or dispatched_thread):
+            raise DaemonIpcCommandUncertain(
+                f"Local Nexus daemon IPC timed out while sending {kind}"
+            ) from None
+        raise DaemonIpcUnavailable("Local Nexus daemon IPC connection failed") from None
+    except (OSError, EOFError, asyncio.IncompleteReadError, ValueError, UnicodeDecodeError):
+        if mark_uncertain_after_write and written:
+            raise DaemonIpcCommandUncertain(
+                f"Local Nexus daemon IPC lost connection after sending {kind}"
+            ) from None
+        raise DaemonIpcUnavailable("Local Nexus daemon IPC connection failed") from None
+
+
+async def _ensure_live_command_key(
+    endpoint: DaemonIpcEndpoint,
+    *,
+    timeout: float,
+    force_refresh: bool = False,
+) -> tuple[Any, dict[str, Any]]:
+    """Register (or reuse) an ephemeral per-boot Ed25519 key attested by the local daemon."""
+    cache_key = (endpoint.path, endpoint.daemon_boot_id)
+    if not force_refresh:
+        cached = _LIVE_COMMAND_KEYS.get(cache_key)
+        if cached is not None:
+            private_key, attestation = cached
+            expires_at = attestation.get("expiresAtMs")
+            now_ms = int(time.time() * 1000)
+            if isinstance(expires_at, int) and expires_at > now_ms + 30_000:
+                return private_key, attestation
+            _LIVE_COMMAND_KEYS.pop(cache_key, None)
+
+    try:
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+    except ImportError:
+        raise DaemonIpcUnavailable(
+            "Local operator proof signing is unavailable in this environment"
+        ) from None
+
+    private_key = Ed25519PrivateKey.generate()
+    pub_raw = private_key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+    pub_b64 = base64.b64encode(pub_raw).decode("ascii")
+    request_id = str(uuid.uuid4())
+    response = await _raw_ipc_round_trip(
+        endpoint,
+        {
+            "version": 1,
+            "requestId": request_id,
+            "token": endpoint.token,
+            "call": {
+                "mode": "query",
+                "method": "local.operator.proof.register",
+                "params": {"pubkey": pub_b64},
+            },
+        },
+        kind="local.operator.proof.register",
+        timeout=timeout,
+        mark_uncertain_after_write=False,
+    )
+    if response.get("version") != 1 or response.get("requestId") != request_id:
+        raise DaemonIpcUnavailable("Local Nexus daemon returned a mismatched operator key response")
+    if response.get("error") is not None:
+        error = response["error"]
+        message = error.get("message") if isinstance(error, dict) else None
+        clean_msg = (
+            message.strip()
+            if isinstance(message, str) and message.strip()
+            else "Local Nexus daemon refused operator key registration"
+        )
+        raise DaemonIpcUnavailable(clean_msg)
+    result = response.get("result")
+    attestation = result.get("attestation") if isinstance(result, dict) else None
+    if (
+        not isinstance(attestation, dict)
+        or not _non_empty_text(attestation.get("daemonBootId"), max_len=256)
+        or not _non_empty_text(attestation.get("pubkey"), max_len=256)
+        or not _non_empty_text(attestation.get("sig"), max_len=512)
+    ):
+        raise DaemonIpcUnavailable("Local Nexus daemon returned an invalid operator key attestation")
+    _LIVE_COMMAND_KEYS[cache_key] = (private_key, attestation)
+    return private_key, attestation
+
+
+def _sign_live_command_proof(
+    private_key: Any,
+    attestation: dict[str, Any],
+    *,
+    call_id: str,
+    method: str,
+    params: dict[str, Any],
+) -> dict[str, Any]:
+    boot_id = str(attestation["daemonBootId"])
+    target_digest = _canonical_target_digest(
+        {"callId": call_id, "method": method, "params": params}
+    )
+    nonce = secrets.token_hex(16)
+    issued_at_ms = int(time.time() * 1000)
+    signing_bytes = (
+        f"nexus-operator-proof-v1\n{boot_id}\nlive.command\n{target_digest}\n{nonce}\n{issued_at_ms}"
+    ).encode("utf-8")
+    sig_b64 = base64.b64encode(private_key.sign(signing_bytes)).decode("ascii")
+    return {
+        "daemonBootId": boot_id,
+        "action": "live.command",
+        "targetDigest": target_digest,
+        "nonce": nonce,
+        "issuedAtMs": issued_at_ms,
+        "attestation": attestation,
+        "sig": sig_b64,
+    }
+
+
+async def send_live_operator_command(
+    endpoint: DaemonIpcEndpoint,
+    *,
+    method: str,
+    params: dict[str, Any],
+    call_id: str,
+    before_write: Callable[[], None] | None = None,
+    timeout: float = DEFAULT_IPC_TIMEOUT_S,
+) -> dict[str, Any]:
+    """Send an operator-attributed `live.command` signed with an attested local Ed25519 key."""
+    clean_call_id = _non_empty_text(call_id, max_len=256)
+    if not clean_call_id:
+        raise DaemonIpcCommandRefused("Command callId is required")
+
+    for attempt in range(2):
+        private_key, attestation = await _ensure_live_command_key(
+            endpoint,
+            timeout=timeout,
+            force_refresh=attempt > 0,
+        )
+        proof = _sign_live_command_proof(
+            private_key,
+            attestation,
+            call_id=clean_call_id,
+            method=method,
+            params=params,
+        )
+        if before_write is not None:
+            before_write()
+        request_id = str(uuid.uuid4())
+        response = await _raw_ipc_round_trip(
+            endpoint,
+            {
+                "version": 1,
+                "requestId": request_id,
+                "token": endpoint.token,
+                "call": {
+                    "mode": "query",
+                    "method": "live.command",
+                    "params": {
+                        "callId": clean_call_id,
+                        "method": method,
+                        "params": params,
+                        "operatorProof": proof,
+                    },
+                },
+            },
+            kind=f"live.command:{method}",
+            timeout=timeout,
+            mark_uncertain_after_write=True,
+            before_write=before_write,
+        )
+        if response.get("version") != 1 or response.get("requestId") != request_id:
+            raise DaemonIpcCommandUncertain(
+                f"Local Nexus daemon IPC returned a mismatched {method} response"
+            )
+        error = response.get("error")
+        if error is not None:
+            message = error.get("message") if isinstance(error, dict) else None
+            code = error.get("code") if isinstance(error, dict) else None
+            code_str = str(code).strip().lower() if code is not None else ""
+            if attempt == 0 and code_str in _RETRYABLE_ATTESTATION_CODES:
+                _LIVE_COMMAND_KEYS.pop((endpoint.path, endpoint.daemon_boot_id), None)
+                continue
+            clean_msg = (
+                message.strip()
+                if isinstance(message, str) and message.strip()
+                else f"Local Nexus daemon refused {method}"
+            )
+            if _is_explicit_ipc_refusal(code):
+                raise DaemonIpcCommandRefused(clean_msg)
+            raise DaemonIpcCommandUncertain(clean_msg)
+        result = response.get("result")
+        if not isinstance(result, dict):
+            raise DaemonIpcCommandUncertain(
+                f"Local Nexus daemon IPC returned an invalid {method} result"
+            )
+        if result.get("ok") is False:
+            code = result.get("code")
+            message = result.get("message")
+            clean_msg = (
+                message.strip()
+                if isinstance(message, str) and message.strip()
+                else f"Local Nexus daemon refused {method}"
+            )
+            if _is_explicit_ipc_refusal(code):
+                raise DaemonIpcCommandRefused(clean_msg)
+            raise DaemonIpcCommandUncertain(clean_msg)
+        inner = result.get("result")
+        return inner if isinstance(inner, dict) else result
+
+    raise DaemonIpcCommandRefused(f"Local Nexus daemon refused {method}")
 
 
 async def send_message_post(
@@ -732,34 +1047,54 @@ async def send_message_post(
     caller_name: str | None = None,
     metadata: dict | None = None,
     nexus_home: Path | None = None,
+    before_write: Callable[[], None] | None = None,
     timeout: float = DEFAULT_IPC_TIMEOUT_S,
 ) -> str:
-    """Send a `message.post.send` command (DM or thread post) over local daemon IPC."""
+    """Send an operator-attributed DM or thread post via daemon `live.command`."""
+    del caller_name  # Operator attribution is verified by daemon `live.command`.
     if not isinstance(to, dict) or not to:
         raise DaemonIpcCommandRefused("Message recipient is invalid")
     if not isinstance(body, str) or not body:
         raise DaemonIpcCommandRefused("Message body is empty")
-    idem_key = _non_empty_text(idempotency_key, max_len=512) or f"msg:{uuid.uuid4().hex}"
-    params: dict[str, object] = {
-        "to": to,
+    verb = to.get("verb")
+    idem_key = _non_empty_text(idempotency_key, max_len=256) or f"msg:{uuid.uuid4().hex}"
+    params: dict[str, Any] = {
         "body": body,
         "mention": [],
         "idempotencyKey": idem_key,
     }
-    if expected_thread_id is not None:
-        clean_thread_id = _non_empty_text(expected_thread_id, max_len=256)
-        if not clean_thread_id:
-            raise DaemonIpcCommandRefused("Expected thread ID is invalid")
-        params["expectedThreadId"] = clean_thread_id
+    if verb == "post":
+        thread = _non_empty_text(to.get("thread"), max_len=256)
+        if not thread:
+            raise DaemonIpcCommandRefused("Message thread is invalid")
+        method = "message.post"
+        params["thread"] = thread
+        if expected_thread_id is not None:
+            clean_thread_id = _non_empty_text(expected_thread_id, max_len=256)
+            if not clean_thread_id:
+                raise DaemonIpcCommandRefused("Expected thread ID is invalid")
+            params["expectedThreadId"] = clean_thread_id
+    elif verb == "dm":
+        method = "message.dm"
+        agent_id = to.get("agentId")
+        name = to.get("name")
+        if isinstance(agent_id, str) and agent_id.strip():
+            params["agentId"] = _validate_agent_selector(agent_id)
+        if isinstance(name, str) and name.strip():
+            params["name"] = name.strip()
+        if "agentId" not in params and "name" not in params:
+            raise DaemonIpcCommandRefused("Message recipient is invalid")
+    else:
+        raise DaemonIpcCommandRefused("Message recipient is invalid")
     if isinstance(metadata, dict) and metadata:
         params["metadata"] = metadata
     endpoint = read_daemon_ipc_endpoint(nexus_home)
-    result = await send_daemon_ipc_command(
+    result = await send_live_operator_command(
         endpoint,
-        kind="message.post.send",
+        method=method,
         params=params,
-        idempotency_key=idem_key,
-        caller_name=caller_name,
+        call_id=idem_key,
+        before_write=before_write,
         timeout=timeout,
     )
     message_id = _non_empty_text(result.get("messageId"), max_len=512)
@@ -778,36 +1113,24 @@ async def send_dm_agent(
     caller_name: str | None = None,
     metadata: dict | None = None,
     nexus_home: Path | None = None,
+    before_write: Callable[[], None] | None = None,
     timeout: float = DEFAULT_IPC_TIMEOUT_S,
 ) -> str:
-    """Send an operator DM to a local agent over daemon IPC and return the messageId."""
+    """Send an operator-attributed DM to a local agent over daemon `live.command`."""
     clean_id = _validate_agent_selector(agent_id)
     if not isinstance(body, str) or not body:
         raise DaemonIpcCommandRefused("Message body is empty")
-    endpoint = read_daemon_ipc_endpoint(nexus_home)
-    idem_key = _non_empty_text(idempotency_key, max_len=512) or f"dm:{uuid.uuid4().hex}"
-    params: dict[str, object] = {
-        "to": {"verb": "dm", "agentId": clean_id},
-        "body": body,
-        "mention": [],
-        "idempotencyKey": idem_key,
-    }
-    if isinstance(metadata, dict) and metadata:
-        params["metadata"] = metadata
-    result = await send_daemon_ipc_command(
-        endpoint,
-        kind="message.post.send",
-        params=params,
+    idem_key = _non_empty_text(idempotency_key, max_len=256) or f"dm:{uuid.uuid4().hex}"
+    return await send_message_post(
+        {"verb": "dm", "agentId": clean_id},
+        body,
         idempotency_key=idem_key,
         caller_name=caller_name,
+        metadata=metadata,
+        nexus_home=nexus_home,
+        before_write=before_write,
         timeout=timeout,
     )
-    message_id = _non_empty_text(result.get("messageId"), max_len=512)
-    if not message_id:
-        raise DaemonIpcCommandUncertain(
-            "Local Nexus daemon accepted DM without returning a messageId"
-        )
-    return message_id
 
 
 async def query_channels_list(
@@ -816,11 +1139,10 @@ async def query_channels_list(
     timeout: float = DEFAULT_IPC_TIMEOUT_S,
 ) -> dict:
     """Query `channels.list` directly from the local Nexus daemon IPC."""
-    endpoint = read_daemon_ipc_endpoint(nexus_home)
-    return await _query_daemon_ipc_once(
-        endpoint,
-        method="channels.list",
-        params={},
+    return await _call_daemon(
+        {"mode": "query", "method": "channels.list", "params": {}},
+        label="channels.list",
+        nexus_home=nexus_home,
         timeout=timeout,
     )
 
@@ -833,16 +1155,15 @@ async def query_agent_runtimes(
     timeout: float = DEFAULT_IPC_TIMEOUT_S,
 ) -> dict:
     """Query `agent.runtime.list` directly from the local Nexus daemon IPC."""
-    endpoint = read_daemon_ipc_endpoint(nexus_home)
     params: dict[str, object] = {}
     if agent_id is not None:
         params["agentId"] = _validate_agent_selector(agent_id)
     if include_stopped:
         params["includeStopped"] = True
-    return await _query_daemon_ipc_once(
-        endpoint,
-        method="agent.runtime.list",
-        params=params,
+    return await _call_daemon(
+        {"mode": "query", "method": "agent.runtime.list", "params": params},
+        label="agent.runtime.list",
+        nexus_home=nexus_home,
         timeout=timeout,
     )
 
@@ -853,11 +1174,10 @@ async def query_harness_availability(
     timeout: float = DEFAULT_IPC_TIMEOUT_S,
 ) -> dict:
     """Query `harness.availability` directly from the local Nexus daemon IPC."""
-    endpoint = read_daemon_ipc_endpoint(nexus_home)
-    return await _query_daemon_ipc_once(
-        endpoint,
-        method="harness.availability",
-        params={},
+    return await _call_daemon(
+        {"mode": "query", "method": "harness.availability", "params": {}},
+        label="harness.availability",
+        nexus_home=nexus_home,
         timeout=timeout,
     )
 
@@ -873,14 +1193,13 @@ async def query_harness_models(
     clean_kind = _non_empty_text(kind, max_len=64)
     if not clean_kind:
         raise DaemonIpcUnavailable("Harness kind is required")
-    endpoint = read_daemon_ipc_endpoint(nexus_home)
     params: dict[str, object] = {"kind": clean_kind}
     if refresh:
         params["refresh"] = True
-    return await _query_daemon_ipc_once(
-        endpoint,
-        method="harness.models",
-        params=params,
+    return await _call_daemon(
+        {"mode": "query", "method": "harness.models", "params": params},
+        label="harness.models",
+        nexus_home=nexus_home,
         timeout=timeout,
     )
 
@@ -892,42 +1211,12 @@ async def query_accounts_ipc(
     nexus_home: Path | None = None,
     timeout: float = DEFAULT_IPC_TIMEOUT_S,
 ) -> dict:
-    """Query read-only operator accounts state directly from local Nexus daemon IPC."""
+    """Query read-only accounts state directly from local Nexus daemon IPC."""
     if method not in _ALLOWED_ACCOUNTS_IPC_QUERIES:
         raise DaemonIpcUnavailable(f"Unsupported local accounts query: {method}")
-    endpoint = read_daemon_ipc_endpoint(nexus_home)
-    return await _query_daemon_ipc_once(
-        endpoint,
-        method=method,
-        params=params or {},
+    return await _call_daemon(
+        {"mode": "query", "method": method, "params": params or {}},
+        label=method,
+        nexus_home=nexus_home,
         timeout=timeout,
     )
-
-
-async def fetch_operator_token(
-    *,
-    nexus_home: Path | None = None,
-    force_refresh: bool = False,
-    timeout: float = DEFAULT_IPC_TIMEOUT_S,
-) -> DaemonOperatorToken:
-    """Fetch (or return boot-cached) local operator bootstrap token from daemon IPC."""
-    home = resolve_nexus_home(nexus_home)
-    cache_key = str(home)
-    try:
-        endpoint = read_daemon_ipc_endpoint(home)
-    except DaemonIpcUnavailable:
-        _TOKEN_CACHE.pop(cache_key, None)
-        raise
-
-    if not force_refresh:
-        cached = _TOKEN_CACHE.get(cache_key)
-        if cached is not None and cached.daemon_boot_id == endpoint.daemon_boot_id:
-            return cached
-
-    try:
-        result = await _query_operator_token_once(endpoint, timeout=timeout)
-    except DaemonIpcUnavailable:
-        _TOKEN_CACHE.pop(cache_key, None)
-        raise
-    _TOKEN_CACHE[cache_key] = result
-    return result

@@ -475,6 +475,7 @@ class SessionStream:
         model_selection: FrozenSessionModelSelection | None = None,
         metadata: dict[str, Any] | None = None,
         retry: bool = False,
+        authorship: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         if retry:
             if client_message_id in self._delivered_inputs:
@@ -500,6 +501,7 @@ class SessionStream:
                         )
                 self._input_results.pop(client_message_id, None)
         frame: dict[str, Any] = {
+            **(authorship or {}),
             "t": "input",
             "text": text,
             "clientMessageId": client_message_id,
@@ -534,10 +536,15 @@ class SessionStream:
         )
 
     def enqueue_steer(
-        self, text: str, *, client_message_id: str
+        self,
+        text: str,
+        *,
+        client_message_id: str,
+        authorship: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         return self._enqueue_pending(
             {
+                **(authorship or {}),
                 "t": "steer",
                 **self._identity(),
                 "target": self._target_ref(),

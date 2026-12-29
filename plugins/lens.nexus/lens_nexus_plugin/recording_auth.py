@@ -26,6 +26,11 @@ from lens_nexus.outbound_guard import (
     set_current_gateway_origin_getter,
     verify_operator_proof,
 )
+from lens_nexus_plugin import program_authority
+from lens_nexus_plugin.program_authority import (
+    PROGRAM_TOKEN_HEADER,
+    ProgramUnavailable,
+)
 
 
 READ_SCOPES = ("message:read", "agent:read")
@@ -387,8 +392,6 @@ class ScopedAuth:
         return result
 
     async def _acquire(self, scope, epoch, is_current):
-        from lens_nexus_plugin import daemon_ipc
-
         with self._lock:
             previous = self._cache.pop(scope, None)
         local_identity = previous.local_identity if previous else None
@@ -436,8 +439,8 @@ class ScopedAuth:
                     value = await self._request(scope, epoch, is_current, "POST", "/api/v1/auth/tokens",
                                                 payload=payload, headers=headers, mint=True)
                 else:
-                    value, local_identity = await self._acquire_via_daemon_ipc(
-                        scope, epoch, is_current, payload, daemon_ipc
+                    value, local_identity = await self._acquire_as_program(
+                        scope, epoch, is_current, payload
                     )
             except AuthHTTPError as error:
                 if error.status in (502, 503, 504):
@@ -460,54 +463,69 @@ class ScopedAuth:
             self._cache[scope] = result
         return result
 
-    async def _acquire_via_daemon_ipc(self, scope, epoch, is_current, payload, daemon_ipc):
+    async def _acquire_as_program(self, scope, epoch, is_current, payload):
+        """Exchange the Lens program token for one narrow credential family."""
         def _require_proven_local():
             if not self._local_gateway_check(scope.gateway):
                 raise LocalOperatorUnavailable(
                     "Gateway recording unavailable: operator proof is only sent to the local daemon's discovered Gateway"
                 )
 
-        async def _fetch_op(*, force_refresh: bool):
+        async def fetch(denied: str | None = None) -> str:
             _require_proven_local()
             await self._current(epoch, is_current)
             try:
-                op = await daemon_ipc.fetch_operator_token(force_refresh=force_refresh)
-            except daemon_ipc.DaemonIpcUnavailable as err:
-                raise LocalOperatorUnavailable(
-                    f"Gateway recording unavailable: {err}"
-                ) from None
+                token = await program_authority.program_token(
+                    scope.gateway.rstrip("/"), denied=denied
+                )
+            except ProgramUnavailable as error:
+                message = f"Gateway recording unavailable: {error}"
+                if error.reason in ("unavailable", "wrong_boot"):
+                    raise LocalOperatorUnavailable(message) from None
+                # Shown to the operator, and retried with back-off: a renewed
+                # registration or sign-in must recover without a Lens restart.
+                raise TransientAuthError(message) from None
             _require_proven_local()
             await self._current(epoch, is_current)
-            if (not _identity_text(getattr(op, "name", None))
-                    or not _identity_text(getattr(op, "project", None))
-                    or not _text(getattr(op, "token", None))):
-                raise RecordingAuthError("Gateway recording unavailable: invalid local-operator identity")
-            return op
+            if not _text(token):
+                raise RecordingAuthError("Gateway recording unavailable: invalid program token")
+            return token
 
-        op = await _fetch_op(force_refresh=False)
-        op_token = OperatorToken(op.token, issued_by=scope.gateway, kind="operator_token")
-        local_identity = (op.name, op.project)
-        try:
+        async def mint(token: str) -> dict:
             _require_proven_local()
-            value = await self._request(
+            prog_token = OperatorToken(token, issued_by=scope.gateway, kind="program_token")
+            return await self._request(
                 scope, epoch, is_current, "POST", "/api/v1/auth/tokens",
-                payload=payload, headers={"x-nexus-operator-token": op_token}, mint=True,
+                payload=payload, headers={PROGRAM_TOKEN_HEADER: prog_token}, mint=True,
                 require_local_gateway=True,
             )
-            return value, local_identity
+
+        token = await fetch()
+        viewer = program_authority.local_viewer()
+        if not all(map(_identity_text, viewer)):
+            raise RecordingAuthError("Gateway recording unavailable: invalid local-operator identity")
+        try:
+            return await mint(token), viewer
         except AuthHTTPError as error:
+            if error.status == 403:
+                self._refused_program(error)
             if error.status != 401:
                 raise
-            op = await _fetch_op(force_refresh=True)
-            op_token = OperatorToken(op.token, issued_by=scope.gateway, kind="operator_token")
-            local_identity = (op.name, op.project)
-            _require_proven_local()
-            value = await self._request(
-                scope, epoch, is_current, "POST", "/api/v1/auth/tokens",
-                payload=payload, headers={"x-nexus-operator-token": op_token}, mint=True,
-                require_local_gateway=True,
-            )
-            return value, local_identity
+        try:
+            return await mint(await fetch(denied=token)), viewer
+        except AuthHTTPError as error:
+            if error.status == 403:
+                self._refused_program(error)
+            raise
+
+    def _refused_program(self, error: AuthHTTPError) -> None:
+        """What a program may do changes with its registration and the operator's sign-in.
+
+        So a refusal is retried with back-off instead of ending until a restart. No
+        credential was issued, so it does not use up the hourly budget."""
+        if self._mint_attempts:
+            self._mint_attempts.pop()
+        raise TransientAuthError(str(error)) from None
 
 
 class RecordingAuth(ScopedAuth):

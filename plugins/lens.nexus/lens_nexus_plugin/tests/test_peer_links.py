@@ -31,6 +31,7 @@ from lens_nexus_plugin.bridge_models import (
     NexusSessionPresenceArgs,
 )
 from lens_nexus_plugin.projections.observe import ObserveReader, ObserveRegistry
+from lens_nexus_plugin.tests.program_identity import ProgramIdentity, install_program_identity
 
 
 def test_remote_member_agent_and_runtime_models_preserve_remote_fields():
@@ -844,7 +845,7 @@ async def test_peer_prompt_steer_skip_local_journal_and_peer_interrupt_accepts_a
     bound_calls: list[dict] = []
 
     class _FakeBound:
-        async def prompt(self, message, *, client_message_id, model_selection=None):
+        async def prompt(self, message, *, client_message_id, model_selection=None, authorship=None):
             bound_calls.append({"op": "prompt", "message": message, "cid": client_message_id})
             return {
                 "disposition": "acknowledged",
@@ -876,6 +877,11 @@ async def test_peer_prompt_steer_skip_local_journal_and_peer_interrupt_accepts_a
 
     backend._nexus = fake_nexus  # type: ignore[method-assign]
 
+    async def fake_gateway():
+        return _FakeClient.configured_gateway, "test"
+
+    backend._resolve_gateway = fake_gateway  # type: ignore[method-assign]
+
     # 1. Peer prompt MUST NOT write into the local node-less SubmissionJournal.
     res = await backend.prompt(
         NexusPromptArgs(
@@ -896,7 +902,7 @@ async def test_peer_prompt_steer_skip_local_journal_and_peer_interrupt_accepts_a
     assert journal.inspection_order(scope, "a_shared", "s_shared") == []
 
     # 2. Peer steer MUST NOT write into the local node-less SubmissionJournal either.
-    async def fake_steer_attempt(body, app_handle, *, gateway, scope, generation):
+    async def fake_steer_attempt(body, app_handle, *, gateway, scope, generation, author):
         from lens_nexus_plugin.bridge_models import NexusSteerResult
 
         return NexusSteerResult(
@@ -1185,7 +1191,7 @@ async def test_links_list_uses_link_admin_auth_on_local_operator_and_handles_403
                 },
             )
         if path == "/api/v1/auth/tokens":
-            assert request.headers.get("x-nexus-operator-token") == "nx_op_test"
+            assert request.headers.get("x-nexus-program-token") == "nx_sys_test"
             scopes = body["scopes"]
             if scopes == ["admin:*"] and mode["mint_status"] != 201:
                 return httpx.Response(mode["mint_status"], json={"error": {"code": "forbidden", "message": "secret-mint-denial"}})
@@ -1257,11 +1263,11 @@ async def test_links_list_uses_link_admin_auth_on_local_operator_and_handles_403
     async def _fake_ipc(**_kwargs):
         if mode["login"] == "remote":
             raise daemon_ipc.DaemonIpcUnavailable("remote")
-        return daemon_ipc.DaemonOperatorToken(
-            token="nx_op_test", daemon_boot_id="boot-test", name="Overseer", project="default"
+        return ProgramIdentity(
+            token="nx_sys_test", daemon_boot_id="boot-test", name="Overseer", project="default"
         )
 
-    monkeypatch.setattr(daemon_ipc, "fetch_operator_token", _fake_ipc)
+    install_program_identity(monkeypatch, _fake_ipc)
     handle = SimpleNamespace(emit=Mock())
 
     # 1. Status mints CONTROL_SCOPES only (no admin:*); links_list mints LinkAdminAuth ("admin:*") and succeeds.
@@ -1364,7 +1370,7 @@ async def test_links_list_fails_closed_during_pending_sign_in_and_never_mints_ol
                 },
             )
         if path == "/api/v1/auth/tokens":
-            assert request.headers.get("x-nexus-operator-token") == "nx_op_test"
+            assert request.headers.get("x-nexus-program-token") == "nx_sys_test"
             body = json.loads(request.content.decode("utf-8"))
             scopes = body["scopes"]
             token_value = "link-admin-access" if scopes == ["admin:*"] else "control-access"
@@ -1414,11 +1420,11 @@ async def test_links_list_fails_closed_during_pending_sign_in_and_never_mints_ol
     from lens_nexus_plugin import daemon_ipc
 
     async def _fake_ipc(**_kwargs):
-        return daemon_ipc.DaemonOperatorToken(
-            token="nx_op_test", daemon_boot_id="boot-test", name="Overseer", project="default"
+        return ProgramIdentity(
+            token="nx_sys_test", daemon_boot_id="boot-test", name="Overseer", project="default"
         )
 
-    monkeypatch.setattr(daemon_ipc, "fetch_operator_token", _fake_ipc)
+    install_program_identity(monkeypatch, _fake_ipc)
     handle = SimpleNamespace(emit=Mock())
 
     # Establish pre-login link client and clear request log.

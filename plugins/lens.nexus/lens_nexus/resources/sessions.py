@@ -362,6 +362,7 @@ class BoundSession:
         model_selection: FrozenSessionModelSelection | None = None,
         metadata: dict[str, Any] | None = None,
         retry: bool = False,
+        authorship: dict[str, str] | None = None,
         timeout: float = 35.0,
     ) -> PromptOutcome:
         correlation = client_message_id or f"input_{uuid.uuid4().hex}"
@@ -370,6 +371,7 @@ class BoundSession:
             client_message_id=correlation,
             model_selection=model_selection,
             retry=retry,
+            **({"authorship": authorship} if authorship is not None else {}),
             **({"metadata": metadata} if metadata is not None else {}),
         )
         try:
@@ -786,10 +788,15 @@ class BoundSession:
         text: str,
         *,
         client_message_id: str | None = None,
+        authorship: dict[str, str] | None = None,
         timeout: float = 35.0,
     ) -> SteerResult:
         correlation = client_message_id or f"redirect_{uuid.uuid4().hex}"
-        self.stream.enqueue_steer(text, client_message_id=correlation)
+        self.stream.enqueue_steer(
+            text,
+            client_message_id=correlation,
+            **({"authorship": authorship} if authorship is not None else {}),
+        )
         self.stream.start()
         frame = await self._wait(self.stream.steer_result, correlation, timeout)
         if frame.get("t") == "steer.err":

@@ -10,6 +10,7 @@ import pytest
 from lens_nexus_plugin import backend as backend_module, recording_auth
 from lens_nexus_plugin import local_operator_auth
 from lens_nexus_plugin.bridge_models import NexusAgentLaunchArgs, NexusCommandArgs, NexusEmptyArgs, NexusPostArgs
+from lens_nexus_plugin.tests.program_identity import ProgramIdentity, install_program_identity
 
 
 GATEWAY = "http://localhost:19999"
@@ -45,10 +46,10 @@ def setup(monkeypatch, tmp_path):
     monkeypatch.setattr(local_operator_auth, "_CONTROL_MINT_ATTEMPTS", deque())
     monkeypatch.setattr(local_operator_auth, "_LINK_ADMIN_MINT_ATTEMPTS", deque())
     async def _default_ipc_token(*, force_refresh: bool = False, **_kwargs):
-        return daemon_ipc.DaemonOperatorToken(
-            token="nx_op_test", daemon_boot_id="boot-test", name=LOGIN["name"], project=LOGIN["project"]
+        return ProgramIdentity(
+            token="nx_sys_test", daemon_boot_id="boot-test", name=LOGIN["name"], project=LOGIN["project"]
         )
-    monkeypatch.setattr(daemon_ipc, "fetch_operator_token", _default_ipc_token)
+    install_program_identity(monkeypatch, _default_ipc_token)
     values, requests = {}, []
     selected = [GATEWAY, "storage"]
     backend = backend_module.NexusBackend(SimpleNamespace(
@@ -63,7 +64,7 @@ def setup(monkeypatch, tmp_path):
         requests.append(request)
         path = request.url.path
         if path == "/api/v1/auth/tokens":
-            assert request.headers.get("x-nexus-operator-token") == "nx_op_test"
+            assert request.headers.get("x-nexus-program-token") == "nx_sys_test"
             assert json.loads(request.content) == {"scopes": SCOPES, "ttlMs": 900_000, "refreshTtlMs": 3_600_000}
             return httpx.Response(201, json=token())
         return httpx.Response(200, json={"ok": True})
@@ -176,8 +177,8 @@ def test_changed_source_during_proof_or_mint_cannot_publish(monkeypatch, setup, 
     if phase == "daemon_ipc":
         async def _ipc(**_kwargs):
             setup.selected[0] = "http://localhost:19998"
-            return daemon_ipc.DaemonOperatorToken(token="nx_op_test", daemon_boot_id="b1", name=LOGIN["name"], project=LOGIN["project"])
-        monkeypatch.setattr(daemon_ipc, "fetch_operator_token", _ipc)
+            return ProgramIdentity(token="nx_sys_test", daemon_boot_id="b1", name=LOGIN["name"], project=LOGIN["project"])
+        install_program_identity(monkeypatch, _ipc)
     def handler(request):
         response = setup.handler(request)
         if request.url.path == phase:
@@ -196,8 +197,8 @@ def test_unsupported_or_remote_operator_stays_connected_signed_out(monkeypatch, 
         if bad_token is None:
             raise daemon_ipc.DaemonIpcUnavailable("unavailable")
         tok, name, project = bad_token
-        return daemon_ipc.DaemonOperatorToken(token=tok, daemon_boot_id="b1", name=name, project=project)
-    monkeypatch.setattr(daemon_ipc, "fetch_operator_token", _bad_ipc)
+        return ProgramIdentity(token=tok, daemon_boot_id="b1", name=name, project=project)
+    install_program_identity(monkeypatch, _bad_ipc)
     async def exercise():
         status = await setup.backend.status(NexusEmptyArgs(), None)
         assert status.connected and not status.write_authenticated
@@ -286,16 +287,16 @@ def test_another_local_port_listener_gets_no_operator_token_across_all_three_pat
 
     async def _forbid_ipc(**_kwargs):
         ipc_calls.append("called")
-        return daemon_ipc.DaemonOperatorToken(
-            token="nx_op_secret", daemon_boot_id="boot-test", name=LOGIN["name"], project=LOGIN["project"]
+        return ProgramIdentity(
+            token="nx_sys_secret", daemon_boot_id="boot-test", name=LOGIN["name"], project=LOGIN["project"]
         )
 
-    monkeypatch.setattr(daemon_ipc, "fetch_operator_token", _forbid_ipc)
+    install_program_identity(monkeypatch, _forbid_ipc)
     sent_operator_headers = []
 
     def handler(request):
         setup.requests.append(request)
-        if "x-nexus-operator-token" in request.headers:
+        if "x-nexus-program-token" in request.headers or "x-nexus-operator-token" in request.headers:
             sent_operator_headers.append(request)
         return httpx.Response(200, json={"status": "ok", "store": "gateway"})
 
@@ -1057,8 +1058,8 @@ def test_auth_replacement_or_invalidation_during_held_request_retires_owner(monk
             async def _ipc(**_kwargs):
                 held.set()
                 await release.wait()
-                return daemon_ipc.DaemonOperatorToken(token="nx_op_test", daemon_boot_id="b1", name=LOGIN["name"], project=LOGIN["project"])
-            monkeypatch.setattr(daemon_ipc, "fetch_operator_token", _ipc)
+                return ProgramIdentity(token="nx_sys_test", daemon_boot_id="b1", name=LOGIN["name"], project=LOGIN["project"])
+            install_program_identity(monkeypatch, _ipc)
         async def handler(request):
             response = setup.handler(request)
             if request.url.path == phase:
@@ -1238,7 +1239,7 @@ def test_disposable_http_peer_proves_mints_and_receives_one_attributed_write(set
         thread.join(2)
     assert len(received) == 2
     assert received[0][0] == "/api/v1/auth/tokens"
-    assert received[0][1].get("x-nexus-operator-token") == "nx_op_test"
+    assert received[0][1].get("x-nexus-program-token") == "nx_sys_test"
     assert received[0][2]["scopes"] == SCOPES
     assert {k.lower(): v for k, v in received[1][1].items()}["authorization"] == "Bearer control-access"
 
@@ -1691,7 +1692,7 @@ def test_agent_memory_settings_use_the_admin_scoped_link_credential_not_control(
         # operator token (the open /api/v1/auth/operator-token route is gone).
         if path == "/api/v1/auth/tokens" and json.loads(request.content)["scopes"] == ["admin:*"]:
             setup.requests.append(request)
-            assert request.headers.get("x-nexus-operator-token") == "nx_op_test"
+            assert request.headers.get("x-nexus-program-token") == "nx_sys_test"
             return httpx.Response(201, json=token(
                 scopes=["admin:*"], tokenId="link-id", familyId="link-family",
                 accessToken="link-admin-access", refreshToken="link-admin-refresh"))
@@ -2025,14 +2026,14 @@ def test_transient_daemon_ipc_unavailable_retries_after_backoff_and_recovers_wri
         ipc_calls[0] += 1
         if not ready[0]:
             raise daemon_ipc.DaemonIpcUnavailable("Local Nexus daemon IPC endpoint is unavailable")
-        return daemon_ipc.DaemonOperatorToken(
-            token="nx_op_test",
+        return ProgramIdentity(
+            token="nx_sys_test",
             daemon_boot_id="boot-test",
             name=LOGIN["name"],
             project=LOGIN["project"],
         )
 
-    monkeypatch.setattr(daemon_ipc, "fetch_operator_token", _flaky_ipc)
+    install_program_identity(monkeypatch, _flaky_ipc)
 
     async def exercise():
         with caplog.at_level(logging.WARNING, logger="lens_nexus_plugin.backend"):
@@ -2060,7 +2061,7 @@ def test_transient_daemon_ipc_unavailable_retries_after_backoff_and_recovers_wri
         await setup.backend.post(NexusPostArgs(thread="test-thread", message="after-recovery"), None)
 
     asyncio.run(exercise())
-    assert ipc_calls[0] == 2
+    assert ipc_calls[0] == 3  # refused, recovered, then the carrier token of the post
     assert [r.url.path for r in setup.requests].count("/api/v1/auth/tokens") == 1
     assert any(
         r.url.path == "/api/v1/messages" and r.headers.get("authorization") == "Bearer control-access"
@@ -2131,12 +2132,12 @@ def test_transient_initial_mint_failure_retries_after_backoff_while_403_and_refr
     )
 
 
-def test_exponential_backoff_caps_and_permanent_denials_never_retry_after_clock_advance(
+def test_exponential_backoff_caps_and_a_refused_program_recovers(
     setup, monkeypatch
 ):
     """Verify exponential backoff progression (1s -> 2s -> 4s ... capped at 30s) on
-    repeated transient daemon-IPC outages, and verify explicit 403 denial stays
-    permanently stopped even after advancing monotonic time past max backoff."""
+    repeated transient daemon-IPC outages, and verify a 403 program refusal backs
+    off and recovers once policy allows."""
     from lens_nexus_plugin import daemon_ipc
 
     mono = [100.0]
@@ -2148,7 +2149,7 @@ def test_exponential_backoff_caps_and_permanent_denials_never_retry_after_clock_
         ipc_calls[0] += 1
         raise daemon_ipc.DaemonIpcUnavailable("Local Nexus daemon IPC endpoint is unavailable")
 
-    monkeypatch.setattr(daemon_ipc, "fetch_operator_token", _down_ipc)
+    install_program_identity(monkeypatch, _down_ipc)
 
     async def exercise_backoff():
         # Attempt 1 -> 1.0s backoff
@@ -2171,17 +2172,18 @@ def test_exponential_backoff_caps_and_permanent_denials_never_retry_after_clock_
 
     asyncio.run(exercise_backoff())
 
-    # Negative control: explicit 403 policy denial must stop permanently even after +120s.
+    # What a program may do changes with its registration and the operator's sign-in,
+    # so a 403 backs off and recovers without a Lens restart, however often it happens.
     setup.backend._invalidate_session_sources()
     async def _ok_ipc(**_kwargs):
-        return daemon_ipc.DaemonOperatorToken(
-            token="nx_op_test", daemon_boot_id="boot-test", name=LOGIN["name"], project=LOGIN["project"]
+        return ProgramIdentity(
+            token="nx_sys_test", daemon_boot_id="boot-test", name=LOGIN["name"], project=LOGIN["project"]
         )
-    monkeypatch.setattr(daemon_ipc, "fetch_operator_token", _ok_ipc)
+    install_program_identity(monkeypatch, _ok_ipc)
     mint_403 = [0]
 
     def deny_handler(request):
-        if request.url.path == "/api/v1/auth/tokens":
+        if request.url.path == "/api/v1/auth/tokens" and mint_403[0] < 12:
             mint_403[0] += 1
             return httpx.Response(403, json={"error": "denied"})
         return setup.handler(request)
@@ -2189,14 +2191,15 @@ def test_exponential_backoff_caps_and_permanent_denials_never_retry_after_clock_
     setup.install(deny_handler)
 
     async def exercise_403():
-        await setup.backend.status(NexusEmptyArgs(), None)
-        assert setup.backend._control_auth_stopped is True
-        mono[0] += 120.0
-        await setup.backend.status(NexusEmptyArgs(), None)
-        assert setup.backend._control_auth_stopped is True
+        for _ in range(12):
+            status = await setup.backend.status(NexusEmptyArgs(), None)
+            assert status.write_authenticated is False
+            assert setup.backend._control_auth_stopped is False
+            mono[0] += 31.0
+        assert (await setup.backend.status(NexusEmptyArgs(), None)).write_authenticated is True
 
     asyncio.run(exercise_403())
-    assert mint_403[0] == 1
+    assert mint_403[0] == 12
 
 
 def test_one_failed_bootstrap_shared_by_three_status_calls_backs_off_once(
@@ -2218,11 +2221,11 @@ def test_one_failed_bootstrap_shared_by_three_status_calls_backs_off_once(
                 held.set()
                 await release.wait()
                 raise daemon_ipc.DaemonIpcUnavailable("Local Nexus daemon IPC endpoint is unavailable")
-            return daemon_ipc.DaemonOperatorToken(
-                token="nx_op_test", daemon_boot_id="boot-test", name=LOGIN["name"], project=LOGIN["project"]
+            return ProgramIdentity(
+                token="nx_sys_test", daemon_boot_id="boot-test", name=LOGIN["name"], project=LOGIN["project"]
             )
 
-        monkeypatch.setattr(daemon_ipc, "fetch_operator_token", _ipc)
+        install_program_identity(monkeypatch, _ipc)
         waiters = asyncio.gather(
             *(setup.backend.status(NexusEmptyArgs(), None) for _ in range(3))
         )
@@ -2260,11 +2263,11 @@ def test_capped_backoff_survives_overnight_daemon_outage(setup, monkeypatch, cap
         ipc_calls.append(mono[0])
         if not ready[0]:
             raise daemon_ipc.DaemonIpcUnavailable("Local Nexus daemon IPC endpoint is unavailable")
-        return daemon_ipc.DaemonOperatorToken(
-            token="nx_op_test", daemon_boot_id="boot-test", name=LOGIN["name"], project=LOGIN["project"]
+        return ProgramIdentity(
+            token="nx_sys_test", daemon_boot_id="boot-test", name=LOGIN["name"], project=LOGIN["project"]
         )
 
-    monkeypatch.setattr(daemon_ipc, "fetch_operator_token", _ipc)
+    install_program_identity(monkeypatch, _ipc)
 
     async def exercise():
         with caplog.at_level(logging.CRITICAL, logger="lens_nexus_plugin.backend"):
@@ -2341,3 +2344,75 @@ def test_auto_approve_survives_proved_local_operator_refresh_only(setup, gateway
             ), None)
 
     asyncio.run(exercise())
+
+
+def test_a_new_desktop_login_renews_credentials_before_a_typed_message(setup, monkeypatch):
+    """Nexus retires what Lens held at every sign-in. The first message must not pay for it."""
+    from lens_nexus_plugin import program_authority
+
+    epoch = ["first"]
+
+    async def login_epoch():
+        return epoch[0]
+
+    monkeypatch.setattr(program_authority, "login_epoch", login_epoch)
+
+    async def exercise():
+        await setup.backend.post(NexusPostArgs(thread="room", message="before"), None)
+        minted = [r.url.path for r in setup.requests].count("/api/v1/auth/tokens")
+        await setup.backend.post(NexusPostArgs(thread="room", message="same login"), None)
+        assert [r.url.path for r in setup.requests].count("/api/v1/auth/tokens") == minted
+        epoch[0] = "second"
+        await setup.backend.post(NexusPostArgs(thread="room", message="after"), None)
+        assert [r.url.path for r in setup.requests].count("/api/v1/auth/tokens") == minted + 1
+
+    asyncio.run(exercise())
+    paths = [r.url.path for r in setup.requests]
+    assert paths.index("/api/v1/messages") < len(paths) - 1 and paths[-1] == "/api/v1/messages"
+
+
+def test_a_captured_send_survives_a_new_login_and_names_a_locked_one(setup, monkeypatch):
+    from lens_nexus_plugin import program_authority
+    from lens_nexus_plugin.bridge_models import NexusDmAgentArgs
+
+    epoch = ["first"]
+    minted = []
+
+    async def login_epoch():
+        return epoch[0]
+
+    def handler(request):
+        if request.url.path == "/api/v1/auth/tokens":
+            minted.append(request)
+            answer = setup.handler(request).json()
+            return httpx.Response(201, json=json.loads(
+                json.dumps(answer).replace("control-access", f"control-access-{len(minted)}")))
+        if request.url.path == "/api/v1/messages":
+            setup.requests.append(request)
+            return httpx.Response(200, json={"messageId": "m_1"})
+        return setup.handler(request)
+
+    setup.install(handler)
+    monkeypatch.setattr(program_authority, "login_epoch", login_epoch)
+
+    async def send(key):
+        return await setup.backend.dm_agent(NexusDmAgentArgs(
+            agentId="a_peer", message="hello", idempotencyKey=key, expectedGatewayUrl=GATEWAY), None)
+
+    async def exercise():
+        assert (await send("k1")).status == "accepted"
+        epoch[0] = "second"
+        assert (await send("k2")).status == "accepted"
+
+        async def locked(*_args, **_kwargs):
+            raise program_authority.OperatorKeyLocked()
+
+        epoch[0] = None
+        monkeypatch.setattr(program_authority, "typed_author", locked)
+        refused = await send("k3")
+        assert refused.status == "refused"
+        assert "operator key not unlocked in this login session" in refused.reason
+
+    asyncio.run(exercise())
+    assert [r.url.path for r in setup.requests].count("/api/v1/messages") == 2
+    assert len(minted) >= 2

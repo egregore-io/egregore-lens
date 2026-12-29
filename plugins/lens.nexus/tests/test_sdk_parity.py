@@ -348,8 +348,13 @@ async def test_authenticated_http_failures_keep_typed_classification(
         )
 
     monkeypatch.setattr(backend, "_client", conflict_client)
+
+    async def gateway() -> tuple[str, str]:
+        return "http://127.0.0.1:4551", "test"
+
+    monkeypatch.setattr(backend, "_resolve_gateway", gateway)
     with pytest.raises(PluginCommandError) as post_error:
-        await backend._post_json("/api/v1/messages", {"body": "hello"})
+        await backend._post_json("/api/v1/messages", {"to": {"verb": "dm", "name": "clerk"}, "body": "hello"})
     assert post_error.value.kind == "upstream"
     assert "409" in str(post_error.value)
 
@@ -385,7 +390,7 @@ class _FakeSessionReader:
             "seq": 1,
         }
 
-    def send_steer(self, text: str, *, client_message_id: str, agent_id: str | None) -> None:
+    def send_steer(self, text: str, *, client_message_id: str, agent_id: str | None, authorship: Any = None) -> None:
         self.frames.append(
             {"t": "steer", "text": text, "clientMessageId": client_message_id, "agentId": agent_id}
         )
@@ -463,6 +468,7 @@ class _FakePortableBoundSession:
         *,
         client_message_id: str | None = None,
         model_selection: Any = None,
+        authorship: Any = None,
     ) -> PromptOutcome:
         self._calls.append(
             (
@@ -545,6 +551,11 @@ async def test_session_command_matrix_preserves_exact_target_and_correlation(
         return _FakePortable(portable_calls)
 
     monkeypatch.setattr(backend, "_nexus", portable)
+
+    async def gateway() -> tuple[str, str]:
+        return _FakePortable(portable_calls).configured_gateway, "test"
+
+    monkeypatch.setattr(backend, "_resolve_gateway", gateway)
 
     receipt = await backend.prompt(
         NexusPromptArgs(

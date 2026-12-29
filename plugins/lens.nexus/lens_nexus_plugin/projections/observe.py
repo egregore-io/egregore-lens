@@ -1952,12 +1952,14 @@ class ObserveReader:
         *,
         client_message_id: str,
         agent_id: str | None = None,
+        authorship: dict[str, str] | None = None,
     ) -> None:
         if self._stop.is_set():
             raise RuntimeError(f"observe websocket for {self.name} is stopped")
         identity = self._command_identity(agent_id)
         target = {"name": self.name, **identity}
         payload = {
+            **(authorship or {}),
             "t": "steer",
             **identity,
             "target": target,

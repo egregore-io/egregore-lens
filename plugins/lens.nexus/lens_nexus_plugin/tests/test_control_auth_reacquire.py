@@ -20,6 +20,7 @@ from lens_nexus_plugin import local_operator_auth
 from lens_nexus_plugin import recording_auth
 from lens_nexus_plugin.backend import NexusBackend
 from lens_nexus_plugin.bridge_models import NexusEmptyArgs, NexusPostArgs
+from lens_nexus_plugin.tests.program_identity import ProgramIdentity, install_program_identity
 
 GATEWAY = "http://localhost:19999"
 SCOPES = list(local_operator_auth.CONTROL_SCOPES)
@@ -53,7 +54,6 @@ def _make_backend(monkeypatch, tmp_path: Path):
     monkeypatch.delenv("NEXUS_GATEWAY_URL", raising=False)
     monkeypatch.delenv("NEXUS_URL", raising=False)
     monkeypatch.delenv("NEXUS_TOKEN", raising=False)
-    daemon_ipc.invalidate_operator_token()
 
     values: dict[str, object] = {}
     selected = [GATEWAY]
@@ -107,11 +107,11 @@ def test_transient_401_never_latches_stopped_and_reacquires_single_flight(monkey
     backend._control_auth._monotonic = lambda: mono[0]
 
     async def _op(**_kwargs):
-        return daemon_ipc.DaemonOperatorToken(
-            token="nx_op_1", daemon_boot_id="boot-1", name=LOGIN["name"], project=LOGIN["project"]
+        return ProgramIdentity(
+            token="nx_sys_1", daemon_boot_id="boot-1", name=LOGIN["name"], project=LOGIN["project"]
         )
 
-    monkeypatch.setattr(daemon_ipc, "fetch_operator_token", _op)
+    install_program_identity(monkeypatch, _op)
 
     mint_count = [0]
     fail_once = [True]
@@ -195,11 +195,11 @@ def test_transient_503_and_401_on_refresh_never_latch_stopped_and_recover_on_rea
     backend._control_auth._monotonic = lambda: mono[0]
 
     async def _op(**_kwargs):
-        return daemon_ipc.DaemonOperatorToken(
-            token="nx_op_1", daemon_boot_id="boot-1", name=LOGIN["name"], project=LOGIN["project"]
+        return ProgramIdentity(
+            token="nx_sys_1", daemon_boot_id="boot-1", name=LOGIN["name"], project=LOGIN["project"]
         )
 
-    monkeypatch.setattr(daemon_ipc, "fetch_operator_token", _op)
+    install_program_identity(monkeypatch, _op)
 
     gateway_ready = [True]
     mint_count = [0]
@@ -277,11 +277,11 @@ def test_daemon_boot_id_change_resets_backoff_and_reacquires_immediately(monkeyp
 
     async def _op(**_kwargs):
         b = current_boot[0]
-        return daemon_ipc.DaemonOperatorToken(
-            token=f"nx_op_{b}", daemon_boot_id=b, name=LOGIN["name"], project=LOGIN["project"]
+        return ProgramIdentity(
+            token=f"nx_sys_{b}", daemon_boot_id=b, name=LOGIN["name"], project=LOGIN["project"]
         )
 
-    monkeypatch.setattr(daemon_ipc, "fetch_operator_token", _op)
+    install_program_identity(monkeypatch, _op)
 
     mint_headers: list[str | None] = []
     members_auth: list[str | None] = []
@@ -291,7 +291,7 @@ def test_daemon_boot_id_change_resets_backoff_and_reacquires_immediately(monkeyp
         if request.url.path == "/api/v1/health":
             return httpx.Response(200, json={"status": "ok"})
         if request.url.path == "/api/v1/auth/tokens":
-            op_hdr = request.headers.get("x-nexus-operator-token")
+            op_hdr = request.headers.get("x-nexus-program-token")
             mint_headers.append(op_hdr)
             n = len(mint_headers)
             return httpx.Response(
@@ -306,9 +306,9 @@ def test_daemon_boot_id_change_resets_backoff_and_reacquires_immediately(monkeyp
         if request.url.path == "/api/v1/members":
             auth = request.headers.get("authorization")
             members_auth.append(auth)
-            if reject_boot1_members[0] and auth == "Bearer access-nx_op_boot-1":
+            if reject_boot1_members[0] and auth == "Bearer access-nx_sys_boot-1":
                 return httpx.Response(401, json={"error": "stale-boot-1"})
-            if auth == "Bearer access-nx_op_boot-2":
+            if auth == "Bearer access-nx_sys_boot-2":
                 return httpx.Response(200, json={"members": [{"name": "Director"}]})
             return httpx.Response(200, json={"members": [{"name": "Director"}]})
         return httpx.Response(200, json={"ok": True})
@@ -344,8 +344,8 @@ def test_daemon_boot_id_change_resets_backoff_and_reacquires_immediately(monkeyp
         assert backend._write_authenticated(GATEWAY)
 
     asyncio.run(exercise())
-    assert mint_headers == ["nx_op_boot-1", "nx_op_boot-2"]
-    assert members_auth[-1] == "Bearer access-nx_op_boot-2"
+    assert mint_headers == ["nx_sys_boot-1", "nx_sys_boot-2"]
+    assert members_auth[-1] == "Bearer access-nx_sys_boot-2"
 
 
 @pytest.mark.loopback
@@ -371,35 +371,15 @@ def test_loopback_daemon_gateway_restart_first_request_succeeds_without_lens_res
     sock_path = tmp_path / "daemon-ipc.sock"
 
     async def run_scenario():
-        async def handle_ipc(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
-            try:
-                header = await reader.readexactly(4)
-                (length,) = struct.unpack(">I", header)
-                req = json.loads((await reader.readexactly(length)).decode("utf-8"))
-                if req.get("token") != state["ipc_token"]:
-                    resp = {"version": 1, "requestId": req.get("requestId"), "error": {"code": -32001, "message": "bad token"}}
-                else:
-                    resp = {
-                        "version": 1,
-                        "requestId": req.get("requestId"),
-                        "result": {
-                            "token": state["op_token"],
-                            "daemonBootId": state["boot_id"],
-                            "name": LOGIN["name"],
-                            "project": LOGIN["project"],
-                        },
-                    }
-                raw = json.dumps(resp).encode("utf-8")
-                writer.write(struct.pack(">I", len(raw)) + raw)
-                await writer.drain()
-            finally:
-                writer.close()
-                try:
-                    await writer.wait_closed()
-                except OSError:
-                    pass
+        async def identity(*, force_refresh=False):
+            return ProgramIdentity(
+                token=state["op_token"],
+                daemon_boot_id=state["boot_id"],
+                name=LOGIN["name"],
+                project=LOGIN["project"],
+            )
 
-        ipc_server = await asyncio.start_unix_server(handle_ipc, path=str(sock_path))
+        install_program_identity(monkeypatch, identity)
         _write_daemon_manifest(tmp_path, sock_path, boot_id=state["boot_id"], ipc_token=state["ipc_token"])
 
         class GatewayHandler(BaseHTTPRequestHandler):
@@ -433,7 +413,7 @@ def test_loopback_daemon_gateway_restart_first_request_succeeds_without_lens_res
                     self._send(503, {"error": {"code": "gateway_migrating"}})
                     return
                 if self.path == "/api/v1/auth/tokens":
-                    if self.headers.get("x-nexus-operator-token") != state["op_token"]:
+                    if self.headers.get("x-nexus-program-token") != state["op_token"]:
                         self._send(401, {"error": {"code": "unauthorized"}})
                         return
                     state["mint_calls"] += 1
@@ -501,7 +481,5 @@ def test_loopback_daemon_gateway_restart_first_request_succeeds_without_lens_res
             gw_server.shutdown()
             gw_server.server_close()
             gw_thread.join(2)
-            ipc_server.close()
-            await ipc_server.wait_closed()
 
     asyncio.run(run_scenario())

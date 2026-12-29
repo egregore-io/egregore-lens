@@ -11,6 +11,7 @@ import pytest
 from lens_nexus_plugin import backend as backend_module
 from lens_nexus_plugin.tests import require_history_sdk
 from lens_nexus_plugin.bridge_models import NexusSessionTranscriptArgs
+from lens_nexus_plugin.tests.program_identity import ProgramIdentity, install_program_identity
 
 
 GATEWAY = "http://localhost:19999"
@@ -42,10 +43,10 @@ def isolated_environment(monkeypatch, tmp_path):
     from lens_nexus_plugin import daemon_ipc, recording_auth
     monkeypatch.setattr(recording_auth, "_MINT_ATTEMPTS", deque())
     async def _default_ipc_token(*, force_refresh: bool = False, **_kwargs):
-        return daemon_ipc.DaemonOperatorToken(
-            token="nx_op_test", daemon_boot_id="boot-test", name="operator", project="test-project"
+        return ProgramIdentity(
+            token="nx_sys_test", daemon_boot_id="boot-test", name="operator", project="test-project"
         )
-    monkeypatch.setattr(daemon_ipc, "fetch_operator_token", _default_ipc_token)
+    install_program_identity(monkeypatch, _default_ipc_token)
     monkeypatch.delenv("LENS_NEXUS_BEARER", raising=False)
     monkeypatch.delenv("LENS_NEXUS_GATEWAY_URL", raising=False)
     monkeypatch.setattr(backend_module, "_legacy_config_path", lambda: tmp_path / "absent.json")
@@ -83,7 +84,7 @@ def test_no_bearer_backend_mints_isolated_read_credentials_and_uses_actual_sdk(m
     def handler(request):
         requests.append(request)
         if request.url.path == "/api/v1/auth/tokens":
-            assert request.headers.get("x-nexus-operator-token") == "nx_op_test"
+            assert request.headers.get("x-nexus-program-token") == "nx_sys_test"
             assert json.loads(request.content) == {"scopes": SCOPES, "ttlMs": 900_000, "refreshTtlMs": 3_600_000}
             return httpx.Response(201, json=token())
         assert request.url.path in {"/api/v1/agent-sessions/s_exact/history", "/api/v1/agent-sessions/s_exact/recording"}
@@ -156,9 +157,9 @@ def test_denied_exchange_is_terminal_without_unsigned_fallback(status):
 @pytest.mark.parametrize("bad_identity", [
     None,
     ("", "operator", "test-project"),
-    ("nx_op_test", "", "test-project"),
-    ("nx_op_test", "operator", ""),
-    ("nx_op_test", " ", "test-project"),
+    ("nx_sys_test", "", "test-project"),
+    ("nx_sys_test", "operator", ""),
+    ("nx_sys_test", " ", "test-project"),
 ])
 def test_unsigned_local_proof_must_be_explicit_and_identity_consistent(monkeypatch, bad_identity):
     from lens_nexus_plugin import daemon_ipc
@@ -167,8 +168,8 @@ def test_unsigned_local_proof_must_be_explicit_and_identity_consistent(monkeypat
         if bad_identity is None:
             raise daemon_ipc.DaemonIpcUnavailable("unavailable")
         tok, name, project = bad_identity
-        return daemon_ipc.DaemonOperatorToken(token=tok, daemon_boot_id="boot-test", name=name, project=project)
-    monkeypatch.setattr(daemon_ipc, "fetch_operator_token", _bad_ipc)
+        return ProgramIdentity(token=tok, daemon_boot_id="boot-test", name=name, project=project)
+    install_program_identity(monkeypatch, _bad_ipc)
     with pytest.raises(RecordingAuthError):
         asyncio.run(manager(lambda _: pytest.fail("HTTP must not be issued without valid daemon IPC")).acquire(scope(), current))
 
@@ -178,7 +179,7 @@ def test_local_proof_never_inherits_ambient_or_response_credentials():
     def handler(request):
         calls.append(request.url.path)
         assert all(key not in request.headers for key in ("authorization", "cookie", "x-nexus-csrf"))
-        assert request.headers.get("x-nexus-operator-token") == "nx_op_test"
+        assert request.headers.get("x-nexus-program-token") == "nx_sys_test"
         return httpx.Response(201, json=token(1_000_000),
                               headers={"set-cookie": "nexus_human=unsolicited; Path=/"})
     asyncio.run(manager(handler).acquire(scope(), current))
@@ -242,8 +243,8 @@ def test_redirects_and_stale_sources_stop_each_proof_or_mint_phase(monkeypatch, 
             calls.append("daemon_ipc")
             if phase == "daemon_ipc":
                 active[0] = False
-            return daemon_ipc.DaemonOperatorToken(token="nx_op_test", daemon_boot_id="b1", name="operator", project="test-project")
-        monkeypatch.setattr(daemon_ipc, "fetch_operator_token", _ipc)
+            return ProgramIdentity(token="nx_sys_test", daemon_boot_id="b1", name="operator", project="test-project")
+        install_program_identity(monkeypatch, _ipc)
         def handler(request):
             calls.append(request.url.path)
             if request.url.path == phase:
@@ -412,7 +413,7 @@ def test_stored_and_legacy_leftovers_ignored_on_proven_local_gateway(monkeypatch
 
     def handler(request):
         if request.url.path == "/api/v1/auth/tokens":
-            assert request.headers.get("x-nexus-operator-token") == "nx_op_test"
+            assert request.headers.get("x-nexus-program-token") == "nx_sys_test"
             return httpx.Response(201, json=token())
         return history_response(request)
 
@@ -434,11 +435,11 @@ def test_another_local_port_gets_no_recording_operator_token(monkeypatch):
 
     async def _forbid_ipc(**_kwargs):
         ipc_calls.append("called")
-        return daemon_ipc.DaemonOperatorToken(
-            token="nx_op_secret", daemon_boot_id="boot-test", name="operator", project="test-project"
+        return ProgramIdentity(
+            token="nx_sys_secret", daemon_boot_id="boot-test", name="operator", project="test-project"
         )
 
-    monkeypatch.setattr(daemon_ipc, "fetch_operator_token", _forbid_ipc)
+    install_program_identity(monkeypatch, _forbid_ipc)
     with pytest.raises(LocalOperatorUnavailable):
         asyncio.run(manager(lambda _: pytest.fail("HTTP must not be issued to unproven local port")).acquire(scope(), current))
     assert ipc_calls == []
@@ -474,8 +475,8 @@ def test_backend_discards_stale_source_at_each_awaited_boundary(monkeypatch, cha
     if phase == "proof":
         async def _ipc(**_kwargs):
             mutate_scope()
-            return daemon_ipc.DaemonOperatorToken(token="nx_op_test", daemon_boot_id="b1", name="operator", project="test-project")
-        monkeypatch.setattr(daemon_ipc, "fetch_operator_token", _ipc)
+            return ProgramIdentity(token="nx_sys_test", daemon_boot_id="b1", name="operator", project="test-project")
+        install_program_identity(monkeypatch, _ipc)
     with pytest.raises(Exception, match="scope changed"):
         asyncio.run(read(backend))
 
@@ -604,11 +605,11 @@ def test_local_identity_proof_preserves_unicode_and_internal_spaces(monkeypatch)
     from lens_nexus_plugin import daemon_ipc
     identity = {"name": "Local Opérator", "project": "My project"}
     async def _unicode_ipc(**_kwargs):
-        return daemon_ipc.DaemonOperatorToken(token="nx_op_uni", daemon_boot_id="b1", **identity)
-    monkeypatch.setattr(daemon_ipc, "fetch_operator_token", _unicode_ipc)
+        return ProgramIdentity(token="nx_sys_uni", daemon_boot_id="b1", **identity)
+    install_program_identity(monkeypatch, _unicode_ipc)
     def handler(request):
         assert request.url.path == "/api/v1/auth/tokens"
-        assert request.headers.get("x-nexus-operator-token") == "nx_op_uni"
+        assert request.headers.get("x-nexus-program-token") == "nx_sys_uni"
         return httpx.Response(201, json=token(1_000_000))
     cred = asyncio.run(manager(handler).acquire(scope(), current))
     assert cred.access_token == "read-only-access"

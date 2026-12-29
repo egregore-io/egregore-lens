@@ -5,6 +5,7 @@ import asyncio
 import pytest
 from pydantic import ValidationError
 
+from lens_nexus_plugin import daemon_ipc
 from lens_nexus_plugin.backend import NexusBackend, register
 from lens_nexus_plugin.bridge_models import NexusRenameAgentArgs
 
@@ -47,21 +48,20 @@ def test_agent_rename_is_registered():
     assert "rename_agent" in host.commands
 
 
-def test_agent_rename_uses_admin_command_intent_with_stable_source(monkeypatch):
+def test_agent_rename_goes_through_the_daemon_with_the_stable_source(monkeypatch):
     backend = NexusBackend(_Host({"project": "lens"}))
     calls = []
 
-    class _Client:
-        async def command(self, kind, request):
-            calls.append((kind, request))
-            return {
-                "agentId": "a_drafter",
-                "sessionId": "s_drafter0001",
-                "name": "apollo",
-                "previous": "drafter",
-            }
+    async def rename(source, target):
+        calls.append((source, target))
+        return {
+            "agentId": "a_drafter",
+            "sessionId": "s_drafter0001",
+            "name": "apollo",
+            "previous": "drafter",
+        }
 
-    monkeypatch.setattr(backend, "_command_intent_client", lambda project: _Client())
+    monkeypatch.setattr(daemon_ipc, "rename_agent", rename)
 
     result = _run(
         backend.rename_agent(
@@ -70,9 +70,7 @@ def test_agent_rename_uses_admin_command_intent_with_stable_source(monkeypatch):
         )
     )
 
-    assert calls == [
-        ("admin.rename", {"source": "a_drafter", "target": "apollo"})
-    ]
+    assert calls == [("a_drafter", "apollo")]
     assert result.model_dump(by_alias=True) == {
         "agentId": "a_drafter",
         "sessionId": "s_drafter0001",

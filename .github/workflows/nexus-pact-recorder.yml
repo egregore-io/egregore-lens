@@ -1,0 +1,41 @@
+name: nexus-pact-recorder
+
+on:
+  pull_request:
+    paths:
+      - "nexus-pact-recorder/**"
+      - ".github/workflows/nexus-pact-recorder.yml"
+  push:
+    branches: [main, nightly]
+    paths:
+      - "nexus-pact-recorder/**"
+      - ".github/workflows/nexus-pact-recorder.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/nightly' }}
+
+defaults:
+  run:
+    working-directory: nexus-pact-recorder
+
+jobs:
+  python:
+    name: Python tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Verify package imports and CLI help
+        run: python -c "import os, subprocess, sys; env = dict(os.environ, PYTHONPATH='integrations/pact-recorder/src'); raise SystemExit(subprocess.call([sys.executable, '-m', 'nexus_pact_recorder', '--help'], env=env))"
+      - name: Run standalone Python unit tests (without external pactree)
+        run: python -c "import sys, unittest; sys.path[:0] = ['integrations/pact-recorder/src', 'integrations/pact-recorder/tests']; suite = unittest.defaultTestLoader.loadTestsFromNames(['test_evidence', 'test_hook_codec', 'test_pipeline_codec', 'test_pipeline_producers', 'test_protocol']); res = unittest.TextTestRunner(verbosity=2).run(suite); raise SystemExit(0 if res.wasSuccessful() else 1)"

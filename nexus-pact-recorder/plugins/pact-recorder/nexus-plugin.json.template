@@ -1,0 +1,38 @@
+{
+  "schemaVersion": 2,
+  "id": "pact-recorder",
+  "displayName": "PACT Recorder",
+  "summary": "Records agent session history into immutable .pact files",
+  "package": "@egregore/nexus-pact-recorder",
+  "version": "0.1.0",
+  "tier": "standard",
+  "binary": "bin/nexus-pact-recorder",
+  "stateDir": "pact-recorder",
+  "requires": {
+    "minNexusVersion": "0.2.5"
+  },
+  "dependencies": [],
+  "storage": {
+    "prefix": "pactrec_",
+    "volatile": false,
+    "tables": {},
+    "ownedFiles": [],
+    "exports": [],
+    "consumes": []
+  },
+  "provides": [],
+  "lifecycleStates": [],
+  "lifecycle": {
+    "onEnable": ["on-enable"],
+    "onDisable": ["on-disable"],
+    "onUpgrade": ["on-upgrade"],
+    "onRemove": ["on-remove"]
+  },
+  "capabilities": [
+    "recording.pact"
+  ],
+  "commands": [],
+  "files": {
+    "bin/nexus-pact-recorder": "__REPLACE_WITH_64_HEX_SHA256__"
+  }
+}

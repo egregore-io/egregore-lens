@@ -1955,6 +1955,10 @@ def test_unprojectable_orphan_args_recovers_with_terminal_lifecycle_closure_and_
     # settles recovered A@C11..C12 to "unknown" while keeping turn_active=True and emitting ZERO turn_active:False!
     reader4, mut4 = _cold_seeded_reader(monkeypatch, seed_cursor=c10)
     feed(reader4, [dict(orphan_args), dict(terminal_c13), dict(note_c14)])
+    # A local start bracket is live only after a verified socket activity frame.
+    reader4.live = True
+    feed(reader4, [{"type": "CUSTOM", "name": "nexus.activity", "value": {"active": False}}])
+    assert reader4.activity_live and not reader4.turn_active
     feed(
         reader4,
         [
@@ -1973,7 +1977,7 @@ def test_unprojectable_orphan_args_recovers_with_terminal_lifecycle_closure_and_
                 "streamEventId": 15,
                 "cursor": c15,
                 "epoch": "boot-A",
-                "timestamp": 150,
+                "timestamp": reader4._local_observe_start_ms + 1,
             },
         ],
     )

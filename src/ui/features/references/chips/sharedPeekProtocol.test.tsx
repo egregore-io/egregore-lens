@@ -724,4 +724,50 @@ describe("Shared Peek Protocol Host (18 acceptance checks)", () => {
     expect(validated!.actions).toHaveLength(MAX_PEEK_ACTIONS);
     expect([...validated!.allowedActionIds]).toEqual(["a1", "a2", "a3", "a4"]);
   });
+
+  it("replaces opaque nested ref and person IDs with human labels while preserving human references", async () => {
+    const opaqueVisit = makeStoreVisit({
+      header: { title: "Opaque field check" },
+      sections: [
+        {
+          type: "fields",
+          rows: [
+            { label: "Assignee", value: { kind: "person", target: { plugin: "lens.nexus", kind: "agent", id: "a_s_9f8e7d6c" } } },
+            { label: "Reviewer", value: { kind: "person", target: { plugin: "lens.nexus", kind: "agent", id: "Tech" } } },
+            { label: "Human ref", value: { kind: "ref", target: { plugin: "lens.action-board", kind: "ticket", id: "T-35" } } },
+            { label: "Opaque ticket", value: { kind: "ref", target: { plugin: "lens.action-board", kind: "ticket", id: "board-4636b88aaa3b" } } },
+            { label: "Opaque question", value: { kind: "ref", target: { plugin: "lens.nexus", kind: "question", id: "ask_0123456789ab" } } },
+          ],
+        },
+      ],
+      actions: [],
+    });
+
+    registerBuiltinPeekOwner(
+      "lens.action-board",
+      { id: "ticket", version: 1, mode: "description" },
+      { peekProvider: { resolve: async () => opaqueVisit.visit } },
+    );
+
+    const { container } = render(
+      <ProtocolPeekCard
+        target={{ plugin: "lens.action-board", kind: "ticket", id: "T-99" }}
+        scope={{ projectId: "alpha" }}
+        actions={{ open: vi.fn(), label: "Open" }}
+        expanded={false}
+        onExpand={() => {}}
+        onClose={() => {}}
+      />,
+    );
+
+    await screen.findByText("Opaque field check");
+    expect(container.querySelector('[data-peek-ref="lens.action-board:ticket:T-35"]')?.textContent).toBe("T-35");
+    expect(container.querySelector('[data-peek-ref="lens.action-board:ticket:board-4636b88aaa3b"]')?.textContent).toBe("Ticket");
+    expect(container.querySelector('[data-peek-ref="lens.nexus:question:ask_0123456789ab"]')?.textContent).toBe("Question");
+    expect(screen.getByText("Tech")).toBeTruthy();
+    expect(container.textContent).toContain("Agent");
+    expect(container.textContent).not.toContain("a_s_9f8e7d6c");
+    expect(container.textContent).not.toContain("board-4636b88aaa3b");
+    expect(container.textContent).not.toContain("ask_0123456789ab");
+  });
 });

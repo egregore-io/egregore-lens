@@ -63,12 +63,13 @@ function useAskUserDescription(instance: AskUserInstance): InteractiveElementDes
   const { key, phase, answers } = useAskUserState(instance);
   const total = set.questions.length;
   const answered = Object.keys(answers).length;
+  const referenceLabel = humanDisplayName(set.setId, "Question", set.setId);
   return {
     title: phase === "accept" ? `${answered} answer${answered === 1 ? "" : "s"} sent` : `${questionCount(total)} from ${agentName}`,
     glyph: instance.payload.system ? <Shield className="lens-ask-avatar" aria-hidden="true" />
       : <Identicon seed={agentName} className="lens-ask-avatar" />,
     summary: <>
-      <QuestionReference token={set.setId} ownerKey={instance.ownerKey}>{humanDisplayName(set.setId, "Question")}</QuestionReference>
+      <QuestionReference token={set.setId} written={referenceLabel} ownerKey={instance.ownerKey}>{referenceLabel}</QuestionReference>
       {phase === "pending" ? (
         <span>{`${answered} of ${total} answered`}</span>
       ) : phase === "accept" ? (

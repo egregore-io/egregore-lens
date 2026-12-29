@@ -293,13 +293,21 @@ function DescribedSections({
                         </span>
                       )
                     ) : row.value.kind === "person" ? (
-                      <PersonChip name={row.value.target.id} />
+                      <PersonChip
+                        name={humanDisplayName(
+                          row.value.target.id,
+                          row.value.target.kind === "agent" ? "Agent" : "Person",
+                        )}
+                      />
                     ) : (
                       <span
                         className="lens-refchip lens-proto-peek-ref-chip"
                         data-peek-ref={`${row.value.target.plugin}:${row.value.target.kind}:${row.value.target.id}`}
                       >
-                        {row.value.target.id}
+                        {humanDisplayName(
+                          row.value.target.id,
+                          humanizeEnumToken(row.value.target.kind, "Reference"),
+                        )}
                       </span>
                     )}
                   </dd>

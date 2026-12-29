@@ -10,7 +10,7 @@ const OPAQUE_SESSION_ID = /^s_[A-Za-z0-9][A-Za-z0-9_-]*$/;
 const OPAQUE_PERSON_ID = /^p_[A-Za-z0-9][A-Za-z0-9_-]*$/;
 const OPAQUE_ACCOUNT_ID = /^(?:acc|acct|usr|org|sub|id)_[A-Za-z0-9_-]{6,}$/i;
 const OPAQUE_PREFIXED_ID =
-  /^(?:board-[0-9a-f]{8,}|(?:prj|proj|dev|node|peer|run|job|loop|req|grt|thr|msg|lnk|upd|set|ctx)_[A-Za-z0-9_-]{4,})$/i;
+  /^(?:board-[0-9a-f]{8,}|(?:prj|proj|dev|node|peer|run|job|loop|req|grt|thr|msg|lnk|upd|set|ctx|ask)_[A-Za-z0-9_-]{4,})$/i;
 const OPAQUE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const OPAQUE_LONG_HEX = /^[0-9a-f]{24,}$/i;
 

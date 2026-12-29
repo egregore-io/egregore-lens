@@ -175,6 +175,59 @@ describe("terminalLifecycleSync", () => {
     }
   });
 
+  it("seeds on terminal open and clears on close so restart as first store event re-attaches", () => {
+    const store = makeStore({
+      members: [makeMember("online")],
+      runtimes: [makeRuntime({ incarnation: { id: "inc_1", startedAt: 100 }, incarnationRevision: 1 })],
+    });
+    const open: OpenTerminalEntry[] = [];
+    const openListeners = new Set<() => void>();
+    const notifyOpen = () => {
+      for (const listener of openListeners) listener();
+    };
+    const retry = vi.fn();
+    const dispose = attachTerminalLifecycleSync({
+      store,
+      listOpenEndpoints: () => open,
+      subscribeOpenEndpoints: (listener) => {
+        openListeners.add(listener);
+        return () => openListeners.delete(listener);
+      },
+      retry,
+    });
+
+    try {
+      // Terminal opens while store is already on inc_1 (no store event fires).
+      const entry = makeOpenEntry();
+      open.push(entry);
+      notifyOpen();
+      expect(retry).not.toHaveBeenCalled();
+
+      // First store event after open is already inc_2 (no intervening heartbeat).
+      store.emit({
+        members: [makeMember("online")],
+        runtimes: [makeRuntime({ incarnation: { id: "inc_2", startedAt: 200 }, incarnationRevision: 2 })],
+      });
+      expect(retry).toHaveBeenCalledTimes(1);
+      expect(retry).toHaveBeenCalledWith(entry.endpoint);
+
+      // Closing clears seen; reopening later at inc_3 seeds without a spurious retry.
+      open.length = 0;
+      notifyOpen();
+      store.emit({
+        members: [makeMember("online")],
+        runtimes: [makeRuntime({ incarnation: { id: "inc_3", startedAt: 300 }, incarnationRevision: 3 })],
+      });
+      expect(retry).toHaveBeenCalledTimes(1);
+
+      open.push(entry);
+      notifyOpen();
+      expect(retry).toHaveBeenCalledTimes(1);
+    } finally {
+      dispose();
+    }
+  });
+
   it("detects start signature transitions strictly", () => {
     const stopped = runtimeStartSignature(
       makeMember("offline"),

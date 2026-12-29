@@ -109,9 +109,10 @@ function findMemberForTarget(
 export function attachTerminalLifecycleSync(options: {
   readonly store: StoreLike;
   readonly listOpenEndpoints: () => readonly OpenTerminalEntry[];
+  readonly subscribeOpenEndpoints?: (listener: () => void) => () => void;
   readonly retry: (endpoint: TerminalEndpointRef) => void;
 }): () => void {
-  const { store, listOpenEndpoints, retry } = options;
+  const { store, listOpenEndpoints, subscribeOpenEndpoints, retry } = options;
   const seen = new Map<string, RuntimeStartSignature>();
 
   const reconcile = () => {
@@ -141,5 +142,10 @@ export function attachTerminalLifecycleSync(options: {
   };
 
   reconcile();
-  return store.subscribe(reconcile);
+  const unsubOpen = subscribeOpenEndpoints ? subscribeOpenEndpoints(reconcile) : null;
+  const unsubStore = store.subscribe(reconcile);
+  return () => {
+    unsubOpen?.();
+    unsubStore();
+  };
 }

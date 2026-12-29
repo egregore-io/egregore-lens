@@ -190,12 +190,30 @@ type OpenSessionTerminalEntry = {
 const NOT_ATTACHED_SNAPSHOT: AttachedTerminalScreenSnapshot = Object.freeze({ attached: false });
 const activeTerminalHandles = new Map<string, ActiveTerminalHandle>();
 const openSessionTerminals = new Map<string, OpenSessionTerminalEntry>();
+const openSessionTerminalListeners = new Set<() => void>();
 const attachedTerminalSnapshots = new Map<string, AttachedTerminalScreenSnapshot>();
 const attachedTerminalListeners = new Set<() => void>();
+
+function notifyOpenSessionTerminalListeners(): void {
+  for (const listener of openSessionTerminalListeners) {
+    try {
+      listener();
+    } catch {
+      /* Open-endpoint observers must never disrupt terminal streaming. */
+    }
+  }
+}
 
 /** Snapshot of currently open exact-session agent terminal endpoints (never opens new ones). */
 export function listOpenSessionTerminalEndpoints(): readonly OpenSessionTerminalEntry[] {
   return [...openSessionTerminals.values()];
+}
+
+export function subscribeOpenSessionTerminalEndpoints(listener: () => void): () => void {
+  openSessionTerminalListeners.add(listener);
+  return () => {
+    openSessionTerminalListeners.delete(listener);
+  };
 }
 
 function notifyAttachedTerminalListeners(): void {
@@ -299,6 +317,7 @@ export async function sendAttachedTerminalKey(
 export function _resetAttachedTerminalSnapshotsForTest(): void {
   activeTerminalHandles.clear();
   openSessionTerminals.clear();
+  openSessionTerminalListeners.clear();
   attachedTerminalSnapshots.clear();
   attachedTerminalListeners.clear();
 }
@@ -637,6 +656,7 @@ export function createNexusTerminalProvider(
         }
         if (openSessionKey && trackedTarget) {
           openSessionTerminals.set(openSessionKey, { endpoint, target: trackedTarget });
+          notifyOpenSessionTerminalListeners();
         }
         const earlyError = initialErrors.get(attachId);
         initialErrors.clear();
@@ -732,6 +752,7 @@ export function createNexusTerminalProvider(
           pendingExitAfterDrain = null;
           if (openSessionKey && openSessionTerminals.get(openSessionKey)?.endpoint === endpoint) {
             openSessionTerminals.delete(openSessionKey);
+            notifyOpenSessionTerminalListeners();
           }
           if (trackedSessionId && trackedHandle) {
             trackedHandle.closed = true;

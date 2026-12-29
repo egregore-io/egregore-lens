@@ -64,7 +64,11 @@ import { makeNexusUsageStrip } from "./components/NexusUsageStrip";
 import { makeRailSection } from "./components/RailSection";
 import { conversationTitle, NexusUi } from "./runtime";
 import { normalizeNexusChatBindingTarget } from "./exactAgentSideChat";
-import { createNexusTerminalProvider, listOpenSessionTerminalEndpoints } from "./terminalProvider";
+import {
+  createNexusTerminalProvider,
+  listOpenSessionTerminalEndpoints,
+  subscribeOpenSessionTerminalEndpoints,
+} from "./terminalProvider";
 import { attachTerminalLifecycleSync } from "./terminalLifecycleSync";
 import { retryTerminalConnection } from "@/ui/terminal/terminalSessionRegistry";
 import { SIGNIN_TERMINAL_PROVIDER_ID, createSignInTerminalProvider } from "./accountSignIn";
@@ -445,6 +449,7 @@ const plugin: LensPlugin = {
       disposeTerminalLifecycleSync = attachTerminalLifecycleSync({
         store: ui.store,
         listOpenEndpoints: listOpenSessionTerminalEndpoints,
+        subscribeOpenEndpoints: subscribeOpenSessionTerminalEndpoints,
         retry: retryTerminalConnection,
       });
     }

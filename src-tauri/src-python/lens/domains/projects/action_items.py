@@ -803,7 +803,17 @@ async def action_item_create_impl(
     # asyncio event loop and outside the SQLite write lock so embedding/FTS never
     # blocks concurrent reads/writes or stalls the event loop.
     resolution = body.dedupe_resolution
-    if ticket is not False and item["kind"] == "ticket" and not item["idea"] and resolution is None:
+    origin_type = str((item.get("origin") or {}).get("type") or "").strip().lower()
+    is_system_comment_task = (
+        origin_type == "comment" or str(item.get("source") or "").strip() == "project-wiki"
+    )
+    if (
+        ticket is not False
+        and item["kind"] == "ticket"
+        and not item["idea"]
+        and resolution is None
+        and not is_system_comment_task
+    ):
         from lens.domains.projects.action_dedupe import (
             ActionItemDuplicateBlockedError,
             check_duplicates_in_conn,

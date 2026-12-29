@@ -633,6 +633,46 @@ def test_code_comment_notification_routes_to_explicit_session(monkeypatch):
     assert "plan_comment_reply" not in calls[0][1]
 
 
+def test_plan_comment_notification_delivers_via_nexus_agent_id_when_app_handle_present(monkeypatch):
+    import asyncio
+    from lens.domains.board import delivery as board_delivery
+    from lens.domains.projects import plan_comments as pc_mod
+    from lens.schemas import ProjectPlanComment
+
+    sent = []
+    runtime_calls = []
+
+    async def fake_deliver(app_handle, recipient, message, *, priority="normal", idempotency_key):
+        sent.append((app_handle, recipient, message, priority, idempotency_key))
+        return "m_test"
+
+    monkeypatch.setattr(board_delivery, "deliver_via_lens_nexus_async", fake_deliver)
+    monkeypatch.setattr(
+        "lens.runtime.egregore_adapter.agent_factory.notify_runtime_session",
+        lambda *a, **k: runtime_calls.append((a, k)) or False,
+    )
+
+    handle = object()
+    delivered = asyncio.run(
+        pc_mod._deliver_project_plan_comment_notification_async(
+            project_id="p1",
+            kind="plans",
+            slug="one-door",
+            owner="writer",
+            event="created",
+            comment=ProjectPlanComment(id="c9", body="check owner delivery", created_at=1, updated_at=1),
+            app_handle=handle,
+        )
+    )
+    assert delivered is True
+    assert runtime_calls == []
+    assert len(sent) == 1
+    assert sent[0][0] is handle
+    assert sent[0][1] == "writer"
+    assert "check owner delivery" in sent[0][2]
+    assert len(sent[0][4]) == 32
+
+
 @pytest.mark.parametrize("initial", [None, {}, {"notifications": None}])
 def test_first_deferred_plan_comment_and_reply(tmp_path, monkeypatch, initial):
     from lens.domains.projects import plan_comments as pc

@@ -105,6 +105,19 @@ export function humanErrorMessage(error: unknown, fallback = "Something went wro
     return "The request could not be accepted right now.";
   }
 
+  // Known structured Lens refusals: never show wire codes, ticket/item IDs, or PAYLOAD JSON.
+  if (/\bduplicate_ticket_blocked\b/i.test(text)) {
+    return "A similar task already exists on the board.";
+  }
+
+  // Strip trailing PAYLOAD JSON blobs and leading [lens:...] wire code tags.
+  const payloadIdx = text.search(/\s*PAYLOAD:\s*[\[{]/);
+  if (payloadIdx >= 0) {
+    text = text.slice(0, payloadIdx).trim();
+  }
+  text = text.replace(/^\[lens:[a-z0-9_.:-]+\]\s*/i, "").trim();
+  if (!text) return fallback;
+
   const gatewayHttp = /^nexus gateway (\d{3}) on [^\s:]+:\s*(.*)$/i.exec(text);
   if (gatewayHttp) {
     const status = Number(gatewayHttp[1]);

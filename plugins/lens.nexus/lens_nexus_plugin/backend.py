@@ -15482,6 +15482,7 @@ def register(host: BackendHost) -> None:
     backend._message_seen = loops.message_seen
     host.command(loops.loops_list)
     host.command(loops.loops_save)
+    host.command(loops.loops_register)
     host.command(loops.loops_run)
     host.command(loops.loops_set_enabled)
     host.command(loops.loops_history)

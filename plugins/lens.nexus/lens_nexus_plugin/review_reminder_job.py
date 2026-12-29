@@ -213,7 +213,7 @@ def ensure_review_reminder_job(
         schedule=schedule,
         data_home=data_home,
     )
-    receipt = fallback.save(draft)
+    receipt = fallback.save(draft, creator={"kind": "system", "id": "lens", "name": "Lens"})
     loop_id = str(receipt["id"])
     seed_data[BUILTIN_SEED_KEY] = {
         "id": loop_id,

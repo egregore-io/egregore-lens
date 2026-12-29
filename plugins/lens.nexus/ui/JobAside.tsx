@@ -6,15 +6,15 @@ import { ScrollText, X } from "lucide-react";
 import { Button } from "@lens/plugin";
 import { KeyValueRow, StatePanel } from "./components/kit";
 import { dayStamp, type Job } from "./JobParts";
-import { emptyHistory, runWords, runsIn, useRunHistory } from "./LoopInspector";
+import { LoopAuthorityRows, emptyHistory, runWords, runsIn, useRunHistory } from "./LoopInspector";
 import { humanJobName, humanKind, humanResult, humanTarget, loopSchedule, type LoopsBackend } from "./loopsApi";
 import { IdentityCard, IdentityRecord } from "./ScriptIdentity";
 import type { SystemIdentity } from "./systemIdentities";
 
-export function JobAside({ item, identity, backend, version, busy, logFocus, targetLabels, runUnavailable, close, run, edit, remove, adopt, history, changeIdentity }: {
+export function JobAside({ item, identity, backend, version, busy, logFocus, targetLabels, runUnavailable, close, run, edit, remove, register, adopt, history, changeIdentity }: {
   item: Job; identity?: SystemIdentity; backend: LoopsBackend; version: number; busy: boolean; logFocus: number;
   targetLabels?: ReadonlyMap<string, string>; runUnavailable: boolean;
-  close(): void; run(): void; edit(): void; remove(): void; adopt?(): void; history(): void;
+  close(): void; run(): void; edit(): void; remove(): void; register(): void; adopt?(): void; history(): void;
   changeIdentity(identity: SystemIdentity): void;
 }) {
   const { entries, error } = useRunHistory(backend, item.id, version);
@@ -64,6 +64,10 @@ export function JobAside({ item, identity, backend, version, busy, logFocus, tar
     {managed && <section className="nxj-aside-section">
       <h3>{item.kind === "reminder" ? "Message" : "Command"}</h3>
       {item.kind === "reminder" ? <p className="nxj-message">{item.command}</p> : <code className="nxj-path">{item.command}</code>}
+    </section>}
+    {item.origin === "managed" && item.authority && <section className="nxj-aside-section">
+      <h3>Authority</h3>
+      <LoopAuthorityRows row={item} busy={busy} register={register} />
     </section>}
     {identity && <IdentityRecord identity={identity} />}
     <section className="nxj-aside-section" ref={log} id={`nxj-log-${item.id}`}>

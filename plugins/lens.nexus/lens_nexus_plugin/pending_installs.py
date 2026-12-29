@@ -1410,7 +1410,7 @@ def ensure_pending_installs_job(
         data_home=data_home,
         workspace_root=inferred_ws,
     )
-    receipt = fallback.save(draft)
+    receipt = fallback.save(draft, creator={"kind": "system", "id": "lens", "name": "Lens"})
     loop_id = str(receipt["id"])
     seed_data["pending_installs"] = {
         "id": loop_id,

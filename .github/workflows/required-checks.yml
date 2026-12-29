@@ -62,7 +62,6 @@ jobs:
             scripts/bundle-electron-nexus.test.mjs \
             scripts/build-electron-deb.test.mjs \
             scripts/check-no-internal-ids.test.mjs \
-            scripts/test-baseline-gate.test.mjs \
             electron/nexusRuntimeStore.test.cjs \
             electron/openTarget.test.cjs \
             electron/linuxTray.test.cjs
@@ -249,6 +248,11 @@ jobs:
             "pytest-asyncio>=1.3" \
             "pytest-timeout>=2.3" \
             "git+https://github.com/egregore-io/egregore-nexus.git@nightly#subdirectory=sdk/python"
+
+      - name: Verify test report gates with real pytest shards
+        env:
+          LENS_TEST_PYTHON: ${{ runner.temp }}/venv/bin/python
+        run: node --test scripts/test-baseline-gate.test.mjs
 
       - name: Run Python loopback suite
         id: pytest_loopback

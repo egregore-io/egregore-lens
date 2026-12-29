@@ -93,23 +93,8 @@ class _CiReportRecorder:
     def pytest_sessionfinish(self, session: Any, exitstatus: int) -> None:
         if not self.report_path:
             return
-        # If sharding dropped collection errors belonging to other files, keep all collection
-        # errors owned by this shard (or root-level collection errors on every shard).
-        owned_collection_errors = sorted(self.collection_errors)
-        if self.shard_total > 1 and owned_collection_errors:
-            filtered: list[str] = []
-            for err_id in owned_collection_errors:
-                raw = err_id.removeprefix("collect::")
-                file_part = raw.split("::", 1)[0]
-                if not file_part or file_part == "<root>":
-                    filtered.append(err_id)
-                else:
-                    # Deterministic assignment by stable sum of bytes when file wasn't in items.
-                    bucket = sum(file_part.encode("utf-8")) % self.shard_total
-                    if bucket == (self.shard_index - 1):
-                        filtered.append(err_id)
-            owned_collection_errors = filtered
-
+        # Collection precedes file selection. Another shard might never
+        # see the same error, so report every failure observed here.
         payload = {
             "suite": "pytest",
             "shardIndex": self.shard_index,
@@ -118,7 +103,7 @@ class _CiReportRecorder:
             "passed": sorted(self.passed),
             "skipped": sorted(self.skipped),
             "failed": sorted(self.failed),
-            "collectionErrors": owned_collection_errors,
+            "collectionErrors": sorted(self.collection_errors),
             "internalErrors": self.internal_errors,
             "exitStatus": int(exitstatus),
         }
@@ -128,8 +113,8 @@ class _CiReportRecorder:
 
 
 def pytest_configure(config: Any) -> None:
-    shard_total = int(config.getoption("--ci-shard-total") or 1)
-    shard_index = int(config.getoption("--ci-shard-index") or 1)
+    shard_total = int(config.getoption("--ci-shard-total"))
+    shard_index = int(config.getoption("--ci-shard-index"))
     report_path = str(config.getoption("--ci-json-report") or "").strip()
     if shard_total < 1:
         raise pytest.UsageError(f"--ci-shard-total must be >= 1, got {shard_total}")

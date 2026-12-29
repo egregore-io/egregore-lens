@@ -157,7 +157,7 @@ test("rejects abnormal exit codes and truncated pytest runs even when known fail
     runnerExitCode: 2,
   });
   assert.equal(pytestTruncated.ok, false);
-  assert.match(pytestTruncated.errors.join("\n"), /executed only 2 of 10/);
+  assert.match(pytestTruncated.errors.join("\n"), /executed 2 of 10/);
   assert.match(pytestTruncated.errors.join("\n"), /abnormal code 2/);
 
   const pytestCollectionOnly = evaluateBaselineGate({
@@ -171,7 +171,7 @@ test("rejects abnormal exit codes and truncated pytest runs even when known fail
       internalErrors: [],
     }),
     baselineEntries: ["collect::tests/test_missing_dep.py"],
-    runnerExitCode: 2,
+    runnerExitCode: 1,
   });
   assert.equal(pytestCollectionOnly.ok, true);
 });

@@ -174,7 +174,6 @@ export function evaluateBaselineGate({
   const unexpectedFailures = results.failed.filter((id) => !baselineSet.has(id));
   const knownFailures = results.failed.filter((id) => baselineSet.has(id));
   const newlyPassing = results.passed.filter((id) => baselineSet.has(id));
-  const collectionErrors = Array.isArray(results.collectionErrors) ? results.collectionErrors : [];
 
   const errors = [];
   if (results.internalErrors.length > 0) {
@@ -195,16 +194,14 @@ export function evaluateBaselineGate({
       );
     }
   }
-  if (
-    suite === "pytest" &&
-    typeof results.collected === "number" &&
-    typeof results.executed === "number" &&
-    results.collected > 0 &&
-    results.executed < results.collected
-  ) {
-    errors.push(
-      `Pytest executed only ${results.executed} of ${results.collected} collected test(s) (truncated or interrupted run).`,
-    );
+  if (suite === "pytest") {
+    if (!Number.isSafeInteger(results.collected) || results.collected < 1) {
+      errors.push("Pytest must report a positive collected test count.");
+    } else if (results.executed !== results.collected) {
+      errors.push(
+        `Pytest executed ${results.executed} of ${results.collected} collected test(s) (incomplete or inconsistent report).`,
+      );
+    }
   }
   if (unexpectedFailures.length > 0) {
     errors.push(
@@ -212,11 +209,9 @@ export function evaluateBaselineGate({
     );
   }
   if (runnerExitCode !== 0) {
-    const allowedNonZero =
-      suite === "pytest"
-        ? runnerExitCode === 1 || (runnerExitCode === 2 && collectionErrors.length > 0)
-        : runnerExitCode === 1;
-    if (!allowedNonZero) {
+    // With --continue-on-collection-errors, ordinary failures return 1.
+    // Exit 2 signals interruption even when a collection error was recorded.
+    if (runnerExitCode !== 1) {
       errors.push(
         `Runner exited with abnormal code ${runnerExitCode} (crash, OOM, interrupt, or usage error).`,
       );

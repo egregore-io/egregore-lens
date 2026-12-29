@@ -179,6 +179,12 @@ jobs:
             "pytest-timeout>=2.3" \
             "git+https://github.com/egregore-io/egregore-nexus.git@nightly#subdirectory=sdk/python"
 
+      - name: Report separately tested recorder modules
+        if: matrix.shard == 1
+        run: |
+          modules=$(find nexus-pact-recorder -type f -name 'test_*.py' | wc -l)
+          echo "Lens shards exclude $modules recorder test modules. The standalone recorder workflow runs public tests on changes and nightly. Full discovery requires native pactree and runs on the private builder." >> "$GITHUB_STEP_SUMMARY"
+
       - name: Run Python shard ${{ matrix.shard }}/4
         id: pytest
         env:
@@ -187,6 +193,7 @@ jobs:
         run: |
           set +e
           scripts/test-python \
+            --ignore=nexus-pact-recorder \
             --continue-on-collection-errors \
             --timeout=60 \
             --timeout-method=signal \
@@ -275,6 +282,7 @@ jobs:
         run: |
           set +e
           scripts/test-python \
+            --ignore=nexus-pact-recorder \
             --continue-on-collection-errors \
             --timeout=60 \
             --timeout-method=signal \

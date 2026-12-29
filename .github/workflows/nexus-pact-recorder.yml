@@ -7,9 +7,6 @@ on:
       - ".github/workflows/nexus-pact-recorder.yml"
   push:
     branches: [main, nightly]
-    paths:
-      - "nexus-pact-recorder/**"
-      - ".github/workflows/nexus-pact-recorder.yml"
 
 permissions:
   contents: read

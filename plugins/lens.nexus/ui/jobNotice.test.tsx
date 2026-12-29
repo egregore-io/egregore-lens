@@ -117,6 +117,77 @@ describe("Job notification classification and structured JSON summary", () => {
     expect(chip.textContent).toContain("3 status changes · 2 verdicts · 1 unowned");
     expect(chip.textContent).not.toContain('{"status_changes"');
   });
+
+  it("renders an attributed system notice tile from metadata when plain prose has no XML or prefix", () => {
+    render(
+      <SystemNoticeTurn
+        role="system"
+        content="Check pending pull requests and report any stale branches."
+        metadata={{
+          systemNoticeSender: "scheduled reminder",
+          systemNoticeJobKind: "reminder",
+          wakeupSource: "cron:hourly",
+        }}
+        timestamp={T0}
+      />,
+    );
+    const chip = screen.getByTestId("nexus-system-notice");
+    expect(chip.getAttribute("data-job-kind")).toBe("reminder");
+    expect(chip.querySelector(".nx-signal-tile")).not.toBeNull();
+    expect(chip.querySelector(".nx-signal-tag")?.textContent).toBe("reminder");
+    expect(chip.textContent).toContain("scheduled reminder");
+    expect(chip.textContent).toContain("Check pending pull requests");
+
+    const toggle = screen.getByRole("button", {
+      name: "Sent by reminder scheduled reminder (cron:hourly)",
+    });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(chip.textContent).toContain("cron:hourly");
+  });
+
+  it("renders wakeupSource-only metadata as a reminder tile instead of bare markdown", () => {
+    render(
+      <SystemNoticeTurn
+        role="system"
+        content="Periodic health check woke the session."
+        metadata={{ wakeupSource: "loop:health" }}
+        timestamp={T0}
+      />,
+    );
+    const chip = screen.getByTestId("nexus-system-notice");
+    expect(chip.getAttribute("data-job-kind")).toBe("reminder");
+    expect(chip.querySelector(".nx-signal-tile")).not.toBeNull();
+    expect(chip.textContent).toContain("scheduled reminder");
+    expect(
+      screen.getByRole("button", {
+        name: "Sent by reminder scheduled reminder (loop:health)",
+      }),
+    ).toBeTruthy();
+  });
+
+  it("renders agent kind and sender metadata for plain prose notices", () => {
+    render(
+      <SystemNoticeTurn
+        role="system"
+        content="Build finished successfully."
+        metadata={{
+          systemNoticeSender: "notifier",
+          systemNoticeKind: "agent",
+          systemNoticeJobKind: "agent",
+        }}
+        timestamp={T0}
+      />,
+    );
+    const chip = screen.getByTestId("nexus-system-notice");
+    expect(chip.getAttribute("data-job-kind")).toBe("agent");
+    const tile = chip.querySelector(".nx-signal-tile")!;
+    expect(tile.getAttribute("data-tone")).toBe("dm");
+    expect(chip.querySelector(".nx-signal-tag")?.textContent).toBe("agent");
+    expect(chip.textContent).toContain("notifier");
+    expect(screen.getByRole("button", { name: "Agent notice from notifier" })).toBeTruthy();
+  });
 });
 
 describe("LaneInbox job notification chip, readable JSON detail, and Open job action", () => {

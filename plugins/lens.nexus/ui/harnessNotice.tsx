@@ -16,7 +16,10 @@ import {
   type NoticeChild,
 } from "./harnessNoticeParser";
 import { SETUP_STEP } from "./firstMessage";
-import { parseInjectedSystemNotice } from "./injectedSystemNotice";
+import {
+  parseInjectedSystemNotice,
+  resolveSystemNoticeFromMetadata,
+} from "./injectedSystemNotice";
 import { summarizeStructuredNotice } from "./jobNotice";
 import { SignalTileShell } from "./signalTileShell";
 
@@ -247,10 +250,13 @@ export function HarnessNoticeTurn({ content, layoutWidth, timestamp }: SpecialCh
 export function SystemNoticeTurn({
   content,
   layoutWidth,
+  metadata,
   timestamp,
 }: SpecialChatRowRendererProps) {
   if (content === SETUP_STEP) return <p className="nx-setup-step">{content}</p>;
-  const notice = parseInjectedSystemNotice(content);
+  const notice =
+    parseInjectedSystemNotice(content) ??
+    resolveSystemNoticeFromMetadata(content, metadata);
   if (!notice) {
     return (
       <div className="nx-signal-turn u-stack u-min-w-0" data-testid="nexus-system-notice">
@@ -260,6 +266,10 @@ export function SystemNoticeTurn({
   }
   const when = noticeTime(timestamp);
   const structured = summarizeStructuredNotice(notice.body, 140);
+  const wakeupSource =
+    typeof metadata?.wakeupSource === "string" && metadata.wakeupSource.trim().length > 0
+      ? metadata.wakeupSource.trim()
+      : null;
   const glyph =
     notice.jobKind === "agent"
       ? "◈"
@@ -275,6 +285,10 @@ export function SystemNoticeTurn({
     notice.jobKind === "agent"
       ? `Agent notice from ${notice.sender}`
       : `Sent by ${notice.jobKind} ${notice.sender}`;
+  const fullSenderLabel =
+    wakeupSource && !notice.sender.includes(wakeupSource)
+      ? `${senderLabel} (${wakeupSource})`
+      : senderLabel;
   return (
     <div
       className="nx-signal-turn u-stack u-min-w-0"
@@ -285,12 +299,12 @@ export function SystemNoticeTurn({
         tone={notice.kind === "agent" ? "dm" : "post"}
         glyph={glyph}
         tag={tag}
-        toggleLabel={senderLabel}
+        toggleLabel={fullSenderLabel}
         summary={
           <>
             <StatusBadge
               className="u-min-w-0 lens-tool-envelope-sent"
-              title={senderLabel}
+              title={fullSenderLabel}
             >
               <span className="u-truncate">{notice.sender}</span>
             </StatusBadge>
@@ -307,12 +321,26 @@ export function SystemNoticeTurn({
                   <dd className="lens-tool-envelope-sent">{field.value}</dd>
                 </Fragment>
               ))}
+              {wakeupSource ? (
+                <>
+                  <dt>wakeup</dt>
+                  <dd className="lens-tool-envelope-sent">{wakeupSource}</dd>
+                </>
+              ) : null}
               <SourceRow original={structured.rawJson} />
             </dl>
           ) : (
-            <div className="nx-signal-preview">
-              <AssistantMarkdown content={notice.body} layoutWidth={layoutWidth} />
-            </div>
+            <>
+              <div className="nx-signal-preview">
+                <AssistantMarkdown content={notice.body} layoutWidth={layoutWidth} />
+              </div>
+              {wakeupSource ? (
+                <dl className="lens-tool-envelope" data-variant="notice">
+                  <dt>wakeup</dt>
+                  <dd className="lens-tool-envelope-sent">{wakeupSource}</dd>
+                </dl>
+              ) : null}
+            </>
           )
         }
       />

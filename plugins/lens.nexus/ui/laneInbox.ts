@@ -105,11 +105,15 @@ export function classifyBusBlock(block: Pick<NexusBlock, "kind" | "scope" | "thr
   return "notification";
 }
 
+const LEADING_IMAGE_MARKERS_RE =
+  /^(?:[ \t]*\[Image #\d+\](?:[ \t]+\[Image #\d+\])*[ \t]*\r?\n(?:[ \t]*\r?\n)*)+/i;
+
 /** The envelope the daemon writes at the start of `text`: one or more
  * nexus-batch wrappers (each holding only nexus elements) and bare nexus
  * elements, with only whitespace between them (adjacent batches included).
- * Returns where the last one ends, or -1 when the text does not start with
- * one. */
+ * Leading image attachment markers (`[Image #N]` on their own lines) may
+ * precede the envelope. Returns where the last one ends, or -1 when the text
+ * does not start with one. */
 function envelopeEnd(text: string): number {
   const skip = (at: number) => {
     while (at < text.length && /\s/.test(text[at]!)) at += 1;
@@ -135,6 +139,13 @@ function envelopeEnd(text: string): number {
   const lead = /^(?:[ \t]*\r?\n)*([ \t]*)/.exec(text)!;
   if (lead[1]!.includes("\t") || lead[1]!.length >= 4) return -1;
   let at = lead[0].length;
+  const imageMarkers = LEADING_IMAGE_MARKERS_RE.exec(text.slice(at));
+  if (imageMarkers) {
+    at += imageMarkers[0].length;
+    const afterImageLead = /^([ \t]*)/.exec(text.slice(at))!;
+    if (afterImageLead[1]!.includes("\t") || afterImageLead[1]!.length >= 4) return -1;
+    at += afterImageLead[0].length;
+  }
   let end = -1;
   for (;;) {
     const batch = batchEnd(at);

@@ -198,6 +198,33 @@ describe("only the daemon's envelope is a delivery", () => {
     expect(delivery.items).toHaveLength(1);
     expect(delivery.typed).toContain("can you start two helpers?");
   });
+
+  it("classifies a batch preceded by image attachment markers as a delivery", () => {
+    const single = `[Image #1]\n\n${batch(DM)}`;
+    const delivery = sessionDelivery(row(single));
+    expect(delivery).not.toBeNull();
+    expect(delivery!.items.map((item) => item.id)).toEqual(["m_dm1"]);
+    expect(delivery!.typed).toBe("");
+
+    const multi = `[Image #1]\n[Image #2]\n\n${batch(THREAD)}\ncan you review?`;
+    const multiDelivery = sessionDelivery(row(multi));
+    expect(multiDelivery).not.toBeNull();
+    expect(multiDelivery!.items.map((item) => item.id)).toEqual(["m_thread1"]);
+    expect(multiDelivery!.typed).toBe("can you review?");
+  });
+
+  it("keeps trailing whitespace after a batch accepted while keeping human prose and truncated batches out of the inbox", () => {
+    expect(rowInboxItems(row(`${batch(DM)}   `)).map((item) => item.id)).toEqual(["m_dm1"]);
+    expect(sessionDelivery(row(`[Image #1]\n\n<nexus-batch> wrappers are showing up as me`))).toBeNull();
+    expect(sessionDelivery(row(`[Image #1]\n\nlook at this:\n${batch(DM)}`))).toBeNull();
+    expect(sessionDelivery(row(`Hey [Image #1]\n\n${batch(DM)}`))).toBeNull();
+    expect(sessionDelivery(row(`[Image #1]    ${batch(DM)}`))).toBeNull();
+    expect(
+      sessionDelivery(
+        row(`<nexus-batch dms="1" total="1" receiver="${ME}">\n${DM}`),
+      ),
+    ).toBeNull();
+  });
 });
 
 describe("failed deliveries", () => {

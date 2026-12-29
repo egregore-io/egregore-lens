@@ -94,6 +94,16 @@ describe("injected Nexus system/transport content never renders as an operator b
       "check if stuck-watch fired on auditor",
       "<nexus-batch> wrappers are showing up as something sent by me",
       "did pm-notice run?",
+      "[Image #1]\n\n<nexus-batch> wrappers are showing up as something sent by me",
+      '<nexus-batch total="1"> is a tag I saw earlier',
+      '[Image #1]\n<nexus from="A" kind="agent">sample</nexus> and also this',
+      '<nexus from="A" kind="agent">sample</nexus> and also this',
+      '<nexus-batch total="1" receiver="s_target"><nexus from="A" kind="agent">sample</nexus></nexus-batch> and also this',
+      '    <nexus from="A" kind="agent">sample</nexus>',
+      '\t<nexus from="A" kind="agent">sample</nexus>',
+      '[Image #1]\n    <nexus from="A" kind="agent">sample</nexus>',
+      '[Image #1]\n\t<nexus from="A" kind="agent">sample</nexus>',
+      '    <nexus-batch total="1" receiver="s_target"><nexus from="A" kind="agent">sample</nexus></nexus-batch>',
     ];
     for (const [idx, body] of cases.entries()) {
       const rows = projectSessionRows([makeRow({ key: `supervisor-${idx}`, body })]);
@@ -104,6 +114,47 @@ describe("injected Nexus system/transport content never renders as an operator b
       expect(row.role).toBe("user");
       expect(row.renderKind).toBeUndefined();
       expect(row.content).toBe(body);
+    }
+
+    const pastedIndented =
+      '<pasted_content id="p1">\n    <nexus from="A" kind="agent">sample</nexus>\n</pasted_content id="p1">';
+    const pastedRows = projectSessionRows([makeRow({ key: "supervisor-pasted-indent", body: pastedIndented })]);
+    expect(pastedRows).toHaveLength(1);
+    const pastedRow = pastedRows[0]!;
+    expect(pastedRow.kind).toBe("message");
+    if (pastedRow.kind !== "message") throw new Error("expected message row");
+    expect(pastedRow.role).toBe("user");
+    expect(pastedRow.renderKind).toBeUndefined();
+    expect(pastedRow.content).toBe('    <nexus from="A" kind="agent">sample</nexus>');
+  });
+
+  it("classifies truncated <nexus-batch> wrappers and image-prefixed truncated batches as system notices", () => {
+    const cases: Array<[string, string, string]> = [
+      [
+        "image-prefixed truncated batch",
+        '[Image #1]\n\n<nexus-batch dms="1" thread="0" total="1" receiver="s_target">\n  <nexus from="NOTIFIER" kind="agent" scope="dm" id="m_img1">ready for restart',
+        "NOTIFIER",
+      ],
+      [
+        "truncated inner nexus opening tag",
+        '<nexus-batch dms="1" thread="0" total="1" receiver="s_target">\n  <nexus from="NOTIFIER" kind="agent" scope="dm" id="m_cut1" tar',
+        "NOTIFIER",
+      ],
+      [
+        "opener-only batch with transport attributes",
+        '<nexus-batch dms="1" thread="0" total="1" receiver="s_target">',
+        "nexus",
+      ],
+    ];
+    for (const [idx, [, body, expectedSender]] of cases.entries()) {
+      const rows = projectSessionRows([makeRow({ key: `trunc-batch-${idx}`, body })]);
+      expect(rows).toHaveLength(1);
+      const row = rows[0]!;
+      expect(row.kind).toBe("message");
+      if (row.kind !== "message") throw new Error("expected message row");
+      expect(row.role).toBe("system");
+      expect(row.renderKind).toBe("nexus_system_notice");
+      expect(row.metadata?.systemNoticeSender).toBe(expectedSender);
     }
   });
 

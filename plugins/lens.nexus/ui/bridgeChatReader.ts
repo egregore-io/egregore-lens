@@ -519,7 +519,7 @@ export class BridgeChatReader {
   private readonly endedTurns = new Set<string>();
   private readonly seenMessageIds = new Set<string>();
   private readonly seenLiveSeqsByBoot = new Map<string, IntRange[]>();
-  private readonly stepToolSeen = new Set<string>();
+  private readonly stepTextPartIndex = new Map<string, number>();
   private readonly turnExpectedPieces = new Map<string, number>();
   private nextArrivalOrder = 0;
   private gapCount = 0;
@@ -568,6 +568,22 @@ export class BridgeChatReader {
       const oldest = set.values().next().value;
       if (oldest === undefined) break;
       set.delete(oldest);
+    }
+  }
+
+  private toolCallKey(explicitTurnId: string | null, callId: string): string {
+    return explicitTurnId ? `${explicitTurnId}\0${callId}` : callId;
+  }
+
+  private markToolSeenForTextSplit(piece: NormalizedBridgePiece): void {
+    const turnPrefix = piece.explicitTurnId ? `${piece.explicitTurnId}:` : "";
+    const marker = `${turnPrefix}${piece.stepId ?? String(piece.step)}`;
+    const currentTextIdx = this.stepTextPartIndex.get(marker) ?? 0;
+    const textStepBase = piece.stepId
+      ? `${turnPrefix}${piece.stepId}:text`
+      : `${turnPrefix}${piece.step}:text`;
+    if (this.steps.has(`${textStepBase}:${currentTextIdx}`)) {
+      this.recordBoundedMap(this.stepTextPartIndex, marker, currentTextIdx + 1);
     }
   }
 
@@ -663,7 +679,7 @@ export class BridgeChatReader {
     this.endedTurns.clear();
     this.seenMessageIds.clear();
     this.seenLiveSeqsByBoot.clear();
-    this.stepToolSeen.clear();
+    this.stepTextPartIndex.clear();
     this.turnExpectedPieces.clear();
     this.nextArrivalOrder = 0;
     this.maxStep = 0;
@@ -719,9 +735,9 @@ export class BridgeChatReader {
     const keyMatchesTurn = (map: Map<string, Set<string>>, key: string, entryTid: string | null): boolean => {
       const owners = map.get(key);
       if (!owners) return false;
-      if (!entryTid) return true;
       // Match ONLY if the saved row belongs to the same turnId OR is a legacy untagged row ("").
-      // Never let finished turn A prune live turn B with a different turnId!
+      // Never let finished turn A prune live turn B (or an untagged live step) sharing a key!
+      if (!entryTid) return owners.has("");
       return owners.has(entryTid) || owners.has("");
     };
     const finishedStepKeys = new Map<string, Set<string>>();
@@ -784,9 +800,7 @@ export class BridgeChatReader {
       if (match) {
         this.steps.delete(key);
         if (entry.tool) {
-          const toolKey = entry.explicitTurnId ? `${entry.explicitTurnId}\0${entry.tool.id}` : entry.tool.id;
-          this.toolsByCallId.delete(toolKey);
-          this.toolsByCallId.delete(entry.tool.id);
+          this.toolsByCallId.delete(this.toolCallKey(entry.explicitTurnId, entry.tool.id));
         }
         pruned += 1;
       }
@@ -987,14 +1001,13 @@ export class BridgeChatReader {
     }
 
     if (TOOL_USE_KINDS.has(piece.pieceKind)) {
-      const toolStepMarker = piece.stepId ?? String(piece.step);
-      this.recordBoundedSet(this.stepToolSeen, toolStepMarker);
       const callId =
         str(piece.payload.toolCallId) ||
         str(piece.payload.tool_call_id) ||
         str(piece.payload.callId) ||
         str(piece.payload.id) ||
         `step-${piece.step}`;
+      const toolKey = this.toolCallKey(piece.explicitTurnId, callId);
       const name =
         str(piece.payload.name) ||
         str(piece.payload.toolName) ||
@@ -1010,7 +1023,7 @@ export class BridgeChatReader {
       const status = stoppedTool
         ? "stopped"
         : normalizeToolStatus(piece.payload, result.length > 0, false);
-      const existingTool = this.toolsByCallId.get(callId);
+      const existingTool = this.toolsByCallId.get(toolKey);
       if (existingTool && existingTool.tool) {
         if (name && name !== "tool" && existingTool.tool.name === "tool") existingTool.tool.name = name;
         if (args) existingTool.tool.args = args;
@@ -1026,6 +1039,8 @@ export class BridgeChatReader {
         this.cachedRows = null;
         return true;
       }
+      this.markToolSeenForTextSplit(piece);
+      const turnPrefix = piece.explicitTurnId ? `${piece.explicitTurnId}:` : "";
       const entry: AccumulatedStep = {
         step: piece.step,
         stepId: piece.stepId,
@@ -1045,28 +1060,27 @@ export class BridgeChatReader {
         channel: null,
         tool: { id: callId, name, status, args, result },
       };
-      this.steps.set(`${piece.step}:tool:${callId}`, entry);
-      this.toolsByCallId.set(callId, entry);
+      this.steps.set(`${turnPrefix}${piece.step}:tool:${callId}`, entry);
+      this.toolsByCallId.set(toolKey, entry);
       this.cachedRows = null;
       return true;
     }
 
     if (TOOL_RESULT_KINDS.has(piece.pieceKind)) {
-      const toolStepMarker = piece.stepId ?? String(piece.step);
-      this.recordBoundedSet(this.stepToolSeen, toolStepMarker);
       const callId =
         str(piece.payload.toolCallId) ||
         str(piece.payload.tool_call_id) ||
         str(piece.payload.callId) ||
         str(piece.payload.id) ||
         `step-${piece.step}`;
+      const toolKey = this.toolCallKey(piece.explicitTurnId, callId);
       const rawResult = extractToolResult(piece.payload);
       const stoppedTool = isStoppedToolOutput(rawResult, false);
       const result = stoppedTool ? "" : rawResult;
       const status = stoppedTool
         ? "stopped"
         : normalizeToolStatus(piece.payload, result.length > 0, true);
-      const existingTool = this.toolsByCallId.get(callId);
+      const existingTool = this.toolsByCallId.get(toolKey);
       if (existingTool && existingTool.tool) {
         if (stoppedTool) {
           existingTool.tool.result = "";
@@ -1080,6 +1094,8 @@ export class BridgeChatReader {
         this.cachedRows = null;
         return true;
       }
+      this.markToolSeenForTextSplit(piece);
+      const turnPrefix = piece.explicitTurnId ? `${piece.explicitTurnId}:` : "";
       const name =
         str(piece.payload.name) ||
         str(piece.payload.toolName) ||
@@ -1105,8 +1121,8 @@ export class BridgeChatReader {
         channel: null,
         tool: { id: callId, name, status, args: "", result },
       };
-      this.steps.set(`${piece.step}:tool:${callId}`, entry);
-      this.toolsByCallId.set(callId, entry);
+      this.steps.set(`${turnPrefix}${piece.step}:tool:${callId}`, entry);
+      this.toolsByCallId.set(toolKey, entry);
       this.cachedRows = null;
       return true;
     }
@@ -1137,13 +1153,12 @@ export class BridgeChatReader {
     const stepBase = piece.stepId
       ? `${turnPrefix}${piece.stepId}:${bucket}`
       : `${turnPrefix}${piece.step}:${bucket}`;
+    const marker = `${turnPrefix}${piece.stepId ?? String(piece.step)}`;
     const resolvedPartIndex =
       piece.partIndex !== null
         ? piece.partIndex
-        : isText &&
-            this.stepToolSeen.has(piece.stepId ?? String(piece.step)) &&
-            this.steps.has(`${stepBase}:0`)
-          ? 1
+        : isText
+          ? (this.stepTextPartIndex.get(marker) ?? 0)
           : 0;
     const stepKey = `${stepBase}:${resolvedPartIndex}`;
     const existing = this.steps.get(stepKey);

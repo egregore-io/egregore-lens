@@ -1274,8 +1274,8 @@ export class BridgeHistoryController {
     let run!: Promise<void>;
     run = (async () => {
       try {
-        // Hydrate from byte 0 via `live.wal.read` on fresh open AND on reconnect until THIS
-        // open reader has successfully hydrated its WAL prefix (handles offline pane reopen!).
+        // Hydrate from byte 0 via `live.wal.read` on fresh open, reconnect, or gap (callers
+        // clear `walRehydrated`), and keep retrying until THIS open reader hydrates cleanly.
         const needsWalRehydrate = !options.preserveOlderPages || !session.walRehydrated;
         const walRehydratePromise = needsWalRehydrate
           ? this.rehydrateSessionWal(session, capturedGen)
@@ -1465,7 +1465,8 @@ export class BridgeHistoryController {
         } else {
           // Re-read page 1 on every reconnect (preserving scrolled-up older pages)
           // so anything finished while the bridge was away appears immediately,
-          // and hydrate WAL from byte 0 if this reader hasn't hydrated yet.
+          // and force WAL rehydration in case frames were missed while the daemon stayed up.
+          session.walRehydrated = false;
           void this.loadFirstPage(session, { preserveOlderPages: true });
         }
       }
@@ -1475,6 +1476,7 @@ export class BridgeHistoryController {
     if (event.type === "gap") {
       if (!this.isActive()) return;
       for (const session of this.sessions.values()) {
+        session.walRehydrated = false;
         void this.loadFirstPage(session, { preserveOlderPages: true });
       }
       return;

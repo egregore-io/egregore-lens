@@ -2873,6 +2873,7 @@ describe("bridgeHistory", () => {
     ).toEqual(["ABC"]);
 
     // 2. Close pane (releases in-memory reader), then reopen -> live.wal.read rehydrates WAL from byte 0!
+    // Calls: initial open (1), same-boot reconnect (2), and pane reopen (3).
     close1();
     expect(hub.openReaderCount()).toBe(0);
     const close2 = history.openSession("a_r", "s_r");
@@ -2881,7 +2882,7 @@ describe("bridgeHistory", () => {
         history.rowsForSession("a_r", "s_r", { author: "worker", me: "operator" })?.map((r) => r.body),
       ).toEqual(["AB"]),
     );
-    expect(walReadCalls).toBe(2);
+    expect(walReadCalls).toBe(3);
 
     close2();
     history.stop();
@@ -3368,6 +3369,144 @@ describe("bridgeHistory", () => {
     await history.retry("a_sub_err", "s_sub_err");
     await vi.waitFor(() => {
       expect(history.sessionState("a_sub_err", "s_sub_err")?.walError).toBeNull();
+    });
+
+    close();
+    history.stop();
+    hub.stop();
+  });
+
+  it("re-runs live.wal.read on same-boot subscribed reconnect and gap while preserving older pages", async () => {
+    const walTurns: Array<{ walKey: string; frames: Array<Record<string, unknown>> }> = [];
+    let walReadCalls = 0;
+    const makeTurn = (turnId: string, stepNumber: number, text: string) => ({
+      turnId,
+      status: "finalized",
+      firstStep: stepNumber,
+      lastStep: stepNumber,
+      startedAt: 1000 + stepNumber,
+      finalizedAt: 1100 + stepNumber,
+      messages: [
+        {
+          id: `m_${turnId}`,
+          ordinal: 0,
+          role: "assistant",
+          author: "worker",
+          createdAt: 1000 + stepNumber,
+          finalizedAt: 1100 + stepNumber,
+          blocks: [
+            {
+              blockId: `m_${turnId}:0`,
+              type: "text",
+              stepNumber,
+              stepId: `st_${stepNumber}`,
+              helperId: null,
+              callId: null,
+              finished: true,
+              truncated: false,
+              text,
+              createdAt: 1000 + stepNumber,
+            },
+          ],
+        },
+      ],
+    });
+    const mock = createMockTransport({
+      capabilities: ["history", "live_wal", "live_wal_read"],
+      onRequest: async (method, params) => {
+        if (method === "live.wal.read") {
+          walReadCalls += 1;
+          return { sessionId: "s_rehyd", turns: walTurns, walErrors: [] };
+        }
+        const inner = (params?.params ?? {}) as Record<string, unknown>;
+        if (inner.before === "before_2") {
+          return {
+            sessionId: "s_rehyd",
+            agentId: "a_rehyd",
+            livePosition: { bootId: "boot_same", liveSeq: 1 },
+            contiguousFinishedStep: 1,
+            turns: [makeTurn("t_1", 1, "Older turn")],
+            openTurn: null,
+            hasMore: false,
+            nextBefore: null,
+          };
+        }
+        return {
+          sessionId: "s_rehyd",
+          agentId: "a_rehyd",
+          livePosition: { bootId: "boot_same", liveSeq: 2 },
+          contiguousFinishedStep: 2,
+          turns: [makeTurn("t_2", 2, "Recent turn")],
+          openTurn: null,
+          hasMore: true,
+          nextBefore: "before_2",
+        };
+      },
+    });
+
+    const hub = new BridgeLiveHub(mock.transport);
+    const history = new BridgeHistoryController(hub);
+    history.start();
+    hub.start();
+    mock.connect("boot_same");
+
+    const close = history.openSession("a_rehyd", "s_rehyd");
+    await vi.waitFor(() => expect(history.sessionState("a_rehyd", "s_rehyd")?.status).toBe("ready"));
+    expect(walReadCalls).toBe(1);
+
+    await history.loadEarlier("a_rehyd", "s_rehyd");
+    expect(
+      history.rowsForSession("a_rehyd", "s_rehyd", { author: "worker", me: "operator" })?.map((r) => r.body),
+    ).toEqual(["Older turn", "Recent turn"]);
+
+    // Same-boot subscribed reconnect with empty replay must still re-read WAL from byte 0.
+    walTurns.push({
+      walKey: "s_rehyd:main:t_open",
+      frames: [
+        {
+          event: "live.piece",
+          bootId: "boot_same",
+          liveSeq: 10,
+          bridgeSeq: 10,
+          agentId: "a_rehyd",
+          sessionId: "s_rehyd",
+          step: 3,
+          occurredAt: 2000,
+          data: { pieceKind: "text", turnId: "t_open", pieceSeq: 1, payload: { text: "Recovered reconnect" } },
+        },
+      ],
+    });
+    mock.emitRef.current?.({
+      type: "subscribed",
+      daemonBootId: "boot_same",
+      snapshot: null,
+      replay: [],
+    });
+    await vi.waitFor(() => {
+      expect(walReadCalls).toBe(2);
+      expect(
+        history.rowsForSession("a_rehyd", "s_rehyd", { author: "worker", me: "operator" })?.map((r) => r.body),
+      ).toEqual(["Older turn", "Recent turn", "Recovered reconnect"]);
+    });
+
+    // Gap must also re-read WAL from byte 0 while preserving older loaded pages.
+    walTurns[0]!.frames.push({
+      event: "live.piece",
+      bootId: "boot_same",
+      liveSeq: 11,
+      bridgeSeq: 11,
+      agentId: "a_rehyd",
+      sessionId: "s_rehyd",
+      step: 3,
+      occurredAt: 2001,
+      data: { pieceKind: "text", turnId: "t_open", pieceSeq: 2, payload: { text: " and gap" } },
+    });
+    mock.emitRef.current?.({ type: "gap", reason: "resync" });
+    await vi.waitFor(() => {
+      expect(walReadCalls).toBe(3);
+      expect(
+        history.rowsForSession("a_rehyd", "s_rehyd", { author: "worker", me: "operator" })?.map((r) => r.body),
+      ).toEqual(["Older turn", "Recent turn", "Recovered reconnect and gap"]);
     });
 
     close();

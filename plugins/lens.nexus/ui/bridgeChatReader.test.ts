@@ -1351,4 +1351,210 @@ describe("headless bridge chat reader", () => {
       ),
     ).toHaveLength(1);
   });
+
+  it("isolates tool calls sharing a callId or fallback step id across turns", () => {
+    const reader = new BridgeChatReader("a_scout", "s_scout");
+    // Reused explicit callId across two turns.
+    reader.ingest({
+      event: "live.piece",
+      bootId: "boot-1",
+      liveSeq: 1,
+      bridgeSeq: 1,
+      agentId: "a_scout",
+      sessionId: "s_scout",
+      step: 1,
+      data: {
+        pieceKind: "tool_use",
+        turnId: "t_1",
+        payload: { toolCallId: "shared_call", name: "read_file", input: { path: "a.ts" } },
+      },
+    });
+    reader.ingest({
+      event: "live.piece",
+      bootId: "boot-1",
+      liveSeq: 2,
+      bridgeSeq: 2,
+      agentId: "a_scout",
+      sessionId: "s_scout",
+      step: 2,
+      data: {
+        pieceKind: "tool_use",
+        turnId: "t_2",
+        payload: { toolCallId: "shared_call", name: "edit_file", input: { path: "b.ts" } },
+      },
+    });
+    reader.ingest({
+      event: "live.piece",
+      bootId: "boot-1",
+      liveSeq: 3,
+      bridgeSeq: 3,
+      agentId: "a_scout",
+      sessionId: "s_scout",
+      step: 2,
+      data: {
+        pieceKind: "tool_result",
+        turnId: "t_2",
+        payload: { toolCallId: "shared_call", output: "edited b" },
+      },
+    });
+    // Missing toolCallId on the same step number across two turns (both fall back to "step-5").
+    reader.ingest({
+      event: "live.piece",
+      bootId: "boot-1",
+      liveSeq: 4,
+      bridgeSeq: 4,
+      agentId: "a_scout",
+      sessionId: "s_scout",
+      step: 5,
+      data: {
+        pieceKind: "tool_use",
+        turnId: "t_3",
+        payload: { name: "grep", input: { pattern: "foo" } },
+      },
+    });
+    reader.ingest({
+      event: "live.piece",
+      bootId: "boot-1",
+      liveSeq: 5,
+      bridgeSeq: 5,
+      agentId: "a_scout",
+      sessionId: "s_scout",
+      step: 5,
+      data: {
+        pieceKind: "tool_use",
+        turnId: "t_4",
+        payload: { name: "glob", input: { pattern: "*.ts" } },
+      },
+    });
+
+    const toolRows = reader.rows().filter((r) => Boolean(r.tool));
+    expect(toolRows).toHaveLength(4);
+    expect(
+      toolRows.map((r) => ({
+        turnId: r.bridgeTurnId,
+        id: r.tool?.id,
+        name: r.tool?.name,
+        result: r.tool?.result,
+      })),
+    ).toEqual([
+      { turnId: "t_1", id: "shared_call", name: "read_file", result: "" },
+      { turnId: "t_2", id: "shared_call", name: "edit_file", result: "edited b" },
+      { turnId: "t_3", id: "step-5", name: "grep", result: "" },
+      { turnId: "t_4", id: "step-5", name: "glob", result: "" },
+    ]);
+  });
+
+  it("keeps text_0, text_1, and text_2 separate when partIndex is null across multiple tools on one step", () => {
+    const reader = new BridgeChatReader("a_scout", "s_scout");
+    const frames = [
+      { seq: 1, data: { pieceKind: "text", turnId: "t_1", stepId: "st_1", payload: { text: "zero" } } },
+      { seq: 2, data: { pieceKind: "tool_use", turnId: "t_1", stepId: "st_1", payload: { toolCallId: "c1", name: "read_file" } } },
+      { seq: 3, data: { pieceKind: "tool_result", turnId: "t_1", stepId: "st_1", payload: { toolCallId: "c1", output: "r1" } } },
+      { seq: 4, data: { pieceKind: "text", turnId: "t_1", stepId: "st_1", payload: { text: "one" } } },
+      { seq: 5, data: { pieceKind: "tool_use", turnId: "t_1", stepId: "st_1", payload: { toolCallId: "c2", name: "write_file" } } },
+      { seq: 6, data: { pieceKind: "text", turnId: "t_1", stepId: "st_1", payload: { text: "two" } } },
+      // Late tool_result for already-seen c2 must not split text_2.
+      { seq: 7, data: { pieceKind: "tool_result", turnId: "t_1", stepId: "st_1", payload: { toolCallId: "c2", output: "r2" } } },
+      { seq: 8, data: { pieceKind: "text", turnId: "t_1", stepId: "st_1", payload: { text: "-more" } } },
+    ];
+    for (const f of frames) {
+      reader.ingest({
+        event: "live.piece",
+        bootId: "boot-1",
+        liveSeq: f.seq,
+        bridgeSeq: f.seq,
+        agentId: "a_scout",
+        sessionId: "s_scout",
+        step: 1,
+        data: f.data,
+      });
+    }
+
+    const textRows = reader.rows().filter((r) => !r.tool);
+    expect(textRows.map((r) => ({ partIndex: r.bridgePartIndex, body: r.body }))).toEqual([
+      { partIndex: 0, body: "zero" },
+      { partIndex: 1, body: "one" },
+      { partIndex: 2, body: "two-more" },
+    ]);
+  });
+
+  it("does not prune an untagged live step against an unrelated tagged saved row sharing a fallback callId", () => {
+    const reader = new BridgeChatReader("a_scout", "s_scout");
+    // Untagged live tool with no toolCallId (fallback id "step-1").
+    reader.ingest({
+      event: "live.piece",
+      bootId: "boot-1",
+      liveSeq: 1,
+      bridgeSeq: 1,
+      agentId: "a_scout",
+      sessionId: "s_scout",
+      step: 1,
+      data: {
+        pieceKind: "tool_use",
+        payload: { name: "run_command", input: { cmd: "ls" } },
+      },
+    });
+    // Tagged live tool in t_saved also sharing fallback id "step-1".
+    reader.ingest({
+      event: "live.piece",
+      bootId: "boot-1",
+      liveSeq: 2,
+      bridgeSeq: 2,
+      agentId: "a_scout",
+      sessionId: "s_scout",
+      step: 1,
+      data: {
+        pieceKind: "tool_use",
+        turnId: "t_saved",
+        payload: { name: "read_file", input: { path: "old.ts" } },
+      },
+    });
+
+    const taggedSavedRow: NexusConversationRow = {
+      key: "bridge:tool:main:step-1",
+      rowSource: "pact",
+      order: { kind: "step", step: 1, liveSeq: 2 },
+      channel: null,
+      author: "a_scout",
+      authorKind: "agent",
+      sessionId: "s_scout",
+      bridgeAgentId: "a_scout",
+      bridgeTurnId: "t_saved",
+      bridgeTurnComplete: true,
+      bridgeFinished: true,
+      mine: false,
+      when: 100,
+      body: "",
+      tool: { id: "step-1", name: "read_file", status: "done", args: "", result: "ok" },
+    };
+
+    // Only t_saved's entry is pruned; the untagged live entry stays intact and still accepts results.
+    expect(reader.pruneFinishedSteps([taggedSavedRow])).toBe(1);
+    reader.ingest({
+      event: "live.piece",
+      bootId: "boot-1",
+      liveSeq: 3,
+      bridgeSeq: 3,
+      agentId: "a_scout",
+      sessionId: "s_scout",
+      step: 1,
+      data: {
+        pieceKind: "tool_result",
+        payload: { output: "file.txt" },
+      },
+    });
+    const remaining = reader.rows().filter((r) => Boolean(r.tool));
+    expect(remaining).toHaveLength(1);
+    expect(remaining[0]?.tool?.name).toBe("run_command");
+    expect(remaining[0]?.tool?.result).toBe("file.txt");
+
+    // A legacy untagged saved row with the same fallback callId still prunes the untagged live step.
+    const legacyUntaggedSavedRow: NexusConversationRow = {
+      ...taggedSavedRow,
+      bridgeTurnId: undefined,
+      tool: { id: "step-1", name: "run_command", status: "done", args: "", result: "file.txt" },
+    };
+    expect(reader.pruneFinishedSteps([legacyUntaggedSavedRow])).toBe(1);
+    expect(reader.rows().filter((r) => Boolean(r.tool))).toHaveLength(0);
+  });
 });

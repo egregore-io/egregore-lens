@@ -12,6 +12,8 @@ import { dirname } from 'node:path';
 export const PM_SUMMARY_JOB_ID = 'pm-summary';
 export const PM_SUMMARY_INTERVAL_MS = 20 * 60 * 1000;
 export const DEFAULT_STANDING_THRESHOLD_MS = 30 * 60 * 1000;
+export const MAX_ATTENTION_ITEMS_PER_SUMMARY = 50;
+const RETAINED_GONE_ATTENTION_IDS = 500;
 
 const CLOSED_STATUSES = new Set(['done', 'cancelled', 'canceled', 'archived']);
 
@@ -111,6 +113,7 @@ export function buildPmSummary({
   previousState = null,
   nowMs = Date.now(),
   standingThresholdMs = DEFAULT_STANDING_THRESHOLD_MS,
+  maxAttentionPerSummary = MAX_ATTENTION_ITEMS_PER_SUMMARY,
 } = {}) {
   const prev = previousState && typeof previousState === 'object'
     ? {
@@ -128,25 +131,48 @@ export function buildPmSummary({
     : emptyCursorState(nowMs - PM_SUMMARY_INTERVAL_MS);
 
   const hasBaseline = Boolean(previousState && typeof previousState === 'object');
-  const seenAttention = new Set(prev.reportedAttentionIds);
+  const prevReportedSet = new Set(prev.reportedAttentionIds);
+  const liveAttentionIds = new Set();
   const nextTickets = {};
   const nextChanges = {};
   const nextBuilds = {};
-  const nextAttentionIds = [...prev.reportedAttentionIds];
+  const newlyReportedAttentionIds = [];
+  let deferredAttentionCount = 0;
 
   const wantedAttentionLines = [];
   const readyLines = [];
   const standingLines = [];
   const movingLines = [];
 
+  const attentionCap = Number.isFinite(maxAttentionPerSummary) && maxAttentionPerSummary > 0
+    ? Math.floor(maxAttentionPerSummary)
+    : MAX_ATTENTION_ITEMS_PER_SUMMARY;
+  const seenInBatch = new Set();
   for (const item of attention) {
     const entry = normalizeAttention(item);
-    if (!entry || seenAttention.has(entry.id)) continue;
-    seenAttention.add(entry.id);
-    nextAttentionIds.push(entry.id);
+    if (!entry) continue;
+    liveAttentionIds.add(entry.id);
+    if (prevReportedSet.has(entry.id) || seenInBatch.has(entry.id)) continue;
+    seenInBatch.add(entry.id);
+    if (wantedAttentionLines.length >= attentionCap) {
+      deferredAttentionCount += 1;
+      continue;
+    }
+    newlyReportedAttentionIds.push(entry.id);
     const linkPart = entry.link ? ` (${entry.link})` : '';
     wantedAttentionLines.push(`- ${entry.from}: ${entry.reason} — ${entry.line}${linkPart}`);
   }
+  if (deferredAttentionCount > 0) {
+    wantedAttentionLines.push(`- (${deferredAttentionCount} more item(s) deferred to the next summary)`);
+  }
+
+  // Keep every reported ID that is still live in the snapshot so unchanged sets
+  // of >500 items never re-trigger summaries, plus a bounded tail of gone IDs.
+  const retainedLive = prev.reportedAttentionIds.filter((id) => liveAttentionIds.has(id));
+  const retainedGone = prev.reportedAttentionIds
+    .filter((id) => !liveAttentionIds.has(id))
+    .slice(-RETAINED_GONE_ATTENTION_IDS);
+  const nextAttentionIds = [...new Set([...retainedGone, ...retainedLive, ...newlyReportedAttentionIds])];
 
   for (const raw of tickets) {
     const t = normalizeTicket(raw);
@@ -234,7 +260,7 @@ export function buildPmSummary({
     tickets: nextTickets,
     changes: nextChanges,
     builds: nextBuilds,
-    reportedAttentionIds: nextAttentionIds.slice(-500),
+    reportedAttentionIds: nextAttentionIds,
   };
 
   const sections = [];
@@ -296,6 +322,7 @@ export function createPmSummaryJob({
   stateFile = null,
   intervalMs = PM_SUMMARY_INTERVAL_MS,
   standingThresholdMs = DEFAULT_STANDING_THRESHOLD_MS,
+  maxAttentionPerSummary = MAX_ATTENTION_ITEMS_PER_SUMMARY,
   jobId = PM_SUMMARY_JOB_ID,
 } = {}) {
   if (!target || typeof target !== 'object') {
@@ -307,12 +334,34 @@ export function createPmSummaryJob({
 
   let memoryState = null;
 
+  const readState = async () => (stateFile ? await loadJsonState(stateFile) : memoryState);
+  const writeState = async (state) => {
+    if (stateFile) {
+      await saveJsonStateAtomic(stateFile, state);
+    } else {
+      memoryState = state;
+    }
+  };
+
   return {
     id: jobId,
     intervalMs,
     owner,
     async run(ctx) {
-      const previousState = stateFile ? await loadJsonState(stateFile) : memoryState;
+      const stored = await readState();
+      const pending = stored && typeof stored === 'object' && stored.pending && typeof stored.pending === 'object'
+        ? stored.pending
+        : null;
+
+      // Replay the exact persisted body and matching cursor on retry so a lost ack
+      // plus a changed snapshot can never dedupe-drop unseen items.
+      if (pending && typeof pending.body === 'string' && pending.nextState && typeof pending.nextState === 'object') {
+        await ctx.send(target, pending.body);
+        await writeState({ ...pending.nextState, pending: null });
+        return { skip: true };
+      }
+
+      const previousState = stored && typeof stored === 'object' ? { ...stored, pending: null } : null;
       const snapshot = (await loadSnapshot({ nowMs: ctx.nowMs, previousState })) ?? {};
       const { body, nextState } = buildPmSummary({
         tickets: snapshot.tickets ?? [],
@@ -322,16 +371,15 @@ export function createPmSummaryJob({
         previousState,
         nowMs: ctx.nowMs,
         standingThresholdMs,
+        maxAttentionPerSummary,
       });
 
       if (body) {
+        await writeState({ ...(previousState ?? {}), pending: { body, nextState } });
         await ctx.send(target, body);
-      }
-
-      if (stateFile) {
-        await saveJsonStateAtomic(stateFile, nextState);
+        await writeState({ ...nextState, pending: null });
       } else {
-        memoryState = nextState;
+        await writeState({ ...nextState, pending: null });
       }
       return { skip: true };
     },

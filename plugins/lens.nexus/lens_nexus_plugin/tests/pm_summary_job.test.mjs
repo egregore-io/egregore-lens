@@ -146,4 +146,122 @@ describe('pm_summary_job', () => {
     await runner2.tick();
     assert.equal(sent.length, 2);
   });
+
+  it('replays pending body across lost ack and changed snapshot, then reports new item next slot', async (t) => {
+    let sdk;
+    try {
+      sdk = await loadSdkJobRunner();
+    } catch {
+      t.skip('NEXUS_SDK_JOB_RUNNER_PATH / @egregore/nexus-sdk not installed in this environment');
+      return;
+    }
+
+    const dir = mkdtempSync(join(tmpdir(), 'pm-summary-lost-ack-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const stateFile = join(dir, 'pm-summary-state.json');
+    const runnerStore = new sdk.FileJobStateStore(join(dir, 'runner-state.json'));
+
+    let nowMs = Date.UTC(2026, 11, 29, 10, 0, 0);
+    let failSend = true;
+    let items = [{ id: 'att-a', from: 'scout', reason: 'r1', line: 'Item A' }];
+    const sent = [];
+    const client = {
+      messaging: {
+        dm: async () => ({ messageId: 'm_unused' }),
+        dmById: async () => ({ messageId: 'm_unused' }),
+      },
+      notifications: {
+        send: async (payload) => {
+          sent.push(payload);
+          if (failSend) {
+            throw new Error('ack lost after server accepted');
+          }
+          return { notificationId: `ntf_${sent.length}` };
+        },
+      },
+    };
+
+    const makeRunner = () => {
+      const r = sdk.createJobRunner({ client, stateStore: runnerStore, clock: () => nowMs });
+      r.register(
+        createPmSummaryJob({
+          target: { kind: 'name', name: 'pm' },
+          owner: { kind: 'name', name: 'operator' },
+          stateFile,
+          loadSnapshot: async () => ({ attention: items }),
+        }),
+      );
+      return r;
+    };
+
+    const runner1 = makeRunner();
+    await runner1.load();
+    nowMs += PM_SUMMARY_INTERVAL_MS;
+    await runner1.tick();
+    assert.equal(sent.length, 1);
+    assert.match(sent[0].body, /Item A/);
+    assert.doesNotMatch(sent[0].body, /Item B/);
+
+    // Snapshot now adds B while A's retry happens after a process restart.
+    items = [
+      { id: 'att-a', from: 'scout', reason: 'r1', line: 'Item A' },
+      { id: 'att-b', from: 'scout', reason: 'r2', line: 'Item B' },
+    ];
+    failSend = false;
+
+    const runner2 = makeRunner();
+    await runner2.load();
+    nowMs += 30_000;
+    await runner2.tick();
+    assert.equal(sent.length, 2);
+    // Exact replay of A with the same idempotencyKey — B is NOT mixed in or marked reported.
+    assert.equal(sent[1].idempotencyKey, sent[0].idempotencyKey);
+    assert.equal(sent[1].body, sent[0].body);
+
+    // Next interval reports B cleanly.
+    nowMs += PM_SUMMARY_INTERVAL_MS;
+    await runner2.tick();
+    assert.equal(sent.length, 3);
+    assert.match(sent[2].body, /Item B/);
+    assert.doesNotMatch(sent[2].body, /Item A/);
+    assert.notEqual(sent[2].idempotencyKey, sent[0].idempotencyKey);
+  });
+
+  it('bounds attention output without dropping deferred items and stays quiet once 501 items are reported', () => {
+    const baseMs = Date.UTC(2026, 11, 29, 11, 0, 0);
+    const many = Array.from({ length: 501 }, (_, i) => ({
+      id: `att-${i}`,
+      from: 'agent',
+      reason: 'r',
+      line: `Line ${i}`,
+    }));
+
+    let state = null;
+    let runs = 0;
+    let lastBody = null;
+    while (runs < 20) {
+      const res = buildPmSummary({
+        nowMs: baseMs + runs * PM_SUMMARY_INTERVAL_MS,
+        previousState: state,
+        attention: many,
+      });
+      state = res.nextState;
+      lastBody = res.body;
+      runs += 1;
+      if (!res.body) break;
+      const lines = res.body.split('\n').filter((l) => l.startsWith('- agent:'));
+      assert.ok(lines.length <= 50, `expected bounded output <=50, got ${lines.length}`);
+    }
+    // 501 items at 50/run => 11 summary runs + 1 quiet run = 12 runs total.
+    assert.equal(lastBody, null);
+    assert.equal(runs, 12);
+
+    // One more run with the exact same 501 items remains completely quiet.
+    const repeat = buildPmSummary({
+      nowMs: baseMs + runs * PM_SUMMARY_INTERVAL_MS,
+      previousState: state,
+      attention: many,
+    });
+    assert.equal(repeat.body, null);
+  });
 });

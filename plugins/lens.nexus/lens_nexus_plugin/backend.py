@@ -5414,6 +5414,41 @@ class NexusBackend:
                 return _dm_refused("recipient name is malformed; nothing was sent")
             if body.node is not None and clean_suffix != body.node:
                 return _dm_refused("recipient node does not match qualified name; nothing was sent")
+        expected_gw = (body.expected_gateway_url or "").strip()
+        if expected_gw == "bridge://local" or (
+            not expected_gw
+            and getattr(self, "_local_bridge_mode", False)
+            and not self._is_remote_gateway_override()
+        ):
+            if not getattr(self, "_local_bridge_mode", False) or self._is_remote_gateway_override():
+                return _dm_refused("local bridge is not active for this source; nothing was sent")
+            if body.node is not None:
+                return _dm_refused("remote peer lanes are not reachable over the local bridge; nothing was sent")
+            sent_at_ms = int(time.time() * 1000)
+            voice_meta = body.voice_options().get("metadata")
+            try:
+                message_id = await _daemon_ipc.send_dm_agent(
+                    body.agent_id,
+                    body.message,
+                    idempotency_key=body.idempotency_key,
+                    metadata=voice_meta if isinstance(voice_meta, dict) else None,
+                )
+            except (_daemon_ipc.DaemonIpcUnavailable, _daemon_ipc.DaemonIpcCommandRefused) as error:
+                return _dm_refused(f"{error}; nothing was sent")
+            except _daemon_ipc.DaemonIpcCommandUncertain:
+                return NexusDmAgentResult(
+                    status="unknown",
+                    reason=(
+                        "Couldn't confirm delivery: Nexus did not confirm the message; "
+                        "it may have been sent. Check before resending."
+                    ),
+                )
+            self._note_message_for_questions(
+                app_handle, body.message, gateway="bridge://local", sent_at_ms=sent_at_ms,
+                agent_id=body.agent_id, agent_name=body.name,
+                about_something_else=not body.from_chat,
+            )
+            return NexusDmAgentResult(status="accepted", messageId=message_id)
         try:
             client, _, _ = await self._captured_source(
                 body.expected_gateway_url, mismatch="the agent is linked on another Gateway"
@@ -6051,10 +6086,17 @@ class NexusBackend:
     async def _fetch_lens_agent_affordances_uncached(
         self, agent_ref: str, captured=None
     ) -> dict[str, Any]:
-        payload = await self._get(
-            f"/api/v1/agents/{quote(agent_ref, safe='')}/metadata",
-            **({"captured_scope": captured} if captured else {}),
-        )
+        if (
+            captured is None
+            and getattr(self, "_local_bridge_mode", False)
+            and not self._is_remote_gateway_override()
+        ):
+            payload = await _daemon_ipc.query_agent_metadata(agent_ref)
+        else:
+            payload = await self._get(
+                f"/api/v1/agents/{quote(agent_ref, safe='')}/metadata",
+                **({"captured_scope": captured} if captured else {}),
+            )
         metadata = payload.get("metadata", {}) if isinstance(payload, dict) else {}
         if not isinstance(metadata, dict):
             return {}
@@ -6153,6 +6195,16 @@ class NexusBackend:
             lens_patch[key] = clean or None
         if not lens_patch:
             return
+        if (
+            captured is None
+            and getattr(self, "_local_bridge_mode", False)
+            and not self._is_remote_gateway_override()
+        ):
+            # Agent metadata.set applies RFC 7396 merge patch: send lens_patch directly
+            # (including nulls for deletions) so sibling keys and concurrent edits survive.
+            await _daemon_ipc.set_agent_metadata(agent_ref, {"lens": lens_patch})
+            self._invalidate_affordance_cache(agent_ref=agent_ref, reason="patch_lens_affordances")
+            return
         await self._patch_json(
             f"/api/v1/agents/{quote(agent_ref, safe='')}/metadata",
             {"metadata": {"lens": lens_patch}},
@@ -6196,8 +6248,25 @@ class NexusBackend:
     async def agent_show(
         self, body: NexusAgentArgs, app_handle: "AppHandle"
     ) -> NexusAgentShowResult:
-        portable = await (await self._nexus()).agents.show(body.agent_id)
-        payload = portable.model_dump(by_alias=True)
+        if (
+            getattr(self, "_local_bridge_mode", False)
+            and not self._is_remote_gateway_override()
+        ):
+            try:
+                raw_payload = await _daemon_ipc.query_agent_show(body.agent_id)
+            except _daemon_ipc.DaemonIpcUnavailable as err:
+                raise PluginCommandError(str(err), kind="unavailable") from None
+            raw_agent = raw_payload.get("agent")
+            if not isinstance(raw_agent, dict):
+                raise PluginCommandError("Local Nexus daemon returned an invalid agent payload", kind="upstream")
+            raw_runtimes = raw_payload.get("runtimes")
+            payload = {
+                "agent": raw_agent,
+                "runtimes": raw_runtimes if isinstance(raw_runtimes, list) else [],
+            }
+        else:
+            portable = await (await self._nexus()).agents.show(body.agent_id)
+            payload = portable.model_dump(by_alias=True)
         is_remote = payload.get("agent", {}).get("remote") is True
         if is_remote:
             lens_metadata = {}

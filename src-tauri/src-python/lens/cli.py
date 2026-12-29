@@ -1317,7 +1317,7 @@ async def execute(args, client, stdin) -> None:
             "note": args.note,
         }
         for field in ("answer", "request_id", "reviewer_id", "verdict", "round_ref",
-                      "merge_commit", "assignee", "operation"):
+                      "commit", "merge_commit", "assignee", "operation"):
             value = getattr(args, field, None)
             if value is not None:
                 payload[field] = value
@@ -1331,7 +1331,7 @@ async def execute(args, client, stdin) -> None:
         body = update_body(args.text)
         check_manual_entry("update", args.text)
         result = await client.invoke("projects.action_item_update_add", {
-            "item_id": item["id"], "body": body, "kind": args.kind, "author": args.caller.name, "source": "cli",
+            "item_id": item["id"], "body": body, "kind": args.kind, "author": args.caller.id or args.caller.name, "source": "cli",
             "expected_project_id": item.get("egregoreProjectId") or "",
         })
     elif verb == "archive":
@@ -1565,6 +1565,7 @@ def parser() -> argparse.ArgumentParser:
         if verb == "review":
             command.add_argument("verdict", choices=("pass", "reject", "merge"))
             command.add_argument("--round", dest="round_ref", default=None, type=nonempty, help="Optional review round ref (defaults to the open review round)")
+            command.add_argument("--commit", default=None, type=nonempty, help="Exact commit SHA reviewed for pass/reject verdicts")
             command.add_argument("--merge-commit", type=nonempty, help="Full merge SHA for the merge verdict")
         if verb == "nudge":
             command.add_argument("--assignee", required=True, type=nonempty)

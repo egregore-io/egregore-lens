@@ -129,12 +129,9 @@ def _review(conn, body, item, actor) -> tuple[str, str]:
     reviewer_id = str(active.get("reviewerId") or "").strip()
     is_builder = _is_actor(conn, project_id, actor, owner_id)
     is_named_reviewer = _is_actor(conn, project_id, actor, reviewer_id)
-    if is_builder or not (
-        is_named_reviewer
-        or _project_pm(conn, body.expected_project_id, actor)
-    ):
+    if is_builder or not is_named_reviewer:
         raise ValueError(
-            "Only the named, independent reviewer or the project's PM can review this. "
+            "Only the named, independent reviewer can set the verdict. "
             "To name another one: ticket status <ref> in_review --reviewer <agent>"
         )
     latest = store.latest_check(conn, body.item_id, ["yes", "reject", "pass", "merge"])
@@ -142,6 +139,7 @@ def _review(conn, body, item, actor) -> tuple[str, str]:
         if (
             active["verdict"] != "PASS"
             or not body.merge_commit
+            or body.commit
             or (latest and latest.get("roundRef") == round_ref and latest["action"] != "pass")
         ):
             raise ValueError(
@@ -163,12 +161,37 @@ def _review(conn, body, item, actor) -> tuple[str, str]:
     second_thoughts = is_named_reviewer and active["verdict"] == "PASS" and body.verdict == "reject"
     if (active["verdict"] and not second_thoughts) or body.merge_commit:
         raise ValueError("Review already decided or unexpected merge receipt")
+    pin_row = conn.execute(
+        "SELECT COALESCE(to_version, '') FROM board_links WHERE from_id=? AND kind='review_round' "
+        "AND to_ref=? AND state='active' LIMIT 1",
+        (body.item_id, round_ref),
+    ).fetchone()
+    round_pin = str(pin_row[0] or "").strip().lower() if pin_row else ""
+    has_code_link = bool(round_pin) or conn.execute(
+        "SELECT 1 FROM board_links WHERE from_id=? AND state='active' AND kind='implemented_in' LIMIT 1",
+        (body.item_id,),
+    ).fetchone() is not None
+    if has_code_link and not body.commit:
+        raise ValueError(
+            "Code verdicts require --commit <sha> naming the exact reviewed version"
+        )
+    if round_pin and body.commit:
+        commit_low = body.commit.strip().lower()
+        if len(round_pin) in (40, 64):
+            matches_pin = commit_low == round_pin
+        else:
+            matches_pin = len(commit_low) >= len(round_pin) and commit_low.startswith(round_pin)
+        if not matches_pin:
+            raise ValueError(
+                f"Reviewed --commit ({body.commit}) does not match the pinned round version ({round_pin})"
+            )
     store.record_review_verdict_conn(
         conn,
         item_id=body.item_id,
         round_ref=round_ref,
         verdict="PASS" if body.verdict == "pass" else "HOLD",
         body=body.note,
+        receipt=body.commit,
         actor=actor,
     )
     return ("in_progress" if body.verdict == "reject" else "in_review"), round_ref

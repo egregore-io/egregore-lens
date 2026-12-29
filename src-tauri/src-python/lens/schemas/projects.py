@@ -2831,6 +2831,7 @@ class TicketDoneCheckArgs(_TicketCommand):
 class TicketReviewArgs(_TicketCommand):
     verdict: Literal["pass", "reject", "merge"]
     round_ref: str | None = None
+    commit: str | None = Field(default=None, pattern=r"^(?:[0-9a-f]{7,64})$")
     merge_commit: str | None = Field(default=None, pattern=r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 
 

@@ -161,6 +161,7 @@ _RULE_TOPIC_LABELS: dict[str, str] = {
     "done": "Done",
     "raised_urgent": "Urgent",
     "mention": "Mentioned",
+    "discussion_reply": "Discussion",
     "closed_by_person": "Closed",
     "reopened_by_person": "Reopened",
 }
@@ -766,7 +767,9 @@ def process_event(event: dict[str, Any], *, now_ms: int | None = None) -> None:
                     hold_extra["repro"] = repro
                 if change_link:
                     hold_extra["changeLink"] = change_link
-                recipients = _dedupe_agent_recipients(conn, project_id, [change_builder_id, owner_id])
+                # HOLD goes only to the one who acts next: change builder, falling back to ticket owner.
+                hold_target = change_builder_id or owner_id
+                recipients = _dedupe_agent_recipients(conn, project_id, [hold_target])
                 if not recipients:
                     _enqueue_signal(
                         conn,
@@ -810,12 +813,14 @@ def process_event(event: dict[str, Any], *, now_ms: int | None = None) -> None:
                     "topic": f"Review passed: {item_label}",
                     "roundRef": round_ref,
                 }
+                full_receipt = str(payload.get("receipt") or "").strip()
+                if full_receipt:
+                    pass_extra["receipt"] = full_receipt
                 if change_link:
                     pass_extra["changeLink"] = change_link
                 merger_id = role_policies.resolve_merger_id(policy)
-                recipients = _dedupe_agent_recipients(
-                    conn, project_id, [change_builder_id, owner_id, merger_id]
-                )
+                # PASS goes only to the one who acts next (merger, or PM fallback when no merger is configured).
+                recipients = _dedupe_agent_recipients(conn, project_id, [merger_id])
                 if not merger_id:
                     _enqueue_signal(
                         conn,
@@ -932,14 +937,23 @@ def process_event(event: dict[str, Any], *, now_ms: int | None = None) -> None:
                 )
 
         # 6. Explicit @mentions -> mentioned agent (Normal; independent of PASS exclusion).
+        # On review verdicts (PASS or HOLD), notify only the single next-action recipient — never fan out extra @mentions.
+        # On discussion notes, route to at most one recipient (the first explicit non-self @mention).
         # Untrusted external imports (e.g. Jira) are data, never agent triggers.
         ev_cause = str(event.get("cause") or "").strip().lower()
-        if actor != "jira-sync" and ev_cause != "jira.poll":
+        is_verdict = ev_type == "review.verdict"
+        is_discussion = ev_type in ("item.note", "item.commented")
+        mentioned_recipients: set[str] = set()
+        if not is_verdict and actor != "jira-sync" and ev_cause != "jira.poll":
             mentions = payload.get("mentions") if isinstance(payload.get("mentions"), list) else []
+            author_keys = {k for k in (actor_id.strip(), actor.strip()) if k}
             for mentioned in mentions:
                 handle = str(mentioned).strip()
-                if not handle:
+                if not handle or handle in mentioned_recipients:
                     continue
+                if is_discussion and handle in author_keys:
+                    continue
+                mentioned_recipients.add(handle)
                 mention_text = str(payload.get("body") or payload.get("title") or "").strip()
                 _enqueue_signal(
                     conn,
@@ -953,6 +967,56 @@ def process_event(event: dict[str, Any], *, now_ms: int | None = None) -> None:
                     policy=policy,
                     now_ms=ts_ms,
                     extra={"topic": f"Mentioned on {item_label}"},
+                )
+                if is_discussion:
+                    break
+
+        # 7. Ticket discussion entries (item.note / item.commented):
+        # Notify ONLY the single counterparty who has to answer or act (never broadcast,
+        # never self-notify, and never duplicate an explicit @mention).
+        if (
+            ev_type in ("item.note", "item.commented")
+            and actor != "jira-sync"
+            and ev_cause != "jira.poll"
+            and not bool(payload.get("auto"))
+        ):
+            owner_id = str(after.get("owner") or before.get("owner") or "").strip()
+            active_rev = board_store.project_active_review_conn(conn, item_id)
+            reviewer_id = (
+                str(active_rev.get("reviewerId") or "").strip()
+                if active_rev and active_rev.get("state") == "active"
+                else ""
+            )
+            author_keys = {k for k in (actor_id.strip(), actor.strip()) if k}
+            author_is_owner = bool(owner_id) and owner_id in author_keys
+            if author_is_owner:
+                target = reviewer_id if reviewer_id and reviewer_id not in author_keys else ""
+            else:
+                target = owner_id if owner_id and owner_id not in author_keys else ""
+            if target and not mentioned_recipients:
+                reply_text = str(payload.get("body") or payload.get("title") or "").strip()
+                alias_row = conn.execute(
+                    "SELECT alias FROM board_aliases WHERE item_id = ? AND is_primary = 1 LIMIT 1",
+                    (item_id,),
+                ).fetchone()
+                ticket_ref = str(alias_row[0]) if alias_row and alias_row[0] else item_id
+                discussion_body = (
+                    f"Reply on {item_label}: {reply_text}\n"
+                    f'Answer on the ticket: lens-cmd proj tickets note {ticket_ref} "..."'
+                )
+                _enqueue_signal(
+                    conn,
+                    event_id=ev_id,
+                    item_id=item_id,
+                    actor=actor,
+                    actor_id=actor_id,
+                    recipient_id=target,
+                    rule="discussion_reply",
+                    priority="normal",
+                    body=discussion_body,
+                    policy=policy,
+                    now_ms=ts_ms,
+                    extra={"topic": f"Discussion on {item_label}"},
                 )
 
         conn.commit()

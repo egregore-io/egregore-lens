@@ -457,9 +457,8 @@ def test_hooks_rules_pass_auto_assign_and_verified_idle_reminders(tmp_path: Path
     to_pm = [m for m in sent if m["to"] == "pm_1"]
     to_builder = [m for m in sent if m["to"] == "builder_a"]
     assert len(to_pm) == 1 and "PASS" in to_pm[0]["body"]
-    assert len(to_builder) == 2
+    assert len(to_builder) == 1
     assert any("Oldest eligible backend task" in m["body"] and m["priority"] == "normal" for m in to_builder)
-    assert any("PASS" in m["body"] and m["priority"] == "normal" for m in to_builder)
     assert board_store.get_item(oldest_eligible["id"])["owner"] == "builder_a"
     assert board_store.get_item(newer_eligible["id"])["owner"] == ""
 
@@ -586,7 +585,7 @@ def test_unlinked_idea_isolation_missing_links_coalescing_mention_and_retry(tmp_
     pm_msgs = [m for m in delivered if m["to"] == "pm_open"]
     builder_msgs = [m for m in delivered if m["to"] == "builder_1"]
     assert len(pm_msgs) == 1 and "PASS" in pm_msgs[0]["body"]
-    assert len(builder_msgs) == 1 and "Mentioned" in builder_msgs[0]["body"] and "PASS" in builder_msgs[0]["body"]
+    assert builder_msgs == []
 
 
 def test_d5_inbox_rules_lens_msg_turn_end_15m_digest_and_overflow(tmp_path: Path):
@@ -1513,8 +1512,8 @@ def test_review_verdict_delivery_recipients_coalescing_and_withdraw(tmp_path: Pa
     board_hooks.flush_due_intents(sender=fake_send, now_ms=t0 + 5_500)
 
     by_to = {m["to"]: m for m in sent}
-    assert set(by_to.keys()) == {"change_builder", "ticket_owner"}
-    assert len(sent) == 2
+    assert set(by_to.keys()) == {"change_builder"}
+    assert len(sent) == 1
     for msg in by_to.values():
         assert msg["priority"] == "urgent"
         assert "First missing guard" in msg["body"]
@@ -1549,7 +1548,7 @@ def test_review_verdict_delivery_recipients_coalescing_and_withdraw(tmp_path: Pa
     board_hooks.process_event(ev_pass_pm["event"], now_ms=t0 + 20_000)
     board_hooks.flush_due_intents(sender=fake_send, now_ms=t0 + 26_000, route_non_urgent_to_inbox=False)
     pm_targets = {m["to"] for m in sent}
-    assert pm_targets == {"change_builder", "ticket_owner", "lead_pm"}
+    assert pm_targets == {"lead_pm"}
     assert all(change_link in m["body"] and "PASS" in m["body"] for m in sent)
 
     # Configuring merger on the project routes PASS to merger instead of PM.
@@ -1583,7 +1582,7 @@ def test_review_verdict_delivery_recipients_coalescing_and_withdraw(tmp_path: Pa
     board_hooks.process_event(ev_pass_merger["event"], now_ms=t0 + 40_000)
     board_hooks.flush_due_intents(sender=fake_send, now_ms=t0 + 46_000, route_non_urgent_to_inbox=False)
     merger_targets = {m["to"] for m in sent}
-    assert merger_targets == {"change_builder", "ticket_owner", "merger_a"}
+    assert merger_targets == {"merger_a"}
     assert "lead_pm" not in merger_targets
 
     # Regression: withdrawing an unrelated change key must NEVER erase a ticket-only PASS
@@ -1658,7 +1657,7 @@ def test_review_verdict_delivery_recipients_coalescing_and_withdraw(tmp_path: Pa
     sent.clear()
     board_hooks.process_event(ev_same["event"], now_ms=t0 + 60_000)
     board_hooks.flush_due_intents(sender=fake_send, now_ms=t0 + 66_000)
-    assert {m["to"] for m in sent} == {same_name_a, same_name_b}
+    assert {m["to"] for m in sent} == {same_name_b}
 
     # Regression: an owner sharing the reviewer's display name (different durable ID)
     # MUST still receive HOLD notices (self-exclusion compares durable IDs, not names).

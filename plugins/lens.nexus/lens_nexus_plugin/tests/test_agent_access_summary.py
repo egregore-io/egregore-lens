@@ -176,9 +176,13 @@ def test_agent_access_summary_rpc_reads_live_runtime_and_fails_closed_on_gateway
             "http://127.0.0.1:7777",
         )
 
+    async def _forbid_local_daemon(*_args, **_kwargs):
+        raise AssertionError("Gateway-mode agent_access_summary must not touch local daemon IPC")
+
     monkeypatch.setattr(backend, "_source_client", _fake_source_client)
     monkeypatch.setattr(backend, "_nexus", _fake_nexus)
     monkeypatch.setattr(backend, "_client", _fake_client)
+    monkeypatch.setattr(backend_module._daemon_ipc, "query_agent_auto_approve", _forbid_local_daemon)
 
     res = asyncio.run(
         backend.agent_access_summary(
@@ -200,6 +204,51 @@ def test_agent_access_summary_rpc_reads_live_runtime_and_fails_closed_on_gateway
         "/home/user/projects",
     ]
 
+    # Local-bridge mode (both bridge://local and persisted loopback URL) reads auto-approve
+    # directly from local daemon IPC without opening a Gateway HTTP client.
+    async def _no_gateway(*_args, **_kwargs):
+        raise RuntimeError("no gateway")
+
+    async def _forbid_http_client():
+        raise AssertionError("Local-bridge agent_access_summary must not open Gateway HTTP client")
+
+    async def _fake_local_auto_approve_false(agent_id: str, **_kwargs) -> bool:
+        assert agent_id == "a_auditor"
+        return False
+
+    monkeypatch.setattr(backend, "_source_client", _no_gateway)
+    monkeypatch.setattr(backend, "_nexus", _no_gateway)
+    monkeypatch.setattr(backend, "_client", _forbid_http_client)
+    monkeypatch.setattr(backend_module._daemon_ipc, "query_agent_auto_approve", _fake_local_auto_approve_false)
+
+    local_bridge_res = asyncio.run(
+        backend.agent_access_summary(
+            NexusAgentAccessSummaryArgs(
+                agentId="a_auditor",
+                harness="claude",
+                cwd="/home/user/projects",
+                expectedGatewayUrl="bridge://local",
+            ),
+            None,  # type: ignore[arg-type]
+        )
+    ).model_dump(by_alias=True)
+    assert local_bridge_res["permissions"]["autoApprove"] is False
+
+    backend._local_bridge_mode = True
+    local_loopback_res = asyncio.run(
+        backend.agent_access_summary(
+            NexusAgentAccessSummaryArgs(
+                agentId="a_auditor",
+                harness="claude",
+                cwd="/home/user/projects",
+                expectedGatewayUrl="http://127.0.0.1:7777",
+            ),
+            None,  # type: ignore[arg-type]
+        )
+    ).model_dump(by_alias=True)
+    assert local_loopback_res["permissions"]["autoApprove"] is False
+    backend._local_bridge_mode = False
+
     # Gateway mismatch fails closed: no live runtime cwd or auto-approve leaked
     mismatch = asyncio.run(
         backend.agent_access_summary(
@@ -215,3 +264,35 @@ def test_agent_access_summary_rpc_reads_live_runtime_and_fails_closed_on_gateway
     assert mismatch["folders"] == []
     assert mismatch["permissions"]["autoApprove"] is None
     assert mismatch["capabilities"]["autoApproveToggle"] is False
+
+    # Remote computer Gateway reads auto-approve via Gateway HTTP and never touches local daemon IPC
+    remote_storage = _MemStorage({"gatewayChoice": "manual", "gatewayUrl": "https://remote.example.com:8443"})
+    remote_backend = backend_module.NexusBackend(_FakeHost(remote_storage))
+    monkeypatch.setattr(remote_backend, "_standing_instructions_data_home", lambda: tmp_path)
+
+    def _remote_mock_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v1/agents/a_auditor/permissions/auto-approve":
+            return httpx.Response(200, json={"ok": True, "agentId": "a_auditor", "autoApprovePermissions": False})
+        return httpx.Response(404)
+
+    async def _fake_remote_client():
+        return (
+            httpx.AsyncClient(transport=httpx.MockTransport(_remote_mock_handler)),
+            "https://remote.example.com:8443",
+        )
+
+    monkeypatch.setattr(remote_backend, "_source_client", _fake_source_client)
+    monkeypatch.setattr(remote_backend, "_nexus", _fake_nexus)
+    monkeypatch.setattr(remote_backend, "_client", _fake_remote_client)
+    monkeypatch.setattr(backend_module._daemon_ipc, "query_agent_auto_approve", _forbid_local_daemon)
+
+    remote_res = asyncio.run(
+        remote_backend.agent_access_summary(
+            NexusAgentAccessSummaryArgs(
+                agentId="a_auditor",
+                expectedGatewayUrl="https://remote.example.com:8443",
+            ),
+            None,  # type: ignore[arg-type]
+        )
+    ).model_dump(by_alias=True)
+    assert remote_res["permissions"]["autoApprove"] is False

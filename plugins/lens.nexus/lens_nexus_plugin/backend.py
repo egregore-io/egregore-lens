@@ -6303,20 +6303,61 @@ class NexusBackend:
     async def agent_auto_approve_set(self, body: AgentAutoApproveToggle, app_handle: "AppHandle") -> AgentAutoApproveState:
         return await self._agent_auto_approve(body)
 
+    def _auto_approve_uses_local_daemon(self, gateway_url: str | None) -> bool:
+        """True when auto-approve targets this computer's local Nexus daemon IPC."""
+        raw = (gateway_url or "").strip()
+        remote_override = self._is_remote_gateway_override()
+        try:
+            configured = (self._configured_gateway() or "").strip()
+        except Exception:
+            configured = ""
+        configured_remote = bool(configured) and not is_local_gateway_url(configured)
+        if remote_override or configured_remote:
+            if not raw or raw == "bridge://local" or is_local_gateway_url(raw):
+                raise PluginCommandError("Hook request Gateway changed", kind="user")
+            return False
+        if raw == "bridge://local":
+            return True
+        if (
+            raw
+            and configured
+            and configured != "bridge://local"
+            and raw.rstrip("/") != configured.rstrip("/")
+        ):
+            raise PluginCommandError("Hook request Gateway changed", kind="user")
+        if getattr(self, "_local_bridge_mode", False) and (not raw or is_local_gateway_url(raw)):
+            return True
+        return False
+
     async def _agent_auto_approve(self, body: HookScope) -> AgentAutoApproveState:
-        # This endpoint is local to the chosen Gateway; never mutate a local
+        # This endpoint is local to the chosen Nexus authority; never mutate a local
         # namesake when the selected lane belongs to a different node.
         if body.node is not None or body.agent_id in (".", "..") or "/" in body.agent_id:
             raise PluginCommandError("Auto-approve needs a local agent", kind="user")
+        self._host.require_capability("events:hook-requests")
         revision = self._hook_watches.auto_approve_revision()
         write = isinstance(body, AgentAutoApproveToggle)
-        gateway, auth = await self._hook_source(body)
-        path = f"/api/v1/agents/{quote(body.agent_id, safe='')}/permissions/auto-approve"
 
         def check_revision():
             if revision != self._hook_watches.auto_approve_revision() or (write and body.revision != revision):
                 raise PluginCommandError("Auto-approve authority changed", kind="user")
 
+        check_revision()
+        if self._auto_approve_uses_local_daemon(body.gateway_url):
+            try:
+                if write:
+                    enabled = await _daemon_ipc.set_agent_auto_approve(body.agent_id, body.enabled)
+                else:
+                    enabled = await _daemon_ipc.query_agent_auto_approve(body.agent_id)
+            except _daemon_ipc.DaemonIpcUnavailable:
+                raise PluginCommandError("Local Nexus daemon auto-approve policy unavailable", kind="upstream") from None
+            if not self._auto_approve_uses_local_daemon(body.gateway_url):
+                raise PluginCommandError("Hook request Gateway changed", kind="user")
+            check_revision()
+            return AgentAutoApproveState(enabled=enabled, revision=revision)
+
+        gateway, auth = await self._hook_source(body)
+        path = f"/api/v1/agents/{quote(body.agent_id, safe='')}/permissions/auto-approve"
         check_revision()
         client, url = await self._client()
         try:
@@ -12868,11 +12909,18 @@ class NexusBackend:
         """Return honest, read-only folder access, permission flags, and Nexus bridge hooks
         actually enforced for one agent's harness (D-119a)."""
         configured = self._configured_gateway()
-        gateway_matches = not (
-            body.expected_gateway_url
-            and configured
-            and body.expected_gateway_url.rstrip("/") != configured.rstrip("/")
-        )
+        expected_gw = (body.expected_gateway_url or "").strip()
+        configured_clean = (configured or "").strip()
+        if expected_gw == "bridge://local":
+            gateway_matches = not self._is_remote_gateway_override() and (
+                not configured_clean or is_local_gateway_url(configured_clean)
+            )
+        else:
+            gateway_matches = not (
+                expected_gw
+                and configured_clean
+                and expected_gw.rstrip("/") != configured_clean.rstrip("/")
+            )
 
         live_harness: str | None = None
         live_cwd: str | None = None
@@ -12881,82 +12929,102 @@ class NexusBackend:
         auto_approve: bool | None = None
 
         if gateway_matches:
-            # 1. Best-effort agent + active runtime inspection
-            try:
-                if body.expected_gateway_url:
-                    nexus_client = await self._source_client(body.expected_gateway_url)
-                else:
-                    nexus_client = await self._nexus()
-                portable = await nexus_client.agents.show(body.agent_id)
-                payload = portable.model_dump(by_alias=True)
-                agent_info = payload.get("agent") or {}
-                is_remote = agent_info.get("remote") is True
-                default_harness = agent_info.get("defaultHarness") or agent_info.get("harness")
-                runtimes = payload.get("runtimes") or []
-                dict_runtimes = [rt for rt in runtimes if isinstance(rt, dict)]
-                chosen_runtime = None
-                for rt in dict_runtimes:
-                    if rt.get("active") is True:
-                        chosen_runtime = rt
-                        break
-                if chosen_runtime is None:
+            # 1. Best-effort agent + active runtime inspection (skipped when bridge://local has no HTTP Gateway)
+            if expected_gw != "bridge://local" and configured_clean != "bridge://local":
+                try:
+                    if body.expected_gateway_url:
+                        nexus_client = await self._source_client(body.expected_gateway_url)
+                    else:
+                        nexus_client = await self._nexus()
+                    portable = await nexus_client.agents.show(body.agent_id)
+                    payload = portable.model_dump(by_alias=True)
+                    agent_info = payload.get("agent") or {}
+                    is_remote = agent_info.get("remote") is True
+                    default_harness = agent_info.get("defaultHarness") or agent_info.get("harness")
+                    runtimes = payload.get("runtimes") or []
+                    dict_runtimes = [rt for rt in runtimes if isinstance(rt, dict)]
+                    chosen_runtime = None
                     for rt in dict_runtimes:
-                        if (
-                            rt.get("active") is not False
-                            and rt.get("stoppedAt") is None
-                            and str(rt.get("presence") or "").lower() != "offline"
-                        ):
+                        if rt.get("active") is True:
                             chosen_runtime = rt
                             break
-                if chosen_runtime is None:
-                    for rt in dict_runtimes:
-                        if rt.get("stoppedAt") is None:
-                            chosen_runtime = rt
-                            break
-                if chosen_runtime is None and dict_runtimes:
-                    # Prefer ACP transport and newest timestamp over older stopped legacy rows.
-                    chosen_runtime = max(
-                        dict_runtimes,
-                        key=lambda rt: (
-                            1 if str(rt.get("transport") or "").strip().lower() == "acp" else 0,
-                            int(rt.get("startedAt") or 0) if isinstance(rt.get("startedAt"), (int, float)) else 0,
-                            int(rt.get("lastHeartbeat") or 0) if isinstance(rt.get("lastHeartbeat"), (int, float)) else 0,
-                        ),
-                    )
-                if isinstance(chosen_runtime, dict):
-                    live_harness = chosen_runtime.get("harness") or chosen_runtime.get("kind") or default_harness
-                    raw_cwd = chosen_runtime.get("cwd")
-                    if isinstance(raw_cwd, str) and raw_cwd.strip():
-                        live_cwd = raw_cwd.strip()
-                    raw_sid = chosen_runtime.get("runtimeId") or chosen_runtime.get("sessionId")
-                    if isinstance(raw_sid, str) and raw_sid.strip():
-                        live_session_id = raw_sid.strip()
-                elif isinstance(default_harness, str) and default_harness.strip():
-                    live_harness = default_harness.strip()
-            except Exception:
-                pass
+                    if chosen_runtime is None:
+                        for rt in dict_runtimes:
+                            if (
+                                rt.get("active") is not False
+                                and rt.get("stoppedAt") is None
+                                and str(rt.get("presence") or "").lower() != "offline"
+                            ):
+                                chosen_runtime = rt
+                                break
+                    if chosen_runtime is None:
+                        for rt in dict_runtimes:
+                            if rt.get("stoppedAt") is None:
+                                chosen_runtime = rt
+                                break
+                    if chosen_runtime is None and dict_runtimes:
+                        # Prefer ACP transport and newest timestamp over older stopped legacy rows.
+                        chosen_runtime = max(
+                            dict_runtimes,
+                            key=lambda rt: (
+                                1 if str(rt.get("transport") or "").strip().lower() == "acp" else 0,
+                                int(rt.get("startedAt") or 0) if isinstance(rt.get("startedAt"), (int, float)) else 0,
+                                int(rt.get("lastHeartbeat") or 0) if isinstance(rt.get("lastHeartbeat"), (int, float)) else 0,
+                            ),
+                        )
+                    if isinstance(chosen_runtime, dict):
+                        live_harness = chosen_runtime.get("harness") or chosen_runtime.get("kind") or default_harness
+                        raw_cwd = chosen_runtime.get("cwd")
+                        if isinstance(raw_cwd, str) and raw_cwd.strip():
+                            live_cwd = raw_cwd.strip()
+                        raw_sid = chosen_runtime.get("runtimeId") or chosen_runtime.get("sessionId")
+                        if isinstance(raw_sid, str) and raw_sid.strip():
+                            live_session_id = raw_sid.strip()
+                    elif isinstance(default_harness, str) and default_harness.strip():
+                        live_harness = default_harness.strip()
+                except Exception:
+                    pass
 
-            # 2. Best-effort live auto-approve state (local agents only)
+            # 2. Best-effort live auto-approve state (local daemon IPC on this computer
+            # when running without Gateway / in local-bridge mode; Gateway HTTP otherwise)
             if (
                 not is_remote
                 and body.agent_id not in (".", "..")
                 and "/" not in body.agent_id
             ):
-                try:
-                    client, url = await self._client()
-                    if not body.expected_gateway_url or body.expected_gateway_url.rstrip("/") == url.rstrip("/"):
-                        async with client:
-                            resp = await client.get(
-                                f"{url}/api/v1/agents/{quote(body.agent_id, safe='')}/permissions/auto-approve",
-                                follow_redirects=False,
-                                timeout=2.5,
-                            )
-                            if resp.status_code == 200 and len(resp.content) <= 65536:
-                                auto_approve = gateway_auto_approve_enabled(resp.json())
-                    else:
-                        await client.aclose()
-                except Exception:
-                    pass
+                target_gw = expected_gw or configured_clean
+                use_local_daemon = not self._is_remote_gateway_override() and (
+                    expected_gw == "bridge://local"
+                    or configured_clean == "bridge://local"
+                    or (
+                        getattr(self, "_local_bridge_mode", False)
+                        and (not target_gw or is_local_gateway_url(target_gw))
+                    )
+                )
+                if use_local_daemon:
+                    try:
+                        auto_approve = await _daemon_ipc.query_agent_auto_approve(
+                            body.agent_id,
+                            timeout=2.5,
+                        )
+                    except Exception:
+                        pass
+                else:
+                    try:
+                        client, url = await self._client()
+                        if not body.expected_gateway_url or body.expected_gateway_url.rstrip("/") == url.rstrip("/"):
+                            async with client:
+                                resp = await client.get(
+                                    f"{url}/api/v1/agents/{quote(body.agent_id, safe='')}/permissions/auto-approve",
+                                    follow_redirects=False,
+                                    timeout=2.5,
+                                )
+                                if resp.status_code == 200 and len(resp.content) <= 65536:
+                                    auto_approve = gateway_auto_approve_enabled(resp.json())
+                        else:
+                            await client.aclose()
+                    except Exception:
+                        pass
 
         effective_harness = normalize_harness(body.harness or live_harness) or "claude"
         effective_cwd = body.cwd or live_cwd

@@ -38,6 +38,8 @@ class ProgramInfo:
     operator_session_unlocked: bool
     operator_login_epoch: str | None
     enforce_operator_login_proof: bool = True
+    delegation_drop_reason: str | None = None
+    status: str | None = None
 
 
 _workers = ThreadPoolExecutor(max_workers=4, thread_name_prefix="program-auth")
@@ -79,7 +81,7 @@ def _text(value):
     return isinstance(value, str) and bool(value) and value.strip() == value
 
 
-def _validated(prog, home, name):
+def _validated(prog, home, name, *, allow_undelegated_probe: bool = False):
     if prog.content_changed is True:
         try:
             _integrity_notice(name)
@@ -89,16 +91,18 @@ def _validated(prog, home, name):
         raise ProgramIdentityError("delegation_missing")
     enforce_proof = bool(getattr(prog, "enforce_operator_login_proof", True))
     if prog.operator_session_unlocked is False:
-        if prog.operator_login_epoch is not None:
-            raise ProgramIdentityError("operator_session_locked")
-        if enforce_proof and prog.delegation_scope is not None:
-            raise ProgramIdentityError("operator_session_locked")
+        if not (allow_undelegated_probe and not enforce_proof):
+            if prog.operator_login_epoch is not None:
+                raise ProgramIdentityError("operator_session_locked")
+            if enforce_proof and prog.delegation_scope is not None:
+                raise ProgramIdentityError("operator_session_locked")
     elif prog.operator_session_unlocked is not True or not _text(
         prog.operator_login_epoch
     ):
         raise ProgramIdentityError("invalid_response")
     elif prog.delegation_scope != "full_operator":
-        raise ProgramIdentityError("delegation_missing")
+        if not (allow_undelegated_probe and not enforce_proof):
+            raise ProgramIdentityError("delegation_missing")
     if (
         prog.content_changed is not False
         or prog.name != name
@@ -116,7 +120,14 @@ def _validated(prog, home, name):
         raise ProgramIdentityError("wrong_boot")
 
 
-def _run(nexus_home, child, operation, *, fresh=False):
+def _run(
+    nexus_home,
+    child,
+    operation,
+    *,
+    fresh=False,
+    allow_undelegated_probe: bool = False,
+):
     """``fresh`` asks the daemon again. The SDK remembers an identity until the daemon
     restarts, so it would miss a desktop sign-in, a sign-out or a new login key."""
     if child not in (None, "lens.action-board"):
@@ -127,7 +138,12 @@ def _run(nexus_home, child, operation, *, fresh=False):
         prog = _connect(
             name="lens", child=child, nexus_home=home, project="default", force_refresh=fresh
         )
-        _validated(prog, home, child or "lens")
+        _validated(
+            prog,
+            home,
+            child or "lens",
+            allow_undelegated_probe=allow_undelegated_probe,
+        )
         result = operation(prog)
         if _boot(home) != prog.daemon_boot_id:
             raise ProgramIdentityError("wrong_boot")
@@ -147,8 +163,29 @@ def _run(nexus_home, child, operation, *, fresh=False):
         return future.result(timeout=max(0, deadline - time.monotonic()))
     except ProgramIdentityError:
         raise
+    except ImportError:
+        raise ProgramIdentityError("sdk_missing") from None
     except Exception as exc:
         code = str(getattr(exc, "code", getattr(exc, "reason", ""))).lower()
+        msg = str(exc).lower()
+        if (
+            code in ("-32601", "method_not_found", "unsupported")
+            or any(
+                marker in msg
+                for marker in (
+                    "method not found",
+                    "unknown daemon ipc query method",
+                    "unknown query method",
+                    "unknown method",
+                    "unsupported query method",
+                    "unsupported method",
+                    "-32601",
+                    "missing field `caller`",
+                    "caller is required",
+                )
+            )
+        ):
+            raise ProgramIdentityError("unsupported") from None
         if code in (
             "operator_session_locked",
             "revoked",
@@ -165,21 +202,39 @@ def _run(nexus_home, child, operation, *, fresh=False):
         raise ProgramIdentityError() from None
 
 
+def _info_from_program(p) -> ProgramInfo:
+    return ProgramInfo(
+        p.agent_id,
+        p.name,
+        "default",
+        p.daemon_boot_id,
+        p.delegation_scope,
+        p.operator_session_unlocked,
+        p.operator_login_epoch,
+        bool(getattr(p, "enforce_operator_login_proof", False)),
+        getattr(p, "delegation_drop_reason", None),
+        getattr(p, "status", None),
+    )
+
+
 def program_info(child=None, *, nexus_home=None) -> ProgramInfo:
     return _run(
         nexus_home,
         child,
-        lambda p: ProgramInfo(
-            p.agent_id,
-            p.name,
-            "default",
-            p.daemon_boot_id,
-            p.delegation_scope,
-            p.operator_session_unlocked,
-            p.operator_login_epoch,
-            bool(getattr(p, "enforce_operator_login_proof", False)),
-        ),
+        _info_from_program,
         fresh=True,
+    )
+
+
+def probe_program_info(child=None, *, nexus_home=None) -> ProgramInfo:
+    """Inspect Lens's program registration and enforcement state without failing on
+    an undelegated or pre-login identity when enforcement is off."""
+    return _run(
+        nexus_home,
+        child,
+        _info_from_program,
+        fresh=True,
+        allow_undelegated_probe=True,
     )
 
 

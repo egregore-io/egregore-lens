@@ -188,7 +188,14 @@ from lens_nexus_plugin.model_hub import ModelHub
 from lens_nexus_plugin import lane_history
 from lens_nexus_plugin import read_marks as rail_marks
 from lens_nexus_plugin.banner_silence import BannerSilenceStore
-from lens_nexus_plugin.recording_auth import LocalOperatorUnavailable, RecordingAuth, RecordingAuthError, RecordingAuthScope, TransientAuthError
+from lens_nexus_plugin.recording_auth import (
+    LocalAuthModeCache,
+    LocalOperatorUnavailable,
+    RecordingAuth,
+    RecordingAuthError,
+    RecordingAuthScope,
+    TransientAuthError,
+)
 
 _CONTROL_AUTH_RETRY_BASE_S = 1.0
 _CONTROL_AUTH_RETRY_MAX_S = 30.0
@@ -1631,11 +1638,14 @@ class NexusBackend:
         self._portable_scope = None
         self._session_source_generation = self._observers.source_generation
         self._question_notes: set[asyncio.Task[Any]] = set()
+        self._local_auth_modes = LocalAuthModeCache()
         self._recording_auth = RecordingAuth(
-            local_gateway_check=self._is_proven_local_gateway
+            local_gateway_check=self._is_proven_local_gateway,
+            auth_mode_cache=self._local_auth_modes,
         )
         self._control_auth = LocalOperatorAuth(
-            local_gateway_check=self._is_proven_local_gateway
+            local_gateway_check=self._is_proven_local_gateway,
+            auth_mode_cache=self._local_auth_modes,
         )
         self._control_scope = None
         self._control_auth_error = None
@@ -1657,6 +1667,7 @@ class NexusBackend:
         self._link_auth = LinkAdminAuth(
             login_in_progress=lambda: getattr(self, "_login_in_progress", 0) > 0,
             local_gateway_check=self._is_proven_local_gateway,
+            auth_mode_cache=self._local_auth_modes,
         )
         self._link_scope = None
         self._link_auth_error = None
@@ -4594,6 +4605,9 @@ class NexusBackend:
         self, target: dict[str, Any], message: str, *, action: str = "human_send"
     ) -> None:
         """Require login-session operator proof before any local-bridge typed message."""
+        probe = await program_authority.probe_program_auth()
+        if probe.mode == "operator_fallback" and probe.reason in ("sdk_missing", "unsupported"):
+            return
         try:
             await asyncio.to_thread(program_authority.operator_proof, target, message, action)
         except (OperatorKeyLocked, ProgramUnavailable) as error:

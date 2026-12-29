@@ -435,14 +435,8 @@ pub fn run_compaction_job(
                         gateway,
                         agent_id: cold_agent,
                         generation: cold_gen,
-                    } => match AgentHookRecorder::open_or_create(
-                        &root,
-                        &gateway,
-                        &cold_agent,
-                        &cold_gen,
-                    ) {
-                        Ok(rec) => rec,
-                        Err(err) => {
+                    } => {
+                        if !pact_path.exists() {
                             let duration_ms = started_at.elapsed().as_millis() as u64;
                             let cpu_ms = thread_cpu_time_ms().saturating_sub(cpu_start_ms);
                             return CompactionResult {
@@ -450,16 +444,41 @@ pub fn run_compaction_job(
                                 generation,
                                 agent_id,
                                 key,
-                                outcome: CompactionOutcome::Failed {
-                                    bytes_before,
-                                    error_category: err.code,
+                                outcome: CompactionOutcome::Skipped {
+                                    bytes_before: 0,
+                                    reason: "recording_missing",
                                 },
                                 duration_ms,
                                 cpu_ms,
                                 recorder: None,
                             };
                         }
-                    },
+                        match AgentHookRecorder::open_or_create(
+                            &root,
+                            &gateway,
+                            &cold_agent,
+                            &cold_gen,
+                        ) {
+                            Ok(rec) => rec,
+                            Err(err) => {
+                                let duration_ms = started_at.elapsed().as_millis() as u64;
+                                let cpu_ms = thread_cpu_time_ms().saturating_sub(cpu_start_ms);
+                                return CompactionResult {
+                                    request_id,
+                                    generation,
+                                    agent_id,
+                                    key,
+                                    outcome: CompactionOutcome::Failed {
+                                        bytes_before,
+                                        error_category: err.code,
+                                    },
+                                    duration_ms,
+                                    cpu_ms,
+                                    recorder: None,
+                                };
+                            }
+                        }
+                    }
                 };
 
                 let locked_path = recorder.pact_path().to_path_buf();

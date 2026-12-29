@@ -32,16 +32,11 @@ pub const GAP_PROTOCOL: &str = "nexus.recording.gap/v1";
 pub const COMPACT_PROTOCOL: &str = "nexus.recording.compact/v1";
 pub const DEFAULT_MAX_OPEN_LANES: usize = 24;
 
-struct QueuedRequest {
-    obj: Map<String, Value>,
-    bytes: usize,
-}
-
 struct ActiveCompaction {
     key: String,
     cancel: Arc<AtomicBool>,
     cancel_requested_at: Option<Instant>,
-    queued: VecDeque<QueuedRequest>,
+    queued: VecDeque<Vec<u8>>,
     queued_bytes: usize,
     handle: JoinHandle<()>,
 }
@@ -140,10 +135,24 @@ impl EventQueue {
                 return RunnerEvent::Frame(frame);
             }
             if st.read_error {
+                st.read_error = false;
                 return RunnerEvent::ReadError;
             }
             if st.eof {
+                st.eof = false;
                 return RunnerEvent::Eof;
+            }
+            st = self.cv.wait(st).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    /// Block strictly until the active compaction worker delivers its completion without spinning
+    /// on EOF or read-error flags.
+    fn recv_compaction_done(&self) -> CompactionResult {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if let Some(done) = st.compaction_done.take() {
+                return *done;
             }
             st = self.cv.wait(st).unwrap_or_else(|e| e.into_inner());
         }
@@ -341,11 +350,9 @@ impl LanePool {
                 (p, CompactionTarget::Open(Box::new(rec)))
             }
             None => {
+                // Zero filesystem syscalls on the coordinator thread before ACK; existence check,
+                // lock acquisition, stale cleanup, and disk-space guard all run on the worker.
                 let p = self.root.join(&key).join("pact").join(AGENT_PACT_FILENAME);
-                if !p.exists() {
-                    ack(&mut resp, "nothing_to_do", Some("recording_missing"));
-                    return Value::Object(resp);
-                }
                 (
                     p,
                     CompactionTarget::Cold {
@@ -737,8 +744,14 @@ fn finish_compaction(
         pool.lru.retain(|k| k != &result.key);
     }
 
-    for item in active.queued {
-        let response = pool.handle_write_request(&item.obj);
+    for raw in active.queued {
+        let Ok(req_val) = decode_json(&raw) else {
+            return false;
+        };
+        let Some(req_obj) = req_val.as_object() else {
+            return false;
+        };
+        let response = pool.handle_write_request(req_obj);
         if !write_response(out, &response) {
             return false;
         }
@@ -765,30 +778,9 @@ fn run_event_loop(
         };
         cur.cancel.store(true, Ordering::Release);
         cur.cancel_requested_at.get_or_insert_with(Instant::now);
-        loop {
-            match queue.recv() {
-                RunnerEvent::CompactionDone(result) => {
-                    return finish_compaction(pool, cur, *result, out);
-                }
-                RunnerEvent::Frame(raw) => {
-                    let len = raw.len();
-                    if let Ok(req_val) = decode_json(&raw)
-                        && let Some(req_obj) = req_val.as_object()
-                    {
-                        if cur.queued_bytes.saturating_add(len) > config.max_queued_bytes {
-                            let _ = write_response(out, &backpressure_response(req_obj));
-                        } else {
-                            cur.queued_bytes = cur.queued_bytes.saturating_add(len);
-                            cur.queued.push_back(QueuedRequest {
-                                obj: req_obj.clone(),
-                                bytes: len,
-                            });
-                        }
-                    }
-                }
-                RunnerEvent::Eof | RunnerEvent::ReadError => continue,
-            }
-        }
+        // Wait directly on the completion slot without spinning on EOF/read_error.
+        let result = queue.recv_compaction_done();
+        finish_compaction(pool, cur, result, out)
     };
 
     loop {
@@ -823,8 +815,8 @@ fn run_event_loop(
                     && let Some(req_key) = pool.extract_request_key(req_obj)
                     && req_key == cur.key
                 {
-                    // Cooperatively cancel without blocking the shared input loop; bound the
-                    // pending queue by bytes and return immediate backpressure when full.
+                    // Cooperatively cancel without blocking the shared input loop; store only
+                    // bounded raw bytes (not expanded JSON trees) until drain.
                     cur.cancel.store(true, Ordering::Release);
                     cur.cancel_requested_at.get_or_insert_with(Instant::now);
                     if cur.queued_bytes.saturating_add(frame_len) > config.max_queued_bytes {
@@ -835,10 +827,7 @@ fn run_event_loop(
                         }
                     } else {
                         cur.queued_bytes = cur.queued_bytes.saturating_add(frame_len);
-                        cur.queued.push_back(QueuedRequest {
-                            obj: req_obj.clone(),
-                            bytes: frame_len,
-                        });
+                        cur.queued.push_back(raw);
                     }
                     continue;
                 }
@@ -1339,9 +1328,11 @@ mod tests {
         let code = run_event_loop(&mut pool, &config, &queue, &mut out_buf, &mut spawn_job);
         assert_eq!(code, 0);
         let replies = parse_lines(&out_buf);
-        assert_eq!(replies.len(), 1);
-        assert_eq!(replies[0]["result"]["status"], "nothing_to_do");
-        assert_eq!(replies[0]["result"]["reason"], "recording_missing");
+        assert_eq!(replies.len(), 2);
+        assert_eq!(replies[0]["result"]["status"], "accepted");
+        assert_eq!(replies[1]["event"], "compact.finished");
+        assert_eq!(replies[1]["result"]["status"], "nothing_to_do");
+        assert_eq!(replies[1]["result"]["reason"], "recording_missing");
         assert!(
             fs::read_dir(tmp.path()).unwrap().next().is_none(),
             "must not create empty recording dir"

@@ -1,19 +1,25 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef } from "react";
 import { Check, X } from "lucide-react";
 import { WholeScreenRightTab, type PluginInteropAPI } from "@lens/plugin";
 import { AudioTools } from "./AudioTools";
+import { ChannelMixer, WholeFilmDial } from "./ChannelMixer";
 import { shortClock, timecode, type Note, type Span } from "./cut";
 import { AgentFace } from "./EditorIcons";
 import { keyAt, valueAt, type Effects, type Key } from "./effects";
 import { Handoff, Send } from "./Handoff";
 import type { EditorAgent } from "./dispatch";
 import {
-  setSoundLayerLevel,
+  resolveSoundChannel,
+  setMasterDb,
   splitLayerGroups,
   toggleLayerMuted,
+  toggleLayerSolo,
+  updateSoundChannel,
   upsertTextLayerClip,
   type LayerStack,
+  type SoundClip,
 } from "./layers";
+import type { MixerMetersSnapshot } from "./mixer";
 import type { Project } from "./Project";
 import type { Sequence } from "./sequence";
 import type { VideoSkill } from "./skills";
@@ -88,7 +94,16 @@ type Props = {
   project: Project;
   layerStack?: LayerStack;
   selectedLayerId?: string | null;
+  selectedSoundClip?: SoundClip;
+  onClearSoundClip?: () => void;
+  onChangeSoundClipVolume?: (clipId: string, volume: number) => void;
+  onChangeSoundClipFades?: (clipId: string, delta: { fadeIn?: number; fadeOut?: number }) => void;
+  onSplitSoundClip?: (clipId: string, splitFrame: number) => void;
+  onRemoveSoundClip?: (clipId: string) => void;
+  onRenameLayer?: (layerId: string, name: string) => void;
   onChangeLayers?: (next: LayerStack) => void;
+  playing?: boolean;
+  readMixerMeters?: () => MixerMetersSnapshot | null;
   stems?: Stems;
   sequence: Sequence;
   sourceUrl: string;
@@ -153,8 +168,16 @@ export function RightRail(props: Props) {
     project,
     layerStack,
     selectedLayerId,
+    selectedSoundClip,
+    onClearSoundClip,
+    onChangeSoundClipVolume,
+    onChangeSoundClipFades,
+    onSplitSoundClip,
+    onRemoveSoundClip,
+    onRenameLayer,
     onChangeLayers,
-    stems,
+    playing,
+    readMixerMeters,
     sequence,
     sourceUrl,
     effects: e,
@@ -166,7 +189,6 @@ export function RightRail(props: Props) {
     onReframe,
     onCutSequence,
     onApplyCaptions,
-    onDetectBeats,
     comparing,
     audition,
     onAudition,
@@ -195,7 +217,6 @@ export function RightRail(props: Props) {
   } = props;
 
   const scrollRef = useRef<HTMLDivElement>(null);
-  const [beatStatus, setBeatStatus] = useState("");
   useLayoutEffect(() => {
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
   }, [tab, selectedNoteId, tool]);
@@ -209,10 +230,8 @@ export function RightRail(props: Props) {
       )
     : undefined;
   const soundLayers = layerStack ? splitLayerGroups(layerStack).soundLayers : [];
-  const activeSoundLayer =
-    activeLayer && activeLayer.kind === "sound"
-      ? activeLayer
-      : soundLayers.find((l) => l.id === e.track || l.name === e.track);
+  const activeSoundLayer = activeLayer && activeLayer.kind === "sound" ? activeLayer : undefined;
+  const selectedNonSoundName = activeLayer && activeLayer.kind !== "sound" ? activeLayer.name : undefined;
 
   const duration = Math.max(1, range.end - range.start);
   const relFrame = Math.min(duration - 1, Math.max(0, frame - range.start));
@@ -220,7 +239,6 @@ export function RightRail(props: Props) {
   const height = project.media?.height ?? 270;
   const isWholeFilm = range.start <= 0 && range.end >= total;
   const captionEnd = e.captionEnd ?? duration;
-  const beatAtFrame = e.beats.includes(relFrame);
 
   const patchEffect = (delta: Partial<Effects>, group: Effects["groups"][number]) =>
     onAdjust({ ...e, ...delta }, group);
@@ -685,131 +703,38 @@ export function RightRail(props: Props) {
 
         {activeTab === "mix" && (
           <div className="lv-settings-pane">
-            <h4>Track</h4>
-            <div className="lv-seg lv-seg-wrap" role="group" aria-label="Audio track">
-              <button
-                type="button"
-                aria-pressed={(e.track ?? "Mix") === "Mix"}
-                onClick={() => patchEffect({ track: "Mix" }, "Sound")}
-              >
-                Mix
-              </button>
-              {soundLayers.length > 0
-                ? soundLayers
-                    .filter((l) => Boolean(l.media?.id))
-                    .map((l) => {
-                      const trackKey = l.legacyTrack ?? l.name;
-                      return (
-                        <button
-                          key={l.id}
-                          type="button"
-                          aria-pressed={e.track === trackKey || e.track === l.id}
-                          onClick={() => patchEffect({ track: trackKey as Effects["track"] }, "Sound")}
-                        >
-                          {l.name}
-                        </button>
-                      );
-                    })
-                : (["Voice", "Music", "Effects"] as const)
-                    .filter((k) => stems?.[k])
-                    .map((tr) => (
-                      <button
-                        key={tr}
-                        type="button"
-                        aria-pressed={(e.track ?? "Mix") === tr}
-                        onClick={() => patchEffect({ track: tr as Effects["track"] }, "Sound")}
-                      >
-                        {tr}
-                      </button>
-                    ))}
-            </div>
-
-            {activeSoundLayer && layerStack && onChangeLayers && (
-              <>
-                <h4>{activeSoundLayer.name} layer</h4>
-                {renderSlider(`${activeSoundLayer.name} level`, activeSoundLayer.level ?? 100, 0, 100, "%", (v) =>
-                  onChangeLayers(setSoundLayerLevel(layerStack, activeSoundLayer.id, v)),
-                )}
-                <button
-                  type="button"
-                  className="lv-sw"
-                  role="switch"
-                  aria-checked={Boolean(activeSoundLayer.muted)}
-                  onClick={() => onChangeLayers(toggleLayerMuted(layerStack, activeSoundLayer.id))}
-                >
-                  <span>Mute {activeSoundLayer.name}</span>
-                  <i aria-hidden="true" />
-                </button>
-              </>
-            )}
-
-            <h4>Level and fades</h4>
-            {renderAnimated("volume", "Volume", "Sound", 0, 100)}
-            {renderSlider("Fade in", e.fadeIn, 0, Math.max(1, duration - 1), "f", (v) =>
-              patchEffect({ fadeIn: v }, "Sound"),
-            )}
-            {renderSlider("Fade out", e.fadeOut, 0, Math.max(1, duration - 1), "f", (v) =>
-              patchEffect({ fadeOut: v }, "Sound"),
-            )}
-
-            <h4>Cleanup and ducking</h4>
-            <button
-              type="button"
-              className="lv-sw"
-              role="switch"
-              aria-checked={!!e.duck}
-              onClick={() => patchEffect({ duck: !e.duck }, "Sound")}
-            >
-              <span>Goes down when somebody speaks</span>
-              <i aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              className="lv-sw"
-              role="switch"
-              aria-checked={!!e.reduceNoise}
-              onClick={() => patchEffect({ reduceNoise: !e.reduceNoise }, "Sound")}
-            >
-              <span>Voice noise reduction</span>
-              <i aria-hidden="true" />
-            </button>
-
-            <h4>Beats</h4>
-            <button
-              type="button"
-              className="lv-sw"
-              role="switch"
-              aria-checked={beatAtFrame}
-              onClick={() =>
-                patchEffect(
-                  {
-                    beats: beatAtFrame
-                      ? e.beats.filter((b) => b !== relFrame)
-                      : [...e.beats, relFrame],
-                  },
-                  "Sound",
-                )
+            <ChannelMixer
+              layer={activeSoundLayer}
+              selectedNonSoundLayerName={selectedNonSoundName}
+              channel={activeSoundLayer ? resolveSoundChannel(activeSoundLayer) : undefined}
+              selectedSoundClip={selectedSoundClip}
+              frame={frame}
+              playing={playing}
+              readMeters={readMixerMeters}
+              duck={Boolean(e.duck)}
+              onToggleDuck={() => patchEffect({ duck: !e.duck }, "Sound")}
+              onToggleMute={
+                layerStack && onChangeLayers
+                  ? (layerId) => onChangeLayers(toggleLayerMuted(layerStack, layerId))
+                  : undefined
               }
-            >
-              <span>Beat marker at playhead</span>
-              <i aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              className="lv-key lv-pop-full"
-              onClick={async () => {
-                setBeatStatus("Analysing audio…");
-                const count = await onDetectBeats();
-                setBeatStatus(count ? `Placed ${count} beat markers` : "No strong beats found in range");
-              }}
-            >
-              Detect beats
-            </button>
-            {beatStatus && (
-              <p className="lv-hint" role="status">
-                {beatStatus}
-              </p>
-            )}
+              onToggleSolo={
+                layerStack && onChangeLayers
+                  ? (layerId) => onChangeLayers(toggleLayerSolo(layerStack, layerId))
+                  : undefined
+              }
+              onRenameLayer={onRenameLayer}
+              onChangeChannel={
+                layerStack && onChangeLayers
+                  ? (layerId, updater) => onChangeLayers(updateSoundChannel(layerStack, layerId, updater))
+                  : undefined
+              }
+              onClearSoundClip={onClearSoundClip}
+              onChangeSoundClipVolume={onChangeSoundClipVolume}
+              onChangeSoundClipFades={onChangeSoundClipFades}
+              onSplitSoundClip={onSplitSoundClip}
+              onRemoveSoundClip={onRemoveSoundClip}
+            />
 
             {comparing && (
               <>
@@ -929,6 +854,19 @@ export function RightRail(props: Props) {
       </div>
   );
 
+  const renderMasterDial = (show: boolean) => {
+    if (!show || empty || !layerStack || !onChangeLayers) return null;
+    return (
+      <WholeFilmDial
+        masterDb={layerStack.masterDb ?? 0}
+        soundLayerCount={soundLayers.length}
+        playing={playing}
+        readMeters={readMixerMeters}
+        onChangeMasterDb={(db) => onChangeLayers(setMasterDb(layerStack, db))}
+      />
+    );
+  };
+
   return (
     <>
       {wholeScreen &&
@@ -943,6 +881,7 @@ export function RightRail(props: Props) {
           >
             <div className="lv-editor lv-ws-panel" data-ws-rail-panel={item.id}>
               <div className="lv-scroll">{renderSection(item.id)}</div>
+              {item.id === "mix" && renderMasterDial(true)}
               {item.id === "changes" && renderComposer(true)}
             </div>
           </WholeScreenRightTab>
@@ -984,6 +923,7 @@ export function RightRail(props: Props) {
             {renderSection(tab)}
           </div>
 
+          {renderMasterDial(tab === "mix")}
           {renderComposer(tab === "changes")}
         </aside>
       )}

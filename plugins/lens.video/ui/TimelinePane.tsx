@@ -13,15 +13,27 @@ import {
   TickIcon,
   TrimIcon,
 } from "./EditorIcons";
-import { CLIP_DRAG_MIME, type DraggedClipPayload } from "./LeftRail";
+import {
+  CLIP_DRAG_MIME,
+  SOUND_DRAG_MIME,
+  type DraggedClipPayload,
+  type DraggedSoundPayload,
+} from "./LeftRail";
 import {
   canRemoveLayer,
+  clampSoundClipFades,
   defaultLayerStack,
+  MIN_SOUND_CLIP_FRAMES,
+  MIN_SPLIT_MARGIN_FRAMES,
+  soundClipEnvelope,
+  soundClipsOnLayer,
   splitLayerGroups,
   type LayerKind,
   type LayerStack,
+  type SoundClip,
   type TimelineLayer,
 } from "./layers";
+import { isSoundLayerAudible } from "./mixer";
 import { indexOfSource, lengthOf, splitAt, trim, type Sequence } from "./sequence";
 import type { Stems } from "./Stems";
 
@@ -37,6 +49,14 @@ export type TimelineClipDrop = {
   mediaId?: string;
 };
 
+export type TimelineSoundDrop = {
+  layerId: string;
+  mediaId: string;
+  name: string;
+  durationSec: number;
+  atFrame: number;
+};
+
 type Props = Span & {
   empty?: boolean;
   sample?: boolean;
@@ -45,7 +65,9 @@ type Props = Span & {
   stemPeaks?: Record<string, number[]>;
   layerStack?: LayerStack;
   selectedLayerId?: string | null;
+  selectedSoundClipId?: string | null;
   onSelectLayer?: (layer: TimelineLayer) => void;
+  onSelectSoundClip?: (clip: SoundClip | null) => void;
   onAddLayer?: (kind: LayerKind) => void;
   onRenameLayer?: (layerId: string, name: string) => void;
   onToggleLayerHidden?: (layerId: string) => void;
@@ -53,6 +75,13 @@ type Props = Span & {
   onRequestRemoveLayer?: (layer: TimelineLayer) => void;
   onReorderLayer?: (sourceId: string, targetId: string) => void;
   onDropClip?: (drop: TimelineClipDrop) => void;
+  onDropSound?: (drop: TimelineSoundDrop) => void;
+  onMoveSoundClip?: (clipId: string, targetStart: number, targetLayerId?: string) => void;
+  onTrimSoundClipStart?: (clipId: string, nextStart: number) => void;
+  onTrimSoundClipEnd?: (clipId: string, nextEnd: number) => void;
+  onSetSoundClipFades?: (clipId: string, delta: { fadeIn?: number; fadeOut?: number }) => void;
+  onSplitSoundClip?: (clipId: string, splitFrame: number) => void;
+  onRemoveSoundClip?: (clipId: string) => void;
   notes: Note[];
   selectedNoteId: number | null;
   defaultAgentName: string;
@@ -159,6 +188,57 @@ function parseClipPayload(e: DragEvent): DraggedClipPayload | null {
     return null;
   }
 }
+function parseSoundPayload(e: DragEvent): DraggedSoundPayload | null {
+  try {
+    const raw = e.dataTransfer.getData(SOUND_DRAG_MIME);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<DraggedSoundPayload>;
+    if (!parsed || typeof parsed.mediaId !== "string" || !parsed.mediaId) return null;
+    return {
+      mediaId: parsed.mediaId,
+      name: typeof parsed.name === "string" && parsed.name.trim() ? parsed.name.trim() : "Sound",
+      durationSec:
+        typeof parsed.durationSec === "number" && Number.isFinite(parsed.durationSec) && parsed.durationSec > 0
+          ? parsed.durationSec
+          : 4,
+      category: typeof parsed.category === "string" ? parsed.category : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function SoundClipWaveform({ clip, peaks }: { clip: SoundClip; peaks?: number[] }) {
+  const durFrames = Math.max(1, clip.end - clip.start);
+  const bars = Math.max(12, Math.min(72, Math.round((durFrames / FPS) * 7)));
+  const srcTotal = Math.max(durFrames + clip.sourceStart, clip.sourceDuration ?? durFrames + clip.sourceStart);
+  const barW = 100 / bars;
+  return (
+    <svg className="lv-snd-wave" viewBox="0 0 100 22" preserveAspectRatio="none" aria-hidden="true">
+      {Array.from({ length: bars }, (_, idx) => {
+        const frac = (idx + 0.5) / bars;
+        const timelineSec = (clip.start + frac * durFrames) / FPS;
+        const env = soundClipEnvelope(clip, timelineSec);
+        let amp = 0.35 + 0.55 * Math.abs(Math.sin((clip.sourceStart + idx * 3.7) * 0.65));
+        if (peaks && peaks.length > 0 && srcTotal > 0) {
+          const srcFrac = Math.min(0.999, Math.max(0, (clip.sourceStart + frac * durFrames) / srcTotal));
+          amp = Math.max(0.12, peaks[Math.floor(srcFrac * peaks.length)] ?? amp);
+        }
+        const h = Math.max(1.5, amp * env * 18);
+        return (
+          <rect
+            key={idx}
+            x={idx * barW}
+            y={(22 - h) / 2}
+            width={Math.max(0.7, barW - 0.5)}
+            height={h}
+          />
+        );
+      })}
+    </svg>
+  );
+}
+
 export function TimelinePane({
   empty = false,
   sample = false,
@@ -167,7 +247,9 @@ export function TimelinePane({
   stemPeaks,
   layerStack,
   selectedLayerId,
+  selectedSoundClipId,
   onSelectLayer,
+  onSelectSoundClip,
   onAddLayer,
   onRenameLayer,
   onToggleLayerHidden,
@@ -175,6 +257,13 @@ export function TimelinePane({
   onRequestRemoveLayer,
   onReorderLayer,
   onDropClip,
+  onDropSound,
+  onMoveSoundClip,
+  onTrimSoundClipStart,
+  onTrimSoundClipEnd,
+  onSetSoundClipFades,
+  onSplitSoundClip,
+  onRemoveSoundClip,
   notes,
   selectedNoteId,
   defaultAgentName,
@@ -218,6 +307,10 @@ export function TimelinePane({
   const [draggingLayer, setDraggingLayer] = useState<{ id: string; kind: LayerKind } | null>(null);
   const [dropTargetLayerId, setDropTargetLayerId] = useState<string | null>(null);
   const [clipDropTarget, setClipDropTarget] = useState<string | null>(null);
+  const [soundDropTarget, setSoundDropTarget] = useState<string | null>(null);
+  const [soundPreview, setSoundPreview] = useState<SoundClip | null>(null);
+
+  const selectedSoundClip = (effectiveStack.soundClips ?? []).find((c) => c.id === selectedSoundClipId);
 
   const trackGridRef = useRef<HTMLDivElement>(null);
   const winRef = useRef<HTMLDivElement>(null);
@@ -231,6 +324,17 @@ export function TimelinePane({
     lastValue: number;
     boxLeft: number;
     boxWidth: number;
+  }>();
+  const soundDrag = useRef<{
+    pointerId: number;
+    mode: "move" | "start" | "end" | "fadeIn" | "fadeOut";
+    original: SoundClip;
+    latest: SoundClip;
+    startX: number;
+    startFrame: number;
+    boxLeft: number;
+    boxWidth: number;
+    moved: boolean;
   }>();
 
   if (empty) {
@@ -370,7 +474,10 @@ export function TimelinePane({
           ? "Add text layer"
           : "Add sound layer";
     const removable = canRemoveLayer(effectiveStack, layer.id);
-    const isInactive = layer.kind === "sound" ? Boolean(layer.muted) : Boolean(layer.hidden);
+    const isInactive =
+      layer.kind === "sound"
+        ? !isSoundLayerAudible(soundLayers, layer.id)
+        : Boolean(layer.hidden);
     const canDropOrder =
       draggingLayer !== null &&
       draggingLayer.kind === layer.kind &&
@@ -649,16 +756,243 @@ export function TimelinePane({
     const legacyLane = layer.legacyTrack ? stems?.[layer.legacyTrack] : undefined;
     const mediaName = layer.media?.name ?? legacyLane?.name;
     const peaks = stemPeaks?.[layer.id] ?? (layer.legacyTrack ? stemPeaks?.[layer.legacyTrack] : undefined);
-    const muted = Boolean(layer.muted ?? legacyLane?.muted);
+    const muted = !isSoundLayerAudible(soundLayers, layer.id) || Boolean(legacyLane?.muted);
+    const clipsOnLane = soundClipsOnLayer(effectiveStack, layer.id);
+
+    const handleSoundDragOver = (e: DragEvent) => {
+      if (!e.dataTransfer.types.includes(SOUND_DRAG_MIME)) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "copy";
+      setSoundDropTarget(layer.id);
+    };
+    const handleSoundDrop = (e: DragEvent) => {
+      const payload = parseSoundPayload(e);
+      setSoundDropTarget(null);
+      if (!payload || !onDropSound) return;
+      e.preventDefault();
+      const box = trackGridRef.current?.getBoundingClientRect();
+      const atFrame =
+        box && box.width > 0
+          ? clamp(Math.round(((e.clientX - box.left) / box.width) * total), 0, Math.max(0, total - MIN_SOUND_CLIP_FRAMES))
+          : frame;
+      onDropSound({
+        layerId: layer.id,
+        mediaId: payload.mediaId,
+        name: payload.name,
+        durationSec: payload.durationSec,
+        atFrame,
+      });
+    };
+
+    const startSoundDrag = (
+      e: PointerEvent<HTMLElement>,
+      clip: SoundClip,
+      mode: "move" | "start" | "end" | "fadeIn" | "fadeOut",
+    ) => {
+      if (e.button !== 0 || soundDrag.current) return;
+      e.stopPropagation();
+      e.preventDefault();
+      const grid = trackGridRef.current;
+      const box = grid?.getBoundingClientRect();
+      if (!box) return;
+      const startF = Math.round(((e.clientX - box.left) / Math.max(1, box.width)) * total);
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        /* jsdom */
+      }
+      soundDrag.current = {
+        pointerId: e.pointerId,
+        mode,
+        original: clip,
+        latest: clip,
+        startX: e.clientX,
+        startFrame: startF,
+        boxLeft: box.left,
+        boxWidth: Math.max(1, box.width),
+        moved: false,
+      };
+      onSelectSoundClip?.(clip);
+    };
+
+    const moveSoundDrag = (e: PointerEvent<HTMLElement>) => {
+      const d = soundDrag.current;
+      if (!d || d.pointerId !== e.pointerId) return;
+      e.stopPropagation();
+      if (Math.abs(e.clientX - d.startX) > 2) d.moved = true;
+      if (!d.moved) return;
+      const curF = Math.round(((e.clientX - d.boxLeft) / d.boxWidth) * total);
+      const deltaFrames = curF - d.startFrame;
+      const orig = d.original;
+      const others = clipsOnLane.filter((c) => c.id !== orig.id);
+      const prev = [...others].reverse().find((c) => c.end <= orig.start);
+      const next = others.find((c) => c.start >= orig.end);
+      const snapSound = (val: number) => {
+        if (!snap) return val;
+        const targets = [
+          0,
+          total,
+          frame,
+          ...starts,
+          ...sequence.markers,
+          ...beats,
+          ...others.flatMap((c) => [c.start, c.end]),
+        ];
+        const best = targets.reduce((a, b) => (Math.abs(val - a) <= Math.abs(val - b) ? a : b));
+        return Math.abs(best - val) <= Math.min(8, total / 50) ? best : val;
+      };
+
+      let updated: SoundClip = orig;
+      if (d.mode === "move") {
+        const len = orig.end - orig.start;
+        const minS = prev ? prev.end : 0;
+        const maxS = (next ? next.start : total) - len;
+        const s = clamp(snapSound(orig.start + deltaFrames), minS, Math.max(minS, maxS));
+        updated = { ...orig, start: s, end: s + len };
+      } else if (d.mode === "start") {
+        const minS = Math.max(prev ? prev.end : 0, orig.start - orig.sourceStart);
+        const maxS = orig.end - MIN_SOUND_CLIP_FRAMES;
+        const s = clamp(snapSound(orig.start + deltaFrames), minS, Math.max(minS, maxS));
+        const fades = clampSoundClipFades(orig.end - s, orig.fadeIn, orig.fadeOut);
+        updated = { ...orig, start: s, sourceStart: Math.max(0, orig.sourceStart + (s - orig.start)), ...fades };
+      } else if (d.mode === "end") {
+        const maxSrc =
+          orig.sourceDuration && orig.sourceDuration > 0
+            ? orig.start + Math.max(MIN_SOUND_CLIP_FRAMES, orig.sourceDuration - orig.sourceStart)
+            : total;
+        const maxE = Math.min(total, next ? next.start : total, maxSrc);
+        const minE = orig.start + MIN_SOUND_CLIP_FRAMES;
+        const endF = clamp(snapSound(orig.end + deltaFrames), minE, Math.max(minE, maxE));
+        const fades = clampSoundClipFades(endF - orig.start, orig.fadeIn, orig.fadeOut);
+        updated = { ...orig, end: endF, ...fades };
+      } else if (d.mode === "fadeIn") {
+        const fades = clampSoundClipFades(orig.end - orig.start, orig.fadeIn + deltaFrames / FPS, orig.fadeOut);
+        updated = { ...orig, ...fades };
+      } else {
+        const fades = clampSoundClipFades(orig.end - orig.start, orig.fadeIn, orig.fadeOut - deltaFrames / FPS);
+        updated = { ...orig, ...fades };
+      }
+      d.latest = updated;
+      setSoundPreview(updated);
+    };
+
+    const finishSoundDrag = (e: PointerEvent<HTMLElement>) => {
+      const d = soundDrag.current;
+      if (!d || d.pointerId !== e.pointerId) return;
+      e.stopPropagation();
+      soundDrag.current = undefined;
+      setSoundPreview(null);
+      if (!d.moved) return;
+      const fin = d.latest;
+      if (d.mode === "move") onMoveSoundClip?.(fin.id, fin.start);
+      else if (d.mode === "start") onTrimSoundClipStart?.(fin.id, fin.start);
+      else if (d.mode === "end") onTrimSoundClipEnd?.(fin.id, fin.end);
+      else if (d.mode === "fadeIn") onSetSoundClipFades?.(fin.id, { fadeIn: fin.fadeIn });
+      else onSetSoundClipFades?.(fin.id, { fadeOut: fin.fadeOut });
+    };
+
     return (
       <div
         key={layer.id}
-        className={mediaName ? "lv-tl-lane lv-wave-lane" : "lv-tl-lane"}
+        className={clipsOnLane.length > 0 || mediaName ? "lv-tl-lane lv-wave-lane" : "lv-tl-lane"}
         data-track={layer.legacyTrack ?? layer.name}
         data-layer-id={layer.id}
         data-muted={muted || undefined}
+        data-sound-drop={soundDropTarget === layer.id ? "true" : undefined}
+        onDragOver={handleSoundDragOver}
+        onDragLeave={() => {
+          if (soundDropTarget === layer.id) setSoundDropTarget(null);
+        }}
+        onDrop={handleSoundDrop}
       >
-        {mediaName && <StemWaveform label={layer.name} name={mediaName} peaks={peaks} />}
+        {clipsOnLane.length > 0
+          ? clipsOnLane.map((rawClip) => {
+              const clip = soundPreview && soundPreview.id === rawClip.id ? soundPreview : rawClip;
+              const durSec = Math.max(0.05, (clip.end - clip.start) / FPS);
+              const fiPct = Math.min(100, (clip.fadeIn / durSec) * 100);
+              const foPct = Math.min(100, (clip.fadeOut / durSec) * 100);
+              const isSelected = clip.id === selectedSoundClipId;
+              const clipPeaks = stemPeaks?.[clip.mediaId] ?? peaks;
+              return (
+                <div
+                  key={clip.id}
+                  className="lv-snd-clip"
+                  data-sound-clip-id={clip.id}
+                  aria-current={isSelected || undefined}
+                  aria-label={`${clip.name} on ${layer.name}`}
+                  style={
+                    {
+                      left: pct(clip.start),
+                      width: pct(Math.max(1, clip.end - clip.start)),
+                      "--lv-fi": `${fiPct.toFixed(2)}%`,
+                      "--lv-fo": `${foPct.toFixed(2)}%`,
+                    } as React.CSSProperties
+                  }
+                  onPointerDown={(e) => startSoundDrag(e, rawClip, "move")}
+                  onPointerMove={moveSoundDrag}
+                  onPointerUp={finishSoundDrag}
+                  onLostPointerCapture={finishSoundDrag}
+                >
+                  <SoundClipWaveform clip={clip} peaks={clipPeaks} />
+                  <b className="lv-snd-name">{clip.name}</b>
+                  <span
+                    className="lv-snd-edge lv-snd-edge-a"
+                    role="slider"
+                    aria-label={`Trim start of ${clip.name}`}
+                    aria-valuemin={0}
+                    aria-valuemax={clip.end - MIN_SOUND_CLIP_FRAMES}
+                    aria-valuenow={clip.start}
+                    data-snd-handle="start"
+                    onPointerDown={(e) => startSoundDrag(e, rawClip, "start")}
+                    onPointerMove={moveSoundDrag}
+                    onPointerUp={finishSoundDrag}
+                    onLostPointerCapture={finishSoundDrag}
+                  />
+                  <span
+                    className="lv-snd-edge lv-snd-edge-b"
+                    role="slider"
+                    aria-label={`Trim end of ${clip.name}`}
+                    aria-valuemin={clip.start + MIN_SOUND_CLIP_FRAMES}
+                    aria-valuemax={total}
+                    aria-valuenow={clip.end}
+                    data-snd-handle="end"
+                    onPointerDown={(e) => startSoundDrag(e, rawClip, "end")}
+                    onPointerMove={moveSoundDrag}
+                    onPointerUp={finishSoundDrag}
+                    onLostPointerCapture={finishSoundDrag}
+                  />
+                  <span
+                    className="lv-snd-fade lv-snd-fade-a"
+                    role="slider"
+                    aria-label={`Fade in of ${clip.name}`}
+                    title={`Fade in (${clip.fadeIn.toFixed(1)} s)`}
+                    aria-valuemin={0}
+                    aria-valuemax={Math.round(durSec * 10) / 10}
+                    aria-valuenow={clip.fadeIn}
+                    data-snd-handle="fadeIn"
+                    onPointerDown={(e) => startSoundDrag(e, rawClip, "fadeIn")}
+                    onPointerMove={moveSoundDrag}
+                    onPointerUp={finishSoundDrag}
+                    onLostPointerCapture={finishSoundDrag}
+                  />
+                  <span
+                    className="lv-snd-fade lv-snd-fade-b"
+                    role="slider"
+                    aria-label={`Fade out of ${clip.name}`}
+                    title={`Fade out (${clip.fadeOut.toFixed(1)} s)`}
+                    aria-valuemin={0}
+                    aria-valuemax={Math.round(durSec * 10) / 10}
+                    aria-valuenow={clip.fadeOut}
+                    data-snd-handle="fadeOut"
+                    onPointerDown={(e) => startSoundDrag(e, rawClip, "fadeOut")}
+                    onPointerMove={moveSoundDrag}
+                    onPointerUp={finishSoundDrag}
+                    onLostPointerCapture={finishSoundDrag}
+                  />
+                </div>
+              );
+            })
+          : mediaName && <StemWaveform label={layer.name} name={mediaName} peaks={peaks} />}
       </div>
     );
   };
@@ -686,9 +1020,21 @@ export function TimelinePane({
           type="button"
           className="lv-tool"
           aria-label="Split"
-          title="Split at the line"
-          disabled={locked || starts.includes(frame)}
-          onClick={() => onSequence(splitAt(sequence, frame))}
+          title={selectedSoundClip ? "Split this sound at the line" : "Split at the line"}
+          disabled={
+            locked ||
+            (selectedSoundClip
+              ? frame < selectedSoundClip.start + MIN_SPLIT_MARGIN_FRAMES ||
+                frame > selectedSoundClip.end - MIN_SPLIT_MARGIN_FRAMES
+              : starts.includes(frame))
+          }
+          onClick={() => {
+            if (selectedSoundClip && onSplitSoundClip) {
+              onSplitSoundClip(selectedSoundClip.id, frame);
+            } else {
+              onSequence(splitAt(sequence, frame));
+            }
+          }}
         >
           <SplitIcon size={16} />
         </button>
@@ -697,7 +1043,7 @@ export function TimelinePane({
           className="lv-tool"
           aria-label="Trim to range"
           title="Keep only the chosen part"
-          disabled={locked || end - start === total}
+          disabled={locked || Boolean(selectedSoundClip) || end - start === total}
           onClick={() => onSequence(trim(sequence, { start, end }, false))}
         >
           <TrimIcon size={16} />
@@ -705,10 +1051,16 @@ export function TimelinePane({
         <button
           type="button"
           className="lv-tool"
-          aria-label="Ripple delete"
-          title="Take the chosen part out"
-          disabled={locked || end - start === total}
-          onClick={() => onSequence(trim(sequence, { start, end }, true))}
+          aria-label={selectedSoundClip ? "Remove sound clip" : "Ripple delete"}
+          title={selectedSoundClip ? "Take this sound out" : "Take the chosen part out"}
+          disabled={locked || (!selectedSoundClip && end - start === total)}
+          onClick={() => {
+            if (selectedSoundClip && onRemoveSoundClip) {
+              onRemoveSoundClip(selectedSoundClip.id);
+            } else {
+              onSequence(trim(sequence, { start, end }, true));
+            }
+          }}
         >
           <DeleteIcon size={16} />
         </button>
@@ -753,7 +1105,11 @@ export function TimelinePane({
         </button>
 
         <span className="lv-sel">
-          {whole ? `${shortTime(total)} · ${FPS} fps` : `${shortTime(start)} to ${shortTime(end)} chosen`}
+          {selectedSoundClip
+            ? `Only the sound "${selectedSoundClip.name}"`
+            : whole
+              ? `${shortTime(total)} · ${FPS} fps`
+              : `${shortTime(start)} to ${shortTime(end)} chosen`}
         </span>
         <span className="lv-g" />
         <label className="lv-zoom-wrap">
@@ -788,7 +1144,8 @@ export function TimelinePane({
             style={{ "--lv-z": zoom } as React.CSSProperties}
             onPointerDown={(e: PointerEvent<HTMLDivElement>) => {
               if (e.button !== 0 || drag.current) return;
-              if ((e.target as HTMLElement).closest(".lv-ask")) return;
+              if ((e.target as HTMLElement).closest(".lv-ask, .lv-snd-clip")) return;
+              if (selectedSoundClipId) onSelectSoundClip?.(null);
               const target = ((e.target as HTMLElement).dataset.handle || "frame") as Target;
               const box = e.currentTarget.getBoundingClientRect();
               const pos = Math.round(((e.clientX - box.left) / Math.max(1, box.width)) * total);

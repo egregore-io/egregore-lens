@@ -8,9 +8,11 @@ import {
   isBaseTextHidden,
   overlayBoxForIndex,
   resolveLayerStack,
+  resolveSoundChannel,
   splitLayerGroups,
   type LayerStack,
 } from "./layers";
+import { dbToLinear, isSoundLayerAudible } from "./mixer";
 import type { Sequence } from "./sequence";
 import { useEffect, useRef, useState } from "react";
 import type { Workspace } from "./VideoEditor";
@@ -183,25 +185,56 @@ export function buildBackendRequest(w: Workspace, jobId: string): { req: Backend
     baseTextHidden,
   );
 
-  // Build unlimited sound layers list alongside legacy stems map for backward compatibility.
+  // Build discrete sound clips (cut independently of picture) plus whole-layer audio,
+  // honoring mute/solo audibility and per-layer DSP channel strip settings.
+  const renderSoundClips: NonNullable<BackendRenderRequest["soundClips"]> = [];
   const renderSoundLayers: NonNullable<BackendRenderRequest["soundLayers"]> = [];
+  const masterDb = stack.masterDb ?? 0;
   for (const layer of soundLayers) {
-    if (!layer.media?.id || layer.muted || (layer.level ?? 100) <= 0) continue;
-    renderSoundLayers.push({
-      id: layer.id,
-      mediaId: layer.media.id,
-      muted: false,
-      level: layer.level ?? 100,
-      role: layer.legacyTrack ?? "",
-    });
+    const layerClips = (stack.soundClips ?? []).filter((c) => c.layerId === layer.id);
+    const role =
+      layer.legacyTrack ??
+      (layer.name.toLowerCase() === "voice"
+        ? "Voice"
+        : layer.name.toLowerCase() === "music"
+          ? "Music"
+          : "");
+    const audible = isSoundLayerAudible(soundLayers, layer.id);
+    const channel = resolveSoundChannel(layer);
+    const channelLinear = dbToLinear(channel.db);
+    if (layerClips.length > 0) {
+      if (!audible || channelLinear <= 0) continue;
+      for (const clip of layerClips) {
+        if (clip.end <= opts.start || clip.start >= opts.end) continue;
+        const clipVol = clip.volume ?? 100;
+        if (clipVol <= 0) continue;
+        renderSoundClips.push({
+          id: clip.id,
+          layerId: layer.id,
+          mediaId: clip.mediaId,
+          start: clip.start,
+          end: clip.end,
+          sourceStart: clip.sourceStart,
+          fadeIn: clip.fadeIn,
+          fadeOut: clip.fadeOut,
+          level: layer.channel ? clipVol : Math.round(((layer.level ?? 100) * clipVol) / 100),
+          role,
+          ...(layer.channel ? { channel } : {}),
+        });
+      }
+    } else if (layer.media?.id && audible && channelLinear > 0) {
+      renderSoundLayers.push({
+        id: layer.id,
+        mediaId: layer.media.id,
+        muted: false,
+        level: layer.channel ? 100 : (layer.level ?? 100),
+        role,
+        ...(layer.channel ? { channel } : {}),
+      });
+    }
   }
 
   const captionsMode = w.project.captions ?? "Burn in";
-  const stems: BackendRenderRequest["stems"] = {};
-  for (const track of ["Voice", "Music", "Effects"] as const) {
-    const lane = w.project.stems?.[track];
-    if (lane) stems[track] = { id: lane.id, muted: lane.muted, level: lane.level };
-  }
   const activeLayer = edits.find((n) => n.effects?.groups.includes("Picture") || n.effects?.groups.includes("Sound"));
   const e = activeLayer?.effects;
   const req: BackendRenderRequest = {
@@ -220,6 +253,8 @@ export function buildBackendRequest(w: Workspace, jobId: string): { req: Backend
     ...(pictureOverlays.length ? { pictureOverlays } : {}),
     ...(textOverlays.length ? { textOverlays } : {}),
     ...(renderSoundLayers.length ? { soundLayers: renderSoundLayers } : {}),
+    ...(renderSoundClips.length ? { soundClips: renderSoundClips } : {}),
+    ...(stack.masterDb !== undefined ? { masterDb } : {}),
     filter: e?.filter ?? "Original",
     contrast: e?.contrast ?? 100,
     saturation: e?.saturation ?? 100,
@@ -229,7 +264,6 @@ export function buildBackendRequest(w: Workspace, jobId: string): { req: Backend
     fadeOut: e?.fadeOut ?? 0,
     captionsMode,
     ...(captionsMode === "Burn in" && vtt ? { subtitlesVtt: vtt } : {}),
-    ...(Object.keys(stems).length && !renderSoundLayers.length ? { stems } : {}),
     duck: Boolean(fx.mix.duck),
     reduceNoise: Boolean(fx.mix.reduceNoise),
   };

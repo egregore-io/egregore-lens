@@ -7,7 +7,7 @@ import { useLibrary } from "./library";
 import type { Media } from "./media";
 import type { Project } from "./Project";
 import { loadAudioLayerBuffers, soundEntriesFrom, tracks as stemTracks } from "./Stems";
-import type { TimelineLayer } from "./layers";
+import type { SoundClip, SoundLibraryItem, TimelineLayer } from "./layers";
 import type { SpeechModelOption, VideoStorage } from "./storage";
 
 export type ActivityItem = { at: string; text: string; agent?: string };
@@ -102,7 +102,7 @@ export function useEditorWorkspace(
   initialSpeechModel?: string,
   initialProjects?: Workspace[],
 ) {
-  const { projects, setProjects, index, setIndex, ready, error, flush } = useLibrary(
+  const { projects, setProjects, index, setIndex, soundLibrary, setSoundLibrary, ready, error, flush } = useLibrary(
     store,
     () => (initialProjects ? [...initialProjects] : []),
   );
@@ -192,10 +192,24 @@ export function useEditorWorkspace(
     setIndex(projects.length);
   }
 
+  function addSoundToLibrary(item: SoundLibraryItem) {
+    setSoundLibrary((prev) => {
+      if (prev.some((existing) => existing.mediaId === item.mediaId)) return prev;
+      return [...prev, item];
+    });
+  }
+
+  function removeSoundFromLibrary(id: string) {
+    setSoundLibrary((prev) => prev.filter((item) => item.id !== id));
+  }
+
   return {
     projects,
     index,
     setIndex,
+    soundLibrary,
+    addSoundToLibrary,
+    removeSoundFromLibrary,
     current,
     ready,
     error,
@@ -216,27 +230,44 @@ export function useStemWaveforms(
   store: VideoStorage | undefined,
   stems: Project["stems"],
   soundLayers?: readonly TimelineLayer[],
+  soundClips?: readonly SoundClip[],
 ) {
   const [stemPeaks, setStemPeaks] = useState<Record<string, number[]>>({});
   const entries = soundEntriesFrom(stems, soundLayers);
-  const sig = entries.map((e) => `${e.id}:${e.mediaId ?? ""}`).join("|");
+  const clipSig = (soundClips ?? []).map((c) => c.mediaId).filter(Boolean).sort().join(",");
+  const sig = `${entries.map((e) => `${e.id}:${e.mediaId ?? ""}`).join("|")}#${clipSig}`;
 
   useEffect(() => {
-    const hasAny = entries.some((e) => Boolean(e.mediaId));
+    const hasAny = entries.some((e) => Boolean(e.mediaId)) || (soundClips ?? []).some((c) => Boolean(c.mediaId));
     if (!store || !hasAny) {
       setStemPeaks({});
       return;
     }
     const ctl = new AbortController();
-    void loadAudioLayerBuffers(store, entries, ctl.signal)
+    void loadAudioLayerBuffers(store, entries, ctl.signal, soundClips)
       .then((bufs) => {
         if (ctl.signal.aborted) return;
         const next: Record<string, number[]> = {};
+        const peaksByMedia = new Map<string, number[]>();
+        const peaksFor = (key: string, buf: AudioBuffer) => {
+          let p = peaksByMedia.get(key);
+          if (!p) {
+            p = computeWaveformPeaks(buf);
+            peaksByMedia.set(key, p);
+          }
+          return p;
+        };
         for (const entry of entries) {
           if (bufs[entry.id]) {
-            const peaks = computeWaveformPeaks(bufs[entry.id]!);
+            const peaks = peaksFor(entry.mediaId ?? entry.id, bufs[entry.id]!);
             next[entry.id] = peaks;
+            if (entry.mediaId) next[entry.mediaId] = peaks;
             if (entry.legacyTrack) next[entry.legacyTrack] = peaks;
+          }
+        }
+        for (const clip of soundClips ?? []) {
+          if (bufs[clip.mediaId] && !next[clip.mediaId]) {
+            next[clip.mediaId] = peaksFor(clip.mediaId, bufs[clip.mediaId]!);
           }
         }
         for (const t of stemTracks) {

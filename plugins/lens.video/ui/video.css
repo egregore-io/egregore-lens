@@ -2051,3 +2051,498 @@ span.lv-agent::before { content: "▟"; opacity: 0.75; }
   top: 8px;
   right: 12px;
 }
+
+/* Discrete sound clips in the timeline + Sound rail ("In this film" / "Library") */
+.lv-sound-scope {
+  margin-bottom: 8px;
+}
+.lv-sound-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 10px;
+}
+.lv-sound-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 6px;
+  border-radius: 8px;
+  background: var(--lv-up);
+  border: 1px solid var(--lv-line);
+  cursor: grab;
+  transition: border-color 0.12s var(--lv-go), background 0.12s var(--lv-go);
+}
+.lv-sound-row:hover {
+  border-color: var(--lv-edge);
+  background: var(--lv-on);
+}
+.lv-sound-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.lv-sound-meta b {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--lv-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.lv-sound-meta small {
+  font-size: 11px;
+  color: var(--lv-faint);
+}
+.lv-sound-dur {
+  font-size: 11.5px;
+  color: var(--lv-faint);
+  font-variant-numeric: tabular-nums;
+  flex: none;
+}
+.lv-sound-upload {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px dashed var(--lv-edge);
+  color: var(--lv-sub);
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: border-color 0.12s var(--lv-go), color 0.12s var(--lv-go), background 0.12s var(--lv-go);
+}
+.lv-sound-upload:hover {
+  border-color: var(--lv-ink);
+  color: var(--lv-ink);
+  background: var(--lv-up);
+}
+.lv-sound-upload input {
+  display: none;
+}
+.lv-tl-lane[data-sound-drop="true"] {
+  box-shadow: inset 0 0 0 1.5px var(--lv-good);
+  background: color-mix(in srgb, var(--lv-good) 12%, transparent);
+}
+.lv-snd-clip {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--lv-good) 16%, var(--lv-up));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--lv-good) 36%, var(--lv-edge));
+  color: var(--lv-ink);
+  cursor: grab;
+  user-select: none;
+}
+.lv-snd-clip:active {
+  cursor: grabbing;
+}
+.lv-snd-clip[aria-current="true"] {
+  box-shadow: inset 0 0 0 1.5px var(--lv-ink);
+}
+.lv-snd-clip::before,
+.lv-snd-clip::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: rgba(11, 11, 11, 0.72);
+  pointer-events: none;
+  z-index: 1;
+}
+.lv-snd-clip::before {
+  left: 0;
+  width: var(--lv-fi, 0%);
+  clip-path: polygon(0 0, 100% 0, 0 100%);
+}
+.lv-snd-clip::after {
+  right: 0;
+  width: var(--lv-fo, 0%);
+  clip-path: polygon(0 0, 100% 0, 100% 100%);
+}
+.lv-snd-wave {
+  position: absolute;
+  inset: 1px 0;
+  width: 100%;
+  height: calc(100% - 2px);
+  fill: color-mix(in srgb, var(--lv-good) 65%, var(--lv-ink));
+  opacity: 0.75;
+  pointer-events: none;
+}
+.lv-snd-name {
+  position: relative;
+  z-index: 2;
+  padding: 0 8px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--lv-ink);
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.lv-snd-edge {
+  position: absolute;
+  z-index: 3;
+  top: 0;
+  bottom: 0;
+  width: 7px;
+  cursor: ew-resize;
+}
+.lv-snd-edge-a {
+  left: 0;
+}
+.lv-snd-edge-b {
+  right: 0;
+}
+.lv-snd-clip:is(:hover, [aria-current="true"]) .lv-snd-edge::after {
+  content: "";
+  position: absolute;
+  inset: 5px 2px;
+  border-radius: 2px;
+  background: var(--lv-ink);
+}
+.lv-snd-fade {
+  position: absolute;
+  z-index: 4;
+  top: 0;
+  width: 14px;
+  height: 14px;
+  cursor: ew-resize;
+  opacity: 0;
+  transition: opacity 0.12s var(--lv-go);
+}
+.lv-snd-fade-a {
+  left: var(--lv-fi, 0%);
+  margin-left: -3px;
+}
+.lv-snd-fade-b {
+  right: var(--lv-fo, 0%);
+  margin-right: -3px;
+}
+.lv-snd-fade::after {
+  content: "";
+  position: absolute;
+  left: 3px;
+  top: 2px;
+  width: 8px;
+  height: 8px;
+  border-radius: 4px;
+  background: var(--lv-ink);
+  box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.65);
+}
+.lv-snd-clip:is(:hover, [aria-current="true"]) .lv-snd-fade {
+  opacity: 1;
+}
+.lv-snd-clip-card {
+  padding: 10px;
+  margin-bottom: 12px;
+  border-radius: 10px;
+  background: var(--lv-up);
+  border: 1px solid var(--lv-edge);
+}
+.lv-snd-clip-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.lv-snd-clip-head b {
+  font-size: 13px;
+  font-weight: 560;
+  color: var(--lv-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.lv-snd-clip-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 8px;
+}
+.lv-snd-clip-actions .lv-key {
+  flex: 1;
+}
+
+/* Obsidian Deco per-sound-layer mixer channel strip & whole-film dial */
+.lv-ch-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 46px 20px;
+  text-align: center;
+  color: var(--lv-sub);
+}
+.lv-ch-empty b {
+  margin-top: 6px;
+  color: var(--lv-ink);
+  font-weight: 560;
+}
+.lv-ch-empty p {
+  margin: 0;
+  font-size: 13px;
+  color: var(--lv-faint);
+}
+.lv-ch-stamp {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  color: var(--lv-ink);
+}
+.lv-ch-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: -2px 0 8px;
+  padding-left: 4px;
+}
+.lv-ch-head b {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--lv-ink);
+  font-size: 16px;
+  font-weight: 560;
+}
+.lv-ch-plate {
+  margin-top: 6px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--lv-up);
+  box-shadow: inset 0 0 0 1px var(--lv-line);
+}
+.lv-ch-plate .lv-sw {
+  padding: 0 0 8px;
+}
+.lv-ch-plate .lv-sw b {
+  flex: 1;
+  color: var(--lv-ink);
+  font-weight: 560;
+}
+.lv-ch-plate[data-on="false"] > :not(.lv-sw) {
+  opacity: 0.38;
+}
+.lv-ch-plate[data-on="false"] .lv-sw b {
+  color: var(--lv-sub);
+}
+.lv-ch-plate.lv-ch-main {
+  display: grid;
+  grid-template-columns: 56px 76px 1fr;
+  gap: 10px;
+  align-items: start;
+}
+.lv-ch-fader {
+  position: relative;
+  width: 56px;
+  height: 176px;
+  cursor: ns-resize;
+  touch-action: none;
+}
+.lv-ch-fader canvas,
+.lv-ch-meter canvas {
+  display: block;
+  width: 100%;
+  height: 176px;
+}
+.lv-ch-fader s {
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  bottom: calc(5px + 166px * var(--lv-fn, 0.75));
+  height: 14px;
+  margin-bottom: -7px;
+  border-radius: 3px;
+  background: var(--lv-on);
+  box-shadow: inset 0 0 0 1px var(--lv-edge), 0 0 0 2px var(--lv-bar);
+  text-decoration: none;
+}
+.lv-ch-fader s::after {
+  content: "";
+  position: absolute;
+  left: 5px;
+  right: 5px;
+  top: 6.5px;
+  height: 1px;
+  background: var(--lv-ink);
+}
+.lv-ch-side {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px 4px;
+}
+.lv-ch-big {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 5px;
+  padding-top: 6px;
+}
+.lv-ch-big output {
+  color: var(--lv-ink);
+  font-size: 28px;
+  font-weight: 560;
+  letter-spacing: -0.02em;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+}
+.lv-ch-big small {
+  color: var(--lv-faint);
+  font-size: 13px;
+}
+.lv-ch-knob {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  line-height: 1.3;
+}
+.lv-ch-dial {
+  width: 56px;
+  height: 56px;
+  cursor: ns-resize;
+  touch-action: none;
+}
+.lv-ch-dial canvas {
+  width: 100%;
+  height: 100%;
+}
+.lv-ch-knob output {
+  color: var(--lv-ink);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.lv-ch-knob small,
+.lv-ch-gr small {
+  color: var(--lv-faint);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.lv-ch-krow {
+  display: flex;
+  justify-content: space-around;
+  gap: 4px;
+}
+.lv-ch-gr {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+.lv-ch-gr canvas {
+  width: 14px;
+  height: 56px;
+  margin-bottom: 18px;
+}
+.lv-ch-presets {
+  display: flex;
+  gap: 5px;
+  margin: 8px 0 2px;
+  overflow: auto;
+  scrollbar-width: none;
+}
+.lv-ch-presets button {
+  flex: none;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 13px;
+  background: var(--lv-up);
+  color: var(--lv-sub);
+  font-size: 12.5px;
+}
+.lv-ch-presets button:hover {
+  color: var(--lv-ink);
+  background: var(--lv-on);
+}
+.lv-ch-eq {
+  position: relative;
+  height: 118px;
+}
+.lv-ch-eq canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.lv-ch-eq-pt {
+  position: absolute;
+  width: 22px;
+  height: 22px;
+  margin: -11px 0 0 -11px;
+  display: grid;
+  place-items: center;
+  cursor: ns-resize;
+  touch-action: none;
+}
+.lv-ch-eq-pt::after {
+  content: "";
+  width: 11px;
+  height: 11px;
+  rotate: 45deg;
+  background: var(--lv-bar);
+  box-shadow: 0 0 0 1.5px var(--lv-ink);
+}
+.lv-ch-eq-pt:hover::after,
+.lv-ch-eq-pt:focus-visible::after {
+  background: var(--lv-ink);
+}
+.lv-ch-fr {
+  display: flex;
+  justify-content: space-between;
+  color: var(--lv-faint);
+  font-size: 12px;
+}
+.lv-film-dial-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 9px 14px 10px;
+  border-top: 1px solid var(--lv-line);
+  background: var(--lv-bar);
+}
+.lv-film-dial {
+  position: relative;
+  width: 78px;
+  height: 78px;
+  cursor: ns-resize;
+  touch-action: none;
+  flex: none;
+}
+.lv-film-dial canvas {
+  width: 100%;
+  height: 100%;
+}
+.lv-film-dial b {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: var(--lv-ink);
+  font-size: 16px;
+  font-weight: 560;
+  font-variant-numeric: tabular-nums;
+}
+.lv-film-dial-copy b {
+  display: block;
+  color: var(--lv-ink);
+  font-weight: 560;
+  font-size: 13.5px;
+}
+.lv-film-dial-copy p {
+  margin: 2px 0 0;
+  color: var(--lv-faint);
+  font-size: 12.5px;
+}

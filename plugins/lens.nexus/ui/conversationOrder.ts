@@ -434,10 +434,32 @@ function isLaterThan(candidate: NexusConversationRow, ts: number | null): boolea
   return ts !== null && candTs !== null && candTs > ts;
 }
 
+function isSettledOutgoingRow(row: NexusConversationRow): boolean {
+  return row.outgoingStatus === "in_context" || row.outgoingStatus === "delivered";
+}
+
+function isPositionedUnnumberedRow(row: NexusConversationRow): boolean {
+  if (
+    row.systemLine === true ||
+    row.channel === "command" ||
+    row.turnFailed === true ||
+    row.isApiErrorMessage === true
+  ) {
+    return false;
+  }
+  if (primaryPositionOf(row) !== null) return true;
+  if (isSettledOutgoingRow(row)) return true;
+  if (row.outgoingStatus && UNCONFIRMED_OUTGOING_STATUSES.has(row.outgoingStatus)) {
+    return false;
+  }
+  return row.order?.kind === "arrival" && row.order.placeByOrder === true;
+}
+
 function findArrivalSlot(
   base: readonly NexusConversationRow[],
   arrival: Extract<NexusRowOrder, { kind: "arrival" }>,
   placedMovingKeys: ReadonlySet<string>,
+  strictTimestampFallback = false,
 ): number {
   let position: number | null = null;
 
@@ -475,6 +497,8 @@ function findArrivalSlot(
     if (anchorIdx >= 0) {
       minPosition = anchorIdx + 1;
       hasAfterAnchorFloor = true;
+    } else if (strictTimestampFallback && myTs !== null) {
+      // Always allow the first-later scan even when the final entry is untimed or older.
     } else {
       const lastBaseTs = base.length > 0 ? effectiveTimestampOf(base[base.length - 1]!) : null;
       const isEvictedOlderRow =
@@ -758,20 +782,118 @@ export function orderConversationRows<T extends NexusConversationRow>(
     } else {
       const band0: T[] = [];
       const band1: Array<{ row: T; key: ConversationOrderKey }> = [];
-      const band2: T[] = [];
+      const placedBand2: Array<{ row: T; originalIndex: number }> = [];
+      const tailBand2: T[] = [];
+      const origIdxByRow = new Map<T, number>();
       for (let i = 0; i < partRows.length; i += 1) {
         const row = partRows[i]!;
+        origIdxByRow.set(row, i);
         const key = conversationOrderKey(row, i);
         if (key.band === 0) band0.push(row);
         else if (key.band === 1) band1.push({ row, key });
-        else band2.push(row);
+        else if (isPositionedUnnumberedRow(row)) placedBand2.push({ row, originalIndex: i });
+        else tailBand2.push(row);
       }
       const orderedBand0 = band0.length > 1 ? orderLegacyRows(band0) : band0;
       const orderedBand1 =
         band1.length > 1
           ? band1.sort((a, b) => compareConversationOrderKeys(a.key, b.key)).map((entry) => entry.row)
           : band1.map((entry) => entry.row);
-      ordered = [...orderedBand0, ...orderedBand1, ...band2];
+      const base: T[] = [...orderedBand0, ...orderedBand1];
+      if (placedBand2.length > 0) {
+        const ignoreResetTranscript = hasResetTranscriptIndices(partRows);
+        const primaryEntries: Array<{
+          row: T;
+          pos: NexusRowProxyOrder | NexusRowTranscriptOrder;
+          originalIndex: number;
+        }> = [];
+        const arrivalEntries: Array<{
+          row: T;
+          arrival: Extract<NexusRowOrder, { kind: "arrival" }>;
+          originalIndex: number;
+          strictTimestamp: boolean;
+        }> = [];
+        for (const entry of placedBand2) {
+          const pos = effectivePrimaryPositionOf(entry.row, ignoreResetTranscript);
+          if (pos) {
+            primaryEntries.push({ row: entry.row, pos, originalIndex: entry.originalIndex });
+            continue;
+          }
+          const rawArrival = entry.row.order?.kind === "arrival" ? entry.row.order : null;
+          const fallbackTs = validPositiveNumber(entry.row.when) ?? 0;
+          const arrival: Extract<NexusRowOrder, { kind: "arrival" }> = rawArrival
+            ? validPositiveNumber(rawArrival.tsMs) !== null
+              ? rawArrival
+              : { ...rawArrival, tsMs: fallbackTs }
+            : {
+                kind: "arrival",
+                tsMs: fallbackTs,
+                placeByOrder: true,
+              };
+          arrivalEntries.push({
+            row: entry.row,
+            arrival,
+            originalIndex: entry.originalIndex,
+            strictTimestamp: isSettledOutgoingRow(entry.row),
+          });
+        }
+        const placedMovingKeys = new Set<string>();
+        const baseOriginalIndices = base.map((r, idx) => origIdxByRow.get(r) ?? idx);
+        primaryEntries.sort(comparePrimaryEntries);
+        for (const entry of primaryEntries) {
+          let insertAt = findPrimaryPositionSlot(
+            base,
+            entry.row,
+            entry.pos,
+            ignoreResetTranscript,
+            baseOriginalIndices,
+            entry.originalIndex,
+          );
+          while (insertAt < base.length && placedMovingKeys.has(base[insertAt]!.key)) {
+            const existingPos = effectivePrimaryPositionOf(base[insertAt]!, ignoreResetTranscript);
+            if (
+              existingPos &&
+              comparePrimaryEntries(
+                { row: base[insertAt]!, pos: existingPos, originalIndex: -1 },
+                entry,
+              ) > 0
+            ) {
+              break;
+            }
+            insertAt += 1;
+          }
+          base.splice(insertAt, 0, entry.row);
+          baseOriginalIndices.splice(insertAt, 0, entry.originalIndex);
+          placedMovingKeys.add(entry.row.key);
+        }
+        arrivalEntries.sort((a, b) => {
+          const at = validPositiveNumber(a.arrival.tsMs);
+          const bt = validPositiveNumber(b.arrival.tsMs);
+          if (
+            !a.arrival.afterAnchors?.length &&
+            !b.arrival.afterAnchors?.length &&
+            !a.arrival.beforeAnchor &&
+            !b.arrival.beforeAnchor &&
+            at !== null &&
+            bt !== null &&
+            at !== bt
+          ) {
+            return at - bt;
+          }
+          return a.originalIndex - b.originalIndex;
+        });
+        for (const entry of arrivalEntries) {
+          const insertAt = findArrivalSlot(
+            base,
+            entry.arrival,
+            placedMovingKeys,
+            entry.strictTimestamp,
+          );
+          base.splice(insertAt, 0, entry.row);
+          placedMovingKeys.add(entry.row.key);
+        }
+      }
+      ordered = [...base, ...tailBand2];
     }
     for (let k = 0; k < slots.length; k += 1) {
       out[slots[k]!] = ordered[k]!;

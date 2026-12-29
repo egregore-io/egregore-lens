@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# From the plugin root, pass a destination and a release binary.
+set -euo pipefail
+out=${1:?output directory}
+bin=${2:-target/release/nexus-lens}
+test "$(uname -m)" = x86_64
+file "$bin" | grep -q 'ELF 64-bit.*x86-64'
+version=$(sed -n 's/^  "version": "\([^"]*\)",/\1/p' nexus-plugin.json.template)
+grep -Fxq "version = \"$version\"" Cargo.toml
+mkdir -p "$out"
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+install -Dm755 "$bin" "$stage/bin/nexus-lens"
+digest=$(sha256sum "$stage/bin/nexus-lens" | cut -d' ' -f1)
+sed "s/__REPLACE_WITH_64_HEX_SHA256__/$digest/" nexus-plugin.json.template >"$stage/nexus-plugin.json"
+chmod 644 "$stage/nexus-plugin.json"
+archive=nexus-lens-$version-linux-x64.tar.gz
+tar --format=ustar --mtime=@0 --owner=0 --group=0 --numeric-owner -C "$stage" -cf - nexus-plugin.json bin/nexus-lens | gzip -n >"$out/$archive"
+(cd "$out" && sha256sum "$archive" >"$archive.sha256" && sha256sum -c "$archive.sha256")

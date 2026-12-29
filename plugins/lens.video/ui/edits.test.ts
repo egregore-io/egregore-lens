@@ -1,7 +1,8 @@
+// @vitest-environment jsdom
 import {exportOptions} from "./exportOptions";
 import {sidecar} from "./subtitles";
 import {sampleProject} from "./Project";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { acceptEdit, atFrame, initialCut, recut } from "./composition";
 import { cropInsetPct, cropInsetsPct, emptyEffects, evaluate, keyAt } from "./effects";
 import { buildBackendRequest } from "./Jobs";
@@ -319,4 +320,457 @@ it("emits per-span backend crop timing instead of snapping only the midpoint", (
   ).req;
   expect(fullWide.crop).toBe("16:9");
   expect(fullWide.cropSpans).toBeUndefined();
+});
+
+it("supports ten layers of each kind in layer stack, ordering within kind, legacy stems, and backend export request", async () => {
+  const {
+    addLayer,
+    dropClipOntoPictureLayer,
+    reorderLayer,
+    resolveLayerStack,
+    setSoundLayerMedia,
+    splitLayerGroups,
+    toggleLayerHidden,
+    toggleLayerMuted,
+    upsertTextLayerClip,
+  } = await import("./layers");
+
+  // Backward compatibility: legacy project with stems and no layers resolves cleanly.
+  const legacyStack = resolveLayerStack({
+    stems: {
+      Voice: { id: "v".repeat(32), name: "narration.wav", muted: false, level: 85 },
+      Music: { id: "m".repeat(32), name: "score.mp3", muted: true, level: 40 },
+    },
+  });
+  expect(splitLayerGroups(legacyStack).soundLayers.map((l) => [l.name, l.media?.name, l.muted, l.level])).toEqual([
+    ["Voice", "narration.wav", false, 85],
+    ["Music", "score.mp3", true, 40],
+    ["Effects", undefined, false, 100],
+  ]);
+
+  let stack = resolveLayerStack({});
+  // Add up to 10 picture layers (1 base + 9 upper), 10 text layers (1 base + 9 extra), 10 sound layers (3 default + 7 extra).
+  for (let i = 0; i < 9; i++) {
+    const added = addLayer(stack, "picture", `Overlay ${i + 1}`);
+    stack = dropClipOntoPictureLayer(added.stack, {
+      targetLayerId: added.layer.id,
+      name: `Shot ${i + 1}`,
+      start: 0,
+      end: 120,
+      sourceStart: i * 10,
+      mediaId: "b".repeat(32),
+    }).stack;
+  }
+  for (let i = 0; i < 9; i++) {
+    const added = addLayer(stack, "text", `Title ${i + 2}`);
+    stack = upsertTextLayerClip(added.stack, {
+      layerId: added.layer.id,
+      text: `Line ${i + 2}`,
+      start: 0,
+      end: 120,
+    });
+  }
+  for (let i = 0; i < 7; i++) {
+    const added = addLayer(stack, "sound", `SFX ${i + 1}`);
+    stack = setSoundLayerMedia(added.stack, added.layer.id, { id: "c".repeat(32), name: `sfx-${i + 1}.wav` });
+  }
+  // Attach media to default 3 sound layers too so all 10 sound layers are active.
+  for (const l of splitLayerGroups(stack).soundLayers) {
+    if (!l.media) {
+      stack = setSoundLayerMedia(stack, l.id, { id: "c".repeat(32), name: `${l.name}.wav` });
+    }
+  }
+
+  const groups = splitLayerGroups(stack);
+  expect(groups.upperPictures).toHaveLength(9);
+  expect(groups.textLayers).toHaveLength(10);
+  expect(groups.soundLayers).toHaveLength(10);
+
+  // Reordering works within a kind and is ignored across kinds or against base Picture.
+  const firstUpper = groups.upperPictures[0]!.id;
+  const secondUpper = groups.upperPictures[1]!.id;
+  const reordered = reorderLayer(stack, firstUpper, secondUpper);
+  expect(splitLayerGroups(reordered).upperPictures[0]!.id).toBe(secondUpper);
+  expect(reorderLayer(stack, firstUpper, groups.textLayers[0]!.id)).toBe(stack);
+  expect(reorderLayer(stack, firstUpper, groups.basePicture.id)).toBe(stack);
+
+  // Hiding one upper picture layer, one text layer, and muting one sound layer omits them from export request.
+  let filtered = toggleLayerHidden(stack, firstUpper);
+  filtered = toggleLayerHidden(filtered, groups.textLayers[1]!.id);
+  filtered = toggleLayerMuted(filtered, groups.soundLayers[0]!.id);
+
+  const ws = createWorkspace(
+    {
+      ...sampleProject(),
+      media: { id: "a".repeat(32), name: "source.mp4", frames: 180, width: 1280, height: 720 },
+      layers: filtered,
+    },
+    false,
+  );
+  ws.range = { start: 0, end: 120 };
+  ws.cut.sequence = { clips: [{ start: 0, end: 180 }], markers: [] };
+
+  const req = buildBackendRequest(ws, "job-ten-layers").req;
+  expect(req.pictureOverlays).toHaveLength(8);
+  expect(req.textOverlays).toHaveLength(8);
+  expect(req.soundLayers).toHaveLength(9);
+});
+
+it("places sequential and partially overlapping titles at exact preview bottomPct instead of stacking by export index", async () => {
+  const { activeTextClipsAt, addLayer, resolveLayerStack, upsertTextLayerClip } = await import("./layers");
+  const { atFrame, committed } = await import("./composition");
+
+  let stack = resolveLayerStack({});
+  const secondTitle = addLayer(stack, "text", "Title 2");
+  stack = secondTitle.stack;
+  const thirdTitle = addLayer(stack, "text", "Title 3");
+  stack = thirdTitle.stack;
+
+  const baseTextId = stack.layers.find((l) => l.kind === "text")!.id;
+  // Sequential titles on separate layers: Title 1 [0, 30), Title 2 [30, 60), plus Title 3 [45, 90) overlapping only [45, 60).
+  stack = upsertTextLayerClip(stack, { layerId: baseTextId, text: "First", start: 0, end: 30 });
+  stack = upsertTextLayerClip(stack, { layerId: secondTitle.layer.id, text: "Second", start: 30, end: 60 });
+  stack = upsertTextLayerClip(stack, { layerId: thirdTitle.layer.id, text: "Third", start: 45, end: 90 });
+
+  const ws = createWorkspace(
+    {
+      ...sampleProject(),
+      media: { id: "a".repeat(32), name: "source.mp4", frames: 90, width: 1280, height: 720 },
+      layers: stack,
+    },
+    false,
+  );
+  ws.range = { start: 0, end: 90 };
+  ws.cut.sequence = { clips: [{ start: 0, end: 90 }], markers: [] };
+  // Base caption active ONLY during [0, 30).
+  ws.cut.layers = [
+    {
+      id: -10,
+      start: 0,
+      end: 30,
+      body: "",
+      status: "Done",
+      revision: 1,
+      effects: { ...emptyEffects(), caption: "Opening line", groups: ["Captions"] },
+    },
+  ];
+
+  const req = buildBackendRequest(ws, "job-seq-titles").req;
+  const overlays = req.textOverlays ?? [];
+  const edits = committed(ws.cut);
+
+  // Verify frame-for-frame agreement with preview activeTextClipsAt across all 4 regimes.
+  for (const frame of [10, 35, 50, 75]) {
+    const hasBaseCaption = Boolean(atFrame(edits, frame, ws.cut.sequence).caption);
+    const preview = activeTextClipsAt(stack, frame, hasBaseCaption).map((x) => ({
+      text: x.text,
+      bottomPct: x.bottomPct,
+      style: x.style,
+    }));
+    const exported = overlays
+      .filter((ov) => frame >= ov.start && frame < ov.end)
+      .map((ov) => ({
+        text: ov.text,
+        bottomPct: ov.bottomPct,
+        style: ov.style,
+      }));
+    expect(exported).toEqual(preview);
+  }
+
+  // Sequential Title 2 [30, 60) sits at bottomPct=6 (never stacked on top of ended Title 1 or ended base caption).
+  expect(overlays.find((o) => o.text === "Second")).toMatchObject({ start: 30, end: 60, bottomPct: 6 });
+  // Title 3 sits at 14 while overlapping Title 2 [45, 60) and drops to 6 once Title 2 ends [60, 90).
+  expect(overlays.filter((o) => o.text === "Third")).toEqual([
+    expect.objectContaining({ start: 45, end: 60, bottomPct: 14 }),
+    expect.objectContaining({ start: 60, end: 90, bottomPct: 6 }),
+  ]);
+});
+
+it("browser renderCut draws distinct overlay media decoders seeked to sourceStart + frame offset", async () => {
+  const { addLayer, dropClipOntoPictureLayer, resolveLayerStack } = await import("./layers");
+  const { renderCut } = await import("./render");
+  const { exportOptions } = await import("./exportOptions");
+
+  let stack = resolveLayerStack({});
+  const firstOverlay = addLayer(stack, "picture", "B-Roll 1");
+  stack = dropClipOntoPictureLayer(firstOverlay.stack, {
+    targetLayerId: firstOverlay.layer.id,
+    name: "Clip One",
+    start: 0,
+    end: 90,
+    sourceStart: 45,
+    mediaId: "1".repeat(32),
+  }).stack;
+  const secondOverlay = addLayer(stack, "picture", "B-Roll 2");
+  stack = dropClipOntoPictureLayer(secondOverlay.stack, {
+    targetLayerId: secondOverlay.layer.id,
+    name: "Clip Two",
+    start: 0,
+    end: 90,
+    sourceStart: 90,
+    mediaId: "2".repeat(32),
+  }).stack;
+
+  const drawnCalls: Array<{ src: string; currentTime: number }> = [];
+  const createdUrls: string[] = [];
+  const revokedUrls: string[] = [];
+
+  const origCreateElement = document.createElement.bind(document);
+  const origCreateObjectURL = URL.createObjectURL;
+  const origRevokeObjectURL = URL.revokeObjectURL;
+  const origAudioContext = globalThis.AudioContext;
+  const origMediaRecorder = globalThis.MediaRecorder;
+  const origRaf = globalThis.requestAnimationFrame;
+  const origCancelRaf = globalThis.cancelAnimationFrame;
+
+  let urlCounter = 0;
+  URL.createObjectURL = (blob: Blob) => {
+    const url = `blob:overlay-${++urlCounter}-${blob.type}`;
+    createdUrls.push(url);
+    return url;
+  };
+  URL.revokeObjectURL = (url: string) => {
+    revokedUrls.push(url);
+  };
+
+  class FakeAudioContext {
+    currentTime = 0;
+    createMediaStreamDestination() {
+      return { stream: { getAudioTracks: () => [], getTracks: () => [] } };
+    }
+    createGain() {
+      return { gain: { value: 1, setTargetAtTime: () => {} }, connect: (dest: unknown) => dest };
+    }
+    createMediaElementSource() {
+      return { connect: (dest: unknown) => dest };
+    }
+    createBiquadFilter() {
+      return {
+        type: "peaking",
+        frequency: { value: 0 },
+        gain: { value: 0, setTargetAtTime: () => {} },
+        Q: { value: 1 },
+        connect: (dest: unknown) => dest,
+      };
+    }
+    createAnalyser() {
+      return {
+        fftSize: 1024,
+        getFloatTimeDomainData: () => {},
+        connect: (dest: unknown) => dest,
+      };
+    }
+    createDynamicsCompressor() {
+      return { threshold: { value: 0 }, ratio: { value: 1 }, connect: (dest: unknown) => dest };
+    }
+    resume() {
+      return Promise.resolve();
+    }
+    close() {
+      return Promise.resolve();
+    }
+  }
+
+  class FakeMediaRecorder {
+    state = "inactive";
+    ondataavailable: ((e: { data: Blob }) => void) | null = null;
+    onstop: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    start() {
+      this.state = "recording";
+    }
+    pause() {
+      this.state = "paused";
+    }
+    resume() {
+      this.state = "recording";
+    }
+    stop() {
+      this.state = "inactive";
+      this.ondataavailable?.({ data: new Blob(["ok"], { type: "video/webm" }) });
+      this.onstop?.();
+    }
+  }
+
+  let rafTickCount = 0;
+  const createElementSpy = vi.spyOn(document, "createElement").mockImplementation(((tag: string) => {
+    if (tag === "video") {
+      let srcVal = "";
+      let currentTimeVal = 0;
+      const fakeVideo: Record<string, unknown> = {
+        playsInline: false,
+        muted: false,
+        preload: "",
+        paused: true,
+        ended: false,
+        playbackRate: 1,
+        videoWidth: 320,
+        videoHeight: 180,
+        onloadeddata: null as (() => void) | null,
+        onseeked: null as (() => void) | null,
+        onerror: null as (() => void) | null,
+        play() {
+          fakeVideo.paused = false;
+          return Promise.resolve();
+        },
+        pause() {
+          fakeVideo.paused = true;
+        },
+        removeAttribute(name: string) {
+          if (name === "src") srcVal = "";
+        },
+        load() {},
+      };
+      Object.defineProperty(fakeVideo, "src", {
+        get: () => srcVal,
+        set: (v: string) => {
+          srcVal = v;
+          queueMicrotask(() => (fakeVideo.onloadeddata as (() => void) | null)?.());
+        },
+      });
+      Object.defineProperty(fakeVideo, "currentTime", {
+        get: () => currentTimeVal,
+        set: (v: number) => {
+          currentTimeVal = v;
+          queueMicrotask(() => (fakeVideo.onseeked as (() => void) | null)?.());
+        },
+      });
+      return fakeVideo as unknown as HTMLElement;
+    }
+    if (tag === "canvas") {
+      const fakeCtx = {
+        fillStyle: "",
+        strokeStyle: "",
+        lineWidth: 1,
+        globalAlpha: 1,
+        filter: "",
+        font: "",
+        textAlign: "center",
+        textBaseline: "middle",
+        shadowColor: "",
+        shadowBlur: 0,
+        save: () => {},
+        restore: () => {},
+        translate: () => {},
+        scale: () => {},
+        beginPath: () => {},
+        rect: () => {},
+        clip: () => {},
+        fillRect: () => {},
+        strokeRect: () => {},
+        fillText: () => {},
+        measureText: (t: string) => ({ width: t.length * 8 }),
+        drawImage: (img: { src?: string; currentTime?: number }) => {
+          if (img && typeof img.src === "string") {
+            drawnCalls.push({ src: img.src, currentTime: Number(img.currentTime ?? 0) });
+          }
+        },
+      };
+      return {
+        width: 320,
+        height: 180,
+        getContext: () => fakeCtx,
+        captureStream: () => ({ addTrack: () => {}, getTracks: () => [] }),
+      } as unknown as HTMLElement;
+    }
+    return origCreateElement(tag);
+  }) as typeof document.createElement);
+
+  (globalThis as unknown as { AudioContext: unknown }).AudioContext = FakeAudioContext;
+  (globalThis as unknown as { MediaRecorder: unknown }).MediaRecorder = FakeMediaRecorder;
+  globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+    rafTickCount += 1;
+    if (rafTickCount <= 1) {
+      queueMicrotask(() => {
+        // Advance main video past end of selection on the second tick so export completes.
+        cb(16);
+      });
+    }
+    return rafTickCount;
+  }) as typeof requestAnimationFrame;
+  globalThis.cancelAnimationFrame = () => {};
+
+  try {
+    const ws = createWorkspace(
+      {
+        ...sampleProject(),
+        exportSource: "selection",
+        media: { id: "a".repeat(32), name: "base.mp4", frames: 90, width: 320, height: 180 },
+        layers: stack,
+      },
+      false,
+    );
+    ws.range = { start: 30, end: 60 };
+    ws.cut.sequence = { clips: [{ start: 0, end: 90 }], markers: [] };
+    const opts = exportOptions(ws.project, ws.range, ws.cut);
+
+    const store = {
+      getMedia: async (id: string) => new Blob([id], { type: `video/mp4;id=${id.slice(0, 4)}` }),
+    } as unknown as import("./storage").VideoStorage;
+
+    // Make the base video end right after drawing frame 30.
+    const origPlay = Object.getOwnPropertyDescriptor(Object.prototype, "play");
+    void origPlay;
+    let firstFrameDrawn = false;
+    const origRafImpl = globalThis.requestAnimationFrame;
+    globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+      if (!firstFrameDrawn) {
+        firstFrameDrawn = true;
+        // Mark base video ended on next callback so MediaRecorder finishes after drawing frame 30.
+        queueMicrotask(() => {
+          const baseCall = drawnCalls.find((c) => c.src === "blob:base-video");
+          expect(baseCall).toBeDefined();
+          cb(32);
+        });
+      }
+      return 1;
+    }) as typeof requestAnimationFrame;
+    void origRafImpl;
+
+    // Override createElement one layer deeper to mark base video ended after first draw.
+    let baseVideoRef: Record<string, unknown> | undefined;
+    const baseImpl = createElementSpy.getMockImplementation()!;
+    createElementSpy.mockImplementation(((tag: string) => {
+      const el = baseImpl(tag) as unknown as Record<string, unknown>;
+      if (tag === "canvas") {
+        const ctx = (el.getContext as () => Record<string, (...args: unknown[]) => unknown>)();
+        const prevDraw = ctx.drawImage;
+        ctx.drawImage = (...args: unknown[]) => {
+          prevDraw(...args);
+          const img = args[0] as { src?: string };
+          if (img?.src === "blob:base-video" && baseVideoRef) {
+            baseVideoRef.ended = true;
+          }
+        };
+      }
+      if (tag === "video" && !baseVideoRef) {
+        baseVideoRef = el;
+      }
+      return el as unknown as HTMLElement;
+    }) as typeof document.createElement);
+
+    const blob = await renderCut("blob:base-video", ws.cut, new AbortController().signal, () => {}, false, opts, {
+      store,
+      layers: stack,
+    });
+    expect(blob.size).toBeGreaterThan(0);
+
+    // Base video drawn at t=1.0s (frame 30); each overlay drawn from its OWN distinct mediaId decoder
+    // at (sourceStart + (30 - 0)) / 30 = 2.5s and 4.0s (matching PictureStage preview).
+    const overlayDraws = drawnCalls.filter((c) => c.src !== "blob:base-video");
+    expect(overlayDraws).toHaveLength(2);
+    expect(overlayDraws[0]!.src).toContain("id=1111");
+    expect(overlayDraws[0]!.currentTime).toBeCloseTo(2.5, 2);
+    expect(overlayDraws[1]!.src).toContain("id=2222");
+    expect(overlayDraws[1]!.currentTime).toBeCloseTo(4.0, 2);
+    expect(revokedUrls).toEqual(createdUrls);
+  } finally {
+    createElementSpy.mockRestore();
+    URL.createObjectURL = origCreateObjectURL;
+    URL.revokeObjectURL = origRevokeObjectURL;
+    (globalThis as unknown as { AudioContext: unknown }).AudioContext = origAudioContext;
+    (globalThis as unknown as { MediaRecorder: unknown }).MediaRecorder = origMediaRecorder;
+    globalThis.requestAnimationFrame = origRaf;
+    globalThis.cancelAnimationFrame = origCancelRaf;
+  }
 });

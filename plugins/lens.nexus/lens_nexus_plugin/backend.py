@@ -653,6 +653,37 @@ _COMPACT_AFFIRMATIVE_REFUSAL_MARKERS = (
 _LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1", "[::1]")
 
 
+_LOCAL_BRIDGE = "bridge://local"
+_LOCAL_GATEWAY_OFF = "Start the local Gateway to use this feature."
+
+
+def _local_gateway_address() -> str | None:
+    """A loopback port alone can be a tunnel to a different computer."""
+    from lens_nexus_plugin.recording_auth import is_proven_local_gateway
+
+    record = _gateway_discovery()
+    url = record.get("url")
+    if isinstance(url, str) and is_proven_local_gateway(url, record, pid_alive=_pid_alive):
+        return url.rstrip("/")
+    return None
+
+
+def _same_nexus(left: str | None, right: str | None) -> bool:
+    if not left or not right:
+        return False
+    a, b = left.rstrip("/"), right.rstrip("/")
+    if a == b:
+        return True
+    if _LOCAL_BRIDGE not in (a, b):
+        return False
+    return (b if a == _LOCAL_BRIDGE else a) == _local_gateway_address()
+
+
+def _require_local_gateway(selector: str | None) -> None:
+    if selector and selector.rstrip("/") == _LOCAL_BRIDGE and not _local_gateway_address():
+        raise PluginCommandError(_LOCAL_GATEWAY_OFF, kind="unavailable")
+
+
 def _assert_loopback(url: str) -> None:
     """The manifest declares network:localhost ONLY — a remote gateway needs
     network:internet declared instead (reviewer's audit: make the declared
@@ -2244,6 +2275,7 @@ class NexusBackend:
     ) -> tuple[Nexus, str, NexusAuth]:
         """`_source_client` with a selector, also returning the captured
         Gateway URL and auth for callers that subscribe on that source."""
+        _require_local_gateway(expected_gateway_url)
         portable = await self._nexus()
         if (
             expected_source_generation is not None
@@ -2257,7 +2289,7 @@ class NexusBackend:
         gateway = portable.configured_gateway
         if (
             not scope or not isinstance(gateway, str) or not gateway
-            or expected_gateway_url.rstrip("/") != gateway.rstrip("/")
+            or not _same_nexus(expected_gateway_url, gateway)
         ):
             raise PluginCommandError(mismatch, kind="user")
         url, bearer, cookie, csrf = scope
@@ -3350,13 +3382,14 @@ class NexusBackend:
                 raise PluginCommandError("Gateway link scope changed before authentication", kind="user")
             return client
 
+        _require_local_gateway(expected_gateway_url)
         generation = self._session_source_generation
         url, source = await self._resolve_gateway()
         self._check_link_login_in_progress()
         if self._session_source_generation != generation:
             raise PluginCommandError("Gateway link scope changed before authentication", kind="user")
         _assert_loopback(url)
-        if expected_gateway_url is not None and expected_gateway_url.rstrip("/") != url.rstrip("/"):
+        if expected_gateway_url is not None and not _same_nexus(expected_gateway_url, url):
             raise PluginCommandError("link gateway no longer matches the captured gateway", kind="user")
 
         env_err = self._env_bearer_error(url)
@@ -4175,6 +4208,13 @@ class NexusBackend:
         self._local_bridge_mode = bool(body.enabled)
         return NexusOkResult(ok=True)
 
+    def _uses_bridge(self, selector: str | None) -> bool:
+        return selector == _LOCAL_BRIDGE or (
+            getattr(self, "_local_bridge_mode", False)
+            and not self._is_remote_gateway_override()
+            and (not selector or _same_nexus(selector, _LOCAL_BRIDGE))
+        )
+
     async def _status_from_local_bridge(self) -> NexusStatusResult:
         try:
             whoami = await _daemon_ipc.query_whoami()
@@ -4182,7 +4222,8 @@ class NexusBackend:
             return NexusStatusResult(
                 configured=True,
                 connected=False,
-                gatewayUrl="bridge://local",
+                gatewayUrl=_LOCAL_BRIDGE,
+                localGatewayUrl=_local_gateway_address(),
                 recordingMode="bridge",
                 error=str(err),
                 writeAuthenticated=False,
@@ -4194,7 +4235,8 @@ class NexusBackend:
         return NexusStatusResult(
             configured=True,
             connected=True,
-            gatewayUrl="bridge://local",
+            gatewayUrl=_LOCAL_BRIDGE,
+            localGatewayUrl=_local_gateway_address(),
             recordingMode="bridge",
             writeAuthenticated=True,
             agentLifecycleAuthorized=True,
@@ -4562,11 +4604,7 @@ class NexusBackend:
     ) -> NexusThreadsResult:
         """The thread list. With `expectedGatewayUrl`, only that Gateway's."""
         expected_gw = (getattr(body, "expected_gateway_url", None) or "").strip()
-        if expected_gw == "bridge://local" or (
-            not expected_gw
-            and getattr(self, "_local_bridge_mode", False)
-            and not self._is_remote_gateway_override()
-        ):
+        if self._uses_bridge(expected_gw):
             start_gen = self._ensure_local_bridge_read_source(
                 expected_viewer=getattr(body, "expected_viewer", None),
             )
@@ -4997,11 +5035,7 @@ class NexusBackend:
         await self._follow_login(now=True)
         sent_at_ms = int(time.time() * 1000)
         expected_gw = (body.expected_gateway_url or "").strip()
-        if expected_gw == "bridge://local" or (
-            not expected_gw
-            and getattr(self, "_local_bridge_mode", False)
-            and not self._is_remote_gateway_override()
-        ):
+        if self._uses_bridge(expected_gw):
             if getattr(self, "_login_in_progress", 0) > 0:
                 raise PluginCommandError("Sign-in is in progress; nothing was sent", kind="unavailable")
             start_gen = self._ensure_local_bridge_read_source()
@@ -5206,11 +5240,7 @@ class NexusBackend:
             if body.node is not None and clean_suffix != body.node:
                 return _dm_refused("recipient node does not match qualified name; nothing was sent")
         expected_gw = (body.expected_gateway_url or "").strip()
-        if expected_gw == "bridge://local" or (
-            not expected_gw
-            and getattr(self, "_local_bridge_mode", False)
-            and not self._is_remote_gateway_override()
-        ):
+        if self._uses_bridge(expected_gw):
             if not getattr(self, "_local_bridge_mode", False) or self._is_remote_gateway_override():
                 return _dm_refused("local bridge is not active for this source; nothing was sent")
             if body.node is not None:
@@ -5319,7 +5349,7 @@ class NexusBackend:
             gateway, _ = await self._resolve_gateway()
             _assert_loopback(gateway)
             if (body.expected_gateway_url is not None
-                    and body.expected_gateway_url.rstrip("/") != gateway.rstrip("/")):
+                    and not _same_nexus(body.expected_gateway_url, gateway)):
                 raise PluginCommandError("the agent is linked on another Gateway", kind="user")
         except PluginCommandError as error:
             return _dm_refused(f"{error}; nothing was sent")
@@ -5596,11 +5626,7 @@ class NexusBackend:
         self, body: NexusMembersArgs, app_handle: "AppHandle"
     ) -> NexusMembersResult:
         expected_gw = getattr(body, "expected_gateway_url", None)
-        if expected_gw == "bridge://local" or (
-            getattr(self, "_local_bridge_mode", False)
-            and not expected_gw
-            and not self._is_remote_gateway_override()
-        ):
+        if self._uses_bridge(expected_gw):
             return await self._members_from_local_bridge()
         async with self._roster_source(body) as (client, captured):
             scope_key = self._roster_cache_scope_key(
@@ -6141,11 +6167,7 @@ class NexusBackend:
         self, body: NexusAgentRuntimesArgs, app_handle: "AppHandle"
     ) -> NexusRuntimesResult:
         expected_gw = (body.expected_gateway_url or "").strip()
-        if expected_gw == "bridge://local" or (
-            not expected_gw
-            and getattr(self, "_local_bridge_mode", False)
-            and not self._is_remote_gateway_override()
-        ):
+        if self._uses_bridge(expected_gw):
             start_gen = self._ensure_local_bridge_read_source()
             try:
                 payload = await _daemon_ipc.query_agent_runtimes(agent_id=body.agent_id)
@@ -6403,7 +6425,7 @@ class NexusBackend:
             raw
             and configured
             and configured != "bridge://local"
-            and raw.rstrip("/") != configured.rstrip("/")
+            and not _same_nexus(raw, configured)
         ):
             raise PluginCommandError("Hook request Gateway changed", kind="user")
         if getattr(self, "_local_bridge_mode", False) and (not raw or is_local_gateway_url(raw)):
@@ -6500,7 +6522,7 @@ class NexusBackend:
         self._host.require_capability("events:runtime-snapshot")
         client = await self._nexus()
         gateway = client.configured_gateway
-        if not gateway or body.gateway_url.rstrip("/") != gateway.rstrip("/"):
+        if not gateway or not _same_nexus(body.gateway_url, gateway):
             raise PluginCommandError("runtime watch Gateway no longer matches captured Gateway", kind="user")
         def emit_runtime_event(event: dict[str, Any]) -> None:
             frame = event.get("frame") if isinstance(event, dict) and event.get("kind") == "frame" else None
@@ -6768,11 +6790,7 @@ class NexusBackend:
     ) -> NexusRuntimesResult:
         """Active fleet runtime rows. With `expectedGatewayUrl`, only that Gateway's."""
         expected_gw = (getattr(body, "expected_gateway_url", None) or "").strip()
-        if expected_gw == "bridge://local" or (
-            not expected_gw
-            and getattr(self, "_local_bridge_mode", False)
-            and not self._is_remote_gateway_override()
-        ):
+        if self._uses_bridge(expected_gw):
             start_gen = self._ensure_local_bridge_read_source(
                 expected_viewer=getattr(body, "expected_viewer", None),
             )
@@ -6883,11 +6901,7 @@ class NexusBackend:
         ):
             raise PluginCommandError("Gateway source generation changed before read", kind="upstream")
         expected_gw = (body.expected_gateway_url or "").strip()
-        if expected_gw == "bridge://local" or (
-            not expected_gw
-            and getattr(self, "_local_bridge_mode", False)
-            and not self._is_remote_gateway_override()
-        ):
+        if self._uses_bridge(expected_gw):
             start_gen = self._ensure_local_bridge_read_source()
             try:
                 payload = await _daemon_ipc.query_message_read(body.id)
@@ -7593,11 +7607,7 @@ class NexusBackend:
         self, body: NexusThreadMetadataArgs, app_handle: "AppHandle"
     ) -> NexusThreadMetadataResult:
         expected_gw = (body.expected_gateway_url or "").strip()
-        if expected_gw == "bridge://local" or (
-            not expected_gw
-            and getattr(self, "_local_bridge_mode", False)
-            and not self._is_remote_gateway_override()
-        ):
+        if self._uses_bridge(expected_gw):
             start_gen = self._ensure_local_bridge_read_source()
             try:
                 payload = await _daemon_ipc.query_thread_metadata(body.name)
@@ -7642,11 +7652,7 @@ class NexusBackend:
         is fenced to that Gateway (`_source_client`); an uncertain outcome is
         reported, never retried."""
         expected_gw = (body.expected_gateway_url or "").strip()
-        if expected_gw == "bridge://local" or (
-            not expected_gw
-            and getattr(self, "_local_bridge_mode", False)
-            and not self._is_remote_gateway_override()
-        ):
+        if self._uses_bridge(expected_gw):
             if getattr(self, "_login_in_progress", 0) > 0:
                 if body.client_message_id is None:
                     raise PluginCommandError("Sign-in is in progress; nothing was sent", kind="unavailable")
@@ -7785,7 +7791,7 @@ class NexusBackend:
                 def current():
                     return generation == self._session_source_generation and viewer == self._channel_history_viewer(body.expected_gateway_url)
                 gateway, _source = await self._resolve_gateway()
-                if gateway != body.expected_gateway_url or not current():
+                if not _same_nexus(gateway, body.expected_gateway_url) or not current():
                     raise PluginCommandError("Gateway or operator changed; discard stale earlier page", kind="user")
                 earlier_lane = (scoped_viewer, body.agent_id, body.session_id)
                 earlier_store = lane_history.LaneHistoryStore(self._host.storage_dir, body.expected_gateway_url, host_data=self._host_data())
@@ -8212,7 +8218,7 @@ class NexusBackend:
         if not body.agent_id or not body.session_id or not body.expected_gateway_url:
             raise PluginCommandError("Saved recording read requires exact gateway, agentId and sessionId", kind="config")
         gateway, _source = await self._resolve_gateway()
-        if gateway != body.expected_gateway_url or not self._channel_history_viewer(gateway):
+        if not _same_nexus(gateway, body.expected_gateway_url) or not self._channel_history_viewer(gateway):
             raise PluginCommandError("Saved recording read refused: this lane is not on the signed-in Gateway", kind="user")
         binding = {"gateway": gateway, "agentId": body.agent_id, "sessionId": body.session_id}
         # A latest read is always a fresh newest window; paging keeps its cursor.
@@ -8326,7 +8332,7 @@ class NexusBackend:
             raise PluginCommandError("Gateway history requires exact gateway, agentId and sessionId", kind="config")
         generation = self._session_source_generation
         scope = await self._recording_auth_scope()
-        if scope.gateway != body.expected_gateway_url or scope.generation != generation:
+        if not _same_nexus(scope.gateway, body.expected_gateway_url) or scope.generation != generation:
             raise PluginCommandError("Gateway history scope changed; discard stale read", kind="config")
         operator_derived = (
             getattr(scope, "bearer", None) is None
@@ -8571,7 +8577,7 @@ class NexusBackend:
         client = await self._nexus()
         if (
             body.expected_gateway_url is not None
-            and body.expected_gateway_url.rstrip("/") != client.configured_gateway.rstrip("/")
+            and not _same_nexus(body.expected_gateway_url, client.configured_gateway)
         ):
             raise PluginCommandError(
                 "session gateway no longer matches the captured gateway", kind="user"
@@ -8904,7 +8910,7 @@ class NexusBackend:
             raise PluginCommandError(env_err, kind="auth")
         if (
             expected_gateway_url is not None
-            and expected_gateway_url.rstrip("/") != url.rstrip("/")
+            and not _same_nexus(expected_gateway_url, url)
         ):
             raise PluginCommandError(
                 "session gateway no longer matches the captured gateway", kind="user"
@@ -9090,7 +9096,7 @@ class NexusBackend:
             await self._follow_login(now=True)
             client = await self._nexus()
             gateway = client.configured_gateway
-            if body.expected_gateway_url is not None and body.expected_gateway_url.rstrip("/") != str(gateway).rstrip("/"):
+            if body.expected_gateway_url is not None and not _same_nexus(body.expected_gateway_url, str(gateway)):
                 raise PluginCommandError("session gateway no longer matches the captured gateway", kind="user")
             if not isinstance(gateway, str) or not gateway:
                 raise PluginCommandError("Nexus gateway is not configured for this session", kind="upstream")
@@ -9817,11 +9823,7 @@ class NexusBackend:
     ) -> NexusDmRecencyResult:
         """Read operator DM times once and return only requested roster members."""
         expected_gw = (body.expected_gateway_url or "").strip()
-        if expected_gw == "bridge://local" or (
-            not expected_gw
-            and getattr(self, "_local_bridge_mode", False)
-            and not self._is_remote_gateway_override()
-        ):
+        if self._uses_bridge(expected_gw):
             start_gen = self._ensure_local_bridge_read_source()
             me = _local_operator_display_name()
             try:
@@ -9847,7 +9849,7 @@ class NexusBackend:
                     raise PluginCommandError("Invalid Nexus dm recency response", kind="upstream")
                 if name in body.names and name not in times:
                     times[name] = when
-            return NexusDmRecencyResult(gatewayUrl="bridge://local", times=times)
+            return NexusDmRecencyResult(gatewayUrl=expected_gw or _LOCAL_BRIDGE, times=times)
         client, gateway, auth = await self._captured_source(
             body.expected_gateway_url, mismatch="dm gateway no longer matches the captured gateway")
         identity = self._channel_history_identity(gateway)
@@ -10002,7 +10004,7 @@ class NexusBackend:
             await self._follow_login(now=True)
             client = await self._nexus()
             gateway = client.configured_gateway
-            if body.expected_gateway_url is not None and body.expected_gateway_url.rstrip("/") != gateway.rstrip("/"):
+            if body.expected_gateway_url is not None and not _same_nexus(body.expected_gateway_url, gateway):
                 raise PluginCommandError("session gateway no longer matches the captured gateway", kind="user")
             self._require_portable_session_write_auth(gateway)
             author = await self._typed_author(
@@ -10755,8 +10757,7 @@ class NexusBackend:
         if (
             expected_gateway_url is not None
             and entry.get("expected_gateway_url") is not None
-            and entry["expected_gateway_url"].rstrip("/")
-            != expected_gateway_url.rstrip("/")
+            and not _same_nexus(entry["expected_gateway_url"], expected_gateway_url)
         ):
             return False
         if cls._normalize_compact_node(entry.get("node")) != cls._normalize_compact_node(
@@ -11631,7 +11632,7 @@ class NexusBackend:
             or (
                 body.expected_gateway_url is not None
                 and isinstance(reader_gateway, str)
-                and reader_gateway.rstrip("/") != body.expected_gateway_url.rstrip("/")
+                and not _same_nexus(reader_gateway, body.expected_gateway_url)
             )
             or (
                 norm_node is not None
@@ -12004,11 +12005,7 @@ class NexusBackend:
         clean = body.job_role.strip() if isinstance(body.job_role, str) else ""
         clean_role = clean or None
         expected_gw = (body.expected_gateway_url or "").strip()
-        if expected_gw == "bridge://local" or (
-            not expected_gw
-            and getattr(self, "_local_bridge_mode", False)
-            and not self._is_remote_gateway_override()
-        ):
+        if self._uses_bridge(expected_gw):
             start_gen = self._ensure_local_bridge_read_source()
             try:
                 await _daemon_ipc.set_agent_metadata(target_ref, {"role": clean_role})
@@ -12208,7 +12205,7 @@ class NexusBackend:
             owner_id=owner_id,
             internal_name=internal_name,
             metadata_payload=meta_payload,
-            source=client.configured_gateway,
+            source=body.expected_gateway_url or client.configured_gateway,
         )
 
     async def operator_profile_update(
@@ -12250,7 +12247,7 @@ class NexusBackend:
                 owner_id=owner_id,
                 internal_name=internal_name,
                 metadata_payload=meta_payload,
-                source=client.configured_gateway,
+                source=body.expected_gateway_url or client.configured_gateway,
             )
         req_payload: dict[str, Any] = {"metadata": patch}
         if body.expected_revision is not None:
@@ -12270,7 +12267,7 @@ class NexusBackend:
             owner_id=owner_id,
             internal_name=internal_name,
             metadata_payload=patched,
-            source=client.configured_gateway,
+            source=body.expected_gateway_url or client.configured_gateway,
         )
 
     async def kill_agent(
@@ -12662,11 +12659,7 @@ class NexusBackend:
             },
         }
         expected_gw = (body.expected_gateway_url or "").strip()
-        if expected_gw == "bridge://local" or (
-            not expected_gw
-            and getattr(self, "_local_bridge_mode", False)
-            and not self._is_remote_gateway_override()
-        ):
+        if self._uses_bridge(expected_gw):
             start_gen = self._ensure_local_bridge_read_source()
 
             def _guard_write() -> None:
@@ -12884,7 +12877,7 @@ class NexusBackend:
         3.1s agent_config_library bridge latency tail."""
         configured = self._configured_gateway()
         if expected_gateway_url and configured:
-            if expected_gateway_url.rstrip("/") != configured.rstrip("/"):
+            if not _same_nexus(expected_gateway_url, configured):
                 return {}, False
 
         clean_agent_id = agent_id.strip() if isinstance(agent_id, str) and agent_id.strip() else ""
@@ -12892,7 +12885,7 @@ class NexusBackend:
             client, url = await self._client()
         except Exception:
             return {}, False
-        if expected_gateway_url and expected_gateway_url.rstrip("/") != url.rstrip("/"):
+        if expected_gateway_url and not _same_nexus(expected_gateway_url, url):
             try:
                 await client.aclose()
             except Exception:
@@ -13163,7 +13156,7 @@ class NexusBackend:
         configured = self._configured_gateway()
         bridge_only = isinstance(expected_gateway_url, str) and expected_gateway_url.strip().startswith("bridge://")
         if expected_gateway_url and configured and not bridge_only:
-            if expected_gateway_url.rstrip("/") != configured.rstrip("/"):
+            if not _same_nexus(expected_gateway_url, configured):
                 return None
         try:
             accounts_mgr = getattr(self, "_accounts_mgr", None)
@@ -13272,7 +13265,7 @@ class NexusBackend:
         gateway_matches = not (
             body.expected_gateway_url
             and configured_gateway
-            and body.expected_gateway_url.rstrip("/") != configured_gateway.rstrip("/")
+            and not _same_nexus(body.expected_gateway_url, configured_gateway)
         )
         probe_local_custom_mcp = local_gateway and gateway_matches
         discovered_skills: list[dict[str, Any]] = []
@@ -13486,7 +13479,7 @@ class NexusBackend:
             gateway_matches = not (
                 expected_gw
                 and configured_clean
-                and expected_gw.rstrip("/") != configured_clean.rstrip("/")
+                and not _same_nexus(expected_gw, configured_clean)
             )
 
         live_harness: str | None = None
@@ -13579,7 +13572,7 @@ class NexusBackend:
                 else:
                     try:
                         client, url = await self._client()
-                        if not body.expected_gateway_url or body.expected_gateway_url.rstrip("/") == url.rstrip("/"):
+                        if not body.expected_gateway_url or _same_nexus(body.expected_gateway_url, url):
                             async with client:
                                 resp = await client.get(
                                     f"{url}/api/v1/agents/{quote(body.agent_id, safe='')}/permissions/auto-approve",
@@ -14017,7 +14010,7 @@ class NexusBackend:
         url = client.configured_gateway
         if (
             body.expected_gateway_url is not None
-            and body.expected_gateway_url.rstrip("/") != url.rstrip("/")
+            and not _same_nexus(body.expected_gateway_url, url)
         ):
             raise PluginCommandError(
                 "session gateway no longer matches the captured gateway", kind="user"
@@ -14231,7 +14224,7 @@ class NexusBackend:
         if body.source_generation != generation:
             raise PluginCommandError("Gateway history scope changed; discard stale read", kind="config")
         scope = await self._recording_auth_scope()
-        if scope.gateway != body.expected_gateway_url or scope.generation != generation:
+        if not _same_nexus(scope.gateway, body.expected_gateway_url) or scope.generation != generation:
             raise PluginCommandError("Gateway history scope changed; discard stale read", kind="config")
 
         requested = [

@@ -64,7 +64,15 @@ def test_only_this_page_and_raw_revision_in_this_project_are_approved(review, ev
     ):
         assert not _dispatch(READ, clone[0]).approved
     assert path.read_bytes() == ORIGINAL
-    assert not (path.parent.parent / ".git").exists()
+    assert (path.parent.parent / ".git").is_dir()
+    # Approval must not create any git commit (HEAD stays unborn on a fresh project).
+    import subprocess
+    head_check = subprocess.run(
+        ["git", "-C", str(path.parent.parent), "rev-parse", "--verify", "--quiet", "HEAD"],
+        capture_output=True,
+        check=False,
+    )
+    assert head_check.returncode != 0
     assert not _dispatch("projects.project_page_reads", {"project_id": scope["project_id"]}).reads
     assert changes == [("projects_changed", {"id": scope["project_id"], "page_review": "docs/handoff.md"}, 1)]
     assert events == []

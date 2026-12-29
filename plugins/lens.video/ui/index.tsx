@@ -5,6 +5,7 @@ import { createVideoStorage, type SpeechModelOption } from "./storage";
 import { Access } from "./Handoff";
 import { DEFAULT_CURATED_SKILLS, resolveCuratedSkills, VIDEO_SKILLS } from "./skills";
 import { SettingsRows } from "./SettingsRows";
+import { createVideoHeaderFactory, VideoBarTools } from "./videoHeaderBridge";
 import "./video.css";
 
 const plugin: LensPlugin = {
@@ -16,22 +17,30 @@ const plugin: LensPlugin = {
       void ctx.storage?.set("speechModel", model).catch(() => {});
     };
 
-    ctx.surfaces.bind("video", function ScopedEditor({ contextScopeBinding, params }) {
-      const ref = contextScopeBinding?.mode === "fixed" ? contextScopeBinding.target : contextScopeBinding?.scope;
-      const paramProject = typeof params?.projectId === "string" ? params.projectId : "";
-      const scope = ref?.kind === "lens.project" ? ref.id : paramProject;
-      const store = useMemo(() => ctx.backend && createVideoStorage(ctx.backend, scope), [scope]);
-      return <VideoEditor
-        key={scope}
-        store={store}
-        plugins={ctx.plugins}
-        loop={loop()}
-        speechModel={speechModel()}
-        onSpeechModel={saveSpeechModel}
-        skills={curatedSkills()}
-        projectScope={scope}
-      />;
-    });
+    ctx.surfaces.bind(
+      "video",
+      function ScopedEditor({ contextScopeBinding, params, surfaceInstanceId }) {
+        const ref = contextScopeBinding?.mode === "fixed" ? contextScopeBinding.target : contextScopeBinding?.scope;
+        const paramProject = typeof params?.projectId === "string" ? params.projectId : "";
+        const scope = ref?.kind === "lens.project" ? ref.id : paramProject;
+        const store = useMemo(() => ctx.backend && createVideoStorage(ctx.backend, scope), [scope]);
+        return <VideoEditor
+          key={surfaceInstanceId || scope}
+          store={store}
+          plugins={ctx.plugins}
+          loop={loop()}
+          speechModel={speechModel()}
+          onSpeechModel={saveSpeechModel}
+          skills={curatedSkills()}
+          paneId={surfaceInstanceId}
+          projectScope={scope}
+        />;
+      },
+      {
+        header: createVideoHeaderFactory(),
+        HeaderRightControls: VideoBarTools,
+      },
+    );
 
     ctx.surfaces.bind("video-settings", function VideoSettings() {
       const [enabled, setEnabled] = useState(loop);

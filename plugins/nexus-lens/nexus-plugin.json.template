@@ -1,0 +1,65 @@
+{
+  "schemaVersion": 2,
+  "id": "lens",
+  "package": "@egregore/nexus-lens",
+  "version": "0.2.2",
+  "displayName": "Lens",
+  "summary": "Stores what Lens shows and tells what is new",
+  "binary": "bin/nexus-lens",
+  "files": {
+    "bin/nexus-lens": "__REPLACE_WITH_64_HEX_SHA256__"
+  },
+  "requires": {
+    "minNexusVersion": "0.3.2"
+  },
+  "provides": [
+    {
+      "point": "mcp.tools",
+      "rpc": "lens.functions",
+      "toolPrefix": "lens__",
+      "transport": "worker",
+      "order": 300,
+      "timeoutMs": 5000,
+      "failMode": "closed"
+    }
+  ],
+  "hooks": [
+    {
+      "hook": "message.accepted",
+      "rpc": "lens.messages",
+      "transport": "worker",
+      "timeoutMs": 5000
+    },
+    {
+      "hook": "message.settled",
+      "rpc": "lens.settled",
+      "transport": "worker",
+      "timeoutMs": 5000
+    },
+    {
+      "hook": "live.stream",
+      "rpc": "lens.live",
+      "transport": "worker",
+      "timeoutMs": 5000
+    }
+  ],
+  "storage": {
+    "prefix": "lens_",
+    "tables": {}
+  },
+  "lifecycle": {
+    "onEnable": [
+      "on-enable"
+    ],
+    "onUpgrade": [
+      "on-upgrade"
+    ],
+    "onDisable": [
+      "on-disable"
+    ],
+    "onRemove": [
+      "on-remove"
+    ]
+  },
+  "stateDir": "lens-bridge"
+}

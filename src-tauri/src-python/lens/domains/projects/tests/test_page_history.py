@@ -1,6 +1,8 @@
 """Exercise the real page bridge, one isolated project home per test."""
 from pathlib import Path
+import shutil
 from lens.domains.projects import nerve_history as nh
+from lens.domains.projects._helpers import _project_internal_workspace_dir
 from lens.domains.projects.service import ProjectsService
 from lens.domains.projects.tests.test_nerve_pages import _bridge
 
@@ -21,11 +23,22 @@ def page(name):
     return dict(project_id=ident, kind="docs", slug="weekly")
 
 
-def test_no_implicit_enrollment_and_no_cross_project_stale_write():
+def _unenrolled_page(name):
+    """Create a synthetic project and strip its default .git to exercise manual C45 enrollment."""
+    doc = page(name)
+    dot_git = _project_internal_workspace_dir(doc["project_id"]) / ".git"
+    if dot_git.exists():
+        shutil.rmtree(dot_git)
+    return doc
+
+
+def test_default_project_git_repo_and_no_cross_project_stale_write():
     a, b = page("Bound one"), page("Bound two")
     first = ok("project_doc_write", **a, content="# First\n")
     second = ok("project_doc_write", **b, content="# Second\n")
-    assert ok("project_page_history", **a)["state"] == "not_enrolled"
+    assert (_project_internal_workspace_dir(a["project_id"]) / ".git").is_dir()
+    history = ok("project_page_history", **a)
+    assert history["state"] == "ok" and history["entries"] == []
     refused = invoke("project_doc_write", **b, expected_sha256=first["sha256"], content="# Bad\n")
     assert not refused["ok"] and "page_changed" in refused["error"]
     assert Path(second["path"]).read_text() == "# Second\n"
@@ -39,7 +52,7 @@ def test_project_page_history_validates_limits_and_scope():
 
 
 def test_history_capture_pages_and_diff_from_real_git():
-    doc = page("History writer")
+    doc = _unenrolled_page("History writer")
     path = Path(ok("project_doc_write", **doc, content="# Weekly\n\nFirst\n")["path"])
     home = path.parent.parent
     runner = nh.GitRunner(home)
@@ -61,7 +74,7 @@ def test_history_capture_pages_and_diff_from_real_git():
 
 
 def test_explicit_enrollment_confirmation_stale_inventory_and_counts():
-    doc = page("Earlier project")
+    doc = _unenrolled_page("Earlier project")
     scope = {"project_id": doc["project_id"]}
     snapshot = ok("project_page_inventory", **scope)
     assert snapshot["state"] == "not_enrolled"
@@ -144,7 +157,7 @@ def test_component_palette_only_gets_the_approved_version():
 
 
 def test_missing_enrollment_receipt_is_not_labeled_as_lens_baseline(monkeypatch):
-    doc = page("Lost enrollment receipt")
+    doc = _unenrolled_page("Lost enrollment receipt")
     path = Path(ok("project_doc_write", **doc, content="# First\n")["path"])
     home = path.parent.parent
     runner = nh.GitRunner(home)
@@ -245,7 +258,7 @@ def test_section_setup_does_not_follow_a_redirected_project_home(tmp_path):
 
 
 def test_history_reuses_log_until_tip_changes(monkeypatch):
-    doc = page("Cached history")
+    doc = _unenrolled_page("Cached history")
     path = Path(ok("project_doc_write", **doc, content="# Weekly\n\nFirst\n")["path"])
     home = path.parent.parent
     runner = nh.GitRunner(home)
@@ -295,7 +308,7 @@ def test_files_save_hook_captures_local_user_commit_and_retries_when_locked():
     from lens.domains.workspace.service import WorkspaceService
 
     WorkspaceService()
-    doc = page("Files hook-up")
+    doc = _unenrolled_page("Files hook-up")
     scope = {"project_id": doc["project_id"]}
     created = ok("project_doc_write", **doc, content="# Weekly\n\nBaseline\n")
     path = Path(created["path"])
@@ -365,7 +378,7 @@ def test_files_save_hook_captures_local_user_commit_and_retries_when_locked():
 def test_finish_partial_wire_command_requires_confirmation():
     from lens.domains.projects.tests import nerve_history_fixtures as fx
 
-    doc = page("Finish partial wire")
+    doc = _unenrolled_page("Finish partial wire")
     scope = {"project_id": doc["project_id"]}
     created = ok("project_doc_write", **doc, content="# Weekly\n\nV1\n")
     home = Path(created["path"]).parent.parent

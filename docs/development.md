@@ -62,6 +62,10 @@ npm run tauri:dev:no-compositing
 
 On Linux, the Rust entrypoint disables WebKitGTK DMA-BUF rendering by default unless `LENS_ENABLE_DMABUF_RENDERER` or `WEBKIT_DISABLE_DMABUF_RENDERER` is already set. The script variants provide quick ways to compare compositor behavior.
 
+## Nexus Lens Bridge
+
+The Rust Nexus storage/live bridge lives in `plugins/nexus-lens/` as a standalone Cargo crate (separate from the renderer and Python host). To build, lint, and test it from source on Linux or Windows (PowerShell), install Rust 1.93+ and run `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked`, and `cargo build --release --locked` inside `plugins/nexus-lens/`; the binary is written to `plugins/nexus-lens/target/release/nexus-lens` on Linux or `plugins\nexus-lens\target\release\nexus-lens.exe` on Windows. On Linux x64, to package the built binary for an isolated `NEXUS_HOME`, run `scripts/build-and-package-linux` (or `scripts/package-linux dist target/release/nexus-lens`) from `plugins/nexus-lens/`, which substitutes the binary SHA-256 into `nexus-plugin.json` inside `nexus-lens-0.2.2-linux-x64.tar.gz` alongside its `.sha256` file, and install following `plugins/nexus-lens/scripts/INSTALL.md` with separate `LENS_DATA_HOME` and `LENS_CONFIG_DIR`; on Windows only build and test are documented here until a Windows packaging script is added.
+
 ## Environment Variables
 
 | Variable | Purpose |

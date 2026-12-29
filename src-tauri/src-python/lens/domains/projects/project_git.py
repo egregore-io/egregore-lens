@@ -1,0 +1,1535 @@
+"""Project-level Git repository initialization and takeover.
+
+Every project's internal folder (`LENS_DATA_HOME/projects/<id>/`) gets an
+ordinary `.git` repository on by default.
+
+- New projects initialize `.git` (`main`) automatically when their workspace is
+  created.
+- Existing projects without `.git` are initialized once with a baseline commit
+  of existing allowed files, leaving every working-tree file untouched.
+- Existing `.git` repositories (hand-made or created by an earlier Nerve Center
+  enrollment) are taken over in place: existing branches, commits, remotes,
+  user exclude rules, and user staged index entries are preserved.
+
+Scope (allowlist enforced in Lens staging, never `/*` in `.git/info/exclude`):
+- Nerve Center pages: top-level `*.md` in `plans/`, `docs/`, `reports/`,
+  `templates/`, `notes/` (excluding generated `plans/index.md`).
+- Roles: `skills/lens-projects/SKILL.md`, `skills/role-<slug>/SKILL.md`,
+  `roles.json`, `team-roles.json` (excluding `**/.versions/`).
+- Onboarding: `onboarding.md` and `onboarding/**/*.md` (non-hidden `.md` files).
+
+`.git/info/exclude` receives only a managed denylist block for secrets,
+databases, locks, logs, caches, runtime folders, and large media/binaries,
+so unrelated user files in a taken-over repository remain visible in
+`git status`. Any legacy `# lens-nerve-center:begin ... # lens-nerve-center:end`
+block is migrated in place to the denylist block while preserving all user
+exclude lines.
+
+Baseline commits run against a private temporary `GIT_INDEX_FILE` seeded from
+`HEAD` and update only the committed paths in `.git/index`, deferring any path
+that already has staged changes in the user's index and never committing
+unrelated staged entries or git-ignored pages. A missing or failing `git`
+executable never blocks project creation or opening.
+"""
+from __future__ import annotations
+
+import logging
+import os
+import re
+import shutil
+import stat
+import subprocess
+import tempfile
+import threading
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal
+
+logger = logging.getLogger(__name__)
+
+GIT_DIR = ".git"
+DEFAULT_BRANCH = "main"
+LENS_AUTHOR_NAME = "Lens"
+LENS_AUTHOR_EMAIL = "lens@lens.invalid"
+
+MAX_TEXT_FILE_BYTES = 2 * 1024 * 1024  # 2 MiB
+
+PAGE_FOLDERS = ("plans", "docs", "reports", "templates", "notes")
+ROLE_ROOT_FILES = frozenset({"roles.json", "team-roles.json"})
+ONBOARDING_ROOT_FILES = frozenset({"onboarding.md"})
+TRACKED_ROOT_FILES = ROLE_ROOT_FILES | ONBOARDING_ROOT_FILES
+_ROLE_SKILL_RE = re.compile(r"^skills/(?:lens-projects|role-[a-z0-9][a-z0-9-]{0,62})/SKILL\.md$")
+_GENERATED_EXCLUDED_PATHS = frozenset({"plans/index.md"})
+_OID_RE = re.compile(r"^[0-9a-f]{40}(?:[0-9a-f]{24})?$")
+
+LEGACY_EXCLUDE_BEGIN = "# lens-nerve-center:begin"
+LEGACY_EXCLUDE_END = "# lens-nerve-center:end"
+EXCLUDE_BEGIN = "# lens-project-git:begin"
+EXCLUDE_END = "# lens-project-git:end"
+
+_DENY_EXCLUDE_RULES: tuple[str, ...] = (
+    # Secrets and sign-in material
+    ".env",
+    ".env.*",
+    "*.pem",
+    "*.key",
+    "*.p12",
+    "*.pfx",
+    "*.jks",
+    "*.keystore",
+    "*.netrc",
+    "*secret*",
+    "*token*",
+    "*credential*",
+    "auth*.json",
+    "oauth*.json",
+    "id_rsa*",
+    "id_ed25519*",
+    # Databases, WAL files, and locks
+    "*.db",
+    "*.sqlite",
+    "*.sqlite3",
+    "*.db-wal",
+    "*.db-shm",
+    "*.sqlite-wal",
+    "*.sqlite-shm",
+    "*.sqlite3-wal",
+    "*.sqlite3-shm",
+    "*.lock",
+    "*.pid",
+    # Runtime, caches, logs, and generated files
+    "/logs/",
+    "/inbox/",
+    "/artifacts/",
+    "/scripts/",
+    "/assets/",
+    "/cache/",
+    "/.cache/",
+    "**/.versions/",
+    "**/node_modules/",
+    "**/__pycache__/",
+    "/plans/index.md",
+    "*.tmp",
+    "*.bak",
+    "*.swp",
+    # Large media, films, archives, and binaries
+    "*.mp4",
+    "*.mov",
+    "*.mkv",
+    "*.webm",
+    "*.avi",
+    "*.m4v",
+    "*.gif",
+    "*.wav",
+    "*.mp3",
+    "*.flac",
+    "*.zip",
+    "*.tar",
+    "*.gz",
+    "*.zst",
+    "*.7z",
+    "*.iso",
+    "*.qcow2",
+    "*.pdf",
+    "*.exe",
+    "*.dll",
+    "*.so",
+    "*.dylib",
+)
+
+EXCLUDE_BLOCK = "\n".join((EXCLUDE_BEGIN, *_DENY_EXCLUDE_RULES, EXCLUDE_END)) + "\n"
+
+_FORBIDDEN_EXTENSIONS = frozenset({
+    ".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".netrc",
+    ".db", ".sqlite", ".sqlite3", ".lock", ".pid", ".tmp", ".bak", ".swp",
+    ".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v", ".gif",
+    ".wav", ".mp3", ".flac",
+    ".zip", ".tar", ".gz", ".zst", ".7z", ".iso", ".qcow2", ".pdf",
+    ".exe", ".dll", ".so", ".dylib",
+})
+
+_FORBIDDEN_NAME_TOKENS = ("secret", "token", "credential")
+_GIT_OPERATION_MARKERS = (
+    "MERGE_HEAD",
+    "REBASE_HEAD",
+    "CHERRY_PICK_HEAD",
+    "REVERT_HEAD",
+    "BISECT_LOG",
+    "rebase-merge",
+    "rebase-apply",
+)
+
+_ADOPTED_CONFIG_KEY = "lens.projectGitInitialized"
+
+_GIT_SAFE_CONFIG_ARGS: tuple[str, ...] = (
+    "-c", "core.hooksPath=/dev/null",
+    "-c", "commit.gpgsign=false",
+    "-c", "tag.gpgsign=false",
+    "-c", "core.fsmonitor=false",
+    "-c", "core.autocrlf=false",
+    "-c", "core.splitIndex=false",
+    "-c", "core.untrackedCache=false",
+    "-c", "gc.auto=0",
+    "-c", "core.quotepath=false",
+)
+
+_REPO_LOCKS_GUARD = threading.Lock()
+_REPO_LOCKS: dict[str, threading.Lock] = {}
+_INITIALIZED_REPOS_GUARD = threading.Lock()
+_INITIALIZED_REPOS: set[str] = set()
+_INITIALIZED_REPOS_MAX = 512
+
+RepoInitStatus = Literal[
+    "initialized",
+    "taken_over",
+    "already_ready",
+    "deferred_git_operation",
+    "partial_failure",
+    "git_unavailable",
+    "failed",
+]
+
+
+@dataclass(frozen=True)
+class ProjectGitInitResult:
+    status: RepoInitStatus
+    project_dir: str
+    commit: str | None = None
+    committed_paths: tuple[str, ...] = ()
+    deferred_paths: tuple[str, ...] = ()
+    reason: str | None = None
+
+
+def _repo_lock(project_dir: Path) -> threading.Lock:
+    key = os.path.abspath(project_dir)
+    with _REPO_LOCKS_GUARD:
+        lock = _REPO_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _REPO_LOCKS[key] = lock
+        return lock
+
+
+def reset_initialized_cache() -> None:
+    """Clear the in-process memoized set of initialized project directories."""
+    with _INITIALIZED_REPOS_GUARD:
+        _INITIALIZED_REPOS.clear()
+
+
+def is_forbidden_project_path(rel_posix: str) -> bool:
+    """Return True if any segment or filename matches hard secret/DB/cache/media rules."""
+    cleaned = rel_posix.replace("\\", "/").strip("/")
+    if not cleaned:
+        return True
+    if cleaned in _GENERATED_EXCLUDED_PATHS:
+        return True
+    parts = cleaned.split("/")
+    for part in parts:
+        if not part or part in (".", "..") or part.startswith("."):
+            return True
+        if part in ("node_modules", "__pycache__", ".versions"):
+            return True
+    filename = parts[-1]
+    lower = filename.lower()
+    if lower == ".env" or lower.startswith(".env."):
+        return True
+    if lower.startswith(("auth", "oauth")) and lower.endswith(".json"):
+        return True
+    if lower.startswith(("id_rsa", "id_ed25519")):
+        return True
+    if lower.endswith(("-wal", "-shm")):
+        return True
+    if any(tok in lower for tok in _FORBIDDEN_NAME_TOKENS):
+        return True
+    dot_idx = lower.rfind(".")
+    if dot_idx > 0 and lower[dot_idx:] in _FORBIDDEN_EXTENSIONS:
+        return True
+    return False
+
+
+def is_tracked_project_path(rel_posix: str) -> bool:
+    """Return True iff `rel_posix` is inside Lens's positive project tracking set.
+
+    Default deny is enforced here in Python rather than via `/*` in
+    `.git/info/exclude`, so unrelated user files in a taken-over repository
+    remain visible in `git status`.
+    """
+    cleaned = rel_posix.replace("\\", "/").strip("/")
+    if not cleaned or is_forbidden_project_path(cleaned):
+        return False
+    parts = cleaned.split("/")
+    # Root role JSON files and root onboarding Markdown
+    if len(parts) == 1:
+        return cleaned in TRACKED_ROOT_FILES
+    top = parts[0]
+    # Top-level Markdown pages in Nerve Center folders
+    if top in PAGE_FOLDERS:
+        return len(parts) == 2 and parts[1].lower().endswith(".md")
+    # Project and role SKILL.md files (excluding .versions)
+    if top == "skills":
+        return bool(_ROLE_SKILL_RE.fullmatch(cleaned))
+    # Onboarding Markdown files (flat or nested under onboarding/)
+    if top == "onboarding":
+        return len(parts) >= 2 and parts[-1].lower().endswith(".md")
+    return False
+
+
+def _find_git(path_env: str | None = None) -> str | None:
+    search = os.environ.get("PATH", "") if path_env is None else path_env
+    found = shutil.which("git", path=search)
+    return found if found and os.path.isabs(found) else None
+
+
+def _git_env(
+    *,
+    index_file: Path | None = None,
+    author_name: str | None = None,
+    author_email: str | None = None,
+    path_env: str | None = None,
+) -> dict[str, str]:
+    env: dict[str, str] = {
+        "PATH": os.environ.get("PATH", "") if path_env is None else path_env,
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "LC_ALL": "C",
+    }
+    for key in ("HOME", "USERPROFILE", "SYSTEMROOT", "WINDIR", "TMP", "TEMP", "TMPDIR"):
+        val = os.environ.get(key)
+        if val:
+            env[key] = val
+    if index_file is not None:
+        env["GIT_INDEX_FILE"] = str(index_file)
+    if author_name is not None:
+        env["GIT_AUTHOR_NAME"] = author_name
+        env["GIT_COMMITTER_NAME"] = LENS_AUTHOR_NAME
+    if author_email is not None:
+        env["GIT_AUTHOR_EMAIL"] = author_email
+        env["GIT_COMMITTER_EMAIL"] = LENS_AUTHOR_EMAIL
+    return env
+
+
+def _run_git(
+    git_bin: str,
+    project_dir: Path,
+    args: list[str],
+    *,
+    git_dir: Path | None = None,
+    index_file: Path | None = None,
+    stdin_bytes: bytes | None = None,
+    author_name: str | None = None,
+    author_email: str | None = None,
+    path_env: str | None = None,
+    timeout: float = 30.0,
+) -> subprocess.CompletedProcess[bytes]:
+    argv = [git_bin, "--no-pager", "--no-optional-locks"]
+    if git_dir is not None:
+        argv.extend([f"--git-dir={git_dir}", f"--work-tree={project_dir}"])
+    argv.extend(_GIT_SAFE_CONFIG_ARGS)
+    argv.extend(args)
+    return subprocess.run(
+        argv,
+        cwd=str(project_dir),
+        env=_git_env(
+            index_file=index_file,
+            author_name=author_name,
+            author_email=author_email,
+            path_env=path_env,
+        ),
+        input=stdin_bytes,
+        capture_output=True,
+        timeout=timeout,
+        check=False,
+    )
+
+
+def _resolve_git_dir(git_bin: str, project_dir: Path, path_env: str | None = None) -> Path | None:
+    dot_git = project_dir / GIT_DIR
+    if not os.path.lexists(dot_git):
+        return None
+    if dot_git.is_symlink():
+        return None
+    if dot_git.is_dir():
+        return dot_git
+    if dot_git.is_file():
+        res = _run_git(git_bin, project_dir, ["rev-parse", "--git-dir"], path_env=path_env)
+        if res.returncode != 0:
+            return None
+        raw = res.stdout.decode("utf-8", errors="replace").strip()
+        if not raw:
+            return None
+        resolved = Path(raw)
+        if not resolved.is_absolute():
+            resolved = (project_dir / resolved).resolve(strict=False)
+        if resolved.is_symlink() or not resolved.is_dir():
+            return None
+        return resolved
+    return None
+
+
+def _replace_marker_block(text: str, begin: str, end: str, replacement: str) -> tuple[str, bool]:
+    pattern = re.compile(
+        r"^" + re.escape(begin) + r"\r?\n.*?^" + re.escape(end) + r"\r?\n?",
+        re.DOTALL | re.MULTILINE,
+    )
+    if not pattern.search(text):
+        return text, False
+    updated = pattern.sub(lambda _: replacement, text, count=1)
+    return updated, True
+
+
+def _update_managed_excludes(git_dir: Path) -> None:
+    """Update only Lens's managed denylist block in `.git/info/exclude`.
+
+    Preserves all user lines verbatim. Migrates any legacy
+    `# lens-nerve-center:begin ... # lens-nerve-center:end` block (which used
+    `/*`) to the denylist-only `# lens-project-git:begin ... end` block.
+    """
+    info_dir = git_dir / "info"
+    if info_dir.is_symlink():
+        return
+    info_dir.mkdir(parents=True, exist_ok=True)
+    exclude_path = info_dir / "exclude"
+    if exclude_path.is_symlink():
+        return
+    existing = ""
+    if exclude_path.is_file():
+        existing = exclude_path.read_text(encoding="utf-8", errors="replace")
+
+    updated, replaced_current = _replace_marker_block(existing, EXCLUDE_BEGIN, EXCLUDE_END, EXCLUDE_BLOCK)
+    if replaced_current:
+        # Also remove any stray legacy block if both somehow existed.
+        updated, _ = _replace_marker_block(updated, LEGACY_EXCLUDE_BEGIN, LEGACY_EXCLUDE_END, "")
+    else:
+        updated, replaced_legacy = _replace_marker_block(
+            existing, LEGACY_EXCLUDE_BEGIN, LEGACY_EXCLUDE_END, EXCLUDE_BLOCK
+        )
+        if not replaced_legacy:
+            if existing and not existing.endswith("\n"):
+                updated = existing + "\n" + EXCLUDE_BLOCK
+            else:
+                updated = existing + EXCLUDE_BLOCK
+
+    if updated != existing:
+        exclude_path.write_text(updated, encoding="utf-8")
+
+
+def _has_active_git_operation(git_dir: Path) -> bool:
+    if (git_dir / "index.lock").exists():
+        return True
+    return any((git_dir / marker).exists() for marker in _GIT_OPERATION_MARKERS)
+
+
+def _safe_read_regular_text(project_dir: Path, rel_posix: str) -> bytes | None:
+    """Read `rel_posix` under `project_dir` without following any symlink."""
+    parts = rel_posix.split("/")
+    cur = project_dir
+    for part in parts[:-1]:
+        cur = cur / part
+        if cur.is_symlink() or not cur.is_dir():
+            return None
+        if os.path.lexists(cur / GIT_DIR):
+            return None
+    target = cur / parts[-1]
+    if target.is_symlink():
+        return None
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(target, flags)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return None
+        if st.st_size > MAX_TEXT_FILE_BYTES:
+            return None
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > MAX_TEXT_FILE_BYTES:
+                return None
+            chunks.append(chunk)
+        data = b"".join(chunks)
+    finally:
+        os.close(fd)
+    if b"\x00" in data:
+        return None
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    return data
+
+
+def _collect_candidate_paths(project_dir: Path) -> list[str]:
+    """Scan only the allowed folders/files under `project_dir` without following symlinks."""
+    found: list[str] = []
+
+    # 1. Root role JSON files and root onboarding Markdown
+    for name in sorted(TRACKED_ROOT_FILES):
+        p = project_dir / name
+        if not p.is_symlink() and p.is_file() and is_tracked_project_path(name):
+            found.append(name)
+
+    # 2. Top-level Markdown pages in Nerve Center folders
+    for folder in PAGE_FOLDERS:
+        fdir = project_dir / folder
+        if fdir.is_symlink() or not fdir.is_dir() or os.path.lexists(fdir / GIT_DIR):
+            continue
+        try:
+            entries = sorted(os.scandir(fdir), key=lambda e: e.name)
+        except OSError:
+            continue
+        for entry in entries:
+            if entry.is_symlink() or not entry.is_file(follow_symlinks=False):
+                continue
+            rel = f"{folder}/{entry.name}"
+            if is_tracked_project_path(rel):
+                found.append(rel)
+
+    # 3. Project and role SKILL.md files under skills/
+    skills_dir = project_dir / "skills"
+    if not skills_dir.is_symlink() and skills_dir.is_dir() and not os.path.lexists(skills_dir / GIT_DIR):
+        try:
+            subdirs = sorted(os.scandir(skills_dir), key=lambda e: e.name)
+        except OSError:
+            subdirs = []
+        for sub in subdirs:
+            if sub.is_symlink() or not sub.is_dir(follow_symlinks=False):
+                continue
+            if os.path.lexists(Path(sub.path) / GIT_DIR):
+                continue
+            rel = f"skills/{sub.name}/SKILL.md"
+            skill_file = Path(sub.path) / "SKILL.md"
+            if not skill_file.is_symlink() and skill_file.is_file() and is_tracked_project_path(rel):
+                found.append(rel)
+
+    # 4. Onboarding Markdown files (flat or nested under onboarding/)
+    onboard_dir = project_dir / "onboarding"
+    if not onboard_dir.is_symlink() and onboard_dir.is_dir() and not os.path.lexists(onboard_dir / GIT_DIR):
+        for root_str, dirnames, filenames in os.walk(onboard_dir, followlinks=False):
+            root_path = Path(root_str)
+            # Prune hidden dirs, symlinks, and nested git repos
+            dirnames[:] = sorted(
+                d for d in dirnames
+                if not d.startswith(".")
+                and not (root_path / d).is_symlink()
+                and not os.path.lexists(root_path / d / GIT_DIR)
+            )
+            for fname in sorted(filenames):
+                if fname.startswith("."):
+                    continue
+                fpath = root_path / fname
+                if fpath.is_symlink():
+                    continue
+                rel = fpath.relative_to(project_dir).as_posix()
+                if is_tracked_project_path(rel):
+                    found.append(rel)
+
+    return sorted(set(found))
+
+
+def _filter_git_ignored(
+    git_bin: str,
+    project_dir: Path,
+    git_dir: Path,
+    paths: list[str],
+    path_env: str | None = None,
+) -> list[str]:
+    """Exclude any path matched by git ignore rules (`.gitignore` or `.git/info/exclude`)."""
+    if not paths:
+        return []
+    stdin_payload = b"".join(p.encode("utf-8") + b"\x00" for p in paths)
+    res = _run_git(
+        git_bin,
+        project_dir,
+        ["check-ignore", "--no-index", "--stdin", "-z"],
+        git_dir=git_dir,
+        stdin_bytes=stdin_payload,
+        path_env=path_env,
+    )
+    # Exit 0: some paths ignored; exit 1: none ignored; >1: git error (fail closed -> skip all)
+    if res.returncode == 1:
+        return paths
+    if res.returncode != 0:
+        return []
+    ignored = {
+        raw.decode("utf-8", errors="replace")
+        for raw in res.stdout.split(b"\x00")
+        if raw
+    }
+    return [p for p in paths if p not in ignored]
+
+
+def _is_bare_repo(git_bin: str, project_dir: Path, git_dir: Path, path_env: str | None = None) -> bool:
+    res = _run_git(
+        git_bin,
+        project_dir,
+        ["rev-parse", "--is-bare-repository"],
+        git_dir=git_dir,
+        path_env=path_env,
+    )
+    return res.returncode == 0 and res.stdout.decode("utf-8", errors="replace").strip().lower() == "true"
+
+
+def _read_head_branch_ref(git_bin: str, project_dir: Path, git_dir: Path, path_env: str | None = None) -> str | None:
+    """Return the symbolic branch ref of HEAD (e.g. `refs/heads/main`), or None if detached/invalid."""
+    res = _run_git(
+        git_bin,
+        project_dir,
+        ["symbolic-ref", "--quiet", "HEAD"],
+        git_dir=git_dir,
+        path_env=path_env,
+    )
+    if res.returncode != 0:
+        return None
+    ref = res.stdout.decode("utf-8", errors="replace").strip()
+    return ref if ref.startswith("refs/heads/") else None
+
+
+def _has_unmerged_index_entries(git_bin: str, project_dir: Path, git_dir: Path, path_env: str | None = None) -> bool:
+    res = _run_git(
+        git_bin,
+        project_dir,
+        ["ls-files", "--unmerged", "-z"],
+        git_dir=git_dir,
+        path_env=path_env,
+    )
+    return res.returncode != 0 or bool(res.stdout)
+
+
+def _read_ref_oid(
+    git_bin: str,
+    project_dir: Path,
+    git_dir: Path,
+    ref: str,
+    path_env: str | None = None,
+) -> str | None:
+    res = _run_git(
+        git_bin,
+        project_dir,
+        ["rev-parse", "--verify", "--quiet", ref],
+        git_dir=git_dir,
+        path_env=path_env,
+    )
+    if res.returncode != 0:
+        return None
+    oid = res.stdout.decode("utf-8", errors="replace").strip()
+    return oid if _OID_RE.fullmatch(oid) else None
+
+
+def _read_user_staged_paths(
+    git_bin: str,
+    project_dir: Path,
+    git_dir: Path,
+    head_oid: str | None,
+    path_env: str | None = None,
+) -> set[str] | None:
+    """Return paths currently staged in the user's real `.git/index`, or None on git error (fail closed)."""
+    if head_oid is not None:
+        res = _run_git(
+            git_bin,
+            project_dir,
+            ["diff", "--cached", "--no-renames", "--name-only", "-z"],
+            git_dir=git_dir,
+            path_env=path_env,
+        )
+    else:
+        res = _run_git(
+            git_bin,
+            project_dir,
+            ["ls-files", "--cached", "-z"],
+            git_dir=git_dir,
+            path_env=path_env,
+        )
+    if res.returncode != 0:
+        return None
+    return {
+        raw.decode("utf-8", errors="replace")
+        for raw in res.stdout.split(b"\x00")
+        if raw
+    }
+
+
+def _read_head_blob_oids(
+    git_bin: str,
+    project_dir: Path,
+    git_dir: Path,
+    head_oid: str | None,
+    paths: list[str],
+    path_env: str | None = None,
+) -> dict[str, str]:
+    """Map tracked `paths` present in `HEAD` to their blob OIDs."""
+    if head_oid is None or not paths:
+        return {}
+    res = _run_git(
+        git_bin,
+        project_dir,
+        ["ls-tree", "-r", "-z", head_oid, "--", *paths],
+        git_dir=git_dir,
+        path_env=path_env,
+    )
+    if res.returncode != 0:
+        return {}
+    blobs: dict[str, str] = {}
+    for entry in res.stdout.split(b"\x00"):
+        if not entry or b"\t" not in entry:
+            continue
+        meta, path_bytes = entry.split(b"\t", 1)
+        meta_parts = meta.decode("utf-8", errors="replace").split()
+        if len(meta_parts) >= 3 and meta_parts[1] == "blob":
+            blobs[path_bytes.decode("utf-8", errors="replace")] = meta_parts[2]
+    return blobs
+
+
+def _is_repo_adopted(
+    git_bin: str,
+    project_dir: Path,
+    git_dir: Path,
+    path_env: str | None = None,
+) -> bool:
+    """Return True if one-time Lens initialization/adoption was already persisted in local git config."""
+    res = _run_git(
+        git_bin,
+        project_dir,
+        ["config", "--local", "--bool", "--get", _ADOPTED_CONFIG_KEY],
+        git_dir=git_dir,
+        path_env=path_env,
+    )
+    return res.returncode == 0 and res.stdout.decode("utf-8", errors="replace").strip().lower() == "true"
+
+
+def _mark_repo_adopted(
+    git_bin: str,
+    project_dir: Path,
+    git_dir: Path,
+    path_env: str | None = None,
+) -> bool:
+    """Persist one-time initialization/adoption completion in local git config."""
+    res = _run_git(
+        git_bin,
+        project_dir,
+        ["config", "--local", _ADOPTED_CONFIG_KEY, "true"],
+        git_dir=git_dir,
+        path_env=path_env,
+    )
+    return res.returncode == 0
+
+
+def _same_file_identity(path: Path, expected_id: tuple[int, int]) -> bool:
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISREG(st.st_mode) and (st.st_dev, st.st_ino) == expected_id
+
+
+def _write_all_fd(fd: int, data: bytes) -> None:
+    os.lseek(fd, 0, os.SEEK_SET)
+    os.ftruncate(fd, 0)
+    view = memoryview(data)
+    written = 0
+    while written < len(view):
+        chunk = os.write(fd, view[written:])
+        if chunk <= 0:
+            raise OSError("short write to index.lock")
+        written += chunk
+    os.fsync(fd)
+
+
+def _publish_locked_index(lock_path: Path, real_index_path: Path) -> None:
+    """Atomically replace `.git/index` with our prepared `index.lock`."""
+    os.replace(lock_path, real_index_path)
+
+
+@dataclass(frozen=True)
+class _PrivateCommitOutcome:
+    status: Literal["committed", "noop", "deferred", "partial_failure", "failed"]
+    commit: str | None = None
+    committed_paths: tuple[str, ...] = ()
+    newly_deferred: tuple[str, ...] = ()
+    reason: str | None = None
+
+
+def _commit_paths_with_private_index(
+    git_bin: str,
+    project_dir: Path,
+    git_dir: Path,
+    branch_ref: str,
+    head_oid: str | None,
+    file_bytes: dict[str, bytes],
+    *,
+    message: str,
+    author_name: str = LENS_AUTHOR_NAME,
+    author_email: str = LENS_AUTHOR_EMAIL,
+    path_env: str | None = None,
+) -> _PrivateCommitOutcome:
+    """Stage and commit ONLY `file_bytes` safely without clobbering concurrent user staging.
+
+    Protocol:
+    1. Hash candidate blobs and skip paths matching HEAD.
+    2. Acquire `.git/index.lock` exclusively (`O_CREAT | O_EXCL | O_NOFOLLOW`).
+    3. Under `index.lock`: recheck active git operations, branch/HEAD, unmerged
+       entries, and the real `.git/index` staged paths (deferring any path newly
+       staged by the user).
+    4. Build the commit on a private temp index, then prepare the updated real
+       index (preserving every unrelated and deferred entry) and write + fsync
+       it into our held `index.lock`.
+    5. Compare-and-swap `branch_ref` via `git update-ref`.
+    6. Atomically replace `.git/index` with our prepared `index.lock`. If step 5
+       succeeded but step 6 fails, report `partial_failure` explicitly.
+    """
+    if not file_bytes:
+        return _PrivateCommitOutcome(status="noop")
+
+    # 1. Hash objects and skip files whose blob already matches HEAD.
+    head_blobs = _read_head_blob_oids(git_bin, project_dir, git_dir, head_oid, sorted(file_bytes), path_env=path_env)
+    to_commit: dict[str, str] = {}
+    for rel in sorted(file_bytes):
+        hashed = _run_git(
+            git_bin,
+            project_dir,
+            ["hash-object", "-w", "--stdin"],
+            git_dir=git_dir,
+            stdin_bytes=file_bytes[rel],
+            path_env=path_env,
+        )
+        if hashed.returncode != 0:
+            return _PrivateCommitOutcome(status="failed", reason=f"hash-object failed for {rel}")
+        oid = hashed.stdout.decode("utf-8", errors="replace").strip()
+        if head_blobs.get(rel) == oid:
+            continue
+        to_commit[rel] = oid
+
+    if not to_commit:
+        return _PrivateCommitOutcome(status="noop")
+
+    # 2. Exclusively lock `.git/index.lock` before final staged recheck & ref/index publication.
+    lock_path = git_dir / "index.lock"
+    real_index_path = git_dir / "index"
+    open_flags = os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    try:
+        lock_fd: int | None = os.open(lock_path, open_flags, 0o600)
+    except FileExistsError:
+        return _PrivateCommitOutcome(
+            status="deferred",
+            reason="index.lock held by another process; baseline deferred",
+        )
+    except OSError as exc:
+        return _PrivateCommitOutcome(status="failed", reason=f"could not lock .git/index.lock: {exc}")
+
+    lock_st = os.fstat(lock_fd)
+    lock_id = (lock_st.st_dev, lock_st.st_ino)
+    published = False
+    tmp_index: Path | None = None
+    staged_real_index: Path | None = None
+    try:
+        # 3a. Recheck active git ops, branch, HEAD, and unmerged entries under the lock.
+        if any((git_dir / marker).exists() for marker in _GIT_OPERATION_MARKERS):
+            return _PrivateCommitOutcome(
+                status="deferred",
+                reason="active git operation started before publication; baseline deferred",
+            )
+        cur_branch = _read_head_branch_ref(git_bin, project_dir, git_dir, path_env=path_env)
+        if cur_branch != branch_ref:
+            return _PrivateCommitOutcome(
+                status="deferred",
+                reason="HEAD changed before publication; baseline deferred",
+            )
+        cur_head = _read_ref_oid(git_bin, project_dir, git_dir, branch_ref, path_env=path_env)
+        if cur_head != head_oid:
+            return _PrivateCommitOutcome(
+                status="failed",
+                reason="branch moved concurrently before publication",
+            )
+        if _has_unmerged_index_entries(git_bin, project_dir, git_dir, path_env=path_env):
+            return _PrivateCommitOutcome(
+                status="deferred",
+                reason="unmerged index entries present; baseline deferred",
+            )
+
+        # 3b. Final staged recheck on real `.git/index` while holding `index.lock`.
+        staged_now = _read_user_staged_paths(git_bin, project_dir, git_dir, cur_head, path_env=path_env)
+        if staged_now is None:
+            return _PrivateCommitOutcome(
+                status="failed",
+                reason="could not recheck staged index entries under index.lock",
+            )
+        newly_deferred = sorted(rel for rel in to_commit if rel in staged_now)
+        for rel in newly_deferred:
+            to_commit.pop(rel, None)
+        if not to_commit:
+            return _PrivateCommitOutcome(status="noop", newly_deferred=tuple(newly_deferred))
+
+        # 4a. Build the new tree and commit on a private temp index seeded from HEAD.
+        fd, tmp_index_str = tempfile.mkstemp(prefix="lens-index-", dir=str(git_dir))
+        os.close(fd)
+        os.unlink(tmp_index_str)
+        tmp_index = Path(tmp_index_str)
+
+        if head_oid is not None:
+            rt = _run_git(
+                git_bin,
+                project_dir,
+                ["read-tree", head_oid],
+                git_dir=git_dir,
+                index_file=tmp_index,
+                path_env=path_env,
+            )
+            if rt.returncode != 0:
+                return _PrivateCommitOutcome(
+                    status="failed",
+                    newly_deferred=tuple(newly_deferred),
+                    reason="read-tree failed on private index",
+                )
+
+        index_info = b"".join(
+            f"100644 blob {oid}\t{rel}\0".encode("utf-8") for rel, oid in to_commit.items()
+        )
+        upd = _run_git(
+            git_bin,
+            project_dir,
+            ["update-index", "-z", "--index-info"],
+            git_dir=git_dir,
+            index_file=tmp_index,
+            stdin_bytes=index_info,
+            path_env=path_env,
+        )
+        if upd.returncode != 0:
+            return _PrivateCommitOutcome(
+                status="failed",
+                newly_deferred=tuple(newly_deferred),
+                reason="update-index failed on private index",
+            )
+
+        wt = _run_git(
+            git_bin,
+            project_dir,
+            ["write-tree"],
+            git_dir=git_dir,
+            index_file=tmp_index,
+            path_env=path_env,
+        )
+        if wt.returncode != 0:
+            return _PrivateCommitOutcome(
+                status="failed",
+                newly_deferred=tuple(newly_deferred),
+                reason="write-tree failed on private index",
+            )
+        tree_oid = wt.stdout.decode("utf-8", errors="replace").strip()
+
+        commit_args = ["commit-tree", tree_oid]
+        if head_oid is not None:
+            commit_args.extend(["-p", head_oid])
+        commit_args.extend(["-m", message])
+        ct = _run_git(
+            git_bin,
+            project_dir,
+            commit_args,
+            git_dir=git_dir,
+            author_name=author_name,
+            author_email=author_email,
+            path_env=path_env,
+        )
+        if ct.returncode != 0:
+            return _PrivateCommitOutcome(
+                status="failed",
+                newly_deferred=tuple(newly_deferred),
+                reason="commit-tree failed",
+            )
+        new_commit = ct.stdout.decode("utf-8", errors="replace").strip()
+
+        # 4b. Prepare the updated real `.git/index` in a temp file and write it into `index.lock`
+        # BEFORE advancing the branch ref, preserving every unrelated and deferred index entry.
+        if real_index_path.is_symlink():
+            return _PrivateCommitOutcome(
+                status="failed",
+                newly_deferred=tuple(newly_deferred),
+                reason="real .git/index is a symlink",
+            )
+        sfd, staged_real_str = tempfile.mkstemp(prefix="lens-real-index-", dir=str(git_dir))
+        os.close(sfd)
+        staged_real_index = Path(staged_real_str)
+        if real_index_path.is_file():
+            shutil.copyfile(real_index_path, staged_real_index)
+        else:
+            staged_real_index.unlink(missing_ok=True)
+
+        sync_prep = _run_git(
+            git_bin,
+            project_dir,
+            ["update-index", "-z", "--index-info"],
+            git_dir=git_dir,
+            index_file=staged_real_index,
+            stdin_bytes=index_info,
+            path_env=path_env,
+        )
+        if sync_prep.returncode != 0 or not staged_real_index.is_file():
+            return _PrivateCommitOutcome(
+                status="failed",
+                newly_deferred=tuple(newly_deferred),
+                reason="failed to prepare updated real index",
+            )
+        prepared_bytes = staged_real_index.read_bytes()
+        _write_all_fd(lock_fd, prepared_bytes)
+        os.close(lock_fd)
+        lock_fd = None
+
+        if not _same_file_identity(lock_path, lock_id):
+            return _PrivateCommitOutcome(
+                status="failed",
+                newly_deferred=tuple(newly_deferred),
+                reason="index.lock was replaced before branch ref update",
+            )
+
+        # 5. Compare-and-swap the checked-out branch ref while holding `index.lock`.
+        zero_oid = "0" * len(new_commit)
+        expected_old = head_oid if head_oid is not None else zero_oid
+        ur = _run_git(
+            git_bin,
+            project_dir,
+            ["update-ref", branch_ref, new_commit, expected_old],
+            git_dir=git_dir,
+            path_env=path_env,
+        )
+        if ur.returncode != 0:
+            return _PrivateCommitOutcome(
+                status="failed",
+                newly_deferred=tuple(newly_deferred),
+                reason="update-ref CAS rejected (concurrent branch move)",
+            )
+
+        # 6. Atomically publish our prepared `index.lock` over `.git/index`.
+        committed_sorted = tuple(sorted(to_commit))
+        if not _same_file_identity(lock_path, lock_id):
+            logger.warning(
+                "[project_git] partial failure in %s: commit %s published but index.lock was replaced",
+                project_dir,
+                new_commit,
+            )
+            return _PrivateCommitOutcome(
+                status="partial_failure",
+                commit=new_commit,
+                committed_paths=committed_sorted,
+                newly_deferred=tuple(newly_deferred),
+                reason="commit published to branch but index.lock was replaced before index publication",
+            )
+        try:
+            _publish_locked_index(lock_path, real_index_path)
+            published = True
+        except OSError as exc:
+            logger.warning(
+                "[project_git] partial failure in %s: commit %s published but index sync failed: %s",
+                project_dir,
+                new_commit,
+                exc,
+            )
+            return _PrivateCommitOutcome(
+                status="partial_failure",
+                commit=new_commit,
+                committed_paths=committed_sorted,
+                newly_deferred=tuple(newly_deferred),
+                reason=f"commit published to branch but real index sync failed: {exc}",
+            )
+
+        return _PrivateCommitOutcome(
+            status="committed",
+            commit=new_commit,
+            committed_paths=committed_sorted,
+            newly_deferred=tuple(newly_deferred),
+        )
+    finally:
+        if lock_fd is not None:
+            try:
+                os.close(lock_fd)
+            except OSError:
+                pass
+        if not published and _same_file_identity(lock_path, lock_id):
+            try:
+                lock_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        for leftover in (tmp_index, staged_real_index):
+            if leftover is not None:
+                try:
+                    leftover.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+
+def ensure_project_git_repo(
+    project_dir: Path | str,
+    *,
+    path_env: str | None = None,
+    force: bool = False,
+) -> ProjectGitInitResult:
+    """Ensure `project_dir` has an initialized or taken-over `.git` repository.
+
+    - Safe to call repeatedly; memoized in-process once verified ready unless
+      `force=True`.
+    - Never modifies working-tree files.
+    - Never raises on git failure; returns a structured `ProjectGitInitResult`.
+    """
+    home = Path(os.path.abspath(project_dir))
+    home_key = str(home)
+    if not force:
+        with _INITIALIZED_REPOS_GUARD:
+            if home_key in _INITIALIZED_REPOS and os.path.lexists(home / GIT_DIR):
+                return ProjectGitInitResult(status="already_ready", project_dir=home_key)
+
+    git_bin = _find_git(path_env)
+    if git_bin is None:
+        return ProjectGitInitResult(
+            status="git_unavailable",
+            project_dir=home_key,
+            reason="git executable not found on PATH",
+        )
+
+    with _repo_lock(home):
+        if not home.is_dir() or home.is_symlink():
+            return ProjectGitInitResult(
+                status="failed",
+                project_dir=home_key,
+                reason="project directory does not exist or is a symlink",
+            )
+
+        preexisting = os.path.lexists(home / GIT_DIR)
+        if not preexisting:
+            init_res = _run_git(
+                git_bin,
+                home,
+                ["init", "--initial-branch", DEFAULT_BRANCH],
+                path_env=path_env,
+            )
+            if init_res.returncode != 0:
+                return ProjectGitInitResult(
+                    status="failed",
+                    project_dir=home_key,
+                    reason=init_res.stderr.decode("utf-8", errors="replace").strip() or "git init failed",
+                )
+
+        git_dir = _resolve_git_dir(git_bin, home, path_env=path_env)
+        if git_dir is None:
+            return ProjectGitInitResult(
+                status="failed",
+                project_dir=home_key,
+                reason="unable to resolve .git directory",
+            )
+
+        if _is_bare_repo(git_bin, home, git_dir, path_env=path_env):
+            return ProjectGitInitResult(
+                status="failed",
+                project_dir=home_key,
+                reason="bare git repository cannot be used as project workspace",
+            )
+
+        try:
+            _update_managed_excludes(git_dir)
+        except OSError as exc:
+            return ProjectGitInitResult(
+                status="failed",
+                project_dir=home_key,
+                reason=f"could not update .git/info/exclude: {exc}",
+            )
+
+        # Persist one-time initialization/adoption across restarts so reopening a
+        # previously adopted project never re-commits dirty working-tree edits.
+        if preexisting and not force and _is_repo_adopted(git_bin, home, git_dir, path_env=path_env):
+            with _INITIALIZED_REPOS_GUARD:
+                if len(_INITIALIZED_REPOS) >= _INITIALIZED_REPOS_MAX:
+                    _INITIALIZED_REPOS.clear()
+                _INITIALIZED_REPOS.add(home_key)
+            return ProjectGitInitResult(status="already_ready", project_dir=home_key)
+
+        if _has_active_git_operation(git_dir):
+            return ProjectGitInitResult(
+                status="deferred_git_operation",
+                project_dir=home_key,
+                reason="active git operation or index.lock present; baseline deferred",
+            )
+
+        branch_ref = _read_head_branch_ref(git_bin, home, git_dir, path_env=path_env)
+        if branch_ref is None:
+            return ProjectGitInitResult(
+                status="deferred_git_operation",
+                project_dir=home_key,
+                reason="detached HEAD; baseline deferred",
+            )
+
+        if _has_unmerged_index_entries(git_bin, home, git_dir, path_env=path_env):
+            return ProjectGitInitResult(
+                status="deferred_git_operation",
+                project_dir=home_key,
+                reason="unmerged index entries present; baseline deferred",
+            )
+
+        head_oid = _read_ref_oid(git_bin, home, git_dir, branch_ref, path_env=path_env)
+        user_staged = _read_user_staged_paths(git_bin, home, git_dir, head_oid, path_env=path_env)
+        if user_staged is None:
+            return ProjectGitInitResult(
+                status="failed",
+                project_dir=home_key,
+                reason="could not inspect staged index entries",
+            )
+
+        candidates = _collect_candidate_paths(home)
+        eligible = _filter_git_ignored(git_bin, home, git_dir, candidates, path_env=path_env)
+
+        deferred: list[str] = []
+        file_bytes: dict[str, bytes] = {}
+        for rel in eligible:
+            if rel in user_staged:
+                deferred.append(rel)
+                continue
+            data = _safe_read_regular_text(home, rel)
+            if data is not None:
+                file_bytes[rel] = data
+
+        commit_oid: str | None = None
+        committed: tuple[str, ...] = ()
+        if file_bytes:
+            commit_msg = (
+                "Initial project snapshot"
+                if head_oid is None
+                else "Adopt existing project files into Lens history"
+            )
+            outcome = _commit_paths_with_private_index(
+                git_bin,
+                home,
+                git_dir,
+                branch_ref,
+                head_oid,
+                file_bytes,
+                message=commit_msg,
+                path_env=path_env,
+            )
+            deferred.extend(outcome.newly_deferred)
+            deferred_tuple = tuple(sorted(set(deferred)))
+            if outcome.status == "deferred":
+                return ProjectGitInitResult(
+                    status="deferred_git_operation",
+                    project_dir=home_key,
+                    deferred_paths=deferred_tuple,
+                    reason=outcome.reason,
+                )
+            if outcome.status == "partial_failure":
+                return ProjectGitInitResult(
+                    status="partial_failure",
+                    project_dir=home_key,
+                    commit=outcome.commit,
+                    committed_paths=outcome.committed_paths,
+                    deferred_paths=deferred_tuple,
+                    reason=outcome.reason,
+                )
+            if outcome.status == "failed":
+                return ProjectGitInitResult(
+                    status="failed",
+                    project_dir=home_key,
+                    deferred_paths=deferred_tuple,
+                    reason=outcome.reason,
+                )
+            commit_oid = outcome.commit
+            committed = outcome.committed_paths
+
+        if not _mark_repo_adopted(git_bin, home, git_dir, path_env=path_env):
+            return ProjectGitInitResult(
+                status="failed",
+                project_dir=home_key,
+                commit=commit_oid,
+                committed_paths=committed,
+                deferred_paths=tuple(sorted(set(deferred))),
+                reason="could not persist adoption marker in local git config",
+            )
+
+        with _INITIALIZED_REPOS_GUARD:
+            if len(_INITIALIZED_REPOS) >= _INITIALIZED_REPOS_MAX:
+                _INITIALIZED_REPOS.clear()
+            _INITIALIZED_REPOS.add(home_key)
+
+        status: RepoInitStatus = "taken_over" if preexisting else "initialized"
+        return ProjectGitInitResult(
+            status=status,
+            project_dir=home_key,
+            commit=commit_oid,
+            committed_paths=committed,
+            deferred_paths=tuple(sorted(set(deferred))),
+        )
+
+
+def ensure_existing_project_repos(
+    projects_root: Path | None = None,
+    *,
+    path_env: str | None = None,
+) -> list[ProjectGitInitResult]:
+    """Ensure every existing project folder under `LENS_DATA_HOME/projects/` has a git repo.
+
+    Safe to call at startup; ignores symlinks and non-directory entries and
+    never raises if git is unavailable or a single project fails.
+    """
+    if projects_root is None:
+        from lens.appspace import LENS_DATA_HOME
+
+        projects_root = LENS_DATA_HOME / "projects"
+    root = Path(projects_root)
+    if root.is_symlink() or not root.is_dir():
+        return []
+    results: list[ProjectGitInitResult] = []
+    try:
+        entries = sorted(os.scandir(root), key=lambda e: e.name)
+    except OSError:
+        return results
+    for entry in entries:
+        if entry.name.startswith(".") or entry.is_symlink() or not entry.is_dir(follow_symlinks=False):
+            continue
+        try:
+            results.append(ensure_project_git_repo(Path(entry.path), path_env=path_env))
+        except Exception:
+            logger.exception("[project_git] unexpected error initializing repo for %s", entry.path)
+    return results
+
+
+@dataclass(frozen=True)
+class PlainHistoryEntry:
+    commit: str
+    parent: str | None
+    recorded_at: int
+    claimed_at: int
+    saved_at: int | None
+    source: Literal["save", "observed", "baseline", "outside_commit"]
+    writer_kind: Literal["local_user", "unknown", "claimed"]
+    writer_label: str
+    summary: str
+    recorded_by_lens: bool
+
+
+@dataclass(frozen=True)
+class PlainHistoryPage:
+    state: Literal["ok", "not_enrolled", "unavailable"]
+    reason: str | None = None
+    entries: tuple[PlainHistoryEntry, ...] = ()
+    has_more: bool = False
+    next_before: str | None = None
+
+
+@dataclass(frozen=True)
+class PlainHistoryDiff:
+    commit: str
+    parent: str | None
+    path: str
+    text: str
+    added: int
+    removed: int
+    truncated: bool
+    content: str | None
+
+
+def read_page_history(
+    project_dir: Path | str,
+    rel_posix: str,
+    *,
+    limit: int = 25,
+    before: str | None = None,
+    path_env: str | None = None,
+) -> PlainHistoryPage:
+    """Read bounded git log history for a tracked file in an ordinary project `.git` repo."""
+    if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 100:
+        raise ValueError("Choose a limit from 1 through 100.")
+    if not is_tracked_project_path(rel_posix):
+        raise ValueError("Choose a tracked project file.")
+    if before is not None and not _OID_RE.fullmatch(before):
+        raise ValueError("Invalid commit cursor.")
+
+    home = Path(os.path.abspath(project_dir))
+    git_bin = _find_git(path_env)
+    if git_bin is None:
+        return PlainHistoryPage(state="unavailable", reason="git is not available.")
+    git_dir = _resolve_git_dir(git_bin, home, path_env=path_env)
+    if git_dir is None:
+        return PlainHistoryPage(state="not_enrolled")
+
+    tip = _read_ref_oid(git_bin, home, git_dir, "HEAD", path_env=path_env)
+    if tip is None:
+        return PlainHistoryPage(state="ok", entries=(), has_more=False, next_before=None)
+
+    start_rev = tip
+    if before is not None:
+        anc = _run_git(
+            git_bin,
+            home,
+            ["merge-base", "--is-ancestor", before, tip],
+            git_dir=git_dir,
+            path_env=path_env,
+        )
+        if anc.returncode != 0:
+            return PlainHistoryPage(state="ok", entries=(), has_more=False, next_before=None)
+        parent_res = _run_git(
+            git_bin,
+            home,
+            ["rev-parse", "--verify", "--quiet", f"{before}^"],
+            git_dir=git_dir,
+            path_env=path_env,
+        )
+        if parent_res.returncode != 0:
+            return PlainHistoryPage(state="ok", entries=(), has_more=False, next_before=None)
+        start_rev = parent_res.stdout.decode("utf-8", errors="replace").strip()
+        if not _OID_RE.fullmatch(start_rev):
+            return PlainHistoryPage(state="ok", entries=(), has_more=False, next_before=None)
+
+    res = _run_git(
+        git_bin,
+        home,
+        [
+            "log",
+            "--first-parent",
+            "--no-color",
+            f"--max-count={limit + 1}",
+            "--format=%H%x00%P%x00%ct%x00%at%x00%an%x00%s",
+            start_rev,
+            "--",
+            rel_posix,
+        ],
+        git_dir=git_dir,
+        path_env=path_env,
+    )
+    if res.returncode != 0:
+        return PlainHistoryPage(state="unavailable", reason="Cannot read the project's Git history.")
+
+    rows = [line for line in res.stdout.splitlines() if line]
+    entries: list[PlainHistoryEntry] = []
+    for raw in rows[:limit]:
+        parts = raw.decode("utf-8", errors="replace").split("\x00", 5)
+        if len(parts) != 6:
+            continue
+        commit, parents, recorded, claimed, author, title = parts
+        parent = parents.partition(" ")[0] or None
+        entries.append(
+            PlainHistoryEntry(
+                commit=commit,
+                parent=parent,
+                recorded_at=int(recorded) * 1000,
+                claimed_at=int(claimed) * 1000,
+                saved_at=None,
+                source="baseline" if parent is None else "outside_commit",
+                writer_kind="claimed" if author else "unknown",
+                writer_label=author or "Unknown",
+                summary=title[:300],
+                recorded_by_lens=False,
+            )
+        )
+    has_more = len(rows) > limit
+    return PlainHistoryPage(
+        state="ok",
+        entries=tuple(entries),
+        has_more=has_more,
+        next_before=entries[-1].commit if has_more and entries else None,
+    )
+
+
+def read_page_diff(
+    project_dir: Path | str,
+    rel_posix: str,
+    commit: str,
+    *,
+    with_content: bool = True,
+    path_env: str | None = None,
+) -> PlainHistoryDiff:
+    """Read a bounded unified diff and blob content for one commit in an ordinary project `.git` repo."""
+    if not is_tracked_project_path(rel_posix):
+        raise ValueError("Choose a tracked project file.")
+    if not _OID_RE.fullmatch(commit):
+        raise ValueError("Invalid commit hash.")
+
+    home = Path(os.path.abspath(project_dir))
+    git_bin = _find_git(path_env)
+    if git_bin is None:
+        raise RuntimeError("git is not available.")
+    git_dir = _resolve_git_dir(git_bin, home, path_env=path_env)
+    if git_dir is None:
+        raise RuntimeError("Page history is not enabled for this project.")
+
+    tip = _read_ref_oid(git_bin, home, git_dir, "HEAD", path_env=path_env)
+    if tip is None:
+        raise RuntimeError("This revision did not change this page.")
+    anc = _run_git(
+        git_bin,
+        home,
+        ["merge-base", "--is-ancestor", commit, tip],
+        git_dir=git_dir,
+        path_env=path_env,
+    )
+    if anc.returncode != 0:
+        raise RuntimeError("This revision is not reachable from HEAD.")
+
+    parent_res = _run_git(
+        git_bin,
+        home,
+        ["rev-parse", "--verify", "--quiet", f"{commit}^"],
+        git_dir=git_dir,
+        path_env=path_env,
+    )
+    parent: str | None = None
+    if parent_res.returncode == 0:
+        cand = parent_res.stdout.decode("utf-8", errors="replace").strip()
+        if _OID_RE.fullmatch(cand):
+            parent = cand
+
+    import hashlib
+
+    empty_tree = (hashlib.sha1 if len(commit) == 40 else hashlib.sha256)(b"tree 0\x00").hexdigest()
+    diff_res = _run_git(
+        git_bin,
+        home,
+        [
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "--no-renames",
+            "--unified=3",
+            parent or empty_tree,
+            commit,
+            "--",
+            rel_posix,
+        ],
+        git_dir=git_dir,
+        path_env=path_env,
+    )
+    if diff_res.returncode != 0 or not diff_res.stdout:
+        raise RuntimeError("This revision did not change this page.")
+
+    patch = diff_res.stdout
+    body = patch.partition(b"\n@@ ")[2]
+    added = body.count(b"\n+")
+    removed = body.count(b"\n-")
+    truncated = len(patch) > MAX_TEXT_FILE_BYTES
+
+    content: str | None = None
+    if with_content:
+        show_res = _run_git(
+            git_bin,
+            home,
+            ["show", f"{commit}:{rel_posix}"],
+            git_dir=git_dir,
+            path_env=path_env,
+        )
+        if show_res.returncode == 0 and len(show_res.stdout) <= MAX_TEXT_FILE_BYTES and b"\x00" not in show_res.stdout:
+            try:
+                content = show_res.stdout.decode("utf-8")
+            except UnicodeDecodeError:
+                content = None
+
+    return PlainHistoryDiff(
+        commit=commit,
+        parent=parent,
+        path=rel_posix,
+        text=patch[:MAX_TEXT_FILE_BYTES].decode("utf-8", errors="replace"),
+        added=added,
+        removed=removed,
+        truncated=truncated,
+        content=content,
+    )

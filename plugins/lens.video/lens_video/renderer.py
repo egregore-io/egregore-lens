@@ -58,6 +58,74 @@ def _store_media_from_file(space_root: Path, src: Path, mime: str = "video/mp4")
         part.unlink(missing_ok=True)
 
 
+def _ass_timestamp(sec: float) -> str:
+    cs = max(0, int(round(sec * 100)))
+    h = cs // 360000
+    m = (cs % 360000) // 6000
+    s = (cs % 6000) // 100
+    c = cs % 100
+    return f"{h}:{m:02d}:{s:02d}.{c:02d}"
+
+
+def _escape_ass_text(text: str) -> str:
+    return (
+        text.replace("\\", r"\\")
+        .replace("{", r"\{")
+        .replace("}", r"\}")
+        .replace("\r\n", r"\N")
+        .replace("\n", r"\N")
+    )
+
+
+def _text_overlays_to_ass(
+    overlays: list[dict[str, Any]],
+    *,
+    width: int,
+    height: int,
+    export_start: int,
+    export_end: int,
+    speed: float,
+) -> str:
+    font_size = max(14, int(round(width * 0.036)))
+    bold_size = max(18, int(round(width * 0.052)))
+    lines = [
+        "[Script Info]",
+        "ScriptType: v4.00+",
+        f"PlayResX: {width}",
+        f"PlayResY: {height}",
+        "ScaledBorderAndShadow: yes",
+        "",
+        "[V4+ Styles]",
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
+        f"Style: Quiet,DejaVu Sans,{font_size},&H00FCF8F8,&H00FCF8F8,&H38050505,&H38050505,0,0,0,0,100,100,0,0,3,6,0,2,24,24,20,1",
+        f"Style: LowerThird,DejaVu Sans,{font_size},&H00FCF8F8,&H00FCF8F8,&H38050505,&H38050505,0,0,0,0,100,100,0,0,3,6,0,1,24,24,20,1",
+        f"Style: Chapter,DejaVu Sans,{bold_size},&H00FCF8F8,&H00FCF8F8,&H38050505,&H38050505,1,0,0,0,100,100,0,0,3,8,0,2,24,24,20,1",
+        "",
+        "[Events]",
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+    ]
+    count = 0
+    for idx, ov in enumerate(overlays):
+        text = str(ov.get("text") or "").strip()
+        if not text:
+            continue
+        s_frame = max(export_start, int(ov.get("start", 0)))
+        e_frame = min(export_end, int(ov.get("end", 0)))
+        if e_frame <= s_frame:
+            continue
+        t0 = (s_frame - export_start) / (FPS_BASE * speed)
+        t1 = (e_frame - export_start) / (FPS_BASE * speed)
+        bottom_pct = max(0.0, min(90.0, float(ov.get("bottomPct", 6.0))))
+        margin_v = max(8, int(round(height * bottom_pct / 100.0)))
+        style_raw = str(ov.get("style") or "Quiet title")
+        style_name = "Chapter" if style_raw == "Chapter" else "LowerThird" if style_raw == "Lower third" else "Quiet"
+        lines.append(
+            f"Dialogue: {idx},{_ass_timestamp(t0)},{_ass_timestamp(t1)},{style_name},,0,0,{margin_v},,{_escape_ass_text(text)}"
+        )
+        count += 1
+    return "\n".join(lines) + "\n" if count else ""
+
+
 def _vtt_to_srt(vtt_text: str) -> str:
     """Convert simple WebVTT cues into SRT for ffmpeg subtitles burn-in."""
     blocks = re.split(r"\r?\n\r?\n+", vtt_text.strip())
@@ -283,21 +351,63 @@ class RenderManager:
             has_src_audio = _has_audio_stream(ffprobe, src_video, ffmpeg)
             cmd = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-progress", "pipe:1", "-i", str(src_video)]
 
-            # Optional discrete audio stems
-            stems = req.get("stems") or {}
-            stem_inputs: list[tuple[str, int, float]] = []
             next_input = 1
-            for track in ("Voice", "Music", "Effects"):
-                lane = stems.get(track)
-                if not lane or lane.get("muted") or not lane.get("id"):
-                    continue
-                level = max(0.0, min(1.0, float(lane.get("level", 100)) / 100.0))
-                if level <= 0.0:
-                    continue
-                stem_file = _read_media_to_temp(space_root, str(lane["id"]), tmp_dir / f"stem_{track}.audio")
-                cmd.extend(["-i", str(stem_file)])
-                stem_inputs.append((track, next_input, level))
-                next_input += 1
+            # Optional discrete audio layers (unlimited soundLayers preferred; falls back to legacy stems).
+            raw_sound_layers = req.get("soundLayers")
+            stem_inputs: list[tuple[str, str, int, float]] = []
+            if isinstance(raw_sound_layers, list):
+                for idx_s, lane in enumerate(raw_sound_layers):
+                    if not isinstance(lane, dict) or lane.get("muted") or not lane.get("mediaId"):
+                        continue
+                    level = max(0.0, min(1.0, float(lane.get("level", 100)) / 100.0))
+                    if level <= 0.0:
+                        continue
+                    stem_file = _read_media_to_temp(
+                        space_root, str(lane["mediaId"]), tmp_dir / f"sound_{idx_s}.audio"
+                    )
+                    cmd.extend(["-i", str(stem_file)])
+                    role = str(lane.get("role") or "")
+                    stem_inputs.append((f"sl_{idx_s}", role, next_input, level))
+                    next_input += 1
+            else:
+                stems = req.get("stems") or {}
+                for track in ("Voice", "Music", "Effects"):
+                    lane = stems.get(track)
+                    if not lane or lane.get("muted") or not lane.get("id"):
+                        continue
+                    level = max(0.0, min(1.0, float(lane.get("level", 100)) / 100.0))
+                    if level <= 0.0:
+                        continue
+                    stem_file = _read_media_to_temp(space_root, str(lane["id"]), tmp_dir / f"stem_{track}.audio")
+                    cmd.extend(["-i", str(stem_file)])
+                    stem_inputs.append((track.lower(), track, next_input, level))
+                    next_input += 1
+
+            # Optional picture overlay inputs (any number of upper picture layers).
+            raw_pic_overlays = req.get("pictureOverlays")
+            pic_overlay_specs: list[tuple[int, dict[str, Any]]] = []
+            if isinstance(raw_pic_overlays, list) and raw_pic_overlays:
+                cached_ov_paths: dict[str, Path] = {}
+                for ov_idx, ov in enumerate(raw_pic_overlays):
+                    if not isinstance(ov, dict):
+                        continue
+                    s_ov = max(export_start, int(ov.get("start", 0)))
+                    e_ov = min(export_end, int(ov.get("end", 0)))
+                    if e_ov <= s_ov:
+                        continue
+                    ov_media_id = ov.get("mediaId")
+                    if ov_media_id:
+                        key_m = str(ov_media_id)
+                        if key_m not in cached_ov_paths:
+                            cached_ov_paths[key_m] = _read_media_to_temp(
+                                space_root, key_m, tmp_dir / f"ov_{len(cached_ov_paths)}.media"
+                            )
+                        ov_path = cached_ov_paths[key_m]
+                    else:
+                        ov_path = src_video
+                    cmd.extend(["-i", str(ov_path)])
+                    pic_overlay_specs.append((next_input, ov))
+                    next_input += 1
 
             # Build filter_complex for trim/concat + picture/audio effects
             filters: list[str] = []
@@ -377,6 +487,9 @@ class RenderManager:
             if filt == "Warm":
                 v_chain.append("colorbalance=rs=0.06:gs=0.02:bs=-0.05")
 
+            if req.get("basePictureHidden"):
+                v_chain.append("drawbox=x=0:y=0:w=iw:h=ih:color=#050505:t=fill")
+
             if req.get("captionsMode") == "Burn in" and req.get("subtitlesVtt"):
                 srt_text = _vtt_to_srt(str(req["subtitlesVtt"]))
                 if srt_text.strip():
@@ -385,9 +498,73 @@ class RenderManager:
                     escaped = str(srt_path).replace("\\", "\\\\").replace(":", "\\:").replace("'", "\\'")
                     v_chain.append(f"subtitles='{escaped}'")
 
-            filters.append(f"[vcat]{','.join(v_chain)}[vout]")
+            cur_v = "[vbase]"
+            filters.append(f"[vcat]{','.join(v_chain)}{cur_v}")
 
-            # Audio filters: source audio + discrete stems + volume/fades/noise
+            speed_frac = Fraction(str(speed))
+            for ov_i, (inp_idx, ov) in enumerate(pic_overlay_specs):
+                ov_start = int(ov.get("start", 0))
+                ov_end = int(ov.get("end", 0))
+                clipped_start = max(export_start, ov_start)
+                clipped_end = min(export_end, ov_end)
+                if clipped_end <= clipped_start:
+                    continue
+                s_rel = clipped_start - export_start
+                e_rel = clipped_end - export_start
+                n_first = math.ceil(Fraction(s_rel * fps, 30) / speed_frac)
+                n_last = math.ceil(Fraction(e_rel * fps, 30) / speed_frac) - 1
+                if n_last < n_first:
+                    continue
+                ow = max(2, int(round(width * float(ov.get("w", 0.34)))) & ~1)
+                oh = max(2, int(round(height * float(ov.get("h", 0.34)))) & ~1)
+                ox = max(0, min(width - ow, int(round(width * float(ov.get("x", 0.6))))))
+                oy = max(0, min(height - oh, int(round(height * float(ov.get("y", 0.04))))))
+                src_offset_frames = max(0, clipped_start - ov_start)
+                src_s = max(0.0, (float(ov.get("sourceStart", 0)) + src_offset_frames) / FPS_BASE)
+                dur_s = max(0.05, (e_rel - s_rel) / FPS_BASE)
+                start_out_s = s_rel / (FPS_BASE * speed)
+                ov_chain = [
+                    f"trim=start={src_s:.4f}:duration={dur_s:.4f}",
+                    "setpts=PTS-STARTPTS",
+                ]
+                if abs(speed - 1.0) > 1e-3:
+                    ov_chain.append(f"setpts=PTS/{speed:.4f}")
+                if start_out_s > 0.0001:
+                    ov_chain.append(f"setpts=PTS+{start_out_s:.6f}/TB")
+                ov_chain.extend([
+                    f"scale={ow}:{oh}:force_original_aspect_ratio=increase",
+                    f"crop={ow}:{oh}",
+                    f"fps={fps}",
+                ])
+                ov_lbl = f"[ovp{ov_i}]"
+                next_v = f"[vc{ov_i}]"
+                filters.append(f"[{inp_idx}:v]{','.join(ov_chain)}{ov_lbl}")
+                filters.append(
+                    f"{cur_v}{ov_lbl}overlay=x={ox}:y={oy}:eof_action=pass:enable='between(n\\,{n_first}\\,{n_last})'{next_v}"
+                )
+                cur_v = next_v
+
+            raw_text_overlays = req.get("textOverlays")
+            if isinstance(raw_text_overlays, list) and raw_text_overlays and req.get("captionsMode", "Burn in") != "None":
+                ass_text = _text_overlays_to_ass(
+                    raw_text_overlays,
+                    width=width,
+                    height=height,
+                    export_start=export_start,
+                    export_end=export_end,
+                    speed=speed,
+                )
+                if ass_text:
+                    ass_path = tmp_dir / "text_layers.ass"
+                    ass_path.write_text(ass_text, encoding="utf-8")
+                    escaped_ass = str(ass_path).replace("\\", "\\\\").replace(":", "\\:").replace("'", "\\'")
+                    filters.append(f"{cur_v}ass='{escaped_ass}'[vout]")
+                    cur_v = "[vout]"
+
+            if cur_v != "[vout]":
+                filters.append(f"{cur_v}null[vout]")
+
+            # Audio filters: source audio + discrete audio layers/stems + volume/fades/noise
             mix_inputs: list[str] = []
             if has_src_audio:
                 a_chain = []
@@ -409,15 +586,40 @@ class RenderManager:
 
             voice_idx = None
             music_idx = None
-            for track, idx, level in stem_inputs:
-                label = f"[st_{track.lower()}]"
-                stem_chain = [f"atrim=start=0:end={total_out_sec:.4f}", "asetpts=PTS-STARTPTS", f"volume={level:.3f}"]
+            max_seg_end = max(sb for _, sb in segments)
+            for tag, role, idx, level in stem_inputs:
+                label = f"[st_{tag}]"
+                post_chain: list[str] = []
                 if abs(speed - 1.0) > 1e-3:
-                    stem_chain.insert(2, _atempo_chain(speed))
-                filters.append(f"[{idx}:a]{','.join(stem_chain)}{label}")
-                if track == "Voice":
+                    post_chain.append(_atempo_chain(speed))
+                post_chain.append(f"volume={level:.3f}")
+                if len(segments) == 1:
+                    sa, sb = segments[0]
+                    stem_chain = [
+                        f"apad=whole_dur={sb:.4f}",
+                        f"atrim=start={sa:.4f}:end={sb:.4f}",
+                        "asetpts=PTS-STARTPTS",
+                        *post_chain,
+                    ]
+                    filters.append(f"[{idx}:a]{','.join(stem_chain)}{label}")
+                else:
+                    split_labels = [f"[st_{tag}_sp{si}]" for si in range(len(segments))]
+                    filters.append(
+                        f"[{idx}:a]apad=whole_dur={max_seg_end:.4f},asplit={len(segments)}{''.join(split_labels)}"
+                    )
+                    seg_labels: list[str] = []
+                    for si, (sa, sb) in enumerate(segments):
+                        slbl = f"[st_{tag}_sg{si}]"
+                        filters.append(
+                            f"{split_labels[si]}atrim=start={sa:.4f}:end={sb:.4f},asetpts=PTS-STARTPTS{slbl}"
+                        )
+                        seg_labels.append(slbl)
+                    filters.append(
+                        f"{''.join(seg_labels)}concat=n={len(segments)}:v=0:a=1,{','.join(post_chain)}{label}"
+                    )
+                if role == "Voice" and voice_idx is None:
                     voice_idx = label
-                elif track == "Music":
+                elif role == "Music" and music_idx is None:
                     music_idx = label
                 else:
                     mix_inputs.append(label)

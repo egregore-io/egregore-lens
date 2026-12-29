@@ -1,4 +1,5 @@
 import {AudioBin,type Stems} from "./Stems";
+import type { LayerStack } from "./layers";
 import {exportOptions} from "./exportOptions";
 import type { Media } from "./media";
 import {useEffect,useRef} from "react";
@@ -12,6 +13,7 @@ const labels = ["Intro", "Memory", "Layers", "Branch", "Outro"];
 const stamp = (frame:number) => timecode(frame).slice(0,5);
 export type Project = {
   stems?:Stems;
+  layers?:LayerStack;
   exportSource?:"full"|"selection"; resolution?:720|1080; fps?:24|30|60; captions?:"Burn in"|"Sidecar"|"None";
   media?: Media; id: string; name: string; brief: string; direction: string; storyboard: string[]; approved: boolean; preset: string;
 };

@@ -1,12 +1,19 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { Check, X } from "lucide-react";
-import type { PluginInteropAPI } from "@lens/plugin";
+import { WholeScreenRightTab, type PluginInteropAPI } from "@lens/plugin";
 import { AudioTools } from "./AudioTools";
 import { shortClock, timecode, type Note, type Span } from "./cut";
 import { AgentFace } from "./EditorIcons";
 import { keyAt, valueAt, type Effects, type Key } from "./effects";
 import { Handoff, Send } from "./Handoff";
 import type { EditorAgent } from "./dispatch";
+import {
+  setSoundLayerLevel,
+  splitLayerGroups,
+  toggleLayerMuted,
+  upsertTextLayerClip,
+  type LayerStack,
+} from "./layers";
 import type { Project } from "./Project";
 import type { Sequence } from "./sequence";
 import type { VideoSkill } from "./skills";
@@ -60,6 +67,8 @@ type MentionsHandle = {
 
 type Props = {
   empty?: boolean;
+  wholeScreen?: boolean;
+  hosted?: boolean;
   tab: RightTab;
   onTab: (tab: RightTab) => void;
   tool: ActiveTool;
@@ -77,6 +86,9 @@ type Props = {
   frame: number;
   revision: number;
   project: Project;
+  layerStack?: LayerStack;
+  selectedLayerId?: string | null;
+  onChangeLayers?: (next: LayerStack) => void;
   stems?: Stems;
   sequence: Sequence;
   sourceUrl: string;
@@ -120,6 +132,8 @@ type Props = {
 export function RightRail(props: Props) {
   const {
     empty = false,
+    wholeScreen = false,
+    hosted = false,
     tab,
     onTab,
     tool,
@@ -137,6 +151,9 @@ export function RightRail(props: Props) {
     frame,
     revision,
     project,
+    layerStack,
+    selectedLayerId,
+    onChangeLayers,
     stems,
     sequence,
     sourceUrl,
@@ -182,6 +199,20 @@ export function RightRail(props: Props) {
   useLayoutEffect(() => {
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
   }, [tab, selectedNoteId, tool]);
+
+  const activeLayer = layerStack?.layers.find((l) => l.id === selectedLayerId);
+  const activeExtraTextLayer =
+    activeLayer && activeLayer.kind === "text" && !activeLayer.base ? activeLayer : undefined;
+  const activeExtraTextClip = activeExtraTextLayer
+    ? layerStack?.textClips.find(
+        (c) => c.layerId === activeExtraTextLayer.id && c.start === range.start && c.end === range.end,
+      )
+    : undefined;
+  const soundLayers = layerStack ? splitLayerGroups(layerStack).soundLayers : [];
+  const activeSoundLayer =
+    activeLayer && activeLayer.kind === "sound"
+      ? activeLayer
+      : soundLayers.find((l) => l.id === e.track || l.name === e.track);
 
   const duration = Math.max(1, range.end - range.start);
   const relFrame = Math.min(duration - 1, Math.max(0, frame - range.start));
@@ -271,49 +302,18 @@ export function RightRail(props: Props) {
 
   const sortedNotes = [...notes].sort((a, b) => REVIEW_ORDER[a.status] - REVIEW_ORDER[b.status]);
 
-  return (
-    <aside className="lv-right" aria-label="Changes and settings">
-      <i
-        className="lv-grip lv-grip-r"
-        role="separator"
-        aria-orientation="vertical"
-        aria-label="Resize right rail"
-        onPointerDown={(ev) => {
-          if (ev.button === 0) onStartResize(ev.clientX, ev.currentTarget, ev.pointerId);
-        }}
-      />
-
-      <div className="lv-tabs-drawer" role="tablist" aria-label="Right rail sections">
-        {RIGHT_TABS.map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            role="tab"
-            aria-selected={tab === item.id}
-            onClick={() => onTab(item.id)}
-          >
-            {item.label}
-            {item.id === "changes" && waitingCount > 0 && (
-              <>
-                {" "}
-                <span className="lv-badge">{waitingCount}</span>
-              </>
-            )}
-          </button>
-        ))}
-      </div>
-
-      <div ref={scrollRef} className="lv-scroll">
+  const renderSection = (activeTab: RightTab) => (
+    <>
         {empty ? (
-          tab === "changes" ? (
+          activeTab === "changes" ? (
             <div className="lv-rail-empty">
               <p>Say what should change, an agent does it.</p>
             </div>
-          ) : tab === "look" ? (
+          ) : activeTab === "look" ? (
             <div className="lv-rail-empty">
               <p>Choose a film to adjust its look.</p>
             </div>
-          ) : tab === "text" ? (
+          ) : activeTab === "text" ? (
             <div className="lv-rail-empty">
               <p>Choose a film to write titles or captions.</p>
             </div>
@@ -324,7 +324,7 @@ export function RightRail(props: Props) {
           )
         ) : (
           <>
-        {tab === "changes" && (
+        {activeTab === "changes" && (
           <>
             {tool === "Cut silences" ? (
               <AudioTools
@@ -435,7 +435,7 @@ export function RightRail(props: Props) {
           </>
         )}
 
-        {tab === "look" && (
+        {activeTab === "look" && (
           <div className="lv-settings-pane">
             <h4>Shape of the film</h4>
             <div className="lv-seg" role="group" aria-label="Shape of the film">
@@ -551,7 +551,7 @@ export function RightRail(props: Props) {
           </div>
         )}
 
-        {tab === "text" && (
+        {activeTab === "text" && (
           <div className="lv-settings-pane">
             {tool === "Auto captions" ? (
               <AudioTools
@@ -570,19 +570,33 @@ export function RightRail(props: Props) {
               />
             ) : (
               <>
-                <h4>Words on the picture</h4>
+                <h4>{activeExtraTextLayer ? `Words on ${activeExtraTextLayer.name}` : "Words on the picture"}</h4>
                 <p className="lv-hint">
-                  {shortClock(range.start + e.captionStart)} to{" "}
-                  {shortClock(range.start + captionEnd)}
+                  {shortClock(range.start + (activeExtraTextLayer ? 0 : e.captionStart))} to{" "}
+                  {shortClock(range.start + (activeExtraTextLayer ? duration : captionEnd))}
                 </p>
                 <textarea
                   className="lv-write"
                   rows={3}
-                  aria-label="Caption text"
+                  aria-label={activeExtraTextLayer ? `${activeExtraTextLayer.name} text` : "Caption text"}
                   maxLength={100}
                   placeholder="Write words for this part"
-                  value={e.caption}
-                  onChange={(ev) => patchEffect({ caption: ev.target.value }, "Captions")}
+                  value={activeExtraTextLayer ? (activeExtraTextClip?.text ?? "") : e.caption}
+                  onChange={(ev) => {
+                    if (activeExtraTextLayer && layerStack && onChangeLayers) {
+                      onChangeLayers(
+                        upsertTextLayerClip(layerStack, {
+                          layerId: activeExtraTextLayer.id,
+                          text: ev.target.value,
+                          start: range.start,
+                          end: range.end,
+                          style: activeExtraTextClip?.style ?? "Quiet title",
+                        }),
+                      );
+                    } else {
+                      patchEffect({ caption: ev.target.value }, "Captions");
+                    }
+                  }}
                 />
 
                 <h4>Where they stand</h4>
@@ -669,23 +683,65 @@ export function RightRail(props: Props) {
           </div>
         )}
 
-        {tab === "mix" && (
+        {activeTab === "mix" && (
           <div className="lv-settings-pane">
             <h4>Track</h4>
-            <div className="lv-seg" role="group" aria-label="Audio track">
-              {(["Mix", ...(["Voice", "Music", "Effects"] as const).filter((k) => stems?.[k])] as const).map(
-                (tr) => (
-                  <button
-                    key={tr}
-                    type="button"
-                    aria-pressed={(e.track ?? "Mix") === tr}
-                    onClick={() => patchEffect({ track: tr as Effects["track"] }, "Sound")}
-                  >
-                    {tr}
-                  </button>
-                ),
-              )}
+            <div className="lv-seg lv-seg-wrap" role="group" aria-label="Audio track">
+              <button
+                type="button"
+                aria-pressed={(e.track ?? "Mix") === "Mix"}
+                onClick={() => patchEffect({ track: "Mix" }, "Sound")}
+              >
+                Mix
+              </button>
+              {soundLayers.length > 0
+                ? soundLayers
+                    .filter((l) => Boolean(l.media?.id))
+                    .map((l) => {
+                      const trackKey = l.legacyTrack ?? l.name;
+                      return (
+                        <button
+                          key={l.id}
+                          type="button"
+                          aria-pressed={e.track === trackKey || e.track === l.id}
+                          onClick={() => patchEffect({ track: trackKey as Effects["track"] }, "Sound")}
+                        >
+                          {l.name}
+                        </button>
+                      );
+                    })
+                : (["Voice", "Music", "Effects"] as const)
+                    .filter((k) => stems?.[k])
+                    .map((tr) => (
+                      <button
+                        key={tr}
+                        type="button"
+                        aria-pressed={(e.track ?? "Mix") === tr}
+                        onClick={() => patchEffect({ track: tr as Effects["track"] }, "Sound")}
+                      >
+                        {tr}
+                      </button>
+                    ))}
             </div>
+
+            {activeSoundLayer && layerStack && onChangeLayers && (
+              <>
+                <h4>{activeSoundLayer.name} layer</h4>
+                {renderSlider(`${activeSoundLayer.name} level`, activeSoundLayer.level ?? 100, 0, 100, "%", (v) =>
+                  onChangeLayers(setSoundLayerLevel(layerStack, activeSoundLayer.id, v)),
+                )}
+                <button
+                  type="button"
+                  className="lv-sw"
+                  role="switch"
+                  aria-checked={Boolean(activeSoundLayer.muted)}
+                  onClick={() => onChangeLayers(toggleLayerMuted(layerStack, activeSoundLayer.id))}
+                >
+                  <span>Mute {activeSoundLayer.name}</span>
+                  <i aria-hidden="true" />
+                </button>
+              </>
+            )}
 
             <h4>Level and fades</h4>
             {renderAnimated("volume", "Volume", "Sound", 0, 100)}
@@ -780,9 +836,11 @@ export function RightRail(props: Props) {
         )}
           </>
         )}
-      </div>
+    </>
+  );
 
-      <div className="lv-say" hidden={tab !== "changes"}>
+  const renderComposer = (show: boolean) => (
+      <div className="lv-say" hidden={!show}>
         {!empty && !tool && (
           <div className="lv-sug">
             <button
@@ -869,6 +927,66 @@ export function RightRail(props: Props) {
           )}
         </div>
       </div>
-    </aside>
+  );
+
+  return (
+    <>
+      {wholeScreen &&
+        RIGHT_TABS.map((item, order) => (
+          <WholeScreenRightTab
+            key={item.id}
+            id={item.id}
+            label={item.label}
+            badge={item.id === "changes" && waitingCount > 0 ? waitingCount : undefined}
+            defaultOpen={item.id === "changes"}
+            order={order}
+          >
+            <div className="lv-editor lv-ws-panel" data-ws-rail-panel={item.id}>
+              <div className="lv-scroll">{renderSection(item.id)}</div>
+              {item.id === "changes" && renderComposer(true)}
+            </div>
+          </WholeScreenRightTab>
+        ))}
+
+      {!hosted && (
+        <aside className="lv-right" aria-label="Changes and settings">
+          <i
+            className="lv-grip lv-grip-r"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize right rail"
+            onPointerDown={(ev) => {
+              if (ev.button === 0) onStartResize(ev.clientX, ev.currentTarget, ev.pointerId);
+            }}
+          />
+
+          <div className="lv-tabs-drawer" role="tablist" aria-label="Right rail sections">
+            {RIGHT_TABS.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                role="tab"
+                aria-selected={tab === item.id}
+                onClick={() => onTab(item.id)}
+              >
+                {item.label}
+                {item.id === "changes" && waitingCount > 0 && (
+                  <>
+                    {" "}
+                    <span className="lv-badge">{waitingCount}</span>
+                  </>
+                )}
+              </button>
+            ))}
+          </div>
+
+          <div ref={scrollRef} className="lv-scroll">
+            {renderSection(tab)}
+          </div>
+
+          {renderComposer(tab === "changes")}
+        </aside>
+      )}
+    </>
   );
 }

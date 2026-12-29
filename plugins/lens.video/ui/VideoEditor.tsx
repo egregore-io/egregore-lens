@@ -1,6 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Film, MessageSquare, Plus, RotateCcw } from "lucide-react";
-import { useCommentMentions, type PluginInteropAPI } from "@lens/plugin";
+import {
+  useCommentMentions,
+  useWholeScreenActive,
+  useWholeScreenLeftHosted,
+  useWholeScreenRightControls,
+  useWholeScreenRightHosted,
+  type PluginInteropAPI,
+} from "@lens/plugin";
 import sampleSource from "../assets/context.webm?inline";
 import { detectAudioBeats } from "./audio";
 import { acceptEdit, committed, cues, recut, replaceNote, type Cut } from "./composition";
@@ -9,6 +16,22 @@ import { TickIcon } from "./EditorIcons";
 import { emptyEffects, type Effects } from "./effects";
 import { ExportPopover } from "./ExportPopover";
 import { buildEditorMentionControl, useEditors } from "./Handoff";
+import {
+  addLayer,
+  dropClipOntoPictureLayer,
+  layerHasContent,
+  removeLayer,
+  renameLayer,
+  reorderLayer,
+  resolveLayerStack,
+  splitLayerGroups,
+  syncLegacyStems,
+  toggleLayerHidden,
+  toggleLayerMuted,
+  type LayerKind,
+  type LayerStack,
+  type TimelineLayer,
+} from "./layers";
 import { LeftRail, LEFT_TABS } from "./LeftRail";
 import { importVideoFile, useMedia, type Media } from "./media";
 import { PictureStage } from "./PictureStage";
@@ -19,7 +42,8 @@ import { loadStems } from "./Stems";
 import { Agent, SampleHeader, SceneCover, Storyboard } from "./Storyboard";
 import type { VideoStorage } from "./storage";
 import { TimelinePane } from "./TimelinePane";
-import { useEditorLayout } from "./useEditorLayout";
+import { useEditorLayout, type RightTab } from "./useEditorLayout";
+import { clearVideoBarState, publishVideoBarState } from "./videoHeaderBridge";
 import {
   recordActivityEvent,
   useEditorWorkspace,
@@ -40,6 +64,7 @@ type Props = {
   speechModel?: string;
   onSpeechModel?: (model: string) => void;
   skills?: VideoSkill[];
+  paneId?: string;
   projectScope?: string;
   /** Optional initial workspaces for tests; production starts empty when storage has no films. */
   initialProjects?: Workspace[];
@@ -194,6 +219,7 @@ export function VideoEditor(props: Props = {}) {
     return (
       <EmptyEditorShell
         store={props.store}
+        paneId={props.paneId}
         error={ws.error}
         onAddMedia={ws.addMedia}
         onNewFilm={ws.createNewProject}
@@ -258,19 +284,57 @@ const EMPTY_NOTE_STUB: Note = {
 
 function EmptyEditorShell({
   store,
+  paneId,
   error,
   onAddMedia,
   onNewFilm,
 }: {
   store?: VideoStorage;
+  paneId?: string;
   error: string;
   onAddMedia: (media: Media) => void;
   onNewFilm: () => void;
 }) {
   const layout = useEditorLayout();
+  const wholeScreen = useWholeScreenActive();
+  const leftHosted = useWholeScreenLeftHosted("clips");
+  const rightHosted = useWholeScreenRightHosted("changes");
+  const rightControls = useWholeScreenRightControls();
   const { dragging, dropStatus, dropHandlers } = useFileDrop(store, onAddMedia);
   const videoRef = useRef<HTMLVideoElement>(null);
   const rangeFieldRef = useRef<HTMLTextAreaElement>(null);
+  const ownerTokenRef = useRef<symbol>(Symbol("empty-video-pane"));
+  const paneKey = paneId ?? "";
+
+  useEffect(() => {
+    if (!paneKey) return;
+    const token = ownerTokenRef.current;
+    publishVideoBarState(
+      paneKey,
+      {
+        wholeScreen,
+        filmName: "Video",
+        hasFilm: false,
+        canUndo: false,
+        undoLabel: "Undo",
+        exportOpen: false,
+        onUndo: () => {},
+        onToggleExport: () => {},
+      },
+      token,
+    );
+  }, [paneKey, wholeScreen]);
+
+  useEffect(() => {
+    if (!paneKey) return;
+    const token = ownerTokenRef.current;
+    return () => clearVideoBarState(paneKey, token);
+  }, [paneKey]);
+
+  const selectRightTab = (next: RightTab) => {
+    layout.setRightTab(next);
+    if (rightHosted) rightControls.openTab(next);
+  };
   const emptyMentions = useMemo(
     () => ({
       list: (node: React.ReactNode) => node,
@@ -297,6 +361,9 @@ function EmptyEditorShell({
         ref={layout.shellRef}
         className="lv-ed"
         data-empty="1"
+        data-ws={wholeScreen ? "1" : undefined}
+        data-ws-l={leftHosted ? "1" : undefined}
+        data-ws-r={rightHosted ? "1" : undefined}
         data-l={layout.leftOpen ? "1" : "0"}
         data-r={layout.rightOpen ? "1" : "0"}
         data-open={layout.drawer}
@@ -365,6 +432,8 @@ function EmptyEditorShell({
         </div>
 
         <LeftRail
+          wholeScreen={wholeScreen}
+          hosted={leftHosted}
           tab={layout.leftTab}
           onTab={layout.setLeftTab}
           store={store}
@@ -402,8 +471,10 @@ function EmptyEditorShell({
 
         <RightRail
           empty
+          wholeScreen={wholeScreen}
+          hosted={rightHosted}
           tab={layout.rightTab}
-          onTab={layout.setRightTab}
+          onTab={selectRightTab}
           tool={undefined}
           onTool={() => {}}
           waitingCount={0}
@@ -504,6 +575,7 @@ function EditorStudio({
   speechModel,
   speechModels,
   onSpeechModel,
+  paneId,
   projectScope,
   loop = true,
 }: Props & {
@@ -534,11 +606,23 @@ function EditorStudio({
   const { notes, sequence } = cut;
   const hasFootage = Boolean(project.media || sequence.clips.length > 0);
   const isLegacySampleFilm = Boolean(!project.media && sequence.clips.length > 0);
+  const layerStack = useMemo(() => resolveLayerStack(project), [project]);
+  const soundLayers = useMemo(() => splitLayerGroups(layerStack).soundLayers, [layerStack]);
   const source = useMedia(store, project.media?.id);
-  const stemPeaks = useStemWaveforms(store, project.stems);
+  const stemPeaks = useStemWaveforms(store, project.stems, soundLayers);
   const layout = useEditorLayout();
+  const wholeScreen = useWholeScreenActive();
+  const leftHosted = useWholeScreenLeftHosted("clips");
+  const rightHosted = useWholeScreenRightHosted("changes");
+  const rightControls = useWholeScreenRightControls();
+  const selectRightTab = (next: RightTab) => {
+    layout.setRightTab(next);
+    if (rightHosted) rightControls.openTab(next);
+  };
   const { dragging, dropStatus, dropHandlers } = useFileDrop(store, addMedia);
   const [pendingCut, setPendingCut] = useState<{ next: Cut; count: number }>();
+  const [pendingRemoveLayer, setPendingRemoveLayer] = useState<TimelineLayer>();
+  const [selectedLayerId, setSelectedLayerId] = useState<string | null>(null);
   const [projectMenuOpen, setProjectMenuOpen] = useState(false);
   const projectMenuRef = useRef<HTMLDivElement>(null);
   const video = useRef<HTMLVideoElement>(null);
@@ -615,7 +699,7 @@ function EditorStudio({
 
   function openNote(note: Note) {
     const isReady = note.status === "Ready";
-    layout.setRightTab("changes");
+    selectRightTab("changes");
     layout.setDrawer("");
     layout.setComparing(isReady);
     patch({
@@ -632,7 +716,7 @@ function EditorStudio({
       patch({ body: body || current.body, revising: current.id });
     }
     layout.setComparing(false);
-    layout.setRightTab("changes");
+    selectRightTab("changes");
     requestAnimationFrame(() => rangeFieldRef.current?.focus());
   }
 
@@ -642,7 +726,7 @@ function EditorStudio({
     if (layout.exportOpen) {
       patch({ project: { ...project, preset: follow ? "Vertical" : "Source" } });
     }
-    layout.setRightTab("look");
+    selectRightTab("look");
     if (frame < range.start || frame >= range.end) seek(range.start, false);
   }
 
@@ -667,7 +751,7 @@ function EditorStudio({
       range: { start: layers[0].start, end: layers[0].end },
       selected: null,
     });
-    layout.setRightTab("text");
+    selectRightTab("text");
     layout.setTool(undefined);
     seek(layers[0].start, false);
   }
@@ -737,12 +821,55 @@ function EditorStudio({
     seek(target < 0 ? span.start : target, false, next.sequence);
   }
 
+  function commitLayers(nextStack: LayerStack, withUndo = false) {
+    const nextProject = {
+      ...project,
+      layers: nextStack,
+      stems: syncLegacyStems(nextStack),
+    };
+    patch({
+      project: nextProject,
+      revision: revision + 1,
+      undoCut: withUndo ? { cut, frame, range, selected, project } : undefined,
+      undo: undefined,
+    });
+  }
+
+  function handleAddLayer(kind: LayerKind) {
+    const { stack, layer } = addLayer(layerStack, kind);
+    commitLayers(stack, true);
+    setSelectedLayerId(layer.id);
+    if (kind === "picture") selectRightTab("look");
+    else if (kind === "text") selectRightTab("text");
+    else selectRightTab("mix");
+  }
+
+  function handleSelectLayer(layer: TimelineLayer) {
+    setSelectedLayerId(layer.id);
+    if (layer.kind === "picture") selectRightTab("look");
+    else if (layer.kind === "text") selectRightTab("text");
+    else selectRightTab("mix");
+  }
+
+  function handleRequestRemoveLayer(layer: TimelineLayer) {
+    if (layerHasContent(layerStack, layer.id, marks.captions.length > 0)) {
+      setPendingRemoveLayer(layer);
+    } else {
+      commitLayers(removeLayer(layerStack, layer.id), true);
+      if (selectedLayerId === layer.id) setSelectedLayerId(null);
+    }
+  }
+
   function handleUndo() {
     if (state.undoCut) {
       const snapshot = state.undoCut;
       layout.setComparing(false);
       patch({
-        ...snapshot,
+        cut: snapshot.cut,
+        frame: snapshot.frame,
+        range: snapshot.range,
+        selected: snapshot.selected,
+        ...(snapshot.project ? { project: snapshot.project } : {}),
         revision: revision + 1,
         undoCut: undefined,
         undo: undefined,
@@ -783,6 +910,37 @@ function EditorStudio({
             : "16 / 9";
 
   const hasUndo = Boolean(state.undoCut || state.undo);
+  const undoLabel = state.undoCut ? "Undo cut" : state.undo ? "Undo accept" : "Undo";
+  const ownerTokenRef = useRef<symbol>(Symbol("video-pane"));
+  const paneKey = paneId ?? "";
+  const undoActionRef = useRef(handleUndo);
+  undoActionRef.current = handleUndo;
+  const exportToggleRef = useRef(() => layout.setExportOpen(!layout.exportOpen));
+  exportToggleRef.current = () => layout.setExportOpen(!layout.exportOpen);
+
+  useEffect(() => {
+    if (!paneKey) return;
+    publishVideoBarState(
+      paneKey,
+      {
+        wholeScreen,
+        filmName: project.name,
+        hasFilm: hasFootage,
+        canUndo: hasUndo,
+        undoLabel,
+        exportOpen: layout.exportOpen,
+        onUndo: () => undoActionRef.current(),
+        onToggleExport: () => exportToggleRef.current(),
+      },
+      ownerTokenRef.current,
+    );
+  }, [paneKey, wholeScreen, project.name, hasFootage, hasUndo, undoLabel, layout.exportOpen]);
+
+  useEffect(() => {
+    if (!paneKey) return;
+    const token = ownerTokenRef.current;
+    return () => clearVideoBarState(paneKey, token);
+  }, [paneKey]);
 
   return (
     <div
@@ -822,10 +980,36 @@ function EditorStudio({
         </div>
       )}
 
+      {pendingRemoveLayer && (
+        <div className="lv-confirm" role="alertdialog" aria-label={`Remove ${pendingRemoveLayer.name}`}>
+          <p>Remove “{pendingRemoveLayer.name}” and its clips? You can undo this.</p>
+          <div className="lv-actions">
+            <button
+              type="button"
+              className="lv-key lv-key-main"
+              onClick={() => {
+                const id = pendingRemoveLayer.id;
+                setPendingRemoveLayer(undefined);
+                commitLayers(removeLayer(layerStack, id), true);
+                if (selectedLayerId === id) setSelectedLayerId(null);
+              }}
+            >
+              Remove
+            </button>
+            <button type="button" className="lv-key" onClick={() => setPendingRemoveLayer(undefined)}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
       <div
         ref={layout.shellRef}
         className="lv-ed"
-        hidden={!!pendingCut}
+        hidden={!!pendingCut || !!pendingRemoveLayer}
+        data-ws={wholeScreen ? "1" : undefined}
+        data-ws-l={leftHosted ? "1" : undefined}
+        data-ws-r={rightHosted ? "1" : undefined}
         data-l={layout.leftOpen ? "1" : "0"}
         data-r={layout.rightOpen ? "1" : "0"}
         data-open={layout.drawer}
@@ -966,11 +1150,15 @@ function EditorStudio({
         </div>
 
         <LeftRail
+          wholeScreen={wholeScreen}
+          hosted={leftHosted}
           tab={layout.leftTab}
           onTab={layout.setLeftTab}
           store={store}
           sourceUrl={source?.url}
           project={project}
+          layerStack={layerStack}
+          onChangeLayers={(next) => commitLayers(next, false)}
           cut={cut}
           duration={total}
           frame={frame}
@@ -998,6 +1186,7 @@ function EditorStudio({
           onNewFilm={onNewFilm}
           store={store}
           stems={project.stems}
+          layerStack={layerStack}
           media={project.media}
           url={source?.url}
           sequence={sequence}
@@ -1041,8 +1230,10 @@ function EditorStudio({
 
         <RightRail
           empty={!hasFootage}
+          wholeScreen={wholeScreen}
+          hosted={rightHosted}
           tab={layout.rightTab}
-          onTab={layout.setRightTab}
+          onTab={selectRightTab}
           tool={layout.tool}
           onTool={layout.setTool}
           waitingCount={waitingCount}
@@ -1058,6 +1249,9 @@ function EditorStudio({
           frame={frame}
           revision={revision}
           project={project}
+          layerStack={layerStack}
+          selectedLayerId={selectedLayerId}
+          onChangeLayers={(next) => commitLayers(next, false)}
           stems={project.stems}
           sequence={sequence}
           sourceUrl={project.media ? (source?.url ?? "") : isLegacySampleFilm ? sampleSource : ""}
@@ -1127,6 +1321,21 @@ function EditorStudio({
           sourceUrl={source?.url}
           stems={project.stems}
           stemPeaks={stemPeaks}
+          layerStack={layerStack}
+          selectedLayerId={selectedLayerId}
+          onSelectLayer={handleSelectLayer}
+          onAddLayer={handleAddLayer}
+          onRenameLayer={(id, name) => commitLayers(renameLayer(layerStack, id, name), true)}
+          onToggleLayerHidden={(id) => commitLayers(toggleLayerHidden(layerStack, id), true)}
+          onToggleLayerMuted={(id) => commitLayers(toggleLayerMuted(layerStack, id), true)}
+          onRequestRemoveLayer={handleRequestRemoveLayer}
+          onReorderLayer={(srcId, dstId) => commitLayers(reorderLayer(layerStack, srcId, dstId), true)}
+          onDropClip={(drop) => {
+            const dropped = dropClipOntoPictureLayer(layerStack, drop);
+            commitLayers(dropped.stack, true);
+            setSelectedLayerId(dropped.layerId);
+            selectRightTab("look");
+          }}
           notes={notes}
           selectedNoteId={selected}
           defaultAgentName={selectedAgentName}
@@ -1142,7 +1351,7 @@ function EditorStudio({
           zoom={layout.zoom}
           onZoom={layout.setZoom}
           onTransition={() => {
-            layout.setRightTab("look");
+            selectRightTab("look");
           }}
           onOpenNote={openNote}
           onSeek={(f) => seek(f)}

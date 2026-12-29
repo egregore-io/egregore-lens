@@ -1,3 +1,4 @@
+import { nexusAddress } from "@/lib/nexusIdentity";
 // The nexus data layer — PROJECTIONS over `ctx.backend.invoke`, never truth
 // (the gateway/daemon is authoritative). No polling: reads happen on surface
 // demand; live updates arrive via the observe stream (P1.5) and session
@@ -1084,6 +1085,7 @@ export class NexusStore {
   private announcedAuthority: string | null | undefined = undefined;
   private announcedStatus?: NexusStatus;
   private lastKnownLocalGatewayUrl: string | null = null;
+  private discoveredGateway: string | null = null;
   private lastKnownLocalNodeId: string | null = null;
   private bridgeAgentsSource: {
     isActive(): boolean;
@@ -1161,6 +1163,8 @@ export class NexusStore {
     if (persisted && persisted.nodeId === bridgeNodeId) {
       return normalizeGatewayUrl(persisted.gatewayUrl);
     }
+    if (persisted && persisted.nodeId !== bridgeNodeId) return null;
+    if (this.discoveredGateway) return this.discoveredGateway;
     if (
       currentStatus?.connected !== true &&
       isLocalHttpGatewayUrl(currentStatus?.offlineGatewayUrl)
@@ -1305,7 +1309,7 @@ export class NexusStore {
       return;
     }
     const knownAddress = this.knownGatewayUrlForNode(bridgeNodeId);
-    const resolvedGatewayUrl = knownAddress ?? LOCAL_BRIDGE_AUTHORITY;
+    const resolvedGatewayUrl = nexusAddress(LOCAL_BRIDGE_AUTHORITY, knownAddress);
     if (knownAddress) {
       this.recordLocalNodeAddress(bridgeNodeId, knownAddress);
     }
@@ -2650,7 +2654,15 @@ export class NexusStore {
       });
       return;
     }
-    if (this.disposed || requestEpoch !== this.snapshot.sourceEpoch) return;
+    if (this.disposed) return;
+    // The first socket roster can win the race with discovery. In that case
+    // refresh that roster, never publish a stale Gateway response over it.
+    const bridge = status.recordingMode === "bridge";
+    if (requestEpoch !== this.snapshot.sourceEpoch &&
+        !(bridge && this.snapshot.status?.recordingMode === "bridge" &&
+          this.snapshot.status.gatewayUrl === LOCAL_BRIDGE_AUTHORITY)) return;
+    this.discoveredGateway = bridge && isLocalHttpGatewayUrl(status.localGatewayUrl)
+      ? normalizeGatewayUrl(status.localGatewayUrl!) : null;
     this.recordLocalNodeAddress(status.nodeId, status.gatewayUrl ?? status.offlineGatewayUrl);
     if (!status.connected) {
       const bridgeNodeId = this.bridgeAgentsSource?.nodeId();

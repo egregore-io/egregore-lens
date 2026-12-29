@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Run cargo tests, clippy, release build + package, and real Nexus E2E verification
+# of core live.subscribe -> bridge live.wal -> lens-bridge.sock (Gateway OFF, 3 kills).
+set -euo pipefail
+nexus_wt=${1:?pass path to Nexus worktree with live.subscribe}
+if [ ! -d "$nexus_wt/core" ]; then
+  echo "missing Nexus worktree core/ at $nexus_wt" >&2
+  exit 1
+fi
+
+cargo test --locked
+cargo clippy --all-targets --locked
+cargo build --release --locked
+bin="${CARGO_TARGET_DIR:-target}/release/nexus-lens"
+./scripts/package-linux dist "$bin"
+
+cargo build --manifest-path "$nexus_wt/core/Cargo.toml" --locked --bin nexus
+nexus_bin="${CARGO_TARGET_DIR:-$nexus_wt/core/target}/debug/nexus"
+if [ ! -x "$nexus_bin" ]; then
+  nexus_bin="$nexus_wt/core/target/debug/nexus"
+fi
+pkg=$(ls -1 dist/nexus-lens-*-linux-x64.tar.gz | head -n 1)
+NEXUS_BIN="$nexus_bin" PKG_TAR="$pkg" python3 ./scripts/verify-live-wal-e2e.py

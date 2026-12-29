@@ -388,8 +388,18 @@ export async function auditRelocatableNexus({ destDir, hostRoot, versionLock }) 
 
 // Nexus embeds the ACP manifest but no git revision. Bind the revision and
 // binary together through the release inventory pinned outside the stage.
+export function matchesLinuxSourceCommit(rawSourceCommit, expectedCommit) {
+  const actual = typeof rawSourceCommit === "string" ? rawSourceCommit.trim() : "";
+  const expected = typeof expectedCommit === "string" ? expectedCommit.trim() : "";
+  if (!actual || !expected || !/^[0-9a-f]{40}$/i.test(expected)) return false;
+  return (
+    actual === expected ||
+    actual === `${expected} (gateway: ${expected})`
+  );
+}
+
 export async function verifyLinuxRelease(stage, dest, sourceCommit, release) {
-  if (!sourceCommit || sourceCommit !== release?.sourceCommit) {
+  if (!matchesLinuxSourceCommit(sourceCommit, release?.sourceCommit)) {
     throw new Error("SOURCE-COMMIT does not match the locked Linux x64 release");
   }
   const sums = await fs.readFile(path.join(stage, "SHA256SUMS"));

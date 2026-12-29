@@ -68,6 +68,32 @@ export function debArchFor(nodeArch) {
   throw new Error(`Unsupported Debian package architecture: ${nodeArch}`);
 }
 
+export function renderUserLauncherEnvSnippet() {
+  return `# Optional user-owned launcher overrides (for example reusing an existing data
+# directory without copying files). Parsed strictly without eval/source.
+_lens_env_file="\${XDG_CONFIG_HOME:-\${HOME:-}/.config}/egregore-lens/launcher.env"
+if [[ -n "\${HOME:-}" && -f "$_lens_env_file" && ! -L "$_lens_env_file" && -O "$_lens_env_file" ]]; then
+  while IFS= read -r _lens_line || [[ -n "$_lens_line" ]]; do
+    _lens_line="\${_lens_line%$'\\r'}"
+    case "$_lens_line" in
+      ""|\\#*) continue ;;
+    esac
+    _lens_key="\${_lens_line%%=*}"
+    _lens_val="\${_lens_line#*=}"
+    [[ "$_lens_key" == "$_lens_line" ]] && continue
+    case "$_lens_key" in
+      LENS_DATA_HOME|LENS_ELECTRON_USER_DATA_DIR|LENS_MOBILE_ENABLED|LENS_NEXUS_GATEWAY_URL|NEXUS_HOME|LENS_ELECTRON_DISABLE_SANDBOX)
+        if [[ -z "\${!_lens_key+x}" && -n "$_lens_val" ]]; then
+          export "$_lens_key=$_lens_val"
+        fi
+        ;;
+    esac
+  done < "$_lens_env_file"
+  unset _lens_line _lens_key _lens_val
+fi
+unset _lens_env_file`;
+}
+
 export function renderLauncherScript() {
   return `#!/usr/bin/env bash
 set -euo pipefail
@@ -103,6 +129,8 @@ if [[ -n "\${HOME:-}" ]]; then
   done
   unset _user_bin
 fi
+
+${renderUserLauncherEnvSnippet()}
 
 export NODE_ENV=production
 export LENS_BUILD_FLAVOR="\${LENS_BUILD_FLAVOR:-prealpha-dev}"

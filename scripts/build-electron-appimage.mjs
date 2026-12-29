@@ -3,65 +3,119 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
+import { renderUserLauncherEnvSnippet } from "./build-electron-deb.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const packageJson = JSON.parse(
-  await fs.readFile(path.join(root, "package.json"), "utf8"),
-);
 
-if (process.platform !== "linux") {
-  throw new Error(`AppImage packaging requires linux; got ${process.platform}.`);
+export function renderAppRunScript() {
+  return `#!/usr/bin/env bash
+set -euo pipefail
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+BUNDLED_PYTHON="$HERE/usr/lib/egregore-lens/resources/python/bin/python3"
+BUNDLED_NEXUS_DIR="$HERE/usr/lib/egregore-lens/resources/nexus"
+
+if [[ -z "\${LENS_PYTHON:-}" ]]; then
+  if [[ ! -x "$BUNDLED_PYTHON" ]]; then
+    echo "Egregore Lens: bundled Python runtime missing at $BUNDLED_PYTHON" >&2
+    exit 1
+  fi
+  export LENS_PYTHON="$BUNDLED_PYTHON"
+  export PYTHONNOUSERSITE=1
+  export PYTHONDONTWRITEBYTECODE=1
+  unset PYTHONHOME VIRTUAL_ENV
+fi
+
+if [[ -z "\${LENS_BUNDLED_NEXUS_DIR:-}" && -d "$BUNDLED_NEXUS_DIR" ]]; then
+  export LENS_BUNDLED_NEXUS_DIR="$BUNDLED_NEXUS_DIR"
+fi
+
+if [[ -n "\${HOME:-}" ]]; then
+  for _user_bin in "$HOME/.local/bin" "$HOME/.opencode/bin" "$HOME/.bun/bin" "$HOME/.cargo/bin" "$HOME/.hermes/bin"; do
+    case ":\${PATH:-}:" in
+      *":$_user_bin:"*) ;;
+      *) export PATH="$_user_bin\${PATH:+:$PATH}" ;;
+    esac
+  done
+  unset _user_bin
+fi
+
+${renderUserLauncherEnvSnippet()}
+
+export NODE_ENV=production
+export LENS_BUILD_FLAVOR="\${LENS_BUILD_FLAVOR:-prealpha-dev}"
+export LENS_DEV_LOGS="\${LENS_DEV_LOGS:-1}"
+export LENS_PRESERVE_LOGGING="\${LENS_PRESERVE_LOGGING:-1}"
+export PYTHONUNBUFFERED="\${PYTHONUNBUFFERED:-1}"
+export RUST_BACKTRACE="\${RUST_BACKTRACE:-1}"
+export ELECTRON_ENABLE_LOGGING="\${ELECTRON_ENABLE_LOGGING:-1}"
+export ELECTRON_ENABLE_STACK_DUMPING="\${ELECTRON_ENABLE_STACK_DUMPING:-1}"
+if [[ "\${LENS_ELECTRON_ENABLE_CHROME_SANDBOX:-}" == "1" ]]; then
+  exec "$HERE/usr/lib/egregore-lens/egregore-lens" "$@"
+fi
+exec "$HERE/usr/lib/egregore-lens/egregore-lens" --no-sandbox "$@"
+`;
 }
 
-const appImageArch = archFor(process.arch);
-const outRoot = path.join(root, "dist-electron");
-const prealphaDir = path.join(
-  outRoot,
-  `egregore-lens-electron-prealpha-linux-${process.arch}`,
-);
-const appImageWorkRoot = path.join(outRoot, "appimage");
-const appDir = path.join(appImageWorkRoot, "AppDir");
-const payloadDir = path.join(appDir, "usr", "lib", "egregore-lens");
-const desktopPath = path.join(appDir, "egregore-lens.desktop");
-const runtimePath = path.join(appImageWorkRoot, `runtime-${appImageArch}`);
-const squashfsPath = path.join(appImageWorkRoot, "egregore-lens.squashfs");
-const skipPrealpha =
-  process.argv.includes("--skip-prealpha") ||
-  process.env.LENS_ELECTRON_APPIMAGE_SKIP_PREALPHA === "1";
-
-// Reusing earlier output is refused: it could predate the approved patched vim
-// core, and only a fresh build runs the vim core guard. Refused before anything
-// is copied, deleted or downloaded.
-if (skipPrealpha) {
-  console.error(
-    "Refused: --skip-prealpha / LENS_ELECTRON_APPIMAGE_SKIP_PREALPHA would package an existing prealpha bundle that no current build verified. Run without it so the build (and its vim core guard) runs first.",
+async function main() {
+  const packageJson = JSON.parse(
+    await fs.readFile(path.join(root, "package.json"), "utf8"),
   );
-  process.exit(2);
+
+  if (process.platform !== "linux") {
+    throw new Error(`AppImage packaging requires linux; got ${process.platform}.`);
+  }
+
+  const appImageArch = archFor(process.arch);
+  const outRoot = path.join(root, "dist-electron");
+  const prealphaDir = path.join(
+    outRoot,
+    `egregore-lens-electron-prealpha-linux-${process.arch}`,
+  );
+  const appImageWorkRoot = path.join(outRoot, "appimage");
+  const appDir = path.join(appImageWorkRoot, "AppDir");
+  const payloadDir = path.join(appDir, "usr", "lib", "egregore-lens");
+  const desktopPath = path.join(appDir, "egregore-lens.desktop");
+  const runtimePath = path.join(appImageWorkRoot, `runtime-${appImageArch}`);
+  const squashfsPath = path.join(appImageWorkRoot, "egregore-lens.squashfs");
+  const skipPrealpha =
+    process.argv.includes("--skip-prealpha") ||
+    process.env.LENS_ELECTRON_APPIMAGE_SKIP_PREALPHA === "1";
+
+  // Reusing earlier output is refused: it could predate the approved patched vim
+  // core, and only a fresh build runs the vim core guard. Refused before anything
+  // is copied, deleted or downloaded.
+  if (skipPrealpha) {
+    console.error(
+      "Refused: --skip-prealpha / LENS_ELECTRON_APPIMAGE_SKIP_PREALPHA would package an existing prealpha bundle that no current build verified. Run without it so the build (and its vim core guard) runs first.",
+    );
+    process.exit(2);
+  }
+
+  const { requireHistorySoak, requireSoakedPayload } = await import("./history-soak.mjs");
+  const soak = requireHistorySoak(root);
+  const outputPath = path.join(
+    outRoot,
+    `${soak.trial ? "TRIAL-NOT-FOR-DISTRIBUTION-" : ""}Egregore_Lens-${packageJson.version}-prealpha-linux-${appImageArch}.AppImage`,
+  );
+
+  if (!skipPrealpha) {
+    await run(process.platform === "win32" ? "npm.cmd" : "npm", [
+      "run",
+      "electron:prealpha",
+    ]);
+  }
+
+  await assertDirectory(prealphaDir, "Electron prealpha bundle");
+  requireSoakedPayload(prealphaDir, soak);
+  await prepareAppDir({ prealphaDir, appDir, payloadDir, desktopPath });
+  await ensureRuntime({ appImageWorkRoot, runtimePath, appImageArch });
+  await buildAppImage({ appDir, squashfsPath, runtimePath, outputPath });
+
+  console.log(`Electron AppImage: ${path.relative(root, outputPath)}`);
 }
 
-const { requireHistorySoak, requireSoakedPayload } = await import("./history-soak.mjs");
-const soak = requireHistorySoak(root);
-const outputPath = path.join(
-  outRoot,
-  `${soak.trial ? "TRIAL-NOT-FOR-DISTRIBUTION-" : ""}Egregore_Lens-${packageJson.version}-prealpha-linux-${appImageArch}.AppImage`,
-);
-
-if (!skipPrealpha) {
-  await run(process.platform === "win32" ? "npm.cmd" : "npm", [
-    "run",
-    "electron:prealpha",
-  ]);
-}
-
-await assertDirectory(prealphaDir, "Electron prealpha bundle");
-requireSoakedPayload(prealphaDir, soak);
-await prepareAppDir();
-await ensureRuntime();
-await buildAppImage();
-
-console.log(`Electron AppImage: ${path.relative(root, outputPath)}`);
-
-async function prepareAppDir() {
+async function prepareAppDir({ prealphaDir, appDir, payloadDir, desktopPath }) {
   const prealphaPythonDir = path.join(prealphaDir, "resources", "python");
   const prealphaNexusDir = path.join(prealphaDir, "resources", "nexus");
   await assertDirectory(prealphaPythonDir, "bundled Python runtime");
@@ -87,7 +141,7 @@ async function prepareAppDir() {
       ) {
         return false;
       }
-      return shouldCopyPayloadFile(source);
+      return shouldCopyPayloadFile(prealphaDir, source);
     },
   });
   // Preserve internal relative symlinks inside resources/python (e.g. python3 -> python3.x,
@@ -96,7 +150,7 @@ async function prepareAppDir() {
     recursive: true,
     dereference: false,
     verbatimSymlinks: true,
-    filter: shouldCopyPayloadFile,
+    filter: (source) => shouldCopyPayloadFile(prealphaDir, source),
   });
   await assertExecutable(
     path.join(payloadDir, "resources", "python", "bin", "python3"),
@@ -107,7 +161,7 @@ async function prepareAppDir() {
       recursive: true,
       dereference: false,
       verbatimSymlinks: true,
-      filter: shouldCopyPayloadFile,
+      filter: (source) => shouldCopyPayloadFile(prealphaDir, source),
     });
     await assertExecutable(
       path.join(payloadDir, "resources", "nexus", "bin", "nexus"),
@@ -141,45 +195,12 @@ StartupWMClass=egregore-lens-electron-prealpha
 
   await fs.writeFile(
     path.join(appDir, "AppRun"),
-    `#!/usr/bin/env bash
-set -euo pipefail
-
-HERE="$(cd "$(dirname "$0")" && pwd)"
-BUNDLED_PYTHON="$HERE/usr/lib/egregore-lens/resources/python/bin/python3"
-BUNDLED_NEXUS_DIR="$HERE/usr/lib/egregore-lens/resources/nexus"
-
-if [[ -z "\${LENS_PYTHON:-}" ]]; then
-  if [[ ! -x "$BUNDLED_PYTHON" ]]; then
-    echo "Egregore Lens: bundled Python runtime missing at $BUNDLED_PYTHON" >&2
-    exit 1
-  fi
-  export LENS_PYTHON="$BUNDLED_PYTHON"
-  export PYTHONNOUSERSITE=1
-  unset PYTHONHOME VIRTUAL_ENV
-fi
-
-if [[ -z "\${LENS_BUNDLED_NEXUS_DIR:-}" && -d "$BUNDLED_NEXUS_DIR" ]]; then
-  export LENS_BUNDLED_NEXUS_DIR="$BUNDLED_NEXUS_DIR"
-fi
-
-export NODE_ENV=production
-export LENS_BUILD_FLAVOR="\${LENS_BUILD_FLAVOR:-prealpha-dev}"
-export LENS_DEV_LOGS="\${LENS_DEV_LOGS:-1}"
-export LENS_PRESERVE_LOGGING="\${LENS_PRESERVE_LOGGING:-1}"
-export PYTHONUNBUFFERED="\${PYTHONUNBUFFERED:-1}"
-export RUST_BACKTRACE="\${RUST_BACKTRACE:-1}"
-export ELECTRON_ENABLE_LOGGING="\${ELECTRON_ENABLE_LOGGING:-1}"
-export ELECTRON_ENABLE_STACK_DUMPING="\${ELECTRON_ENABLE_STACK_DUMPING:-1}"
-if [[ "\${LENS_ELECTRON_ENABLE_CHROME_SANDBOX:-}" == "1" ]]; then
-  exec "$HERE/usr/lib/egregore-lens/egregore-lens" "$@"
-fi
-exec "$HERE/usr/lib/egregore-lens/egregore-lens" --no-sandbox "$@"
-`,
+    renderAppRunScript(),
     { mode: 0o755 },
   );
 }
 
-async function ensureRuntime() {
+async function ensureRuntime({ appImageWorkRoot, runtimePath, appImageArch }) {
   if (process.env.APPIMAGE_RUNTIME) {
     await fs.copyFile(process.env.APPIMAGE_RUNTIME, runtimePath);
     await fs.chmod(runtimePath, 0o755);
@@ -198,7 +219,7 @@ async function ensureRuntime() {
   await fs.chmod(runtimePath, 0o755);
 }
 
-async function buildAppImage() {
+async function buildAppImage({ appDir, squashfsPath, runtimePath, outputPath }) {
   await fs.rm(squashfsPath, { force: true });
   await run("mksquashfs", [
     appDir,
@@ -248,7 +269,7 @@ async function assertExecutable(filePath, label) {
   throw new Error(`${label} not found or not executable at ${path.relative(root, filePath)}`);
 }
 
-function shouldCopyPayloadFile(source) {
+function shouldCopyPayloadFile(prealphaDir, source) {
   const parts = path.relative(prealphaDir, source).split(path.sep);
   if (parts.includes("__pycache__") || parts.includes(".pytest_cache")) return false;
   if (source.endsWith(".pyc") || source.endsWith(".pyo")) return false;
@@ -259,4 +280,10 @@ function archFor(nodeArch) {
   if (nodeArch === "x64") return "x86_64";
   if (nodeArch === "arm64") return "aarch64";
   throw new Error(`Unsupported AppImage architecture: ${nodeArch}`);
+}
+
+const isDirectExecution =
+  process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isDirectExecution) {
+  await main();
 }

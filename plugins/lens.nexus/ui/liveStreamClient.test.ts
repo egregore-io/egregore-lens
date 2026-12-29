@@ -142,7 +142,11 @@ describe("LiveStreamClient", () => {
     expect(workers[0]!.terminated).toBe(true);
     expect(workers).toHaveLength(2);
     expect(workers[1]!.posted[0]?.msg).toEqual({ type: "reset", clientEpoch: 1 });
-    expect(workers[1]!.posted[1]?.msg).toEqual({ type: "set_visible", lanes: ["lane-a"] });
+    expect(workers[1]!.posted[1]?.msg).toEqual({
+      type: "set_visible",
+      lanes: ["lane-a"],
+      laneEpochs: { "lane-a": 1 },
+    });
 
     // Attaching a fresh port delivers it straight into the restarted worker.
     const freshPort = { close: vi.fn() } as unknown as MessagePort;

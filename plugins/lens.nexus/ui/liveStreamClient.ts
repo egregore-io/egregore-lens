@@ -7,13 +7,24 @@
  * - Silent heartbeat watchdog with automatic worker restart
  */
 
-import type {
-  ChatPatchChunk,
-  EmittedPatchBatch,
-  LiveStreamReducerState,
-  RailSummary,
-  StreamAuthority,
+import {
+  applyChatPatchToRows,
+  type ChatPatchChunk,
+  type EmittedPatchBatch,
+  type LiveStreamReducerState,
+  type RailSummary,
+  type ReducedStreamRow,
+  type StreamAuthority,
 } from "./liveStreamReducer";
+
+export type WorkerChatState = {
+  readonly laneKey: string;
+  readonly rev: number;
+  readonly rows: ReadonlyMap<string, ReducedStreamRow>;
+  readonly orderIds: readonly string[];
+  readonly turnActive: boolean;
+  readonly turnFailed: boolean;
+};
 
 type LiveStreamStats = LiveStreamReducerState["stats"];
 
@@ -38,6 +49,7 @@ export type LiveStreamClientOptions = {
 
 type RailListener = (summary: RailSummary) => void;
 type ChatListener = (patch: ChatPatchChunk) => void;
+type ChatStateListener = (state: WorkerChatState) => void;
 type StatsListener = (stats: LiveStreamStats) => void;
 type ReadErrorListener = (error: LiveStreamReadError) => void;
 
@@ -68,6 +80,20 @@ export class LiveStreamClient {
   private clientEpoch = 0;
   private minAuthorityEpoch = 0;
   private chatListeners = new Map<string, Set<ChatListener>>();
+  private chatStates = new Map<
+    string,
+    {
+      rows: Map<string, ReducedStreamRow>;
+      orderIds: string[];
+      rev: number;
+      turnActive: boolean;
+      turnFailed: boolean;
+      snapshot: WorkerChatState;
+    }
+  >();
+  private chatStateListeners = new Map<string, Set<ChatStateListener>>();
+  private visibleLaneSet = new Set<string>();
+  private laneEpochs = new Map<string, number>();
   private statsListeners = new Set<StatsListener>();
   private readErrorListeners = new Set<ReadErrorListener>();
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
@@ -121,14 +147,61 @@ export class LiveStreamClient {
     this.worker.postMessage({ type: "attach-port" }, [port]);
   }
 
-  setVisibleLanes(lanes: readonly string[], rowLimit?: number): void {
-    this.visibleLanes = [...lanes];
-    this.visibleRowLimit = rowLimit;
+  private postVisibleLanes(): void {
+    const laneEpochs: Record<string, number> = {};
+    for (const laneKey of this.visibleLanes) {
+      laneEpochs[laneKey] = this.laneEpochs.get(laneKey) ?? 0;
+    }
     this.worker?.postMessage({
       type: "set_visible",
       lanes: this.visibleLanes,
-      ...(typeof rowLimit === "number" ? { rowLimit } : {}),
+      ...(typeof this.visibleRowLimit === "number" ? { rowLimit: this.visibleRowLimit } : {}),
+      laneEpochs,
     });
+  }
+
+  setVisibleLanes(lanes: readonly string[], rowLimit?: number): void {
+    const prevVisible = this.visibleLaneSet;
+    const nextVisible = new Set(lanes);
+    for (const laneKey of prevVisible) {
+      if (!nextVisible.has(laneKey)) {
+        this.laneEpochs.set(laneKey, (this.laneEpochs.get(laneKey) ?? 0) + 1);
+      }
+    }
+    for (const laneKey of nextVisible) {
+      if (!prevVisible.has(laneKey)) {
+        this.laneEpochs.set(laneKey, (this.laneEpochs.get(laneKey) ?? 0) + 1);
+      }
+    }
+    this.visibleLanes = [...nextVisible];
+    this.visibleLaneSet = nextVisible;
+    if (typeof rowLimit === "number") {
+      this.visibleRowLimit = rowLimit;
+    }
+    // Closed chats hold zero retained row maps in UI memory.
+    for (const laneKey of [...this.chatStates.keys()]) {
+      if (!this.visibleLaneSet.has(laneKey)) {
+        this.chatStates.delete(laneKey);
+      }
+    }
+    this.postVisibleLanes();
+  }
+
+  getChatState(laneKey: string): WorkerChatState | undefined {
+    return this.chatStates.get(laneKey)?.snapshot;
+  }
+
+  subscribeChatState(laneKey: string, listener: ChatStateListener): () => void {
+    let set = this.chatStateListeners.get(laneKey);
+    if (!set) {
+      set = new Set();
+      this.chatStateListeners.set(laneKey, set);
+    }
+    set.add(listener);
+    return () => {
+      set?.delete(listener);
+      if (set && set.size === 0) this.chatStateListeners.delete(laneKey);
+    };
   }
 
   requestRead(
@@ -165,6 +238,9 @@ export class LiveStreamClient {
     this.clientEpoch += 1;
     this.clearRailCache();
     this.worker?.postMessage({ type: "reset", clientEpoch: this.clientEpoch });
+    if (this.visibleLanes.length > 0 || typeof this.visibleRowLimit === "number") {
+      this.postVisibleLanes();
+    }
   }
 
   subscribeRailReset(listener: () => void): () => void {
@@ -173,8 +249,9 @@ export class LiveStreamClient {
   }
 
   private clearRailCache(): void {
-    if (this.railByLane.size === 0) return;
+    if (this.railByLane.size === 0 && this.chatStates.size === 0) return;
     this.railByLane.clear();
+    this.chatStates.clear();
     for (const listener of this.railResetListeners) {
       this.notifySafe(listener);
     }
@@ -249,6 +326,10 @@ export class LiveStreamClient {
     this.railResetListeners.clear();
     this.railByLane.clear();
     this.chatListeners.clear();
+    this.chatStates.clear();
+    this.chatStateListeners.clear();
+    this.visibleLaneSet.clear();
+    this.laneEpochs.clear();
     this.statsListeners.clear();
     this.readErrorListeners.clear();
   }
@@ -269,12 +350,8 @@ export class LiveStreamClient {
     } else if (this.clientEpoch > 0) {
       worker.postMessage({ type: "reset", clientEpoch: this.clientEpoch });
     }
-    if (this.visibleLanes.length > 0) {
-      worker.postMessage({
-        type: "set_visible",
-        lanes: this.visibleLanes,
-        ...(typeof this.visibleRowLimit === "number" ? { rowLimit: this.visibleRowLimit } : {}),
-      });
+    if (this.visibleLanes.length > 0 || typeof this.visibleRowLimit === "number") {
+      this.postVisibleLanes();
     }
   }
 
@@ -383,6 +460,52 @@ export class LiveStreamClient {
     }
 
     for (const patch of batch.chats) {
+      const expectedLaneEpoch = this.laneEpochs.get(patch.laneKey) ?? 0;
+      if (patch.laneEpoch !== undefined && patch.laneEpoch < expectedLaneEpoch) {
+        continue;
+      }
+      if (this.visibleLaneSet.has(patch.laneKey)) {
+        let entry = this.chatStates.get(patch.laneKey);
+        if (!entry) {
+          const rows = new Map<string, ReducedStreamRow>();
+          entry = {
+            rows,
+            orderIds: [],
+            rev: 0,
+            turnActive: false,
+            turnFailed: false,
+            snapshot: {
+              laneKey: patch.laneKey,
+              rev: 0,
+              rows,
+              orderIds: [],
+              turnActive: false,
+              turnFailed: false,
+            },
+          };
+          this.chatStates.set(patch.laneKey, entry);
+        }
+        applyChatPatchToRows(entry.rows, patch);
+        if (patch.orderIds) entry.orderIds = [...patch.orderIds];
+        entry.rev = patch.rev;
+        if (typeof patch.turnActive === "boolean") entry.turnActive = patch.turnActive;
+        if (typeof patch.turnFailed === "boolean") entry.turnFailed = patch.turnFailed;
+        entry.snapshot = {
+          laneKey: patch.laneKey,
+          rev: entry.rev,
+          rows: new Map(entry.rows),
+          orderIds: entry.orderIds,
+          turnActive: entry.turnActive,
+          turnFailed: entry.turnFailed,
+        };
+        const stateListeners = this.chatStateListeners.get(patch.laneKey);
+        if (stateListeners) {
+          const snap = entry.snapshot;
+          for (const listener of stateListeners) {
+            this.notifySafe(() => listener(snap));
+          }
+        }
+      }
       const listeners = this.chatListeners.get(patch.laneKey);
       if (!listeners) continue;
       for (const listener of listeners) {

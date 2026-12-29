@@ -2,7 +2,7 @@
 // conversation data. Everything reaches the kernel exclusively through the
 // frozen ctx.
 import type { NexusConversationRow } from "./chatContract";
-import { LiveStreamClient } from "./liveStreamClient";
+import { LiveStreamClient, type WorkerChatState } from "./liveStreamClient";
 import type { RailSummary } from "./liveStreamReducer";
 import { readStreamWorkerMode } from "./streamWorkerMode";
 import { attachPlainActionError, formatAgentActionError } from "./lifecycleErrors";
@@ -1125,6 +1125,36 @@ export class NexusUi {
   private keptClearVersion = 0;
   private streamWorker: LiveStreamClient | null = null;
   private streamWorkerCleanup: (() => void) | null = null;
+  private readonly streamWorkerVisibleRefs = new Map<string, number>();
+
+  /** Latest worker-derived open-chat state when `lens.streamWorkerMode === "worker"`. */
+  getWorkerChatState(laneKey: string): WorkerChatState | undefined {
+    return this.streamWorker?.getChatState(laneKey);
+  }
+
+  /** Subscribe to bounded worker open-chat snapshots for a visible lane. */
+  subscribeWorkerChatState(laneKey: string, listener: (state: WorkerChatState) => void): () => void {
+    return this.streamWorker ? this.streamWorker.subscribeChatState(laneKey, listener) : () => {};
+  }
+
+  /** Ref-count a visible open-chat lane with the dedicated stream worker. */
+  retainWorkerVisibleLane(laneKey: string): () => void {
+    if (!this.streamWorker || !laneKey) return () => {};
+    this.streamWorkerVisibleRefs.set(
+      laneKey,
+      (this.streamWorkerVisibleRefs.get(laneKey) ?? 0) + 1,
+    );
+    this.streamWorker.setVisibleLanes([...this.streamWorkerVisibleRefs.keys()]);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const next = (this.streamWorkerVisibleRefs.get(laneKey) ?? 1) - 1;
+      if (next <= 0) this.streamWorkerVisibleRefs.delete(laneKey);
+      else this.streamWorkerVisibleRefs.set(laneKey, next);
+      this.streamWorker?.setVisibleLanes([...this.streamWorkerVisibleRefs.keys()]);
+    };
+  }
 
   /** Whether the dedicated live-stream Web Worker is enabled for this window. */
   isStreamWorkerEnabled(): boolean {
@@ -3237,6 +3267,7 @@ export class NexusUi {
     this.streamWorkerCleanup?.();
     this.streamWorkerCleanup = null;
     this.streamWorker = null;
+    this.streamWorkerVisibleRefs.clear();
     for (const finish of [...this.disposeMovementWaiters]) {
       finish();
     }

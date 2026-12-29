@@ -126,6 +126,7 @@ export type RawStreamInput =
       readonly type: "set_visible";
       readonly lanes: readonly string[];
       readonly rowLimit?: number;
+      readonly laneEpochs?: Readonly<Record<string, number>>;
     }
   | {
       readonly type: "frame_ack";
@@ -135,6 +136,7 @@ export type RawStreamInput =
 export type ChatPatchChunk = {
   readonly laneKey: string;
   readonly rev: number;
+  readonly laneEpoch?: number;
   readonly upserts: readonly ReducedStreamRow[];
   readonly textChunks?: readonly TextChunk[];
   readonly metadataUpdates?: readonly RowMetadataPatch[];
@@ -171,10 +173,13 @@ type LaneRecord = {
   rowOrder: string[];
   rev: number;
   openEpoch: number;
+  clientLaneEpoch: number;
   turnActive: boolean;
   turnFailed: boolean;
   turnSeq: number;
   appliedTurnSeq: number;
+  lastPublishedTurnActive: boolean;
+  lastPublishedTurnFailed: boolean;
   waiting: boolean;
   unread: number;
   currentStep: string | null;
@@ -209,6 +214,7 @@ export type StreamAuthority = {
 export type LiveStreamReducerState = {
   lanes: Map<string, LaneRecord>;
   visibleLanes: Set<string>;
+  clientLaneEpochs: Map<string, number>;
   visibleRowLimit: number;
   maxPatchRows: number;
   maxTextChunkChars: number;
@@ -241,6 +247,7 @@ export function createLiveStreamState(opts?: {
   return {
     lanes: new Map(),
     visibleLanes: new Set(),
+    clientLaneEpochs: new Map(),
     visibleRowLimit: Math.max(1, opts?.visibleRowLimit ?? DEFAULT_VISIBLE_ROW_LIMIT),
     maxPatchRows: Math.max(1, opts?.maxPatchRows ?? DEFAULT_MAX_PATCH_ROWS),
     maxTextChunkChars: Math.max(128, opts?.maxTextChunkChars ?? DEFAULT_MAX_TEXT_CHUNK_CHARS),
@@ -281,10 +288,13 @@ function getOrCreateLane(state: LiveStreamReducerState, laneKey: string, agentId
       rowOrder: [],
       rev: 0,
       openEpoch: 0,
+      clientLaneEpoch: state.clientLaneEpochs.get(laneKey) ?? 0,
       turnActive: false,
       turnFailed: false,
       turnSeq: 0,
       appliedTurnSeq: 0,
+      lastPublishedTurnActive: false,
+      lastPublishedTurnFailed: false,
       waiting: false,
       unread: 0,
       currentStep: null,
@@ -801,20 +811,35 @@ export function applyLiveStreamEvent(state: LiveStreamReducerState, input: RawSt
     }
     const nextVisible = new Set(input.lanes);
     for (const laneKey of nextVisible) {
+      const requestedEpoch = input.laneEpochs?.[laneKey];
+      if (typeof requestedEpoch === "number") {
+        const prevEpoch = state.clientLaneEpochs.get(laneKey) ?? 0;
+        if (requestedEpoch > prevEpoch) {
+          state.clientLaneEpochs.set(laneKey, requestedEpoch);
+        }
+      }
       if (!state.visibleLanes.has(laneKey)) {
         const lane = getOrCreateLane(state, laneKey, "");
         lane.openEpoch += 1;
+        const retainedEpoch = state.clientLaneEpochs.get(laneKey) ?? 0;
+        if (retainedEpoch > lane.clientLaneEpoch) {
+          lane.clientLaneEpoch = retainedEpoch;
+        }
         recomputeLaneOrder(lane, state.visibleRowLimit);
         for (const id of lane.rowOrder) lane.dirtyRowIds.add(id);
-        if (lane.rowOrder.length > 0) {
-          lane.orderDirty = true;
+        if (lane.rowOrder.length > 0 || lane.turnActive || lane.turnFailed) {
+          lane.orderDirty = lane.rowOrder.length > 0;
           lane.immediateDirty = true;
           state.dirtyChatLanes.add(laneKey);
           state.immediatePending = true;
         }
-      } else if (state.visibleRowLimit < prevLimit) {
+      } else {
         const lane = state.lanes.get(laneKey);
-        if (lane) {
+        const retainedEpoch = state.clientLaneEpochs.get(laneKey) ?? 0;
+        if (lane && retainedEpoch > lane.clientLaneEpoch) {
+          lane.clientLaneEpoch = retainedEpoch;
+        }
+        if (lane && state.visibleRowLimit < prevLimit) {
           recomputeLaneOrder(lane, state.visibleRowLimit);
           if (lane.orderDirty || lane.removedRowIds.size > 0) {
             lane.immediateDirty = true;
@@ -827,6 +852,7 @@ export function applyLiveStreamEvent(state: LiveStreamReducerState, input: RawSt
     for (const oldKey of state.visibleLanes) {
       if (!nextVisible.has(oldKey)) {
         state.dirtyChatLanes.delete(oldKey);
+        state.clientLaneEpochs.delete(oldKey);
         const lane = state.lanes.get(oldKey);
         if (lane) {
           lane.openEpoch += 1;
@@ -845,6 +871,8 @@ export function applyLiveStreamEvent(state: LiveStreamReducerState, input: RawSt
           lane.hasBefore = false;
           lane.hasAfter = false;
           lane.cursor = null;
+          lane.lastPublishedTurnActive = false;
+          lane.lastPublishedTurnFailed = false;
         }
       }
     }
@@ -1260,6 +1288,9 @@ export function flushLiveStreamPatches(
     lane.orderDirty = false;
     const includeMeta = lane.metaDirty;
     lane.metaDirty = false;
+    const turnFlagsChanged =
+      lane.turnActive !== lane.lastPublishedTurnActive ||
+      lane.turnFailed !== lane.lastPublishedTurnFailed;
     const immediate = lane.immediateDirty;
     lane.immediateDirty = false;
 
@@ -1279,11 +1310,15 @@ export function flushLiveStreamPatches(
       removedIds.length > 0 ||
       orderIds ||
       includeMeta ||
+      turnFlagsChanged ||
       immediate
     ) {
+      lane.lastPublishedTurnActive = lane.turnActive;
+      lane.lastPublishedTurnFailed = lane.turnFailed;
       chats.push({
         laneKey,
         rev: lane.rev,
+        laneEpoch: lane.clientLaneEpoch,
         upserts,
         ...(textChunks.length > 0 ? { textChunks } : {}),
         ...(metadataUpdates.length > 0 ? { metadataUpdates } : {}),

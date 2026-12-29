@@ -447,6 +447,10 @@ describe("bridgeAccounts", () => {
       });
       fireEvent.click(screen.getByRole("button", { name: /^Sign in$/ }));
       await waitFor(() => {
+        expect(screen.getByRole("button", { name: "I understand, continue" })).toBeTruthy();
+      });
+      fireEvent.click(screen.getByRole("button", { name: "I understand, continue" }));
+      await waitFor(() => {
         expect(screen.getByRole("button", { name: /Open in browser/i })).toBeTruthy();
       });
       fireEvent.click(screen.getByRole("button", { name: /Open in browser/i }));

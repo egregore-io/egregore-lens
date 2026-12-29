@@ -954,6 +954,10 @@ export function ProviderManagementDeco({
           </button>
         </header>
 
+        {group.accounts.length >= 2 ? (
+          <p className="nx-pm-experimental-note">Several accounts: experimental</p>
+        ) : null}
+
         {group.hasMeasuredAllowance ? (
           <div className="nx-pm-days" aria-hidden="true">
             {days.map((d) => (

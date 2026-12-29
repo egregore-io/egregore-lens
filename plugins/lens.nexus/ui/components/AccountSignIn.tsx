@@ -170,6 +170,10 @@ export function AccountSignInDialog({
   const [proxy, setProxy] = useState("");
   const [proxyError, setProxyError] = useState<string | null>(null);
   const [deviceCode, setDeviceCode] = useState(false);
+  const [existingAccounts, setExistingAccounts] = useState<AccountView[] | undefined>(undefined);
+  const accountsCheckRef = useRef<Promise<AccountView[] | null> | null>(null);
+  const [noticeHarness, setNoticeHarness] = useState<string | null>(null);
+  const acknowledgedHarnessRef = useRef<string | null>(null);
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
   const [flow, setFlow] = useState<Flow | null>(null);
@@ -178,6 +182,9 @@ export function AccountSignInDialog({
   const [assignmentError, setAssignmentError] = useState("");
   const [copied, copy] = useCopy();
   const live = useRef(true);
+  const startingRef = useRef(false);
+  const harnessRef = useRef(harness);
+  harnessRef.current = harness;
   const pending = useRef<string | null>(null);
   const started = useRef(false);
 
@@ -205,17 +212,31 @@ export function AccountSignInDialog({
       })
       .catch((error) => on && setLoadError(errorText(error)));
     // Re-sign-in from an agent card: find the account it uses.
-    if (!account && target.agentId && target.harness) {
-      void client
+    // Adding an account: check existing accounts so adding another one for the same program shows the experimental notice.
+    if ((!reSignIn && !automatic) || (!account && target.agentId && target.harness)) {
+      const check = client
         .listAccounts()
         .then((res) => {
-          const used = res.accounts?.find(
-            (a) => sameHarness(a.harness, target.harness) && a.attachedIdentities.some((i) => i.agentId === target.agentId),
-          );
-          if (on && used) setAccount(used);
+          const list = Array.isArray(res?.accounts) ? res.accounts : [];
+          if (on) {
+            setExistingAccounts(list);
+            if (!account && target.agentId && target.harness) {
+              const used = list.find(
+                (a) => sameHarness(a.harness, target.harness) && a.attachedIdentities.some((i) => i.agentId === target.agentId),
+              );
+              if (used) setAccount(used);
+            }
+          }
+          return list;
         })
-        .catch(() => {})
-        .finally(() => on && setLookingUp(false));
+        .catch(() => {
+          if (accountsCheckRef.current === check) accountsCheckRef.current = null;
+          return null;
+        })
+        .finally(() => {
+          if (on && !account && target.agentId && target.harness) setLookingUp(false);
+        });
+      accountsCheckRef.current = check;
     }
     return () => {
       on = false;
@@ -300,19 +321,52 @@ export function AccountSignInDialog({
   // button: closing the dialog would cancel it, even before Nexus answers.
   const dismissable = !starting && (!flow || settled);
 
-  const start = async () => {
+  const start = async (multiAccountAcknowledged = false) => {
     const parsed = parseProxyUrl(proxy);
     if ("error" in parsed) {
       setProxyError(parsed.error);
       return;
     }
-    if (starting || !harness || lookingUp) return;
+    if (startingRef.current || starting || !harness || lookingUp) return;
+    const requestedHarness = harness;
+    startingRef.current = true;
+    setStarting(true);
     setProxyError(null);
     setStartError(null);
-    setStarting(true);
     try {
+      if (!reSignIn && !automatic && !multiAccountAcknowledged && acknowledgedHarnessRef.current !== requestedHarness) {
+        let accounts = existingAccounts;
+        if (accounts === undefined) {
+          let check = accountsCheckRef.current;
+          if (!check) {
+            check = client
+              .listAccounts()
+              .then((res) => (Array.isArray(res?.accounts) ? res.accounts : []))
+              .catch(() => {
+                if (accountsCheckRef.current === check) accountsCheckRef.current = null;
+                return null;
+              });
+            accountsCheckRef.current = check;
+          }
+          const fetched = await check;
+          if (!live.current) return;
+          if (fetched === null) {
+            setStartError("Could not check existing accounts. Try again.");
+            return;
+          }
+          accounts = fetched;
+          setExistingAccounts(fetched);
+          if (harnessRef.current !== requestedHarness) return;
+        }
+        if (accounts.some((a) => sameHarness(a.harness, requestedHarness))) {
+          setNoticeHarness(requestedHarness);
+          return;
+        }
+      }
+      if (multiAccountAcknowledged) acknowledgedHarnessRef.current = requestedHarness;
+      setNoticeHarness(null);
       const res = await client.loginStart({
-        harness,
+        harness: requestedHarness,
         ...(account ? { accountId: account.id } : label.trim() ? { label: label.trim() } : {}),
         ...(parsed.value ? { proxyUrl: parsed.value } : {}),
         ...(offersCode && deviceCode ? { preferDeviceCode: true } : {}),
@@ -327,11 +381,11 @@ export function AccountSignInDialog({
       let page: string | undefined;
       if (res.mode !== "terminal" || automatic) {
         page = signInUrl(res.url) ?? undefined;
-        if (!page || !res.ok || !res.accountId || !sameHarness(res.harness, harness)
-            || (account && account.id !== res.accountId) || (automatic && !sameHarness(automatic.kind, harness))
+        if (!page || !res.ok || !res.accountId || !sameHarness(res.harness, requestedHarness)
+            || (account && account.id !== res.accountId) || (automatic && !sameHarness(automatic.kind, requestedHarness))
             || (res.mode !== "browser" && res.mode !== "device_code")) {
           cancelPending();
-          const name = chosen?.label ?? harness;
+          const name = chosen?.label ?? requestedHarness;
           setStartError(!res.ok ? `Nexus could not start the sign-in for ${name}.`
             : !page ? `${name} gave no sign-in page that Lens can open.`
             : "Nexus answered for another account or program, so Lens stopped. Nothing was changed.");
@@ -346,6 +400,7 @@ export function AccountSignInDialog({
     } catch (error) {
       if (live.current) setStartError(errorText(error));
     } finally {
+      startingRef.current = false;
       if (live.current) setStarting(false);
     }
   };
@@ -378,7 +433,14 @@ export function AccountSignInDialog({
     return () => window.clearTimeout(timer);
   }, [done]);
 
-  const title = automatic ? "Sign in" : reSignIn ? "Sign in again" : "Add account";
+  const showMultiAccountNotice = Boolean(!flow && !reSignIn && !automatic && noticeHarness && noticeHarness === harness);
+  const title = showMultiAccountNotice
+    ? "Several accounts are experimental"
+    : automatic
+      ? "Sign in"
+      : reSignIn
+        ? "Sign in again"
+        : "Add account";
   let body: ReactNode;
   let footer: ReactNode;
 
@@ -543,6 +605,28 @@ export function AccountSignInDialog({
     );
     footer = <Button variant="outline" onClick={close}>Cancel</Button>;
     }
+  } else if (showMultiAccountNotice) {
+    body = (
+      <p className="nx-signin-lead" data-testid="nexus-multi-account-notice">
+        You can manage several accounts for the same program in Lens. This is purely an experimental feature. We take no responsibility if an account is deactivated or banned.
+      </p>
+    );
+    footer = (
+      <>
+        <Button variant="outline" onClick={close}>
+          Cancel
+        </Button>
+        <Button
+          variant="primary"
+          onClick={() => {
+            setNoticeHarness(null);
+            void start(true);
+          }}
+        >
+          I understand, continue
+        </Button>
+      </>
+    );
   } else {
     body = (
       <form

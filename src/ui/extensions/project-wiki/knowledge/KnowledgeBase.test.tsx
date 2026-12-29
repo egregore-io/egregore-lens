@@ -1,10 +1,19 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { GUIDES, guidesOf, isKnowledgePlace, knowledgePlace, knowledgeSection } from "./guides";
+import { setBridgeFeatureEnabled } from "../../../../../plugins/lens.nexus/ui/bridgeSwitches";
 import { KnowledgeBase } from "./KnowledgeBase";
+import { FIGURES } from "./figures";
+import { AGENT_PROGRAMS } from "./agentPrograms";
+import { stopsOf } from "./AgentWays";
+import { ENGRAVED } from "./InsideCamera";
+import { drawingAsText, LINKS, PARTS, WAYS, WITHOUT } from "./drawingStory";
+import { TOGETHER } from "./lensArchitecture";
+import { flowAsText } from "./messageFlow";
 import { colouredCode } from "./colouredCode";
+import { DEVELOPER_PAGES } from "./developerPages";
 import { COMPLETE_THEME, themePages } from "./themePages";
 import { movedBy, THEME_TOKENS, tokenOf, unknownToken, wornBy } from "./tokenFacts";
 
@@ -13,8 +22,10 @@ beforeAll(() => {
   vi.stubGlobal("CSS", { supports: () => false });
   window.matchMedia ??= (() => ({ matches: false, addEventListener() {}, removeEventListener() {} })) as never;
   Element.prototype.scrollTo ??= (() => {}) as never;
+  Element.prototype.scrollIntoView ??= () => {};
 });
 
+vi.mock("./cameraDrawing", () => ({ runCamera: () => () => {} }));
 afterEach(cleanup);
 
 const LENS = guidesOf("Lens");
@@ -43,7 +54,7 @@ describe("the address of a guide", () => {
     expect(knowledgePlace("knowledge-base/none/start")).toEqual({ guide: null, chapter: 0, page: null });
   });
   it("asks only for pages that exist", () => {
-    const written = new Set(themePages(() => {}).map(page => page.id));
+    const written = new Set([...DEVELOPER_PAGES, ...themePages(() => {})].map(page => page.id));
     const asked = GUIDES.flatMap(guide => guide.chapters.flatMap(chapter => chapter.questions.flatMap(question => question.page ?? [])));
     expect(asked.filter(page => !written.has(page))).toEqual([]);
   });
@@ -52,7 +63,7 @@ describe("the address of a guide", () => {
 describe("each project has its own guides", () => {
   const names = (project?: string) => guidesOf(project).map(guide => guide.name);
   it("tells them by the project's name", () => {
-    expect(names("Lens")).toEqual(["Lens", "Video editor"]);
+    expect(names("Lens")).toEqual(["Lens", "Inside Lens", "Video editor"]);
     expect(names("Egregore Nexus")).toEqual(["Nexus", "Accounts", "Proxy"]);
     expect(names("egregore-lens")).toEqual(names("Lens"));
     expect(names("Harbour")).toEqual([]);
@@ -71,7 +82,7 @@ describe("each project has its own guides", () => {
   });
   it("finds nothing of another project", () => {
     render(<Opened at={knowledgeSection()} />);
-    fireEvent.change(screen.getByRole("searchbox", { name: "Search the guides" }), { target: { value: "nexus" } });
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search the guides" }), { target: { value: "add an account" } });
     expect(screen.getByText("Nothing found.")).toBeTruthy();
   });
   it("opens the only guide of a project at once", () => {
@@ -110,6 +121,169 @@ describe("the Knowledge Base", () => {
     expect(seen).toHaveBeenLastCalledWith("knowledge-base/lens/themes/token-reference");
     fireEvent.click(screen.getByRole("button", { name: "Reports and Records" }));
     expect(seen).toHaveBeenLastCalledWith("records");
+  });
+});
+
+describe("the guide inside the guide of Lens", () => {
+  it("opens from the chapter Developers and leads back to it, and is not in the hand", () => {
+    const seen = vi.fn();
+    const { unmount } = render(<Opened at="knowledge-base/lens/developers" seen={seen} />);
+    fireEvent.click(screen.getByRole("button", { name: "Open Developers" }));
+    expect(seen).toHaveBeenLastCalledWith("knowledge-base/inside-lens");
+    fireEvent.click(screen.getByRole("button", { name: "Lens" }));
+    expect(seen).toHaveBeenLastCalledWith("knowledge-base/lens/developers");
+    unmount();
+    render(<Opened at={knowledgeSection()} />);
+    expect(screen.queryByRole("button", { name: "Inside Lens" })).toBeNull();
+  });
+  it("can be found by its name", () => {
+    const seen = vi.fn();
+    render(<Opened at={knowledgeSection()} seen={seen} />);
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search the guides" }), { target: { value: "inside lens" } });
+    fireEvent.click(screen.getAllByRole("button", { name: /^Inside Lens/ })[0]);
+    expect(seen).toHaveBeenLastCalledWith("knowledge-base/inside-lens");
+  });
+  it("has a sheet for every chapter of a guide with a figure, and none for others", () => {
+    for (const [id, figure] of Object.entries(FIGURES)) {
+      const chapters = GUIDES.find(guide => guide.id === id)!.chapters.map(chapter => chapter.id).sort();
+      expect([...new Set(figure.sheets.map(sheet => sheet.chapter))].sort()).toEqual(chapters);
+    }
+  });
+});
+
+describe("the way into the camera", () => {
+  it("goes one part on with the wheel and with the keys, and says in brackets what the part is", () => {
+    const seen = vi.fn(), { container } = render(<Opened at="knowledge-base/inside-lens/overview" seen={seen} />);
+    expect(screen.getByRole("heading", { name: "Vantage point" })).toBeTruthy();
+    fireEvent.wheel(container.querySelector(".kb-camera")!, { deltaY: 120 });
+    expect(seen).toHaveBeenLastCalledWith("knowledge-base/inside-lens/transport");
+    fireEvent.keyDown(container.querySelector(".kb-camera")!, { key: "ArrowUp" });
+    expect(seen).toHaveBeenLastCalledWith("knowledge-base/inside-lens/overview");
+    fireEvent.click(screen.getByRole("button", { name: "Aperture (Transport)" }));
+    fireEvent.click(screen.getByRole("button", { name: "Follow a message" }));
+    return waitFor(() => expect(seen).toHaveBeenLastCalledWith("knowledge-base/inside-lens/transport/follow-a-message"));
+  });
+  it("opens nothing and shows the next part when one moves on while flying into a page", () => {
+    vi.useFakeTimers();
+    try {
+      const seen = vi.fn(), { container } = render(<Opened at="knowledge-base/inside-lens/transport" seen={seen} />);
+      const camera = () => container.querySelector(".kb-camera")!, later = () => act(() => { vi.advanceTimersByTime(2000); });
+      const page = "knowledge-base/inside-lens/transport/follow-a-message";
+      fireEvent.click(screen.getByRole("button", { name: "Follow a message" }));
+      expect(camera().hasAttribute("data-leaving")).toBe(true);
+      fireEvent.keyDown(screen.getByRole("button", { name: "Follow a message" }), { key: "ArrowDown" });
+      expect(document.activeElement).toBe(camera());
+      expect(camera().hasAttribute("data-leaving")).toBe(false);
+      later();
+      expect(screen.getByRole("heading", { name: "Lens groups" })).toBeTruthy();
+      expect(camera().hasAttribute("data-leaving")).toBe(false);
+      expect(seen).not.toHaveBeenCalledWith(page);
+
+      // There and back again in time does not open it either. Asked for once more, it opens.
+      fireEvent.keyDown(camera(), { key: "ArrowUp" });
+      fireEvent.click(screen.getByRole("button", { name: "Follow a message" }));
+      fireEvent.wheel(camera(), { deltaY: 120 });
+      fireEvent.keyDown(camera(), { key: "ArrowUp" });
+      later();
+      expect(seen).not.toHaveBeenCalledWith(page);
+      fireEvent.click(screen.getByRole("button", { name: "Follow a message" }));
+      later();
+      expect(seen).toHaveBeenLastCalledWith(page);
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+    }
+  });
+  it("engraves only functions one can read about", () => {
+    const text = flowAsText();
+    expect(ENGRAVED.front.filter(name => name !== "canonicalJson" && !text.includes(name))).toEqual([]);
+  });
+});
+
+describe("the drawing of a message on its way", () => {
+  const open = () => render(<Opened at="knowledge-base/inside-lens/overview/overview" />);
+  const known = (id: string) => id === "program" || id in PARTS;
+  it("names only parts it explains, on every way and for every agent program", () => {
+    for (const { id } of AGENT_PROGRAMS) for (const way of WAYS) expect(way.steps(id).map(step => step[0]).filter(part => !known(part))).toEqual([]);
+    expect(LINKS.flatMap(link => [link.from, link.to]).filter(part => !known(part))).toEqual([]);
+  });
+  it("ends every message in the PACT history", () => {
+    for (const at of [0, 3]) expect(WAYS[at].steps("claude").map(step => step[0])).toContain("pact");
+  });
+  it("opens a part where it stands and explains what is inside", () => {
+    const { container } = open();
+    const head = container.querySelector<HTMLElement>('.kb-draw-card[data-of="bridge"] > button')!;
+    fireEvent.click(head);
+    expect(head.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(container.querySelector('[data-node="wal"]')!);
+    expect(screen.getByText(PARTS.wal.says)).toBeTruthy();
+  });
+  it("says what stops without a part, and what goes on", () => {
+    const { container } = open();
+    fireEvent.click(screen.getByRole("button", { name: "the Gateway" }));
+    expect(container.querySelector(".kb-draw-says")!.textContent).toContain(WITHOUT["the Gateway"].stops);
+    expect(container.querySelector('[data-node="daemon"]')!.hasAttribute("data-gone")).toBe(false);
+  });
+  it("says that chats still take the other way only while the bridge is switched off for them", () => {
+    const today = () => screen.queryByText(/chats in Lens still go through the Gateway/);
+    setBridgeFeatureEnabled("history", true);
+    setBridgeFeatureEnabled("send", true);
+    open();
+    expect(today()).toBeNull();
+    cleanup();
+    setBridgeFeatureEnabled("history", false);
+    open();
+    expect(today()).toBeTruthy();
+    setBridgeFeatureEnabled("history", true);
+  });
+  it("says everything in the plain text too", () => {
+    const text = drawingAsText();
+    for (const part of Object.values(PARTS)) expect(text).toContain(part.says);
+    for (const loss of Object.values(WITHOUT)) expect(text).toContain(loss.stays);
+  });
+});
+
+describe("what Lens can do because Nexus carries it", () => {
+  const { parts, lines, ways } = TOGETHER;
+  it("names only parts it draws, and every step has a line to the one before", () => {
+    for (const line of lines) expect([line.from, line.to].filter(id => !parts[id])).toEqual([]);
+    const beside = (a: string, b: string) => lines.some(line => (line.from === a && line.to === b) || (line.from === b && line.to === a));
+    expect(ways.flatMap(way => way.steps.slice(1).filter(([id], at) => !beside(way.steps[at][0], id)))).toEqual([]);
+  });
+  it("says what a part does and follows a way", () => {
+    const { container } = render(<Opened at="knowledge-base/inside-lens/overview/together" />);
+    const drawing = container.querySelector<HTMLElement>(".kb-arch")!, inside = within(drawing);
+    fireEvent.click(inside.getByRole("button", { name: "Daemon" }));
+    expect(inside.getByText(parts.nexus.says)).toBeTruthy();
+    fireEvent.click(inside.getByRole("button", { name: ways[1].name }));
+    expect(drawing.querySelectorAll("figcaption li")).toHaveLength(ways[1].steps.length);
+  });
+});
+
+describe("the agents at the far end", () => {
+  it("can be picked, and one can send something of one's own", async () => {
+    vi.useFakeTimers();
+    const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    const { container } = render(<Opened at="knowledge-base/inside-lens/overview/overview" />);
+    window.matchMedia = (() => ({ matches: true, addEventListener() {}, removeEventListener() {} })) as never;
+    fireEvent.click(screen.getByRole("button", { name: "Codex" }));
+    await pass(400);
+    expect(container.querySelector(".kb-scene-turn header")!.textContent).toContain("Codex");
+    fireEvent.change(screen.getByLabelText("Send your own"), { target: { value: "Good morning" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await pass(60_000);
+    expect(container.querySelector(".kb-scene-chat")!.textContent).toContain("Good morning");
+    expect(container.querySelector(".kb-scene-terminal")!.textContent).toContain("Good morning");
+    cleanup();
+    vi.useRealTimers();
+    window.matchMedia = (() => ({ matches: false, addEventListener() {}, removeEventListener() {} })) as never;
+  });
+  it("have an adapter only where the program does not speak ACP itself", () => {
+    const names = (id: string, mode: "headless" | "terminal") => stopsOf(AGENT_PROGRAMS.find(program => program.id === id)!, mode)?.stops.map(stop => stop.name) ?? null;
+    expect(names("claude", "headless")).toEqual(["Nexus", "ACP engine", "Adapter", "Claude Code"]);
+    expect(names("opencode", "headless")).toEqual(["Nexus", "ACP engine", "OpenCode"]);
+    expect(names("codex", "terminal")).toEqual(["Nexus", "App server", "Codex", "Output reader"]);
+    expect(names("pi", "headless")).toBeNull();
   });
 });
 

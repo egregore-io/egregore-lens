@@ -559,15 +559,16 @@ export function buildToolCatalog(
   effectiveReports: readonly McpGrantEffectiveResponse[],
   grants: readonly McpGrantEntry[],
 ): readonly ToolCatalogProvider[] {
-  const map = new Map<string, { displayName: string; online: boolean; tools: Set<string> }>();
+  const map = new Map<string, { displayName: string | null; online: boolean; tools: Set<string> }>();
   const ensure = (providerId: string, displayName?: string, online = false) => {
+    const cleanName = typeof displayName === "string" && displayName.trim().length > 0 ? displayName.trim() : null;
     const existing = map.get(providerId);
     if (existing) {
-      if (displayName && existing.displayName === providerId) existing.displayName = displayName;
+      if (cleanName && existing.displayName === null) existing.displayName = cleanName;
       if (online) existing.online = true;
       return existing;
     }
-    const next = { displayName: humanProviderName(displayName, providerId), online, tools: new Set<string>() };
+    const next = { displayName: cleanName, online, tools: new Set<string>() };
     map.set(providerId, next);
     return next;
   };
@@ -591,7 +592,7 @@ export function buildToolCatalog(
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([providerId, item]) => ({
       providerId,
-      displayName: item.displayName,
+      displayName: humanProviderName(item.displayName, providerId),
       online: item.online,
       tools: [...item.tools].sort((a, b) => a.localeCompare(b)),
     }));

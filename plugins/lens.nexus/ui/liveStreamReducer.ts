@@ -25,6 +25,8 @@ export type ReducedStreamRow = {
   readonly stepId?: string;
   readonly when: number;
   readonly tool?: string;
+  readonly toolArgs?: string;
+  readonly stepText?: string | null;
   readonly status?: string;
   readonly settled?: boolean;
   readonly optimistic?: boolean;
@@ -75,6 +77,7 @@ export type RawStreamInput =
       readonly op:
         | "upsert"
         | "append_text"
+        | "append_tool_args"
         | "remove"
         | "settle"
         | "turn_active"
@@ -128,6 +131,8 @@ export type ChatPatchChunk = {
 
 export type EmittedPatchBatch = {
   readonly seq: number;
+  readonly authorityEpoch?: number;
+  readonly clientEpoch?: number;
   readonly rail: readonly RailSummary[];
   readonly chats: readonly ChatPatchChunk[];
   readonly hasMore: boolean;
@@ -151,6 +156,9 @@ type LaneRecord = {
   waiting: boolean;
   unread: number;
   currentStep: string | null;
+  stepById: Map<string, { when: number; text: string | null }>;
+  inputAtById: Map<string, number>;
+  toolArgsById: Map<string, { name: string; args: string; when: number }>;
   cursor: string | null;
   dirtyRowIds: Set<string>;
   dirtyMetaIds: Set<string>;
@@ -162,6 +170,13 @@ type LaneRecord = {
   immediateDirty: boolean;
   lastPublishedRail: RailSummary | null;
   partialRowOffsets: Map<string, PartialProgress>;
+};
+
+export type StreamAuthority = {
+  readonly gateway: string | null;
+  readonly sourceGeneration: string | null;
+  readonly viewer: string | null;
+  readonly awaitingProof: boolean;
 };
 
 export type LiveStreamReducerState = {
@@ -177,6 +192,10 @@ export type LiveStreamReducerState = {
   lastFlowingEmitAt: number;
   seq: number;
   lastAckedSeq: number;
+  authority: StreamAuthority;
+  fencedGenerations: Set<string>;
+  authorityEpoch: number;
+  clientEpoch: number;
   stats: {
     eventsIn: number;
     batchesOut: number;
@@ -205,6 +224,15 @@ export function createLiveStreamState(opts?: {
     lastFlowingEmitAt: -Infinity,
     seq: 0,
     lastAckedSeq: 0,
+    authority: {
+      gateway: null,
+      sourceGeneration: null,
+      viewer: null,
+      awaitingProof: false,
+    },
+    fencedGenerations: new Set(),
+    authorityEpoch: 0,
+    clientEpoch: 0,
     stats: {
       eventsIn: 0,
       batchesOut: 0,
@@ -231,6 +259,9 @@ function getOrCreateLane(state: LiveStreamReducerState, laneKey: string, agentId
       waiting: false,
       unread: 0,
       currentStep: null,
+      stepById: new Map(),
+      inputAtById: new Map(),
+      toolArgsById: new Map(),
       cursor: null,
       dirtyRowIds: new Set(),
       dirtyMetaIds: new Set(),
@@ -693,6 +724,7 @@ export function applyLiveStreamEvent(state: LiveStreamReducerState, input: RawSt
   switch (input.op) {
     case "upsert":
       if (input.row) {
+        trackLaneStepFromRow(state, lane, input.row);
         upsertRow(state, lane, input.row, false);
       }
       break;
@@ -725,8 +757,14 @@ export function applyLiveStreamEvent(state: LiveStreamReducerState, input: RawSt
       }
       break;
     }
+    case "append_tool_args": {
+      if (!input.rowId || !input.delta) return;
+      appendLaneToolArgs(state, lane, input.rowId, input.delta);
+      break;
+    }
     case "remove": {
       if (!input.rowId) return;
+      removeLaneStepEntry(state, lane, input.rowId);
       // Closed lanes track no removal history because openEpoch invalidates prior reads.
       if (!state.visibleLanes.has(lane.laneKey)) {
         state.stats.closedLaneEventsDropped += 1;
@@ -1045,5 +1083,418 @@ export function flushLiveStreamPatches(
   state.stats.railPatchesOut += rail.length;
   state.stats.chatPatchesOut += chats.length;
 
-  return { seq: state.seq, rail, chats, hasMore };
+  return {
+    seq: state.seq,
+    authorityEpoch: state.authorityEpoch,
+    clientEpoch: state.clientEpoch,
+    rail,
+    chats,
+    hasMore,
+  };
+}
+
+const TIMELINE_INPUT_ROLES = new Set(["operator", "user", "human"]);
+const STEP_TEXT_KEYS = ["description", "toolSummary", "toolAction", "explanation"] as const;
+const MAX_TRACKED_STEP_ENTRIES = 64;
+const MAX_TRACKED_TOOL_ARGS_CHARS = 4096;
+
+function pathBasenameForStep(filePath: string): string {
+  const parts = filePath.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] ?? filePath;
+}
+
+function classifyToolActionForStep(name: string): "created" | "edited" | "read" | null {
+  const normalized = name.trim().toLowerCase().replace(/^.*[:./]/, "");
+  if (normalized === "write" || normalized === "write_file" || normalized === "create_file" || normalized === "file_manager_write") {
+    return "created";
+  }
+  if (normalized === "edit" || normalized === "edit_file" || normalized === "multi_edit" || normalized === "multiedit" || normalized === "apply_patch" || normalized === "file_manager_edit") {
+    return "edited";
+  }
+  if (normalized === "read" || normalized === "read_file" || normalized === "view_image" || normalized === "file_manager_read") {
+    return "read";
+  }
+  return null;
+}
+
+function extractStepTextFromToolObject(tool: unknown): string | null {
+  if (!tool || typeof tool !== "object" || Array.isArray(tool)) return null;
+  const obj = tool as Record<string, unknown>;
+  const name = typeof obj.name === "string" ? obj.name : "";
+  const args = typeof obj.args === "string" ? obj.args : "";
+  if (!args) return null;
+  let parsed: Record<string, unknown> | null = null;
+  try {
+    const raw = JSON.parse(args);
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+      parsed = raw as Record<string, unknown>;
+    }
+  } catch {
+    return null;
+  }
+  if (!parsed) return null;
+  const action = classifyToolActionForStep(name);
+  if (action) {
+    for (const key of ["file_path", "filePath", "path"]) {
+      const value = parsed[key];
+      if (typeof value === "string" && value.trim()) {
+        return `${action === "created" ? "Writes" : action === "edited" ? "Changes" : "Reads"} ${pathBasenameForStep(value.trim())}`;
+      }
+    }
+  }
+  for (const key of STEP_TEXT_KEYS) {
+    const value = parsed[key];
+    const line = typeof value === "string" ? value.trim().split("\n")[0]!.trim() : "";
+    if (line) return line;
+  }
+  return null;
+}
+
+function recomputeLaneCurrentStep(state: LiveStreamReducerState, lane: LaneRecord): void {
+  let inputAt = -Infinity;
+  for (const when of lane.inputAtById.values()) {
+    if (when >= inputAt) inputAt = when;
+  }
+  let stepAt = -Infinity;
+  let step: string | null = null;
+  for (const entry of lane.stepById.values()) {
+    if (entry.text && entry.when >= stepAt) {
+      stepAt = entry.when;
+      step = entry.text;
+    }
+  }
+  const next = stepAt >= inputAt ? step : null;
+  if (lane.currentStep !== next) {
+    lane.currentStep = next;
+    markRailIfChanged(state, lane);
+  }
+}
+
+function trackLaneStepFromRow(
+  state: LiveStreamReducerState,
+  lane: LaneRecord,
+  row: Omit<ReducedStreamRow, "revision">,
+): void {
+  if (TIMELINE_INPUT_ROLES.has(row.role.toLowerCase()) && !row.tool) {
+    lane.toolArgsById.delete(row.id);
+    lane.stepById.delete(row.id);
+    // Preserve Map insertion order when updating an existing row at equal timestamp.
+    lane.inputAtById.set(row.id, row.when);
+    if (lane.inputAtById.size > MAX_TRACKED_STEP_ENTRIES) {
+      const oldest = lane.inputAtById.keys().next().value;
+      if (oldest !== undefined) lane.inputAtById.delete(oldest);
+    }
+  } else if (row.tool) {
+    lane.inputAtById.delete(row.id);
+    if (typeof row.toolArgs === "string") {
+      lane.toolArgsById.set(row.id, {
+        name: row.tool,
+        args: row.toolArgs.slice(0, MAX_TRACKED_TOOL_ARGS_CHARS),
+        when: row.when,
+      });
+      if (lane.toolArgsById.size > MAX_TRACKED_STEP_ENTRIES) {
+        const oldest = lane.toolArgsById.keys().next().value;
+        if (oldest !== undefined) lane.toolArgsById.delete(oldest);
+      }
+    } else {
+      // Clear stale partial args when a replacement tool row omits args.
+      lane.toolArgsById.delete(row.id);
+    }
+    const stepText =
+      typeof row.stepText === "string" && row.stepText.length > 0
+        ? row.stepText
+        : typeof row.toolArgs === "string"
+          ? extractStepTextFromToolObject({ name: row.tool, args: row.toolArgs })
+          : null;
+    // Always reserve/update the row's Map slot even while args are incomplete so
+    // a later completion via append_tool_args updates in place and never jumps
+    // ahead of a newer equal-timestamp tool row.
+    lane.stepById.set(row.id, { when: row.when, text: stepText });
+    if (lane.stepById.size > MAX_TRACKED_STEP_ENTRIES) {
+      const oldest = lane.stepById.keys().next().value;
+      if (oldest !== undefined) lane.stepById.delete(oldest);
+    }
+  } else {
+    lane.toolArgsById.delete(row.id);
+    if (!lane.stepById.delete(row.id) && !lane.inputAtById.delete(row.id)) return;
+  }
+  recomputeLaneCurrentStep(state, lane);
+}
+
+function appendLaneToolArgs(
+  state: LiveStreamReducerState,
+  lane: LaneRecord,
+  rowId: string,
+  delta: string,
+): void {
+  const prev = lane.toolArgsById.get(rowId);
+  if (!prev) return;
+  if (prev.args.length >= MAX_TRACKED_TOOL_ARGS_CHARS) return;
+  const nextArgs = (prev.args + delta).slice(0, MAX_TRACKED_TOOL_ARGS_CHARS);
+  lane.toolArgsById.set(rowId, { ...prev, args: nextArgs });
+  const stepText = extractStepTextFromToolObject({ name: prev.name, args: nextArgs });
+  if (!stepText) return;
+  // Preserve Map insertion order on same-ID updates for equal timestamps.
+  lane.stepById.set(rowId, { when: prev.when, text: stepText });
+  if (lane.stepById.size > MAX_TRACKED_STEP_ENTRIES) {
+    const oldest = lane.stepById.keys().next().value;
+    if (oldest !== undefined) lane.stepById.delete(oldest);
+  }
+  recomputeLaneCurrentStep(state, lane);
+}
+
+function removeLaneStepEntry(state: LiveStreamReducerState, lane: LaneRecord, rowId: string): void {
+  lane.toolArgsById.delete(rowId);
+  const removedStep = lane.stepById.delete(rowId);
+  const removedInput = lane.inputAtById.delete(rowId);
+  if (removedStep || removedInput) {
+    recomputeLaneCurrentStep(state, lane);
+  }
+}
+
+function canonicalStreamLaneKey(raw: Record<string, unknown>): string | null {
+  if (typeof raw.laneKey === "string" && raw.laneKey.trim().length > 0) {
+    return raw.laneKey.trim();
+  }
+  const gateway = typeof raw.gateway === "string" ? raw.gateway.trim() : "";
+  const agentId = typeof raw.agentId === "string" ? raw.agentId.trim() : "";
+  const sessionId = typeof raw.runtimeSessionId === "string" ? raw.runtimeSessionId.trim() : "";
+  const node = typeof raw.node === "string" ? raw.node.trim().toLowerCase() : "";
+  if (gateway && agentId && sessionId) {
+    return node
+      ? JSON.stringify([gateway, agentId, sessionId, node])
+      : JSON.stringify([gateway, agentId, sessionId]);
+  }
+  if (typeof raw.session === "string" && raw.session.trim().length > 0) {
+    return raw.session.trim();
+  }
+  return null;
+}
+
+/**
+ * Pure adapter converting real `nexus:session-stream` mutation payloads into
+ * zero or more `RawStreamInput` events for `applyLiveStreamEvent`.
+ *
+ * Returns an empty array for payloads missing identity or ops handled outside
+ * the reducer (such as ephemeral `text_preview` frames).
+ */
+export function adaptSessionStreamMutation(payload: unknown): RawStreamInput[] {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return [];
+  const raw = payload as Record<string, unknown>;
+  const op = typeof raw.op === "string" ? raw.op : "";
+  if (!op || op === "text_preview") return [];
+  const laneKey = canonicalStreamLaneKey(raw);
+  const agentId =
+    (typeof raw.agentId === "string" && raw.agentId.trim()) ||
+    (typeof raw.session === "string" && raw.session.trim()) ||
+    "";
+  if (!laneKey || !agentId) return [];
+
+  if (op === "upsert" && raw.row && typeof raw.row === "object") {
+    const normalized = normalizeReadReplyRows({ rows: [raw.row] });
+    const row = normalized[0];
+    if (!row) return [];
+    const rowObj = raw.row as Record<string, unknown>;
+    const toolObj =
+      rowObj.tool && typeof rowObj.tool === "object" && !Array.isArray(rowObj.tool)
+        ? (rowObj.tool as Record<string, unknown>)
+        : null;
+    const rawToolArgs = toolObj && typeof toolObj.args === "string" ? toolObj.args : undefined;
+    const stepText = extractStepTextFromToolObject(rowObj.tool);
+    const rowWithStep = {
+      ...row,
+      ...(rawToolArgs !== undefined ? { toolArgs: rawToolArgs } : {}),
+      ...(stepText ? { stepText } : {}),
+    };
+    const out: RawStreamInput[] = [{
+      type: "stream_event",
+      laneKey,
+      agentId,
+      op: "upsert",
+      row: rowWithStep,
+    }];
+    if (rowObj.turnFailed === true) {
+      out.push({
+        type: "stream_event",
+        laneKey,
+        agentId,
+        op: "turn_failure",
+        turnFailed: true,
+      });
+    } else if (rowObj.turnEnded === true || rowObj.settled === true) {
+      out.push({
+        type: "stream_event",
+        laneKey,
+        agentId,
+        op: "turn_active",
+        turnActive: false,
+      });
+    }
+    return out;
+  }
+  if (op === "append_text" && typeof raw.rowId === "string" && typeof raw.delta === "string") {
+    return [{
+      type: "stream_event",
+      laneKey,
+      agentId,
+      op: "append_text",
+      rowId: raw.rowId,
+      delta: raw.delta,
+    }];
+  }
+  if (op === "append_tool_args" && typeof raw.rowId === "string" && typeof raw.delta === "string") {
+    return [{
+      type: "stream_event",
+      laneKey,
+      agentId,
+      op: "append_tool_args",
+      rowId: raw.rowId,
+      delta: raw.delta,
+    }];
+  }
+  if (op === "remove" && typeof raw.rowId === "string") {
+    return [{
+      type: "stream_event",
+      laneKey,
+      agentId,
+      op: "remove",
+      rowId: raw.rowId,
+    }];
+  }
+  if (op === "turn_active" && typeof raw.turnActive === "boolean") {
+    const out: RawStreamInput[] = [{
+      type: "stream_event",
+      laneKey,
+      agentId,
+      op: "turn_active",
+      turnActive: raw.turnActive,
+    }];
+    if (raw.turnFailed === true || typeof raw.turnError === "string") {
+      out.push({
+        type: "stream_event",
+        laneKey,
+        agentId,
+        op: "turn_failure",
+        turnFailed: true,
+      });
+    } else if (raw.turnFailed === false || raw.turnError === null) {
+      out.push({
+        type: "stream_event",
+        laneKey,
+        agentId,
+        op: "turn_failure",
+        turnFailed: false,
+      });
+    }
+    return out;
+  }
+  if (op === "turn_failure") {
+    // observe.py emits `turnError: null` to clear a failure, and a string
+    // (including "") when a turn failed. Never treat `null` as a failure.
+    const failed =
+      typeof raw.turnFailed === "boolean"
+        ? raw.turnFailed
+        : typeof raw.turnError === "string";
+    return [{
+      type: "stream_event",
+      laneKey,
+      agentId,
+      op: "turn_failure",
+      turnFailed: failed,
+    }];
+  }
+  if (op === "settle" && typeof raw.rowId === "string") {
+    return [{
+      type: "stream_event",
+      laneKey,
+      agentId,
+      op: "settle",
+      rowId: raw.rowId,
+    }];
+  }
+  if (op === "question") {
+    return [{
+      type: "stream_event",
+      laneKey,
+      agentId,
+      op: "question",
+      waiting: raw.waiting !== false,
+    }];
+  }
+  if (op === "step") {
+    return [{
+      type: "stream_event",
+      laneKey,
+      agentId,
+      op: "step",
+      currentStep: typeof raw.currentStep === "string" ? raw.currentStep : null,
+    }];
+  }
+  return [];
+}
+
+const MAX_FENCED_GENERATIONS = 64;
+
+/**
+ * Update the worker's admitted gateway/generation/viewer authority.
+ *
+ * When gateway, sourceGeneration, or viewer changes, fences the displaced
+ * generation, clears all lane/rail/chat state, and bumps `authorityEpoch` so
+ * delayed events from the prior authority can never repopulate the rail.
+ */
+export function setLiveStreamAuthority(
+  state: LiveStreamReducerState,
+  next: Partial<StreamAuthority>,
+): boolean {
+  const gateway = next.gateway?.trim() || null;
+  const sourceGeneration = next.sourceGeneration?.trim() || null;
+  const viewer = next.viewer?.trim() || null;
+  const awaitingProof = Boolean(next.awaitingProof);
+  const prev = state.authority;
+  const identityChanged =
+    (prev.gateway !== null && prev.gateway !== gateway) ||
+    (prev.viewer !== null && prev.viewer !== viewer) ||
+    (prev.sourceGeneration !== null &&
+      sourceGeneration !== null &&
+      prev.sourceGeneration !== sourceGeneration);
+  if (identityChanged) {
+    if (prev.sourceGeneration && prev.sourceGeneration !== sourceGeneration) {
+      state.fencedGenerations.add(prev.sourceGeneration);
+      if (state.fencedGenerations.size > MAX_FENCED_GENERATIONS) {
+        const oldest = state.fencedGenerations.values().next().value;
+        if (oldest !== undefined) state.fencedGenerations.delete(oldest);
+      }
+    }
+    state.lanes.clear();
+    state.dirtyRailLanes.clear();
+    state.dirtyChatLanes.clear();
+    state.immediatePending = false;
+    state.awaitingFrameAck = false;
+    state.lastFlowingEmitAt = -Infinity;
+    state.authorityEpoch += 1;
+  }
+  state.authority = { gateway, sourceGeneration, viewer, awaitingProof };
+  return identityChanged;
+}
+
+/**
+ * Reject raw port payloads that arrive during a generation hold or carry a
+ * mismatched gateway or fenced/stale sourceGeneration.
+ */
+export function admitsRawStreamMutation(
+  state: LiveStreamReducerState,
+  payload: unknown,
+): boolean {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return false;
+  const auth = state.authority;
+  if (auth.awaitingProof) return false;
+  const raw = payload as Record<string, unknown>;
+  const gateway = typeof raw.gateway === "string" ? raw.gateway.trim() : "";
+  if (auth.gateway && gateway && gateway !== auth.gateway) return false;
+  const sourceGen = typeof raw.sourceGeneration === "string" ? raw.sourceGeneration.trim() : "";
+  if (sourceGen) {
+    if (state.fencedGenerations.has(sourceGen)) return false;
+    if (auth.sourceGeneration && sourceGen !== auth.sourceGeneration) return false;
+  }
+  return true;
 }

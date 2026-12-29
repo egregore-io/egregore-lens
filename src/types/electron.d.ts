@@ -407,6 +407,9 @@ declare global {
           uptimeMs?: number;
         }) => void,
       ): () => void;
+      /** Opt-in MessagePort transfer for the dedicated live-stream Web Worker. */
+      attachStreamPort?(): void;
+      detachStreamPort?(): void;
     };
     /** Mounted browser webviews by `<pane id>:<tab id>` (one tab can be open in two panes). */
     lensBrowserWebviews?: Record<string, {

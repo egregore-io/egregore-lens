@@ -69,6 +69,13 @@ test("streamPortBridge forwards events straight over port1 and enforces invoke a
   assert.equal(invoked.length, 1);
   assert.deepEqual(port1.posted[2], { type: "invoke-reply", id: 8, ok: false, error: "command_not_allowed:shell.exec" });
 
+  // Bare chat_cache_read maps to nexus.chat_cache_read at the Electron boundary.
+  port1.emitMessage({ type: "invoke", id: 9, cmd: "chat_cache_read", args: { conversationKey: "c1" } });
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(invoked[1], ["nexus.chat_cache_read", { conversationKey: "c1" }]);
+  assert.deepEqual(port1.posted[3], { type: "invoke-reply", id: 9, ok: true, value: { rows: [{ id: "r1" }] } });
+
   // Reattaching replaces the old port and removes the stale closed listener.
   bridge.attach(win);
   assert.equal(win.listenerCount(), 1);

@@ -2,6 +2,9 @@
 // conversation data. Everything reaches the kernel exclusively through the
 // frozen ctx.
 import type { NexusConversationRow } from "./chatContract";
+import { LiveStreamClient } from "./liveStreamClient";
+import type { RailSummary } from "./liveStreamReducer";
+import { readStreamWorkerMode } from "./streamWorkerMode";
 import { attachPlainActionError, formatAgentActionError } from "./lifecycleErrors";
 import {
   BridgeLiveHub,
@@ -1107,6 +1110,42 @@ export class NexusUi {
    * replacement in clearKeptSessions(). */
   private dmRowsCache = new Map<string, readonly HistoryRow[]>();
   private keptClearVersion = 0;
+  private streamWorker: LiveStreamClient | null = null;
+  private streamWorkerCleanup: (() => void) | null = null;
+
+  /** Whether the dedicated live-stream Web Worker is enabled for this window. */
+  isStreamWorkerEnabled(): boolean {
+    return this.streamWorker !== null;
+  }
+
+  /** Latest worker-derived rail summary when `lens.streamWorkerMode === "worker"`. */
+  getWorkerRailSummary(laneKey: string): RailSummary | undefined {
+    return this.streamWorker?.getRailSummary(laneKey);
+  }
+
+  /** Subscribe to change-only rail summaries from the dedicated stream worker. */
+  subscribeWorkerRail(laneKey: string, listener: (summary: RailSummary) => void): () => void {
+    return this.streamWorker ? this.streamWorker.subscribeRail(laneKey, listener) : () => {};
+  }
+
+  /** Subscribe to worker rail cache resets (viewer/generation replacement or restart). */
+  subscribeWorkerRailReset(listener: () => void): () => void {
+    return this.streamWorker ? this.streamWorker.subscribeRailReset(listener) : () => {};
+  }
+
+  private pushStreamWorkerAuthority(): void {
+    if (!this.streamWorker) return;
+    const status = this.store.getSnapshot().status;
+    this.streamWorker.setAuthority({
+      gateway: status?.gatewayUrl?.trim() || null,
+      sourceGeneration:
+        this.sessionSourceGeneration?.trim() ||
+        status?.sourceGeneration?.trim() ||
+        null,
+      viewer: this.store.cacheAuthority ?? null,
+      awaitingProof: this.awaitingGenerationProof !== null || this.sessionLoginPending,
+    });
+  }
   private static readonly CAPTURED_DM_RETRY_KEY_MAX = 64;
   private capturedDmRetryKeys = new Map<
     string,
@@ -2757,6 +2796,35 @@ export class NexusUi {
             this.notifyRecoveryReconcile();
           })
         : () => {};
+    if (
+      !hasMobileBridge() &&
+      typeof window !== "undefined" &&
+      readStreamWorkerMode() === "worker" &&
+      typeof window.lensElectron?.attachStreamPort === "function"
+    ) {
+      const client = new LiveStreamClient({
+        onPortNeeded: () => {
+          window.lensElectron?.attachStreamPort?.();
+        },
+      });
+      const onStreamPortMessage = (event: MessageEvent) => {
+        if (event.source !== window || event.data?.type !== "lens:stream-port") return;
+        const port = event.ports?.[0];
+        if (port) client.attachPort(port);
+      };
+      window.addEventListener("message", onStreamPortMessage);
+      client.start();
+      window.lensElectron.attachStreamPort();
+      this.streamWorker = client;
+      this.pushStreamWorkerAuthority();
+      const unsubWorkerAuth = this.store.subscribe(() => this.pushStreamWorkerAuthority());
+      this.streamWorkerCleanup = () => {
+        unsubWorkerAuth();
+        window.removeEventListener("message", onStreamPortMessage);
+        window.lensElectron?.detachStreamPort?.();
+        client.dispose();
+      };
+    }
     this.eventUnsubscribers.push(
       startRegistry(ctx),
       unsubscribeMobileReconnect,
@@ -3153,6 +3221,9 @@ export class NexusUi {
 
   dispose(): void {
     this.disposed = true;
+    this.streamWorkerCleanup?.();
+    this.streamWorkerCleanup = null;
+    this.streamWorker = null;
     for (const finish of [...this.disposeMovementWaiters]) {
       finish();
     }
@@ -7048,6 +7119,7 @@ export class NexusUi {
     this.sessionStream.clearTranscriptRows();
     this.localChatCache.clearMemory();
     this.dmRowsCache.clear();
+    this.streamWorker?.reset();
     this.keptClearVersion += 1;
   }
 

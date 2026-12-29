@@ -116,6 +116,8 @@ function createMobileDesktop(
     tempRoot,
     sessionsRoot,
     dataHome,
+    // The same reviews that a desktop window shows; without them the version comes from the backend.
+    storedMockup = (file, review) => readMockupVersion(file, review, invoke, dataHome),
     maxImageBytes,
     now = Date.now,
     scheduleTimer = setTimeout,
@@ -430,7 +432,7 @@ function createMobileDesktop(
           const resolved = await resolveMockupRoot(args.filePath);
           if (!resolved || !witness || mobileMockups.size() >= 32) throw new Error("Mock-up unavailable.");
           const html = args.review === undefined ? args.html
-            : await readMockupVersion(resolved.file, args.review, invoke, dataHome);
+            : await storedMockup(resolved.file, args.review);
           if (!witness || mobileMockups.size() >= 32) throw new Error("Mock-up unavailable.");
           const registration = mobileMockups.open({ ...resolved, html, owner: sender.id });
           return { ...registration, partition: "lens-mobile", scripts: mobileMockups.scripts };

@@ -103,6 +103,7 @@ export type RuntimeLifecycleStatus = {
   action: RuntimeLifecycleAction;
   phase: RuntimeLifecyclePhase;
   reason?: RuntimeLifecycleReason | null;
+  detail?: string | null;
   memory?: RuntimeLifecycleMemory | null;
   reboundIncarnation?: RuntimeIncarnation | null;
   revision: number;
@@ -126,6 +127,7 @@ export type AgentLifecycleOperation = Readonly<{
   receiptStatus: RuntimeLifecycleJournalStatus | null;
   phase: RuntimeLifecyclePhase;
   reason: RuntimeLifecycleReason | null;
+  detail?: string | null;
   memory?: RuntimeLifecycleMemory | null;
   reboundIncarnation?: RuntimeIncarnation | null;
   /** Highest applied status revision (-1 before first GET status response). */
@@ -794,6 +796,7 @@ export function formatAgentLifecycleStatus(
         agentName,
         error: operation.error,
         reason: reasonText,
+        detail: operation.detail,
         uncertain: true,
       });
       return {
@@ -811,6 +814,7 @@ export function formatAgentLifecycleStatus(
         agentName,
         error: operation.error,
         reason: reasonText,
+        detail: operation.detail,
         uncertain: false,
       });
       return {
@@ -880,6 +884,7 @@ export function parseLifecycleStatus(
     "action",
     "phase",
     "reason",
+    "detail",
     "memory",
     "reboundIncarnation",
     "revision",
@@ -915,6 +920,13 @@ export function parseLifecycleStatus(
   ) {
     throw new Error("Invalid lifecycle status reason");
   }
+  if (
+    wire.detail !== undefined &&
+    wire.detail !== null &&
+    typeof wire.detail !== "string"
+  ) {
+    throw new Error("Invalid lifecycle status detail");
+  }
   const memory =
     wire.memory !== undefined && wire.memory !== null
       ? parseLifecycleMemory(wire.memory)
@@ -940,6 +952,9 @@ export function parseLifecycleStatus(
     action: wire.action as RuntimeLifecycleAction,
     phase: wire.phase as RuntimeLifecyclePhase,
     reason: (wire.reason ?? null) as RuntimeLifecycleReason | null,
+    ...(typeof wire.detail === "string" && wire.detail.trim()
+      ? { detail: wire.detail.trim() }
+      : {}),
     ...(memory !== null ? { memory } : {}),
     ...(reboundIncarnation !== null ? { reboundIncarnation } : {}),
     revision: wire.revision,
@@ -1791,6 +1806,7 @@ export class AgentLifecycleTracker {
       receiptStatus: null,
       phase: "queued",
       reason: null,
+      detail: null,
       memory: null,
       reboundIncarnation: null,
       revision: -1,
@@ -1994,6 +2010,7 @@ export class AgentLifecycleTracker {
         ...latest,
         phase: status.phase,
         reason: status.reason ?? null,
+        detail: status.detail ?? null,
         memory: status.memory ?? null,
         reboundIncarnation: status.reboundIncarnation ?? null,
         revision: status.revision,

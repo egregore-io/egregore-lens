@@ -2240,6 +2240,7 @@ export class NexusUi {
               agentName: member?.name ?? null,
               error: op.error,
               reason: op.reason,
+              detail: op.detail,
               uncertain: false,
             });
             const err = attachPlainActionError(

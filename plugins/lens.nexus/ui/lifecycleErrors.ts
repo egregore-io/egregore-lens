@@ -239,6 +239,44 @@ function classifyCause(
     };
   }
 
+  // 8b. Specific known lifecycle holds/conflicts before generic busy.
+  if (/background\s+work\b|background\s+(?:process|job|task)s?\s+(?:still\s+)?running/i.test(lower)) {
+    return {
+      why: "Background work is still running for this agent.",
+      nextStep: "Wait for it to finish, then try again.",
+    };
+  }
+  if (/\bsubagents?\s+(?:still\s+)?running/i.test(lower) || reasonLower === "subagents") {
+    return {
+      why: "Subagents are still running for this agent.",
+      nextStep: "Wait for them to finish, then try again.",
+    };
+  }
+  if (/pending\s+input/i.test(lower) || reasonLower === "pending_input") {
+    return {
+      why: "There is queued input waiting for this agent.",
+      nextStep: "Wait for it to finish, then try again.",
+    };
+  }
+  if (/unsent\s+draft|draft[_ ]present/i.test(lower) || reasonLower === "draft_present") {
+    return {
+      why: "There is an unsent draft in the agent's terminal.",
+      nextStep: "Send or clear the draft, then try again.",
+    };
+  }
+  if (/approval[_ ]pending|approval\s+pending/i.test(lower) || reasonLower === "approval_pending") {
+    return {
+      why: "An approval is waiting for an answer.",
+      nextStep: "Answer the approval, then try again.",
+    };
+  }
+  if (/external[_ ]holder/i.test(lower)) {
+    return {
+      why: "Another program is currently holding this agent's session.",
+      nextStep: "Close that program or check Details, then try again.",
+    };
+  }
+
   // 9. Busy / conflict (HTTP 409 or structured busy reason).
   if (status === 409 || reasonLower === "busy" || /active turn|already running|conflict/i.test(lower)) {
     return {
@@ -301,12 +339,14 @@ export function formatAgentActionError(input: {
   agentName?: string | null;
   error?: unknown;
   reason?: string | null;
+  detail?: string | null;
   uncertain?: boolean;
 }): PlainAgentActionError {
   const agent = cleanAgentName(input.agentName);
   const rawErr = rawErrorText(input.error);
   const rawReason = (input.reason ?? "").trim();
-  const combinedRaw = [rawErr, rawReason].filter(Boolean).join(" — ");
+  const rawDetail = (input.detail ?? "").trim();
+  const combinedRaw = [rawErr, rawReason, rawDetail].filter(Boolean).join(" — ");
   const uncertain = Boolean(input.uncertain) || isUncertainActionError(input.error, rawReason);
 
   const heading = actionHeading(input.action, agent, uncertain);

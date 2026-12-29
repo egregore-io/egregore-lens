@@ -110,6 +110,7 @@ def test_portable_submit_and_status_exact_wire_contract():
                     "action": "restart",
                     "phase": "waiting_for_idle",
                     "reason": "busy",
+                    "detail": "background work still running",
                     "revision": 2,
                 },
             )

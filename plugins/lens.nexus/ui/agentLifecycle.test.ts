@@ -335,6 +335,93 @@ describe("operator lifecycle authority & availability", () => {
     expect(ok.reboundIncarnation).toEqual(INC_NEW);
     expect(ok.memory?.state).toBe("available");
 
+    const withDetail = parseLifecycleStatus(
+      {
+        commandId: "cmd_d",
+        agentId: "a_reviewer",
+        sessionId: "s_reviewer",
+        action: "restart",
+        phase: "failed",
+        reason: "busy",
+        detail: "background work still running",
+        revision: 3,
+      },
+      { commandId: "cmd_d", agentId: "a_reviewer", sessionId: "s_reviewer", action: "restart" },
+    );
+    expect(withDetail.detail).toBe("background work still running");
+    const plainStatus = formatAgentLifecycleStatus(
+      {
+        gatewayUrl: GATEWAY,
+        agentId: "a_reviewer",
+        sessionId: "s_reviewer",
+        action: "restart",
+        idempotencyKey: "k_d",
+        commandId: "cmd_d",
+        receiptStatus: "pending",
+        phase: "failed",
+        reason: "busy",
+        detail: "background work still running",
+        revision: 3,
+        submitting: false,
+        error: null,
+        updatedAt: 1,
+      },
+      null,
+      "reviewer",
+    );
+    expect(plainStatus).not.toBeNull();
+    expect(plainStatus!.detailLabel).toMatch(/background work is still running/i);
+    expect(plainStatus!.detailLabel).toMatch(/could not restart reviewer/i);
+
+    // Unknown, technical, ID, UUID, path, or JSON payloads must never leak into the main human-facing label.
+    for (const [label, detail, forbidden] of [
+      ["agent id sentence", "Agent a_reviewer is unavailable", /a_reviewer/i],
+      ["runtime id sentence", "Runtime r_1234567890abcdef is unavailable", /r_1234567890abcdef/i],
+      ["embedded uuid", "Session 550e8400-e29b-41d4-a716-446655440000 is unavailable", /550e8400-e29b-41d4-a716-446655440000/i],
+      ["filesystem path", "Failed executing /opt/egregore-lens/bin/nexus", /\/opt\/egregore-lens\/bin\/nexus/i],
+      ["json payload with secret", '{"error":"boom","agentId":"a_s_1234abcd","path":"/api/v1/agents","token":"sk-secret123456"}', /a_s_1234abcd|\/api\/v1\/|sk-secret|\{"error"/i],
+    ] as const) {
+      const status = formatAgentLifecycleStatus(
+        {
+          gatewayUrl: GATEWAY,
+          agentId: "a_reviewer",
+          sessionId: "s_reviewer",
+          action: "restart",
+          idempotencyKey: `k_${label}`,
+          commandId: "cmd_t",
+          receiptStatus: "pending",
+          phase: "failed",
+          reason: null,
+          detail,
+          revision: 4,
+          submitting: false,
+          error: null,
+          updatedAt: 1,
+        },
+        null,
+        "reviewer",
+      );
+      expect(status, label).not.toBeNull();
+      expect(status!.detailLabel, label).toMatch(/could not restart reviewer/i);
+      expect(status!.detailLabel, label).toMatch(/open Details/i);
+      expect(status!.detailLabel, label).not.toMatch(forbidden);
+      expect(status!.technicalDetail ?? "", label).not.toContain("sk-secret123456");
+    }
+    expect(() =>
+      parseLifecycleStatus(
+        {
+          commandId: "cmd_d",
+          agentId: "a_reviewer",
+          sessionId: "s_reviewer",
+          action: "restart",
+          phase: "failed",
+          detail: 123,
+          revision: 3,
+        },
+        { commandId: "cmd_d", agentId: "a_reviewer", sessionId: "s_reviewer", action: "restart" },
+      ),
+    ).toThrow(/detail/i);
+
     // Stop must never carry reboundIncarnation.
     expect(() =>
       parseLifecycleStatus(
@@ -1087,6 +1174,98 @@ describe("AgentLifecycleTracker", () => {
       }
     } finally {
       log.mockRestore();
+      ui.dispose();
+    }
+  });
+
+  it.each([
+    {
+      label: "plain detail",
+      detail: "background work still running",
+      expectedMatch: /background work is still running/i,
+      forbiddenMatch: null as RegExp | null,
+    },
+    {
+      label: "agent id sentence",
+      detail: "Agent a_reviewer is unavailable",
+      expectedMatch: /could not restart reviewer.*open Details/i,
+      forbiddenMatch: /a_reviewer/i,
+    },
+    {
+      label: "runtime id sentence",
+      detail: "Runtime r_1234567890abcdef is unavailable",
+      expectedMatch: /could not restart reviewer.*open Details/i,
+      forbiddenMatch: /r_1234567890abcdef/i,
+    },
+    {
+      label: "embedded uuid",
+      detail: "Session 550e8400-e29b-41d4-a716-446655440000 is unavailable",
+      expectedMatch: /could not restart reviewer.*open Details/i,
+      forbiddenMatch: /550e8400-e29b-41d4-a716-446655440000/i,
+    },
+    {
+      label: "filesystem path",
+      detail: "Failed executing /opt/egregore-lens/bin/nexus",
+      expectedMatch: /could not restart reviewer.*open Details/i,
+      forbiddenMatch: /\/opt\/egregore-lens\/bin\/nexus/i,
+    },
+    {
+      label: "technical JSON payload",
+      detail: '{"error":"boom","agentId":"a_s_9999abcd","path":"/api/v1/agents","token":"sk-leak123456"}',
+      expectedMatch: /could not restart reviewer.*open Details/i,
+      forbiddenMatch: /a_s_9999abcd|\/api\/v1\/|sk-leak|\{"error"/i,
+    },
+  ])("surfaces accepted-then-failed terminal notification safely for $label", async ({ detail, expectedMatch, forbiddenMatch }) => {
+    vi.useFakeTimers();
+    const ctx = {
+      backend: {
+        invoke: vi.fn(async (verb: string) => {
+          if (verb === "status") return { ...OPERATOR_STATUS, agentLifecycleAuthorized: true };
+          if (verb === "members") return { members: [MEMBER_LIVE] };
+          if (verb === "threads") return { threads: [] };
+          if (verb === "runtimes") return { runtimes: [RUNTIME_LIVE] };
+          if (verb === "agent_lifecycle_submit") {
+            return {
+              commandId: "cmd_term_1",
+              status: "pending",
+              createdAt: 100,
+              revision: 1,
+              seq: 1,
+            };
+          }
+          if (verb === "agent_lifecycle_status") {
+            return {
+              commandId: "cmd_term_1",
+              agentId: "a_reviewer",
+              sessionId: "s_reviewer",
+              action: "restart",
+              phase: "failed",
+              reason: null,
+              detail,
+              revision: 2,
+            };
+          }
+          return {};
+        }),
+      },
+      storage: { get: () => undefined, set: () => {} },
+      events: { on: () => Object.assign(() => {}, { ready: Promise.resolve() }) },
+      fail: vi.fn(),
+    } as unknown as PluginContext;
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh();
+      await ui.runAgentLifecycleAction(MEMBER_LIVE, "restart");
+      await vi.advanceTimersByTimeAsync(200);
+      expect(ctx.fail).toHaveBeenCalledTimes(1);
+      const err = (ctx.fail as ReturnType<typeof vi.fn>).mock.calls[0]![1] as Record<symbol, { message: string; technicalDetail: string | null }>;
+      const plain = err[Symbol.for("lens.plainActionError")]!;
+      expect(plain.message).toMatch(expectedMatch);
+      if (forbiddenMatch) {
+        expect(plain.message).not.toMatch(forbiddenMatch);
+        expect(plain.technicalDetail ?? "").not.toContain("sk-leak123456");
+      }
+    } finally {
       ui.dispose();
     }
   });

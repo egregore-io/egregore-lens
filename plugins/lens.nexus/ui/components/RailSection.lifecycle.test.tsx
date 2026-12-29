@@ -284,4 +284,25 @@ describe("RailSection operator lifecycle controls", () => {
     unsubStruct();
     realStore.dispose();
   });
+
+  it("surfaces stop and resume failures in an alert instead of swallowing them", async () => {
+    const { ui } = makeHarness({ agentLifecycleAuthorized: true });
+    (ui as unknown as { runAgentLifecycleAction: ReturnType<typeof vi.fn> }).runAgentLifecycleAction =
+      vi.fn(async () => {
+        throw new Error("background work still running");
+      });
+
+    const Rail = makeRailSection(ui);
+    render(<Rail />);
+
+    fireEvent.contextMenu(screen.getByRole("button", { name: /reviewer/i }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Stop agent" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent ?? "").toMatch(/reviewer/i);
+    expect(alert.textContent ?? "").toMatch(/stop/i);
+
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
 });

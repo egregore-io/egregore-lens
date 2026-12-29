@@ -53,6 +53,7 @@ import { AgentDetailsPeek } from "./AgentDetailsPeek";
 import { SignInRequiredMark } from "./SignInRequiredMark";
 import { ChannelActionsSheet, MachineActionsSheet } from "./RailPages";
 import { useRestartConfirm } from "./RestartAgentSheet";
+import { formatAgentActionError } from "../lifecycleErrors";
 import { memberBinding } from "./AgentActionsMenu";
 import { openProfile } from "./NexusDirectory";
 import { openMachineInSettingsCommand } from "../nexusSettingsCommands";
@@ -670,8 +671,10 @@ export function makeRailSection(ui: NexusUi) {
       [ui],
     );
 
+    const [lifecycleActionError, setLifecycleActionError] = useState<string | null>(null);
     const restartConfirm = useRestartConfirm(
       async (member) => {
+        setLifecycleActionError(null);
         await ui.runAgentLifecycleAction!(member, "restart");
       },
       (member) => ui.openAgentSession(member.name, memberBinding(member)),
@@ -683,11 +686,29 @@ export function makeRailSection(ui: NexusUi) {
     );
 
     const handleStopAgent = useCallback((member: NexusMember) => {
-      void ui.runAgentLifecycleAction?.(member, "stop").catch(() => undefined);
+      if (!ui.runAgentLifecycleAction) return;
+      setLifecycleActionError(null);
+      void ui.runAgentLifecycleAction(member, "stop").catch((error: unknown) => {
+        const formatted = formatAgentActionError({
+          action: "stop",
+          agentName: member.name,
+          error,
+        });
+        setLifecycleActionError(formatted.message);
+      });
     }, [ui]);
 
     const handleResumeAgent = useCallback((member: NexusMember) => {
-      void ui.runAgentLifecycleAction?.(member, "resume").catch(() => undefined);
+      if (!ui.runAgentLifecycleAction) return;
+      setLifecycleActionError(null);
+      void ui.runAgentLifecycleAction(member, "resume").catch((error: unknown) => {
+        const formatted = formatAgentActionError({
+          action: "resume",
+          agentName: member.name,
+          error,
+        });
+        setLifecycleActionError(formatted.message);
+      });
     }, [ui]);
 
     const handleSwitchMode = useCallback(
@@ -1172,6 +1193,18 @@ export function makeRailSection(ui: NexusUi) {
               );
             });
     const overlays = <>
+        {lifecycleActionError ? (
+          <div role="alert" className="nx-rail-empty">
+            <span>{lifecycleActionError}</span>
+            <button
+              type="button"
+              className="nx-rail-retry"
+              onClick={() => setLifecycleActionError(null)}
+            >
+              Dismiss
+            </button>
+          </div>
+        ) : null}
         {liveGroupMenu ? (
           <RemoteGroupMenu
             menu={liveGroupMenu}

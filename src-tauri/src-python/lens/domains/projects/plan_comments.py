@@ -207,7 +207,18 @@ def _project_plan_comment_notification_message(
     slug: str,
     owner: str,
     comment: ProjectPlanComment,
+    reply_id: str | None = None,
 ) -> str:
+    body_label = "Comment"
+    body_text = comment.body
+    reply_meta = ""
+    if event == "reply" and reply_id:
+        reply = next((item for item in comment.replies if item.id == reply_id), None)
+        if reply is None:
+            raise ValueError(f"reply {reply_id!r} not found on comment {comment.id!r}")
+        body_label = "Reply"
+        body_text = reply.body
+        reply_meta = f" Reply id: {reply_id}."
     if kind == "code":
         try:
             details = json.loads(comment.anchor or "{}") if comment.anchor else {}
@@ -220,15 +231,15 @@ def _project_plan_comment_notification_message(
         quote = f"\nQuote: {comment.quote}" if comment.quote else ""
         return (
             f"{verb} for {file_path}{line_text}. Project: {project_id}. "
-            f"Comment id: {comment.id}. Session: {owner}.{quote}\n"
-            f"Comment: {comment.body}"
+            f"Comment id: {comment.id}.{reply_meta} Session: {owner}.{quote}\n"
+            f"{body_label}: {body_text}"
         )
     verb = "New plan comment" if event == "created" else "Plan comment reply"
     quote = f"\nQuote: {comment.quote}" if comment.quote else ""
     return (
         f"{verb} for {slug}. Project: {project_id}. "
-        f"Comment id: {comment.id}. Owner: {owner}.{quote}\n"
-        f"Comment: {comment.body}"
+        f"Comment id: {comment.id}.{reply_meta} Owner: {owner}.{quote}\n"
+        f"{body_label}: {body_text}"
     )
 
 
@@ -300,6 +311,7 @@ def _deliver_project_plan_comment_notification(
     owner: str,
     event: str,
     comment: ProjectPlanComment,
+    reply_id: str | None = None,
     app_handle: "AppHandle | None" = None,
 ) -> bool:
     """Deliver a live runtime notification, or persist it for later delivery."""
@@ -310,6 +322,7 @@ def _deliver_project_plan_comment_notification(
         slug=slug,
         owner=owner,
         comment=comment,
+        reply_id=reply_id,
     )
     try:
         from lens.runtime.egregore_adapter import agent_factory
@@ -375,6 +388,7 @@ async def _deliver_project_plan_comment_notification_async(
         slug=slug,
         owner=owner,
         comment=comment,
+        reply_id=reply_id,
     )
     if app_handle is not None and owner.strip():
         key_parts = f"plan-comment|{project_id}|{kind}|{slug}|{comment.id}|{event}"

@@ -724,10 +724,21 @@ def test_plan_comment_replies_use_distinct_keys_and_stable_retry_key(tmp_path, m
 
     assert len(sent) == 3
     created_key, first_key, second_key = (row[1] for row in sent)
+    created_msg, first_msg, second_msg = (row[2] for row in sent)
     assert first_reply_id != second_reply_id
     assert len({created_key, first_key, second_key}) == 3
+    assert "Comment: Initial" in created_msg
+    assert "Reply: First reply" in first_msg
+    assert first_reply_id in first_msg
+    assert "Initial" not in first_msg
+    assert "Second reply" not in first_msg
+    assert "Reply: Second reply" in second_msg
+    assert second_reply_id in second_msg
+    assert "Initial" not in second_msg
+    assert "First reply" not in second_msg
 
-    # Retrying the same persisted reply produces the exact same idempotency key.
+    # Retrying the first reply against the latest snapshot (which includes both
+    # replies) produces the exact same idempotency key and message body.
     retried = asyncio.run(
         pc_mod._deliver_project_plan_comment_notification_async(
             project_id=project_id,
@@ -735,13 +746,40 @@ def test_plan_comment_replies_use_distinct_keys_and_stable_retry_key(tmp_path, m
             slug=slug,
             owner="writer",
             event="reply",
-            comment=first.comments[0],
+            comment=second.comments[0],
             reply_id=first_reply_id,
             app_handle=handle,
         )
     )
     assert retried is True
     assert sent[-1][1] == first_key
+    assert sent[-1][2] == first_msg
+
+    # Code comment replies also format the resolved reply body (not parent body).
+    from lens.schemas import ProjectPlanComment, ProjectPlanCommentReply
+    code_msg = pc_mod._project_plan_comment_notification_message(
+        event="reply",
+        kind="code",
+        project_id=project_id,
+        slug="src/app.py",
+        owner="session-code",
+        comment=ProjectPlanComment(
+            id="c-code",
+            body="Parent code note",
+            anchor='{"file":"src/app.py","line":12}',
+            created_at=1,
+            updated_at=2,
+            replies=[
+                ProjectPlanCommentReply(id="r1", body="First code reply", created_at=2),
+                ProjectPlanCommentReply(id="r2", body="Second code reply", created_at=3),
+            ],
+        ),
+        reply_id="r1",
+    )
+    assert "Reply id: r1." in code_msg
+    assert "Reply: First code reply" in code_msg
+    assert "Parent code note" not in code_msg
+    assert "Second code reply" not in code_msg
 
 
 @pytest.mark.parametrize("initial", [None, {}, {"notifications": None}])

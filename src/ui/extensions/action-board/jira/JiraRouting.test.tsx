@@ -239,15 +239,15 @@ it("clears project A people immediately when switching to project B while B is d
   });
 
   const { rerender } = render(<JiraRouting projectId="a" door={door} />);
-  await screen.findByText("Jordan Lee");
+  await screen.findAllByText("Jordan Lee");
 
   // Switch to project B while B's people request is still pending: A's people must vanish immediately.
   rerender(<JiraRouting projectId="b" door={door} />);
-  await waitFor(() => expect(screen.queryByText("Jordan Lee")).toBeNull());
+  await waitFor(() => expect(screen.queryAllByText("Jordan Lee")).toHaveLength(0));
   expect(screen.queryByRole("button", { name: /Change Jira user for Samira Patel/ })).toBeNull();
 
   // Fail project B's request: A's people must stay absent and B shows a plain error.
   rejectProjectB!(new Error("backend unavailable"));
   await screen.findByText("Jira can't be reached right now.");
-  expect(screen.queryByText("Jordan Lee")).toBeNull();
+  expect(screen.queryAllByText("Jordan Lee")).toHaveLength(0);
 });

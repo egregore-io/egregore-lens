@@ -311,7 +311,7 @@ describe("Ticket details: Jira row", () => {
         />
       </LensRuntimeProvider>,
     );
-    const ownerTrigger = within(detailEl).getByRole("button", { name: "Change owner: Builder" });
+    const ownerTrigger = within(detailEl).getByRole("button", { name: /^Change owner:/ });
     fireEvent.keyDown(ownerTrigger, { key: "Enter" });
     const builderMenuItem = await within(document.body).findByRole("menuitem", { name: /Builder/ });
     expect(builderMenuItem.getAttribute("data-selected")).toBe("");

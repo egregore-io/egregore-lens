@@ -8,6 +8,9 @@ export const WORKBENCH_SURFACE_REVEALED = "lens:workbench-surface-revealed";
  *  it to bring a stepped-aside rail back. Never serialized. */
 export const WORKBENCH_SURFACE_OPEN_REQUESTED = "lens:workbench-surface-open-requested";
 
+/** Told after a tab was closed, with the tab as it was. */
+export const LAYOUT_SURFACE_CLOSED_EVENT = "lens:surface-closed";
+
 export type SurfaceOpenRequest = { surfaceId?: string; regionId?: string };
 
 export function notifySurfaceOpenRequested(request: SurfaceOpenRequest): void {

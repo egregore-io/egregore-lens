@@ -675,10 +675,16 @@
   z-index: 3;
 }
 
-[data-lens-copilot] > .lens-chat-still {
+:is([data-lens-copilot], .lens-chat-shell-root) > .lens-chat-still {
   position: absolute;
   inset: 0;
   z-index: 3;
+}
+
+/* Nothing in a still moves, also not what moved in the chat. */
+.lens-chat-still * {
+  animation: none !important;
+  transition: none !important;
 }
 
 [data-lens-copilot][data-covered] > :not(.lens-chat-still, .lens-chat-skeleton-shell) {

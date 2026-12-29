@@ -83,6 +83,7 @@ import type {
   NexusSessionLaneAuthority,
   NexusUi,
 } from "../runtime";
+import { chatStillView } from "../chatStillView";
 import { conversationTitle, dmDraftTransferKey, isInterruptedHistoryRead, isStaleSourceRead, makeDmIdempotencyKey } from "../runtime";
 import {
   classifySideChatBinding,
@@ -6402,6 +6403,10 @@ function makeLiveConversation(ui: NexusUi) {
               data-opening-exchange={firstReply ? answerDrawn ? "drawn" : "awaiting" : undefined}
               topChromeInsetPx={needsAppHeaderInset ? undefined : 0}
               transcriptAlreadyVisible={draft.gathered}
+              stillSeenAs={chatStillView({
+                viewer: ui.store.cacheAuthority, gateway: swrIdentityGateway || capturedRuntimeGateway, mode, lane: sessionLaneKey, viewAs,
+                clearVersion: keptClearVersion, withheld: linkedSourceBlocked || sessionUnretained || awaitingGenerationProof || threadDeleted,
+              })}
               transcriptStill={copyOf !== null && copyShown.current === copyOf && copyStill.current ? copyStill : undefined}
               transcriptRefreshPending={draft.handed.some(sent => !transcriptRows.some(row =>
                   row.mine && row.when >= sent.when && row.body.trim() === sent.body.trim())) ||

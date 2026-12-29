@@ -21,6 +21,7 @@ import {
 } from "@/ui/workbench/wholeScreen/surfaceSlots";
 import { PagesDrawer } from "./PagesDrawer";
 import type { RailPage } from "./railPages";
+import { useListGlide } from "./useListGlide";
 import { useSlidingPlate } from "./useSlidingPlate";
 import { WorkspaceHalf, type WorkspaceHalfProps } from "./WorkspaceHalf";
 import "./left-rail.css";
@@ -390,6 +391,7 @@ function Side({ shown, children }: { shown: boolean; children: ReactNode }) {
 function OwnHalf({ shown, children }: { shown: boolean; children: ReactNode }) {
   const roll = useRef<HTMLDivElement>(null);
   useSlidingPlate(roll);
+  useListGlide(roll, shown);
   // What is open there comes into sight, once.
   useEffect(() => {
     roll.current

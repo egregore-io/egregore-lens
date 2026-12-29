@@ -8,6 +8,7 @@ import { WorkspaceArrangementContext, WorkspaceGroup, type WorkspaceArrangement,
 import type { WorkbenchPane } from "@/ui/workbench/protocol";
 import { PluginBlock, pluginBlockId, type PluginBlockEntry } from "@/ui/features/projects/rail/PluginBlock";
 import { getLeftRail, keepPlace, setSection, toggleFolded, useLeftRail } from "./leftRailPreferences";
+import { useListGlide } from "./useListGlide";
 import { useSlidingPlate } from "./useSlidingPlate";
 
 /** From this many agents on there is a search on top. */
@@ -137,6 +138,7 @@ export const WorkspaceHalf = memo(function WorkspaceHalf(props: WorkspaceHalfPro
   const searchable = (agents ?? 0) >= SEARCH_FROM;
   const query = folded || editing || !searchable ? "" : typed.trim().toLocaleLowerCase();
   useSlidingPlate(roll);
+  useListGlide(roll, shown, true);
   useKeptPlace(roll, held, shown && !folded);
 
   const offers = useMemo<Offer[]>(() => [

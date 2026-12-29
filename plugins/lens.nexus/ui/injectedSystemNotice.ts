@@ -43,6 +43,85 @@ export function hasNonOperatorOriginMarks(marks?: RowOriginMarks | null): boolea
   return false;
 }
 
+function parseNoticeJobKind(value: unknown): InjectedSystemNotice["jobKind"] | null {
+  if (typeof value !== "string") return null;
+  const normalized = value.trim().toLowerCase();
+  if (
+    normalized === "agent" ||
+    normalized === "watcher" ||
+    normalized === "routine" ||
+    normalized === "reminder" ||
+    normalized === "notice"
+  ) {
+    return normalized;
+  }
+  return null;
+}
+
+/** Build an attributed system notice from row metadata when the row body is
+ * plain prose rather than a self-identifying XML or prefix format. */
+export function resolveSystemNoticeFromMetadata(
+  raw: string,
+  metadata?: Record<string, unknown>,
+): InjectedSystemNotice | null {
+  if (!metadata) return null;
+  const metaSender =
+    typeof metadata.systemNoticeSender === "string"
+      ? metadata.systemNoticeSender.trim()
+      : "";
+  const metaKind: "system" | "agent" | null =
+    metadata.systemNoticeKind === "agent"
+      ? "agent"
+      : metadata.systemNoticeKind === "system"
+        ? "system"
+        : null;
+  const metaJobKind = parseNoticeJobKind(metadata.systemNoticeJobKind);
+  const wakeupSource =
+    typeof metadata.wakeupSource === "string" ? metadata.wakeupSource.trim() : "";
+  const turnOrigin =
+    typeof metadata.turnOrigin === "string" ? metadata.turnOrigin.trim() : "";
+  const isMeta = metadata.isMeta === true;
+
+  if (!metaSender && !metaJobKind) {
+    return classifyMarkedSystemRow(raw, {
+      wakeupSource: wakeupSource || null,
+      turnOrigin: turnOrigin || null,
+      isMeta,
+    });
+  }
+
+  const trimmed = raw.trim();
+  const isReminder =
+    wakeupSource.length > 0 ||
+    (turnOrigin.length > 0 && REMINDER_ORIGIN_RE.test(turnOrigin));
+  const sender =
+    metaSender ||
+    (isReminder
+      ? "scheduled reminder"
+      : turnOrigin && turnOrigin.toLowerCase() !== "by_itself"
+        ? turnOrigin
+        : "system");
+  const jobKind: InjectedSystemNotice["jobKind"] =
+    metaJobKind ??
+    (metaKind === "agent"
+      ? "agent"
+      : isReminder
+        ? "reminder"
+        : metaSender
+          ? classifyJobNotice(metaSender, trimmed).kind
+          : "notice");
+  const kind: "system" | "agent" =
+    metaKind ?? (jobKind === "agent" ? "agent" : "system");
+  const body = trimmed || raw;
+  return {
+    sender,
+    kind,
+    jobKind,
+    body,
+    summary: summarize(body, sender),
+  };
+}
+
 export function classifyMarkedSystemRow(
   raw: string,
   marks?: RowOriginMarks | null,
@@ -103,11 +182,16 @@ const REMINDER_HEADER_RE =
 const STANDALONE_SCRIPT_OK_RE =
   /^script\s+ok(?:\s*[—:\-]\s*([\s\S]*))?$/i;
 
+const LEADING_IMAGE_MARKERS_RE =
+  /^(?:[ \t]*\[Image #\d+\](?:[ \t]+\[Image #\d+\])*[ \t]*\r?\n(?:[ \t]*\r?\n)*)+/i;
+
 const PASTED_OPEN_RE = /^<pasted_content(?:\s+[^>]*)?>\s*/i;
 const PASTED_CLOSE_RE = /\s*<\/pasted(?:_content)?[^>]*$/i;
 
-const NEXUS_BATCH_OPEN_RE = /^<nexus-batch(?:\s+[^>]*)?>\s*/i;
+const NEXUS_BATCH_OPEN_RE = /^<nexus-batch(?![\w-])(\s+[^>]*)?>\s*/i;
 const NEXUS_TAG_OPEN_RE = /^<nexus\s+([^>]+)>/i;
+const NEXUS_TAG_TRUNCATED_RE = /^<nexus(?:\s+([^>]*))?$/i;
+const PARTIAL_OPEN_TAG_RE = /^<[a-z-]*$/i;
 
 function summarize(text: string, fallback: string): string {
   return noticeHeadline(text, fallback, 140);
@@ -125,33 +209,75 @@ function readAttr(attrs: string, name: string): string | null {
   return val ? val : null;
 }
 
+function hasBatchTransportAttrs(attrs: string): boolean {
+  if (readAttr(attrs, "receiver")) return true;
+  const total = readAttr(attrs, "total");
+  const dms = readAttr(attrs, "dms");
+  const thread = readAttr(attrs, "thread");
+  return Boolean(
+    (total && /^\d+$/.test(total)) ||
+      (dms && /^\d+$/.test(dms)) ||
+      (thread && /^\d+$/.test(thread)),
+  );
+}
+
 function parseInjectedNexusWrapper(trimmed: string): InjectedSystemNotice | null {
   const unwrapped = trimmed
+    .replace(LEADING_IMAGE_MARKERS_RE, "")
     .replace(PASTED_OPEN_RE, "")
     .replace(PASTED_CLOSE_RE, "")
+    .replace(LEADING_IMAGE_MARKERS_RE, "")
     .trim();
 
   let rest = unwrapped;
   const batchMatch = NEXUS_BATCH_OPEN_RE.exec(rest);
+  let batchAttrs = "";
+  let inBatch = false;
   if (batchMatch) {
+    inBatch = true;
+    batchAttrs = batchMatch[1] ?? "";
     rest = rest.slice(batchMatch[0].length);
-    // Distinguish a real <nexus-batch> transport wrapper from user prose like
-    // "<nexus-batch> wrappers are showing up as me": a real batch wrapper must
-    // immediately open a <nexus ...> element.
-    if (!NEXUS_TAG_OPEN_RE.test(rest)) {
-      return null;
-    }
   } else if (!NEXUS_TAG_OPEN_RE.test(rest)) {
     return null;
   }
 
   const tagMatch = NEXUS_TAG_OPEN_RE.exec(rest);
-  if (!tagMatch) return null;
+  if (!tagMatch) {
+    // Distinguish a truncated <nexus-batch> transport wrapper from user prose
+    // like "<nexus-batch> wrappers are showing up as me": only accept an
+    // incomplete batch when its opener carries transport attributes and any
+    // trailing fragment is empty or a cut-off opening tag.
+    if (
+      inBatch &&
+      hasBatchTransportAttrs(batchAttrs) &&
+      (rest === "" || NEXUS_TAG_TRUNCATED_RE.test(rest) || PARTIAL_OPEN_TAG_RE.test(rest))
+    ) {
+      const truncMatch = NEXUS_TAG_TRUNCATED_RE.exec(rest);
+      const truncAttrs = truncMatch?.[1] ?? "";
+      const sender = readAttr(truncAttrs, "from") || "nexus";
+      const rawKind = readAttr(truncAttrs, "kind")?.toLowerCase();
+      const kind: "system" | "agent" = rawKind === "agent" ? "agent" : "system";
+      const jobKind = kind === "agent" ? "agent" : classifyJobNotice(sender, "").kind;
+      return {
+        sender,
+        kind,
+        jobKind,
+        body: trimmed,
+        summary: "Incomplete message batch",
+      };
+    }
+    return null;
+  }
+
   const attrs = tagMatch[1] ?? "";
   const from = readAttr(attrs, "from");
   const rawKind = readAttr(attrs, "kind")?.toLowerCase();
   const hasTransportAttr = Boolean(
-    from || rawKind || readAttr(attrs, "id") || readAttr(attrs, "scope"),
+    from ||
+      rawKind ||
+      readAttr(attrs, "id") ||
+      readAttr(attrs, "scope") ||
+      (inBatch && hasBatchTransportAttrs(batchAttrs)),
   );
   if (!hasTransportAttr) return null;
 

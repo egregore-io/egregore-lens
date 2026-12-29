@@ -94,6 +94,8 @@ describe("injected Nexus system/transport content never renders as an operator b
       "check if stuck-watch fired on auditor",
       "<nexus-batch> wrappers are showing up as something sent by me",
       "did pm-notice run?",
+      "[Image #1]\n\n<nexus-batch> wrappers are showing up as something sent by me",
+      '<nexus-batch total="1"> is a tag I saw earlier',
     ];
     for (const [idx, body] of cases.entries()) {
       const rows = projectSessionRows([makeRow({ key: `supervisor-${idx}`, body })]);
@@ -104,6 +106,36 @@ describe("injected Nexus system/transport content never renders as an operator b
       expect(row.role).toBe("user");
       expect(row.renderKind).toBeUndefined();
       expect(row.content).toBe(body);
+    }
+  });
+
+  it("classifies truncated <nexus-batch> wrappers and image-prefixed truncated batches as system notices", () => {
+    const cases: Array<[string, string, string]> = [
+      [
+        "image-prefixed truncated batch",
+        '[Image #1]\n\n<nexus-batch dms="1" thread="0" total="1" receiver="s_target">\n  <nexus from="NOTIFIER" kind="agent" scope="dm" id="m_img1">ready for restart',
+        "NOTIFIER",
+      ],
+      [
+        "truncated inner nexus opening tag",
+        '<nexus-batch dms="1" thread="0" total="1" receiver="s_target">\n  <nexus from="NOTIFIER" kind="agent" scope="dm" id="m_cut1" tar',
+        "NOTIFIER",
+      ],
+      [
+        "opener-only batch with transport attributes",
+        '<nexus-batch dms="1" thread="0" total="1" receiver="s_target">',
+        "nexus",
+      ],
+    ];
+    for (const [idx, [, body, expectedSender]] of cases.entries()) {
+      const rows = projectSessionRows([makeRow({ key: `trunc-batch-${idx}`, body })]);
+      expect(rows).toHaveLength(1);
+      const row = rows[0]!;
+      expect(row.kind).toBe("message");
+      if (row.kind !== "message") throw new Error("expected message row");
+      expect(row.role).toBe("system");
+      expect(row.renderKind).toBe("nexus_system_notice");
+      expect(row.metadata?.systemNoticeSender).toBe(expectedSender);
     }
   });
 

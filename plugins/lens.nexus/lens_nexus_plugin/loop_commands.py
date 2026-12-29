@@ -1,5 +1,7 @@
 """Nexus plugin command boundary for operator-managed loops on this machine."""
 import asyncio
+from datetime import datetime, timezone
+import hashlib
 import logging
 import os
 import threading
@@ -12,7 +14,7 @@ from . import loop_registration
 from .daemon_ipc import DaemonIpcUnavailable
 from .job_facts import attach_messages
 from .loop_platform import PlatformLoops
-from .loop_programs import fingerprint, unit_name, verified_program_sha256
+from .loop_programs import fingerprint, program_path, program_source, unit_name, verified_program_sha256
 from .nexus_loops_systemd import adopted_program_listens
 from .nexus_sdk_jobs import is_durable_agent_id, require_manage_job
 from .pending_installs import ensure_pending_installs_job
@@ -156,6 +158,16 @@ class RegisterLoop(LoopId):
     expected_sha256: str = Field(alias="expectedSha256")
 
 
+class ScriptReview(LoopModel):
+    name: str
+    path: str
+    sha256: str
+    source: str
+    editor: LoopCreator | None
+    creator: LoopCreator | None
+    modified: str
+
+
 class ToggleLoop(LoopId):
     enabled: StrictBool
 
@@ -281,37 +293,12 @@ class LoopCommands:
         """A loop Nexus has not met yet runs as a plain system program on first contact."""
         if known is None:
             return loop_registration.UNKNOWN
-        return known.get(unit_name(loop_id), loop_registration.Authority("plain"))
+        return known.get(unit_name(loop_id), loop_registration.NOT_REGISTERED)
 
     @staticmethod
     def _is_operator(actor: LoopActor | None) -> bool:
         """Lens's own window sends no actor."""
         return actor is None or actor.kind == "person"
-
-    async def _register(
-        self,
-        loop_id: str,
-        *,
-        state_dir: Any = None,
-        record: dict[str, Any] | None = None,
-        expected_fingerprint: dict[str, str] | None = None,
-    ) -> loop_registration.Authority:
-        if state_dir is None or record is None:
-            state_dir, record = await _call(self.service.program, loop_id)
-        try:
-            await loop_registration.register(
-                state_dir,
-                record,
-                expected_fingerprint=expected_fingerprint,
-            )
-        except (
-            loop_registration.ProgramRevisionChanged,
-            OperatorKeyLocked,
-            ProgramUnavailable,
-            DaemonIpcUnavailable,
-        ) as error:
-            return loop_registration.Authority("plain", f"Not registered: {error}")
-        return loop_registration.Authority("registered")
 
     async def _drop(
         self,
@@ -367,7 +354,6 @@ class LoopCommands:
     async def loops_save(self, body: SaveLoop, app_handle: Any = None) -> LoopReceipt:
         actor = _actor_dict(body.actor)
         kwargs = {"actor": actor} if actor is not None else {}
-        operator = self._is_operator(body.actor)
         before_fallback = await self._program_hash(body.loop_id) if body.loop_id is not None else None
         state = await self._state(body.loop_id) if body.loop_id is not None else "plain"
         saved = await _call(self.service.save, body.draft.model_dump(exclude_unset=True), body.loop_id, **kwargs)
@@ -380,16 +366,9 @@ class LoopCommands:
         )
         before = saved["before_sha256"] if "before_sha256" in saved else before_fallback
         saved_sha = saved_fp["sha256"] if saved_fp is not None else await self._program_hash(saved["id"])
-        authority = loop_registration.Authority("plain")
-        if body.loop_id is None:
-            if operator:
-                authority = await self._register(
-                    saved["id"],
-                    state_dir=saved_state_dir,
-                    record=saved_record,
-                    expected_fingerprint=saved_fp,
-                )
-        elif saved_sha == before:
+        # Saving a revision never grants it the operator's authority.
+        authority = loop_registration.NOT_REGISTERED
+        if body.loop_id is not None and saved_sha == before:
             authority = loop_registration.UNKNOWN if state == "unknown" else loop_registration.Authority(state)
         elif state != "plain":
             dropped = await self._drop(
@@ -400,15 +379,6 @@ class LoopCommands:
             )
             if not dropped:
                 authority = loop_registration.UNKNOWN
-            elif operator and state == "registered":
-                # Editing never adds authority: it only comes back where Nexus had
-                # confirmed it and the operator made this edit.
-                authority = await self._register(
-                    saved["id"],
-                    state_dir=saved_state_dir,
-                    record=saved_record,
-                    expected_fingerprint=saved_fp,
-                )
         self._emit_changed(app_handle, saved["id"])
         return LoopReceipt(id=saved["id"], **authority.fields())
 
@@ -419,10 +389,27 @@ class LoopCommands:
         except OSError:
             return None
 
+    async def loops_review_registration(self, body: LoopId) -> ScriptReview:
+        """Return only the saved, verified job script. No arbitrary path input."""
+        if body.actor is not None:
+            raise PluginCommandError("Only the operator can review registration in Lens.")
+        state_dir, record = await _call(self.service.program, body.loop_id)
+        path = program_path(state_dir, body.loop_id)
+        source = await asyncio.to_thread(program_source, record)
+        sha = hashlib.sha256(source).hexdigest()
+        if await asyncio.to_thread(verified_program_sha256, state_dir, record) != sha:
+            raise PluginCommandError("The script has changed, please look again.", kind="user")
+        revision = record.get("script_revision") or {}
+        return ScriptReview(
+            name=record["name"], path=str(path.resolve()), sha256=sha, source=source.decode(),
+            editor=revision.get("author"), creator=record.get("created_by"),
+            modified=revision.get("at") or datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat(),
+        )
+
     async def loops_register(self, body: RegisterLoop, app_handle: Any = None) -> LoopReceipt:
         """The operator gives one loop, pinned to the displayed revision, their authority."""
-        if not self._is_operator(body.actor):
-            raise PluginCommandError("Only the operator can register a loop.")
+        if body.actor is not None:
+            raise PluginCommandError("Only the operator can register a loop in Lens.")
         expected_sha = body.expected_sha256.strip().lower()
         if len(expected_sha) != 64 or any(ch not in "0123456789abcdef" for ch in expected_sha):
             raise PluginCommandError("Loop revision is required to register.", kind="user")

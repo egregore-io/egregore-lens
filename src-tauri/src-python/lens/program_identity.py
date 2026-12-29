@@ -49,7 +49,9 @@ class LocalPolicyProbe:
     def from_status(cls, result: dict, boot: str) -> LocalPolicyProbe:
         if result.get("daemonBootId", boot) != boot:
             return cls(True, boot, "wrong_boot")
-        enforced = result.get("enforceOperatorLoginProof") is not False
+        enforced = result.get("enforceOperatorLoginProof")
+        if not isinstance(enforced, bool):
+            return cls(True, boot, "unknown")
         return cls(enforced, boot, "enforced" if enforced else "pass_through")
 
 
@@ -76,6 +78,11 @@ def local_operator_caller(
         return None
     if purpose == "bus":
         if policy.reason != "pass_through" or reason not in ("sdk_missing", "register_unauthorized"):
+            return None
+    elif purpose == "programs":
+        if policy.reason != "pass_through" or reason not in (
+            "list_refused", "sdk_missing", "register_click",
+        ):
             return None
     elif purpose in ("gateway", "daemon"):
         if reason not in ("sdk_missing", "unsupported") and not (

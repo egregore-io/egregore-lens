@@ -26,6 +26,9 @@ class Registry:
         self.rows, self.calls, self.down = {}, [], False
 
     async def call(self, verb, params=None, **_kwargs):
+        if verb == "register":
+            params = {**params, "operatorProof": await _kwargs["sign_registration"]()}
+            _kwargs["before_write"]()
         self.calls.append((verb, params))
         if self.down:
             raise daemon_ipc.DaemonIpcUnavailable("the local Nexus daemon is unavailable")
@@ -94,8 +97,16 @@ def program(loops, loop_id):
     return loop_programs.program_path(loops.service.fallback.state_dir, loop_id)
 
 
-def test_a_loop_the_operator_makes_is_registered_as_exactly_that_program(loops):
-    receipt = run(loops.loops_save(SaveLoop(draft=draft())))
+def register_shown(loops, made):
+    sha = row(loops, made.id).program_sha256
+    return run(loops.loops_register(RegisterLoop(loopId=made.id, expectedSha256=sha)))
+
+
+def test_only_an_explicit_click_registers_the_displayed_program(loops):
+    saved = run(loops.loops_save(SaveLoop(draft=draft())))
+    assert saved.authority == "plain" and saved.authority_reason
+    assert loops.registry.verbs() == []
+    receipt = register_shown(loops, saved)
     assert receipt.authority == "registered"
     shown = row(loops, receipt.id)
     assert (shown.authority, shown.made_by, shown.created_by.kind) == ("registered", "You", "person")
@@ -253,8 +264,9 @@ def test_preexisting_manifest_executable_divergence_blocks_register_in_both_sche
     assert registry.verbs() == ["register", "register"]
 
 
-def test_an_agents_edit_ends_the_authority_and_an_operators_edit_renews_it(loops):
+def test_edits_end_authority_even_when_the_operator_saves(loops):
     made = run(loops.loops_save(SaveLoop(draft=draft(owner_kind="agent", owner_id="a_builder"))))
+    register_shown(loops, made)
     edited = run(loops.loops_save(SaveLoop(draft=draft(command="false"), loopId=made.id, actor=AGENT)))
     assert edited.authority == "plain"
     shown = row(loops, made.id)
@@ -264,12 +276,13 @@ def test_an_agents_edit_ends_the_authority_and_an_operators_edit_renews_it(loops
     again = run(loops.loops_save(SaveLoop(draft=draft(command="echo one"), loopId=made.id)))
     assert again.authority == "plain"
     run(loops.loops_register(RegisterLoop(loopId=made.id, expectedSha256=row(loops, made.id).program_sha256)))
-    assert run(loops.loops_save(SaveLoop(draft=draft(command="echo two"), loopId=made.id))).authority == "registered"
-    assert loops.registry.verbs() == ["register", "refresh", "register", "refresh", "register"]
+    assert run(loops.loops_save(SaveLoop(draft=draft(command="echo two"), loopId=made.id))).authority == "plain"
+    assert loops.registry.verbs() == ["register", "refresh", "register", "refresh"]
 
 
 def test_a_new_schedule_does_not_change_the_program(loops):
     made = run(loops.loops_save(SaveLoop(draft=draft())))
+    register_shown(loops, made)
     before = program(loops, made.id).read_bytes()
     kept = run(loops.loops_save(SaveLoop(draft=draft(schedule="daily"), loopId=made.id)))
     assert kept.authority == "registered" and program(loops, made.id).read_bytes() == before
@@ -282,6 +295,7 @@ def test_without_the_login_key_the_loop_still_runs_and_says_why(loops, monkeypat
 
     monkeypatch.setattr(program_authority, "operator_proof", locked)
     receipt = run(loops.loops_save(SaveLoop(draft=draft())))
+    receipt = register_shown(loops, receipt)
     assert receipt.authority == "plain" and "operator key not unlocked" in receipt.authority_reason
     assert row(loops, receipt.id).enabled is True
 
@@ -297,6 +311,7 @@ def test_while_nexus_is_away_an_edit_never_registers(loops):
 
 def test_refresh_failure_during_edit_of_registered_loop_reports_unknown(loops, monkeypatch):
     made = run(loops.loops_save(SaveLoop(draft=draft(owner_kind="agent", owner_id="a_builder"))))
+    register_shown(loops, made)
     assert row(loops, made.id).authority == "registered"
 
     # Simulate Nexus confirming initial "registered" state, then failing on `refresh`.
@@ -323,6 +338,7 @@ def test_interleaved_save_refuses_stale_and_concurrent_registration(loops, monke
     # before `_register` fingerprints/signs. Neither revision may be registered.
     agent_dict = AGENT.model_dump()
     made = run(loops.loops_save(SaveLoop(draft=draft(owner_kind="agent", owner_id="a_builder", command="echo initial"))))
+    register_shown(loops, made)
     assert loops.registry.verbs() == ["register"]
 
     real_save = loops.service.save
@@ -339,7 +355,7 @@ def test_interleaved_save_refuses_stale_and_concurrent_registration(loops, monke
     monkeypatch.setattr(loops.service, "save", interleaved_save)
     receipt = run(loops.loops_save(SaveLoop(draft=draft(owner_kind="agent", owner_id="a_builder", command="echo operator"), loopId=made.id)))
     assert receipt.authority == "plain"
-    assert "changed" in (receipt.authority_reason or "").lower()
+    assert receipt.authority_reason
     # `refresh` dropped old authority, and `register` was NEVER called for either revision.
     assert loops.registry.verbs() == ["register", "refresh"]
     assert b"echo planted" in program(loops, made.id).read_bytes()
@@ -372,7 +388,10 @@ def test_interleaved_save_refuses_stale_and_concurrent_registration(loops, monke
     monkeypatch.setattr(program_authority, "operator_proof", proof_with_concurrent_edit)
     raced_create = run(loops.loops_save(SaveLoop(draft=draft(owner_kind="agent", owner_id="a_builder", command="echo safe"))))
     assert raced_create.authority == "plain"
-    assert "changed" in (raced_create.authority_reason or "").lower()
+    assert created_id["value"] == raced_create.id
+    assert b"echo safe" in program(loops, raced_create.id).read_bytes()
+    with pytest.raises(PluginCommandError, match="changed"):
+        register_shown(loops, raced_create)
     assert loops.registry.verbs() == ["register", "refresh"]
     assert row(loops, raced_create.id).authority == "plain"
 
@@ -388,6 +407,7 @@ def test_interleaved_save_refuses_stale_and_concurrent_registration(loops, monke
 
 def test_deleting_a_registered_loop_ends_its_authority_first(loops):
     made = run(loops.loops_save(SaveLoop(draft=draft())))
+    register_shown(loops, made)
     path = program(loops, made.id)
     run(loops.loops_delete(LoopId(loopId=made.id)))
     assert loops.registry.verbs() == ["register", "refresh", "revoke"]
@@ -396,6 +416,7 @@ def test_deleting_a_registered_loop_ends_its_authority_first(loops):
 
 def test_a_refused_delete_changes_nothing_in_nexus(loops):
     made = run(loops.loops_save(SaveLoop(draft=draft())))
+    register_shown(loops, made)
     calls = len(loops.registry.calls)
     with pytest.raises(PluginCommandError, match="Only the job owner"):
         run(loops.loops_delete(LoopId(loopId=made.id, actor=AGENT)))
@@ -405,6 +426,7 @@ def test_a_refused_delete_changes_nothing_in_nexus(loops):
 
 def test_an_agents_delete_never_uses_the_operators_key(loops, monkeypatch):
     made = run(loops.loops_save(SaveLoop(draft=draft(owner_kind="agent", owner_id="a_builder"))))
+    register_shown(loops, made)
 
     def forbidden(*_args):
         raise AssertionError("an agent's request reached the operator's key")
@@ -490,3 +512,21 @@ def test_the_unit_command_names_the_loops_unit_and_runs_the_program_itself(monke
     assert "--setenv=NEXUS_HOME=/srv/nexus" in argv
     assert not any("private" in word for word in argv)
     assert argv[argv.index("--") + 1:] == ["/usr/bin/python3", "-I", "/srv/loop.py", "--parent-pipe"]
+
+
+def test_review_pins_script_and_keeps_its_editor_across_schedule_changes(loops):
+    made = run(loops.loops_save(SaveLoop(draft=draft(owner_kind="agent", owner_id="a_builder"))))
+    body = LoopId(loopId=made.id)
+    original = run(loops.loops_review_registration(body))
+    assert original.editor.kind == "person"
+    assert original.path == str(program(loops, made.id).resolve())
+    assert original.source.encode() == program(loops, made.id).read_bytes()
+    assert hashlib.sha256(original.source.encode()).hexdigest() == original.sha256
+    run(loops.loops_save(SaveLoop(draft=draft(command="echo new"), loopId=made.id, actor=AGENT)))
+    edited = run(loops.loops_review_registration(body))
+    assert edited.editor.id == AGENT.id and edited.sha256 != original.sha256
+    run(loops.loops_save(SaveLoop(draft=draft(command="echo new", schedule="daily"), loopId=made.id)))
+    assert run(loops.loops_review_registration(body)) == edited
+    with pytest.raises(PluginCommandError, match="changed"):
+        run(loops.loops_register(RegisterLoop(loopId=made.id, expectedSha256=original.sha256)))
+    assert loops.registry.verbs() == []

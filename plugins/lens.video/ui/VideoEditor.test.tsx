@@ -379,3 +379,92 @@ it("keeps untouched ultrawide source uncropped until Wide is explicitly selected
   expect(film().style.getPropertyValue("--lv-ar")).toBe("16 / 9");
   expect(layer().style.clipPath).toBe("");
 });
+
+it("adds, renames, hides, mutes, reorders within kind, drops clips to make a layer, and removes layers with undo", () => {
+  const { container } = renderFixture();
+
+  // Add picture, text, and sound layers via the '+' controls.
+  fireEvent.click(screen.getByRole("button", { name: "Add picture layer" }));
+  fireEvent.click(screen.getByRole("button", { name: "Add text layer" }));
+  fireEvent.click(screen.getByRole("button", { name: "Add sound layer" }));
+
+  expect(container.querySelectorAll('.lv-lab-row[data-kind="picture"]')).toHaveLength(2);
+  expect(container.querySelectorAll('.lv-lab-row[data-kind="text"]')).toHaveLength(2);
+  expect(container.querySelectorAll('.lv-lab-row[data-kind="sound"]')).toHaveLength(4);
+
+  // Double-click label to rename.
+  const pic2Btn = screen.getByRole("button", { name: "Picture 2" });
+  fireEvent.doubleClick(pic2Btn);
+  const renameInput = screen.getByLabelText("Rename Picture 2") as HTMLInputElement;
+  fireEvent.change(renameInput, { target: { value: "B-roll" } });
+  fireEvent.keyDown(renameInput, { key: "Enter" });
+  expect(screen.getByRole("button", { name: "B-roll" })).toBeTruthy();
+
+  // Hide picture layer and mute sound layer at the label.
+  fireEvent.click(screen.getByRole("button", { name: "Hide B-roll" }));
+  expect(screen.getByRole("button", { name: "Show B-roll" }).getAttribute("aria-pressed")).toBe("true");
+  fireEvent.click(screen.getByRole("button", { name: "Mute Voice" }));
+  expect(screen.getByRole("button", { name: "Unmute Voice" }).getAttribute("aria-pressed")).toBe("true");
+
+  // Removing an EMPTY layer happens immediately without confirmation, and Undo restores it.
+  fireEvent.click(screen.getByRole("button", { name: "Remove B-roll" }));
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(screen.queryByRole("button", { name: "B-roll" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /Undo/ }));
+  expect(screen.getByRole("button", { name: "B-roll" })).toBeTruthy();
+
+  // Dragging a clip above Picture creates a new picture layer named after the clip and shows it in preview.
+  const dropZone = container.querySelector('[data-drop-new-picture="true"]') as HTMLElement;
+  const clipPayload = JSON.stringify({ name: "Branch", sourceStart: 900, duration: 120 });
+  fireEvent.drop(dropZone, {
+    dataTransfer: {
+      types: ["application/x-lens-video-clip"],
+      getData: (mime: string) => (mime === "application/x-lens-video-clip" ? clipPayload : ""),
+    },
+  });
+  expect(screen.getByRole("button", { name: "Branch" })).toBeTruthy();
+  expect(container.querySelector(".lv-pip-layer")?.getAttribute("aria-label")).toContain("Branch");
+
+  // Removing a NON-EMPTY layer asks for confirmation first, then removes and allows Undo.
+  fireEvent.click(screen.getByRole("button", { name: "Remove Branch" }));
+  expect(screen.getByRole("alertdialog", { name: "Remove Branch" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+  expect(screen.queryByRole("button", { name: "Branch" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /Undo/ }));
+  expect(screen.getByRole("button", { name: "Branch" })).toBeTruthy();
+
+  // Reorder upper picture layers by dragging label within picture kind.
+  const beforeOrder = Array.from(container.querySelectorAll('.lv-lab-row[data-kind="picture"]')).map((el) =>
+    el.querySelector(".lv-lab-name")?.textContent,
+  );
+  expect(beforeOrder).toEqual(["Branch", "B-roll", "Picture"]);
+  const rows = container.querySelectorAll('.lv-lab-row[data-kind="picture"]');
+  const dragData: Record<string, string> = {};
+  const dt = {
+    types: ["application/x-lens-video-layer"],
+    setData: (k: string, v: string) => {
+      dragData[k] = v;
+    },
+    getData: (k: string) => dragData[k] ?? "",
+    effectAllowed: "move",
+    dropEffect: "move",
+  };
+  fireEvent.dragStart(rows[0]!, { dataTransfer: dt });
+  fireEvent.dragOver(rows[1]!, { dataTransfer: dt });
+  fireEvent.drop(rows[1]!, { dataTransfer: dt });
+  const afterOrder = Array.from(container.querySelectorAll('.lv-lab-row[data-kind="picture"]')).map((el) =>
+    el.querySelector(".lv-lab-name")?.textContent,
+  );
+  expect(afterOrder).toEqual(["B-roll", "Branch", "Picture"]);
+});
+
+it("opens Mixer, Text, and Look when selecting Sound, Titles, and Picture tracks in the timeline", () => {
+  renderFixture();
+  const rightTablist = screen.getByRole("tablist", { name: "Inspector tabs" });
+  fireEvent.click(screen.getByRole("button", { name: "Voice" }));
+  expect(within(rightTablist).getByRole("tab", { name: "Mixer" }).getAttribute("aria-selected")).toBe("true");
+  fireEvent.click(screen.getByRole("button", { name: "Titles" }));
+  expect(within(rightTablist).getByRole("tab", { name: "Text" }).getAttribute("aria-selected")).toBe("true");
+  fireEvent.click(screen.getByRole("button", { name: "Picture" }));
+  expect(within(rightTablist).getByRole("tab", { name: "Look" }).getAttribute("aria-selected")).toBe("true");
+});

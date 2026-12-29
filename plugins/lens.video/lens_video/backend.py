@@ -81,8 +81,39 @@ class RenderCropSpan(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
 
 
+class RenderPictureOverlay(BaseModel):
+    mediaId: str | None = Field(default=None, pattern="^[a-f0-9]{32}$")
+    start: int = Field(ge=0)
+    end: int = Field(gt=0)
+    sourceStart: int = Field(default=0, ge=0)
+    x: float = Field(ge=0.0, le=1.0)
+    y: float = Field(ge=0.0, le=1.0)
+    w: float = Field(gt=0.0, le=1.0)
+    h: float = Field(gt=0.0, le=1.0)
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+
+class RenderTextOverlay(BaseModel):
+    text: str = Field(min_length=1, max_length=240)
+    start: int = Field(ge=0)
+    end: int = Field(gt=0)
+    bottomPct: float = Field(default=6.0, ge=0.0, le=90.0)
+    style: str = Field(default="Quiet title", max_length=32)
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+
+class RenderSoundLayer(BaseModel):
+    id: str = Field(min_length=1, max_length=64)
+    mediaId: str = Field(pattern="^[a-f0-9]{32}$")
+    muted: bool = False
+    level: int = Field(default=100, ge=0, le=100)
+    role: str = Field(default="", max_length=32)
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+
 class RenderStart(RenderJobRef):
     mediaId: str | None = Field(default=None, pattern="^[a-f0-9]{32}$")
+    basePictureHidden: bool = False
     width: int = Field(ge=16, le=4096)
     height: int = Field(ge=16, le=4096)
     fps: int = Field(default=30, ge=1, le=120)
@@ -92,6 +123,9 @@ class RenderStart(RenderJobRef):
     speed: float = Field(default=1.0, ge=0.25, le=2.0)
     crop: str = Field(default="", max_length=16)
     cropSpans: list[RenderCropSpan] | None = Field(default=None, max_length=256)
+    pictureOverlays: list[RenderPictureOverlay] | None = Field(default=None, max_length=64)
+    textOverlays: list[RenderTextOverlay] | None = Field(default=None, max_length=128)
+    soundLayers: list[RenderSoundLayer] | None = Field(default=None, max_length=64)
     filter: str = Field(default="Original", max_length=32)
     contrast: int = Field(default=100, ge=0, le=200)
     saturation: int = Field(default=100, ge=0, le=200)

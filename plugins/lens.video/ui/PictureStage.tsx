@@ -8,10 +8,73 @@ import { AgentFace } from "./EditorIcons";
 import { cropInsetsPct } from "./effects";
 import { createFramer } from "./framing";
 import { Titles } from "./Monitor";
+import {
+  activePictureOverlaysAt,
+  activeTextClipsAt,
+  isBasePictureHidden,
+  isBaseTextHidden,
+  splitLayerGroups,
+  type ActivePictureOverlay,
+  type LayerStack,
+} from "./layers";
 import { indexOfSource, lengthOf, sourceFrame, type Sequence } from "./sequence";
 import { stemMixer, useStemBuffers, type Stems } from "./Stems";
-import { ImportMedia, type Media } from "./media";
+import { ImportMedia, useMedia, type Media } from "./media";
 import type { VideoStorage } from "./storage";
+
+function PictureOverlayTile({
+  item,
+  store,
+  fallbackUrl,
+  frame,
+  playing,
+}: {
+  item: ActivePictureOverlay;
+  store?: VideoStorage;
+  fallbackUrl: string;
+  frame: number;
+  playing: boolean;
+}) {
+  const overlayMedia = useMedia(store, item.clip.mediaId);
+  const src = overlayMedia?.url ?? fallbackUrl;
+  const ref = useRef<HTMLVideoElement>(null);
+  const targetSec = Math.max(0, (item.clip.sourceStart + Math.max(0, frame - item.clip.start)) / FPS);
+
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    if (Math.abs((el.currentTime || 0) - targetSec) > 0.12) {
+      try {
+        el.currentTime = targetSec;
+      } catch {
+        /* jsdom */
+      }
+    }
+    if (playing && el.paused) {
+      void el.play().catch(() => {});
+    } else if (!playing && !el.paused) {
+      el.pause();
+    }
+  }, [targetSec, playing, src]);
+
+  return (
+    <div
+      className="lv-pip-layer"
+      data-layer-id={item.layer.id}
+      aria-label={`${item.layer.name}: ${item.clip.name}`}
+      style={{
+        left: `${(item.box.x * 100).toFixed(2)}%`,
+        top: `${(item.box.y * 100).toFixed(2)}%`,
+        width: `${(item.box.w * 100).toFixed(2)}%`,
+        height: `${(item.box.h * 100).toFixed(2)}%`,
+        zIndex: 4 + item.zIndex,
+      }}
+    >
+      <video ref={ref} src={src} playsInline muted preload="auto" aria-hidden="true" />
+      <span className="lv-pip-tag">{item.clip.name}</span>
+    </div>
+  );
+}
 
 type Props = {
   empty?: boolean;
@@ -19,6 +82,7 @@ type Props = {
   onNewFilm?: () => void;
   store?: VideoStorage;
   stems?: Stems;
+  layerStack?: LayerStack;
   media?: Media;
   url?: string;
   sequence: Sequence;
@@ -50,6 +114,7 @@ export function PictureStage({
   onNewFilm,
   store,
   stems,
+  layerStack,
   media,
   url,
   sequence,
@@ -71,8 +136,12 @@ export function PictureStage({
   seek,
   video,
 }: Props) {
-  const { buffers, error: stemError } = useStemBuffers(store, stems);
+  const soundLayers = layerStack ? splitLayerGroups(layerStack).soundLayers : undefined;
+  const { buffers, error: stemError } = useStemBuffers(store, stems, soundLayers);
   const source = url ?? sampleSource;
+  const basePictureHidden = layerStack ? isBasePictureHidden(layerStack) : false;
+  const baseTextHidden = layerStack ? isBaseTextHidden(layerStack) : false;
+  const activeOverlays = layerStack ? activePictureOverlaysAt(layerStack, frame) : [];
   const mirror = useRef<HTMLCanvasElement>(null);
   const processed = useRef<HTMLCanvasElement>(null);
   const framer = useRef<ReturnType<typeof createFramer>>();
@@ -125,13 +194,20 @@ export function PictureStage({
     if (!video.current) return;
     sound.current?.apply(heard);
     if (!muted && playing) {
-      sound.current?.lanes.tick(stems, buffers, sourceFrame(sequence, frame) / FPS, heard.speed, heard.mix);
+      sound.current?.lanes.tick(
+        stems,
+        buffers,
+        sourceFrame(sequence, frame) / FPS,
+        heard.speed,
+        heard.mix,
+        soundLayers,
+      );
     } else {
       sound.current?.lanes.pause();
     }
     video.current.volume = heard.volume;
     video.current.playbackRate = heard.speed;
-  }, [video, heard, muted, playing, stems, buffers, sequence, frame]);
+  }, [video, heard, muted, playing, stems, buffers, sequence, frame, soundLayers]);
 
   useLayoutEffect(() => {
     const el = video.current;
@@ -299,7 +375,7 @@ export function PictureStage({
               <canvas ref={outgoing} width={media?.width ?? 480} height={media?.height ?? 270} aria-hidden="true" />
             )}
             <div className="lv-layer" style={beforeStyle}>
-              {processing && (
+              {processing && !basePictureHidden && (
                 <canvas ref={processed} width={media?.width ?? 480} height={media?.height ?? 270} aria-hidden="true" />
               )}
               <video
@@ -308,7 +384,7 @@ export function PictureStage({
                 playsInline
                 muted={muted}
                 preload="auto"
-                style={processing ? { visibility: "hidden" } : undefined}
+                style={processing || basePictureHidden ? { visibility: "hidden" } : undefined}
                 aria-label={media?.name ?? "Context trees sample"}
                 onLoadedMetadata={(e) => {
                   e.currentTarget.currentTime = srcFrame / FPS;
@@ -325,13 +401,36 @@ export function PictureStage({
                   }
                 }}
               />
-              <Titles sample={!media} {...picture(frame, accepted, undefined, srcFrame, !media)} />
+              {!baseTextHidden && (
+                <Titles sample={!media} {...picture(frame, accepted, undefined, srcFrame, !media)} />
+              )}
             </div>
-            {before.caption && (
+            {activeOverlays.map((item) => (
+              <PictureOverlayTile
+                key={item.clip.id}
+                item={item}
+                store={store}
+                fallbackUrl={source}
+                frame={frame}
+                playing={playing}
+              />
+            ))}
+            {before.caption && !baseTextHidden && (
               <span className="lv-caption" style={before.captionStyle}>
                 {before.caption}
               </span>
             )}
+            {layerStack &&
+              activeTextClipsAt(layerStack, frame, Boolean(before.caption && !baseTextHidden)).map((item) => (
+                <span
+                  key={item.id}
+                  className="lv-caption lv-extra-caption"
+                  data-layer-id={item.layerId}
+                  style={{ bottom: `${item.bottomPct}%` }}
+                >
+                  {item.text}
+                </span>
+              ))}
 
             {proposal && (
               <>

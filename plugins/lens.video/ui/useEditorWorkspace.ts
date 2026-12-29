@@ -6,7 +6,8 @@ import { useRender, type Job } from "./Jobs";
 import { useLibrary } from "./library";
 import type { Media } from "./media";
 import type { Project } from "./Project";
-import { loadStems, tracks as stemTracks, type Track } from "./Stems";
+import { loadAudioLayerBuffers, soundEntriesFrom, tracks as stemTracks } from "./Stems";
+import type { TimelineLayer } from "./layers";
 import type { SpeechModelOption, VideoStorage } from "./storage";
 
 export type ActivityItem = { at: string; text: string; agent?: string };
@@ -14,7 +15,9 @@ export type ActivityItem = { at: string; text: string; agent?: string };
 export function createWorkspace(project: Project, example = false) {
   return {
     project,
-    undoCut: undefined as { cut: Cut; frame: number; range: Span; selected: number | null } | undefined,
+    undoCut: undefined as
+      | { cut: Cut; frame: number; range: Span; selected: number | null; project?: Project }
+      | undefined,
     job: undefined as Job | undefined,
     outputs: [] as Job[],
     events: [] as ActivityItem[],
@@ -209,28 +212,41 @@ export function useEditorWorkspace(
   };
 }
 
-export function useStemWaveforms(store: VideoStorage | undefined, stems: Project["stems"]) {
-  const [stemPeaks, setStemPeaks] = useState<Partial<Record<Track, number[]>>>({});
-  const stemIds = stemTracks.map((t) => stems?.[t]?.id ?? "").join(":");
+export function useStemWaveforms(
+  store: VideoStorage | undefined,
+  stems: Project["stems"],
+  soundLayers?: readonly TimelineLayer[],
+) {
+  const [stemPeaks, setStemPeaks] = useState<Record<string, number[]>>({});
+  const entries = soundEntriesFrom(stems, soundLayers);
+  const sig = entries.map((e) => `${e.id}:${e.mediaId ?? ""}`).join("|");
 
   useEffect(() => {
-    if (!store || stemIds === "::") {
+    const hasAny = entries.some((e) => Boolean(e.mediaId));
+    if (!store || !hasAny) {
       setStemPeaks({});
       return;
     }
     const ctl = new AbortController();
-    void loadStems(store, stems, ctl.signal)
+    void loadAudioLayerBuffers(store, entries, ctl.signal)
       .then((bufs) => {
         if (ctl.signal.aborted) return;
-        const next: Partial<Record<Track, number[]>> = {};
+        const next: Record<string, number[]> = {};
+        for (const entry of entries) {
+          if (bufs[entry.id]) {
+            const peaks = computeWaveformPeaks(bufs[entry.id]!);
+            next[entry.id] = peaks;
+            if (entry.legacyTrack) next[entry.legacyTrack] = peaks;
+          }
+        }
         for (const t of stemTracks) {
-          if (bufs[t]) next[t] = computeWaveformPeaks(bufs[t]!);
+          if (bufs[t] && !next[t]) next[t] = computeWaveformPeaks(bufs[t]!);
         }
         setStemPeaks(next);
       })
       .catch(() => {});
     return () => ctl.abort();
-  }, [store, stemIds]);
+  }, [store, sig]);
 
   return stemPeaks;
 }

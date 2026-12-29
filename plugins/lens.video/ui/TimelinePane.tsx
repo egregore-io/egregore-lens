@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { useEffect, useRef, useState, type DragEvent, type KeyboardEvent, type PointerEvent } from "react";
+import { Eye, EyeOff, Plus, Volume2, VolumeX, X } from "lucide-react";
 import sampleSource from "../assets/context.webm?inline";
 import { Artwork } from "./Artwork";
 import { FPS, shortClock, timecode, type Note, type Span } from "./cut";
@@ -12,15 +13,46 @@ import {
   TickIcon,
   TrimIcon,
 } from "./EditorIcons";
+import { CLIP_DRAG_MIME, type DraggedClipPayload } from "./LeftRail";
+import {
+  canRemoveLayer,
+  defaultLayerStack,
+  splitLayerGroups,
+  type LayerKind,
+  type LayerStack,
+  type TimelineLayer,
+} from "./layers";
 import { indexOfSource, lengthOf, splitAt, trim, type Sequence } from "./sequence";
-import type { Stems, Track } from "./Stems";
+import type { Stems } from "./Stems";
+
+export const LAYER_DRAG_MIME = "application/x-lens-video-layer";
+
+export type TimelineClipDrop = {
+  targetLayerId?: string;
+  createNew?: boolean;
+  name: string;
+  sourceStart: number;
+  start: number;
+  end: number;
+  mediaId?: string;
+};
 
 type Props = Span & {
   empty?: boolean;
   sample?: boolean;
   sourceUrl?: string;
   stems?: Stems;
-  stemPeaks?: Partial<Record<Track, number[]>>;
+  stemPeaks?: Record<string, number[]>;
+  layerStack?: LayerStack;
+  selectedLayerId?: string | null;
+  onSelectLayer?: (layer: TimelineLayer) => void;
+  onAddLayer?: (kind: LayerKind) => void;
+  onRenameLayer?: (layerId: string, name: string) => void;
+  onToggleLayerHidden?: (layerId: string) => void;
+  onToggleLayerMuted?: (layerId: string) => void;
+  onRequestRemoveLayer?: (layer: TimelineLayer) => void;
+  onReorderLayer?: (sourceId: string, targetId: string) => void;
+  onDropClip?: (drop: TimelineClipDrop) => void;
   notes: Note[];
   selectedNoteId: number | null;
   defaultAgentName: string;
@@ -41,7 +73,7 @@ type Props = Span & {
 };
 
 type Target = "start" | "end" | "frame";
-const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(n, max));
+const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(max, n));
 const shortTime = (f: number) => shortClock(f);
 
 function ClipThumb({
@@ -97,12 +129,12 @@ function ClipThumb({
   );
 }
 
-function StemWaveform({ track, name, peaks }: { track: Track; name: string; peaks?: number[] }) {
+function StemWaveform({ label, name, peaks }: { label: string; name: string; peaks?: number[] }) {
   if (!peaks?.length) return <span className="lv-snd-label" title={name}>{name}</span>;
   const count = peaks.length;
   const barW = 480 / count;
   return (
-    <svg viewBox="0 0 480 24" preserveAspectRatio="none" aria-label={`${track} waveform: ${name}`}>
+    <svg viewBox="0 0 480 24" preserveAspectRatio="none" aria-label={`${label} waveform: ${name}`}>
       {peaks.map((amp, k) => {
         const h = Math.max(2, Math.round(amp * 20));
         return <rect key={k} x={k * barW} y={(24 - h) / 2} width={Math.max(1, barW - 0.8)} height={h} />;
@@ -111,12 +143,38 @@ function StemWaveform({ track, name, peaks }: { track: Track; name: string; peak
   );
 }
 
+function parseClipPayload(e: DragEvent): DraggedClipPayload | null {
+  try {
+    const raw = e.dataTransfer.getData(CLIP_DRAG_MIME);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<DraggedClipPayload>;
+    if (!parsed || typeof parsed.name !== "string") return null;
+    return {
+      name: parsed.name,
+      sourceStart: Number.isFinite(parsed.sourceStart) ? Number(parsed.sourceStart) : 0,
+      duration: Math.max(1, Number.isFinite(parsed.duration) ? Number(parsed.duration) : FPS * 3),
+      mediaId: typeof parsed.mediaId === "string" ? parsed.mediaId : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
 export function TimelinePane({
   empty = false,
   sample = false,
   sourceUrl,
   stems,
   stemPeaks,
+  layerStack,
+  selectedLayerId,
+  onSelectLayer,
+  onAddLayer,
+  onRenameLayer,
+  onToggleLayerHidden,
+  onToggleLayerMuted,
+  onRequestRemoveLayer,
+  onReorderLayer,
+  onDropClip,
   notes,
   selectedNoteId,
   defaultAgentName,
@@ -142,6 +200,24 @@ export function TimelinePane({
   const starts = sequence.clips.map((c) => indexOfSource(sequence, c.start));
   const markerAtFrame = sequence.markers.includes(frame);
   const whole = start <= 0 && end >= total;
+
+  const effectiveStack = layerStack ?? defaultLayerStack(stems);
+  const { upperPictures, basePicture, textLayers, soundLayers } = splitLayerGroups(effectiveStack);
+  const orderedLayers = [...upperPictures, basePicture, ...textLayers, ...soundLayers];
+  const rowSizes = [
+    "20px",
+    "24px",
+    ...upperPictures.map(() => "28px"),
+    "46px",
+    ...textLayers.map(() => "24px"),
+    ...soundLayers.map(() => "28px"),
+  ].join(" ");
+
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
+  const [draggingLayer, setDraggingLayer] = useState<{ id: string; kind: LayerKind } | null>(null);
+  const [dropTargetLayerId, setDropTargetLayerId] = useState<string | null>(null);
+  const [clipDropTarget, setClipDropTarget] = useState<string | null>(null);
 
   const trackGridRef = useRef<HTMLDivElement>(null);
   const winRef = useRef<HTMLDivElement>(null);
@@ -202,6 +278,45 @@ export function TimelinePane({
     }
   }
 
+  function frameFromDrop(e: DragEvent): number {
+    const box = trackGridRef.current?.getBoundingClientRect();
+    if (!box || box.width <= 0) return frame;
+    const raw = Math.round(((e.clientX - box.left) / box.width) * total);
+    return clamp(nearest(raw), 0, Math.max(0, total - 1));
+  }
+
+  function handleClipDrop(e: DragEvent, opts: { targetLayerId?: string; createNew?: boolean }) {
+    const payload = parseClipPayload(e);
+    setClipDropTarget(null);
+    if (!payload) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const dropStart = frameFromDrop(e);
+    const dropEnd = Math.min(total, dropStart + payload.duration);
+    onDropClip?.({
+      targetLayerId: opts.targetLayerId,
+      createNew: opts.createNew,
+      name: payload.name,
+      sourceStart: payload.sourceStart,
+      start: dropStart,
+      end: Math.max(dropStart + 1, dropEnd),
+      mediaId: payload.mediaId,
+    });
+  }
+
+  function handleClipDragOver(e: DragEvent, targetKey: string) {
+    if (!e.dataTransfer.types.includes(CLIP_DRAG_MIME)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+    if (clipDropTarget !== targetKey) setClipDropTarget(targetKey);
+  }
+
+  function commitRename(layerId: string) {
+    const next = renameDraft.trim();
+    setRenamingId(null);
+    if (next) onRenameLayer?.(layerId, next);
+  }
+
   function handleSlider(
     target: Target,
     name: string,
@@ -240,19 +355,329 @@ export function TimelinePane({
     );
   }
 
-  const renderAudioLane = (track: Track) => {
-    const lane = stems?.[track];
-    if (lane) {
+  const firstTextId = textLayers[0]?.id;
+  const firstSoundId = soundLayers[0]?.id;
+
+  const renderLayerLabel = (layer: TimelineLayer) => {
+    const isRenaming = renamingId === layer.id;
+    const isBasePicture = layer.kind === "picture" && Boolean(layer.base);
+    const showPlus =
+      isBasePicture || layer.id === firstTextId || layer.id === firstSoundId;
+    const plusLabel =
+      layer.kind === "picture"
+        ? "Add picture layer"
+        : layer.kind === "text"
+          ? "Add text layer"
+          : "Add sound layer";
+    const removable = canRemoveLayer(effectiveStack, layer.id);
+    const isInactive = layer.kind === "sound" ? Boolean(layer.muted) : Boolean(layer.hidden);
+    const canDropOrder =
+      draggingLayer !== null &&
+      draggingLayer.kind === layer.kind &&
+      draggingLayer.id !== layer.id &&
+      !isBasePicture;
+
+    return (
+      <div
+        key={layer.id}
+        className="lv-lab-row"
+        data-layer-id={layer.id}
+        data-kind={layer.kind}
+        data-selected={selectedLayerId === layer.id || undefined}
+        data-muted={isInactive || undefined}
+        data-drop-order={dropTargetLayerId === layer.id ? "true" : undefined}
+        draggable={!isRenaming && !isBasePicture}
+        onDragStart={(e) => {
+          if (isRenaming || isBasePicture) return;
+          setDraggingLayer({ id: layer.id, kind: layer.kind });
+          e.dataTransfer.setData(LAYER_DRAG_MIME, JSON.stringify({ id: layer.id, kind: layer.kind }));
+          e.dataTransfer.effectAllowed = "move";
+        }}
+        onDragOver={(e) => {
+          if (e.dataTransfer.types.includes(CLIP_DRAG_MIME) && layer.kind === "picture") {
+            handleClipDragOver(e, isBasePicture ? "new-picture" : layer.id);
+            return;
+          }
+          if (!canDropOrder) return;
+          e.preventDefault();
+          e.dataTransfer.dropEffect = "move";
+          if (dropTargetLayerId !== layer.id) setDropTargetLayerId(layer.id);
+        }}
+        onDragLeave={() => {
+          if (dropTargetLayerId === layer.id) setDropTargetLayerId(null);
+          if (clipDropTarget === layer.id || clipDropTarget === "new-picture") setClipDropTarget(null);
+        }}
+        onDrop={(e) => {
+          if (e.dataTransfer.types.includes(CLIP_DRAG_MIME) && layer.kind === "picture") {
+            handleClipDrop(e, isBasePicture ? { createNew: true } : { targetLayerId: layer.id });
+            return;
+          }
+          setDropTargetLayerId(null);
+          setDraggingLayer(null);
+          let sourceId = draggingLayer?.id;
+          let sourceKind = draggingLayer?.kind;
+          if (!sourceId) {
+            try {
+              const raw = e.dataTransfer.getData(LAYER_DRAG_MIME);
+              const parsed = raw ? (JSON.parse(raw) as { id?: string; kind?: LayerKind }) : null;
+              sourceId = parsed?.id;
+              sourceKind = parsed?.kind;
+            } catch {
+              /* ignore */
+            }
+          }
+          if (sourceId && sourceKind === layer.kind && sourceId !== layer.id && !isBasePicture) {
+            e.preventDefault();
+            onReorderLayer?.(sourceId, layer.id);
+          }
+        }}
+        onDragEnd={() => {
+          setDraggingLayer(null);
+          setDropTargetLayerId(null);
+        }}
+      >
+        {isRenaming ? (
+          <input
+            type="text"
+            className="lv-lab-input"
+            aria-label={`Rename ${layer.name}`}
+            autoFocus
+            maxLength={48}
+            value={renameDraft}
+            onChange={(e) => setRenameDraft(e.target.value)}
+            onBlur={() => commitRename(layer.id)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                commitRename(layer.id);
+              } else if (e.key === "Escape") {
+                e.preventDefault();
+                setRenamingId(null);
+              }
+            }}
+          />
+        ) : (
+          <button
+            type="button"
+            className="lv-lab-name"
+            title={`${layer.name} · double-click to rename`}
+            onClick={() => onSelectLayer?.(layer)}
+            onDoubleClick={() => {
+              setRenamingId(layer.id);
+              setRenameDraft(layer.name);
+            }}
+          >
+            {layer.name}
+          </button>
+        )}
+
+        <span className="lv-lab-acts">
+          {showPlus && (
+            <button
+              type="button"
+              className="lv-lab-btn lv-lab-plus"
+              aria-label={plusLabel}
+              title={plusLabel}
+              onClick={(e) => {
+                e.stopPropagation();
+                onAddLayer?.(layer.kind);
+              }}
+            >
+              <Plus size={12} aria-hidden="true" />
+            </button>
+          )}
+          {layer.kind === "sound" ? (
+            <button
+              type="button"
+              className="lv-lab-btn"
+              data-active={layer.muted ? "true" : undefined}
+              aria-label={layer.muted ? `Unmute ${layer.name}` : `Mute ${layer.name}`}
+              aria-pressed={Boolean(layer.muted)}
+              title={layer.muted ? `Unmute ${layer.name}` : `Mute ${layer.name}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleLayerMuted?.(layer.id);
+              }}
+            >
+              {layer.muted ? <VolumeX size={12} aria-hidden="true" /> : <Volume2 size={12} aria-hidden="true" />}
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="lv-lab-btn"
+              data-active={layer.hidden ? "true" : undefined}
+              aria-label={layer.hidden ? `Show ${layer.name}` : `Hide ${layer.name}`}
+              aria-pressed={Boolean(layer.hidden)}
+              title={layer.hidden ? `Show ${layer.name}` : `Hide ${layer.name}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleLayerHidden?.(layer.id);
+              }}
+            >
+              {layer.hidden ? <EyeOff size={12} aria-hidden="true" /> : <Eye size={12} aria-hidden="true" />}
+            </button>
+          )}
+          {removable && (
+            <button
+              type="button"
+              className="lv-lab-btn lv-lab-del"
+              aria-label={`Remove ${layer.name}`}
+              title={`Remove ${layer.name}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onRequestRemoveLayer?.(layer);
+              }}
+            >
+              <X size={12} aria-hidden="true" />
+            </button>
+          )}
+        </span>
+      </div>
+    );
+  };
+
+  const renderLayerLane = (layer: TimelineLayer) => {
+    if (layer.kind === "picture" && layer.base) {
       return (
-        <div key={track} className="lv-tl-lane lv-wave-lane" data-track={track} data-muted={lane.muted || undefined}>
-          <StemWaveform track={track} name={lane.name} peaks={stemPeaks?.[track]} />
+        <div
+          key={layer.id}
+          className="lv-tl-lane lv-lane-no lv-video-lane"
+          data-track="Video"
+          data-layer-id={layer.id}
+          data-muted={layer.hidden || undefined}
+          data-clip-drop={clipDropTarget === "new-picture" ? "true" : undefined}
+          onDragOver={(e) => handleClipDragOver(e, "new-picture")}
+          onDragLeave={() => {
+            if (clipDropTarget === "new-picture") setClipDropTarget(null);
+          }}
+          onDrop={(e) => handleClipDrop(e, { createNew: true })}
+        >
+          {sequence.clips.map((c) => {
+            const clipStart = indexOfSource(sequence, c.start);
+            const videoSrc = sourceUrl ?? (sample ? sampleSource : undefined);
+            return (
+              <span
+                key={c.start}
+                className="lv-shot"
+                style={{
+                  left: `calc(${pct(clipStart)} + 1px)`,
+                  width: `calc(${pct(c.end - c.start)} - 2px)`,
+                }}
+                title={timecode(c.start)}
+              >
+                {videoSrc ? (
+                  <ClipThumb
+                    url={videoSrc}
+                    seconds={(c.start + (c.end - c.start) / 2) / FPS}
+                    label={timecode(c.start)}
+                    fallbackSource={sample ? c.start : undefined}
+                  />
+                ) : (
+                  "Clip"
+                )}
+              </span>
+            );
+          })}
         </div>
       );
     }
-    return <div key={track} className="lv-tl-lane" data-track={track} />;
+    if (layer.kind === "picture") {
+      const clips = effectiveStack.pictureClips.filter((c) => c.layerId === layer.id);
+      return (
+        <div
+          key={layer.id}
+          className="lv-tl-lane lv-pic-overlay-lane"
+          data-track={layer.name}
+          data-layer-id={layer.id}
+          data-muted={layer.hidden || undefined}
+          data-clip-drop={clipDropTarget === layer.id ? "true" : undefined}
+          onDragOver={(e) => handleClipDragOver(e, layer.id)}
+          onDragLeave={() => {
+            if (clipDropTarget === layer.id) setClipDropTarget(null);
+          }}
+          onDrop={(e) => handleClipDrop(e, { targetLayerId: layer.id })}
+        >
+          {clips.map((clip) => (
+            <span
+              key={clip.id}
+              className="lv-bit lv-pic-bit"
+              style={{ left: pct(clip.start), width: pct(Math.max(1, clip.end - clip.start)) }}
+              title={`${clip.name} (${shortTime(clip.start)}–${shortTime(clip.end)})`}
+            >
+              {clip.name}
+            </span>
+          ))}
+        </div>
+      );
+    }
+
+    if (layer.kind === "text") {
+      const clips = effectiveStack.textClips.filter((c) => c.layerId === layer.id);
+      const isBaseText = Boolean(layer.base);
+      return (
+        <div
+          key={layer.id}
+          className="lv-tl-lane"
+          data-track={isBaseText ? "Captions" : layer.name}
+          data-layer-id={layer.id}
+          data-muted={layer.hidden || undefined}
+        >
+          {isBaseText &&
+            captions.map((c, i) => (
+              <span
+                key={`cap-${i}`}
+                className="lv-bit"
+                style={{ left: pct(c.start), width: pct(Math.max(1, c.end - c.start)) }}
+              >
+                {c.text}
+              </span>
+            ))}
+          {clips.map((c) => (
+            <span
+              key={c.id}
+              className="lv-bit"
+              style={{ left: pct(c.start), width: pct(Math.max(1, c.end - c.start)) }}
+            >
+              {c.text}
+            </span>
+          ))}
+        </div>
+      );
+    }
+
+    // Sound layer
+    const legacyLane = layer.legacyTrack ? stems?.[layer.legacyTrack] : undefined;
+    const mediaName = layer.media?.name ?? legacyLane?.name;
+    const peaks = stemPeaks?.[layer.id] ?? (layer.legacyTrack ? stemPeaks?.[layer.legacyTrack] : undefined);
+    const muted = Boolean(layer.muted ?? legacyLane?.muted);
+    return (
+      <div
+        key={layer.id}
+        className={mediaName ? "lv-tl-lane lv-wave-lane" : "lv-tl-lane"}
+        data-track={layer.legacyTrack ?? layer.name}
+        data-layer-id={layer.id}
+        data-muted={muted || undefined}
+      >
+        {mediaName && <StemWaveform label={layer.name} name={mediaName} peaks={peaks} />}
+      </div>
+    );
   };
 
   const rulerStops = zoom > 2 ? 12 : zoom > 1.4 ? 9 : 7;
+
+  if (empty) {
+    return (
+      <section className="lv-low lv-low-empty" aria-label="Timeline">
+        <div className="lv-tl lv-tl-empty">
+          <div className="lv-tl-rule-only" aria-hidden="true">
+            {Array.from({ length: 9 }, (_, i) => (
+              <span key={i} className="lv-tick" style={{ left: `${(i / 8) * 100}%` }} />
+            ))}
+          </div>
+        </div>
+      </section>
+    );
+  }
 
   return (
     <section className="lv-low" aria-label="Timeline">
@@ -349,15 +774,11 @@ export function TimelinePane({
         </label>
       </div>
 
-      <div className="lv-tl" style={{ "--lv-rows": "20px 24px 46px 22px 28px 28px 26px" } as React.CSSProperties}>
+      <div className="lv-tl" style={{ "--lv-rows": rowSizes } as React.CSSProperties}>
         <div className="lv-labs">
           <span className="lv-corner" />
-          <span>Changes</span>
-          <span>Picture</span>
-          <span>Titles</span>
-          <span>Voice</span>
-          <span>Music</span>
-          <span>Effects</span>
+          <span className="lv-lab-static">Changes</span>
+          {orderedLayers.map(renderLayerLabel)}
         </div>
 
         <div className="lv-tl-wrap">
@@ -426,7 +847,17 @@ export function TimelinePane({
               })}
             </div>
 
-            <div className="lv-tl-lane lv-lane-no" data-track="Changes">
+            <div
+              className="lv-tl-lane lv-lane-no"
+              data-track="Changes"
+              data-drop-new-picture="true"
+              data-clip-drop={clipDropTarget === "above-picture" ? "true" : undefined}
+              onDragOver={(e) => handleClipDragOver(e, "above-picture")}
+              onDragLeave={() => {
+                if (clipDropTarget === "above-picture") setClipDropTarget(null);
+              }}
+              onDrop={(e) => handleClipDrop(e, { createNew: true })}
+            >
               {notes.map((note) => {
                 const who = note.delivery?.agentName ?? note.agentName ?? defaultAgentName;
                 return (
@@ -454,50 +885,7 @@ export function TimelinePane({
               })}
             </div>
 
-            <div className="lv-tl-lane lv-lane-no lv-video-lane" data-track="Video">
-              {sequence.clips.map((c) => {
-                const clipStart = indexOfSource(sequence, c.start);
-                const videoSrc = sourceUrl ?? (sample ? sampleSource : undefined);
-                return (
-                  <span
-                    key={c.start}
-                    className="lv-shot"
-                    style={{
-                      left: `calc(${pct(clipStart)} + 1px)`,
-                      width: `calc(${pct(c.end - c.start)} - 2px)`,
-                    }}
-                    title={timecode(c.start)}
-                  >
-                    {videoSrc ? (
-                      <ClipThumb
-                        url={videoSrc}
-                        seconds={(c.start + (c.end - c.start) / 2) / FPS}
-                        label={timecode(c.start)}
-                        fallbackSource={sample ? c.start : undefined}
-                      />
-                    ) : (
-                      "Clip"
-                    )}
-                  </span>
-                );
-              })}
-            </div>
-
-            <div className="lv-tl-lane" data-track="Captions">
-              {captions.map((c, i) => (
-                <span
-                  key={i}
-                  className="lv-bit"
-                  style={{ left: pct(c.start), width: pct(Math.max(1, c.end - c.start)) }}
-                >
-                  {c.text}
-                </span>
-              ))}
-            </div>
-
-            {renderAudioLane("Voice")}
-            {renderAudioLane("Music")}
-            {renderAudioLane("Effects")}
+            {orderedLayers.map(renderLayerLane)}
 
             {[...sequence.markers, ...beats].map((m, i) => (
               <i className="lv-flag" key={i} style={{ left: pct(m) }} aria-hidden="true" />

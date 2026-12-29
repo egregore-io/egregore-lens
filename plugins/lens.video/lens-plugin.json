@@ -12,7 +12,24 @@
         "label": "Video",
         "slot": "main",
         "chrome": "main",
-        "headerInset": "offset"
+        "headerInset": "offset",
+        "header": "descriptor",
+        "headerRightControls": true,
+        "wholeScreen": {
+          "eligible": true,
+          "leftTabs": [
+            { "id": "clips", "label": "Clips", "icon": "Film" },
+            { "id": "sound", "label": "Sound", "icon": "Music" },
+            { "id": "refs", "label": "Lookbook", "icon": "BookOpen" },
+            { "id": "plan", "label": "Storyboard", "icon": "Clapperboard" }
+          ],
+          "rightTabs": [
+            { "id": "changes", "label": "Changes", "defaultOpen": true },
+            { "id": "look", "label": "Look" },
+            { "id": "text", "label": "Text" },
+            { "id": "mix", "label": "Mixer" }
+          ]
+        }
       },
       {
         "id": "video-settings",

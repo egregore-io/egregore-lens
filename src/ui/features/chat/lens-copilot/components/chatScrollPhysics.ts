@@ -50,23 +50,23 @@ export function createChatScrollController({
     }
   };
 
-  const maxScrollTop = () => Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
-
   const scrollToBottom = (mode: ChatScrollMode) => {
     if (disposed) return;
-    if (mode === "instant" || reducedMotion() || scrollEl.clientHeight <= 0) {
+    const height = scrollEl.scrollHeight;
+    const viewport = scrollEl.clientHeight;
+    const target = Math.max(0, height - viewport);
+    if (mode === "instant" || reducedMotion() || viewport <= 0) {
       cancelProgrammatic();
-      scrollEl.scrollTop = scrollEl.scrollHeight;
-      onSyncScrollTop(scrollEl.scrollTop);
+      scrollEl.scrollTop = height;
+      onSyncScrollTop(target);
       return;
     }
-    const target = maxScrollTop();
     const start = scrollEl.scrollTop;
     const distance = target - start;
     if (Math.abs(distance) <= 1.5) {
       cancelProgrammatic();
-      scrollEl.scrollTop = scrollEl.scrollHeight;
-      onSyncScrollTop(scrollEl.scrollTop);
+      scrollEl.scrollTop = height;
+      onSyncScrollTop(target);
       return;
     }
 
@@ -82,17 +82,20 @@ export function createChatScrollController({
         }
         const dt = Math.max(0, Math.min(32, now - lastTs));
         lastTs = now;
-        const liveTarget = maxScrollTop();
-        const remaining = liveTarget - scrollEl.scrollTop;
+        const liveHeight = scrollEl.scrollHeight;
+        const liveTarget = Math.max(0, liveHeight - scrollEl.clientHeight);
+        const currentTop = scrollEl.scrollTop;
+        const remaining = liveTarget - currentTop;
         if (Math.abs(remaining) <= 1.25) {
-          scrollEl.scrollTop = scrollEl.scrollHeight;
-          onSyncScrollTop(scrollEl.scrollTop);
+          scrollEl.scrollTop = liveHeight;
+          onSyncScrollTop(liveTarget);
           programmaticRaf = null;
           return;
         }
         const alpha = 1 - Math.exp(-dt / STREAM_FOLLOW_TAU_MS);
-        scrollEl.scrollTop = scrollEl.scrollTop + remaining * alpha;
-        onSyncScrollTop(scrollEl.scrollTop);
+        const nextTop = Math.min(liveTarget, Math.max(0, currentTop + remaining * alpha));
+        scrollEl.scrollTop = nextTop;
+        onSyncScrollTop(nextTop);
         programmaticRaf = window.requestAnimationFrame(step);
       };
       programmaticRaf = window.requestAnimationFrame(step);
@@ -103,23 +106,25 @@ export function createChatScrollController({
     // 260ms cubic ease-out tracking the live bottom target.
     cancelProgrammatic();
     const startTs = performance.now();
-    const originTop = scrollEl.scrollTop;
+    const originTop = start;
     const step = (now: number) => {
       if (disposed) {
         programmaticRaf = null;
         return;
       }
       const progress = Math.max(0, Math.min(1, (now - startTs) / PROGRAMMATIC_SCROLL_DURATION_MS));
-      const liveTarget = maxScrollTop();
-      const eased = easeOutCubic(progress);
-      scrollEl.scrollTop = originTop + (liveTarget - originTop) * eased;
-      onSyncScrollTop(scrollEl.scrollTop);
+      const liveHeight = scrollEl.scrollHeight;
+      const liveTarget = Math.max(0, liveHeight - scrollEl.clientHeight);
       if (progress >= 1) {
-        scrollEl.scrollTop = scrollEl.scrollHeight;
-        onSyncScrollTop(scrollEl.scrollTop);
+        scrollEl.scrollTop = liveHeight;
+        onSyncScrollTop(liveTarget);
         programmaticRaf = null;
         return;
       }
+      const eased = easeOutCubic(progress);
+      const nextTop = Math.min(liveTarget, Math.max(0, originTop + (liveTarget - originTop) * eased));
+      scrollEl.scrollTop = nextTop;
+      onSyncScrollTop(nextTop);
       programmaticRaf = window.requestAnimationFrame(step);
     };
     programmaticRaf = window.requestAnimationFrame(step);

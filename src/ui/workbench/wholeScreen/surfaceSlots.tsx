@@ -105,6 +105,12 @@ export function resolveWholeScreenRightSelection(
   return { kind: "none" };
 }
 
+export type WholeScreenLeftReveal = Readonly<{
+  owner: string;
+  tabId: string;
+  nonce: number;
+}>;
+
 export type WholeScreenOwnerValue = Readonly<{
   surfaceId: string;
   wholeScreen: boolean;
@@ -130,6 +136,10 @@ function createWholeScreenSlotsStore() {
   const leftTabsByOwner = new Map<string, Map<string, LeftEntry>>();
   const leftSnapshots = new Map<string, readonly WholeScreenLeftTabSpec[]>();
   const leftTargets = new Map<string, HTMLElement>();
+  const leftRailHosts = new Map<string, number>();
+  const activeLeftTabByOwner = new Map<string, string | null>();
+  let leftRevealNonce = 0;
+  let leftRevealRequest: WholeScreenLeftReveal | null = null;
 
   const rightTabsByOwner = new Map<string, Map<string, RightEntry>>();
   const rightSnapshots = new Map<string, readonly WholeScreenRightTabSpec[]>();
@@ -219,6 +229,45 @@ function createWholeScreenSlotsStore() {
     leftTarget(owner: string | null, tabId: string): HTMLElement | undefined {
       if (!owner) return undefined;
       return leftTargets.get(targetKey(owner, tabId));
+    },
+
+    activeLeftTab(owner: string | null): string | null {
+      if (!owner) return null;
+      return activeLeftTabByOwner.get(owner) ?? null;
+    },
+
+    registerLeftRailHost(owner: string) {
+      leftRailHosts.set(owner, (leftRailHosts.get(owner) ?? 0) + 1);
+      publish();
+      return () => {
+        const next = (leftRailHosts.get(owner) ?? 1) - 1;
+        if (next <= 0) leftRailHosts.delete(owner);
+        else leftRailHosts.set(owner, next);
+        publish();
+      };
+    },
+
+    hasLeftRailHost(owner: string | null): boolean {
+      if (!owner) return false;
+      return (leftRailHosts.get(owner) ?? 0) > 0;
+    },
+
+    setActiveLeftTab(owner: string, tabId: string | null) {
+      const prev = activeLeftTabByOwner.get(owner) ?? null;
+      if (prev === tabId) return;
+      if (tabId === null) activeLeftTabByOwner.delete(owner);
+      else activeLeftTabByOwner.set(owner, tabId);
+      publish();
+    },
+
+    revealLeftTab(owner: string, tabId: string) {
+      leftRevealNonce += 1;
+      leftRevealRequest = { owner, tabId, nonce: leftRevealNonce };
+      publish();
+    },
+
+    readLeftReveal(): WholeScreenLeftReveal | null {
+      return leftRevealRequest;
     },
 
     rightTarget(owner: string | null, tabId: string): HTMLElement | undefined {
@@ -428,13 +477,61 @@ export function useWholeScreenLeftHosted(tabId?: string): boolean {
     store?.subscribe ?? noop,
     () => {
       if (!store || !owner?.ownsLeftRail) return false;
-      const tabs = store.readLeftTabs(owner.surfaceId);
       if (tabId) {
-        return Boolean(store.leftTarget(owner.surfaceId, tabId)) || tabs.some((t) => t.id === tabId);
+        return Boolean(store.leftTarget(owner.surfaceId, tabId));
       }
-      return tabs.length > 0;
+      return store.readLeftTabs(owner.surfaceId).length > 0;
     },
     () => false,
+  );
+}
+
+/** True when this surface's declared left-rail tab is both mounted and currently active (not inert). */
+export function useWholeScreenLeftTabActive(tabId: string): boolean {
+  const owner = useContext(WholeScreenOwnerContext);
+  const store = useContext(WholeScreenSlotsContext);
+  return useSyncExternalStore(
+    store?.subscribe ?? noop,
+    () => {
+      if (!store || !owner?.ownsLeftRail) return false;
+      return (
+        Boolean(store.leftTarget(owner.surfaceId, tabId)) &&
+        store.activeLeftTab(owner.surfaceId) === tabId
+      );
+    },
+    () => false,
+  );
+}
+
+export function useWholeScreenLeftRailMounted(): boolean {
+  const owner = useContext(WholeScreenOwnerContext);
+  const store = useContext(WholeScreenSlotsContext);
+  return useSyncExternalStore(
+    store?.subscribe ?? noop,
+    () => Boolean(store && owner?.ownsLeftRail && store.hasLeftRailHost(owner.surfaceId)),
+    () => false,
+  );
+}
+
+/** Requests that LeftRail unfold (if folded) and select one of the current surface's declared left tabs. */
+export function useWholeScreenLeftReveal(): (tabId: string) => void {
+  const owner = useContext(WholeScreenOwnerContext);
+  const store = useContext(WholeScreenSlotsContext);
+  const surfaceId = owner?.ownsLeftRail ? owner.surfaceId : null;
+  return useCallback(
+    (tabId: string) => {
+      if (store && surfaceId) store.revealLeftTab(surfaceId, tabId);
+    },
+    [store, surfaceId],
+  );
+}
+
+export function useLeftRevealRequest(): WholeScreenLeftReveal | null {
+  const store = useContext(WholeScreenSlotsContext);
+  return useSyncExternalStore(
+    store?.subscribe ?? noop,
+    () => (store ? store.readLeftReveal() : null),
+    () => null,
   );
 }
 

@@ -753,16 +753,30 @@
   right: var(--lens-space-3);
   bottom: var(--lens-space-3);
   z-index: 7;
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  white-space: nowrap;
   height: 36px;
-  padding: 0 4px;
-  gap: 5px;
+  padding: 0 8px 0 5px;
+  gap: 6px;
+  border: 1px solid var(--lens-border-default);
+  border-radius: var(--lens-radius-lg);
+  background: var(--lens-surface-raised);
+  box-shadow: var(--lens-shadow-popover);
 }
 .review-send-island > .review-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
   min-height: 26px;
+  flex: none;
 }
 .review-send-island > .review-action svg {
   width: 13px;
   height: 13px;
+  flex: none;
 }
 .review-send-to {
   color: var(--lens-text-muted);

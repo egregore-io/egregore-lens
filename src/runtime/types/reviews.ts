@@ -126,6 +126,12 @@ export interface ReviewNoteInput {
   file_id?: string;
 }
 
+export interface ReviewMarkPageRebind {
+  threadId: string;
+  page: number;
+  key: string | null;
+}
+
 export interface ReviewRecordSaveInput {
   path: string;
   file_id?: string;
@@ -135,6 +141,7 @@ export interface ReviewRecordSaveInput {
   mergeWindowSec?: number;
   expectedSha256?: string;
   acceptedSuggestionIds?: string[];
+  markRebinds?: readonly ReviewMarkPageRebind[];
 }
 
 export interface ReviewSuggestionCreateInput {

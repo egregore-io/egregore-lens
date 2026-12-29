@@ -2,7 +2,7 @@
 .pane-dock {
   position: absolute;
   z-index: 8;
-  inset: auto auto 1rem 50%;
+  inset: auto auto calc(1rem + var(--pane-dock-lift, 0px)) 50%;
   display: flex;
   align-items: center;
   box-sizing: border-box;
@@ -47,3 +47,8 @@
 .pane-dock-break { flex: none; width: 1px; height: 1.25rem; margin-inline: 0.3125rem; background: var(--lens-border-subtle); }
 
 .list-pane:not([data-wide]) .pane-dock [data-spare] { display: none; }
+
+/* Clear the corner button when a narrow right-rail pane holds a floating dock. */
+:root[data-lens-access] [data-region="right-wrap"] .list-pane:not([data-wide]) {
+  --pane-dock-lift: 3.75rem;
+}

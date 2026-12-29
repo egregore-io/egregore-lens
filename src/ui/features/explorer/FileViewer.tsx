@@ -2502,7 +2502,7 @@ export function FileViewer({
     [displayedFile, markdownHere, outline, way],
   );
   const canHostWholeScreenComments = Boolean(
-    file && onToggleComments && !versionPreview && !loading && !error,
+    file && !isPdfFile && onToggleComments && !versionPreview && !loading && !error,
   );
   const prevCommentsPaneRef = useRef(false);
   useEffect(() => {

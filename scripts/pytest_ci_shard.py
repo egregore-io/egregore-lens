@@ -7,6 +7,7 @@ Acts as a no-op unless --ci-shard-total or --ci-json-report is supplied.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -38,6 +39,28 @@ def pytest_addoption(parser: Any) -> None:
     )
 
 
+def _missing_import(report: Any) -> str | None:
+    """Match the terminal exception, never an arbitrary traceback or captured log."""
+    failure = report.longrepr
+    message = getattr(getattr(failure, "reprcrash", None), "message", "")
+    if message == "lens.appspace.EgregoreUnavailableError: Egregore Chat runtime is not included in this Lens build.":
+        chain = getattr(failure, "chain", ())
+        if len(chain) < 2:
+            return None
+        message = getattr(chain[-2][1], "message", "")
+    if message == "ImportError: cannot import name 'appspace' from 'egregore' (unknown location)":
+        return "egregore"
+    if message == ("lens.runtime.tests._isolation.RealRootGuardError: cannot locate "
+                   "the egregore package to find its bundled models.dev snapshot"):
+        return "egregore"
+    if message == "RuntimeError: PACT recording stopped: ModuleNotFoundError: No module named 'pactree'":
+        return "pactree"
+    if re.fullmatch(r"ImportError: import error in [\w.]+: No module named 'egregore\.core'", message):
+        return "egregore"
+    match = re.fullmatch(r"ModuleNotFoundError: No module named '(pactree|egregore(?:\.core|\.providers)?)'", message)
+    return match[1].split(".")[0] if match else None
+
+
 class _CiReportRecorder:
     def __init__(self, report_path: str, shard_index: int, shard_total: int) -> None:
         self.report_path = report_path
@@ -49,6 +72,13 @@ class _CiReportRecorder:
         self.collection_errors: set[str] = set()
         self.internal_errors: list[str] = []
         self.collected_total: int = 0
+        self.missing_imports: dict[str, str | None] = {}
+
+    def _record_failure(self, node: str, report: Any) -> None:
+        # An additional setup/teardown error must never be hidden by an import.
+        missing = _missing_import(report)
+        if self.missing_imports.setdefault(node, missing) != missing:
+            self.missing_imports[node] = None
 
     @pytest.hookimpl(trylast=True)
     def pytest_collection_modifyitems(self, config: Any, items: list[Any]) -> None:
@@ -74,10 +104,12 @@ class _CiReportRecorder:
         if report.failed:
             node = str(getattr(report, "nodeid", "") or "<root>")
             self.collection_errors.add(f"collect::{node}")
+            self._record_failure(f"collect::{node}", report)
 
     def pytest_runtest_logreport(self, report: Any) -> None:
         node = str(report.nodeid)
         if report.failed:
+            self._record_failure(node, report)
             self.failed.add(node)
             self.passed.discard(node)
             self.skipped.discard(node)
@@ -104,6 +136,7 @@ class _CiReportRecorder:
             "skipped": sorted(self.skipped),
             "failed": sorted(self.failed),
             "collectionErrors": sorted(self.collection_errors),
+            "missingImports": {k: v for k, v in self.missing_imports.items() if v},
             "internalErrors": self.internal_errors,
             "exitStatus": int(exitstatus),
         }

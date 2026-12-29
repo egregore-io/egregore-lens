@@ -43,6 +43,15 @@ jobs:
           if [ -n "$PR_BASE_REF" ]; then
             git fetch --no-tags --depth=1 origin "$PR_BASE_REF"
             node scripts/check-no-internal-ids.mjs --base-ref FETCH_HEAD
+            if git cat-file -e FETCH_HEAD:.github/ci-known-failures.json; then
+              git show FETCH_HEAD:.github/ci-known-failures.json > "$RUNNER_TEMP/base-failures.json"
+              node --input-type=module <<'JS'
+              import fs from "node:fs";
+              import { assertBaselineSubset } from "./scripts/test-baseline-gate.mjs";
+              const read = file => JSON.parse(fs.readFileSync(file, "utf8"));
+              assertBaselineSubset(read(process.env.RUNNER_TEMP + "/base-failures.json"), read(".github/ci-known-failures.json"));
+          JS
+            fi
           else
             npm run check:internal-ids
           fi
@@ -190,7 +199,7 @@ jobs:
       - name: Gate Python shard against known-failures baseline
         run: |
           node scripts/test-baseline-gate.mjs \
-            --suite pytest \
+            --suite pytest --public-runner \
             --report "$RUNNER_TEMP/pytest-shard-${{ matrix.shard }}.json" \
             --baseline .github/ci-known-failures.json \
             --exit-code "${{ steps.pytest.outputs.exit_code }}" \
@@ -276,7 +285,7 @@ jobs:
       - name: Gate Python loopback suite against known-failures baseline
         run: |
           node scripts/test-baseline-gate.mjs \
-            --suite pytest \
+            --suite pytest --public-runner \
             --report "$RUNNER_TEMP/pytest-loopback.json" \
             --baseline .github/ci-known-failures.json \
             --exit-code "${{ steps.pytest_loopback.outputs.exit_code }}" \

@@ -160,8 +160,24 @@ export function extractPytestResults(report) {
     failed,
     skipped,
     collectionErrors,
+    missingImports: report.missingImports ?? {},
     internalErrors,
   };
+}
+
+export function assertBaselineSubset(previous, current) {
+  for (const suite of ["vitest", "pytest"]) {
+    const permitted = new Set(previous[suite]);
+    for (const id of current[suite]) {
+      if (!permitted.has(id)) throw new Error(`${suite} baseline addition: ${id}`);
+    }
+  }
+  for (const [name, ids] of Object.entries(current.needsPrivatePackages ?? {})) {
+    const permitted = new Set(previous.needsPrivatePackages?.[name]);
+    for (const id of ids) {
+      if (!permitted.has(id)) throw new Error(`New private dependency exception for ${name}: ${id}`);
+    }
+  }
 }
 
 export function evaluateBaselineGate({
@@ -169,9 +185,15 @@ export function evaluateBaselineGate({
   results,
   baselineEntries,
   runnerExitCode,
+  privatePackages = {},
 }) {
   const baselineSet = new Set(Array.isArray(baselineEntries) ? baselineEntries : []);
-  const unexpectedFailures = results.failed.filter((id) => !baselineSet.has(id));
+  const needsPrivatePackages = results.failed.filter((id) => {
+    const dependency = results.missingImports?.[id];
+    return suite === "pytest" && ["pactree", "egregore"].includes(dependency)
+      && privatePackages[dependency]?.includes(id);
+  });
+  const unexpectedFailures = results.failed.filter((id) => !baselineSet.has(id) && !needsPrivatePackages.includes(id));
   const knownFailures = results.failed.filter((id) => baselineSet.has(id));
   const newlyPassing = results.passed.filter((id) => baselineSet.has(id));
 
@@ -227,6 +249,7 @@ export function evaluateBaselineGate({
     errors,
     unexpectedFailures,
     knownFailures,
+    needsPrivatePackages,
     newlyPassing,
   };
 }
@@ -249,7 +272,9 @@ export function parseArgs(argv) {
   };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
-    if (arg === "--suite") {
+    if (arg === "--public-runner") {
+      out.publicRunner = true;
+    } else if (arg === "--suite") {
       out.suite = takeValue(arg, i);
       i += 1;
     } else if (arg === "--report") {
@@ -312,13 +337,23 @@ function main() {
     suite: args.suite,
     results,
     baselineEntries,
+    privatePackages: args.publicRunner ? rawBaseline.needsPrivatePackages : undefined,
     runnerExitCode: Number.isFinite(args.exitCode) ? args.exitCode : 1,
   });
 
   const label = args.shard ? `${args.suite} (${args.shard})` : args.suite;
   console.log(
-    `[test-baseline-gate] ${label}: total=${results.total} passed=${results.passed.length} skipped=${results.skipped.length} failed=${results.failed.length} known=${verdict.knownFailures.length} new=${verdict.unexpectedFailures.length} runnerExit=${args.exitCode}`,
+    `[test-baseline-gate] ${label}: total=${results.total} passed=${results.passed.length} skipped=${results.skipped.length} failed=${results.failed.length - verdict.needsPrivatePackages.length} needsPrivatePackages=${verdict.needsPrivatePackages.length} known=${verdict.knownFailures.length} new=${verdict.unexpectedFailures.length} runnerExit=${args.exitCode}`,
   );
+
+  if (args.publicRunner && args.suite === "pytest") {
+    const heading = `${label} — needs private packages (${verdict.needsPrivatePackages.length})`;
+    const lines = verdict.needsPrivatePackages.map((id) => `  - ${results.missingImports[id]}: ${id}`);
+    console.log([heading, ...lines].join("\n"));
+    if (process.env.GITHUB_STEP_SUMMARY) {
+      fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, [`### ${heading}`, "", ...lines, ""].join("\n"));
+    }
+  }
 
   if (verdict.knownFailures.length > 0) {
     console.log(`\nKnown baseline failures (${verdict.knownFailures.length}):`);

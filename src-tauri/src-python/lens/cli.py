@@ -1957,6 +1957,9 @@ def main(argv: list[str] | None = None) -> int:
                 return 2
             words = translate_plugin_first_argv(words)
             argv = words
+    if words[:1] == ["tasks"] or (words[:1] == ["proj"] and words[1:2] != ["tickets"]):
+        from lens.command_registry import translate_plugin_first_argv
+        words = translate_plugin_first_argv(words)
     if words[:3] == ["projects", "page", "check"]:
         from lens.project_document_rules import main as check
         return check(words[3:])

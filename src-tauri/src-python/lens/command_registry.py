@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import difflib
+import re
 from typing import Callable, Iterable
 
 
@@ -758,14 +759,184 @@ def _register_proj_tickets(registry: CommandRegistry) -> None:
         registry.register(spec)
 
 
+def _register_project_commands(registry: CommandRegistry) -> None:
+    def add(thing: str, verb: str, summary: str, roles: tuple[str, ...],
+            example: str = "", *params: ParamSpec) -> None:
+        name = f"proj {thing} {verb}"
+        legacy = ("projects", thing, verb)
+        aliases = (" ".join(legacy),)
+        if thing == "thread":
+            aliases += (f"thread {verb}",)
+        registry.register(CommandSpec(
+            name=name, plugin="proj", thing=thing, verb=verb, summary=summary,
+            roles=roles, example=f"lens-cmd {name} {example}".rstrip(), params=params,
+            aliases=aliases, legacy_prefix=legacy,
+        ))
+
+    project = ParamSpec("project", "string", "Project ID.", required=True)
+    kind = ParamSpec("kind", "string", "Page folder.", required=True,
+                     choices=("plans", "docs", "reports", "templates"))
+    slug = ParamSpec("slug", "string", "Existing page slug.", required=True)
+    digest = ParamSpec("--expected-sha256", "string", "Digest of the existing page.")
+    authors = (DESIGNER, PM, OP)
+    add("page", "save", "Save Markdown from stdin with --create-only or --expected-sha256.",
+        (*authors, BUILDER), "desk reports --create-only", project, kind,
+        ParamSpec("slug", "string", "Required when updating an existing page."),
+        ParamSpec("--create-only", "boolean", "Refuse to replace an existing page."), digest)
+    add("page", "rename", "Rename a page and leave a redirect at the old slug.",
+        authors, "desk docs setup setup-guide", project, kind, slug,
+        ParamSpec("new_slug", "string", "New slug, optional with --title."),
+        ParamSpec("--title", "string", "New page title."), digest)
+    add("page", "link-decisions", "Link questions in a saved plan to board decisions.",
+        authors, "desk rollout --expected-sha256 " + "0" * 64, project, slug,
+        ParamSpec("--expected-sha256", "string", "Digest of the saved plan.", required=True))
+    add("page", "check", "Validate Markdown or print a starter offline.",
+        ALL_ROLES, "--starter report",
+        ParamSpec("paths", "array", "Markdown files to validate."),
+        ParamSpec("--starter", "string", "Print a starter for a page or message."),
+        ParamSpec("--message", "string", "Validate a message of this kind."),
+        ParamSpec("--source", "array", "Linked source root, repeatable."),
+        ParamSpec("--kind", "string", "Folder for section hints.", choices=("plans", "docs", "reports")),
+        ParamSpec("--slug", "string", "Check the slug against the page title."))
+    project_hint = ParamSpec("project", "string", "Project ID or name.", required=True)
+    add("mockups", "path", "Show the project's mockups folder.",
+        (*authors, BUILDER, REVIEWER), "desk", project_hint)
+    add("mockups", "new", "Create a mockup folder or return the existing one.",
+        authors, "desk setup-guide", project_hint,
+        ParamSpec("topic", "string", "Topic in kebab case.", required=True))
+    ref = ParamSpec("ref", "string", "Discussion reference.", required=True)
+    add("thread", "history", "Read a comment thread.", ALL_ROLES, "TH-1", ref)
+    add("thread", "reply", "Reply to a comment thread.", ALL_ROLES, 'TH-1 "Checked the draft."', ref,
+        ParamSpec("text", "string", "Reply body, read from stdin if omitted."))
+    jira_project = ParamSpec("--project", "string", "Lens project ID or name.")
+    connection = ParamSpec("--connection", "string", "Board Jira connection ID.")
+    add("jira", "status", "Show Jira sync status.", (PM, OP), "--project desk", jira_project)
+    add("jira", "connections", "List Jira connections.", (PM, OP))
+    add("jira", "project-links", "List Jira project mappings.", (PM, OP), "--include-default",
+        ParamSpec("--include-default", "boolean", "Include the default board row."))
+    add("jira", "projects", "List remote Jira projects.", (PM, OP),
+        "--project desk", jira_project, connection)
+    add("jira", "sync", "Run Jira sync for a project or a single ticket.", (PM, OP),
+        "--project desk --item T-1", jira_project, connection,
+        ParamSpec("--item", "string", "Limit sync to one ticket."),
+        ParamSpec("--include-done", "boolean", "Include unlinked closed tickets."))
+
+
+def _register_tasks(registry: CommandRegistry) -> None:
+    # Use the same bundled schemas as the legacy parser. Missing plugins
+    # cannot contribute executable commands to offline discovery.
+    from lens import cli_task_board
+
+    try:
+        tools = cli_task_board._manifest()
+    except (OSError, KeyError, ValueError):
+        return
+
+    def add(verb: str, summary: str, example: str, *handlers: str) -> None:
+        ids = [cli_task_board._TOOLS[handler] for handler in handlers]
+        if not all(tool in tools for tool in ids):
+            return
+        schemas = [tools[tool]["inputSchema"] for tool in ids]
+        # A field shared by alternative handlers is mandatory only when
+        # every route needs it, e.g. --kind selects add-update over comment.
+        required = set.intersection(*(set(schema.get("required", ())) for schema in schemas))
+        params: dict[str, ParamSpec] = {}
+        for schema in schemas:
+            for key, field in schema["properties"].items():
+                if key in {"workShape", "type", "disposition"} or key in params:
+                    continue
+                label = re.sub(r"([A-Z])", r" \1", key).lower()
+                flag = "itemId" if key == "itemId" else "--" + label.replace(" ", "-")
+                params[key] = ParamSpec(flag, field["type"], label.capitalize() + ".",
+                                        required=key in required, choices=tuple(field.get("enum", ())))
+        name = f"tasks {verb}"
+        registry.register(CommandSpec(
+            name=name, plugin="tasks", thing="", verb=verb, summary=summary,
+            roles=(OP, PM, PA), example=f"lens-cmd {name} {example}", params=tuple(params.values()),
+            aliases=tuple(f"task-board {handler}" for handler in handlers)
+                    + tuple(f"tasks {handler}" for handler in handlers
+                            if handler in {"get", "update", "label", "close"}),
+            legacy_prefix=("task-board", handlers[0]),
+        ))
+
+    add("list", "List general tasks.", "--limit 10", "list")
+    add("show", "Show one general task.", "item_1", "get")
+    add("create", "Create a general task.", '--title "Check the build"', "create")
+    add("edit", "Edit a task or change one label with --action and --label.",
+        'item_1 --title "Check the build"', "update", "label")
+    add("status done", "Mark a general task done with a closing note.",
+        'item_1 --note "Build checked"', "close")
+    add("note", "Comment on a task or add a typed update with --kind.",
+        'item_1 --body "Build checked"', "comment", "add-update")
+    add("link", "Link a task to an item or document.",
+        "item_1 --target-item-id item_2 --link-kind relates_to", "link")
+
+
+def _register_activity(registry: CommandRegistry) -> None:
+    from lens.cli_activity import IMPORTANCE, RESOLUTIONS, VERDICTS
+
+    limit = ParamSpec("--limit", "integer", "Maximum rows to return.")
+    registry.register(CommandSpec(
+        name="activity show", plugin="activity", thing="", verb="show",
+        summary="List a ticket's builds, changes and reviews.", roles=ALL_ROLES,
+        example="lens-cmd activity show T-1 --json",
+        params=(ParamSpec("ticket", "string", "Ticket reference.", required=True),
+                limit, ParamSpec("--json", "boolean", "Output JSON.")),
+    ))
+    project = ParamSpec("--project", "string", "Project ID.", required=True)
+    change = ParamSpec("--change", "string", "Change key from activity change list.", required=True)
+    head = ParamSpec("--head", "string", "Reject if the reviewed commit has changed.")
+
+    def add(verb: str, summary: str, roles: tuple[str, ...], example: str, *params: ParamSpec) -> None:
+        name = f"activity change {verb}"
+        scope = "--project desk"
+        fields = (project,)
+        if verb != "list":
+            scope += " --change repo:branch:fix/retry"
+            fields += (change,)
+        registry.register(CommandSpec(
+            name=name, plugin="activity", thing="change", verb=verb, summary=summary,
+            roles=roles, example=f"lens-cmd {name} {scope} {example}", params=(*fields, *params),
+        ))
+
+    add("list", "List project changes.", ALL_ROLES, "--limit 10",
+        ParamSpec("--repo", "string", "Repository ID."), limit,
+        ParamSpec("--merges-cursor", "string", "Continue listing merges."),
+        ParamSpec("--branches-cursor", "string", "Continue listing branches."),
+        ParamSpec("--older-branches", "boolean", "Include older branches."),
+        ParamSpec("--older-branches-cursor", "string", "Continue listing older branches."))
+    add("note", "Leave a builder handover note.", (BUILDER, PM, OP), '--note "Build checked"',
+        ParamSpec("--note", "string", "Handover note.", required=True))
+    add("explain", "Describe a change for review.", (REVIEWER, PM, OP), '--summary "Retry on timeout"',
+        ParamSpec("--title", "string", "Title."), ParamSpec("--summary", "string", "Summary."),
+        ParamSpec("--before", "string", "Previous behavior."), ParamSpec("--now", "string", "Current behavior."),
+        ParamSpec("--importance", "string", "Impact.", choices=IMPORTANCE),
+        ParamSpec("--tag", "array", "Tag, repeatable."), ParamSpec("--tag-reason", "string", "Reason for tags."))
+    add("verdict", "Record or withdraw a review verdict.", (REVIEWER, OP), 'stop --reason "Retry still fails"',
+        ParamSpec("verdict", "string", "Verdict.", required=True, choices=VERDICTS),
+        ParamSpec("--reason", "string", "Reason for the verdict."),
+        ParamSpec("--comment", "string", "Related comment ID."), head)
+    add("assign", "Assign a builder or reviewer to a change.", (PM, OP), "--builder builder",
+        ParamSpec("--builder", "string", "Builder ID or name, or none to clear."),
+        ParamSpec("--reviewer", "string", "Reviewer ID or name, or none to clear."))
+    add("resolve", "Mark a branch merged or not needed, or clear its resolution.", (MERGER, PM, OP),
+        'not-needed --reason "Replaced by another change"',
+        ParamSpec("resolution", "string", "Resolution.", required=True, choices=RESOLUTIONS),
+        ParamSpec("--via", "string", "Commit or change key required for merged."),
+        ParamSpec("--reason", "string", "Reason required for not-needed."), head)
+
+
 _DEFAULT_REGISTRY: CommandRegistry | None = None
 
 
 def build_default_registry() -> CommandRegistry:
-    """Build a fresh registry containing core and `proj tickets`."""
+    """Collect commands backed by existing CLI handlers."""
     registry = CommandRegistry()
     _register_core(registry)
     _register_proj_tickets(registry)
+    _register_project_commands(registry)
+    _register_tasks(registry)
+    _register_activity(registry)
     return registry
 
 
@@ -780,10 +951,28 @@ def default_registry() -> CommandRegistry:
 def translate_plugin_first_argv(argv: list[str]) -> list[str]:
     """Translate plugin-first CLI forms to existing handler argv.
 
-    Supported namespaces: ``proj tickets ...``, ``msg send ...``, ``msg ask ...``,
-    and ``msg inbox list|read ...``. Old names pass through unchanged so existing
-    callers continue to work identically.
+    Keep legacy argv unchanged. Only translate registered project and task
+    commands, so maintenance and account actions acquire no new entry points.
     """
+    if argv[:1] == ["tasks"] or (argv[:1] == ["proj"] and argv[1:2] != ["tickets"]):
+        size = 3 if argv[:1] == ["proj"] or argv[:2] == ["tasks", "status"] else 2
+        name = " ".join(argv[:size])
+        match = default_registry().get(name)
+        if not match or not match[0].published:
+            return argv
+        spec = match[0]
+        tail = argv[size:]
+        flags = {arg.partition("=")[0] for arg in tail if arg.startswith("--")}
+        if spec.name == "tasks status done" and "--disposition" in flags:
+            # The legacy close handler also supports dropping a task.
+            return argv
+        if match[1]:
+            return ["task-board", argv[1], *tail] if spec.plugin == "tasks" else argv
+        if name == "tasks edit" and flags.intersection({"--action", "--label"}):
+            return ["task-board", "label", *tail]
+        if name == "tasks note" and "--kind" in flags:
+            return ["task-board", "add-update", *tail]
+        return [*spec.legacy_prefix, *tail]
     if len(argv) >= 2 and argv[0] == "msg":
         sub = argv[1]
         rest = argv[2:]

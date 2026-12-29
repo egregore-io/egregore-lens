@@ -62,6 +62,7 @@ class CommandRegistryTests(unittest.TestCase):
     def test_unpublished_commands_stay_hidden_by_default(self) -> None:
         names = {spec.name for spec in self.registry.catalog()}
         for hidden in (
+            "tasks delete", "activity set", "proj jira connect",
             "logs",
             "proj tickets suggest",
             "proj tickets check-duplicates",
@@ -78,6 +79,34 @@ class CommandRegistryTests(unittest.TestCase):
         self.assertIn("proj tickets suggest", all_names)
         self.assertIn("search", all_names)
         self.assertIn("logs", all_names)
+
+    def test_existing_project_task_and_activity_commands_are_discoverable(self):
+        groups = {
+            "proj page": "save rename link-decisions check",
+            "proj mockups": "path new",
+            "proj thread": "history reply",
+            "proj jira": "status connections project-links projects sync",
+            "tasks": "list show create edit note link",
+            "tasks status": "done",
+            "activity": "show",
+            "activity change": "list note explain verdict assign resolve",
+        }
+        for prefix, verbs in groups.items():
+            for verb in verbs.split():
+                name = f"{prefix} {verb}"
+                self.assertEqual(self.registry.search(name, limit=1)[0].name, name)
+        for alias in ("get", "update", "label", "close"):
+            self.assertTrue(self.registry.get(f"tasks {alias}")[1])
+            self.assertEqual(translate_plugin_first_argv(["tasks", alias, "item"]),
+                             ["task-board", alias, "item"])
+        for verb in (["status", "done"], ["close"]):
+            words = ["tasks", *verb, "item", "--disposition=dropped"]
+            self.assertEqual(translate_plugin_first_argv(words), words)
+        for words, route in (
+            (["tasks", "edit", "item", "--label", "ready", "--action", "add"], "label"),
+            (["tasks", "note", "item", "--kind=note", "--body", "ok"], "add-update"),
+        ):
+            self.assertEqual(translate_plugin_first_argv(words), ["task-board", route, *words[2:]])
 
     def test_roles_recorded_without_enforcement(self) -> None:
         logs_spec, is_alias = self.registry.get("logs")
@@ -148,6 +177,7 @@ class CommandRegistryTests(unittest.TestCase):
             mock.patch.object(cli, "_command_home", return_value=Path("/tmp/synthetic-lens-home")),
             mock.patch.object(cli, "_supports_local_peer_transport", return_value=True),
             mock.patch.object(cli, "UnixSocketBoardClient", side_effect=lambda home: object()),
+            mock.patch.object(cli, "LensClient"),
             mock.patch.object(cli, "execute", side_effect=fake_execute),
             mock.patch.dict("os.environ", {}, clear=False),
         ):
@@ -215,6 +245,7 @@ class CommandRegistryTests(unittest.TestCase):
         with (
             mock.patch.object(cli, "resolve_caller", side_effect=AssertionError("should fail before caller lookup")),
             mock.patch.object(cli, "_supports_local_peer_transport", return_value=True),
+            mock.patch.object(cli, "LensClient"),
             mock.patch.object(cli, "execute", side_effect=fail_execute),
         ):
             for bad_argv, expected in (
@@ -248,6 +279,7 @@ class CommandRegistryTests(unittest.TestCase):
             mock.patch.object(cli, "_command_home", return_value=Path("/tmp/synthetic-lens-home")),
             mock.patch.object(cli, "_supports_local_peer_transport", return_value=True),
             mock.patch.object(cli, "UnixSocketBoardClient", side_effect=lambda home: object()),
+            mock.patch.object(cli, "LensClient"),
             mock.patch.object(cli, "execute", side_effect=fake_execute),
         ):
             for name in ("send", "ask", "inbox", "infraction", "attention"):

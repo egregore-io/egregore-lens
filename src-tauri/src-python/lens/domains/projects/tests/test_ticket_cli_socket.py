@@ -518,7 +518,7 @@ async def test_published_commands_across_caller_and_service_changes(run, monkeyp
 
     monkeypatch.setattr(ticket_caller, "identify", identify)
     commands = build_default_registry().catalog()
-    offline = {"tool-search", "msg ask"}
+    offline = {"tool-search", "msg ask", "proj page check"}
     guarded = {
         "msg infraction", "msg shadow-ban lift", "msg attention",
         "proj tickets done-check", "proj tickets review pass",
@@ -526,6 +526,31 @@ async def test_published_commands_across_caller_and_service_changes(run, monkeyp
     }
     if role != "agent":
         guarded.update({"search", "msg send"})
+
+    # This profile has no Jira connection, discussion, page, CDP or plugin
+    # tools. Require the specific downstream refusal, not a parser failure.
+    unavailable = {
+        "proj page save": "bad_field",
+        "proj page rename": "project not found",
+        "proj page link-decisions": "Lens connection failed",
+        "proj thread history": "TH-1 not found",
+        "proj thread reply": "Unknown Action Board thread",
+        "proj jira projects": "Jira is not connected",
+        "proj jira sync": "Jira is not connected",
+        "tasks list": "action_board__list_items",
+        "tasks show": "action_board__get_item",
+        "tasks create": "action_board__create_item",
+        "tasks edit": "action_board__update_item",
+        "tasks status done": "action_board__close_item",
+        "tasks note": "action_board__comment_item",
+        "tasks link": "action_board__link_item",
+        "activity show": "activity__list",
+        "activity change note": "activity__change_builder_note",
+        "activity change list": "activity__changes_list",
+        **{f"activity change {verb}": f"activity__change_{verb}"
+           for verb in ("explain", "verdict", "assign", "resolve")},
+    }
+    guarded.update(unavailable)
 
     # Replay a missing identity during restart and then the fresh Nexus reply.
     whoami.write_text("#!/bin/sh\nexit 1\n")
@@ -561,6 +586,8 @@ async def test_published_commands_across_caller_and_service_changes(run, monkeyp
             words[words.index("decision")] = "conversation"
         result = await run(*words, ticket=False, stdin="Investigate retry scheduling",
                            refused=command.name in guarded)
+        if command.name in unavailable:
+            assert unavailable[command.name] in result, (command.name, result)
         if command.name == "attention request":
             params["ny_1"] = json.loads(result)["item"]["id"]
         if command.name == "attention resolve":

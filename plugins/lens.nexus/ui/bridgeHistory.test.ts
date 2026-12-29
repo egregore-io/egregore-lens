@@ -6,6 +6,7 @@ import {
   parseBridgeSessionHistory,
 } from "./bridgeHistory";
 import {
+  BridgeChatReader,
   BridgeLiveHub,
   joinHistoryWithBridgeRows,
   type BridgeLiveTransport,
@@ -386,7 +387,7 @@ describe("bridgeHistory", () => {
 
     const joined = joinHistoryWithBridgeRows(savedRows, liveRows);
     expect(joined).toHaveLength(2);
-    expect(joined[0]!.key).toBe("bridge:tool:main:toolu_1");
+    expect(joined[0]!.key).toBe("bridge:tool:main:t_1:toolu_1");
     expect(joined[0]!.tool).toEqual({
       id: "toolu_1",
       name: "Bash",
@@ -394,7 +395,7 @@ describe("bridgeHistory", () => {
       args: '{"command":"echo hi"}',
       result: "hi",
     });
-    expect(joined[1]!.key).toBe("bridge:tool:main:toolu_2");
+    expect(joined[1]!.key).toBe("bridge:tool:main:t_1:toolu_2");
     expect(joined[1]!.tool).toEqual({
       id: "toolu_2",
       name: "Read",
@@ -1561,28 +1562,28 @@ describe("bridgeHistory", () => {
 
     expect(summary).toEqual([
       {
-        key: "bridge:step:main:st_1",
+        key: "bridge:step:main:turn_past:st_1",
         mine: true,
         channel: null,
         body: "Inspect the config file",
         tool: null,
       },
       {
-        key: "bridge:step:main:st_2:reasoning",
+        key: "bridge:step:main:turn_past:st_2:reasoning",
         mine: false,
         channel: "reasoning",
         body: "Let me check config.json.",
         tool: null,
       },
       {
-        key: "bridge:step:main:st_2",
+        key: "bridge:step:main:turn_past:st_2",
         mine: false,
         channel: null,
         body: "Opening config.json now.",
         tool: null,
       },
       {
-        key: "bridge:tool:main:call_cfg",
+        key: "bridge:tool:main:turn_live:call_cfg",
         mine: false,
         channel: null,
         body: "",
@@ -1595,7 +1596,7 @@ describe("bridgeHistory", () => {
         },
       },
       {
-        key: "bridge:step:main:st_4",
+        key: "bridge:step:main:turn_live:st_4",
         mine: false,
         channel: null,
         body: "Port is set to 4100.",
@@ -2873,6 +2874,7 @@ describe("bridgeHistory", () => {
     ).toEqual(["ABC"]);
 
     // 2. Close pane (releases in-memory reader), then reopen -> live.wal.read rehydrates WAL from byte 0!
+    // Calls: initial open (1), same-boot reconnect (2), and pane reopen (3).
     close1();
     expect(hub.openReaderCount()).toBe(0);
     const close2 = history.openSession("a_r", "s_r");
@@ -2881,7 +2883,7 @@ describe("bridgeHistory", () => {
         history.rowsForSession("a_r", "s_r", { author: "worker", me: "operator" })?.map((r) => r.body),
       ).toEqual(["AB"]),
     );
-    expect(walReadCalls).toBe(2);
+    expect(walReadCalls).toBe(3);
 
     close2();
     history.stop();
@@ -3373,5 +3375,385 @@ describe("bridgeHistory", () => {
     close();
     history.stop();
     hub.stop();
+  });
+
+  it("re-runs live.wal.read on same-boot subscribed reconnect and gap while preserving older pages", async () => {
+    const walTurns: Array<{ walKey: string; frames: Array<Record<string, unknown>> }> = [];
+    let walReadCalls = 0;
+    const makeTurn = (turnId: string, stepNumber: number, text: string) => ({
+      turnId,
+      status: "finalized",
+      firstStep: stepNumber,
+      lastStep: stepNumber,
+      startedAt: 1000 + stepNumber,
+      finalizedAt: 1100 + stepNumber,
+      messages: [
+        {
+          id: `m_${turnId}`,
+          ordinal: 0,
+          role: "assistant",
+          author: "worker",
+          createdAt: 1000 + stepNumber,
+          finalizedAt: 1100 + stepNumber,
+          blocks: [
+            {
+              blockId: `m_${turnId}:0`,
+              type: "text",
+              stepNumber,
+              stepId: `st_${stepNumber}`,
+              helperId: null,
+              callId: null,
+              finished: true,
+              truncated: false,
+              text,
+              createdAt: 1000 + stepNumber,
+            },
+          ],
+        },
+      ],
+    });
+    const mock = createMockTransport({
+      capabilities: ["history", "live_wal", "live_wal_read"],
+      onRequest: async (method, params) => {
+        if (method === "live.wal.read") {
+          walReadCalls += 1;
+          return { sessionId: "s_rehyd", turns: walTurns, walErrors: [] };
+        }
+        const inner = (params?.params ?? {}) as Record<string, unknown>;
+        if (inner.before === "before_2") {
+          return {
+            sessionId: "s_rehyd",
+            agentId: "a_rehyd",
+            livePosition: { bootId: "boot_same", liveSeq: 1 },
+            contiguousFinishedStep: 1,
+            turns: [makeTurn("t_1", 1, "Older turn")],
+            openTurn: null,
+            hasMore: false,
+            nextBefore: null,
+          };
+        }
+        return {
+          sessionId: "s_rehyd",
+          agentId: "a_rehyd",
+          livePosition: { bootId: "boot_same", liveSeq: 2 },
+          contiguousFinishedStep: 2,
+          turns: [makeTurn("t_2", 2, "Recent turn")],
+          openTurn: null,
+          hasMore: true,
+          nextBefore: "before_2",
+        };
+      },
+    });
+
+    const hub = new BridgeLiveHub(mock.transport);
+    const history = new BridgeHistoryController(hub);
+    history.start();
+    hub.start();
+    mock.connect("boot_same");
+
+    const close = history.openSession("a_rehyd", "s_rehyd");
+    await vi.waitFor(() => expect(history.sessionState("a_rehyd", "s_rehyd")?.status).toBe("ready"));
+    expect(walReadCalls).toBe(1);
+
+    await history.loadEarlier("a_rehyd", "s_rehyd");
+    expect(
+      history.rowsForSession("a_rehyd", "s_rehyd", { author: "worker", me: "operator" })?.map((r) => r.body),
+    ).toEqual(["Older turn", "Recent turn"]);
+
+    // Same-boot subscribed reconnect with empty replay must still re-read WAL from byte 0.
+    walTurns.push({
+      walKey: "s_rehyd:main:t_open",
+      frames: [
+        {
+          event: "live.piece",
+          bootId: "boot_same",
+          liveSeq: 10,
+          bridgeSeq: 10,
+          agentId: "a_rehyd",
+          sessionId: "s_rehyd",
+          step: 3,
+          occurredAt: 2000,
+          data: { pieceKind: "text", turnId: "t_open", pieceSeq: 1, payload: { text: "Recovered reconnect" } },
+        },
+      ],
+    });
+    mock.emitRef.current?.({
+      type: "subscribed",
+      daemonBootId: "boot_same",
+      snapshot: null,
+      replay: [],
+    });
+    await vi.waitFor(() => {
+      expect(walReadCalls).toBe(2);
+      expect(
+        history.rowsForSession("a_rehyd", "s_rehyd", { author: "worker", me: "operator" })?.map((r) => r.body),
+      ).toEqual(["Older turn", "Recent turn", "Recovered reconnect"]);
+    });
+
+    // Gap must also re-read WAL from byte 0 while preserving older loaded pages.
+    walTurns[0]!.frames.push({
+      event: "live.piece",
+      bootId: "boot_same",
+      liveSeq: 11,
+      bridgeSeq: 11,
+      agentId: "a_rehyd",
+      sessionId: "s_rehyd",
+      step: 3,
+      occurredAt: 2001,
+      data: { pieceKind: "text", turnId: "t_open", pieceSeq: 2, payload: { text: " and gap" } },
+    });
+    mock.emitRef.current?.({ type: "gap", reason: "resync" });
+    await vi.waitFor(() => {
+      expect(walReadCalls).toBe(3);
+      expect(
+        history.rowsForSession("a_rehyd", "s_rehyd", { author: "worker", me: "operator" })?.map((r) => r.body),
+      ).toEqual(["Older turn", "Recent turn", "Recovered reconnect and gap"]);
+    });
+
+    close();
+    history.stop();
+    hub.stop();
+  });
+
+  it("keeps four unique keys across saved projection and live reconciliation when tools share callId or fallback step id across turns", () => {
+    const savedHistory = parseBridgeSessionHistory({
+      sessionId: "s_scout",
+      agentId: "a_scout",
+      livePosition: { bootId: "boot_1", liveSeq: 5 },
+      contiguousFinishedStep: 5,
+      turns: [
+        {
+          turnId: "t_4",
+          status: "finalized",
+          firstStep: 5,
+          lastStep: 5,
+          startedAt: 1004,
+          finalizedAt: 1004,
+          messages: [
+            {
+              id: "m_4",
+              ordinal: 0,
+              role: "assistant",
+              author: "scout",
+              createdAt: 1004,
+              finalizedAt: 1004,
+              blocks: [
+                {
+                  blockId: "m_4:0",
+                  type: "tool_call",
+                  stepNumber: 5,
+                  stepId: "st_5",
+                  helperId: null,
+                  callId: "step-5",
+                  finished: true,
+                  truncated: false,
+                  name: "glob",
+                  input: { pattern: "*.ts" },
+                  output: "done-4",
+                  status: "completed",
+                  createdAt: 1004,
+                },
+              ],
+            },
+          ],
+        },
+        {
+          turnId: "t_3",
+          status: "finalized",
+          firstStep: 5,
+          lastStep: 5,
+          startedAt: 1003,
+          finalizedAt: 1003,
+          messages: [
+            {
+              id: "m_3",
+              ordinal: 0,
+              role: "assistant",
+              author: "scout",
+              createdAt: 1003,
+              finalizedAt: 1003,
+              blocks: [
+                {
+                  blockId: "m_3:0",
+                  type: "tool_call",
+                  stepNumber: 5,
+                  stepId: "st_5",
+                  helperId: null,
+                  callId: "step-5",
+                  finished: true,
+                  truncated: false,
+                  name: "grep",
+                  input: { pattern: "foo" },
+                  output: "done-3",
+                  status: "completed",
+                  createdAt: 1003,
+                },
+              ],
+            },
+          ],
+        },
+        {
+          turnId: "t_2",
+          status: "finalized",
+          firstStep: 2,
+          lastStep: 2,
+          startedAt: 1002,
+          finalizedAt: 1002,
+          messages: [
+            {
+              id: "m_2",
+              ordinal: 0,
+              role: "assistant",
+              author: "scout",
+              createdAt: 1002,
+              finalizedAt: 1002,
+              blocks: [
+                {
+                  blockId: "m_2:0",
+                  type: "tool_call",
+                  stepNumber: 2,
+                  stepId: "st_2",
+                  helperId: null,
+                  callId: "shared_call",
+                  finished: true,
+                  truncated: false,
+                  name: "edit_file",
+                  input: { path: "b.ts" },
+                  output: "done-2",
+                  status: "completed",
+                  createdAt: 1002,
+                },
+              ],
+            },
+          ],
+        },
+        {
+          turnId: "t_1",
+          status: "finalized",
+          firstStep: 1,
+          lastStep: 1,
+          startedAt: 1001,
+          finalizedAt: 1001,
+          messages: [
+            {
+              id: "m_1",
+              ordinal: 0,
+              role: "assistant",
+              author: "scout",
+              createdAt: 1001,
+              finalizedAt: 1001,
+              blocks: [
+                {
+                  blockId: "m_1:0",
+                  type: "tool_call",
+                  stepNumber: 1,
+                  stepId: "st_1",
+                  helperId: null,
+                  callId: "shared_call",
+                  finished: true,
+                  truncated: false,
+                  name: "read_file",
+                  input: { path: "a.ts" },
+                  output: "done-1",
+                  status: "completed",
+                  createdAt: 1001,
+                },
+              ],
+            },
+          ],
+        },
+      ],
+      openTurn: null,
+      hasMore: false,
+      nextBefore: null,
+    })!;
+
+    const savedRows = bridgeHistoryTurnsToRows(savedHistory.turns, {
+      agentId: "a_scout",
+      sessionId: "s_scout",
+      author: "scout",
+      me: "operator",
+    });
+    expect(new Set(savedRows.map((r) => r.key)).size).toBe(4);
+
+    // Live replay carrying the same four tool calls across four turns.
+    const reader = new BridgeChatReader("a_scout", "s_scout");
+    reader.ingest({
+      event: "live.piece",
+      bootId: "boot_1",
+      liveSeq: 1,
+      bridgeSeq: 1,
+      agentId: "a_scout",
+      sessionId: "s_scout",
+      step: 1,
+      data: { pieceKind: "tool_use", turnId: "t_1", stepId: "st_1", payload: { toolCallId: "shared_call", name: "read_file" } },
+    });
+    reader.ingest({
+      event: "live.piece",
+      bootId: "boot_1",
+      liveSeq: 2,
+      bridgeSeq: 2,
+      agentId: "a_scout",
+      sessionId: "s_scout",
+      step: 2,
+      data: { pieceKind: "tool_use", turnId: "t_2", stepId: "st_2", payload: { toolCallId: "shared_call", name: "edit_file" } },
+    });
+    reader.ingest({
+      event: "live.piece",
+      bootId: "boot_1",
+      liveSeq: 3,
+      bridgeSeq: 3,
+      agentId: "a_scout",
+      sessionId: "s_scout",
+      step: 5,
+      data: { pieceKind: "tool_use", turnId: "t_3", stepId: "st_5", payload: { name: "grep" } },
+    });
+    reader.ingest({
+      event: "live.piece",
+      bootId: "boot_1",
+      liveSeq: 4,
+      bridgeSeq: 4,
+      agentId: "a_scout",
+      sessionId: "s_scout",
+      step: 5,
+      data: { pieceKind: "tool_use", turnId: "t_4", stepId: "st_5", payload: { name: "glob" } },
+    });
+
+    const liveRows = reader.rows();
+    expect(new Set(liveRows.map((r) => r.key)).size).toBe(4);
+
+    const joined = joinHistoryWithBridgeRows(savedRows, liveRows);
+    expect(joined).toHaveLength(4);
+    expect(new Set(joined.map((r) => r.key)).size).toBe(4);
+    expect(joined.map((r) => r.key)).toEqual([
+      "bridge:tool:main:t_1:shared_call",
+      "bridge:tool:main:t_2:shared_call",
+      "bridge:tool:main:t_3:step-5",
+      "bridge:tool:main:t_4:step-5",
+    ]);
+
+    // An untagged legacy live tool sharing a callId with two distinct explicit saved turns must NOT collide.
+    const ambiguousLive = [
+      {
+        key: "bridge:tool:main:shared_call",
+        rowSource: "live" as const,
+        order: { kind: "step" as const, step: 9, liveSeq: 9 },
+        channel: null,
+        author: "scout",
+        authorKind: "agent" as const,
+        sessionId: "s_scout",
+        bridgeAgentId: "a_scout",
+        bridgeHelperId: null,
+        bridgeStepId: null,
+        bridgeFinished: false,
+        mine: false,
+        when: 1009,
+        body: "",
+        tool: { id: "shared_call", name: "other", status: "running", args: "", result: "" },
+      },
+    ];
+    const joinedWithAmbiguous = joinHistoryWithBridgeRows(savedRows, ambiguousLive);
+    expect(joinedWithAmbiguous).toHaveLength(5);
+    expect(new Set(joinedWithAmbiguous.map((r) => r.key)).size).toBe(5);
   });
 });

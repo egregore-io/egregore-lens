@@ -1204,6 +1204,29 @@ async def query_harness_models(
     )
 
 
+async def set_agent_memory_settings(
+    settings: dict,
+    *,
+    call_id: str | None = None,
+    before_write: Callable[[], None] | None = None,
+    nexus_home: Path | None = None,
+    timeout: float = DEFAULT_IPC_TIMEOUT_S,
+) -> dict:
+    """Persist global/harness/agent memory settings via daemon `live.command`."""
+    if not isinstance(settings, dict):
+        raise DaemonIpcCommandRefused("Agent memory settings payload must be an object")
+    endpoint = read_daemon_ipc_endpoint(nexus_home)
+    cmd_id = _non_empty_text(call_id, max_len=256) or f"mem:{uuid.uuid4().hex}"
+    return await send_live_operator_command(
+        endpoint,
+        method="settings.agentMemory.set",
+        params=settings,
+        call_id=cmd_id,
+        before_write=before_write,
+        timeout=timeout,
+    )
+
+
 async def query_accounts_ipc(
     method: str,
     params: dict | None = None,

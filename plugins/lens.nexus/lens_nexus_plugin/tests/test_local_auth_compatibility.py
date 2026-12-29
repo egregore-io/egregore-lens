@@ -749,3 +749,70 @@ async def test_local_notifications_follow_the_send_policy(tmp_path, monkeypatch,
     finally:
         server.close()
         await server.wait_closed()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["off", "missing", "enforced", "no_proof", "unknown", "malformed", "other"])
+async def test_job_list_and_explicit_registration_authority(tmp_path, monkeypatch, mode):
+    sock = tmp_path / "jobs.sock"
+    _write_endpoint(tmp_path, sock, "boot")
+    calls = []
+
+    async def caller(_home):
+        if mode == "missing":
+            raise ProgramUnavailable("sdk_missing")
+        return {"kind": "system", "agentId": "a_lens"}
+
+    async def sign():
+        assert mode in ("enforced", "no_proof")
+        if mode == "enforced":
+            return {"action": "program_register", "daemonBootId": "boot", "carrierAgentId": "a_lens"}
+
+    def respond(req):
+        method = req["call"]["method"]
+        kind = req.get("caller", {}).get("kind")
+        calls.append((method, kind))
+        if method == "local.operator.session.status":
+            if mode == "unknown":
+                return {"result": {}}
+            if mode == "malformed":
+                return {"result": {"enforceOperatorLoginProof": "true"}}
+            return {"result": {"enforceOperatorLoginProof": mode in ("enforced", "no_proof")}}
+        if method == "local.system.list":
+            if kind == "system":
+                msg = "local.system.list requires local operator authority"
+                return {"error": {"code": -32015, "message": "denied" if mode == "other" else msg}}
+            return {"result": []}
+        assert method == "local.system.register"
+        assert ("operatorProof" in req["call"]["params"]) == (mode == "enforced")
+        return {"result": {}}
+
+    monkeypatch.setattr(program_authority, "daemon_caller", caller)
+    server = await _start_ipc_server(sock, respond)
+    try:
+        if mode in ("off", "missing"):
+            assert await daemon_ipc.system_call("list", nexus_home=tmp_path) == []
+            assert calls[-1] == ("local.system.list", "human")
+        else:
+            with pytest.raises(daemon_ipc.DaemonIpcUnavailable):
+                await daemon_ipc.system_call("list", nexus_home=tmp_path)
+            assert all(kind != "human" for _, kind in calls)
+        if mode == "other":
+            assert len(calls) == 1
+            return
+        calls.clear()
+        register = daemon_ipc.system_call(
+            "register", {"name": "job"}, nexus_home=tmp_path,
+            before_write=lambda: None, sign_registration=sign,
+        )
+        if mode in ("no_proof", "unknown", "malformed"):
+            with pytest.raises(daemon_ipc.DaemonIpcUnavailable):
+                await register
+            assert all(method != "local.system.register" for method, _ in calls)
+        else:
+            await register
+            assert calls == [("local.operator.session.status", None),
+                             ("local.system.register", "system" if mode == "enforced" else "human")]
+    finally:
+        server.close()
+        await server.wait_closed()

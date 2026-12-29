@@ -37,6 +37,7 @@ class Authority:
         return {"authority": self.state, "authority_reason": self.reason}
 
 
+NOT_REGISTERED = Authority("plain", "Not registered yet: Nexus wants you to do this yourself.")
 UNKNOWN = Authority("unknown", "Nexus is not available")
 
 
@@ -89,7 +90,9 @@ async def authorities() -> dict[str, Authority] | None:
         # Only Nexus's explicit word makes a loop registered.
         registered = row.get("status") == "registered"
         reason = None if registered else _REASONS.get(str(row.get("delegationDropReason")))
-        found[unit] = Authority("registered" if registered else "plain", reason)
+        found[unit] = Authority("registered") if registered else Authority(
+            "plain", reason or NOT_REGISTERED.reason,
+        )
     return found
 
 
@@ -108,19 +111,17 @@ async def register(
     )
     await asyncio.to_thread(_assert_revision_unchanged, state_dir, record, mark)
     unit, name = unit_name(loop_id), record["program_name"]
-    proof = await _proved("program_register", {
+    target = {
         "delegationScope": FULL_OPERATOR, "name": name, "path": mark["path"],
-        "sha256": mark["sha256"], "systemdUnit": unit})
-    await asyncio.to_thread(_assert_revision_unchanged, state_dir, record, mark)
+        "sha256": mark["sha256"], "systemdUnit": unit}
     payload: dict[str, Any] = {
         "name": name, "fingerprint": mark, "systemdUnit": unit,
         "delegationScope": FULL_OPERATOR,
     }
-    if proof is not None:
-        payload["operatorProof"] = proof
     await daemon_ipc.system_call(
         "register",
         payload,
+        sign_registration=lambda: _proved("program_register", target),
         before_write=lambda: _assert_revision_unchanged(state_dir, record, mark),
     )
 

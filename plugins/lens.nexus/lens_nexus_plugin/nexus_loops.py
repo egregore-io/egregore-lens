@@ -174,6 +174,14 @@ def authorship(old, creator):
     return {"created_by": creator, "made_by": label}
 
 
+def note_script_revision(record, old, editor):
+    """Preserve the author and time of the script across schedule-only changes."""
+    if old and program_source(old) == program_source(record):
+        record["script_revision"] = old.get("script_revision")
+    else:
+        record["script_revision"] = {"author": editor, "at": record["changed_at"]}
+
+
 def belongs_to_project(row, project, targets=()):
     """Machine-wide jobs (project=None) belong only to All jobs, never to a single project."""
     if not project:
@@ -389,6 +397,7 @@ class LoopService:
             record = dict(**data, id=loop_id, bus=bus_context(old), scheduler="systemd", source=self._source(loop_id), changed_at=now(),
                           **authorship(old, creator_from(actor)))
             record["program_name"] = program_name({**record, "program_name": (old or {}).get("program_name")})
+            note_script_revision(record, old, creator_from(actor))
             manifest = self._manifest(loop_id)
             self.adapter.unit_dir.mkdir(parents=True, exist_ok=True)
             program_path(self.state_dir, loop_id).parent.mkdir(parents=True, exist_ok=True, mode=0o700)

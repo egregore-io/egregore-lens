@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Check, ChevronDown, Circle, Ellipsis, HardDrive, History, Pencil, Play, Plus, RotateCcw, ShieldCheck, ShieldOff, Trash2, TriangleAlert } from "lucide-react";
+import { humanDisplayName } from "@/lib/humanLabels";
 import { DropdownMenu } from "radix-ui";
 import { ColumnMotion } from "@/ui/design/motion/ColumnMotion";
 import { FormField } from "@lens/plugin";
@@ -246,6 +247,7 @@ function LoopsView({ backend, projectId, projectName, targets = [], targetLabels
   }, [initialQuery]);
   const [adoption, setAdoption] = useState<string | null>(null);
   const [scope, setScope] = useState<string | null>(null);
+  const [review, setReview] = useState<LoopRow | null>(null);
   const [deletion, setDeletion] = useState<LoopRow | null>(null);
   const [busy, setBusy] = useState(false);
   const writing = useRef(false);
@@ -377,8 +379,8 @@ function LoopsView({ backend, projectId, projectName, targets = [], targetLabels
     } catch (err) {
       const detail = err instanceof Error ? err.message : typeof err === "string" ? err : "";
       setFeedback({
-        text: action === "register" && detail.toLowerCase().includes("changed")
-          ? detail
+        text: action === "register" && /changed|does not match|missing/i.test(detail)
+          ? SCRIPT_CHANGED
           : `Could not ${action === "set_enabled" ? "change the state of" : action} ${row.name}.`,
         failed: true,
       });
@@ -415,7 +417,7 @@ function LoopsView({ backend, projectId, projectName, targets = [], targetLabels
     }
   };
   const actions = (row: LoopRow): ManagedActions => ({
-    run: () => { void mutate("run", row); }, register: () => { void mutate("register", row); }, toggle: () => { void mutate("set_enabled", row); },
+    run: () => { void mutate("run", row); }, register: () => setReview({ ...row }), toggle: () => { void mutate("set_enabled", row); },
     edit: () => setEditor(row), remove: () => { setFeedback({ text: "", failed: false }); setDeletion(row); },
   });
   const groups = [
@@ -629,7 +631,59 @@ function LoopsView({ backend, projectId, projectName, targets = [], targetLabels
   }
   return <div className="nxl-shell">
     {page}
+    {review && <RegistrationReview row={review} backend={backend}
+      current={[...loops, ...globalLoops].find(item => item.id === review.id)}
+      cancel={() => setReview(null)} confirm={() => {
+        setReview(null);
+        void mutate("register", review);
+      }} />}
   </div>;
+}
+
+const SCRIPT_CHANGED = "The script has changed, please look again.";
+
+type ScriptReview = {
+  name: string; path: string; sha256: string; source: string; modified: string;
+  editor: LoopRow["created_by"]; creator: LoopRow["created_by"];
+};
+
+function RegistrationReview({ row, current, backend, cancel, confirm }: {
+  row: LoopRow; current?: LoopRow; backend: LoopsBackend; cancel(): void; confirm(): void;
+}) {
+  const [script, setScript] = useState<ScriptReview | null>(null);
+  const [expanded, setExpanded] = useState(false);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let active = true;
+    void backend.invoke<ScriptReview>("loops_review_registration", { loopId: row.id }).then(result => {
+      if (!active) return;
+      if (!result?.path || !result.source || !result.sha256 || result.sha256 !== row.program_sha256) {
+        setError(SCRIPT_CHANGED);
+      } else setScript(result);
+    }, () => { if (active) setError(SCRIPT_CHANGED); });
+    return () => { active = false; };
+  }, [backend, row]);
+  const warning = !current || current.program_sha256 !== row.program_sha256
+    || current.authority !== "plain" ? SCRIPT_CHANGED : error;
+  const author = script?.editor ?? script?.creator;
+  const by = author?.kind === "person" ? "You" : humanDisplayName(author?.name, "Not recorded", author?.id);
+  return <ConfirmOverlay title={`Register ${row.name}?`} busy={false} close={cancel} actions={<>
+    <Button variant="outline" onClick={cancel}>Cancel</Button>
+    <Button variant="primary" disabled={!script || !!warning} onClick={confirm}>Confirm registration</Button>
+  </>}>
+    {warning ? <p role="alert" className="lens-dialog-error">{warning}</p>
+      : !script ? <p role="status">Reading the script…</p>
+      : <div className="nxj-confirm-copy nxj-registration">
+        <p>This job will be able to act for you in Nexus. It can read your conversations, send messages and change settings with your permissions.</p>
+        <p>{script.editor ? "Last saved by" : "Created by"} <strong>{by}</strong></p>
+        <p>Script modified <time dateTime={script.modified}>{new Date(script.modified).toLocaleString()}</time></p>
+        <p><code>{script.path}</code></p>
+        <Button variant="outline" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+          {expanded ? "Close script" : "Open script"}
+        </Button>
+        {expanded && <pre className="nxj-output" tabIndex={0}>{script.source}</pre>}
+      </div>}
+  </ConfirmOverlay>;
 }
 
 /** Delete job: the job's name and consequence, its row, Keep or Delete. */

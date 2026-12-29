@@ -381,6 +381,13 @@
   font-size: var(--lens-text-xs);
   color: var(--lens-text-primary);
 }
+.nxj-registration {
+  overflow-wrap: anywhere;
+}
+.nxj-registration .nxj-output {
+  max-block-size: 35vh;
+  overflow: auto;
+}
 .nxj-confirm-copy {
   margin: 0 0 var(--lens-space-3);
   color: var(--lens-text-secondary);

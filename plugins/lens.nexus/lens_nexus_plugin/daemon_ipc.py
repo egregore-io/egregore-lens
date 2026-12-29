@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 import hashlib
 import json
@@ -432,6 +432,10 @@ def _windows_named_pipe_round_trip(
     return payload
 
 
+class _ProgramListRefused(DaemonIpcUnavailable):
+    """Only the read-only list has a second, local compatibility route."""
+
+
 class _IpcNotFound(Exception):
     """Internal sentinel raised only when a NOT_FOUND-opt-in IPC query returns NOT_FOUND."""
 
@@ -500,6 +504,13 @@ async def _call_daemon(
                 code = err.get("code")
                 if code == -32003 or str(code).strip().lower() == "not_found":
                     raise _IpcNotFound()
+            if (
+                call.get("method") == "local.system.list" and isinstance(err, dict)
+                and type(err.get("code")) is int and err["code"] == -32015
+                and err.get("message") == "local.system.list requires local operator authority"
+                and response.get("result") is None
+            ):
+                raise _ProgramListRefused("Nexus requires the local operator to list jobs")
             raise DaemonIpcUnavailable(f"Local Nexus daemon IPC refused the {label} request")
         result = response.get("result")
         if not isinstance(result, expected):
@@ -644,18 +655,64 @@ async def system_call(
     params: dict | None = None,
     *,
     nexus_home: Path | None = None,
+    sign_registration: Callable[[], Awaitable[dict | None]] | None = None,
     before_write: Callable[[], None] | None = None,
     timeout: float = DEFAULT_IPC_TIMEOUT_S,
 ) -> Any:
-    """One `local.system.*` query about registered programs, made as Lens."""
-    return await _call_daemon(
-        {"mode": "query", "method": f"local.system.{verb}", "params": params},
-        label=f"program {verb}",
-        nexus_home=nexus_home,
-        timeout=timeout,
-        expected=list if verb == "list" else dict,
-        before_write=before_write,
+    """Never replay a mutation. Only a refused list can be read a second time."""
+    endpoint = read_daemon_ipc_endpoint(nexus_home)
+
+    def check():
+        if read_daemon_ipc_endpoint(nexus_home) != endpoint:
+            raise DaemonIpcUnavailable("Nexus changed while checking job authority")
+        if before_write is not None:
+            before_write()
+
+    async def request(caller=None):
+        return await _call_daemon(
+            {"mode": "query", "method": f"local.system.{verb}", "params": params},
+            label=f"program {verb}", nexus_home=nexus_home, timeout=timeout,
+            expected=list if verb == "list" else dict,
+            before_write=check, caller_override=caller,
+        )
+
+    if verb == "list":
+        try:
+            program = await program_authority.daemon_caller(nexus_home)
+        except ProgramUnavailable as error:
+            if error.reason != "sdk_missing":
+                raise DaemonIpcUnavailable(str(error)) from None
+            reason = error.reason
+        else:
+            try:
+                return await request(program)
+            except _ProgramListRefused:
+                reason = "list_refused"
+    elif verb == "register":
+        if not before_write or not sign_registration or not params or "operatorProof" in params:
+            raise DaemonIpcUnavailable("Review the current program before registering")
+        reason = "register_click"
+    else:
+        return await request()
+
+    policy = await query_local_policy(nexus_home, timeout=timeout)
+    check()
+    caller = local_operator_caller(
+        policy, endpoint.daemon_boot_id, peek_daemon_boot_id(nexus_home), reason,
+        purpose="programs",
     )
+    if caller is not None:
+        return await request(caller)
+    if verb == "register" and policy.reason == "enforced":
+        # Only a verified program can carry this login's signed registration.
+        proof = await sign_registration()
+        program = await program_authority.daemon_caller(nexus_home)
+        if (proof and proof.get("action") == "program_register"
+                and proof.get("daemonBootId") == endpoint.daemon_boot_id
+                and program.get("agentId") and proof.get("carrierAgentId") == program["agentId"]):
+            params = {**params, "operatorProof": proof}
+            return await request(program)
+    raise DaemonIpcUnavailable("Nexus requires a verified operator login for this job")
 
 
 def _validate_agent_selector(agent_id: object) -> str:

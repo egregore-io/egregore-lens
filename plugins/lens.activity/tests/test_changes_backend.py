@@ -11433,6 +11433,7 @@ def test_template_code_search_document_additions_and_wrong_way_rule_holds(
     tmp_path: Path,
 ):
     from lens.cli import parser as build_parser
+    from lens.plugin.tools import PluginToolError
 
     repo_root = tmp_path / "doc-additions-repo"
     repo_root.mkdir()

@@ -1,3 +1,4 @@
+import { formatSupportDetails } from "@/lib/humanLabels";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Check } from "lucide-react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/ui/design/primitives";
@@ -244,8 +245,25 @@ export function TicketFields({ item, projects, tracks, manager, onPatch, status,
     {item.lastAgentStatus || item.lastAgentError || item.runId || item.sessionId ? <>
       <h4>For looking into trouble</h4>
       {item.lastAgentStatus || item.lastAgentError ? row("run", "Last run", [item.lastAgentStatus, item.lastAgentError || "no error"].filter(Boolean).join(", ")) : null}
-      {item.runId ? row("run-kept", "Its run", <span title={item.runId}>kept</span>) : null}
-      {item.sessionId ? row("session-kept", "Its session", <span title={item.sessionId}>kept</span>) : null}
+      {item.runId ? row("run-kept", "Its run", <span>kept</span>) : null}
+      {item.sessionId ? row("session-kept", "Its session", <span>kept</span>) : null}
+      {(item.runId || item.sessionId) ? row(
+        "support-details",
+        "Support details",
+        <button
+          type="button"
+          className="lens-button lens-button-ghost lens-button-sm"
+          onClick={() => {
+            const details = formatSupportDetails([
+              ["Run ID", item.runId],
+              ["Session ID", item.sessionId],
+            ]);
+            if (details) void navigator.clipboard?.writeText?.(details);
+          }}
+        >
+          Copy details
+        </button>,
+      ) : null}
       {item.archivedBy ? row("archived", "Archived by", actor(item.archivedBy)) : null}
     </> : null}
   </div>;

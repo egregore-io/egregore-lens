@@ -1,3 +1,4 @@
+import { humanDisplayName } from "@/lib/humanLabels";
 import "./ask-user.css";
 import { QuestionReference } from "../../references/chips/QuestionReference";
 import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
@@ -67,7 +68,7 @@ function useAskUserDescription(instance: AskUserInstance): InteractiveElementDes
     glyph: instance.payload.system ? <Shield className="lens-ask-avatar" aria-hidden="true" />
       : <Identicon seed={agentName} className="lens-ask-avatar" />,
     summary: <>
-      <QuestionReference token={set.setId} ownerKey={instance.ownerKey}>{set.setId}</QuestionReference>
+      <QuestionReference token={set.setId} ownerKey={instance.ownerKey}>{humanDisplayName(set.setId, "Question")}</QuestionReference>
       {phase === "pending" ? (
         <span>{`${answered} of ${total} answered`}</span>
       ) : phase === "accept" ? (

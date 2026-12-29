@@ -88,7 +88,7 @@ function Revision({
   if (blocked) return null;
   return status === "ready"
     ? <Button size="sm" variant={primary ? "primary" : undefined} onClick={() => setStatus("confirm")}>{label}</Button>
-    : <span>Approve saved revision <code>{id}</code>?{" "}
+    : <span>Approve this saved revision?{" "}
       <Button size="sm" disabled={status === "saving"} onClick={() => setStatus("ready")}>Cancel</Button>{" "}
       <Button size="sm" variant="primary" disabled={status === "saving"} onClick={approve}>Confirm approval</Button>
     </span>;

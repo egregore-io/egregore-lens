@@ -1,3 +1,4 @@
+import { humanAgentName } from "../lib/humanLabels";
 import type { ReviewMark, ReviewRect } from "../runtime/types/reviews";
 import type { FileReference } from "../files/identity";
 import type { CommentEntry } from "../runtime/types/comments";
@@ -47,6 +48,6 @@ export async function readMark(db: Reader, subject: string, file: FileReference,
     quote: place.quote, kept_version: mark.kept, addressed_version: addressed, sent,
     resend: sent && addressed === null && thread.state === "open" && mark.resendEntry === latest.number,
     working: sent && addressed === null && thread.state === "open" && !reply,
-    agent: reply ? reply.author.label : recipient ? recipient.label || recipient.recipient.target_id : null,
+    agent: reply ? humanAgentName(reply.author.label, reply.author.id) : recipient ? humanAgentName(recipient.label, recipient.recipient.target_id) : null,
   };
 }

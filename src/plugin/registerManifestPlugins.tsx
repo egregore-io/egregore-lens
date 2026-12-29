@@ -18,6 +18,7 @@
  * `registerBundledExtension` (namespace uniqueness) and the per-plugin
  * capability registries (contribution-id dup-throw).
  */
+import { humanPluginName, humanizeEnumToken } from "@/lib/humanLabels";
 import { usePhoneLoading } from "@/lib/phoneLoading";
 import { SurfacePending } from "@/ui/design/primitives/display/SurfacePending";
 import { useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore, type ComponentType } from "react";
@@ -3035,7 +3036,7 @@ function makeLazyCommentDelivery(
   kinds: readonly string[],
 ): ProjectCommentDeliverySource {
   const declared = new Set(kinds);
-  const name = manifest.name || manifest.id;
+  const name = humanPluginName(manifest.name, manifest.id);
   return Object.freeze({
     fileOwners: makeLazyFileOwnerDelivery(manifest, integrationId, entries, "fileOwners"),
     roster: makeLazyFileOwnerDelivery(manifest, integrationId, entries, "roster"),
@@ -3144,7 +3145,7 @@ function makeLazyFileOwnerDelivery(
   entries: PluginEntries,
   seat: "fileOwners" | "roster" = "fileOwners",
 ): ProjectFileOwnerDeliverySource {
-  const name = manifest.name || manifest.id;
+  const name = humanPluginName(manifest.name, manifest.id);
   const failedSources = new WeakSet<ProjectFileOwnerDeliverySource>();
   function capture() {
     try {
@@ -3554,7 +3555,7 @@ export function registerManifestPlugins(
           for (const command of manifest.contributes?.commands ?? []) {
             host.commands.register({
               id: `${manifest.id}:${command.id}`,
-              label: command.title ?? command.id,
+              label: command.title ?? humanizeEnumToken(command.id, "Command"),
               run: async () => {
                 await ensureActivated(manifest, entries);
                 const activation = getActivation(manifest.id);

@@ -64,7 +64,7 @@ export function Runs({ ticket, backend, compact = false }: {
     {snapshot?.runs.length === 0 && <p>No recent builds linked to {ticket}.</p>}
     {snapshot?.runs.map(run => <article key={run.id}>
       <div><strong>{run.label}</strong><span data-result={run.status}>{run.status}</span></div>
-      <div><code title={run.id}>bq-{run.id.slice(0, 8)}</code><span>{run.backend}</span>
+      <div><button type="button" onClick={() => void navigator.clipboard?.writeText?.(`Run ID: ${run.id}`)}>Copy details</button><span>{run.backend}</span>
         <code>{duration(run.seconds)}</code>
       </div>
       {(run.pin || run.passed !== null || run.failed !== null) && <div>

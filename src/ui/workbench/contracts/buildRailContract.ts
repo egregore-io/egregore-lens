@@ -1,3 +1,4 @@
+import { humanPaneTitle } from "@/lib/humanLabels";
 import type {
   RailActions,
   RailCapabilities,
@@ -176,7 +177,7 @@ export function workbenchPaneForRailSeed(
     id: pane.paneId ?? pane.surfaceId,
     kind: pane.kind,
     slot: contract.id,
-    title: pane.title ?? pane.surfaceId,
+    title: humanPaneTitle(pane.title, pane.surfaceId),
     ...(pane.closable !== undefined ? { closable: pane.closable } : {}),
     ...(pane.extensionId !== undefined ? { extensionId: pane.extensionId } : {}),
     ...(pane.extensionSurfaceId !== undefined

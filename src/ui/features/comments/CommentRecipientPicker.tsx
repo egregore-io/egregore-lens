@@ -10,6 +10,7 @@ import { agentFaceSeed } from "@/lib/ticketOwnerDisplay";
 import "./comment-threads.css";
 
 const faceOf = (target: CommentDeliveryTarget) =>
+  // lens-id-allow: non-display avatar seed
   agentFaceSeed(target.label, target.direct?.agentId ?? target.recipient.targetId);
 
 export type RecipientPickerEntry = {

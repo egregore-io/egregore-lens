@@ -1,3 +1,4 @@
+import { humanPluginName, humanizeEnumToken } from "@/lib/humanLabels";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft } from "lucide-react";
 import { Button } from "@/ui/design/primitives";
@@ -52,7 +53,7 @@ export function PluginInterfaces({ consumer, provider, providerId, onBack, backL
     }
   }
 
-  const name = provider?.name ?? providerId;
+  const name = humanPluginName(provider?.name, providerId);
   return <section className="lens-plugin-interfaces" aria-label={`${consumer.name} uses ${name}`}>
     <Button size="sm" variant="ghost" onClick={onBack}><ArrowLeft aria-hidden="true" />{backLabel}</Button>
     <header className="lens-plugin-access-heading">
@@ -69,19 +70,19 @@ export function PluginInterfaces({ consumer, provider, providerId, onBack, backL
       const exported = provider?.exports.find((entry) => entry.contractId === contractId && entry.majorVersion === majorVersion);
       const otherVersion = provider?.exports.some((entry) => entry.contractId === contractId);
       const operations = [...new Set(requests.flatMap((request) => request.operations))];
-      return <section key={key} className="lens-plugin-interface-group" aria-label={`${contractId} version ${majorVersion}`}>
-        <h3>{exported?.title ?? contractId}</h3>
-        <p className="lens-plugin-access-identity"><code>{contractId}</code> · v{majorVersion}</p>
+      return <section key={key} className="lens-plugin-interface-group" aria-label={`${exported?.title ?? humanizeEnumToken(contractId, "Interface")} version ${majorVersion}`}>
+        <h3>{exported?.title ?? humanizeEnumToken(contractId, "Interface")}</h3>
+        <p className="lens-plugin-access-identity">v{majorVersion}</p>
         {!exported && provider ? <p className="lens-plugin-access-notice">{otherVersion ? "Version mismatch" : "Interface unavailable"}</p> : null}
         {requests.map((request, index) => <div key={index} className="lens-plugin-access-purpose"><strong>{request.feature}</strong><span>{request.required ? "Required" : "Optional"}</span><p>{request.reason}</p></div>)}
         <ul className="lens-plugin-operation-list">{operations.map((operationId) => {
           const operation = exported?.operations.find((entry) => entry.id === operationId);
           const state = decisions.find((entry) => entry.contract === contractId && entry.version === majorVersion && entry.operation === operationId)?.decision ?? "pending";
           return <li key={operationId} className="lens-plugin-operation">
-            <div className="lens-plugin-operation-description"><h4>{operation?.title ?? operationId}</h4>
+            <div className="lens-plugin-operation-description"><h4>{operation?.title ?? humanizeEnumToken(operationId, "Operation")}</h4>
               {operation ? <><p>{operation.description}</p><p className="lens-plugin-access-effect">Effect: {operation.effect}</p><p>{operation.permission.title}: {operation.permission.description}</p></> : <p className="lens-plugin-access-notice">{exported ? "Unknown operation" : "Operation unavailable"}</p>}
             </div>
-            <AccessControls state={loading ? null : error ? "unavailable" : state} label={operation?.title ?? operationId} disabled={loading || busy || Boolean(error)} allowDisabled={!operation}
+            <AccessControls state={loading ? null : error ? "unavailable" : state} label={operation?.title ?? humanizeEnumToken(operationId, "Operation")} disabled={loading || busy || Boolean(error)} allowDisabled={!operation}
               onDecision={(decision) => void decide(contractId, majorVersion, operationId, decision)} />
           </li>;
         })}</ul>

@@ -87,6 +87,7 @@ function replyTargets(entry: AnsweredComment | null, live: CommentDeliveryTarget
   }
   const author = entry?.author;
   const id = author?.kind === "agent" || author?.kind === "reply_door" ? author.id : undefined;
+  // lens-id-allow: non-display target identity lookup predicate
   const target = find(author?.label ?? "", t => !!id && (t.direct?.agentId === id || t.recipient.targetId === id));
   return { author: target, recipients: [] };
 }

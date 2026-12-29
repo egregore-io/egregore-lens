@@ -1,3 +1,4 @@
+import { humanPluginName } from "@/lib/humanLabels";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/ui/design/primitives";
 import { getPluginInteropManagement, type PluginAccessReviewPair } from "@/plugin/interop";
@@ -90,12 +91,12 @@ export function PluginAccess({ reviewPair, onReviewBack, reviewBackLabel }: {
           return matches.length === 0;
         });
         return <section key={plugin.pluginId} aria-label={plugin.name} className="lens-plugin-access-overview">
-          <header className="lens-plugin-access-heading"><PluginMark pluginId={plugin.pluginId} /><div><h2>{plugin.name}</h2><p className="lens-plugin-access-identity"><code>{plugin.pluginId}</code> · {plugin.version} · {plugin.status}</p></div></header>
+          <header className="lens-plugin-access-heading"><PluginMark pluginId={plugin.pluginId} /><div><h2>{plugin.name}</h2><p className="lens-plugin-access-identity">{plugin.version} · {plugin.status}</p></div></header>
           <h3>Uses</h3>
           {plugin.dependencies.some((dependency) => dependency.provider === "select") ? <p>Choose a provider</p> : null}
           {plugin.dependencies.length === 0 ? <p>No declared dependencies.</p> : <ul className="lens-plugin-dependencies">
             {[...providers].map(([providerId, provider]) => {
-              const name = provider?.name ?? providerId;
+              const name = humanPluginName(provider?.name, providerId);
               return <li key={providerId} className="lens-plugin-dependency-row"><PluginMark pluginId={providerId} /><span className="lens-plugin-dependency-name">{name}</span><span className="lens-plugin-access-state">{provider?.status ?? "missing"}</span><Button size="sm" variant="outline" aria-label={`View interfaces with ${name}`} onClick={(event) => openPair(plugin.pluginId, providerId, event.currentTarget)}>View interfaces</Button></li>;
             })}
             {unmatched.map((dependency) => <li key={`${dependency.contractId}@${dependency.majorVersion}`}><p className="lens-plugin-access-notice">No matching providers for {dependency.contractId} v{dependency.majorVersion}.</p></li>)}

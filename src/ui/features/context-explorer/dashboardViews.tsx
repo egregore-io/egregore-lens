@@ -18,6 +18,7 @@ import {
   type WireRequestSnapshot,
 } from "./helpers";
 import { formatTokenCount } from "./analysis";
+import { humanDisplayName, humanizeEnumToken } from "@/lib/humanLabels";
 import {
   formatOverseerTime,
   overseerEventKey,
@@ -396,16 +397,21 @@ export function ComponentProjectionTable({
         <span>Projection</span>
         <span>Total</span>
       </div>
-      {stats.map((stat) => (
+      {stats.map((stat) => {
+        const componentLabel = humanDisplayName(
+          stat.view || (stat.kind ? humanizeEnumToken(stat.kind) : null),
+          "Component",
+        );
+        return (
         <div
           key={stat.id}
           className="lens-explorer-proj-row"
         >
           <span
             className="lens-explorer-code-primary u-min-w-0 u-truncate"
-            title={stat.id}
+            title={componentLabel}
           >
-            {stat.id}
+            {componentLabel}
           </span>
           <span
             className="lens-explorer-code-muted u-truncate"
@@ -426,7 +432,8 @@ export function ComponentProjectionTable({
             {formatTokenCount(stat.totalTokens)}
           </span>
         </div>
-      ))}
+        );
+      })}
     </div>
   );
 }

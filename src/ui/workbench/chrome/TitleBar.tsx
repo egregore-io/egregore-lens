@@ -1,4 +1,4 @@
-import { FileJson2, Menu, Minus, ScrollText, Square, X } from "lucide-react";
+import { AppWindow, FileJson2, Menu, Minus, ScrollText, Square, X } from "lucide-react";
 import { Fragment, useRef } from "react";
 import type {
   TitlebarContract,
@@ -19,6 +19,7 @@ import { notifySurfaceRevealed } from "@/stores/workbench/layout/surfaceReveal";
 import { getActiveViewSlotLocks, isLeftRailToggleLocked } from "@/stores/workbench/layout/viewSlotLocks";
 import { setRailShellMode } from "@/stores/workbench/railShell";
 import { useWindowPort } from "@/stores/workbench/windows";
+import { MAIN_WINDOW_ID } from "@/stores/workbench/windows/osWindows";
 import { requestPaneActivation } from "@/ui/workbench/routing";
 import { fireUserAction } from "@/stores/userActions";
 import type { TileNode, WorkbenchLayoutState } from "@/ui/workbench/protocol/tiling";
@@ -202,12 +203,13 @@ export function TitleBar({
           <DropdownMenuLabel>File</DropdownMenuLabel>
           {contract.fileMenu.items.map((item) => (
             <Fragment key={item.kind}>
-              {item.kind === "rail-toggle" ? <DropdownMenuSeparator /> : null}
+              {item.kind === "rail-toggle" || item.kind === "main-window" ? <DropdownMenuSeparator /> : null}
               {renderFileMenuItem({
                 item,
                 onContextExplorer: openContextExplorer,
                 onContextExplorerWindow: openContextExplorerWindow,
                 onLogs: openLogs,
+                onMainWindow: () => void window.lensElectron?.focusWindow?.(MAIN_WINDOW_ID),
                 onRailToggle: toggleRail,
               })}
             </Fragment>
@@ -290,12 +292,14 @@ function renderFileMenuItem({
   onContextExplorer,
   onContextExplorerWindow,
   onLogs,
+  onMainWindow,
   onRailToggle,
 }: {
   item: TitlebarFileMenuItem;
   onContextExplorer: () => void;
   onContextExplorerWindow: () => void;
   onLogs: () => void;
+  onMainWindow: () => void;
   onRailToggle: (targetOpen: boolean) => void;
 }) {
   if (item.kind === "context-explorer") {
@@ -327,6 +331,14 @@ function renderFileMenuItem({
       <DropdownMenuItem key={item.kind} onSelect={onLogs}>
         <ScrollText className="lens-shell-glyph-md" />
         Logs
+      </DropdownMenuItem>
+    );
+  }
+  if (item.kind === "main-window") {
+    return (
+      <DropdownMenuItem key={item.kind} onSelect={onMainWindow}>
+        <AppWindow className="lens-shell-glyph-md" />
+        Main window
       </DropdownMenuItem>
     );
   }

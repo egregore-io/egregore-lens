@@ -14,7 +14,6 @@ import { resetOsWindowsForTests } from "@/stores/workbench/windows/osWindows";
 import { windowTabIds, type SurfaceOpenInput } from "@/ui/workbench/protocol";
 import { EXEMPT_PANE_TAB_OPEN } from "@/ui/workbench/contracts/conformanceGate";
 import { useOsWindowHost } from "./useOsWindowHost";
-import { WindowRail, windowHasRail } from "./WindowRail";
 import { serializeLayout } from "@/stores/workbench/layout/persistence";
 import { buildEscapeCoordinator } from "@/ui/workbench/overlays/escapeCoordinator";
 import { adoptTab, createIdFactory, createPopoutLayout } from "@/ui/workbench/protocol";
@@ -43,13 +42,13 @@ function electronStub(inbox: { deliveries: LensWindowDelivery[]; awaitingTabs?: 
   return { api, handlers };
 }
 
-function mountWindow(windowId: string, withRail = false) {
+function mountWindow(windowId: string) {
   installLensRuntime(createTestRuntime());
   let port!: LayoutPort;
   function Host() {
     port = useLayoutPort();
     useOsWindowHost(port);
-    return withRail && windowHasRail(port.state) ? <WindowRail port={port} /> : null;
+    return null;
   }
   render(
     <WorkbenchEngineProvider>
@@ -143,34 +142,26 @@ describe("an OS window's part in the window model", () => {
     expect(port().state.activeSurfaceId).toBe("surface-tech");
   });
 
-  it("a chat pop-out draws its own slim rail: this window's tabs and a Main window row; it takes no drops", async () => {
-    const delivery: LensWindowDelivery = {
+  it("separate windows (chat or file) draw no left rail", async () => {
+    const chatDelivery: LensWindowDelivery = {
       requestId: "tabs-1",
       tabs: [{ surfaceId: "surface-tech", input: { ...architect, surfaceId: "surface-tech" }, state: {} }],
     };
-    const { api } = electronStub({ deliveries: [delivery], awaitingTabs: true });
-    mountWindow(POPOUT, true);
+    electronStub({ deliveries: [chatDelivery], awaitingTabs: true });
+    const chatPort = mountWindow(POPOUT);
     await flush();
-    const rail = screen.getByRole("navigation", { name: "This window" });
-    expect(rail.querySelector('[data-window-rail-tab="surface-tech"]')?.textContent).toContain("Tech");
-    fireEvent.click(rail.querySelector("[data-window-rail-main]")!);
-    expect(api.focusWindow).toHaveBeenCalledWith("main");
-    const dragOver = new Event("dragover", { bubbles: true, cancelable: true }) as Event & { dataTransfer: unknown };
-    Object.defineProperty(dragOver, "dataTransfer", { value: { dropEffect: "move", types: ["application/x-lens-pane-tab"] } });
-    rail.dispatchEvent(dragOver);
-    expect(dragOver.defaultPrevented).toBe(false);
-  });
+    expect(windowTabIds(chatPort().state)).toEqual(["surface-tech"]);
+    expect(screen.queryByRole("navigation", { name: "This window" })).toBeNull();
+    cleanup();
 
-  it("a file-only pop-out has no rail", async () => {
-    const delivery: LensWindowDelivery = {
-      requestId: "tabs-1",
+    const fileDelivery: LensWindowDelivery = {
+      requestId: "tabs-2",
       tabs: [{ surfaceId: "surface-files", input: { kind: "files", title: "Files", surfaceId: "surface-files" }, state: {} }],
     };
-    electronStub({ deliveries: [delivery], awaitingTabs: true });
-    const port = mountWindow(POPOUT, true);
+    electronStub({ deliveries: [fileDelivery], awaitingTabs: true });
+    const filePort = mountWindow(POPOUT);
     await flush();
-    expect(windowTabIds(port().state)).toEqual(["surface-files"]);
-    expect(windowHasRail(port().state)).toBe(false);
+    expect(windowTabIds(filePort().state)).toEqual(["surface-files"]);
     expect(screen.queryByRole("navigation", { name: "This window" })).toBeNull();
   });
 

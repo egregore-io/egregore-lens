@@ -32,6 +32,7 @@ export type TitlebarFileMenuItem =
   | { kind: "context-explorer"; enabled: boolean; reason?: string }
   | { kind: "context-explorer-window"; enabled: boolean; reason?: string }
   | { kind: "logs"; enabled: true }
+  | { kind: "main-window"; enabled: true }
   | {
       kind: "rail-toggle";
       targetOpen: boolean;
@@ -62,6 +63,7 @@ export type BuildTitlebarContractInput = {
   cwd?: string | null;
   leftOpen: boolean;
   leftLocked?: boolean;
+  popout?: boolean;
   rightOpen: boolean;
   session: {
     cycle: number | null;
@@ -76,6 +78,7 @@ export function buildTitlebarContract({
   cwd = null,
   leftOpen,
   leftLocked = false,
+  popout = false,
   rightOpen,
   session,
 }: BuildTitlebarContractInput): TitlebarContract {
@@ -106,12 +109,16 @@ export function buildTitlebarContract({
           ...(contextExplorerDisabled ? { reason: "app-page" } : {}),
         },
         { kind: "logs", enabled: true },
-        {
-          kind: "rail-toggle",
-          targetOpen: !leftOpen,
-          label: leftOpen ? "Hide sidebar" : "Show sidebar",
-          ...(leftLocked ? { disabled: true } : {}),
-        },
+        ...(popout
+          ? ([{ kind: "main-window", enabled: true }] as const)
+          : ([
+              {
+                kind: "rail-toggle",
+                targetOpen: !leftOpen,
+                label: leftOpen ? "Hide sidebar" : "Show sidebar",
+                ...(leftLocked ? { disabled: true } : {}),
+              },
+            ] as const)),
       ],
     },
     breadcrumbs: {

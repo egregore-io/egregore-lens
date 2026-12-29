@@ -4223,6 +4223,45 @@ def test_branch_without_recorded_commits_belongs_to_the_agent_it_names_else_to_t
     wt_change = next(item for item in listed["branches"] if item.get("branch") == wt_branch)
     assert wt_change["agents"] == [{"id": helper, "name": "helper", "avatarSeed": "helper-seed"}]
 
+    # Same branch name in a second repo must stay scoped by repo in both list_changes and change_detail.
+    repo_two = init_sample_repo(tmp_path / "owned-repo-two")
+    repo_two_id = world.link_repo(project_id, repo_two["root"], label="second")
+    wt_two = tmp_path / "worktree-repo-two"
+    git(repo_two["root"], "worktree", "add", "-b", wt_branch, str(wt_two), "HEAD")
+    (wt_two / "two.txt").write_text("repo two\n", encoding="utf-8")
+    git(wt_two, "add", "two.txt")
+    git(wt_two, "commit", "-m", "Repo two note")
+
+    listed_both = world.run("activity.changes_list", projectId=project_id)
+    by_repo = {item["repoId"]: item for item in listed_both["branches"] if item.get("branch") == wt_branch}
+    assert by_repo[_repo_id]["agents"] == [{"id": helper, "name": "helper", "avatarSeed": "helper-seed"}]
+    assert by_repo[repo_two_id]["agents"] == [{"id": builder, "name": "Builder", "avatarSeed": "builder-seed"}]
+    detail_one = world.run("activity.change_detail", projectId=project_id, repoId=_repo_id, branch=wt_branch, includeFiles=False)
+    detail_two = world.run("activity.change_detail", projectId=project_id, repoId=repo_two_id, branch=wt_branch, includeFiles=False)
+    assert detail_one["agents"] == by_repo[_repo_id]["agents"]
+    assert detail_two["agents"] == by_repo[repo_two_id]["agents"]
+
+    # Reusing a worktree path for a different ticket/branch must ignore stale worktree links from the prior ticket.
+    second_ticket = world.create_ticket(project_id, title="Second owned")
+    with _connect_ui_cache_db() as conn:
+        conn.execute(
+            "UPDATE action_items SET assignee_json = ? WHERE id = ?",
+            (json.dumps({"type": "agent", "id": builder}), second_ticket.id),
+        )
+        conn.commit()
+    recycled_branch = f"fix/t{second_ticket.ref.removeprefix('T-')}-recycled"
+    git(wt_dir, "checkout", "-b", recycled_branch)
+    (wt_dir / "recycled.txt").write_text("second ticket\n", encoding="utf-8")
+    git(wt_dir, "add", "recycled.txt")
+    git(wt_dir, "commit", "-m", "Second ticket work in recycled worktree")
+    listed_recycled = world.run("activity.changes_list", projectId=project_id)
+    recycled_item = next(item for item in listed_recycled["branches"] if item.get("branch") == recycled_branch)
+    assert recycled_item["agents"] == [{"id": builder, "name": "Builder", "avatarSeed": "builder-seed"}]
+    detail_recycled = world.run(
+        "activity.change_detail", projectId=project_id, repoId=_repo_id, branch=recycled_branch, includeFiles=False
+    )
+    assert detail_recycled["agents"] == [{"id": builder, "name": "Builder", "avatarSeed": "builder-seed"}]
+
 
 def test_reviewer_who_owns_the_ticket_is_not_its_builder_even_when_the_branch_ends_in_that_name(
     world: ChangesWorld, tmp_path: Path

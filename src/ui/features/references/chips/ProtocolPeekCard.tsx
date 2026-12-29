@@ -2,7 +2,7 @@
 // Renders both "description" (host-drawn validated sections) and "custom" (plugin Body
 // inside a crash-isolated ErrorBoundary) modes inside the single PeekShell frame,
 // reusing 's ThemeScope and ProjectThemeScope for isolated theme scoping.
-import { humanDisplayName, humanizeEnumToken } from "@/lib/humanLabels";
+import { humanDisplayName, humanizeEnumToken, isOpaqueInternalId } from "@/lib/humanLabels";
 import {
   Component,
   useCallback,
@@ -293,12 +293,17 @@ function DescribedSections({
                         </span>
                       )
                     ) : row.value.kind === "person" ? (
-                      <PersonChip
-                        name={humanDisplayName(
-                          row.value.target.id,
-                          row.value.target.kind === "agent" ? "Agent" : "Person",
-                        )}
-                      />
+                      (() => {
+                        const fallback = row.value.target.kind === "agent" ? "Agent" : "Person";
+                        const rawId = row.value.target.id;
+                        const isFallback = !rawId.trim() || isOpaqueInternalId(rawId);
+                        return (
+                          <PersonChip
+                            name={humanDisplayName(rawId, fallback)}
+                            agent={!isFallback}
+                          />
+                        );
+                      })()
                     ) : (
                       <span
                         className="lens-refchip lens-proto-peek-ref-chip"

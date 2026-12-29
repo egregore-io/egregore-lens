@@ -7,6 +7,7 @@ module.exports = {
   createSharedProjects: () => ({
     connect: real.createSharedProjects({ load: () => null }).connect,
     start: () => null,
+    currentOperations: () => null,
     host: () => null,
     stop() {},
     call: async () => ({ ok: false, kind: "nexus_away", message: "off" }),

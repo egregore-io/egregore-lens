@@ -1836,6 +1836,42 @@ coreSettings.connect(ipcMain, event => assertWorkbenchMainFrame(event, "read set
 ipcMain.on("lens:plugins-on", (event) => {
   event.returnValue = Boolean(coreSwitches.pluginRegistry);
 });
+// Single synchronous boot handshake for electron/preload.cjs so renderer startup
+// pays one IPC roundtrip instead of seven sequential sendSync stalls.
+ipcMain.on("lens:preload-boot", async (event) => {
+  const isMainFrame = event.senderFrame === event.sender.mainFrame;
+  if (!isMainFrame) {
+    event.returnValue = {
+      discussionOperations: null,
+      projectOperations: null,
+      coreSettingsOperations: null,
+      pluginRegistryEnabled: false,
+      commentFilesLimits: null,
+      initialAppLoad: false,
+      localShells: false,
+    };
+    return;
+  }
+  const initialAppLoad = event.sender === openingWindow;
+  if (initialAppLoad) openingWindow = null;
+  let isWorkbench = false;
+  try {
+    assertWorkbenchMainFrame(event, "read preload boot");
+    isWorkbench = true;
+  } catch {
+    isWorkbench = false;
+  }
+  const discussionOperations = isWorkbench ? await discussions.operationsWhenReady() : null;
+  event.returnValue = {
+    discussionOperations,
+    projectOperations: isWorkbench ? sharedProjects.currentOperations() : null,
+    coreSettingsOperations: isWorkbench ? coreSettings.currentOperations() : null,
+    pluginRegistryEnabled: Boolean(coreSwitches.pluginRegistry),
+    commentFilesLimits: Array.isArray(discussionOperations) ? commentFiles.limits : null,
+    initialAppLoad,
+    localShells: Boolean(terminalIpc.localShellsSupported()),
+  };
+});
 
 if (coreSwitches.pluginRegistry) {
   registerPluginRegistryIpc({

@@ -226,6 +226,7 @@ function createSharedProjects({ load, parts = {}, warn = () => {} }) {
   }
 
   const on = async () => !!(await ready);
+  const currentOperations = () => (host && host.visit() ? operationsOf(host) : null);
 
   return {
     start,
@@ -233,6 +234,7 @@ function createSharedProjects({ load, parts = {}, warn = () => {} }) {
     connect,
     call,
     on,
+    currentOperations,
     host: () => host,
     stop: () => {
       stopped = true;

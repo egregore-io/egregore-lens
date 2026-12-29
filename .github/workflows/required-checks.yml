@@ -35,6 +35,17 @@ jobs:
       - name: Verify plugin schema
         run: npm run check:plugin-schema
 
+      - name: Verify no new raw internal IDs in UI
+        env:
+          PR_BASE_REF: ${{ github.base_ref }}
+        run: |
+          if [ -n "$PR_BASE_REF" ]; then
+            git fetch --no-tags --depth=1 origin "$PR_BASE_REF"
+            node scripts/check-no-internal-ids.mjs --base-ref FETCH_HEAD
+          else
+            npm run check:internal-ids
+          fi
+
       - name: Verify vim core artifact
         run: node vendor/codemirror-vim-core/verify.mjs .
 
@@ -48,6 +59,7 @@ jobs:
             scripts/setup-dev.test.mjs \
             scripts/stage-win32-nexus-runtime.test.mjs \
             scripts/bundle-electron-nexus.test.mjs \
+            scripts/check-no-internal-ids.test.mjs \
             electron/nexusRuntimeStore.test.cjs \
             electron/openTarget.test.cjs \
             electron/linuxTray.test.cjs

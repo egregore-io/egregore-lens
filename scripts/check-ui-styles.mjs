@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { runInternalIdAudit } from "./check-no-internal-ids.mjs";
 
 const SOURCE_EXTENSIONS = new Set([".css", ".ts", ".tsx"]);
 
@@ -514,6 +515,12 @@ export function runStyleAudit(repoRoot = process.cwd(), options = {}) {
     }
   }
 
+  // 9. Internal-ID ratchet across src/ and plugins/*/ui/ (never show raw IDs in UI).
+  const internalIdAudit = runInternalIdAudit(repoRoot);
+  for (const finding of internalIdAudit.findings) {
+    productionFindings.push(finding);
+  }
+
   return {
     ok: productionFindings.length === 0,
     auditedRoots: effectiveAuditRoots,
@@ -523,6 +530,7 @@ export function runStyleAudit(repoRoot = process.cwd(), options = {}) {
       files: Object.keys(ratchetCounts).length,
       utilities: Object.values(ratchetCounts).reduce((a, b) => a + b, 0),
     },
+    internalIdSummary: internalIdAudit.summary,
   };
 }
 

@@ -8,6 +8,11 @@
 const OPAQUE_AGENT_ID = /^(?:a_|agt_)[A-Za-z0-9][A-Za-z0-9_-]*$/;
 const OPAQUE_SESSION_ID = /^s_[A-Za-z0-9][A-Za-z0-9_-]*$/;
 const OPAQUE_PERSON_ID = /^p_[A-Za-z0-9][A-Za-z0-9_-]*$/;
+const OPAQUE_ACCOUNT_ID = /^(?:acc|acct|usr|org|sub|id)_[A-Za-z0-9_-]{6,}$/i;
+const OPAQUE_PREFIXED_ID =
+  /^(?:board-[0-9a-f]{8,}|(?:prj|proj|dev|node|peer|run|job|loop|req|grt|thr|msg|lnk|upd|set|ctx)_[A-Za-z0-9_-]{4,})$/i;
+const OPAQUE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const OPAQUE_LONG_HEX = /^[0-9a-f]{24,}$/i;
 
 export function isOpaqueAgentId(value: string | null | undefined): boolean {
   return typeof value === "string" && OPAQUE_AGENT_ID.test(value.trim());
@@ -19,6 +24,96 @@ export function isOpaquePersonId(value: string | null | undefined): boolean {
 
 export function isOpaqueSessionId(value: string | null | undefined): boolean {
   return typeof value === "string" && OPAQUE_SESSION_ID.test(value.trim());
+}
+
+export function isOpaqueInternalId(value: string | null | undefined): boolean {
+  if (typeof value !== "string") return false;
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  return (
+    OPAQUE_AGENT_ID.test(trimmed) ||
+    OPAQUE_SESSION_ID.test(trimmed) ||
+    OPAQUE_PERSON_ID.test(trimmed) ||
+    OPAQUE_ACCOUNT_ID.test(trimmed) ||
+    OPAQUE_PREFIXED_ID.test(trimmed) ||
+    OPAQUE_UUID.test(trimmed) ||
+    OPAQUE_LONG_HEX.test(trimmed)
+  );
+}
+
+/**
+ * Return a human-readable display name, falling back to plain words whenever
+ * the candidate is blank, repeats the entity's own ID, or looks like an opaque
+ * internal identifier. Never returns an internal ID.
+ */
+export function humanDisplayName(
+  name: string | null | undefined,
+  fallback: string,
+  internalId?: string | null,
+): string {
+  const trimmed = typeof name === "string" ? name.trim() : "";
+  if (!trimmed) return fallback;
+  const idTrimmed = typeof internalId === "string" ? internalId.trim() : "";
+  if (idTrimmed && trimmed === idTrimmed) return fallback;
+  if (isOpaqueInternalId(trimmed)) return fallback;
+  return trimmed;
+}
+
+export function humanAgentName(name: string | null | undefined, agentId?: string | null): string {
+  return humanDisplayName(name, "Agent without a name", agentId);
+}
+
+export function humanProjectName(name: string | null | undefined, projectId?: string | null): string {
+  return humanDisplayName(name, "Project without a name", projectId);
+}
+
+export function humanAccountName(name: string | null | undefined, accountId?: string | null): string {
+  return humanDisplayName(name, "Account without a name", accountId);
+}
+
+export function humanPersonName(name: string | null | undefined, personId?: string | null): string {
+  return humanDisplayName(name, "Person without a name", personId);
+}
+
+export function humanDeviceName(name: string | null | undefined, deviceId?: string | null): string {
+  return humanDisplayName(name, "Linked computer", deviceId);
+}
+
+export function humanSessionName(name: string | null | undefined, sessionId?: string | null): string {
+  return humanDisplayName(name, "Session without a title", sessionId);
+}
+
+export function humanProviderName(name: string | null | undefined, providerId?: string | null): string {
+  return humanDisplayName(name, "Provider without a name", providerId);
+}
+
+export function humanPluginName(name: string | null | undefined, pluginId?: string | null): string {
+  return humanDisplayName(name, "Plugin without a name", pluginId);
+}
+
+export function humanRoleName(name: string | null | undefined, roleId?: string | null): string {
+  return humanDisplayName(name, "Role", roleId);
+}
+
+export function humanPaneTitle(title: string | null | undefined, surfaceId?: string | null): string {
+  return humanDisplayName(title, "Untitled pane", surfaceId);
+}
+
+/**
+ * Format key/value support diagnostics for a "Copy details" clipboard action
+ * without rendering internal IDs directly on screen.
+ */
+export function formatSupportDetails(
+  entries: ReadonlyArray<readonly [label: string, value: string | null | undefined]>,
+): string {
+  return entries
+    .map(([label, value]) => {
+      const cleanLabel = label.trim();
+      const cleanValue = typeof value === "string" ? value.trim() : "";
+      return cleanLabel && cleanValue ? `${cleanLabel}: ${cleanValue}` : "";
+    })
+    .filter(Boolean)
+    .join("\n");
 }
 
 /** Convert an unknown snake_case, kebab-case, or dot-separated token to sentence case. */
@@ -293,10 +388,10 @@ export function humanDecisionAskerLabel(
   const askerKind = decision.asker?.kind?.trim().toLowerCase() || "";
   if (askerKind === "agent" && askerId) {
     const resolved = resolveOwner ? resolveOwner(askerId) : null;
-    if (resolved?.name && !isOpaqueAgentId(resolved.name)) {
+    if (resolved?.name && !isOpaqueInternalId(resolved.name)) {
       return { label: resolved.name, isAgent: true };
     }
-    if (!isOpaqueAgentId(askerId)) {
+    if (!isOpaqueInternalId(askerId)) {
       return { label: askerId, isAgent: true };
     }
     return { label: "Agent", isAgent: true };
@@ -308,26 +403,33 @@ export function humanDecisionAskerLabel(
   const askedId = decision.askedBy?.id?.trim() || "";
   const askedType = decision.askedBy?.type?.trim().toLowerCase() || "";
   if (askedType === "agent") {
-    const candidate = askedLabel || askedId;
-    if (candidate) {
-      if (isOpaqueAgentId(candidate)) {
-        const resolved = resolveOwner ? resolveOwner(candidate) : null;
-        return { label: resolved?.name || "Agent", isAgent: true };
-      }
-      return { label: candidate, isAgent: true };
+    const resolvedFromId = askedId && resolveOwner ? resolveOwner(askedId) : null;
+    if (askedLabel && !isOpaqueInternalId(askedLabel)) {
+      return { label: askedLabel, isAgent: true };
     }
+    if (resolvedFromId?.name && !isOpaqueInternalId(resolvedFromId.name)) {
+      return { label: resolvedFromId.name, isAgent: true };
+    }
+    const resolvedFromLabel = askedLabel && resolveOwner ? resolveOwner(askedLabel) : null;
+    if (resolvedFromLabel?.name && !isOpaqueInternalId(resolvedFromLabel.name)) {
+      return { label: resolvedFromLabel.name, isAgent: true };
+    }
+    if (askedId && !isOpaqueInternalId(askedId)) {
+      return { label: askedId, isAgent: true };
+    }
+    return { label: "Agent", isAgent: true };
   }
   if (askedLabel && !isGenericLocalActor(askedLabel)) {
-    if (isOpaqueAgentId(askedLabel)) {
+    if (isOpaqueInternalId(askedLabel)) {
       const resolved = resolveOwner ? resolveOwner(askedLabel) : null;
-      return { label: resolved?.name || "Agent", isAgent: true };
+      return { label: resolved?.name && !isOpaqueInternalId(resolved.name) ? resolved.name : "Agent", isAgent: true };
     }
     return { label: askedLabel, isAgent: false };
   }
   if (askedId && !isGenericLocalActor(askedId)) {
-    if (isOpaqueAgentId(askedId)) {
+    if (isOpaqueInternalId(askedId)) {
       const resolved = resolveOwner ? resolveOwner(askedId) : null;
-      return { label: resolved?.name || "Agent", isAgent: true };
+      return { label: resolved?.name && !isOpaqueInternalId(resolved.name) ? resolved.name : "Agent", isAgent: true };
     }
     return { label: askedId, isAgent: false };
   }

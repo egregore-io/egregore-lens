@@ -29,6 +29,7 @@
     "tokens": "node scripts/write-tokens.mjs",
     "check:tokens": "node scripts/write-tokens.mjs --check",
     "check:ui-styles": "node scripts/check-ui-styles.mjs",
+    "check:internal-ids": "node scripts/check-no-internal-ids.mjs",
     "check:fallback-ledger": "node scripts/check-fallback-ledger.mjs",
     "check:gates": "node scripts/run-ui-gates.mjs --all",
     "graphify:update": "node scripts/update-graphify.mjs update",

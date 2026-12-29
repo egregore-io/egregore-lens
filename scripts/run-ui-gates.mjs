@@ -11,6 +11,7 @@ export const UI_ARCHITECTURE_GATES = [
   { id: "ui-architecture", command: process.execPath, args: ["scripts/check-ui-architecture.mjs"] },
   { id: "runtime-boundary", command: process.execPath, args: ["scripts/check-runtime-boundary.mjs"] },
   { id: "ui-styles", command: process.execPath, args: ["scripts/check-ui-styles.mjs"] },
+  { id: "no-internal-ids", command: process.execPath, args: ["scripts/check-no-internal-ids.mjs"] },
   { id: "fallback-ledger", command: process.execPath, args: ["scripts/check-fallback-ledger.mjs"] },
 ];
 

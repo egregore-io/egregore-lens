@@ -1,5 +1,6 @@
 // Every MCP of this computer in one list: those Nexus gives to all agents, and those an agent
 // starts for itself. Read when the page opens, when Nexus says something changed, and after a change here.
+import { humanProviderName } from "@/lib/humanLabels";
 import { useCallback, useEffect, useMemo } from "react";
 import type { RoleAgentConfigLibraryResult, RoleAgentConfigReadResult } from "@/stores/roles";
 import { createMcpGrantsClient, formatMcpGrantsError, subscribeMcpHubChanged, type McpGrantGlobalResponse, type McpGrantListResponse } from "../mcpGrantsApi";
@@ -68,7 +69,7 @@ export function readMcps({ hub, grants, library, config }: McpSources, people: P
       name: spoken(tool.toolId), says: describe.get(tool.toolId), on: tool.enabled, turn: known.locked ? undefined : (on) => write.everyone(`${known.id}/${tool.toolId}`, on),
     })) : known.tools.map((tool): Ability => ({ name: spoken(tool.name), says: tool.description, on: true }));
     return {
-      id: `shared:${known.id}`, name: known.locked ? "Nexus" : row?.displayName || known.label || known.id, says: SAYS[plain(known.id)] ?? count(tools.length), shared: true,
+      id: `shared:${known.id}`, name: known.locked ? "Nexus" : humanProviderName(row?.displayName || known.label, known.id), says: SAYS[plain(known.id)] ?? count(tools.length), shared: true,
       can: tools, ...(!hub ? { state: "unknown", stateSays: "Lens is not connected to Nexus." } as const
         : online ? { state: "works", stateSays: "It is connected to Nexus." } as const : { state: "silent", stateSays: "It is not connected to Nexus right now." } as const),
       from: { label: "Comes with", value: row?.pluginDisplayName || (known.locked ? "Nexus" : "This computer") }, neededBy: needing(known.id),

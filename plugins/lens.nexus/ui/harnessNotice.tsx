@@ -5,6 +5,7 @@
 // message's `from` is reported text (a plain monospace chip, no person
 // chip, no lane link, no side chat). The complete original row is kept
 // once, verbatim, in a `source` row.
+import { humanAgentName } from "@/lib/humanLabels";
 import { Fragment, useState } from "react";
 import { StatusBadge, type StatusBadgeTone } from "@lens/plugin";
 import type { SpecialChatRowRendererProps } from "@/ui/features/chat/rendering/chatRenderTypes";
@@ -168,9 +169,10 @@ function AgentTile({
   when: string | null;
 }) {
   // Reported sender: plain monospace text, not a person chip or a link.
+  const senderLabel = humanAgentName(agent.from);
   const reported = (
-    <StatusBadge className="u-min-w-0 lens-tool-envelope-sent" title={`reported sender ${agent.from}`}>
-      <span className="u-truncate">{shortId(agent.from)}</span>
+    <StatusBadge className="u-min-w-0 lens-tool-envelope-sent" title={`reported sender ${senderLabel}`}>
+      <span className="u-truncate">{shortId(senderLabel)}</span>
     </StatusBadge>
   );
   // D-45: "the pm makes the report". A subagent's report
@@ -182,7 +184,7 @@ function AgentTile({
       tone="dm"
       glyph="◈"
       tag="agent"
-      toggleLabel={`Agent message, reported sender ${agent.from}`}
+      toggleLabel={`Agent message, reported sender ${senderLabel}`}
       summary={
         <>
           {/* Both shrink in a narrow pane; the full id stays in the title. */}

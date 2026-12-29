@@ -7,6 +7,7 @@
  * Connection, Plugins (read-only: Managed by Lens + Others), and Records.
  */
 
+import { humanAgentName } from "@/lib/humanLabels";
 import type { AgentAccountStoreSnapshot } from "./agentAccountStore";
 import type { AgentRamStoreSnapshot } from "./agentRamStore";
 import { HARNESS_DESCRIPTORS } from "./harnesses";
@@ -594,7 +595,7 @@ export function buildNexusSettingsViewModel(
       overrides.push({
         kind: "agent",
         id: agentId,
-        label: member?.name ?? agentId,
+        label: humanAgentName(member?.name, agentId),
         limitsText: `${high} and ${max}`,
         ...(member ? { member } : {}),
       });
@@ -621,7 +622,7 @@ export function buildNexusSettingsViewModel(
     const bytes = row.currentBytes;
     return {
       agentId: row.agentId,
-      name: member?.name ?? row.name ?? row.agentId,
+      name: humanAgentName(member?.name ?? row.name, row.agentId),
       bytes,
       gbLabel: formatBytesAsGb(bytes) ?? "0 MB",
       barPercent: topBytes > 0 ? Math.max(4, Math.round((bytes / topBytes) * 100)) : 0,

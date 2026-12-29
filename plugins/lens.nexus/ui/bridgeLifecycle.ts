@@ -3,6 +3,7 @@
 // into operator-signed `live.command` requests over `lens-bridge.sock` with zero
 // Gateway HTTP calls.
 
+import { humanDisplayName } from "@/lib/humanLabels";
 import type {
   LifecycleTransport,
   RuntimeLifecycleAction,
@@ -149,7 +150,7 @@ export function projectBridgeRecentSubagents(
       parentSessionId: parentRuntimeId,
       parentAgentId,
       parentRuntimeId,
-      label: task ?? who ?? id,
+      label: humanDisplayName(task ?? who, "Background agent", id),
       role: who,
       status,
       startedAt:

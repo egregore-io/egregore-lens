@@ -1,4 +1,5 @@
 // What the pages of MCPs and of Skills read from, and how a change there is made.
+import { humanRoleName } from "@/lib/humanLabels";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getCachedProjectsList } from "@/stores/projects/projectReadCache";
 import { useProjectsListReader } from "@/stores/extensions/extensionRuntime";
@@ -26,7 +27,7 @@ export function usePeople(ui: NexusUi): People {
     const agents = [...found.values()].sort((a, b) => a.name.localeCompare(b.name));
     return { agents, projects, roles, names: {
       project: (id) => projects.find((project) => project.id === id)?.name ?? "a project that is gone",
-      role: (id) => resolveJobRole(roles, id)?.label ?? id,
+      role: (id) => humanRoleName(resolveJobRole(roles, id)?.label, id),
       agent: (id) => agents.find((agent) => agent.agentId === id)?.name ?? "an agent that is gone",
     } };
   }, [members, projects, roles]);

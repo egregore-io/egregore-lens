@@ -7,6 +7,7 @@
  *
  * Grants live strictly in the Nexus daemon; Lens holds zero grant state.
  */
+import { humanAgentName, humanProviderName, humanizeEnumToken } from "@/lib/humanLabels";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronDown,
@@ -196,7 +197,7 @@ export function McpAccessView({
       if (!map.has(grant.agentId)) {
         map.set(grant.agentId, {
           agentId: grant.agentId,
-          name: grant.agentName || grant.agentId,
+          name: humanAgentName(grant.agentName, grant.agentId),
           subtitle: "Saved override",
         });
       }
@@ -775,10 +776,7 @@ export function McpAccessView({
                           <div className="nx-mcp-row-main">
                             <div className="nx-mcp-row-title">
                               <Globe size={15} aria-hidden="true" />
-                              <strong>{provider.displayName || provider.providerId}</strong>
-                              {provider.displayName && provider.displayName !== provider.providerId ? (
-                                <code>{provider.providerId}</code>
-                              ) : null}
+                              <strong>{humanProviderName(provider.displayName, provider.providerId)}</strong>
                               <StatusPill tone={provider.enabled ? "good" : "warning"}>
                                 {provider.enabled ? "Enabled" : "Disabled globally"}
                               </StatusPill>
@@ -845,7 +843,7 @@ export function McpAccessView({
                                     >
                                       <div className="nx-mcp-row-main">
                                         <div className="nx-mcp-row-title">
-                                          <code>{tool.toolId}</code>
+                                          <span>{humanizeEnumToken(tool.toolId, "Tool")}</span>
                                           <StatusPill tone={toolEffectivelyOn ? "good" : "warning"}>
                                             {toolEffectivelyOn
                                               ? "Enabled"
@@ -988,10 +986,7 @@ export function McpAccessView({
                           <div className="nx-mcp-row-main">
                             <div className="nx-mcp-row-title">
                               <Plug size={15} aria-hidden="true" />
-                              <strong>{provider.displayName || provider.providerId}</strong>
-                              {provider.displayName && provider.displayName !== provider.providerId ? (
-                                <code>{provider.providerId}</code>
-                              ) : null}
+                              <strong>{humanProviderName(provider.displayName, provider.providerId)}</strong>
                               <StatusPill tone={provider.allowed ? "good" : "warning"}>
                                 {provider.allowed ? "Allowed" : "Denied"}
                               </StatusPill>
@@ -1057,7 +1052,7 @@ export function McpAccessView({
                                     >
                                       <div className="nx-mcp-row-main">
                                         <div className="nx-mcp-row-title">
-                                          <code>{tool.toolId}</code>
+                                          <span>{humanizeEnumToken(tool.toolId, "Tool")}</span>
                                           <StatusPill tone={tool.allowed ? "good" : "warning"}>
                                             {tool.allowed ? "Allowed" : "Denied"}
                                           </StatusPill>

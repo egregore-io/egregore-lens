@@ -1,5 +1,6 @@
 // The skills and tools a new agent can have, per program and project. One copy for the window:
 // read when the first one asks, dropped when the tools of Nexus change.
+import { humanProviderName } from "@/lib/humanLabels";
 import { useCallback, useSyncExternalStore } from "react";
 import type { RoleAgentConfigLibraryResult, RoleAgentConfigReadResult } from "@/stores/roles";
 import { subscribeMcpHubChanged, type McpGrantGlobalResponse } from "./mcpGrantsApi";
@@ -56,7 +57,7 @@ export function readSetupTools(
     // The bus itself is among the skills already, and no one can take it away.
     ...(hub?.providers ?? []).filter(row => !library.hubProviders.some(known => known.id === row.providerId && known.locked))
       .map((row): SetupTool => ({
-        id: toolId("hub", row.providerId), kind: "hub", name: row.displayName || row.providerId,
+        id: toolId("hub", row.providerId), kind: "hub", name: humanProviderName(row.displayName, row.providerId),
         note: row.online ? "Shared by your agents" : "Shared by your agents, not running now",
         given: row.enabled && hub!.defaultPolicy.startsWith("allow"),
         ...(!row.enabled && { fixed: "Turned off for every agent" }),

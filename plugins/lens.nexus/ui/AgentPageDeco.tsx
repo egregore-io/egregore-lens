@@ -9,6 +9,7 @@
  * `--lens-agent-*` tokens.
  */
 
+import { formatSupportDetails, humanRoleName } from "@/lib/humanLabels";
 import {
   useCallback,
   useEffect,
@@ -1176,8 +1177,9 @@ export function AgentPageDeco({
           {vm.projectsFact.memberships.length > 0 ? (
             vm.projectsFact.memberships.map((m) => {
               const roleText =
-                (m.roleId ? resolveJobRole(jobRoles, m.roleId)?.label ?? m.roleId : null) ??
-                "Member";
+                m.roleId
+                  ? humanRoleName(resolveJobRole(jobRoles, m.roleId)?.label, m.roleId)
+                  : "Member";
               return (
                 <button
                   key={m.projectId}
@@ -1589,9 +1591,10 @@ export function AgentPageDeco({
     }
 
     if (section === "id") {
-      const idText = resolvedMember.agentId ?? "";
-      const shortId =
-        idText.length > 14 ? `${idText.slice(0, 8)}…${idText.slice(-4)}` : idText || "Not reported";
+      const idText = formatSupportDetails([
+        ["Agent ID", resolvedMember.agentId],
+        ["Session ID", resolvedMember.sessionId],
+      ]);
       return (
         <>
           <div className="nx-ap-line">
@@ -1615,8 +1618,10 @@ export function AgentPageDeco({
           </div>
           <div className="nx-ap-line">
             <span className="nx-ap-line-copy">
-              <span className="nx-ap-line-title">Its number</span>
-              <span className="nx-ap-line-sub">{shortId}</span>
+              <span className="nx-ap-line-title">Support details</span>
+              <span className="nx-ap-line-sub">
+                {idText ? "Hidden here; copy for support if needed" : "Not reported"}
+              </span>
             </span>
             {idText ? (
               <button
@@ -1644,7 +1649,7 @@ export function AgentPageDeco({
                   ? "Copied"
                   : copiedId === "error"
                     ? "Could not copy"
-                    : "Copy"}
+                    : "Copy details"}
               </button>
             ) : null}
           </div>

@@ -1,6 +1,7 @@
 // Pure projections behind the agent profile: project memberships, where each
 // skill is assigned, and what the MCP Hub says about each tool. Nothing here
 // decides access. The Hub's effective response is the only authority.
+import { humanProjectName } from "@/lib/humanLabels";
 import type { RoleAgentConfigReadResult } from "@/stores/roles";
 import type { GrantsView, ServerTool, ServerView, SkillView } from "../../agentProfileModel";
 import { NEXUS_BUS } from "../../agentProfileModel";
@@ -61,7 +62,8 @@ export function memberships(
     }];
   });
   return items.sort((a, b) =>
-    Number(b.current) - Number(a.current) || (a.name ?? a.projectId).localeCompare(b.name ?? b.projectId));
+    Number(b.current) - Number(a.current) ||
+    humanProjectName(a.name, a.projectId).localeCompare(humanProjectName(b.name, b.projectId)));
 }
 
 export function membershipLabel(m: Membership): string {
@@ -330,6 +332,7 @@ export function rolesNeeding(card: ToolCard, projects: readonly ProjectSkills[])
   return projects.flatMap(({ membership, requirements }) => {
     const labels = new Set(
       (requirements?.requirements ?? [])
+        // lens-id-allow: non-display tool filter predicate
         .filter((r) => r.providerId === card.server.name && (!card.tool || !r.toolId || r.toolId === card.tool.name))
         .flatMap((r) => r.sources.filter((x) => x.kind === "role").map((x) => x.label)));
     return [...labels].map((label) => `${label} in ${membershipLabel(membership)}`);

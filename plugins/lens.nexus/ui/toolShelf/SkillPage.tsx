@@ -187,6 +187,7 @@ function OneSkill({ ui, skill, mcps, shelf, back, onBack, onOpen }: { ui: NexusU
       <RowGroup title="About">
         <SettingLine label="Comes from">{kept ? "You, written in Lens" : origin === "own" ? "Your own folder" : url && origin === "web" ? <span className="nx-skill-from"><RepositoryLink url={url} /></span> : skill.from}</SettingLine>
         {madeFrom ? <SettingLine label="Made from" stacked><span className="nx-shelf-from nx-skill-from">{/^https?:/.test(madeFrom) ? <Address url={madeFrom} /> : madeFrom}</span></SettingLine> : null}
+        {/* lens-id-allow: skill filesystem path shown under Lies in */}
         {kept ? null : <SettingLine label="Lies in" wide><span className="nx-shelf-from">{skill.id}</span></SettingLine>}
       </RowGroup>
       {remove ? <div className="lens-row-actions"><RowButton kind="quiet" disabled={busy} onClick={() => setRemoving(true)}><Trash2 aria-hidden="true" />Remove</RowButton></div> : null}

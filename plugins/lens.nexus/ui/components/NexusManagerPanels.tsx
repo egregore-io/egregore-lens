@@ -1,4 +1,5 @@
 // Manager · Identities, Proxy & tools, Secrets and the provider-missing state.
+import { humanAgentName } from "@/lib/humanLabels";
 import { AccessLead, NodeDiagram, InsetBox } from "./access/AccessKit";
 import { useEffect, useState } from "react";
 import {
@@ -270,7 +271,7 @@ export function ProxySessions({
                 const agentId = route.agentId;
                 const agent = agentId ? identities.get(agentId) : undefined;
                 const started = route.startedAt ? Date.parse(route.startedAt) : NaN;
-                const name = agentId ? route.agentName || agentId : unassignedLabel(route);
+                const name = agentId ? humanAgentName(route.agentName, agentId) : unassignedLabel(route);
                 return (
                   <ListRow
                     key={`${route.sessionId ?? index}:${agentId ?? ""}`}
@@ -299,7 +300,7 @@ export function ProxySessions({
             running.map((runtime) => {
               const agentId = runtime.agentId!;
               const agent = identities.get(agentId);
-              const name = agent?.name || runtime.name || agentId;
+              const name = humanAgentName(agent?.name || runtime.name, agentId);
               const account = accounts.find(
                 (a) =>
                   a.harness === runtime.harness &&

@@ -6,6 +6,7 @@
  * Lens stores zero grant state and evaluates zero policy locally.
  */
 
+import { humanAgentName, humanProviderName } from "@/lib/humanLabels";
 import { generateMcpGrantCallId, getMcpGrantsBridgeUi } from "./bridgeMcpGrants";
 
 export type McpGrantEffect = "allow" | "deny";
@@ -450,7 +451,7 @@ export function explainEffectiveAccess(
   const cleanProvider = providerId.trim();
   const cleanTool = toolId?.trim() || "";
   const target = cleanTool ? `${cleanProvider}/${cleanTool}` : cleanProvider;
-  const who = agentLabel.trim() || effective.agentName || effective.agentId;
+  const who = humanAgentName(agentLabel.trim() || effective.agentName, effective.agentId);
   const provider = effective.providers.find((p) => p.providerId === cleanProvider);
 
   if (provider) {
@@ -566,7 +567,7 @@ export function buildToolCatalog(
       if (online) existing.online = true;
       return existing;
     }
-    const next = { displayName: displayName || providerId, online, tools: new Set<string>() };
+    const next = { displayName: humanProviderName(displayName, providerId), online, tools: new Set<string>() };
     map.set(providerId, next);
     return next;
   };

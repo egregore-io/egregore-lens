@@ -1,5 +1,6 @@
 // Overview: what the agent runs on, its current task, usage, the exact
 // session, its identity and its project memberships.
+import { formatSupportDetails } from "@/lib/humanLabels";
 import { BarFill } from "@/ui/design/motion/Rolls";
 import { useState, type ReactNode } from "react";
 import { Briefcase, ChevronRight, ChevronsUpDown, CircleUserRound, SquareTerminal } from "lucide-react";
@@ -166,7 +167,21 @@ export function OverviewTab({
         </section>
         <section>
           <Heading>Identity</Heading>
-          <Pair label="Agent ID">{m.agentId ? <code>{m.agentId}</code> : <Unreported />}</Pair>
+          <Pair label="Support details">
+            {m.agentId ? (
+              <LinkButton
+                onClick={() => {
+                  const details = formatSupportDetails([
+                    ["Agent ID", m.agentId],
+                    ["Session ID", m.sessionId],
+                  ]);
+                  if (details) void navigator.clipboard?.writeText?.(details);
+                }}
+              >
+                Copy details
+              </LinkButton>
+            ) : <Unreported />}
+          </Pair>
           <Pair label="Origin">{originLabel(m)}</Pair>
           <Pair label="Tier">{m.tier || <Unreported />}</Pair>
           <Pair label="Auto-reply"><Unreported>Not available yet</Unreported></Pair>

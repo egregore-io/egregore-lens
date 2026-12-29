@@ -1,3 +1,4 @@
+import { humanizeEnumToken } from "@/lib/humanLabels";
 import type {
   ControlRequestFormField,
   ControlRequestFormFieldOption,
@@ -122,7 +123,7 @@ export function parseRequestedSchema(schema: Record<string, unknown> | undefined
     const otherSecret = isSecretProp(otherRaw) || isSecretProp(rawProp);
     pairedOtherByBase.set(id, {
       id: otherId,
-      label: trimmedString(otherRaw.title) ?? `${trimmedString(rawProp.title) ?? id} (Other)`,
+      label: trimmedString(otherRaw.title) ?? `${trimmedString(rawProp.title) ?? humanizeEnumToken(id, "Field")} (Other)`,
       ...(description ? { description } : {}),
       ...(otherSecret ? { secret: true } : {}),
     });
@@ -137,10 +138,10 @@ export function parseRequestedSchema(schema: Record<string, unknown> | undefined
     const required = requiredSet.has(id);
     if (!isPlainObject(rawProp)) {
       hasExoticSchema = true;
-      fields.push({ id, label: id, type: "text", required });
+      fields.push({ id, label: humanizeEnumToken(id, "Field"), type: "text", required });
       continue;
     }
-    const label = trimmedString(rawProp.title) ?? id;
+    const label = trimmedString(rawProp.title) ?? humanizeEnumToken(id, "Field");
     const description = trimmedString(rawProp.description);
     const otherField = pairedOtherByBase.get(id);
     // an Other box starts empty. A provider default there would be posted as if the

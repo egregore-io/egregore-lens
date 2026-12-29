@@ -196,6 +196,7 @@ export function resolveBriefModelFact({
   }
 
   const modelLabel = modelId
+    // lens-id-allow: model identifier recognized by users
     ? (currentCatalog?.displayModels.find((entry) => entry.id === modelId)?.label ?? modelId)
     : null;
 

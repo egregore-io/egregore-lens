@@ -7,6 +7,7 @@
  * warnings configuration.
  */
 
+import { humanAgentName } from "@/lib/humanLabels";
 import { sameHarness } from "./accountSignIn";
 import { selectSessionRunningAccount } from "./agentAccountStore";
 import { HARNESS_DESCRIPTORS } from "./harnesses";
@@ -356,7 +357,7 @@ function projectAccountRow(
         runningFact.nextStartName !== null && runningFact.runningName
           ? runningFact.runningName
           : null;
-      const name = member?.name ?? identity.name ?? identity.agentId;
+      const name = humanAgentName(member?.name ?? identity.name, identity.agentId);
       const workLine =
         pendingRunningAccount
           ? `Still on ${pendingRunningAccount} until it starts again`

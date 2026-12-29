@@ -8,6 +8,7 @@
  * the tool itself explicitly reports it (never guessed from the tool name).
  */
 
+import { humanProjectName } from "@/lib/humanLabels";
 import type { GrantsView, ServerTool } from "./agentProfileModel";
 import {
   serverTitle,
@@ -507,7 +508,7 @@ export function selectAttachProjectsList(input: {
     if (!combined.has(member.projectId)) {
       combined.set(member.projectId, {
         projectId: member.projectId,
-        name: member.name ?? member.projectId,
+        name: humanProjectName(member.name, member.projectId),
         isMember: true,
         current: member.current,
         roleId: member.roleId,

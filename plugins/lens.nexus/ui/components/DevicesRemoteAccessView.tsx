@@ -1253,8 +1253,6 @@ export function DevicesRemoteAccessView({
                   side="bottom"
                   label={
                     <dl className="nx-dev-facts">
-                      <dt>Node ID</dt>
-                      <dd>{nodeId}</dd>
                       <dt>Node key</dt>
                       <dd>{shortKey(signingFingerprint)}</dd>
                       <dt>Setting rev.</dt>

@@ -996,7 +996,8 @@ export class BridgeHistoryController {
     options?: { preserveTurns?: boolean },
   ): void {
     if (bootId) this.nonPactBootIds.add(bootId);
-    this.hub.rejectEndedSnapshotTurns(session.agentId, session.sessionId);
+    // Without `recordingSource: "pact"`, the bridge is not used for this chat at all.
+    this.hub.releaseSessionReader(session.agentId, session.sessionId);
     session.bootId = bootId || session.bootId;
     session.reloadingBootId = null;
     session.recordingSource = recordingSource;
@@ -1078,8 +1079,11 @@ export class BridgeHistoryController {
         cachedSavedRows: [],
       };
       this.sessions.set(key, session);
-      // Subscribe the live reader BEFORE reading `session.history`.
-      this.hub.openSessionReader(cleanAgent, cleanSession);
+      // Subscribe the live reader BEFORE reading `session.history` unless this boot
+      // has already been rejected as non-PACT.
+      if (!this.isPactHistoryRejected(cleanAgent, cleanSession)) {
+        this.hub.openSessionReader(cleanAgent, cleanSession);
+      }
     }
     session.refCount += 1;
     if (this.isActive() && session.status === "idle") {
@@ -1125,6 +1129,7 @@ export class BridgeHistoryController {
     if (session.bootId) this.nonPactBootIds.delete(session.bootId);
     const activeBoot = this.hub.daemonBootId();
     if (activeBoot) this.nonPactBootIds.delete(activeBoot);
+    this.hub.openSessionReader(session.agentId, session.sessionId);
     session.status = "idle";
     return this.loadFirstPage(session, { preserveOlderPages: session.loadedOlderPages });
   }
@@ -1540,12 +1545,11 @@ export class BridgeHistoryController {
         // Nexus confirmed `recordingSource === "pact"`: accept both running and ended
         // unconfirmed snapshot turns (`live.snapshot.openTurns` and `session.history.openTurn`).
         // They stay marked unsaved in turn order until confirmed complete & non-dropped by ID.
-        this.hub.allowAndApplyEndedSnapshotTurns(current.agentId, current.sessionId);
+        const reader = this.hub.openSessionReader(current.agentId, current.sessionId);
+        this.hub.confirmPactSessionAndApplySnapshot(current.agentId, current.sessionId);
         if (parsed.openTurn?.frames.length) {
-          const reader = this.hub.openSessionReader(current.agentId, current.sessionId);
-          const openSource = parsed.openTurn.ended ? "ended_snapshot" : "snapshot";
           for (const frame of parsed.openTurn.frames) {
-            reader.ingest(frame, openSource);
+            reader.ingest(frame, "snapshot");
           }
           if (parsed.openTurn.ended) {
             reader.markTurnEnded();

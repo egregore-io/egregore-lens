@@ -10383,7 +10383,11 @@ export class NexusUi {
       ? this.bridgeHistory.rowsForSession(bridgeAgentId, bridgeSessionId, { author: target, me })
       : null;
     const bridgeRows =
-      bridgeHistoryRows === null && bridgeAgentId && bridgeSessionId && runtimeMode
+      bridgeHistoryRows === null &&
+      !this.bridgeHistory.isPactHistoryRejected?.(bridgeAgentId, bridgeSessionId) &&
+      bridgeAgentId &&
+      bridgeSessionId &&
+      runtimeMode
         ? this.bridgeLive.rowsForSession(
             bridgeAgentId,
             bridgeSessionId,

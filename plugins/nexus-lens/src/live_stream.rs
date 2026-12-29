@@ -780,6 +780,12 @@ impl LiveBridge {
 
                         let snap_frames =
                             t["frames"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+                        let turn_ended = t["ended"].as_bool().unwrap_or(false)
+                            || t["completed"].as_bool().unwrap_or(false)
+                            || snap_frames.iter().any(|f| {
+                                f["data"]["pieceKind"].as_str() == Some("turn_end")
+                                    || f["data"]["kind"].as_str() == Some("turn_end")
+                            });
                         for raw_frame in snap_frames {
                             let Some(raw_event) = raw_frame["event"].as_str() else {
                                 continue;
@@ -802,6 +808,10 @@ impl LiveBridge {
                             let bseq = self.bridge_seq.fetch_add(1, Ordering::SeqCst) + 1;
                             if let Some(obj) = backfilled.as_object_mut() {
                                 obj.insert("bridgeSeq".into(), json!(bseq));
+                                obj.insert("snapshotBackfill".into(), json!(true));
+                                if turn_ended {
+                                    obj.insert("snapshotTurnEnded".into(), json!(true));
+                                }
                             }
                             let frame_ts = backfilled["occurredAt"]
                                 .as_i64()
@@ -838,12 +848,16 @@ impl LiveBridge {
                                             frame_ts,
                                         );
                                     }
-                                    self.hub.publish_live(raw_event, backfilled, bseq);
+                                    if !turn_ended {
+                                        self.hub.publish_live(raw_event, backfilled, bseq);
+                                    }
                                 }
                                 Ok(AppendOutcome::Duplicate) => {}
                                 Err(WalWriteError::AlreadyCompleted) => {}
                                 Err(err) => {
-                                    self.hub.publish_live(raw_event, backfilled, bseq);
+                                    if !turn_ended {
+                                        self.hub.publish_live(raw_event, backfilled, bseq);
+                                    }
                                     self.emit_wal_error(
                                         frame_boot.as_deref(),
                                         sid,

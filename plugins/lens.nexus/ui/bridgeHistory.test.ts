@@ -4410,9 +4410,10 @@ describe("bridgeHistory", () => {
             ],
           },
           {
-            // Legacy finalized PACT turn omitting `complete` still upgrades matching snapshot turn to saved.
+            // Explicit complete non-dropped PACT turn upgrades matching snapshot turn to saved.
             turnId: "turn_exact_id",
             status: "finalized",
+            complete: true,
             firstStep: 1,
             lastStep: 1,
             startedAt: BASE_TS,
@@ -5703,8 +5704,8 @@ describe("bridgeHistory", () => {
     try {
       await ui.store.refresh();
       mock.connect(bootId);
-      // Both leftover disk WAL replay AND ended snapshot entries from 0.3.7 must be ignored,
-      // while a running (!ended) snapshot turn is still allowed.
+      // Without `recordingSource: "pact"`, the bridge is not used for chats at all:
+      // leftover disk WAL replay and snapshot openTurns are ignored completely.
       mock.emitRef.current?.({
         type: "subscribed",
         daemonBootId: bootId,
@@ -6433,6 +6434,456 @@ describe("bridgeHistory", () => {
       ],
     );
     expect(confirmed.map((r) => r.body)).toEqual(["Saved copy of turn A"]);
+  });
+
+  it("disables bridge chat reader completely when recordingSource is absent across Core reconnect, while accepting running and ended snapshot events on PACT", async () => {
+    const T = 1_798_530_000_000;
+    const endedUnseenFrames = [
+      {
+        event: "live.piece",
+        bootId: "boot_recon",
+        liveSeq: 1,
+        bridgeSeq: 10,
+        agentId: "a_recon",
+        sessionId: "s_recon",
+        step: 2,
+        occurredAt: T,
+        snapshotBackfill: true,
+        snapshotTurnEnded: true,
+        data: {
+          pieceKind: "text",
+          turnId: "turn_unseen_ended",
+          pieceSeq: 1,
+          stepId: "st_unseen_1",
+          payload: { text: "Unseen ended backfill A" },
+        },
+      },
+      {
+        event: "live.piece",
+        bootId: "boot_recon",
+        liveSeq: 2,
+        bridgeSeq: 11,
+        agentId: "a_recon",
+        sessionId: "s_recon",
+        step: 2,
+        occurredAt: T + 1000,
+        snapshotBackfill: true,
+        snapshotTurnEnded: true,
+        data: {
+          pieceKind: "turn_end",
+          turnId: "turn_unseen_ended",
+          pieceSeq: 2,
+          pieceCount: 2,
+          payload: { status: "completed" },
+        },
+      },
+    ];
+    const runningFrames = [
+      {
+        event: "live.piece",
+        bootId: "boot_recon",
+        liveSeq: 3,
+        bridgeSeq: 12,
+        agentId: "a_recon",
+        sessionId: "s_recon",
+        step: 3,
+        occurredAt: T + 2000,
+        snapshotBackfill: true,
+        data: {
+          pieceKind: "text",
+          turnId: "turn_running_r",
+          pieceSeq: 1,
+          stepId: "st_run_1",
+          payload: { text: "Running turn R" },
+        },
+      },
+    ];
+
+    // 1. Non-PACT pane (recordingSource omitted): bridge reader is released completely;
+    //    Core reconnect backfill + live.snapshot produce zero bridge rows.
+    const mockLegacy = createMockTransport({
+      capabilities: ["history", "live_wal"],
+      onRequest: async () => ({
+        sessionId: "s_recon",
+        agentId: "a_recon",
+        livePosition: { bootId: "boot_recon", liveSeq: 0 },
+        contiguousFinishedStep: 1,
+        turns: [],
+        openTurn: null,
+        hasMore: false,
+        nextBefore: null,
+      }),
+    });
+    const hubLegacy = new BridgeLiveHub(mockLegacy.transport);
+    const historyLegacy = new BridgeHistoryController(hubLegacy);
+    historyLegacy.start();
+    hubLegacy.start();
+    mockLegacy.connect("boot_recon");
+
+    const closeLegacy = historyLegacy.openSession("a_recon", "s_recon");
+    await vi.waitFor(() => expect(historyLegacy.sessionState("a_recon", "s_recon")?.pactSourceUnavailable).toBe(true));
+
+    // Core reconnect emits tagged backfill live.piece frames followed by event: "live.snapshot".
+    for (const f of [...endedUnseenFrames, ...runningFrames]) {
+      mockLegacy.emitRef.current?.({ type: "event", event: "live.piece", data: f });
+    }
+    mockLegacy.emitRef.current?.({
+      type: "event",
+      event: "live.snapshot",
+      data: {
+        event: "live.snapshot",
+        bootId: "boot_recon",
+        data: {
+          openTurns: [
+            { sessionId: "s_recon", agentId: "a_recon", turnId: "turn_unseen_ended", ended: true, frames: endedUnseenFrames },
+            { sessionId: "s_recon", agentId: "a_recon", turnId: "turn_running_r", ended: false, frames: runningFrames },
+          ],
+        },
+      },
+    });
+    expect(hubLegacy.openReaderCount()).toBe(0);
+    expect(hubLegacy.liveRowsForOpenSession("a_recon", "s_recon", { author: "worker", me: "operator" })).toEqual([]);
+    expect(historyLegacy.rowsForSession("a_recon", "s_recon", { author: "worker", me: "operator" })).toBeNull();
+    closeLegacy();
+    historyLegacy.stop();
+    hubLegacy.stop();
+
+    // 2. PACT pane (recordingSource: "pact"): live.snapshot event delivers ended unconfirmed A + running R.
+    const mockPact = createMockTransport({
+      capabilities: ["history", "live_wal"],
+      onRequest: async () => ({
+        sessionId: "s_recon",
+        agentId: "a_recon",
+        recordingSource: "pact",
+        livePosition: { bootId: "boot_recon", liveSeq: 0 },
+        contiguousFinishedStep: 1,
+        turns: [],
+        openTurn: null,
+        hasMore: false,
+        nextBefore: null,
+      }),
+    });
+    const hubPact = new BridgeLiveHub(mockPact.transport);
+    const historyPact = new BridgeHistoryController(hubPact);
+    historyPact.start();
+    hubPact.start();
+    mockPact.connect("boot_recon");
+
+    const closePact = historyPact.openSession("a_recon", "s_recon");
+    await vi.waitFor(() => expect(historyPact.sessionState("a_recon", "s_recon")?.status).toBe("ready"));
+
+    mockPact.emitRef.current?.({
+      type: "event",
+      event: "live.snapshot",
+      data: {
+        event: "live.snapshot",
+        bootId: "boot_recon",
+        data: {
+          openTurns: [
+            { sessionId: "s_recon", agentId: "a_recon", turnId: "turn_unseen_ended", ended: true, frames: endedUnseenFrames },
+            { sessionId: "s_recon", agentId: "a_recon", turnId: "turn_running_r", ended: false, frames: runningFrames },
+          ],
+        },
+      },
+    });
+    const rowsPact = historyPact.rowsForSession("a_recon", "s_recon", { author: "worker", me: "operator" }) ?? [];
+    expect(rowsPact.map((r) => r.body)).toEqual(["Unseen ended backfill A", "Running turn R"]);
+    expect(rowsPact[0]!.bridgeUnsaved).toBe(true);
+    closePact();
+    historyPact.stop();
+    hubPact.stop();
+  });
+
+  it("preserves running openTurn prefix on PACT open when boot snapshot was empty and closed-session buffering is off, while releasing bridge reader on non-PACT", async () => {
+    const T = 1_798_540_000_000;
+    let recordingSource: "pact" | null = "pact";
+    const openTurnPayload: Record<string, unknown> = {
+      turnId: "turn_started_while_closed",
+      startedAt: T,
+      ended: false,
+      frames: [
+        {
+          event: "live.piece",
+          bootId: "boot_empty_snap",
+          liveSeq: 1,
+          bridgeSeq: 1,
+          agentId: "a_closed_start",
+          sessionId: "s_closed_start",
+          step: 7,
+          occurredAt: T,
+          data: {
+            pieceKind: "text",
+            turnId: "turn_started_while_closed",
+            pieceSeq: 1,
+            stepId: "st_closed_1",
+            payload: { text: "Running prefix started while closed " },
+          },
+        },
+      ],
+    };
+
+    const mock = createMockTransport({
+      capabilities: ["history", "live_wal"],
+      onRequest: async () => ({
+        sessionId: "s_closed_start",
+        agentId: "a_closed_start",
+        ...(recordingSource ? { recordingSource } : {}),
+        livePosition: { bootId: "boot_empty_snap", liveSeq: 1 },
+        contiguousFinishedStep: 6,
+        turns: [],
+        openTurn: openTurnPayload,
+        hasMore: false,
+        nextBefore: null,
+      }),
+    });
+
+    const hub = new BridgeLiveHub(mock.transport);
+    const history = new BridgeHistoryController(hub);
+    history.start();
+    hub.start();
+    // Boot snapshot is empty, and BridgeHistoryController turned closed-session buffering off.
+    mock.emitRef.current?.({
+      type: "status",
+      status: { available: true, daemonBootId: "boot_empty_snap", capabilities: ["history", "live_wal"] },
+    });
+    mock.emitRef.current?.({
+      type: "subscribed",
+      daemonBootId: "boot_empty_snap",
+      snapshot: { openTurns: [] },
+      replay: [],
+    });
+
+    // Piece 1 arrives while pane is CLOSED (not buffered because closed-session buffering is off).
+    mock.emitRef.current?.({
+      type: "event",
+      event: "live.piece",
+      data: (openTurnPayload.frames as Record<string, unknown>[])[0]!,
+    });
+    expect(hub.bufferedLiveCount()).toBe(0);
+
+    // User opens pane on PACT while turn is still running -> openTurn prefix + live suffix join cleanly.
+    const close1 = history.openSession("a_closed_start", "s_closed_start");
+    await vi.waitFor(() =>
+      expect(history.sessionState("a_closed_start", "s_closed_start")?.status).toBe("ready"),
+    );
+    mock.emitRef.current?.({
+      type: "event",
+      event: "live.piece",
+      data: {
+        event: "live.piece",
+        bootId: "boot_empty_snap",
+        liveSeq: 2,
+        bridgeSeq: 2,
+        agentId: "a_closed_start",
+        sessionId: "s_closed_start",
+        step: 7,
+        occurredAt: T + 500,
+        data: {
+          pieceKind: "text",
+          turnId: "turn_started_while_closed",
+          pieceSeq: 2,
+          stepId: "st_closed_1",
+          payload: { text: "and live suffix." },
+        },
+      },
+    });
+    expect(
+      (history.rowsForSession("a_closed_start", "s_closed_start", { author: "worker", me: "operator" }) ?? []).map((r) => r.body),
+    ).toEqual(["Running prefix started while closed and live suffix."]);
+    close1();
+
+    // Without recordingSource: bridge is not used for this chat at all (reader released, zero bridge rows).
+    recordingSource = null;
+    const close2 = history.openSession("a_closed_start", "s_closed_start");
+    await vi.waitFor(() =>
+      expect(history.sessionState("a_closed_start", "s_closed_start")?.pactSourceUnavailable).toBe(true),
+    );
+    expect(hub.openReaderCount()).toBe(0);
+    expect(
+      hub.liveRowsForOpenSession("a_closed_start", "s_closed_start", { author: "worker", me: "operator" }),
+    ).toEqual([]);
+    close2();
+    history.stop();
+    hub.stop();
+  });
+
+  it("rejects block-level helper-only PACT turns before mutating foreground turn T and requires explicit complete non-dropped to confirm existing unconfirmed state", () => {
+    const T = 1_798_550_000_000;
+    const table = new BridgeTurnTable({ agentId: "a_fg", sessionId: "s_fg" });
+
+    // Seed an existing unconfirmed ended foreground turn T from snapshot.
+    table.addLiveFrame(
+      {
+        event: "live.piece",
+        bootId: "boot_fg",
+        liveSeq: 1,
+        bridgeSeq: 1,
+        agentId: "a_fg",
+        sessionId: "s_fg",
+        step: 10,
+        occurredAt: T,
+        data: {
+          pieceKind: "text",
+          turnId: "turn_shared_t",
+          pieceSeq: 1,
+          stepId: "st_fg_1",
+          payload: { text: "Foreground answer in snapshot" },
+        },
+      },
+      "snapshot",
+    );
+    table.addLiveFrame(
+      {
+        event: "live.piece",
+        bootId: "boot_fg",
+        liveSeq: 2,
+        bridgeSeq: 2,
+        agentId: "a_fg",
+        sessionId: "s_fg",
+        step: 10,
+        occurredAt: T + 1000,
+        data: {
+          pieceKind: "turn_end",
+          turnId: "turn_shared_t",
+          pieceSeq: 2,
+          pieceCount: 2,
+          payload: { status: "completed" },
+        },
+      },
+      "snapshot",
+    );
+    expect(table.toConversationRows()[0]!.bridgeUnsaved).toBe(true);
+
+    // 1. Helper-only PACT turn carrying helperId ONLY on blocks (top-level helperId omitted)
+    //    must be rejected BEFORE mutating foreground turn T to saved!
+    const helperChanged = table.addHistoryTurn({
+      turnId: "turn_shared_t",
+      status: "finalized",
+      complete: true,
+      firstStep: 10,
+      lastStep: 10,
+      startedAt: T,
+      finalizedAt: T + 1000,
+      messages: [
+        {
+          id: "m_helper",
+          ordinal: 0,
+          role: "assistant",
+          author: "helper",
+          createdAt: T,
+          finalizedAt: T + 1000,
+          blocks: [
+            {
+              blockId: "blk_helper_1",
+              type: "text",
+              stepNumber: 10,
+              stepId: "st_helper_1",
+              pieceSeq: 1,
+              helperId: "helper_sub_99",
+              callId: null,
+              finished: true,
+              truncated: false,
+              text: "Helper block only",
+              name: null,
+              input: "",
+              output: "",
+              status: null,
+              createdAt: T,
+            },
+          ],
+        },
+      ],
+    });
+    expect(helperChanged).toBe(false);
+    const afterHelper = table.toConversationRows();
+    expect(afterHelper.map((r) => r.body)).toEqual(["Foreground answer in snapshot"]);
+    expect(afterHelper[0]!.bridgeUnsaved).toBe(true);
+
+    // 2. Finalized PACT turn OMITTING `complete` (undefined) must NOT promote existing unconfirmed
+    //    live/snapshot turn T to saved!
+    table.addHistoryTurn({
+      turnId: "turn_shared_t",
+      status: "finalized",
+      firstStep: 10,
+      lastStep: 10,
+      startedAt: T,
+      finalizedAt: T + 1000,
+      messages: [
+        {
+          id: "m_omitted",
+          ordinal: 0,
+          role: "assistant",
+          author: "worker",
+          createdAt: T,
+          finalizedAt: T + 1000,
+          blocks: [
+            {
+              blockId: "blk_fg_1",
+              type: "text",
+              stepNumber: 10,
+              stepId: "st_fg_1",
+              pieceSeq: 1,
+              helperId: null,
+              callId: null,
+              finished: true,
+              truncated: false,
+              text: "Foreground answer in snapshot",
+              name: null,
+              input: "",
+              output: "",
+              status: null,
+              createdAt: T,
+            },
+          ],
+        },
+      ],
+    });
+    const afterOmitted = table.toConversationRows();
+    expect(afterOmitted.map((r) => r.body)).toEqual(["Foreground answer in snapshot"]);
+    expect(afterOmitted[0]!.bridgeUnsaved).toBe(true);
+
+    // 3. Explicit complete: true && non-dropped DOES confirm foreground turn T to saved!
+    table.addHistoryTurn({
+      turnId: "turn_shared_t",
+      status: "finalized",
+      complete: true,
+      firstStep: 10,
+      lastStep: 10,
+      startedAt: T,
+      finalizedAt: T + 1000,
+      messages: [
+        {
+          id: "m_complete",
+          ordinal: 0,
+          role: "assistant",
+          author: "worker",
+          createdAt: T,
+          finalizedAt: T + 1000,
+          blocks: [
+            {
+              blockId: "blk_fg_1",
+              type: "text",
+              stepNumber: 10,
+              stepId: "st_fg_1",
+              pieceSeq: 1,
+              helperId: null,
+              callId: null,
+              finished: true,
+              truncated: false,
+              text: "Foreground answer in snapshot",
+              name: null,
+              input: "",
+              output: "",
+              status: null,
+              createdAt: T,
+            },
+          ],
+        },
+      ],
+    });
+    const afterComplete = table.toConversationRows();
+    expect(afterComplete.map((r) => r.body)).toEqual(["Foreground answer in snapshot"]);
+    expect(afterComplete[0]!.bridgeUnsaved).toBeUndefined();
   });
 
   it("settles Gateway fallback history despite hung observe_tail and serializes overlapping earlier paging in bridge mode", async () => {

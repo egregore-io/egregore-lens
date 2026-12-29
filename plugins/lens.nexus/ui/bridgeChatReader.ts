@@ -480,9 +480,6 @@ type AccumulatedStep = {
   isMeta?: boolean;
   wakeupSource?: string | null;
   occurredAt: number;
-  hasLiveFrame?: boolean;
-  fromEndedSnapshot?: boolean;
-  walOnly?: boolean;
   text: string;
   chunks?: TextChunk[];
   seenPieceSeqs?: Set<number>;
@@ -734,25 +731,6 @@ export class BridgeChatReader {
     return this.steps.size + this.turnTable.unsavedTurnCount();
   }
 
-  dropEndedSnapshotTurns(): number {
-    let dropped = this.turnTable.dropEndedSnapshotTurns().length;
-    if (this.steps.size > 0) {
-      for (const [key, entry] of [...this.steps.entries()]) {
-        if (!entry.fromEndedSnapshot || entry.hasLiveFrame) continue;
-        this.steps.delete(key);
-        if (entry.tool) {
-          this.toolsByCallId.delete(this.toolCallKey(entry.explicitTurnId, entry.tool.id));
-        }
-        dropped += 1;
-      }
-    }
-    if (dropped > 0) {
-      this.cachedRows = null;
-      this.cachedRowsKey = "";
-    }
-    return dropped;
-  }
-
   pruneStaleLiveTurns(watermark: SavedTurnsWatermark): number {
     let pruned = this.turnTable.pruneStaleLiveTurns(watermark).length;
     if (this.steps.size > 0) {
@@ -913,7 +891,7 @@ export class BridgeChatReader {
 
   ingest(
     raw: BridgeFrame,
-    source: "wal" | "snapshot" | "ended_snapshot" | "live" = "live",
+    source: "wal" | "snapshot" | "live" = "live",
   ): boolean {
     const piece = normalizeBridgeFrame(raw);
     if (!piece || !this.matches(piece)) return false;
@@ -1060,9 +1038,6 @@ export class BridgeChatReader {
               messageId: null,
               clientMessageId: null,
               occurredAt: piece.occurredAt,
-              hasLiveFrame: source === "live",
-              fromEndedSnapshot: source === "ended_snapshot",
-              walOnly: source === "wal",
               text: sayStopped(false),
               role: "assistant",
               channel: null,
@@ -1120,13 +1095,6 @@ export class BridgeChatReader {
           existingTool.tool.result = result;
         }
         if (status) existingTool.tool.status = mergeToolStatus(existingTool.tool.status, status);
-        if (source === "live") {
-          existingTool.hasLiveFrame = true;
-          existingTool.fromEndedSnapshot = false;
-        } else if (source === "snapshot") {
-          existingTool.fromEndedSnapshot = false;
-        }
-        if (source !== "wal") existingTool.walOnly = false;
         if (!existingTool.stepId && piece.stepId) existingTool.stepId = piece.stepId;
         if (piece.liveSeq > existingTool.liveSeq) existingTool.liveSeq = piece.liveSeq;
         if (piece.bridgeSeq > existingTool.bridgeSeq) existingTool.bridgeSeq = piece.bridgeSeq;
@@ -1149,9 +1117,6 @@ export class BridgeChatReader {
         messageId: piece.messageId,
         clientMessageId: piece.clientMessageId,
         occurredAt: piece.occurredAt,
-        hasLiveFrame: source === "live",
-        fromEndedSnapshot: source === "ended_snapshot",
-        walOnly: source === "wal",
         text: "",
         role: "assistant",
         channel: null,
@@ -1185,13 +1150,6 @@ export class BridgeChatReader {
           existingTool.tool.result = result;
         }
         existingTool.tool.status = mergeToolStatus(existingTool.tool.status, status);
-        if (source === "live") {
-          existingTool.hasLiveFrame = true;
-          existingTool.fromEndedSnapshot = false;
-        } else if (source === "snapshot") {
-          existingTool.fromEndedSnapshot = false;
-        }
-        if (source !== "wal") existingTool.walOnly = false;
         if (!existingTool.stepId && piece.stepId) existingTool.stepId = piece.stepId;
         if (piece.liveSeq > existingTool.liveSeq) existingTool.liveSeq = piece.liveSeq;
         if (piece.bridgeSeq > existingTool.bridgeSeq) existingTool.bridgeSeq = piece.bridgeSeq;
@@ -1220,9 +1178,6 @@ export class BridgeChatReader {
         messageId: piece.messageId,
         clientMessageId: piece.clientMessageId,
         occurredAt: piece.occurredAt,
-        hasLiveFrame: source === "live",
-        fromEndedSnapshot: source === "ended_snapshot",
-        walOnly: source === "wal",
         text: "",
         role: "assistant",
         channel: null,
@@ -1300,13 +1255,6 @@ export class BridgeChatReader {
           }
         }
       }
-      if (source === "live") {
-        existing.hasLiveFrame = true;
-        existing.fromEndedSnapshot = false;
-      } else if (source === "snapshot") {
-        existing.fromEndedSnapshot = false;
-      }
-      if (source !== "wal") existing.walOnly = false;
       if (!existing.explicitTurnId && piece.explicitTurnId) existing.explicitTurnId = piece.explicitTurnId;
       if (existing.pieceSeq === null && piece.pieceSeq !== null) existing.pieceSeq = piece.pieceSeq;
       if (!existing.stepId && piece.stepId) existing.stepId = piece.stepId;
@@ -1353,9 +1301,6 @@ export class BridgeChatReader {
       ...(isMeta ? { isMeta: true } : {}),
       ...(wakeupSource ? { wakeupSource } : {}),
       occurredAt: piece.occurredAt,
-      hasLiveFrame: source === "live",
-      fromEndedSnapshot: source === "ended_snapshot",
-      walOnly: source === "wal",
       text: chunkText,
       ...(!isUserInput && chunkText
         ? {
@@ -1381,7 +1326,7 @@ export class BridgeChatReader {
 
   ingestReplay(
     replay: ReadonlyArray<{ walKey: string; frames: readonly BridgeFrame[] }>,
-    source: "wal" | "snapshot" | "ended_snapshot" = "wal",
+    source: "wal" | "snapshot" = "wal",
   ): number {
     let applied = 0;
     for (const entry of replay) {
@@ -2295,10 +2240,9 @@ type SnapshotTurnEntry = {
 
 function extractSnapshotTurns(
   snapshot: Record<string, unknown> | null | undefined,
-): { running: SnapshotTurnEntry[]; ended: SnapshotTurnEntry[] } {
-  const running: SnapshotTurnEntry[] = [];
-  const ended: SnapshotTurnEntry[] = [];
-  if (!snapshot) return { running, ended };
+): SnapshotTurnEntry[] {
+  const entries: SnapshotTurnEntry[] = [];
+  if (!snapshot) return entries;
   const dataObj = rec(snapshot.data) ?? snapshot;
   const openTurns = Array.isArray(dataObj.openTurns) ? dataObj.openTurns : [];
   for (const turn of openTurns) {
@@ -2324,18 +2268,16 @@ function extractSnapshotTurns(
       turnObj.ended === true ||
       turnObj.completed === true ||
       hasTurnEndFrame;
-    const entry: SnapshotTurnEntry = {
+    entries.push({
       walKey: `${sid}:${tid}`,
       sessionId: sid,
       agentId: aid,
       turnId: tid,
       ended: isEnded,
       frames,
-    };
-    if (isEnded) ended.push(entry);
-    else running.push(entry);
+    });
   }
-  return { running, ended };
+  return entries;
 }
 
 function snapshotEntryMatchesSession(
@@ -2397,9 +2339,8 @@ export class BridgeLiveHub {
   private readonly globalListeners = new Set<() => void>();
   private readonly bridgeEventListeners = new Set<(event: BridgeLiveHubEvent) => void>();
   private readonly bufferedReplay: Array<{ walKey: string; frames: BridgeFrame[] }> = [];
-  private latestSnapshotRunning: SnapshotTurnEntry[] = [];
-  private latestSnapshotEnded: SnapshotTurnEntry[] = [];
-  private readonly endedSnapshotAllowedSessions = new Set<string>();
+  private latestSnapshotOpenTurns: SnapshotTurnEntry[] = [];
+  private readonly pactConfirmedSessions = new Set<string>();
   private readonly bufferedLiveBySession = new Map<string, BridgeFrame[]>();
   private skipClosedSessionBuffering = false;
 
@@ -2469,37 +2410,63 @@ export class BridgeLiveHub {
         const bootId = typeof msg.daemonBootId === "string" && msg.daemonBootId ? msg.daemonBootId : null;
         const bootChanged = Boolean(this.lastBootId && bootId && this.lastBootId !== bootId);
         if (bootId) this.lastBootId = bootId;
-        if (bootChanged) this.endedSnapshotAllowedSessions.clear();
+        if (bootChanged) this.pactConfirmedSessions.clear();
         this.available = true;
         this.reason = "connected";
-        // Never replay leftover disk WAL (`msg.replay`). Extract only snapshot
-        // `openTurns`, separating running (`!ended`) turns from ended unconfirmed
-        // turns (which are applied only for sessions whose Nexus reports `recordingSource`).
-        const { running: snapshotRunning, ended: snapshotEnded } = extractSnapshotTurns(msg.snapshot);
-        this.latestSnapshotRunning = snapshotRunning;
-        this.latestSnapshotEnded = snapshotEnded;
+        // Never replay legacy disk WAL (`msg.replay`). Extract only snapshot `openTurns`
+        // (plus in-memory aggregate entries if a bridge emits them in `msg.replay`).
+        const snapshotOpenTurns = extractSnapshotTurns(msg.snapshot);
+        for (const entry of msg.replay) {
+          if (!entry || !Array.isArray(entry.frames) || entry.frames.length === 0) continue;
+          const allAggregate = entry.frames.every((f) => rec(f?.data)?.aggregate === true);
+          if (!allAggregate) continue;
+          const firstPiece = normalizeBridgeFrame(entry.frames[0]!);
+          if (firstPiece?.helperId) continue;
+          const entryObj = rec(entry);
+          const isEnded =
+            entryObj?.ended === true ||
+            entry.frames.some(
+              (f) => rec(f?.data)?.ended === true || normalizeBridgeFrame(f)?.pieceKind === "turn_end",
+            );
+          const sid = firstPiece?.sessionId ?? "";
+          const aid = firstPiece?.agentId ?? "";
+          const tid = firstPiece?.explicitTurnId ?? firstPiece?.turnId ?? entry.walKey;
+          if (!snapshotOpenTurns.some((r) => r.sessionId === sid && r.turnId === tid)) {
+            snapshotOpenTurns.push({
+              walKey: entry.walKey,
+              sessionId: sid,
+              agentId: aid,
+              turnId: tid,
+              ended: isEnded,
+              frames: entry.frames,
+            });
+          }
+        }
+        this.latestSnapshotOpenTurns = snapshotOpenTurns;
         this.bufferedReplay.length = 0;
         if (!this.skipClosedSessionBuffering) {
-          this.bufferedReplay.push(...snapshotRunning);
+          this.bufferedReplay.push(...snapshotOpenTurns.filter((e) => !e.ended));
         }
         if (this.skipClosedSessionBuffering) {
           this.bufferedLiveBySession.clear();
         }
         for (const [key, reader] of this.readers.entries()) {
           // Additive & idempotent: NEVER wipe existing open turns on boot change
-          // or socket reconnect.
-          const matchingRunning = snapshotRunning.filter((entry) =>
-            snapshotEntryMatchesSession(entry, reader.agentId, reader.sessionId),
-          );
-          if (matchingRunning.length > 0) {
-            reader.ingestReplay(matchingRunning, "snapshot");
-          }
-          if (!bootChanged && this.endedSnapshotAllowedSessions.has(key)) {
-            const matchingEnded = snapshotEnded.filter((entry) =>
+          // or socket reconnect. When BridgeHistoryController is active, apply snapshot
+          // openTurns ONLY for sessions confirmed `recordingSource === "pact"`.
+          if (!this.skipClosedSessionBuffering) {
+            const matchingRunning = snapshotOpenTurns.filter(
+              (entry) => !entry.ended && snapshotEntryMatchesSession(entry, reader.agentId, reader.sessionId),
+            );
+            if (matchingRunning.length > 0) {
+              reader.ingestReplay(matchingRunning, "snapshot");
+            }
+          } else if (!bootChanged && this.pactConfirmedSessions.has(key)) {
+            const matching = snapshotOpenTurns.filter((entry) =>
               snapshotEntryMatchesSession(entry, reader.agentId, reader.sessionId),
             );
-            if (matchingEnded.length > 0) {
-              reader.ingestReplay(matchingEnded, "ended_snapshot");
+            if (matching.length > 0) {
+              reader.ingestReplay(matching, "snapshot");
             }
           }
           this.notifySession(reader.agentId, reader.sessionId);
@@ -2527,24 +2494,69 @@ export class BridgeLiveHub {
           ? msg.event
           : (typeof msg.data.event === "string" ? msg.data.event : "live.piece");
         this.emitBridgeEvent({ type: "event", event: eventName, data: msg.data });
+        if (eventName === "live.snapshot") {
+          const snapshotOpenTurns = extractSnapshotTurns(msg.data);
+          this.latestSnapshotOpenTurns = snapshotOpenTurns;
+          if (!this.skipClosedSessionBuffering) {
+            this.bufferedReplay.length = 0;
+            this.bufferedReplay.push(...snapshotOpenTurns.filter((e) => !e.ended));
+          }
+          for (const [key, reader] of this.readers.entries()) {
+            let applied = 0;
+            if (!this.skipClosedSessionBuffering) {
+              const matchingRunning = snapshotOpenTurns.filter(
+                (entry) => !entry.ended && snapshotEntryMatchesSession(entry, reader.agentId, reader.sessionId),
+              );
+              if (matchingRunning.length > 0) {
+                applied += reader.ingestReplay(matchingRunning, "snapshot");
+              }
+            } else if (this.pactConfirmedSessions.has(key)) {
+              const matching = snapshotOpenTurns.filter((entry) =>
+                snapshotEntryMatchesSession(entry, reader.agentId, reader.sessionId),
+              );
+              if (matching.length > 0) {
+                applied += reader.ingestReplay(matching, "snapshot");
+              }
+            }
+            if (applied > 0) {
+              this.notifySession(reader.agentId, reader.sessionId);
+            }
+          }
+          return;
+        }
         if (eventName !== "live.piece" && eventName !== "live.turn_recorded") return;
         const frame =
           eventName === "live.turn_recorded"
             ? { ...msg.data, event: "live.turn_recorded" }
             : msg.data;
+        const isSnapshotBackfill =
+          frame.snapshotBackfill === true || rec(frame.data)?.snapshotBackfill === true;
+        const isSnapshotTurnEnded =
+          frame.snapshotTurnEnded === true || rec(frame.data)?.snapshotTurnEnded === true;
         const agentId = typeof frame.agentId === "string" ? frame.agentId : "";
         const sessionId = typeof frame.sessionId === "string" ? frame.sessionId : "";
         if (sessionId) {
           let delivered = false;
-          for (const reader of this.readers.values()) {
+          for (const [key, reader] of this.readers.entries()) {
             if (reader.sessionId !== sessionId) continue;
             if (agentId && reader.agentId && reader.agentId !== agentId) continue;
             delivered = true;
+            if (isSnapshotBackfill) {
+              if (this.skipClosedSessionBuffering) {
+                if (!this.pactConfirmedSessions.has(key)) continue;
+              } else if (isSnapshotTurnEnded) {
+                continue;
+              }
+              if (reader.ingest(frame, "snapshot")) {
+                this.notifySession(reader.agentId, reader.sessionId);
+              }
+              continue;
+            }
             if (reader.ingest(frame)) {
               this.notifySession(reader.agentId, reader.sessionId);
             }
           }
-          if (!delivered && !this.skipClosedSessionBuffering) {
+          if (!delivered && !this.skipClosedSessionBuffering && !isSnapshotBackfill) {
             let queue = this.bufferedLiveBySession.get(sessionId);
             if (!queue) {
               queue = [];
@@ -2717,28 +2729,30 @@ export class BridgeLiveHub {
     }
   }
 
-  /** Open a live reader for an actively displayed chat and apply any currently running snapshot turn. */
+  /** Open a live reader for an actively displayed chat without applying unconfirmed snapshot turns yet. */
   openSessionReader(agentId: string, sessionId: string): BridgeChatReader {
     const key = sessionKey(agentId, sessionId);
     let reader = this.readers.get(key);
     if (!reader) {
       reader = new BridgeChatReader(agentId, sessionId);
-      const running = this.latestSnapshotRunning.filter((entry) =>
-        snapshotEntryMatchesSession(entry, agentId, sessionId),
-      );
-      if (running.length > 0) {
-        reader.ingestReplay(running, "snapshot");
+      if (!this.skipClosedSessionBuffering) {
+        const running = this.latestSnapshotOpenTurns.filter(
+          (entry) => !entry.ended && snapshotEntryMatchesSession(entry, agentId, sessionId),
+        );
+        if (running.length > 0) {
+          reader.ingestReplay(running, "snapshot");
+        }
       }
       this.readers.set(key, reader);
     }
     return reader;
   }
 
-  /** Release a chat's live reader when its last viewer closes so closed chats hold zero frames. */
+  /** Release a chat's live reader when its last viewer closes or PACT history is unavailable. */
   releaseSessionReader(agentId: string, sessionId: string): void {
     const key = sessionKey(agentId, sessionId);
     this.readers.delete(key);
-    this.endedSnapshotAllowedSessions.delete(key);
+    this.pactConfirmedSessions.delete(key);
     this.bufferedLiveBySession.delete(sessionId);
     this.transport?.resetOffsets?.(sessionId);
   }
@@ -2807,25 +2821,17 @@ export class BridgeLiveHub {
     return reader ? reader.hasTableTurn(turnId) : false;
   }
 
-  /** Allow and apply buffered ended-unconfirmed snapshot turns for a session whose Nexus reports `recordingSource`. */
-  allowAndApplyEndedSnapshotTurns(agentId: string, sessionId: string): number {
+  /** Confirm PACT history for this session and apply all buffered snapshot openTurns (running + ended unconfirmed). */
+  confirmPactSessionAndApplySnapshot(agentId: string, sessionId: string): number {
     const key = sessionKey(agentId, sessionId);
-    this.endedSnapshotAllowedSessions.add(key);
+    this.pactConfirmedSessions.add(key);
     const reader = this.readers.get(key);
     if (!reader) return 0;
-    const ended = this.latestSnapshotEnded.filter((entry) =>
+    const matching = this.latestSnapshotOpenTurns.filter((entry) =>
       snapshotEntryMatchesSession(entry, agentId, sessionId),
     );
-    if (ended.length === 0) return 0;
-    return reader.ingestReplay(ended, "ended_snapshot");
-  }
-
-  /** Disallow ended snapshot turns (0.3.7 legacy mode without `recordingSource`) and drop any not seen live. */
-  rejectEndedSnapshotTurns(agentId: string, sessionId: string): number {
-    const key = sessionKey(agentId, sessionId);
-    this.endedSnapshotAllowedSessions.delete(key);
-    const reader = this.readers.get(key);
-    return reader ? reader.dropEndedSnapshotTurns() : 0;
+    if (matching.length === 0) return 0;
+    return reader.ingestReplay(matching, "snapshot");
   }
 
   liveRowsForOpenSession(

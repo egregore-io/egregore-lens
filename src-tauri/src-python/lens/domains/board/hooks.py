@@ -767,7 +767,9 @@ def process_event(event: dict[str, Any], *, now_ms: int | None = None) -> None:
                     hold_extra["repro"] = repro
                 if change_link:
                     hold_extra["changeLink"] = change_link
-                recipients = _dedupe_agent_recipients(conn, project_id, [change_builder_id, owner_id])
+                # HOLD goes only to the one who acts next: change builder, falling back to ticket owner.
+                hold_target = change_builder_id or owner_id
+                recipients = _dedupe_agent_recipients(conn, project_id, [hold_target])
                 if not recipients:
                     _enqueue_signal(
                         conn,
@@ -935,17 +937,14 @@ def process_event(event: dict[str, Any], *, now_ms: int | None = None) -> None:
                 )
 
         # 6. Explicit @mentions -> mentioned agent (Normal; independent of PASS exclusion).
-        # On PASS verdicts, only the merger (or PM fallback) is notified — never fan out extra @mentions.
+        # On review verdicts (PASS or HOLD), notify only the single next-action recipient — never fan out extra @mentions.
         # On discussion notes, route to at most one recipient (the first explicit non-self @mention).
         # Untrusted external imports (e.g. Jira) are data, never agent triggers.
         ev_cause = str(event.get("cause") or "").strip().lower()
-        is_pass_verdict = (
-            ev_type == "review.verdict"
-            and str(payload.get("verdict") or "").strip().upper() == "PASS"
-        )
+        is_verdict = ev_type == "review.verdict"
         is_discussion = ev_type in ("item.note", "item.commented")
         mentioned_recipients: set[str] = set()
-        if not is_pass_verdict and actor != "jira-sync" and ev_cause != "jira.poll":
+        if not is_verdict and actor != "jira-sync" and ev_cause != "jira.poll":
             mentions = payload.get("mentions") if isinstance(payload.get("mentions"), list) else []
             author_keys = {k for k in (actor_id.strip(), actor.strip()) if k}
             for mentioned in mentions:

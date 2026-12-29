@@ -410,5 +410,53 @@ def test_non_reviewer_pm_refused_and_code_verdict_requires_commit(temp_board_db:
         assert status == "in_review"
         active = board_store.project_active_review_conn(conn, ticket["id"])
         assert active is not None and active["receipt"] == matching_sha
+
+        # Full 40-char pin requires exact equality (rejects extra hex or shorter prefix).
+        full_pin = "feedface" * 5
+        full_ticket = board_store.create_item(
+            title="Full pin exact match",
+            item_type="ticket",
+            project_id="proj_strict",
+            owner="a_s_builder_only",
+            status="in_review",
+            actor="a_s_builder_only",
+        )
+        board_store.start_review_round(
+            item_id=full_ticket["id"],
+            reviewer_id="a_s_reviewer_only",
+            pin=full_pin,
+            actor="a_s_builder_only",
+        )
+        full_item = {
+            "id": full_ticket["id"],
+            "egregoreProjectId": "proj_strict",
+            "status": "in_review",
+            "assignee": {"id": "a_s_builder_only"},
+        }
+        for bad_sha in (full_pin[:7], full_pin + "aa"):
+            bad_args = SimpleNamespace(
+                item_id=full_ticket["id"],
+                expected_project_id="proj_strict",
+                verdict="pass",
+                round_ref=None,
+                commit=bad_sha,
+                merge_commit=None,
+                note="Bad full pin match",
+            )
+            with pytest.raises(ValueError, match="does not match the pinned round version"):
+                done_check._review(conn, bad_args, full_item, "a_s_reviewer_only")
+
+        exact_args = SimpleNamespace(
+            item_id=full_ticket["id"],
+            expected_project_id="proj_strict",
+            verdict="pass",
+            round_ref=None,
+            commit=full_pin,
+            merge_commit=None,
+            note="Exact full pin match",
+        )
+        status, _ = done_check._review(conn, exact_args, full_item, "a_s_reviewer_only")
+        conn.commit()
+        assert status == "in_review"
     finally:
         conn.close()

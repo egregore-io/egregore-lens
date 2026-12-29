@@ -1512,8 +1512,8 @@ def test_review_verdict_delivery_recipients_coalescing_and_withdraw(tmp_path: Pa
     board_hooks.flush_due_intents(sender=fake_send, now_ms=t0 + 5_500)
 
     by_to = {m["to"]: m for m in sent}
-    assert set(by_to.keys()) == {"change_builder", "ticket_owner"}
-    assert len(sent) == 2
+    assert set(by_to.keys()) == {"change_builder"}
+    assert len(sent) == 1
     for msg in by_to.values():
         assert msg["priority"] == "urgent"
         assert "First missing guard" in msg["body"]
@@ -1657,7 +1657,7 @@ def test_review_verdict_delivery_recipients_coalescing_and_withdraw(tmp_path: Pa
     sent.clear()
     board_hooks.process_event(ev_same["event"], now_ms=t0 + 60_000)
     board_hooks.flush_due_intents(sender=fake_send, now_ms=t0 + 66_000)
-    assert {m["to"] for m in sent} == {same_name_a, same_name_b}
+    assert {m["to"] for m in sent} == {same_name_b}
 
     # Regression: an owner sharing the reviewer's display name (different durable ID)
     # MUST still receive HOLD notices (self-exclusion compares durable IDs, not names).

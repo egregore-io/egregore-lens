@@ -177,7 +177,11 @@ def _review(conn, body, item, actor) -> tuple[str, str]:
         )
     if round_pin and body.commit:
         commit_low = body.commit.strip().lower()
-        if not (commit_low.startswith(round_pin) or round_pin.startswith(commit_low)):
+        if len(round_pin) in (40, 64):
+            matches_pin = commit_low == round_pin
+        else:
+            matches_pin = len(commit_low) >= len(round_pin) and commit_low.startswith(round_pin)
+        if not matches_pin:
             raise ValueError(
                 f"Reviewed --commit ({body.commit}) does not match the pinned round version ({round_pin})"
             )

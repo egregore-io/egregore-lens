@@ -5,7 +5,7 @@ import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { localGateway, onLocalGatewayChange } from "./localGateway";
+import { localDiscussionsSource, localGateway, onLocalGatewayChange } from "./localGateway";
 
 let home: string;
 let daemon: Server | null = null;
@@ -60,4 +60,27 @@ it("tells when Nexus writes one of its files, until nobody asks any more", async
   await new Promise(resolve => setTimeout(resolve, 100));
   expect(listener).not.toHaveBeenCalled();
   expect(() => onLocalGatewayChange(path.join(home, "missing"), listener)()).not.toThrow();
+});
+
+it("localDiscussionsSource falls back to bridge://local only when gateway.json is absent and daemon IPC is present", async () => {
+  const socket = path.join(home, "daemon.sock");
+  writeFileSync(path.join(home, "daemon-ipc-endpoint.json"), JSON.stringify({ path: socket, token: "made-up-endpoint-token", daemonBootId: "boot-local" }));
+  expect(await localDiscussionsSource(home)()).toEqual({ url: "bridge://local", token: null, daemonBootId: "boot-local" });
+
+  // Corrupt gateway.json must not silently downgrade to bridge://local.
+  writeFileSync(path.join(home, "gateway.json"), "{not-json");
+  await expect(localDiscussionsSource(home)()).rejects.toThrow(/^The local Nexus did not answer$/);
+});
+
+it("localDiscussionsSource never downgrades a refused token or remote gateway.json", async () => {
+  await nexus({ error: { code: -32015, message: "local.operator.token requires local operator authority" } });
+  expect(await localDiscussionsSource(home)()).toBeNull();
+
+  writeFileSync(path.join(home, "gateway.json"), JSON.stringify({ url: "http://example.org:47000/" }));
+  await expect(localDiscussionsSource(home)()).rejects.toThrow(/^The local Nexus did not answer$/);
+});
+
+it("localDiscussionsSource returns the Gateway and token when gateway.json is present and local", async () => {
+  await nexus({ result: { token: "made-up-operator-token" } });
+  expect(await localDiscussionsSource(home)()).toEqual({ url: "http://127.0.0.1:47000/", token: "made-up-operator-token" });
 });

@@ -31,7 +31,7 @@ function world({ refuse = () => false as boolean, fails = (() => undefined) as (
   const file = path.join(folder, "work", "notes.md");
   writeFileSync(file, "# Notes\n\nCheck the totals\n");
   const nexus = guardedStore(["threads.sql", "reviews.sql"].map(name => readFileSync(path.resolve(__dirname, "../../storage/sqlite", name), "utf8")).join("\n") + INCOMING_SCHEMA);
-  const state = { daemonBootId: "first", authorId: human, board: "todo", gateway: GATEWAY as string | null, token: TOKEN, silent: false,
+  const state = { daemonBootId: "first", authorId: human, board: "todo", gateway: GATEWAY as string | null, token: TOKEN as string | null, silent: false,
     look: null as (() => Promise<never>) | null, lookAfter: 0 };
   const asked = { slow: null as Promise<void> | null, signals: [] as AbortSignal[], taken: null as ((route: string) => void) | null };
   const gatewayListeners = new Set<() => void>();
@@ -751,4 +751,65 @@ it("rechecks a file by ID before the first refresh after a new boot", async () =
   tell();
   await vi.waitFor(() => expect(host.visit()?.id ?? first).not.toBe(first), { timeout: 6000 });
   expect((await host.comments.listEntries(thread.id)).entries.map(e => e.body)).toEqual(["Remember"]);
+}, 9000);
+
+it("keeps discussions live on bridge://local without a Gateway token and reconnects when a Gateway appears", async () => {
+  const { start, state, nexus, file, tell, reads } = world();
+  state.gateway = "bridge://local";
+  state.token = null;
+  // Mirror localDiscussionsHost in main.ts, whose pluginStore uses daemon IPC rather than right.ask.
+  const direct = nexus.client("human:operator");
+  const localStorage = async () => ({
+    read: (req: Parameters<typeof direct.read>[0]) => direct.read(req),
+    batch: (req: Parameters<typeof direct.batch>[0]) => direct.batch(req),
+    receipt: (key: string) => direct.receipt(key),
+    changes: (_req: unknown, signal: AbortSignal) => new Promise((_resolve, reject) => {
+      const stop = () => reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+      if (signal.aborted) stop(); else signal.addEventListener("abort", stop, { once: true });
+    }),
+  });
+  const host = start("linux", { storage: localStorage as unknown as typeof gatewayFixture });
+  await connected(host);
+  const first = host.visit()!;
+  expect(first.source).toBe("bridge://local");
+  const thread = await host.comments.openThread(comment(file));
+  await host.comments.append(thread.id, { kind: "note", body: "Local bridge comment" });
+  expect((await host.comments.listEntries(thread.id)).entries.map(e => e.body)).toEqual(["Local bridge comment"]);
+  expect(reads).toEqual([]);
+
+  // Local recipient delivers over daemon IPC messages, and remote recipient stays unreached without a Gateway HTTP token.
+  const entry = await host.comments.append(thread.id, { kind: "ask", body: "Bridge ping" });
+  const { recipients: [localRes, remoteRes] } = await host.comments.deliver!(entry.id, {
+    recipients: [
+      {
+        agent_id: "local_agent",
+        label: "Local Agent",
+        recipient: {
+          project_id: "",
+          kind: "direct-agent:lens.nexus",
+          source: "bridge://local",
+          target_id: JSON.stringify(["local_agent", null]),
+        },
+      },
+      {
+        agent_id: "remote_agent",
+        label: "Remote Agent",
+        recipient: {
+          project_id: "",
+          kind: "direct-agent:lens.nexus",
+          source: "bridge://local",
+          target_id: JSON.stringify(["remote_agent", "peer-node"]),
+        },
+      },
+    ],
+  });
+  expect(localRes?.state).toBe("sent");
+  expect(remoteRes?.state).toBe("unknown");
+  expect(reads).toEqual([]);
+
+  state.gateway = GATEWAY;
+  state.token = TOKEN;
+  tell();
+  await vi.waitFor(() => expect(host.visit()?.source).toBe(GATEWAY), { timeout: 6000 });
+  expect(host.visit()?.id).not.toBe(first.id);
 }, 9000);

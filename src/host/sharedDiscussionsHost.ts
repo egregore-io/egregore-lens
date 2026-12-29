@@ -81,10 +81,10 @@ export type Parts = {
   platform?: NodeJS.Platform;
   replyPlacement?: (event: ReplyPlacement) => void;
   /**
-   * The Gateway and the local operator's token, read anew each time. The token stays in here. Used for messaging and the visit identity.
+   * The Gateway and the local operator's token (or `bridge://local` with a null token when no Gateway is configured), read anew each time.
    * Null when Nexus answers but gives this person no access any more. It throws when nobody answers for a moment.
    */
-  gateway(): Promise<{ url: string; token: string; daemonBootId?: string } | null>;
+  gateway(): Promise<{ url: string; token: string | null; daemonBootId?: string } | null>;
   /** Tells when the Gateway or the access may have changed, so that nobody waits for the next look. */
   onGatewayChange?(listener: () => void): () => void;
   /** The registration of the Action Board, which owns the discussions on tickets. */
@@ -214,8 +214,8 @@ export function sharedDiscussionsHost(parts: Parts) {
   /** `feed` fails when Nexus does not answer any more. */
   type Connection = { now: DiscussionVisit; right: Access; feed: Promise<void> };
   let latest: Access | null = null;
-  /** The right to use the store: for one Gateway and one login. It ends once, also for what is under way, and never returns. */
-  function access(source: string, token: string, daemonBootId?: string) {
+  /** The right to use the store: for one Gateway (or local bridge) and one login. It ends once, also for what is under way, and never returns. */
+  function access(source: string, token: string | null, daemonBootId?: string) {
     const id = ++visits;
     const ended = new AbortController();
     const live = () => (ended.signal.aborted ? null : id);
@@ -234,6 +234,7 @@ export function sharedDiscussionsHost(parts: Parts) {
     /** Nothing that failed here says more than that: neither the error of the request nor an answer may carry the token on. */
     async function ask(path: string, mostMs: number, sent?: unknown) {
       await check();
+      if (!token) throw silent();
       let answer;
       try {
         const response = await send(source + path, { method: sent === undefined ? "GET" : "POST", redirect: "error",
@@ -249,7 +250,7 @@ export function sharedDiscussionsHost(parts: Parts) {
       await check();
       return answer;
     }
-    return { source, signal: ended.signal, live, end, check, ask };
+    return { source, hasGateway: () => token !== null, signal: ended.signal, live, end, check, ask };
   }
 
   // Lens's own command for agents is not there on Windows. A file says there what the command says elsewhere.
@@ -324,7 +325,7 @@ export function sharedDiscussionsHost(parts: Parts) {
   /** An agent on another computer. Only the Gateway has the way there. */
   async function elsewhere({ agentId, name, text, number, metadata }: Parameters<Parameters<typeof commentDelivery>[0]["elsewhere"]>[0]): Promise<Taken> {
     const right = latest;
-    if (!right?.live()) return { state: "not_reached" };
+    if (!right?.live() || !right.hasGateway()) return { state: "not_reached" };
     try {
       const { status, body } = await right.ask("/api/v1/messages", 15_000,
         { to: { verb: "dm", agentId, name }, body: text, idempotencyKey: number, ...(metadata && { metadata }) });

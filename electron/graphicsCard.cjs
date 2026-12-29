@@ -961,8 +961,221 @@ function readLinuxFdinfoVramBytes(pids, fsMod = fs) {
   return res && !res.ambiguous ? res.bytes : null;
 }
 
-function extractGpuInfoActiveSignal(gpuInfo) {
+function isSoftwareRendererString(rawRenderer) {
+  const lower = String(rawRenderer || "").trim().toLowerCase();
+  if (!lower) return false;
+  return (
+    lower.includes("swiftshader") ||
+    lower.includes("llvmpipe") ||
+    lower.includes("softpipe") ||
+    lower.includes("basic render driver")
+  );
+}
+
+function extractModelToken(raw) {
+  const m = String(raw || "")
+    .toLowerCase()
+    .match(/\b(?:rtx|gtx|rx|quadro|tesla|arc)\s*[a-z]?\d{3,4}(?:\s*(?:ti|super|xt|xtx|m))?\b/);
+  return m ? m[0].replace(/\s+/g, " ").trim() : "";
+}
+
+function parseRendererSignal(rawRenderer) {
+  const trimmed = String(rawRenderer || "").trim();
+  if (!trimmed) return null;
+  const lower = trimmed.toLowerCase();
+  if (isSoftwareRendererString(lower)) return null;
+
+  let vendor = "";
+  if (
+    lower.includes("nvidia") ||
+    lower.includes("geforce") ||
+    lower.includes("quadro") ||
+    /\brtx\b/.test(lower) ||
+    /\bgtx\b/.test(lower)
+  ) {
+    vendor = VENDOR_NVIDIA;
+  } else if (
+    lower.includes("amd") ||
+    lower.includes("radeon") ||
+    lower.includes("radeonsi") ||
+    lower.includes("radv") ||
+    /\bati\b/.test(lower)
+  ) {
+    vendor = VENDOR_AMD;
+  } else if (
+    lower.includes("intel") ||
+    lower.includes("iris") ||
+    lower.includes("uhd graphics") ||
+    lower.includes("hd graphics") ||
+    /\barc\b/.test(lower)
+  ) {
+    vendor = VENDOR_INTEL;
+  }
+  if (!vendor) return null;
+  return {
+    vendor,
+    device: "",
+    renderer: lower,
+    raw: trimmed,
+    modelToken: extractModelToken(lower),
+    source: "renderer",
+  };
+}
+
+function cardContradictsRendererModel(card, signal) {
+  if (!card || !signal || !signal.modelToken) return false;
+  const cardToken = extractModelToken(card.name || card.shortName || "");
+  return Boolean(cardToken && cardToken !== signal.modelToken);
+}
+
+function matchCardFromRendererSignal(signal, cards) {
+  if (!signal || !signal.vendor || !Array.isArray(cards) || cards.length === 0) return null;
+  const sameVendor = cards.filter((c) => c.vendor === signal.vendor);
+  if (sameVendor.length === 0) return null;
+
+  const genericNames = new Set([
+    "amd radeon",
+    "amd radeon graphics",
+    "intel graphics",
+    "nvidia graphics",
+    "graphics card",
+  ]);
+  const specificNameMatches = sameVendor
+    .map((c) => {
+      const candidate = String(c.name || "").trim().toLowerCase();
+      if (candidate.length < 6 || genericNames.has(candidate)) return null;
+      return signal.renderer.includes(candidate) ? { card: c, len: candidate.length } : null;
+    })
+    .filter(Boolean)
+    .sort((a, b) => b.len - a.len);
+
+  if (specificNameMatches.length === 1) {
+    return specificNameMatches[0].card;
+  }
+  if (
+    specificNameMatches.length > 1 &&
+    specificNameMatches[0].len > specificNameMatches[1].len
+  ) {
+    return specificNameMatches[0].card;
+  }
+
+  if (signal.modelToken) {
+    const tokenMatches = sameVendor.filter(
+      (c) => extractModelToken(c.name || c.shortName || "") === signal.modelToken,
+    );
+    if (tokenMatches.length === 1) return tokenMatches[0];
+  }
+
+  const compatible = sameVendor.filter((c) => !cardContradictsRendererModel(c, signal));
+  if (compatible.length === 1 && sameVendor.length === 1) {
+    return compatible[0];
+  }
+  return null;
+}
+
+function readLinuxGpuOpenDeviceFiles(pids, fsMod = fs) {
+  if (typeof fsMod?.readdirSync !== "function" || typeof fsMod?.readlinkSync !== "function") {
+    return null;
+  }
+  const nvidiaIndices = new Set();
+  const renderNodes = new Set();
+
+  for (const pid of pids) {
+    if (!Number.isInteger(pid) || pid <= 0) continue;
+    const fdDir = `/proc/${pid}/fd`;
+    let entries = [];
+    try {
+      entries = fsMod.readdirSync(fdDir);
+    } catch {
+      continue;
+    }
+    for (const fd of entries) {
+      let target = "";
+      try {
+        target = String(fsMod.readlinkSync(path.join(fdDir, fd)) || "").trim();
+      } catch {
+        continue;
+      }
+      if (!target) continue;
+      // Only concrete per-adapter device nodes count as evidence; ignore generic control
+      // handles (/dev/nvidiactl, /dev/nvidia-modeset, /dev/nvidia-uvm).
+      const nvMatch = target.match(/^\/dev\/nvidia(\d+)$/);
+      if (nvMatch) {
+        nvidiaIndices.add(Number(nvMatch[1]));
+        continue;
+      }
+      const renderMatch = target.match(/^\/dev\/dri\/(renderD\d+)$/);
+      if (renderMatch) {
+        renderNodes.add(renderMatch[1]);
+      }
+    }
+  }
+
+  if (nvidiaIndices.size === 0 && renderNodes.size === 0) {
+    return null;
+  }
+  return {
+    nvidiaIndices: Array.from(nvidiaIndices).sort((a, b) => a - b),
+    renderNodes: Array.from(renderNodes).sort(),
+  };
+}
+
+function inferActiveCardFromOpenDeviceFiles(openFiles, cards) {
+  if (!openFiles || !Array.isArray(cards) || cards.length === 0) {
+    return { card: null, ambiguous: false };
+  }
+  const matchedById = new Map();
+  let unresolvedHandle = false;
+
+  for (const idx of openFiles.nvidiaIndices || []) {
+    const matches = cards.filter(
+      (c) => c.vendor === VENDOR_NVIDIA && Number.isInteger(c.nvidiaIndex) && c.nvidiaIndex === idx,
+    );
+    if (matches.length === 1) {
+      matchedById.set(matches[0].id, matches[0]);
+    } else {
+      unresolvedHandle = true;
+    }
+  }
+
+  for (const node of openFiles.renderNodes || []) {
+    const matches = cards.filter((c) => c.renderNode === node);
+    if (matches.length === 1) {
+      matchedById.set(matches[0].id, matches[0]);
+    } else {
+      unresolvedHandle = true;
+    }
+  }
+
+  if (unresolvedHandle || matchedById.size > 1) {
+    return { card: null, ambiguous: true };
+  }
+  if (matchedById.size === 1) {
+    const [card] = matchedById.values();
+    return { card, ambiguous: false };
+  }
+  return { card: null, ambiguous: false };
+}
+
+function extractGpuInfoActiveSignal(
+  gpuInfo,
+  { platform = process.platform, webglRenderer = null } = {},
+) {
+  // 1. Renderer string (WebGL UNMASKED_RENDERER or Chromium glRenderer) is the primary source
+  //    across platforms because Linux X11 PRIME offload keeps gpuDevice[].active on the display GPU.
+  const webglSignal = parseRendererSignal(webglRenderer);
+  if (webglSignal) return webglSignal;
+
   if (!gpuInfo || typeof gpuInfo !== "object") return null;
+  const glSignal = parseRendererSignal(gpuInfo.auxAttributes?.glRenderer);
+  if (glSignal) return glSignal;
+
+  // On Linux, app.getGPUInfo('basic') marks the X11 display card active even when Chromium renders
+  // on a PRIME-offloaded card, so do not use gpuDevice[].active as active-render-card truth there.
+  if (platform === "linux") {
+    return null;
+  }
+
   const devices = Array.isArray(gpuInfo.gpuDevice) ? gpuInfo.gpuDevice : [];
   const activeDevs = devices.filter(
     (d) => d && d.active === true && Number.isInteger(d.vendorId) && Number.isInteger(d.deviceId),
@@ -973,20 +1186,13 @@ function extractGpuInfoActiveSignal(gpuInfo) {
       vendor: `0x${activeDev.vendorId.toString(16).padStart(4, "0")}`,
       device: `0x${activeDev.deviceId.toString(16).padStart(4, "0")}`,
       renderer: "",
+      raw: "",
+      modelToken: "",
+      source: "gpu_device_active",
     };
   }
   if (activeDevs.length > 1) {
-    return { ambiguous: true };
-  }
-  const renderer = String(gpuInfo.auxAttributes?.glRenderer || "").toLowerCase();
-  if (renderer && !renderer.includes("swiftshader") && !renderer.includes("llvmpipe")) {
-    let vendor = "";
-    if (renderer.includes("nvidia")) vendor = VENDOR_NVIDIA;
-    else if (renderer.includes("amd") || renderer.includes("radeon")) vendor = VENDOR_AMD;
-    else if (renderer.includes("intel")) vendor = VENDOR_INTEL;
-    if (vendor) {
-      return { vendor, device: "", renderer };
-    }
+    return { ambiguous: true, source: "gpu_device_active" };
   }
   return null;
 }
@@ -995,15 +1201,24 @@ function cardMatchesGpuSignal(card, signal) {
   if (!card || !signal || signal.ambiguous || !signal.vendor) return true;
   if (card.vendor && card.vendor !== signal.vendor) return false;
   if (signal.device && card.device && card.device !== signal.device) return false;
+  if (cardContradictsRendererModel(card, signal)) return false;
   return true;
 }
 
-function inferActiveCardFromGpuInfo(gpuInfo, cards) {
-  if (!gpuInfo || typeof gpuInfo !== "object" || !Array.isArray(cards) || cards.length === 0) {
+function inferActiveCardFromGpuInfo(
+  gpuInfo,
+  cards,
+  { platform = process.platform, webglRenderer = null } = {},
+) {
+  if (!Array.isArray(cards) || cards.length === 0) {
     return null;
   }
-  const signal = extractGpuInfoActiveSignal(gpuInfo);
+  const signal = extractGpuInfoActiveSignal(gpuInfo, { platform, webglRenderer });
   if (!signal || signal.ambiguous) return null;
+
+  if (signal.source === "renderer") {
+    return matchCardFromRendererSignal(signal, cards);
+  }
 
   if (signal.vendor && signal.device) {
     const exact = cards.filter((c) => c.vendor === signal.vendor && c.device === signal.device);
@@ -1019,19 +1234,15 @@ function inferActiveCardFromGpuInfo(gpuInfo, cards) {
     }
     return null;
   }
-
-  if (signal.renderer) {
-    const byName = cards.filter(
-      (c) => typeof c.name === "string" && c.name.trim().length >= 6 && signal.renderer.includes(c.name.trim().toLowerCase()),
-    );
-    if (byName.length === 1) return byName[0];
-    const byVendor = cards.filter((c) => c.vendor === signal.vendor);
-    if (byVendor.length === 1) return byVendor[0];
-  }
   return null;
 }
 
-function isConfirmedAdapterMismatch(triedChoice, evidence, detectedCards) {
+function isConfirmedAdapterMismatch(
+  triedChoice,
+  evidence,
+  detectedCards,
+  { platform = process.platform } = {},
+) {
   if (!triedChoice || !evidence) return false;
   const allowedIds = new Set(
     Array.isArray(triedChoice.matchedCardIds) && triedChoice.matchedCardIds.length > 0
@@ -1043,8 +1254,13 @@ function isConfirmedAdapterMismatch(triedChoice, evidence, detectedCards) {
   );
   const comparisonCards = allowedCards.length > 0 ? allowedCards : [triedChoice];
 
-  // Prioritize contradictory exact vendor/device IDs from Chromium GPUInfo over any secondary inference.
-  const signal = extractGpuInfoActiveSignal(evidence.gpuInfo);
+  const signal =
+    evidence.activeSignal !== undefined
+      ? evidence.activeSignal
+      : extractGpuInfoActiveSignal(evidence.gpuInfo, {
+          platform,
+          webglRenderer: evidence.webglRenderer || null,
+        });
   if (signal && !signal.ambiguous && signal.vendor) {
     if (signal.device) {
       const matchesAllowed = comparisonCards.some(
@@ -1052,8 +1268,10 @@ function isConfirmedAdapterMismatch(triedChoice, evidence, detectedCards) {
       );
       if (!matchesAllowed) return true;
     } else {
-      const matchesVendor = comparisonCards.some((c) => c.vendor === signal.vendor);
-      if (!matchesVendor) return true;
+      const matchesVendorAndModel = comparisonCards.some(
+        (c) => c.vendor === signal.vendor && !cardContradictsRendererModel(c, signal),
+      );
+      if (!matchesVendorAndModel) return true;
     }
   }
 
@@ -1090,6 +1308,7 @@ function createGraphicsController({
   let firstPaintPromise = null;
   let softwareDetected = false;
   let revertedOnCrash = false;
+  let reportedWebglRenderer = null;
 
   function emitChange() {
     if (typeof onStatusChange === "function") {
@@ -1170,10 +1389,19 @@ function createGraphicsController({
       gpuInfo = null;
     }
 
-    const gpuSignal = extractGpuInfoActiveSignal(gpuInfo);
-    const gpuInfoCard = inferActiveCardFromGpuInfo(gpuInfo, detectedCards);
+    const activeSignal = extractGpuInfoActiveSignal(gpuInfo, {
+      platform,
+      webglRenderer: reportedWebglRenderer,
+    });
+    const signalCard = inferActiveCardFromGpuInfo(gpuInfo, detectedCards, {
+      platform,
+      webglRenderer: reportedWebglRenderer,
+    });
+
     const vramSources = [];
-    let vramAmbiguous = false;
+    let nvidiaPmonAmbiguous = false;
+    let fdinfoAmbiguous = false;
+    let openDeviceRes = { card: null, ambiguous: false };
 
     if (platform === "linux") {
       const pids = await readGpuProcessPids();
@@ -1183,15 +1411,18 @@ function createGraphicsController({
           const pmon = await readLinuxNvidiaVramByGpu(pids);
           if (pmon) {
             if (pmon.ambiguous) {
-              vramAmbiguous = true;
+              nvidiaPmonAmbiguous = true;
             } else {
               const nvMatches = detectedCards.filter(
-                (c) => c.vendor === VENDOR_NVIDIA && Number.isInteger(c.nvidiaIndex) && c.nvidiaIndex === pmon.gpuIndex,
+                (c) =>
+                  c.vendor === VENDOR_NVIDIA &&
+                  Number.isInteger(c.nvidiaIndex) &&
+                  c.nvidiaIndex === pmon.gpuIndex,
               );
               if (nvMatches.length === 1) {
-                vramSources.push({ card: nvMatches[0], bytes: pmon.bytes });
+                vramSources.push({ card: nvMatches[0], bytes: pmon.bytes, kind: "nvidia_pmon" });
               } else {
-                vramAmbiguous = true;
+                nvidiaPmonAmbiguous = true;
               }
             }
           }
@@ -1199,53 +1430,71 @@ function createGraphicsController({
         const fdRes = readLinuxFdinfoVramByPci(pids, fsMod);
         if (fdRes) {
           if (fdRes.ambiguous) {
-            vramAmbiguous = true;
+            fdinfoAmbiguous = true;
           } else {
             const fdMatches = detectedCards.filter(
               (c) => c.pciBusId && c.pciBusId === fdRes.pciBusId,
             );
             if (fdMatches.length === 1) {
-              vramSources.push({ card: fdMatches[0], bytes: fdRes.bytes });
+              vramSources.push({ card: fdMatches[0], bytes: fdRes.bytes, kind: "drm_fdinfo" });
             } else {
-              vramAmbiguous = true;
+              fdinfoAmbiguous = true;
             }
           }
+        }
+        const openFiles = readLinuxGpuOpenDeviceFiles(pids, fsMod);
+        if (openFiles) {
+          openDeviceRes = inferActiveCardFromOpenDeviceFiles(openFiles, detectedCards);
         }
       }
     }
 
     const distinctVramCardIds = new Set(vramSources.map((s) => s.card.id));
-    if (distinctVramCardIds.size > 1) {
-      vramAmbiguous = true;
-    }
+    const vramAmbiguous =
+      nvidiaPmonAmbiguous || fdinfoAmbiguous || distinctVramCardIds.size > 1;
 
+    // Resolution priority:
+    // 1. Renderer string (WebGL UNMASKED_RENDERER or glRenderer)
+    // 2. Linux GPU process evidence (VRAM via nvidia-smi pmon / fdinfo, then open /proc/<pid>/fd device files)
+    // 3. Non-Linux gpuDevice[].active signal
+    // When no source identifies a card, activeCard stays null (never guessed and never a mismatch).
     let activeCard = null;
-    if (gpuInfoCard) {
-      activeCard = gpuInfoCard;
+    if (signalCard) {
+      activeCard = signalCard;
     } else if (
       !vramAmbiguous &&
       vramSources.length === 1 &&
-      cardMatchesGpuSignal(vramSources[0].card, gpuSignal)
+      cardMatchesGpuSignal(vramSources[0].card, activeSignal)
     ) {
       activeCard = vramSources[0].card;
+    } else if (
+      platform === "linux" &&
+      !vramAmbiguous &&
+      !openDeviceRes.ambiguous &&
+      openDeviceRes.card &&
+      cardMatchesGpuSignal(openDeviceRes.card, activeSignal)
+    ) {
+      activeCard = openDeviceRes.card;
     }
 
     let vramBytesUsed = null;
     let vramLabel = null;
-    if (
-      !vramAmbiguous &&
-      vramSources.length === 1 &&
-      activeCard &&
-      vramSources[0].card.id === activeCard.id
-    ) {
-      vramBytesUsed = vramSources[0].bytes;
-      if (activeCard.vramBytes) {
-        vramLabel = formatMemoryUsage(vramBytesUsed, activeCard.vramBytes);
+    if (activeCard) {
+      const matchingVram = vramSources.filter((s) => s.card.id === activeCard.id);
+      const sourceAmbiguous =
+        activeCard.vendor === VENDOR_NVIDIA ? nvidiaPmonAmbiguous : fdinfoAmbiguous;
+      if (!sourceAmbiguous && matchingVram.length === 1) {
+        vramBytesUsed = matchingVram[0].bytes;
+        if (activeCard.vramBytes) {
+          vramLabel = formatMemoryUsage(vramBytesUsed, activeCard.vramBytes);
+        }
       }
     }
 
     return {
       gpuInfo,
+      webglRenderer: reportedWebglRenderer,
+      activeSignal,
       activeCard,
       vramBytesUsed,
       vramLabel,
@@ -1255,8 +1504,9 @@ function createGraphicsController({
 
   async function runVerifyFirstPaint() {
     const featureStatus = getGPUFeatureStatus() || {};
-    const software = isSoftwareCompositingStatus(featureStatus);
-    const hardwareOk = isHardwareCompositingEnabled(featureStatus);
+    const softwareRenderer = isSoftwareRendererString(reportedWebglRenderer);
+    const software = isSoftwareCompositingStatus(featureStatus) || softwareRenderer;
+    const hardwareOk = !softwareRenderer && isHardwareCompositingEnabled(featureStatus);
     softwareDetected = software;
 
     const triedId = state.tryingCardId;
@@ -1281,7 +1531,7 @@ function createGraphicsController({
     }
 
     const triedChoice = cards.find((c) => c.id === triedId) || appliedCard;
-    if (isConfirmedAdapterMismatch(triedChoice, evidence, detectedCards)) {
+    if (isConfirmedAdapterMismatch(triedChoice, evidence, detectedCards, { platform })) {
       const reverted = revertToAutomatic("active_adapter_mismatch", triedId, triedName);
       return {
         checked: true,
@@ -1328,7 +1578,10 @@ function createGraphicsController({
    * Clears the "trying" marker only when hardware compositing is active and no confirmed
    * active-adapter mismatch is detected; otherwise reverts to Automatic.
    */
-  function verifyFirstPaint() {
+  function verifyFirstPaint(options = {}) {
+    if (typeof options?.renderer === "string" && options.renderer.trim()) {
+      reportedWebglRenderer = options.renderer.trim();
+    }
     if (firstPaintPromise) return firstPaintPromise;
     firstPaintPromise = runVerifyFirstPaint();
     return firstPaintPromise;
@@ -1499,8 +1752,8 @@ async function handleGraphicsSetCard(graphicsController, cardId) {
   return { ...status, ok: true, error: null };
 }
 
-async function handleGraphicsPainted(graphicsController, { tellLogs } = {}) {
-  const verifyRes = await graphicsController.verifyFirstPaint();
+async function handleGraphicsPainted(graphicsController, { renderer = null, tellLogs } = {}) {
+  const verifyRes = await graphicsController.verifyFirstPaint({ renderer });
   if (verifyRes.reverted && typeof tellLogs === "function") {
     const notice = graphicsController.getSyncSnapshot().fallbackNotice;
     tellLogs({
@@ -1541,16 +1794,20 @@ module.exports = {
   handleGraphicsPainted,
   handleGraphicsSetCard,
   inferActiveCardFromGpuInfo,
+  inferActiveCardFromOpenDeviceFiles,
   isConfirmedAdapterMismatch,
   isHardwareCompositingEnabled,
   isSoftwareCompositingStatus,
+  matchCardFromRendererSignal,
   normalizePciBusId,
   parseNvidiaPmonByGpuForPids,
   parseNvidiaPmonMbForPids,
   parseNvidiaSmiGpus,
+  parseRendererSignal,
   parseWindowsVideoControllers,
   prepareStartupGraphicsSelection,
   readLinuxFdinfoVramByPci,
   readLinuxFdinfoVramBytes,
+  readLinuxGpuOpenDeviceFiles,
   stripManagedGraphicsEnv,
 };

@@ -393,7 +393,7 @@ declare global {
       restartApp?(): Promise<boolean>;
       graphicsGetStatus?(): Promise<LensGraphicsStatus>;
       graphicsSetCard?(cardId: string): Promise<LensGraphicsStatus>;
-      graphicsNotifyPainted?(): Promise<boolean>;
+      graphicsNotifyPainted?(info?: { renderer?: string | null }): Promise<boolean>;
       graphicsAckFallback?(): Promise<boolean>;
       onGraphicsStatus?(callback: (status: LensGraphicsStatus) => void): () => void;
       onNexusStatus?(callback: (status: LensNexusSupervisorStatus) => void): () => void;

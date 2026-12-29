@@ -44,7 +44,13 @@ export type DeliveryParts = {
 const pause = (ms: number) => new Promise<void>(resolve => { const timer = setTimeout(resolve, ms); (timer as { unref?(): void }).unref?.(); });
 
 const origin = (url: string) => { try { return new URL(url).origin; } catch { return null; } };
-const sameNexus = (a: string, b: string | null) => b !== null && origin(a) !== null && origin(a) === origin(b);
+const isLocalBridge = (url: string) => url.trim().replace(/\/+$/, "") === "bridge://local";
+const sameNexus = (a: string, b: string | null) => {
+  if (b === null) return false;
+  if (isLocalBridge(a) || isLocalBridge(b)) return isLocalBridge(a) && isLocalBridge(b);
+  const oa = origin(a);
+  return oa !== null && oa !== "null" && oa === origin(b);
+};
 
 /** The agent behind a recipient as it is stored: a project's link names it, a direct one names its computer too. */
 function agentOf({ kind, target_id: target }: { kind: string; target_id: string }): { agentId: string; node: string | null } | null {

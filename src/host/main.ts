@@ -5,7 +5,7 @@ import { pluginStore } from "./pluginStore";
 import { savedNotices } from "./savedNotices";
 import { discussionAuthor } from "./discussionAuthor";
 import { nexusMessages } from "./nexusMessages";
-import { localGateway, onLocalGatewayChange } from "./localGateway";
+import { localDiscussionsSource, onLocalGatewayChange } from "./localGateway";
 import { sharedDiscussionsHost, type Parts } from "./sharedDiscussionsHost";
 import {
   createPluginRegistryService,
@@ -118,7 +118,7 @@ export async function localNeedsYouHost({
 export const localDiscussionsHost = ({ nexusHome, ...parts }:
   Omit<Parts, "gateway" | "onGatewayChange" | "storage" | "person" | "messages"> & { nexusHome: string }) =>
   sharedDiscussionsHost({ ...parts, person: () => discussionAuthor(nexusHome), messages: nexusMessages(nexusHome),
-    gateway: localGateway(nexusHome),
+    gateway: localDiscussionsSource(nexusHome),
     onGatewayChange: listener => onLocalGatewayChange(nexusHome, listener),
     // Bound to one start of Nexus by its endpoint file, which every call looks at. Another login or Gateway ends the visit.
     storage: ({ signal }) => pluginStore(lensPluginIpc(nexusHome), signal, savedNotices(nexusHome)),

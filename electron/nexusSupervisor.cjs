@@ -878,6 +878,7 @@ function createNexusSupervisor(options = {}) {
   const healthyResetMs = options.healthyResetMs ?? DEFAULT_HEALTHY_RESET_MS;
   const askFirst = options.askFirst ?? process.platform === "win32";
   const defaultStopTimeoutMs = options.stopTimeoutMs ?? DEFAULT_STOP_TIMEOUT_MS;
+  const requireGateway = options.requireGateway !== undefined ? Boolean(options.requireGateway) : true;
 
   const logFilePath =
     options.logFilePath !== undefined
@@ -1175,6 +1176,118 @@ function createNexusSupervisor(options = {}) {
     return gatewayDrain;
   }
 
+  function connectUnixOrPipe(endpointPath, timeoutMs) {
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = (ok) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        try { sock.destroy(); } catch { /* ignore */ }
+        resolve(ok);
+      };
+      const sock = net.createConnection({ path: endpointPath });
+      const timer = setTimeout(() => done(false), Math.max(50, timeoutMs));
+      if (typeof timer.unref === "function") timer.unref();
+      sock.once("connect", () => done(true));
+      sock.once("error", () => done(false));
+    });
+  }
+
+  async function probeBridgeEndpoint(ipc) {
+    if (gatewayUrl || !ipc?.ok) return false;
+    const manifest = readJsonFileSync(path.join(nexusHome, "lens-bridge", "lens-bridge-endpoint.json"));
+    if (!manifest || typeof manifest !== "object" || (manifest.version ?? 1) !== 1) return false;
+    if (typeof manifest.path !== "string" || !manifest.path) return false;
+    if (!Array.isArray(manifest.capabilities) || manifest.capabilities.length === 0) return false;
+    if (manifest.capabilities.some((cap) => typeof cap !== "string" || !cap.trim())) return false;
+    const hasBootId = typeof manifest.daemonBootId === "string" && manifest.daemonBootId.length > 0;
+    const hasPid = typeof manifest.pid === "number" && Number.isSafeInteger(manifest.pid) && manifest.pid > 1;
+    if (!hasBootId && !hasPid) return false;
+    if (hasBootId) {
+      if (typeof ipc.daemonBootId !== "string" || !ipc.daemonBootId || manifest.daemonBootId !== ipc.daemonBootId) {
+        return false;
+      }
+    }
+    if (hasPid && platform !== "win32") {
+      try {
+        process.kill(manifest.pid, 0);
+      } catch (err) {
+        if (err?.code === "ESRCH") return false;
+      }
+    }
+    if (platform === "win32") {
+      if (!/^\\\\\.\\pipe\\/.test(manifest.path)) return false;
+    } else {
+      if (!path.isAbsolute(manifest.path)) return false;
+      let stat;
+      try {
+        stat = fs.lstatSync(manifest.path);
+      } catch {
+        return false;
+      }
+      if (!stat.isSocket()) return false;
+    }
+    return connectUnixOrPipe(manifest.path, Math.min(500, healthTimeoutMs));
+  }
+
+  async function gatewayOptionalFor(ipc) {
+    if (!ipc?.ok || gatewayUrl) return false;
+    if (!requireGateway) return true;
+    return probeBridgeEndpoint(ipc);
+  }
+
+  async function failedGatewayExit(worker, activeDaemon, error, meta) {
+    if (gatewayChild !== worker || child !== activeDaemon || stopping || genRef() !== meta.gen) return;
+    gatewayChild = null;
+    const diagnostic = summarizeKnownDiagnostics(gatewayStderrTail);
+    lastError = diagnostic ? `${error}: ${diagnostic}` : error;
+    const optional = await gatewayOptionalFor(lastHealth?.ipc);
+    if (child !== activeDaemon || stopping || genRef() !== meta.gen) return;
+    if (optional) {
+      lastHealth = {
+        ...lastHealth,
+        ok: true,
+        http: { ok: false, reason: "gateway_exit" },
+        gatewayDegraded: true,
+        reason: null,
+      };
+      emitLog("lens.nexus.supervisor.gateway_exit", {
+        gatewayPid: worker.pid ?? null,
+        code: meta.code ?? null,
+        signal: meta.signal ?? null,
+        error,
+        diagnostic: diagnostic || null,
+        gatewayDegraded: true,
+      });
+      setState("healthy", "lens.nexus.supervisor.gateway_degraded", {
+        daemonBootId,
+        gatewayDegraded: true,
+        reason: "gateway_exit",
+      });
+      if (!healthTimer) startHealthLoop(meta.gen);
+      return;
+    }
+    lastFailureDetail = buildFailureDetail(lastError, "gateway_exit", {
+      program: "gateway",
+      code: meta.code ?? null,
+      signal: meta.signal ?? null,
+    });
+    emitLog("lens.nexus.supervisor.gateway_exit", {
+      gatewayPid: worker.pid ?? null,
+      code: meta.code ?? null,
+      signal: meta.signal ?? null,
+      error,
+      diagnostic: diagnostic || null,
+    });
+    clearTimers();
+    scheduleRestart(meta.gen, "gateway_exit", true);
+  }
+
+  function genRef() {
+    return generation;
+  }
+
   function launchGateway(gen, activeDaemon) {
     const script = path.join(resolvedRuntime.bundleDir, "gateway", "scripts", "gateway-serve.mjs");
     gatewayStderrTail = "";
@@ -1197,24 +1310,7 @@ function createNexusSupervisor(options = {}) {
       gatewayStderrTail = appendStderrTail(gatewayStderrTail, chunk);
     });
     function failed(error, meta = {}) {
-      if (gatewayChild !== worker || child !== activeDaemon || stopping || gen !== generation) return;
-      gatewayChild = null;
-      const diagnostic = summarizeKnownDiagnostics(gatewayStderrTail);
-      lastError = diagnostic ? `${error}: ${diagnostic}` : error;
-      lastFailureDetail = buildFailureDetail(lastError, "gateway_exit", {
-        program: "gateway",
-        code: meta.code ?? null,
-        signal: meta.signal ?? null,
-      });
-      emitLog("lens.nexus.supervisor.gateway_exit", {
-        gatewayPid: worker.pid ?? null,
-        code: meta.code ?? null,
-        signal: meta.signal ?? null,
-        error,
-        diagnostic: diagnostic || null,
-      });
-      clearTimers();
-      scheduleRestart(gen, "gateway_exit", true);
+      void failedGatewayExit(worker, activeDaemon, error, { ...meta, gen });
     }
     worker.once("error", err => failed(err.message, { code: null, signal: null }));
     worker.once("exit", (code, signal) => failed(`Gateway exited (code=${code}, signal=${signal})`, { code, signal }));
@@ -1239,10 +1335,11 @@ function createNexusSupervisor(options = {}) {
     }
     const worker = gatewayChild;
     const url = gatewayUrl || gatewayRecord()?.url;
-    const httpProbe = !url && gatewayChild
-      ? { ok: false, reason: "gateway_not_published" }
+    const gatewayOptional = await gatewayOptionalFor(ipc);
+    const httpProbe = !url && (gatewayChild || !requireGateway)
+      ? { ok: false, reason: "gateway_not_published", ...(!gatewayChild && !requireGateway ? { skipped: true } : {}) }
       : await probeHttpFn(url || "", healthPathForRuntime(), healthTimeoutMs);
-    const ok = ownership === "service"
+    const ok = ownership === "service" || gatewayOptional
       ? Boolean(ipc.ok)
       : Boolean(ipc.ok && httpProbe && httpProbe.ok);
     if (ok && !stopping && !gatewayUrl && worker && worker === gatewayChild &&
@@ -1260,7 +1357,7 @@ function createNexusSupervisor(options = {}) {
       checkedAt: new Date().toISOString(),
       ipc,
       http: httpProbe,
-      gatewayDegraded: ownership === "service" ? !Boolean(httpProbe && httpProbe.ok) : false,
+      gatewayDegraded: ownership === "service" || gatewayOptional ? !Boolean(httpProbe && httpProbe.ok) : false,
       reason: ok ? null : httpProbe?.reason || "http_unhealthy",
     };
     if (ipc.daemonBootId) daemonBootId = ipc.daemonBootId;
@@ -1329,7 +1426,7 @@ function createNexusSupervisor(options = {}) {
         if (stopping || gen !== generation || child !== activeChild) return false;
         pluginsReady = true;
       }
-      if (probe.ipc?.ok && !gatewayUrl && !gatewayChild && !gatewayRecord()
+      if (requireGateway && probe.ipc?.ok && !gatewayUrl && !gatewayChild && !gatewayRecord()
           && fs.existsSync(path.join(resolvedRuntime.bundleDir, "gateway", "scripts", "gateway-serve.mjs"))) {
         try {
           launchGateway(gen, activeChild);
@@ -1352,6 +1449,7 @@ function createNexusSupervisor(options = {}) {
         setState("healthy", "lens.nexus.supervisor.healthy", {
           daemonBootId,
           socketPath: probe.ipc?.socketPath || null,
+          ...(probe.gatewayDegraded ? { gatewayDegraded: true } : {}),
         });
         startHealthLoop(gen);
         return true;

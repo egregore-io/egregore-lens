@@ -1836,3 +1836,253 @@ test("supervisor: adopted daemonBootId change emits recovered even below unhealt
     `expected status push on daemonBootId change, got ${JSON.stringify(events)}`,
   );
 });
+
+async function listenUnixSocket(socketPath, t) {
+  const net = require("node:net");
+  const server = net.createServer();
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(socketPath, resolve);
+  });
+  t.after(() => new Promise((resolve) => server.close(() => resolve())));
+  return server;
+}
+
+test("supervisor: stays healthy with gatewayDegraded when local bridge endpoint is live and Gateway is absent", async (t) => {
+  const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), "lens-sup-bridge-ok-"));
+  const nexusHome = path.join(tmpDir, "nexus-home");
+  const bridgeDir = path.join(nexusHome, "lens-bridge");
+  const bridgeSock = path.join(bridgeDir, "lens-bridge.sock");
+  await fsp.mkdir(bridgeDir, { recursive: true });
+  await listenUnixSocket(bridgeSock, t);
+  await fsp.writeFile(
+    path.join(bridgeDir, "lens-bridge-endpoint.json"),
+    JSON.stringify({
+      version: 1,
+      path: bridgeSock,
+      daemonBootId: "boot-bridge",
+      pid: process.pid,
+      capabilities: ["agents", "history", "live_wal", "send"],
+    }),
+  );
+  const logFilePath = path.join(tmpDir, "sup.log");
+  t.after(() => fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => {}));
+
+  const sup = createNexusSupervisor({
+    nexusHome,
+    adoptOnly: true,
+    logFilePath,
+    writeStderr: null,
+    healthIntervalMs: 60_000,
+    probeIpc: async () => ({ ok: true, daemonBootId: "boot-bridge", pid: process.pid, socketPath: path.join(nexusHome, "daemon.sock") }),
+    probeHttp: async () => ({ ok: false, reason: "connection_refused" }),
+  });
+  t.after(() => sup.stop());
+
+  const snap = await sup.start();
+  assert.equal(snap.ownership, "adopted");
+  assert.equal(snap.state, "healthy");
+  assert.equal(snap.lastHealth?.ok, true);
+  assert.equal(snap.lastHealth?.gatewayDegraded, true);
+});
+
+test("supervisor: supervised daemon does not crash-loop on Gateway exit when local bridge endpoint is live", async (t) => {
+  const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), "lens-sup-bridge-gwexit-"));
+  const nexusHome = path.join(tmpDir, "nexus-home");
+  const bridgeDir = path.join(nexusHome, "lens-bridge");
+  const bridgeSock = path.join(bridgeDir, "lens-bridge.sock");
+  const bundleDir = path.join(tmpDir, "bundle");
+  const logFilePath = path.join(tmpDir, "sup.log");
+  await fsp.mkdir(bridgeDir, { recursive: true });
+  await listenUnixSocket(bridgeSock, t);
+  await fsp.mkdir(path.join(bundleDir, "gateway", "scripts"), { recursive: true });
+  await fsp.writeFile(path.join(bundleDir, "gateway", "scripts", "gateway-serve.mjs"), "");
+  await fsp.writeFile(
+    path.join(bridgeDir, "lens-bridge-endpoint.json"),
+    JSON.stringify({
+      version: 1,
+      path: bridgeSock,
+      daemonBootId: "boot-live",
+      pid: process.pid,
+      capabilities: ["agents", "history", "live_wal", "send"],
+    }),
+  );
+  t.after(() => fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => {}));
+
+  let gwSpawns = 0;
+  let daemonSpawns = 0;
+  const sup = createNexusSupervisor({
+    nexusHome,
+    env: { PATH: "/usr/bin:/bin" },
+    adoptOnly: false,
+    forceSupervise: true,
+    logFilePath,
+    writeStderr: null,
+    startupPollMs: 5,
+    startupTimeoutMs: 500,
+    initialBackoffMs: 5,
+    maxBackoffMs: 10,
+    maxCrashLoopRestarts: 1,
+    healthIntervalMs: 60_000,
+    resolveRuntime: () => ({ ok: true, bundleDir, binaryPath: process.execPath }),
+    ensureBundledPlugins: async () => {},
+    probeIpc: async () => ({ ok: true, daemonBootId: "boot-live" }),
+    probeHttp: async () => ({ ok: false, reason: "gateway_not_published" }),
+    spawn: (_bin, args) => {
+      if (args.some((a) => String(a).includes("gateway-serve.mjs"))) {
+        gwSpawns += 1;
+        const gw = makeFakeChild(9200 + gwSpawns);
+        setTimeout(() => {
+          gw.exitCode = 1;
+          gw.emit("exit", 1, null);
+        }, 5);
+        return gw;
+      }
+      daemonSpawns += 1;
+      return makeFakeChild(9100);
+    },
+  });
+  t.after(() => sup.stop());
+
+  await sup.start();
+  await waitFor(() => sup.getStatus().state === "healthy", { label: "healthy despite gateway exit" });
+  const snap = sup.getStatus();
+  assert.equal(snap.state, "healthy");
+  assert.equal(snap.lastHealth?.gatewayDegraded, true);
+  assert.equal(daemonSpawns, 1);
+  assert.equal(snap.restartCount, 0);
+});
+
+test("supervisor: rejects root, pathless, empty-capability, regular-file, stale-socket, unattributed, and stale-boot bridge manifests", async (t) => {
+  const cases = [
+    {
+      name: "root manifest instead of lens-bridge/",
+      setup: async (nexusHome, caseTest) => {
+        const sock = path.join(nexusHome, "lens-bridge.sock");
+        await listenUnixSocket(sock, caseTest);
+        await fsp.writeFile(
+          path.join(nexusHome, "lens-bridge-endpoint.json"),
+          JSON.stringify({ version: 1, path: sock, daemonBootId: "boot-new", pid: process.pid, capabilities: ["agents"] }),
+        );
+      },
+    },
+    {
+      name: "pathless manifest",
+      setup: async (nexusHome) => {
+        const dir = path.join(nexusHome, "lens-bridge");
+        await fsp.mkdir(dir, { recursive: true });
+        await fsp.writeFile(
+          path.join(dir, "lens-bridge-endpoint.json"),
+          JSON.stringify({ version: 1, daemonBootId: "boot-new", pid: process.pid, capabilities: ["agents"] }),
+        );
+      },
+    },
+    {
+      name: "empty capabilities",
+      setup: async (nexusHome, caseTest) => {
+        const dir = path.join(nexusHome, "lens-bridge");
+        const sock = path.join(dir, "lens-bridge.sock");
+        await fsp.mkdir(dir, { recursive: true });
+        await listenUnixSocket(sock, caseTest);
+        await fsp.writeFile(
+          path.join(dir, "lens-bridge-endpoint.json"),
+          JSON.stringify({ version: 1, path: sock, daemonBootId: "boot-new", pid: process.pid, capabilities: [] }),
+        );
+      },
+    },
+    {
+      name: "missing socket path",
+      setup: async (nexusHome) => {
+        const dir = path.join(nexusHome, "lens-bridge");
+        await fsp.mkdir(dir, { recursive: true });
+        await fsp.writeFile(
+          path.join(dir, "lens-bridge-endpoint.json"),
+          JSON.stringify({ version: 1, path: path.join(dir, "absent.sock"), daemonBootId: "boot-new", pid: process.pid, capabilities: ["agents"] }),
+        );
+      },
+    },
+    {
+      name: "ordinary regular file instead of socket",
+      setup: async (nexusHome) => {
+        const dir = path.join(nexusHome, "lens-bridge");
+        const file = path.join(dir, "lens-bridge.sock");
+        await fsp.mkdir(dir, { recursive: true });
+        await fsp.writeFile(file, "");
+        await fsp.writeFile(
+          path.join(dir, "lens-bridge-endpoint.json"),
+          JSON.stringify({ version: 1, path: file, daemonBootId: "boot-new", pid: process.pid, capabilities: ["agents"] }),
+        );
+      },
+    },
+    {
+      name: "stale socket without listener",
+      setup: async (nexusHome) => {
+        const dir = path.join(nexusHome, "lens-bridge");
+        const sock = path.join(dir, "lens-bridge.sock");
+        const staleBackup = path.join(dir, "stale-copy.sock");
+        await fsp.mkdir(dir, { recursive: true });
+        const net = require("node:net");
+        const srv = net.createServer();
+        await new Promise((resolve, reject) => {
+          srv.once("error", reject);
+          srv.listen(sock, resolve);
+        });
+        await fsp.link(sock, staleBackup);
+        await new Promise((resolve) => srv.close(() => resolve()));
+        await fsp.writeFile(
+          path.join(dir, "lens-bridge-endpoint.json"),
+          JSON.stringify({ version: 1, path: staleBackup, daemonBootId: "boot-new", pid: process.pid, capabilities: ["agents"] }),
+        );
+      },
+    },
+    {
+      name: "unattributed manifest without daemonBootId or pid",
+      setup: async (nexusHome, caseTest) => {
+        const dir = path.join(nexusHome, "lens-bridge");
+        const sock = path.join(dir, "lens-bridge.sock");
+        await fsp.mkdir(dir, { recursive: true });
+        await listenUnixSocket(sock, caseTest);
+        await fsp.writeFile(
+          path.join(dir, "lens-bridge-endpoint.json"),
+          JSON.stringify({ version: 1, path: sock, capabilities: ["agents"] }),
+        );
+      },
+    },
+    {
+      name: "stale daemonBootId",
+      setup: async (nexusHome, caseTest) => {
+        const dir = path.join(nexusHome, "lens-bridge");
+        const sock = path.join(dir, "lens-bridge.sock");
+        await fsp.mkdir(dir, { recursive: true });
+        await listenUnixSocket(sock, caseTest);
+        await fsp.writeFile(
+          path.join(dir, "lens-bridge-endpoint.json"),
+          JSON.stringify({ version: 1, path: sock, daemonBootId: "boot-old", pid: process.pid, capabilities: ["agents"] }),
+        );
+      },
+    },
+  ];
+
+  for (const tc of cases) {
+    const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), "lens-sup-bridge-bad-"));
+    const nexusHome = path.join(tmpDir, "nexus-home");
+    await fsp.mkdir(nexusHome, { recursive: true });
+    await tc.setup(nexusHome, t);
+    const logFilePath = path.join(tmpDir, "sup.log");
+    t.after(() => fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => {}));
+
+    const sup = createNexusSupervisor({
+      nexusHome,
+      adoptOnly: true,
+      logFilePath,
+      writeStderr: null,
+      healthIntervalMs: 60_000,
+      probeIpc: async () => ({ ok: true, daemonBootId: "boot-new", pid: process.pid, socketPath: path.join(nexusHome, "daemon.sock") }),
+      probeHttp: async () => ({ ok: false, reason: "connection_refused" }),
+    });
+    t.after(() => sup.stop());
+
+    const snap = await sup.start();
+    assert.equal(snap.state, "unhealthy", `expected unhealthy for ${tc.name}`);
+  }
+});

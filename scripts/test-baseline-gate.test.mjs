@@ -272,7 +272,7 @@ test("rejects missing or malformed CLI flag values", () => {
 test("each pytest shard reports every collection failure it observes", (t) => {
   const cwd = mkdtempSync(join(tmpdir(), "shard-report-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
-  writeFileSync(join(cwd, "test_import.py"), 'raise ImportError("missing dependency")\n');
+  writeFileSync(join(cwd, "test_import.py"), 'import pactree\n');
   writeFileSync(join(cwd, "test_alpha.py"), "def test_pass(): pass\n");
   writeFileSync(join(cwd, "test_beta.py"), "def test_pass(): pass\n");
   for (const index of [1, 2]) {
@@ -288,6 +288,7 @@ test("each pytest shard reports every collection failure it observes", (t) => {
     const results = extractPytestResults(JSON.parse(readFileSync(report, "utf8")));
     assert.equal(results.executed, 1);
     assert.deepEqual(results.collectionErrors, ["collect::test_import.py"]);
+    assert.equal(results.missingImports["collect::test_import.py"], "pactree");
   }
 });
 
@@ -309,4 +310,24 @@ test("baseline changes may remove failures but cannot swap or add IDs", () => {
   assertBaselineSubset(original, { vitest: ["b"], pytest: [] });
   assert.throws(() => assertBaselineSubset(original, { vitest: ["d"], pytest: [] }), /vitest.*d/);
   assert.throws(() => assertBaselineSubset(original, { vitest: [], pytest: ["a"] }), /pytest.*a/);
+});
+
+test("private package accounting requires the listed test and the right missing dependency", () => {
+  const id = "test_reader.py::test_open";
+  const report = {
+    collected: 1, failed: [id], passed: [], skipped: [], collectionErrors: [], internalErrors: [],
+  };
+  const check = (missing, packages) => evaluateBaselineGate({
+    suite: "pytest", results: extractPytestResults({ ...report, missingImports: { [id]: missing } }),
+    baselineEntries: [], runnerExitCode: 1, privatePackages: packages,
+  });
+  const allowed = { pactree: [id] };
+  const result = check("pactree", allowed);
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.needsPrivatePackages, [id]);
+  assert.deepEqual(result.knownFailures, []);
+  assert.equal(check(undefined, allowed).ok, false);
+  assert.equal(check("egregore", allowed).ok, false);
+  assert.equal(check("pactree", {}).ok, false);
+  assert.equal(check("pactree", undefined).ok, false);
 });

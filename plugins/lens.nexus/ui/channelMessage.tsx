@@ -487,7 +487,7 @@ function ChannelMessageSocial({
           </span>
         </div>
       ) : null}
-      <div className="nxw-actions">
+      <div className="nxw-actions" data-has-voice={accessory ? "true" : undefined}>
         {accessory}
         {canReply ? <button
           type="button"

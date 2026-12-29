@@ -206,7 +206,11 @@ export function LensMessageView({
   });
   const paginationReadyRef = useRef(false);
   const paginationRequestRef = useRef(false);
-  const checkPaginationRef = useRef<((options?: { userIntent?: boolean }) => void) | null>(null);
+  const checkPaginationRef = useRef<((options?: {
+    userIntent?: boolean;
+    fresh?: boolean;
+    measured?: { scrollHeight: number; clientHeight: number; scrollTop: number };
+  }) => void) | null>(null);
   const pendingPrependRef = useRef<{
     scrollHeight: number;
     scrollTop: number;
@@ -977,8 +981,14 @@ export function LensMessageView({
   // a rerender may put a detached reader exactly at the end temporarily.
   useEffect(() => {
     if (!scrollEl) return;
-    const checkPagination = (options?: { userIntent?: boolean }) => {
+    const checkPagination = (options?: {
+      userIntent?: boolean;
+      fresh?: boolean;
+      measured?: { scrollHeight: number; clientHeight: number; scrollTop: number };
+    }) => {
       const isUserIntent = options?.userIntent === true;
+      const measured = options?.measured;
+      const bypassCache = isUserIntent || options?.fresh === true || measured !== undefined;
       const pagination = viewModel.pagination;
       const canExpandLocal = hiddenBeforeCount > 0;
       const canLoadRemote = Boolean(
@@ -998,7 +1008,18 @@ export function LensMessageView({
       ) {
         return;
       }
-      const { scrollHeight, clientHeight, scrollTop } = scrollEl;
+      // Fast path while pinned on an already-overflowing pane: skip reading
+      // scrollHeight/clientHeight/scrollTop (forced layout) on every streaming update.
+      if (
+        !bypassCache &&
+        pinnedRef.current &&
+        lastScroll.current.height > lastScroll.current.viewport &&
+        lastScroll.current.viewport > 0
+      ) {
+        pinnedAutoLoadRef.current = { threadKey, count: 0 };
+        return;
+      }
+      const { scrollHeight, clientHeight, scrollTop } = measured ?? scrollEl;
       // A hidden pane is not a short page. Save its bounded fills for reveal.
       if (clientHeight <= 0) return;
       const isPinnedShortViewport =
@@ -1093,10 +1114,10 @@ export function LensMessageView({
           const grew = heldCountRef.current > heldBefore;
           if (!grew && askedAgainRef.current === threadKey) return;
           askedAgainRef.current = grew ? null : threadKey;
-          checkPaginationRef.current?.();
+          checkPaginationRef.current?.({ fresh: true });
         });
     };
-    const onScroll = () => checkPagination();
+    const onScroll = () => checkPagination({ fresh: true });
     checkPaginationRef.current = checkPagination;
     checkPagination();
     scrollEl.addEventListener("scroll", onScroll, { passive: true });
@@ -1389,7 +1410,7 @@ export function LensMessageView({
     if (pinnedRef.current) scrollToBottom("instant");
     const frame = window.requestAnimationFrame(() => {
       paginationReadyRef.current = true;
-      checkPaginationRef.current?.();
+      checkPaginationRef.current?.({ fresh: true });
     });
     return () => window.cancelAnimationFrame(frame);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1868,7 +1889,13 @@ export function LensMessageView({
       // A newly visible or reflowed pane may fit the entire page without
       // producing a scroll event. Reuse the same bounded pagination guard.
       if (pinnedRef.current && scrollEl && scrollEl.scrollHeight <= scrollEl.clientHeight) {
-        checkPaginationRef.current?.();
+        checkPaginationRef.current?.({
+          measured: {
+            scrollHeight: scrollEl.scrollHeight,
+            clientHeight: scrollEl.clientHeight,
+            scrollTop: scrollEl.scrollTop,
+          },
+        });
       }
       if (wasHiddenRef.current) {
         wasHiddenRef.current = false;
@@ -1932,7 +1959,7 @@ export function LensMessageView({
         pendingAfterDrag = false;
         handleResize();
         if (pinnedRef.current) {
-          checkPaginationRef.current?.();
+          checkPaginationRef.current?.({ fresh: true });
         }
       }
     });

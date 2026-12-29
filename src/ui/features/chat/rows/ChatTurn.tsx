@@ -618,6 +618,7 @@ function UserBubble({
       className={`lens-chat-turn lens-chat-turn-user u-stack u-gap-1 ${
         peerConversationCopy ? "lens-chat-turn-peer-context" : ""
       }`}
+      data-has-voice={accessory ? "true" : undefined}
     >
       <div className="lens-chat-user-column">
         {bubble}
@@ -775,7 +776,7 @@ function TurnActionRow({
   };
 
   return (
-    <div className="lens-chat-action-row u-row" data-align={align}>
+    <div className="lens-chat-action-row u-row" data-align={align} data-has-voice={accessory ? "true" : undefined}>
       {onQuote && (
         <TurnActionButton
           ariaLabel="Quote message"

@@ -44,23 +44,23 @@
 
 /* Keep Stop visible after the pointer leaves. On touch, the action strip
    sits beneath its message instead of crowding the user bubble or hovering. */
-.lens-chat-action-row:has(.nx-message-voice button:not([data-state=idle])) { opacity: 1; }
-.nxw-actions:has(.nx-message-voice button:not([data-state=idle])) { display: inline-flex; }
-html:not([data-lens-phone]) .nxw-row:not(:hover) .nxw-actions:not(:focus-within):has(.nx-message-voice button[data-state=idle]) {
+.lens-chat-action-row[data-voice-active] { opacity: 1; }
+.nxw-actions[data-voice-active] { display: inline-flex; }
+html:not([data-lens-phone]) .nxw-row:not(:hover) .nxw-actions:not(:focus-within)[data-has-voice]:not([data-voice-active]) {
   display: inline-flex;
   opacity: 0;
   pointer-events: none;
 }
 
 html[data-lens-phone] {
-  & .lens-chat-turn-user:has(.nx-message-voice) {
+  & .lens-chat-turn-user[data-has-voice] {
     flex-direction: column;
     align-items: flex-end;
     gap: 0;
     & .lens-chat-user-actions { order: 0; }
   }
-  & .lens-chat-action-row:has(.nx-message-voice) { opacity: 1; }
-  & .nxw-actions:has(.nx-message-voice) {
+  & .lens-chat-action-row[data-has-voice] { opacity: 1; }
+  & .nxw-actions[data-has-voice] {
     display: flex;
     position: static;
     padding: 0;
@@ -68,7 +68,7 @@ html[data-lens-phone] {
     border: none;
     box-shadow: none;
   }
-  & :is(.nxw-actions, .lens-chat-action-row):has(.nx-message-voice) button,
+  & :is(.nxw-actions, .lens-chat-action-row)[data-has-voice] button,
   & .nx-message-voice button {
     min-width: 44px;
     min-height: 44px;

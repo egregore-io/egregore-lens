@@ -9,21 +9,44 @@ import {
   STOPPED_CONFIRMATION_LINGER_MS,
 } from "./composerStopContext";
 import { ChatContractProvider } from "../chatContractContext";
+import { useToasts } from "@/stores/toasts";
 import { buildChatContract, createUnavailableChatAddOns } from "@/ui/workbench/contracts";
 import type { ChatContract } from "@/ui/workbench/contracts";
+
+function ToastProbe() {
+  const entries = useToasts();
+  return (
+    <div data-testid="toast-probe" data-count={String(entries.length)}>
+      {entries.map((entry) => (
+        <span
+          key={entry.id}
+          data-testid="toast-entry"
+          data-toast-id={entry.id}
+          data-dedupe-key={entry.dedupeKey ?? ""}
+        >
+          {entry.message}
+        </span>
+      ))}
+    </div>
+  );
+}
 
 function makeContract(overrides: {
   inFlight: boolean;
   backgroundWorkActive?: boolean;
+  chatId?: string;
+  sessionId?: string;
   stop?: ChatContract["core"]["composer"]["stop"];
 }): ChatContract {
+  const sessionId = overrides.sessionId ?? "s_test";
+  const chatId = overrides.chatId ?? `session:${sessionId}`;
   return buildChatContract({
     core: {
       identity: {
-        chatId: "session:s_test",
-        sessionId: "s_test",
+        chatId,
+        sessionId,
         agentId: "a_test",
-        sourceKey: "local:s_test",
+        sourceKey: `local:${sessionId}`,
         scope: "primary",
         presentation: "conversation",
         messageAction: "quote",
@@ -326,5 +349,176 @@ describeDesigns("Stop optimistic feedback, confirmation, retry, and background w
     }
     expect(stop).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId("auxbar-working-strip").textContent).toContain("Stopping…");
+  });
+
+  it("hides raw stop_failed wording and clears failed state once the turn finishes", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const stop = vi.fn(async () => {
+      throw new Error(
+        "stop_failed: Claude turn is still running after interrupt and fallback key press",
+      );
+    });
+
+    const view = render(
+      <ChatContractProvider contract={makeContract({ inFlight: true, stop })}>
+        <AuxiliaryChatBar showWorkingState>
+          <ComposerInput placeholder="Message" />
+        </AuxiliaryChatBar>
+      </ChatContractProvider>,
+    );
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(STOP_CONFIRMATION_TIMEOUT_MS + 10);
+    });
+    const strip = screen.getByTestId("auxbar-working-strip");
+    expect(strip.getAttribute("data-stop-phase")).toBe("failed");
+    expect(strip.textContent).not.toContain("stop_failed");
+    expect(strip.getAttribute("title") ?? "").not.toContain("stop_failed");
+
+    view.rerender(
+      <ChatContractProvider contract={makeContract({ inFlight: false, stop })}>
+        <AuxiliaryChatBar showWorkingState>
+          <ComposerInput placeholder="Message" />
+        </AuxiliaryChatBar>
+      </ChatContractProvider>,
+    );
+    expect(screen.getByTestId("auxbar-working-strip").getAttribute("data-stop-phase")).toBe(
+      "stopped",
+    );
+    warnSpy.mockRestore();
+  });
+
+  it("scopes stop-failure toasts per lane so settling A does not dismiss B", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const stopA = vi.fn(async () => {
+      throw new Error(
+        "stop_failed: Claude turn is still running after interrupt and fallback key press",
+      );
+    });
+    const stopB = vi.fn(async () => {
+      throw new Error(
+        "stop_failed: Claude turn is still running after interrupt and fallback key press",
+      );
+    });
+
+    const view = render(
+      <>
+        <ToastProbe />
+        <ChatContractProvider
+          contract={makeContract({
+            chatId: "session:s_lane_a",
+            sessionId: "s_lane_a",
+            inFlight: true,
+            stop: stopA,
+          })}
+        >
+          <AuxiliaryChatBar showWorkingState>
+            <ComposerInput placeholder="Message A" />
+          </AuxiliaryChatBar>
+        </ChatContractProvider>
+        <ChatContractProvider
+          contract={makeContract({
+            chatId: "session:s_lane_b",
+            sessionId: "s_lane_b",
+            inFlight: true,
+            stop: stopB,
+          })}
+        >
+          <AuxiliaryChatBar showWorkingState>
+            <ComposerInput placeholder="Message B" />
+          </AuxiliaryChatBar>
+        </ChatContractProvider>
+      </>,
+    );
+
+    const buttons = screen.getAllByRole("button", { name: "Stop" });
+    expect(buttons).toHaveLength(2);
+    await act(async () => {
+      fireEvent.click(buttons[0]);
+      fireEvent.click(buttons[1]);
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(STOP_CONFIRMATION_TIMEOUT_MS + 10);
+    });
+
+    const bothToasts = screen.getAllByTestId("toast-entry");
+    expect(bothToasts).toHaveLength(2);
+    expect(bothToasts[0].getAttribute("data-toast-id")).not.toBe(
+      bothToasts[1].getAttribute("data-toast-id"),
+    );
+    expect(bothToasts[0].textContent).not.toContain("stop_failed");
+    expect(bothToasts[1].textContent).not.toContain("stop_failed");
+
+    // Settle lane A only: lane B's toast must stay visible.
+    view.rerender(
+      <>
+        <ToastProbe />
+        <ChatContractProvider
+          contract={makeContract({
+            chatId: "session:s_lane_a",
+            sessionId: "s_lane_a",
+            inFlight: false,
+            stop: stopA,
+          })}
+        >
+          <AuxiliaryChatBar showWorkingState>
+            <ComposerInput placeholder="Message A" />
+          </AuxiliaryChatBar>
+        </ChatContractProvider>
+        <ChatContractProvider
+          contract={makeContract({
+            chatId: "session:s_lane_b",
+            sessionId: "s_lane_b",
+            inFlight: true,
+            stop: stopB,
+          })}
+        >
+          <AuxiliaryChatBar showWorkingState>
+            <ComposerInput placeholder="Message B" />
+          </AuxiliaryChatBar>
+        </ChatContractProvider>
+      </>,
+    );
+
+    const afterA = screen.getAllByTestId("toast-entry");
+    expect(afterA).toHaveLength(1);
+    expect(afterA[0].getAttribute("data-dedupe-key")).toContain("s_lane_b");
+
+    // Settle lane B: its toast is now dismissed too.
+    view.rerender(
+      <>
+        <ToastProbe />
+        <ChatContractProvider
+          contract={makeContract({
+            chatId: "session:s_lane_a",
+            sessionId: "s_lane_a",
+            inFlight: false,
+            stop: stopA,
+          })}
+        >
+          <AuxiliaryChatBar showWorkingState>
+            <ComposerInput placeholder="Message A" />
+          </AuxiliaryChatBar>
+        </ChatContractProvider>
+        <ChatContractProvider
+          contract={makeContract({
+            chatId: "session:s_lane_b",
+            sessionId: "s_lane_b",
+            inFlight: false,
+            stop: stopB,
+          })}
+        >
+          <AuxiliaryChatBar showWorkingState>
+            <ComposerInput placeholder="Message B" />
+          </AuxiliaryChatBar>
+        </ChatContractProvider>
+      </>,
+    );
+
+    expect(screen.queryAllByTestId("toast-entry")).toHaveLength(0);
+    warnSpy.mockRestore();
   });
 });

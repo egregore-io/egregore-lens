@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import type { ChatContract } from "@/ui/workbench/contracts";
+import { dismissToast } from "@/stores/toasts";
 import { surfaceUserActionError } from "@/stores/userActions";
 
 type StopResult = { alreadyIdle?: boolean; stopped?: boolean };
@@ -54,6 +55,18 @@ type LaneFeedbackState = {
 
 const IDLE_FEEDBACK: LaneFeedbackState = { phase: "idle", error: null };
 
+function formatPlainStopError(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "Could not confirm the turn stopped.";
+  if (
+    /^stop_failed:/i.test(trimmed) ||
+    /still running after interrupt/i.test(trimmed)
+  ) {
+    return "Could not confirm the turn stopped. It may still be finishing.";
+  }
+  return trimmed;
+}
+
 export function useComposerStopCoordinator(
   contract: ChatContract,
   fallbackStop?: (() => Promise<void | StopResult> | void) | undefined,
@@ -90,6 +103,15 @@ export function useComposerStopCoordinator(
   const lingerTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(
     new Map(),
   );
+  const errorToastIdByLaneRef = useRef<Map<string, string>>(new Map());
+
+  const clearErrorToast = useCallback((key: string) => {
+    const id = errorToastIdByLaneRef.current.get(key);
+    if (id !== undefined) {
+      errorToastIdByLaneRef.current.delete(key);
+      dismissToast(id);
+    }
+  }, []);
 
   const clearConfirmTimer = useCallback((key: string) => {
     const t = confirmTimersRef.current.get(key);
@@ -133,6 +155,7 @@ export function useComposerStopCoordinator(
     (key: string) => {
       clearConfirmTimer(key);
       clearLingerTimer(key);
+      clearErrorToast(key);
       setLaneFeedback(key, { phase: "stopped", error: null });
       const timer = setTimeout(() => {
         lingerTimersRef.current.delete(key);
@@ -140,7 +163,13 @@ export function useComposerStopCoordinator(
       }, stoppedLingerMs);
       lingerTimersRef.current.set(key, timer);
     },
-    [clearConfirmTimer, clearLingerTimer, setLaneFeedback, stoppedLingerMs],
+    [
+      clearConfirmTimer,
+      clearErrorToast,
+      clearLingerTimer,
+      setLaneFeedback,
+      stoppedLingerMs,
+    ],
   );
 
   // Clean up timers on unmount.
@@ -189,8 +218,15 @@ export function useComposerStopCoordinator(
   const dismissStopFeedback = useCallback(() => {
     clearConfirmTimer(laneKey);
     clearLingerTimer(laneKey);
+    clearErrorToast(laneKey);
     setLaneFeedback(laneKey, IDLE_FEEDBACK);
-  }, [clearConfirmTimer, clearLingerTimer, laneKey, setLaneFeedback]);
+  }, [
+    clearConfirmTimer,
+    clearErrorToast,
+    clearLingerTimer,
+    laneKey,
+    setLaneFeedback,
+  ]);
 
   const requestStop = useCallback(
     async (options?: {
@@ -245,7 +281,7 @@ export function useComposerStopCoordinator(
           settledIdleOnError = true;
         } else {
           rpcError = error;
-          rpcErrorText = errMessage.trim() || "Stop didn't take";
+          rpcErrorText = formatPlainStopError(errMessage);
         }
       } finally {
         inFlightLanesRef.current.delete(laneKey);
@@ -284,7 +320,12 @@ export function useComposerStopCoordinator(
             surfaceUserActionError(rpcError, {
               action: "message.stop",
               area: "composer",
-              message: "Could not stop the running turn.",
+              message: rpcErrorText ?? "Could not stop the running turn.",
+              technicalDetail: null,
+              toastDedupeKey: laneKey,
+              onToastId: (id) => {
+                errorToastIdByLaneRef.current.set(laneKey, id);
+              },
             });
           }
           setLaneFeedback(laneKey, {

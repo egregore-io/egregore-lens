@@ -358,7 +358,7 @@ class PythonBridge {
         done(value);
       };
       if (readSignal?.aborted) return reject(new Error("Mobile peer closed"));
-      if (!this.pending.register(id, command, finish(resolve), finish(reject))) return;
+      if (!this.pending.register(id, command, finish(resolve), finish(reject), { cancellableRead: Boolean(readSignal) })) return;
       readSignal?.addEventListener("abort", cancel, { once: true });
       child.stdin.write(`${payload}\n`, "utf8", (error) => {
         if (!error) return;

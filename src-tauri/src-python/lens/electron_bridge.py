@@ -159,14 +159,39 @@ INVOKE_TIMEOUT_SECONDS = _positive_float_env("LENS_BRIDGE_INVOKE_TIMEOUT_SECONDS
 _READ_ONLY_DOMAINS = frozenset({
     "analytics",
     "context",
+    "context_explorer",
     "display_shape",
     "health",
     "lanes",
     "logs",
+    "scaffolds",
     "usage",
 })
 
-_READ_BARE_COMMANDS = frozenset({
+_EXPLICIT_WRITE_COMMANDS = frozenset({
+    "board.backfill_git_work",
+    "board.inbox_read",
+    "comments.review_note",
+    "comments.review_open",
+    "comments.review_suggestion_set_status",
+    "projects.project_page_mark_read",
+    "projects.ticket_review",
+})
+
+_EXPLICIT_READ_COMMANDS = frozenset({
+    "board.discussion_outcomes",
+    "board.discussion_relinks",
+    "board.jira_connections",
+    "board.jira_disconnect_impact",
+    "board.jira_project_links",
+    "board.shared_discussions_enabled",
+    "comments.design_run_read",
+    "comments.design_run_scope",
+    "comments.file_observe",
+    "comments.latest_entry_id",
+    "comments.reply_status",
+    "comments.review_content",
+    "comments.task_summaries",
     "get_context",
     "get_context_explorer_snapshot",
     "get_display_window",
@@ -178,9 +203,26 @@ _READ_BARE_COMMANDS = frozenset({
     "list_rewind_snapshots",
     "list_scaffolds",
     "list_themes",
+    "projects.command_scope",
+    "projects.discover_project_setup",
+    "projects.project_git_changes",
+    "projects.project_mockups_path",
+    "projects.project_page_reads",
+    "projects.project_page_state",
+    "projects.project_skill_file_version",
+    "projects.project_status_digest",
+    "projects.read_commit",
+    "projects.ref_lookup",
+    "projects.repo_branches",
+    "projects.resolve_commits",
+    "projects.resolve_symbols",
+    "projects.search_content",
     "read_snippet_css",
     "read_theme_css",
     "record_layout_measurements",
+    "themes.discover",
+    "themes.read_css",
+    "themes.read_snippet",
 })
 
 _READ_METHODS = frozenset({
@@ -215,6 +257,17 @@ _READ_METHODS = frozenset({
     "unsubscribe",
 })
 
+_READ_PREFIXES = (
+    "check_",
+    "discover_",
+    "find_",
+    "get_",
+    "inspect_",
+    "list_",
+    "read_",
+    "search_",
+)
+
 _READ_SUFFIXES = (
     "_backlinks",
     "_check",
@@ -228,19 +281,25 @@ _READ_SUFFIXES = (
     "_history",
     "_index",
     "_inventory",
+    "_links",
     "_list",
     "_observe",
     "_overview",
+    "_people",
     "_probe",
+    "_projects",
     "_read",
     "_search",
     "_sources",
     "_statistics",
     "_stats",
     "_status",
+    "_statuses",
     "_summaries",
     "_summary",
     "_tail",
+    "_transcript",
+    "_users",
     "_window",
 )
 
@@ -254,23 +313,33 @@ _WRITE_TOKENS = frozenset({
     "apply",
     "archive",
     "assign",
+    "backfill",
+    "begin",
     "branch",
     "cancel",
     "clear",
     "close",
     "commit",
+    "connect",
     "continue",
     "create",
     "delegate",
     "delete",
     "disable",
+    "disconnect",
     "dismiss",
     "dm",
     "edit",
     "enable",
+    "enroll",
+    "ensure",
     "export",
+    "flush",
     "grant",
     "import",
+    "ingest",
+    "initialise",
+    "initialize",
     "inject",
     "install",
     "interrupt",
@@ -278,17 +347,25 @@ _WRITE_TOKENS = frozenset({
     "kill",
     "label",
     "launch",
+    "lift",
     "link",
     "lock",
     "mark",
     "mint",
     "move",
+    "new",
+    "note",
     "nudge",
     "open",
+    "pause",
     "pin",
     "post",
+    "prepare",
     "promote",
+    "prompt",
     "put",
+    "reattribute",
+    "rebuild",
     "receipt",
     "record",
     "register",
@@ -297,13 +374,16 @@ _WRITE_TOKENS = frozenset({
     "remove",
     "rename",
     "reopen",
+    "reorder",
     "reply",
+    "request",
     "reset",
     "resolve",
     "restart",
     "restore",
     "resume",
     "revert",
+    "review",
     "revoke",
     "save",
     "select",
@@ -313,8 +393,11 @@ _WRITE_TOKENS = frozenset({
     "start",
     "stop",
     "submit",
+    "sweep",
     "switch",
+    "sync",
     "take",
+    "tick",
     "unassign",
     "undo",
     "uninstall",
@@ -323,12 +406,19 @@ _WRITE_TOKENS = frozenset({
     "unpin",
     "unregister",
     "update",
+    "upsert",
+    "withdraw",
     "write",
 })
 
 
 def _invoke_lane(message: dict[str, Any]) -> str:
-    """Classify an invoke into ``write``, ``read``, or ``telemetry``."""
+    """Classify an invoke into ``write``, ``read``, or ``telemetry``.
+
+    Write tokens are checked before read prefixes/suffixes so mutations like
+    ``comments.review_suggestion_set_status`` and ``projects.project_page_mark_read``
+    always get reserved write headroom. Unknown commands fail safe to ``write``.
+    """
     if message.get("cancellableRead") is True:
         return "read"
     command = str(message.get("command") or "").strip()
@@ -339,13 +429,19 @@ def _invoke_lane(message: dict[str, Any]) -> str:
         domain, method = "", command
     if domain == "logs" and method.startswith("append_"):
         return "telemetry"
-    if domain in _READ_ONLY_DOMAINS or command in _READ_BARE_COMMANDS:
-        return "read"
-    if method in _READ_METHODS or method.endswith(_READ_SUFFIXES):
+    if command in _EXPLICIT_WRITE_COMMANDS:
+        return "write"
+    if domain in _READ_ONLY_DOMAINS or command in _EXPLICIT_READ_COMMANDS:
         return "read"
     if set(method.split("_")) & _WRITE_TOKENS:
         return "write"
-    return "read"
+    if (
+        method in _READ_METHODS
+        or method.startswith(_READ_PREFIXES)
+        or method.endswith(_READ_SUFFIXES)
+    ):
+        return "read"
+    return "write"
 
 
 class _PriorityInvokeQueue:

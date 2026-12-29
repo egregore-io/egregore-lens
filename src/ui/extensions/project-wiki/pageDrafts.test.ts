@@ -147,4 +147,47 @@ describe("persisted page review drafts", () => {
     expect(storage.backing.size).toBe(0);
     expect(createPageDraftStore({ storage }).review(KEY)).toBeUndefined();
   });
+
+  it("persists review drafts separately per page across concurrent stores for save and removal", () => {
+    const storage = memoryStorage();
+    const keyA = pageDraftKey("proj-1", "docs/page-a.md");
+    const keyB = pageDraftKey("proj-1", "docs/page-b.md");
+    const noteA = {
+      body: "Note on page A",
+      source: "# Page A\n\nAlpha",
+      placement: { startLine: 3, endLine: 3, block: "paragraph" as const, anchor: "Alpha" },
+      recipient: "local",
+      recipients: [],
+      error: "Busy",
+    };
+    const noteB = {
+      body: "Note on page B",
+      source: "# Page B\n\nBeta",
+      placement: { startLine: 3, endLine: 3, block: "paragraph" as const, anchor: "Beta" },
+      recipient: "local",
+      recipients: [],
+      error: "Busy",
+    };
+
+    // Both windows create their stores before either saves.
+    const storeA = createPageDraftStore({ storage });
+    const storeB = createPageDraftStore({ storage });
+
+    storeA.setReview(keyA, { notes: [noteA], busy: false });
+    storeB.setReview(keyB, { notes: [noteB], busy: false });
+
+    // Reloading sees both pages intact (storeB never clobbered storeA's save).
+    const reloadedAfterSave = createPageDraftStore({ storage });
+    expect(reloadedAfterSave.review(keyA)).toEqual({ notes: [noteA], busy: false });
+    expect(reloadedAfterSave.review(keyB)).toEqual({ notes: [noteB], busy: false });
+
+    // Removing page A from storeA leaves page B intact in both storeB and a fresh store.
+    storeA.setReview(keyA, { notes: [], busy: false });
+    expect(storeB.review(keyA)).toBeUndefined();
+    expect(storeB.review(keyB)).toEqual({ notes: [noteB], busy: false });
+
+    const reloadedAfterRemove = createPageDraftStore({ storage });
+    expect(reloadedAfterRemove.review(keyA)).toBeUndefined();
+    expect(reloadedAfterRemove.review(keyB)).toEqual({ notes: [noteB], busy: false });
+  });
 });

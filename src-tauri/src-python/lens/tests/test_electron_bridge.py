@@ -177,6 +177,32 @@ def test_invoke_scheduler_reserves_headroom_and_prioritizes_writes_over_reads_an
     assert rejected_ids == [6, 7, 12]
 
 
+def test_priority_queue_admits_all_comment_and_page_mutations_at_192_queued_reads() -> None:
+    queue = electron_bridge._PriorityInvokeQueue(maxsize=256)
+    for i in range(192):
+        queue.put_nowait(({"id": i, "command": "projects.project_doc_read"}, 0.0))
+
+    with pytest.raises(asyncio.QueueFull):
+        queue.put_nowait(({"id": 192, "command": "projects.project_doc_read"}, 0.0))
+
+    mutations = [
+        "comments.thread_open",
+        "comments.review_note",
+        "comments.review_open",
+        "comments.review_suggestion_set_status",
+        "projects.project_page_mark_read",
+        "board.inbox_read",
+    ]
+    for offset, command in enumerate(mutations):
+        assert electron_bridge._invoke_lane({"command": command}) == "write"
+        queue.put_nowait(({"id": 200 + offset, "command": command}, 0.0))
+
+    assert queue.qsize() == 192 + len(mutations)
+    assert electron_bridge._invoke_lane({"command": "comments.review_content"}) == "read"
+    assert electron_bridge._invoke_lane({"command": "projects.project_page_reads"}) == "read"
+    assert electron_bridge._invoke_lane({"command": "logs.append_events"}) == "telemetry"
+
+
 def test_construct_services_fast_warms_plugins_aggregate_last() -> None:
     from lens.runtime.app import construct_services_fast
 

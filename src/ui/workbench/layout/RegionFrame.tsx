@@ -56,7 +56,10 @@ export function RegionFrame({
     >
       {/* Surface body — wrapped in an error boundary so a throwing surface
           crashes only this region, not the whole workbench. */}
-      <RegionErrorBoundary label={`Region ${region.id}`} resetKey={region.id}>
+      <RegionErrorBoundary
+        label={`Region ${region.id}`}
+        resetKey={`${region.id}:${region.activeSurfaceId ?? ""}`}
+      >
         <TiledRegion
           chrome={resolvedChrome}
           renderContext={{

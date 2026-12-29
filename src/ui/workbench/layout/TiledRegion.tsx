@@ -434,37 +434,41 @@ export function TiledRegion({
       }
     >
       <div className="lens-tile-pane" {...cover(behind(first, second))} style={{ flex: `${node.sizes[0]} 1 0%` }}>
-        <TiledRegion
-          chrome={chrome}
-          renderContext={renderContext}
-          node={first}
-          port={port}
-          renderSurface={renderSurface}
-          activeSurfaceId={activeSurfaceId}
-          isRoot={false}
-        />
+        <RegionErrorBoundary label={`Pane ${first.id}`} resetKey={first.id}>
+          <TiledRegion
+            chrome={chrome}
+            renderContext={renderContext}
+            node={first}
+            port={port}
+            renderSurface={renderSurface}
+            activeSurfaceId={activeSurfaceId}
+            isRoot={false}
+          />
+        </RegionErrorBoundary>
       </div>
       <SplitHandle
         axis={node.direction}
         onResizeRatio={(ratio) => port.resizeSplit(node.id, [ratio, 1 - ratio])}
       />
       <div className="lens-tile-pane" {...cover(behind(second, first))} style={{ flex: `${node.sizes[1]} 1 0%` }}>
-        <TiledRegion
-          chrome={chrome}
-          renderContext={renderContext}
-          node={second}
-          port={port}
-          renderSurface={renderSurface}
-          activeSurfaceId={activeSurfaceId}
-          isRoot={false}
-          // rail pair: the second pane of a right-rail pair of leaves is
-          // the companion, with Swap and × in its row.
-          companionOf={
-            renderContext.regionId === "right" && first.type === "leaf" && second.type === "leaf"
-              ? node.id
-              : undefined
-          }
-        />
+        <RegionErrorBoundary label={`Pane ${second.id}`} resetKey={second.id}>
+          <TiledRegion
+            chrome={chrome}
+            renderContext={renderContext}
+            node={second}
+            port={port}
+            renderSurface={renderSurface}
+            activeSurfaceId={activeSurfaceId}
+            isRoot={false}
+            // rail pair: the second pane of a right-rail pair of leaves is
+            // the companion, with Swap and × in its row.
+            companionOf={
+              renderContext.regionId === "right" && first.type === "leaf" && second.type === "leaf"
+                ? node.id
+                : undefined
+            }
+          />
+        </RegionErrorBoundary>
       </div>
     </div>
   );

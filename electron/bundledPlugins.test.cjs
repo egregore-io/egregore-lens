@@ -61,18 +61,22 @@ test("only a confirmed current plugin.list decision can install, enable or renew
   const calls = [];
   const check = lensPluginControl({
     runtime: () => ({ ok: true, binaryPath: "nexus", bundleDir: tmp, manifest: { defaultPlugins: ["lens"] } }),
-    host: () => ({ nexusEndpoint: async () => ({ daemonBootId: boot }),
+    host: () => ({ nexusEndpoint: async () => ({ daemonBootId: boot, nodeId: "local" }),
       askNexus: async () => ({ result: { plugins: entries } }) }),
     home: () => tmp,
     confirm: async () => { if (approve === "swap") boot = "new"; return !!approve; },
     execute: async (_, args) => { calls.push(args); },
   });
-  assert.deepEqual(await check(), { reason: "missing", bundled: true });
+  assert.deepEqual(await check(), { reason: "missing", nodeId: "local", bundled: true });
   await check("missing");
   approve = "swap";
   await assert.rejects(check("missing"));
   assert.deepEqual(calls, []);
   approve = true;
+  boot = undefined;
+  await assert.rejects(check("missing"));
+  assert.deepEqual(calls, []);
+  boot = "verified";
   await check("missing");
   entries = [{ record: { id: "lens", manifest: { version: "1.0.0" } }, desiredState: "disabled" }];
   await check("missing");
@@ -82,7 +86,7 @@ test("only a confirmed current plugin.list decision can install, enable or renew
   assert.deepEqual(calls, [["plugins", "add", dir], ["plugins", "enable", "lens"], ["plugins", "upgrade", "lens", dir]]);
   await fs.writeFile(path.join(dir, "worker"), "changed");
   entries = [];
-  assert.deepEqual(await check("missing"), { reason: "missing", bundled: false });
+  assert.deepEqual(await check("missing"), { reason: "missing", nodeId: "local", bundled: false });
   entries = [{}];
   await assert.rejects(check("missing"));
   assert.equal(calls.length, 3);

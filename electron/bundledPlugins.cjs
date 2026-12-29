@@ -94,19 +94,21 @@ function lensPluginControl({ runtime, home, host, confirm, execute = run }) {
     const older = item && copy && require("./nexusSupervisor.cjs").isVersionOlder(item.record.manifest?.version, copy.version);
     const reason = !item ? "missing" : off ? "disabled" : older ? "old" : null;
     if (!reason) return null;
-    return { reason, copy, nexusHome, boot: endpoint.daemonBootId, binary: bundle?.binaryPath };
+    return { reason, copy, nexusHome, nodeId: endpoint.nodeId, boot: endpoint.daemonBootId, binary: bundle?.binaryPath };
   }
   return async requested => {
     const before = await inspect();
     if (!before) return null;
     const { reason, copy, nexusHome, binary } = before;
-    if (!requested || !copy || busy || requested !== reason) return { reason, bundled: !!copy };
+    const issue = { reason, bundled: !!copy, nodeId: before.nodeId };
+    if (!requested || !copy || busy || requested !== reason) return issue;
+    if (typeof before.boot !== "string" || !before.boot.trim()) throw new Error("Unknown Nexus boot");
     busy = true;
     try {
-      if (!await confirm(reason)) return { reason, bundled: true };
+      if (!await confirm(reason)) return issue;
       const check = await inspect(true);
       if (check?.reason !== reason || check?.boot !== before.boot || check.nexusHome !== nexusHome ||
-          check.binary !== binary || check.copy?.digest !== copy.digest) throw new Error("Nexus changed");
+          check.nodeId !== before.nodeId || check.binary !== binary || check.copy?.digest !== copy.digest) throw new Error("Nexus changed");
       const args = reason === "disabled" ? ["enable", "lens"] :
         reason === "old" ? ["upgrade", "lens", copy.dir] : ["add", copy.dir];
       await execute(binary, ["plugins", ...args], {
@@ -114,7 +116,7 @@ function lensPluginControl({ runtime, home, host, confirm, execute = run }) {
         timeout: 60000, windowsHide: true,
       });
       const after = await inspect();
-      return after && { reason: after.reason, bundled: !!after.copy };
+      return after && { reason: after.reason, bundled: !!after.copy, nodeId: after.nodeId };
     } finally { busy = false; }
   };
 }

@@ -1,10 +1,10 @@
 import { useEffect, useSyncExternalStore, type ComponentType } from "react";
-import { isLocalGatewayAuthority } from "../bridgeAgents";
+import { isLocalHttpGatewayUrl, LOCAL_BRIDGE_AUTHORITY } from "../bridgeAgents";
 import type { NexusUi } from "../runtime";
 import { isBridgeFeatureEnabled } from "../bridgeSwitches";
 
 type Reason = "missing" | "disabled" | "old";
-type Issue = { reason: Reason; bundled: boolean };
+type Issue = { reason: Reason; bundled: boolean; nodeId?: string };
 type Check = (requested?: Reason) => Promise<Issue | null>;
 const action = { disabled: "Switch on", old: "Update", missing: "Install" };
 const message = {
@@ -18,7 +18,7 @@ export function lensPartGate(ui: NexusUi) {
   const check = (window as { lensElectron?: { localPlugin?: Check } }).lensElectron?.localPlugin;
   const listeners = new Set<() => void>();
   let state: { issue?: Issue | null; busy?: boolean; failed?: boolean } = {};
-  const gateway = () => ui.store.getSnapshot().status?.gatewayUrl;
+  const source = () => ui.store.getSnapshot().status;
   const snapshot = () => state;
   function publish(next: typeof state) {
     state = next;
@@ -41,10 +41,14 @@ export function lensPartGate(ui: NexusUi) {
         window.addEventListener("focus", onFocus);
         return () => window.removeEventListener("focus", onFocus);
       }, []);
-      const address = useSyncExternalStore(ui.store.subscribe, gateway, gateway);
-      if (!isLocalGatewayAuthority(address)) return <View {...props} />;
+      const status = useSyncExternalStore(ui.store.subscribe, source, source);
+      const address = status?.gatewayUrl ?? status?.offlineGatewayUrl;
       if (issue === undefined) return <div role="status">Checking Nexus…</div>;
-      if (!issue) return <View {...props} />;
+      const node = status?.nodeId?.trim();
+      const local = address === LOCAL_BRIDGE_AUTHORITY
+        ? !node || node === issue?.nodeId
+        : isLocalHttpGatewayUrl(address) && node && node === issue?.nodeId;
+      if (!issue || !local) return <View {...props} />;
       return <div role="status" className="nx-banner">
         <span className="nx-banner-body">{message[issue.reason]}
           {!issue.bundled && <span> {issue.reason === "disabled"

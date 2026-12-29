@@ -12,6 +12,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import plugin from "./index";
+import { lensPartGate } from "./components/LensPart";
 import { ChannelMessageTurn } from "./channelMessage";
 import { makeConversation } from "./components/Conversation";
 import { makeDashboard } from "./components/Dashboard";
@@ -324,7 +325,9 @@ describe("activate", () => {
     }));
     vi.stubGlobal("lensElectron", { localPlugin });
     try {
-      const { ctx, bound } = fakeCtx();
+      const { ctx, bound } = fakeCtx({ responses: { ...CONNECTED,
+        status: { ...CONNECTED.status, gatewayUrl: "bridge://local", recordingMode: "bridge" },
+      } });
       plugin.activate(ctx);
       const Chat = bound.surfaces.get("nexus-conversation")!;
       const Agents = bound.surfaces.get("nexus-agents")!;
@@ -338,6 +341,25 @@ describe("activate", () => {
       await waitFor(() => expect(screen.getAllByRole("button", { name: "Switch on" })).toHaveLength(2));
       expect(localPlugin).toHaveBeenLastCalledWith("missing");
     } finally { vi.unstubAllGlobals(); }
+  });
+
+  it("leaves a loopback tunnel visible when the node changes at the same address", async () => {
+    let nodeId = "local";
+    const { ctx } = fakeCtx({ responses: { ...CONNECTED,
+      status: () => ({ ...CONNECTED.status, gatewayUrl: "http://127.0.0.1:4100", nodeId }),
+    } });
+    const ui = new NexusUi(ctx);
+    vi.stubGlobal("lensElectron", { localPlugin: async () => ({ nodeId: "local", reason: "missing", bundled: true }) });
+    try {
+      await ui.store.refresh();
+      const View = lensPartGate(ui)(() => <main />);
+      render(<View />);
+      await screen.findByRole("button", { name: "Install" });
+      nodeId = "peer";
+      await act(async () => { await ui.store.refresh(); });
+      expect(screen.getByRole("main")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Install" })).toBeNull();
+    } finally { ui.dispose(); vi.unstubAllGlobals(); }
   });
 
   it("disposes fleet, session and request subscriptions on deactivate", async () => {

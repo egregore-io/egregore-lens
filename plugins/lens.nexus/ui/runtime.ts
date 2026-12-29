@@ -2,7 +2,11 @@
 // conversation data. Everything reaches the kernel exclusively through the
 // frozen ctx.
 import type { NexusConversationRow } from "./chatContract";
-import { LiveStreamClient, type WorkerChatState } from "./liveStreamClient";
+import {
+  LiveStreamClient,
+  type LiveStreamReadError,
+  type WorkerChatState,
+} from "./liveStreamClient";
 import type { RailSummary } from "./liveStreamReducer";
 import { readStreamWorkerMode } from "./streamWorkerMode";
 import { attachPlainActionError, formatAgentActionError } from "./lifecycleErrors";
@@ -1136,6 +1140,26 @@ export class NexusUi {
   /** Subscribe to bounded worker open-chat snapshots for a visible lane. */
   subscribeWorkerChatState(laneKey: string, listener: (state: WorkerChatState) => void): () => void {
     return this.streamWorker ? this.streamWorker.subscribeChatState(laneKey, listener) : () => {};
+  }
+
+  /** Request a transcript/tail/cache read directly inside the stream worker (no-op in legacy mode). */
+  requestWorkerChatRead(
+    laneKey: string,
+    agentId: string,
+    cmd:
+      | "nexus.observe_tail"
+      | "nexus.session_transcript"
+      | "nexus.chat_cache_read"
+      | "chat_cache_read",
+    args: unknown = {},
+  ): void {
+    if (!this.streamWorker || !laneKey) return;
+    this.streamWorker.requestRead(laneKey, agentId, cmd, args);
+  }
+
+  /** Subscribe to worker-initiated read errors (no-op in legacy mode). */
+  subscribeWorkerReadError(listener: (error: LiveStreamReadError) => void): () => void {
+    return this.streamWorker ? this.streamWorker.subscribeReadError(listener) : () => {};
   }
 
   /** Ref-count a visible open-chat lane with the dedicated stream worker. */

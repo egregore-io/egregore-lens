@@ -517,55 +517,57 @@ describe("McpAccessView", () => {
 
   it("buildToolCatalog preserves later provider display names after earlier overrides in both orders and never exposes raw IDs", () => {
     const overrideOnlyReport: McpGrantEffectiveResponse = {
+      revision: 1,
       agentId: "a_checker",
-      name: "checker",
+      agentName: "checker",
+      origin: "local",
       defaultPolicy: "allow",
-      currentRevision: 1,
       providers: [],
       overrides: [
         {
-          id: "g_1",
           agentId: "a_checker",
           target: "calendar/read",
           effect: "allow",
-          reason: null,
           updatedAt: 1,
           updatedBy: "operator",
         },
         {
-          id: "g_2",
           agentId: "a_checker",
           target: "opaque_provider/ping",
           effect: "deny",
-          reason: null,
           updatedAt: 1,
           updatedBy: "operator",
         },
       ],
     };
     const namedProviderReport: McpGrantEffectiveResponse = {
+      revision: 1,
       agentId: "a_tester",
-      name: "tester",
+      agentName: "tester",
+      origin: "local",
       defaultPolicy: "allow",
-      currentRevision: 1,
       providers: [
         {
           providerId: "calendar",
           displayName: "Team Calendar",
           online: true,
+          allowed: true,
           effect: "allow",
-          source: "default",
+          reason: "default",
           matchedTarget: null,
+          isOverride: false,
           globalEnabled: true,
           blockedBy: null,
           canGrantForAgent: true,
           tools: [
             {
               toolId: "read",
-              target: "calendar/read",
+              wireName: "calendar__read",
+              allowed: true,
               effect: "allow",
-              source: "default",
+              reason: "default",
               matchedTarget: null,
+              isOverride: false,
               globalEnabled: true,
               blockedBy: null,
               canGrantForAgent: true,

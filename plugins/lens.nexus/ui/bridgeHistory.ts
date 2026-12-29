@@ -356,10 +356,19 @@ export function bridgeHistoryTurnsToRows(
     row.systemLine === true && !row.tool && row.body === sayStopped(false);
 
   const rows: NexusConversationRow[] = [];
+  const crossTurnToolRowsByCallId = new Map<string, NexusConversationRow | null>();
   for (const turn of orderedTurns) {
     const messages = [...turn.messages].sort((a, b) => a.ordinal - b.ordinal);
     const stepPartCounts = new Map<string, number>();
     const toolRowsByCallId = new Map<string, NexusConversationRow>();
+    const turnLocalNamedCallIds = new Set<string>();
+    for (const msg of messages) {
+      for (const blk of msg.blocks) {
+        if (blk.helperId || blk.type !== "tool_call" || !blk.callId) continue;
+        const isNameless = (!blk.name || blk.name === "tool") && blk.input.trim().length === 0;
+        if (!isNameless) turnLocalNamedCallIds.add(blk.callId);
+      }
+    }
     let maxTurnStep: number | null = turn.lastStep;
     const normalizedTurnStatus = turn.status.trim().toLowerCase();
     const isStoppedTurn =
@@ -425,7 +434,27 @@ export function bridgeHistoryTurnsToRows(
           toolWasStopped && isStoppedToolOutput(block.output, true) ? "" : block.output;
 
         if (isTool && callId) {
-          const existingToolRow = toolRowsByCallId.get(callId);
+          const isNamelessPatch =
+            Boolean(block.callId) &&
+            (!block.name || block.name === "tool") &&
+            block.input.trim().length === 0;
+          let existingToolRow = toolRowsByCallId.get(callId);
+          if (!existingToolRow && isNamelessPatch && !turnLocalNamedCallIds.has(callId)) {
+            const candidate = crossTurnToolRowsByCallId.get(callId) ?? undefined;
+            const conflictingStepId =
+              candidate &&
+              candidate.bridgeStepId &&
+              block.stepId &&
+              candidate.bridgeStepId !== block.stepId;
+            const conflictingStepNumber =
+              candidate &&
+              candidate.order?.kind === "step" &&
+              block.stepNumber !== null &&
+              candidate.order.step !== block.stepNumber;
+            if (candidate && !conflictingStepId && !conflictingStepNumber) {
+              existingToolRow = candidate;
+            }
+          }
           if (existingToolRow?.tool) {
             const incomingName = block.name && block.name !== "tool" ? block.name : null;
             const mergedName =
@@ -541,6 +570,12 @@ export function bridgeHistoryTurnsToRows(
         rows.push(builtRow);
         if (isTool && callId) {
           toolRowsByCallId.set(callId, builtRow);
+          if (block.callId) {
+            crossTurnToolRowsByCallId.set(
+              block.callId,
+              crossTurnToolRowsByCallId.has(block.callId) ? null : builtRow,
+            );
+          }
         }
       }
     }

@@ -2125,6 +2125,22 @@ describe("bridgeHistory", () => {
               finalizedAt: 2250,
               blocks: [
                 {
+                  blockId: "b_split_2_helper",
+                  type: "tool_call",
+                  stepNumber: 162,
+                  stepId: "st_162",
+                  helperId: "helper_subagent",
+                  callId: "toolu_bash_split",
+                  finished: true,
+                  truncated: false,
+                  text: "",
+                  name: "Grep",
+                  input: "{\"pattern\":\"ignored\"}",
+                  output: "helper output",
+                  status: "completed",
+                  createdAt: 2190,
+                },
+                {
                   blockId: "b_split_2_t",
                   type: "tool_call",
                   stepNumber: 162,
@@ -2223,6 +2239,166 @@ describe("bridgeHistory", () => {
       result: "",
     });
     expect(rows.filter((r) => r.body === "Stopped.")).toHaveLength(1);
+  });
+
+  it("prefers turn-local named calls over cross-turn fallback, rejects conflicting step IDs, and keeps a third ambiguous patch separate", () => {
+    const rows = bridgeHistoryTurnsToRows(
+      [
+        // Turn C (newest): ambiguous third nameless patch even though its step matches Turn A.
+        {
+          turnId: "turn_c",
+          status: "completed",
+          firstStep: 1,
+          lastStep: 1,
+          startedAt: 3000,
+          finalizedAt: 3050,
+          messages: [
+            {
+              id: "m_c_a",
+              ordinal: 0,
+              role: "assistant",
+              author: "assistant",
+              clientMessageId: null,
+              createdAt: 3000,
+              finalizedAt: 3050,
+              blocks: [
+                {
+                  blockId: "b_c_patch",
+                  type: "tool_call",
+                  stepNumber: 1,
+                  stepId: "st_a",
+                  helperId: null,
+                  callId: "shared_call",
+                  finished: true,
+                  truncated: false,
+                  text: "",
+                  name: "tool",
+                  input: "",
+                  output: "ambiguous third result",
+                  status: "completed",
+                  createdAt: 3000,
+                },
+              ],
+            },
+          ],
+        },
+        // Turn B: nameless patch arrives BEFORE the local named call sharing callId, with a distinct stepId.
+        {
+          turnId: "turn_b",
+          status: "completed",
+          firstStep: 2,
+          lastStep: 2,
+          startedAt: 2000,
+          finalizedAt: 2100,
+          messages: [
+            {
+              id: "m_b_a",
+              ordinal: 0,
+              role: "assistant",
+              author: "assistant",
+              clientMessageId: null,
+              createdAt: 2000,
+              finalizedAt: 2100,
+              blocks: [
+                {
+                  blockId: "b_b_patch",
+                  type: "tool_call",
+                  stepNumber: 2,
+                  stepId: "st_b",
+                  helperId: null,
+                  callId: "shared_call",
+                  finished: true,
+                  truncated: false,
+                  text: "",
+                  name: "tool",
+                  input: "",
+                  output: "turn b result",
+                  status: "completed",
+                  createdAt: 2000,
+                },
+                {
+                  blockId: "b_b_call",
+                  type: "tool_call",
+                  stepNumber: 2,
+                  stepId: "st_b",
+                  helperId: null,
+                  callId: "shared_call",
+                  finished: true,
+                  truncated: false,
+                  text: "",
+                  name: "Edit",
+                  input: "{\"path\":\"b.ts\"}",
+                  output: "",
+                  status: "running",
+                  createdAt: 2010,
+                },
+              ],
+            },
+          ],
+        },
+        // Turn A (oldest): separate named tool call sharing the same callId.
+        {
+          turnId: "turn_a",
+          status: "completed",
+          firstStep: 1,
+          lastStep: 1,
+          startedAt: 1000,
+          finalizedAt: 1050,
+          messages: [
+            {
+              id: "m_a_a",
+              ordinal: 0,
+              role: "assistant",
+              author: "assistant",
+              clientMessageId: null,
+              createdAt: 1000,
+              finalizedAt: 1050,
+              blocks: [
+                {
+                  blockId: "b_a_call",
+                  type: "tool_call",
+                  stepNumber: 1,
+                  stepId: "st_a",
+                  helperId: null,
+                  callId: "shared_call",
+                  finished: true,
+                  truncated: false,
+                  text: "",
+                  name: "Read",
+                  input: "{\"path\":\"a.ts\"}",
+                  output: "turn a result",
+                  status: "completed",
+                  createdAt: 1000,
+                },
+              ],
+            },
+          ],
+        },
+      ],
+      { agentId: "a_1", sessionId: "s_1", author: "assistant", me: "operator" },
+    );
+
+    const toolRows = rows.filter((r) => Boolean(r.tool));
+    expect(toolRows).toHaveLength(3);
+    expect(toolRows[0]?.tool).toMatchObject({
+      id: "shared_call",
+      name: "Read",
+      args: "{\"path\":\"a.ts\"}",
+      result: "turn a result",
+    });
+    expect(toolRows[1]?.tool).toMatchObject({
+      id: "shared_call",
+      name: "Edit",
+      args: "{\"path\":\"b.ts\"}",
+      result: "turn b result",
+      status: "done",
+    });
+    expect(toolRows[2]?.tool).toMatchObject({
+      id: "shared_call",
+      name: "tool",
+      args: "",
+      result: "ambiguous third result",
+    });
   });
 
   it("ignores turn_recorded for closed chats and refreshes open chats once on live.turn_recorded", async () => {

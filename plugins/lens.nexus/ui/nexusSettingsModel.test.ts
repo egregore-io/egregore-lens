@@ -93,6 +93,9 @@ describe("nexusSettingsModel", () => {
   it("identifies local gateway addresses and formats byte sizes cleanly", () => {
     expect(isLocalGatewayAddress("http://127.0.0.1:4100")).toBe(true);
     expect(isLocalGatewayAddress("http://localhost:4100")).toBe(true);
+    expect(isLocalGatewayAddress("bridge://local")).toBe(true);
+    expect(isLocalGatewayAddress("bridge://other")).toBe(false);
+    expect(isLocalGatewayAddress("bridge://local/extra")).toBe(false);
     expect(isLocalGatewayAddress("https://node.example.com")).toBe(false);
     expect(formatBytesAsGb(2 * 1024 * 1024 * 1024)).toBe("2 GB");
     expect(formatBytesAsGb(1.5 * 1024 * 1024 * 1024)).toBe("1.5 GB");

@@ -34,6 +34,8 @@ const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
 
 export function isLocalGateway(url: string | null | undefined) {
   if (!url) return true;
+  const normalized = url.trim().replace(/\/+$/, "").toLowerCase();
+  if (normalized === "bridge://local") return true;
   try {
     return LOCAL_HOSTS.has(new URL(url).hostname);
   } catch {

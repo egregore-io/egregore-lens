@@ -321,8 +321,7 @@ describe("right-rail tab context menu targeting", () => {
     fireEvent.contextMenu(nelTab);
 
     const menu = await screen.findByRole("menu");
-    expect(menu.textContent).toMatch(/nel\s*·\s*in the right rail/i);
-    expect(menu.textContent).not.toMatch(/Von\s*·\s*in the right rail/i);
+    expect(menu.getAttribute("aria-label")).toBe("nel");
 
     const moveItem = within(menu).getByText("Move to center").closest<HTMLElement>('[role="menuitem"]')!;
     expect(moveItem.textContent).toContain("Ctrl+K Ctrl+T");
@@ -340,34 +339,28 @@ describe("right-rail tab context menu targeting", () => {
     expect(surfaceIdsInTree(state.regions.main.tree)).not.toContain(idsByName.Von);
   });
 
-  // (Operator, 134eb14b3): the menu's header and its move items read the
-  // tab's placement from ONE lookup (the layout), and every tab menu has
-  // both "Move to center" and "Move to right rail".
-  it("a tab in the right rail: the header says right rail, Move to center is enabled, Move to right rail is disabled", async () => {
+  // The move items read the tab's placement from ONE lookup (the layout): a tab is offered
+  // the place it is not in, and never the one where it already stands.
+  it("a tab in the right rail: Move to center is offered, Move to the right side is not", async () => {
     const { current, idsByName } = mountRightRailTabs(["Von", "nel"]);
     fireEvent.contextMenu(screen.getByRole("tab", { name: /nel/i }));
     const menu = await screen.findByRole("menu");
-    expect(menu.textContent).toMatch(/nel\s*·\s*in the right rail/i);
-    const toCenter = menu.querySelector<HTMLElement>('[data-frame-action="move-to-main"]')!;
-    const toRail = menu.querySelector<HTMLElement>('[data-frame-action="move-to-right"]')!;
-    expect(toCenter.getAttribute("data-frame-enabled")).toBe("true");
-    expect(toRail).not.toBeNull();
-    expect(toRail.getAttribute("data-frame-enabled")).toBe("false");
-    expect(toRail.textContent).toContain("Move to right rail");
+    expect(menu.getAttribute("aria-label")).toBe("nel");
+    expect(menu.querySelector('[data-frame-action="move-to-main"]')?.textContent).toContain("Move to center");
+    expect(menu.querySelector('[data-frame-action="move-to-right"]')).toBeNull();
     expect(surfaceIdsInTree(current().state.regions.right.tree)).toContain(idsByName.nel);
   });
 
   // (Operator, item 4): a tab elsewhere tabs into main deliberately,
   // beside main's one thing, from its own menu.
-  it("a tab in the right rail: Open as tab in main adds it beside main's one thing", async () => {
+  it("a tab in the right rail: Open as a tab in the middle adds it beside main's one thing", async () => {
     const { current, idsByName } = mountRightRailTabs(["Von", "nel"]);
     const mainBefore = current().state.regions.main.activeSurfaceId!;
     fireEvent.contextMenu(screen.getByRole("tab", { name: /nel/i }));
     const menu = await screen.findByRole("menu");
     const asTab = menu.querySelector<HTMLElement>('[data-frame-action="open-as-tab-in-main"]');
     expect(asTab).not.toBeNull();
-    expect(asTab!.getAttribute("data-frame-enabled")).toBe("true");
-    expect(asTab!.textContent).toContain("Open as tab in main");
+    expect(asTab!.textContent).toContain("Open as a tab in the middle");
     fireEvent.click(asTab!);
     const state = current().state;
     expect(surfaceIdsInTree(state.regions.right.tree)).not.toContain(idsByName.nel);
@@ -431,8 +424,7 @@ describe("right-rail tab context menu targeting", () => {
     });
     fireEvent.contextMenu(nelTab, { clientX: 280, clientY: 16 });
     const menu = screen.getByRole("menu");
-    expect(menu.textContent).toMatch(/nel\s*·\s*in the right rail/i);
-    expect(menu.textContent).not.toMatch(/Von/i);
+    expect(menu.getAttribute("aria-label")).toBe("nel");
   });
 
   it("keeps the + New pane button outside the scrollable tab strip as a pinned sibling", () => {

@@ -835,7 +835,8 @@ export function SummaryAndFilters({ projectId = null, counts, filter, setFilter,
   // The toolbar keeps its pills on one row: those that do not fit fold into Filter (gate 2).
   const fold = usePillFold(variant === "toolbar", signals.length);
   const folded = variant === "button" ? signals : signals.slice(fold.shown);
-  const quick = folded.map(({ key, n, word }) => ({
+  // One that counts nothing is not offered, unless it is on: then it must be there to switch off.
+  const quick = folded.filter(({ key, n }) => n > 0 || filter.summary === key).map(({ key, n, word }) => ({
     key, label: `${n} ${word}`, checked: filter.summary === key,
     select: () => setFilter({ ...filter, summary: filter.summary === key ? null : key }),
   }));

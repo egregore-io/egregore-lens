@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { X } from "lucide-react";
 import { useRef } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { LayoutPort } from "@/ports";
@@ -13,7 +14,7 @@ vi.mock("../surfaceFrameLayout", async (original) => ({
 }));
 vi.mock("../surfaceFrameActions", async (original) => ({
   ...await original<typeof import("../surfaceFrameActions")>(),
-  surfaceFrameMenuActions: () => [],
+  surfaceFrameMenuActions: () => [{ id: "close", key: "close", label: "Close", icon: X, enabled: true, inRow: false, group: 3, run: () => {} }],
 }));
 
 const surface = (id: string) => ({ id, kind: "files", title: id }) as unknown as SurfaceInstance;

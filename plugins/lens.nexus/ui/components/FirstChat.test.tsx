@@ -1286,6 +1286,11 @@ it("switches programs in new chat and installs a missing choice without sending 
   fireEvent.keyDown(screen.getByLabelText("Harness"), { key: "Enter" });
   const codex = screen.getByRole("menuitem", {name:/Codex/});
   expect(codex.textContent).toContain("Not installed");
+  // The tick is the last thing in the chosen row, never beside its name.
+  const chosen = screen.getByRole("menuitem", { name: /Claude Code/ });
+  expect(chosen.lastElementChild?.tagName).toBe("svg");
+  expect(chosen.querySelector("b svg")).toBeNull();
+  expect(codex.lastElementChild?.tagName).toBe("SPAN");
   fireEvent.click(codex);
   await screen.findByText("Downloading");
   edit("Rosa");
@@ -1735,7 +1740,7 @@ it("gives the message back and says so when the model is refused", async () => {
 it("never asks an older Nexus for models", async () => {
   const { invoke } = await draft({ harnesses: [row("opencode")] });
   expect(invoke.mock.calls.map(([verb]) => verb)).toEqual(["harness_availability"]);
-  expect(await noList()).toBe("This Nexus can’t list models yet. OpenCode uses its own default.");
+  expect(await noList()).toBe("OpenCode uses its own model. There is no list to choose from yet.");
 });
 
 /** Opens the picker of the page, which claims no model, and reads its one line. */
@@ -1814,7 +1819,7 @@ describe("the model picker is always there", () => {
     const chip = chat().querySelector<HTMLElement>("button.lens-composer-model-chip")!;
     expect(chip.textContent).toContain("Default model");
     fireEvent.keyDown(chip, { key: "ArrowDown" });
-    expect((await screen.findByTestId("composer-model-readonly")).textContent).toBe("This Nexus can’t list models yet. OpenCode uses its own default.");
+    expect((await screen.findByTestId("composer-model-readonly")).textContent).toBe("OpenCode uses its own model. There is no list to choose from yet.");
     expect(f.invoke.mock.calls.filter(([verb]) => verb === "harness_models")).toHaveLength(0);
   });
 });

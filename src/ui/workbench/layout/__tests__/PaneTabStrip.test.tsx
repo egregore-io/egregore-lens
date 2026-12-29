@@ -222,23 +222,18 @@ describe("a chat tab shows its agent's presence", () => {
 });
 
 // (Operator, 134eb14b3: "I should always be able to open something in
-// the rail too"): every tab's menu has "Move to right rail" (disabled only
-// in the rail), and its header and move items read placement from ONE
-// lookup. A main-pane tab's menu said "· in the right rail" while its Move
-// to center read "already in main".
+// the rail too"): every tab's menu has "Move to the right side" (except
+// in the rail), and its move items read placement from ONE lookup.
 describe("a main-pane tab's menu", () => {
-  it("says the tab is in main, offers Move to right rail, and Move to center is disabled; Move to right rail moves it", async () => {
+  it("is named after the tab, offers Move to the right side and not Move to center; Move to the right side moves it", async () => {
     const harness = mount(["Agents", "Board"]);
     const [, board] = harness.opened;
     fireEvent.contextMenu(screen.getByRole("tab", { name: /Board/ }));
     const menu = await screen.findByRole("menu");
-    expect(menu.textContent).toMatch(/Board\s*·\s*in main/i);
-    expect(menu.textContent).not.toMatch(/in the right rail/i);
-    const toCenter = menu.querySelector<HTMLElement>('[data-frame-action="move-to-main"]')!;
+    expect(menu.getAttribute("aria-label")).toBe("Board");
     const toRail = menu.querySelector<HTMLElement>('[data-frame-action="move-to-right"]')!;
-    expect(toCenter).not.toBeNull();
-    expect(toCenter.getAttribute("data-frame-enabled")).toBe("false");
-    expect(toRail.getAttribute("data-frame-enabled")).toBe("true");
+    expect(menu.querySelector('[data-frame-action="move-to-main"]')).toBeNull();
+    expect(toRail.textContent).toContain("Move to the right side");
     act(() => {
       toRail.focus();
       fireEvent.keyDown(document.activeElement!, { key: "Enter" });

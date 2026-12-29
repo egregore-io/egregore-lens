@@ -590,17 +590,6 @@ html[data-lens-phone] .lens-surface-frame-general[data-always-visible="true"] .l
   max-width: min(30rem, calc(100vw - 16px));
 }
 
-.lens-surface-frame-menu-label {
-  font-family: var(--lens-font-mono, monospace);
-  font-size: 11px;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--color-muted-foreground, var(--lens-text-muted));
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
 .lens-surface-frame-menu-icon {
   display: inline-flex;
   width: 14px;
@@ -634,14 +623,14 @@ html[data-lens-phone] .lens-surface-frame-general[data-always-visible="true"] .l
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-family: var(--lens-font-mono, monospace);
-  font-size: 11px;
+  font-size: var(--lens-text-note);
   color: var(--color-muted-foreground, var(--lens-text-muted));
 }
 
-.lens-surface-frame-menu-reason {
-  font-family: inherit;
-  font-style: italic;
+:root[data-lens-theme="obsidian-deco"] :is(.lens-surface-frame-menu-icon, .lens-surface-frame-menu-icon > svg) {
+  width: 16px;
+  height: 16px;
+  color: var(--lens-text-muted);
 }
 
 /* Details card */

@@ -64,12 +64,12 @@ it.each([
   ["menu", "Control+w"],
   ["tab menu", "Escape"],
   ["chord", "Escape"],
-])("moves actual focus through %s Pop out and %s return without touching the sibling", async (entry, close) => {
+])("moves actual focus through %s Open in its own window and %s return without touching the sibling", async (entry, close) => {
   const panes = mountPanes();
   // the lone rail pane's controls are seated in the tab strip.
   const row = document.querySelector<HTMLElement>('[data-seat="rail-strip"]')!;
   if (entry === "row") {
-    const button = within(row).getByRole("button", { name: "Pop out" });
+    const button = within(row).getByRole("button", { name: "Open in its own window" });
     button.focus();
     fireEvent.click(button);
   } else if (entry === "menu" || entry === "tab menu") {
@@ -81,7 +81,7 @@ it.each([
       fireEvent.contextMenu(screen.getByRole("button", { name: "Terminal tab" }));
     }
     const menu = await screen.findByRole("menu");
-    const pop = within(menu).getByText("Pop out").closest<HTMLElement>('[role="menuitem"]')!;
+    const pop = within(menu).getByText("Open in its own window").closest<HTMLElement>('[role="menuitem"]')!;
     pop.focus();
     fireEvent.keyDown(document.activeElement!, { key: "Enter" });
     // Radix returns focus when its menu's focus scope unmounts on the next task.

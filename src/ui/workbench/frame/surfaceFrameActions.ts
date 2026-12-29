@@ -3,7 +3,7 @@
  * The hover buttons, the "more" (⋯) menu, the tab's right-click menu and the
  * keyboard shortcuts all come from `surfaceFrameActions`. Placements differ
  * only by policy: which rows are offered, which show as an icon in the row,
- * and which are greyed with a one-line reason.
+ * and which cannot apply here (with a one-line reason); the menus leave those out.
  *
  * (story 4): in the desktop app "Pop out" moves the tab to a new OS
  * window (a real window with its own tabs and panes); "Move to ... window" moves
@@ -77,7 +77,7 @@ export type SurfaceFrameAction = Readonly<{
   icon: LucideIcon;
   shortcut?: string;
   enabled: boolean;
-  /** Why it cannot apply here (shown in place of the key). */
+  /** Why it cannot apply here. */
   reason?: string;
   /** Drawn as an icon in the row (on hover or focus), besides the menu row. */
   inRow: boolean;
@@ -221,12 +221,12 @@ function describe(
             : input.moveToMainReason,
       };
     case "move-tab-left":
-      return { label: "Move left", icon: ArrowLeftToLine, reason: input.strip?.at === 0 ? "first tab" : undefined };
+      return { label: "Move the tab left", icon: ArrowLeftToLine, reason: input.strip?.at === 0 ? "first tab" : undefined };
     case "move-tab-right":
-      return { label: "Move right", icon: ArrowRightToLine, reason: input.strip && input.strip.at === input.strip.count - 1 ? "last tab" : undefined };
+      return { label: "Move the tab right", icon: ArrowRightToLine, reason: input.strip && input.strip.at === input.strip.count - 1 ? "last tab" : undefined };
     case "move-to-right":
       return {
-        label: "Move to right rail",
+        label: "Move to the right side",
         icon: PanelRight,
         // (B-085): the main chat lane stays in the centre. (A lone
         // non-chat surface keeps live Lens's Move to right rail: keep-list.)
@@ -238,7 +238,7 @@ function describe(
       };
     case "open-as-tab-in-main":
       return {
-        label: "Open as tab in main",
+        label: "Open as a tab in the middle",
         icon: PanelTop,
         reason: input.locked
           ? "locked here"
@@ -273,7 +273,7 @@ function describe(
       };
     case "pop-out":
       return {
-        label: "Pop out",
+        label: "Open in its own window",
         icon: PictureInPicture2,
         // (B-086): the Brief never pops out; neither does the main chat lane.
         ...(input.inspector
@@ -306,7 +306,7 @@ function describe(
       };
     case "close-others":
       return {
-        label: "Close others",
+        label: "Close the others",
         icon: X,
         ...(input.hasSiblings ? {} : { reason: "nothing else open here" }),
       };
@@ -347,7 +347,7 @@ export function surfaceFrameActions(
       ...(SURFACE_FRAME_SHORTCUTS[id] ? { shortcut: SURFACE_FRAME_SHORTCUTS[id] } : {}),
       enabled: why === undefined,
       ...(why !== undefined ? { reason: why } : {}),
-      // A row icon that cannot apply is not drawn (the menu keeps it, greyed).
+      // A row icon that cannot apply is not drawn.
       inRow: policy.row.includes(id) && why === undefined,
       group: GROUP[id],
       run: () => {
@@ -376,19 +376,4 @@ export function surfaceFrameMenuActions(
     return [];
   }
   return surfaceFrameActions(input, splitting).filter((action) => policy.menu.includes(action.id));
-}
-
-export function placementLabel(placement: SurfacePlacement): string {
-  switch (placement) {
-    case "main":
-      return "in main";
-    case "split":
-      return "in a split";
-    case "rail":
-      return "in the right rail";
-    case "overlay":
-      return "popped out";
-    case "window":
-      return "in its own window";
-  }
 }

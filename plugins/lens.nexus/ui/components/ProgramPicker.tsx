@@ -30,6 +30,9 @@ export function ProgramPicker({ programs, installed, current, selected, presence
   }, []);
   const marked = current ?? selected;
   const choices = [...new Set(programs)].sort((a, b) => label(a).localeCompare(label(b)));
+  const state = (kind: LaunchableHarness) => presence
+    ? presence[kind] == null ? "Checking…" : presence[kind] ? "Installed" : "Not installed"
+    : installed && !installed.includes(kind) ? "Not installed" : null;
   return <DropdownMenu.Root modal={false}>
     <DropdownMenu.Trigger ref={trigger} type="button" disabled={disabled}
       className={current ? "nx-first-choice" : "nx-program-drop"}
@@ -45,11 +48,10 @@ export function ProgramPicker({ programs, installed, current, selected, presence
           aria-current={kind === marked ? true : undefined}>
           <HarnessMark harness={kind} decorative size={18} />
           <span>
-            <b>{label(kind)}{kind === marked && <Check size={15} aria-hidden />}</b>
-            {presence ? <small>{presence[kind] == null ? "Checking…" : presence[kind] ? "Installed" : "Not installed"}</small>
-              : installed && !installed.includes(kind) && <small>Not installed</small>}
+            <b>{label(kind)}</b>
+            <small>{maker[kind]}{state(kind) && <> · <span>{state(kind)}</span></>}</small>
           </span>
-          <span>{maker[kind]}</span>
+          {kind === marked && <Check size={16} aria-hidden />}
         </button>
       </DropdownMenu.Item>)}
     </DropdownMenu.Content>

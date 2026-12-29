@@ -21,12 +21,10 @@ import { Info, MoreHorizontal } from "lucide-react";
 import {
   ContextMenuContent,
   ContextMenuItem,
-  ContextMenuLabel,
   ContextMenuSeparator,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuPortal,
   DropdownMenuSub,
@@ -44,7 +42,7 @@ import type {
   SurfaceHeaderItem,
   SurfacePlacement,
 } from "./surfaceHeader";
-import { placementLabel, surfaceFramePolicy, type SurfaceFrameAction } from "./surfaceFrameActions";
+import { surfaceFramePolicy, type SurfaceFrameAction } from "./surfaceFrameActions";
 import "./surfaceFrame.css";
 import { useWidthFoldLevel } from "./widthFoldLevel";
 
@@ -84,6 +82,13 @@ export function splitFoldedItems(
     else shown.push(item);
   }
   return { shown, folded };
+}
+
+/** Whether a folded item has something to say or do in the menu: what cannot be done now is left out. */
+function offeredInMenu(item: SurfaceHeaderItem): boolean {
+  if (item.menuContent !== undefined) return !item.disabled;
+  if (item.options) return item.options.some((option) => option.selected || !option.disabled);
+  return !item.onSelect || !item.disabled;
 }
 
 /** One declared header item, as the row draws it (the pane tab reuses it). */
@@ -168,39 +173,34 @@ export function ItemView({ item, compact }: { item: SurfaceHeaderItem; compact: 
 
 type MenuParts = {
   Item: typeof DropdownMenuItem | typeof ContextMenuItem;
-  Label: typeof DropdownMenuLabel | typeof ContextMenuLabel;
   Separator: typeof DropdownMenuSeparator | typeof ContextMenuSeparator;
 };
 
 const DROPDOWN_PARTS: MenuParts = {
   Item: DropdownMenuItem,
-  Label: DropdownMenuLabel,
   Separator: DropdownMenuSeparator,
 };
 
 const CONTEXT_PARTS: MenuParts = {
   Item: ContextMenuItem,
-  Label: ContextMenuLabel,
   Separator: ContextMenuSeparator,
 };
 
-/** The rows of the ⋯ menu and of the tab's right-click menu (one list, two doors). */
+/** The rows of the ⋯ menu and of the tab's right-click menu (one list, two doors): only what can be done now. */
 function FrameMenuContent({
   surfaceId,
   kind,
   title,
-  placement,
   folded,
   actions,
 }: {
   surfaceId: string;
   kind: "context" | "more";
   title: string;
-  placement: SurfacePlacement;
   folded: readonly SurfaceHeaderItem[];
   actions: readonly SurfaceFrameAction[];
 }) {
-  const { Item, Label, Separator } = kind === "context" ? CONTEXT_PARTS : DROPDOWN_PARTS;
+  const { Item, Separator } = kind === "context" ? CONTEXT_PARTS : DROPDOWN_PARTS;
   const afterClose = useRef<(() => void) | null>(null);
   const onCloseAutoFocus = (event: Event) => {
     const run = afterClose.current;
@@ -210,16 +210,11 @@ function FrameMenuContent({
     run();
   };
   const rows: ReactNode[] = [];
-  rows.push(
-    <Label key="label" className="lens-surface-frame-menu-label">
-      {`${title} · ${placementLabel(placement)}`}
-    </Label>,
-  );
-  for (const item of folded) {
+  for (const item of folded.filter(offeredInMenu)) {
     if (item.menuContent !== undefined) {
       rows.push(
         <DropdownMenuSub key={item.id}>
-          <DropdownMenuSubTrigger data-frame-menu-item={item.id} disabled={Boolean(item.disabled)}>
+          <DropdownMenuSubTrigger data-frame-menu-item={item.id}>
             {item.label}
           </DropdownMenuSubTrigger>
           <DropdownMenuPortal>
@@ -231,10 +226,11 @@ function FrameMenuContent({
     }
     if (item.options) {
       for (const option of item.options) {
+        if (option.disabled && !option.selected) continue;
         rows.push(
           <Item
             key={`fold-${item.id}-${option.id}`}
-            disabled={Boolean(option.disabled) || option.selected}
+            disabled={option.selected}
             onSelect={() => option.onSelect()}
             data-frame-menu-item={`${item.id}:${option.id}`}
           >
@@ -249,7 +245,7 @@ function FrameMenuContent({
     rows.push(
       <Item
         key={`fold-${item.id}`}
-        disabled={!item.onSelect || Boolean(item.disabled)}
+        disabled={!item.onSelect}
         onSelect={() => item.onSelect?.()}
         data-frame-menu-item={item.id}
       >
@@ -260,7 +256,8 @@ function FrameMenuContent({
   }
   let group = -1;
   for (const action of actions) {
-    if (action.group !== group && (group !== -1 || folded.length > 0)) {
+    if (!action.enabled) continue;
+    if (action.group !== group && rows.length > 0) {
       rows.push(<Separator key={`sep-${action.key}`} />);
     }
     group = action.group;
@@ -268,7 +265,6 @@ function FrameMenuContent({
     rows.push(
       <Item
         key={action.key}
-        disabled={!action.enabled}
         onSelect={() => {
           // Once the menu's focus trap releases, Pop out can focus the new frame.
           if (action.id === "pop-out") afterClose.current = action.run;
@@ -276,18 +272,18 @@ function FrameMenuContent({
         }}
         data-frame-action={action.id}
         data-frame-action-key={action.key}
-        data-frame-enabled={action.enabled ? "true" : "false"}
       >
         <Icon className="lens-surface-frame-menu-icon" aria-hidden="true" />
         <span className="lens-surface-frame-menu-text">{action.label}</span>
-        <span className={cn("lens-surface-frame-menu-key", !action.enabled && "lens-surface-frame-menu-reason")}>
-          {action.enabled ? action.shortcut : action.reason}
-        </span>
+        {action.shortcut ? <span className="lens-surface-frame-menu-key">{action.shortcut}</span> : null}
       </Item>,
     );
   }
+  if (rows.length === 0) return null;
   const contentProps = {
     className: "lens-surface-frame-menu",
+    // The ⋯ menu is also named after its button ("More for ..."): dialogs follow that link to give the focus back.
+    "aria-label": title,
     "data-surface-frame-menu": kind,
     "data-frame-shortcut-owner": surfaceId,
     onCloseAutoFocus,
@@ -301,13 +297,11 @@ function FrameMenuContent({
 export function SurfaceFrameContextMenuContent({
   surfaceId,
   title,
-  placement,
   actions,
   items = [],
 }: {
   surfaceId: string;
   title: string;
-  placement: SurfacePlacement;
   actions: readonly SurfaceFrameAction[];
   /** The surface's own header items marked `tabMenu` (plain actions only). */
   items?: readonly SurfaceHeaderItem[];
@@ -315,7 +309,7 @@ export function SurfaceFrameContextMenuContent({
   const tabMenuItems = items.filter((item) =>
     item.tabMenu && item.onSelect && item.menuContent === undefined && !item.options);
   return (
-    <FrameMenuContent surfaceId={surfaceId} kind="context" title={title} placement={placement} folded={tabMenuItems} actions={actions} />
+    <FrameMenuContent surfaceId={surfaceId} kind="context" title={title} folded={tabMenuItems} actions={actions} />
   );
 }
 
@@ -448,10 +442,12 @@ export function SurfaceFrameRow({
   const items = decl?.items?.filter((item) => !tabStrip || !item.tab) ?? [];
   // Phone pages have no window menu. Keep the surface's own tools in
   // the scrollable row; a close-only modal still owns its dismiss button.
-  const hasMenu = !phone && menuActions.length > 0;
-  const { shown, folded } = hasMenu
+  const canFold = !phone && menuActions.length > 0;
+  const { shown, folded } = canFold
     ? splitFoldedItems(items, level)
     : { shown: [...items], folded: [] as SurfaceHeaderItem[] };
+  // No button without rows behind it.
+  const hasMenu = canFold && (menuActions.some((action) => action.enabled) || folded.some(offeredInMenu));
   const leftItems = shown.filter((item) => (item.kind ?? "item") === "item");
   const centerItems =
     placement === "rail"
@@ -578,7 +574,6 @@ export function SurfaceFrameRow({
                 surfaceId={surfaceId}
                 kind="more"
                 title={title}
-                placement={placement}
                 folded={folded}
                 actions={menuActions}
               />

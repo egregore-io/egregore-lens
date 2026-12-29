@@ -72,7 +72,7 @@ describe("one action list, placements differ only by policy", () => {
     expect(menuIds("rail")).toContain("move-to-main");
     expect(menuIds("rail")).toContain("keep-open");
     // (Operator): every tab menu offers both moves; where the tab
-    // already is, its own move is listed disabled (surfaceFrameLayout reasons).
+    // already is, its own move carries the reason (surfaceFrameLayout reasons).
     expect(menuIds("rail")).toContain("move-to-right");
     expect(menuIds("main")).toContain("move-to-main");
     expect(menuIds("main")).toContain("move-to-right");
@@ -87,7 +87,7 @@ describe("one action list, placements differ only by policy", () => {
     expect(
       surfaceFrameMenuActions(input("main")).find((action) => action.id === "move-to-right"),
     ).toMatchObject({
-      label: "Move to right rail",
+      label: "Move to the right side",
       enabled: true,
     });
   });
@@ -132,7 +132,7 @@ describe("one action list, placements differ only by policy", () => {
     expect(SURFACE_FRAME_SHORTCUTS.close).toBe("Ctrl+W");
   });
 
-  it("a row that cannot apply stays in the menu, greyed, with the reason; its row icon is not drawn", () => {
+  it("a row that cannot apply is not enabled and says why; its row icon is not drawn", () => {
     const locked = surfaceFrameActions(input("main", { locked: true }));
     const close = locked.find((a) => a.id === "close")!;
     expect(close.enabled).toBe(false);
@@ -147,7 +147,7 @@ describe("one action list, placements differ only by policy", () => {
     expect(noLink.find((a) => a.id === "copy-link")).toMatchObject({ enabled: false });
   });
 
-  it("running an action calls its handler; a greyed one does nothing", () => {
+  it("running an action calls its handler; one that cannot apply does nothing", () => {
     const value = input("rail", { locked: true });
     const actions = surfaceFrameActions(value);
     actions.find((a) => a.id === "expand")!.run();

@@ -131,6 +131,30 @@ describe("the project toolbar's quick pills", () => {
     expect(setFilter).toHaveBeenCalledWith({ ...EMPTY_LIST_FILTER, summary: "stale" });
   });
 
+  describe("a quick filter that counts nothing", () => {
+    const open = (summary: "stale" | null, counts: { needYou: number; inReview: number; blocked: number; stale: number }) => {
+      render(createElement(SummaryAndFilters, {
+        counts: { all: 5, uncounted: 0, ...counts }, filter: { ...EMPTY_LIST_FILTER, summary }, setFilter: vi.fn(), items: [], variant: "button",
+      }));
+      fireEvent.click(screen.getByRole("button", { name: /Filter/ }));
+      return screen.queryAllByRole("menuitemradio").map((item) => item.textContent);
+    };
+
+    it("is not offered", () => {
+      expect(open(null, { needYou: 2, inReview: 1, blocked: 0, stale: 0 })).toEqual(["2 need you", "1 in review"]);
+    });
+
+    it("stays while it is switched on, so it can be switched off", () => {
+      expect(open("stale", { needYou: 2, inReview: 0, blocked: 0, stale: 0 })).toEqual(["2 need you", "0 stale"]);
+    });
+
+    it("takes the heading along when none is left", () => {
+      expect(open(null, { needYou: 0, inReview: 0, blocked: 0, stale: 0 })).toEqual([]);
+      expect(screen.getByRole("menu")).toBeTruthy();
+      expect(screen.queryByText("Quick filters")).toBeNull();
+    });
+  });
+
   // Gate 2 round 1, fix A (List view at 1280, and with a ticket in the right
   // rail): Filter and Ideas sat on top of each other and the pills were gone.
   it("keep All and Filter whole: the group's floor is their width, so Ideas never shares their slot", () => {

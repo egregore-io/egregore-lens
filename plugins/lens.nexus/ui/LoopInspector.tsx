@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { AlarmClock, Bell, Check, CircleCheck, CodeXml, Hash, Inbox, Pause, Pencil, Play, Radio, RefreshCw, ShieldCheck, Trash2, TriangleAlert } from "lucide-react";
+import { formatSupportDetails } from "@/lib/humanLabels";
 import { Button } from "@lens/plugin";
 import { DetailPage, KeyValueRow, ListRow, PageHeader, Panel, StatePanel, StatusPill } from "./components/kit";
 import { Identicon, identiconMark } from "./identicon";
@@ -270,12 +271,23 @@ export function LoopInspector({ item, projectLabel, targetLabels, backend, busy,
             <summary>Technical details</summary>
             <div className="nxj-mono">{expression}</div>
             <dl className="nxl-meta">
-              <dt>ID</dt><dd><code>{item.id}</code></dd>
               {item.unit && <><dt>Unit</dt><dd><code>{item.unit}</code></dd></>}
               {title !== item.name && <><dt>Source name</dt><dd><code>{item.name}</code></dd></>}
               {item.schedule && item.schedule !== loopSchedule(item.schedule) && <><dt>Schedule expression</dt><dd><code>{item.schedule}</code></dd></>}
-              {item.target && <><dt>Target ID</dt><dd><code>{item.target}</code></dd></>}
             </dl>
+            <Button
+              variant="outline"
+              onClick={() => {
+                const details = formatSupportDetails([
+                  ["Job ID", item.id],
+                  ["Target", item.target],
+                  ["Unit", item.unit],
+                ]);
+                if (details) void navigator.clipboard?.writeText?.(details);
+              }}
+            >
+              Copy details
+            </Button>
           </details>
         </Panel>
       </div>

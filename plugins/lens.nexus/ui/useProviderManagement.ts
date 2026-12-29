@@ -8,6 +8,7 @@
  * commands stay strictly apart.
  */
 
+import { humanAgentName } from "@/lib/humanLabels";
 import { useCallback, useMemo, useState } from "react";
 import { accountErrorText } from "./accountSignIn";
 import { useAgentAccountsFact } from "./agentAccountStore";
@@ -313,7 +314,7 @@ export function useProviderManagement(
           const targetLabel =
             accountLabelById.get(targetAccountId) ?? "the chosen account";
           const movedNames = res.succeeded.map(
-            (id) => memberByAgentId.get(id)?.name ?? id,
+            (id) => humanAgentName(memberByAgentId.get(id)?.name, id),
           );
           if (res.failed.length === 0) {
             return {
@@ -331,7 +332,7 @@ export function useProviderManagement(
           const failedText = res.failed
             .map(
               (f) =>
-                `${memberByAgentId.get(f.agentId)?.name ?? f.agentId} (${f.reason})`,
+                `${humanAgentName(memberByAgentId.get(f.agentId)?.name, f.agentId)} (${f.reason})`,
             )
             .join("; ");
           const movedPrefix =

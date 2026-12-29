@@ -15105,6 +15105,7 @@ export class NexusUi {
     try {
       try {
         if (!targetNode && this.isLocalBridgeLifecycleReady()) {
+          // lens-id-allow: RPC delete confirmation payload, not rendered
           const deleteTargetName = name.trim() || durableAgentId;
           const outcome = await this.bridgeCommands.deleteAgent({
             callId: generateBridgeCallId("lens-delete"),

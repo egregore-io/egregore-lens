@@ -9,7 +9,7 @@ import type {
   McpGrantEntry,
 } from "../mcpGrantsApi";
 import { McpAccessView } from "./McpAccessView";
-import { notifyMcpHubChanged } from "../mcpGrantsApi";
+import { buildToolCatalog, notifyMcpHubChanged } from "../mcpGrantsApi";
 
 const GW = "http://127.0.0.1:4197";
 
@@ -513,5 +513,83 @@ describe("McpAccessView", () => {
     await waitFor(() =>
       expect((within(screen.getByTestId("nexus-mcp-provider-playwright")).getByRole("button", { name: "Allow" }) as HTMLButtonElement).disabled).toBe(false),
     );
+  });
+
+  it("buildToolCatalog preserves later provider display names after earlier overrides in both orders and never exposes raw IDs", () => {
+    const overrideOnlyReport: McpGrantEffectiveResponse = {
+      revision: 1,
+      agentId: "a_checker",
+      agentName: "checker",
+      origin: "local",
+      defaultPolicy: "allow",
+      providers: [],
+      overrides: [
+        {
+          agentId: "a_checker",
+          target: "calendar/read",
+          effect: "allow",
+          updatedAt: 1,
+          updatedBy: "operator",
+        },
+        {
+          agentId: "a_checker",
+          target: "opaque_provider/ping",
+          effect: "deny",
+          updatedAt: 1,
+          updatedBy: "operator",
+        },
+      ],
+    };
+    const namedProviderReport: McpGrantEffectiveResponse = {
+      revision: 1,
+      agentId: "a_tester",
+      agentName: "tester",
+      origin: "local",
+      defaultPolicy: "allow",
+      providers: [
+        {
+          providerId: "calendar",
+          displayName: "Team Calendar",
+          online: true,
+          allowed: true,
+          effect: "allow",
+          reason: "default",
+          matchedTarget: null,
+          isOverride: false,
+          globalEnabled: true,
+          blockedBy: null,
+          canGrantForAgent: true,
+          tools: [
+            {
+              toolId: "read",
+              wireName: "calendar__read",
+              allowed: true,
+              effect: "allow",
+              reason: "default",
+              matchedTarget: null,
+              isOverride: false,
+              globalEnabled: true,
+              blockedBy: null,
+              canGrantForAgent: true,
+            },
+          ],
+        },
+      ],
+      overrides: [],
+    };
+
+    const overrideFirst = buildToolCatalog([overrideOnlyReport, namedProviderReport], []);
+    const providerFirst = buildToolCatalog([namedProviderReport, overrideOnlyReport], []);
+
+    for (const catalog of [overrideFirst, providerFirst]) {
+      const cal = catalog.find((p) => p.providerId === "calendar");
+      expect(cal?.displayName).toBe("Team Calendar");
+      expect(cal?.online).toBe(true);
+      expect(cal?.tools).toEqual(["read"]);
+
+      const unnamed = catalog.find((p) => p.providerId === "opaque_provider");
+      expect(unnamed?.displayName).toBe("Provider without a name");
+      expect(unnamed?.displayName).not.toContain("opaque_provider");
+    }
   });
 });

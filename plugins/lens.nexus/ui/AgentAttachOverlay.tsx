@@ -31,6 +31,7 @@ import {
   Search,
   X,
 } from "lucide-react";
+import { humanRoleName } from "@/lib/humanLabels";
 import { useProjectsListReader } from "@/stores/extensions/extensionRuntime";
 import { useRoleAgentDriver } from "@/stores/roles";
 import {
@@ -1231,7 +1232,7 @@ export function AgentAttachOverlay({
           vm.projects.length > 0 ? (
             vm.projects.map((project) => {
               const roleLabel = project.roleId
-                ? resolveJobRole(jobRoles, project.roleId)?.label ?? project.roleId
+                ? humanRoleName(resolveJobRole(jobRoles, project.roleId)?.label, project.roleId)
                 : project.isMember
                   ? "Member"
                   : "Not a member";

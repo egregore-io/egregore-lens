@@ -2,6 +2,7 @@
 // the surfaces render. Pure functions — the whole file is unit-testable
 // without React or a host.
 
+import { humanAgentName } from "@/lib/humanLabels";
 import {
   dedupeMachineSubagents,
   liveSubagentsOf,
@@ -294,7 +295,12 @@ export function machineSubagentsFromSnapshot(snapshot: {
       sources.push({
         agentId: runtime.agentId,
         sessionId: runtime.runtimeId,
-        parentAgent: runtime.name ?? runtime.agentId ?? undefined,
+        parentAgent:
+          runtime.name
+            ? humanAgentName(runtime.name, runtime.agentId)
+            : runtime.agentId
+              ? humanAgentName(null, runtime.agentId)
+              : undefined,
         subagents,
       });
     }

@@ -87,7 +87,7 @@ export function FirstModel({ model, why, disabled, onSignIn, keys }: {
   const rows = (title: string, items: HarnessModel[]) => <div role="group" aria-label={title} key={title}>
     {grouped && <DropdownMenuLabel className="nx-first-model-group">{title}</DropdownMenuLabel>}
     {items.map(row => <DropdownMenuCheckboxItem key={row.id} className="lens-composer-model-row"
-      checked={row.id === model?.current?.id} title={row.id}
+      checked={row.id === model?.current?.id} title={row.id} // lens-id-allow: model identifier tooltip recognized by users
       onSelect={event => { if (row.efforts.length) event.preventDefault(); }}
       onCheckedChange={() => model?.choose({ model: row.id })}>
       <span className="lens-composer-model-name u-truncate">{nameOf(row)}</span>

@@ -1,3 +1,4 @@
+import { humanAgentName } from "@/lib/humanLabels";
 import type { WaitingAgentRequest } from "@/ports/attention";
 import type { ControlRequestContract } from "@/ui/workbench/contracts/types";
 import { exactAgentSideChatTarget } from "./exactAgentSideChat";
@@ -97,7 +98,7 @@ export function createWaitingRequestSource(ui: NexusUi) {
     snapshot = answerablePending.length
       ? answerablePending.map((request): WaitingAgentRequest => {
           const member = ui.memberForAgent(request.agentId, request);
-          const name = member?.name ?? request.agentId;
+          const name = humanAgentName(member?.name, request.agentId);
           const control = buildPermissionControl(request, name, canAnswer, reply, { showDeadline: false, preferDiff: true });
           const { key } = control;
           keys.add(key);

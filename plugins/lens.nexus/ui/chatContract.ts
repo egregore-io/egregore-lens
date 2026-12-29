@@ -1420,6 +1420,7 @@ export function createNexusSessionModelProfile(options: {
     ? nativeRequest : undefined;
   const nativeBusy = nativeRequest && !nativeSwitchSettled(nativeRequest.status);
   const nativeChoiceLabel = pendingChoice &&
+    // lens-id-allow: model identifier recognized by users
     (pendingChoice.modelLabel ?? catalog?.displayModels.find(value => value.id === pendingChoice.modelId)?.label ?? pendingChoice.modelId);
   const chosenEffortLabel = pendingChoice?.effort ? formatEffortLabel(pendingChoice.effort) : null;
   const change = nativeRequest?.effort && nativeRequest.modelId === activeId
@@ -1663,6 +1664,7 @@ export function sessionModelOptions(input: {
   const bindingKey = catalog.bindingKey;
   const headedResolved = catalog.backend === "headed" ? resolveHeadedActiveChoice(catalog, modelId) : null;
   const modelLabel = headedResolved?.choice.label
+    // lens-id-allow: model identifier recognized by users
     ?? (modelId ? catalog.displayModels.find(model => model.id === modelId)?.label ?? modelId : undefined);
   const controls: ChatModelOptionControl[] = [];
   let reasoningUnavailableReason: string | undefined;

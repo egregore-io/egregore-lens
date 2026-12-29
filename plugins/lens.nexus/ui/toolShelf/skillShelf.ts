@@ -1,5 +1,6 @@
 // Every skill of this computer: those written in Lens, which it gives to the agents one chooses,
 // and those that lie in the folders the programs look into themselves.
+import { humanizeEnumToken } from "@/lib/humanLabels";
 import { useCallback, useMemo } from "react";
 import type { RoleAgentConfigReadResult } from "@/stores/roles";
 import { harnessDescriptor } from "../harnesses";
@@ -93,7 +94,7 @@ export function readSkills({ found, config }: SkillSources, people: People, keep
   const mine = new Set(own.map(({ name }) => name));
   // Nexus puts a skill of Lens into the folder of the agent that gets it.
   const others = found.filter((skill) => skill.origin !== "project" || !mine.has(skill.name)).map((skill): Skill => {
-    const programs = inList(skill.programs.map((id) => harnessDescriptor(id)?.name ?? id));
+    const programs = inList(skill.programs.map((id) => harnessDescriptor(id)?.name ?? humanizeEnumToken(id, "Program")));
     const folders = skill.folders.length > 2 ? `${skill.folders[0]} and ${skill.folders.length - 1} more folders` : inList(skill.folders);
     const every = skill.name === "nexus-bus";
     const inFolder = skill.origin === "project";

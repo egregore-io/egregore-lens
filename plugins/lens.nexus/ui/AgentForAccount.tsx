@@ -1,5 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Search } from "lucide-react";
+import { humanAgentName } from "@/lib/humanLabels";
 import { Avatar } from "./components/NexusDirectory";
 import type { NexusSnapshot } from "./store";
 import type { NexusMember } from "./model";
@@ -12,9 +13,9 @@ export interface AgentElsewhere {
   member: NexusMember | null;
 }
 
-const UNNAMED = "Agent without a name";
+const UNNAMED = humanAgentName("");
 /** An agent nobody named carries its id as its name. That is never shown. */
-const shownName = ({ agentId, name }: AgentElsewhere) => name.trim() && name !== agentId ? name : UNNAMED;
+const shownName = ({ agentId, name }: AgentElsewhere) => humanAgentName(name, agentId);
 
 /** Chooses the agent that is to run on this account: every one of them, by name or by the account it is on. */
 export function AgentForAccount({ agents, providerLabel, snapshot, choose, close }: {

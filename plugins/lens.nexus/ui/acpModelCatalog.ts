@@ -214,6 +214,7 @@ export function parseAcpModelCatalog(
       if (payload.availability === "available" && payload.methods.includes("_nexus/session/queue_model_switch")) {
         choices.push({
           id: option.modelId,
+          // lens-id-allow: model identifier recognized by users
           label: option.name || option.modelId,
           efforts: option.efforts,
           ...(isEffortAvailability(option.effortAvailability) ? { effortAvailability: option.effortAvailability } : {}),
@@ -267,6 +268,7 @@ export function parseAcpModelCatalog(
   if (headed && Array.isArray(headed.options)) {
     for (const raw of headed.options) {
       const option = object(raw);
+      // lens-id-allow: model identifier recognized by users
       if (option && text(option.modelId) && typeof option.name === "string") recordName(option.modelId, option.name || option.modelId);
     }
   }

@@ -7,6 +7,7 @@
  * forward-compatible bridge fields without fabricating missing numbers or text.
  */
 
+import { humanProjectName } from "@/lib/humanLabels";
 import { jobCadence, jobNeedsAttention, jobSearchText, jobStatus } from "./JobParts";
 import {
   humanJobName,
@@ -1023,7 +1024,7 @@ export function selectJobsPageModel(input: JobsPageModelInput): JobsPageModel {
     if (existing) existing.count += 1;
     else {
       projectCounts.set(item.projectId, {
-        label: item.projectLabel ?? item.projectId,
+        label: humanProjectName(item.projectLabel, item.projectId),
         count: 1,
       });
     }

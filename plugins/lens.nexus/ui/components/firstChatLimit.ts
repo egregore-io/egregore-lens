@@ -27,6 +27,7 @@ export function launchLimit(error: unknown, source: string, name: string, kind: 
 
 export function canRetryLimit(snapshot: NexusSnapshot, limit: LaunchLimit) {
   const matches = (row: { name?: string | null; agentId?: string | null }) =>
+    // lens-id-allow: non-display identity match predicate
     row.name?.toLowerCase() === limit.name.toLowerCase() || row.agentId === limit.agentId;
   const members = snapshot.members.filter(matches);
   const member = members[0];

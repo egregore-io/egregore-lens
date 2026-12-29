@@ -31,7 +31,7 @@ import {
   UserPlus,
 } from "lucide-react";
 import { Button, Input, Select } from "@/ui/design/primitives/controls";
-import { humanAccountStatusLabel } from "@/lib/humanLabels";
+import { humanAccountStatusLabel, humanAgentName } from "@/lib/humanLabels";
 import type { NexusRuntime } from "../model";
 import { mergeRuntimeQuotaByAccountRef } from "../usageRuntimeQuota";
 import {
@@ -170,7 +170,7 @@ export function accountPill(
 }
 
 function agentNames(account: AccountView) {
-  return account.attachedIdentities.map((agent) => agent.name || agent.agentId);
+  return account.attachedIdentities.map((agent) => humanAgentName(agent.name, agent.agentId));
 }
 
 function accountSubline(account: AccountView) {
@@ -343,7 +343,7 @@ export function NexusManagerView({
     for (const account of accounts)
       for (const agent of account.attachedIdentities)
         if (!map.has(agent.agentId))
-          map.set(agent.agentId, { agentId: agent.agentId, name: agent.name || agent.agentId });
+          map.set(agent.agentId, { agentId: agent.agentId, name: humanAgentName(agent.name, agent.agentId) });
     return map;
   }, [availableIdentities, accounts]);
 
@@ -1035,7 +1035,7 @@ function AccountPage({
           {account.attachedIdentities.length ? (
             account.attachedIdentities.map((agent) => {
               const known = identities.get(agent.agentId);
-              const name = agent.name || known?.name || agent.agentId;
+              const name = humanAgentName(agent.name || known?.name, agent.agentId);
               return (
                 <ListRow
                   key={agent.agentId}

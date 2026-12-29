@@ -26,6 +26,7 @@ import { ModalDialog } from "@/ui/design/patterns/frames";
 import { attachPlainActionError, formatAgentActionError, type PlainAgentActionError } from "../lifecycleErrors";
 import { ErrorDetails } from "./ErrorDetails";
 import { useRoleAgentDriver, type RoleAgentConfigReadResult, type RoleAgentConfigSetScopeInput } from "@/stores/roles";
+import { humanProviderName, humanizeEnumToken } from "@/lib/humanLabels";
 import { humanErrorMessage } from "@/lib/humanErrors";
 import type { NexusUi } from "../runtime";
 import { avatarForMember, type NexusAvatar, type NexusSnapshot } from "../store";
@@ -657,7 +658,7 @@ function InlineEffectiveCheck({
               >
                 {providers.map((p) => (
                   <option key={p.providerId} value={p.providerId}>
-                    {p.displayName || p.providerId}
+                    {humanProviderName(p.displayName, p.providerId)}
                     {p.online ? "" : " (offline)"}
                   </option>
                 ))}
@@ -671,10 +672,10 @@ function InlineEffectiveCheck({
                 value={activeTool}
                 onChange={(e) => setSelectedTool(e.currentTarget.value)}
               >
-                <option value="">Any tool on {activeProvider.displayName || activeProvider.providerId}</option>
+                <option value="">Any tool on {humanProviderName(activeProvider.displayName, activeProvider.providerId)}</option>
                 {activeProvider.tools.map((t) => (
                   <option key={t.toolId} value={t.toolId}>
-                    {t.toolId}
+                    {humanizeEnumToken(t.toolId, "Tool")}
                   </option>
                 ))}
               </Select>

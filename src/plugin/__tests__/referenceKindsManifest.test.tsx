@@ -5,7 +5,13 @@
 // registers the kind while that activation is current, opens only the
 // declared surface with the params the owner confirms, and unbinds it when
 // the plugin is deactivated: plain text again, no stale opener.
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+// Resolve the real lazy renderer before hover can start overlapping module loads.
+beforeAll(async () => {
+  await import("@/ui/features/chat/rendering/StreamdownMarkdown");
+}, 30_000);
+
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import {
   listRegisteredExtensions,

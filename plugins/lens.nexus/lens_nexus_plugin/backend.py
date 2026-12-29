@@ -16,7 +16,7 @@ from __future__ import annotations
 import asyncio
 import base64
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from contextlib import asynccontextmanager, closing, contextmanager, nullcontext
 from copy import deepcopy
 from functools import wraps
@@ -7341,6 +7341,37 @@ class NexusBackend:
             return clean
         return clean
 
+    def _resolve_project_display_names(self, project_ids: Iterable[str]) -> dict[str, str]:
+        """Best-effort read-only lookup of project display names for standing-instruction headings."""
+        wanted = sorted({pid.strip() for pid in project_ids if isinstance(pid, str) and pid.strip()})
+        if not wanted:
+            return {}
+        data_home = self._standing_instructions_data_home()
+        if data_home is None:
+            return {}
+        db_path = Path(data_home) / "cache" / "ui-cache.sqlite3"
+        if not db_path.is_file() or db_path.is_symlink():
+            return {}
+        try:
+            import sqlite3
+
+            conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+            try:
+                placeholders = ",".join("?" for _ in wanted)
+                rows = conn.execute(
+                    f"SELECT id, name FROM projects WHERE id IN ({placeholders})",
+                    wanted,
+                ).fetchall()
+                return {
+                    str(pid).strip(): str(name).strip()
+                    for pid, name in rows
+                    if isinstance(pid, str) and pid.strip() and isinstance(name, str) and name.strip()
+                }
+            finally:
+                conn.close()
+        except Exception:
+            return {}
+
     def _unique_linked_project_for_agent(self, agent_id: str) -> str | None:
         """Return the project ID when `agent_id` is unambiguously linked to exactly one active project."""
         clean_agent = agent_id.strip() if isinstance(agent_id, str) else ""
@@ -12018,48 +12049,104 @@ class NexusBackend:
     async def set_agent_job_role(
         self, body: NexusSetAgentJobRoleArgs, app_handle: "AppHandle"
     ) -> NexusSetAgentJobRoleResult:
-        """Persist or clear neutral metadata.role without touching Gateway auth role."""
+        """Persist or clear neutral metadata.role without touching Gateway auth role.
+
+        When `project` is specified, updates only that project's membership in
+        `AgentConfigStore` (never clobbering global `metadata.role` for a
+        non-default project) and syncs the agent's multi-project launchConfig.
+        """
+        from .agent_config import ProjectMemberRoleConflict
+
         target_ref = body.agent_ref.strip()
         if not target_ref:
             raise PluginCommandError("agentRef must not be empty", kind="user")
         clean = body.job_role.strip() if isinstance(body.job_role, str) else ""
         clean_role = clean or None
+        raw_project = body.project.strip() if isinstance(body.project, str) and body.project.strip() else None
+        canonical_project = (
+            (self._resolve_canonical_project_id(raw_project) or raw_project)
+            if raw_project
+            else None
+        )
+
+        # Always validate and pin expectedGatewayUrl / source generation BEFORE any local
+        # or remote write — including secondary-project edits that skip global metadata.role.
         expected_gw = (body.expected_gateway_url or "").strip()
-        if self._uses_bridge(expected_gw):
-            start_gen = self._ensure_local_bridge_read_source()
-            try:
-                await _daemon_ipc.set_agent_metadata(target_ref, {"role": clean_role})
-            except _daemon_ipc.DaemonIpcUnavailable as err:
-                raise PluginCommandError(str(err), kind="unavailable") from None
-            self._ensure_local_bridge_read_source(start_gen=start_gen)
+        uses_bridge = self._uses_bridge(expected_gw)
+        pinned_gen: int | None = None
+        pinned_client: Any = None
+        pinned_scope: tuple[str, NexusAuth] | None = None
+        if uses_bridge:
+            pinned_gen = self._ensure_local_bridge_read_source()
         else:
-            client = await self._source_client(body.expected_gateway_url)
-            captured = (
-                (client.configured_gateway, client.auth)
-                if client.configured_gateway
-                else None
-            )
-            await self._patch_json(
-                f"/api/v1/agents/{quote(target_ref, safe='')}/metadata",
-                {"metadata": {"role": clean_role}},
-                **({"captured_scope": captured} if captured is not None else {}),
-            )
-        self._invalidate_affordance_cache(agent_ref=target_ref, reason="set_agent_job_role")
+            pinned_client = await self._source_client(body.expected_gateway_url)
+            pinned_gen = getattr(self, "_session_source_generation", None)
+            if getattr(pinned_client, "configured_gateway", None):
+                pinned_scope = (pinned_client.configured_gateway, pinned_client.auth)
+
         store = self._agent_config_store()
+        prev_default: str | None = None
+        should_patch_global_metadata = True
+        if canonical_project is not None and store is not None:
+            prev_snap = store.snapshot()
+            raw_prev = prev_snap.get("agentDefaultProject", {}).get(target_ref) or prev_snap.get(
+                "agentProjects", {}
+            ).get(target_ref)
+            prev_default = (
+                self._resolve_canonical_project_id(raw_prev) or raw_prev if raw_prev else None
+            )
+            if prev_default and prev_default != canonical_project:
+                # Secondary project edit: keep global metadata.role aligned to the default project
+                # so roles across projects never clobber one another in Nexus metadata.
+                should_patch_global_metadata = False
+
+        if should_patch_global_metadata:
+            if uses_bridge:
+                try:
+                    await _daemon_ipc.set_agent_metadata(target_ref, {"role": clean_role})
+                except _daemon_ipc.DaemonIpcUnavailable as err:
+                    raise PluginCommandError(str(err), kind="unavailable") from None
+                self._ensure_local_bridge_read_source(start_gen=pinned_gen)
+            else:
+                await self._patch_json(
+                    f"/api/v1/agents/{quote(target_ref, safe='')}/metadata",
+                    {"metadata": {"role": clean_role}},
+                    **({"captured_scope": pinned_scope} if pinned_scope is not None else {}),
+                )
+            self._invalidate_affordance_cache(agent_ref=target_ref, reason="set_agent_job_role")
+
         if store is not None:
             try:
-                if body.project and body.project.strip():
+                if canonical_project is not None:
                     store.set_project_member(
-                        body.project.strip(),
+                        canonical_project,
                         target_ref,
                         role_id=clean_role,
                     )
                 else:
-                    store.assign_agent_role(target_ref, clean_role)
-            except (ValueError, AttributeError):
-                logger.debug(
-                    "agent config role persistence skipped for %s",
-                    target_ref,
+                    try:
+                        store.assign_agent_role(target_ref, clean_role)
+                    except AttributeError:
+                        logger.debug(
+                            "agent config global role persistence skipped for %s (read-only storage)",
+                            target_ref,
+                        )
+            except ProjectMemberRoleConflict as error:
+                raise PluginCommandError(str(error), kind="conflict") from error
+            except ValueError as error:
+                raise PluginCommandError(str(error), kind="user") from error
+            if canonical_project is not None:
+                full_snap = store.snapshot()
+                await self._sync_session_launch_config_after_role_change(
+                    project_id=canonical_project,
+                    agent_id=target_ref,
+                    snap=full_snap,
+                    removed=False,
+                    prev_default_project=prev_default,
+                    pinned_client=pinned_client,
+                    pinned_scope=pinned_scope,
+                    pinned_source_generation=pinned_gen,
+                    expected_gateway_url=expected_gw or None,
                 )
         return NexusSetAgentJobRoleResult(
             ok=True,
@@ -12853,12 +12940,26 @@ class NexusBackend:
         """Resolve bounded per-agent `launchConfig` revision 1 from plugin storage (+ Roles D-115/D-116)."""
         store = self._agent_config_store()
         if store is not None:
+            project_names: dict[str, str] = {}
+            if agent_id:
+                snap = store.snapshot()
+                member_pids = [
+                    pid
+                    for pid, members in (snap.get("projectMembers") or {}).items()
+                    if isinstance(members, dict) and agent_id in members
+                ]
+                if project and project not in member_pids:
+                    member_pids.append(project)
+                if len(member_pids) >= 2:
+                    project_names = self._resolve_project_display_names(member_pids)
             return store.resolve_launch_config(
                 harness=harness,
                 project=project,
                 role=role,
                 group_ids=group_ids,
                 agent_id=agent_id,
+                include_all_project_memberships=True,
+                project_names=project_names or None,
                 **({"agent_layer": agent_layer} if agent_layer else {}),
             )
         from lens_nexus_plugin.agent_config import load_bundled_lens_skills
@@ -13710,8 +13811,12 @@ class NexusBackend:
         snap: dict[str, Any],
         removed: bool = False,
         prev_default_project: str | None = None,
+        pinned_client: Any = None,
+        pinned_scope: tuple[str, NexusAuth] | None = None,
+        pinned_source_generation: int | None = None,
+        expected_gateway_url: str | None = None,
     ) -> dict[str, Any] | None:
-        """Push freshly compiled launchConfig to Nexus when an agent's active-project role changes.
+        """Push freshly compiled launchConfig to Nexus when an agent's project role changes.
 
         Best-effort: never rolls back a saved role assignment if Nexus is offline or predates the
         `PUT /api/v1/agents/:id/launch-config` endpoint; returns an honest capability report instead.
@@ -13726,25 +13831,20 @@ class NexusBackend:
             if raw_new_default
             else None
         )
-        canonical_prev_default = (
-            self._resolve_canonical_project_id(prev_default_project) or prev_default_project
-            if prev_default_project
-            else None
-        )
-        if removed:
-            if canonical_prev_default and canonical_prev_default != project_id:
-                return None
-            sync_project = canonical_new_default
-        else:
-            if canonical_new_default and canonical_new_default != project_id:
-                return None
-            sync_project = project_id
+        # Always sync across all of the agent's project memberships — including non-default
+        # projects — so adding, updating, or removing a role in any project reaches the
+        # running program without mixing roles across projects.
+        sync_project = canonical_new_default or (None if removed else project_id)
 
         session_id: str | None = None
         harness: str | None = None
         mode: str | None = None
-        captured_scope: tuple[str, NexusAuth] | None = None
-        captured_gen = getattr(self, "_session_source_generation", None)
+        captured_scope: tuple[str, NexusAuth] | None = pinned_scope
+        captured_gen = (
+            pinned_source_generation
+            if pinned_source_generation is not None
+            else getattr(self, "_session_source_generation", None)
+        )
         deferred_reason: str | None = None
 
         def _dispatch_guard() -> None:
@@ -13773,28 +13873,53 @@ class NexusBackend:
         try:
             if getattr(self, "_login_in_progress", 0):
                 return _deferred_report()
-            portable = await self._nexus()
-            captured_gen = getattr(self, "_session_source_generation", None)
-            _dispatch_guard()
-            raw_scope = getattr(self, "_portable_scope", None)
-            if raw_scope is not None:
-                gateway_hint = (
-                    portable.configured_gateway
-                    if isinstance(getattr(portable, "configured_gateway", None), str)
-                    and portable.configured_gateway
-                    else raw_scope[0]
-                )
-                pinned_client, pinned_url, pinned_auth = await self._captured_source(
-                    gateway_hint,
+            if pinned_scope is not None:
+                await self._check_captured_source(*pinned_scope)
+                _dispatch_guard()
+                if pinned_client is not None and hasattr(pinned_client, "agents"):
+                    shown = await pinned_client.agents.show(agent_id)
+                else:
+                    show_client, pinned_url, pinned_auth = await self._captured_source(
+                        pinned_scope[0],
+                        expected_source_generation=captured_gen,
+                    )
+                    captured_scope = (pinned_url, pinned_auth)
+                    shown = await show_client.agents.show(agent_id)
+                await self._check_captured_source(*captured_scope)
+                _dispatch_guard()
+            elif expected_gateway_url:
+                show_client, pinned_url, pinned_auth = await self._captured_source(
+                    expected_gateway_url,
                     expected_source_generation=captured_gen,
                 )
                 captured_scope = (pinned_url, pinned_auth)
-                shown = await pinned_client.agents.show(agent_id)
+                shown = await show_client.agents.show(agent_id)
                 await self._check_captured_source(pinned_url, pinned_auth)
                 _dispatch_guard()
             else:
-                shown = await portable.agents.show(agent_id)
+                portable = await self._nexus()
+                if pinned_source_generation is None:
+                    captured_gen = getattr(self, "_session_source_generation", None)
                 _dispatch_guard()
+                raw_scope = getattr(self, "_portable_scope", None)
+                if raw_scope is not None:
+                    gateway_hint = (
+                        portable.configured_gateway
+                        if isinstance(getattr(portable, "configured_gateway", None), str)
+                        and portable.configured_gateway
+                        else raw_scope[0]
+                    )
+                    show_client, pinned_url, pinned_auth = await self._captured_source(
+                        gateway_hint,
+                        expected_source_generation=captured_gen,
+                    )
+                    captured_scope = (pinned_url, pinned_auth)
+                    shown = await show_client.agents.show(agent_id)
+                    await self._check_captured_source(pinned_url, pinned_auth)
+                    _dispatch_guard()
+                else:
+                    shown = await portable.agents.show(agent_id)
+                    _dispatch_guard()
             payload = shown.model_dump(by_alias=True)
             agent_obj = payload.get("agent") if isinstance(payload, dict) else None
             if isinstance(agent_obj, dict):

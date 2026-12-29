@@ -12,6 +12,8 @@ export type ToastEntry = {
   message: string;
   /** Optional raw technical details shown only behind an expandable Details disclosure. */
   details?: string;
+  /** Optional scope key for deduplicating identical non-actionable toasts. */
+  dedupeKey?: string;
   // Optional action button (e.g. "Undo", "Start again"). Clicking it dismisses the toast.
   actionLabel?: string;
   onAction?: () => void;
@@ -71,6 +73,7 @@ export function toast(input: {
   message: string;
   kind?: ToastKind;
   details?: string;
+  dedupeKey?: string;
   actionLabel?: string;
   onAction?: () => void;
   onExpire?: () => void;
@@ -80,12 +83,14 @@ export function toast(input: {
   const durationMs = input.durationMs ?? DEFAULT_DURATION_MS;
   // Deduplicate identical active non-actionable toasts (e.g. repeated error
   // banners) by refreshing the existing entry's expiry timer instead of stacking
-  // duplicate inline notices.
+  // duplicate inline notices. Distinct dedupeKey scopes never coalesce so one
+  // owner settling never dismisses another owner's still-current toast.
   if (!input.actionLabel && !input.onAction && !input.onExpire) {
     const existing = entries.find(
       (item) =>
         item.kind === kind &&
         item.message === input.message &&
+        item.dedupeKey === input.dedupeKey &&
         !item.actionLabel &&
         !item.onAction &&
         !item.onExpire,
@@ -102,6 +107,7 @@ export function toast(input: {
     kind,
     message: input.message,
     ...(input.details ? { details: input.details } : {}),
+    ...(input.dedupeKey ? { dedupeKey: input.dedupeKey } : {}),
     actionLabel: input.actionLabel,
     onAction: input.onAction,
     onExpire: input.onExpire,

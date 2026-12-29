@@ -21,6 +21,8 @@ export type UserActionErrorOptions = {
   surfaceId?: string | null;
   target?: UserActionTarget;
   setError?: (message: string) => void;
+  toastDedupeKey?: string;
+  onToastId?: (id: string) => void;
   toast?: boolean;
   rethrow?: boolean;
 };
@@ -38,13 +40,15 @@ export function surfaceUserActionError(
   });
   options.setError?.(message);
   if (options.toast !== false && !(error instanceof MobileDisconnect)) {
-    showToast({
+    const id = showToast({
       kind: "error",
       message,
       ...(options.technicalDetail ? { details: options.technicalDetail } : {}),
+      ...(options.toastDedupeKey ? { dedupeKey: options.toastDedupeKey } : {}),
       ...(options.actionLabel ? { actionLabel: options.actionLabel, onAction: options.onAction } : {}),
       ...(options.technicalDetail || options.actionLabel ? { durationMs: 8000 } : {}),
     });
+    options.onToastId?.(id);
   }
   return message;
 }

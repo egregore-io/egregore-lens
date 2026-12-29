@@ -218,6 +218,7 @@ def _register_core(registry: CommandRegistry) -> None:
             summary="Search commands, tools, and skills available to your role.",
             params=(
                 ParamSpec("query", "string", "Words or command name to search for.", required=True),
+                ParamSpec("--project", "string", "Lens project ID or name."),
                 ParamSpec("--json", "boolean", "Output results as JSON."),
             ),
             roles=ALL_ROLES,
@@ -1025,7 +1026,7 @@ def translate_plugin_first_argv(argv: list[str]) -> list[str]:
 
 
 def run_tool_search(argv: list[str]) -> int:
-    """Offline `lens-cmd tool-search` backed by the single command registry."""
+    """Discover commands in the caller’s project or the common offline subset."""
     import argparse
     import json
 
@@ -1034,15 +1035,23 @@ def run_tool_search(argv: list[str]) -> int:
         description="Search published commands, tools, and skills in the command registry.",
     )
     ap.add_argument("query", nargs="*", help="Words or command name to search for")
-    ap.add_argument("--limit", type=int, default=8)
+    ap.add_argument("--project", help="Lens project ID or name, defaults to the session project")
+    ap.add_argument("--limit", type=int, default=5)
     ap.add_argument("--json", action="store_true", dest="as_json")
     ns = ap.parse_args(argv)
     query = " ".join(ns.query).strip()
-    reg = default_registry()
+    from lens.command_discovery import cli_registry
+    reg, verified = cli_registry(ns.project)
+    notice = "More commands are shown when Lens is open and your project role is verified."
     matches = reg.search(query, limit=max(1, min(ns.limit, 50)))
     if ns.as_json:
-        print(json.dumps({"query": query, "results": [m.to_dict() for m in matches]}, indent=2))
+        payload = {"query": query, "results": [m.to_dict() for m in matches]}
+        if not verified:
+            payload["notice"] = notice
+        print(json.dumps(payload, indent=2))
         return 0
+    if not verified:
+        print(notice)
     if not matches:
         suggestions = reg.suggest(query, limit=3)
         if suggestions:

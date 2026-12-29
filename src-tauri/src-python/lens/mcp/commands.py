@@ -2,11 +2,10 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import replace
 import os
 import sys
 
-from lens import cli
+from lens.command_discovery import command_scope, project_command, visible_registry
 from lens.command_registry import default_registry
 
 
@@ -49,43 +48,12 @@ def _argv(spec, params):
     return args
 
 
-async def _scope(project, targets, attention=None, files=None):
-    caller = await asyncio.to_thread(cli.resolve_caller)
-    if (caller.kind != "agent" or os.environ.get("LENS_MCP_ORIGIN", "local").strip().lower() != "local"
-            or os.environ.get("LENS_MCP_AGENT_ID", caller.id) != caller.id
-            or os.environ.get("LENS_MCP_SESSION_ID", caller.session_id) != caller.session_id):
-        raise ValueError("A verified local agent is required.")
-    hint = project or next((os.environ[k] for k in
-                            ("LENS_MCP_PROJECT_ID", "LENS_PROJECT_ID", "LENS_PROJECT")
-                            if os.environ.get(k)), "")
-    client = cli.UnixSocketBoardClient(cli._command_home(None))
-    scope = await asyncio.to_thread(client._call, "projects.command_scope", {
-        "project": hint, "targets": targets, "attention": attention, "files": files,
-    })
-    if scope.get("actor") != caller.id or not scope.get("role") or not scope.get("project"):
-        raise ValueError("Cannot verify the project role.")
-    return scope
-
-
-def _project_command(spec):
-    """Offer only operations that stay within the host-selected project."""
-    if spec.thing == "jira" and spec.verb != "status":
-        return None
-    if spec.name in {"proj tickets edit", "tasks edit"}:
-        # These are move destinations, not project selectors.
-        spec = replace(spec, params=tuple(
-            p for p in spec.params if p.name not in {"--project", "--project-id"}
-        ), aliases=tuple(a for a in spec.aliases if a != "projects ticket project"))
-        if spec.name == "proj tickets edit":
-            spec = replace(spec, summary="Edit a ticket's title, description, or labels.")
-    return spec
+async def _scope(*args):
+    return await asyncio.to_thread(command_scope, *args)
 
 
 def _search(query, role):
-    registry = default_registry()
-    results = registry.search(query, limit=len(registry.catalog()))
-    return [spec.to_dict() for entry in results
-            if role in entry.roles and (spec := _project_command(entry)) is not None][:5]
+    return [spec.to_dict() for spec in visible_registry(role).search(query, limit=5)]
 
 
 async def invoke(name, arguments):
@@ -97,7 +65,7 @@ async def invoke(name, arguments):
     match = default_registry().get(arguments["command"])
     if not match or match[1] or not match[0].published:
         raise ValueError("Choose a command returned by search.")
-    spec = _project_command(match[0])
+    spec = project_command(match[0])
     if spec is None:
         raise ValueError("Choose a project command returned by search.")
     params = dict(arguments.get("params", {}))

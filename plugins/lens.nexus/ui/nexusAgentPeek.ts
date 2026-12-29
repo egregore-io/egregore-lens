@@ -26,7 +26,9 @@ import { parseTaskDiscussion, readableMessage } from "./messageThread";
 import { hasPastedContentWrapper, unwrapPastedContent } from "./pastedContent";
 import { sessionDelivery } from "./laneInbox";
 import { inputInWords } from "./agentSessionSelectors";
-import { orderPeekMessages } from "./deliveryOrder";
+import {
+  orderPeekMessages,
+} from "./conversationOrder";
 import { formatNexusAttachmentBody, type NexusConversationRow } from "./chatContract";
 import { parseRequestedSchema } from "./requestFormSchema";
 import type { NexusSessionStreamStore, NexusStreamRow } from "./sessionStreamStore";

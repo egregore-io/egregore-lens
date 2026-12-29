@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { isBridgeOnlyAuthority } from "../bridgeAgents";
-import { isNexusDeliveryConfirmed } from "../deliveryOrder";
+import {
+  isNexusDeliveryConfirmed,
+} from "../deliveryStatus";
 import type { NexusMember, NexusRuntime } from "../model";
 import type { NexusSessionLaneAuthority, NexusUi } from "../runtime";
 import type { NexusSessionStreamState } from "../sessionStreamStore";

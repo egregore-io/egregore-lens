@@ -76,10 +76,12 @@ import {
   isNexusDeliveryConfirmed,
   isNexusDeliveryQueuedInHarness,
   nexusConfirmationTier,
-  orderConversationRows,
   pactOrderFromStreamRow,
+} from "./deliveryStatus";
+import {
+  orderConversationRows,
   SessionOrderAuditor,
-} from "./deliveryOrder";
+} from "./conversationOrder";
 import type { NexusRowOrder, NexusRowPactOrder } from "./chatContract";
 import { disposeInstaller, installEvent } from "./programInstall";
 import { routeNexusLaneGap, routeRosterChanged, subscribeNexusLanes } from "./nexusLanes";
@@ -487,6 +489,12 @@ type HistoryRow = {
   turnOrigin?: string | null;
   isMeta?: boolean;
   wakeupSource?: string | null;
+  stepNumber?: number | null;
+  stepId?: string | null;
+  turnId?: string | null;
+  helperId?: string | null;
+  parentTurnId?: string | null;
+  isApiErrorMessage?: boolean;
   deliveryStatus?: "not_delivered";
   deliveryReason?: string | null;
   /** operator prompt proved interrupted by Stop via owned, current, accepted errorReason="interrupted". */
@@ -10221,7 +10229,18 @@ export class NexusUi {
         (liveProjected.order?.kind === "proxy" || liveProjected.order?.kind === "transcript"
           ? liveProjected.order
           : undefined) ?? deliveryOrderForClientId(mergedClientMessageId);
-      const resolvedOrder: NexusRowOrder | undefined = primaryOrder ?? pactOrder ?? liveProjected.order;
+      const stepOrder: NexusRowOrder | undefined =
+        liveProjected.order?.kind === "step"
+          ? liveProjected.order
+          : savedRow?.order?.kind === "step"
+            ? savedRow.order
+            : typeof liveProjected.stepNumber === "number" && Number.isFinite(liveProjected.stepNumber)
+              ? { kind: "step", step: liveProjected.stepNumber }
+              : typeof savedRow?.stepNumber === "number" && Number.isFinite(savedRow.stepNumber)
+                ? { kind: "step", step: savedRow.stepNumber }
+                : undefined;
+      const resolvedOrder: NexusRowOrder | undefined =
+        stepOrder ?? primaryOrder ?? pactOrder ?? liveProjected.order;
       const liveIncomplete = isLiveRowIncomplete(liveRow);
       const preferSavedBody =
         savedRow !== undefined &&
@@ -10898,11 +10917,15 @@ export class NexusUi {
     const member = this.memberForAgent(target, authority);
     const opInput = event.role === "operator" ? operatorInput(event) : null;
     const pactOrder = pactOrderFromStreamRow(event);
+    const stepOrder: NexusRowOrder | undefined =
+      typeof event.stepNumber === "number" && Number.isFinite(event.stepNumber)
+        ? { kind: "step", step: event.stepNumber }
+        : undefined;
     const liveDeliveryOrder =
       opInput?.clientMessageId
         ? extractNormalizedOrderKey(state.deliveryEvents.get(opInput.clientMessageId))
         : undefined;
-    const rowOrder: NexusRowOrder | undefined = liveDeliveryOrder ?? pactOrder;
+    const rowOrder: NexusRowOrder | undefined = stepOrder ?? liveDeliveryOrder ?? pactOrder;
     return ({
       // A marked row always has a saved row before it (historyBreaks).
       ...(gapBefore ? { gapBefore: true } : {}),
@@ -10933,6 +10956,22 @@ export class NexusUi {
       ...(typeof event.wakeupSource === "string" && event.wakeupSource.trim()
         ? { wakeupSource: event.wakeupSource.trim() }
         : {}),
+      ...(typeof event.stepNumber === "number" && Number.isFinite(event.stepNumber)
+        ? { stepNumber: event.stepNumber }
+        : {}),
+      ...(typeof event.stepId === "string" && event.stepId.trim()
+        ? { stepId: event.stepId.trim() }
+        : {}),
+      ...(typeof event.turnId === "string" && event.turnId.trim()
+        ? { turnId: event.turnId.trim() }
+        : {}),
+      ...(typeof event.helperId === "string" && event.helperId.trim()
+        ? { helperId: event.helperId.trim() }
+        : {}),
+      ...(typeof event.parentTurnId === "string" && event.parentTurnId.trim()
+        ? { parentTurnId: event.parentTurnId.trim() }
+        : {}),
+      ...(event.isApiErrorMessage === true ? { isApiErrorMessage: true } : {}),
       author: event.role === "operator" ? me : member?.name ?? target,
       authorKind:
         event.role === "operator" ? "human" : member?.agent ?? "other",

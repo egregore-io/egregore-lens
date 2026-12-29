@@ -2638,6 +2638,21 @@ class NexusObserveEvent(_Camel):
     preview_incomplete: bool | None = Field(
         default=None, alias="previewIncomplete", exclude_if=lambda value: value is None
     )
+    step_number: int | None = Field(
+        default=None, alias="stepNumber", exclude_if=lambda value: value is None
+    )
+    step_id: str | None = Field(
+        default=None, alias="stepId", exclude_if=lambda value: value is None
+    )
+    turn_id: str | None = Field(
+        default=None, alias="turnId", exclude_if=lambda value: value is None
+    )
+    helper_id: str | None = Field(
+        default=None, alias="helperId", exclude_if=lambda value: value is None
+    )
+    parent_turn_id: str | None = Field(
+        default=None, alias="parentTurnId", exclude_if=lambda value: value is None
+    )
 
 
 class NexusObserveTailResult(_Camel):

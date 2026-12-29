@@ -2,7 +2,9 @@
 import { afterEach, expect, it, vi } from "vitest";
 import type { PluginContext } from "./plugin-api";
 import type { NexusConversationRow } from "./chatContract";
-import { orderConversationRows } from "./deliveryOrder";
+import {
+  orderConversationRows,
+} from "./conversationOrder";
 import { NexusUi } from "./runtime";
 
 /** The copy that a phone keeps of its chats. */

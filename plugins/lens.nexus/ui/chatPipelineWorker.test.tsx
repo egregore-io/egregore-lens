@@ -22,7 +22,7 @@ import {
   SessionOrderAuditor,
   computeRelativeOrderMoves,
   orderConversationRows,
-} from "./deliveryOrder";
+} from "./conversationOrder";
 import {
   LocalChatCache,
   sanitizeRowForLocalCache,

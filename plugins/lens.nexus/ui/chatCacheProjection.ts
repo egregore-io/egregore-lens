@@ -15,7 +15,12 @@
 import type { NexusConversationRow } from "./chatContract";
 import type { NexusObserveToolCall } from "./runtime";
 import { stepOutcome } from "./commentStep";
-import { orderConversationRows, sameRowOrder } from "./deliveryOrder";
+import {
+  sameRowOrder,
+} from "./deliveryStatus";
+import {
+  orderConversationRows,
+} from "./conversationOrder";
 
 export const LOCAL_CHAT_CACHE_LIMIT = 50;
 export const LOCAL_CHAT_CACHE_MAX_CONVERSATIONS = 64;

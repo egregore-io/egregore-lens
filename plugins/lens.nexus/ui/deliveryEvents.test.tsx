@@ -6,7 +6,7 @@ import {
   isNexusDeliveryEditLocked,
   isNexusDeliveryQueuedInHarness,
   nexusConfirmationTier,
-} from "./deliveryOrder";
+} from "./deliveryStatus";
 import { SessionOutgoingRows } from "./sessionOutgoing";
 import {
   NexusSessionStreamStore,

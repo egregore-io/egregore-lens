@@ -68,7 +68,7 @@ import type { NexusConversationRow } from "./chatContract";
 import {
   orderConversationRows,
   SessionOrderAuditor,
-} from "./deliveryOrder";
+} from "./conversationOrder";
 import {
   reconcileCachedConversationRows,
   sanitizeRowForLocalCache,

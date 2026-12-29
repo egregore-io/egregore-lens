@@ -59,9 +59,11 @@ import type { InteractiveElementInstance } from "@/ui/features/chat/interactive/
 import { LaneQuestionStatus } from "../LaneQuestionStatus";
 import {
   isNexusDeliveryConfirmed,
-  orderConversationRows,
   sameRowOrder,
-} from "../deliveryOrder";
+} from "../deliveryStatus";
+import {
+  orderConversationRows,
+} from "../conversationOrder";
 import { agentAttentionEndpoint } from "../laneAttention";
 import { projectNexusInteractive } from "../interactiveElements";
 import { AuxNoticeStrip } from "@/ui/features/chat/composer/AuxNoticeStrip";

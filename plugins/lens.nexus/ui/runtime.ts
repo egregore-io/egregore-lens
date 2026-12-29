@@ -3941,10 +3941,18 @@ export class NexusUi {
    * connected to exactly that Gateway. Lanes without one are unchanged.
    */
   laneSourceCurrent(authority?: NexusSessionLaneAuthority | null): boolean {
-    const captured = normalizeSessionLaneAuthority(authority ?? undefined)?.gatewayUrl;
+    const normalized = normalizeSessionLaneAuthority(authority ?? undefined);
+    const captured = normalized?.gatewayUrl;
     if (!captured) return true;
-    const status = this.store.getSnapshot().status;
-    return status?.connected === true && status.gatewayUrl === captured;
+    const snap = this.store.getSnapshot();
+    const status = snap.status;
+    if (status?.gatewayUrl !== captured) return false;
+    if (status.connected === true) return true;
+    return (
+      Boolean(snap.gatewayOffline) &&
+      !normalized?.node &&
+      this.canUseBridgeSend(normalized.agentId, normalized.sessionId, normalized)
+    );
   }
 
   /** Keep the words that started an agent, so its chat opens with them. */
@@ -12093,9 +12101,12 @@ export class NexusUi {
   ): void {
     const source = this.captureSessionMutation(target, authority);
     const lane = this.sessionLaneKey(target, authority);
-    const isCurrent = () => !this.disposed && !this.sessionLoginPending &&
-      !this.store.getSnapshot().gatewayOffline &&
-      this.store.getSnapshot().status?.writeAuthenticated === true && source.isCurrent();
+    const isCurrent = () => {
+      if (this.disposed || this.sessionLoginPending || !source.isCurrent()) return false;
+      if (this.canUseBridgeSend(source.args.agentId, source.args.sessionId, authority)) return true;
+      const snap = this.store.getSnapshot();
+      return !snap.gatewayOffline && snap.status?.writeAuthenticated === true;
+    };
     const activityState = (): "idle" | "busy" | "compacting" => {
       if (!isCurrent()) return "idle";
       const presence = this.memberForAgent(target, authority)?.presence;
@@ -12110,7 +12121,11 @@ export class NexusUi {
       ) {
         return "compacting";
       }
-      if (streamSnap.turnActive || presence === "busy") {
+      if (
+        streamSnap.turnActive ||
+        presence === "busy" ||
+        this.bridgeLive.isTurnActive(source.args.agentId, source.args.sessionId)
+      ) {
         return "busy";
       }
       return "idle";

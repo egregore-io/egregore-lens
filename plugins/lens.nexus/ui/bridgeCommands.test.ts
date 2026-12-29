@@ -675,4 +675,86 @@ describe("messages that arrived over the direct way", () => {
       }
     }
   });
+
+  it("keeps beginSessionOutgoing current and bridge-busy while gatewayOffline when local bridge send is ready", () => {
+    let bridgeReady = true;
+    let bridgeTurnActive = true;
+    const outgoing = new SessionOutgoingRows();
+    let capturedIsCurrent: (() => boolean) | undefined;
+    let capturedActivityState: (() => "idle" | "busy" | "compacting") | undefined;
+    const origBegin = outgoing.begin.bind(outgoing);
+    vi.spyOn(outgoing, "begin").mockImplementation((lane, opts) => {
+      capturedIsCurrent = opts.isCurrent;
+      capturedActivityState = opts.activityState;
+      origBegin(lane, opts);
+    });
+
+    const authority = { agentId: "a_1", sessionId: "s_1", gatewayUrl: "bridge://local" };
+    const fakeUi = {
+      disposed: false,
+      sessionLoginPending: false,
+      captureSessionMutation: () => ({
+        args: {
+          name: "worker",
+          agentId: "a_1",
+          sessionId: "s_1",
+          expectedGatewayUrl: "bridge://local",
+        },
+        isCurrent: () => true,
+      }),
+      sessionLaneKey: () => "lane-offline-bridge",
+      canUseBridgeSend: () => bridgeReady,
+      store: {
+        getSnapshot: () => ({
+          gatewayOffline: true,
+          status: {
+            configured: true,
+            connected: true,
+            gatewayUrl: "bridge://local",
+            recordingMode: "bridge",
+            writeAuthenticated: false,
+          },
+        }),
+      },
+      memberForAgent: () => ({ presence: "online" }),
+      sessionStream: {
+        getSnapshot: () => ({
+          turnActive: false,
+          compaction: { active: null },
+        }),
+      },
+      composerCompactRequest: () => undefined,
+      bridgeLive: {
+        isTurnActive: () => bridgeTurnActive,
+      },
+      sessionOutgoing: outgoing,
+      sessionConversationRows: () => [],
+      identityName: () => "operator",
+      unheardChats: new Set<string>(),
+      checkSessionMessageDelivered: vi.fn(async () => ({ delivered: false as const })),
+      steerSession: vi.fn(async () => {}),
+      send: vi.fn(async () => {}),
+    };
+
+    NexusUi.prototype.beginSessionOutgoing.call(
+      fakeUi,
+      "worker",
+      "hello offline bridge",
+      "cm_offline_bridge_1",
+      authority,
+    );
+
+    expect(capturedIsCurrent?.()).toBe(true);
+    expect(capturedActivityState?.()).toBe("busy");
+
+    bridgeTurnActive = false;
+    expect(capturedActivityState?.()).toBe("idle");
+
+    expect(outgoing.refuse("lane-offline-bridge", "cm_offline_bridge_1", "Bridge refused", false)).toBe(true);
+    expect(outgoing.project("lane-offline-bridge", [], "operator")[0]?.outgoingStatus).toBe("failed");
+
+    bridgeReady = false;
+    expect(capturedIsCurrent?.()).toBe(false);
+    expect(capturedActivityState?.()).toBe("idle");
+  });
 });

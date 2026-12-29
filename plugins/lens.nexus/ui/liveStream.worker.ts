@@ -12,9 +12,10 @@ import {
   adaptSessionStreamMutation,
   admitsRawStreamMutation,
   applyLiveStreamEvent,
+  beginLaneRead,
   createLiveStreamState,
   flushLiveStreamPatches,
-  normalizeReadReplyRows,
+  normalizeReadReply,
   setLiveStreamAuthority,
   type RawStreamInput,
 } from "./liveStreamReducer";
@@ -77,7 +78,14 @@ function scheduleFlush(delayMs?: number): void {
   flushTimer = setTimeout(emitIfReady, want);
 }
 
-function invokeMain(cmd: "nexus.observe_tail" | "nexus.session_transcript" | "chat_cache_read", args: unknown): Promise<unknown> {
+function invokeMain(
+  cmd:
+    | "nexus.observe_tail"
+    | "nexus.session_transcript"
+    | "nexus.chat_cache_read"
+    | "chat_cache_read",
+  args: unknown,
+): Promise<unknown> {
   if (!port) return Promise.reject(new Error("stream_port_not_attached"));
   const id = nextInvokeId++;
   return new Promise((resolve, reject) => {
@@ -154,22 +162,39 @@ function handleUiMessage(event: MessageEvent): void {
   }
 
   if (msg.type === "read") {
-    const lane = state.lanes.get(msg.laneKey);
-    const laneEpoch = lane?.openEpoch ?? 0;
-    const startedAtRev = lane?.rev ?? 0;
+    const { laneEpoch, startedAtRev, readMetaSeq, turnReadSeq } = beginLaneRead(
+      state,
+      msg.laneKey,
+      msg.agentId,
+    );
     const capturedResetEpoch = resetEpoch;
     void invokeMain(msg.cmd, msg.args).then(
       (value) => {
         if (capturedResetEpoch !== resetEpoch) return;
-        const rows = normalizeReadReplyRows(value);
+        if (
+          value &&
+          typeof value === "object" &&
+          !Array.isArray(value) &&
+          !admitsRawStreamMutation(state, value)
+        ) {
+          return;
+        }
+        const normalized = normalizeReadReply(value, msg.cmd);
         applyLiveStreamEvent(state, {
           type: "read_reply",
           laneKey: msg.laneKey,
           agentId: msg.agentId,
           command: msg.cmd,
-          rows,
+          rows: normalized.rows,
+          ...(normalized.cursor !== undefined ? { cursor: normalized.cursor } : {}),
+          ...(normalized.hasBefore !== undefined ? { hasBefore: normalized.hasBefore } : {}),
+          ...(normalized.hasAfter !== undefined ? { hasAfter: normalized.hasAfter } : {}),
+          ...(normalized.turnActive !== undefined ? { turnActive: normalized.turnActive } : {}),
+          ...(normalized.turnFailed !== undefined ? { turnFailed: normalized.turnFailed } : {}),
           laneEpoch,
           startedAtRev,
+          readMetaSeq,
+          turnReadSeq,
         });
         scheduleFlush(0);
       },

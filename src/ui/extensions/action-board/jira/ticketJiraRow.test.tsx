@@ -268,7 +268,11 @@ describe("Ticket details: Jira row", () => {
         { label: "Builder", recipient: { targetId: "a_s_builder" } },
         { label: "Reviewer", recipient: { targetId: "a_s_reviewer" } },
       ],
-    } as ReturnType<typeof host.useProjectCommentDelivery>);
+      projectManagerLinkId: null,
+      ownerLinkId: null,
+      unavailableReason: null,
+      send: vi.fn(),
+    } as unknown as ReturnType<typeof host.useProjectCommentDelivery>);
     const agentItem = normalizeActionItem({
       ...base,
       egregoreProjectId: "a",

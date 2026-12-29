@@ -3,7 +3,12 @@ const { MessageChannelMain } = require("electron");
 const DEFAULT_WORKER_READ_COMMANDS = new Set([
   "nexus.observe_tail",
   "nexus.session_transcript",
+  "nexus.chat_cache_read",
   "chat_cache_read",
+]);
+
+const WORKER_COMMAND_ALIASES = new Map([
+  ["chat_cache_read", "nexus.chat_cache_read"],
 ]);
 
 /**
@@ -46,8 +51,9 @@ function createStreamPortBridge({
           port1.postMessage({ type: "invoke-reply", id: msg.id, ok: false, error: `command_not_allowed:${msg.cmd}` });
           return;
         }
+        const targetCmd = WORKER_COMMAND_ALIASES.get(msg.cmd) || msg.cmd;
         Promise.resolve()
-          .then(() => invoke(msg.cmd, msg.args ?? {}))
+          .then(() => invoke(targetCmd, msg.args ?? {}))
           .then(
             (value) => {
               if (ports.get(win) === entry) {

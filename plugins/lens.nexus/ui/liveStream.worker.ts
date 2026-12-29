@@ -9,10 +9,13 @@
 
 import {
   FLOWING_TEXT_PATCH_INTERVAL_MS,
+  adaptSessionStreamMutation,
+  admitsRawStreamMutation,
   applyLiveStreamEvent,
   createLiveStreamState,
   flushLiveStreamPatches,
   normalizeReadReplyRows,
+  setLiveStreamAuthority,
   type RawStreamInput,
 } from "./liveStreamReducer";
 
@@ -95,10 +98,17 @@ function handlePortMessage(event: MessageEvent): void {
     return;
   }
   if (msg.type === "event" && msg.payload) {
-    const raw = msg.payload as RawStreamInput;
-    if (raw && typeof raw === "object" && "type" in raw) {
-      applyLiveStreamEvent(state, raw);
-      scheduleFlush();
+    const raw = msg.payload as Record<string, unknown>;
+    if (raw && typeof raw === "object") {
+      if (!admitsRawStreamMutation(state, raw)) return;
+      const events =
+        "type" in raw
+          ? [raw as RawStreamInput]
+          : adaptSessionStreamMutation(raw);
+      if (events.length > 0) {
+        for (const event of events) applyLiveStreamEvent(state, event);
+        scheduleFlush();
+      }
     }
   }
 }
@@ -171,6 +181,36 @@ function handleUiMessage(event: MessageEvent): void {
     return;
   }
 
+  if (msg.type === "set_authority") {
+    if (typeof msg.clientEpoch === "number" && msg.clientEpoch > state.clientEpoch) {
+      state.clientEpoch = msg.clientEpoch;
+    }
+    const reset = setLiveStreamAuthority(state, {
+      gateway: typeof msg.gateway === "string" ? msg.gateway : null,
+      sourceGeneration: typeof msg.sourceGeneration === "string" ? msg.sourceGeneration : null,
+      viewer: typeof msg.viewer === "string" ? msg.viewer : null,
+      awaitingProof: Boolean(msg.awaitingProof),
+    });
+    if (reset) {
+      resetEpoch += 1;
+      if (flushTimer !== null) {
+        clearTimeout(flushTimer);
+        flushTimer = null;
+      }
+      for (const entry of pendingInvokes.values()) {
+        entry.reject(new Error("stream_authority_changed"));
+      }
+      pendingInvokes.clear();
+      postToUi({
+        type: "authority-reset",
+        epoch: state.authorityEpoch,
+        authorityEpoch: state.authorityEpoch,
+        clientEpoch: state.clientEpoch,
+      });
+    }
+    return;
+  }
+
   if (msg.type === "reset") {
     resetEpoch += 1;
     if (flushTimer !== null) {
@@ -181,8 +221,23 @@ function handleUiMessage(event: MessageEvent): void {
       entry.reject(new Error("stream_worker_reset"));
     }
     pendingInvokes.clear();
+    const prevAuth = state.authority;
+    const prevFenced = state.fencedGenerations;
+    const nextEpoch = state.authorityEpoch + 1;
+    const nextClientEpoch =
+      typeof msg.clientEpoch === "number"
+        ? Math.max(state.clientEpoch, msg.clientEpoch)
+        : state.clientEpoch;
     state = createLiveStreamState();
-    postToUi({ type: "reset-ok" });
+    state.authority = prevAuth;
+    state.fencedGenerations = prevFenced;
+    state.authorityEpoch = nextEpoch;
+    state.clientEpoch = nextClientEpoch;
+    postToUi({
+      type: "reset-ok",
+      authorityEpoch: state.authorityEpoch,
+      clientEpoch: state.clientEpoch,
+    });
   }
 }
 

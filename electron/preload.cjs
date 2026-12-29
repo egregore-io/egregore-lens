@@ -30,6 +30,16 @@ ipcRenderer.on("lens:bridge-live-event", (_event, payload) => {
   }
 });
 
+// Forward transferred MessagePort directly into the renderer's main world so
+// raw agent streams bypass ipcRenderer and contextBridge cloning.
+if (process.isMainFrame) {
+  ipcRenderer.on("lens:stream-port", (ipcEvent) => {
+    const port = ipcEvent.ports && ipcEvent.ports[0];
+    if (!port) return;
+    window.postMessage({ type: "lens:stream-port" }, "*", [port]);
+  });
+}
+
 const discussionOperations = process.isMainFrame ? ipcRenderer.sendSync("lens:discussions-on") : null;
 
 const projectWatches = new Map();
@@ -465,6 +475,14 @@ contextBridge.exposeInMainWorld("lensElectron", {
     ipcRenderer.on("lens:bridge-restarted", wrapped);
     return () => ipcRenderer.removeListener("lens:bridge-restarted", wrapped);
   },
+  ...(process.isMainFrame ? {
+    attachStreamPort() {
+      ipcRenderer.send("lens:stream-port-attach");
+    },
+    detachStreamPort() {
+      ipcRenderer.send("lens:stream-port-detach");
+    },
+  } : {}),
 });
 
 // Heartbeats run on the renderer thread, independently of Python IPC.

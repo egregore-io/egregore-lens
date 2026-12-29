@@ -1308,29 +1308,44 @@ export function useChatTimelineFact(
   }, [stream, laneKey, revision]);
 }
 
-/** The current step, renewed by the same narrow revision as the timeline. */
+/** The current step, renewed by the worker rail summary when enabled, else the narrow timeline revision. */
 export function useCurrentStepFact(ui: NexusUi, laneKey: string): string | null {
+  const workerEnabled = typeof ui?.isStreamWorkerEnabled === "function" && ui.isStreamWorkerEnabled();
   const stream = ui.sessionStream;
   const subscribe = useCallback(
-    (listener: () => void) =>
-      typeof stream?.subscribeLane === "function"
+    (listener: () => void) => {
+      if (workerEnabled) {
+        const unsubLane = ui.subscribeWorkerRail(laneKey, listener);
+        const unsubReset = ui.subscribeWorkerRailReset(listener);
+        return () => {
+          unsubLane();
+          unsubReset();
+        };
+      }
+      return typeof stream?.subscribeLane === "function"
         ? stream.subscribeLane(laneKey, listener)
         : typeof stream?.subscribe === "function"
           ? stream.subscribe(listener)
-          : NOOP_UNSUB,
-    [stream, laneKey],
+          : NOOP_UNSUB;
+    },
+    [workerEnabled, ui, stream, laneKey],
   );
   const readRevision = useCallback(
     () =>
-      stream?.getTimelineRevision?.(laneKey) ??
-      stream?.getSnapshot(laneKey).revision ??
-      0,
-    [stream, laneKey],
+      workerEnabled
+        ? (ui.getWorkerRailSummary(laneKey)?.currentStep ?? null)
+        : (stream?.getTimelineRevision?.(laneKey) ??
+          stream?.getSnapshot(laneKey).revision ??
+          0),
+    [workerEnabled, ui, stream, laneKey],
   );
-  const revision = useSyncExternalStore(subscribe, readRevision, () => 0);
+  const snapshot = useSyncExternalStore(subscribe, readRevision, () => (workerEnabled ? null : 0));
   return useMemo(
-    () => (stream ? selectCurrentStep(stream.getSnapshot(laneKey).rows) : null),
-    [stream, laneKey, revision],
+    () =>
+      workerEnabled
+        ? (snapshot as string | null)
+        : (stream ? selectCurrentStep(stream.getSnapshot(laneKey).rows) : null),
+    [workerEnabled, snapshot, stream, laneKey],
   );
 }
 

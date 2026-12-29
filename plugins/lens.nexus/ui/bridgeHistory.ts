@@ -746,7 +746,11 @@ function buildSavedTurnsWatermark(
     completeTurnIds.add(turn.turnId);
 
     for (const msg of turn.messages) {
-      if (msg.clientMessageId) savedClientMessageIds.add(msg.clientMessageId);
+      const hasForegroundBlocks =
+        msg.blocks.length === 0 || msg.blocks.some((blk) => !blk.helperId);
+      if (hasForegroundBlocks && msg.clientMessageId) {
+        savedClientMessageIds.add(msg.clientMessageId);
+      }
       for (const blk of msg.blocks) {
         if (blk.helperId) continue;
         if (blk.finished && blk.stepId) savedStepIds.add(blk.stepId);
@@ -866,7 +870,7 @@ function shouldUseTurnTableForHistoryTurn(
   turn: BridgeHistoryTurn,
   alreadyInTable: boolean,
 ): boolean {
-  if (alreadyInTable || turn.complete !== undefined) return true;
+  if (alreadyInTable || turn.complete === false || turn.dropped === true) return true;
   for (const msg of turn.messages) {
     for (const block of msg.blocks) {
       if (

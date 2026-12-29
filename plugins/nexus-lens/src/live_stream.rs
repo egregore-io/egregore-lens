@@ -223,6 +223,8 @@ pub enum CoreLiveStatus {
 type BeforeReplayReadHook = Box<dyn FnOnce() + Send>;
 
 const MAX_CACHED_OPEN_TURN_FRAMES: usize = 2048;
+const MAX_CACHED_OPEN_TURNS: usize = 256;
+const MAX_CACHED_OPEN_TURN_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 struct CachedOpenTurn {
@@ -233,6 +235,223 @@ struct CachedOpenTurn {
     started_at: i64,
     ended: bool,
     frames: Vec<Value>,
+    bytes: usize,
+    frames_truncated: bool,
+    frames_omitted: u64,
+    omitted_from_seq: Option<u64>,
+    omitted_to_seq: Option<u64>,
+    truncated_reason: Option<String>,
+}
+
+fn frame_seq_hint(frame: &Value) -> Option<u64> {
+    frame["liveSeq"]
+        .as_u64()
+        .filter(|&v| v > 0)
+        .or_else(|| frame["bridgeSeq"].as_u64().filter(|&v| v > 0))
+        .or_else(|| frame["data"]["pieceSeq"].as_u64().filter(|&v| v > 0))
+}
+
+impl CachedOpenTurn {
+    fn new(
+        session_id: String,
+        agent_id: Option<String>,
+        helper_id: Option<String>,
+        turn_id: String,
+        started_at: i64,
+        ended: bool,
+    ) -> Self {
+        Self {
+            session_id,
+            agent_id,
+            helper_id,
+            turn_id,
+            started_at,
+            ended,
+            frames: Vec::new(),
+            bytes: 0,
+            frames_truncated: false,
+            frames_omitted: 0,
+            omitted_from_seq: None,
+            omitted_to_seq: None,
+            truncated_reason: None,
+        }
+    }
+
+    fn record_omitted_frame(&mut self, frame: &Value, reason: &str) {
+        self.frames_truncated = true;
+        self.frames_omitted = self.frames_omitted.saturating_add(1);
+        if let Some(seq) = frame_seq_hint(frame) {
+            self.omitted_from_seq = Some(match self.omitted_from_seq {
+                Some(prev) => prev.min(seq),
+                None => seq,
+            });
+            self.omitted_to_seq = Some(match self.omitted_to_seq {
+                Some(prev) => prev.max(seq),
+                None => seq,
+            });
+        }
+        if self.truncated_reason.is_none() {
+            self.truncated_reason = Some(reason.to_string());
+        }
+    }
+
+    fn merge_incoming_truncation(&mut self, raw_turn: &Value) {
+        let omitted = raw_turn["framesOmitted"].as_u64().unwrap_or(0);
+        let truncated = raw_turn["framesTruncated"].as_bool().unwrap_or(false) || omitted > 0;
+        if truncated {
+            self.frames_truncated = true;
+            if omitted > self.frames_omitted {
+                self.frames_omitted = omitted;
+            }
+            if let Some(from) = raw_turn["omittedFromSeq"].as_u64() {
+                self.omitted_from_seq = Some(match self.omitted_from_seq {
+                    Some(prev) => prev.min(from),
+                    None => from,
+                });
+            }
+            if let Some(to) = raw_turn["omittedToSeq"].as_u64() {
+                self.omitted_to_seq = Some(match self.omitted_to_seq {
+                    Some(prev) => prev.max(to),
+                    None => to,
+                });
+            }
+            if self.truncated_reason.is_none()
+                && let Some(r) = raw_turn["truncatedReason"].as_str().filter(|s| !s.is_empty())
+            {
+                self.truncated_reason = Some(r.to_string());
+            }
+        }
+    }
+}
+
+struct OpenTurnCache {
+    entries: HashMap<String, CachedOpenTurn>,
+    total_bytes: usize,
+    evicted_turns: u64,
+    max_frames_per_turn: usize,
+    max_turns: usize,
+    max_total_bytes: usize,
+}
+
+impl OpenTurnCache {
+    fn new() -> Self {
+        Self {
+            entries: HashMap::new(),
+            total_bytes: 0,
+            evicted_turns: 0,
+            max_frames_per_turn: MAX_CACHED_OPEN_TURN_FRAMES,
+            max_turns: MAX_CACHED_OPEN_TURNS,
+            max_total_bytes: MAX_CACHED_OPEN_TURN_BYTES,
+        }
+    }
+
+    fn remove(&mut self, wk: &str) {
+        if let Some(removed) = self.entries.remove(wk) {
+            self.total_bytes = self.total_bytes.saturating_sub(removed.bytes);
+        }
+    }
+
+    fn retain<F>(&mut self, mut predicate: F)
+    where
+        F: FnMut(&String, &CachedOpenTurn) -> bool,
+    {
+        self.entries.retain(|k, v| predicate(k, v));
+        self.total_bytes = self.entries.values().map(|e| e.bytes).sum();
+    }
+
+    fn evict_one_other(&mut self, protect_key: Option<&str>) -> bool {
+        // Evict oldest ended turn first, then oldest turn overall (excluding `protect_key`).
+        let victim_key = self
+            .entries
+            .iter()
+            .filter(|(k, _)| Some(k.as_str()) != protect_key)
+            .min_by_key(|(k, e)| (!e.ended, e.started_at, (*k).clone()))
+            .map(|(k, _)| k.clone());
+        let Some(vk) = victim_key else {
+            return false;
+        };
+        if let Some(removed) = self.entries.remove(&vk) {
+            self.total_bytes = self.total_bytes.saturating_sub(removed.bytes);
+            self.evicted_turns = self.evicted_turns.saturating_add(1);
+            return true;
+        }
+        false
+    }
+
+    fn ensure_entry(
+        &mut self,
+        wal_key: &str,
+        session_id: &str,
+        agent_id: Option<&str>,
+        helper_id: Option<&str>,
+        turn_id: &str,
+        started_at: i64,
+        ended: bool,
+    ) -> &mut CachedOpenTurn {
+        if !self.entries.contains_key(wal_key) {
+            while self.entries.len() >= self.max_turns {
+                if !self.evict_one_other(Some(wal_key)) {
+                    break;
+                }
+            }
+            self.entries.insert(
+                wal_key.to_string(),
+                CachedOpenTurn::new(
+                    session_id.to_string(),
+                    agent_id.map(str::to_string),
+                    helper_id.map(str::to_string),
+                    turn_id.to_string(),
+                    started_at,
+                    ended,
+                ),
+            );
+        }
+        let entry = self.entries.get_mut(wal_key).unwrap();
+        if entry.agent_id.is_none() {
+            entry.agent_id = agent_id.map(str::to_string);
+        }
+        if ended {
+            entry.ended = true;
+        }
+        entry
+    }
+
+    fn push_frame(&mut self, wal_key: &str, frame: Value) {
+        let already_present = self
+            .entries
+            .get(wal_key)
+            .is_some_and(|e| cached_turn_has_frame(&e.frames, &frame));
+        if already_present {
+            return;
+        }
+        let frame_bytes = serde_json::to_vec(&frame).map(|b| b.len()).unwrap_or(512);
+        let at_frame_cap = self
+            .entries
+            .get(wal_key)
+            .is_some_and(|e| e.frames.len() >= self.max_frames_per_turn);
+        if at_frame_cap {
+            if let Some(entry) = self.entries.get_mut(wal_key) {
+                entry.record_omitted_frame(&frame, "open_turn_frame_budget");
+            }
+            return;
+        }
+        while self.total_bytes.saturating_add(frame_bytes) > self.max_total_bytes {
+            if !self.evict_one_other(Some(wal_key)) {
+                break;
+            }
+        }
+        if self.total_bytes.saturating_add(frame_bytes) > self.max_total_bytes {
+            if let Some(entry) = self.entries.get_mut(wal_key) {
+                entry.record_omitted_frame(&frame, "open_turn_byte_budget");
+            }
+            return;
+        }
+        if let Some(entry) = self.entries.get_mut(wal_key) {
+            entry.frames.push(frame);
+            entry.bytes = entry.bytes.saturating_add(frame_bytes);
+            self.total_bytes = self.total_bytes.saturating_add(frame_bytes);
+        }
+    }
 }
 
 fn cached_turn_has_frame(frames: &[Value], incoming: &Value) -> bool {
@@ -264,7 +483,7 @@ pub struct LiveBridge {
     /// keyed by `LiveWal::turn_key(sid, helper_id, tid)`. Hydrated into `subscribe_client` snapshots
     /// so late subscribers preserve ended unconfirmed turns even when `cached_snap` strips frames
     /// and clients ignore disk WAL replay.
-    open_turn_cache: Mutex<HashMap<String, CachedOpenTurn>>,
+    open_turn_cache: Mutex<OpenTurnCache>,
     /// Open turn keys currently reported live by Core's latest snapshot so background
     /// `session.turn_saved` verification skips still-open turns.
     snapshot_open_keys: Mutex<HashSet<String>>,
@@ -290,7 +509,7 @@ impl LiveBridge {
             ingest_lock: Mutex::new(()),
             bridge_seq: AtomicU64::new(0),
             latest_snapshot: Mutex::new(None),
-            open_turn_cache: Mutex::new(HashMap::new()),
+            open_turn_cache: Mutex::new(OpenTurnCache::new()),
             snapshot_open_keys: Mutex::new(HashSet::new()),
             working_since: Mutex::new(HashMap::new()),
             status: Mutex::new(CoreLiveStatus::Connecting),
@@ -321,6 +540,22 @@ impl LiveBridge {
         store: Arc<Mutex<Store>>,
     ) -> Arc<Self> {
         Self::build(home, hub, Some(store))
+    }
+
+    #[cfg(test)]
+    pub fn set_open_turn_cache_limits(
+        &self,
+        max_frames_per_turn: usize,
+        max_turns: usize,
+        max_total_bytes: usize,
+    ) {
+        let mut cache = self
+            .open_turn_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        cache.max_frames_per_turn = max_frames_per_turn;
+        cache.max_turns = max_turns;
+        cache.max_total_bytes = max_total_bytes;
     }
 
     pub fn set_turn_saved_verifier(&self, verifier: Arc<dyn TurnSavedVerifier>) {
@@ -421,32 +656,64 @@ impl LiveBridge {
             return Err(Error::Refused("unsupported_nexus", reason));
         }
 
-        let (cutoff_seq, mut snap, cached_open_turns, pinned, sub_id) = {
+        let (cutoff_seq, mut snap, cached_open_turns, evicted_open_turns, pinned, sub_id) = {
             let _guard = self.ingest_lock.lock().unwrap_or_else(|e| e.into_inner());
             let _ = self.wal.retry_unreadable_wals();
             let cutoff_seq = self.bridge_seq.load(Ordering::SeqCst);
             let pinned = self.wal.pin_open_files(from_offsets);
             let snap = self.latest_snapshot();
-            let cached_open_turns: HashMap<String, CachedOpenTurn> = self
-                .open_turn_cache
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .iter()
-                .filter(|(wk, _)| !self.wal.is_key_recorded(wk))
-                .map(|(wk, entry)| (wk.clone(), entry.clone()))
-                .collect();
+            let (cached_open_turns, evicted_open_turns): (HashMap<String, CachedOpenTurn>, u64) = {
+                let cache = self
+                    .open_turn_cache
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                let map = cache
+                    .entries
+                    .iter()
+                    .filter(|(wk, _)| !self.wal.is_key_recorded(wk))
+                    .map(|(wk, entry)| (wk.clone(), entry.clone()))
+                    .collect();
+                (map, cache.evicted_turns)
+            };
             // Register for live frames strictly AFTER `cutoff_seq` while holding `ingest_lock`.
             // ClientQueue buffers live frames in `pending_live` until `ArmLive` fires after
             // this subscribe response finishes writing.
             let sub_id = self.hub.register_live(queue, cutoff_seq + 1);
-            (cutoff_seq, snap, cached_open_turns, pinned, sub_id)
+            (cutoff_seq, snap, cached_open_turns, evicted_open_turns, pinned, sub_id)
         };
 
         // Hydrate `snapshot.data.openTurns` from the in-memory open-turn cache so late
-        // subscribers receive full frames for both running and ended-unconfirmed turns
-        // without relying on legacy disk WAL replay.
-        if !cached_open_turns.is_empty() {
+        // subscribers receive full frames and explicit truncation markers for both running
+        // and ended-unconfirmed turns without relying on legacy disk WAL replay.
+        if !cached_open_turns.is_empty() || evicted_open_turns > 0 {
             let mut remaining = cached_open_turns;
+            let apply_truncation = |obj: &mut serde_json::Map<String, Value>, entry: &CachedOpenTurn| {
+                if entry.frames_truncated || entry.frames_omitted > 0 {
+                    obj.insert("framesTruncated".into(), json!(true));
+                    if entry.frames_omitted > 0 {
+                        let prev = obj.get("framesOmitted").and_then(|v| v.as_u64()).unwrap_or(0);
+                        obj.insert("framesOmitted".into(), json!(prev.max(entry.frames_omitted)));
+                    }
+                    if let Some(from) = entry.omitted_from_seq {
+                        let prev = obj.get("omittedFromSeq").and_then(|v| v.as_u64());
+                        obj.insert(
+                            "omittedFromSeq".into(),
+                            json!(prev.map_or(from, |p| p.min(from))),
+                        );
+                    }
+                    if let Some(to) = entry.omitted_to_seq {
+                        let prev = obj.get("omittedToSeq").and_then(|v| v.as_u64());
+                        obj.insert(
+                            "omittedToSeq".into(),
+                            json!(prev.map_or(to, |p| p.max(to))),
+                        );
+                    }
+                    if let Some(ref reason) = entry.truncated_reason {
+                        obj.entry("truncatedReason".to_string())
+                            .or_insert_with(|| json!(reason));
+                    }
+                }
+            };
             let to_open_turn_json = |entry: &CachedOpenTurn| -> Value {
                 let mut obj = serde_json::Map::new();
                 obj.insert("sessionId".into(), json!(entry.session_id));
@@ -460,6 +727,7 @@ impl LiveBridge {
                 obj.insert("startedAt".into(), json!(entry.started_at));
                 obj.insert("ended".into(), json!(entry.ended));
                 obj.insert("frames".into(), Value::Array(entry.frames.clone()));
+                apply_truncation(&mut obj, entry);
                 Value::Object(obj)
             };
             if let Some(ref mut s) = snap {
@@ -484,11 +752,12 @@ impl LiveBridge {
                                 .map(|a| a.len())
                                 .unwrap_or(0);
                             if entry.frames.len() > existing_len {
-                                obj.insert("frames".into(), Value::Array(entry.frames));
+                                obj.insert("frames".into(), Value::Array(entry.frames.clone()));
                             }
                             if entry.ended {
                                 obj.insert("ended".into(), json!(true));
                             }
+                            apply_truncation(obj, &entry);
                         }
                     }
                     let mut extra: Vec<CachedOpenTurn> = remaining.into_values().collect();
@@ -497,13 +766,25 @@ impl LiveBridge {
                         open_turns.push(to_open_turn_json(&entry));
                     }
                 }
+                if evicted_open_turns > 0
+                    && let Some(data_obj) = s["data"].as_object_mut()
+                {
+                    data_obj.insert("openTurnsTruncated".into(), json!(true));
+                    data_obj.insert("openTurnsOmitted".into(), json!(evicted_open_turns));
+                }
             } else {
                 let mut extra: Vec<CachedOpenTurn> = remaining.into_values().collect();
                 extra.sort_by_key(|e| (e.started_at, e.turn_id.clone()));
                 let open_turns: Vec<Value> = extra.iter().map(to_open_turn_json).collect();
+                let mut data_obj = serde_json::Map::new();
+                data_obj.insert("openTurns".into(), Value::Array(open_turns));
+                if evicted_open_turns > 0 {
+                    data_obj.insert("openTurnsTruncated".into(), json!(true));
+                    data_obj.insert("openTurnsOmitted".into(), json!(evicted_open_turns));
+                }
                 snap = Some(json!({
                     "event": "live.snapshot",
-                    "data": { "openTurns": open_turns },
+                    "data": Value::Object(data_obj),
                 }));
             }
         }
@@ -927,11 +1208,7 @@ impl LiveBridge {
                                     obj.insert("snapshotTurnEnded".into(), json!(true));
                                 }
                             }
-                            if cached_frames.len() < MAX_CACHED_OPEN_TURN_FRAMES
-                                && !cached_turn_has_frame(&cached_frames, &backfilled)
-                            {
-                                cached_frames.push(backfilled.clone());
-                            }
+                            cached_frames.push(backfilled.clone());
                             let frame_ts = backfilled["occurredAt"]
                                 .as_i64()
                                 .unwrap_or(occurred_at_ms);
@@ -995,27 +1272,18 @@ impl LiveBridge {
                                 .open_turn_cache
                                 .lock()
                                 .unwrap_or_else(|e| e.into_inner());
-                            let entry = cache.entry(wal_key.clone()).or_insert_with(|| {
-                                CachedOpenTurn {
-                                    session_id: sid.to_string(),
-                                    agent_id: agent_id.map(str::to_string),
-                                    helper_id: helper_id.map(str::to_string),
-                                    turn_id: tid.to_string(),
-                                    started_at: started,
-                                    ended: turn_ended,
-                                    frames: Vec::new(),
-                                }
-                            });
-                            if entry.agent_id.is_none() {
-                                entry.agent_id = agent_id.map(str::to_string);
-                            }
-                            entry.ended = entry.ended || turn_ended;
+                            let entry = cache.ensure_entry(
+                                &wal_key,
+                                sid,
+                                agent_id,
+                                helper_id,
+                                tid,
+                                started,
+                                turn_ended,
+                            );
+                            entry.merge_incoming_truncation(t);
                             for f in cached_frames {
-                                if entry.frames.len() < MAX_CACHED_OPEN_TURN_FRAMES
-                                    && !cached_turn_has_frame(&entry.frames, &f)
-                                {
-                                    entry.frames.push(f);
-                                }
+                                cache.push_frame(&wal_key, f);
                             }
                         }
                     }
@@ -1293,26 +1561,16 @@ impl LiveBridge {
                             .open_turn_cache
                             .lock()
                             .unwrap_or_else(|e| e.into_inner());
-                        let entry = cache.entry(wk).or_insert_with(|| CachedOpenTurn {
-                            session_id: session_id.clone(),
-                            agent_id: agent_id.clone(),
-                            helper_id: helper_id.clone(),
-                            turn_id: tid.clone(),
-                            started_at: occurred_at_ms,
-                            ended: false,
-                            frames: Vec::new(),
-                        });
-                        if entry.agent_id.is_none() {
-                            entry.agent_id = agent_id.clone();
-                        }
-                        if piece_kind == "turn_end" {
-                            entry.ended = true;
-                        }
-                        if entry.frames.len() < MAX_CACHED_OPEN_TURN_FRAMES
-                            && !cached_turn_has_frame(&entry.frames, frame_val)
-                        {
-                            entry.frames.push(frame_val.clone());
-                        }
+                        cache.ensure_entry(
+                            &wk,
+                            &session_id,
+                            agent_id.as_deref(),
+                            helper_id.as_deref(),
+                            &tid,
+                            occurred_at_ms,
+                            piece_kind == "turn_end",
+                        );
+                        cache.push_frame(&wk, frame_val.clone());
                     };
 
                     match self.wal.append_turn_frame(
@@ -3554,5 +3812,113 @@ mod tests {
             .filter_map(|t| t["turnId"].as_str())
             .collect();
         assert_eq!(ids_after, vec!["t_running_B"]);
+    }
+
+    #[test]
+    fn open_turn_cache_exposes_truncation_on_late_tail_past_frame_cap() {
+        let home = tempdir().unwrap();
+        let hub = EventHub::new();
+        let bridge = LiveBridge::new(home.path(), Arc::clone(&hub));
+        bridge.set_open_turn_cache_limits(3, 16, 1024 * 1024);
+
+        bridge.ingest_core_frame(json!({
+            "event": "live.snapshot",
+            "bootId": "boot_cap",
+            "occurredAt": 1000,
+            "data": { "openTurns": [], "recordedTurns": [], "queues": [] }
+        }));
+
+        for seq in 1..=6u64 {
+            bridge.ingest_core_frame(piece_frame(
+                "boot_cap",
+                seq,
+                10,
+                "turn_long_tail",
+                "text",
+                json!({ "text": format!("chunk-{seq}") }),
+            ));
+        }
+
+        let q = crate::socket_server::ClientQueue::new_for_test();
+        let (_sub_id, ack) = bridge.subscribe_client(q, &HashMap::new()).unwrap();
+        let open_turns = ack["snapshot"]["data"]["openTurns"]
+            .as_array()
+            .expect("openTurns in subscribe ack");
+        let turn = open_turns
+            .iter()
+            .find(|t| t["turnId"] == "turn_long_tail")
+            .expect("turn present in openTurns");
+        assert_eq!(turn["frames"].as_array().unwrap().len(), 3);
+        assert_eq!(turn["framesTruncated"], json!(true));
+        assert_eq!(turn["framesOmitted"], json!(3));
+        assert_eq!(turn["omittedFromSeq"], json!(4));
+        assert_eq!(turn["omittedToSeq"], json!(6));
+        assert_eq!(turn["truncatedReason"], json!("open_turn_frame_budget"));
+    }
+
+    #[test]
+    fn open_turn_cache_enforces_global_key_and_byte_bounds_with_explicit_truncation() {
+        let home = tempdir().unwrap();
+        let hub = EventHub::new();
+        let bridge = LiveBridge::new(home.path(), Arc::clone(&hub));
+        // Tight global caps: at most 2 open turns and 2048 total bytes across cache.
+        bridge.set_open_turn_cache_limits(64, 2, 2048);
+
+        bridge.ingest_core_frame(json!({
+            "event": "live.snapshot",
+            "bootId": "boot_bounds",
+            "occurredAt": 1000,
+            "data": { "openTurns": [], "recordedTurns": [], "queues": [] }
+        }));
+
+        // Ingest 3 ended turns — the 3rd forces eviction of the oldest turn under max_turns=2.
+        for idx in 1..=3u64 {
+            let tid = format!("turn_k{idx}");
+            bridge.ingest_core_frame(piece_frame(
+                "boot_bounds",
+                idx * 2 - 1,
+                idx,
+                &tid,
+                "text",
+                json!({ "text": format!("body-{idx}") }),
+            ));
+            bridge.ingest_core_frame(piece_frame(
+                "boot_bounds",
+                idx * 2,
+                idx,
+                &tid,
+                "turn_end",
+                json!({ "status": "completed" }),
+            ));
+        }
+
+        // Now stream a large late-tail frame onto turn_k3 that exceeds the 2048-byte global cap.
+        bridge.ingest_core_frame(piece_frame(
+            "boot_bounds",
+            99,
+            4,
+            "turn_k3",
+            "text",
+            json!({ "text": "x".repeat(3000) }),
+        ));
+
+        let q = crate::socket_server::ClientQueue::new_for_test();
+        let (_sub_id, ack) = bridge.subscribe_client(q, &HashMap::new()).unwrap();
+        let data = &ack["snapshot"]["data"];
+        let open_turns = data["openTurns"].as_array().expect("openTurns array");
+        assert!(open_turns.len() <= 2, "global turn key cap must be enforced");
+        assert_eq!(data["openTurnsTruncated"], json!(true));
+        assert!(
+            data["openTurnsOmitted"].as_u64().unwrap_or(0) >= 1,
+            "evicted turns must be reported"
+        );
+        let turn3 = open_turns
+            .iter()
+            .find(|t| t["turnId"] == "turn_k3")
+            .expect("newest turn retained");
+        assert_eq!(turn3["framesTruncated"], json!(true));
+        assert_eq!(turn3["framesOmitted"], json!(1));
+        assert_eq!(turn3["omittedFromSeq"], json!(99));
+        assert_eq!(turn3["truncatedReason"], json!("open_turn_byte_budget"));
     }
 }

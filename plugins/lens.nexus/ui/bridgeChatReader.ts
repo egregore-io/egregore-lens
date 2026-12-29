@@ -2065,6 +2065,13 @@ export function joinHistoryWithBridgeRows<T extends SeamJoinRow>(
       }
     }
 
+    // A bridge PACT turn (carries `bridgeTurnId`) must explicitly report `bridgeTurnComplete === true`
+    // alongside `bridgeFinished === true` before replacing an existing unconfirmed live row.
+    const savedConfirmsLive =
+      saved.bridgeFinished === true &&
+      saved.bridgeTurnComplete !== false &&
+      (!saved.bridgeTurnId || saved.bridgeTurnComplete === true);
+
     // 1. Identity join by (turnId, agentId, sessionId, helperId, stepId, channel, partIndex),
     // with unambiguous legacy fallback when turnId is absent on one side.
     const stepBase = bridgeStepBaseIdentityKey(saved);
@@ -2080,7 +2087,7 @@ export function joinHistoryWithBridgeRows<T extends SeamJoinRow>(
       );
       if (liveMatch) {
         consumedLive.add(liveMatch.idx);
-        if (saved.bridgeFinished === true) {
+        if (savedConfirmsLive) {
           merged.push(saved.tool && liveMatch.row.tool ? mergeToolRow(saved, liveMatch.row, true) : saved);
         } else {
           merged.push(saved.tool && liveMatch.row.tool ? mergeToolRow(saved, liveMatch.row, false) : liveMatch.row);
@@ -2104,7 +2111,7 @@ export function joinHistoryWithBridgeRows<T extends SeamJoinRow>(
       );
       if (liveTool) {
         consumedLive.add(liveTool.idx);
-        merged.push(mergeToolRow(saved, liveTool.row, saved.bridgeFinished === true));
+        merged.push(mergeToolRow(saved, liveTool.row, savedConfirmsLive));
         continue;
       }
     }
@@ -2115,7 +2122,7 @@ export function joinHistoryWithBridgeRows<T extends SeamJoinRow>(
       (saved.clientMessageId ? liveByMessageId.get(`c:${saved.clientMessageId}`) : undefined);
     if (liveMsg && !consumedLive.has(liveMsg.idx) && !turnsConflict(saved, liveMsg.row)) {
       consumedLive.add(liveMsg.idx);
-      merged.push(saved.bridgeFinished === true ? saved : liveMsg.row);
+      merged.push(savedConfirmsLive ? saved : liveMsg.row);
       continue;
     }
 

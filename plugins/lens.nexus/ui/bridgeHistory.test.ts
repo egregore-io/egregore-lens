@@ -187,6 +187,7 @@ describe("bridgeHistory", () => {
             {
               turnId: "t_2",
               status: "finalized",
+              complete: true,
               firstStep: 11,
               lastStep: 11,
               startedAt: 1700000010000,
@@ -4327,6 +4328,7 @@ describe("bridgeHistory", () => {
           {
             turnId: "turn_saved_step_3",
             status: "finalized",
+            complete: true,
             firstStep: 3,
             lastStep: 3,
             startedAt: BASE_TS + 350,
@@ -4359,6 +4361,7 @@ describe("bridgeHistory", () => {
           {
             turnId: "turn_saved_client_2",
             status: "finalized",
+            complete: true,
             firstStep: 2,
             lastStep: 2,
             startedAt: BASE_TS + 150,
@@ -7634,5 +7637,423 @@ describe("bridgeHistory", () => {
     close();
     history.stop();
     hub.stop();
+  });
+
+  it("fresh hub display join keeps unnumbered live row over omitted-complete saved row in history.rowsForSession", async () => {
+    const T = 1_710_040_000_000;
+    let currentTurns: Array<Record<string, unknown>> = [];
+    const mock = createMockTransport({
+      capabilities: ["history", "live_wal"],
+      onRequest: async (_method, params) => {
+        if (params?.method !== "session.history") return null;
+        return {
+          sessionId: "s_unnum_fresh",
+          agentId: "a_unnum_fresh",
+          recordingSource: "pact",
+          livePosition: { bootId: "boot_fresh", liveSeq: 10 },
+          contiguousFinishedStep: 10,
+          turns: currentTurns,
+          openTurn: null,
+          hasMore: false,
+          nextBefore: null,
+        };
+      },
+    });
+
+    const hub = new BridgeLiveHub(mock.transport);
+    const history = new BridgeHistoryController(hub);
+    history.start();
+    hub.start();
+    mock.connect("boot_fresh");
+
+    const close = history.openSession("a_unnum_fresh", "s_unnum_fresh");
+    await vi.waitFor(() => expect(history.sessionState("a_unnum_fresh", "s_unnum_fresh")?.status).toBe("ready"));
+
+    mock.emitRef.current?.({
+      type: "event",
+      event: "live.piece",
+      data: {
+        event: "live.piece",
+        bootId: "boot_fresh",
+        liveSeq: 1,
+        bridgeSeq: 1,
+        agentId: "a_unnum_fresh",
+        sessionId: "s_unnum_fresh",
+        step: 10,
+        occurredAt: T,
+        data: {
+          pieceKind: "text",
+          turnId: "t_unnumbered",
+          stepId: "st_unnum",
+          payload: { text: "Unnumbered live foreground text" },
+        },
+      },
+    });
+
+    // Only the omitted-complete saved fixture arrives (no preceding dropped fixture).
+    currentTurns = [
+      {
+        turnId: "t_unnumbered",
+        status: "finalized",
+        firstStep: 10,
+        lastStep: 10,
+        startedAt: T,
+        finalizedAt: T + 700,
+        messages: [
+          {
+            id: "m_omit",
+            ordinal: 0,
+            role: "assistant",
+            author: "worker",
+            createdAt: T,
+            finalizedAt: T + 700,
+            blocks: [
+              {
+                blockId: "b_omit",
+                type: "text",
+                stepNumber: 10,
+                stepId: "st_unnum",
+                helperId: null,
+                callId: null,
+                finished: true,
+                truncated: false,
+                text: "Omitted complete text",
+                createdAt: T,
+              },
+            ],
+          },
+        ],
+      },
+    ];
+    await history.retry("a_unnum_fresh", "s_unnum_fresh");
+    const rows = history.rowsForSession("a_unnum_fresh", "s_unnum_fresh", { author: "worker", me: "operator" }) ?? [];
+    expect(rows.map((r) => ({ body: r.body, source: r.rowSource }))).toEqual([
+      { body: "Unnumbered live foreground text", source: "live" },
+    ]);
+
+    close();
+    history.stop();
+    hub.stop();
+  });
+
+  it("does not prune an unrelated untagged foreground turn using clientMessageId from a helper-only message in a mixed complete turn", async () => {
+    const T = 1_710_045_000_000;
+    let currentTurns: Array<Record<string, unknown>> = [];
+    const mock = createMockTransport({
+      capabilities: ["history", "live_wal"],
+      onRequest: async (_method, params) => {
+        if (params?.method !== "session.history") return null;
+        return {
+          sessionId: "s_mix_cid",
+          agentId: "a_mix_cid",
+          recordingSource: "pact",
+          livePosition: { bootId: "boot_mix", liveSeq: 20 },
+          contiguousFinishedStep: 12,
+          turns: currentTurns,
+          openTurn: null,
+          hasMore: false,
+          nextBefore: null,
+        };
+      },
+    });
+
+    const hub = new BridgeLiveHub(mock.transport);
+    const history = new BridgeHistoryController(hub);
+    history.start();
+    hub.start();
+    mock.connect("boot_mix");
+
+    const close = history.openSession("a_mix_cid", "s_mix_cid");
+    await vi.waitFor(() => expect(history.sessionState("a_mix_cid", "s_mix_cid")?.status).toBe("ready"));
+
+    // Emit an untagged (no explicit turnId) foreground user turn X with clientMessageId "cid_overlap".
+    mock.emitRef.current?.({
+      type: "event",
+      event: "live.piece",
+      data: {
+        event: "live.piece",
+        bootId: "boot_mix",
+        liveSeq: 5,
+        bridgeSeq: 5,
+        agentId: "a_mix_cid",
+        sessionId: "s_mix_cid",
+        step: 15,
+        occurredAt: T + 5000,
+        data: {
+          pieceKind: "user_input",
+          clientMessageId: "cid_overlap",
+          stepId: "st_fg_x",
+          payload: { text: "Untagged foreground prompt X" },
+        },
+      },
+    });
+
+    // Mixed complete turn: foreground message + a helper-only message carrying clientMessageId "cid_overlap".
+    currentTurns = [
+      {
+        turnId: "t_mixed",
+        status: "finalized",
+        complete: true,
+        dropped: false,
+        firstStep: 10,
+        lastStep: 11,
+        startedAt: T,
+        finalizedAt: T + 1000,
+        messages: [
+          {
+            id: "m_fg",
+            ordinal: 0,
+            role: "assistant",
+            author: "worker",
+            clientMessageId: "cid_fg_real",
+            createdAt: T,
+            finalizedAt: T + 500,
+            blocks: [
+              {
+                blockId: "b_fg",
+                type: "text",
+                stepNumber: 10,
+                stepId: "st_fg_10",
+                helperId: null,
+                callId: null,
+                finished: true,
+                truncated: false,
+                text: "Foreground saved answer",
+                createdAt: T,
+              },
+            ],
+          },
+          {
+            id: "m_helper_only",
+            ordinal: 1,
+            role: "assistant",
+            author: "helper",
+            clientMessageId: "cid_overlap",
+            createdAt: T + 600,
+            finalizedAt: T + 900,
+            blocks: [
+              {
+                blockId: "b_helper_only",
+                type: "text",
+                stepNumber: 11,
+                stepId: "st_helper_11",
+                helperId: "helper_sub_9",
+                callId: null,
+                finished: true,
+                truncated: false,
+                text: "Helper internal note",
+                createdAt: T + 600,
+              },
+            ],
+          },
+        ],
+      },
+    ];
+    await history.retry("a_mix_cid", "s_mix_cid");
+    const rows = history.rowsForSession("a_mix_cid", "s_mix_cid", { author: "worker", me: "operator" }) ?? [];
+    expect(rows.map((r) => r.body)).toContain("Foreground saved answer");
+    expect(rows.map((r) => r.body)).toContain("Untagged foreground prompt X");
+    expect(rows.map((r) => r.body)).not.toContain("Helper internal note");
+
+    close();
+    history.stop();
+    hub.stop();
+  });
+
+  it("second window hydrated via Electron bridgeLiveHost catchup renders ended unconfirmed A and running B when history.openTurn has only B", async () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const hostMod = require("../../../electron/bridgeLiveHost.cjs") as {
+      createBridgeLiveHost: (opts: Record<string, unknown>) => {
+        connect: (ipcMain: unknown, assertMainFrame: () => void) => void;
+        stop: () => void;
+      };
+      EVENT_CHANNEL: string;
+      SUBSCRIBE_CHANNEL: string;
+      REQUEST_CHANNEL: string;
+      STATUS_CHANNEL: string;
+    };
+
+    const T = 1_710_050_000_000;
+    let emitFromClient: ((ev: Record<string, unknown>) => void) | null = null;
+    const runningBFrame = {
+      event: "live.piece",
+      bootId: "boot_host_w2",
+      liveSeq: 12,
+      bridgeSeq: 12,
+      agentId: "a_w2",
+      sessionId: "s_w2",
+      step: 2,
+      occurredAt: T + 2000,
+      data: {
+        pieceKind: "text",
+        turnId: "turn_B",
+        pieceSeq: 1,
+        stepId: "st_B_1",
+        payload: { text: "Running turn B text" },
+      },
+    };
+
+    const host = hostMod.createBridgeLiveHost({
+      nexusHome: "/tmp/fake-nexus-home",
+      load: () => ({
+        createBridgeLiveClient: ({ onEvent }: { onEvent: (ev: Record<string, unknown>) => void }) => {
+          emitFromClient = onEvent;
+          return {
+            start() {},
+            stop() {},
+            resetOffsets() {},
+            async request(method: string, params: Record<string, unknown>) {
+              if (method === "core.query" && params?.method === "session.history") {
+                return {
+                  sessionId: "s_w2",
+                  agentId: "a_w2",
+                  recordingSource: "pact",
+                  livePosition: { bootId: "boot_host_w2", liveSeq: 12 },
+                  contiguousFinishedStep: 0,
+                  turns: [],
+                  // Core session.history.openTurn reports ONLY currently running B.
+                  openTurn: {
+                    turnId: "turn_B",
+                    startedAt: T + 2000,
+                    ended: false,
+                    frames: [runningBFrame],
+                  },
+                  hasMore: false,
+                  nextBefore: null,
+                };
+              }
+              return {};
+            },
+          };
+        },
+      }),
+    });
+
+    const handlers = new Map<string, (...args: unknown[]) => unknown>();
+    const listeners = new Map<string, (...args: unknown[]) => unknown>();
+    const fakeIpcMain = {
+      handle(ch: string, fn: (...args: unknown[]) => unknown) { handlers.set(ch, fn); },
+      on(ch: string, fn: (...args: unknown[]) => unknown) { listeners.set(ch, fn); },
+    };
+    host.connect(fakeIpcMain, () => {});
+
+    const createWindowTransport = (): BridgeLiveTransport => {
+      const eventListeners = new Set<(ev: Record<string, unknown>) => void>();
+      const sender = {
+        isDestroyed: () => false,
+        send(ch: string, payload: Record<string, unknown>) {
+          if (ch !== hostMod.EVENT_CHANNEL) return;
+          for (const fn of eventListeners) fn(payload);
+        },
+        once() {},
+      };
+      return {
+        status: () =>
+          Promise.resolve(
+            handlers.get(hostMod.STATUS_CHANNEL)!({ sender }) as {
+              available: boolean;
+              reason?: string;
+              daemonBootId?: string;
+              capabilities?: readonly string[];
+            },
+          ),
+        request: (method, params) =>
+          Promise.resolve(
+            handlers.get(hostMod.REQUEST_CHANNEL)!({ sender }, { method, params }),
+          ) as ReturnType<NonNullable<BridgeLiveTransport["request"]>>,
+        onEvent(listener) {
+          eventListeners.add(listener as (ev: Record<string, unknown>) => void);
+          listeners.get(hostMod.SUBSCRIBE_CHANNEL)!({ sender });
+          return () => {
+            eventListeners.delete(listener as (ev: Record<string, unknown>) => void);
+          };
+        },
+      };
+    };
+
+    // Window 1 subscribes and sees empty initial snapshot + disk WAL leftover.
+    const win1Transport = createWindowTransport();
+    const unsub1 = win1Transport.onEvent(() => {});
+    emitFromClient!({
+      type: "status",
+      status: { available: true, daemonBootId: "boot_host_w2", capabilities: ["history", "live_events"] },
+    });
+    emitFromClient!({
+      type: "subscribed",
+      daemonBootId: "boot_host_w2",
+      cutoffSeq: 5,
+      snapshot: { event: "live.snapshot", data: { openTurns: [], recordedTurns: [] } },
+      replay: [
+        {
+          walKey: "wal_leftover",
+          frames: [
+            {
+              event: "live.piece",
+              bootId: "boot_host_w2",
+              liveSeq: 1,
+              bridgeSeq: 1,
+              agentId: "a_w2",
+              sessionId: "s_w2",
+              step: 1,
+              occurredAt: T - 10_000,
+              data: { pieceKind: "text", turnId: "turn_disk_stale", pieceSeq: 1, payload: { text: "Stale disk WAL" } },
+            },
+          ],
+        },
+      ],
+    });
+
+    // Ordinary live turn A streams and ends without confirmation; then turn B starts running.
+    emitFromClient!({
+      type: "event",
+      event: "live.piece",
+      data: {
+        event: "live.piece",
+        bootId: "boot_host_w2",
+        liveSeq: 10,
+        bridgeSeq: 10,
+        agentId: "a_w2",
+        sessionId: "s_w2",
+        step: 1,
+        occurredAt: T,
+        data: { pieceKind: "text", turnId: "turn_A", pieceSeq: 1, stepId: "st_A_1", payload: { text: "Ended unconfirmed A text" } },
+      },
+    });
+    emitFromClient!({
+      type: "event",
+      event: "live.piece",
+      data: {
+        event: "live.piece",
+        bootId: "boot_host_w2",
+        liveSeq: 11,
+        bridgeSeq: 11,
+        agentId: "a_w2",
+        sessionId: "s_w2",
+        step: 1,
+        occurredAt: T + 500,
+        data: { pieceKind: "turn_end", turnId: "turn_A", pieceSeq: 2, pieceCount: 2, payload: { status: "completed" } },
+      },
+    });
+    emitFromClient!({ type: "event", event: "live.piece", data: runningBFrame });
+
+    // Window 2 opens now — uses host catchup (no new Rust subscribe).
+    const win2Transport = createWindowTransport();
+    const hub2 = new BridgeLiveHub(win2Transport);
+    const history2 = new BridgeHistoryController(hub2);
+    history2.start();
+    hub2.start();
+    const close2 = history2.openSession("a_w2", "s_w2");
+    await vi.waitFor(() => expect(history2.sessionState("a_w2", "s_w2")?.status).toBe("ready"));
+
+    const rows2 = history2.rowsForSession("a_w2", "s_w2", { author: "worker", me: "operator" }) ?? [];
+    expect(rows2.map((r) => r.body)).toContain("Ended unconfirmed A text");
+    expect(rows2.map((r) => r.body)).toContain("Running turn B text");
+    expect(rows2.map((r) => r.body)).not.toContain("Stale disk WAL");
+
+    close2();
+    history2.stop();
+    hub2.stop();
+    unsub1();
+    host.stop();
   });
 });

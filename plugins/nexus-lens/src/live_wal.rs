@@ -1150,19 +1150,34 @@ impl LiveWal {
     }
 
     /// Remove every open WAL entry and on-disk `.wal` / `.seg-*.wal` file whose
-    /// `wal_key` is not in `keep_keys`.
+    /// `wal_key` is not in `keep_keys` (unless its session is protected by a
+    /// truncated `openTurns` snapshot).
     ///
-    /// Because `live-wal` is only a transport log for currently open turns (never
-    /// an archive), turns absent from Nexus's authoritative `openTurns` snapshot
-    /// (finished without receipt, broken off, stopped agent, or previous boot)
-    /// are deleted immediately without querying or rescuing.
-    pub fn prune_except(&self, keep_keys: &HashSet<String>) -> usize {
+    /// Retires stale `pending_unreadable` / `preserved_unreadable_paths` retries
+    /// so a later `live.subscribe` cannot revive turns dropped by an authoritative
+    /// snapshot, and returns `(removed_count, unlink_errors)` so unlink failures
+    /// are surfaced explicitly.
+    pub fn prune_except(
+        &self,
+        keep_keys: &HashSet<String>,
+        preserve_sessions: &HashSet<String>,
+        preserve_all: bool,
+    ) -> (usize, Vec<(PathBuf, String)>) {
+        if preserve_all {
+            return (0, Vec::new());
+        }
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let stale_keys: Vec<String> = st
             .by_key
-            .keys()
-            .filter(|k| !keep_keys.contains(*k))
-            .cloned()
+            .iter()
+            .filter(|(k, e)| !keep_keys.contains(*k) && !preserve_sessions.contains(&e.meta.session_id))
+            .map(|(k, _)| k.clone())
+            .collect();
+        let kept_keys: HashSet<String> = st
+            .by_key
+            .iter()
+            .filter(|(k, e)| keep_keys.contains(*k) || preserve_sessions.contains(&e.meta.session_id))
+            .map(|(k, _)| k.clone())
             .collect();
 
         let mut paths_to_remove: HashSet<PathBuf> = HashSet::new();
@@ -1183,34 +1198,61 @@ impl LiveWal {
             paths_to_remove.insert(self.path_for_key(key));
         }
 
+        // Retire stale unreadable retry entries unless protected by keep/preserve_sessions.
+        let retired_unreadable: Vec<PathBuf> = st
+            .pending_unreadable
+            .iter()
+            .filter(|(_, rec)| !kept_keys.contains(&rec.wal_key))
+            .map(|(p, _)| p.clone())
+            .collect();
+        for p in retired_unreadable {
+            st.pending_unreadable.remove(&p);
+            st.preserved_unreadable_paths.remove(&p);
+            paths_to_remove.insert(p);
+        }
+
         // Also sweep any orphaned `.wal` / `.seg-*.wal` files on disk not indexed
         // (e.g. empty/corrupt/old-boot files skipped at startup).
         if let Ok(entries) = fs::read_dir(&self.dir) {
             for entry in entries.flatten() {
                 let name = entry.file_name().to_string_lossy().into_owned();
                 if let Some((key, _)) = parse_wal_filename(&name)
-                    && !keep_keys.contains(&key)
+                    && !kept_keys.contains(&key)
                 {
                     paths_to_remove.insert(entry.path());
                 }
             }
         }
 
-        st.startup_errors.retain(|d| keep_keys.contains(&d.wal_key) || d.wal_key == "_dir");
-        st.next_write_segment.retain(|k, _| keep_keys.contains(k));
+        st.startup_errors
+            .retain(|d| kept_keys.contains(&d.wal_key) || d.wal_key == "_dir");
+        st.next_write_segment.retain(|k, _| kept_keys.contains(k));
 
         let mut removed = stale_keys.len();
+        let mut unlink_errors: Vec<(PathBuf, String)> = Vec::new();
         for path in paths_to_remove {
-            if st.preserved_unreadable_paths.contains(&path) {
-                continue;
-            }
             if st.active_deferred_replays > 0 {
                 st.deferred_unlinks.push(path);
-            } else if fs::remove_file(&path).is_ok() && stale_keys.is_empty() {
-                removed += 1;
+                continue;
+            }
+            match fs::remove_file(&path) {
+                Ok(()) => {
+                    if stale_keys.is_empty() {
+                        removed += 1;
+                    }
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => {
+                    let msg = err.to_string();
+                    eprintln!(
+                        "lens-bridge: failed to remove stale WAL {}: {msg}",
+                        path.display()
+                    );
+                    unlink_errors.push((path, msg));
+                }
             }
         }
-        removed
+        (removed, unlink_errors)
     }
 
     #[cfg(test)]
@@ -2560,8 +2602,9 @@ mod tests {
 
         let mut keep = HashSet::new();
         keep.insert(k_open.clone());
-        let removed = wal.prune_except(&keep);
+        let (removed, errs) = wal.prune_except(&keep, &HashSet::new(), false);
         assert!(removed >= 1);
+        assert!(errs.is_empty(), "{errs:?}");
 
         assert!(wal.dir().join(format!("{k_open}.wal")).exists());
         assert!(!wal.dir().join(format!("{k_stale}.wal")).exists());

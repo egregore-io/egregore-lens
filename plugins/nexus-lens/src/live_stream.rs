@@ -864,20 +864,54 @@ impl LiveBridge {
                 }
 
                 if has_open_turns_array {
+                    let open_turns_truncated = frame["data"]["truncatedSections"]
+                        .as_array()
+                        .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some("openTurns")));
+                    let preserve_sessions: HashSet<String> = if open_turns_truncated {
+                        omitted_session_set.clone()
+                    } else {
+                        HashSet::new()
+                    };
+                    let preserve_all = open_turns_truncated && preserve_sessions.is_empty();
+
+                    let mut next_snapshot_open = live_wal_keys.clone();
+                    if open_turns_truncated {
+                        for meta in self.wal.open_entries_snapshot() {
+                            if preserve_all || preserve_sessions.contains(&meta.session_id) {
+                                next_snapshot_open.insert(meta.wal_key);
+                            }
+                        }
+                    }
                     *self
                         .snapshot_open_keys
                         .lock()
-                        .unwrap_or_else(|e| e.into_inner()) = live_wal_keys.clone();
+                        .unwrap_or_else(|e| e.into_inner()) = next_snapshot_open;
 
                     // Authoritative cleanup: `live-wal` is only a transport log for
-                    // currently open turns. Remove every WAL file not listed in Nexus's
-                    // `openTurns` (finished without receipt, broken off, stopped agent,
-                    // or previous boot) immediately without checking or rescuing.
-                    let _ = self.wal.prune_except(&live_wal_keys);
-                    self.working_since
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .retain(|sid, _| open_fg_sessions.contains(sid));
+                    // currently open turns. Preserve sessions omitted from a truncated
+                    // `openTurns` snapshot; remove everything else and surface unlink errors.
+                    let (_removed, unlink_errors) =
+                        self.wal
+                            .prune_except(&live_wal_keys, &preserve_sessions, preserve_all);
+                    for (path, msg) in unlink_errors {
+                        let err = WalWriteError::Io(format!("failed to remove {}: {msg}", path.display()));
+                        self.emit_wal_error(
+                            snap_boot_id.as_deref(),
+                            "",
+                            None,
+                            "",
+                            &err,
+                            occurred_at_ms,
+                        );
+                    }
+                    if !preserve_all {
+                        self.working_since
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .retain(|sid, _| {
+                                open_fg_sessions.contains(sid) || preserve_sessions.contains(sid)
+                            });
+                    }
                 }
 
                 let snap_seq = self.bridge_seq.fetch_add(1, Ordering::SeqCst) + 1;
@@ -2866,5 +2900,116 @@ mod tests {
             })
             .collect();
         assert_eq!(texts, vec!["first-chunk", "second-chunk"]);
+    }
+
+    #[test]
+    fn truncated_open_turns_snapshot_preserves_omitted_session_and_working_since() {
+        let home = tempdir().unwrap();
+        let hub = EventHub::new();
+        let bridge = LiveBridge::new(home.path(), Arc::clone(&hub));
+
+        bridge.ingest_core_frame(json!({
+            "event": "live.piece",
+            "bootId": "boot_1",
+            "liveSeq": 1,
+            "agentId": "a_omit",
+            "sessionId": "s_omitted",
+            "occurredAt": 1000,
+            "data": {"pieceKind": "text", "turnId": "t_omitted", "pieceSeq": 1, "payload": {"text": "keep"}}
+        }));
+        bridge.ingest_core_frame(json!({
+            "event": "live.piece",
+            "bootId": "boot_1",
+            "liveSeq": 2,
+            "agentId": "a_stale",
+            "sessionId": "s_stale",
+            "occurredAt": 1001,
+            "data": {"pieceKind": "text", "turnId": "t_stale", "pieceSeq": 1, "payload": {"text": "drop"}}
+        }));
+
+        bridge.ingest_core_frame(json!({
+            "event": "live.snapshot",
+            "bootId": "boot_1",
+            "liveSeq": 10,
+            "occurredAt": 2000,
+            "data": {
+                "agents": [],
+                "openTurns": [],
+                "truncated": true,
+                "truncatedSections": ["openTurns"],
+                "omittedSessions": ["s_omitted"],
+                "queues": []
+            }
+        }));
+
+        let open = bridge.wal.read_all_open(&HashMap::new());
+        assert_eq!(open.len(), 1);
+        assert_eq!(open[0].turn_id.as_deref(), Some("t_omitted"));
+        assert_eq!(bridge.working_since("s_omitted"), Some(1000));
+        assert_eq!(bridge.working_since("s_stale"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn complete_empty_snapshot_retires_pending_unreadable_and_surfaces_unlink_error() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let home = tempdir().unwrap();
+        let wal_dir = home.path().join("lens-bridge").join("live-wal");
+        std::fs::create_dir_all(&wal_dir).unwrap();
+        let stale_key = LiveWal::turn_key("s_unr", None, "t_unr");
+        let stale_path = wal_dir.join(format!("{stale_key}.wal"));
+        let line = json!({
+            "event": "live.piece",
+            "bootId": "boot_1",
+            "liveSeq": 1,
+            "agentId": "a_unr",
+            "sessionId": "s_unr",
+            "data": {"pieceKind": "text", "turnId": "t_unr", "pieceSeq": 1, "payload": {"text": "stale unreadable"}}
+        });
+        std::fs::write(&stale_path, format!("{line}\n")).unwrap();
+        std::fs::set_permissions(&stale_path, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+        let hub = EventHub::new();
+        let bridge = LiveBridge::new(home.path(), Arc::clone(&hub));
+        let queue = crate::socket_server::ClientQueue::new_for_test();
+        let (_sub_id, _ack) = bridge.subscribe_client(Arc::clone(&queue), &HashMap::new()).unwrap();
+
+        // Make parent dir read-only so prune_except unlink fails and must emit live.wal_error.
+        let orig_dir_mode = std::fs::metadata(&wal_dir).unwrap().permissions().mode();
+        std::fs::set_permissions(&wal_dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+
+        bridge.ingest_core_frame(json!({
+            "event": "live.snapshot",
+            "bootId": "boot_2",
+            "liveSeq": 1,
+            "occurredAt": 5000,
+            "data": {"agents": [], "openTurns": [], "recordedTurns": [], "queues": []}
+        }));
+
+        // Restore permissions immediately.
+        let _ = std::fs::set_permissions(&wal_dir, std::fs::Permissions::from_mode(orig_dir_mode));
+        let _ = std::fs::set_permissions(&stale_path, std::fs::Permissions::from_mode(0o600));
+
+        let events = queue.drain_live_for_test();
+        assert!(
+            events.iter().any(|raw| {
+                serde_json::from_slice::<Value>(&raw[4..]).ok().is_some_and(|v| {
+                    v["event"] == "live.wal_error"
+                        && v["data"]["data"]["message"]
+                            .as_str()
+                            .is_some_and(|m| m.contains("failed to remove"))
+                })
+            }),
+            "failed unlink during snapshot prune must emit live.wal_error"
+        );
+
+        // Next subscribe must NOT revive or replay the retired unreadable turn.
+        let q2 = crate::socket_server::ClientQueue::new_for_test();
+        let (_id2, ack2) = bridge.subscribe_client(q2, &HashMap::new()).unwrap();
+        assert!(
+            ack2["replay"].as_array().unwrap().is_empty(),
+            "retired unreadable stale turn must not be revived on next subscribe: {ack2}"
+        );
     }
 }

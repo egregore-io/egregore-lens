@@ -73,12 +73,16 @@ enum IdempotencyEntry {
         value: Value,
         approx_bytes: usize,
     },
+    DoneNoPayload {
+        intent_hash: String,
+    },
 }
 
 enum IdempotencySlot {
     Run(InFlightWaiter),
     Wait(InFlightWaiter),
     Cached(Value),
+    CompletedWithoutPayload,
     Conflict,
 }
 
@@ -101,12 +105,23 @@ impl IdempotencyCache {
             let Some(oldest) = self.order.pop_front() else {
                 break;
             };
-            if let Some(IdempotencyEntry::Done { approx_bytes, .. }) = self.entries.get(&oldest) {
-                let freed = *approx_bytes;
-                self.entries.remove(&oldest);
-                self.total_bytes = self.total_bytes.saturating_sub(freed);
-            } else if self.entries.contains_key(&oldest) {
-                self.order.push_back(oldest);
+            match self.entries.get(&oldest) {
+                Some(IdempotencyEntry::Done { approx_bytes, .. }) => {
+                    let freed = *approx_bytes;
+                    self.entries.remove(&oldest);
+                    self.total_bytes = self.total_bytes.saturating_sub(freed);
+                }
+                Some(IdempotencyEntry::DoneNoPayload { .. }) => {
+                    if self.order.len() + 1 >= IDEMPOTENCY_CACHE_CAP {
+                        self.entries.remove(&oldest);
+                    } else {
+                        self.order.push_back(oldest);
+                    }
+                }
+                Some(IdempotencyEntry::InFlight(_)) => {
+                    self.order.push_back(oldest);
+                }
+                None => {}
             }
         }
     }
@@ -122,6 +137,14 @@ impl IdempotencyCache {
                     return IdempotencySlot::Conflict;
                 }
                 IdempotencySlot::Cached(value.clone())
+            }
+            Some(IdempotencyEntry::DoneNoPayload {
+                intent_hash: existing,
+            }) => {
+                if existing != &intent_hash {
+                    return IdempotencySlot::Conflict;
+                }
+                IdempotencySlot::CompletedWithoutPayload
             }
             Some(IdempotencyEntry::InFlight(waiter)) => {
                 if waiter.intent_hash != intent_hash {
@@ -157,10 +180,14 @@ impl IdempotencyCache {
                     },
                 );
             } else {
-                self.entries.remove(key);
+                // Keep bounded completion receipt so repeats/conflicts never re-execute.
+                self.entries
+                    .insert(key.to_string(), IdempotencyEntry::DoneNoPayload { intent_hash });
             }
         } else {
-            self.entries.remove(key);
+            // Keep bounded completion receipt so repeats/conflicts never re-execute.
+            self.entries
+                .insert(key.to_string(), IdempotencyEntry::DoneNoPayload { intent_hash });
         }
         let (lock, cv) = &*waiter.result;
         *lock.lock().unwrap_or_else(|e| e.into_inner()) = Some(Ok(value));
@@ -892,6 +919,18 @@ impl BridgeService {
                 match slot {
                     IdempotencySlot::Cached(cached) => {
                         return (json!({"id": id, "result": cached}), false);
+                    }
+                    IdempotencySlot::CompletedWithoutPayload => {
+                        return (
+                            error_frame(
+                                id,
+                                Error::Refused(
+                                    "idempotency_result_too_large",
+                                    "request already completed; response exceeded replay cache limit".into(),
+                                ),
+                            ),
+                            false,
+                        );
                     }
                     IdempotencySlot::Conflict => {
                         return (
@@ -1867,5 +1906,26 @@ mod waiting_messages_lane_tests {
             );
             assert_eq!(session_lane, "session:s_queue_worker", "method={method}");
         }
+    }
+
+    #[test]
+    fn idempotency_cache_keeps_bounded_receipt_for_large_success() {
+        let mut cache = IdempotencyCache::default();
+        let waiter = match cache.acquire("boot:k1".into(), "intent-a".into()) {
+            IdempotencySlot::Run(w) => w,
+            _ => panic!("expected Run slot"),
+        };
+        let huge = json!({"payload": "x".repeat(IDEMPOTENCY_MAX_ENTRY_BYTES + 1024)});
+        cache.finish_ok("boot:k1", "intent-a".into(), huge, &waiter);
+        assert_eq!(cache.total_bytes, 0, "large payload bytes must not be retained");
+
+        assert!(matches!(
+            cache.acquire("boot:k1".into(), "intent-a".into()),
+            IdempotencySlot::CompletedWithoutPayload
+        ));
+        assert!(matches!(
+            cache.acquire("boot:k1".into(), "intent-b".into()),
+            IdempotencySlot::Conflict
+        ));
     }
 }

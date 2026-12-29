@@ -2,6 +2,15 @@ import { exportOptions } from "./exportOptions";
 import { sidecar } from "./subtitles";
 import { atFrame, committed } from "./composition";
 import type { Note } from "./cut";
+import {
+  activeTextClipsAt,
+  isBasePictureHidden,
+  isBaseTextHidden,
+  overlayBoxForIndex,
+  resolveLayerStack,
+  splitLayerGroups,
+  type LayerStack,
+} from "./layers";
 import type { Sequence } from "./sequence";
 import { useEffect, useRef, useState } from "react";
 import type { Workspace } from "./VideoEditor";
@@ -62,6 +71,73 @@ export function collectCropSpans(
   return merged;
 }
 
+export function collectTextOverlays(
+  stack: LayerStack,
+  edits: Note[],
+  sequence: Sequence,
+  start: number,
+  end: number,
+  baseTextHidden: boolean,
+): NonNullable<BackendRenderRequest["textOverlays"]> {
+  if (end <= start) return [];
+  const { textLayers } = splitLayerGroups(stack);
+  const visibleLayerIds = new Set(textLayers.filter((l) => !l.hidden).map((l) => l.id));
+  const cuts = new Set<number>([start, end]);
+  for (const clip of stack.textClips) {
+    if (!visibleLayerIds.has(clip.layerId) || !clip.text.trim()) continue;
+    const s = Math.max(start, Math.min(end, clip.start));
+    const e = Math.max(start, Math.min(end, clip.end));
+    if (s < e) {
+      cuts.add(s);
+      cuts.add(e);
+    }
+  }
+  if (!baseTextHidden) {
+    for (const edit of edits) {
+      if (!edit.effects?.groups.includes("Captions") && !edit.effects?.caption) continue;
+      const s = Math.max(start, Math.min(end, edit.start));
+      const e = Math.max(start, Math.min(end, edit.end));
+      if (s < e) {
+        cuts.add(s);
+        cuts.add(e);
+      }
+    }
+  }
+  const points = Array.from(cuts).sort((a, b) => a - b);
+  const out: Array<NonNullable<BackendRenderRequest["textOverlays"]>[number] & { _clipId: string }> = [];
+  for (let i = 0; i < points.length - 1; i += 1) {
+    const a = points[i]!;
+    const b = points[i + 1]!;
+    if (b <= a) continue;
+    const hasBaseCaption = Boolean(!baseTextHidden && atFrame(edits, a, sequence).caption);
+    const active = activeTextClipsAt(stack, a, hasBaseCaption);
+    for (const item of active) {
+      const trimmed = item.text.trim();
+      const prev = out.find(
+        (existing) =>
+          existing._clipId === item.id &&
+          existing.end === a &&
+          existing.bottomPct === item.bottomPct &&
+          existing.style === item.style &&
+          existing.text === trimmed,
+      );
+      if (prev) {
+        prev.end = b;
+      } else {
+        out.push({
+          _clipId: item.id,
+          text: trimmed,
+          start: a,
+          end: b,
+          bottomPct: item.bottomPct,
+          style: item.style,
+        });
+      }
+    }
+  }
+  return out.map(({ _clipId: _ignored, ...overlay }) => overlay);
+}
+
 export function buildBackendRequest(w: Workspace, jobId: string): { req: BackendRenderRequest; vtt?: string } {
   const opts = exportOptions(w.project, w.range, w.cut);
   const edits = committed(w.cut);
@@ -69,7 +145,57 @@ export function buildBackendRequest(w: Workspace, jobId: string): { req: Backend
   const fx = atFrame(edits, mid, w.cut.sequence);
   const cropSpans = collectCropSpans(edits, w.cut.sequence, opts.start, opts.end);
   const uniformCrop = cropSpans.length === 1 ? cropSpans[0]!.crop : "";
-  const vtt = sidecar(w.cut, opts);
+  const stack = resolveLayerStack(w.project);
+  const basePictureHidden = isBasePictureHidden(stack);
+  const baseTextHidden = isBaseTextHidden(stack);
+  const { upperPictures, soundLayers } = splitLayerGroups(stack);
+
+  // Build picture overlays bottom-to-top (upperPictures is stored topmost-first).
+  const pictureOverlays: NonNullable<BackendRenderRequest["pictureOverlays"]> = [];
+  [...upperPictures].reverse().forEach((layer, idx) => {
+    if (layer.hidden) return;
+    const clipsOnLayer = stack.pictureClips.filter(
+      (c) => c.layerId === layer.id && c.end > opts.start && c.start < opts.end,
+    );
+    for (const clip of clipsOnLayer) {
+      const box = overlayBoxForIndex(idx, clip.scale ?? 0.34);
+      pictureOverlays.push({
+        ...(clip.mediaId ? { mediaId: clip.mediaId } : {}),
+        start: clip.start,
+        end: clip.end,
+        sourceStart: clip.sourceStart,
+        x: box.x,
+        y: box.y,
+        w: box.w,
+        h: box.h,
+      });
+    }
+  });
+
+  // Build text overlays per elementary interval so sequential/overlapping titles match preview.
+  const vtt = baseTextHidden ? "" : sidecar(w.cut, opts);
+  const textOverlays = collectTextOverlays(
+    stack,
+    edits,
+    w.cut.sequence,
+    opts.start,
+    opts.end,
+    baseTextHidden,
+  );
+
+  // Build unlimited sound layers list alongside legacy stems map for backward compatibility.
+  const renderSoundLayers: NonNullable<BackendRenderRequest["soundLayers"]> = [];
+  for (const layer of soundLayers) {
+    if (!layer.media?.id || layer.muted || (layer.level ?? 100) <= 0) continue;
+    renderSoundLayers.push({
+      id: layer.id,
+      mediaId: layer.media.id,
+      muted: false,
+      level: layer.level ?? 100,
+      role: layer.legacyTrack ?? "",
+    });
+  }
+
   const captionsMode = w.project.captions ?? "Burn in";
   const stems: BackendRenderRequest["stems"] = {};
   for (const track of ["Voice", "Music", "Effects"] as const) {
@@ -81,6 +207,7 @@ export function buildBackendRequest(w: Workspace, jobId: string): { req: Backend
   const req: BackendRenderRequest = {
     jobId,
     ...(w.project.media ? { mediaId: w.project.media.id } : {}),
+    ...(basePictureHidden ? { basePictureHidden: true } : {}),
     width: opts.width,
     height: opts.height,
     fps: opts.fps,
@@ -90,6 +217,9 @@ export function buildBackendRequest(w: Workspace, jobId: string): { req: Backend
     speed: fx.speed,
     crop: uniformCrop,
     ...(cropSpans.length > 1 ? { cropSpans } : {}),
+    ...(pictureOverlays.length ? { pictureOverlays } : {}),
+    ...(textOverlays.length ? { textOverlays } : {}),
+    ...(renderSoundLayers.length ? { soundLayers: renderSoundLayers } : {}),
     filter: e?.filter ?? "Original",
     contrast: e?.contrast ?? 100,
     saturation: e?.saturation ?? 100,
@@ -99,7 +229,7 @@ export function buildBackendRequest(w: Workspace, jobId: string): { req: Backend
     fadeOut: e?.fadeOut ?? 0,
     captionsMode,
     ...(captionsMode === "Burn in" && vtt ? { subtitlesVtt: vtt } : {}),
-    ...(Object.keys(stems).length ? { stems } : {}),
+    ...(Object.keys(stems).length && !renderSoundLayers.length ? { stems } : {}),
     duck: Boolean(fx.mix.duck),
     reduceNoise: Boolean(fx.mix.reduceNoise),
   };
@@ -219,7 +349,7 @@ export function useRender(
         },
         !w.project.media,
         options,
-        { store, stems: w.project.stems },
+        { store, stems: w.project.stems, layers: resolveLayerStack(w.project) },
       );
       signal.throwIfAborted();
       const output = await store.putMedia(blob, signal);

@@ -19,6 +19,7 @@ export type FfmpegStatus = {
 export type BackendRenderRequest = {
   jobId: string;
   mediaId?: string;
+  basePictureHidden?: boolean;
   width: number;
   height: number;
   fps: number;
@@ -28,6 +29,30 @@ export type BackendRenderRequest = {
   speed?: number;
   crop?: string;
   cropSpans?: Array<{ start: number; end: number; crop: string }>;
+  pictureOverlays?: Array<{
+    mediaId?: string;
+    start: number;
+    end: number;
+    sourceStart: number;
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+  }>;
+  textOverlays?: Array<{
+    text: string;
+    start: number;
+    end: number;
+    bottomPct: number;
+    style?: string;
+  }>;
+  soundLayers?: Array<{
+    id: string;
+    mediaId: string;
+    muted: boolean;
+    level: number;
+    role?: string;
+  }>;
   filter?: string;
   contrast?: number;
   saturation?: number;

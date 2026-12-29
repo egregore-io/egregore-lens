@@ -1,4 +1,13 @@
-import {stemMixer,loadStems,type Stems} from "./Stems";
+import { loadAudioLayerBuffers, soundEntriesFrom, stemMixer, type Stems } from "./Stems";
+import {
+  activePictureOverlaysAt,
+  activeTextClipsAt,
+  isBasePictureHidden,
+  isBaseTextHidden,
+  splitLayerGroups,
+  type LayerStack,
+  type PictureOverlayClip,
+} from "./layers";
 import {connectMix} from "./audio";
 import {createFramer} from "./framing";
 import type {exportOptions} from "./exportOptions";
@@ -160,8 +169,135 @@ export function drawFilmCaption(
   ctx.restore();
 }
 
+export function overlayTimeSec(
+  clip: Pick<PictureOverlayClip, "start" | "sourceStart">,
+  frame: number,
+): number {
+  return Math.max(0, (clip.sourceStart + Math.max(0, frame - clip.start)) / FPS);
+}
+
+export function drawOverlayFrame(
+  ctx: Pick<CanvasRenderingContext2D, "save" | "restore" | "fillStyle" | "fillRect" | "drawImage" | "strokeStyle" | "lineWidth" | "strokeRect" | "beginPath" | "rect" | "clip">,
+  source: HTMLVideoElement,
+  box: { x: number; y: number; w: number; h: number },
+  canvasW: number,
+  canvasH: number,
+): void {
+  const ox = box.x * canvasW;
+  const oy = box.y * canvasH;
+  const ow = box.w * canvasW;
+  const oh = box.h * canvasH;
+  ctx.save();
+  ctx.fillStyle = FILM_PALETTE.canvas;
+  ctx.fillRect(ox, oy, ow, oh);
+  ctx.beginPath();
+  ctx.rect(ox, oy, ow, oh);
+  ctx.clip();
+  const vw = source.videoWidth || ow;
+  const vh = source.videoHeight || oh;
+  const cover = Math.max(ow / Math.max(1, vw), oh / Math.max(1, vh));
+  const dw = vw * cover;
+  const dh = vh * cover;
+  ctx.drawImage(source, ox + (ow - dw) / 2, oy + (oh - dh) / 2, dw, dh);
+  ctx.restore();
+  ctx.save();
+  ctx.strokeStyle = "rgba(248, 250, 252, 0.25)";
+  ctx.lineWidth = Math.max(1, canvasW * 0.002);
+  ctx.strokeRect(ox, oy, ow, oh);
+  ctx.restore();
+}
+
+async function prepareOverlayDecoders(
+  layers: LayerStack | undefined,
+  store: import("./storage").VideoStorage | undefined,
+  fallbackSource: string,
+  startFrame: number,
+  endFrame: number,
+  signal: AbortSignal,
+): Promise<{ decoders: Map<string, HTMLVideoElement>; objectUrls: string[] }> {
+  const decoders = new Map<string, HTMLVideoElement>();
+  const objectUrls: string[] = [];
+  if (!layers) return { decoders, objectUrls };
+
+  const { upperPictures } = splitLayerGroups(layers);
+  const visibleIds = new Set(upperPictures.filter((l) => !l.hidden).map((l) => l.id));
+  const clips = layers.pictureClips.filter(
+    (c) => visibleIds.has(c.layerId) && c.end > startFrame && c.start < endFrame,
+  );
+  if (!clips.length) return { decoders, objectUrls };
+
+  const urlByMediaId = new Map<string, string>();
+  const loadVideo = (src: string, initialSec: number): Promise<HTMLVideoElement> =>
+    new Promise((resolve, reject) => {
+      const el = document.createElement("video");
+      el.playsInline = true;
+      el.muted = true;
+      el.preload = "auto";
+      const onAbort = () => {
+        cleanup();
+        reject(signal.reason);
+      };
+      const cleanup = () => {
+        signal.removeEventListener("abort", onAbort);
+        el.onloadeddata = null;
+        el.onseeked = null;
+        el.onerror = null;
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+      el.onerror = () => {
+        cleanup();
+        reject(Error("Cannot decode overlay video clip."));
+      };
+      el.onloadeddata = () => {
+        if (initialSec > 0.001 && Math.abs((el.currentTime || 0) - initialSec) > 0.02) {
+          el.onseeked = () => {
+            cleanup();
+            resolve(el);
+          };
+          el.currentTime = initialSec;
+        } else {
+          cleanup();
+          resolve(el);
+        }
+      };
+      el.src = src;
+    });
+
+  try {
+    for (const clip of clips) {
+      signal.throwIfAborted();
+      let src = fallbackSource;
+      if (clip.mediaId && store) {
+        let cached = urlByMediaId.get(clip.mediaId);
+        if (!cached) {
+          const blob = await store.getMedia(clip.mediaId);
+          signal.throwIfAborted();
+          if (blob) {
+            cached = URL.createObjectURL(blob);
+            urlByMediaId.set(clip.mediaId, cached);
+            objectUrls.push(cached);
+          }
+        }
+        if (cached) src = cached;
+      }
+      const initialSec = overlayTimeSec(clip, Math.max(startFrame, clip.start));
+      const el = await loadVideo(src, initialSec);
+      decoders.set(clip.id, el);
+    }
+    return { decoders, objectUrls };
+  } catch (err) {
+    for (const el of decoders.values()) {
+      el.pause();
+      el.removeAttribute("src");
+      el.load();
+    }
+    for (const url of objectUrls) URL.revokeObjectURL(url);
+    throw err;
+  }
+}
+
 // Render from a separate decoder so scrubbing never affects the export clock.
-export async function renderCut(source:string,cut:Cut,signal:AbortSignal,progress:(n:number)=>void,sample:boolean,options:ReturnType<typeof exportOptions>,tracks?:{store:import("./storage").VideoStorage;stems?:Stems}):Promise<Blob>{
+export async function renderCut(source:string,cut:Cut,signal:AbortSignal,progress:(n:number)=>void,sample:boolean,options:ReturnType<typeof exportOptions>,tracks?:{store:import("./storage").VideoStorage;stems?:Stems;layers?:LayerStack}):Promise<Blob>{
   signal.throwIfAborted();
   const audio=new AudioContext();
   const input=document.createElement("video");
@@ -170,12 +306,25 @@ export async function renderCut(source:string,cut:Cut,signal:AbortSignal,progres
   let stream:MediaStream|undefined,recorder:MediaRecorder|undefined;
   let raf=0,timer=0;
   const parts:Blob[]=[];
+  let overlayDecoders = new Map<string, HTMLVideoElement>();
+  let overlayObjectUrls: string[] = [];
   let abort=()=>{};
   try{
     input.playsInline=true;
     input.preload="auto";
     const lanes=stemMixer(audio,out);
-    const buffers=tracks?await loadStems(tracks.store,tracks.stems,signal):{};
+    const soundLayers = tracks?.layers ? splitLayerGroups(tracks.layers).soundLayers : undefined;
+    const buffers=tracks?await loadAudioLayerBuffers(tracks.store,soundEntriesFrom(tracks.stems,soundLayers),signal):{};
+    const preparedOverlays = await prepareOverlayDecoders(
+      tracks?.layers,
+      tracks?.store,
+      source,
+      options.start,
+      options.end,
+      signal,
+    );
+    overlayDecoders = preparedOverlays.decoders;
+    overlayObjectUrls = preparedOverlays.objectUrls;
     const gain=audio.createGain();
     const mix=connectMix(audio,audio.createMediaElementSource(input),gain);
     gain.connect(out);
@@ -234,37 +383,81 @@ export async function renderCut(source:string,cut:Cut,signal:AbortSignal,progres
               if(input.playbackRate!==fx.speed)input.playbackRate=fx.speed;
               gain.gain.value=fx.volume;
               mix(fx);
-              lanes.tick(tracks?.stems,buffers,input.currentTime,fx.speed,fx.mix);
+              lanes.tick(tracks?.stems,buffers,input.currentTime,fx.speed,fx.mix,soundLayers);
               if(remember&&!fx.dissolve)previous.getContext("2d")?.drawImage(input,0,0,w,h);
               ctx.fillStyle = FILM_PALETTE.canvas;
               ctx.fillRect(0, 0, w, h);
-              if(fx.dissolve)ctx.drawImage(previous,0,0);
-              ctx.save();
-              const [,x,y,k]=String(fx.style.transform).match(/translate\(([^%]+)%,([^%]+)%\) scale\(([^)]+)\)/)??[];
-              ctx.translate(w*(.5+Number(x)/100),h*(.5+Number(y)/100));
-              ctx.scale(Number(k),Number(k));ctx.translate(-w/2,-h/2);
-              ctx.globalAlpha=Number(fx.style.opacity);
-              const { x: insetX, y: insetY } = cropInsetsPct(fx.crop, w / h, fx.framing.follow);
-              if (insetX > 0 || insetY > 0) {
-                const ix = (insetX * w) / 100;
-                const iy = (insetY * h) / 100;
-                ctx.beginPath();
-                ctx.rect(ix, iy, w - 2 * ix, h - 2 * iy);
-                ctx.clip();
+              const hideBasePic = tracks?.layers ? isBasePictureHidden(tracks.layers) : false;
+              const hideBaseText = tracks?.layers ? isBaseTextHidden(tracks.layers) : false;
+              if(!hideBasePic){
+                if(fx.dissolve)ctx.drawImage(previous,0,0);
+                ctx.save();
+                const [,x,y,k]=String(fx.style.transform).match(/translate\(([^%]+)%,([^%]+)%\) scale\(([^)]+)\)/)??[];
+                ctx.translate(w*(.5+Number(x)/100),h*(.5+Number(y)/100));
+                ctx.scale(Number(k),Number(k));ctx.translate(-w/2,-h/2);
+                ctx.globalAlpha=Number(fx.style.opacity);
+                const { x: insetX, y: insetY } = cropInsetsPct(fx.crop, w / h, fx.framing.follow);
+                if (insetX > 0 || insetY > 0) {
+                  const ix = (insetX * w) / 100;
+                  const iy = (insetY * h) / 100;
+                  ctx.beginPath();
+                  ctx.rect(ix, iy, w - 2 * ix, h - 2 * iy);
+                  ctx.clip();
+                }
+                ctx.filter=String(fx.style.filter);
+                const scale=Math.max(w/input.videoWidth,h/input.videoHeight);
+                const dw=input.videoWidth*scale,dh=input.videoHeight*scale;
+                const pixels=frameSource(input,fx.framing);
+                const fw=fx.framing.follow?Math.min(w,h*9/16):dw;
+                const fh=fx.framing.follow?Math.min(h,w*16/9):dh;
+                ctx.drawImage(pixels,(w-fw)/2,(h-fh)/2,fw,fh);
+                ctx.filter="none";
+                if(!hideBaseText){
+                  const {title,fork}=picture(frame,edits,undefined,sourceFrame(cut.sequence,frame),sample);
+                  drawFilmTitle(ctx, { w, h, title, fork, sample });
+                }
+                ctx.restore();
               }
-              ctx.filter=String(fx.style.filter);
-              const scale=Math.max(w/input.videoWidth,h/input.videoHeight);
-              const dw=input.videoWidth*scale,dh=input.videoHeight*scale;
-              const pixels=frameSource(input,fx.framing);
-              const fw=fx.framing.follow?Math.min(w,h*9/16):dw;
-              const fh=fx.framing.follow?Math.min(h,w*16/9):dh;
-              ctx.drawImage(pixels,(w-fw)/2,(h-fh)/2,fw,fh);
-              ctx.filter="none";
-              const {title,fork}=picture(frame,edits,undefined,sourceFrame(cut.sequence,frame),sample);
-              drawFilmTitle(ctx, { w, h, title, fork, sample });
-              ctx.restore();
-              if(options.captions&&fx.caption){
+              if(tracks?.layers){
+                const activeOverlays = activePictureOverlaysAt(tracks.layers, frame);
+                const activeClipIds = new Set(activeOverlays.map((ov) => ov.clip.id));
+                for (const [clipId, ovVideo] of overlayDecoders) {
+                  if (!activeClipIds.has(clipId) && !ovVideo.paused) {
+                    ovVideo.pause();
+                  }
+                }
+                for(const ov of activeOverlays){
+                  const ovVideo = overlayDecoders.get(ov.clip.id) ?? input;
+                  const targetSec = overlayTimeSec(ov.clip, frame);
+                  if (ovVideo !== input) {
+                    if (ovVideo.playbackRate !== fx.speed) ovVideo.playbackRate = fx.speed;
+                    if (Math.abs((ovVideo.currentTime || 0) - targetSec) > 0.12) {
+                      ovVideo.currentTime = targetSec;
+                    }
+                    if (ovVideo.paused) {
+                      void ovVideo.play().catch(() => {});
+                    }
+                  }
+                  drawOverlayFrame(ctx, ovVideo, ov.box, w, h);
+                }
+              }
+              const hasBaseCaption = Boolean(options.captions && !hideBaseText && fx.caption);
+              if(hasBaseCaption){
                 drawFilmCaption(ctx, { w, h, caption: fx.caption, captionStyle: fx.captionStyle });
+              }
+              if(tracks?.layers && options.captions){
+                for(const tx of activeTextClipsAt(tracks.layers, frame, hasBaseCaption)){
+                  drawFilmCaption(ctx, {
+                    w,
+                    h,
+                    caption: tx.text,
+                    captionStyle: {
+                      bottom: `${tx.bottomPct}%`,
+                      textAlign: tx.style === "Lower third" ? "left" : "center",
+                      fontWeight: tx.style === "Chapter" ? "700" : "500",
+                    },
+                  });
+                }
               }
               if(writer.state==="inactive")writer.start(500);
               progress((frame-options.start)/total);watch();
@@ -284,6 +477,13 @@ export async function renderCut(source:string,cut:Cut,signal:AbortSignal,progres
     clearTimeout(timer);cancelAnimationFrame(raf);
     input.onloadeddata=input.onseeked=input.onerror=null;
     input.pause();input.removeAttribute("src");input.load();
+    for (const ovVideo of overlayDecoders.values()) {
+      ovVideo.onloadeddata = ovVideo.onseeked = ovVideo.onerror = null;
+      ovVideo.pause();
+      ovVideo.removeAttribute("src");
+      ovVideo.load();
+    }
+    for (const url of overlayObjectUrls) URL.revokeObjectURL(url);
     if(recorder&&recorder.state!=="inactive")recorder.stop();
     stream?.getTracks().forEach(t=>t.stop());out.stream.getTracks().forEach(t=>t.stop());
     await audio.close();

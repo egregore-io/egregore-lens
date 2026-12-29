@@ -1092,7 +1092,6 @@ impl LiveBridge {
                 }
 
                 self.hub.publish_live(&event_name, frame, seq);
-                return;
             }
         }
     }

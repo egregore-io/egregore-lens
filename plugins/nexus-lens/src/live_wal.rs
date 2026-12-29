@@ -1973,7 +1973,6 @@ struct WalFileRead {
     frames: Vec<Value>,
     next_offset: u64,
     corrupted_lines: usize,
-    trailing_incomplete: bool,
 }
 
 struct WalMetadataScan {
@@ -2132,7 +2131,6 @@ fn read_frames_from_file(
             frames: Vec::new(),
             next_offset: start,
             corrupted_lines: 0,
-            trailing_incomplete: false,
         });
     }
     f.seek(SeekFrom::Start(start))?;
@@ -2142,7 +2140,6 @@ fn read_frames_from_file(
     let mut frames = Vec::new();
     let mut pos = start;
     let mut corrupted_lines: usize = 0;
-    let mut trailing_incomplete = false;
     loop {
         line_buf.clear();
         let n = reader.read_until(b'\n', &mut line_buf)?;
@@ -2151,7 +2148,6 @@ fn read_frames_from_file(
         }
         if !line_buf.ends_with(b"\n") {
             // Torn last line after a crash: stop at last newline without truncating the file.
-            trailing_incomplete = true;
             break;
         }
         let trimmed = &line_buf[..line_buf.len() - 1];
@@ -2179,7 +2175,6 @@ fn read_frames_from_file(
         frames,
         next_offset: pos,
         corrupted_lines,
-        trailing_incomplete,
     })
 }
 

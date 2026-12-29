@@ -272,7 +272,7 @@ test("rejects missing or malformed CLI flag values", () => {
 test("each pytest shard reports every collection failure it observes", (t) => {
   const cwd = mkdtempSync(join(tmpdir(), "shard-report-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
-  writeFileSync(join(cwd, "test_import.py"), 'import pactree\n');
+  writeFileSync(join(cwd, "test_import.py"), "raise ModuleNotFoundError(\"No module named 'pactree'\")\n");
   writeFileSync(join(cwd, "test_alpha.py"), "def test_pass(): pass\n");
   writeFileSync(join(cwd, "test_beta.py"), "def test_pass(): pass\n");
   for (const index of [1, 2]) {

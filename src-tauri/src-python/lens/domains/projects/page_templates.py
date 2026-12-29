@@ -647,6 +647,18 @@ def create_project_page(
     base_slug = slug_from_title(clean_title) or section_id
     _validate_page_text(project_id, text, kind=kind)
     path = _create_exclusive(folder, base_slug, text, created_by)
+    try:
+        from lens.domains.projects.project_git import schedule_project_git_commit
+
+        rel_path = path.relative_to(home).as_posix()
+        schedule_project_git_commit(
+            home,
+            {rel_path: text.encode("utf-8")},
+            author=created_by,
+            summary=f"Create {rel_path}",
+        )
+    except Exception:  # noqa: BLE001 - git commit failure must never block page creation
+        pass
 
     _write_project_doc_indexes(project_id)
     page = _with_page_owners([_project_doc_summary(project_id, kind, path)])[0]

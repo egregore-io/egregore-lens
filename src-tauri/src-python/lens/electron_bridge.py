@@ -1214,7 +1214,20 @@ async def main() -> None:
                 loop.remove_signal_handler(sig)
             except (NotImplementedError, RuntimeError, ValueError):
                 pass
-        await asyncio.gather(saving, _stop_mcp_hub_providers(), asyncio.to_thread(board_scheduler.stop_board_scheduler))
+        async def _flush_project_git() -> None:
+            try:
+                from lens.domains.projects.project_git import flush_all_project_git_commits
+
+                await asyncio.to_thread(flush_all_project_git_commits, timeout=5.0)
+            except Exception:  # noqa: BLE001 - best-effort shutdown flush
+                logger.debug("[electron-bridge] project git flush failed on shutdown", exc_info=True)
+
+        await asyncio.gather(
+            saving,
+            _stop_mcp_hub_providers(),
+            asyncio.to_thread(board_scheduler.stop_board_scheduler),
+            _flush_project_git(),
+        )
         board_delivery.set_host_async_loop(None)
 
 

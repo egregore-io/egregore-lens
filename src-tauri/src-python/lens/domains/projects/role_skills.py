@@ -484,6 +484,19 @@ def save_skill_file(
     _write_atomic(path, data)
     with open(folder / _VERSIONS / _LOG, "a", encoding="utf-8") as log:
         log.write(json.dumps(version.model_dump()) + "\n")
+    try:
+        from lens.domains.projects._helpers import _project_internal_workspace_dir
+        from lens.domains.projects.project_git import schedule_project_git_commit
+
+        rel_skill = f"skills/{name}/SKILL.md"
+        schedule_project_git_commit(
+            _project_internal_workspace_dir(project_id),
+            {rel_skill: data},
+            author=by,
+            summary=f"Save {rel_skill}",
+        )
+    except Exception:  # noqa: BLE001 - git commit failure must never block saving skill files
+        pass
     return _payload(project_id, name, folder)
 
 

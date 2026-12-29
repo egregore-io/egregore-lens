@@ -1622,6 +1622,24 @@ def _project_doc_write_locked(
                     os.replace(temporary, target_path)
             finally:
                 temporary.unlink(missing_ok=True)
+    try:
+        from lens.domains.projects.project_git import schedule_project_git_commit
+
+        home_dir = _project_internal_workspace_dir(project_id)
+        git_changes: dict[str, bytes | None] = {f"{kind}/{target_slug}.md": data}
+        if auto_rename_from is not None:
+            git_changes[f"{kind}/{auto_rename_from}.md"] = None
+            git_summary = f"Rename {kind}/{auto_rename_from}.md to {kind}/{target_slug}.md"
+        else:
+            git_summary = f"Save {kind}/{target_slug}.md"
+        schedule_project_git_commit(
+            home_dir,
+            git_changes,
+            author=body.author,
+            summary=git_summary,
+        )
+    except Exception:  # noqa: BLE001 - git commit failure must never block saving
+        pass
     if auto_rename_from is not None:
         _record_project_doc_redirect(project_id, kind, auto_rename_from, kind, target_slug)
         _move_project_plan_comments_file(project_id, kind, auto_rename_from, target_slug)
@@ -1778,6 +1796,24 @@ def _rename_document(body: ProjectDocRenameArgs, app_handle: "AppHandle") -> Pro
                         os.replace(temporary, new_path)
                 finally:
                     temporary.unlink(missing_ok=True)
+        try:
+            from lens.domains.projects.project_git import schedule_project_git_commit
+
+            home_dir = _project_internal_workspace_dir(project_id)
+            git_changes: dict[str, bytes | None] = {f"{kind}/{new_slug}.md": data}
+            if new_slug != old_slug:
+                git_changes[f"{kind}/{old_slug}.md"] = None
+                git_summary = f"Rename {kind}/{old_slug}.md to {kind}/{new_slug}.md"
+            else:
+                git_summary = f"Save {kind}/{new_slug}.md"
+            schedule_project_git_commit(
+                home_dir,
+                git_changes,
+                author=body.author,
+                summary=git_summary,
+            )
+        except Exception:  # noqa: BLE001 - git commit failure must never block renaming
+            pass
         if new_slug != old_slug:
             _record_project_doc_redirect(project_id, kind, old_slug, kind, new_slug)
             _move_project_plan_comments_file(project_id, kind, old_slug, new_slug)
@@ -1993,6 +2029,19 @@ def _promote_document_locked(body: ProjectDocPromoteArgs, app_handle: "AppHandle
     with saving(target_path, data, None):
         os.link(source_path, target_path)
         source_path.unlink()
+    if target_kind == "reports":
+        try:
+            from lens.domains.projects.project_git import schedule_project_git_commit
+
+            home_dir = _project_internal_workspace_dir(project_id)
+            schedule_project_git_commit(
+                home_dir,
+                {f"reports/{target_slug}.md": data},
+                author=None,
+                summary=f"Promote inbox/{source_slug}.md to reports/{target_slug}.md",
+            )
+        except Exception:  # noqa: BLE001 - git commit failure must never block promotion
+            pass
     if target_kind in _PROJECT_DOC_INDEX_KINDS:
         _write_project_doc_indexes(project_id)
     _emit_project_doc_bus_fact(

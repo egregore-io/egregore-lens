@@ -37,9 +37,31 @@ function withDocument(row: NexusStreamRow, kind: string, data: Record<string, un
 /** The record stays where it is, and shows nothing: a gap before it is still known. */
 const silent = (row: NexusStreamRow) => withDocument(row, "commands", { commands: [] });
 
-function hasOperatorBetween(items: readonly (Item | null)[], start: number, end: number): boolean {
+const turnOf = (row: NexusStreamRow) => words(row.turnId);
+
+function hasDistinctTurn(rows: readonly NexusStreamRow[], last: readonly number[], index: number): boolean {
+  const currTurn = turnOf(rows[index]!);
+  if (!currTurn) return false;
+  return last.some((at) => {
+    const prevTurn = turnOf(rows[at]!);
+    return prevTurn !== "" && prevTurn !== currTurn;
+  });
+}
+
+function isOperatorRow(row: NexusStreamRow, item: Item | null): boolean {
+  if (item?.kind === "user_input") return true;
+  if (row.evidence) return savedHookDocument(row)?.kind === "user_input";
+  return row.role === "operator";
+}
+
+function hasOperatorBetween(
+  rows: readonly NexusStreamRow[],
+  items: readonly (Item | null)[],
+  start: number,
+  end: number,
+): boolean {
   for (let at = start + 1; at < end; at += 1) {
-    if (items[at]?.kind === "user_input") return true;
+    if (isOperatorRow(rows[at]!, items[at] ?? null)) return true;
   }
   return false;
 }
@@ -53,13 +75,14 @@ function sameLiveCopy(
   incomplete: (row: NexusStreamRow) => boolean,
 ): boolean {
   if (kind === "tool_call") return false;
+  if (hasDistinctTurn(rows, last, index)) return false;
   const prevText = last.reduce((best, at) => {
     const text = rows[at]!.text.trim();
     return text.length > best.length ? text : best;
   }, "");
   const currText = rows[index]!.text.trim();
   if (prevText.length > 0 && prevText === currText) return true;
-  if (hasOperatorBetween(items, last[last.length - 1]!, index)) return false;
+  if (hasOperatorBetween(rows, items, last[last.length - 1]!, index)) return false;
   return currText.startsWith(prevText)
     || prevText.startsWith(currText)
     || last.some((at) => incomplete(rows[at]!))
@@ -162,7 +185,11 @@ export function oneRowPerItem(rows: readonly NexusStreamRow[], incomplete: (row:
         const row = rows[at]!;
         return kind === "tool_call" ? (ended(row.tool!.status) ? 1e9 : 0) + (row.tool!.result?.length ?? 0) : row.text.trim().length;
       };
-      const best = copies.reduce((one, other) => known(other) > known(one) ? other : one);
+      const best = copies.reduce((one, other) => {
+        const otherKnown = known(other), oneKnown = known(one);
+        if (otherKnown !== oneKnown) return otherKnown > oneKnown ? other : one;
+        return incomplete(rows[one]!) && !incomplete(rows[other]!) ? other : one;
+      });
       const first = rows[copies[0]!]!, most = rows[best]!;
       // It is the row that is there already, unless that one never came to its end.
       const stays = incomplete(first) && !incomplete(most) ? most : first;

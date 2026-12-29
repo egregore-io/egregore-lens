@@ -167,4 +167,32 @@ describe("duplicate live rows without aliases", () => {
     expect(oneRowPerItem(rows, () => false)).toBe(rows);
     expect(await drawn(rows)).toEqual([ANSWER, ANSWER]);
   });
+
+  it("keeps distinct explicit turns separate even when messageId and text match", async () => {
+    const rows = [
+      heard(1, { messageId: "item_1", turnId: "turn_1", aliases: [], text: "OK" }),
+      heard(2, { role: "operator", messageId: "lens:2", text: "Again?" }),
+      heard(3, { messageId: "item_1", turnId: "turn_2", aliases: [], text: "OK" }),
+    ];
+    expect(await drawn(rows)).toEqual(["OK", "Again?", "OK"]);
+  });
+
+  it("treats an operator row without a messageId as a turn boundary", async () => {
+    const rows = [
+      heard(1, { messageId: "item_1", aliases: [], text: "Done" }),
+      heard(2, { role: "operator", messageId: null, text: "Now do step 2" }),
+      heard(3, { messageId: "item_1", aliases: [], text: "Done. Step 2 complete." }),
+    ];
+    expect(await drawn(rows)).toEqual(["Done", "Now do step 2", "Done. Step 2 complete."]);
+  });
+
+  it("prefers the settled copy over an equal-length incomplete first copy", () => {
+    const openCopy = heard(1, { messageId: "msg_1", aliases: [], text: "OK", settled: false });
+    const settledCopy = heard(2, { messageId: "msg_1", aliases: [], text: "OK", settled: true });
+    const result = oneRowPerItem([openCopy, settledCopy], (row) => row.settled === false);
+    expect(result).toHaveLength(1);
+    expect(result[0]?.settled).toBe(true);
+    expect(result[0]?.id).toBe(settledCopy.id);
+    expect(result[0]?.when).toBe(openCopy.when);
+  });
 });

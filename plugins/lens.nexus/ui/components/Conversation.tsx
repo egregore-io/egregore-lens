@@ -5470,13 +5470,27 @@ function makeLiveConversation(ui: NexusUi) {
       return () => { lateAnswerSend.current = null; };
     }, [approvalLane, canSendLateAnswer, contract, linkedSourceBlocked, localBridgeSendForLane, sessionUnretained, snapshot.sourceEpoch, target, ui]);
 
+    const sessionBridgeSendReady =
+      mode === "session" &&
+      !viewAs &&
+      !linkedSourceBlocked &&
+      !sessionUnretained &&
+      !sessionAuthority?.node &&
+      Boolean(sessionAuthority?.agentId && sessionAuthority?.sessionId) &&
+      typeof ui.canUseBridgeSend === "function" &&
+      ui.canUseBridgeSend(sessionAuthority!.agentId, sessionAuthority!.sessionId, sessionAuthority) &&
+      (typeof ui.laneSourceCurrent !== "function" || ui.laneSourceCurrent(sessionAuthority)) &&
+      !ui.store.replacingPublishedAuthority &&
+      Boolean(ui.memberForAgent(target, sessionAuthority));
+
     const elements = useMemo<InteractiveElementInstance<AskUserElementPayload>[]>(() => {
       if (!conversationIdentity || !interactive || !contract) return [];
       const host = {
         ownerLabel: displayTarget,
         // Answers go back through this conversation's own send: a session lane
         // needs its exact authority; a direct conversation or channel does not.
-        ...(status?.connected && writeAuthenticated && (mode !== "session" || sessionAuthority) &&
+        ...(((status?.connected && writeAuthenticated && (mode !== "session" || sessionAuthority)) ||
+              ((status?.connected || snapshot.gatewayOffline) && sessionBridgeSendReady)) &&
             !contract.core.composer.readonly
           ? { sendPrompt: async (text: string) => { await contract.core.composer.submit({ text }); } }
           : {}),
@@ -5495,7 +5509,7 @@ function makeLiveConversation(ui: NexusUi) {
           announcement: `${agentName} asked ${set.questions.length === 1 ? "a question" : `${set.questions.length} questions`}.`,
         };
       });
-    }, [contract, conversationIdentity, displayTarget, interactive, mode, sessionAuthority, status?.connected, writeAuthenticated]);
+    }, [contract, conversationIdentity, displayTarget, interactive, mode, sessionAuthority, sessionBridgeSendReady, snapshot.gatewayOffline, status?.connected, writeAuthenticated]);
 
     const questionEndpoint = mode === "session" && !linkedSourceBlocked && status?.connected &&
       status.gatewayUrl && sessionAuthority && !viewAs
@@ -6191,7 +6205,7 @@ function makeLiveConversation(ui: NexusUi) {
         priority: 5,
       });
     }
-    if (status?.connected && !writeAuthenticated && !signInOpen) {
+    if (status?.connected && !writeAuthenticated && !sessionBridgeSendReady && !signInOpen) {
       const text = "Signed out — sending needs a Nexus sign-in for this gateway.";
       bannerCandidates.push({
         id: "signin",

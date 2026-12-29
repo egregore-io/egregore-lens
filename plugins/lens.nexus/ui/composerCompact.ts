@@ -185,8 +185,19 @@ export async function compactLane(
     }
     const current = ui.store.getSnapshot();
     const loginPending = Boolean(ui.isSessionLoginPending?.());
+    const bridgeSendReady =
+      !node &&
+      !ui.store.replacingPublishedAuthority &&
+      Boolean(agentId?.trim() && sessionId?.trim() && capturedGateway) &&
+      typeof ui.canUseBridgeSend === "function" &&
+      ui.canUseBridgeSend(agentId!, sessionId!, {
+        agentId: agentId!,
+        sessionId: sessionId!,
+        gatewayUrl: capturedGateway!,
+      });
     const rosterRefreshing =
       !allowTransientPeerAbsence &&
+      !(current.gatewayOffline && bridgeSendReady) &&
       current.rosterEpoch !== undefined &&
       current.rosterEpoch !== current.sourceEpoch;
     const sameSource =
@@ -206,7 +217,9 @@ export async function compactLane(
       (allowTransientPeerAbsence && Boolean(node) && matches.length === 0);
     if (
       !sameSource ||
-      current.gatewayOffline || current.status?.connected === false || !capturedGateway ||
+      (current.gatewayOffline && !bridgeSendReady) ||
+      (current.status?.connected === false && !(current.gatewayOffline && bridgeSendReady)) ||
+      !capturedGateway ||
       capturedGateway !== current.status?.gatewayUrl ||
       !agentId?.trim() || !sessionId?.trim() ||
       !bindingMatched

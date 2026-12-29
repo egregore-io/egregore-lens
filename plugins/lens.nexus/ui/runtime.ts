@@ -16815,7 +16815,15 @@ export class NexusUi {
     support: CompactSupport,
     draft: Pick<ComposerCompactRequest, "text" | "draftKey" | "draftRevision">,
   ): Promise<CompactRequestOutcome> | null {
-    if (!this.store.getSnapshot().status?.writeAuthenticated) {
+    const authNode = authority?.node?.trim().toLowerCase() || undefined;
+    const canBridgeCompactPre =
+      !authNode &&
+      !this.store.replacingPublishedAuthority &&
+      Boolean(authority?.agentId && authority?.sessionId) &&
+      this.canUseBridgeSend(authority!.agentId, authority!.sessionId, authority) &&
+      this.laneSourceCurrent(authority) &&
+      Boolean(this.memberForAgent(target, authority));
+    if (!this.store.getSnapshot().status?.writeAuthenticated && !canBridgeCompactPre) {
       throw new Error("Sign in to compact this agent.");
     }
     const requestedNode = authority?.node?.trim().toLowerCase() || undefined;
@@ -16868,10 +16876,16 @@ export class NexusUi {
     this.composerCompactRequests.set(key, entry);
     this.notifyComposerCompact();
 
+    const canBridgeCompactNow = () =>
+      !bound.node &&
+      !this.store.replacingPublishedAuthority &&
+      this.canUseBridgeSend(bound.agentId, bound.sessionId, bound) &&
+      this.laneSourceCurrent(bound) &&
+      Boolean(this.memberForAgent(target, bound));
     const deliver = async (send: (authority: NexusSessionLaneAuthority, dispatched: () => void) => Promise<void>) => {
       const isCurrent = () => !this.disposed && !this.sessionLoginPending &&
         this.composerCompactRequests.get(key) === entry && lane.isCurrent() &&
-        this.store.getSnapshot().status?.writeAuthenticated === true;
+        (this.store.getSnapshot().status?.writeAuthenticated === true || canBridgeCompactNow());
       const isBusy = (state: typeof initial) => state.turnActive || state.compaction.active !== null;
       const heldAt = isBusy(initial) ? initial.revision : null;
       const baseline = initial.observation;
@@ -16921,8 +16935,8 @@ export class NexusUi {
       if (this.disposed || this.sessionLoginPending) return false;
       const now = this.store.getSnapshot();
       return (
-        !now.gatewayOffline &&
-        now.status?.connected === true &&
+        (!now.gatewayOffline || canBridgeCompactNow()) &&
+        (now.status?.connected === true || (Boolean(now.gatewayOffline) && canBridgeCompactNow())) &&
         now.status?.gatewayUrl === bound.gatewayUrl &&
         (now.sourceEpoch ?? 0) === capturedSourceEpoch &&
         (now.status?.sourceGeneration?.trim() || "") === capturedSourceGeneration

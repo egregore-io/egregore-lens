@@ -214,7 +214,7 @@ function extractReceiptScope(frame) {
   const sessionId = asStr(outer.sessionId) || asStr(inner.sessionId) || asStr(payload.sessionId);
   const helperId = asStr(outer.helperId) || asStr(inner.helperId) || asStr(payload.helperId);
   const turnId = asStr(inner.turnId) || asStr(payload.turnId) || asStr(outer.turnId);
-  if (!turnId) return null;
+  if (!turnId || !sessionId) return null;
   return {
     sessionId,
     helperId,
@@ -365,18 +365,22 @@ function createBridgeLiveHost({ load, nexusHome, warn = () => {} }) {
   }
 
   function evictTurnByScope(scope) {
-    if (!scope || !scope.turnId) return;
+    if (!scope || !scope.turnId || !scope.sessionId) return;
     for (const [key, entry] of openTurnFrames.entries()) {
-      if (entry.turnId !== scope.turnId) continue;
-      if (scope.sessionId && entry.sessionId && entry.sessionId !== scope.sessionId) continue;
-      if ((entry.helperId || "") !== (scope.helperId || "")) continue;
+      if (
+        entry.turnId !== scope.turnId ||
+        entry.sessionId !== scope.sessionId ||
+        (entry.helperId || "") !== (scope.helperId || "")
+      ) {
+        continue;
+      }
       totalCachedFrames = Math.max(0, totalCachedFrames - entry.frames.length);
       totalCachedBytes = Math.max(0, totalCachedBytes - (entry.bytes || 0));
       openTurnFrames.delete(key);
     }
   }
 
-  function enforceOpenTurnBounds() {
+  function enforceOpenTurnBounds(protectKey) {
     while (
       openTurnFrames.size > MAX_CACHED_OPEN_TURNS ||
       totalCachedFrames > MAX_CACHED_FRAMES ||
@@ -384,13 +388,18 @@ function createBridgeLiveHost({ load, nexusHome, warn = () => {} }) {
     ) {
       let victimKey = null;
       for (const [key, entry] of openTurnFrames.entries()) {
+        if (key === protectKey) continue;
         if (entry.ended) {
           victimKey = key;
           break;
         }
       }
       if (victimKey === null) {
-        victimKey = openTurnFrames.keys().next().value ?? null;
+        for (const key of openTurnFrames.keys()) {
+          if (key === protectKey) continue;
+          victimKey = key;
+          break;
+        }
       }
       if (victimKey === null) break;
       const victim = openTurnFrames.get(victimKey);
@@ -468,19 +477,46 @@ function createBridgeLiveHost({ load, nexusHome, warn = () => {} }) {
 
     const entry = ensureOpenTurnEntry(meta, null);
     if (entry.frameKeys.has(meta.dedupKey)) return;
+    const frameBytes = estimateFrameBytes(frame);
+    // Precheck before evicting siblings: if protected entry + incoming frame cannot fit alone,
+    // record explicit truncation on this entry without evicting sibling turns.
+    if (entry.bytes + frameBytes > MAX_CACHED_BYTES || entry.frames.length + 1 > MAX_CACHED_FRAMES) {
+      entry.framesTruncated = true;
+      entry.framesOmitted += 1;
+      const seqHint = meta.liveSeq || meta.bridgeSeq || meta.pieceSeq;
+      if (typeof seqHint === "number" && seqHint > 0) {
+        entry.omittedFromSeq =
+          entry.omittedFromSeq === null ? seqHint : Math.min(entry.omittedFromSeq, seqHint);
+        entry.omittedToSeq =
+          entry.omittedToSeq === null ? seqHint : Math.max(entry.omittedToSeq, seqHint);
+      }
+      if (!entry.truncatedReason) {
+        entry.truncatedReason = "open_turn_byte_budget";
+      }
+      return;
+    }
     entry.frameKeys.add(meta.dedupKey);
     entry.frames.push(frame);
-    const frameBytes = estimateFrameBytes(frame);
     entry.bytes += frameBytes;
     totalCachedFrames += 1;
     totalCachedBytes += frameBytes;
-    enforceOpenTurnBounds();
+    enforceOpenTurnBounds(meta.walKey);
   }
 
   function ingestSnapshotOpenTurns(rawSnapshot) {
     const snapObj = asObj(rawSnapshot);
     if (!snapObj) return;
     const snapData = asObj(snapObj.data) || snapObj;
+
+    const incomingOpenTurnsTruncated =
+      snapData.openTurnsTruncated === true ||
+      (typeof snapData.openTurnsOmitted === "number" && snapData.openTurnsOmitted > 0) ||
+      (Array.isArray(snapData.truncatedSections) && snapData.truncatedSections.includes("openTurns"));
+    if (Array.isArray(snapData.openTurns) && !incomingOpenTurnsTruncated) {
+      evictedOpenTurns = 0;
+    } else if (typeof snapData.openTurnsOmitted === "number" && snapData.openTurnsOmitted > evictedOpenTurns) {
+      evictedOpenTurns = snapData.openTurnsOmitted;
+    }
 
     if (Array.isArray(snapData.recordedTurns)) {
       for (const rec of snapData.recordedTurns) {

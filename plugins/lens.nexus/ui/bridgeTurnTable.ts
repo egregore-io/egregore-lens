@@ -107,6 +107,11 @@ export type RenderedTurn = Readonly<{
   finalizedAt: number | null;
   firstStep: number | null;
   lastStep: number | null;
+  snapshotTruncated: boolean;
+  snapshotFramesOmitted: number;
+  snapshotOmittedFromSeq: number | null;
+  snapshotOmittedToSeq: number | null;
+  snapshotTruncatedReason: string | null;
 }>;
 
 export type TurnTableHistoryBlock = Readonly<{
@@ -274,6 +279,11 @@ type InternalTurn = {
   expectedPieces: number | null;
   turnEndPieceSeq: number | null;
   active: boolean;
+  snapshotTruncated: boolean;
+  snapshotFramesOmitted: number;
+  snapshotOmittedFromSeq: number | null;
+  snapshotOmittedToSeq: number | null;
+  snapshotTruncatedReason: string | null;
 };
 
 export type IntRange = [number, number];
@@ -1197,6 +1207,11 @@ export class BridgeTurnTable {
         expectedPieces: null,
         turnEndPieceSeq: null,
         active: false,
+        snapshotTruncated: false,
+        snapshotFramesOmitted: 0,
+        snapshotOmittedFromSeq: null,
+        snapshotOmittedToSeq: null,
+        snapshotTruncatedReason: null,
       };
       this.turns.set(turnId, turn);
     } else {
@@ -2529,6 +2544,14 @@ export class BridgeTurnTable {
         turn.saved = true;
         changed = true;
       }
+      if (turn.snapshotTruncated) {
+        turn.snapshotTruncated = false;
+        turn.snapshotFramesOmitted = 0;
+        turn.snapshotOmittedFromSeq = null;
+        turn.snapshotOmittedToSeq = null;
+        turn.snapshotTruncatedReason = null;
+        changed = true;
+      }
       if (!turn.ended) {
         turn.ended = true;
         turn.active = false;
@@ -2987,7 +3010,78 @@ export class BridgeTurnTable {
       finalizedAt: turn.finalizedAt,
       firstStep: turn.firstStep,
       lastStep: turn.lastStep,
+      snapshotTruncated: turn.snapshotTruncated,
+      snapshotFramesOmitted: turn.snapshotFramesOmitted,
+      snapshotOmittedFromSeq: turn.snapshotOmittedFromSeq,
+      snapshotOmittedToSeq: turn.snapshotOmittedToSeq,
+      snapshotTruncatedReason: turn.snapshotTruncatedReason,
     };
+  }
+
+  /** Record explicit snapshot truncation metadata for an open/ended-unconfirmed turn
+   *  (including empty truncated turns whose frames were completely omitted). */
+  recordSnapshotTurnTruncation(info: {
+    turnId: string;
+    startedAt?: number;
+    ended?: boolean;
+    framesTruncated?: boolean;
+    framesOmitted?: number;
+    omittedFromSeq?: number | null;
+    omittedToSeq?: number | null;
+    truncatedReason?: string | null;
+  }): boolean {
+    const turnId = info.turnId.trim();
+    if (!turnId || this.rewoundTurnIds.has(turnId)) return false;
+    const isTruncated = Boolean(info.framesTruncated) || (info.framesOmitted ?? 0) > 0;
+    const existing = this.turns.get(turnId);
+    if (!isTruncated && !existing && !info.ended) return false;
+    const turn = existing ?? this.getOrCreateTurn(turnId, info.startedAt ?? 0, null);
+    if (turn.saved) return false;
+    let changed = !existing;
+    if (info.ended && !turn.ended) {
+      turn.ended = true;
+      turn.active = false;
+      changed = true;
+    }
+    if (isTruncated) {
+      if (!turn.snapshotTruncated) {
+        turn.snapshotTruncated = true;
+        changed = true;
+      }
+      const omitted = typeof info.framesOmitted === "number" && Number.isFinite(info.framesOmitted)
+        ? Math.max(0, Math.floor(info.framesOmitted))
+        : 0;
+      if (omitted > turn.snapshotFramesOmitted) {
+        turn.snapshotFramesOmitted = omitted;
+        changed = true;
+      }
+      if (typeof info.omittedFromSeq === "number" && Number.isFinite(info.omittedFromSeq)) {
+        const nextFrom =
+          turn.snapshotOmittedFromSeq === null
+            ? info.omittedFromSeq
+            : Math.min(turn.snapshotOmittedFromSeq, info.omittedFromSeq);
+        if (nextFrom !== turn.snapshotOmittedFromSeq) {
+          turn.snapshotOmittedFromSeq = nextFrom;
+          changed = true;
+        }
+      }
+      if (typeof info.omittedToSeq === "number" && Number.isFinite(info.omittedToSeq)) {
+        const nextTo =
+          turn.snapshotOmittedToSeq === null
+            ? info.omittedToSeq
+            : Math.max(turn.snapshotOmittedToSeq, info.omittedToSeq);
+        if (nextTo !== turn.snapshotOmittedToSeq) {
+          turn.snapshotOmittedToSeq = nextTo;
+          changed = true;
+        }
+      }
+      if (info.truncatedReason && !turn.snapshotTruncatedReason) {
+        turn.snapshotTruncatedReason = info.truncatedReason;
+        changed = true;
+      }
+      this.recordOutstandingPieceGap(turnId, null);
+    }
+    return changed;
   }
 
   getTurn(turnId: string): RenderedTurn | null {
@@ -3190,6 +3284,36 @@ export class BridgeTurnTable {
           markdownSettled: true,
           systemLine: true,
           turnFailed: true,
+        });
+      }
+
+      if (!turn.saved && turn.snapshotTruncated) {
+        const omittedLabel =
+          turn.snapshotFramesOmitted > 0
+            ? `${turn.snapshotFramesOmitted} omitted frame${turn.snapshotFramesOmitted === 1 ? "" : "s"}`
+            : "truncated snapshot";
+        turnRows.push({
+          key: `bridge:turn:${turn.turnId}:truncated`,
+          rowSource: "live",
+          ...(turn.lastStep !== null
+            ? { order: { kind: "step", step: turn.lastStep, liveSeq: Number.MAX_SAFE_INTEGER } }
+            : {}),
+          channel: null,
+          author: authorName,
+          authorKind: "system",
+          sessionId: this.sessionId || null,
+          bridgeAgentId: this.agentId || null,
+          bridgeHelperId: null,
+          bridgeTurnId: turn.turnId,
+          bridgeTurnComplete: false,
+          bridgeUnsaved: true,
+          bridgeFinished: false,
+          mine: false,
+          when: turn.finalizedAt || turn.startedAt,
+          body: `Incomplete live history (${omittedLabel}) — waiting for saved history.`,
+          markdownSettled: true,
+          systemLine: true,
+          turnFailed: false,
         });
       }
 

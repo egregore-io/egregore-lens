@@ -1427,7 +1427,37 @@ export class BridgeHistoryController {
     }
     const savedRows = this.savedRowsFor(session, names);
     const liveRows = this.hub.liveRowsForOpenSession(session.agentId, session.sessionId, names);
-    return joinHistoryWithBridgeRows(savedRows, liveRows);
+    const joined = joinHistoryWithBridgeRows(savedRows, liveRows);
+    const openTrunc = this.hub.snapshotOpenTurnsTruncation();
+    if (openTrunc.truncated) {
+      const alreadyHasTruncRow = joined.some((r) => r.key.endsWith(":truncated"));
+      if (!alreadyHasTruncRow) {
+        const omittedLabel =
+          openTrunc.omitted > 0
+            ? `${openTrunc.omitted} omitted open turn${openTrunc.omitted === 1 ? "" : "s"}`
+            : "truncated open turns";
+        joined.push({
+          key: `bridge:snapshot:open-turns-truncated:${session.sessionId}`,
+          rowSource: "live",
+          channel: null,
+          author: names.author,
+          authorKind: "system",
+          sessionId: session.sessionId,
+          bridgeAgentId: session.agentId,
+          bridgeHelperId: null,
+          bridgeTurnComplete: false,
+          bridgeUnsaved: true,
+          bridgeFinished: false,
+          mine: false,
+          when: Date.now(),
+          body: `Incomplete live history (${omittedLabel}) — waiting for saved history.`,
+          markdownSettled: true,
+          systemLine: true,
+          turnFailed: false,
+        });
+      }
+    }
+    return joined;
   }
 
   /**
@@ -1599,12 +1629,16 @@ export class BridgeHistoryController {
           knownIds,
           { complete: !current.hasMore, minHistoryStep },
         );
+        const openTrunc = this.hub.snapshotOpenTurnsTruncation();
         if (
           reconciled.needsWalReplay ||
-          this.hub.hasOutstandingWalGap(current.agentId, current.sessionId)
+          this.hub.hasOutstandingWalGap(current.agentId, current.sessionId) ||
+          openTrunc.truncated
         ) {
           current.walError =
             "Some live messages exceeded the local replay buffer — incomplete history until Nexus records them.";
+        } else if (formatWalErrorsNotice(this.lastSubscribeWalErrors, current.sessionId) === null) {
+          current.walError = null;
         }
         this.hub.evictSavedTurns(current.agentId, current.sessionId, maxWindow);
 
@@ -1705,6 +1739,22 @@ export class BridgeHistoryController {
       if (!this.isActive()) return;
       for (const session of this.sessions.values()) {
         void this.loadFirstPage(session, { preserveOlderPages: true });
+      }
+      return;
+    }
+
+    if (event.type === "event" && event.event === "live.snapshot") {
+      const openTrunc = this.hub.snapshotOpenTurnsTruncation();
+      for (const session of this.sessions.values()) {
+        if (
+          this.hub.hasOutstandingWalGap(session.agentId, session.sessionId) ||
+          openTrunc.truncated
+        ) {
+          session.walError =
+            "Some live messages exceeded the local replay buffer — incomplete history until Nexus records them.";
+        } else if (formatWalErrorsNotice(this.lastSubscribeWalErrors, session.sessionId) === null) {
+          session.walError = null;
+        }
       }
       return;
     }

@@ -1327,13 +1327,46 @@ export class BridgeChatReader {
   }
 
   ingestReplay(
-    replay: ReadonlyArray<{ walKey: string; frames: readonly BridgeFrame[] }>,
+    replay: ReadonlyArray<{
+      walKey: string;
+      turnId?: string;
+      startedAt?: number;
+      ended?: boolean;
+      framesTruncated?: boolean;
+      framesOmitted?: number;
+      omittedFromSeq?: number | null;
+      omittedToSeq?: number | null;
+      truncatedReason?: string | null;
+      frames: readonly BridgeFrame[];
+    }>,
     source: "wal" | "snapshot" = "wal",
   ): number {
     let applied = 0;
     for (const entry of replay) {
       for (const frame of entry.frames) {
         if (this.ingest(frame, source)) applied += 1;
+      }
+      if (
+        source === "snapshot" &&
+        entry.turnId &&
+        (entry.framesTruncated === true || (entry.framesOmitted ?? 0) > 0 || entry.ended === true)
+      ) {
+        if (
+          this.turnTable.recordSnapshotTurnTruncation({
+            turnId: entry.turnId,
+            startedAt: entry.startedAt,
+            ended: entry.ended,
+            framesTruncated: entry.framesTruncated,
+            framesOmitted: entry.framesOmitted,
+            omittedFromSeq: entry.omittedFromSeq,
+            omittedToSeq: entry.omittedToSeq,
+            truncatedReason: entry.truncatedReason,
+          })
+        ) {
+          this.cachedRows = null;
+          this.cachedRowsKey = "";
+          applied += 1;
+        }
       }
     }
     return applied;
@@ -2243,23 +2276,44 @@ type SnapshotTurnEntry = {
   sessionId: string;
   agentId: string;
   turnId: string;
+  startedAt: number;
   ended: boolean;
+  framesTruncated: boolean;
+  framesOmitted: number;
+  omittedFromSeq: number | null;
+  omittedToSeq: number | null;
+  truncatedReason: string | null;
   frames: BridgeFrame[];
 };
 
-function extractSnapshotTurns(
+type SnapshotOpenTurnsState = {
+  entries: SnapshotTurnEntry[];
+  openTurnsTruncated: boolean;
+  openTurnsOmitted: number;
+};
+
+function extractSnapshotOpenTurnsState(
   snapshot: Record<string, unknown> | null | undefined,
-): SnapshotTurnEntry[] {
+): SnapshotOpenTurnsState {
   const entries: SnapshotTurnEntry[] = [];
-  if (!snapshot) return entries;
+  if (!snapshot) return { entries, openTurnsTruncated: false, openTurnsOmitted: 0 };
   const dataObj = rec(snapshot.data) ?? snapshot;
+  const openTurnsOmitted = Math.max(0, Math.floor(num(dataObj.openTurnsOmitted, 0)));
+  const truncatedSections = Array.isArray(dataObj.truncatedSections) ? dataObj.truncatedSections : [];
+  const openTurnsTruncated =
+    dataObj.openTurnsTruncated === true ||
+    openTurnsOmitted > 0 ||
+    truncatedSections.includes("openTurns");
   const openTurns = Array.isArray(dataObj.openTurns) ? dataObj.openTurns : [];
   for (const turn of openTurns) {
     const turnObj = rec(turn);
-    if (!turnObj || !Array.isArray(turnObj.frames)) continue;
+    if (!turnObj) continue;
     if (str(turnObj.helperId)) continue;
-    const frames = turnObj.frames.filter((f): f is BridgeFrame => rec(f) !== null);
-    if (!frames.length) continue;
+    const rawFrames = Array.isArray(turnObj.frames) ? turnObj.frames : [];
+    const frames = rawFrames.filter((f): f is BridgeFrame => rec(f) !== null);
+    const framesOmitted = Math.max(0, Math.floor(num(turnObj.framesOmitted, 0)));
+    const framesTruncated = turnObj.framesTruncated === true || framesOmitted > 0;
+    if (!frames.length && !framesTruncated) continue;
     let frameSessionId = "";
     let frameAgentId = "";
     let hasTurnEndFrame = false;
@@ -2277,16 +2331,30 @@ function extractSnapshotTurns(
       turnObj.ended === true ||
       turnObj.completed === true ||
       hasTurnEndFrame;
+    const omittedFromRaw = turnObj.omittedFromSeq;
+    const omittedToRaw = turnObj.omittedToSeq;
     entries.push({
       walKey: `${sid}:${tid}`,
       sessionId: sid,
       agentId: aid,
       turnId: tid,
+      startedAt: num(turnObj.startedAt, 0),
       ended: isEnded,
+      framesTruncated,
+      framesOmitted,
+      omittedFromSeq:
+        typeof omittedFromRaw === "number" && Number.isFinite(omittedFromRaw)
+          ? Math.floor(omittedFromRaw)
+          : null,
+      omittedToSeq:
+        typeof omittedToRaw === "number" && Number.isFinite(omittedToRaw)
+          ? Math.floor(omittedToRaw)
+          : null,
+      truncatedReason: str(turnObj.truncatedReason) || null,
       frames,
     });
   }
-  return entries;
+  return { entries, openTurnsTruncated, openTurnsOmitted };
 }
 
 function snapshotEntryMatchesSession(
@@ -2349,6 +2417,8 @@ export class BridgeLiveHub {
   private readonly bridgeEventListeners = new Set<(event: BridgeLiveHubEvent) => void>();
   private readonly bufferedReplay: Array<{ walKey: string; frames: BridgeFrame[] }> = [];
   private latestSnapshotOpenTurns: SnapshotTurnEntry[] = [];
+  private latestSnapshotOpenTurnsTruncated = false;
+  private latestSnapshotOpenTurnsOmitted = 0;
   private readonly pactConfirmedSessions = new Set<string>();
   private readonly bufferedLiveBySession = new Map<string, BridgeFrame[]>();
   private skipClosedSessionBuffering = false;
@@ -2424,7 +2494,10 @@ export class BridgeLiveHub {
         this.reason = "connected";
         // Never replay legacy disk WAL (`msg.replay`). Extract only snapshot `openTurns`
         // (plus in-memory aggregate entries if a bridge emits them in `msg.replay`).
-        const snapshotOpenTurns = extractSnapshotTurns(msg.snapshot);
+        const snapState = extractSnapshotOpenTurnsState(msg.snapshot);
+        const snapshotOpenTurns = snapState.entries;
+        this.latestSnapshotOpenTurnsTruncated = snapState.openTurnsTruncated;
+        this.latestSnapshotOpenTurnsOmitted = snapState.openTurnsOmitted;
         for (const entry of msg.replay) {
           if (!entry || !Array.isArray(entry.frames) || entry.frames.length === 0) continue;
           const allAggregate = entry.frames.every((f) => rec(f?.data)?.aggregate === true);
@@ -2446,7 +2519,13 @@ export class BridgeLiveHub {
               sessionId: sid,
               agentId: aid,
               turnId: tid,
+              startedAt: num(entryObj?.startedAt, 0),
               ended: isEnded,
+              framesTruncated: entryObj?.framesTruncated === true,
+              framesOmitted: Math.max(0, Math.floor(num(entryObj?.framesOmitted, 0))),
+              omittedFromSeq: null,
+              omittedToSeq: null,
+              truncatedReason: str(entryObj?.truncatedReason) || null,
               frames: entry.frames,
             });
           }
@@ -2504,8 +2583,14 @@ export class BridgeLiveHub {
           : (typeof msg.data.event === "string" ? msg.data.event : "live.piece");
         this.emitBridgeEvent({ type: "event", event: eventName, data: msg.data });
         if (eventName === "live.snapshot") {
-          const snapshotOpenTurns = extractSnapshotTurns(msg.data);
+          const snapState = extractSnapshotOpenTurnsState(msg.data);
+          const snapshotOpenTurns = snapState.entries;
+          const truncChanged =
+            this.latestSnapshotOpenTurnsTruncated !== snapState.openTurnsTruncated ||
+            this.latestSnapshotOpenTurnsOmitted !== snapState.openTurnsOmitted;
           this.latestSnapshotOpenTurns = snapshotOpenTurns;
+          this.latestSnapshotOpenTurnsTruncated = snapState.openTurnsTruncated;
+          this.latestSnapshotOpenTurnsOmitted = snapState.openTurnsOmitted;
           if (!this.skipClosedSessionBuffering) {
             this.bufferedReplay.length = 0;
             this.bufferedReplay.push(...snapshotOpenTurns.filter((e) => !e.ended));
@@ -2527,7 +2612,7 @@ export class BridgeLiveHub {
                 applied += reader.ingestReplay(matching, "snapshot");
               }
             }
-            if (applied > 0) {
+            if (applied > 0 || truncChanged) {
               this.notifySession(reader.agentId, reader.sessionId);
             }
           }
@@ -2805,6 +2890,13 @@ export class BridgeLiveHub {
 
   hasOutstandingWalGap(agentId: string, sessionId: string): boolean {
     return this.readers.get(sessionKey(agentId, sessionId))?.hasOutstandingWalGap() ?? false;
+  }
+
+  snapshotOpenTurnsTruncation(): Readonly<{ truncated: boolean; omitted: number }> {
+    return {
+      truncated: this.latestSnapshotOpenTurnsTruncated,
+      omitted: this.latestSnapshotOpenTurnsOmitted,
+    };
   }
 
   reconcilePendingWal(

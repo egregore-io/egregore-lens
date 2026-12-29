@@ -758,4 +758,123 @@ describe("bridgeLiveHost IPC request allowlist", () => {
 
     host.stop();
   });
+
+  it("rejects unscoped live.turn_recorded receipts lacking sessionId and never evicts matching turnId across sessions", () => {
+    let emitFromClient = null;
+    const host = createBridgeLiveHost({
+      nexusHome: "/tmp/fake-nexus-home",
+      load: () => ({
+        createBridgeLiveClient: ({ onEvent }) => {
+          emitFromClient = onEvent;
+          return {
+            start() {},
+            stop() {},
+            resetOffsets() {},
+            async request() {
+              return { ok: true };
+            },
+          };
+        },
+      }),
+    });
+
+    const ipcMain = createFakeIpcMain();
+    host.connect(ipcMain, () => {});
+    const makeWin = () => {
+      const received = [];
+      return {
+        received,
+        event: {
+          sender: {
+            isDestroyed: () => false,
+            send(channel, payload) {
+              if (channel === EVENT_CHANNEL) received.push(payload);
+            },
+            once() {},
+          },
+        },
+      };
+    };
+
+    const win1 = makeWin();
+    ipcMain.send(SUBSCRIBE_CHANNEL, win1.event);
+    emitFromClient({
+      type: "status",
+      status: { available: true, daemonBootId: "boot_unscoped", capabilities: ["live_events"] },
+    });
+    emitFromClient({
+      type: "subscribed",
+      daemonBootId: "boot_unscoped",
+      cutoffSeq: 1,
+      snapshot: { event: "live.snapshot", data: { openTurns: [], recordedTurns: [] } },
+      replay: [],
+    });
+
+    // Both s1 and s2 have an open turn with identical turnId "turn_A".
+    emitFromClient({
+      type: "event",
+      event: "live.piece",
+      data: {
+        event: "live.piece",
+        sessionId: "s1",
+        agentId: "a1",
+        liveSeq: 2,
+        bridgeSeq: 2,
+        data: { pieceKind: "text", turnId: "turn_A", pieceSeq: 1, payload: { text: "s1 turn A" } },
+      },
+    });
+    emitFromClient({
+      type: "event",
+      event: "live.piece",
+      data: {
+        event: "live.piece",
+        sessionId: "s2",
+        agentId: "a2",
+        liveSeq: 3,
+        bridgeSeq: 3,
+        data: { pieceKind: "text", turnId: "turn_A", pieceSeq: 1, payload: { text: "s2 turn A" } },
+      },
+    });
+
+    // Unscoped complete receipt lacking sessionId must be ignored (neither s1 nor s2 evicted).
+    emitFromClient({
+      type: "event",
+      event: "live.turn_recorded",
+      data: {
+        liveSeq: 4,
+        bridgeSeq: 4,
+        data: { turnId: "turn_A", complete: true, dropped: false },
+      },
+    });
+
+    const win2 = makeWin();
+    ipcMain.send(SUBSCRIBE_CHANNEL, win2.event);
+    const sub2 = win2.received.find((m) => m.type === "subscribed");
+    assert.deepEqual(
+      (sub2.snapshot?.data?.openTurns || []).map((t) => `${t.sessionId}/${t.turnId}`).sort(),
+      ["s1/turn_A", "s2/turn_A"],
+    );
+
+    // Exact scoped receipt for s1/turn_A evicts only s1/turn_A, keeping s2/turn_A intact.
+    emitFromClient({
+      type: "event",
+      event: "live.turn_recorded",
+      data: {
+        sessionId: "s1",
+        liveSeq: 5,
+        bridgeSeq: 5,
+        data: { turnId: "turn_A", complete: true, dropped: false },
+      },
+    });
+
+    const win3 = makeWin();
+    ipcMain.send(SUBSCRIBE_CHANNEL, win3.event);
+    const sub3 = win3.received.find((m) => m.type === "subscribed");
+    assert.deepEqual(
+      (sub3.snapshot?.data?.openTurns || []).map((t) => `${t.sessionId}/${t.turnId}`),
+      ["s2/turn_A"],
+    );
+
+    host.stop();
+  });
 });

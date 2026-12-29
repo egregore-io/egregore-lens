@@ -435,6 +435,16 @@ impl OpenTurnCache {
             }
             return;
         }
+        // Precheck BEFORE evicting any sibling: if the protected turn + incoming frame cannot
+        // fit within `max_total_bytes` even alone, record omission on this turn and leave
+        // sibling turns intact.
+        let protected_bytes = self.entries.get(wal_key).map(|e| e.bytes).unwrap_or(0);
+        if protected_bytes.saturating_add(frame_bytes) > self.max_total_bytes {
+            if let Some(entry) = self.entries.get_mut(wal_key) {
+                entry.record_omitted_frame(&frame, "open_turn_byte_budget");
+            }
+            return;
+        }
         while self.total_bytes.saturating_add(frame_bytes) > self.max_total_bytes {
             if !self.evict_one_other(Some(wal_key)) {
                 break;
@@ -451,6 +461,10 @@ impl OpenTurnCache {
             entry.bytes = entry.bytes.saturating_add(frame_bytes);
             self.total_bytes = self.total_bytes.saturating_add(frame_bytes);
         }
+    }
+
+    fn clear_evicted_turns(&mut self) {
+        self.evicted_turns = 0;
     }
 }
 
@@ -1281,6 +1295,15 @@ impl LiveBridge {
                                 started,
                                 turn_ended,
                             );
+                            if !turn_truncated && !cached_frames.is_empty() {
+                                // Authoritative non-truncated snapshot for this turn recovers
+                                // prior frame-budget omissions cleanly.
+                                entry.frames_truncated = false;
+                                entry.frames_omitted = 0;
+                                entry.omitted_from_seq = None;
+                                entry.omitted_to_seq = None;
+                                entry.truncated_reason = None;
+                            }
                             entry.merge_incoming_truncation(t);
                             for f in cached_frames {
                                 cache.push_frame(&wal_key, f);
@@ -1337,14 +1360,22 @@ impl LiveBridge {
                             .retain(|sid, _| {
                                 open_fg_sessions.contains(sid) || preserve_sessions.contains(sid)
                             });
-                        self.open_turn_cache
+                        let mut cache = self
+                            .open_turn_cache
                             .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .retain(|wk, entry| {
-                                !self.wal.is_key_recorded(wk)
-                                    && (live_wal_keys.contains(wk)
-                                        || preserve_sessions.contains(&entry.session_id))
-                            });
+                            .unwrap_or_else(|e| e.into_inner());
+                        cache.retain(|wk, entry| {
+                            !self.wal.is_key_recorded(wk)
+                                && (live_wal_keys.contains(wk)
+                                    || preserve_sessions.contains(&entry.session_id))
+                        });
+                        // Authoritative non-truncated openTurns snapshot clears prior cumulative
+                        // eviction counts whenever every live openTurn fit in the cache.
+                        if !open_turns_truncated
+                            && live_wal_keys.iter().all(|wk| cache.entries.contains_key(wk))
+                        {
+                            cache.clear_evicted_turns();
+                        }
                     } else {
                         self.open_turn_cache
                             .lock()
@@ -3920,5 +3951,124 @@ mod tests {
         assert_eq!(turn3["framesOmitted"], json!(1));
         assert_eq!(turn3["omittedFromSeq"], json!(99));
         assert_eq!(turn3["truncatedReason"], json!("open_turn_byte_budget"));
+    }
+
+    #[test]
+    fn open_turn_cache_prechecks_oversized_frame_without_evicting_sibling_and_clears_omissions_on_authoritative_recovery()
+    {
+        let home = tempdir().unwrap();
+        let hub = EventHub::new();
+        let bridge = LiveBridge::new(home.path(), Arc::clone(&hub));
+        bridge.set_open_turn_cache_limits(64, 2, 2048);
+
+        bridge.ingest_core_frame(json!({
+            "event": "live.snapshot",
+            "bootId": "boot_precheck",
+            "occurredAt": 1000,
+            "data": { "openTurns": [], "recordedTurns": [], "queues": [] }
+        }));
+
+        // Sibling turn B and turn A are both open and fit comfortably inside 2048 bytes.
+        bridge.ingest_core_frame(piece_frame(
+            "boot_precheck",
+            1,
+            1,
+            "turn_B",
+            "text",
+            json!({ "text": "sibling B" }),
+        ));
+        bridge.ingest_core_frame(piece_frame(
+            "boot_precheck",
+            2,
+            2,
+            "turn_A",
+            "text",
+            json!({ "text": "turn A prefix" }),
+        ));
+
+        // Oversized frame on turn A cannot fit even alone -> must NOT evict sibling B!
+        bridge.ingest_core_frame(piece_frame(
+            "boot_precheck",
+            3,
+            2,
+            "turn_A",
+            "text",
+            json!({ "text": "z".repeat(2600) }),
+        ));
+
+        let q1 = crate::socket_server::ClientQueue::new_for_test();
+        let (_sub1, ack1) = bridge.subscribe_client(q1, &HashMap::new()).unwrap();
+        let data1 = &ack1["snapshot"]["data"];
+        let open1 = data1["openTurns"].as_array().unwrap();
+        assert!(
+            open1.iter().any(|t| t["turnId"] == "turn_B"),
+            "sibling B must NOT be evicted when turn A + oversized frame cannot fit alone"
+        );
+        assert!(
+            data1.get("openTurnsTruncated").is_none(),
+            "no turn eviction should be reported when sibling B was preserved"
+        );
+        let turn_a1 = open1.iter().find(|t| t["turnId"] == "turn_A").unwrap();
+        assert_eq!(turn_a1["framesTruncated"], json!(true));
+        assert_eq!(turn_a1["framesOmitted"], json!(1));
+        assert_eq!(turn_a1["truncatedReason"], json!("open_turn_byte_budget"));
+
+        // Now force a turn-key eviction (3rd turn with max_turns = 2).
+        bridge.ingest_core_frame(piece_frame(
+            "boot_precheck",
+            4,
+            3,
+            "turn_C",
+            "text",
+            json!({ "text": "turn C" }),
+        ));
+        let q2 = crate::socket_server::ClientQueue::new_for_test();
+        let (_sub2, ack2) = bridge.subscribe_client(q2, &HashMap::new()).unwrap();
+        assert_eq!(ack2["snapshot"]["data"]["openTurnsTruncated"], json!(true));
+        assert_eq!(ack2["snapshot"]["data"]["openTurnsOmitted"], json!(1));
+
+        // Authoritative non-truncated live.snapshot with only turn_A recovered clears cumulative
+        // openTurnsOmitted AND clears turn_A's prior frame-budget truncation.
+        bridge.ingest_core_frame(json!({
+            "event": "live.snapshot",
+            "bootId": "boot_precheck",
+            "occurredAt": 3000,
+            "data": {
+                "openTurns": [
+                    {
+                        "sessionId": "s_restart",
+                        "turnId": "turn_A",
+                        "startedAt": 1002,
+                        "ended": false,
+                        "frames": [
+                            piece_frame("boot_precheck", 10, 2, "turn_A", "text", json!({ "text": "recovered A" }))
+                        ]
+                    }
+                ],
+                "recordedTurns": [],
+                "queues": []
+            }
+        }));
+        let q3 = crate::socket_server::ClientQueue::new_for_test();
+        let (_sub3, ack3) = bridge.subscribe_client(q3, &HashMap::new()).unwrap();
+        let data3 = &ack3["snapshot"]["data"];
+        assert!(
+            data3.get("openTurnsTruncated").is_none(),
+            "authoritative non-truncated snapshot must clear openTurnsTruncated"
+        );
+        assert!(
+            data3.get("openTurnsOmitted").is_none(),
+            "authoritative non-truncated snapshot must clear openTurnsOmitted"
+        );
+        let turn_a3 = data3["openTurns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["turnId"] == "turn_A")
+            .unwrap();
+        assert!(
+            turn_a3.get("framesTruncated").is_none(),
+            "recovered turn must clear prior framesTruncated"
+        );
     }
 }

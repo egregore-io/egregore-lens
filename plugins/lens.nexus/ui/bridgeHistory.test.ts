@@ -8056,4 +8056,272 @@ describe("bridgeHistory", () => {
     unsub1();
     host.stop();
   });
+
+  it("surfaces truncated prefix, empty truncated turns, and top-level openTurnsTruncated in late-window rows and clears after recovery", async () => {
+    const T = 1_710_060_000_000;
+    let savedTurns: Array<Record<string, unknown>> = [];
+    const runningBFrame = {
+      event: "live.piece",
+      bootId: "boot_trunc_w2",
+      liveSeq: 20,
+      bridgeSeq: 20,
+      agentId: "a_trunc",
+      sessionId: "s_trunc",
+      step: 3,
+      occurredAt: T + 3000,
+      data: {
+        pieceKind: "text",
+        turnId: "turn_B",
+        pieceSeq: 1,
+        stepId: "st_B_1",
+        payload: { text: "Running turn B" },
+      },
+    };
+    const mock = createMockTransport({
+      capabilities: ["history", "live_events"],
+      onRequest: async (_method, params) => {
+        if (params?.method !== "session.history") return null;
+        return {
+          sessionId: "s_trunc",
+          agentId: "a_trunc",
+          recordingSource: "pact",
+          livePosition: { bootId: "boot_trunc_w2", liveSeq: 20 },
+          contiguousFinishedStep: 0,
+          turns: savedTurns,
+          openTurn: {
+            turnId: "turn_B",
+            startedAt: T + 3000,
+            ended: false,
+            frames: [runningBFrame],
+          },
+          hasMore: false,
+          nextBefore: null,
+        };
+      },
+    });
+
+    const hub = new BridgeLiveHub(mock.transport);
+    const history = new BridgeHistoryController(hub);
+    history.start();
+    hub.start();
+    mock.emitRef.current?.({
+      type: "status",
+      status: { available: true, daemonBootId: "boot_trunc_w2", capabilities: ["history", "live_events"] },
+    });
+    // Late window receives:
+    // 1. Capped ended turn A with prefix only (omitted tail including turn_end)
+    // 2. Empty truncated turn E (frames: [], framesTruncated: true, framesOmitted: 4)
+    // 3. Running turn B
+    // 4. Top-level openTurnsTruncated: true, openTurnsOmitted: 1
+    mock.emitRef.current?.({
+      type: "subscribed",
+      daemonBootId: "boot_trunc_w2",
+      snapshot: {
+        event: "live.snapshot",
+        data: {
+          openTurnsTruncated: true,
+          openTurnsOmitted: 1,
+          openTurns: [
+            {
+              sessionId: "s_trunc",
+              agentId: "a_trunc",
+              turnId: "turn_A",
+              startedAt: T,
+              ended: true,
+              framesTruncated: true,
+              framesOmitted: 3,
+              omittedFromSeq: 2,
+              omittedToSeq: 4,
+              truncatedReason: "open_turn_frame_budget",
+              frames: [
+                {
+                  event: "live.piece",
+                  bootId: "boot_trunc_w2",
+                  liveSeq: 1,
+                  bridgeSeq: 1,
+                  agentId: "a_trunc",
+                  sessionId: "s_trunc",
+                  step: 1,
+                  occurredAt: T,
+                  data: { pieceKind: "text", turnId: "turn_A", pieceSeq: 1, payload: { text: "Capped ended A prefix" } },
+                },
+              ],
+            },
+            {
+              sessionId: "s_trunc",
+              agentId: "a_trunc",
+              turnId: "turn_E_empty",
+              startedAt: T + 1000,
+              ended: true,
+              framesTruncated: true,
+              framesOmitted: 4,
+              truncatedReason: "open_turn_byte_budget",
+              frames: [],
+            },
+            {
+              sessionId: "s_trunc",
+              agentId: "a_trunc",
+              turnId: "turn_B",
+              startedAt: T + 3000,
+              ended: false,
+              frames: [runningBFrame],
+            },
+          ],
+          recordedTurns: [],
+        },
+      },
+      replay: [],
+    });
+
+    const close = history.openSession("a_trunc", "s_trunc");
+    await vi.waitFor(() => expect(history.sessionState("a_trunc", "s_trunc")?.status).toBe("ready"));
+
+    const rows = history.rowsForSession("a_trunc", "s_trunc", { author: "worker", me: "operator" }) ?? [];
+    const bodies = rows.map((r) => r.body);
+    expect(bodies).toContain("Capped ended A prefix");
+    expect(bodies).toContain("Running turn B");
+    // Both capped ended A AND empty truncated E MUST surface explicit missing-coverage rows (never a silent prefix).
+    expect(rows.some((r) => r.key === "bridge:turn:turn_A:truncated" && /3 omitted frames/.test(r.body))).toBe(true);
+    expect(rows.some((r) => r.key === "bridge:turn:turn_E_empty:truncated" && /4 omitted frames/.test(r.body))).toBe(true);
+    expect(history.sessionState("a_trunc", "s_trunc")?.walError).toBeTruthy();
+
+    // Now simulate authoritative PACT confirmation of turn_A and turn_E_empty + non-truncated live.snapshot:
+    // truncation rows and walError must clear cleanly!
+    savedTurns = [
+      {
+        turnId: "turn_E_empty",
+        status: "finalized",
+        complete: true,
+        dropped: false,
+        firstStep: 2,
+        lastStep: 2,
+        startedAt: T + 1000,
+        finalizedAt: T + 1500,
+        messages: [
+          {
+            id: "m_E",
+            ordinal: 0,
+            role: "assistant",
+            author: "worker",
+            createdAt: T + 1000,
+            finalizedAt: T + 1500,
+            blocks: [
+              {
+                blockId: "b_E",
+                type: "text",
+                stepNumber: 2,
+                stepId: "st_E",
+                pieceSeq: 1,
+                helperId: null,
+                callId: null,
+                finished: true,
+                truncated: false,
+                text: "Recovered full E",
+                createdAt: T + 1000,
+              },
+            ],
+          },
+        ],
+      },
+      {
+        turnId: "turn_A",
+        status: "finalized",
+        complete: true,
+        dropped: false,
+        firstStep: 1,
+        lastStep: 1,
+        startedAt: T,
+        finalizedAt: T + 500,
+        messages: [
+          {
+            id: "m_A",
+            ordinal: 0,
+            role: "assistant",
+            author: "worker",
+            createdAt: T,
+            finalizedAt: T + 500,
+            blocks: [
+              {
+                blockId: "b_A",
+                type: "text",
+                stepNumber: 1,
+                stepId: "st_A",
+                pieceSeq: 1,
+                helperId: null,
+                callId: null,
+                finished: true,
+                truncated: false,
+                text: "Recovered full A",
+                createdAt: T,
+              },
+            ],
+          },
+        ],
+      },
+    ];
+    // Confirm top-level openTurnsTruncated surfaces even when no per-turn truncated row remains.
+    mock.emitRef.current?.({
+      type: "event",
+      event: "live.snapshot",
+      data: {
+        event: "live.snapshot",
+        data: {
+          openTurnsTruncated: true,
+          openTurnsOmitted: 1,
+          openTurns: [
+            {
+              sessionId: "s_trunc",
+              agentId: "a_trunc",
+              turnId: "turn_B",
+              startedAt: T + 3000,
+              ended: false,
+              frames: [runningBFrame],
+            },
+          ],
+          recordedTurns: [],
+        },
+      },
+    });
+    await history.retry("a_trunc", "s_trunc");
+    const rowsTopTrunc = history.rowsForSession("a_trunc", "s_trunc", { author: "worker", me: "operator" }) ?? [];
+    expect(
+      rowsTopTrunc.some(
+        (r) => r.key === "bridge:snapshot:open-turns-truncated:s_trunc" && /1 omitted open turn/.test(r.body),
+      ),
+    ).toBe(true);
+    expect(history.sessionState("a_trunc", "s_trunc")?.walError).toBeTruthy();
+
+    // Now authoritative non-truncated live.snapshot clears top-level openTurnsTruncated and walError cleanly.
+    mock.emitRef.current?.({
+      type: "event",
+      event: "live.snapshot",
+      data: {
+        event: "live.snapshot",
+        data: {
+          openTurns: [
+            {
+              sessionId: "s_trunc",
+              agentId: "a_trunc",
+              turnId: "turn_B",
+              startedAt: T + 3000,
+              ended: false,
+              frames: [runningBFrame],
+            },
+          ],
+          recordedTurns: [],
+        },
+      },
+    });
+    await history.retry("a_trunc", "s_trunc");
+
+    const rowsAfter = history.rowsForSession("a_trunc", "s_trunc", { author: "worker", me: "operator" }) ?? [];
+    expect(rowsAfter.some((r) => r.key.endsWith(":truncated"))).toBe(false);
+    expect(rowsAfter.some((r) => r.key.startsWith("bridge:snapshot:open-turns-truncated:"))).toBe(false);
+    expect(rowsAfter.map((r) => r.body)).toEqual(["Recovered full A", "Recovered full E", "Running turn B"]);
+    expect(history.sessionState("a_trunc", "s_trunc")?.walError).toBeNull();
+
+    close();
+    history.stop();
+    hub.stop();
+  });
 });

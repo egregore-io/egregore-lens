@@ -734,6 +734,19 @@ impl LiveBridge {
                             .map(str::trim)
                             .filter(|s| !s.is_empty());
 
+                        let Some(tid) = t["turnId"]
+                            .as_str()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        else {
+                            continue;
+                        };
+                        let wal_key = LiveWal::turn_key(sid, helper_id, tid);
+                        if self.wal.is_key_recorded(&wal_key) {
+                            continue;
+                        }
+                        live_wal_keys.insert(wal_key.clone());
+
                         if helper_id.is_none() {
                             open_fg_sessions.insert(sid.to_string());
                             let started = t["startedAt"]
@@ -768,19 +781,6 @@ impl LiveBridge {
                                 omitted_sessions.push(sid.to_string());
                             }
                         }
-
-                        let Some(tid) = t["turnId"]
-                            .as_str()
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                        else {
-                            continue;
-                        };
-                        let wal_key = LiveWal::turn_key(sid, helper_id, tid);
-                        if self.wal.is_key_recorded(&wal_key) {
-                            continue;
-                        }
-                        live_wal_keys.insert(wal_key.clone());
 
                         let snap_frames =
                             t["frames"].as_array().map(Vec::as_slice).unwrap_or(&[]);
@@ -912,6 +912,24 @@ impl LiveBridge {
                                 open_fg_sessions.contains(sid) || preserve_sessions.contains(sid)
                             });
                     }
+                }
+
+                // Never publish or cache finished/tombstoned turns inside `openTurns`.
+                if let Some(open_turns) = frame["data"]["openTurns"].as_array_mut() {
+                    open_turns.retain(|t| {
+                        let sid = t["sessionId"].as_str().map(str::trim).unwrap_or("");
+                        let helper_id = t["helperId"]
+                            .as_str()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty());
+                        let tid = t["turnId"].as_str().map(str::trim).unwrap_or("");
+                        if sid.is_empty() || tid.is_empty() {
+                            return false;
+                        }
+                        !self
+                            .wal
+                            .is_key_recorded(&LiveWal::turn_key(sid, helper_id, tid))
+                    });
                 }
 
                 let snap_seq = self.bridge_seq.fetch_add(1, Ordering::SeqCst) + 1;
@@ -3077,5 +3095,102 @@ mod tests {
         assert_eq!(replay.len(), 1, "expected recovered open WAL replay, got {ack}");
         assert_eq!(replay[0]["turnId"], "t_unr");
         assert_eq!(replay[0]["frames"][0]["data"]["payload"]["text"], "still open");
+    }
+
+    #[test]
+    fn snapshot_never_contains_finished_turn_and_removes_leftover_wals() {
+        let home = tempdir().unwrap();
+        let hub1 = EventHub::new();
+        let bridge1 = LiveBridge::new(home.path(), Arc::clone(&hub1));
+        for (sid, tid, seq) in [
+            ("s_done", "t_done", 1u64),
+            ("s_leftover", "t_leftover", 2u64),
+            ("s_open", "t_open", 3u64),
+        ] {
+            bridge1.ingest_core_frame(json!({
+                "event": "live.piece",
+                "bootId": "boot_1",
+                "liveSeq": seq,
+                "agentId": "a_1",
+                "sessionId": sid,
+                "occurredAt": 1000 + seq as i64,
+                "data": {"pieceKind": "text", "turnId": tid, "pieceSeq": 1, "payload": {"text": tid}}
+            }));
+        }
+        let done_key = LiveWal::turn_key("s_done", None, "t_done");
+        let leftover_key = LiveWal::turn_key("s_leftover", None, "t_leftover");
+        let open_key = LiveWal::turn_key("s_open", None, "t_open");
+        drop(bridge1);
+
+        let hub2 = EventHub::new();
+        let bridge2 = LiveBridge::new(home.path(), Arc::clone(&hub2));
+        let queue = crate::socket_server::ClientQueue::new_for_test();
+        let (_sub_id, _ack) = bridge2.subscribe_client(Arc::clone(&queue), &HashMap::new()).unwrap();
+
+        // Snapshot mistakenly includes finished `t_done` inside `openTurns` too, plus omits `t_leftover`.
+        bridge2.ingest_core_frame(json!({
+            "event": "live.snapshot",
+            "bootId": "boot_2",
+            "liveSeq": 1,
+            "occurredAt": 5000,
+            "data": {
+                "agents": [],
+                "recordedTurns": [{
+                    "agentId": "a_1",
+                    "sessionId": "s_done",
+                    "turnId": "t_done",
+                    "complete": true,
+                    "dropped": false,
+                    "step": 1
+                }],
+                "openTurns": [
+                    {"agentId": "a_1", "sessionId": "s_done", "turnId": "t_done", "startedAt": 1001, "frames": []},
+                    {"agentId": "a_1", "sessionId": "s_open", "turnId": "t_open", "startedAt": 1003, "frames": []}
+                ],
+                "queues": []
+            }
+        }));
+
+        // Both finished and leftover WAL files must be gone; only `t_open` remains.
+        assert!(!bridge2.wal.dir().join(format!("{done_key}.wal")).exists());
+        assert!(!bridge2.wal.dir().join(format!("{leftover_key}.wal")).exists());
+        assert!(bridge2.wal.dir().join(format!("{open_key}.wal")).exists());
+        assert_eq!(bridge2.working_since("s_done"), None);
+        assert_eq!(bridge2.working_since("s_leftover"), None);
+        assert_eq!(bridge2.working_since("s_open"), Some(1003));
+
+        // Published live.snapshot must never include the finished turn.
+        let published_snap = queue
+            .drain_live_for_test()
+            .into_iter()
+            .filter_map(|raw| serde_json::from_slice::<Value>(&raw[4..]).ok())
+            .find(|v| v["event"] == "live.snapshot")
+            .expect("expected published live.snapshot");
+        let pub_turns: Vec<&str> = published_snap["data"]["data"]["openTurns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["turnId"].as_str())
+            .collect();
+        assert_eq!(pub_turns, vec!["t_open"]);
+
+        // Cached snapshot and subsequent subscribe replay must never include finished or leftover turns.
+        let cached_turns: Vec<&str> = bridge2.latest_snapshot().unwrap()["data"]["openTurns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["turnId"].as_str())
+            .collect();
+        assert_eq!(cached_turns, vec!["t_open"]);
+
+        let q2 = crate::socket_server::ClientQueue::new_for_test();
+        let (_id2, ack2) = bridge2.subscribe_client(q2, &HashMap::new()).unwrap();
+        let replay_turns: Vec<&str> = ack2["replay"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["turnId"].as_str())
+            .collect();
+        assert_eq!(replay_turns, vec!["t_open"]);
     }
 }

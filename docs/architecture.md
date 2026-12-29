@@ -1,156 +1,79 @@
 # Architecture
 
-Egregore Lens is a desktop shell around the Egregore agent runtime. The frontend owns workspace presentation and local UI state; the backend owns agent sessions, scaffold instances, provider calls, persistence, and runtime event emission.
+Egregore Lens is an Electron desktop application over Nexus. Lens owns the
+screens, the projects and their rules. Nexus owns the agents: who they are,
+how they run, and how messages reach them. Lens never starts or talks to an
+agent past Nexus, because identity, delivery and recovery would then exist
+twice.
 
-## Layers
-
-```text
-src/app/main.tsx
-  App.tsx
-    LensRuntimeProvider
-    WindowStoreProvider
-      SessionStoreProvider
-        WorkbenchShell
-          workbench protocol + feature surfaces
-            src/runtime/LensRuntimeContract.ts
-              src/runtime/implementations/tauriPythonRuntime.ts
-                src/runtime/transports/*
-                  Tauri/Electron invoke + event subscriptions
-                  src-tauri/src/lib.rs + src-tauri/src/main.rs
-                    pytauri Python module `lens`
-                      lens.bridge command registry
-                        bridge_parts/* command implementations
-                          LensAgent / Egregore Agent
+```mermaid
+flowchart LR
+  Renderer["Renderer\nsrc/app, src/ui, plugins/*/ui"] <-->|"preload.cjs, allow-listed IPC"| Main["Electron main\nelectron/main.cjs"]
+  Main --> Host["TypeScript host\nsrc/host"]
+  Main --> Python["Python host, being retired\nsrc-tauri/src-python/lens"]
+  Main <-->|"lens-bridge.sock"| Bridge["Lens bridge\na Nexus plugin"]
+  Host <-->|"daemon socket"| Nexus["Nexus daemon"]
+  Python <-->|"daemon socket"| Nexus
+  Python <-->|"HTTP"| Gateway["Nexus Gateway"]
+  Bridge <--> Nexus
+  Gateway <--> Nexus
 ```
 
-### React Frontend
+## The parts
 
-The React app is under `src/app` and `src/ui`.
+| Part | Where | What it is for |
+| --- | --- | --- |
+| Electron main | `electron/main.cjs` | Windows, menus, terminals, file watching, starting and watching Nexus. It loads the TypeScript host into its own process, starts the Python host as a second one, and decides what a window may ask for. |
+| Renderer | `src/app`, `src/ui`, `plugins/*/ui` | Everything one sees. It is isolated: no direct access to disk or sockets, only the list in `electron/preload.cjs`, so content in a window cannot do more than that list allows. The two hosts are not isolated this way; both read files and open sockets themselves. |
+| TypeScript host | `src/host` | Projects, settings, comments, files and search without a screen. New work goes here. |
+| Python host | `src-tauri/src-python/lens` | The former backend. It still runs by default and is replaced one domain at a time. The folder keeps the name of the shell before Electron; there is no Tauri any more. |
+| Lens bridge | a plugin in Nexus, `lens-bridge.sock` | Passes requests and events between Lens and Nexus on this computer. It stores and forwards; the rules stay in Lens. |
+| Plugins | `plugins/` | Nexus screens, Action Board, changes, slides, video. A plugin brings its screens and its own data and can be switched off. |
 
-- `src/app/App.tsx` registers scaffold, chat dock, and bundled extension
-  modules, installs `LensRuntimeProvider`, then mounts `WindowStoreProvider`,
-  `SessionStoreProvider`, and `WorkbenchShell`.
-- `src/ui/workbench/` owns the docked/floating pane protocol, pane resolution,
-  routing helpers, layout frames, and chrome.
-- `src/ui/features/` contains user-facing product surfaces such as chat,
-  projects, explorer, context explorer, and app-page panes.
-- `src/stores/` contains grouped frontend ports/adapters for sessions,
-  workbench state, AI/provider state, and extensions.
-- `src/ports/` contains the public frontend contracts consumed by features and
-  workbench chrome.
-- `src/ui/scaffolds/` contains React views for Egregore scaffolds plus the
-  frontend scaffold registry.
-- `src/runtime/` is the renderer runtime boundary. UI and stores consume
-  `LensRuntimeContract` domains such as `runtime.chat`, `runtime.sessions`,
-  `runtime.scaffolds`, and `runtime.events`; runtime implementations own raw
-  backend command transport and capability flags.
+## Three paths to Nexus
 
-The layout system is declarative. `src/ui/workbench/protocol` defines panes,
-slots, default workbench state, and pane contributions.
-`stores/workbench/windows` persists docked/floating pane state and owns native
-desktop window affordances.
+| Path | Who uses it | For what |
+| --- | --- | --- |
+| Lens bridge, `lens-bridge.sock` | Electron main, through `electron/bridgeLiveHost.cjs` and `src/host/bridgeLive.ts` | The chat: agents, history, sending, live events. |
+| The daemon's own socket | `src/host/nexusMessages.ts`, `plugins/lens.nexus/lens_nexus_plugin/daemon_ipc.py` | Delivering comments and reading the answers (TypeScript host); proving the person at this computer and local commands (Python host). |
+| Gateway, HTTP | Python host | Meant for what comes from outside: phones, linked computers, remote access. |
 
-Windows, rails, surfaces, and extension contributions compose through explicit
-contracts (`src/ui/workbench/contracts`, defined by the
-Window Composition Contracts plan).
-The split is deliberate: the tiling layer in `protocol/tiling.ts` owns
-*structure* (tile trees, region modes, focus, floating refs), while the
-contract layer decides what a mounted thing may know, control, and associate
-with. Two tenancy primitives are live on `SurfaceInstance` and declarable by
-extensions today — `regionClaim` (`"shared"` joins a region's tab stack,
-`"exclusive"` owns the region) and `companionOf` (a surface bound to an owner's
-lifetime). A region's default-tenant contract names what fills an empty region,
-replacing the hard-coded chat filler. Rendered surfaces and rails receive
-`SurfaceContract` / `RailContract` values with scoped capabilities,
-associations instead of scaffold bindings, and a stable `ChatContract` core for
-chat-shaped surfaces and extension assistants. Layout state stays purely
-structural and never carries feature, scaffold, or measurement state.
+The first two stay on this computer and need no Gateway.
 
-### Tauri And Rust
+The move is not finished. The chat (agents, history, sending) uses the bridge;
+see `plugins/lens.nexus/ui/bridgeSwitches.ts` for its state. Much of
+`plugins/lens.nexus/lens_nexus_plugin` still asks the Gateway. Do not add a new
+local call to the Gateway: when it is stopped, everything on this computer has
+to go on working.
 
-The Rust layer is deliberately small:
+## Leaving Python
 
-- `src-tauri/src/main.rs` chooses a Python environment, exports the in-memory extension module, and runs `python -m lens`.
-- `src-tauri/src/lib.rs` exports pytauri bindings and the `shell_run` pyfunction.
-- `shell_run` runs shell commands from Rust and returns `{ stdout, stderr, exit_code }`, which lets Egregore's shell scaffold keep child processes under the desktop process tree instead of an arbitrary Python subprocess tree.
+Five core domains have a build switch in `electron/coreFeatureSwitches.cjs`:
+files, logs and search; the plugin registry; what needs the person; settings
+and look; projects. While a switch is off, Python owns that data; when it is on,
+the TypeScript host takes the data over once into `lens.db` and Python no longer
+writes. The old files stay untouched, so going back to an earlier version keeps
+working. Everything else has no switch there: comments already live in the
+TypeScript host, and what a plugin keeps moves with that plugin.
 
-This keeps product logic in Python and TypeScript while using Tauri for desktop hosting, packaging, permissions, and platform integration.
+## Rules that hold the parts together
 
-### Python Bridge
+- **One owner for each kind of data.** Screens show it and ask for changes;
+  they never keep a second truth.
+- **Events, no polling.** Whoever knows a change tells it.
+- **Use the adapter that exists.** The runtime contract, the bridge, the token
+  registry and the shared components are there so that a special case is solved
+  once. A direct call past them works today and breaks with the next change.
+- **Layout holds structure only.** `src/ui/workbench` knows panes, tabs and
+  rails, never what a feature shows in them.
+- **What a program of an agent does differently** is solved in its harness in
+  Nexus, not in Lens.
 
-The Python bridge lives under `src-tauri/src-python/lens/`.
+## Where to go on
 
-- `lens.__main__` calls `lens.main()`, which lazily imports `lens.bridge.main()`.
-- `lens.bridge` configures app data paths, logging, event helpers, command registration, and the pytauri builder.
-- `lens.commands.*` shards register command wrappers by area.
-- `lens.bridge_parts.*` contains implementation shards for sessions, profiles, scaffolds, workspace, usage, and context explorer behavior.
-- `lens.schemas` defines Pydantic wire schemas used by the bridge and frontend IPC types.
-- `lens.runtime_registry` maps `session_id` to a process-local `SessionRuntime` handle.
-- `lens.agent_wrapper.LensAgent` wraps `egregore.Agent` and normalizes Lens-specific provider, scaffold, snapshot, send, and persistence behavior.
+- [Contracts](contracts/00-index.md): which part promises what to which.
+- [AGENTS.md](../AGENTS.md): the rules for writing code, and the commands.
+- [Branching and builds](branching-and-builds.md).
 
-### Egregore Runtime
-
-Lens depends on Egregore via editable path dependencies in `src-tauri/pyproject.toml`:
-
-```toml
-egregore = { path = "../../egregore-v2", editable = true }
-egregore-claude-code = { path = "../../egregore-v2/egregore/providers/claude-code", editable = true }
-egregore-codex = { path = "../../egregore-v2/egregore/providers/codex", editable = true }
-egregore-opencode = { path = "../../egregore-v2/egregore/providers/opencode", editable = true }
-egregore-gemini-cli = { path = "../../egregore-v2/egregore/providers/gemini-cli", editable = true }
-```
-
-Egregore supplies the actual `Agent`, provider runtime, context tree, PACT components, scaffolds, session runner, profile support, tool calling, token counting, and persistence substrate. Lens adapts those primitives into a desktop workspace.
-
-## Control Flow
-
-### App Boot
-
-1. Tauri starts the Rust binary.
-2. Rust locates either the active dev virtualenv or bundled Python.
-3. Rust exports `lens.ext_mod` and runs `python -m lens`.
-4. Python registers pytauri commands and starts the Tauri app.
-5. React loads, registers feature panes, scaffold panes, chat dock rows, and
-   bundled extensions, then mounts `WorkbenchShell` through the store
-   providers.
-6. The frontend lists sessions/profiles/scaffolds/providers and initializes or hydrates the selected session.
-
-### Starting Or Hydrating A Session
-
-1. The frontend calls a session/profile command through a store port and the
-   installed `LensRuntimeContract`.
-2. The runtime implementation sends the backend command with the target
-   `session_id` and profile bundle.
-3. `RuntimeRegistry` returns the `SessionRuntime` handle for that session.
-4. The bridge instantiates the session's scaffold set from `bridge_parts/scaffolds.py`.
-5. `LensAgent` constructs an Egregore `Agent` with provider, instructions, scaffolds, auxiliary profile refs, and stable history id.
-6. The wrapper snapshots Egregore context for the frontend.
-7. The backend returns `InitResult`/session data and emits session/profile change events when needed.
-
-### Sending A Message
-
-1. The frontend calls `runtime.chat.sendMessage()` with content, mode, and
-   `session_id`.
-2. The backend resolves the session runtime and rejects/continues based on that session's active task state.
-3. A background asyncio task runs the Egregore turn so pytauri can keep serving commands.
-4. Token, tool, snapshot, status, and turn-complete events are emitted with runtime ownership fields.
-5. At turn completion, Lens autosaves the Egregore session, updates caches/metadata, emits `sessions_changed`, and may auto-generate a title.
-
-### Mutating A Scaffold From The UI
-
-1. The frontend calls `runtime.scaffolds.invoke()` with `session_id`,
-   `scaffold_type`, operation, and params.
-2. `LensAgent.invoke_scaffold()` finds the mounted Egregore scaffold by `type`.
-3. The scaffold operation runs directly, bypassing a model turn.
-4. The backend returns an updated snapshot.
-5. The next model turn sees the updated scaffold because scaffolds render into Egregore context.
-
-## Design Boundaries
-
-- Lens is the product shell and persistence/navigation adapter; Egregore is the agent runtime.
-- Frontend product code should depend on `src/runtime` domains or frontend
-  ports, not `src/lib/ipc` or `src/transport/bridge`.
-- Frontend session selection is UI state, not execution authority. Commands should route by `session_id`.
-- Scaffolds are not frontend widgets only. They are Egregore context components with state, render output, and operations.
-- Profiles are durable presets/snapshots that Lens projects into Egregore profile shapes.
-- The Rust layer should remain thin unless platform ownership, packaging, or process control requires Rust.
+This page was last checked against Lens 0.1.20. A change that alters one of the
+parts above changes this page in the same pull request.

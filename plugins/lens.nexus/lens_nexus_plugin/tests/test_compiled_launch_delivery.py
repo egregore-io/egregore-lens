@@ -951,6 +951,47 @@ def test_multi_project_agent_delivers_isolated_roles_skills_and_live_sync_withou
         )
     assert store.snapshot()["projectMembers"]["proj-beta"]["a_shared"]["roleId"] == "designer"
 
+    # Invalid primary-project role or project id must fail BEFORE either Gateway metadata
+    # or local AgentConfigStore is written (zero remote writes, zero local mutations).
+    with pytest.raises(PluginCommandError):
+        asyncio.run(
+            backend.set_agent_job_role(
+                NexusSetAgentJobRoleArgs(agentRef="a_shared", jobRole="bad role", project="proj-alpha"),
+                None,  # type: ignore[arg-type]
+            )
+        )
+    with pytest.raises(PluginCommandError):
+        asyncio.run(
+            backend.set_agent_job_role(
+                NexusSetAgentJobRoleArgs(agentRef="a_shared", jobRole="reviewer", project="bad/project"),
+                None,  # type: ignore[arg-type]
+            )
+        )
+    assert patch_calls == []
+    assert len(put_calls) == 1
+    assert store.snapshot()["projectMembers"]["proj-alpha"]["a_shared"]["roleId"] == "pm"
+
+    # If Gateway metadata PATCH succeeds but local persistence fails unexpectedly, report
+    # partial persistence explicitly instead of hiding the split state.
+    def _boom_set_member(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        raise OSError("disk full")
+
+    with monkeypatch.context() as scoped_mp:
+        scoped_mp.setattr(AgentConfigStore, "set_project_member", _boom_set_member)
+        with pytest.raises(PluginCommandError, match="Partial persistence") as partial_exc:
+            asyncio.run(
+                backend.set_agent_job_role(
+                    NexusSetAgentJobRoleArgs(agentRef="a_shared", jobRole="reviewer", project="proj-alpha"),
+                    None,  # type: ignore[arg-type]
+                )
+            )
+        assert "disk full" in str(partial_exc.value)
+        assert partial_exc.value.kind == "internal"
+        assert len(patch_calls) == 1
+        assert patch_calls[0][1] == {"metadata": {"role": "reviewer"}}
+        assert store.snapshot()["projectMembers"]["proj-alpha"]["a_shared"]["roleId"] == "pm"
+    patch_calls.clear()
+
     # Removing Beta from membership removes Beta completely from live launchConfig, returning to single-project Alpha PM.
     asyncio.run(
         backend.agent_config_set_project_member(
@@ -1145,3 +1186,59 @@ def test_multi_project_role_addenda_symmetric_reenables_and_over_limit_bounds(tm
     )
     with pytest.raises(ValueError, match="launchConfig.mcpServers exceeds limit"):
         overflow_mcp_store.resolve_launch_config(harness="agy", project="proj-a", agent_id="a_mlim")
+
+
+def test_multi_project_default_reviewer_guide_in_either_position_and_custom_role_file(tmp_path: Path):
+    from lens.domains.projects.review_checklist import default_reviewer_role_guide
+
+    guide = default_reviewer_role_guide()
+    data_home = tmp_path / "lens-rev"
+    _write_text(data_home / "team-rules.md", "Team rules.")
+
+    # 1. Reviewer in primary position (proj-a) without a custom role file keeps the default
+    #    reviewer checklist when project B is added.
+    store = AgentConfigStore(_MemStorage(), data_home=data_home)
+    store.set_project_member("proj-a", "a_rev", role_id="reviewer", set_default_project=True)
+    store.set_project_member("proj-b", "a_rev", role_id="pm")
+
+    lc_primary = store.resolve_launch_config(harness="agy", project="proj-a", agent_id="a_rev")
+    assert lc_primary is not None
+    text_primary = lc_primary["instructions"]["text"]
+    pos_a = text_primary.index("## Project: proj-a")
+    pos_b = text_primary.index("## Project: proj-b")
+    sec_a = text_primary[pos_a:pos_b]
+    sec_b = text_primary[pos_b:]
+    assert guide in sec_a
+    assert guide not in sec_b
+
+    # 2. Reviewer in secondary position (proj-b) without a custom role file also gets the
+    #    default reviewer checklist, isolated to proj-b.
+    store.set_project_member("proj-a", "a_rev", role_id="pm", set_default_project=True)
+    store.set_project_member("proj-b", "a_rev", role_id="reviewer")
+
+    lc_secondary = store.resolve_launch_config(harness="agy", project="proj-a", agent_id="a_rev")
+    assert lc_secondary is not None
+    text_secondary = lc_secondary["instructions"]["text"]
+    pos_a2 = text_secondary.index("## Project: proj-a")
+    pos_b2 = text_secondary.index("## Project: proj-b")
+    sec_a2 = text_secondary[pos_a2:pos_b2]
+    sec_b2 = text_secondary[pos_b2:]
+    assert guide not in sec_a2
+    assert guide in sec_b2
+
+    # 3. When a custom role-reviewer/SKILL.md file exists on disk for proj-b, keep the custom
+    #    file intact instead of substituting the default reviewer fallback.
+    _write_text(
+        data_home / "projects" / "proj-b" / "skills" / "role-reviewer" / "SKILL.md",
+        "Custom project B reviewer checklist and rules.",
+    )
+    lc_custom = store.resolve_launch_config(harness="agy", project="proj-a", agent_id="a_rev")
+    assert lc_custom is not None
+    text_custom = lc_custom["instructions"]["text"]
+    pos_a3 = text_custom.index("## Project: proj-a")
+    pos_b3 = text_custom.index("## Project: proj-b")
+    sec_b3 = text_custom[pos_b3:]
+    assert "Custom project B reviewer checklist and rules." in sec_b3
+    assert guide not in sec_b3
+    assert guide not in text_custom[pos_a3:pos_b3]
+

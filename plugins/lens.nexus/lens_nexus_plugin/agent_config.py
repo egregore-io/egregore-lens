@@ -1289,6 +1289,22 @@ def role_delivery_capabilities(
     }
 
 
+def _format_default_role_body(
+    role_id: str,
+    role_label: str,
+    role_summary: str,
+) -> str:
+    """Format the fallback role brief used when no custom `role-<role>/SKILL.md` exists on disk."""
+    parts = [f"**Role:** {role_label}"]
+    if role_summary:
+        parts.append(role_summary)
+    if role_id == "reviewer":
+        from lens.domains.projects.review_checklist import default_reviewer_role_guide
+
+        parts.append(default_reviewer_role_guide())
+    return "\n\n".join(parts)
+
+
 def compile_standing_instructions(
     data_home: Path | None,
     *,
@@ -1365,14 +1381,7 @@ def compile_standing_instructions(
         role_label, role_summary = _resolve_role_metadata_from_disk(
             data_home, project_id=clean_project, role_id=clean_role
         )
-        default_role_parts = [f"**Role:** {role_label}"]
-        if role_summary:
-            default_role_parts.append(role_summary)
-        if clean_role == "reviewer":
-            from lens.domains.projects.review_checklist import default_reviewer_role_guide
-
-            default_role_parts.append(default_reviewer_role_guide())
-        default_role_body = "\n\n".join(default_role_parts)
+        default_role_body = _format_default_role_body(clean_role, role_label, role_summary)
         sections.append(f"## Role Instructions ({clean_role})\n\n{default_role_body}")
         sources.append(
             {
@@ -1537,11 +1546,7 @@ def compile_multi_project_standing_instructions(
                         )
 
         if clean_role and not role_from_file:
-            default_role_body = (
-                f"**Role:** {role_label}\n\n{role_summary}"
-                if role_summary
-                else f"**Role:** {role_label}"
-            )
+            default_role_body = _format_default_role_body(clean_role, role_label, role_summary)
             proj_parts.append(
                 f"### Role Instructions ({clean_pid} — {clean_role})\n\n{default_role_body}"
             )

@@ -12055,19 +12055,31 @@ class NexusBackend:
         `AgentConfigStore` (never clobbering global `metadata.role` for a
         non-default project) and syncs the agent's multi-project launchConfig.
         """
-        from .agent_config import ProjectMemberRoleConflict
+        from .agent_config import (
+            ProjectMemberRoleConflict,
+            _validate_role_id,
+            _validate_scope_segment,
+        )
 
         target_ref = body.agent_ref.strip()
         if not target_ref:
             raise PluginCommandError("agentRef must not be empty", kind="user")
         clean = body.job_role.strip() if isinstance(body.job_role, str) else ""
-        clean_role = clean or None
         raw_project = body.project.strip() if isinstance(body.project, str) and body.project.strip() else None
         canonical_project = (
             (self._resolve_canonical_project_id(raw_project) or raw_project)
             if raw_project
             else None
         )
+        # Validate agent, project, and role identifiers BEFORE either remote metadata
+        # or local AgentConfigStore writes so invalid input never leaves partial state.
+        try:
+            target_ref = _validate_scope_segment(target_ref, "agentId")
+            if canonical_project is not None:
+                canonical_project = _validate_scope_segment(canonical_project, "project id")
+            clean_role = _validate_role_id(clean) if clean else None
+        except ValueError as error:
+            raise PluginCommandError(str(error), kind="user") from error
 
         # Always validate and pin expectedGatewayUrl / source generation BEFORE any local
         # or remote write — including secondary-project edits that skip global metadata.role.
@@ -12100,6 +12112,7 @@ class NexusBackend:
                 # so roles across projects never clobber one another in Nexus metadata.
                 should_patch_global_metadata = False
 
+        metadata_patched = False
         if should_patch_global_metadata:
             if uses_bridge:
                 try:
@@ -12113,9 +12126,28 @@ class NexusBackend:
                     {"metadata": {"role": clean_role}},
                     **({"captured_scope": pinned_scope} if pinned_scope is not None else {}),
                 )
+            metadata_patched = True
             self._invalidate_affordance_cache(agent_ref=target_ref, reason="set_agent_job_role")
 
         if store is not None:
+            def _local_persistence_error(error: Exception, *, kind: str) -> PluginCommandError:
+                if metadata_patched:
+                    logger.warning(
+                        "set_agent_job_role partial persistence for %s (project=%s): "
+                        "Gateway metadata.role updated to %r, local role storage failed: %s",
+                        target_ref,
+                        canonical_project,
+                        clean_role,
+                        error,
+                    )
+                    return PluginCommandError(
+                        f"Partial persistence: Nexus agent metadata.role was updated to {clean_role!r} "
+                        f"for {target_ref}, but local role storage failed ({error}); "
+                        "retry to reconcile local project role config.",
+                        kind=kind,
+                    )
+                return PluginCommandError(str(error), kind=kind)
+
             try:
                 if canonical_project is not None:
                     store.set_project_member(
@@ -12132,9 +12164,11 @@ class NexusBackend:
                             target_ref,
                         )
             except ProjectMemberRoleConflict as error:
-                raise PluginCommandError(str(error), kind="conflict") from error
+                raise _local_persistence_error(error, kind="conflict") from error
             except ValueError as error:
-                raise PluginCommandError(str(error), kind="user") from error
+                raise _local_persistence_error(error, kind="user") from error
+            except Exception as error:
+                raise _local_persistence_error(error, kind="internal") from error
             if canonical_project is not None:
                 full_snap = store.snapshot()
                 await self._sync_session_launch_config_after_role_change(

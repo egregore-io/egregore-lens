@@ -226,6 +226,16 @@ const MAX_CACHED_OPEN_TURN_FRAMES: usize = 2048;
 const MAX_CACHED_OPEN_TURNS: usize = 256;
 const MAX_CACHED_OPEN_TURN_BYTES: usize = 16 * 1024 * 1024;
 
+struct OpenTurnMeta<'a> {
+    wal_key: &'a str,
+    session_id: &'a str,
+    agent_id: Option<&'a str>,
+    helper_id: Option<&'a str>,
+    turn_id: &'a str,
+    started_at: i64,
+    ended: bool,
+}
+
 #[derive(Debug, Clone)]
 struct CachedOpenTurn {
     session_id: String,
@@ -378,39 +388,30 @@ impl OpenTurnCache {
         false
     }
 
-    fn ensure_entry(
-        &mut self,
-        wal_key: &str,
-        session_id: &str,
-        agent_id: Option<&str>,
-        helper_id: Option<&str>,
-        turn_id: &str,
-        started_at: i64,
-        ended: bool,
-    ) -> &mut CachedOpenTurn {
-        if !self.entries.contains_key(wal_key) {
+    fn ensure_entry(&mut self, meta: OpenTurnMeta<'_>) -> &mut CachedOpenTurn {
+        if !self.entries.contains_key(meta.wal_key) {
             while self.entries.len() >= self.max_turns {
-                if !self.evict_one_other(Some(wal_key)) {
+                if !self.evict_one_other(Some(meta.wal_key)) {
                     break;
                 }
             }
             self.entries.insert(
-                wal_key.to_string(),
+                meta.wal_key.to_string(),
                 CachedOpenTurn::new(
-                    session_id.to_string(),
-                    agent_id.map(str::to_string),
-                    helper_id.map(str::to_string),
-                    turn_id.to_string(),
-                    started_at,
-                    ended,
+                    meta.session_id.to_string(),
+                    meta.agent_id.map(str::to_string),
+                    meta.helper_id.map(str::to_string),
+                    meta.turn_id.to_string(),
+                    meta.started_at,
+                    meta.ended,
                 ),
             );
         }
-        let entry = self.entries.get_mut(wal_key).unwrap();
+        let entry = self.entries.get_mut(meta.wal_key).unwrap();
         if entry.agent_id.is_none() {
-            entry.agent_id = agent_id.map(str::to_string);
+            entry.agent_id = meta.agent_id.map(str::to_string);
         }
-        if ended {
+        if meta.ended {
             entry.ended = true;
         }
         entry
@@ -1286,15 +1287,15 @@ impl LiveBridge {
                                 .open_turn_cache
                                 .lock()
                                 .unwrap_or_else(|e| e.into_inner());
-                            let entry = cache.ensure_entry(
-                                &wal_key,
-                                sid,
+                            let entry = cache.ensure_entry(OpenTurnMeta {
+                                wal_key: &wal_key,
+                                session_id: sid,
                                 agent_id,
                                 helper_id,
-                                tid,
-                                started,
-                                turn_ended,
-                            );
+                                turn_id: tid,
+                                started_at: started,
+                                ended: turn_ended,
+                            });
                             if !turn_truncated && !cached_frames.is_empty() {
                                 // Authoritative non-truncated snapshot for this turn recovers
                                 // prior frame-budget omissions cleanly.
@@ -1592,15 +1593,15 @@ impl LiveBridge {
                             .open_turn_cache
                             .lock()
                             .unwrap_or_else(|e| e.into_inner());
-                        cache.ensure_entry(
-                            &wk,
-                            &session_id,
-                            agent_id.as_deref(),
-                            helper_id.as_deref(),
-                            &tid,
-                            occurred_at_ms,
-                            piece_kind == "turn_end",
-                        );
+                        cache.ensure_entry(OpenTurnMeta {
+                            wal_key: &wk,
+                            session_id: &session_id,
+                            agent_id: agent_id.as_deref(),
+                            helper_id: helper_id.as_deref(),
+                            turn_id: &tid,
+                            started_at: occurred_at_ms,
+                            ended: piece_kind == "turn_end",
+                        });
                         cache.push_frame(&wk, frame_val.clone());
                     };
 

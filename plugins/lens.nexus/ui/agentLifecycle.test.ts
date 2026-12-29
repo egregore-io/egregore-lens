@@ -150,6 +150,45 @@ describe("operator lifecycle authority & availability", () => {
       canStop: true,
       canResume: false,
     });
+
+    // Active runtimes on sign_in / needs_setup / errored screens still have a live process and must expose Stop.
+    for (const presence of ["sign_in", "needs_setup", "errored"] as const) {
+      const waiting = resolveAgentLifecycleAvailability({
+        status: OPERATOR_STATUS,
+        offline: false,
+        member: { ...MEMBER_LIVE, presence },
+        runtime: { ...RUNTIME_LIVE, active: true, stoppedAt: null, presence },
+        operation: null,
+      });
+      expect(waiting, presence).toMatchObject({
+        authorized: true,
+        isStopped: false,
+        canStop: true,
+        canResume: false,
+      });
+    }
+
+    // A stale supervisionReport.reason="operator_stop" during active startup must not hide Stop.
+    const startingWithStaleStop = resolveAgentLifecycleAvailability({
+      status: OPERATOR_STATUS,
+      offline: false,
+      member: { ...MEMBER_LIVE, presence: "starting" },
+      runtime: {
+        ...RUNTIME_LIVE,
+        active: true,
+        stoppedAt: null,
+        presence: "starting",
+        supervisionReport: { state: "disabled", reason: "operator_stop" },
+      },
+      operation: null,
+    });
+    expect(startingWithStaleStop).toMatchObject({
+      authorized: true,
+      isOperatorStopped: false,
+      isStopped: false,
+      canStop: true,
+      canResume: false,
+    });
   });
 
   it("refuses human rows and members missing exact agentId/sessionId", () => {

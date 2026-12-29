@@ -184,7 +184,6 @@
     "src-tauri/src-python/lens/plugin/tests/test_plugin_host.py::test_nexus_loads_through_the_real_loader",
     "src-tauri/src-python/lens/plugin/tests/test_plugin_tools.py::test_plugin_tools_ipc_commands_and_mcp_server_dispatch",
     "src-tauri/src-python/lens/runtime/tests/test_no_fallback.py::test_adapter_never_imports_domains",
-    "src-tauri/src-python/lens/runtime/tests/test_runtime_root_isolation.py::test_runner_refuses_when_the_network_namespace_cannot_be_created",
     "src-tauri/src-python/lens/stores/tests/test_comment_threads_migration.py::test_a_temp_object_holding_or_shadowing_the_name_is_never_absent_or_exact[comment_reply_capabilities-exact-temp_index_named]",
     "src-tauri/src-python/lens/stores/tests/test_comment_threads_migration.py::test_a_temp_object_holding_or_shadowing_the_name_is_never_absent_or_exact[comment_threads-exact-temp_index_named]",
     "src-tauri/src-python/lens/stores/tests/test_nexus_threads_schema.py::test_nexus_threads_preserve_tables_indexes_triggers_and_constraints",

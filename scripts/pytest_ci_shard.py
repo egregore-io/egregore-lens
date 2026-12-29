@@ -43,6 +43,11 @@ def _missing_import(report: Any) -> str | None:
     """Match the terminal exception, never an arbitrary traceback or captured log."""
     failure = report.longrepr
     message = getattr(getattr(failure, "reprcrash", None), "message", "")
+    if not message and report.when == "collect":
+        # pytest wraps an import failure during collection in a CollectError.
+        # Use only its final exception line, excluding captured output.
+        last = str(failure).rstrip().split("\n")[-1]
+        message = last[1:].strip() if last.startswith("E ") else ""
     if message == "lens.appspace.EgregoreUnavailableError: Egregore Chat runtime is not included in this Lens build.":
         chain = getattr(failure, "chain", ())
         if len(chain) < 2:

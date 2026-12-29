@@ -2906,4 +2906,68 @@ describe("PDF whole-screen left tab (Find, Contents, Pages) and right tabs (Comm
       vi.useRealTimers();
     }
   });
+
+  it("reconciles right-rail activeTabId back to the fallback own tab when a docked surface closes", () => {
+    const ownerId = "files-pane";
+    let observedActiveTabId: string | null = null;
+    let storeRef: ReturnType<typeof useWholeScreenSlotsStore> = null;
+
+    function CommentsHost() {
+      const rightControls = useWholeScreenRightControls();
+      observedActiveTabId = rightControls.activeTabId;
+      const showEmpty = rightControls.open && rightControls.activeTabId === "comments";
+      return (
+        <WholeScreenRightTab id="comments" label="Comments" order={0}>
+          {showEmpty ? <p>No comments yet.</p> : null}
+        </WholeScreenRightTab>
+      );
+    }
+
+    function RightRailHarness({ dockedIds }: { dockedIds: readonly string[] }) {
+      const store = useWholeScreenSlotsStore();
+      storeRef = store;
+      const ownTabs = useSurfaceRightTabs(ownerId);
+      const state = useSurfaceRightState(ownerId);
+      const selection = resolveWholeScreenRightSelection(ownTabs, state, dockedIds);
+      return (
+        <>
+          {state.open && ownTabs.map((tab) => (
+            <WholeScreenRightTarget
+              key={tab.id}
+              owner={ownerId}
+              tabId={tab.id}
+              shown={selection.kind === "own" && selection.tabId === tab.id}
+            />
+          ))}
+        </>
+      );
+    }
+
+    function Harness({ dockedIds }: { dockedIds: readonly string[] }) {
+      return (
+        <WholeScreenSlotsProvider>
+          <WholeScreenOwnerContext.Provider
+            value={{ surfaceId: ownerId, wholeScreen: true, ownsLeftRail: true, ownsRightDrawer: true }}
+          >
+            <CommentsHost />
+          </WholeScreenOwnerContext.Provider>
+          <RightRailHarness dockedIds={dockedIds} />
+        </WholeScreenSlotsProvider>
+      );
+    }
+
+    const { rerender } = render(<Harness dockedIds={["docked-pane"]} />);
+
+    act(() => {
+      storeRef?.openRightSurface(ownerId, "docked-pane");
+    });
+    expect(observedActiveTabId).toBe("surface:docked-pane");
+    expect(screen.queryByText("No comments yet.")).toBeNull();
+
+    // Closing the docked surface falls back visually to Comments; activeTabId must
+    // match the shown fallback so the hosted empty state renders instead of blank.
+    rerender(<Harness dockedIds={[]} />);
+    expect(observedActiveTabId).toBe("comments");
+    expect(screen.getByText("No comments yet.")).toBeTruthy();
+  });
 });

@@ -170,8 +170,16 @@ export function SmallChat({ reach, agent, lookedAt, quiet = false, open, visible
         for (const file of chosen) await box.attachImageFile(file);
       }} />
       <IconButton type="button" variant="ghost" size="icon-sm" aria-label="Attach a file" title={SUPPORTED_ATTACHMENT_TOOLTIP} disabled={!!refused} onClick={() => { setChoosing(true); choose.current?.click(); }}><Plus aria-hidden="true" /></IconButton>
-      <textarea ref={field} rows={1} aria-label={`Message ${name}`} placeholder={refused ?? `Message ${name}`} disabled={!!refused} value={words}
-        onChange={(event) => { setTrouble(null); setAgentPeekDraft(draftKey, event.target.value); }} onKeyDown={keyed} />
+      {docked ? (
+        <div className="lens-access-field">
+          {!words && <span className="lens-access-hint" aria-hidden="true">{refused ?? `Message ${name}`}</span>}
+          <textarea ref={field} rows={1} aria-label={`Message ${name}`} placeholder={refused ?? `Message ${name}`} disabled={!!refused} value={words}
+            onChange={(event) => { setTrouble(null); setAgentPeekDraft(draftKey, event.target.value); }} onKeyDown={keyed} />
+        </div>
+      ) : (
+        <textarea ref={field} rows={1} aria-label={`Message ${name}`} placeholder={refused ?? `Message ${name}`} disabled={!!refused} value={words}
+          onChange={(event) => { setTrouble(null); setAgentPeekDraft(draftKey, event.target.value); }} onKeyDown={keyed} />
+      )}
       {along && Along && <button type="button" className="lens-access-along" title={`${name} is told what you are looking at: ${along.title}. Press to leave it out.`}
         aria-label={`Leave out ${along.words}`} onClick={() => { setWithout(along.link); field.current?.focus(); }}>
         <Along aria-hidden="true" />{along.words}<X aria-hidden="true" />

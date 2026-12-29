@@ -48,7 +48,10 @@ export function buildEaseOfAccessFixture({ needs = true, allowance = true } = {}
       binding: { gateway: GATEWAY, agentId: member.agentId, sessionId: member.sessionId }, recordingId: `rec_${member.sessionId}`,
       nativeVersion: { fileIdentity: `root_${member.sessionId}`, branchId: "main", revision: at + 1 },
       entry: { revision: at + 1, ordinal: 0, branch_id: "main", record: { schema: "nexus.recording.hook.v1", payload: { event: {
-        occurrenceId: `occ_${member.agentId}_${at}`, document: role === "operator" ? { kind: "user_input", data: { text } } : { kind: "text", data: { text } },
+        occurrenceId: `occ_${member.agentId}_${at}`,
+        document: role === "operator"
+          ? { kind: "user_input", data: { text } }
+          : { kind: "text", data: { itemId: `said_${member.agentId.slice(2)}_${at + 1}`, text } },
       } } } },
     },
   }));

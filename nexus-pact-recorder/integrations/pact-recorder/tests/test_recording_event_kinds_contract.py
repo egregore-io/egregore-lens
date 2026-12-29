@@ -20,7 +20,11 @@ _ENV_NEXUS_ROOT = os.environ.get("NEXUS_REPO_ROOT", "").strip()
 _SIBLING_NEXUS_ROOT = RECORDER_ROOT.parents[3] / "egregore-nexus"
 if _ENV_NEXUS_ROOT:
     NEXUS_ROOT: Path | None = Path(_ENV_NEXUS_ROOT).expanduser().resolve()
-elif (_SIBLING_NEXUS_ROOT / "core" / "crates" / "nexus-contracts").is_dir():
+elif (
+    (_SIBLING_NEXUS_ROOT / "sdk" / "python" / "src").is_dir()
+    and (_SIBLING_NEXUS_ROOT / "core" / "crates" / "nexus-contracts" / "contracts" / "recording_event_kinds.json").is_file()
+    and (_SIBLING_NEXUS_ROOT / "sdk" / "python" / "src" / "egregore" / "nexus" / "hooks" / "recording_event_kinds.json").is_file()
+):
     NEXUS_ROOT = _SIBLING_NEXUS_ROOT.resolve()
 else:
     NEXUS_ROOT = None

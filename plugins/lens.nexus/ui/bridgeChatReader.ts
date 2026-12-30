@@ -366,7 +366,8 @@ export function normalizeBridgeFrame(raw: BridgeFrame): NormalizedBridgePiece | 
   const eventName = str(raw.event);
   if (eventName && eventName !== "live.piece" && eventName !== "live.turn_recorded") return null;
 
-  const outer = typeof raw.step === "number" ? raw : (rec(raw.data) ?? raw);
+  const isAggregate = rec(raw.data)?.aggregate === true;
+  const outer = typeof raw.step === "number" || isAggregate ? raw : (rec(raw.data) ?? raw);
   const inner = rec(outer.data) ?? outer;
   const pieceKind =
     eventName === "live.turn_recorded"
@@ -399,7 +400,7 @@ export function normalizeBridgeFrame(raw: BridgeFrame): NormalizedBridgePiece | 
 
   const explicitTurnId = str(inner.turnId ?? outer.turnId ?? payload.turnId) || null;
   const step = num(outer.step ?? inner.step, 0);
-  if (step <= 0 && !SILENT_LIFECYCLE_KINDS.has(pieceKind) && !(explicitTurnId && pieceSeq !== null)) {
+  if (step <= 0 && !SILENT_LIFECYCLE_KINDS.has(pieceKind) && !(explicitTurnId && (pieceSeq !== null || isAggregate))) {
     return null;
   }
 
@@ -895,6 +896,25 @@ export class BridgeChatReader {
     raw: BridgeFrame,
     source: "wal" | "snapshot" | "live" = "live",
   ): boolean {
+    if (str(raw.event) === "live.question") {
+      const outer = rec(raw.data) ?? raw;
+      const inner = rec(outer.data) ?? outer;
+      const frameSid = str(outer.sessionId ?? raw.sessionId);
+      const frameAid = str(outer.agentId ?? raw.agentId);
+      if (this.sessionId) {
+        if (!frameSid || frameSid !== this.sessionId) return false;
+        if (this.agentId && frameAid && frameAid !== this.agentId) return false;
+      } else if (!this.agentId || !frameAid || frameAid !== this.agentId) {
+        return false;
+      }
+      if (str(inner.helperId ?? outer.helperId ?? raw.helperId)) return false;
+      const changed = this.turnTable.addLiveFrame(raw, source);
+      if (changed) {
+        this.cachedRows = null;
+        this.cachedRowsKey = "";
+      }
+      return changed;
+    }
     const piece = normalizeBridgeFrame(raw);
     if (!piece || !this.matches(piece)) return false;
     // Helper sub-streams carry their own step sequence; keep top-level chat clean.
@@ -916,10 +936,12 @@ export class BridgeChatReader {
 
     // All numbered/identified turns route strictly through the additive BridgeTurnTable
     // (never wiping prior unsaved turns or prefixes on daemon boot changes).
+    const isAggregate = rec(raw.data)?.aggregate === true;
     const useTurnTable =
       piece.explicitTurnId !== null &&
       (piece.pieceSeq !== null ||
         piece.pieceCount !== null ||
+        isAggregate ||
         this.turnTable.hasTurn(piece.explicitTurnId));
     if (useTurnTable && piece.explicitTurnId !== null) {
       const changed = this.turnTable.addLiveFrame(raw, source);
@@ -1332,6 +1354,7 @@ export class BridgeChatReader {
       turnId?: string;
       startedAt?: number;
       ended?: boolean;
+      truncated?: boolean;
       framesTruncated?: boolean;
       framesOmitted?: number;
       omittedFromSeq?: number | null;
@@ -2233,7 +2256,7 @@ export type BridgeLiveHubEvent =
       type: "subscribed";
       daemonBootId?: string;
       snapshot?: Record<string, unknown> | null;
-      replay?: Array<{ walKey: string; frames: BridgeFrame[] }>;
+      replay?: Array<{ walKey: string; frames: BridgeFrame[]; truncated?: boolean }>;
       walErrors?: readonly Record<string, unknown>[];
     }
   | { type: "gap"; reason?: string }
@@ -2620,10 +2643,10 @@ export class BridgeLiveHub {
           return;
         }
         this.emitBridgeEvent({ type: "event", event: eventName, data: msg.data });
-        if (eventName !== "live.piece" && eventName !== "live.turn_recorded") return;
+        if (eventName !== "live.piece" && eventName !== "live.turn_recorded" && eventName !== "live.question") return;
         const frame =
-          eventName === "live.turn_recorded"
-            ? { ...msg.data, event: "live.turn_recorded" }
+          eventName === "live.turn_recorded" || eventName === "live.question"
+            ? { ...msg.data, event: eventName }
             : msg.data;
         const isSnapshotBackfill =
           frame.snapshotBackfill === true || rec(frame.data)?.snapshotBackfill === true;

@@ -1622,4 +1622,863 @@ describe("headless bridge chat reader", () => {
     expect(reader.pruneFinishedSteps([legacyUntaggedSavedRow])).toBe(1);
     expect(reader.rows().filter((r) => Boolean(r.tool))).toHaveLength(0);
   });
+
+  it("handles cold and reconnect aggregate running-turn frames without ABA duplication, dropped user_input, or lost truncated flag", () => {
+    const reader = new BridgeChatReader("a_agg", "s_agg");
+
+    // Cold start with aggregate user_input + aggregate truncated assistant text (distinct liveSeqs).
+    reader.ingestReplay([
+      {
+        walKey: "k_agg",
+        truncated: true,
+        frames: [
+          {
+            event: "live.piece",
+            bootId: "boot-1",
+            liveSeq: 1,
+            agentId: "a_agg",
+            sessionId: "s_agg",
+            data: { pieceKind: "user_input", turnId: "t_agg", aggregate: true, payload: { text: "Prompt" } },
+          },
+          {
+            event: "live.piece",
+            bootId: "boot-1",
+            liveSeq: 2,
+            agentId: "a_agg",
+            sessionId: "s_agg",
+            data: { pieceKind: "text", turnId: "t_agg", aggregate: true, truncated: true, payload: { text: "A" } },
+          },
+        ],
+      },
+    ]);
+    const coldRows = reader.rows();
+    expect(coldRows.map((r) => r.body)).toEqual(["Prompt", "A"]);
+
+    // Verify truncated is preserved on the rendered turn segment.
+    const coldTurn = reader.turnTable.getTurn("t_agg");
+    expect(coldTurn?.segments.some((s) => s.kind === "piece" && s.truncated === true)).toBe(true);
+
+    // Reconnect scenario on a fresh reader: numbered "A" arrives, then aggregate "A" arrives,
+    // then numbered "B" arrives -> MUST yield "AB", never "ABA" or "BA".
+    const reader2 = new BridgeChatReader("a_agg", "s_agg");
+    reader2.ingest({
+      event: "live.piece",
+      bootId: "boot-1",
+      liveSeq: 10,
+      agentId: "a_agg",
+      sessionId: "s_agg",
+      data: { pieceKind: "text", turnId: "t_rec", pieceSeq: 1, payload: { text: "A" } },
+    });
+    reader2.ingestReplay([
+      {
+        walKey: "k_rec",
+        truncated: true,
+        frames: [
+          {
+            event: "live.piece",
+            bootId: "boot-1",
+            liveSeq: 10,
+            agentId: "a_agg",
+            sessionId: "s_agg",
+            data: { pieceKind: "text", turnId: "t_rec", aggregate: true, truncated: true, payload: { text: "A" } },
+          },
+        ],
+      },
+    ]);
+    reader2.ingest({
+      event: "live.piece",
+      bootId: "boot-1",
+      liveSeq: 11,
+      agentId: "a_agg",
+      sessionId: "s_agg",
+      data: { pieceKind: "text", turnId: "t_rec", pieceSeq: 2, payload: { text: "B" } },
+    });
+    expect(reader2.rows().map((r) => r.body)).toEqual(["AB"]);
+    expect(
+      reader2.turnTable.getTurn("t_rec")?.segments.some((s) => s.kind === "piece" && s.truncated === true),
+    ).toBe(true);
+
+    // Truncated aggregate "B" must NOT delete fuller live text "AB".
+    const reader3 = new BridgeChatReader("a_agg", "s_agg");
+    reader3.ingest({
+      event: "live.piece",
+      bootId: "boot-1",
+      liveSeq: 20,
+      agentId: "a_agg",
+      sessionId: "s_agg",
+      data: { pieceKind: "text", turnId: "t_trunc", pieceSeq: 1, payload: { text: "AB" } },
+    });
+    reader3.ingestReplay([
+      {
+        walKey: "k_trunc",
+        truncated: true,
+        frames: [
+          {
+            event: "live.piece",
+            bootId: "boot-1",
+            liveSeq: 20,
+            agentId: "a_agg",
+            sessionId: "s_agg",
+            data: { pieceKind: "text", turnId: "t_trunc", aggregate: true, truncated: true, payload: { text: "B" } },
+          },
+        ],
+      },
+    ]);
+    expect(reader3.rows().map((r) => r.body)).toEqual(["AB"]);
+
+    // Incomplete sequenced PACT "A" must NOT delete aggregate "AB"; authoritative complete "ABC" replaces it.
+    const reader4 = new BridgeChatReader("a_agg", "s_agg");
+    reader4.ingestReplay([
+      {
+        walKey: "k_pact",
+        frames: [
+          {
+            event: "live.piece",
+            bootId: "boot-1",
+            liveSeq: 30,
+            agentId: "a_agg",
+            sessionId: "s_agg",
+            data: { pieceKind: "text", turnId: "t_pact", aggregate: true, payload: { text: "AB" } },
+          },
+        ],
+      },
+    ]);
+    reader4.addHistoryTurn({
+      turnId: "t_pact",
+      status: "incomplete",
+      complete: false,
+      firstStep: 1,
+      lastStep: 1,
+      startedAt: 1000,
+      finalizedAt: null,
+      messages: [
+        {
+          id: "m_p1",
+          ordinal: 0,
+          role: "assistant",
+          author: "scout",
+          createdAt: 1000,
+          finalizedAt: null,
+          blocks: [
+            {
+              blockId: "b_p1",
+              type: "text",
+              stepNumber: 1,
+              stepId: "st_1",
+              pieceSeq: 1,
+              helperId: null,
+              callId: null,
+              finished: false,
+              truncated: false,
+              text: "A",
+              name: null,
+              input: "",
+              output: "",
+              status: null,
+              createdAt: 1000,
+            },
+          ],
+        },
+      ],
+    });
+    expect(reader4.rows().map((r) => r.body)).toEqual(["AB"]);
+
+    reader4.addHistoryTurn({
+      turnId: "t_pact",
+      status: "finalized",
+      complete: true,
+      firstStep: 1,
+      lastStep: 1,
+      startedAt: 1000,
+      finalizedAt: 1001,
+      messages: [
+        {
+          id: "m_p1",
+          ordinal: 0,
+          role: "assistant",
+          author: "scout",
+          createdAt: 1000,
+          finalizedAt: 1001,
+          blocks: [
+            {
+              blockId: "b_p1",
+              type: "text",
+              stepNumber: 1,
+              stepId: "st_1",
+              pieceSeq: 1,
+              helperId: null,
+              callId: null,
+              finished: true,
+              truncated: false,
+              text: "ABC",
+              name: null,
+              input: "",
+              output: "",
+              status: null,
+              createdAt: 1000,
+            },
+          ],
+        },
+      ],
+    });
+    expect(reader4.rows().map((r) => r.body)).toEqual(["ABC"]);
+
+    // 1. Authoritative complete pieceParts (A+BC) must delete aggregate "AB" and render "ABC".
+    const readerParts = new BridgeChatReader("a_agg", "s_agg");
+    readerParts.ingestReplay([
+      {
+        walKey: "k_parts",
+        frames: [
+          {
+            event: "live.piece",
+            bootId: "boot-1",
+            liveSeq: 40,
+            agentId: "a_agg",
+            sessionId: "s_agg",
+            data: {
+              pieceKind: "text",
+              turnId: "t_parts",
+              aggregate: true,
+              coveredThroughPieceSeq: 1,
+              payload: { text: "AB" },
+            },
+          },
+        ],
+      },
+    ]);
+    readerParts.addHistoryTurn({
+      turnId: "t_parts",
+      status: "finalized",
+      complete: true,
+      firstStep: 1,
+      lastStep: 1,
+      startedAt: 1000,
+      finalizedAt: 1001,
+      messages: [
+        {
+          id: "m_parts",
+          ordinal: 0,
+          role: "assistant",
+          author: "scout",
+          createdAt: 1000,
+          finalizedAt: 1001,
+          blocks: [
+            {
+              blockId: "b_parts",
+              type: "text",
+              stepNumber: 1,
+              stepId: "st_1",
+              pieceSeqs: [1, 2],
+              pieceParts: [
+                { pieceSeq: 1, text: "A" },
+                { pieceSeq: 2, text: "BC" },
+              ],
+              helperId: null,
+              callId: null,
+              finished: true,
+              truncated: false,
+              text: "ABC",
+              name: null,
+              input: "",
+              output: "",
+              status: null,
+              createdAt: 1000,
+            },
+          ],
+        },
+      ],
+    });
+    expect(readerParts.rows().map((r) => r.body)).toEqual(["ABC"]);
+
+    // 2. Cold aggregate "A" with bridge-supplied coveredThroughPieceSeq: 1 and NO prior numbered "A",
+    //    then live "B" (pieceSeq: 2) -> "AB" with no false missing piece 1 and bridgeTruncated preserved.
+    const readerCold = new BridgeChatReader("a_agg", "s_agg");
+    readerCold.ingestReplay([
+      {
+        walKey: "k_cold",
+        truncated: true,
+        frames: [
+          {
+            event: "live.piece",
+            bootId: "boot-1",
+            liveSeq: 50,
+            agentId: "a_agg",
+            sessionId: "s_agg",
+            data: {
+              pieceKind: "text",
+              turnId: "t_cold",
+              aggregate: true,
+              coveredThroughPieceSeq: 1,
+              truncated: true,
+              payload: { text: "A" },
+            },
+          },
+        ],
+      },
+    ]);
+    readerCold.ingest({
+      event: "live.piece",
+      bootId: "boot-1",
+      liveSeq: 51,
+      agentId: "a_agg",
+      sessionId: "s_agg",
+      data: { pieceKind: "text", turnId: "t_cold", pieceSeq: 2, payload: { text: "B" } },
+    });
+    const coldAggRows = readerCold.rows();
+    expect(coldAggRows.map((r) => r.body)).toEqual(["AB"]);
+    expect(coldAggRows[0]?.bridgeTruncated).toBe(true);
+
+    // 3. Cold aggregate "A" covering only through pieceSeq: 1 followed by live "C" (pieceSeq: 3)
+    //    must still surface the real gap at pieceSeq: 2.
+    const readerColdGap = new BridgeChatReader("a_agg", "s_agg");
+    readerColdGap.ingestReplay([
+      {
+        walKey: "k_cold_gap",
+        frames: [
+          {
+            event: "live.piece",
+            bootId: "boot-1",
+            liveSeq: 60,
+            agentId: "a_agg",
+            sessionId: "s_agg",
+            data: {
+              pieceKind: "text",
+              turnId: "t_cold_gap",
+              aggregate: true,
+              coveredThroughPieceSeq: 1,
+              payload: { text: "A" },
+            },
+          },
+        ],
+      },
+    ]);
+    readerColdGap.ingest({
+      event: "live.piece",
+      bootId: "boot-1",
+      liveSeq: 61,
+      agentId: "a_agg",
+      sessionId: "s_agg",
+      data: { pieceKind: "text", turnId: "t_cold_gap", pieceSeq: 3, payload: { text: "C" } },
+    });
+    expect(readerColdGap.rows().map((r) => r.body)).toEqual([
+      "A",
+      "Missing piece 2 of this turn.",
+      "C",
+    ]);
+
+    // 4. A real gap after the first live sequenced piece (pieceSeq: 4 skipping 3) must still surface.
+    readerCold.ingest({
+      event: "live.piece",
+      bootId: "boot-1",
+      liveSeq: 52,
+      agentId: "a_agg",
+      sessionId: "s_agg",
+      data: { pieceKind: "text", turnId: "t_cold", pieceSeq: 4, payload: { text: "D" } },
+    });
+    expect(readerCold.rows().map((r) => r.body)).toEqual([
+      "AB",
+      "Missing piece 3 of this turn.",
+      "D",
+    ]);
+
+    // 5. Cross-kind contiguous turn-wide coverage past 64 pieces (thinking 1, text 2..=66)
+    //    must NOT falsely report Missing piece 66 when live piece 67 arrives.
+    const readerWide = new BridgeChatReader("a_agg", "s_agg");
+    readerWide.ingestReplay([
+      {
+        walKey: "k_wide",
+        frames: [
+          {
+            event: "live.piece",
+            bootId: "boot-1",
+            liveSeq: 70,
+            agentId: "a_agg",
+            sessionId: "s_agg",
+            data: {
+              pieceKind: "thinking",
+              turnId: "t_wide",
+              aggregate: true,
+              coveredThroughPieceSeq: 66,
+              payload: { text: "T" },
+            },
+          },
+          {
+            event: "live.piece",
+            bootId: "boot-1",
+            liveSeq: 71,
+            agentId: "a_agg",
+            sessionId: "s_agg",
+            data: {
+              pieceKind: "text",
+              turnId: "t_wide",
+              aggregate: true,
+              coveredThroughPieceSeq: 66,
+              payload: { text: "X" },
+            },
+          },
+        ],
+      },
+    ]);
+    readerWide.ingest({
+      event: "live.piece",
+      bootId: "boot-1",
+      liveSeq: 72,
+      agentId: "a_agg",
+      sessionId: "s_agg",
+      data: { pieceKind: "text", turnId: "t_wide", pieceSeq: 67, payload: { text: "Y" } },
+    });
+    expect(readerWide.rows().map((r) => r.body)).toEqual(["T", "XY"]);
+
+    // 6. Disjoint coveredPieceRanges suppresses covered gap while preserving real hole.
+    const readerRanges = new BridgeChatReader("a_agg", "s_agg");
+    readerRanges.ingestReplay([
+      {
+        walKey: "k_rng",
+        frames: [
+          {
+            event: "live.piece",
+            bootId: "boot-1",
+            liveSeq: 80,
+            agentId: "a_agg",
+            sessionId: "s_agg",
+            data: {
+              pieceKind: "text",
+              turnId: "t_rng",
+              aggregate: true,
+              coveredThroughPieceSeq: 1,
+              coveredPieceRanges: [[2, 2]],
+              payload: { text: "A" },
+            },
+          },
+        ],
+      },
+    ]);
+    readerRanges.ingest({
+      event: "live.piece",
+      bootId: "boot-1",
+      liveSeq: 81,
+      agentId: "a_agg",
+      sessionId: "s_agg",
+      data: { pieceKind: "text", turnId: "t_rng", pieceSeq: 4, payload: { text: "D" } },
+    });
+    expect(readerRanges.rows().map((r) => r.body)).toEqual([
+      "A",
+      "Missing piece 3 of this turn.",
+      "D",
+    ]);
+
+    // 7. Live C seq 3 before aggregate A through 1 must keep C and report only missing 2.
+    const readerLiveFirst = new BridgeChatReader("a_agg", "s_agg");
+    readerLiveFirst.ingest({
+      event: "live.piece",
+      bootId: "boot-1",
+      liveSeq: 90,
+      agentId: "a_agg",
+      sessionId: "s_agg",
+      data: { pieceKind: "text", turnId: "t_lf", pieceSeq: 3, payload: { text: "C" } },
+    });
+    readerLiveFirst.ingestReplay([
+      {
+        walKey: "k_lf",
+        frames: [
+          {
+            event: "live.piece",
+            bootId: "boot-1",
+            liveSeq: 88,
+            agentId: "a_agg",
+            sessionId: "s_agg",
+            data: {
+              pieceKind: "text",
+              turnId: "t_lf",
+              aggregate: true,
+              coveredThroughPieceSeq: 1,
+              payload: { text: "A" },
+            },
+          },
+        ],
+      },
+    ]);
+    expect(readerLiveFirst.rows().map((r) => r.body)).toEqual([
+      "A",
+      "Missing piece 2 of this turn.",
+      "C",
+    ]);
+
+    // 8. Aggregate A through 1 before live A seq 1 must dedup overlap (no AA) and keep tools.
+    const readerAggFirst = new BridgeChatReader("a_agg", "s_agg");
+    readerAggFirst.ingestReplay([
+      {
+        walKey: "k_af",
+        frames: [
+          {
+            event: "live.piece",
+            bootId: "boot-1",
+            liveSeq: 91,
+            agentId: "a_agg",
+            sessionId: "s_agg",
+            data: {
+              pieceKind: "text",
+              turnId: "t_af",
+              aggregate: true,
+              coveredThroughPieceSeq: 1,
+              payload: { text: "A" },
+            },
+          },
+        ],
+      },
+    ]);
+    readerAggFirst.ingest({
+      event: "live.piece",
+      bootId: "boot-1",
+      liveSeq: 92,
+      agentId: "a_agg",
+      sessionId: "s_agg",
+      data: { pieceKind: "text", turnId: "t_af", pieceSeq: 1, payload: { text: "A" } },
+    });
+    readerAggFirst.ingest({
+      event: "live.piece",
+      bootId: "boot-1",
+      liveSeq: 93,
+      agentId: "a_agg",
+      sessionId: "s_agg",
+      data: {
+        pieceKind: "tool_call",
+        turnId: "t_af",
+        pieceSeq: 1,
+        payload: { toolCallId: "tc1", name: "read", input: { p: "a" } },
+      },
+    });
+    const aggFirstRows = readerAggFirst.rows();
+    expect(aggFirstRows.filter((r) => !r.tool).map((r) => r.body)).toEqual(["A"]);
+    expect(aggFirstRows.find((r) => r.tool)?.tool?.id).toBe("tc1");
+
+    // 9. Coverage carried on a non-aggregate pending piece (e.g. question seq 1, pending C seq 3)
+    //    suppresses covered seq 1 and reports only missing 2.
+    const readerNoAgg = new BridgeChatReader("a_agg", "s_agg");
+    readerNoAgg.ingestReplay([
+      {
+        walKey: "k_na",
+        frames: [
+          {
+            event: "live.piece",
+            bootId: "boot-1",
+            liveSeq: 95,
+            agentId: "a_agg",
+            sessionId: "s_agg",
+            data: {
+              pieceKind: "text",
+              turnId: "t_na",
+              pieceSeq: 3,
+              coveredThroughPieceSeq: 1,
+              payload: { text: "C" },
+            },
+          },
+        ],
+      },
+    ]);
+    expect(readerNoAgg.rows().map((r) => r.body)).toEqual([
+      "Missing piece 2 of this turn.",
+      "C",
+    ]);
+
+    // 10. Regressing aggregate snapshot (AB through 2, then older A through 1, then live B2 + C3)
+    //     must be rejected so text stays AB and live B2 dedups while C3 appends -> ABC, no holes.
+    const readerRegress = new BridgeChatReader("a_agg", "s_agg");
+    readerRegress.ingestReplay([
+      {
+        walKey: "k_reg1",
+        frames: [
+          {
+            event: "live.piece",
+            bootId: "boot-1",
+            liveSeq: 100,
+            agentId: "a_agg",
+            sessionId: "s_agg",
+            data: {
+              pieceKind: "text",
+              turnId: "t_reg",
+              aggregate: true,
+              coveredThroughPieceSeq: 2,
+              payload: { text: "AB" },
+            },
+          },
+        ],
+      },
+      {
+        walKey: "k_reg2",
+        frames: [
+          {
+            event: "live.piece",
+            bootId: "boot-1",
+            liveSeq: 99,
+            agentId: "a_agg",
+            sessionId: "s_agg",
+            data: {
+              pieceKind: "text",
+              turnId: "t_reg",
+              aggregate: true,
+              coveredThroughPieceSeq: 1,
+              payload: { text: "A" },
+            },
+          },
+        ],
+      },
+    ]);
+    readerRegress.ingest({
+      event: "live.piece",
+      bootId: "boot-1",
+      liveSeq: 101,
+      agentId: "a_agg",
+      sessionId: "s_agg",
+      data: { pieceKind: "text", turnId: "t_reg", pieceSeq: 2, payload: { text: "B" } },
+    });
+    readerRegress.ingest({
+      event: "live.piece",
+      bootId: "boot-1",
+      liveSeq: 102,
+      agentId: "a_agg",
+      sessionId: "s_agg",
+      data: { pieceKind: "text", turnId: "t_reg", pieceSeq: 3, payload: { text: "C" } },
+    });
+    expect(readerRegress.rows().map((r) => r.body)).toEqual(["ABC"]);
+
+    // 11. Aggregate with explicit pieceSeqs: [1] dedups subsequent live A seq 1 (no AA).
+    const readerSeqs = new BridgeChatReader("a_agg", "s_agg");
+    readerSeqs.ingestReplay([
+      {
+        walKey: "k_seqs",
+        frames: [
+          {
+            event: "live.piece",
+            bootId: "boot-1",
+            liveSeq: 110,
+            agentId: "a_agg",
+            sessionId: "s_agg",
+            data: {
+              pieceKind: "text",
+              turnId: "t_seqs",
+              aggregate: true,
+              pieceSeqs: [1],
+              payload: { text: "A" },
+            },
+          },
+        ],
+      },
+    ]);
+    readerSeqs.ingest({
+      event: "live.piece",
+      bootId: "boot-1",
+      liveSeq: 111,
+      agentId: "a_agg",
+      sessionId: "s_agg",
+      data: { pieceKind: "text", turnId: "t_seqs", pieceSeq: 1, payload: { text: "A" } },
+    });
+    expect(readerSeqs.rows().map((r) => r.body)).toEqual(["A"]);
+
+    // 12. Question-only snapshot carrying coveredThroughPieceSeq: 1 then live B seq 2 -> B, no hole.
+    const readerQuestionOnly = new BridgeChatReader("a_agg", "s_agg");
+    readerQuestionOnly.ingestReplay([
+      {
+        walKey: "k_qo",
+        frames: [
+          {
+            event: "live.question",
+            bootId: "boot-1",
+            liveSeq: 120,
+            agentId: "a_agg",
+            sessionId: "s_agg",
+            data: {
+              questionId: "q1",
+              turnId: "t_qo",
+              pieceSeq: 1,
+              coveredThroughPieceSeq: 1,
+            },
+          },
+        ],
+      },
+    ]);
+    readerQuestionOnly.ingest({
+      event: "live.piece",
+      bootId: "boot-1",
+      liveSeq: 121,
+      agentId: "a_agg",
+      sessionId: "s_agg",
+      data: { pieceKind: "text", turnId: "t_qo", pieceSeq: 2, payload: { text: "B" } },
+    });
+    expect(readerQuestionOnly.rows().map((r) => r.body)).toEqual(["B"]);
+
+    // 13. Cross-representation regression: AB through 2 then older A with pieceSeqs:[1]
+    //     must be rejected so live B2 + C3 yields ABC with no holes.
+    const readerCrossRegress = new BridgeChatReader("a_agg", "s_agg");
+    readerCrossRegress.ingestReplay([
+      {
+        walKey: "k_xreg1",
+        frames: [
+          {
+            event: "live.piece",
+            bootId: "boot-1",
+            liveSeq: 130,
+            agentId: "a_agg",
+            sessionId: "s_agg",
+            data: {
+              pieceKind: "text",
+              turnId: "t_xreg",
+              aggregate: true,
+              coveredThroughPieceSeq: 2,
+              payload: { text: "AB" },
+            },
+          },
+        ],
+      },
+      {
+        walKey: "k_xreg2",
+        frames: [
+          {
+            event: "live.piece",
+            bootId: "boot-1",
+            liveSeq: 129,
+            agentId: "a_agg",
+            sessionId: "s_agg",
+            data: {
+              pieceKind: "text",
+              turnId: "t_xreg",
+              aggregate: true,
+              pieceSeqs: [1],
+              payload: { text: "A" },
+            },
+          },
+        ],
+      },
+    ]);
+    readerCrossRegress.ingest({
+      event: "live.piece",
+      bootId: "boot-1",
+      liveSeq: 131,
+      agentId: "a_agg",
+      sessionId: "s_agg",
+      data: { pieceKind: "text", turnId: "t_xreg", pieceSeq: 2, payload: { text: "B" } },
+    });
+    readerCrossRegress.ingest({
+      event: "live.piece",
+      bootId: "boot-1",
+      liveSeq: 132,
+      agentId: "a_agg",
+      sessionId: "s_agg",
+      data: { pieceKind: "text", turnId: "t_xreg", pieceSeq: 3, payload: { text: "C" } },
+    });
+    expect(readerCrossRegress.rows().map((r) => r.body)).toEqual(["ABC"]);
+
+    // 14. Advancing coverage across representations: AB through 2 -> ABC through 1 + pieceSeqs:[2,3]
+    //     must be accepted (union [1,3] contains [1,2]).
+    const readerCrossAdvance = new BridgeChatReader("a_agg", "s_agg");
+    readerCrossAdvance.ingestReplay([
+      {
+        walKey: "k_xadv1",
+        frames: [
+          {
+            event: "live.piece",
+            bootId: "boot-1",
+            liveSeq: 140,
+            agentId: "a_agg",
+            sessionId: "s_agg",
+            data: {
+              pieceKind: "text",
+              turnId: "t_xadv",
+              aggregate: true,
+              coveredThroughPieceSeq: 2,
+              payload: { text: "AB" },
+            },
+          },
+        ],
+      },
+      {
+        walKey: "k_xadv2",
+        frames: [
+          {
+            event: "live.piece",
+            bootId: "boot-1",
+            liveSeq: 141,
+            agentId: "a_agg",
+            sessionId: "s_agg",
+            data: {
+              pieceKind: "text",
+              turnId: "t_xadv",
+              aggregate: true,
+              coveredThroughPieceSeq: 1,
+              pieceSeqs: [2, 3],
+              payload: { text: "ABC" },
+            },
+          },
+        ],
+      },
+    ]);
+    expect(readerCrossAdvance.rows().map((r) => r.body)).toEqual(["ABC"]);
+
+    // 15. Large union (>256) advancing vs regressing across ranges + singleton pieceSeqs.
+    const readerLargeUnion = new BridgeChatReader("a_agg", "s_agg");
+    readerLargeUnion.ingestReplay([
+      {
+        walKey: "k_lu1",
+        frames: [
+          {
+            event: "live.piece",
+            bootId: "boot-1",
+            liveSeq: 150,
+            agentId: "a_agg",
+            sessionId: "s_agg",
+            data: {
+              pieceKind: "text",
+              turnId: "t_lu",
+              aggregate: true,
+              coveredThroughPieceSeq: 257,
+              payload: { text: "OLD" },
+            },
+          },
+        ],
+      },
+      {
+        walKey: "k_lu2",
+        frames: [
+          {
+            event: "live.piece",
+            bootId: "boot-1",
+            liveSeq: 149,
+            agentId: "a_agg",
+            sessionId: "s_agg",
+            data: {
+              pieceKind: "text",
+              turnId: "t_lu",
+              aggregate: true,
+              coveredPieceRanges: [[1, 130], [132, 258]],
+              payload: { text: "MISSING131" },
+            },
+          },
+        ],
+      },
+    ]);
+    expect(readerLargeUnion.rows().map((r) => r.body)).toEqual(["OLD"]);
+    readerLargeUnion.ingestReplay([
+      {
+        walKey: "k_lu3",
+        frames: [
+          {
+            event: "live.piece",
+            bootId: "boot-1",
+            liveSeq: 151,
+            agentId: "a_agg",
+            sessionId: "s_agg",
+            data: {
+              pieceKind: "text",
+              turnId: "t_lu",
+              aggregate: true,
+              coveredPieceRanges: [[1, 130], [132, 258]],
+              pieceSeqs: [131],
+              payload: { text: "NEW" },
+            },
+          },
+        ],
+      },
+    ]);
+    expect(readerLargeUnion.rows().map((r) => r.body)).toEqual(["NEW"]);
+  });
 });

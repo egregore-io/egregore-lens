@@ -134,6 +134,7 @@ export type BridgeLiveEvent =
         walKey: string;
         frames: Record<string, unknown>[];
         nextOffset: number;
+        truncated?: boolean;
       }>;
       walErrors?: BridgeWalErrorEntry[];
     }
@@ -685,7 +686,12 @@ export function createBridgeLiveClient(options: BridgeLiveOptions) {
           failures = 0;
 
           const replayRaw = Array.isArray(result.replay) ? result.replay : [];
-          const replay: Array<{ walKey: string; frames: Record<string, unknown>[]; nextOffset: number }> = [];
+          const replay: Array<{
+            walKey: string;
+            frames: Record<string, unknown>[];
+            nextOffset: number;
+            truncated?: boolean;
+          }> = [];
           for (const item of replayRaw) {
             if (!object(item) || typeof item.walKey !== "string") continue;
             const frames = Array.isArray(item.frames) ? item.frames.filter(object) : [];
@@ -697,7 +703,12 @@ export function createBridgeLiveClient(options: BridgeLiveOptions) {
               walKeySessions.set(item.walKey, item.sessionId);
             }
             for (const f of frames) recordWalOffset(f, item.walKey);
-            replay.push({ walKey: item.walKey, frames, nextOffset });
+            replay.push({
+              walKey: item.walKey,
+              frames,
+              nextOffset,
+              ...(item.truncated === true ? { truncated: true } : {}),
+            });
           }
 
           const walErrorsRaw = Array.isArray(result.walErrors) ? result.walErrors : [];

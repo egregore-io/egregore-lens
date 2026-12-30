@@ -381,7 +381,9 @@ impl LanePool {
                 );
             }
             Err(err) => {
-                self.release(&key);
+                if err.code != "idempotency_conflict" {
+                    self.release(&key);
+                }
                 resp.insert("error".to_string(), json!({ "code": err.code }));
             }
         }
@@ -524,5 +526,69 @@ mod tests {
         .clone();
         let rb_bad = pool.handle_batch(&batch_bad);
         assert_eq!(rb_bad["error"]["code"], "idempotency_conflict");
+    }
+
+    fn gap_req(req_id: &str, generation: &str, gap_id: &str, missed: u64) -> Map<String, Value> {
+        json!({
+            "protocol": GAP_PROTOCOL,
+            "requestId": req_id,
+            "generation": generation,
+            "binding": {
+                "agentId": "agent-1",
+                "sessionId": "session-1",
+            },
+            "gap": {
+                "gapId": gap_id,
+                "fromSeq": 1,
+                "toSeq": 3,
+                "missedCount": missed,
+                "fromMs": 1000,
+                "toMs": 2000,
+                "reason": "rolled_off",
+            },
+        })
+        .as_object()
+        .unwrap()
+        .clone()
+    }
+
+    #[test]
+    fn handle_gap_replays_across_generations_and_retains_open_lane_on_conflict() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o700));
+        }
+        let gw = "http://127.0.0.1:4100";
+        let lane_key = agent_recording_identity(gw, "agent-1").unwrap();
+
+        let mut pool_first =
+            LanePool::new(tmp.path().to_path_buf(), gw.to_string(), "gen-1".to_string(), 4);
+        let initial_gap = pool_first.handle_gap(&gap_req("gq1", "gen-1", "gap-1", 3));
+        assert_eq!(initial_gap["result"]["action"], "continue");
+        assert_eq!(initial_gap["result"]["status"], "committed");
+        assert!(pool_first.lanes.contains_key(&lane_key));
+        drop(pool_first);
+
+        // Reopen with a new generation: identical gap replays without writing a new revision.
+        let mut pool_second =
+            LanePool::new(tmp.path().to_path_buf(), gw.to_string(), "gen-2".to_string(), 4);
+        let replay_gap = pool_second.handle_gap(&gap_req("gq2", "gen-2", "gap-1", 3));
+        assert_eq!(replay_gap["result"]["action"], "continue");
+        assert_eq!(replay_gap["result"]["status"], "already_committed");
+        assert!(pool_second.lanes.contains_key(&lane_key));
+        let lane_before = pool_second.lanes.get(&lane_key).unwrap() as *const AgentHookRecorder;
+
+        // Same gapId with changed content returns idempotency_conflict and retains the same open lane.
+        let conflict_gap = pool_second.handle_gap(&gap_req("gq3", "gen-2", "gap-1", 9));
+        assert_eq!(conflict_gap["error"]["code"], "idempotency_conflict");
+        assert!(pool_second.lanes.contains_key(&lane_key));
+        let lane_after = pool_second.lanes.get(&lane_key).unwrap() as *const AgentHookRecorder;
+        assert_eq!(lane_before, lane_after);
+
+        // Subsequent good append succeeds on the retained open lane.
+        let good_follow_up = pool_second.handle_single(&single_req("gq4", "inv-after-gap", "gen-2", "rt-2", "ok"));
+        assert_eq!(good_follow_up["result"]["action"], "continue");
     }
 }

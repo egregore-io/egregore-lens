@@ -530,21 +530,6 @@ pub fn encode_batch_groups(
     Ok(groups)
 }
 
-pub fn encode_batch_records(
-    binding: &Value,
-    events: &[Value],
-    generation: &str,
-) -> Result<(Vec<Value>, Vec<Value>)> {
-    let groups = encode_batch_groups(binding, events, generation)?;
-    let mut normalized = Vec::with_capacity(groups.len());
-    let mut records = Vec::new();
-    for (event, ev_records) in groups {
-        records.extend(ev_records);
-        normalized.push(event);
-    }
-    Ok((normalized, records))
-}
-
 /// Extract the source event's creation timestamp (Unix nanoseconds) from `event.document.data`,
 /// honoring `createdAt` / `created_at` (transcript or forwarder-normalized hook `at`), raw hook
 /// `at`, `timestampMs` / `timestamp_ms`, `timestamp`, `ts`, `when`, and `nativePosition.tsMs`.

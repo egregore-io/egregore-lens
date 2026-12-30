@@ -943,6 +943,99 @@ describe("Action Board rail ticket open regression", () => {
         rightChatId,
       ]);
       expect(result.current.layout.state.regions.right.activeSurfaceId).toBe(rightFilesId);
+
+      // Re-opening exclusive and hiding the right rail (closeRegion) also keeps the parked shared tabs.
+      act(() => {
+        exclusiveId = result.current.layout.openSurface({
+          kind: "extension",
+          surfaceId: "exclusive-park-hide-test",
+          extensionId: "lens.test.park-exclusive",
+          extensionSurfaceId: "exclusive-takeover",
+          regionAffinity: "right",
+          regionClaim: "exclusive",
+          exit: { kind: "close-surface", surfaceId: "exclusive-park-hide-test" },
+          title: "Exclusive Takeover",
+        });
+      });
+      act(() => {
+        result.current.layout.closeRegion("right");
+      });
+      expect(result.current.layout.state.regions.right.mode).toBe("closed");
+      expect(surfaceIdsInTree(result.current.layout.state.regions.right.previousTree ?? null)).toEqual([
+        rightFilesId,
+        rightChatId,
+      ]);
+      expect(result.current.layout.state.regions.right.previousActiveSurfaceId).toBe(rightFilesId);
+      expect(result.current.layout.state.surfaces[rightFilesId]).toBeDefined();
+      expect(result.current.layout.state.surfaces[rightChatId]).toBeDefined();
+      act(() => {
+        result.current.layout.restoreRegion("right");
+      });
+      expect(result.current.layout.state.regions.right.mode).toBe("open");
+      expect(surfaceIdsInTree(result.current.layout.state.regions.right.tree)).toEqual([
+        rightFilesId,
+        rightChatId,
+      ]);
+      expect(result.current.layout.state.regions.right.activeSurfaceId).toBe(rightFilesId);
+
+      // Whole-screen exit restoring a closed right rail also keeps parked shared tabs over an exclusive surface.
+      act(() => {
+        const mainId = result.current.layout.state.regions.main.activeSurfaceId!;
+        result.current.layout.maximizeSurface(mainId);
+      });
+      act(() => {
+        const current = result.current.layout.state;
+        const exclusiveSurfaceId = "exclusive-park-fullscreen-test";
+        const parkedTree = current.regions.right.previousTree ?? current.regions.right.tree;
+        result.current.layout.restoreLayout({
+          ...current,
+          maximized: current.maximized?.wholeScreenRestore
+            ? {
+                ...current.maximized,
+                wholeScreenRestore: {
+                  ...current.maximized.wholeScreenRestore,
+                  rightMode: "closed" as const,
+                },
+              }
+            : current.maximized,
+          surfaces: {
+            ...current.surfaces,
+            [exclusiveSurfaceId]: {
+              id: exclusiveSurfaceId,
+              kind: "extension",
+              extensionId: "lens.test.park-exclusive",
+              extensionSurfaceId: "exclusive-takeover",
+              regionAffinity: "right",
+              closePolicy: "close-leaf",
+              regionClaim: "exclusive",
+              exit: { kind: "close-surface", surfaceId: exclusiveSurfaceId },
+              title: "Exclusive Takeover",
+            },
+          },
+          regions: {
+            ...current.regions,
+            right: {
+              ...current.regions.right,
+              mode: "open",
+              tree: { id: "leaf-excl-fs", type: "leaf", surfaceId: exclusiveSurfaceId },
+              activeSurfaceId: exclusiveSurfaceId,
+              previousTree: parkedTree,
+              previousActiveSurfaceId: rightFilesId,
+            },
+          },
+        });
+      });
+      act(() => {
+        result.current.layout.restoreMaximizedSurface();
+      });
+      expect(result.current.layout.state.regions.right.mode).toBe("closed");
+      expect(surfaceIdsInTree(result.current.layout.state.regions.right.previousTree ?? null)).toEqual([
+        rightFilesId,
+        rightChatId,
+      ]);
+      expect(result.current.layout.state.regions.right.previousActiveSurfaceId).toBe(rightFilesId);
+      expect(result.current.layout.state.surfaces[rightFilesId]).toBeDefined();
+      expect(result.current.layout.state.surfaces[rightChatId]).toBeDefined();
     } finally {
       await exclusiveExt.dispose();
     }

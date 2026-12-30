@@ -43,13 +43,15 @@ export function nexusObjects() {
       const call = JSON.parse(new TextDecoder().decode(bytes));
       const callId = call.params?.callId;
       if (call.method !== "live.command" || !callId) return reply;
-      const status = await bridgeLive.request?.("live.command.status", { callId }).catch(() => undefined);
-      if (signal.aborted) return reply;
-      if (status?.ok) {
+      async function confirmed() {
+        const status = await bridgeLive.request?.("live.command.status", { callId }).catch(() => undefined);
+        if (signal.aborted || !status?.ok) return;
         const result = status.result as { callId?: string; found?: boolean; outcome?: { callId?: string } };
-        if (result?.callId === callId && result.found && result.outcome?.callId === callId)
+        if (result?.callId === callId && result.found === true && result.outcome?.callId === callId)
           return new TextEncoder().encode(JSON.stringify(result.outcome));
       }
+      const outcome = await confirmed();
+      if (outcome || signal.aborted) return outcome ?? reply;
       const resend = await new Promise<boolean>(resolve => {
         const id = toast({ message: "Nexus couldn’t confirm delivery.", actionLabel: "Resend", durationMs: 15000,
           onAction: () => finish(true), onExpire: () => finish(false) });
@@ -62,6 +64,7 @@ export function nexusObjects() {
       });
       if (!resend || signal.aborted) return reply;
       const retry = await openNexus(generation, bytes).catch(() => "unknown" as const);
+      if (retry === "unknown" && !signal.aborted) return (await confirmed()) ?? "unknown";
       return retry === "not_reached" ? "unknown" : retry;
     };
   }

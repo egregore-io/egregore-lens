@@ -776,7 +776,7 @@ it("checks a lost SDK reply before offering a deliberate resend with the origina
     openNexus: async (_: string, bytes: Uint8Array) => {
       const { callId } = JSON.parse(new TextDecoder().decode(bytes)).params;
       keys.push(callId);
-      return keys.length < 3 ? "unknown" : new TextEncoder().encode(JSON.stringify(done(callId)));
+      return "unknown";
     },
   });
   try {
@@ -789,9 +789,11 @@ it("checks a lost SDK reply before offering a deliberate resend with the origina
     await vi.waitFor(() => expect(toast).toHaveBeenCalledOnce());
     expect(keys).toEqual(["first", "second"]);
     expect(request).toHaveBeenLastCalledWith("live.command.status", { callId: "second" });
+    found = true;
     toast.mock.calls[0][0].onAction?.();
     expect((await pending).state).toBe("done");
     expect(keys).toEqual(["first", "second", "second"]);
+    expect(request).toHaveBeenCalledTimes(3);
     nexus.retire();
   } finally {
     toast.mockRestore();

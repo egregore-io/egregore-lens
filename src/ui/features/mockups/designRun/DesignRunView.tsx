@@ -438,7 +438,8 @@ export function DesignRunView(props: DesignRunViewProps) {
 
   // Host review state of the live board drives tools, notes and undo (5.x).
   const selectTool = (next: DesignRunTool) => {
-    const value = tool === next ? "look" : next;
+    // Pressing Note while it is already on keeps Note on; Look/Select or Escape leaves it.
+    const value = next === "note" ? "note" : tool === next ? "look" : next;
     if (narrow) setNotesOpen(false);
     // a Canvas tile too small for the note card notes in Focus on that board instead.
     if (value === "note" && map && !tileFitsNote()) {
@@ -452,11 +453,33 @@ export function DesignRunView(props: DesignRunViewProps) {
     }
     setTool(value);
   };
+  const lastToolSync = useRef<{ host: MockupHeaderState | null; tool: DesignRunTool }>({ host: null, tool });
   useEffect(() => {
-    if (!host) return;
-    if (tool === "note" && (host.canvasMode !== "note" || host.editingText)) host.onSelectNote?.();
-    // Edit (an element) picks through the board's edit spec; the review layer only looks.
-    else if (tool !== "note" && (host.canvasMode !== "look" || host.editingText)) host.onSelectLook?.();
+    if (!host) {
+      lastToolSync.current = { host: null, tool };
+      return;
+    }
+    const prev = lastToolSync.current;
+    // Push tool -> host only when DesignRunView changed tool (or a new board mounted).
+    // When host switches canvasMode on its own (e.g. N key or Go on writing), mirror it instead of fighting back to Look.
+    const toolChanged = prev.tool !== tool;
+    const hostChanged = prev.host !== host;
+    if (toolChanged || (prev.host === null && tool !== "look")) {
+      lastToolSync.current = { host, tool };
+      if (tool === "note" && (host.canvasMode !== "note" || host.editingText)) host.onSelectNote?.();
+      else if (tool !== "note" && (host.canvasMode !== "look" || host.editingText)) host.onSelectLook?.();
+      return;
+    }
+    if (hostChanged) {
+      lastToolSync.current = { host, tool };
+      if (host.canvasMode === "note" && !host.editingText && tool === "look") {
+        lastToolSync.current = { host, tool: "note" };
+        setTool("note");
+      } else if (host.canvasMode === "look" && tool === "note") {
+        lastToolSync.current = { host, tool: "look" };
+        setTool("look");
+      }
+    }
   }, [tool, host]);
 
   const enterFocus = (revision?: string, keepTool: DesignRunTool = "look") => {
@@ -1394,7 +1417,6 @@ export function DesignRunView(props: DesignRunViewProps) {
         setNotesOpen(!notesOpen);
         if (narrow) setNav(false);
       }
-      setTool("look");
     },
     onApprove: () => setSheet({ kind: "approve" }),
     onHistory: () => setSheet({ kind: "history" }),

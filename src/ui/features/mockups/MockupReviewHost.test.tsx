@@ -23,7 +23,7 @@ const fixture = vi.hoisted(() => {
   };
   const readTree = vi.fn();
   const port = {
-    subscribe: vi.fn(() => () => undefined),
+    subscribe: vi.fn((_listener: (event: unknown) => void) => () => undefined),
     appendComment: vi.fn(),
     closeThread: vi.fn(),
     reopenThread: vi.fn(),
@@ -2091,4 +2091,148 @@ it("keeps a half-written note while its pane is hidden and shown again, also whe
   await waitFor(() => expect(screen.getByTestId("mockup-canvas-pins").querySelector("[data-review-pin=t1]")).toBeTruthy());
   expect(fixture.review.open).toHaveBeenCalledTimes(1);
   expect(field().value).toBe("Half a tho");
+});
+
+it("parks an open draft on explicit header version switch, pins restored older drafts across incoming versions, releases after save, and preserves element-edit pins", async () => {
+  const testPath = `${PATH}.pin-check`;
+  const subs = new Set<(event: unknown) => void>();
+  fixture.port.subscribe.mockImplementation((listener: (event: unknown) => void) => {
+    subs.add(listener);
+    return () => void subs.delete(listener);
+  });
+  const makeFile = (top: number, marks: ReviewMark[] = []): ReviewFile => ({
+    ...doc(marks),
+    path: testPath,
+    versions: Array.from({ length: top }, (_, i) => ({
+      number: i + 1,
+      hash: `h${i + 1}`,
+      source_hash: `s${i + 1}`,
+      author: i === 0 ? "Operator" : "Agent",
+      created_at: i + 1,
+      edits: [],
+      texts: {},
+    })),
+  });
+  let currentTop = 2;
+  const savedNotes: { version: number; key?: string; body: string }[] = [];
+  fixture.review.open.mockImplementation(async () => makeFile(currentTop));
+  fixture.review.note.mockImplementation(async (input: { version: number; key?: string; body: string }) => {
+    savedNotes.push({ version: input.version, key: input.key, body: input.body });
+    const id = `n-${savedNotes.length}`;
+    return { ...makeFile(currentTop, [makeMark(id, input.version, "open")]), created_thread_id: id };
+  });
+  const pushVersion = async (nextTop: number) => {
+    currentTop = nextTop;
+    await act(async () => {
+      for (const listener of [...subs]) listener({ subjectKind: null });
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+  };
+
+  let header: MockupHeaderState | null = null;
+  const firstMount = render(
+    <MockupReviewHost
+      inSurfaceFrame
+      name="notify-settings"
+      onHeaderChange={(next) => { header = next; }}
+      path={testPath}
+    />,
+  );
+  await screen.findByTestId("served");
+  await waitFor(() => expect(header?.version).toBe(2));
+
+  // 1. Header version switch while a draft is open parks the draft instead of saving it on the new version.
+  act(() => { header!.onVersionChange(1); });
+  await waitFor(() => expect(header?.version).toBe(1));
+  fireEvent.click(screen.getByText("Pick element"));
+  const field = () => screen.queryByRole("textbox", { name: /what should change/i }) as HTMLTextAreaElement | null;
+  fireEvent.change(field()!, { target: { value: "Draft from v1" } });
+  act(() => { header!.onVersionChange(2); });
+  await waitFor(() => expect(header?.version).toBe(2));
+  expect(field()).toBeNull();
+  expect(screen.getByRole("list", { name: "Notes not saved yet" }).textContent).toContain("Draft from v1");
+
+  // 2. Resuming "Draft from v1" while viewing v2 restores v1 (never saves v1's anchor onto v2).
+  fireEvent.click(screen.getByRole("button", { name: "Go on writing" }));
+  await waitFor(() => expect(header?.version).toBe(1));
+  await waitFor(() => expect(field()?.value).toBe("Draft from v1"));
+  fireEvent.click(screen.getByText("Save"));
+  await waitFor(() => expect(savedNotes).toHaveLength(1));
+  expect(savedNotes[0]).toMatchObject({ version: 1, key: "element:0.3" });
+  expect(savedNotes[0]!.body).toContain("Draft from v1");
+
+  // 3. Restore v1 draft while latest is v2, then receive v3: stays pinned on v1 and saves against v1 with exact anchor.
+  act(() => { header!.onVersionChange(1); });
+  await waitFor(() => expect(header?.version).toBe(1));
+  fireEvent.click(screen.getByText("Pick element"));
+  fireEvent.change(field()!, { target: { value: "Pinned on v1" } });
+  firstMount.unmount();
+
+  header = null;
+  const secondMount = render(
+    <MockupReviewHost
+      inSurfaceFrame
+      name="notify-settings"
+      onHeaderChange={(next) => { header = next; }}
+      path={testPath}
+    />,
+  );
+  await screen.findByTestId("served");
+  await waitFor(() => expect(field()?.value).toBe("Pinned on v1"));
+  await waitFor(() => expect(header?.version).toBe(1));
+  await pushVersion(3);
+  await waitFor(() => expect(header?.version).toBe(1));
+  expect(screen.getByText(/v3 is ready/)).toBeTruthy();
+  fireEvent.click(screen.getByText("Save"));
+  await waitFor(() => expect(savedNotes).toHaveLength(2));
+  expect(savedNotes[1]).toMatchObject({ version: 1, key: "element:0.3" });
+  expect(savedNotes[1]!.body).toContain("Pinned on v1");
+
+  // 4. After saving, the automatic pin releases to latest (v3).
+  await waitFor(() => expect(header?.version).toBe(3));
+  secondMount.unmount();
+
+  // 5. An element-edit auto-pin survives incoming versions, and releases once element edit ends.
+  header = null;
+  const editMount = render(
+    <MockupReviewHost
+      inSurfaceFrame
+      name="notify-settings"
+      onHeaderChange={(next) => { header = next; }}
+      path={testPath}
+      elementEdit={{ edit: { on: true, ops: [], select: null, marks: [], hot: null }, onInspect: vi.fn() }}
+    />,
+  );
+  await screen.findByTestId("served");
+  await waitFor(() => expect(header?.version).toBe(3));
+  await pushVersion(4);
+  await waitFor(() => expect(header?.version).toBe(3));
+  await pushVersion(5);
+  await waitFor(() => expect(header?.version).toBe(3));
+  act(() => { header!.onSelectLook?.(); });
+  editMount.rerender(
+    <MockupReviewHost
+      inSurfaceFrame
+      name="notify-settings"
+      onHeaderChange={(next) => { header = next; }}
+      path={testPath}
+      elementEdit={null}
+    />,
+  );
+  await waitFor(() => expect(header?.version).toBe(5));
+
+  // 6. Leaving Note -> Look without placing a note releases the automatic pin, while a manual version choice stays put.
+  act(() => { header!.onSelectNote?.(); });
+  await pushVersion(6);
+  await waitFor(() => expect(header?.version).toBe(5));
+  act(() => { header!.onSelectLook?.(); });
+  await waitFor(() => expect(header?.version).toBe(6));
+  act(() => { header!.onVersionChange(2); });
+  await waitFor(() => expect(header?.version).toBe(2));
+  act(() => { header!.onSelectNote?.(); });
+  await pushVersion(7);
+  act(() => { header!.onSelectLook?.(); });
+  await waitFor(() => expect(header?.version).toBe(2));
 });

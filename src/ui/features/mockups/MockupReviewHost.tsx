@@ -372,8 +372,21 @@ function MockupReviewVisit({
     }
   };
   const latestRef = useRef<number | undefined>(undefined);
+  const shownNumberRef = useRef<number | undefined>(undefined);
+  const chosenVersionRef = useRef<number | null>(chosenVersion);
+  chosenVersionRef.current = chosenVersion;
+  const hasElementEdit = Boolean(elementEdit?.edit);
+  const elementEditActiveRef = useRef(hasElementEdit);
+  elementEditActiveRef.current = hasElementEdit;
+  const prevElementEditActiveRef = useRef(hasElementEdit);
+  const prevCanvasModeRef = useRef(canvasMode);
+  const parkDraftRef = useRef<(() => void) | null>(null);
+  const autoPinnedRef = useRef(false);
+  const prevEditingVersionRef = useRef<number | null>(null);
+  const editingVersionRef = useRef<number | null>(editingVersion);
+  editingVersionRef.current = editingVersion;
   const working = useRef(false);
-  working.current = canvasMode === "note" || Boolean(elementEdit?.edit);
+  working.current = canvasMode === "note" || Boolean(elementEdit?.edit) || editingVersionRef.current !== null;
   const operator = useOperatorIdentity({ projectId: file?.project_id ?? null });
   const snapshotItems = useMemo(() => (file ? reviewSnapshotItems(file.marks) : []), [file]);
   const owner = useMockupOwner({ path, file, sourceAgent, hasDrafts: snapshotItems.length > 0 });
@@ -417,7 +430,12 @@ function MockupReviewVisit({
     // A version made elsewhere is in the list at once; the page someone works on stays the one shown.
     const before = latestRef.current;
     if (before !== undefined && answer.value.versions.at(-1)?.number !== before && working.current) {
-      setChosenVersion((chosen) => chosen ?? before);
+      const pinTarget = editingVersionRef.current ?? shownNumberRef.current ?? before;
+      setChosenVersion((chosen) => {
+        if (chosen !== null) return chosen;
+        autoPinnedRef.current = true;
+        return pinTarget;
+      });
     }
     publish(answer.value);
   }, [publish]);
@@ -436,16 +454,50 @@ function MockupReviewVisit({
 
   const latest = file?.versions.at(-1)?.number;
   latestRef.current = latest;
-  const editingVersionRef = useRef<number | null>(editingVersion);
-  editingVersionRef.current = editingVersion;
-  const handleEditingVersion = useCallback(
-    (next: number | null) => {
-      setEditingVersion(next);
-      if (next === null) setChosenVersion((prev) => (prev === latest ? null : prev));
-    },
-    [latest],
-  );
+  const handleEditingVersion = useCallback((next: number | null) => {
+    const prev = prevEditingVersionRef.current;
+    prevEditingVersionRef.current = next;
+    editingVersionRef.current = next;
+    setEditingVersion(next);
+    // Resuming a parked draft from another version brings that draft's own version into view.
+    if (next !== null && next !== prev && chosenVersionRef.current !== null && chosenVersionRef.current !== next) {
+      autoPinnedRef.current = false;
+      setChosenVersion(null);
+      return;
+    }
+    // Release an automatic pin only when real layer work ends (and no element edit is active),
+    // never on a replayed null when latest changes. Manual version choices stay untouched.
+    if (prev !== null && next === null && !elementEditActiveRef.current) {
+      if (autoPinnedRef.current) {
+        autoPinnedRef.current = false;
+        setChosenVersion(null);
+      } else {
+        setChosenVersion((chosen) => (chosen === latestRef.current ? null : chosen));
+      }
+    }
+  }, []);
+  useEffect(() => {
+    const wasEditing = prevElementEditActiveRef.current;
+    prevElementEditActiveRef.current = hasElementEdit;
+    if (wasEditing && !hasElementEdit && autoPinnedRef.current && editingVersionRef.current === null && canvasModeRef.current !== "note") {
+      autoPinnedRef.current = false;
+      setChosenVersion(null);
+    }
+  }, [hasElementEdit]);
+  useEffect(() => {
+    const wasMode = prevCanvasModeRef.current;
+    prevCanvasModeRef.current = canvasMode;
+    if (wasMode === "note" && canvasMode === "look" && autoPinnedRef.current && editingVersionRef.current === null && !elementEditActiveRef.current) {
+      autoPinnedRef.current = false;
+      setChosenVersion(null);
+    }
+  }, [canvasMode]);
   const selectVersion = useCallback((number: number) => {
+    if (number !== shownNumberRef.current) {
+      parkDraftRef.current?.();
+      editingVersionRef.current = null;
+    }
+    autoPinnedRef.current = false;
     setReviewTool((current) => (current === "edit" ? "note" : current));
     setCompareLeftId(null);
     setCompareRightId(null);
@@ -457,6 +509,7 @@ function MockupReviewVisit({
   }, []);
   const selected = chosenVersion ?? editingVersion ?? latest;
   const shown = file?.versions.find((v) => v.number === selected);
+  shownNumberRef.current = shown?.number;
   const primaryHash = shown ? `${shown.number}:${shown.source_hash}` : undefined;
   const served = useServedVersion(path, primaryHash, shown?.number, shown?.source_hash, file);
 
@@ -727,6 +780,11 @@ function MockupReviewVisit({
           {readError} {retry}
         </div>
       )}
+      {latest !== undefined && shown.number < latest && canvasMode === "note" && (
+        <div className="review-bar" role="status">
+          <span>v{latest} is ready — you&apos;re still on v{shown.number} until this note is saved.</span>
+        </div>
+      )}
       <ReviewCopyNotice file={file} retry={retry} onReplace={api.replaceCopy && ((former) =>
         void api.replaceCopy?.(path, former).then(saved, (error) => setReadError(humanErrorMessage(error, "Could not replace the copy."))))} />
       {comparePanes ? (
@@ -740,6 +798,7 @@ function MockupReviewVisit({
       ) : (
         <ReviewNoteDraftContext.Provider value={noteDrafts}>
         <ReviewLayer
+        parkDraftRef={parkDraftRef}
         openNoteRequest={openNoteRequest}
         mockupDock={inSurfaceFrame ? (ready?.partition === "lens-mobile" ? "phone" : "desktop") : undefined}
         notesOperator={operator?.name}
@@ -823,6 +882,9 @@ function MockupReviewVisit({
           )
         }
         onCreateNote={async (anchor, body, files) => {
+          if (editingVersionRef.current !== null && editingVersionRef.current !== shown.number) {
+            throw new Error(`Switch back to v${editingVersionRef.current} to save this note on the version it was placed on.`);
+          }
           const next = await api.note({
             path,
             ...shownFile(file),

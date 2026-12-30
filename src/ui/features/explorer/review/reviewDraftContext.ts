@@ -25,8 +25,12 @@ export interface ReviewNoteDraft {
   left?: readonly ReviewNoteLeft[];
 }
 
-/** A new note that was begun and left: its place and its words. */
-export type ReviewNoteLeft = { readonly anchor: import("./reviewTypes").ReviewAnchor; readonly words: string };
+/** A new note that was begun and left: its place, its words, and the version it was placed on. */
+export type ReviewNoteLeft = {
+  readonly anchor: import("./reviewTypes").ReviewAnchor;
+  readonly words: string;
+  readonly version?: number;
+};
 
 export interface ReviewNoteDraftStore {
   get: () => ReviewNoteDraft | null;

@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
   type KeyboardEvent,
+  type MutableRefObject,
 } from "react";
 import { Check, MessageSquare, Minus, Plus, Type } from "lucide-react";
 import { ReviewAvatar, ReviewButton } from "./ReviewControls";
@@ -55,11 +56,29 @@ function openedAgain(saved: ReviewNoteDraft | null, serial = 1) {
 type Left = ReviewNoteLeft & { readonly serial: number };
 /** Numbers below zero: no draft of this layer has one. */
 const leftAgain = (saved: ReviewNoteDraft | null): readonly Left[] =>
-  (saved?.left ?? []).map(({ anchor, words }, index) => ({ anchor, words, serial: -1 - index }));
+  (saved?.left ?? []).map(({ anchor, words, version }, index) => ({
+    anchor,
+    words,
+    ...(version === undefined ? {} : { version }),
+    serial: -1 - index,
+  }));
 const leftToKeep = (left: readonly Left[]) =>
-  left.length ? { left: left.map(({ anchor, words }) => ({ anchor, words })) } : {};
+  left.length
+    ? {
+        left: left.map(({ anchor, words, version }) => ({
+          anchor,
+          words,
+          ...(version === undefined ? {} : { version }),
+        })),
+      }
+    : {};
 
-export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: boolean }) {
+export function ReviewLayer(
+  props: ReviewLayerProps & {
+    sendVisibleSnapshot?: boolean;
+    parkDraftRef?: MutableRefObject<(() => void) | null>;
+  },
+) {
   const { fileName, notes, versions, version, onVersionChange } = props;
   const latest = versions.at(-1)?.number ?? version;
   const root = useRef<HTMLDivElement>(null);
@@ -81,6 +100,7 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
   const placement = useNotesPlacement(props.mockupDock === "desktop", props.notesOperator);
   const dock = placement.floating ? undefined : props.mockupDock;
   const [missing, setMissing] = useState<{ version: number; ids: Set<string> }>();
+  const [draftMissing, setDraftMissing] = useState(false);
   const onMissingNotes = useCallback((ids: string[]) => {
     setMissing((previous) =>
       previous?.version === version && previous.ids.size === ids.length &&
@@ -149,8 +169,11 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
     dropDraftText();
     const words = draft ? composerTexts["draft-" + draft.serial] : undefined;
     if (!draft || !words?.trim()) return;
-    const { anchor, serial } = draft;
-    setLeft((prev) => [...prev.filter((one) => one.serial !== serial), { anchor, words, serial }]);
+    const { anchor, version: draftVersion, serial } = draft;
+    setLeft((prev) => [
+      ...prev.filter((one) => one.serial !== serial),
+      { anchor, words, version: draftVersion, serial },
+    ]);
   }, [dropDraftText]);
   const goOnWriting = (one: Left) => {
     leaveDraft();
@@ -159,18 +182,33 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
     setReplyVersion(null);
     setId(null);
     setError("");
+    setDraftMissing(false);
     setComposerText("draft-" + next, one.words);
-    setDraft({ anchor: one.anchor, version: versionRef.current, serial: next });
+    setDraft({ anchor: one.anchor, version: one.version ?? versionRef.current, serial: next });
     setMinimized(false);
+    setLocalTool("note");
+    props.onToolChange?.("note");
   };
   const serial = useRef(draft?.serial ?? 0);
+  useEffect(() => {
+    if (begun.draft) {
+      setLocalTool("note");
+      props.onToolChange?.("note");
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   useEffect(() => noteDraftStore?.onRestored?.((restored) => {
     const next = openedAgain(restored, serial.current + 1);
     if (next.draft) serial.current = next.draft.serial;
     setComposerTexts(next.composerTexts);
     setDraft(next.draft);
+    setDraftMissing(false);
     setLeft(next.left);
-    if (next.draft) setId(null);
+    if (next.draft) {
+      setId(null);
+      setLocalTool("note");
+      props.onToolChange?.("note");
+    }
   }), [noteDraftStore]);
   const [jumpTo, setJumpTo] = useState<ReviewCanvasRenderProps["jumpTo"]>(null);
   const [textDraft, setTextDraft] = useState<ReviewTextDraft>(() => {
@@ -246,17 +284,21 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
   useEffect(() => {
     if (prevShownVersion.current !== version) {
       setMissing(undefined);
-      leaveDraft();
-      setReplyVersion(null);
-      setDraft(null);
-      setId(null);
-      setMinimized(false);
-      setHandoffMinimizedPinFocus(false);
-      setError("");
-      setJumpTo(null);
+      // Keep any started draft open where it was when a new version arrives;
+      // explicit user version switches go through changeVersion() -> close().
+      if (!activeDraftSerialRef.current) {
+        setDraftMissing(false);
+        setJumpTo(null);
+      }
+      if (activeIdRef.current && !notes.some((note) => note.id === activeIdRef.current && note.version <= version)) {
+        setReplyVersion(null);
+        setId(null);
+        setMinimized(false);
+        setHandoffMinimizedPinFocus(false);
+      }
     }
     prevShownVersion.current = version;
-  }, [version]);
+  }, [version, notes]);
   const [busy, setBusy] = useState(false);
   const inFlight = useRef(false);
   // slice 1 / the Send island's sending phase and the last send's report.
@@ -390,6 +432,23 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
     }
   }
 
+  const parkDraftRef = props.parkDraftRef;
+  useEffect(() => {
+    if (!parkDraftRef) return;
+    parkDraftRef.current = () => {
+      leaveDraft();
+      setReplyVersion(null);
+      setDraft(null);
+      setDraftMissing(false);
+      setId(null);
+      setMinimized(false);
+      setHandoffMinimizedPinFocus(false);
+      setError("");
+    };
+    return () => {
+      parkDraftRef.current = null;
+    };
+  }, [parkDraftRef, leaveDraft]);
   function close(restoreFocus = false) {
     leaveDraft();
     setReplyVersion(null);
@@ -616,6 +675,7 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
               }
               setReplyVersion(null);
               setDraft(null);
+              setDraftMissing(false);
               setError("");
               setId(createdId);
               setMinimized(nextMinimized);
@@ -860,16 +920,28 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
             </div>
           )
         )}
+        {draft && draftMissing && (
+          <div className="review-bar" role="status">
+            <span>The place for this note isn&apos;t on v{version}. Your words are kept — pick a new spot or save it as is.</span>
+          </div>
+        )}
         {left.length > 0 && (
-          <ul className="review-left" aria-label="Notes not saved yet">
-            {left.map((one) => (
-              <li key={one.serial}>
-                <span>Not saved yet: <q>{one.words.trim()}</q></span>
-                <button type="button" className="review-action" onClick={() => goOnWriting(one)}>Go on writing</button>
-                <button type="button" className="review-action" onClick={() => setLeft((prev) => prev.filter(({ serial }) => serial !== one.serial))}>Discard</button>
-              </li>
-            ))}
-          </ul>
+          <>
+            {props.toolInactive && (
+              <div className="review-bar" role="status">
+                <span>Look is on — switch to Note to place a new note.</span>
+              </div>
+            )}
+            <ul className="review-left" aria-label="Notes not saved yet">
+              {left.map((one) => (
+                <li key={one.serial}>
+                  <span>Not saved yet: <q>{one.words.trim()}</q></span>
+                  <button type="button" className="review-action" onClick={() => goOnWriting(one)}>Go on writing</button>
+                  <button type="button" className="review-action" onClick={() => setLeft((prev) => prev.filter(({ serial }) => serial !== one.serial))}>Discard</button>
+                </li>
+              ))}
+            </ul>
+          </>
         )}
         <div className="review-stage">
           {props.renderCanvas({
@@ -886,6 +958,7 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
               setId(null);
               setMinimized(false);
               setHandoffMinimizedPinFocus(false);
+              setDraftMissing(false);
               const next = ++serial.current;
               // The person picked another place for what is being written: the words go along.
               const words = draft ? composerTexts["draft-" + draft.serial] : undefined;
@@ -894,6 +967,8 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
               setDraft({ anchor, version, serial: next });
               setAuthorFilter(null);
               setError("");
+              setLocalTool("note");
+              props.onToolChange?.("note");
             },
             onOpenNote: (noteId) => {
               if (noteId === id && minimized && !panelOwnsCard) {
@@ -925,6 +1000,7 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
             },
             jumpTo: props.mockupDock && jumpTo?.id !== activeNoteId ? null : jumpTo,
             onMissingNotes: props.mockupDock ? onMissingNotes : undefined,
+            onDraftMissing: props.mockupDock ? setDraftMissing : undefined,
             onPageCount: setPages,
             pendingEdits: version === editBase ? edits : [],
             onTextEdit: changeText,

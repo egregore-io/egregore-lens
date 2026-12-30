@@ -2970,4 +2970,54 @@ describe("PDF whole-screen left tab (Find, Contents, Pages) and right tabs (Comm
     expect(observedActiveTabId).toBe("comments");
     expect(screen.getByText("No comments yet.")).toBeTruthy();
   });
+
+  it.each(["mockups", "files", "pdf"] as const)(
+    "keeps %s left tab owned by the rail when the left rail closes instead of falling back inline",
+    (tabId) => {
+      const ownerId = `ws-${tabId}`;
+      function Surface() {
+        const hosted = useWholeScreenLeftHosted(tabId);
+        return (
+          <div data-testid="surface-state" data-left-hosted={String(hosted)}>
+            <WholeScreenLeftTab id={tabId} label={tabId} Icon={LayoutGrid}>
+              <div data-testid="rail-list">{tabId} list</div>
+            </WholeScreenLeftTab>
+            {hosted ? null : <div data-testid="inline-fallback">{tabId} inline</div>}
+          </div>
+        );
+      }
+      function Harness({ railOpen, ownsLeftRail }: { railOpen: boolean; ownsLeftRail: boolean }) {
+        return (
+          <WholeScreenSlotsProvider>
+            <WholeScreenOwnerContext.Provider
+              value={{ surfaceId: ownerId, wholeScreen: ownsLeftRail, ownsLeftRail, ownsRightDrawer: ownsLeftRail }}
+            >
+              <Surface />
+            </WholeScreenOwnerContext.Provider>
+            {railOpen ? <WholeScreenLeftTarget owner={ownerId} tabId={tabId} /> : null}
+          </WholeScreenSlotsProvider>
+        );
+      }
+
+      const { rerender } = render(<Harness railOpen ownsLeftRail />);
+      expect(screen.getByTestId("surface-state").dataset.leftHosted).toBe("true");
+      expect(screen.getByTestId("rail-list")).toBeTruthy();
+      expect(screen.queryByTestId("inline-fallback")).toBeNull();
+
+      // Closing the left rail unmounts the target, but ownership stays with the rail.
+      rerender(<Harness railOpen={false} ownsLeftRail />);
+      expect(screen.getByTestId("surface-state").dataset.leftHosted).toBe("true");
+      expect(screen.queryByTestId("rail-list")).toBeNull();
+      expect(screen.queryByTestId("inline-fallback")).toBeNull();
+
+      // Reopening the left rail restores the portaled list.
+      rerender(<Harness railOpen ownsLeftRail />);
+      expect(screen.getByTestId("rail-list")).toBeTruthy();
+
+      // Leaving whole-screen (or narrow/phone) returns ownership to the surface inline.
+      rerender(<Harness railOpen={false} ownsLeftRail={false} />);
+      expect(screen.getByTestId("surface-state").dataset.leftHosted).toBe("false");
+      expect(screen.getByTestId("inline-fallback")).toBeTruthy();
+    },
+  );
 });

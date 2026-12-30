@@ -10045,12 +10045,25 @@ it("loads a long saved turn one page at a time and keeps the older cursor across
     ?.map((row) => row.body);
   try {
     await vi.waitFor(() => expect(bodies()).toEqual(["last"]));
+    const suffix = history.rowsForSession("a_long", "s_long", { author: "worker", me: "operator" })![0]!;
+    expect(suffix.bridgeUnsaved).toBeFalsy();
+    expect(suffix.liveTurnEnded).toBeFalsy();
+    expect(suffix.rowSource).toBe("pact");
+    mock.emitRef.current?.({
+      type: "event", event: "live.snapshot",
+      data: { event: "live.snapshot", data: {
+        omittedTurns: [{ agentId: "a_long", sessionId: "s_long", turnId: "long_turn" }],
+      } },
+    });
     await history.loadEarlier("a_long", "s_long");
-    expect(bodies()).toEqual(["First last"]);
-    mock.connect("boot_long");
-    await vi.waitFor(() => expect(reads).toEqual([undefined, "middle", undefined]));
+    expect(history.sessionState("a_long", "s_long")?.walError).toBeTruthy();
     await history.loadEarlier("a_long", "s_long");
     expect(reads.at(-1)).toBe("start");
+    expect(bodies()).toEqual(["Question", "First last"]);
+    expect(history.sessionState("a_long", "s_long")?.walError).toBeNull();
+    mock.connect("boot_long");
+    await history.ensureLoaded("a_long", "s_long");
+    expect(reads).toEqual([undefined, "middle", "start", undefined]);
     expect(bodies()).toEqual(["Question", "First last"]);
     expect(history.sessionState("a_long", "s_long")?.hasMore).toBe(false);
   } finally {

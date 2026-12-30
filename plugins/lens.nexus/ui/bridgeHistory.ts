@@ -860,6 +860,7 @@ type OpenHistorySession = {
   olderError: string | null;
   olderErrorReason: BridgeHistoryOlderErrorReason | null;
   walError: string | null;
+  incompleteReplay: boolean;
   loadingOlder: boolean;
   olderLoadSeq: number;
   recoveryListeners?: Map<string, () => void>;
@@ -1235,6 +1236,7 @@ export class BridgeHistoryController {
         error: null,
         olderError: null,
         olderErrorReason: null,
+        incompleteReplay: false,
         walError: formatWalErrorsNotice(this.lastSubscribeWalErrors, cleanSession),
         loadingOlder: false,
         olderLoadSeq: 0,
@@ -1466,13 +1468,7 @@ export class BridgeHistoryController {
           knownIds,
           { complete: !hasMore, minHistoryStep },
         );
-        if (
-          reconciled.needsWalReplay ||
-          this.hub.hasOutstandingWalGap(currentAfter.agentId, currentAfter.sessionId)
-        ) {
-          currentAfter.walError =
-            "Some live messages exceeded the local replay buffer — incomplete history until Nexus records them.";
-        }
+        this.updateReplayCoverage(currentAfter, reconciled.needsWalReplay);
         const latestPageIds = new Set(lastForegroundTurns.map((t) => t.turnId));
         this.hub.evictSavedTurns(
           currentAfter.agentId,
@@ -1527,6 +1523,13 @@ export class BridgeHistoryController {
         void this.retryEarlier(session.agentId, session.sessionId);
       }
     });
+  }
+
+  // A missing page can recover independently of disk and subscription errors.
+  private updateReplayCoverage(session: OpenHistorySession, needsReplay = false): void {
+    session.incompleteReplay = needsReplay ||
+      this.hub.hasOutstandingWalGap(session.agentId, session.sessionId) ||
+      this.omittedCount(session) > 0;
   }
 
   private omittedCount(session: OpenHistorySession): number {
@@ -1599,13 +1602,16 @@ export class BridgeHistoryController {
     if (!agentId || !sessionId) return null;
     const session = this.sessions.get(historyKey(agentId.trim(), sessionId.trim()));
     if (!session) return null;
+    const walError = session.walError ?? (session.incompleteReplay
+      ? "Some live messages exceeded the local replay buffer — incomplete history until Nexus records them."
+      : null);
     return {
       retrying: session.headRetry.attempts > 0,
       status: session.status,
-      error: session.error ?? session.olderError ?? session.walError,
+      error: session.error ?? session.olderError ?? walError,
       olderError: session.olderError,
       olderErrorReason: session.olderErrorReason,
-      walError: session.walError,
+      walError,
       hasMore: session.hasMore,
       loadingOlder: session.loadingOlder,
       bootId: session.bootId,
@@ -1988,16 +1994,7 @@ export class BridgeHistoryController {
           knownIds,
           { complete: !current.hasMore, minHistoryStep },
         );
-        if (
-          reconciled.needsWalReplay ||
-          this.hub.hasOutstandingWalGap(current.agentId, current.sessionId) ||
-          this.omittedCount(current) > 0
-        ) {
-          current.walError =
-            "Some live messages exceeded the local replay buffer — incomplete history until Nexus records them.";
-        } else if (formatWalErrorsNotice(this.lastSubscribeWalErrors, current.sessionId) === null) {
-          current.walError = null;
-        }
+        this.updateReplayCoverage(current, reconciled.needsWalReplay);
         this.hub.evictSavedTurns(current.agentId, current.sessionId, maxWindow);
 
         // Prune legacy unnumbered live steps ONLY when confirmed explicitly complete,
@@ -2126,15 +2123,7 @@ export class BridgeHistoryController {
 
     if (event.type === "event" && event.event === "live.snapshot") {
       for (const session of this.sessions.values()) {
-        if (
-          this.hub.hasOutstandingWalGap(session.agentId, session.sessionId) ||
-          this.omittedCount(session) > 0
-        ) {
-          session.walError =
-            "Some live messages exceeded the local replay buffer — incomplete history until Nexus records them.";
-        } else if (formatWalErrorsNotice(this.lastSubscribeWalErrors, session.sessionId) === null) {
-          session.walError = null;
-        }
+        this.updateReplayCoverage(session);
       }
       return;
     }

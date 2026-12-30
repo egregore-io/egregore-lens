@@ -2444,9 +2444,11 @@ def test_local_bridge_mode_without_discovered_gateway_makes_zero_http_or_token_c
 
     async def exercise():
         read = getattr(backend, page)
-        for selector in ("bridge://local", GATEWAY, None):
+        for selector in ("bridge://local", GATEWAY):
             with pytest.raises(PluginCommandError, match="Start the local Gateway"):
                 await read(args_for[page](selector), None)
+        with pytest.raises(PluginCommandError, match="Start the local Gateway"):
+            await backend._link_client(None)
         await backend._ensure_local_operator_auth((GATEWAY, "discovery"))
 
     asyncio.run(exercise())

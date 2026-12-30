@@ -2,6 +2,7 @@
 // the surfaces render. Pure functions — the whole file is unit-testable
 // without React or a host.
 
+import type { AgentHealth } from "@egregore/nexus-sdk/objects";
 import { humanAgentName } from "@/lib/humanLabels";
 import {
   dedupeMachineSubagents,
@@ -127,6 +128,8 @@ export type NexusRuntime = {
   node?: string | null;
   /** Optional daemon supervision report (`reason: "operator_stop"` distinguishes operator stop). */
   supervisionReport?: NexusSupervisionReport | null;
+  /** Validated SDK health snapshot from `Agent.decodeHealth` (0.3.10+; `unknown` on 0.3.9). */
+  health?: AgentHealth;
   subagents?: readonly NexusSubagent[];
   /** Shared foreground-turn activity flag from Nexus. */
   turnActive?: boolean;

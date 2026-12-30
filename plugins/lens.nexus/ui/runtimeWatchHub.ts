@@ -1,3 +1,4 @@
+import { Agent } from "@egregore/nexus-sdk/objects";
 import type { PluginContext, Unsubscribe } from "./plugin-api";
 import { isBridgeOnlyAuthority } from "./bridgeAgents";
 import { emitNexusPluginLog } from "./chatStreamLog";
@@ -188,6 +189,9 @@ export function toRuntimeSnapshotRow(runtime: NexusRuntime): RuntimeSnapshotRow 
       sup.detail = runtime.supervisionReport.detail;
     }
     row.supervisionReport = sup;
+  }
+  if (runtime.health !== undefined) {
+    row.health = Agent.decodeHealth(runtime.health);
   }
   if (runtime.subagents != null) {
     const subagents = normalizeNexusSubagents(runtime.subagents);

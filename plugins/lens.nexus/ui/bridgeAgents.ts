@@ -4,6 +4,7 @@
 // and `live.settled` events into the single fleet store (`NexusStore`) with
 // zero Gateway calls and zero polling.
 
+import { Agent, type AgentHealth } from "@egregore/nexus-sdk/objects";
 import { normalizeNexusSubagents } from "@/ui/features/subagents";
 import type {
   NexusAgentAvatarMetadata,
@@ -84,6 +85,7 @@ export type BridgeRosterAgent = Readonly<{
   stoppedAt: number | null;
   capabilities: readonly string[] | undefined;
   supervisionReport: NexusSupervisionReport | null;
+  health: AgentHealth;
   incarnation: NexusRuntimeIncarnation | null;
   incarnationRevision: number | null;
 }>;
@@ -239,6 +241,7 @@ function parseRosterAgent(raw: unknown): BridgeRosterAgent | null {
     stoppedAt: asNullableNumber(obj.stoppedAt),
     capabilities,
     supervisionReport: parseSupervisionReport(obj.supervisionReport),
+    health: Agent.decodeHealth(obj.health),
     incarnation: parseIncarnation(obj.incarnation),
     incarnationRevision: asNullableNumber(obj.incarnationRevision),
   };
@@ -489,6 +492,7 @@ export function bridgeAgentToRuntime(agent: BridgeRosterAgent): NexusRuntime | n
     ...(agent.accountLoginHandle !== null ? { accountLoginHandle: agent.accountLoginHandle } : {}),
     ...(agent.accountLoginName !== undefined ? { accountLoginName: agent.accountLoginName } : {}),
     ...(agent.supervisionReport ? { supervisionReport: agent.supervisionReport } : {}),
+    health: agent.health,
     remote: locality.remote,
     ...(locality.node ? { node: locality.node } : {}),
     ...(agent.subagents.length > 0 ? { subagents: agent.subagents } : {}),
@@ -715,8 +719,36 @@ export function applyBridgeQuestionFrame(
   return { agents: nextAgents, changed: true };
 }
 
+export function applyBridgeAgentHealthFrame(
+  agents: readonly BridgeRosterAgent[],
+  frame: Record<string, unknown>,
+): { agents: BridgeRosterAgent[]; changed: boolean } {
+  const data = asRecord(frame.data) ?? frame;
+  const agentId = asString(frame.agentId ?? data.agentId).trim();
+  const sessionId = asString(frame.sessionId ?? data.sessionId).trim();
+  if (!agentId || !sessionId) {
+    return { agents: [...agents], changed: false };
+  }
+  const idx = agents.findIndex(
+    (a) => a.agentId === agentId && a.sessionId === sessionId,
+  );
+  if (idx < 0) return { agents: [...agents], changed: false };
+
+  const current = agents[idx]!;
+  const nextHealth =
+    data.removed === true
+      ? Agent.decodeHealth(undefined)
+      : Agent.decodeHealth(data.health);
+  if (JSON.stringify(current.health) === JSON.stringify(nextHealth)) {
+    return { agents: [...agents], changed: false };
+  }
+  const nextAgents = [...agents];
+  nextAgents[idx] = { ...current, health: nextHealth };
+  return { agents: nextAgents, changed: true };
+}
+
 type BufferedAgentEvent = {
-  event: "live.agent_status" | "live.question" | "live.settled";
+  event: "live.agent_status" | "live.agent_health" | "live.question" | "live.settled";
   bootId: string;
   liveSeq: number;
   frame: Record<string, unknown>;
@@ -746,6 +778,7 @@ export class BridgeAgentsController {
   private pendingRefresh = false;
   private bufferOverflowed = false;
   private readonly bufferedEvents: BufferedAgentEvent[] = [];
+  private snapshotHealthEntries: Record<string, unknown>[] = [];
   private readonly unknownTargets = new Set<string>();
   private readonly pendingUnknownTargets = new Set<string>();
 
@@ -784,6 +817,7 @@ export class BridgeAgentsController {
     this.viewerBootId = "";
     this.agents = [];
     this.bufferedEvents.length = 0;
+    this.snapshotHealthEntries = [];
     this.bufferOverflowed = false;
     this.pendingRefresh = false;
     this.unknownTargets.clear();
@@ -844,7 +878,16 @@ export class BridgeAgentsController {
       if (!this.hub.hasCapability("agents")) return;
       this.active = true;
       // The live epoch can differ from the IPC connection boot.
-      if (event.type === "subscribed") this.bootId = asString(event.snapshot?.bootId).trim();
+      if (event.type === "subscribed") {
+        this.bootId = asString(event.snapshot?.bootId).trim();
+        const snapshotData = asRecord(event.snapshot?.data) ?? asRecord(event.snapshot);
+        const rawHealthList = snapshotData?.agentHealth;
+        if (Array.isArray(rawHealthList)) {
+          this.snapshotHealthEntries = rawHealthList.filter(
+            (item): item is Record<string, unknown> => asRecord(item) !== null,
+          );
+        }
+      }
       void this.refresh();
       return;
     }
@@ -852,6 +895,7 @@ export class BridgeAgentsController {
     if (event.type === "event") {
       if (
         event.event !== "live.agent_status" &&
+        event.event !== "live.agent_health" &&
         event.event !== "live.question" &&
         event.event !== "live.settled"
       ) {
@@ -893,12 +937,20 @@ export class BridgeAgentsController {
   }
 
   private applySingleEvent(
-    eventName: "live.agent_status" | "live.question" | "live.settled",
+    eventName: "live.agent_status" | "live.agent_health" | "live.question" | "live.settled",
     frame: Record<string, unknown>,
     frameSeq: number,
     publish: boolean,
   ): void {
     if (frameSeq > this.liveSeq) this.liveSeq = frameSeq;
+    if (eventName === "live.agent_health") {
+      const applied = applyBridgeAgentHealthFrame(this.agents, frame);
+      this.agents = applied.agents;
+      if (applied.changed && publish) {
+        this.emitUpdate();
+      }
+      return;
+    }
     if (eventName === "live.agent_status") {
       const applied = applyBridgeAgentStatusFrame(this.agents, frame);
       this.agents = applied.agents;
@@ -962,6 +1014,18 @@ export class BridgeAgentsController {
       this.bootId = resolvedBootId;
       this.liveSeq = parsedRoster.livePosition.liveSeq;
       this.agents = [...parsedRoster.agents];
+      // Fill any agent whose roster row omitted health from `live.snapshot` `data.agentHealth[]`
+      // for this exact boot before replaying newer `live.agent_health` frames.
+      const snapshotHealth = this.snapshotHealthEntries.splice(0, this.snapshotHealthEntries.length);
+      for (const entry of snapshotHealth) {
+        const aid = asString(entry.agentId).trim();
+        const sid = asString(entry.sessionId).trim();
+        if (!aid || !sid) continue;
+        const existing = this.agents.find((a) => a.agentId === aid && a.sessionId === sid);
+        if (existing && existing.health.state === "unknown") {
+          this.agents = applyBridgeAgentHealthFrame(this.agents, entry).agents;
+        }
+      }
       this.rosterLoaded = true;
 
       // Refresh remembered unknown targets: any target we just refreshed for

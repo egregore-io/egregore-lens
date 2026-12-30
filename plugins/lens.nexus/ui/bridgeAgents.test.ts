@@ -907,7 +907,10 @@ describe("bridgeAgents", () => {
       ],
     })!;
     expect(bridgeAgentToMember(fullBridgeRoster.agents[0]!)).toEqual(recordedGatewayMember);
-    expect(bridgeAgentToRuntime(fullBridgeRoster.agents[0]!)).toEqual(recordedGatewayRuntime);
+    expect(bridgeAgentToRuntime(fullBridgeRoster.agents[0]!)).toEqual({
+      ...recordedGatewayRuntime,
+      health: { state: "unknown", reasons: [] },
+    });
 
     // Minimal bridge agents.roster (without optional metadata) documents exact missing fields vs Gateway.
     const minimalBridgeRoster = parseBridgeAgentsRoster({

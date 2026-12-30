@@ -10,7 +10,13 @@ import { useFinishedSubagents } from "./components/FinishedSubagents";
 import { resetSwitcherRecencyForTest, useSwitcherRecency } from "./switcherRecency";
 import { useDmPreview } from "./dmPreview";
 import { compactLane } from "./composerCompact";
+import { Agent } from "@egregore/nexus-sdk/objects";
+import {
+  applyBridgeAgentHealthFrame,
+  parseBridgeAgentsRoster,
+} from "./bridgeAgents";
 import { SessionWedgeCheckBand } from "./components/WedgeCheckStrip";
+import { PREVIOUS_BUILD_NOTE } from "./wedgeCheck";
 import { createProjectNexusIntegrationBinding } from "./ProjectNexusIntegration";
 import type { NexusMember, NexusRuntime } from "./model";
 import type { NexusUi } from "./runtime";
@@ -194,6 +200,125 @@ describe("local bridge wiring across project, brief, health, sessions, compact, 
 
     await Promise.resolve();
     await Promise.resolve();
+    expect(readAgentDoctor).not.toHaveBeenCalled();
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("renders Agent.health delivery_stalled first, previousBuild info note, live.agent_health updates, and quiet 0.3.9 unknown health", async () => {
+    const invoke = vi.fn().mockRejectedValue(new Error("Gateway must not be called"));
+    const readAgentDoctor = vi.fn().mockRejectedValue(new Error("agent.doctor must not be called"));
+
+    const roster = parseBridgeAgentsRoster({
+      livePosition: { bootId: "boot_1", liveSeq: 1 },
+      agents: [
+        {
+          agentId: "agt_worker",
+          sessionId: "s_worker",
+          name: "worker",
+          harness: "claude",
+          mode: "headless",
+          computer: "local",
+          project: "default",
+          presence: "busy",
+          health: {
+            state: "unhealthy",
+            reasons: ["inconsistent_state", "delivery_stalled", "quota_exhausted"],
+            pendingDeliveries: 3,
+          },
+        },
+      ],
+    })!;
+    expect(roster.agents[0]!.health.state).toBe("unhealthy");
+    expect(roster.agents[0]!.health.pendingDeliveries).toBe(3);
+
+    // Older session live.agent_health frame is ignored; matching session removed:true clears to unknown.
+    const staleIgnored = applyBridgeAgentHealthFrame(roster.agents, {
+      agentId: "agt_worker",
+      sessionId: "s_old_session",
+      health: { state: "healthy", reasons: [] },
+    });
+    expect(staleIgnored.changed).toBe(false);
+    const cleared = applyBridgeAgentHealthFrame(roster.agents, {
+      agentId: "agt_worker",
+      sessionId: "s_worker",
+      removed: true,
+    });
+    expect(cleared.changed).toBe(true);
+    expect(cleared.agents[0]!.health).toEqual({ state: "unknown", reasons: [] });
+
+    const snap = makeBridgeSnapshot();
+    const ui = {
+      ctx: { backend: { invoke } },
+      store: { getSnapshot: () => snap },
+      readAgentDoctor,
+    } as unknown as NexusUi;
+    const baseStream = {
+      rows: new Map(),
+      queueCommands: new Map(),
+      deliveryEvents: new Map(),
+      turnActive: false,
+      turnStartedAt: null,
+      lastEventAt: null,
+      inFlight: false,
+      hasBefore: false,
+      loadingBefore: false,
+    } as unknown as import("./sessionStreamStore").NexusSessionStreamState;
+
+    // 1. delivery_stalled with pendingDeliveries is prioritized first.
+    const { rerender, queryByTestId } = render(
+      <SessionWedgeCheckBand
+        ui={ui}
+        target="worker"
+        sessionAuthority={{ gatewayUrl: "bridge://local", agentId: "agt_worker", sessionId: "s_worker" }}
+        laneMember={snap.members[0]!}
+        runtime={{ ...snap.runtimes[0]!, health: roster.agents[0]!.health }}
+        streamSnapshot={baseStream}
+        liveSubagentsCount={0}
+        pendingHitlCount={0}
+        active={true}
+      />,
+    );
+    const stalledStrip = queryByTestId("wedge-check-strip");
+    expect(stalledStrip?.getAttribute("data-verdict")).toBe("confirmed_wedged");
+    expect(stalledStrip?.textContent).toContain("Message delivery stalled (3 queued)");
+
+    // 2. healthy + previousBuild renders quiet info note.
+    rerender(
+      <SessionWedgeCheckBand
+        ui={ui}
+        target="worker"
+        sessionAuthority={{ gatewayUrl: "bridge://local", agentId: "agt_worker", sessionId: "s_worker" }}
+        laneMember={snap.members[0]!}
+        runtime={{
+          ...snap.runtimes[0]!,
+          health: Agent.decodeHealth({ state: "healthy", reasons: [], previousBuild: true }),
+        }}
+        streamSnapshot={baseStream}
+        liveSubagentsCount={0}
+        pendingHitlCount={0}
+        active={true}
+      />,
+    );
+    const infoStrip = queryByTestId("wedge-check-strip");
+    expect(infoStrip?.getAttribute("data-verdict")).toBe("plain_fact");
+    expect(infoStrip?.getAttribute("data-tone")).toBe("info");
+    expect(infoStrip?.textContent).toContain(PREVIOUS_BUILD_NOTE);
+
+    // 3. unknown (0.3.9 missing health or removed:true) stays quiet with zero agent.doctor calls.
+    rerender(
+      <SessionWedgeCheckBand
+        ui={ui}
+        target="worker"
+        sessionAuthority={{ gatewayUrl: "bridge://local", agentId: "agt_worker", sessionId: "s_worker" }}
+        laneMember={snap.members[0]!}
+        runtime={{ ...snap.runtimes[0]!, health: cleared.agents[0]!.health }}
+        streamSnapshot={baseStream}
+        liveSubagentsCount={0}
+        pendingHitlCount={0}
+        active={true}
+      />,
+    );
+    expect(queryByTestId("wedge-check-strip")).toBeNull();
     expect(readAgentDoctor).not.toHaveBeenCalled();
     expect(invoke).not.toHaveBeenCalled();
   });

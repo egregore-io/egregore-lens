@@ -5508,7 +5508,7 @@ describe("plugin ctx.nav", () => {
         const legacyDetailInput = {
           ...detailInput!,
           regionClaim: "exclusive" as const,
-          exit: { kind: "close-surface" as const, surfaceId: detailInput!.surfaceId },
+          exit: { kind: "close-surface" as const, surfaceId: detailInput!.surfaceId! },
         };
         act(() => {
           probe.layout.openTab!(boardInput!);

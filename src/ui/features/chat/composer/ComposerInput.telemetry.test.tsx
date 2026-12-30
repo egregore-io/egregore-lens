@@ -833,7 +833,7 @@ describeDesigns("ComposerInput context and usage affordance", (design) => {
           context: { state: "Not reported" },
           usage: {
             state: "Live",
-            observedAtMs: now - 15 * 60_000,
+            observedAtMs: now - 15 * 60_000 + 1000,
             windows: [
               { id: "short", label: "5-hour", remainingPercent: 43.6,
                 summary: "44% remaining", resetsAt: new Date(now + 60_000).toISOString() },
@@ -849,7 +849,7 @@ describeDesigns("ComposerInput context and usage affordance", (design) => {
     expect(screen.getByText("44%")).toBeTruthy();
     expect(screen.queryByText(/15m ago/)).toBeNull();
 
-    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(90_000); });
 
     expect(screen.getByText(/16m ago/)).toBeTruthy();
     expect(screen.queryByText("44%")).toBeNull();

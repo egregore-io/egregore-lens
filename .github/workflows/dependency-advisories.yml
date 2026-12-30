@@ -47,7 +47,7 @@ jobs:
             plugins/nexus-lens/Cargo.toml; do
             name=$(echo "$manifest" | tr '/' '_')
             echo "::group::cargo-deny $manifest"
-            cargo deny --manifest-path "$manifest" --locked check --config deny.toml advisories > "advisory-reports/cargo-deny-${name}.txt" 2>&1
+            cargo deny --manifest-path "$manifest" --locked --config deny.toml check advisories > "advisory-reports/cargo-deny-${name}.txt" 2>&1
             rc=$?
             echo "::endgroup::"
             if [ "$rc" -ne 0 ]; then

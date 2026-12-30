@@ -328,8 +328,8 @@ describe("a sent bubble shows delivered only once the harness accepts it", () =>
       expect(screen.getByText("just now I noticed a redraw problem")).toBeTruthy();
     });
 
-    // Bubble must NOT vanish and must show "Not delivered" + "Resend"
-    expect(screen.getAllByText(/Not delivered/i)).toHaveLength(1);
+    // Bubble must NOT vanish and must show "Interrupted before reply" + "Resend"
+    expect(screen.getAllByText("Interrupted before reply")).toHaveLength(1);
     const resendButton = screen.getByRole("button", { name: /Resend/i });
     expect(resendButton).toBeTruthy();
 
@@ -378,7 +378,7 @@ describe("a sent bubble shows delivered only once the harness accepts it", () =>
         screen.getByText("Prompt accepted then retroactively cancelled"),
       ).toBeTruthy();
     });
-    expect(screen.queryByText(/Not delivered/i)).toBeNull();
+    expect(screen.queryByText(/Not delivered|Interrupted before reply|Cancelled before reply/i)).toBeNull();
 
     // Gateway emits retroactive queue_transition: completed -> cancelled (-32004)
     const laneKey = ui.sessionLaneKey("planner", AUTHORITY);
@@ -410,7 +410,7 @@ describe("a sent bubble shows delivered only once the harness accepts it", () =>
       expect(
         screen.getByText("Prompt accepted then retroactively cancelled"),
       ).toBeTruthy();
-      expect(screen.getByText(/Not delivered/i)).toBeTruthy();
+      expect(screen.getByText("Cancelled before reply")).toBeTruthy();
       expect(screen.getByRole("button", { name: /Resend/i })).toBeTruthy();
     });
   });
@@ -589,7 +589,7 @@ describe("a sent bubble shows delivered only once the harness accepts it", () =>
 
     await waitFor(() => {
       expect(screen.getByText("Live prompt later cancelled")).toBeTruthy();
-      expect(screen.getByText(/Not delivered/i)).toBeTruthy();
+      expect(screen.getByText("Cancelled before reply")).toBeTruthy();
       expect(screen.getByRole("button", { name: /Resend/i })).toBeTruthy();
     });
   });
@@ -642,7 +642,7 @@ describe("a sent bubble shows delivered only once the harness accepts it", () =>
 
     await waitFor(() => {
       expect(screen.getByText("Mixed live+saved interrupted prompt")).toBeTruthy();
-      expect(screen.getByText(/Not delivered/i)).toBeTruthy();
+      expect(screen.getByText("Interrupted before reply")).toBeTruthy();
       expect(screen.getByRole("button", { name: /Resend/i })).toBeTruthy();
     });
   });
@@ -689,7 +689,7 @@ describe("a sent bubble shows delivered only once the harness accepts it", () =>
 
     await waitFor(() => {
       expect(screen.getByText("laright checking")).toBeTruthy();
-      expect(screen.getByText(/Not delivered/i)).toBeTruthy();
+      expect(screen.getByText("Interrupted before reply")).toBeTruthy();
       expect(screen.getByRole("button", { name: /Resend/i })).toBeTruthy();
     });
 
@@ -707,9 +707,9 @@ describe("a sent bubble shows delivered only once the harness accepts it", () =>
     expect(sentPrompts[0]?.clientMessageId).not.toBe(interruptedCid);
     expect(sentPrompts[1]?.message).toBe("there?");
 
-    // Interrupted bubble must no longer show "Not delivered" / manual "Resend".
+    // Interrupted bubble must no longer show any failure label or manual "Resend".
     await waitFor(() => {
-      expect(screen.queryByText(/Not delivered/i)).toBeNull();
+      expect(screen.queryByText(/Not delivered|Interrupted before reply|Cancelled before reply/i)).toBeNull();
       expect(screen.queryByRole("button", { name: /Resend/i })).toBeNull();
     });
   });
@@ -761,7 +761,7 @@ describe("a sent bubble shows delivered only once the harness accepts it", () =>
 
     await waitFor(() => {
       expect(screen.getByText("laright checking")).toBeTruthy();
-      expect(screen.getByText(/Not delivered/i)).toBeTruthy();
+      expect(screen.getByText("Interrupted before reply")).toBeTruthy();
       expect(screen.getByRole("button", { name: /Resend/i })).toBeTruthy();
     });
 
@@ -833,7 +833,7 @@ describe("a sent bubble shows delivered only once the harness accepts it", () =>
 
     await waitFor(() => {
       expect(screen.getByText("laright checking")).toBeTruthy();
-      expect(screen.getByText(/Not delivered/i)).toBeTruthy();
+      expect(screen.getByText("Interrupted before reply")).toBeTruthy();
       expect(screen.getByRole("button", { name: /Resend/i })).toBeTruthy();
     });
 

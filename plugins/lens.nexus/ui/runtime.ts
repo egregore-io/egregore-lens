@@ -11272,7 +11272,7 @@ export class NexusUi {
     if (!scope) return;
     const marker = this.ctx.storage.get<NexusQueueDismissal>(scope + command.commandId);
     if (marker?.commandId === command.commandId &&
-        (!marker.clientMessageId || marker.clientMessageId === command.clientMessageId)) return marker;
+        (!marker.clientMessageId || !command.clientMessageId || marker.clientMessageId === command.clientMessageId)) return marker;
   }
 
   private async refreshBridgeSessionQueue(
@@ -11306,11 +11306,9 @@ export class NexusUi {
         if (scope && dismissalScope) {
           const previous = parseQueueDismissals((snapshot as { dismissed?: unknown }).dismissed) ?? [];
           for (const command of queue.commands ?? []) {
-            const match = previous.find(row => row.commandId === command.commandId ||
-              (row.clientMessageId && command.correlationOwned !== false &&
-               row.clientMessageId === command.clientMessageId));
-            if (!match || this.localDismissal(scope, command)) continue;
-            const marker = { ...this.queueDismissalSelector(command), evidence: match.evidence };
+            const marker = previous.find(row => row.commandId === command.commandId &&
+              row.clientMessageId === (command.clientMessageId || undefined));
+            if (!marker || this.localDismissal(scope, command)) continue;
             markers.push(marker);
             void this.ctx.storage.set(scope + command.commandId, marker).catch(() => {});
           }
@@ -14965,7 +14963,9 @@ export class NexusUi {
         scope === this.localDismissalScope(agentId, sessionId) &&
         this.canUseBridgeSend(agentId, sessionId, authority);
       if (!current()) throw new Error("The chat changed.");
-      const marker: NexusQueueDismissal = { ...selector, evidence };
+      const marker: NexusQueueDismissal = {
+        commandId: message.id, clientMessageId: command.clientMessageId || undefined, evidence,
+      };
       await this.ctx.storage.set(scope + message.id, marker);
       if (current()) this.sessionStream.restoreQueueDismissals(key, [marker]);
       return;

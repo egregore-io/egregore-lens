@@ -25,13 +25,23 @@ function previousDismissals(dataHome, scope, viewer, lane, queue) {
   const { DatabaseSync } = require("node:sqlite");
   const db = new DatabaseSync(file, { readOnly: true });
   try {
-    const rows = db.prepare(`SELECT command AS commandId, client AS clientMessageId, evidence
-      FROM queue_dismissal_acks WHERE viewer=? AND agent=? AND session=?`)
-      .all(owner, lane.agentId, lane.expectedSessionId);
-    return rows.filter(row => queue.commands.some(command =>
-      command.commandId === row.commandId ||
-      (row.clientMessageId && command.correlationOwned !== false &&
-       row.clientMessageId === command.clientMessageId)));
+    // Same selector rules as SubmissionJournal.dismissed. A shared client
+    // id is sufficient only while one side is still the pre-admission alias.
+    const lookup = db.prepare(`SELECT evidence FROM queue_dismissal_acks
+      WHERE viewer=? AND agent=? AND session=? AND (
+        (command=? AND (client IS NULL OR ? IS NULL OR client=?))
+        OR (? IS NOT NULL AND client=? AND (command=client OR ?=?)))
+      ORDER BY (command=?) DESC LIMIT 1`);
+    const matches = [];
+    for (const command of queue.commands.slice(0, 128)) {
+      const id = command.commandId;
+      const client = command.clientMessageId || null;
+      const alias = command.correlationOwned === false ? null : client;
+      const row = lookup.get(owner, lane.agentId, lane.expectedSessionId,
+        id, client, client, alias, alias, id, alias, id);
+      if (row) matches.push({ commandId: id, clientMessageId: client, evidence: row.evidence });
+    }
+    return matches;
   } finally {
     db.close();
   }

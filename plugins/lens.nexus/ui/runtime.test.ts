@@ -1766,7 +1766,11 @@ describe("NexusUi session runtime contract", () => {
         vi.spyOn(ui.bridgeAgents, "nodeId").mockReturnValue(status.nodeId);
         vi.spyOn(ui.bridgeCommands, "isAvailable").mockReturnValue(true);
         vi.spyOn(ui.bridgeCommands, "readSessionQueue").mockResolvedValue({
-          ...snapshot, dismissed: upgrade ? [{ commandId: "old", evidence: "other" }] : [],
+          ...snapshot, dismissed: upgrade ? [
+            { commandId: "old", clientMessageId: "old", evidence: "other" },
+            { commandId: "original", clientMessageId: "unrelated" },
+            { commandId: "different", clientMessageId: "original" },
+          ] : [],
           commands: [{ commandId: "old", clientMessageId: "old", sessionId: snapshot.sessionId,
             state: "failed", createdAt: 1, text: "previously dismissed", seq: 1, revision: 1 },
             { ...selector, sessionId: snapshot.sessionId,

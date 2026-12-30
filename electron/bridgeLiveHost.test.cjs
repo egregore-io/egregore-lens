@@ -51,6 +51,7 @@ describe("bridgeLiveHost IPC request allowlist", () => {
         .update('["nexus-queue-dismissal-viewer","http://127.0.0.1:4100",["local-operator","operator","default"]]')
         .digest("hex");
       db.prepare("INSERT INTO queue_dismissal_acks VALUES (?, 'a', 's', 'original', 'first', 'other')").run(owner);
+      db.prepare("INSERT INTO queue_dismissal_acks VALUES (?, 'a', 's', 'alias', 'alias', 'other')").run(owner);
       db.close();
       const before = fs.readFileSync(file);
       const lane = { agentId: "a", expectedSessionId: "s" };
@@ -59,6 +60,14 @@ describe("bridgeLiveHost IPC request allowlist", () => {
         { commandId: "kept", clientMessageId: "second", state: "failed" },
       ] };
       assert.deepEqual(previousDismissals(root, scope, viewer, lane, queue).map(row => row.commandId), ["original"]);
+      const mixed = { ...queue, commands: [
+        { commandId: "original", clientMessageId: "different", correlationOwned: true },
+        { commandId: "other", clientMessageId: "first", correlationOwned: true },
+        { commandId: "first", clientMessageId: "first", correlationOwned: true },
+        { commandId: "mapped", clientMessageId: "alias", correlationOwned: true },
+      ] };
+      assert.deepEqual(previousDismissals(root, scope, viewer, lane, mixed).map(row => row.commandId),
+        ["first", "mapped"]);
       assert.deepEqual(previousDismissals(root, scope, { ...viewer, name: "other" }, lane, queue), []);
       assert.deepEqual(previousDismissals(root, scope, viewer, { ...lane, agentId: "other" }, queue), []);
       assert.deepEqual(fs.readFileSync(file), before);

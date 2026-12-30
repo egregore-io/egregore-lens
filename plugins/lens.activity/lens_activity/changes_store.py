@@ -102,6 +102,7 @@ class ChangeNote(LensRecord):
     written_by_role: str | None = None
     initial_plan: dict[str, Any] | None = None
     revisions: list[dict[str, Any]] = Field(default_factory=list)
+    document_additions: list[dict[str, Any]] = Field(default_factory=list)
     resolution: str | None = None
     resolution_via: str | None = None
     resolution_reason: str | None = None
@@ -135,6 +136,8 @@ class ChangeVerdict(LensRecord):
     # What this reviewer said before, oldest first.
     earlier: list[dict[str, Any]] = Field(default_factory=list)
     checklist: list[dict[str, Any]] = Field(default_factory=list)
+    rule_ref: str | None = None
+    suggested_rule: str | None = None
     plan_revision: int | None = None
     commit_oid: str | None = None
     updated_ms: int = 0
@@ -606,6 +609,7 @@ def note_to_wire(note: ChangeNote | None) -> dict[str, Any]:
             "writtenByRole": None,
             "initialPlan": None,
             "revisions": [],
+            "documentAdditions": [],
             "resolution": None,
             "resolutionVia": None,
             "resolutionReason": None,
@@ -667,6 +671,7 @@ def note_to_wire(note: ChangeNote | None) -> dict[str, Any]:
         "writtenByRole": note.written_by_role,
         "initialPlan": dict(note.initial_plan) if note.initial_plan else None,
         "revisions": [dict(rev) for rev in note.revisions],
+        "documentAdditions": [dict(item) for item in note.document_additions],
         "resolution": note.resolution,
         "resolutionVia": note.resolution_via,
         "resolutionReason": note.resolution_reason,
@@ -694,6 +699,10 @@ def verdict_to_wire(verdict: ChangeVerdict) -> dict[str, Any]:
         out["ticketEffects"] = dict(verdict.ticket_effects)
     if verdict.checklist:
         out["checklist"] = [dict(item) for item in verdict.checklist]
+    if verdict.rule_ref:
+        out["ruleRef"] = verdict.rule_ref
+    if verdict.suggested_rule:
+        out["suggestedRule"] = verdict.suggested_rule
     if verdict.plan_revision is not None:
         out["planRevision"] = int(verdict.plan_revision)
     if verdict.commit_oid:
@@ -1867,6 +1876,76 @@ class ChangesStore:
         self.publish_change(project_id, change_key, f"architecture_approval:{normalized or 'clear'}")
         return stored
 
+    def add_document_addition(
+        self,
+        project_id: str,
+        change_key: str,
+        *,
+        text: str,
+        kind: str = "note",
+        by: str,
+        by_name: str = "",
+        by_role: str = "",
+        expected_plan_revision: int | None = None,
+    ) -> ChangeNote:
+        """Append an attributed pre-build or review note straight into the change document."""
+        valid_kinds = ("note", "better_way", "existing_code", "forgotten", "reply")
+        if not by or not by.strip():
+            raise ValueError("writer identity is required")
+        clean_text = _clean_block(text, limit=2000)
+        if not clean_text:
+            raise ValueError("addition text is required")
+        clean_kind = (kind or "note").strip().lower()
+        if clean_kind not in valid_kinds:
+            raise ValueError(f"addition kind must be one of: {', '.join(valid_kinds)}")
+        clean_role = (by_role or "").strip().lower() or ("operator" if by == "operator" else "agent")
+        safe_by_name = _safe_actor_name(by_name, by)
+        now = self.now_ms()
+        rec_id = _record_key("note", project_id, change_key)
+        with self._data.transaction(store=CHANGES_STORE) as tx:
+            col = tx.collection(ChangeNote)
+            stored = col.get(rec_id)
+            current_rev = int(stored.plan_revision or 0) if stored is not None else 0
+            if expected_plan_revision is not None and current_rev != int(expected_plan_revision):
+                raise ValueError(
+                    "The change plan changed since you loaded it; reload before adding a document note."
+                )
+            entry_id = _record_key("doc_add", project_id, change_key, by, str(now), str(len(stored.document_additions) if stored else 0))
+            entry = {
+                "id": entry_id,
+                "kind": clean_kind,
+                "text": clean_text,
+                "by": by.strip(),
+                "byName": safe_by_name,
+                "role": clean_role,
+                "at": now,
+                "planRevision": current_rev,
+            }
+            if stored is None:
+                stored = col.create(
+                    ChangeNote(
+                        id=rec_id,
+                        project_id=project_id,
+                        change_key=change_key,
+                        document_additions=[entry],
+                        updated_ms=now,
+                    )
+                )
+            else:
+                if len(stored.document_additions) >= 50:
+                    raise ValueError(
+                        "Change document has reached the maximum of 50 additions; update the main change document instead."
+                    )
+                additions = [*stored.document_additions, entry]
+                stored = col.update(
+                    rec_id,
+                    expected_revision=stored.revision,
+                    document_additions=additions,
+                    updated_ms=now,
+                )
+        self.publish_change(project_id, change_key, "document_addition")
+        return stored
+
     def add_proof(
         self,
         project_id: str,
@@ -2253,6 +2332,8 @@ class ChangesStore:
         comment_count: int = 0,
         commit_oid: str | None = None,
         checklist: Iterable[Mapping[str, Any]] | None = None,
+        rule_ref: str | None = None,
+        suggested_rule: str | None = None,
         plan_revision: int | None = None,
     ) -> ChangeVerdict:
         from lens.domains.projects.review_checklist import normalize_checklist_answers
@@ -2266,6 +2347,8 @@ class ChangesStore:
         clean_comment_id = _clean_line(comment_id, name="commentId", limit=128) if comment_id else None
         clean_commit_oid = commit_oid.strip().lower() if isinstance(commit_oid, str) and commit_oid.strip() else None
         clean_plan_rev = int(plan_revision) if plan_revision is not None else None
+        clean_rule_ref = _clean_line(rule_ref, name="ruleRef", limit=300) if (normalized == "stop" and rule_ref) else None
+        clean_suggested_rule = _clean_block(suggested_rule, limit=600) if (normalized == "stop" and suggested_rule) else None
         if normalized == "pass":
             clean_checklist = normalize_checklist_answers(checklist, require_all_passing=True)
         elif normalized == "stop" and checklist is not None:
@@ -2274,6 +2357,15 @@ class ChangesStore:
             clean_checklist = []
         if normalized == "stop" and not (clean_reason or clean_comment_id):
             raise ValueError("To stop a change, give a reason or cite an open comment on this change")
+        if (
+            normalized == "stop"
+            and any(item.get("id") == "right_way" and item.get("answer") == "no" for item in clean_checklist)
+            and not (clean_rule_ref or clean_suggested_rule)
+        ):
+            raise ValueError(
+                "A hold for the wrong way (right_way=no) must cite the broken rule in ruleRef "
+                "or suggest an addition to the guide in suggestedRule."
+            )
         safe_actor = _safe_actor_name(actor_name, actor_id)
         now = self.now_ms()
         rec_id = _record_key("verdict", project_id, change_key, actor_id)
@@ -2293,15 +2385,23 @@ class ChangesStore:
                     comment_count=max(0, int(comment_count)),
                     ticket_effects={},
                     checklist=clean_checklist,
+                    rule_ref=clean_rule_ref,
+                    suggested_rule=clean_suggested_rule,
                     plan_revision=clean_plan_rev,
                     commit_oid=clean_commit_oid,
                     updated_ms=now,
                 ))
             else:
                 earlier = list(stored.earlier)
-                said_before = (stored.verdict, stored.reason, stored.comment_id)
+                said_before = (
+                    stored.verdict,
+                    stored.reason,
+                    stored.comment_id,
+                    stored.rule_ref,
+                    stored.suggested_rule,
+                )
                 if stored.verdict != "withdrawn" and (
-                    said_before != (normalized, clean_reason, clean_comment_id)
+                    said_before != (normalized, clean_reason, clean_comment_id, clean_rule_ref, clean_suggested_rule)
                     or (clean_commit_oid and stored.commit_oid != clean_commit_oid)
                     or (clean_checklist != stored.checklist)
                     or (clean_plan_rev is not None and stored.plan_revision != clean_plan_rev)
@@ -2315,6 +2415,10 @@ class ChangesStore:
                     }
                     if stored.checklist:
                         earlier_entry["checklist"] = [dict(item) for item in stored.checklist]
+                    if stored.rule_ref:
+                        earlier_entry["ruleRef"] = stored.rule_ref
+                    if stored.suggested_rule:
+                        earlier_entry["suggestedRule"] = stored.suggested_rule
                     if stored.plan_revision is not None:
                         earlier_entry["planRevision"] = stored.plan_revision
                     earlier.append(earlier_entry)
@@ -2329,6 +2433,8 @@ class ChangesStore:
                     comment_count=max(0, int(comment_count)),
                     ticket_effects={},
                     checklist=clean_checklist,
+                    rule_ref=clean_rule_ref,
+                    suggested_rule=clean_suggested_rule,
                     plan_revision=clean_plan_rev,
                     commit_oid=clean_commit_oid,
                     updated_ms=now,

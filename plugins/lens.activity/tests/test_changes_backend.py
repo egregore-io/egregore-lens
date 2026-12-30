@@ -231,6 +231,7 @@ class ChangesWorld:
         project_id: str,
         title: str = "Track change",
         *,
+        description: str = "",
         status: str = "in_progress",
         parent_id: str | None = None,
     ) -> Any:
@@ -241,6 +242,7 @@ class ChangesWorld:
         item = ActionItem(
             id=f"item-{time.time_ns()}",
             title=title,
+            description=description,
             status=status,
             createdAt=now,
             updatedAt=now,
@@ -5590,6 +5592,14 @@ def test_every_agent_tool_answers_within_what_it_declares(world: ChangesWorld, t
         **change,
         decision="approved",
         note="Fits.",
+        expectedPlanRevision=explained["note"]["planRevision"],
+    )
+    call(
+        "change_document_add",
+        REVIEWER,
+        **change,
+        kind="note",
+        text="Check flag naming.",
         expectedPlanRevision=explained["note"]["planRevision"],
     )
     call("change_verdict", REVIEWER, **change, verdict="stop", reason="Name it.")
@@ -11418,3 +11428,266 @@ def test_merge_safety_guards_recovery_proof_verification_and_queue_ordering(
     assert git(repo_root, "rev-parse", "refs/heads/main") == base_oid
     assert git(repo_root, "status", "--porcelain") == ""
     assert (repo_root / "a.txt").read_text(encoding="utf-8") == "base-a\n"
+def test_template_code_search_document_additions_and_wrong_way_rule_holds(
+    world: ChangesWorld,
+    tmp_path: Path,
+):
+    from lens.cli import parser as build_parser
+    from lens.plugin.tools import PluginToolError
+
+    repo_root = tmp_path / "doc-additions-repo"
+    repo_root.mkdir()
+    git(repo_root, "init", "-q", "-b", "main")
+    (repo_root / "src" / "ui").mkdir(parents=True)
+    (repo_root / "src" / "ui" / "ThemePalette.tsx").write_text(
+        "export function resolveThemeColor(name: string) { return name; }\n",
+        encoding="utf-8",
+    )
+    (repo_root / "src" / "ui" / "ThemePalette.ts").write_text(
+        "export const unrelatedSiblingTs = 1;\n",
+        encoding="utf-8",
+    )
+    (repo_root / "src" / "ui" / "PaletteSchema.json").write_text(
+        '{"name": "palette"}\n',
+        encoding="utf-8",
+    )
+    (repo_root / "src" / "ui" / "PaletteSchema.js").write_text(
+        "export const unrelatedSiblingJs = 1;\n",
+        encoding="utf-8",
+    )
+    (repo_root / "src" / "ui" / "OtherWidget.tsx").write_text(
+        "export const unrelated = 1;\n",
+        encoding="utf-8",
+    )
+    (repo_root / "AGENTS.md").write_text("# Repository Guide\nUse resolveThemeColor.\n", encoding="utf-8")
+    git(repo_root, "add", ".")
+    git(repo_root, "commit", "-q", "-m", "Initial repo", at=1_700_000_000)
+
+    project_id, repo_id = world.create_project_with_repo(repo_root, label="theme-app")
+    ticket = world.create_ticket(
+        project_id,
+        title="Use resolveThemeColor helper",
+        description="Update `ThemePalette.tsx` and `PaletteSchema.json` instead of hardcoding hex colors.",
+    )
+
+    # 1. Pre-build plan template searches tracked repo files for ticket terms BEFORE any branch exists,
+    #    matches entire extensions (never matching ThemePalette.ts for .tsx or PaletteSchema.js for .json),
+    #    and propagates matched UI paths into applicableRules and starter steps.
+    tpl = world.tool(
+        "activity__change_plan_template",
+        MAKER,
+        projectId=project_id,
+        ticketRef=ticket.ref,
+    )["template"]
+    places_by_path = {entry["path"]: entry["reason"] for entry in tpl["suggestedPlaces"]}
+    assert "src/ui/ThemePalette.tsx" in places_by_path
+    assert "named in ticket (ThemePalette.tsx)" in places_by_path["src/ui/ThemePalette.tsx"]
+    assert "src/ui/PaletteSchema.json" in places_by_path
+    assert "named in ticket (PaletteSchema.json)" in places_by_path["src/ui/PaletteSchema.json"]
+    assert "named in ticket" not in places_by_path.get("src/ui/ThemePalette.ts", "")
+    assert "named in ticket" not in places_by_path.get("src/ui/PaletteSchema.js", "")
+    assert "src/ui/ThemePalette.tsx" in tpl["starter"]["steps"][0]["files"]
+    rule_links = {entry["link"] for entry in tpl["applicableRules"]}
+    assert "AGENTS.md" in rule_links
+    assert "src/ui/design/tokens" in rule_links
+
+    # Create a change branch, explain plan, and assign a named reviewer.
+    branch = "feat/theme-palette-cleanup"
+    git(repo_root, "checkout", "-q", "-b", branch, "main")
+    (repo_root / "src" / "ui" / "ThemePalette.tsx").write_text(
+        "export function resolveThemeColor(name: string) { return name.trim(); }\n",
+        encoding="utf-8",
+    )
+    git(repo_root, "add", "src/ui/ThemePalette.tsx")
+    git(repo_root, "commit", "-q", "-m", "Clean up theme color helper", at=1_700_000_100)
+    change_key = f"{repo_id}:branch:{branch}"
+    world.live_agents.update({
+        MAKER.agent_id: (MAKER.name, "seed-m"),
+        REVIEWER.agent_id: (REVIEWER.name, "seed-r"),
+    })
+    world.run("activity.change_link_ticket", projectId=project_id, changeKey=change_key, ticketRef=ticket.ref)
+    world.run("activity.change_assign", projectId=project_id, changeKey=change_key, role="builder", agentId=MAKER.agent_id)
+    world.run("activity.change_assign", projectId=project_id, changeKey=change_key, role="reviewer", agentId=REVIEWER.agent_id)
+
+    plan_note = world.tool(
+        "activity__change_explain",
+        MAKER,
+        projectId=project_id,
+        changeKey=change_key,
+        repoId=repo_id,
+        branch=branch,
+        title="Trim theme color names",
+        summary="Normalize theme names through resolveThemeColor.",
+        before="Raw names returned.",
+        now="Trimmed names returned.",
+        diagram="flowchart LR\n  A[Input] --> B[resolveThemeColor]",
+        existingUsed=["src/ui/ThemePalette.tsx#resolveThemeColor"],
+        changesArchitecture=False,
+        importance="normal",
+        tags=["Theme"],
+    )["note"]
+    plan_rev = plan_note["planRevision"]
+
+    # 2. Reviewer and builder can append attributed additions directly into the document;
+    #    unrelated third-party agent is refused when a reviewer is named, and stale planRevision is refused.
+    world.tool(
+        "activity__change_document_add",
+        REVIEWER,
+        projectId=project_id,
+        changeKey=change_key,
+        kind="better_way",
+        text="Also handle empty strings by falling back to the default token.",
+        expectedPlanRevision=plan_rev,
+    )
+    world.tool(
+        "activity__change_document_add",
+        MAKER,
+        projectId=project_id,
+        changeKey=change_key,
+        kind="reply",
+        text="Agreed — added empty-string fallback to the plan.",
+        expectedPlanRevision=plan_rev,
+    )
+    outsider = PluginToolCaller(agent_id="a_outsider", name="Outsider")
+    world.live_agents[outsider.agent_id] = (outsider.name, "seed-out")
+    with pytest.raises(PluginToolError, match="named to review"):
+        world.tool(
+            "activity__change_document_add",
+            outsider,
+            projectId=project_id,
+            changeKey=change_key,
+            kind="note",
+            text="Unrelated comment",
+        )
+    with pytest.raises(PluginToolError, match="plan changed"):
+        world.tool(
+            "activity__change_document_add",
+            REVIEWER,
+            projectId=project_id,
+            changeKey=change_key,
+            kind="forgotten",
+            text="Stale revision check",
+            expectedPlanRevision=plan_rev + 99,
+        )
+
+    detail_with_adds = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=branch)
+    adds = detail_with_adds["documentAdditions"]
+    assert len(adds) == 2
+    assert adds[0]["kind"] == "better_way"
+    assert adds[0]["role"] == "reviewer"
+    assert adds[0]["byName"] == REVIEWER.name
+    assert adds[1]["kind"] == "reply"
+    assert adds[1]["role"] == "builder"
+    assert adds[1]["byName"] == MAKER.name
+
+    # Document addition cap refuses visibly at entry 51 instead of silently dropping entry 1.
+    for idx in range(3, 51):
+        world.tool(
+            "activity__change_document_add",
+            MAKER,
+            projectId=project_id,
+            changeKey=change_key,
+            kind="note",
+            text=f"Document note {idx}",
+            expectedPlanRevision=plan_rev,
+        )
+    with pytest.raises(PluginToolError, match="maximum of 50 additions"):
+        world.tool(
+            "activity__change_document_add",
+            MAKER,
+            projectId=project_id,
+            changeKey=change_key,
+            kind="note",
+            text="Overflow note 51",
+            expectedPlanRevision=plan_rev,
+        )
+    detail_at_cap = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=branch)
+    assert len(detail_at_cap["documentAdditions"]) == 50
+    assert detail_at_cap["documentAdditions"][0]["text"] == "Also handle empty strings by falling back to the default token."
+
+    # 3. Wrong-way hold (right_way=no) MUST name the broken rule in ruleRef OR suggest a guide rule in suggestedRule.
+    wrong_way_checklist = [
+        {"id": "right_way", "answer": "no", "detail": "src/ui/ThemePalette.tsx: hardcodes pink instead of theme utility"},
+    ]
+    with pytest.raises(PluginToolError, match="ruleRef"):
+        world.tool(
+            "activity__change_verdict",
+            REVIEWER,
+            projectId=project_id,
+            changeKey=change_key,
+            verdict="stop",
+            reason="Do not bypass theme utility",
+            checklist=wrong_way_checklist,
+        )
+
+    stopped_with_rule = world.tool(
+        "activity__change_verdict",
+        REVIEWER,
+        projectId=project_id,
+        changeKey=change_key,
+        verdict="stop",
+        reason="Use shared theme token utility instead of custom helper.",
+        checklist=wrong_way_checklist,
+        ruleRef="AGENTS.md — use resolveThemeColor",
+        suggestedRule="Document empty-string fallback rule in UI style guide.",
+    )["verdict"]
+    assert stopped_with_rule["ruleRef"] == "AGENTS.md — use resolveThemeColor"
+    assert stopped_with_rule["suggestedRule"] == "Document empty-string fallback rule in UI style guide."
+
+    # Passing afterward archives the stop verdict with its ruleRef and suggestedRule into `earlier`.
+    passed = world.tool(
+        "activity__change_verdict",
+        REVIEWER,
+        projectId=project_id,
+        changeKey=change_key,
+        verdict="pass",
+        expectedPlanRevision=plan_rev,
+        checklist=_ALL_PASS_CHECKLIST,
+    )["verdict"]
+    assert passed.get("ruleRef") is None
+    assert passed["earlier"][-1]["ruleRef"] == "AGENTS.md — use resolveThemeColor"
+    assert passed["earlier"][-1]["suggestedRule"] == "Document empty-string fallback rule in UI style guide."
+
+    # 4. CLI parser handles `add-note` and `verdict --rule-ref / --suggested-rule`.
+    parser = build_parser()
+    ns_add = parser.parse_args(
+        [
+            "activity",
+            "change",
+            "add-note",
+            "--project",
+            project_id,
+            "--change",
+            change_key,
+            "--kind",
+            "existing_code",
+            "--text",
+            "Use resolveThemeColor",
+            "--plan-revision",
+            str(plan_rev),
+        ]
+    )
+    assert ns_add.kind == "existing_code"
+    assert ns_add.text == "Use resolveThemeColor"
+    assert ns_add.expected_plan_revision == plan_rev
+
+    ns_stop = parser.parse_args(
+        [
+            "activity",
+            "change",
+            "verdict",
+            "--project",
+            project_id,
+            "--change",
+            change_key,
+            "stop",
+            "--reason",
+            "Wrong way",
+            "--rule-ref",
+            "AGENTS.md",
+            "--suggested-rule",
+            "Add token rule",
+        ]
+    )
+    assert ns_stop.rule_ref == "AGENTS.md"
+    assert ns_stop.suggested_rule == "Add token rule"

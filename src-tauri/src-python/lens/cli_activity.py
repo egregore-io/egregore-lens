@@ -88,6 +88,36 @@ def add_parser(plugins: Any) -> None:
         dest="checklist",
         help="Checklist item answer (repeatable JSON object or id=yes|no|not_checked[:detail])",
     )
+    ch_verdict.add_argument(
+        "--rule-ref",
+        dest="rule_ref",
+        help="Rule cited on a wrong-way hold (for example AGENTS.md or style guide rule)",
+    )
+    ch_verdict.add_argument(
+        "--suggested-rule",
+        dest="suggested_rule",
+        help="Suggested rule addition to the style or architecture guide when a rule is missing",
+    )
+
+    ch_add_note = change.add_parser(
+        "add-note",
+        help="Builder, reviewer, or operator: append an attributed note straight into the change document",
+    )
+    ch_add_note.add_argument("--project", required=True, dest="project_id")
+    ch_add_note.add_argument("--change", required=True, dest="change_key")
+    ch_add_note.add_argument("--text", required=True, help="Note text to append into the change document")
+    ch_add_note.add_argument(
+        "--kind",
+        choices=("note", "better_way", "existing_code", "forgotten", "reply"),
+        default="note",
+        help="Kind of document addition",
+    )
+    ch_add_note.add_argument(
+        "--plan-revision",
+        type=int,
+        dest="expected_plan_revision",
+        help="Expected plan revision; reject if the plan changed meanwhile",
+    )
 
     ch_arch = change.add_parser(
         "approve-architecture",
@@ -277,6 +307,16 @@ async def _execute_change(args: argparse.Namespace, client: Any) -> None:
             arguments["reason"] = args.reason
         if getattr(args, "expected_head_oid", None) is not None:
             arguments["expectedHeadOid"] = args.expected_head_oid
+    elif args.change_verb == "add-note":
+        tool = "activity__change_document_add"
+        arguments = {
+            "projectId": args.project_id,
+            "changeKey": args.change_key,
+            "text": args.text,
+            "kind": args.kind,
+        }
+        if getattr(args, "expected_plan_revision", None) is not None:
+            arguments["expectedPlanRevision"] = args.expected_plan_revision
     elif args.change_verb == "approve-architecture":
         tool = "activity__change_architecture_approval"
         arguments = {
@@ -321,6 +361,10 @@ async def _execute_change(args: argparse.Namespace, client: Any) -> None:
             arguments["expectedHeadOid"] = args.expected_head_oid
         if getattr(args, "expected_plan_revision", None) is not None:
             arguments["expectedPlanRevision"] = args.expected_plan_revision
+        if getattr(args, "rule_ref", None) is not None:
+            arguments["ruleRef"] = args.rule_ref
+        if getattr(args, "suggested_rule", None) is not None:
+            arguments["suggestedRule"] = args.suggested_rule
         if getattr(args, "checklist", None):
             parsed_checklist: list[dict[str, Any]] = []
             for raw_item in args.checklist:

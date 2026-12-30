@@ -54,4 +54,12 @@ it.each([
   touch(button, "pointerup", 1);
   fireEvent.click(button, { detail: 1 });
   expect(stop).toHaveBeenCalledOnce();
+
+  // The lift is lost outside the window. The next press is a new one.
+  touch(row, "pointerdown", 1);
+  hold(row);
+  touch(other, "pointerdown", 1);
+  touch(other, "pointerup", 1);
+  fireEvent.click(other, { detail: 1 });
+  expect(beside).toHaveBeenCalledTimes(3);
 });

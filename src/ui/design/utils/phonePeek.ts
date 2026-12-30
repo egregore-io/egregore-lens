@@ -96,10 +96,13 @@ function keepsTheLift(finger: number): void {
     after = setTimeout(over, 80);
   };
   const cancel = (event: PointerEvent) => { if (event.pointerId === finger) over(); };
-  const next = () => { if (lifted) over(); };
+  // The same finger comes down again: its lift was lost, outside the window for example.
+  const next = (event: PointerEvent) => { if (lifted || event.pointerId === finger) over(); };
   const click = (event: MouseEvent) => {
     // A key, a screen reader and a program press without a finger.
     if (!lifted || event.detail === 0) return;
+    const by = (event as Partial<PointerEvent>).pointerId;
+    if (by !== undefined && by > 0 && by !== finger) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     over();

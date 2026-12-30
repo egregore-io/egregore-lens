@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { ArrowLeft, X } from "lucide-react";
+import { ArrowLeft, PanelBottom, PanelRight, X } from "lucide-react";
 import type { CommentDelivery } from "@/ports/comments/CommentDeliveryPort";
 import type {
   CommentFilePlacement,
@@ -57,6 +57,7 @@ export function ChangeCommentsPanel({
   onClearFocus,
   onClose,
   onThreadStarted,
+  dock,
 }: {
   projectId: string;
   commentsPort: CommentsPort | null;
@@ -72,6 +73,8 @@ export function ChangeCommentsPanel({
   onClearFocus: () => void;
   onClose: () => void;
   onThreadStarted: (relPath: string, threadAlias: string) => void;
+  /** Where the comments stand beside the diff, when the person may choose. */
+  dock?: Readonly<{ at: "right" | "below"; onMove: () => void }>;
 }) {
   const allThreads = useMemo(
     () => [...changeThreads, ...otherThreads],
@@ -137,6 +140,17 @@ export function ChangeCommentsPanel({
           Comments
           {openCount > 0 ? <small className="chg-panel-count">{openCount}</small> : null}
         </h2>
+        {dock ? (
+          <button
+            type="button"
+            className="chg-panel-close chg-panel-dock"
+            aria-label={dock.at === "right" ? "Comments below the diff" : "Comments beside the diff"}
+            title={dock.at === "right" ? "Below the diff" : "Beside the diff"}
+            onClick={dock.onMove}
+          >
+            {dock.at === "right" ? <PanelBottom aria-hidden="true" /> : <PanelRight aria-hidden="true" />}
+          </button>
+        ) : null}
         <button
           type="button"
           className="chg-panel-close"

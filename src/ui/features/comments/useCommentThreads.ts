@@ -1355,7 +1355,9 @@ export function useCommentThreads(
       const shown = shownFilesOf(controller.port).get(controller.identity);
       const replaced = shown?.replaced ?? null;
       if (shown) shown.replaced = null;
-      if (replaced !== null && replaced === placementOf(post.subject)) {
+      // What names a commit is about the file of that commit, whatever is on the disk now.
+      const atRevision = post.subject.kind === "file" && !!post.subject.placement?.revision;
+      if (!atRevision && replaced !== null && replaced === placementOf(post.subject)) {
         apply(controller, (state) => ({ ...state, newThreadError: FILE_MOVED }));
         await lookAgain(controller);
         return { ok: false, threadId: null, error: FILE_MOVED };

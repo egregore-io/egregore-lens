@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { guardedStore } from "@/stores/threads/__tests__/guardedStore";
 import { computer, lensClient } from "@/stores/threads/__tests__/lensClient";
 import { ChangeDetailView } from "./ChangeDetailView";
+import { ChangeDiffView } from "./ChangeDiffView";
 import { resetChangeDiffBridgeForTests } from "./changeDiffBridge";
 import { changeSubject } from "./changeSubject";
 import { createChangesStore, type ChangeDetail } from "./changesStore";
@@ -166,3 +167,50 @@ it("names a change by its key, a title on one line and a link", () => {
   expect(named("r:branch:x", " ")!.title).toBe("Change");
   expect([named("nothing"), changeSubject("p1", null)]).toEqual([null, null]);
 });
+
+const onlyOnBranch = {
+  changeKey: KEY, truncated: false,
+  files: [{ path: "src/queue.ts", name: "queue.ts", directory: "src", binary: false, isTest: false, movedLines: 0, truncated: false,
+    hunks: [{ oldStart: 1, newStart: 1, truncated: false, lines: [
+      { kind: "context", oldLine: 1, newLine: 1, text: "const limit = 30;" },
+      { kind: "del", oldLine: 2, newLine: null, text: "let open = 0;" },
+      { kind: "add", oldLine: null, newLine: 2, text: "let waiting = 0;" },
+      { kind: "add", oldLine: null, newLine: 3, text: "let sent = 0;" },
+      { kind: "context", oldLine: 3, newLine: 4, text: "export {};" },
+    ] }] }],
+};
+
+it.each(["Unified", "Split"])("marks lines from the + or the number in either direction and saves the comment, though the file is only on the branch (%s)", async (layout) => {
+  const { port } = lensClient(store, "system:lens", { machine: computer({}) });
+  const invoke = vi.fn(async (verb: string) => verb === "change_detail" ? detail : verb === "change_diff" ? onlyOnBranch : { ok: true });
+  const changes = createChangesStore({ backend: { invoke }, lanes: { subscribe: vi.fn() } } as never);
+  render(<ChangeDiffView store={changes} projectId="p1" repoId="repo-1" branch="feat/queue" filePath="src/queue.ts" standalone commentsPort={port} commentDelivery={null} />);
+  fireEvent.click(await screen.findByRole("button", { name: layout }));
+  const row = (line: number) => document.querySelector<HTMLElement>(`[data-line-number="${line}"]`)!;
+  const marked = () => [...document.querySelectorAll<HTMLElement>(".chg-ln.is-sel")].map((el) => Number(el.dataset.lineNumber));
+  const drag = (from: Element, to: number) => {
+    fireEvent.pointerDown(from, { button: 0, pointerId: 1 });
+    fireEvent.pointerMove(row(to), { pointerId: 1 });
+  };
+  await waitFor(() => expect(row(4)).toBeTruthy());
+
+  // A drag that is given up marks nothing and opens nothing.
+  drag(row(2).querySelector("i")!, 4);
+  expect(marked()).toEqual([2, 3, 4]);
+  fireEvent.keyDown(window, { key: "Escape" });
+  fireEvent.pointerUp(window, { pointerId: 1 });
+  expect(marked()).toEqual([]);
+  expect(screen.queryByRole("complementary", { name: "Comments" })).toBeNull();
+
+  drag(screen.getByRole("button", { name: "Comment on line 3 of queue.ts" }), 2);
+  fireEvent.pointerUp(row(2), { pointerId: 1 });
+  expect(marked()).toEqual([2, 3]);
+  await screen.findByText("lines 2 to 3");
+
+  fireEvent.change(await screen.findByRole("textbox", { name: /comment/i }), { target: { value: "Why two counters?" } });
+  fireEvent.click(screen.getByRole("button", { name: /^Save/ }));
+  await waitFor(() => expect(store.rows("comment_threads")).toHaveLength(1));
+  expect(JSON.parse(String(store.rows("comment_threads")[0]!.subject_json))).toMatchObject({ kind: "file", startLine: 2, endLine: 3, revision: { commit: OID, branch: "feat/queue" } });
+  expect(store.rows("file_identities")).toMatchObject([{ path: FILE }]);
+  expect(await screen.findByText("Why two counters?")).toBeTruthy();
+}, 20_000);

@@ -237,8 +237,9 @@ export function fileDiscussions(connection: LensStoreTransport, all: Projects, f
    * `shown` is what the person's list was read for. A null project and a null ID
    * in it say that there was none.
    * `selection`: the part it is about, which must still stand there.
+   * `atRevision`: it names a commit. The file may exist only there, as on a branch that is checked out elsewhere.
    */
-  function opening(where: () => Promise<Found>, shown: { id?: string | null; target?: string; project?: string | null; renames?: number }, selection?: Selection) {
+  function opening(where: () => Promise<Found>, shown: { id?: string | null; target?: string; project?: string | null; renames?: number }, selection?: Selection, atRevision = false) {
     let pin: { target: string; project_id: string | null; file_id: string | null; renames: number; written: string; content?: string } | undefined;
 
     async function content(target: string, size: number) {
@@ -259,8 +260,8 @@ export function fileDiscussions(connection: LensStoreTransport, all: Projects, f
         // The place that an ID names may have become a link.
         || await resolved(target) !== target) throw fileMoved();
       const stat = await files.stat(target);
-      if (!stat) throw fileMoved();
-      return pin = { target, project_id, file_id, renames: count, written: stat.identity, ...(selection ? { content: await content(target, stat.size) } : {}) };
+      if (!stat && !atRevision) throw fileMoved();
+      return pin = { target, project_id, file_id, renames: count, written: stat?.identity ?? "", ...(selection ? { content: await content(target, stat?.size ?? 0) } : {}) };
     }
     /** What was read from the file is what it holds now. If it was saved since the last look, the attempt starts over. */
     async function confirm() {
@@ -290,7 +291,7 @@ export function fileDiscussions(connection: LensStoreTransport, all: Projects, f
           ...base(fileId, kind), path: target, projectId: project_id, assertCurrent: held.assertCurrent,
           ...(stat ? {
             file: { page: files.isPage(target), bytes: stat.size > CAPTURE_BYTES ? null : await files.read(target, CAPTURE_BYTES) },
-          } : {}),
+          } : kind === "file" && atRevision ? { file: { page: files.isPage(target), bytes: null } } : {}),
         };
       },
     };

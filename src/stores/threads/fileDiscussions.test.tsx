@@ -319,6 +319,19 @@ describe("the comments port on a file", () => {
     expect(await bodies(desk, NOTES)).toEqual(["Which pier?"]);
   });
 
+  it("takes a comment on a file that is only on a branch checked out elsewhere, when it names the commit", async () => {
+    const { port } = client("system:lens");
+    const path = "/work/one/only-on-the-branch.ts";
+    const at = { kind: "file", path, placement: { startLine: 1, endLine: 1, block: "code", anchor: "const limit = 30;",
+      revision: { commit: "a".repeat(40), branch: "feat/queue" } } } as const;
+    const { file: seen } = await port.listThreads(at);
+    const thread = await port.openThread({ ...at, seen });
+    await port.appendComment(thread.id, "Why thirty?");
+    expect((await port.listThreads(at)).threads.flatMap(page => page.entries.map(entry => entry.body))).toEqual(["Why thirty?"]);
+    // Without a commit there is nothing it could be about.
+    await expect(port.openThread(file(path + "x"))).rejects.toMatchObject({ code: "file_moved" });
+  });
+
   it("refuses a new comment when another file is at the place, or none", async () => {
     const [desk, phone] = [client("system:lens"), client("device:phone")];
     await comment(desk, "About the plan");

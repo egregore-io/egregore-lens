@@ -769,7 +769,7 @@ it("checks a lost SDK reply before offering a deliberate resend with the origina
   const done = (callId: string) => ({ ok: true, callId, status: "done", result: null });
   const request = vi.fn(async (_: string, { callId }: { callId: string }) =>
     ({ ok: true, result: { callId, found, outcome: found ? done(callId) : null } }));
-  vi.stubGlobal("lensElectron", {
+  vi.stubGlobal("window", { lensElectron: {
     bridgeLive: { onEvent: () => () => {}, request },
     retireNexus: vi.fn(),
     connectNexus: async () => ({ generation: "grant", daemonBootId: "boot", capabilities: [] }),
@@ -778,7 +778,7 @@ it("checks a lost SDK reply before offering a deliberate resend with the origina
       keys.push(callId);
       return "unknown";
     },
-  });
+  } });
   try {
     const nexus = nexusObjects()!;
     const agent = new Agent(await nexus.connect(), { name: "worker", agentId: "id", sessionId: "session" });

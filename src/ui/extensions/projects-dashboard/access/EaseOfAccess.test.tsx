@@ -11,8 +11,6 @@ import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
 import { LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
 import { setActiveViewSlotLocks } from "@/stores/workbench/layout/viewSlotLocks";
 import { setOsWindows, type PublishedSurface } from "@/stores/workbench/windows/osWindows";
-import { resetAgentPeekDraftsForTests } from "@/ui/features/references/chips/agentPeekDrafts";
-import type { AgentPeekLiveState } from "@/ui/features/references/references";
 import { publishSurfaceHeader, resetSurfaceHeadersForTest } from "@/ui/workbench/frame/surfaceHeader";
 import { createDefaultLayout, createIdFactory, maximizeSurface, openSurface } from "@/ui/workbench/protocol";
 
@@ -37,13 +35,15 @@ let open: NeedsYouItem[];
 let notices: readonly AgentNotice[];
 const noticeListeners = new Set<() => void>();
 const tellOf = (next: readonly AgentNotice[]) => act(() => { notices = next; noticeListeners.forEach((listener) => listener()); });
-const send = vi.fn(async (_text: string, _files?: readonly unknown[]) => {});
 const openChat = vi.fn((_key: string) => true);
 const dockChat = vi.fn<AgentReach["dockChat"]>(() => true);
-let chat: AgentPeekLiveState;
 const reach: AgentReach = {
   useAgents: () => ({ agents: EVERYBODY, recent: ["a_mason", "a_tiler", "a_glazier"] }),
-  openSession: () => ({ getSnapshot: () => chat, subscribe: () => () => {} }),
+  renderDockedChat: ({ agentKey, corner, active, lookedAt }) => (
+    <div role="log" aria-label={agentKey} data-frame={corner ? "corner" : "rail"} data-active={active}>
+      {lookedAt?.link}
+    </div>
+  ),
   openChat,
   dockChat,
   notices: {
@@ -65,7 +65,7 @@ function Window({ covered, requests = [] }: { covered: boolean; requests?: Waiti
   const drawing = openSurface(talk.state, { kind: "mockups", title: "Mock-ups", regionAffinity: "right", placement: "tab" }, ids);
   const state = covered ? maximizeSurface(drawing.state, drawing.surfaceId) : talk.state;
   if (covered) publishSurfaceHeader(drawing.surfaceId, { identity: { title: "garden-wall" }, link: "/work/garden-wall.html" });
-  const runtime = createTestRuntime({ windows: { getPathForFile: (file: File) => `/work/${file.name}` } as never, actionItems: {
+  const runtime = createTestRuntime({ actionItems: {
     listNeedsYou: async () => ({ items: open, counts: { total: open.length, decision: 0, conversation: 0, action: open.length }, has_more: false, limit: 50 }),
     resolveNeedsYou: async ({ id }: { id?: string }) => {
       open = open.filter((entry) => entry.id !== id);
@@ -86,9 +86,7 @@ beforeEach(() => {
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   open = [];
   notices = [];
-  chat = { name: "scout", state: "idle", messages: [{ id: "1", mine: false, author: "scout", body: "The wall stands." }], canSend: true, send };
   localStorage.clear();
-  send.mockClear();
   openChat.mockClear();
   dockChat.mockClear();
   setActiveViewSlotLocks({});
@@ -99,7 +97,6 @@ afterEach(() => {
   cleanup();
   stop();
   leaveChatPlace();
-  resetAgentPeekDraftsForTests();
   resetSurfaceHeadersForTest();
   vi.unstubAllGlobals();
   vi.useRealTimers();
@@ -264,106 +261,41 @@ describe("a few words to an agent", () => {
     fireEvent.click(within(menu).getByRole("menuitem", { name: "All agents" }));
     fireEvent.change(screen.getByRole("textbox", { name: "Find an agent" }), { target: { value: "roof" } });
     fireEvent.click(within(screen.getByRole("list", { name: "Agents" })).getByRole("button"));
-    expect(screen.getByRole("textbox", { name: "Message roofer" })).toBeTruthy();
+    expect(screen.getByRole("log", { name: "a_roofer" })).toBeTruthy();
   });
 
-  it("sends what one looks at along, and leaves it out when asked", async () => {
+  it("opens the selected conversation beside the current page and folds back to the button", async () => {
     fireEvent.click(within(await fan()).getByRole("menuitem", { name: /mason/ }));
-    const field = screen.getByRole("textbox", { name: "Message mason" });
-    fireEvent.change(field, { target: { value: "Higher, please" } });
-    fireEvent.keyDown(field, { key: "Enter" });
-    await waitFor(() => expect(send).toHaveBeenLastCalledWith("Higher, please\n\n(I am looking at this mock-up: /work/garden-wall.html)"));
-    await settle();
-    fireEvent.click(screen.getByRole("button", { name: "Leave out this mock-up" }));
-    // Some input methods commit the last edit without another change event.
-    fireEvent.compositionStart(field);
-    fireEvent.compositionEnd(field, { target: { value: "Thanks" } });
-    fireEvent.keyDown(field, { key: "Enter" });
-    await waitFor(() => expect(send).toHaveBeenLastCalledWith("Thanks"));
+    const conversation = screen.getByRole("log", { name: "a_mason" });
+    expect(conversation.dataset.frame).toBe("corner");
+    expect(conversation.dataset.active).toBe("true");
+    expect(conversation.textContent).toBe("/work/garden-wall.html");
+    fireEvent.click(screen.getByRole("button", { name: "Hide the chat" }));
+    expect(screen.queryByRole("log")).toBeNull();
+    expect(button()?.getAttribute("aria-expanded")).toBe("false");
   });
 
-  it("keeps the words when they could not be sent, and when it is closed", async () => {
-    send.mockRejectedValueOnce(new Error("Nobody is there."));
-    fireEvent.click(within(await fan()).getByRole("menuitem", { name: /mason/ }));
-    const words = () => (screen.getByRole("textbox", { name: "Message mason" }) as HTMLTextAreaElement).value;
-    fireEvent.change(screen.getByRole("textbox", { name: "Message mason" }), { target: { value: "Higher" } });
-    fireEvent.click(screen.getByRole("button", { name: "Send" }));
-    expect((await screen.findByRole("alert")).textContent).toBe("Not sent: Nobody is there.");
-    expect(words()).toBe("Higher");
-    fireEvent.pointerDown(document.body);
-    expect(screen.queryByRole("textbox")).toBeNull();
-    fireEvent.click(button()!);
-    fireEvent.click(screen.getByRole("menuitem", { name: /mason/ }));
-    expect(words()).toBe("Higher");
-  });
-
-  it("restores a rejected message before the newer draft even after closing the chat", async () => {
-    let reject!: (error: Error) => void;
-    send.mockImplementationOnce(() => new Promise<void>((_, fail) => { reject = fail; }));
-    fireEvent.click(within(await fan()).getByRole("menuitem", { name: /mason/ }));
-    const field = () => screen.getByRole("textbox", { name: "Message mason" });
-    fireEvent.change(field(), { target: { value: "  Keep the gate" } });
-    fireEvent.keyDown(field(), { key: "Enter" });
-    fireEvent.change(field(), { target: { value: "Paint it green" } });
-    fireEvent.pointerDown(document.body);
-    await act(async () => reject(new Error("Offline")));
-    fireEvent.click(button()!);
-    fireEvent.click(screen.getByRole("menuitem", { name: /mason/ }));
-    expect(field()).toHaveProperty("value", "  Keep the gate\n\nPaint it green");
-    expect(send).toHaveBeenCalledTimes(1);
-  });
-
-  it("takes a pasted file along, keeps it while closed and after a refusal, and sends it without words", async () => {
-    const plan = { label: "plan.txt", media_kind: "file" as const, path: "/work/plan.txt" };
-    fireEvent.click(within(await fan()).getByRole("menuitem", { name: /mason/ }));
-    const file = new File(["wall"], "plan.txt", { type: "text/plain" });
-    const field = () => screen.getByRole("textbox", { name: "Message mason" });
-    fireEvent.click(screen.getByRole("button", { name: "Leave out this mock-up" }));
-    fireEvent.paste(field(), { clipboardData: { files: [file], items: [{ kind: "file", type: file.type, getAsFile: () => file }], types: ["Files"] } });
-    expect(await screen.findByText("plan.txt")).toBeTruthy();
-    fireEvent.pointerDown(document.body);
-    fireEvent.click(button()!);
-    fireEvent.click(screen.getByRole("menuitem", { name: /mason/ }));
-    fireEvent.click(screen.getByRole("button", { name: "Leave out this mock-up" }));
-    expect(screen.getByText("plan.txt")).toBeTruthy();
-    send.mockRejectedValueOnce(new Error("Nobody is there."));
-    fireEvent.click(screen.getByRole("button", { name: "Send" }));
-    expect((await screen.findByText(/Not sent/)).textContent).toBe("Not sent: Nobody is there.");
-    expect(screen.getByText("plan.txt")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Send" }));
-    await waitFor(() => expect(screen.queryByText("plan.txt")).toBeNull());
-    expect(send).toHaveBeenLastCalledWith("", [expect.objectContaining({ label: plan.label, media_kind: plan.media_kind, path: plan.path })]);
-  });
-
-  it("folds by itself only while nothing goes on in it", async () => {
+  it("keeps the running conversation open until the person leaves", async () => {
     fireEvent.click(within(await fan()).getByRole("menuitem", { name: /scout/ }));
     act(() => void vi.advanceTimersByTime(120_000));
-    expect(screen.getByRole("textbox", { name: "Message scout" })).toBeTruthy();
+    expect(screen.getByRole("log", { name: "a_scout" })).toBeTruthy();
     fireEvent.pointerDown(document.body);
-    fireEvent.click(button()!);
-    fireEvent.click(screen.getByRole("menuitem", { name: /mason/ }));
-    act(() => void vi.advanceTimersByTime(31_000));
-    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.queryByRole("log")).toBeNull();
   });
 
-  it("moves into the right rail with the words that were not sent, where the page has a rail", async () => {
+  it("keeps the conversation in the corner until the right rail accepts it", async () => {
     fireEvent.click(within(await fan()).getByRole("menuitem", { name: /mason/ }));
-    fireEvent.click(screen.getByRole("button", { name: "Show the chat with mason" }));
-    fireEvent.change(screen.getByRole("textbox", { name: "Message mason" }), { target: { value: "Higher" } });
+    const conversation = screen.getByRole("log", { name: "a_mason" });
     act(() => setActiveViewSlotLocks({ right: { mode: "locked-closed" } }));
     expect(screen.queryByRole("button", { name: "Dock to right rail" })).toBeNull();
     act(() => setActiveViewSlotLocks({}));
     dockChat.mockReturnValueOnce(false);
     fireEvent.click(screen.getByRole("button", { name: "Dock to right rail" }));
-    expect(screen.getByRole("alert").textContent).toContain("Try again");
-    expect(screen.getByRole("textbox", { name: "Message mason" })).toHaveProperty("value", "Higher");
+    expect(screen.getByRole("alert")).toBeTruthy();
+    expect(screen.getByRole("log", { name: "a_mason" })).toBe(conversation);
     fireEvent.click(screen.getByRole("button", { name: "Dock to right rail" }));
-    expect(dockChat).toHaveBeenCalledWith("a_mason", expect.objectContaining({ text: "Higher" }));
-    expect(screen.queryByRole("textbox")).toBeNull();
-    act(() => dockChat.mock.lastCall![1].clear());
-    fireEvent.click(button()!);
-    fireEvent.click(screen.getByRole("menuitem", { name: /mason/ }));
-    expect(screen.getByRole("textbox", { name: "Message mason" })).toHaveProperty("value", "");
+    expect(dockChat).toHaveBeenLastCalledWith("a_mason");
+    expect(screen.queryByRole("log")).toBeNull();
   });
 
   it("says how much of the page an open chat covers, and nothing once it is closed", async () => {
@@ -385,42 +317,41 @@ describe("a few words to an agent", () => {
   it("keeps a pinned chat open, with the menu within reach, until it is let go", async () => {
     fireEvent.click(within(await fan()).getByRole("menuitem", { name: /mason/ }));
     fireEvent.click(screen.getByRole("button", { name: "Pin this chat" }));
-    const field = () => screen.queryByRole("textbox", { name: "Message mason" });
+    const conversation = () => screen.queryByRole("log", { name: "a_mason" });
     fireEvent.pointerDown(document.body);
     escape();
     act(() => void vi.advanceTimersByTime(120_000));
-    expect(field()).toBeTruthy();
+    expect(conversation()).toBeTruthy();
     // The menu, and back to the chat when it is closed.
     fireEvent.click(screen.getByRole("button", { name: "Menu" }));
     expect(screen.getByRole("menuitem", { name: "All agents" })).toBeTruthy();
     fireEvent.click(button()!);
-    await waitFor(() => expect(field()).toBeTruthy());
+    await waitFor(() => expect(conversation()).toBeTruthy());
     // Beside the chat with somebody else it stays; in its own chat there is no second one.
     const talk = Object.values(layout.state.surfaces).find(({ params }) => params?.target === "scout")!;
     const drawing = layout.state.maximized!.surfaceId;
     act(() => layout.focusSurface(talk.id));
     await settle();
-    expect(field()).toBeTruthy();
+    expect(conversation()).toBeTruthy();
     const its = (name: string) => act(() => layout.updateSurfaceParams(talk.id, { target: name, agentId: `a_${name}` }));
     its("mason");
-    await waitFor(() => expect(field()).toBeNull());
+    await waitFor(() => expect(conversation()).toBeNull());
     its("scout");
-    await waitFor(() => expect(field()).toBeTruthy());
+    await waitFor(() => expect(conversation()).toBeTruthy());
     expect(corner()!.contains(document.activeElement)).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "Let go of this chat" }));
     fireEvent.pointerDown(document.body);
-    expect(field()).toBeNull();
+    expect(conversation()).toBeNull();
     // In a chat, with nothing new, there is no button either.
     expect(button()).toBeNull();
     act(() => layout.maximizeSurface(drawing));
     await settle();
     fireEvent.click(button()!);
     fireEvent.click(screen.getByRole("menuitem", { name: /mason/ }));
-    fireEvent.click(screen.getByRole("button", { name: "Show the chat with mason" }));
-    expect(screen.getByRole("log").textContent).toContain("The wall stands.");
+    expect(conversation()).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Open chat" }));
     expect(openChat).toHaveBeenCalledWith("a_mason");
-    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(conversation()).toBeNull();
   });
 });
 
@@ -447,8 +378,8 @@ describe("notifications", () => {
     await settle();
     tellOf([answer("mason")]);
     fireEvent.click(within(await screen.findByRole("status")).getByRole("button", { name: "Reply" }));
-    expect(screen.getByRole("log", { name: "Messages with mason" }).textContent).toContain("The wall stands.");
-    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Message mason" })));
+    expect(screen.getByRole("log", { name: "a_mason" }).dataset.active).toBe("true");
+    expect(notices).toEqual([]);
   });
 
   it("can be ticked off without reading it, on the line and in the list", async () => {
@@ -467,7 +398,8 @@ describe("notifications", () => {
     fireEvent.click(screen.getByRole("button", { name: "Mark all as read" }));
     await settle();
     expect(notices).toEqual([]);
-    expect(send).not.toHaveBeenCalled();
+    expect(screen.queryByRole("log")).toBeNull();
+    expect(openChat).not.toHaveBeenCalled();
   });
 
   it("takes the line away when the person goes into that chat", async () => {

@@ -1,5 +1,4 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { ComposerDraft } from "@/ui/features/chat/composer/ComposerDraft";
 import type { ReachableAgent } from "@/stores/workbench/agentReach";
 import { createAgentReach, writtenToLast } from "./agentReach";
 import { AwaitedAnswers } from "./awaitedAnswers";
@@ -71,7 +70,7 @@ it("finds where a question came up, and says when it knows only the time", () =>
   expect(questionRow(rows, { key: "q", askedAt: minute })).toBeNull();
 });
 
-it("docks a chat in the right rail and hands over what was not sent, but not to an agent of somebody else", () => {
+it("moves a current local or remote chat to the rail and refuses stale rosters", () => {
   const member = { name: "mason", agentId: "a_mason", sessionId: "s_mason", presence: "online", agent: "claude", kind: "agent" };
   let shown: Record<string, unknown> = member;
   let roster: Record<string, unknown> = { gatewayOffline: false, sourceEpoch: 2, rosterEpoch: null };
@@ -81,23 +80,15 @@ it("docks a chat in the right rail and hands over what was not sent, but not to 
     store: { getSnapshot: () => ({ status: { connected: true, gatewayUrl: "http://here" }, errors: {}, avatars: new Map(), members: [shown], ...roster }) },
   } as unknown as NexusUi;
   const reach = createAgentReach(ui);
-  const files = new ComposerDraft();
-  files.restoreAttachments([{ id: "plan" } as never]);
-  const clear = vi.fn();
-  expect(reach.dockChat("a_nobody", { text: "Higher", files, clear })).toBe(false);
+  expect(reach.dockChat("a_nobody")).toBe(false);
   // The list of agents is still that of before a reconnect: nothing opens, and nothing typed is lost.
-  expect(reach.dockChat("a_mason", { text: "Higher", files, clear })).toBe(false);
+  expect(reach.dockChat("a_mason")).toBe(false);
   expect(openAgentSessionInRail).not.toHaveBeenCalled();
-  expect(clear).not.toHaveBeenCalled();
-  expect(files.getSnapshot().attachments).toHaveLength(1);
   roster = { gatewayOffline: false, sourceEpoch: 2, rosterEpoch: 2 };
-  expect(reach.dockChat("a_mason", { text: "Higher", files, clear })).toBe(true);
+  expect(reach.dockChat("a_mason")).toBe(true);
   expect(openAgentSessionInRail).toHaveBeenCalledWith("mason", expect.objectContaining({ agentId: "a_mason", sessionId: "s_mason" }));
-  expect(clear).toHaveBeenCalledOnce();
-  expect(files.getSnapshot().attachments).toEqual([]);
   shown = { ...member, node: "elsewhere", remote: true };
-  expect(reach.dockChat("a_mason@elsewhere", { text: "Higher", files, clear })).toBe(true);
-  expect(clear).toHaveBeenCalledOnce();
+  expect(reach.dockChat("a_mason@elsewhere")).toBe(true);
   reach.dispose();
 });
 

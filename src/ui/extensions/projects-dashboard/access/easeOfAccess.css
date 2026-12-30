@@ -21,7 +21,7 @@
   .lens-access:is(:focus-within, :hover) { opacity: 1; }
   .lens-access-edge { position: fixed; right: 0; bottom: 0; width: 4px; height: 5rem; pointer-events: auto; }
   .lens-access button:not(:disabled) { cursor: pointer; }
-  .lens-access :is(p, h2, ul) { margin: 0; }
+  .lens-access :is(p, h2, ul):not(.lens-access-conversation *) { margin: 0; }
 
   .lens-access-body { position: absolute; right: 0; bottom: 0; width: 44px; height: 44px; }
   .lens-access-plate {
@@ -108,12 +108,12 @@
   @keyframes lens-access-deal { from { opacity: 0; transform: rotate(0) translateY(-20px); } }
 
   /* Lists */
-  .lens-access header { display: flex; flex: none; align-items: center; gap: 8px; padding: 11px 12px 6px; }
-  .lens-access header h2 { flex: 1; min-width: 0; overflow: hidden; color: var(--lens-text-primary); font-size: 1rem; font-weight: 560; text-overflow: ellipsis; white-space: nowrap; }
-  .lens-access header > svg { flex: none; width: 24px; height: 24px; border-radius: 8px; }
-  .lens-access .lens-icon-button { flex: none; color: var(--lens-text-muted); }
-  .lens-access .lens-icon-button svg { width: 14px; height: 14px; }
-  .lens-access .lens-icon-button:is(:hover, :focus-visible, [aria-pressed="true"]):not(:disabled) { background: var(--lens-bg-hover); color: var(--lens-text-primary); }
+  .lens-access header:not(.lens-access-conversation *) { display: flex; flex: none; align-items: center; gap: 8px; padding: 11px 12px 6px; }
+  .lens-access header:not(.lens-access-conversation *) h2 { flex: 1; min-width: 0; overflow: hidden; color: var(--lens-text-primary); font-size: 1rem; font-weight: 560; text-overflow: ellipsis; white-space: nowrap; }
+  .lens-access header:not(.lens-access-conversation *) > svg { flex: none; width: 24px; height: 24px; border-radius: 8px; }
+  .lens-access .lens-icon-button:not(.lens-access-conversation *) { flex: none; color: var(--lens-text-muted); }
+  .lens-access .lens-icon-button:not(.lens-access-conversation *) svg { width: 14px; height: 14px; }
+  .lens-access .lens-icon-button:not(.lens-access-conversation *):is(:hover, :focus-visible, [aria-pressed="true"]):not(:disabled) { background: var(--lens-bg-hover); color: var(--lens-text-primary); }
   .lens-access-rows { min-height: 0; overflow: auto; padding: 2px 8px 10px; list-style: none; scrollbar-width: thin; }
   .lens-access-row {
     display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; gap: 1px 12px; align-items: center; width: 100%; padding: 10px;
@@ -151,54 +151,21 @@
   .lens-access-card .lens-need-by { margin-inline-end: 32px; }
   .lens-access .lens-access-close { position: absolute; right: 10px; top: 14px; z-index: 1; }
 
-  /* The small chat */
-  .lens-access-chat { display: flex; flex-direction: column; min-height: 0; background: var(--plate); }
+  /* Corner frame. The conversation measures its own available width. */
+  .lens-access-chat { container-type: inline-size; height: min(580px, calc(100dvh - 88px)); display: flex; flex-direction: column; min-height: 0; background: var(--plate); }
   .lens-access .lens-access-to-chat { flex: none; gap: 7px; padding-inline: 10px; color: var(--lens-text-muted); font-weight: 400; font-size: .84375rem; }
   .lens-access .lens-access-to-chat:is(:hover, :focus-visible) { background: var(--lens-bg-hover); color: var(--lens-text-primary); }
   .lens-access-to-chat svg { width: 11px; height: 11px; }
-  .lens-access-said {
-    display: flex; flex-direction: column; gap: 12px; min-height: 190px; max-height: 340px; padding: 4px 18px 8px; overflow: auto;
-    overscroll-behavior: contain; scrollbar-width: thin; outline: none;
+  .lens-access-conversation { flex: 1 1 0; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
+  .lens-access-conversation > * { flex: 1 1 0; min-width: 0; min-height: 0; }
+  @container (max-width: 408px) {
+    .lens-access-to-chat span { display: none; }
+    .lens-access-chat > header { gap: 2px; padding-inline: 5px; }
   }
-  .lens-access-said > .lens-chat-item { flex: none; max-width: 88%; min-width: 0; overflow-wrap: anywhere; }
-  .lens-access-said > .lens-chat-item-bubble-end { align-self: flex-end; padding: 8px 13px; border-radius: 14px; background: var(--lens-surface-selected); color: var(--lens-text-primary); }
-  .lens-access-said .lens-peek-rich-body { font-size: .90625rem; line-height: 1.45; }
-  .lens-access-chat small { color: var(--lens-good); font-size: .84375rem; }
-  .lens-access-first { color: var(--lens-text-faint); }
-  .lens-access-aside { margin: 0; color: var(--lens-text-muted); font-size: .84375rem; line-height: 1.4; overflow-wrap: anywhere; }
-  .lens-access-last { display: flex; align-items: center; padding-inline-end: 9px; }
   .lens-access-who { display: grid; flex: none; place-items: center; width: 38px; height: 38px; margin: 4px 0 0 6px; padding: 0; border: 0; border-radius: 12px; background: none; }
   .lens-access-who:is(:hover, :focus-visible) { background: var(--lens-bg-hover); }
   .lens-access-who svg { width: 24px; height: 24px; border-radius: 8px; }
-  .lens-access-line {
-    display: grid; flex: 1; grid-template-columns: minmax(0, 1fr) 12px; gap: 12px; align-items: center; min-width: 0; min-height: 34px; padding: 11px 6px 5px 4px;
-    border: 0; background: none; color: inherit; font: inherit; text-align: start;
-  }
-  .lens-access-line > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .lens-access-line > [data-first] { color: var(--lens-text-faint); }
-  .lens-access-line > svg { width: 11px; height: 11px; color: var(--lens-text-faint); }
   .lens-access .lens-access-trouble { padding: 2px 18px; color: var(--lens-danger-ink, var(--lens-danger)); font-size: .84375rem; }
-  .lens-access-chat > .lens-composer-attachments { flex: none; gap: 6px; max-height: 7rem; padding: 6px 12px 2px; overflow: auto; scrollbar-width: thin; }
-  .lens-access-chat .lens-composer-attachment-chip { border-color: transparent; border-radius: 10px; background: var(--lens-surface-selected); }
-  .lens-access-bar { display: flex; flex: none; align-items: center; gap: 6px; padding: 5px; }
-  .lens-access-gap { width: 8px; }
-  .lens-access-bar > .lens-icon-button { position: relative; width: 38px; height: 38px; }
-  .lens-access-bar > .lens-icon-button svg { width: 17px; height: 17px; }
-  .lens-access-bar .lens-access-count { right: 0; top: 0; }
-  .lens-access-bar textarea {
-    flex: 1; min-width: 0; max-height: 8.5rem; padding: 8px; border: 0; outline: none; resize: none; field-sizing: content;
-    background: none; color: var(--lens-text-primary); font: inherit; line-height: 1.45;
-  }
-  .lens-access-bar textarea::placeholder { color: var(--lens-text-faint); }
-  .lens-access-along {
-    display: flex; flex: none; align-items: center; gap: 7px; height: 30px; padding: 0 9px; border: 0; border-radius: 10px;
-    background: var(--lens-surface-selected); color: var(--lens-text-secondary); font: 400 .84375rem/1 var(--lens-font-ui); white-space: nowrap;
-  }
-  .lens-access-along svg { width: 13px; height: 13px; }
-  .lens-access-along svg:last-child { width: 9px; height: 9px; color: var(--lens-text-faint); }
-  .lens-access-bar .lens-access-send { border-radius: 50%; }
-  .lens-access-bar .lens-access-send.lens-icon-button:not(:disabled), .lens-access-bar .lens-access-send.lens-icon-button:not(:disabled):hover { background: var(--lens-key-light, var(--lens-text-primary)); color: var(--lens-key-ink); }
-  .lens-access-bar .lens-access-send.lens-icon-button:disabled { background: var(--lens-surface-selected); color: var(--lens-text-muted); opacity: 1; }
 
   .lens-access :is(button, [tabindex="0"]):focus-visible { outline: 1.5px solid var(--lens-accent); outline-offset: 2px; }
   .lens-access-row:focus-visible { outline-offset: -2px; }

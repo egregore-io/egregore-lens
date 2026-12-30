@@ -3,11 +3,11 @@
 // what one is doing. It is there only while there is a reason for it, and it
 // takes the shape of what it is needed for.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from "react";
-import { AppWindow, Bell, BookOpen, Globe, Inbox, LayoutTemplate, Pin, Users, X, type LucideIcon } from "lucide-react";
+import { AppWindow, Bell, BookOpen, ChevronDown, ChevronRight, PanelRight, Settings, Globe, Inbox, LayoutTemplate, Pin, Users, X, type LucideIcon } from "lucide-react";
 import type { LayoutPort } from "@/ports";
 import type { WaitingAgentRequest } from "@/ports/attention";
 import { useUsage } from "@/ports/usage/UsagePort";
-import { useAgentReach, type AgentReach, type ReachableAgent } from "@/stores/workbench/agentReach";
+import { useAgentReach, type AgentReach, type DockedChatContext, type ReachableAgent } from "@/stores/workbench/agentReach";
 import { isChatOf, leaveChatPlace, openChatAtPlace, provideChatOrigin, readChatPlace, settleChatPlace, subscribeChatPlace } from "@/stores/workbench/chatPlace";
 import { useLayoutPort } from "@/stores/workbench/layout";
 import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
@@ -38,7 +38,6 @@ import type { NeedsYouNotice } from "../useNeedsYouQueue";
 import { Fan, type FanKey } from "./Fan";
 import { AgentPicker, FaceHead, NoticeList, WaitingList } from "./lists";
 import { nearlyUsedUp, useNotices, type Notice } from "./notices";
-import { SmallChat, type LookedAt } from "./SmallChat";
 import { TurningOutline } from "./TurningOutline";
 import { useCornerRoom } from "./useCornerRoom";
 import { useMorph } from "./useMorph";
@@ -186,7 +185,7 @@ function Corner({ requests, limits, reach, layout, cover, agents, recent }: Prop
   const main = useRef<HTMLButtonElement>(null);
   const [stack, setStack] = useState<readonly Face[]>([]);
   const [visibleDock, setVisibleDock] = useState<string | null>(null);
-  const [chatOpen, setChatOpen] = useState(false);
+  const [foldedPin, setFoldedPin] = useState<string | null>(null);
   const [byKeyboard, setByKeyboard] = useState(false);
   const [pinned, setPinned] = useState(readPinned);
   const face = stack.at(-1) ?? null;
@@ -245,11 +244,10 @@ function Corner({ requests, limits, reach, layout, cover, agents, recent }: Prop
   const [byItself, setByItself] = useState(false);
   const pinKey = pin?.key;
   useEffect(() => {
-    if (!pinKey || stack.length) return;
+    if (!pinKey || foldedPin === pinKey || stack.length) return;
     setByItself(true);
-    setChatOpen(true);
     setStack([{ at: "talk", agent: pinKey }]);
-  }, [pinKey, stack.length]);
+  }, [foldedPin, pinKey, stack.length]);
   useEffect(() => {
     if (itsChat) setStack((faces) => faces.some((open) => open.at === "talk" && open.agent === pinned) ? [] : faces);
   }, [itsChat, pinned]);
@@ -261,22 +259,23 @@ function Corner({ requests, limits, reach, layout, cover, agents, recent }: Prop
   const reasons = (waiting.length ? 1 : 0) + (notices.length ? 1 : 0) + (reachable ? 1 : 0);
   const shown = reasons > 0 || face !== null;
 
-  const shut = useCallback(() => { setStack([]); setChatOpen(false); }, []);
+  const shut = useCallback(() => { setStack([]); }, []);
   const back = useCallback(() => setStack((faces) => faces.slice(0, -1)), []);
-  const go = useCallback((next: Face) => { setChatOpen(false); setStack((faces) => [...faces, next]); }, []);
-  const everything = () => { setChatOpen(false); setStack([{ at: "fan" }]); };
+  const go = useCallback((next: Face) => { setStack((faces) => [...faces, next]); }, []);
+  const everything = () => { setStack([{ at: "fan" }]); };
   const showNeeds = () => go(waiting.length === 1 ? { at: "card", key: waiting[0]!.key } : { at: "need" });
-  const writeTo = (agent: string, unfolded = false) => { setByItself(false); setChatOpen(unfolded); setStack((faces) => [...faces.filter(({ at }) => at === "fan"), { at: "talk", agent }]); };
+  const writeTo = (agent: string) => { setByItself(false); setFoldedPin(null); setStack((faces) => [...faces.filter(({ at }) => at === "fan"), { at: "talk", agent }]); };
   const press = (keyboard: boolean) => {
     setByKeyboard(keyboard);
     if (face) shut();
-    else if (pin) writeTo(pin.key, true);
+    else if (pin) writeTo(pin.key);
     else if (reasons > 1 || reachable) everything();
     else if (waiting.length) showNeeds();
     else if (notices.length) go({ at: "news" });
   };
   const hold = (key: string) => {
     const next = pinned === key ? null : key;
+    setFoldedPin(null);
     setPinned(next);
     try {
       if (next) localStorage.setItem(PINNED, next);
@@ -320,12 +319,12 @@ function Corner({ requests, limits, reach, layout, cover, agents, recent }: Prop
     return () => { delete page.dataset.lensAccess; };
   }, [shown]);
   useCornerRoom(body, shown && face !== null && face.at !== "fan");
-  useMorph(body, !shown ? "none" : face ? `${face.at}${face.at === "talk" ? chatOpen : ""}` : "button");
+  useMorph(body, !shown ? "none" : face?.at ?? "button");
 
   // Not looked at, it folds by itself: never with words in it, and never a card somebody has opened.
   // A chat that was opened, or whose agent is at work, waits with the person for the answer.
   const passes = face?.at === "come" || face?.at === "answer" ? PASSES_MS
-    : face?.at === "fan" || (face?.at === "talk" && !held && !chatOpen && !partner?.working) ? FOLDS_MS : 0;
+    : face?.at === "fan" ? FOLDS_MS : 0;
   const [touched, setTouched] = useState(0);
   const touch = useCallback(() => setTouched((times) => times + 1), []);
   useEffect(() => {
@@ -387,7 +386,7 @@ function Corner({ requests, limits, reach, layout, cover, agents, recent }: Prop
   ];
   const openNotice = (notice: Notice) => {
     dismiss([notice]);
-    if (notice.agentKey && agents.some(({ key }) => key === notice.agentKey)) writeTo(notice.agentKey, true); // One replies to what one sees.
+    if (notice.agentKey && agents.some(({ key }) => key === notice.agentKey)) writeTo(notice.agentKey); // One replies to what one sees.
     else { shut(); notice.open?.(); }
   };
   const openChat = ({ key, name, agentId }: ReachableAgent) => {
@@ -415,12 +414,13 @@ function Corner({ requests, limits, reach, layout, cover, agents, recent }: Prop
     : face.at === "news" ? <><FaceHead title="Notifications" back={leave}>{notices.length > 1 && <Button variant="ghost" size="sm" onClick={() => dismiss(notices)}>Mark all as read</Button>}</FaceHead>
       <NoticeList notices={notices} choose={openNotice} tick={(notice) => dismiss([notice])} /></>
     : face.at === "team" ? <><FaceHead title="Agents" back={leave} /><AgentPicker agents={agents} choose={writeTo} /></>
-    : partner && reach && <Talk key={partner.key} reach={reach} agent={partner} cover={cover} quiet={byItself} open={chatOpen} setOpen={setChatOpen}
+    : partner && reach && <Talk key={partner.key} reach={reach} agent={partner} cover={cover} quiet={byItself} engage={() => setByItself(false)}
+      fold={() => { if (held) setFoldedPin(partner.key); shut(); }}
       pin={reachable ? { held: pinned === partner.key, toggle: () => hold(partner.key) } : undefined}
       others={reachable || waiting.length || notices.length ? waiting.length : null} back={everything} somebodyElse={() => go({ at: "team" })} openChat={() => openChat(partner)}
       dock={wholeScreenOwner && slotsStore
-        ? (unsent) => {
-            if (!reach.renderDockedChat || !reach.prepareDockedChat?.(partner, unsent)) return false;
+        ? () => {
+            if (!reach.renderDockedChat || reach.canDockChat?.(partner) === false) return false;
             const partnerKey = partner.key;
             const fallbackPartner = partner;
             slotsStore.dockChat(wholeScreenOwner.id, {
@@ -438,13 +438,13 @@ function Corner({ requests, limits, reach, layout, cover, agents, recent }: Prop
                 />
               ),
               onUndock: () => {
-                writeTo(partnerKey, true);
+                writeTo(partnerKey);
               },
             });
             shut();
             return true;
           }
-        : railClosed ? undefined : (unsent) => { const docked = reach.dockChat(partner.key, unsent); if (docked) shut(); return docked; }} />;
+        : railClosed ? undefined : () => { const docked = reach.dockChat(partner.key); if (docked) shut(); return docked; }} />;
 
   return <div ref={corner} className="lens-access" data-face={face?.at ?? "button"} data-looked={face ? "there" : looked}
     onPointerDownCapture={(event: ReactPointerEvent) => { inside.current = event.nativeEvent; if (passes) touch(); }} onKeyDownCapture={passes ? touch : undefined}>
@@ -480,6 +480,7 @@ function DockedConversation({
   return reach.renderDockedChat
     ? reach.renderDockedChat({
         agentKey,
+        seat: capturedAgent.seat,
         gatewayUrl: capturedAgent.gatewayUrl ?? null,
         sourceEpoch: capturedAgent.sourceEpoch ?? 0,
         active: visible,
@@ -538,7 +539,7 @@ function DecisionWithTicket({ line, ...rest }: { line: Waiting; needs: Needs; re
 }
 
 /** Build the "what the person is looking at" context from a covered or whole-screen surface. */
-function useLookedAt(surface: SurfaceInstance | null, fallbackWords?: string): LookedAt | null {
+function useLookedAt(surface: SurfaceInstance | null, fallbackWords?: string): DockedChatContext | null {
   const declared = useSurfaceHeaderDeclaration(surface?.id);
   const shown = useWhatIsShown(surface?.id);
   return surface
@@ -551,10 +552,49 @@ function useLookedAt(surface: SurfaceInstance | null, fallbackWords?: string): L
     : null;
 }
 
-/** The small chat, with what is in front of the person now. */
-function Talk({ cover, ...chat }: Omit<Parameters<typeof SmallChat>[0], "lookedAt"> & { cover: InFront | null }) {
+/** Only the surrounding controls belong to the corner. */
+function Talk({ reach, agent, cover, quiet, engage, fold, pin, others, back, somebodyElse, openChat, dock }: {
+  reach: AgentReach;
+  agent: ReachableAgent;
+  cover: InFront | null;
+  quiet: boolean;
+  engage(): void;
+  fold(): void;
+  pin?: { held: boolean; toggle(): void };
+  others: number | null;
+  back(): void;
+  somebodyElse(): void;
+  openChat(): void;
+  dock?(): boolean;
+}) {
   const lookedAt = useLookedAt(cover?.surface ?? null, cover?.words);
-  return chat.reach.renderCornerDraft?.(chat.agent, (draft, restore) =>
-    <SmallChat {...chat} draft={draft} restore={restore} lookedAt={lookedAt} />
-  ) ?? <SmallChat {...chat} lookedAt={lookedAt} />;
+  const [refused, setRefused] = useState(false);
+  const chat = reach.renderDockedChat?.({
+    agentKey: agent.key, seat: agent.seat, gatewayUrl: agent.gatewayUrl ?? null,
+    sourceEpoch: agent.sourceEpoch ?? 0, corner: true, active: !quiet, lookedAt,
+  });
+  return <section className="lens-access-chat" onPointerDownCapture={quiet ? engage : undefined}
+    onFocusCapture={quiet ? engage : undefined}>
+    <header>
+      {others !== null && <IconButton variant="ghost" size="icon-sm" aria-label={others ? `Menu, ${others} need you` : "Menu"}
+        title="Menu" onClick={back}><Settings aria-hidden="true" /></IconButton>}
+      <button type="button" className="lens-access-who" aria-label={`Somebody else than ${agent.name}`}
+        title="Somebody else" onClick={somebodyElse}><Identicon seed={agent.seed} /></button>
+      <h2>{agent.name}</h2>
+      <Button variant="ghost" size="sm" className="lens-access-to-chat" onClick={openChat} aria-label="Open chat" title="Open chat">
+        <span>Open chat</span><ChevronRight aria-hidden="true" />
+      </Button>
+      {dock && <IconButton variant="ghost" size="icon-sm" aria-label="Dock to right rail" title="Dock to right rail"
+        onClick={() => { if (!dock()) setRefused(true); }}><PanelRight aria-hidden="true" /></IconButton>}
+      {pin && <IconButton variant="ghost" size="icon-sm" aria-pressed={pin.held} onClick={pin.toggle}
+        aria-label={pin.held ? "Let go of this chat" : "Pin this chat"} title={pin.held ? "Let go of this chat" : "Pin this chat"}>
+        <Pin aria-hidden="true" fill={pin.held ? "currentColor" : "none"} />
+      </IconButton>}
+      <IconButton variant="ghost" size="icon-sm" aria-label="Hide the chat" title="Hide the chat" onClick={fold}>
+        <ChevronDown aria-hidden="true" />
+      </IconButton>
+    </header>
+    {refused && <p className="lens-access-trouble" role="alert">The chat couldn’t move to the rail. Try again in a moment.</p>}
+    <div className="lens-access-conversation">{chat ?? <p role="status">Chat unavailable.</p>}</div>
+  </section>;
 }

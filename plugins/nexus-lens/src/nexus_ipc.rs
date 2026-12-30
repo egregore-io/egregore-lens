@@ -335,11 +335,7 @@ impl NexusAuthority for RealNexusAuthority {
             FORWARD_IPC_TIMEOUT,
         )?;
         if let Some(err) = answer.get("error") {
-            let msg = err["message"]
-                .as_str()
-                .unwrap_or("Nexus refused the command")
-                .to_string();
-            return Err(Error::Refused("nexus_error", msg));
+            return Err(map_daemon_ipc_error(err));
         }
         Ok(answer.get("result").cloned().unwrap_or(Value::Null))
     }
@@ -434,10 +430,56 @@ pub(crate) fn exchange_daemon_ipc_with_timeout(
     }
 }
 
+fn map_daemon_ipc_error(err: &Value) -> Error {
+    let msg = err["message"]
+        .as_str()
+        .unwrap_or("Nexus refused the command")
+        .to_string();
+    let reason = err["data"]["reason"].as_str();
+    let kind = match (err["code"].as_i64(), reason) {
+        (Some(-32016), _) | (_, Some("recordings_not_initialized")) => {
+            "recordings_not_initialized"
+        }
+        _ => "nexus_error",
+    };
+    Error::Refused(kind, msg)
+}
+
 fn next_request_id() -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
     static COUNTER: AtomicU64 = AtomicU64::new(1);
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();
     format!("bridge-{pid}-{n}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_recordings_not_initialized_by_code_or_reason() {
+        match map_daemon_ipc_error(&json!({"code": -32016, "message": "any wording"})) {
+            Error::Refused(kind, msg) => {
+                assert_eq!(kind, "recordings_not_initialized");
+                assert_eq!(msg, "any wording");
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
+        match map_daemon_ipc_error(&json!({
+            "code": -32603,
+            "message": "any wording",
+            "data": { "reason": "recordings_not_initialized" }
+        })) {
+            Error::Refused(kind, _) => assert_eq!(kind, "recordings_not_initialized"),
+            other => panic!("unexpected error: {other:?}"),
+        }
+        match map_daemon_ipc_error(&json!({
+            "code": -32603,
+            "message": "PACT history unavailable: the recordings folder or its hooks directory is missing or unreadable"
+        })) {
+            Error::Refused(kind, _) => assert_eq!(kind, "nexus_error"),
+            other => panic!("unexpected error: {other:?}"),
+        }
+    }
 }

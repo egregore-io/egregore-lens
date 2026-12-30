@@ -9969,4 +9969,118 @@ describe("bridgeHistory", () => {
     history.stop();
     hub.stop();
   });
+
+  it("treats recordings_not_initialized error code as an empty ready chat on fresh cold open, never matching wording, and surfaces it after PACT was confirmed", async () => {
+    let phase: "fresh_kind" | "fresh_code" | "fresh_data" | "wording_only" | "confirmed" | "deleted_after_confirm" =
+      "fresh_kind";
+    const mock = createMockTransport({
+      capabilities: ["history", "live_events"],
+      onRequest: async () => {
+        if (phase === "fresh_kind") {
+          throw Object.assign(new Error("any wording"), { kind: "recordings_not_initialized" });
+        }
+        if (phase === "fresh_code") {
+          throw Object.assign(new Error("any wording"), { code: -32016 });
+        }
+        if (phase === "fresh_data") {
+          throw Object.assign(new Error("any wording"), {
+            data: { reason: "recordings_not_initialized" },
+          });
+        }
+        if (phase === "wording_only") {
+          throw new Error(
+            "PACT history unavailable: the recordings folder or its hooks directory is missing or unreadable",
+          );
+        }
+        if (phase === "deleted_after_confirm") {
+          throw Object.assign(new Error("no recordings folder yet"), {
+            kind: "recordings_not_initialized",
+            code: -32016,
+          });
+        }
+        return {
+          sessionId: "s_code",
+          agentId: "a_code",
+          recordingSource: "pact",
+          livePosition: { bootId: "boot_code", liveSeq: 1 },
+          contiguousFinishedStep: 1,
+          turns: [
+            {
+              turnId: "t_code_1",
+              status: "finalized",
+              complete: true,
+              firstStep: 1,
+              lastStep: 1,
+              startedAt: 1_798_600_000_000,
+              finalizedAt: 1_798_600_000_100,
+              messages: [
+                {
+                  id: "m_code_1",
+                  ordinal: 0,
+                  role: "assistant",
+                  author: "worker",
+                  createdAt: 1_798_600_000_000,
+                  finalizedAt: 1_798_600_000_100,
+                  blocks: [
+                    {
+                      blockId: "b_code_1",
+                      type: "text",
+                      stepNumber: 1,
+                      stepId: "s_code_1",
+                      helperId: null,
+                      callId: null,
+                      finished: true,
+                      truncated: false,
+                      text: "Confirmed saved turn",
+                      createdAt: 1_798_600_000_000,
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+          openTurn: null,
+          hasMore: false,
+          nextBefore: null,
+        };
+      },
+    });
+    const hub = new BridgeLiveHub(mock.transport);
+    const history = new BridgeHistoryController(hub);
+    history.start();
+    hub.start();
+    mock.connect("boot_code");
+
+    const close = history.openSession("a_code", "s_code");
+    for (const next of ["fresh_kind", "fresh_code", "fresh_data"] as const) {
+      phase = next;
+      await history.retry("a_code", "s_code");
+      expect(history.sessionState("a_code", "s_code")?.status).toBe("ready");
+      expect(history.sessionState("a_code", "s_code")?.error).toBeNull();
+    }
+
+    // Wording alone (without structured kind/code/data.reason) MUST remain an error.
+    phase = "wording_only";
+    await history.retry("a_code", "s_code");
+    expect(history.sessionState("a_code", "s_code")?.status).toBe("error");
+    expect(history.sessionState("a_code", "s_code")?.error).toContain("missing or unreadable");
+
+    // Once PACT history was confirmed, deleting the default folder stays an error —
+    // both in the same open session AND after closing and reopening the chat.
+    phase = "confirmed";
+    await history.retry("a_code", "s_code");
+    expect(history.sessionState("a_code", "s_code")?.status).toBe("ready");
+    phase = "deleted_after_confirm";
+    await history.retry("a_code", "s_code");
+    expect(history.sessionState("a_code", "s_code")?.error).toContain("no recordings folder yet");
+
+    close();
+    const reopen = history.openSession("a_code", "s_code");
+    await vi.waitFor(() => expect(history.sessionState("a_code", "s_code")?.status).toBe("error"));
+    expect(history.sessionState("a_code", "s_code")?.error).toContain("no recordings folder yet");
+
+    reopen();
+    history.stop();
+    hub.stop();
+  });
 });

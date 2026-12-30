@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import sys
 import tempfile
 import tomllib
 from typing import Any
@@ -36,10 +37,39 @@ def _is_private_dir(path: Path) -> bool:
     return hasattr(os, "getuid") and info.st_uid == os.getuid()
 
 
+def _unmapped_root_uid() -> int | None:
+    """Return Linux's overflowuid only when running inside a user namespace where
+    UID 0 is unmapped (so host-root system directories like `/` and `/tmp` report
+    overflowuid instead of 0). On normal hosts/containers returns None."""
+    if not sys.platform.startswith("linux"):
+        return None
+    try:
+        uid_map = Path("/proc/self/uid_map").read_text(encoding="ascii")
+        for line in uid_map.splitlines():
+            parts = line.split()
+            if len(parts) == 3:
+                inner_start, length = int(parts[0]), int(parts[2])
+                if inner_start <= 0 < inner_start + length:
+                    return None
+        overflow_uid = int(Path("/proc/sys/kernel/overflowuid").read_text(encoding="ascii").strip())
+        if Path("/").lstat().st_uid == overflow_uid:
+            return overflow_uid
+    except (OSError, ValueError):
+        return None
+    return None
+
+
+def _is_top_level_system_ancestor(path: Path) -> bool:
+    """System-root paths that an unprivileged user cannot create under Linux FHS."""
+    root = Path("/")
+    return path == root or path.parent == root or path == Path("/var/tmp")
+
+
 def _validate_checked_dir(candidate: Path, *, private_leaf: bool) -> None:
     """Validate directory and every ancestor to match Nexus recording path rules."""
     posix = os.name != "nt"
     current_uid = os.getuid() if posix and hasattr(os, "getuid") else None
+    unmapped_root = _unmapped_root_uid() if posix and current_uid is not None else None
     current = candidate
     while True:
         try:
@@ -54,7 +84,18 @@ def _validate_checked_dir(candidate: Path, *, private_leaf: bool) -> None:
         if stat.S_ISLNK(info.st_mode) or _is_reparse_point(info):
             raise ValueError("The recording folder path cannot contain symbolic links.")
 
-        if posix and current_uid is not None and info.st_uid not in (0, current_uid):
+        owner_ok = (
+            not posix
+            or current_uid is None
+            or info.st_uid in (0, current_uid)
+            or (
+                current != candidate
+                and unmapped_root is not None
+                and info.st_uid == unmapped_root
+                and _is_top_level_system_ancestor(current)
+            )
+        )
+        if not owner_ok:
             raise ValueError("The recording folder or an ancestor directory is owned by another user.")
 
         mode = stat.S_IMODE(info.st_mode)

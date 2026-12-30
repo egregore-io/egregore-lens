@@ -420,3 +420,44 @@ def test_recording_root_inspect_and_write_preserves_other_nexus_toml_settings():
         with pytest.raises(ValueError, match="could not be parsed"):
             write_recording_root(home, str(custom_a))
         assert toml_path.read_text(encoding="utf-8") == "[recording\nbroken = true\n"
+
+
+def test_recording_root_unmapped_userns_accepts_top_level_root_only(monkeypatch):
+    if os.name == "nt":
+        pytest.skip("POSIX user namespace ownership semantics")
+    from lens import recording_root
+
+    uid = os.getuid()
+    overflow = 65534
+    leaf = Path("/tmp/user-sandbox/recordings")
+    user_parent = Path("/tmp/user-sandbox")
+    other_parent = Path("/tmp/other-user")
+    other_leaf = other_parent / "recordings"
+
+    def fake_lstat(self: Path):
+        if self == Path("/"):
+            return SimpleNamespace(st_mode=stat.S_IFDIR | 0o755, st_uid=overflow)
+        if self == Path("/tmp"):
+            return SimpleNamespace(st_mode=stat.S_IFDIR | 0o1777, st_uid=overflow)
+        if self == user_parent:
+            return SimpleNamespace(st_mode=stat.S_IFDIR | 0o700, st_uid=uid)
+        if self == other_parent:
+            return SimpleNamespace(st_mode=stat.S_IFDIR | 0o755, st_uid=overflow)
+        if self in (leaf, other_leaf):
+            return SimpleNamespace(st_mode=stat.S_IFDIR | 0o700, st_uid=uid)
+        raise FileNotFoundError(self)
+
+    monkeypatch.setattr(Path, "lstat", fake_lstat)
+
+    # Normal host (UID 0 mapped): overflowuid on /tmp is strictly rejected.
+    monkeypatch.setattr(recording_root, "_unmapped_root_uid", lambda: None)
+    with pytest.raises(ValueError, match="another user"):
+        recording_root._validate_checked_dir(leaf, private_leaf=True)
+
+    # Unmapped-root user namespace: / and /tmp pass, while nested /tmp/other-user and overflow leaf stay rejected.
+    monkeypatch.setattr(recording_root, "_unmapped_root_uid", lambda: overflow)
+    recording_root._validate_checked_dir(leaf, private_leaf=True)
+    with pytest.raises(ValueError, match="another user"):
+        recording_root._validate_checked_dir(other_leaf, private_leaf=True)
+    with pytest.raises(ValueError, match="another user"):
+        recording_root._validate_checked_dir(other_parent, private_leaf=True)

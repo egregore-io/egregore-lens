@@ -736,7 +736,13 @@ describe("Action Board rail ticket open regression", () => {
       expect(result.current.layout.state.surfaces[detailIds[2]!]?.extensionSurfaceId).toBe(
         "action-board-detail",
       );
-      expect(rightAfterDetail.size).toBe(0.37);
+      // Each tab kind keeps its own width (layoutReducer.ts): the new detail tab uses 0.3,
+      // and focusing Files again restores its 0.37 width.
+      expect(rightAfterDetail.size).toBe(0.3);
+      act(() => {
+        result.current.layout.focusSurface(rightFilesId);
+      });
+      expect(result.current.layout.state.regions.right.size).toBe(0.37);
     } finally {
       await extension.dispose();
     }

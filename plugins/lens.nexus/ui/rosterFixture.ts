@@ -14,8 +14,10 @@ export function rosterFixture(hub?: BridgeLiveHub) {
           async write(bytes: Uint8Array) {
             const call = JSON.parse(new TextDecoder().decode(bytes));
             if (call.method === "live.command") {
-              const result = hub ? await hub.request(call.method, call.params)
-                : (await window.lensElectron?.bridgeLive?.request?.(call.method, call.params))?.result;
+              const reply = hub ? { ok: true, result: await hub.request(call.method, call.params) }
+                : await window.lensElectron?.bridgeLive?.request?.(call.method, call.params);
+              if (!reply?.ok) throw new Error("Command unavailable");
+              const result = reply.result;
               return new TextEncoder().encode(JSON.stringify({ callId: call.params.callId, ...(result as object) }));
             }
             if (call.method !== "agents.roster") throw new Error("Unexpected fixture request");

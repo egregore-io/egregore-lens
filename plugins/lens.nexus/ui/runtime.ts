@@ -1458,7 +1458,7 @@ export class NexusUi {
     if (!isBridgeFeatureEnabled("send") || !this.bridgeCommands.isAvailable()) return false;
     const status = this.store.getSnapshot().status;
     if (status?.recordingMode === "bridge") return true;
-    const bridgeNodeId = this.bridgeAgents.nodeId() ?? status?.nodeId ?? null;
+    const bridgeNodeId = this.bridgeAgents.nodeId();
     if (!bridgeNodeId) return false;
     return canBridgeTakeOverLocalNode({
       bridgeNodeId,
@@ -2997,7 +2997,8 @@ export class NexusUi {
           ...input,
         }),
     });
-    this.bridgeCommands = new BridgeCommandsClient(this.bridgeLive, ctx.nexus);
+    this.bridgeCommands = new BridgeCommandsClient(this.bridgeLive, ctx.nexus, () =>
+      isBridgeFeatureEnabled("agents") && this.bridgeAgents.isActive() && this.isLocalBridgeSendReady());
     this.bridgeCommands.gatewayNow = () => this.store.getSnapshot().status?.gatewayUrl ?? null;
     this.bridgeMcpGrants = new BridgeMcpGrantsClient(this.bridgeLive);
     registerMcpGrantsBridgeUi(this.ctx.backend, this);
@@ -10146,7 +10147,7 @@ export class NexusUi {
     const statusNodeId = status?.nodeId?.trim() || null;
     if (bridgeNodeId && statusNodeId && bridgeNodeId !== statusNodeId) return false;
     if (status?.recordingMode === "bridge") return true;
-    const effectiveBridgeNodeId = bridgeNodeId ?? statusNodeId;
+    const effectiveBridgeNodeId = bridgeNodeId;
     if (!effectiveBridgeNodeId) return false;
     return canBridgeTakeOverLocalNode({
       bridgeNodeId: effectiveBridgeNodeId,

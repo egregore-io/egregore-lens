@@ -322,7 +322,8 @@ export class BridgeCommandsClient {
   private settleArrivalsAgain = false;
   private unsubscribeHub: (() => void) | null = null;
 
-  constructor(hub: BridgeLiveHub, private readonly nexus?: { connect(): Promise<ObjectBinding> }) {
+  constructor(hub: BridgeLiveHub, private readonly nexus?: { connect(): Promise<ObjectBinding> },
+    private readonly currentAgentScope: () => boolean = () => true) {
     this.hub = hub;
   }
 
@@ -572,10 +573,11 @@ export class BridgeCommandsClient {
 
   private async agentCall(callId: string, lifecycle: boolean, run: (binding: ObjectBinding) => Promise<Answer<unknown>>): Promise<BridgeCommandOutcome> {
     const unavailable = { status: "not_sent" as const, callId, message: "The local agent is unavailable." };
-    if (!this.nexus || !(lifecycle ? this.isLifecycleAvailable() : this.isAvailable())) return unavailable;
+    const canSend = () => this.currentAgentScope() && (lifecycle ? this.isLifecycleAvailable() : this.isAvailable());
+    if (!this.nexus || !canSend()) return unavailable;
     let binding: ObjectBinding;
     try { binding = await this.nexus.connect(); } catch { return unavailable; }
-    if (!binding.current() || !(lifecycle ? this.isLifecycleAvailable() : this.isAvailable())) return unavailable;
+    if (!binding.current() || !canSend()) return unavailable;
     try {
       const answer = await run(binding);
       const result = answer.state === "accepted" ? await answer.completion : answer;

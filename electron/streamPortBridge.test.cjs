@@ -285,3 +285,51 @@ test("Me.read and ScriptIdentity run through both window grants and readLocal on
     ["local.system.list", true],
   ]);
 });
+
+test("a launch requires a launchable local program and the same roster through signing", async () => {
+  const sdk = await import("@egregore/nexus-sdk/objects");
+  const { nexusWindows } = require("./nexusPort.cjs");
+  const sender = Object.assign(new (require("node:events").EventEmitter)(), { mainFrame: {}, isDestroyed: () => false });
+  const event = { sender, senderFrame: sender.mainFrame };
+  const sent = [];
+  let replace;
+  const windows = nexusWindows(async () => ({
+    daemonBootId: "boot", nodeId: "local", capabilities: [],
+    transport: { async write(bytes, options) {
+      const call = JSON.parse(new TextDecoder().decode(bytes));
+      const reply = value => Buffer.from(JSON.stringify(value));
+      if (call.method === sdk.Agent.roster) return reply({
+        nodeId: "local", daemonBootId: "live", livePosition: { bootId: "live", liveSeq: 1 },
+        agents: [{ agentId: "id", name: "worker", sessionId: "session" }],
+      });
+      if (call.method === sdk.Program.availabilityMethod) return reply({
+        checkedAtMs: 1, harnesses: [{ kind: "codex", installed: true, signedInState: "signed_in",
+          version: null, launchable: { headed: false, headless: true } }],
+      });
+      if (replace) await replace();
+      if (!options.authorize(call)) throw Object.assign(new Error(), { state: "not_reached" });
+      sent.push(call.params.method);
+      return reply({ ok: true, status: "done", callId: call.params.callId, result: { sessionId: "new" } });
+    } },
+  }), () => sdk);
+  const grant = await windows.grant(event, "boot", () => true);
+  const binding = { ...grant, signal: new AbortController().signal, current: () => true, transport: {
+    async write(bytes) {
+      const reply = await windows.dispatch(event, grant.generation, bytes);
+      if (typeof reply === "string") throw Object.assign(new Error(), { state: reply });
+      return reply;
+    },
+  } };
+  const start = headless => sdk.Agent.start(binding, { kind: "codex", headless });
+  assert.equal((await start(true)).state, "not_reached");
+  const roster = await sdk.Agent.list(binding);
+  assert.equal((await start(false)).state, "not_reached");
+  assert.equal((await start(true)).state, "done");
+  const agent = new sdk.Agent(binding, roster.value.agents[0]);
+  assert.equal((await agent.resume()).state, "done");
+  replace = () => sdk.Agent.list(binding);
+  assert.equal((await start(true)).state, "not_reached");
+  assert.equal((await agent.resume()).state, "not_reached");
+  assert.deepEqual(sent, [sdk.Agent.startMethod, sdk.Agent.resumeMethod]);
+  windows.reset();
+});

@@ -83,8 +83,10 @@ function nexusWindows(connect, objects) {
     if (!current() || !(bytes instanceof Uint8Array) || bytes.length > 65536) return "not_reached";
     const sdk = objects();
     let launch;
+    const roster = scope.rows.get("Agent");
     const authorize = call => {
       if (!current() || call.mode !== "query") return false;
+      if (call.method === "live.command" && roster !== scope.rows.get("Agent")) return false;
       let bound = false;
       const lookup = (kind, id) => {
         const row = kind === "Program" && launch?.kind === id && scope.hasRoster ? launch : scope.rows.get(kind)?.get(id);
@@ -102,7 +104,9 @@ function nexusWindows(connect, objects) {
         // keep the resulting permission private to this single signed request.
         if (!scope.nexus.nodeId || !scope.hasRoster) return "not_reached";
         const programs = await sdk.Program.list({ ...scope.nexus, current, signal: scope.controller.signal });
-        if (programs.state !== "done" || !current()) return "not_reached";
+        if (!current()) return "not_reached";
+        if (programs.state === "refused") return { reason: programs.reason };
+        if (programs.state !== "done") return "not_reached";
         const matches = programs.value.harnesses.filter(item => item.kind === call.params.params?.kind);
         if (matches.length !== 1) return "not_reached";
         launch = matches[0];

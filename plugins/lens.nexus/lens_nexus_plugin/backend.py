@@ -2363,7 +2363,11 @@ class NexusBackend:
         same URL, topics and credentials.
         """
         desired_topics = topics or self._topics_for(url)
-        if self._uses_bridge(url):
+        if self._uses_bridge(url) or (
+            getattr(self, "_local_bridge_mode", False)
+            and not self._is_remote_gateway_override()
+            and is_local_gateway_url(url)
+        ):
             if self._fleet is not None:
                 self._fleet.stop()
                 self._fleet = None

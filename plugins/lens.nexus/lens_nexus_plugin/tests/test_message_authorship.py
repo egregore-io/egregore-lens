@@ -153,10 +153,11 @@ def test_program_notices_use_only_the_child_identity(monkeypatch, tmp_path, sign
     monkeypatch.setattr(program_authority, "operator_proof", _locked)
     if not signed_in:
         backend._host.storage.get = {}.get
-    asyncio.run(backend._notify_as_program(
-        ORIGIN, "a_worker", "Review required",
-        source="lens.action-board", child="lens.action-board", idempotency_key="review",
-    ))
+    with pytest.raises(plugin.NexusProtocolError):
+        asyncio.run(backend._notify_as_program(
+            ORIGIN, "a_worker", "Review required",
+            source="lens.action-board", child="lens.action-board", idempotency_key="review",
+        ))
     request, = requests
     assert request.url.path == "/api/v1/notifications"
     assert request.headers["x-nexus-program-token"] == "nx_sys_test_lens.action-board"

@@ -125,37 +125,61 @@ async def _resolve_agent_id_by_name(
     return None, None
 
 
+async def resolve_board_recipient_async(
+    app_handle: Any,
+    recipient_id: str,
+    *,
+    gateway_url: str | None = None,
+) -> str | None:
+    """Resolve a mutable recipient name to its durable ``a_...`` agentId before pinning an attempt."""
+    target = recipient_id.strip()
+    if not target:
+        return None
+    if target.startswith("a_"):
+        return target
+    handle = app_handle if app_handle is not None else get_host_app_handle()
+    resolved_id, _ = await _resolve_agent_id_by_name(handle, target, gateway_url=gateway_url)
+    return resolved_id
+
+
 async def reconcile_board_notice_async(
     app_handle: Any,
     *,
     recipient_id: str,
     idempotency_key: str,
     gateway_url: str | None = None,
-) -> str | None:
-    """Check whether an uncertain board notice already landed on local Nexus before retrying."""
+) -> dict[str, Any]:
+    """Authoritatively check whether an uncertain board notice already landed on local Nexus.
+
+    Returns ``{"status": "delivered", "messageId": ...}``, ``{"status": "not_sent"}``, or
+    ``{"status": "inconclusive", "reason": ...}`` (never collapsing unavailable/inconclusive
+    lookups into a retry signal).
+    """
     handle = app_handle if app_handle is not None else get_host_app_handle()
     board_notice = getattr(handle, "board_notice", None)
     if not callable(board_notice):
-        return None
-    target = recipient_id.strip()
-    agent_id: str | None = target if target.startswith("a_") else None
-    if agent_id is None:
-        resolved_id, _ = await _resolve_agent_id_by_name(handle, target, gateway_url=gateway_url)
-        agent_id = resolved_id
+        return {"status": "inconclusive", "reason": "board notice host is unavailable"}
+    agent_id = await resolve_board_recipient_async(handle, recipient_id, gateway_url=gateway_url)
     if not agent_id:
-        return None
+        return {"status": "inconclusive", "reason": "cannot resolve durable agentId"}
     req: dict[str, Any] = {"agentId": agent_id, "idempotencyKey": idempotency_key}
     if gateway_url:
         req["expectedGatewayUrl"] = gateway_url
     try:
         data = await board_notice("reconcileNotice", req)
-    except Exception:  # noqa: BLE001
-        return None
-    if isinstance(data, dict) and data.get("status") == "delivered":
-        mid = str(data.get("messageId") or "").strip()
+    except Exception as exc:  # noqa: BLE001
+        return {"status": "inconclusive", "reason": str(exc)}
+    if not isinstance(data, dict):
+        return {"status": "inconclusive", "reason": "invalid reconcile response"}
+    status = str(data.get("status") or "")
+    if status == "delivered":
+        mid = str(data.get("messageId") or data.get("commandId") or "").strip()
         if mid:
-            return mid
-    return None
+            return {"status": "delivered", "messageId": mid}
+        return {"status": "inconclusive", "reason": "delivered receipt missing messageId"}
+    if status == "not_sent":
+        return {"status": "not_sent"}
+    return {"status": "inconclusive", "reason": str(data.get("reason") or status or "inconclusive")}
 
 
 async def deliver_via_lens_nexus_async(
@@ -241,7 +265,7 @@ def make_nexus_sender(app_handle: Any, *, gateway_url: str | None = None):
             )
         )
 
-    def _reconcile(recipient_id: str, idempotency_key: str) -> str | None:
+    def _reconcile(recipient_id: str, idempotency_key: str) -> dict[str, Any]:
         return _run_coro(
             reconcile_board_notice_async(
                 app_handle,
@@ -251,7 +275,17 @@ def make_nexus_sender(app_handle: Any, *, gateway_url: str | None = None):
             )
         )
 
+    def _resolve_recipient(recipient_id: str) -> str | None:
+        return _run_coro(
+            resolve_board_recipient_async(
+                app_handle,
+                recipient_id=recipient_id,
+                gateway_url=gateway_url,
+            )
+        )
+
     _send.reconcile = _reconcile  # type: ignore[attr-defined]
+    _send.resolve_recipient = _resolve_recipient  # type: ignore[attr-defined]
     return _send
 
 

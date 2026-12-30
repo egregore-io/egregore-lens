@@ -1368,20 +1368,45 @@ def flush_due_intents(
             )
             continue
 
-        # Reconcile uncertain deliveries BEFORE retrying so already-landed notices settle without resend.
+        # Reconcile uncertain deliveries authoritatively BEFORE retrying.
+        # - "delivered": settle as sent without re-calling sender.
+        # - "not_sent": authoritatively absent on daemon -> safe to deliver once with exact pinned attempt.
+        # - "inconclusive" (or missing/failing reconcile): retain state='uncertain' and NEVER resend.
         if is_uncertain_group:
             reconcile_fn = getattr(sender, "reconcile", None)
-            if callable(reconcile_fn):
-                try:
-                    reconciled_id = reconcile_fn(send_recipient, send_idem_key)
-                except Exception:  # noqa: BLE001
-                    reconciled_id = None
-                if isinstance(reconciled_id, str) and reconciled_id.strip():
+            if not callable(reconcile_fn):
+                continue
+            try:
+                reconcile_res = reconcile_fn(send_recipient, send_idem_key)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "[board.hooks.reconcile_inconclusive] recipient=%s item=%s key=%s error=%s",
+                    send_recipient,
+                    item_id,
+                    send_idem_key,
+                    exc,
+                )
+                continue
+            if isinstance(reconcile_res, str) and reconcile_res.strip():
+                reconcile_outcome: dict[str, Any] = {
+                    "status": "delivered",
+                    "messageId": reconcile_res.strip(),
+                }
+            elif isinstance(reconcile_res, dict):
+                reconcile_outcome = reconcile_res
+            else:
+                continue
+            rec_status = str(reconcile_outcome.get("status") or "")
+            if rec_status == "delivered":
+                reconciled_id = str(
+                    reconcile_outcome.get("messageId") or reconcile_outcome.get("commandId") or ""
+                ).strip()
+                if reconciled_id:
                     _update_group_payload_attempt(
                         keys,
                         new_state="sent",
                         attempt=None,
-                        message_id=reconciled_id.strip(),
+                        message_id=reconciled_id,
                         last_error=None,
                         increment_attempts=True,
                     )
@@ -1391,12 +1416,37 @@ def flush_due_intents(
                             "itemId": item_id,
                             "priority": send_priority,
                             "channel": "immediate",
-                            "messageId": reconciled_id.strip(),
+                            "messageId": reconciled_id,
                             "reconciled": True,
                             "keys": keys,
                         }
                     )
+                continue
+            if rec_status != "not_sent":
+                # Inconclusive/unavailable receipt check: keep pinned uncertain state, never resend.
+                continue
+        else:
+            # Resolve mutable recipient names to a durable agentId BEFORE writing the durable pin
+            # so a crash + name reuse can never retarget a pinned retry to a different agent.
+            resolve_fn = getattr(sender, "resolve_recipient", None)
+            if not send_recipient.startswith("a_") and callable(resolve_fn):
+                try:
+                    resolved_id = resolve_fn(send_recipient)
+                except Exception as exc:  # noqa: BLE001
+                    resolved_id = None
+                    resolve_err = f"cannot resolve durable agentId for {send_recipient!r}: {exc}"
+                else:
+                    resolve_err = f"cannot resolve durable agentId for {send_recipient!r}"
+                if not isinstance(resolved_id, str) or not resolved_id.strip():
+                    _update_group_payload_attempt(
+                        keys,
+                        new_state="failed",
+                        attempt=None,
+                        last_error=resolve_err,
+                        increment_attempts=True,
+                    )
                     continue
+                send_recipient = resolved_id.strip()
 
         pinned_record = {
             "recipientId": send_recipient,

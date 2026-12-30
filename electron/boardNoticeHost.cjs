@@ -57,22 +57,77 @@ function isProvenLocalSource(status, localNodeId, expectedGatewayUrl) {
   return true;
 }
 
-function createBoardNoticeHost({ hostBinding, objects, activeSource }) {
-  async function requireProvenLocalBinding(expectedGatewayUrl) {
-    const status = typeof activeSource === "function" ? await activeSource() : null;
-    const binding = await hostBinding();
-    if (!isProvenLocalSource(status, binding?.nodeId, expectedGatewayUrl)) {
-      throw new Error("active Nexus source is not this local daemon");
+function sourceGenerationOf(status) {
+  if (!status || typeof status !== "object") return null;
+  return asNonEmptyString(status.sourceGeneration);
+}
+
+function sameSourceFence(startStatus, endStatus, localNodeId, expectedGatewayUrl, expectedGen) {
+  if (!isProvenLocalSource(startStatus, localNodeId, expectedGatewayUrl)) return false;
+  if (!isProvenLocalSource(endStatus, localNodeId, expectedGatewayUrl)) return false;
+  const startUrl = sourceUrlOf(startStatus);
+  const endUrl = sourceUrlOf(endStatus);
+  if (endUrl !== startUrl) return false;
+  const startGen = sourceGenerationOf(startStatus);
+  const endGen = sourceGenerationOf(endStatus);
+  if (startGen !== endGen) return false;
+  if (expectedGen && endGen && expectedGen !== endGen) return false;
+  return true;
+}
+
+function createBoardNoticeHost({ hostBinding, objects, activeSource, commandStatus }) {
+  async function requireProvenLocalBinding(expectedGatewayUrl, expectedSourceGeneration) {
+    const expectedGen = asNonEmptyString(expectedSourceGeneration);
+    const startStatus = typeof activeSource === "function" ? await activeSource() : null;
+    if (!startStatus || typeof startStatus !== "object") {
+      throw new Error("active Nexus source is unavailable");
     }
-    return { binding, status };
+    const startGen = sourceGenerationOf(startStatus);
+    if (expectedGen && startGen && expectedGen !== startGen) {
+      throw new Error("active Nexus source generation changed");
+    }
+    const binding = await hostBinding();
+    const loadedObjects = await objects();
+    // Re-check current source and generation AFTER all awaits, immediately before dispatch.
+    const preDispatchStatus = typeof activeSource === "function" ? await activeSource() : null;
+    if (
+      !sameSourceFence(
+        startStatus,
+        preDispatchStatus,
+        binding?.nodeId,
+        expectedGatewayUrl,
+        expectedGen,
+      )
+    ) {
+      throw new Error("active Nexus source changed or is not this local daemon");
+    }
+    const assertStillCurrent = async () => {
+      const postStatus = typeof activeSource === "function" ? await activeSource() : null;
+      if (
+        !sameSourceFence(
+          startStatus,
+          postStatus,
+          binding?.nodeId,
+          expectedGatewayUrl,
+          expectedGen,
+        )
+      ) {
+        throw new Error("active Nexus source changed during operation");
+      }
+    };
+    return { binding, loadedObjects, assertStillCurrent };
   }
 
   async function resolveRecipient(args = {}) {
     const recipient = asNonEmptyString(args?.recipient);
     if (!recipient) return { agentId: null, name: null };
-    const { binding } = await requireProvenLocalBinding(args?.expectedGatewayUrl);
-    const { Agent } = await objects();
+    const { binding, loadedObjects, assertStillCurrent } = await requireProvenLocalBinding(
+      args?.expectedGatewayUrl,
+      args?.expectedSourceGeneration,
+    );
+    const { Agent } = loadedObjects;
     const answer = await Agent.list(binding);
+    await assertStillCurrent();
     if (answer.state !== "done") {
       throw new Error(
         (answer.state === "refused" && answer.reason) || "Local Nexus roster unavailable",
@@ -87,37 +142,91 @@ function createBoardNoticeHost({ hostBinding, objects, activeSource }) {
     };
   }
 
+  /**
+   * Authoritatively reconcile an uncertain durable board notification against Nexus's
+   * `command_intents` ledger via `live.command.status`. Never inspects DM history (normal
+   * notifications do not expose their idempotency key in DM metadata, and unrelated DMs
+   * must never settle a board notice). Returns:
+   * - `{ status: "delivered", messageId, commandId }` when `command_intents` confirms `done`
+   * - `{ status: "not_sent" }` only when the daemon authoritatively reports `found === false`
+   * - `{ status: "inconclusive", reason }` whenever status lookup is unavailable, still running,
+   *   non-command (e.g. unrelated operator DM), or the source changed — caller retains `uncertain`.
+   */
   async function reconcileNotice(args = {}) {
     const agentId = asNonEmptyString(args?.agentId);
     const idempotencyKey = asNonEmptyString(args?.idempotencyKey);
     if (!agentId || !idempotencyKey) {
-      return { status: "not_found" };
+      return { status: "inconclusive", reason: "agentId and idempotencyKey are required" };
     }
-    let binding;
-    let Message;
+    if (typeof commandStatus !== "function") {
+      return { status: "inconclusive", reason: "authoritative receipt lookup is unavailable" };
+    }
+    let assertStillCurrent;
     try {
-      ({ binding } = await requireProvenLocalBinding(args?.expectedGatewayUrl));
-      ({ Message } = await objects());
-    } catch {
-      return { status: "not_found" };
+      ({ assertStillCurrent } = await requireProvenLocalBinding(
+        args?.expectedGatewayUrl,
+        args?.expectedSourceGeneration,
+      ));
+    } catch (error) {
+      return {
+        status: "inconclusive",
+        reason: error instanceof Error ? error.message : "local source verification failed",
+      };
     }
-    const answer = await Message.dmHistory(binding, agentId, { agentId, limit: 25 });
-    if (answer.state !== "done") {
-      return { status: "not_found" };
+    let resp;
+    try {
+      resp = await commandStatus(idempotencyKey);
+    } catch (error) {
+      return {
+        status: "inconclusive",
+        reason: error instanceof Error ? error.message : "receipt lookup failed",
+      };
     }
-    const match = answer.value.items.find((item) => {
-      if (!item || typeof item !== "object") return false;
-      if (item.clientMessageId === idempotencyKey) return true;
-      const meta = item.metadata && typeof item.metadata === "object" ? item.metadata : null;
-      return Boolean(
-        meta &&
-          (meta.idempotencyKey === idempotencyKey || meta.clientMessageId === idempotencyKey),
-      );
-    });
-    if (match && asNonEmptyString(match.messageId)) {
-      return { status: "delivered", messageId: match.messageId };
+    try {
+      await assertStillCurrent();
+    } catch (error) {
+      return {
+        status: "inconclusive",
+        reason: error instanceof Error ? error.message : "active Nexus source changed",
+      };
     }
-    return { status: "not_found" };
+    if (!resp || resp.ok !== true || !resp.result || typeof resp.result !== "object" || resp.result.ok !== true) {
+      return { status: "inconclusive", reason: "daemon receipt lookup unavailable" };
+    }
+    if (resp.result.found === false) {
+      return { status: "not_sent" };
+    }
+    if (resp.result.found !== true) {
+      return { status: "inconclusive", reason: "unexpected receipt status response" };
+    }
+    const outcome =
+      resp.result.outcome && typeof resp.result.outcome === "object"
+        ? resp.result.outcome
+        : null;
+    const result =
+      outcome && outcome.result && typeof outcome.result === "object"
+        ? outcome.result
+        : null;
+    // Require exact CommandIntents::receipt shape (`commandId === idempotencyKey`) so an unrelated
+    // operator DM outcome (`result: { messageId }` without `commandId`) can never falsely settle.
+    if (!result || asNonEmptyString(result.commandId) !== idempotencyKey) {
+      return {
+        status: "inconclusive",
+        reason: "receipt does not match durable notification command",
+      };
+    }
+    const cmdStatus = asNonEmptyString(result.status);
+    if (cmdStatus === "done") {
+      return {
+        status: "delivered",
+        commandId: idempotencyKey,
+        messageId: asNonEmptyString(result.messageId) ?? idempotencyKey,
+      };
+    }
+    return {
+      status: "inconclusive",
+      reason: `notification command status is ${cmdStatus || "unknown"}`,
+    };
   }
 
   async function deliverNotice(args = {}) {
@@ -138,8 +247,12 @@ function createBoardNoticeHost({ hostBinding, objects, activeSource }) {
     let binding;
     let Message;
     try {
-      ({ binding } = await requireProvenLocalBinding(args?.expectedGatewayUrl));
-      ({ Message } = await objects());
+      const proven = await requireProvenLocalBinding(
+        args?.expectedGatewayUrl,
+        args?.expectedSourceGeneration,
+      );
+      binding = proven.binding;
+      Message = proven.loadedObjects.Message;
     } catch (error) {
       return {
         status: "refused",
@@ -232,8 +345,12 @@ async function readLocalMessageCommand(command, payload, readLocal, objects, act
     if (!isProvenLocalSource(startStatus, binding?.nodeId, expectedGatewayUrl)) {
       return undefined;
     }
-    routedLocal = true;
     const { Message } = await objects();
+    const preReadStatus = typeof activeSource === "function" ? await activeSource() : null;
+    if (!sameSourceFence(startStatus, preReadStatus, binding?.nodeId, expectedGatewayUrl, expectedGen)) {
+      throw new Error("Local Nexus source changed before read");
+    }
+    routedLocal = true;
     let result;
     if (command === "nexus.dm_history") {
       const peer = asNonEmptyString(payload?.name) ?? asNonEmptyString(payload?.peer);

@@ -1202,9 +1202,11 @@ def test_board_delivery_uses_automation_notification_identity_never_operator_dm(
         )
 
 
-def test_uncertain_board_delivery_pins_key_across_new_same_item_intent_and_reconciles(tmp_path: Path):
-    """Lost acknowledgement (unknown) persists state='uncertain' with pinned recipient/body/key,
-    does NOT regroup with a new same-item intent, and reconciles before retrying."""
+def test_uncertain_board_delivery_pins_durable_agent_id_retains_inconclusive_and_reconciles(
+    tmp_path: Path,
+):
+    """Covers lost ACK + restart, crash + name reuse, unavailable receipt lookup,
+    and authoritative reconciliation without regrouping new same-item intents."""
     from lens.domains.board import delivery as board_delivery
     from lens.domains.board import hooks as board_hooks
     from lens.stores import scaffold_cache as sc
@@ -1247,18 +1249,33 @@ def test_uncertain_board_delivery_pins_key_across_new_same_item_intent_and_recon
 
     sent_calls: list[dict[str, Any]] = []
     reconcile_calls: list[tuple[str, str]] = []
-    mode = {"deliver": "unknown", "reconciled": False}
+    roster = {"engineer": "a_engineer_1"}
+    mode = {"deliver": "unknown", "reconcile": "inconclusive"}
 
     class FakeHostHandle:
         async def board_notice(self, action: str, args: dict[str, Any]) -> dict[str, Any]:
             if action == "resolveRecipient":
-                return {"agentId": "a_engineer_1", "name": "engineer"}
+                rec = str(args.get("recipient") or "")
+                aid = roster.get(rec)
+                return {"agentId": aid, "name": rec if aid else None}
             if action == "reconcileNotice":
                 reconcile_calls.append((str(args.get("agentId")), str(args.get("idempotencyKey"))))
-                if mode["reconciled"]:
+                if mode["reconcile"] == "delivered":
                     return {"status": "delivered", "messageId": "m_reconciled_1"}
-                return {"status": "not_found"}
+                if mode["reconcile"] == "not_sent":
+                    return {"status": "not_sent"}
+                return {"status": "inconclusive", "reason": "daemon receipt unavailable"}
             if action == "deliverNotice":
+                # Verify write-ahead durable pin ALREADY stores resolved agentId before IPC returns!
+                pre_rows = board_hooks.list_hook_intents(state="uncertain")
+                matching_pin = [
+                    r["payload"].get("_uncertainAttempt")
+                    for r in pre_rows
+                    if (r["payload"].get("_uncertainAttempt") or {}).get("idempotencyKey")
+                    == args.get("idempotencyKey")
+                ]
+                assert matching_pin and matching_pin[0]["recipientId"] == args.get("agentId")
+                assert str(matching_pin[0]["recipientId"]).startswith("a_")
                 sent_calls.append(dict(args))
                 if mode["deliver"] == "unknown":
                     return {"status": "unknown", "reason": "ack lost"}
@@ -1267,7 +1284,8 @@ def test_uncertain_board_delivery_pins_key_across_new_same_item_intent_and_recon
 
     sender = board_delivery.make_nexus_sender(FakeHostHandle())
 
-    # 1. First flush loses acknowledgement -> persisted as state='uncertain' with pinned agentId + key.
+    # 1. First flush resolves "engineer" -> durable "a_engineer_1" BEFORE write-ahead pin,
+    #    then loses acknowledgement -> persisted as state='uncertain' with pinned agentId + key.
     res1 = board_hooks.flush_due_intents(sender=sender, now_ms=now_ms)
     assert res1 == []
     assert len(sent_calls) == 1
@@ -1275,8 +1293,20 @@ def test_uncertain_board_delivery_pins_key_across_new_same_item_intent_and_recon
     assert sent_calls[0]["agentId"] == "a_engineer_1"
     uncertain_rows = board_hooks.list_hook_intents(item_id="item_1", state="uncertain")
     assert [r["deliveryKey"] for r in uncertain_rows] == ["k_urgent_1"]
+    assert uncertain_rows[0]["payload"]["_uncertainAttempt"]["recipientId"] == "a_engineer_1"
 
-    # 2. A second urgent update arrives for the SAME item while k_urgent_1 is uncertain.
+    # 2. Simulate crash + name reuse: "engineer" now maps to a DIFFERENT agent ("a_engineer_2")!
+    roster["engineer"] = "a_engineer_2"
+
+    # 3. Unavailable/inconclusive receipt lookup MUST retain state='uncertain' and NEVER resend!
+    mode["reconcile"] = "inconclusive"
+    res_inc = board_hooks.flush_due_intents(sender=sender, now_ms=now_ms + 500)
+    assert res_inc == []
+    assert reconcile_calls == [("a_engineer_1", first_key)]
+    assert len(sent_calls) == 1
+    assert [r["deliveryKey"] for r in board_hooks.list_hook_intents(item_id="item_1", state="uncertain")] == ["k_urgent_1"]
+
+    # 4. A second urgent update arrives for the SAME item while k_urgent_1 is uncertain.
     conn = sc._connect_ui_cache_db()
     try:
         conn.execute("BEGIN IMMEDIATE")
@@ -1303,18 +1333,64 @@ def test_uncertain_board_delivery_pins_key_across_new_same_item_intent_and_recon
     finally:
         conn.close()
 
-    # 3. After restart / next flush: k_urgent_1 reconciles by its EXACT pinned agentId + key
-    #    (NO duplicate deliverNotice for k_urgent_1!), while k_urgent_2 sends separately with its OWN key.
-    mode["reconciled"] = True
+    # 5. Authoritative reconciliation settles k_urgent_1 against pinned a_engineer_1 (NO resend!),
+    #    while k_urgent_2 sends separately to the new "engineer" (a_engineer_2) with its OWN key.
+    mode["reconcile"] = "delivered"
     mode["deliver"] = "accepted"
     res2 = board_hooks.flush_due_intents(sender=sender, now_ms=now_ms + 2000)
-    assert reconcile_calls == [("a_engineer_1", first_key)]
+    assert reconcile_calls[-1] == ("a_engineer_1", first_key)
     assert len(sent_calls) == 2
+    assert sent_calls[1]["agentId"] == "a_engineer_2"
     assert sent_calls[1]["idempotencyKey"] != first_key
     assert sent_calls[1]["body"] == "[URGENT] Second urgent update"
     assert any(r.get("reconciled") is True and r["messageId"] == "m_reconciled_1" for r in res2)
     assert board_hooks.list_hook_intents(item_id="item_1", state="uncertain") == []
     assert len(board_hooks.list_hook_intents(item_id="item_1", state="sent")) == 2
+
+    # 6. Crash after write-ahead pin before reaching daemon + name reuse: authoritative `not_sent`
+    #    retries ONCE strictly to the originally pinned durable agentId (a_engineer_1), NOT a_engineer_2!
+    conn = sc._connect_ui_cache_db()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            """
+            INSERT INTO board_hook_intents
+              (delivery_key, event_id, item_id, recipient_id, rule, priority, payload_json, state, send_after_ms, attempts, created_at_ms, updated_at_ms)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 'uncertain', ?, 0, ?, ?)
+            """,
+            (
+                "k_crash_pin",
+                "ev_3",
+                "item_2",
+                "engineer",
+                "urgent",
+                "urgent",
+                json.dumps(
+                    {
+                        "body": "Crash before IPC",
+                        "_uncertainAttempt": {
+                            "recipientId": "a_engineer_1",
+                            "body": "[URGENT] Crash before IPC",
+                            "priority": "urgent",
+                            "idempotencyKey": "lens-board-hook:k_crash_pin",
+                        },
+                    }
+                ),
+                now_ms + 2500,
+                now_ms + 2500,
+                now_ms + 2500,
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    mode["reconcile"] = "not_sent"
+    res3 = board_hooks.flush_due_intents(sender=sender, now_ms=now_ms + 3000)
+    assert len(res3) == 1
+    assert sent_calls[-1]["agentId"] == "a_engineer_1"
+    assert sent_calls[-1]["idempotencyKey"] == "lens-board-hook:k_crash_pin"
+    assert board_hooks.list_hook_intents(item_id="item_2", state="sent")[0]["deliveryKey"] == "k_crash_pin"
 
 
 def test_blocked_reminder_fires_once_then_pauses_daily_and_owner_note_acknowledges(tmp_path: Path):

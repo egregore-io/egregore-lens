@@ -1492,6 +1492,7 @@ export class NexusUi {
   }
 
   private hasProvenLocalBridgeAuthority(expectedGatewayUrl?: string | null): boolean {
+    if (this.store.replacingPublishedAuthority) return false;
     return hasProvenLocalBridgeAuthority(
       this.store.getSnapshot().status,
       this.bridgeAgents.nodeId(),
@@ -1512,10 +1513,11 @@ export class NexusUi {
       typeof expectedSourceGeneration === "string" ? expectedSourceGeneration.trim() : "";
     const valid =
       !this.disposed &&
+      !this.store.replacingPublishedAuthority &&
       this.hasProvenLocalBridgeAuthority(expectedGatewayUrl) &&
       (!expectedGen || !sourceGeneration || expectedGen === sourceGeneration);
     const isStillCurrent = (): boolean => {
-      if (!valid || this.disposed) return false;
+      if (!valid || this.disposed || this.store.replacingPublishedAuthority) return false;
       const now = this.store.getSnapshot();
       const nowGw = now.status?.gatewayUrl?.trim() || now.status?.offlineGatewayUrl?.trim() || "";
       const nowGen = now.status?.sourceGeneration?.trim() || "";
@@ -1915,6 +1917,9 @@ export class NexusUi {
     names?: readonly string[];
     expectedGatewayUrl?: string | null;
   }): Promise<{ times: Record<string, number> }> {
+    if (this.store.replacingPublishedAuthority) {
+      throw Object.assign(new Error("Nexus source is changing"), { kind: "not_sent" });
+    }
     if (this.isLocalBridgeMessagingReady(input.expectedGatewayUrl) && this.ctx.nexus) {
       const fence = this.captureLocalSourceFence(input.expectedGatewayUrl);
       if (!fence.valid) {
@@ -1963,6 +1968,9 @@ export class NexusUi {
     limit: number;
     expectedGatewayUrl?: string | null;
   }): Promise<{ entries: readonly ChannelEntry[] }> {
+    if (this.store.replacingPublishedAuthority) {
+      throw Object.assign(new Error("Nexus source is changing"), { kind: "not_sent" });
+    }
     if (this.isLocalBridgeMessagingReady(input.expectedGatewayUrl) && this.ctx.nexus) {
       const fence = this.captureLocalSourceFence(input.expectedGatewayUrl);
       if (!fence.valid) {
@@ -10330,6 +10338,7 @@ export class NexusUi {
     ) {
       return false;
     }
+    if (this.store.replacingPublishedAuthority) return false;
     return hasProvenLocalBridgeAuthority(
       this.store.getSnapshot().status,
       this.bridgeAgents.nodeId(),
@@ -10345,6 +10354,7 @@ export class NexusUi {
     if (!agentId || !sessionId || authority?.node) return false;
     if (!isLocalOrBridgeGatewayUrl(authority?.gatewayUrl)) return false;
     if (!isBridgeFeatureEnabled("send") || !this.bridgeCommands.isAvailable()) return false;
+    if (this.store.replacingPublishedAuthority) return false;
     return hasProvenLocalBridgeAuthority(
       this.store.getSnapshot().status,
       this.bridgeAgents.nodeId(),
@@ -14768,22 +14778,35 @@ export class NexusUi {
   /** Sync cache lookup for a bus message; a miss kicks off the async fetch
    * so the conversation's 2s live-follow tick picks it up next rebuild. */
   resolvedMessage(id: string): NexusResolvedMessage | null {
-    const hit = this.messageCache.get(id);
+    if (this.disposed || this.store.replacingPublishedAuthority) return null;
+    const snapshot = this.store.getSnapshot();
+    const expectedGatewayUrl =
+      snapshot.status?.gatewayUrl?.trim() || snapshot.status?.offlineGatewayUrl?.trim() || undefined;
+    const expectedSourceGeneration = snapshot.status?.sourceGeneration?.trim() || undefined;
+    const startEpoch = snapshot.sourceEpoch;
+    const cacheKey = `${startEpoch}\0${expectedGatewayUrl ?? ""}\0${expectedSourceGeneration ?? ""}\0${id}`;
+    const hit = this.messageCache.get(cacheKey);
     if (hit) {
-      this.messageCache.delete(id);
-      this.messageCache.set(id, hit);
+      this.messageCache.delete(cacheKey);
+      this.messageCache.set(cacheKey, hit);
       return hit;
     }
-    if (!this.messageInFlight.has(id) && !this.messageFailed.has(id)) {
-      const snapshot = this.store.getSnapshot();
-      const expectedGatewayUrl =
-        snapshot.status?.gatewayUrl?.trim() || snapshot.status?.offlineGatewayUrl?.trim() || undefined;
-      const expectedSourceGeneration = snapshot.status?.sourceGeneration?.trim() || undefined;
-      const startEpoch = snapshot.sourceEpoch;
-      this.messageInFlight.add(id);
+    const isSameSource = () => {
+      if (this.disposed || this.store.replacingPublishedAuthority) return false;
+      const now = this.store.getSnapshot();
+      const nowGw = now.status?.gatewayUrl?.trim() || now.status?.offlineGatewayUrl?.trim() || undefined;
+      const nowGen = now.status?.sourceGeneration?.trim() || undefined;
+      return (
+        now.sourceEpoch === startEpoch &&
+        nowGw === expectedGatewayUrl &&
+        nowGen === expectedSourceGeneration
+      );
+    };
+    if (!this.messageInFlight.has(cacheKey) && !this.messageFailed.has(cacheKey)) {
+      this.messageInFlight.add(cacheKey);
       void this.readMessageById(id, expectedGatewayUrl, expectedSourceGeneration)
         .then((message) => {
-          if (this.store.getSnapshot().sourceEpoch !== startEpoch) return;
+          if (!isSameSource()) return;
           if (message) {
             const resolved: NexusResolvedMessage = {
               id,
@@ -14793,16 +14816,16 @@ export class NexusUi {
               body: typeof message.body === "string" ? readableMessage(message.body) : "",
               createdAt: typeof message.createdAt === "number" ? message.createdAt : null,
             };
-            this.messageCache.delete(id);
-            this.messageCache.set(id, resolved);
+            this.messageCache.delete(cacheKey);
+            this.messageCache.set(cacheKey, resolved);
             while (this.messageCache.size > NexusUi.MESSAGE_CACHE_MAX) {
               const oldest = this.messageCache.keys().next().value;
               if (oldest === undefined) break;
               this.messageCache.delete(oldest);
             }
           } else {
-            this.messageFailed.delete(id);
-            this.messageFailed.add(id);
+            this.messageFailed.delete(cacheKey);
+            this.messageFailed.add(cacheKey);
             while (this.messageFailed.size > NexusUi.MESSAGE_FAILED_MAX) {
               const oldest = this.messageFailed.values().next().value;
               if (oldest === undefined) break;
@@ -14811,19 +14834,19 @@ export class NexusUi {
           }
         })
         .catch(() => {
-          if (this.store.getSnapshot().sourceEpoch !== startEpoch) return;
+          if (!isSameSource()) return;
           // Routine, not an error: ids outside the operator's read scope
           // won't resolve — the chip keeps its raw payload. Remember the
           // failure so the 2s live-follow tick doesn't retry forever.
-          this.messageFailed.delete(id);
-          this.messageFailed.add(id);
+          this.messageFailed.delete(cacheKey);
+          this.messageFailed.add(cacheKey);
           while (this.messageFailed.size > NexusUi.MESSAGE_FAILED_MAX) {
             const oldest = this.messageFailed.values().next().value;
             if (oldest === undefined) break;
             this.messageFailed.delete(oldest);
           }
         })
-        .finally(() => this.messageInFlight.delete(id));
+        .finally(() => this.messageInFlight.delete(cacheKey));
     }
     return null;
   }
@@ -16191,6 +16214,7 @@ export class NexusUi {
     body?: string | null;
     createdAt?: number | null;
   } | null> {
+    if (this.disposed || this.store.replacingPublishedAuthority) return null;
     if (this.isLocalBridgeMessagingReady(expectedGatewayUrl) && this.ctx.nexus) {
       const fence = this.captureLocalSourceFence(expectedGatewayUrl, expectedSourceGeneration);
       if (!fence.valid) return null;

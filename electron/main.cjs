@@ -565,6 +565,7 @@ const boardNoticeHost = createBoardNoticeHost({
   hostBinding: () => nexusWindows.hostBinding(),
   objects: loadNexusObjects,
   activeSource: readActiveNexusSource,
+  commandStatus: (callId) => bridgeLiveHost.commandStatus(callId),
 });
 const LOCAL_MESSAGE_READ_COMMANDS = new Set([
   "nexus.dm_history",

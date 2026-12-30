@@ -33,7 +33,7 @@ function makeUiHarness(options: {
   sdkHandler?: SdkHandler;
   connectLocal?: () => Promise<ObjectBinding>;
 }) {
-  const invoke = vi.fn(async (verb: string, args?: Record<string, unknown>) => {
+  const invoke = vi.fn(async (verb: string, args?: Record<string, unknown>): Promise<unknown> => {
     if (verb === "set_local_bridge_mode") return { ok: true };
     if (verb === "dm_history") return { entries: [{ id: "remote-1", from: "keeper", body: "from-gateway", ts: 1 }] };
     if (verb === "dm_recency") return { times: { keeper: 99 } };
@@ -271,6 +271,109 @@ describe("proven local bridge authority fencing", () => {
 
       await expect(histPromise).rejects.toThrow(/source changed/i);
       await expect(msgPromise).resolves.toBeNull();
+    } finally {
+      h.ui.dispose();
+    }
+  });
+
+  it("blocks both local SDK dispatch and remote fallback while store.replacingPublishedAuthority is true", async () => {
+    const h = makeUiHarness({
+      status: {
+        configured: true,
+        connected: true,
+        gatewayUrl: "http://127.0.0.1:4100",
+        nodeId: "node-local",
+        sourceGeneration: "gen-retired",
+        recordingMode: "gateway",
+      },
+      sourceEpoch: 2,
+      bridgeNodeId: "node-local",
+    });
+    try {
+      h.invoke.mockClear();
+      Object.defineProperty(h.ui.store, "replacingPublishedAuthority", {
+        configurable: true,
+        get: () => true,
+      });
+      await expect(h.ui.readDmHistoryPreview({ name: "keeper", limit: 10 })).rejects.toThrow(
+        /source is changing/i,
+      );
+      await expect(h.ui.readDmRecency({ names: ["keeper"] })).rejects.toThrow(/source is changing/i);
+      await expect(h.ui.readMessageById("m_1")).resolves.toBeNull();
+      expect(h.ui.resolvedMessage("m_1")).toBeNull();
+      expect(h.connect).not.toHaveBeenCalled();
+      expect(h.invoke.mock.calls.filter(([verb]) => verb !== "set_local_bridge_mode")).toEqual([]);
+    } finally {
+      h.ui.dispose();
+    }
+  });
+
+  it("scopes resolvedMessage success, failure, and in-flight caches to authority/epoch across switches", async () => {
+    const h = makeUiHarness({
+      status: {
+        configured: true,
+        connected: true,
+        gatewayUrl: "http://127.0.0.1:4100",
+        nodeId: "node-local",
+        sourceGeneration: "gen-A",
+        recordingMode: "gateway",
+      },
+      sourceEpoch: 1,
+      bridgeNodeId: "node-local",
+      sdkHandler: async (call) => {
+        const params = (call.params ?? {}) as Record<string, unknown>;
+        if (params.id === "m_shared") {
+          return {
+            ok: true,
+            messageId: "m_shared",
+            from: "keeper",
+            scope: "dm",
+            when: 100,
+            body: "body-from-source-A",
+          };
+        }
+        return { ok: false, error: { code: "not_found", message: "not found on A" } };
+      },
+    });
+    try {
+      // 1. Resolve m_shared (success) and m_only_on_B (failure) on source A.
+      expect(h.ui.resolvedMessage("m_shared")).toBeNull();
+      expect(h.ui.resolvedMessage("m_only_on_B")).toBeNull();
+      await vi.waitFor(() => {
+        expect(h.ui.resolvedMessage("m_shared")?.body).toBe("body-from-source-A");
+      });
+
+      // 2. Switch to remote source B with the SAME message IDs!
+      h.invoke.mockImplementation(async (verb: string, args?: Record<string, unknown>) => {
+        if (verb === "read_message") {
+          return {
+            from: "remote-keeper",
+            scope: "dm",
+            body: `body-from-source-B:${String(args?.id)}`,
+            createdAt: 200,
+          };
+        }
+        return {};
+      });
+      h.setStatus(
+        {
+          configured: true,
+          connected: true,
+          gatewayUrl: "https://remote.example.com",
+          nodeId: "node-remote",
+          sourceGeneration: "gen-B",
+          recordingMode: "gateway",
+        },
+        2,
+      );
+
+      // Must NOT return source A's cached m_shared, and must NOT inherit A's failure for m_only_on_B!
+      expect(h.ui.resolvedMessage("m_shared")).toBeNull();
+      expect(h.ui.resolvedMessage("m_only_on_B")).toBeNull();
+      await vi.waitFor(() => {
+        expect(h.ui.resolvedMessage("m_shared")?.body).toBe("body-from-source-B:m_shared");
+        expect(h.ui.resolvedMessage("m_only_on_B")?.body).toBe("body-from-source-B:m_only_on_B");
+      });
     } finally {
       h.ui.dispose();
     }

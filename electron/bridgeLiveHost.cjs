@@ -913,10 +913,29 @@ function createBridgeLiveHost({ load, nexusHome, windows, warn = () => {} }) {
     notifyStatus();
   }
 
+  async function commandStatus(callId) {
+    const clean = typeof callId === "string" ? callId.trim() : "";
+    if (!clean) {
+      return { ok: false, error: "callId is required", kind: "invalid" };
+    }
+    ensureStarted();
+    if (!client || typeof client.request !== "function") {
+      return { ok: false, error: lastStatus?.reason || "bridge_unavailable", kind: "unavailable" };
+    }
+    try {
+      const result = await client.request("live.command.status", { callId: clean });
+      return { ok: true, result };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return { ok: false, error: message, kind: "unavailable" };
+    }
+  }
+
   return {
     connect,
     stop,
     onStatusChange,
+    commandStatus,
     getStatus: () => lastStatus,
   };
 }

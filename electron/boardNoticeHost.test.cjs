@@ -61,25 +61,51 @@ test("boardNoticeHost requires proven local source, resolves/delivers/reconciles
         calls.push(["Message.notifyBoard", binding, input]);
         return notifyReply;
       },
-      async dmHistory(_binding, peer, opts) {
-        calls.push(["Message.dmHistory", peer, opts]);
-        return {
-          state: "done",
-          value: {
-            items: [
-              { messageId: "m_already_1", clientMessageId: "intent-lost-ack", from: "lens.action-board", when: 100, body: "Lost ack" },
-            ],
-            hasMore: false,
-          },
-        };
+      async dmHistory() {
+        throw new Error("reconcileNotice must never inspect dmHistory");
       },
     },
   };
 
+  let statusReply = {
+    ok: true,
+    result: {
+      ok: true,
+      callId: "intent-lost-ack",
+      found: true,
+      outcome: {
+        ok: true,
+        callId: "intent-lost-ack",
+        status: "done",
+        result: { commandId: "intent-lost-ack", status: "done", messageId: "m_already_1" },
+      },
+    },
+  };
+  let switchInsideHostBinding = null;
+  let switchInsideObjects = null;
+
   const host = createBoardNoticeHost({
-    hostBinding: async () => fakeBinding,
-    objects: async () => fakeObjects,
+    hostBinding: async () => {
+      if (typeof switchInsideHostBinding === "function") {
+        const fn = switchInsideHostBinding;
+        switchInsideHostBinding = null;
+        fn();
+      }
+      return fakeBinding;
+    },
+    objects: async () => {
+      if (typeof switchInsideObjects === "function") {
+        const fn = switchInsideObjects;
+        switchInsideObjects = null;
+        fn();
+      }
+      return fakeObjects;
+    },
     activeSource: async () => active,
+    commandStatus: async (callId) => {
+      calls.push(["commandStatus", callId]);
+      return statusReply;
+    },
   });
 
   const resolved = await answerBoardNotice(
@@ -109,6 +135,7 @@ test("boardNoticeHost requires proven local source, resolves/delivers/reconciles
     result: { status: "accepted", messageId: "m_board_1" },
   });
 
+  // Authoritative command_intents receipt confirms delivery without touching dmHistory.
   const reconciled = await answerBoardNotice(
     {
       type: "boardNotice",
@@ -122,8 +149,70 @@ test("boardNoticeHost requires proven local source, resolves/delivers/reconciles
     type: "boardNoticeResult",
     id: "req-rec",
     ok: true,
-    result: { status: "delivered", messageId: "m_already_1" },
+    result: { status: "delivered", commandId: "intent-lost-ack", messageId: "m_already_1" },
   });
+
+  // Unrelated operator DM with matching key (`result: { messageId }` without `commandId`) MUST NOT falsely settle!
+  statusReply = {
+    ok: true,
+    result: {
+      ok: true,
+      callId: "intent-lost-ack",
+      found: true,
+      outcome: {
+        ok: true,
+        callId: "intent-lost-ack",
+        status: "done",
+        result: { messageId: "m_unrelated_operator_dm" },
+      },
+    },
+  };
+  const unrelatedDm = await host.reconcileNotice({ agentId: "a_keeper", idempotencyKey: "intent-lost-ack" });
+  assert.equal(unrelatedDm.status, "inconclusive");
+
+  // Unavailable status lookup MUST return inconclusive (never not_sent/retry).
+  statusReply = { ok: false, error: "daemon unavailable", kind: "unavailable" };
+  const unavailableRec = await host.reconcileNotice({ agentId: "a_keeper", idempotencyKey: "intent-lost-ack" });
+  assert.equal(unavailableRec.status, "inconclusive");
+
+  // Authoritative `found: false` returns `not_sent`.
+  statusReply = { ok: true, result: { ok: true, callId: "intent-never-sent", found: false, outcome: null } };
+  const notSentRec = await host.reconcileNotice({ agentId: "a_keeper", idempotencyKey: "intent-never-sent" });
+  assert.deepEqual(notSentRec, { status: "not_sent" });
+
+  // Mid-await source switch INSIDE hostBinding() (bridge A -> remote B): notifyBoard must NOT be called!
+  const callsBeforeSwitch = calls.length;
+  switchInsideHostBinding = () => {
+    active = { gatewayUrl: "https://remote.example.com", nodeId: "node-remote", sourceGeneration: "gen-remote" };
+  };
+  const switchedDeliver = await host.deliverNotice({
+    agentId: "a_keeper",
+    body: "Switched mid-bind",
+    idempotencyKey: "intent-switched-1",
+  });
+  assert.equal(switchedDeliver.status, "refused");
+  assert.match(switchedDeliver.reason, /source changed|not this local daemon/i);
+  assert.equal(calls.length, callsBeforeSwitch);
+
+  // Restore local bridge and switch sourceGeneration INSIDE objects() during resolveRecipient & reconcileNotice.
+  active = { recordingMode: "bridge", gatewayUrl: "bridge://local", sourceGeneration: "gen-1" };
+  switchInsideObjects = () => {
+    active = { recordingMode: "bridge", gatewayUrl: "bridge://local", sourceGeneration: "gen-2" };
+  };
+  await assert.rejects(
+    host.resolveRecipient({ recipient: "keeper" }),
+    /source changed/i,
+  );
+  active = { recordingMode: "bridge", gatewayUrl: "bridge://local", sourceGeneration: "gen-1" };
+  switchInsideObjects = () => {
+    active = { gatewayUrl: "https://remote.example.com", nodeId: "node-remote", sourceGeneration: "gen-remote" };
+  };
+  const switchedRec = await host.reconcileNotice({ agentId: "a_keeper", idempotencyKey: "intent-never-sent" });
+  assert.equal(switchedRec.status, "inconclusive");
+  assert.equal(calls.length, callsBeforeSwitch);
+
+  // Restore local bridge for remaining refusal/unknown checks.
+  active = { recordingMode: "bridge", gatewayUrl: "bridge://local" };
 
   notifyReply = { state: "refused", reason: "Notification is muted for this agent" };
   assert.deepEqual(

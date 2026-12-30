@@ -453,7 +453,7 @@ it("never treats disconnected remote or loopback tunnel sources with null nodeId
   await ui.readHarnessModels("claude");
   expect(connect).not.toHaveBeenCalled();
   expect(invoke).toHaveBeenCalledWith("harness_availability", {});
-  expect(invoke).toHaveBeenCalledWith("harness_models", { kind: "claude", refresh: false });
+  expect(invoke).toHaveBeenCalledWith("harness_models", { kind: "claude" }, { read: true });
   invoke.mockClear();
 
   // Disconnected unverified loopback tunnel with null status.nodeId -> zero local SDK connects for both methods.
@@ -473,7 +473,11 @@ it("never treats disconnected remote or loopback tunnel sources with null nodeId
   await ui.readHarnessModels("claude", { refresh: true });
   expect(connect).not.toHaveBeenCalled();
   expect(invoke).toHaveBeenCalledWith("harness_availability", {});
-  expect(invoke).toHaveBeenCalledWith("harness_models", { kind: "claude", refresh: true });
+  expect(invoke).toHaveBeenCalledWith(
+    "harness_models",
+    { kind: "claude", refresh: true },
+    { read: true },
+  );
   invoke.mockClear();
 
   // Matching nonempty status.nodeId === bridgeAgents.nodeId() confirms local authority.

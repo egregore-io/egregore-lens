@@ -144,7 +144,7 @@ export function threadRecipients<T>(text: string, options: {
   const primary = reply && !leading
     ? (reply.author === "self" ? reply.recipients : reply.author != null ? [reply.author] : [])
     : [];
-  const ownerFirst = includeOwner && !leading;
+  const ownerFirst = includeOwner && (!reply || !leading);
   const selected = new Map<string, T>();
   for (const target of [...primary, ...(ownerFirst && owner !== null ? [owner] : [])]) {
     const key = identity(target);

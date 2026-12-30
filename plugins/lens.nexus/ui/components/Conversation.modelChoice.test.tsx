@@ -781,7 +781,7 @@ describe("Conversation model choice with bridge switches off", () => {
       "models",
     ]);
 
-    const makeScenario = (options: {
+    const makeScenario = async (options: {
       initialStatus: { available: boolean; reason?: string; daemonBootId?: string; capabilities?: string[] };
       initialSubscribed?: boolean;
       historyResponse?: () => Promise<Record<string, unknown>>;
@@ -1021,6 +1021,10 @@ describe("Conversation model choice with bridge switches off", () => {
       disposers.push(() => ui.dispose());
       vi.spyOn(ui.bridgeAgents, "nodeId").mockReturnValue(LOCAL_NODE_ID);
       vi.spyOn(ui.bridgeAgents, "refresh").mockResolvedValue(undefined);
+      // Let NexusUi's constructor startup refresh finish before seeding the local bridge roster.
+      await Promise.resolve();
+      await Promise.resolve();
+      await ui.store.refreshForMount().catch(() => {});
       const parsed = parseBridgeAgentsRoster(rosterPayload)!;
       ui.store.applyBridgeRoster(
         bridgeRosterToFleet(parsed, {
@@ -1049,10 +1053,29 @@ describe("Conversation model choice with bridge switches off", () => {
       return { ui, fail, gatewayCalls, transportRequests, emit };
     };
 
+    // 0. Unretained local session and remote/node member with omitted authority must NOT defer quietly.
+    const guardCheck = await makeScenario({
+      initialStatus: { available: false, reason: "connecting" },
+    });
+    await expect(
+      guardCheck.ui.bootstrapSession("worker", AUTHORITY.sessionId, true, {
+        ...AUTHORITY,
+        gatewayUrl: GATEWAY,
+      }),
+    ).rejects.toThrow();
+    const guardRemote = await makeScenario({
+      initialStatus: { available: false, reason: "connecting" },
+    });
+    const releaseRemote = guardRemote.ui.bridgeHistory.openSession("a_remote_peer", "s_remote_peer");
+    await expect(
+      guardRemote.ui.bootstrapSession("peer@remote-host", "s_remote_peer", false),
+    ).rejects.toThrow();
+    releaseRemote();
+
     // 1. Fresh inactive bridge -> subscribed WITH history -> loads actual history rows, zero Gateway calls.
     //    Also proves prior history errors stay intact across reconnect deferral until a read succeeds.
     let failHistoryRead = false;
-    const startup = makeScenario({
+    const startup = await makeScenario({
       initialStatus: { available: false, reason: "connecting" },
       historyResponse: async () => {
         if (failHistoryRead) throw new Error("bridge history temporary timeout");
@@ -1126,21 +1149,7 @@ describe("Conversation model choice with bridge switches off", () => {
         };
       },
     });
-
-    // Unretained local session and remote/node member with omitted authority must NOT defer quietly.
-    await expect(
-      startup.ui.bootstrapSession("worker", AUTHORITY.sessionId, true, {
-        ...AUTHORITY,
-        gatewayUrl: GATEWAY,
-      }),
-    ).rejects.toThrow();
-    const releaseRemote = startup.ui.bridgeHistory.openSession("a_remote_peer", "s_remote_peer");
-    await expect(
-      startup.ui.bootstrapSession("peer@remote-host", "s_remote_peer", false),
-    ).rejects.toThrow();
-    releaseRemote();
-    startup.gatewayCalls.length = 0;
-    startup.fail.mockClear();
+    expect(startup.ui.store.getSnapshot().status?.gatewayUrl).toBe(GATEWAY);
 
     const StartupConversation = makeConversation(startup.ui);
     const startupView = render(
@@ -1228,7 +1237,7 @@ describe("Conversation model choice with bridge switches off", () => {
     startupView.unmount();
 
     // 2a. Already subscribed WITHOUT history capability -> surfaces unavailable history immediately, zero Gateway calls.
-    const subscribedWithoutHistory = makeScenario({
+    const subscribedWithoutHistory = await makeScenario({
       initialStatus: {
         available: true,
         daemonBootId: "boot_local_1",
@@ -1254,7 +1263,7 @@ describe("Conversation model choice with bridge switches off", () => {
     noHistoryView.unmount();
 
     // 2b. Deferred while starting, then subscribed arrives WITHOUT history capability -> surfaces error, zero Gateway calls.
-    const lateWithoutHistory = makeScenario({
+    const lateWithoutHistory = await makeScenario({
       initialStatus: { available: false, reason: "connecting" },
     });
     const LateNoHistoryConversation = makeConversation(lateWithoutHistory.ui);
@@ -1298,7 +1307,7 @@ describe("Conversation model choice with bridge switches off", () => {
 
     // 3a. Already terminal unavailable status (bundle_missing_bridge_live) -> surfaces error immediately,
     //     no pending opening, zero Gateway calls.
-    const terminalAtStart = makeScenario({
+    const terminalAtStart = await makeScenario({
       initialStatus: { available: false, reason: "bundle_missing_bridge_live" },
     });
     const TerminalStartConversation = makeConversation(terminalAtStart.ui);
@@ -1320,7 +1329,7 @@ describe("Conversation model choice with bridge switches off", () => {
 
     // 3b. Deferred while connecting, then later terminal status (bundle_missing_bridge_live) arrives ->
     //     fails deferred lane with visible error, no pending opening, zero Gateway calls.
-    const terminalAfterDefer = makeScenario({
+    const terminalAfterDefer = await makeScenario({
       initialStatus: { available: false, reason: "connecting" },
     });
     const TerminalLaterConversation = makeConversation(terminalAfterDefer.ui);

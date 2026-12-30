@@ -228,9 +228,9 @@ describe("a mention in a comment renders the chat's agent chip", () => {
       host.send.mockClear();
       fireEvent.click(await screen.findByText("Dictate"));
       fireEvent.change(screen.getByDisplayValue("check @ray"), { target: { value: "typed" } });
-      fireEvent.click(await screen.findByRole("button", { name: "Send to triage" }));
-      await waitFor(() => expect(host.send).toHaveBeenCalledTimes(1));
-      expect(host.send.mock.calls[0]![1]).not.toHaveProperty("voiceContext");
+      fireEvent.click(await screen.findByRole("button", { name: /^Send to (triage and ray|ray and triage)$/ }));
+      await waitFor(() => expect(host.send).toHaveBeenCalledTimes(2));
+      for (const [, message] of host.send.mock.calls) expect(message).not.toHaveProperty("voiceContext");
     } finally { dispose(); }
   });
 

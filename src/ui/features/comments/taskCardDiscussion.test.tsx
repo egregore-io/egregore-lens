@@ -153,7 +153,7 @@ describe("the recipient is shown once (Operator: \"coordinator\" twice)", () => 
   // project manager is also the task's owner, so every comment goes to them.)
   it.each(["discussion", "card"] as const)("%s: the project manager who replied is named once, and the send sends once", async (presentation) => {
     const th = await openCommentThread({ kind: "task", v: 1, taskId: "a1" });
-    backend.comments.storeEntry(th.id, { kind: "reply", source: "local_script", body: "Assigned to Bot", author: { type: "agent", label: "triage", id: "triage" } });
+    backend.comments.storeEntry(th.id, { kind: "reply", source: "local_script", body: "Assigned to Bot", author: { type: "agent", label: "triage", id: "a_triage" } });
     const host = delivery({ projectManagerLinkId: COORDINATOR.linkId, ownerLinkId: COORDINATOR.linkId });
     render(<Bridge><CommentThreads subject={subject} delivery={host} presentation={presentation} /></Bridge>);
     await reply("TH-1", "Who has this?");
@@ -172,7 +172,7 @@ describe("the recipient is shown once (Operator: \"coordinator\" twice)", () => 
   it("an agent who replied, while the comment goes to someone else, is one @ away (suggestion chips retired with the picker)", async () => {
     const th = await savedThread();
     await addCommentRecipient(th.id, identity(COORDINATOR));
-    backend.comments.storeEntry(th.id, { kind: "reply", source: "local_script", body: "Seen", author: { type: "agent", label: "bot", id: "bot" } });
+    backend.comments.storeEntry(th.id, { kind: "reply", source: "local_script", body: "Seen", author: { type: "agent", label: "bot", id: "a_bot" } });
     card(delivery({ ownerLinkId: COORDINATOR.linkId }));
     await reply("TH-1", "Draft");
     const field = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Comment on TH-1" });

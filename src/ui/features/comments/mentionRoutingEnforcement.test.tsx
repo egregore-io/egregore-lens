@@ -308,10 +308,12 @@ describe("Operator's rule (12-10) on threads: the owner leads; no sticky members
     const send = sender();
     const thread = await openCommentThread({ kind: "task", v: 1, taskId: "t-proj" });
     await appendComment(thread.id, { kind: "note", body: "Question for the thread" });
-    backend.comments.relayEntry(thread.id, {
+    const rayReply = backend.comments.relayEntry(thread.id, {
       body: "I checked this.",
       author: { type: "agent", id: "a_ray", label: "ray" },
     });
+    const storedRay = backend.comments.threads.get(thread.id)!.entries.find((item) => item.id === rayReply.id)!;
+    storedRay.address = "TH-1:002";
     const { rerender } = render(
       <Bridge><CommentThreads subject={PROJECT} delivery={deliveryOf(send)} presentation="card" /></Bridge>,
     );
@@ -361,10 +363,12 @@ describe("Operator's rule (12-10) on threads: the owner leads; no sticky members
     }));
     const thread = await openCommentThread({ kind: "task", v: 1, taskId: "t-proj" });
     await appendComment(thread.id, { kind: "note", body: "Question for the thread" });
-    backend.comments.relayEntry(thread.id, {
+    const rayReply = backend.comments.relayEntry(thread.id, {
       body: "I checked this.",
       author: { type: "agent", id: "a_ray", label: "ray" },
     });
+    const storedRay = backend.comments.threads.get(thread.id)!.entries.find((item) => item.id === rayReply.id)!;
+    storedRay.address = "TH-1:002";
     const host = deliveryOf(send);
     render(<Bridge><CommentThreads subject={PROJECT} delivery={host} presentation="card" /></Bridge>);
     const input = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: /Comment on/i });

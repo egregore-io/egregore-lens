@@ -17,8 +17,10 @@ import {
 import { Input } from "@/ui/design/primitives/controls";
 import { OperatorFace, type OperatorAvatar } from "@/ui/design/primitives/display";
 import {
+  PROFILE_CLEANUP_WARNING,
   useOperatorProfile,
   type OperatorProfileDevice,
+  type OperatorProfileRecord,
 } from "@/stores/extensions/operatorProfile";
 import type { NativeSettingsRenderProps } from "./nativeSettingsTypes";
 import { useProfileSections } from "./profileSectionRegistry";
@@ -60,6 +62,8 @@ function buildDiagnosticSummary(error: unknown): string {
 
   if (/\/api\/v1\/identities\/resolve\b/i.test(raw)) {
     parts.push("path=/api/v1/identities/resolve");
+  } else if (/\/api\/v1\/owner\/profile\b/i.test(raw)) {
+    parts.push("path=/api/v1/owner/profile");
   } else if (/\/api\/v1\/agents\/[^/\s:?#]+\/metadata\b/i.test(raw)) {
     parts.push("path=/api/v1/agents/[id]/metadata");
   } else if (/\/api\/v1\/devices\b/i.test(raw)) {
@@ -92,8 +96,8 @@ function formatError(error: unknown, fallback: string, action: string): string {
   return fallback;
 }
 
-function validateDisplayName(trimmed: string): string | null {
-  if (!trimmed) return null;
+function validateDisplayName(trimmed: string, allowEmpty = true): string | null {
+  if (!trimmed) return allowEmpty ? null : "Enter your name.";
   if (trimmed.length > MAX_DISPLAY_NAME_LENGTH) {
     return `Name must be ${MAX_DISPLAY_NAME_LENGTH} characters or fewer.`;
   }
@@ -312,6 +316,8 @@ export function YourProfilePage(_props: NativeSettingsRenderProps) {
   const savedName = profile?.name ?? snapshot.fallbackName ?? "";
   const savedEmail = profile?.email ?? "";
   const savedAvatar = profile?.avatar ?? null;
+  const ownerProfileSupported = Boolean(profile?.ownerProfileSupported);
+  const shareEmailWithPeers = Boolean(profile?.shareEmailWithPeers);
 
   const [nameDraft, setNameDraft] = useState(savedName);
   const [nameDirty, setNameDirty] = useState(false);
@@ -324,9 +330,14 @@ export function YourProfilePage(_props: NativeSettingsRenderProps) {
   const emailEditRevRef = useRef(0);
   const emailQueueRef = useRef<Promise<void>>(Promise.resolve());
   const [emailError, setEmailError] = useState<string | null>(null);
+  const [shareEmailBusy, setShareEmailBusy] = useState(false);
+  const [shareEmailError, setShareEmailError] = useState<string | null>(null);
+  const shareEmailReqIdRef = useRef(0);
   const profileKeyRef = useRef<string | null>(profileKey);
   const latestProfileRef = useRef(profile);
   latestProfileRef.current = profile;
+  const mountedRef = useRef(true);
+  const avatarReqIdRef = useRef(0);
 
   const [avatarBusy, setAvatarBusy] = useState(false);
   const [avatarError, setAvatarError] = useState<string | null>(null);
@@ -338,6 +349,19 @@ export function YourProfilePage(_props: NativeSettingsRenderProps) {
   const [confirmPasskeyId, setConfirmPasskeyId] = useState<string | null>(null);
   const [busyDeviceId, setBusyDeviceId] = useState<string | null>(null);
   const [deviceActionError, setDeviceActionError] = useState<string | null>(null);
+
+  // Invalidate all pending async edits on unmount so delayed work cannot write after navigation.
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      profileKeyRef.current = null;
+      nameEditRevRef.current += 1;
+      emailEditRevRef.current += 1;
+      shareEmailReqIdRef.current += 1;
+      avatarReqIdRef.current += 1;
+    };
+  }, []);
 
   // Refresh profile and devices once when opening the page.
   useEffect(() => {
@@ -351,6 +375,8 @@ export function YourProfilePage(_props: NativeSettingsRenderProps) {
       profileKeyRef.current = profileKey;
       nameEditRevRef.current += 1;
       emailEditRevRef.current += 1;
+      shareEmailReqIdRef.current += 1;
+      avatarReqIdRef.current += 1;
       nameQueueRef.current = Promise.resolve();
       emailQueueRef.current = Promise.resolve();
       setNameDirty(false);
@@ -359,6 +385,9 @@ export function YourProfilePage(_props: NativeSettingsRenderProps) {
       setEmailDraft(savedEmail);
       setNameError(null);
       setEmailError(null);
+      setShareEmailBusy(false);
+      setShareEmailError(null);
+      setAvatarBusy(false);
       setAvatarError(null);
       setDeviceActionError(null);
       setConfirmDeviceId(null);
@@ -378,19 +407,35 @@ export function YourProfilePage(_props: NativeSettingsRenderProps) {
   const liveName = nameDraft.trim() || savedName || "You";
   const canEdit = Boolean(provider && snapshot.connected && profile);
 
+  const matchesActiveScope = (
+    startProfile: OperatorProfileRecord,
+    startProfileKey: string,
+  ): boolean => {
+    if (!mountedRef.current || profileKeyRef.current !== startProfileKey || !provider) {
+      return false;
+    }
+    const live = provider.getSnapshot();
+    return Boolean(
+      live.connected &&
+        live.profile &&
+        live.profile.id === startProfile.id &&
+        live.profile.source === startProfile.source,
+    );
+  };
+
   const commitName = () => {
     const startProfile = latestProfileRef.current;
     const startProfileKey = profileKeyRef.current;
     if (!provider || !startProfile || !startProfileKey || !nameDirty) return;
     const rev = nameEditRevRef.current;
     const trimmed = nameDraft.trim();
-    const validationError = validateDisplayName(trimmed);
+    const validationError = validateDisplayName(trimmed, !startProfile.ownerProfileSupported);
     if (validationError) {
       setNameError(validationError);
       return;
     }
     const run = nameQueueRef.current.then(async () => {
-      if (profileKeyRef.current !== startProfileKey) return;
+      if (!matchesActiveScope(startProfile, startProfileKey)) return;
       const currentProfile = latestProfileRef.current;
       if (
         !currentProfile ||
@@ -399,27 +444,53 @@ export function YourProfilePage(_props: NativeSettingsRenderProps) {
       ) {
         return;
       }
-      const nextValue = !trimmed || trimmed === currentProfile.internalName ? null : trimmed;
-      const currentEffective = currentProfile.displayName ?? null;
-      if (nextValue === currentEffective) {
-        if (nameEditRevRef.current === rev && profileKeyRef.current === startProfileKey) {
-          setNameDraft(currentProfile.name);
-          setNameDirty(false);
-          setNameError(null);
+      const usesOwnerProfile = Boolean(currentProfile.ownerProfileSupported);
+      if (usesOwnerProfile) {
+        if (!trimmed) {
+          if (nameEditRevRef.current === rev && matchesActiveScope(startProfile, startProfileKey)) {
+            setNameError("Enter your name.");
+          }
+          return;
         }
-        return;
+        if (trimmed === currentProfile.name) {
+          if (nameEditRevRef.current === rev && matchesActiveScope(startProfile, startProfileKey)) {
+            setNameDraft(currentProfile.name);
+            setNameDirty(false);
+            setNameError(null);
+          }
+          return;
+        }
+      } else {
+        const nextValue = !trimmed || trimmed === currentProfile.internalName ? null : trimmed;
+        const currentEffective = currentProfile.displayName ?? null;
+        if (nextValue === currentEffective) {
+          if (nameEditRevRef.current === rev && matchesActiveScope(startProfile, startProfileKey)) {
+            setNameDraft(currentProfile.name);
+            setNameDirty(false);
+            setNameError(null);
+          }
+          return;
+        }
       }
       setNameError(null);
       try {
-        const updated = await provider.updateProfile({ displayName: nextValue });
-        if (profileKeyRef.current !== startProfileKey) return;
+        const updated = await provider.updateProfile(
+          usesOwnerProfile
+            ? { name: trimmed }
+            : { displayName: !trimmed || trimmed === currentProfile.internalName ? null : trimmed },
+          { source: startProfile.source, ownerId: startProfile.id },
+        );
+        if (!matchesActiveScope(startProfile, startProfileKey)) return;
         latestProfileRef.current = updated;
         if (nameEditRevRef.current === rev) {
           setNameDraft(updated.name);
           setNameDirty(false);
         }
+        if (updated.legacyMetadataCleanupFailed) {
+          setNameError(PROFILE_CLEANUP_WARNING);
+        }
       } catch (error) {
-        if (profileKeyRef.current === startProfileKey) {
+        if (matchesActiveScope(startProfile, startProfileKey)) {
           setNameError(formatError(error, PROFILE_SAVE_ERROR, "name save failed"));
         }
       }
@@ -430,7 +501,15 @@ export function YourProfilePage(_props: NativeSettingsRenderProps) {
   const commitEmail = () => {
     const startProfile = latestProfileRef.current;
     const startProfileKey = profileKeyRef.current;
-    if (!provider || !startProfile || !startProfileKey || !emailDirty) return;
+    if (
+      !provider ||
+      !startProfile ||
+      !startProfile.ownerProfileSupported ||
+      !startProfileKey ||
+      !emailDirty
+    ) {
+      return;
+    }
     const rev = emailEditRevRef.current;
     const trimmed = emailDraft.trim();
     const validationError = validateEmail(trimmed);
@@ -439,17 +518,18 @@ export function YourProfilePage(_props: NativeSettingsRenderProps) {
       return;
     }
     const run = emailQueueRef.current.then(async () => {
-      if (profileKeyRef.current !== startProfileKey) return;
+      if (!matchesActiveScope(startProfile, startProfileKey)) return;
       const currentProfile = latestProfileRef.current;
       if (
         !currentProfile ||
+        !currentProfile.ownerProfileSupported ||
         currentProfile.id !== startProfile.id ||
         currentProfile.source !== startProfile.source
       ) {
         return;
       }
       if (trimmed === currentProfile.email) {
-        if (emailEditRevRef.current === rev && profileKeyRef.current === startProfileKey) {
+        if (emailEditRevRef.current === rev && matchesActiveScope(startProfile, startProfileKey)) {
           setEmailDraft(currentProfile.email);
           setEmailDirty(false);
           setEmailError(null);
@@ -458,15 +538,21 @@ export function YourProfilePage(_props: NativeSettingsRenderProps) {
       }
       setEmailError(null);
       try {
-        const updated = await provider.updateProfile({ email: trimmed || null });
-        if (profileKeyRef.current !== startProfileKey) return;
+        const updated = await provider.updateProfile(
+          { email: trimmed || null },
+          { source: startProfile.source, ownerId: startProfile.id },
+        );
+        if (!matchesActiveScope(startProfile, startProfileKey)) return;
         latestProfileRef.current = updated;
         if (emailEditRevRef.current === rev) {
           setEmailDraft(updated.email);
           setEmailDirty(false);
         }
+        if (updated.legacyMetadataCleanupFailed) {
+          setEmailError(PROFILE_CLEANUP_WARNING);
+        }
       } catch (error) {
-        if (profileKeyRef.current === startProfileKey) {
+        if (matchesActiveScope(startProfile, startProfileKey)) {
           setEmailError(formatError(error, PROFILE_SAVE_ERROR, "email save failed"));
         }
       }
@@ -474,9 +560,53 @@ export function YourProfilePage(_props: NativeSettingsRenderProps) {
     emailQueueRef.current = run;
   };
 
-  const handleDrawAnother = async () => {
+  const handleToggleShareEmail = async () => {
+    const startProfile = latestProfileRef.current;
     const startProfileKey = profileKeyRef.current;
-    if (!provider || !profile || !startProfileKey || avatarBusy) return;
+    if (
+      !provider ||
+      !startProfile ||
+      !startProfile.ownerProfileSupported ||
+      !startProfileKey ||
+      shareEmailBusy
+    ) {
+      return;
+    }
+    const reqId = shareEmailReqIdRef.current + 1;
+    shareEmailReqIdRef.current = reqId;
+    const nextValue = !Boolean(startProfile.shareEmailWithPeers);
+    setShareEmailBusy(true);
+    setShareEmailError(null);
+    try {
+      if (!matchesActiveScope(startProfile, startProfileKey)) return;
+      const updated = await provider.updateProfile(
+        { shareEmailWithPeers: nextValue },
+        { source: startProfile.source, ownerId: startProfile.id },
+      );
+      if (!matchesActiveScope(startProfile, startProfileKey) || shareEmailReqIdRef.current !== reqId) {
+        return;
+      }
+      latestProfileRef.current = updated;
+      if (updated.legacyMetadataCleanupFailed) {
+        setShareEmailError(PROFILE_CLEANUP_WARNING);
+      }
+    } catch (error) {
+      if (matchesActiveScope(startProfile, startProfileKey) && shareEmailReqIdRef.current === reqId) {
+        setShareEmailError(formatError(error, PROFILE_SAVE_ERROR, "email sharing update failed"));
+      }
+    } finally {
+      if (mountedRef.current && shareEmailReqIdRef.current === reqId) {
+        setShareEmailBusy(false);
+      }
+    }
+  };
+
+  const handleDrawAnother = async () => {
+    const startProfile = latestProfileRef.current;
+    const startProfileKey = profileKeyRef.current;
+    if (!provider || !startProfile || !startProfileKey || avatarBusy) return;
+    const reqId = avatarReqIdRef.current + 1;
+    avatarReqIdRef.current = reqId;
     setAvatarBusy(true);
     setAvatarError(null);
     try {
@@ -484,33 +614,51 @@ export function YourProfilePage(_props: NativeSettingsRenderProps) {
         kind: "identicon",
         seed: randomIdenticonSeed(),
       };
-      await provider.updateProfile({ avatar: nextAvatar });
+      if (!matchesActiveScope(startProfile, startProfileKey) || avatarReqIdRef.current !== reqId) {
+        return;
+      }
+      await provider.updateProfile(
+        { avatar: nextAvatar },
+        { source: startProfile.source, ownerId: startProfile.id },
+      );
     } catch (error) {
-      if (profileKeyRef.current === startProfileKey) {
+      if (matchesActiveScope(startProfile, startProfileKey) && avatarReqIdRef.current === reqId) {
         setAvatarError(formatError(error, PROFILE_SAVE_ERROR, "picture update failed"));
       }
     } finally {
-      setAvatarBusy(false);
+      if (mountedRef.current && avatarReqIdRef.current === reqId) {
+        setAvatarBusy(false);
+      }
     }
   };
 
   const handleFileSelected = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     event.target.value = "";
+    const startProfile = latestProfileRef.current;
     const startProfileKey = profileKeyRef.current;
-    if (!file || !provider || !profile || !startProfileKey) return;
+    if (!file || !provider || !startProfile || !startProfileKey) return;
+    const reqId = avatarReqIdRef.current + 1;
+    avatarReqIdRef.current = reqId;
     setAvatarBusy(true);
     setAvatarError(null);
     try {
       const nextAvatar = await encodeImageFileForAvatar(file);
-      if (profileKeyRef.current !== startProfileKey) return;
-      await provider.updateProfile({ avatar: nextAvatar });
+      if (!matchesActiveScope(startProfile, startProfileKey) || avatarReqIdRef.current !== reqId) {
+        return;
+      }
+      await provider.updateProfile(
+        { avatar: nextAvatar },
+        { source: startProfile.source, ownerId: startProfile.id },
+      );
     } catch (error) {
-      if (profileKeyRef.current === startProfileKey) {
+      if (matchesActiveScope(startProfile, startProfileKey) && avatarReqIdRef.current === reqId) {
         setAvatarError(formatError(error, PROFILE_SAVE_ERROR, "picture upload failed"));
       }
     } finally {
-      setAvatarBusy(false);
+      if (mountedRef.current && avatarReqIdRef.current === reqId) {
+        setAvatarBusy(false);
+      }
     }
   };
 
@@ -651,9 +799,11 @@ export function YourProfilePage(_props: NativeSettingsRenderProps) {
               onBlur={commitName}
               onKeyDown={onEnterBlur}
             />
-            <p className="lens-yp-name-note">
-              Shown across Lens on this computer.
-            </p>
+            {!ownerProfileSupported ? (
+              <p className="lens-yp-name-note">
+                Shown across Lens on this computer.
+              </p>
+            ) : null}
             {nameError ? (
               <p className="lens-yp-error" role="alert">
                 {nameError}
@@ -724,6 +874,18 @@ export function YourProfilePage(_props: NativeSettingsRenderProps) {
               </span>
               <small>in a comment</small>
             </li>
+            {ownerProfileSupported ? (
+              <li>
+                <OperatorFace
+                  avatar={savedAvatar}
+                  identityId={profile?.id}
+                  name={liveName}
+                  size={24}
+                />
+                <b>{liveName}</b>
+                <small>on a linked computer</small>
+              </li>
+            ) : null}
           </ul>
         </section>
       </div>
@@ -733,7 +895,11 @@ export function YourProfilePage(_props: NativeSettingsRenderProps) {
         <div className="lens-yp-row" data-settings-row="your-email">
           <span className="lens-yp-t">
             <b>Your email</b>
-            <small>You can leave this empty. It is kept on this computer.</small>
+            <small>
+              {ownerProfileSupported || !profile
+                ? "You can leave this empty. It is kept on this computer."
+                : "Saving your email requires a local Nexus connection that supports private owner profiles."}
+            </small>
           </span>
           <Input
             bare
@@ -741,7 +907,7 @@ export function YourProfilePage(_props: NativeSettingsRenderProps) {
             className="lens-yp-fld"
             aria-label="Your email"
             placeholder="name@example.com"
-            disabled={!canEdit}
+            disabled={!canEdit || !ownerProfileSupported}
             value={emailDraft}
             onChange={(event) => {
               emailEditRevRef.current += 1;
@@ -756,6 +922,28 @@ export function YourProfilePage(_props: NativeSettingsRenderProps) {
         {emailError ? (
           <p className="lens-yp-error" role="alert">
             {emailError}
+          </p>
+        ) : null}
+        {ownerProfileSupported ? (
+          <div className="lens-yp-row" data-settings-row="share-email-with-peers">
+            <span className="lens-yp-t">
+              <b>Show my email to people I am linked with</b>
+              <small>They always see your name and your picture.</small>
+            </span>
+            <button
+              type="button"
+              role="switch"
+              className="lens-yp-sw"
+              aria-checked={shareEmailWithPeers}
+              aria-label="Show my email to people I am linked with"
+              disabled={!canEdit || shareEmailBusy}
+              onClick={() => void handleToggleShareEmail()}
+            />
+          </div>
+        ) : null}
+        {shareEmailError ? (
+          <p className="lens-yp-error" role="alert">
+            {shareEmailError}
           </p>
         ) : null}
       </section>

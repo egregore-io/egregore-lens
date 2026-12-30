@@ -2441,6 +2441,13 @@ def test_bridge_selector_uses_only_the_discovered_gateway(setup, monkeypatch, pa
                             "publicKeySpkiB64": "AA==", "remoteAccess": {"enabled": False,
                             "carrierMode": "proxy", "policyRevision": 1, "updatedAt": 1}},
         "/api/v1/identities/resolve": {"route": {"id": "h_person", "name": "person"}},
+        "/api/v1/owner/profile": {
+            "ownerId": "h_person",
+            "name": "Operator",
+            "email": None,
+            "shareEmailWithPeers": False,
+            "updatedAtMs": 1,
+        },
         "/api/v1/agents/h_person/metadata": {"metadata": {"displayName": "Operator"}, "revision": 7},
         "/api/v1/mcp/grants/effective": {"revision": 1, "agentId": "a_worker", "origin": "local",
                                         "defaultPolicy": "allow"},

@@ -3,6 +3,9 @@ import type { OperatorAvatar } from "@/ui/design/primitives/display/OperatorFace
 
 export type { OperatorAvatar };
 
+export const PROFILE_CLEANUP_WARNING =
+  "Your change was saved, but an older copy in shared agent metadata could not be cleared. Try saving again.";
+
 export type OperatorProfileRecord = Readonly<{
   id: string;
   internalName: string;
@@ -10,14 +13,25 @@ export type OperatorProfileRecord = Readonly<{
   name: string;
   avatar: OperatorAvatar | null;
   email: string;
+  shareEmailWithPeers?: boolean;
+  ownerProfileSupported?: boolean;
+  ownerProfileUpdatedAtMs?: number | null;
+  legacyMetadataCleanupFailed?: boolean;
   revision: number;
   source: string | null;
 }>;
 
 export type OperatorProfilePatch = Readonly<{
+  name?: string;
   displayName?: string | null;
   avatar?: OperatorAvatar | null;
   email?: string | null;
+  shareEmailWithPeers?: boolean;
+}>;
+
+export type OperatorProfileWriteScope = Readonly<{
+  source: string | null;
+  ownerId: string;
 }>;
 
 export type OperatorProfilePasskey = Readonly<{
@@ -54,7 +68,10 @@ export type OperatorProfileProvider = Readonly<{
   getSnapshot(): OperatorProfileSnapshot;
   subscribe(listener: () => void): () => void;
   refresh(): Promise<void>;
-  updateProfile(patch: OperatorProfilePatch): Promise<OperatorProfileRecord>;
+  updateProfile(
+    patch: OperatorProfilePatch,
+    scope?: OperatorProfileWriteScope,
+  ): Promise<OperatorProfileRecord>;
   revokeDevice(deviceId: string): Promise<void>;
   revokePasskey(deviceId?: string): Promise<void>;
   openMachinesAndDevices(): void;

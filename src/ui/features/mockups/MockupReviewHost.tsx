@@ -372,7 +372,12 @@ function MockupReviewVisit({
     }
   };
   const latestRef = useRef<number | undefined>(undefined);
+  const shownNumberRef = useRef<number | undefined>(undefined);
+  const elementEditActiveRef = useRef(false);
+  elementEditActiveRef.current = Boolean(elementEdit?.edit);
+  const parkDraftRef = useRef<(() => void) | null>(null);
   const autoPinnedRef = useRef(false);
+  const prevEditingVersionRef = useRef<number | null>(null);
   const editingVersionRef = useRef<number | null>(editingVersion);
   editingVersionRef.current = editingVersion;
   const working = useRef(false);
@@ -420,10 +425,11 @@ function MockupReviewVisit({
     // A version made elsewhere is in the list at once; the page someone works on stays the one shown.
     const before = latestRef.current;
     if (before !== undefined && answer.value.versions.at(-1)?.number !== before && working.current) {
+      const pinTarget = editingVersionRef.current ?? shownNumberRef.current ?? before;
       setChosenVersion((chosen) => {
         if (chosen !== null) return chosen;
         autoPinnedRef.current = true;
-        return before;
+        return pinTarget;
       });
     }
     publish(answer.value);
@@ -443,21 +449,27 @@ function MockupReviewVisit({
 
   const latest = file?.versions.at(-1)?.number;
   latestRef.current = latest;
-  const handleEditingVersion = useCallback(
-    (next: number | null) => {
-      setEditingVersion(next);
-      if (next === null) {
-        if (autoPinnedRef.current) {
-          autoPinnedRef.current = false;
-          setChosenVersion(null);
-        } else {
-          setChosenVersion((prev) => (prev === latest ? null : prev));
-        }
+  const handleEditingVersion = useCallback((next: number | null) => {
+    const prev = prevEditingVersionRef.current;
+    prevEditingVersionRef.current = next;
+    editingVersionRef.current = next;
+    setEditingVersion(next);
+    // Release an automatic pin only when real layer work ends (and no element edit is active),
+    // never on a replayed null when latest changes. Manual version choices stay untouched.
+    if (prev !== null && next === null && !elementEditActiveRef.current) {
+      if (autoPinnedRef.current) {
+        autoPinnedRef.current = false;
+        setChosenVersion(null);
+      } else {
+        setChosenVersion((chosen) => (chosen === latestRef.current ? null : chosen));
       }
-    },
-    [latest],
-  );
+    }
+  }, []);
   const selectVersion = useCallback((number: number) => {
+    if (number !== shownNumberRef.current) {
+      parkDraftRef.current?.();
+      editingVersionRef.current = null;
+    }
     autoPinnedRef.current = false;
     setReviewTool((current) => (current === "edit" ? "note" : current));
     setCompareLeftId(null);
@@ -470,6 +482,7 @@ function MockupReviewVisit({
   }, []);
   const selected = chosenVersion ?? editingVersion ?? latest;
   const shown = file?.versions.find((v) => v.number === selected);
+  shownNumberRef.current = shown?.number;
   const primaryHash = shown ? `${shown.number}:${shown.source_hash}` : undefined;
   const served = useServedVersion(path, primaryHash, shown?.number, shown?.source_hash, file);
 
@@ -758,6 +771,7 @@ function MockupReviewVisit({
       ) : (
         <ReviewNoteDraftContext.Provider value={noteDrafts}>
         <ReviewLayer
+        parkDraftRef={parkDraftRef}
         openNoteRequest={openNoteRequest}
         mockupDock={inSurfaceFrame ? (ready?.partition === "lens-mobile" ? "phone" : "desktop") : undefined}
         notesOperator={operator?.name}
@@ -841,6 +855,9 @@ function MockupReviewVisit({
           )
         }
         onCreateNote={async (anchor, body, files) => {
+          if (editingVersionRef.current !== null && editingVersionRef.current !== shown.number) {
+            throw new Error(`Switch back to v${editingVersionRef.current} to save this note on the version it was placed on.`);
+          }
           const next = await api.note({
             path,
             ...shownFile(file),

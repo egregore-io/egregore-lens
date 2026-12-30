@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
   type KeyboardEvent,
+  type MutableRefObject,
 } from "react";
 import { Check, MessageSquare, Minus, Plus, Type } from "lucide-react";
 import { ReviewAvatar, ReviewButton } from "./ReviewControls";
@@ -59,7 +60,12 @@ const leftAgain = (saved: ReviewNoteDraft | null): readonly Left[] =>
 const leftToKeep = (left: readonly Left[]) =>
   left.length ? { left: left.map(({ anchor, words }) => ({ anchor, words })) } : {};
 
-export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: boolean }) {
+export function ReviewLayer(
+  props: ReviewLayerProps & {
+    sendVisibleSnapshot?: boolean;
+    parkDraftRef?: MutableRefObject<(() => void) | null>;
+  },
+) {
   const { fileName, notes, versions, version, onVersionChange } = props;
   const latest = versions.at(-1)?.number ?? version;
   const root = useRef<HTMLDivElement>(null);
@@ -410,6 +416,23 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
     }
   }
 
+  const parkDraftRef = props.parkDraftRef;
+  useEffect(() => {
+    if (!parkDraftRef) return;
+    parkDraftRef.current = () => {
+      leaveDraft();
+      setReplyVersion(null);
+      setDraft(null);
+      setDraftMissing(false);
+      setId(null);
+      setMinimized(false);
+      setHandoffMinimizedPinFocus(false);
+      setError("");
+    };
+    return () => {
+      parkDraftRef.current = null;
+    };
+  }, [parkDraftRef, leaveDraft]);
   function close(restoreFocus = false) {
     leaveDraft();
     setReplyVersion(null);

@@ -1535,16 +1535,13 @@ export class BridgeHistoryController {
     if (session.pactSourceUnavailable || this.isPactHistoryRejected(session.agentId, session.sessionId)) {
       return null;
     }
-    // Hide unconfirmed-source live rows on cold open (before an authoritative source
-    // has ever been confirmed for this session). During a boot-change reload of an
-    // already-confirmed chat, keep existing saved turns and already-observed live prefix
-    // visible until the new boot answers.
-    if (!isAuthoritativeHistorySource(session.recordingSource, session.recordingSourceVersion)) {
-      if (!session.pactConfirmedOnce || session.reloadingBootId === null) {
-        return [];
-      }
-    }
-    const savedRows = this.savedRowsFor(session, names);
+    const authoritativeSource =
+      isAuthoritativeHistorySource(session.recordingSource, session.recordingSourceVersion) ||
+      (session.pactConfirmedOnce && session.reloadingBootId !== null);
+    // Always show live running-turn rows even while history is loading, empty
+    // (no recordings folder yet), or failed. Saved rows still require an
+    // authoritative source (or an already-confirmed boot-change reload).
+    const savedRows = authoritativeSource ? this.savedRowsFor(session, names) : [];
     const liveRows = this.hub.liveRowsForOpenSession(session.agentId, session.sessionId, names);
     const joined = joinHistoryWithBridgeRows(savedRows, liveRows);
     const openTrunc = this.hub.snapshotOpenTurnsTruncation();

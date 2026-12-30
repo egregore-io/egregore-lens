@@ -12,8 +12,6 @@
     "plugins/lens.nexus/ui/deliveryStatusRepro.test.tsx::a sent bubble shows delivered only once the harness accepts it retroactive cancelled queue transition (-32004) flips existing live or PACT user bubble to Not delivered + Resend instead of vanishing",
     "plugins/lens.nexus/ui/deliveryStatusRepro.test.tsx::a sent bubble shows delivered only once the harness accepts it sending a new message after Stop auto-resends the interrupted message first and clears Not delivered + Resend",
     "plugins/lens.nexus/ui/index.test.tsx::conversation surfaces failed durable history with usable live sending (live=true)",
-    "plugins/lens.nexus/ui/liveDriftReconcile.test.ts::automatic Nexus history reconciliation on live stream drift reconciles against Nexus history when live mutations arrive out of order (sourceSeq regression)",
-    "plugins/lens.nexus/ui/liveDriftReconcile.test.ts::automatic Nexus history reconciliation on live stream drift review: contiguous lane delivery with interleaved global IDs needs no history read",
     "plugins/lens.nexus/ui/messagesRender.test.tsx::cursor_reset catch-up, transient hydrate recovery, reveal refresh, outgoing placement & withholding never splices an outgoing bubble above replayed live rows with newer reconnect timestamps",
     "plugins/lens.nexus/ui/oneRowPerItem.test.ts::duplicate live rows without aliases never collapses distinct messageIds by identical text alone",
     "plugins/lens.nexus/ui/runtime.test.ts::NexusUi session runtime contract hydrates both occurrences sharing one native message id: first text",

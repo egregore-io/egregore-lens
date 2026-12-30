@@ -38,6 +38,7 @@ export type PeerLinksAdapter = Readonly<{
   readLinksAndInvites: () => Promise<PeerLinksReadResult | null>;
   readLinkDetail: (node: string) => Promise<PeerLinkDetailResult | null>;
   subscribeInvalidation: (listener: () => void) => () => void;
+  subscribeAuthorityChange?: (listener: () => void) => () => void;
 }>;
 
 export type PeerLinksStoreSnapshot = Readonly<{
@@ -72,10 +73,23 @@ const INITIAL_SNAPSHOT: PeerLinksStoreSnapshot = {
   revision: 0,
 };
 
+function activePeerGatewayUrl(ui: NexusUi): string | null {
+  const snap = ui.store?.getSnapshot?.();
+  if (!snap?.status?.connected || snap.gatewayOffline) return null;
+  const url = snap.status.gatewayUrl?.trim() ?? "";
+  if (snap.status.recordingMode === "bridge" || url === "bridge://local") {
+    const proven = snap.status.localGatewayUrl?.trim() ?? "";
+    return proven && proven !== "bridge://local" ? proven : null;
+  }
+  return url || null;
+}
+
 function authorityKeyOf(ui: NexusUi): string {
   const snap = ui.store?.getSnapshot?.();
   return [
-    snap?.status?.connected ? (snap.status.gatewayUrl?.trim() ?? "") : "",
+    activePeerGatewayUrl(ui) ?? "",
+    snap?.status?.localGatewayUrl?.trim() ?? "",
+    snap?.status?.recordingMode ?? "",
     snap?.sourceEpoch ?? 0,
     snap?.status?.sourceGeneration?.trim() ?? "",
     snap?.gatewayOffline ? "1" : "0",
@@ -87,12 +101,7 @@ function authorityKeyOf(ui: NexusUi): string {
  * `link_invites_list`, `link_detail`).
  */
 export function createLegacyPeerLinksAdapter(ui: NexusUi): PeerLinksAdapter {
-  const activeGateway = () => {
-    const snap = ui.store?.getSnapshot?.();
-    return snap?.status?.connected && !snap.gatewayOffline
-      ? (snap.status.gatewayUrl?.trim() ?? null)
-      : null;
-  };
+  const activeGateway = () => activePeerGatewayUrl(ui);
   return {
     async readLinksAndInvites(): Promise<PeerLinksReadResult | null> {
       const backend = ui.ctx?.backend;
@@ -127,23 +136,18 @@ export function createLegacyPeerLinksAdapter(ui: NexusUi): PeerLinksAdapter {
       return createPeerLinksApi(backend, gatewayUrl).getLinkDetail(node.trim());
     },
     subscribeInvalidation(listener: () => void) {
-      const cleanups: Array<() => void> = [];
-      cleanups.push(subscribePeerLinksChanged(listener));
-      if (typeof ui.store?.subscribe === "function") {
-        let lastKey = authorityKeyOf(ui);
-        cleanups.push(
-          ui.store.subscribe(() => {
-            const nextKey = authorityKeyOf(ui);
-            if (nextKey !== lastKey) {
-              lastKey = nextKey;
-              listener();
-            }
-          }),
-        );
-      }
-      return () => {
-        for (const off of cleanups) off();
-      };
+      return subscribePeerLinksChanged(listener);
+    },
+    subscribeAuthorityChange(listener: () => void) {
+      if (typeof ui.store?.subscribe !== "function") return () => {};
+      let lastKey = authorityKeyOf(ui);
+      return ui.store.subscribe(() => {
+        const nextKey = authorityKeyOf(ui);
+        if (nextKey !== lastKey) {
+          lastKey = nextKey;
+          listener();
+        }
+      });
     },
   };
 }
@@ -178,9 +182,16 @@ export class PeerLinksStore {
 
   private attachInvalidation(): void {
     if (this.unsubscribeInvalidation) return;
-    this.unsubscribeInvalidation = this.adapter.subscribeInvalidation(() => {
-      this.handleInvalidation();
+    const unsubInv = this.adapter.subscribeInvalidation(() => {
+      this.handleInvalidation(false);
     });
+    const unsubAuth = this.adapter.subscribeAuthorityChange?.(() => {
+      this.handleInvalidation(true);
+    });
+    this.unsubscribeInvalidation = () => {
+      unsubInv();
+      unsubAuth?.();
+    };
   }
 
   dispose(): void {
@@ -241,20 +252,40 @@ export class PeerLinksStore {
     this.refresh();
   }
 
-  private handleInvalidation(): void {
+  private handleInvalidation(authorityChanged = false): void {
     this.failed = false;
     this.detailInFlight.clear();
     if (this.listeners.size === 0) {
       this.generation += 1;
       this.inFlight = null;
       this.needsOpenRefresh = true;
+      if (authorityChanged) {
+        this.snapshot = {
+          ...INITIAL_SNAPSHOT,
+          revision: this.snapshot.revision + 1,
+        };
+      }
       return;
     }
     this.needsOpenRefresh = false;
-    this.refresh();
+    if (authorityChanged) {
+      this.commit({
+        status: "loading",
+        localNode: null,
+        ownerName: null,
+        fingerprint: null,
+        localNexusVersion: null,
+        links: EMPTY_LINKS,
+        invites: EMPTY_INVITES,
+        detailsByNode: EMPTY_DETAILS,
+        error: null,
+        observedAt: null,
+      });
+    }
+    this.refresh(authorityChanged);
   }
 
-  private refresh(): void {
+  private refresh(clearOnUnavailable = false): void {
     const gen = ++this.generation;
     this.detailInFlight.clear();
     if (this.snapshot.status === "idle") {
@@ -271,7 +302,7 @@ export class PeerLinksStore {
         this.inFlight = null;
         this.failed = false;
         if (!result) {
-          if (this.snapshot.status === "ready") return;
+          if (this.snapshot.status === "ready" && !clearOnUnavailable) return;
           this.commit({
             status: "unavailable",
             localNode: null,

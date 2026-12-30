@@ -67,6 +67,7 @@ export type OperatorProfileSnapshot = Readonly<{
 export type OperatorProfileProvider = Readonly<{
   getSnapshot(): OperatorProfileSnapshot;
   subscribe(listener: () => void): () => void;
+  attachDevices?(): () => void;
   refresh(): Promise<void>;
   updateProfile(
     patch: OperatorProfilePatch,

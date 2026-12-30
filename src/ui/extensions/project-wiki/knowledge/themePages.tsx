@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { CodeBlock, LiveExample } from "./LiveExample";
 import { Table, TokenReference, TokenSamples } from "./TokenTables";
+import { ownAppPages } from "./ownAppPages";
 import { MEASURES, THEME_TOKENS } from "./tokenFacts";
 
 export type GuidePage = Readonly<{
@@ -109,7 +110,7 @@ export const themePages = (open: OpenPage): readonly GuidePage[] => {
   const colours = <button type="button" className="kb-link" onClick={() => open("colours-and-light")}>Colours and light</button>;
   return [
     { id: "create-a-theme", name: "Create a theme",
-      lead: "A theme changes how Lens looks: its colours, corners, type and motion. It is a folder with two text files. Lens reads them as they are, so there is nothing to build and nothing to install.",
+      lead: "A theme changes how Lens looks, from one colour to the whole app. It starts as a folder with two text files. Lens reads them as they are, so there is nothing to build and nothing to install.",
       parts: [
         { id: "folder", title: "Make the folder", body: <>
           <p>Give your theme a folder of its own inside the themes folder of Lens. The quickest way there: open <b>Settings, Appearance</b>, and under <b>Your own themes</b> press <b>Open</b>. The folder <code>themes</code> is inside.</p>
@@ -206,11 +207,11 @@ export const themePages = (open: OpenPage): readonly GuidePage[] => {
         <p><code>presets.json</code> in the themes folder gives a theme a description and three swatches, or offers a variation without any CSS.</p>
         <CodeBlock name="presets.json">{PRESETS}</CodeBlock>
       </> },
-      { id: "limits", title: "What a theme cannot change", body: <ul>
-        <li>Where things stand on a screen.</li><li>The shapes of the drawings. Their colours have tokens.</li>
-        <li>{MEASURES} fixed sizes of the layout.</li><li>The words, the icons and the sounds.</li>
-      </ul> },
+      { id: "limits", title: "What CSS does not reach", body: <>
+        <p>Where things stand, the drawings, the words, the icons, the sounds and {MEASURES} fixed sizes of the layout. For those a theme draws a place itself: see <button type="button" className="kb-link" onClick={() => open("make-lens-your-own")}>Make Lens your own</button>.</p>
+      </> },
     ] },
+    ...ownAppPages(open),
     { id: "token-reference", name: "Token reference", wide: true, lead: `All ${THEME_TOKENS.length} tokens a theme can set, with the values Lens starts from.`,
       parts: [{ id: "all", title: null, body: <TokenReference /> }] },
     { id: "check-and-share", name: "Check and share", lead: "What to look at before others use your theme, and what to do when something is wrong.", parts: [

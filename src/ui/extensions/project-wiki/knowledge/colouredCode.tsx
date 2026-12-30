@@ -3,11 +3,12 @@ import type { ReactNode } from "react";
 const CSS_WORDS = /(?<comment>\/\*[\s\S]*?(?:\*\/|$))|(?<string>"[^"\n]*"?)|(?<keyword>@[a-z-]+|:root|:[a-z-]+(?=[\s{,:[])|\.[a-z][\w-]*(?=[\s:{,]))|(?<property>--[\w-]+|[a-z-]+(?=\s*:\s))|(?<number>#[0-9a-f]{3,8}\b|-?\b\d*\.?\d+(?:px|rem|ms|s|%)?(?![\w-]))|(?<function>[a-z-]+(?=\())|(?<punct>[{}()[\]:;,=])/gi;
 const JSON_WORDS = /(?<property>"[^"\n]*"(?=\s*:))|(?<string>"[^"\n]*")|(?<number>-?\b\d+(?:\.\d+)?\b)|(?<keyword>\b(?:true|false|null)\b)|(?<punct>[{}[\]:,])/g;
 const PROGRAM_WORDS = /(?<comment>\/\/[^\n]*)|(?<string>"[^"\n]*"|`[^`]*`)|(?<keyword>\b(?:const|let|return|if|for|of|in|await|async|new|throw|match|Some|Ok|Err|None|mut|continue|fn|this|self|true|false|null)\b)|(?<number>\b\d+\b)|(?<function>[A-Za-z_]\w*!?(?=\())|(?<property>\b[A-Za-z_]\w*(?=:\s))|(?<punct>[{}()[\]:;,=<>&|.?!])/g;
+const MDX_WORDS = /(?<string>"[^"\n]*")|(?<keyword><\/?[A-Za-z][\w.]*|\/?>|\bimport\b|\bfrom\b|^#+(?= ))|(?<property>\b[a-zA-Z]+(?==))|(?<punct>[{}()])/gm;
 const FOLDER_WORDS = /(?<property>[\w-]+(?=\/))|(?<punct>\/)|(?<string>[\w-]+\.json)|(?<keyword>[\w-]+\.css)/g;
 
 /** The text in the colours Lens has for code. Together the parts are the text itself, letter by letter. */
 export function colouredCode(name: string, text: string): ReactNode[] {
-  const words = name.endsWith(".json") ? JSON_WORDS : name.endsWith(".css") ? CSS_WORDS : /\.(ts|tsx|cjs|rs)$/.test(name) ? PROGRAM_WORDS : FOLDER_WORDS;
+  const words = name.endsWith(".json") ? JSON_WORDS : name.endsWith(".css") ? CSS_WORDS : name.endsWith(".mdx") ? MDX_WORDS : /\.(ts|tsx|cjs|rs)$/.test(name) ? PROGRAM_WORDS : FOLDER_WORDS;
   const out: ReactNode[] = [];
   let at = 0;
   for (const match of text.matchAll(words)) {

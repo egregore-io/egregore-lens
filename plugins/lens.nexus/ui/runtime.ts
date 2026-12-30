@@ -1769,30 +1769,65 @@ export class NexusUi {
     );
   }
 
-  private isLocalProgramAuthority(): boolean {
+  private isConfirmedLocalProgramAuthority(): boolean {
+    if (this.store.replacingPublishedAuthority) return false;
     const status = this.store.getSnapshot().status;
-    if (!status || status.recordingMode === "bridge") return true;
-    return isLocalOrBridgeGatewayUrl(status.gatewayUrl);
+    if (!status) return false;
+    const gatewayUrl = status.gatewayUrl?.trim() ?? "";
+    if (status.recordingMode === "bridge" || gatewayUrl === "bridge://local") {
+      return true;
+    }
+    const localGatewayUrl = status.localGatewayUrl?.trim() ?? "";
+    if (
+      gatewayUrl &&
+      localGatewayUrl &&
+      gatewayUrl.replace(/\/+$/, "").toLowerCase() ===
+        localGatewayUrl.replace(/\/+$/, "").toLowerCase()
+    ) {
+      return true;
+    }
+    const bridgeNodeId = this.bridgeAgents?.nodeId?.() ?? null;
+    if (
+      bridgeNodeId &&
+      canBridgeTakeOverLocalNode({
+        bridgeNodeId,
+        gatewayStatus: status,
+      })
+    ) {
+      return true;
+    }
+    return false;
   }
 
   private programSourceSignature(): string {
     const snap = this.store.getSnapshot();
     const status = snap.status;
     return [
+      this.store.replacingPublishedAuthority ? "1" : "0",
       snap.sourceEpoch,
       status?.connected ? "1" : "0",
       status?.recordingMode ?? "",
       status?.gatewayUrl?.trim() ?? "",
+      status?.localGatewayUrl?.trim() ?? "",
+      status?.nodeId?.trim() ?? "",
       status?.sourceGeneration?.trim() ?? "",
+      snap.gatewayOffline ? "1" : "0",
     ].join("\0");
   }
 
   async readHarnessAvailability<T = unknown>(): Promise<T | null> {
-    if (this.isLocalProgramAuthority() && typeof this.ctx?.nexus?.connect === "function") {
-      const startSource = this.programSourceSignature();
+    if (this.store.replacingPublishedAuthority) {
+      throw new Error("Nexus source is switching while reading program availability.");
+    }
+    const startSource = this.programSourceSignature();
+    if (this.isConfirmedLocalProgramAuthority() && typeof this.ctx?.nexus?.connect === "function") {
       const binding = await this.ctx.nexus.connect();
       const answer = await Program.list(binding);
-      if (this.programSourceSignature() !== startSource || !this.isLocalProgramAuthority()) {
+      if (
+        this.store.replacingPublishedAuthority ||
+        this.programSourceSignature() !== startSource ||
+        !this.isConfirmedLocalProgramAuthority()
+      ) {
         throw new Error("Nexus source changed while reading program availability.");
       }
       if (answer.state !== "done") {
@@ -1804,21 +1839,32 @@ export class NexusUi {
       }
       return projectProgramAvailability(answer.value) as unknown as T;
     }
-    return this.ctx.backend.invoke<T | null>("harness_availability", {});
+    const result = await this.ctx.backend.invoke<T | null>("harness_availability", {});
+    if (this.store.replacingPublishedAuthority || this.programSourceSignature() !== startSource) {
+      throw new Error("Nexus source changed while reading program availability.");
+    }
+    return result;
   }
 
   async readHarnessModels<T = HarnessModels>(
     kind: LaunchableHarness | string,
     options?: { refresh?: boolean },
   ): Promise<T | null> {
-    if (this.isLocalProgramAuthority() && typeof this.ctx?.nexus?.connect === "function") {
-      const startSource = this.programSourceSignature();
+    if (this.store.replacingPublishedAuthority) {
+      throw new Error("Nexus source is switching while reading program models.");
+    }
+    const startSource = this.programSourceSignature();
+    if (this.isConfirmedLocalProgramAuthority() && typeof this.ctx?.nexus?.connect === "function") {
       const binding = await this.ctx.nexus.connect();
       const program = new Program(binding, { kind: String(kind) });
       const answer = await program.models(
         options?.refresh === true ? { refresh: true } : undefined,
       );
-      if (this.programSourceSignature() !== startSource || !this.isLocalProgramAuthority()) {
+      if (
+        this.store.replacingPublishedAuthority ||
+        this.programSourceSignature() !== startSource ||
+        !this.isConfirmedLocalProgramAuthority()
+      ) {
         throw new Error("Nexus source changed while reading program models.");
       }
       if (answer.state !== "done") {
@@ -1830,11 +1876,15 @@ export class NexusUi {
       }
       return projectProgramModels(answer.value) as unknown as T;
     }
-    return this.ctx.backend.invoke<T | null>(
+    const result = await this.ctx.backend.invoke<T | null>(
       "harness_models",
       { kind, ...(options?.refresh ? { refresh: true } : {}) },
       { read: true },
     );
+    if (this.store.replacingPublishedAuthority || this.programSourceSignature() !== startSource) {
+      throw new Error("Nexus source changed while reading program models.");
+    }
+    return result;
   }
 
   async launchAgent(args: NexusAgentLaunchArgs): Promise<NexusAgentLaunchResult> {

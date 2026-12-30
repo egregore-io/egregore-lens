@@ -8,7 +8,9 @@ import {
 } from "./harnessInventoryStore";
 import { refusedModel, resolveModel, useFirstModel } from "./harnessModels";
 import type { HarnessModel, HarnessModels } from "./model";
+import type { PluginContext } from "./plugin-api";
 import { NexusUi } from "./runtime";
+import { NexusStore } from "./store";
 
 const model = (id: string, more: Partial<HarnessModel> = {}): HarnessModel =>
   ({ id, name: id, free: false, requiresSignIn: false, efforts: [], ...more });
@@ -156,23 +158,46 @@ function makeProgramRuntimeStub(options: {
   connected?: boolean;
   recordingMode?: string;
   gatewayUrl?: string | null;
+  localGatewayUrl?: string | null;
+  nodeId?: string | null;
   sourceGeneration?: string;
+  statusAbsent?: boolean;
   connect: () => Promise<ObjectBinding>;
   invoke: ReturnType<typeof vi.fn>;
 }) {
-  let snap = {
-    sourceEpoch: options.sourceEpoch ?? 1,
+  let snap: {
+    sourceEpoch: number;
+    gatewayOffline?: boolean;
     status: {
-      connected: options.connected ?? false,
-      recordingMode: options.recordingMode ?? "bridge",
-      gatewayUrl: options.gatewayUrl ?? "bridge://local",
-      sourceGeneration: options.sourceGeneration ?? "gen-a",
-    },
+      connected: boolean;
+      recordingMode?: string;
+      gatewayUrl?: string | null;
+      localGatewayUrl?: string | null;
+      nodeId?: string | null;
+      sourceGeneration?: string;
+    } | null;
+  } = {
+    sourceEpoch: options.sourceEpoch ?? 1,
+    gatewayOffline: false,
+    status: options.statusAbsent
+      ? null
+      : {
+          connected: options.connected ?? false,
+          recordingMode: options.recordingMode ?? "bridge",
+          gatewayUrl: options.gatewayUrl === undefined ? "bridge://local" : options.gatewayUrl,
+          localGatewayUrl: options.localGatewayUrl ?? null,
+          nodeId: options.nodeId ?? null,
+          sourceGeneration: options.sourceGeneration ?? "gen-a",
+        },
   };
+  let replacing = false;
   const listeners = new Set<() => void>();
   const stub = Object.create(NexusUi.prototype) as NexusUi;
   Object.assign(stub, {
     store: {
+      get replacingPublishedAuthority() {
+        return replacing;
+      },
       getSnapshot: () => snap,
       subscribe: (listener: () => void) => {
         listeners.add(listener);
@@ -188,8 +213,9 @@ function makeProgramRuntimeStub(options: {
   });
   return {
     ui: stub,
-    setSnapshot(next: typeof snap) {
+    setSnapshot(next: typeof snap, nextReplacing = false) {
       snap = next;
+      replacing = nextReplacing;
       for (const listener of [...listeners]) listener();
     },
   };
@@ -299,6 +325,7 @@ it("refuses local SDK failure without falling back to backend and routes remote 
     connected: true,
     recordingMode: "gateway",
     gatewayUrl: "http://127.0.0.1:4100",
+    localGatewayUrl: "http://127.0.0.1:4100",
     connect,
     invoke,
   });
@@ -307,8 +334,35 @@ it("refuses local SDK failure without falling back to backend and routes remote 
   await expect(ui.readHarnessModels("claude")).rejects.toThrow();
   expect(invoke).not.toHaveBeenCalled();
 
+  // Absent status must NOT assume local SDK authority.
+  connect.mockClear();
+  setSnapshot({ sourceEpoch: 2, gatewayOffline: false, status: null });
+  await ui.readHarnessAvailability();
+  expect(connect).not.toHaveBeenCalled();
+  expect(invoke).toHaveBeenCalledWith("harness_availability", {});
+  invoke.mockClear();
+
+  // A loopback SSH tunnel (gatewayUrl != localGatewayUrl, no matching local nodeId) is NOT confirmed local.
   setSnapshot({
-    sourceEpoch: 2,
+    sourceEpoch: 3,
+    gatewayOffline: false,
+    status: {
+      connected: true,
+      recordingMode: "gateway",
+      gatewayUrl: "http://127.0.0.1:14100",
+      localGatewayUrl: "http://127.0.0.1:4100",
+      nodeId: "node-remote-tunnel",
+      sourceGeneration: "gen-tunnel",
+    },
+  });
+  await ui.readHarnessAvailability();
+  expect(connect).not.toHaveBeenCalled();
+  expect(invoke).toHaveBeenCalledWith("harness_availability", {});
+  invoke.mockClear();
+
+  setSnapshot({
+    sourceEpoch: 4,
+    gatewayOffline: false,
     status: {
       connected: true,
       recordingMode: "gateway",
@@ -322,9 +376,32 @@ it("refuses local SDK failure without falling back to backend and routes remote 
   expect(invoke).toHaveBeenCalledWith("harness_availability", {});
   expect(connect).not.toHaveBeenCalled();
 
+  // Stale remote reply arriving after a source switch must also be fenced and rejected.
+  let releaseRemote!: (v: unknown) => void;
+  invoke.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        releaseRemote = resolve;
+      }),
+  );
+  const inflightRemote = ui.readHarnessAvailability();
+  setSnapshot({
+    sourceEpoch: 5,
+    gatewayOffline: false,
+    status: {
+      connected: true,
+      recordingMode: "bridge",
+      gatewayUrl: "bridge://local",
+      sourceGeneration: "gen-local-again",
+    },
+  });
+  releaseRemote({ checkedAtMs: 99, harnesses: [] });
+  await expect(inflightRemote).rejects.toThrow(/source changed/i);
+
   // An offline remote Gateway must also never leak this computer's local programs.
   setSnapshot({
-    sourceEpoch: 3,
+    sourceEpoch: 6,
+    gatewayOffline: true,
     status: {
       connected: false,
       recordingMode: "gateway",
@@ -335,6 +412,119 @@ it("refuses local SDK failure without falling back to backend and routes remote 
   invoke.mockRejectedValueOnce(new Error("remote offline"));
   await expect(ui.readHarnessAvailability()).rejects.toThrow("remote offline");
   expect(connect).not.toHaveBeenCalled();
+});
+
+it("clears immediately on two-stage NexusStore switch, waits while roster is held, and refreshes on publication", async () => {
+  let gatewayUrl = "bridge://local";
+  let recordingMode: "bridge" | "gateway" = "bridge";
+  let holdMembers = false;
+  let releaseMembers: (() => void) | null = null;
+
+  const { binding, seen } = makeProgramBinding((call) => {
+    if (call.method === "harness.availability") {
+      return {
+        checkedAtMs: 100,
+        harnesses: [
+          {
+            kind: "claude",
+            installed: true,
+            version: "1.0.0",
+            launchable: { headed: true, headless: true },
+            signedInState: "signed_in",
+          },
+        ],
+      };
+    }
+    throw new Error(`unexpected ${call.method}`);
+  });
+  const connect = vi.fn().mockResolvedValue(binding);
+  const invoke = vi.fn(async (verb: string) => {
+    if (verb === "status") {
+      return {
+        configured: true,
+        connected: true,
+        gatewayUrl,
+        recordingMode,
+        writeAuthenticated: true,
+        localOperatorName: "Operator",
+        localOperatorProject: "main",
+      };
+    }
+    if (verb === "threads") return { threads: [] };
+    if (verb === "runtimes") return { runtimes: [] };
+    if (verb === "members") {
+      if (holdMembers) {
+        await new Promise<void>((resolve) => {
+          releaseMembers = resolve;
+        });
+      }
+      return { members: [] };
+    }
+    if (verb === "harness_availability") {
+      return {
+        checkedAtMs: 200,
+        harnesses: [
+          {
+            kind: "codex",
+            installed: true,
+            version: "0.99.0",
+            launchable: { headed: false, headless: true },
+            signedInState: "unknown",
+          },
+        ],
+      };
+    }
+    return undefined;
+  });
+
+  const ctx = {
+    manifest: { id: "lens.nexus", name: "Nexus", version: "0.0.1" },
+    nexus: { connect },
+    backend: { invoke },
+    fail: vi.fn(),
+  } as unknown as PluginContext;
+  const nexusStore = new NexusStore(ctx);
+  await nexusStore.refresh();
+
+  const ui = Object.create(NexusUi.prototype) as NexusUi;
+  Object.assign(ui, { store: nexusStore, ctx });
+
+  const inventory = new HarnessInventoryStore(createLegacyHarnessInventoryAdapter(ui));
+  const unsub = inventory.subscribeAvailability(() => {});
+  try {
+    inventory.ensureAvailabilityLoaded();
+    await waitFor(() => expect(inventory.getAvailabilitySnapshot().status).toBe("ready"));
+    expect(inventory.getAvailabilitySnapshot().harnesses.map((h) => h.kind)).toEqual(["claude"]);
+    expect(seen).toHaveLength(1);
+
+    // Stage 1: switch local bridge -> remote Gateway while remote roster is held.
+    // announceAuthority bumps sourceEpoch and sets replacingPublishedAuthority=true while old local status still stands.
+    gatewayUrl = "https://remote.example:4100";
+    recordingMode = "gateway";
+    holdMembers = true;
+    const switching = nexusStore.refresh();
+    await waitFor(() => expect(nexusStore.replacingPublishedAuthority).toBe(true));
+
+    // Must clear stale local rows immediately and MUST NOT repopulate via local SDK while held.
+    expect(inventory.getAvailabilitySnapshot().status).toBe("loading");
+    expect(inventory.getAvailabilitySnapshot().harnesses).toEqual([]);
+    expect(seen).toHaveLength(1);
+    expect(invoke.mock.calls.filter(([v]) => v === "harness_availability")).toHaveLength(0);
+
+    // Stage 2: release roster -> remote status is published without a second sourceEpoch bump.
+    releaseMembers?.();
+    await switching;
+    expect(nexusStore.replacingPublishedAuthority).toBe(false);
+
+    await waitFor(() => expect(inventory.getAvailabilitySnapshot().status).toBe("ready"));
+    expect(inventory.getAvailabilitySnapshot().harnesses.map((h) => h.kind)).toEqual(["codex"]);
+    expect(seen).toHaveLength(1);
+    expect(invoke.mock.calls.filter(([v]) => v === "harness_availability")).toHaveLength(1);
+  } finally {
+    unsub();
+    inventory.dispose();
+    nexusStore.dispose();
+  }
 });
 
 it("rejects stale in-flight local Program reads on source switch and clears HarnessInventoryStore rows", async () => {

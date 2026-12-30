@@ -149,7 +149,7 @@ export function protectDraft(draft: ComposerDraft, identity: string | null) {
     }
     set.add(cancelPendingWrite);
   }
-  return () => {
+  const stop = () => {
     gone = true;
     unsubscribe();
     window.removeEventListener("pagehide", flushPending);
@@ -164,16 +164,19 @@ export function protectDraft(draft: ComposerDraft, identity: string | null) {
     if (!forgotten) flushCheckpoint();
     if (blocked) signal(draft.id, false);
   };
+  return Object.assign(stop, { flushCheckpoint });
 }
 
 // Multiple views share one writer. Otherwise a view that unmounts between
 // two edits can flush a checkpoint the surviving view thinks is still empty.
 const leases = new WeakMap<ComposerDraft, Map<string | null, {
   count: number;
-  stop?: () => void;
+  stop: ReturnType<typeof protectDraft>;
 }>>();
 
-export function useDraftRecovery(draft: ComposerDraft | null, identity: string | null) {
+export function useDraftRecovery(
+  draft: ComposerDraft | null, identity: string | null, previousIdentity?: string | null,
+) {
   useLayoutEffect(() => {
     if (!draft) return;
     let views = leases.get(draft);
@@ -191,4 +194,34 @@ export function useDraftRecovery(draft: ComposerDraft | null, identity: string |
       }
     };
   }, [draft, identity]);
+
+  // Older desktop builds checkpointed a session under its tab. Only the
+  // exact former viewer/tab/session may contribute text, never a held action.
+  useLayoutEffect(() => {
+    if (!draft || !identity || !previousIdentity || previousIdentity === identity ||
+        identity.length > 2048 || !window.lensElectron?.draftUnsafe) return;
+
+    const recover = (value: unknown) => {
+      if (typeof value !== "string" || !value || value.length > textLimit) return;
+      const current = draft.getSnapshot();
+      const writer = leases.get(draft)?.get(identity)?.stop;
+      if (!writer) {
+        if (!current.textRevision) written.keep(previousIdentity, value);
+        return;
+      }
+      if (current.textRevision || current.attachments.length || current.submitting || current.held) return;
+      draft.setText(value);
+      writer.flushCheckpoint();
+    };
+    try {
+      const old = window.sessionStorage.getItem(prefix + previousIdentity);
+      if (old) {
+        recover(old);
+        window.sessionStorage.removeItem(prefix + previousIdentity);
+      }
+    } catch {
+      window.lensElectron.draftUnsafe(draft.id, true);
+    }
+    written.restore(previousIdentity, recover);
+  }, [draft, identity, previousIdentity]);
 }

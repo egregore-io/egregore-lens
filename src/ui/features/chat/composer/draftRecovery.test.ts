@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, renderHook } from "@testing-library/react";
 import { ComposerDraft } from "./ComposerDraft";
-import { forgetDraft, protectDraft } from "./draftRecovery";
+import { forgetDraft, protectDraft, useDraftRecovery } from "./draftRecovery";
 
 describe("desktop renderer draft recovery", () => {
   const original = window.lensElectron;
@@ -39,6 +40,32 @@ describe("desktop renderer draft recovery", () => {
     expect(draftUnsafe).not.toHaveBeenCalled();
     fresh.setText("");
     expect(window.sessionStorage.length).toBe(0);
+  });
+
+  it("moves the old tab checkpoint into the shared editor once, then honours a clear after undock", async () => {
+    const draft = new ComposerDraft();
+    localStorage.clear();
+    sessionStorage.setItem("lens:draft:v1:viewer/tab/session", "previous words");
+    const rail = renderHook(() => useDraftRecovery(draft, "viewer/session", "viewer/rail/session"));
+    const pane = renderHook(() => useDraftRecovery(draft, "viewer/session", "viewer/tab/session"));
+    await act(async () => {});
+    expect(draft.getSnapshot().text).toBe("previous words");
+    expect(sessionStorage.getItem("lens:draft:v1:viewer/tab/session")).toBeNull();
+    expect(sessionStorage.getItem("lens:draft:v1:viewer/session")).toBe("previous words");
+    rail.unmount();
+    draft.setText("");
+    pane.unmount();
+    expect(localStorage.length).toBe(0);
+    const reopened = new ComposerDraft();
+    sessionStorage.setItem("lens:draft:v1:viewer/other/session", "older");
+    const again = renderHook(() => useDraftRecovery(reopened, "viewer/session", "viewer/tab/session"));
+    await act(async () => {});
+    expect(reopened.getSnapshot().text).toBe("");
+    reopened.setText("newer");
+    const other = renderHook(() => useDraftRecovery(reopened, "viewer/session", "viewer/other/session"));
+    expect(reopened.getSnapshot().text).toBe("newer");
+    other.unmount();
+    again.unmount();
   });
 
   it("keeps a newer in-memory edit and removes the copy on a move even after release", () => {

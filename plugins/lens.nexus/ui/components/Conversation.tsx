@@ -1025,9 +1025,10 @@ export function makeConversation(ui: NexusUi) {
           snapshot.status.localOperatorName && snapshot.status.localOperatorProject) drafts.viewer = viewer;
     }
     const draft = drafts.current;
-    useDraftRecovery(draft.store, !mismatched && !capturedDmGatewayMismatch &&
-      drafts.viewer && transferKey && draftKey
-      ? recoveryKey(sharedKey ?? draftKey, drafts.viewer, transferKey) : null);
+    const checkpoint = (key: string | null) =>
+      !mismatched && !capturedDmGatewayMismatch && drafts.viewer && transferKey && key
+        ? recoveryKey(key, drafts.viewer, transferKey) : null;
+    useDraftRecovery(draft.store, checkpoint(sharedKey ?? draftKey), sharedKey ? checkpoint(draftKey) : null);
     const currentSourceGeneration = snapshot.status?.sourceGeneration?.trim() || "";
     const currentOperator = ui.identityName();
     if (draft.dmAttempt) {

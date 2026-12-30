@@ -239,4 +239,110 @@ describe("Mid-stream and exhausted provider errors surface failed turn with Retr
 
     store.dispose();
   });
+
+  it("clears providerTurnFailure strictly by matching ID/exchange and sequence, never by unrelated message or wall-clock ts (including reversed and equal ts)", () => {
+    const store = new NexusSessionStreamStore();
+    store.bindRuntimeSession(LANE, "s_drafter");
+
+    // Failure recorded for cm_A at seq 10, ts 5000.
+    store.apply({
+      session: LANE,
+      runtimeSessionId: "s_drafter",
+      op: "delivery_status",
+      delivery: {
+        kind: "proxy_error",
+        stage: "failed",
+        tier: "proxy",
+        state: "failed",
+        sessionId: "s_drafter",
+        clientMessageId: "cm_A",
+        exchangeId: "ex_A",
+        deliveryEpoch: "ep_1",
+        deliveredSeq: 10,
+        provider: "openai",
+        errorKind: "network",
+        midStream: true,
+        reason: "openai connection error (mid-stream)",
+        ts: 5_000,
+      },
+    });
+    expect(store.getSnapshot(LANE).providerTurnFailure?.clientMessageId).toBe("cm_A");
+
+    // Unrelated message cm_B with newer ts (9000) and higher seq (11) must NOT clear failure A.
+    store.apply({
+      session: LANE,
+      runtimeSessionId: "s_drafter",
+      op: "delivery_status",
+      delivery: {
+        stage: "in_request",
+        sessionId: "s_drafter",
+        clientMessageIds: ["cm_B"],
+        exchangeId: "ex_B",
+        deliveryEpoch: "ep_1",
+        deliveredSeq: 11,
+        confirmed: true,
+        confirmedBy: "proxy",
+        ts: 9_000,
+      },
+    });
+    expect(store.getSnapshot(LANE).providerTurnFailure?.clientMessageId).toBe("cm_A");
+
+    // Same message cm_A recovering at higher seq (12) with REVERSED ts (1000 < 5000) clears failure A.
+    store.apply({
+      session: LANE,
+      runtimeSessionId: "s_drafter",
+      op: "delivery_status",
+      delivery: {
+        stage: "answered",
+        sessionId: "s_drafter",
+        clientMessageIds: ["cm_A"],
+        exchangeId: "ex_A",
+        deliveryEpoch: "ep_1",
+        deliveredSeq: 12,
+        ts: 1_000,
+      },
+    });
+    expect(store.getSnapshot(LANE).providerTurnFailure).toBeNull();
+
+    // Repeat with EQUAL ts (5000 === 5000): failure for cm_C at seq 20 clears on cm_C at seq 21 with equal ts.
+    store.apply({
+      session: LANE,
+      runtimeSessionId: "s_drafter",
+      op: "delivery_status",
+      delivery: {
+        kind: "proxy_error",
+        stage: "failed",
+        tier: "proxy",
+        state: "failed",
+        sessionId: "s_drafter",
+        clientMessageId: "cm_C",
+        deliveryEpoch: "ep_1",
+        deliveredSeq: 20,
+        provider: "openai",
+        errorKind: "network",
+        retriesExhausted: true,
+        reason: "openai upstream error",
+        ts: 5_000,
+      },
+    });
+    expect(store.getSnapshot(LANE).providerTurnFailure?.clientMessageId).toBe("cm_C");
+
+    store.apply({
+      session: LANE,
+      runtimeSessionId: "s_drafter",
+      op: "delivery_status",
+      delivery: {
+        stage: "recorded",
+        kind: "pact_recorded",
+        sessionId: "s_drafter",
+        clientMessageIds: ["cm_C"],
+        deliveryEpoch: "ep_1",
+        deliveredSeq: 21,
+        ts: 5_000,
+      },
+    });
+    expect(store.getSnapshot(LANE).providerTurnFailure).toBeNull();
+
+    store.dispose();
+  });
 });

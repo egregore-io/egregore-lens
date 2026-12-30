@@ -982,13 +982,15 @@ export class SessionOutgoingRows {
     const cleanSid = proof?.sessionId?.trim() || null;
     const cleanEx = proof?.exchangeId?.trim() || null;
     const matchedIds = new Set<string>();
-    if (Array.isArray(proof?.clientMessageIds)) {
-      for (const raw of proof.clientMessageIds) {
+    const hasExplicitIds =
+      Array.isArray(proof?.clientMessageIds) &&
+      proof.clientMessageIds.some((raw) => typeof raw === "string" && raw.trim().length > 0);
+    if (hasExplicitIds) {
+      for (const raw of proof!.clientMessageIds!) {
         const clean = typeof raw === "string" ? raw.trim() : "";
         if (clean) matchedIds.add(clean);
       }
-    }
-    if (cleanSid && cleanEx) {
+    } else if (cleanSid && cleanEx) {
       const bound = this.exchangeClients.get(`${lane}\u0000${cleanSid}\u0000${cleanEx}`);
       if (bound) {
         for (const id of bound) matchedIds.add(id);

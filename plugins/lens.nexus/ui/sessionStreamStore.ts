@@ -875,6 +875,9 @@ export type NexusProviderTurnFailure = Readonly<{
   requeued: boolean;
   requeuedCommandId?: string;
   clientMessageId?: string;
+  exchangeId?: string;
+  deliveredSeq?: number;
+  deliveryEpoch?: string;
   ts: number;
 }>;
 
@@ -3921,13 +3924,29 @@ export class NexusSessionStreamStore {
         nextDeliveryEpoch !== (current.deliveryEpoch ?? null) ||
         nextDeliveredSeq !== (current.lastDeliveredSeq ?? null) ||
         nextCursor !== (current.deliveryCursor ?? null);
-      if (!wrongLane && delivery.kind === "runtime_restarted") {
+      if (wrongLane) {
+        emitChatStreamLog({
+          event: "chat.delivery.unmatched", outcome: "skip",
+          summary: "Delivery belongs to another lane",
+          sessionId: sid ?? delivery.sessionId,
+          data: {
+            kind: delivery.kind,
+            stage: delivery.stage ?? stage ?? null,
+            tier: delivery.tier,
+            clientMessageId: delivery.clientMessageId,
+            exchangeId: typeof delivery.exchangeId === "string" ? delivery.exchangeId.trim() || null : null,
+            traceId: delivery.traceId ?? mutation.sourceEventId ?? null,
+          },
+        });
+        return;
+      }
+      if (alreadyReplayedInEpoch) {
+        return;
+      }
+      if (delivery.kind === "runtime_restarted") {
         // Section 11 #5: discard pre-restart harness-queued items idempotently
         // strictly by explicit clientMessageIds or exact sessionId (never by clock),
         // AND always advance the delivery cursor/epoch so reconnect never replays it.
-        if (alreadyReplayedInEpoch) {
-          return;
-        }
         const explicitIdSet = clientIds.length > 0 ? new Set(clientIds) : null;
         if (explicitIdSet === null && !sid) {
           if (cursorAdvanced) {
@@ -3986,7 +4005,7 @@ export class NexusSessionStreamStore {
         return;
       }
       const exchangeId = typeof delivery.exchangeId === "string" ? delivery.exchangeId.trim() : "";
-      const effectiveSid = sid ?? delivery.sessionId?.trim() ?? current.runtimeSessionId ?? null;
+      const effectiveSid = sid ?? delivery.sessionId?.trim() ?? null;
       let resolvedClientIds = clientIds;
       if (stage === "in_request" && exchangeId && resolvedClientIds.length > 0 && effectiveSid) {
         this.rememberExchangeClientIds(mutation.session, effectiveSid, exchangeId, resolvedClientIds);
@@ -4006,12 +4025,10 @@ export class NexusSessionStreamStore {
       // session-level non-failure event without clientMessageIds or a bound exchangeId
       // must never lock on a guess.
       const unbound = resolvedClientIds.length === 0 && stage !== "failed" && stage !== "deferred";
-      if (wrongLane || unbound) {
-        // Already consumed in this epoch: a catch-up replay is a no-op.
-        if (unbound && !wrongLane && alreadyReplayedInEpoch) return;
+      if (unbound) {
         emitChatStreamLog({
           event: "chat.delivery.unmatched", outcome: "skip",
-          summary: wrongLane ? "Delivery belongs to another lane" : "Awaiting delivery identity",
+          summary: "Awaiting delivery identity",
           sessionId: sid ?? delivery.sessionId,
           data: { kind: delivery.kind, stage: delivery.stage ?? stage ?? null, tier: delivery.tier,
             clientMessageId: delivery.clientMessageId,
@@ -4020,7 +4037,7 @@ export class NexusSessionStreamStore {
         });
         // This lane's event is consumed even when it cannot bind: advance the
         // cursor so catch-up reads after it instead of replaying it every read.
-        if (cursorAdvanced && !wrongLane) {
+        if (cursorAdvanced) {
           this.commit(mutation.session, {
             ...current,
             deliveryEpoch: nextDeliveryEpoch,
@@ -4070,6 +4087,9 @@ export class NexusSessionStreamStore {
             ? { requeuedCommandId: delivery.requeuedCommandId }
             : {}),
           ...(resolvedClientIds[0] ? { clientMessageId: resolvedClientIds[0] } : {}),
+          ...(exchangeId ? { exchangeId } : {}),
+          ...(incomingSeq !== null ? { deliveredSeq: incomingSeq } : {}),
+          ...(nextDeliveryEpoch ? { deliveryEpoch: nextDeliveryEpoch } : {}),
           ts: normalizedTs,
         };
       } else if (
@@ -4078,10 +4098,33 @@ export class NexusSessionStreamStore {
           delivery.kind === "pact_recorded" ||
           stage === "in_request" ||
           stage === "answered" ||
-          isRecordedStage) &&
-        normalizedTs > current.providerTurnFailure.ts
+          isRecordedStage)
       ) {
-        nextProviderTurnFailure = null;
+        const failure = current.providerTurnFailure;
+        const sameFailureEpoch =
+          !failure.deliveryEpoch || !nextDeliveryEpoch || failure.deliveryEpoch === nextDeliveryEpoch;
+        const seqAdvances =
+          typeof failure.deliveredSeq === "number" &&
+          incomingSeq !== null &&
+          sameFailureEpoch
+            ? incomingSeq > failure.deliveredSeq
+            : true;
+        const sameMessage = Boolean(
+          failure.clientMessageId && resolvedClientIds.includes(failure.clientMessageId),
+        );
+        const sameExchange = Boolean(
+          failure.exchangeId && exchangeId && failure.exchangeId === exchangeId,
+        );
+        const unkeyedSeqAdvance =
+          !failure.clientMessageId &&
+          !failure.exchangeId &&
+          typeof failure.deliveredSeq === "number" &&
+          incomingSeq !== null &&
+          sameFailureEpoch &&
+          incomingSeq > failure.deliveredSeq;
+        if ((sameMessage || sameExchange) ? seqAdvances : unkeyedSeqAdvance) {
+          nextProviderTurnFailure = null;
+        }
       }
       let anyUpdated = false;
       const logIds: string[] = [];

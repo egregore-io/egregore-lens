@@ -420,4 +420,152 @@ describe("SessionOutgoingRows exact-ID and exchangeId delivery settlement", () =
 
     outgoing.clear();
   });
+
+  it("rejects wrong-lane and stale/replayed in_request packets before binding exchangeId and never unions explicit turn_recorded IDs with prior exchange bindings", () => {
+    vi.useFakeTimers();
+    const now = 1_700_000_000_000;
+    vi.setSystemTime(now);
+
+    const stream = new NexusSessionStreamStore();
+    stream.bindRuntimeSession(LANE, "s_worker");
+    const outgoing = new SessionOutgoingRows({ settleTimeoutMs: 30_000, now: () => Date.now() });
+
+    outgoing.begin(LANE, {
+      clientMessageId: "cm_local",
+      gateway: GATEWAY,
+      agentId: "a_worker",
+      sessionId: "s_worker",
+      text: "local prompt",
+      canonical: [],
+      isCurrent: () => true,
+      retry: async () => {},
+    });
+
+    // Advance stream cursor to deliveredSeq 10 in epoch ep_1.
+    emitDeliveryStage(stream, {
+      stage: "queued",
+      clientMessageIds: ["cm_local"],
+      deliveryEpoch: "ep_1",
+      deliveredSeq: 10,
+      ts: now,
+    });
+    outgoing.observe(stream);
+
+    // 1. Wrong-session and wrong-agent in_request packets must NOT seed exchangeClientIds.
+    stream.apply({
+      session: LANE,
+      runtimeSessionId: "s_worker",
+      agentId: "a_worker",
+      op: "delivery_status",
+      delivery: {
+        stage: "in_request",
+        sessionId: "s_other",
+        agentId: "a_worker",
+        exchangeId: "ex_poison_sess",
+        clientMessageIds: ["cm_local"],
+        deliveryEpoch: "ep_1",
+        deliveredSeq: 11,
+        ts: now + 10,
+      },
+    });
+    stream.apply({
+      session: LANE,
+      runtimeSessionId: "s_worker",
+      agentId: "a_worker",
+      op: "delivery_status",
+      delivery: {
+        stage: "in_request",
+        sessionId: "s_worker",
+        agentId: "a_other",
+        exchangeId: "ex_poison_agent",
+        clientMessageIds: ["cm_local"],
+        deliveryEpoch: "ep_1",
+        deliveredSeq: 12,
+        ts: now + 20,
+      },
+    });
+    // Stale/replayed in_request (deliveredSeq <= 10) must also NOT seed exchangeClientIds.
+    emitDeliveryStage(stream, {
+      stage: "in_request",
+      exchangeId: "ex_poison_stale",
+      clientMessageIds: ["cm_local"],
+      deliveryEpoch: "ep_1",
+      deliveredSeq: 10,
+      ts: now + 30,
+    });
+
+    expect(stream.clientIdsForExchange(LANE, "s_worker", "ex_poison_sess")).toEqual([]);
+    expect(stream.clientIdsForExchange(LANE, "s_worker", "ex_poison_agent")).toEqual([]);
+    expect(stream.clientIdsForExchange(LANE, "s_worker", "ex_poison_stale")).toEqual([]);
+
+    // Later local exchange-only answered events for those poisoned exchanges must settle nothing.
+    for (const [idx, exId] of ["ex_poison_sess", "ex_poison_agent", "ex_poison_stale"].entries()) {
+      emitDeliveryStage(stream, {
+        stage: "answered",
+        exchangeId: exId,
+        deliveryEpoch: "ep_1",
+        deliveredSeq: 13 + idx,
+        ts: now + 40 + idx,
+      });
+    }
+    outgoing.observe(stream);
+    expect(outgoing.pendingAuxMessages(LANE).map((m) => m.clientMessageId)).toEqual(["cm_local"]);
+
+    // 2. When [cm_a, cm_b] are bound to ex_pair, explicit clientMessageIds: ["cm_a"] on
+    //    live.turn_recorded settles ONLY cm_a (explicit IDs win; never unioned with ex_pair).
+    outgoing.begin(LANE, {
+      clientMessageId: "cm_a",
+      gateway: GATEWAY,
+      agentId: "a_worker",
+      sessionId: "s_worker",
+      text: "prompt A",
+      canonical: [],
+      isCurrent: () => true,
+      retry: async () => {},
+    });
+    outgoing.begin(LANE, {
+      clientMessageId: "cm_b",
+      gateway: GATEWAY,
+      agentId: "a_worker",
+      sessionId: "s_worker",
+      text: "prompt B",
+      canonical: [],
+      isCurrent: () => true,
+      retry: async () => {},
+    });
+    emitDeliveryStage(stream, {
+      stage: "in_request",
+      exchangeId: "ex_pair",
+      clientMessageIds: ["cm_a", "cm_b"],
+      confirmed: true,
+      confirmedBy: "proxy",
+      deliveryEpoch: "ep_1",
+      deliveredSeq: 20,
+      ts: now + 100,
+    });
+    outgoing.observe(stream);
+
+    // Explicit receipt lists ONLY cm_a alongside exchangeId: "ex_pair" -> cm_b must NOT be settled!
+    expect(
+      outgoing.observeBridgeTurnRecorded(LANE, {
+        sessionId: "s_worker",
+        clientMessageIds: ["cm_a"],
+        exchangeId: "ex_pair",
+      }),
+    ).toBe(1);
+    const remaining = outgoing.project(LANE, [], "operator");
+    expect(remaining.some((r) => r.clientMessageId === "cm_a")).toBe(false);
+    expect(remaining.find((r) => r.clientMessageId === "cm_b")?.outgoingStatus).toBe("sent");
+
+    // Exchange-only fallback (no explicit clientMessageIds) settles remaining bound cm_b.
+    expect(
+      outgoing.observeBridgeTurnRecorded(LANE, {
+        sessionId: "s_worker",
+        exchangeId: "ex_pair",
+      }),
+    ).toBe(1);
+    expect(outgoing.project(LANE, [], "operator").some((r) => r.clientMessageId === "cm_b")).toBe(false);
+
+    outgoing.clear();
+  });
 });

@@ -315,17 +315,23 @@ export class BridgeAccountsClient {
   }
 
   /**
-   * Whenever local SDK accounts are active for this computer, no account UI
-   * component may fall back to the Gateway HTTP API.
+   * Whenever local SDK accounts are active for this computer (or authority is
+   * mid-transition), no account UI component may fall back to the Gateway HTTP API.
    */
   shouldBlockGatewayFallback(): boolean {
-    return this.isReadActive();
+    return (
+      typeof this.connectNexus === "function" &&
+      (this.isConfirmedLocalAuthority() || this.isReplacingAuthority())
+    );
   }
 
   private async runSdk<T>(
     label: string,
     op: (binding: ObjectBinding) => Promise<Answer<T>>,
   ): Promise<Answer<T>> {
+    if (this.isReplacingAuthority()) {
+      throw new Error("Nexus source is switching while accessing accounts.");
+    }
     if (!this.isReadActive() || !this.connectNexus) {
       throw new Error(`Local Nexus accounts are unavailable for ${label}.`);
     }

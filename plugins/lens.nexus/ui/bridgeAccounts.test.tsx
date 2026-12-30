@@ -135,7 +135,7 @@ function makeCtx(
 ): PluginContext {
   return {
     backend: { invoke },
-    ...(nexusConnect ? { nexus: { connect: nexusConnect } } : {}),
+    ...(nexusConnect ? { nexus: { connect: nexusConnect, retire: vi.fn() } } : {}),
     storage: { get: (_: string, fallback: unknown) => fallback, set: () => {} },
     events: { on: () => () => {} },
     nav: { openSurface: vi.fn() },
@@ -688,9 +688,11 @@ describe("bridgeAccounts", () => {
       const switching = nexusStore.refresh();
       await waitFor(() => expect(nexusStore.replacingPublishedAuthority).toBe(true));
 
-      // Must clear stale local accounts immediately and MUST NOT repopulate via local SDK while held.
+      // Must clear stale local accounts immediately, block direct Gateway fallback, and MUST NOT repopulate while held.
       expect(accountStore.getSnapshot().status).toBe("loading");
       expect(accountStore.getSnapshot().accounts).toEqual([]);
+      expect(bridgeAccounts.shouldBlockGatewayFallback()).toBe(true);
+      await expect(createNexusManagerClient(ctx.backend).listAccounts()).rejects.toThrow(/switching/i);
       expect(seen).toHaveLength(1);
       expect(invoke.mock.calls.filter(([v]) => v === "accounts_list")).toHaveLength(0);
 

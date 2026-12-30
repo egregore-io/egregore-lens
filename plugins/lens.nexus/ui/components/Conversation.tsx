@@ -573,7 +573,7 @@ export function registerNexusDraftCarrier(ui: NexusUi): () => void {
       registry.retained.delete(key);
       // the copy a closing composer also kept under the chat's identity
       // goes too, so the draft lives only in the window that has the tab.
-      if (transferKey) {
+      if (transferKey && sharedKey !== null) {
         for (const [held, entry] of [...registry.retained]) {
           if (!held.startsWith("surface:") && entry.transferKey === transferKey) registry.retained.delete(held);
         }
@@ -833,6 +833,10 @@ function FirstTranscriptRows() {
 /** Optional "what the person is looking at" context when Conversation is docked beside a whole-screen window. */
 export const DockedChatLookedAtContext = createContext<DockedChatContext | null>(null);
 
+function isAccessFrame(key: string) {
+  return key.startsWith("corner-chat:") || key.startsWith("docked-chat:");
+}
+
 export function makeConversation(ui: NexusUi) {
   const LiveConversation = makeLiveConversation(ui);
   return function Conversation(props: SurfaceRenderProps) {
@@ -844,7 +848,8 @@ export function makeConversation(ui: NexusUi) {
     // route and lane as in the main pane.
     const needsAppHeaderInset = frameUnderAppHeader ?? true;
     const viewer = ui.store.cacheAuthority;
-    const frameSurfaceId = useContext(SurfaceFrameContext)?.key ?? null;
+    const frame = useContext(SurfaceFrameContext);
+    const frameSurfaceId = frame?.key ?? null;
     const local = snapshot.status?.recordingMode === "bridge"
       ? snapshot.status.localGatewayUrl ?? snapshot.status.gatewayUrl : null;
     const params = useMemo(() => {
@@ -943,15 +948,29 @@ export function makeConversation(ui: NexusUi) {
       : transferKey
         ? `${mode}:${transferKey}`
         : null;
-    /** The chat's own identity key in the draft registry. */
-    const identityDraftKey = transferKey ? `${mode}:${transferKey}` : null;
-    const sharedKey = (mode === "session" || (mode === "dm" && resolvedNode && resolvedAgentId)) &&
-      !mismatched && frameSurfaceId ? identityDraftKey : null;
     const [seatRevision, rejoin] = useState(0);
     const requestedSourceKey =
       typeof sourceSurfaceId === "string" && sourceSurfaceId.trim()
         ? `surface:${sourceSurfaceId.trim()}`
         : null;
+    // A split owns its own text, checkpoint and retry token. Only the access
+    // frames mirror a mounted pane without an explicit move from that pane.
+    const identityDraftKey = useMemo(() => {
+      if (!transferKey || frame?.placement === "split") return null;
+      const identity = `${mode}:${transferKey}`;
+      if (!draftKey || !frameSurfaceId || isAccessFrame(frameSurfaceId)) return identity;
+      const seats = nexusDrafts(ui).seats;
+      const shared = seats.get(identity);
+      if (shared) {
+        for (const [key, seat] of seats) {
+          if (key.startsWith("surface:") && seat.draft === shared.draft &&
+              key !== draftKey && key !== requestedSourceKey && !isAccessFrame(key.slice("surface:".length))) return null;
+        }
+      }
+      return identity;
+    }, [mode, transferKey, frame?.placement, frameSurfaceId, draftKey, requestedSourceKey, seatRevision]);
+    const sharedKey = (mode === "session" || (mode === "dm" && resolvedNode && resolvedAgentId)) &&
+      !mismatched && frameSurfaceId ? identityDraftKey : null;
     const capturedDmGatewayMismatch = Boolean(
       mode === "dm" &&
         typeof gatewayUrl === "string" &&
@@ -3696,7 +3715,7 @@ function makeLiveConversation(ui: NexusUi) {
     const editorKey = useContext(ChatReadingScope) ??
       (mode === "session" && conversationIdentity?.agentId ? readingKey(conversationIdentity) : null);
     const frameKey = useSurfaceFrameKey();
-    const accessChat = frameKey?.startsWith("corner-chat:") || frameKey?.startsWith("docked-chat:");
+    const accessChat = frameKey && isAccessFrame(frameKey);
     const saveCaret = (event: { target: EventTarget }) => {
       const box = event.target;
       if (!editorKey || !(box instanceof HTMLTextAreaElement) || !box.matches(".lens-composer-input")) return;

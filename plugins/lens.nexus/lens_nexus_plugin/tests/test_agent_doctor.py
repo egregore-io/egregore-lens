@@ -230,7 +230,7 @@ async def test_system_settings_commands_wire_plugins_dlq_checkup_and_recording_r
 ):
     import sqlite3
     import time as _time
-    from lens.plugin.errors import PluginCommandError
+    from lens.plugin import PluginCommandError
     from lens_nexus_plugin.system_settings_commands import (
         RecordingRootSetArgs,
         SystemDlqActionArgs,

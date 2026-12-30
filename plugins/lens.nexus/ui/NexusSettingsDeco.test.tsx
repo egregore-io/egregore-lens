@@ -345,7 +345,12 @@ describe("NexusSettingsDeco", () => {
       await Promise.resolve();
     });
     expect(retried).toEqual(["dlq_1"]);
-    expect(screen.getByText("Nothing waits. Every message has arrived.")).toBeTruthy();
+    expect(
+      screen.getByTestId("nexus-settings-undelivered-sheet").textContent,
+    ).toContain("Nothing waits. Every message has arrived.");
+    expect(
+      screen.getAllByText("Nothing waits. Every message has arrived.").length,
+    ).toBe(2);
 
     // Close undelivered sheet via Escape
     await act(async () => {

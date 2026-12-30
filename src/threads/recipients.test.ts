@@ -82,4 +82,18 @@ describe("explicit replies", () => {
   it("does not default an unaddressed self-reply to the owner", () => {
     expect(threadRecipients("more", { ...options, reply: { author: "self", recipients: [] } }).targets).toEqual([]);
   });
+  it("preserves reserved unavailable owner identity on a leading reply mention instead of matching a live namesake", () => {
+    const namesake = { id: "different-id", name: "nel" };
+    const result = threadRecipients("@nel", {
+      owner: null,
+      ownerLabel: "nel",
+      reply: answered,
+      live: [kim, ray, namesake],
+      label: (t) => t.name,
+      identity: (t) => t.id,
+    });
+    expect(result.targets).toEqual([]);
+    expect(result.includeOwner).toBe(true);
+    expect(result.errors).toEqual([]);
+  });
 });

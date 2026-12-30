@@ -600,13 +600,15 @@ function CommentThreadsPanel({
   const mentionCandidates = mentionTargets.map(({ candidate }) => candidate);
   const commentOwner = deliveryOn ? ownerOf(delivery) : null;
   const defaultReplyEntry = (entry: CommentThreadState): CommentEntryView | undefined => {
-    // Rule 2: last agent/reply_door writer in this thread.
+    // Rule 2: last agent/reply_door writer in this thread (older pages cannot be newer).
     for (let i = entry.entries.length - 1; i >= 0; i -= 1) {
       const candidate = entry.entries[i]!;
       if (candidate.author.kind === "agent" || candidate.author.kind === "reply_door") {
         return candidate;
       }
     }
+    // Defer the human fallback until older entries are loaded so an unread agent reply is never bypassed.
+    if (entry.olderEntries !== null) return undefined;
     // Rule 3: only humans have written yet — whoever the thread was addressed to.
     for (let i = entry.entries.length - 1; i >= 0; i -= 1) {
       const candidate = entry.entries[i]!;
@@ -759,12 +761,9 @@ function CommentThreadsPanel({
     const intent = sendIntent.capture();
     const send = sendIntentFor(key, written, saveOnly, chosen, entry);
     const answered = answering[key];
-    const ownerLabel = deliveryOn && delivery?.ownerId ? delivery.ownerLabel : null;
-    const known = deliveryOn ? allTargets.map((target) => target.label) : [];
-    const leading = Boolean(deliveryOn && startsWithMention(written, ownerLabel ? [...known, ownerLabel] : known));
-    // Persist the intended reply parent even when replying implicitly so retry/reload
-    // and resolve-with-unsent never fall back to the subject owner.
-    const parent = answered?.address ?? (!saveOnly && !leading ? replyTarget?.address : undefined);
+    // Always persist the intended reply parent (even on leading-mention overrides) so
+    // retry/reload and required-owner decisions keep reply context instead of falling back to the owner.
+    const parent = answered?.address ?? (!saveOnly ? replyTarget?.address : undefined);
     const kept = uiSeat.snapshot().saving[key];
     const requestId = kept?.body === body && kept.parent === parent && sameFiles(kept.files, sent) ? kept.requestId : crypto.randomUUID().replaceAll("-", "");
     if (port?.openWithEntry) {

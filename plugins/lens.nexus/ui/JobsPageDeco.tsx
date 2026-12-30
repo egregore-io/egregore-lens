@@ -78,7 +78,7 @@ import {
 import type { NexusUi } from "./runtime";
 import { LoopsPage } from "./LoopsPage";
 import { openProfile } from "./components/NexusDirectory";
-import type { SystemIdentity } from "./systemIdentities";
+import type { IdentityMutationExpected, SystemIdentity } from "./systemIdentities";
 import { CompanionContent, useCompanionStands } from "@/ui/workbench/RailCompanion";
 import { RailLine, RailLines } from "@/plugin/railLines";
 import "./jobsPageDeco.css";
@@ -1300,19 +1300,33 @@ function IdentityActionPopover({
   identity,
   pending,
   disabled,
-  sourceKey,
+  identityScope,
   onConfirm,
 }: {
   identity: SystemIdentity;
   pending: boolean;
   disabled: boolean;
-  sourceKey: string;
-  onConfirm: () => void;
+  identityScope: Readonly<{
+    sourceKey: string;
+    expectedGatewayUrl?: string;
+    expectedSourceGeneration?: string;
+  }>;
+  onConfirm: (
+    name: string,
+    action: "revoke" | "restore",
+    expected: IdentityMutationExpected,
+  ) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const [captured, setCaptured] = useState<Readonly<{
+    name: string;
+    action: "revoke" | "restore";
+    expected: IdentityMutationExpected;
+  }> | null>(null);
   useEffect(() => {
     setOpen(false);
-  }, [sourceKey, identity.agentId, identity.state, disabled]);
+    setCaptured(null);
+  }, [identityScope.sourceKey, identity.agentId, identity.state, disabled]);
   const isRevoked = identity.state === "revoked";
   const label = pending
     ? isRevoked
@@ -1321,8 +1335,26 @@ function IdentityActionPopover({
     : isRevoked
       ? "Restore"
       : "Revoke";
+  const handleOpenChange = (nextOpen: boolean) => {
+    if (nextOpen && !disabled) {
+      setCaptured({
+        name: identity.name,
+        action: isRevoked ? "restore" : "revoke",
+        expected: {
+          sourceKey: identityScope.sourceKey,
+          agentId: identity.agentId,
+          expectedGatewayUrl: identityScope.expectedGatewayUrl,
+          expectedSourceGeneration: identityScope.expectedSourceGeneration,
+        },
+      });
+      setOpen(true);
+      return;
+    }
+    setOpen(false);
+    setCaptured(null);
+  };
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover open={open} onOpenChange={handleOpenChange}>
       <PopoverTrigger asChild>
         <button
           type="button"
@@ -1343,8 +1375,12 @@ function IdentityActionPopover({
           type="button"
           className={`nx-jb-pop-item${isRevoked ? "" : " nx-jb-btn-danger"}`}
           onClick={() => {
+            const target = captured;
             setOpen(false);
-            onConfirm();
+            setCaptured(null);
+            if (target) {
+              onConfirm(target.name, target.action, target.expected);
+            }
           }}
         >
           {isRevoked ? `Restore ${identity.name}` : `Revoke ${identity.name}`}
@@ -1869,12 +1905,9 @@ export function JobsPageDeco({
                   identity={job.identity}
                   pending={isPending("identity", job.identity.name)}
                   disabled={state.busy || !state.canMutateIdentities}
-                  sourceKey={state.identitySourceKey}
-                  onConfirm={() =>
-                    void commands.changeIdentity(
-                      job.identity!.name,
-                      job.identity!.state === "revoked" ? "restore" : "revoke",
-                    )
+                  identityScope={state.identityScope}
+                  onConfirm={(name, action, expected) =>
+                    void commands.changeIdentity(name, action, expected)
                   }
                 />
               </div>
@@ -2022,12 +2055,9 @@ export function JobsPageDeco({
                   identity={identity}
                   pending={isPending("identity", identity.name)}
                   disabled={state.busy || !state.canMutateIdentities}
-                  sourceKey={state.identitySourceKey}
-                  onConfirm={() =>
-                    void commands.changeIdentity(
-                      identity.name,
-                      identity.state === "revoked" ? "restore" : "revoke",
-                    )
+                  identityScope={state.identityScope}
+                  onConfirm={(name, action, expected) =>
+                    void commands.changeIdentity(name, action, expected)
                   }
                 />
               </div>

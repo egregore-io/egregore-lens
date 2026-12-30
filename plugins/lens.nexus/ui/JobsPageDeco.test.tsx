@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { JobsPageDeco } from "./JobsPageDeco";
 import type { LoopCandidate, LoopEntry, LoopRow, LoopsBackend, LoopsList } from "./loopsApi";
+import type { NexusUi } from "./runtime";
 
 const NOW_MS = Date.parse("2026-12-26T13:30:00Z");
 
@@ -366,5 +367,108 @@ describe("JobsPageDeco", () => {
     expect(script.textContent).toContain("relay/run.py");
     expect(script.textContent).not.toContain("Then");
     expect(script.textContent).not.toContain("Pushed");
+  });
+
+  it("rejects a saved Deco Revoke confirm callback with zero mutations when sourceGeneration switches from A to B", async () => {
+    const encoder = new TextEncoder();
+    const decoder = new TextDecoder();
+    const listeners = new Set<() => void>();
+    let currentAgentId = "a_script_a";
+    let snap = {
+      status: {
+        connected: true,
+        gatewayUrl: "http://127.0.0.1:4100",
+        sourceGeneration: "gen-a",
+      },
+      sourceEpoch: 1,
+      gatewayOffline: false,
+    };
+    const connect = vi.fn(async () => {
+      const controller = new AbortController();
+      return {
+        nodeId: "node-local",
+        generation: "grant-deco",
+        daemonBootId: "boot-deco",
+        capabilities: [],
+        signal: controller.signal,
+        current: () => !controller.signal.aborted,
+        transport: {
+          async write(bytes: Uint8Array) {
+            const call = JSON.parse(decoder.decode(bytes)) as { method: string; params: Record<string, unknown> };
+            const row = {
+              agentId: currentAgentId,
+              name: "pm-notice",
+              owner: "Supervisor",
+              state: "active",
+              fingerprint: { path: "/usr/local/bin/pm-notice.py", sha256: "9c2e41d7aa55" },
+              lastSeenAt: NOW_MS - 60_000,
+              createdAt: NOW_MS - 86_400_000,
+            };
+            if (call.method === "local.system.list") {
+              return encoder.encode(JSON.stringify([row]));
+            }
+            if (call.method === "local.system.show" && call.params.name === "pm-notice") {
+              return encoder.encode(JSON.stringify({ ...row, activity: [] }));
+            }
+            throw new Error(`unexpected ${call.method}`);
+          },
+        },
+      };
+    });
+    const backend = createFakeBackend({
+      list: {
+        companion_ready: true,
+        scheduler: "systemd",
+        loops: [],
+        candidates: [],
+      },
+      history: [],
+      onInvoke: (command) => {
+        if (command === "system_identity_revoke" || command === "system_identity_restore") {
+          return { name: "pm-notice", state: "revoked" };
+        }
+        return undefined;
+      },
+    });
+    const ui = {
+      store: {
+        getSnapshot: () => snap,
+        subscribe: (fn: () => void) => {
+          listeners.add(fn);
+          return () => void listeners.delete(fn);
+        },
+      },
+      ctx: { backend, nexus: { connect } },
+    } as unknown as NexusUi;
+
+    render(<JobsPageDeco backend={backend} ui={ui} nowMs={NOW_MS} />);
+    await screen.findByText("pm-notice");
+
+    // Open the Revoke popover on source generation A and capture its Confirm button before rerender.
+    fireEvent.click(screen.getByRole("button", { name: "Revoke" }));
+    const confirmBtn = await screen.findByRole("button", { name: "Revoke pm-notice" });
+
+    // Flip sourceGeneration to B (same script name, different agentId) before React rerenders,
+    // then invoke the saved Confirm button callback from A.
+    currentAgentId = "a_script_b";
+    snap = {
+      ...snap,
+      status: {
+        ...snap.status,
+        sourceGeneration: "gen-b",
+      },
+    };
+    fireEvent.click(confirmBtn);
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Revoke pm-notice" })).toBeNull(),
+    );
+    expect(backend.invoke).not.toHaveBeenCalledWith("system_identity_revoke", expect.anything());
+    expect(backend.invoke).not.toHaveBeenCalledWith("system_identity_restore", expect.anything());
+
+    // Emit the source switch to reload B and ensure no stale popover remains open or mutates B.
+    for (const fn of listeners) fn();
+    await waitFor(() => expect(screen.getByText("pm-notice")).toBeTruthy());
+    expect(screen.queryByRole("button", { name: "Revoke pm-notice" })).toBeNull();
+    expect(backend.invoke).not.toHaveBeenCalledWith("system_identity_revoke", expect.anything());
   });
 });

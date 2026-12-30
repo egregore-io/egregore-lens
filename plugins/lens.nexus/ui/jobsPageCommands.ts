@@ -18,7 +18,11 @@ import {
 import type { NexusUi } from "./runtime";
 import { isLocalOrBridgeGatewayUrl } from "./bridgeMcpGrants";
 import { getScriptIdentitiesStore } from "./scriptIdentitiesStore";
-import { canMutateScriptIdentities, scriptIdentitySourceKey } from "./systemIdentities";
+import {
+  canMutateScriptIdentities,
+  scriptIdentitySourceKey,
+  type IdentityMutationExpected,
+} from "./systemIdentities";
 
 export type JobCommandResult<T = void> = Readonly<
   | { ok: true; value: T }
@@ -140,6 +144,7 @@ export async function setScriptIdentityState(
   name: string,
   action: "revoke" | "restore",
   ui?: NexusUi,
+  expected?: IdentityMutationExpected,
 ): Promise<JobCommandResult> {
   const startKey = scriptIdentitySourceKey(ui);
   if (!canMutateScriptIdentities(ui)) {
@@ -148,20 +153,66 @@ export async function setScriptIdentityState(
       error: "Script identity changes require the local Nexus Gateway.",
     };
   }
+  if (expected?.sourceKey !== undefined && expected.sourceKey !== startKey) {
+    return {
+      ok: false,
+      error: "Script identity source changed before dispatch.",
+    };
+  }
+  if (expected && "agentId" in expected) {
+    const liveSnap = getScriptIdentitiesStore(backend, ui).getSnapshot();
+    const matched =
+      liveSnap.status === "ready"
+        ? liveSnap.identities.find((row) => row.name === name)
+        : undefined;
+    if (
+      !matched ||
+      matched.agentId !== expected.agentId ||
+      (action === "revoke" ? matched.state === "revoked" : matched.state !== "revoked")
+    ) {
+      return {
+        ok: false,
+        error: "Script identity changed before dispatch.",
+      };
+    }
+  }
   const payload: Record<string, unknown> = { name };
   if (ui) {
     const snap = ui.store?.getSnapshot?.();
-    const expectedGatewayUrl = (snap?.status?.gatewayUrl ?? "").trim();
-    if (!expectedGatewayUrl || !isLocalOrBridgeGatewayUrl(expectedGatewayUrl)) {
+    const liveGatewayUrl = (snap?.status?.gatewayUrl ?? "").trim();
+    const liveSourceGeneration = snap?.status?.sourceGeneration?.trim() ?? "";
+    if (
+      expected?.expectedGatewayUrl !== undefined &&
+      expected.expectedGatewayUrl !== liveGatewayUrl
+    ) {
+      return {
+        ok: false,
+        error: "Script identity Gateway changed before dispatch.",
+      };
+    }
+    if (
+      expected?.expectedSourceGeneration !== undefined &&
+      expected.expectedSourceGeneration !== liveSourceGeneration
+    ) {
+      return {
+        ok: false,
+        error: "Script identity source generation changed before dispatch.",
+      };
+    }
+    if (
+      !liveGatewayUrl ||
+      liveGatewayUrl === "bridge://local" ||
+      !isLocalOrBridgeGatewayUrl(liveGatewayUrl)
+    ) {
       return {
         ok: false,
         error: "Script identity changes require the local Nexus Gateway.",
       };
     }
-    payload.expectedGatewayUrl = expectedGatewayUrl;
-    const expectedSourceGeneration = snap?.status?.sourceGeneration?.trim();
-    if (expectedSourceGeneration) {
-      payload.expectedSourceGeneration = expectedSourceGeneration;
+    payload.expectedGatewayUrl = expected?.expectedGatewayUrl ?? liveGatewayUrl;
+    const pinGen = expected?.expectedSourceGeneration ?? liveSourceGeneration;
+    if (pinGen) {
+      payload.expectedSourceGeneration = pinGen;
     }
   }
   try {

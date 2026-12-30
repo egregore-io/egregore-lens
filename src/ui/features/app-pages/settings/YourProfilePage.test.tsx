@@ -685,9 +685,15 @@ describe("YourProfilePage", () => {
       },
     });
     fake.updateProfile.mockImplementation(async (patch) => {
+      const current = fake.provider.getSnapshot().profile!;
       const next = {
-        ...fake.provider.getSnapshot().profile!,
-        ...patch,
+        ...current,
+        ...("displayName" in patch ? { displayName: patch.displayName ?? null } : {}),
+        ...("avatar" in patch ? { avatar: patch.avatar ?? null } : {}),
+        ...("email" in patch ? { email: patch.email ?? "" } : {}),
+        ...("shareEmailWithPeers" in patch
+          ? { shareEmailWithPeers: patch.shareEmailWithPeers }
+          : {}),
         legacyMetadataCleanupFailed: true,
       };
       fake.setState({ profile: next });

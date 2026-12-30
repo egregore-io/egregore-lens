@@ -47,6 +47,6 @@ it.each(["global","project"])("%s keeps an unsaved local loop through same-Gatew
   evidence.snapshot={...evidence.snapshot,gatewayOffline:false,status:{...evidence.snapshot.status!,connected:true},rosterEpoch:2,sourceEpoch:2};
   view.rerender(host(kind));
   expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe("My unsaved loop");
-  // Global Jobs also reads script identities once.
-  expect(invoke.mock.calls.every(([v])=>v==="loops_list"||(kind==="global"&&v==="system_identities_list"))).toBe(true);
+  // Global Jobs reads script identities via the SDK, not backend.invoke.
+  expect(invoke.mock.calls.every(([v])=>v==="loops_list")).toBe(true);
 });

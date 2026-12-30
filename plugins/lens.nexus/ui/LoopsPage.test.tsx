@@ -51,8 +51,8 @@ it("inspects machine jobs without offering a mutation and reads their journal by
   expect(within(job).queryByRole("button", { name: "Pause" })).toBeNull();
   expect(within(job).getByText("Machine jobs are read only.")).toBeTruthy();
   expect(invoke).toHaveBeenCalledWith("loops_history", { loopId: found.id });
-  // The machine-wide page also reads script identities; nothing else.
-  expect(invoke.mock.calls.every(([verb]) => ["loops_list", "loops_history", "system_identities_list"].includes(verb))).toBe(true);
+  // Script identity reads go through the local Nexus SDK, not backend.invoke.
+  expect(invoke.mock.calls.every(([verb]) => ["loops_list", "loops_history"].includes(verb))).toBe(true);
 });
 
 it("scopes project reads and creates a real project reminder with the selected delivery", async () => {
@@ -267,8 +267,8 @@ it("counts the listed jobs by type and combines the strip with search without re
   fireEvent.change(screen.getByRole("searchbox"), { target: { value: "branch" } });
   fireEvent.click(reminders);
   expect(within(screen.getByRole("list", { name: "Scheduled jobs" })).getByText("Branch check")).toBeTruthy();
-  // One jobs scan and one script identities read; filtering refreshes neither.
-  expect(invoke.mock.calls.map(([verb]) => verb).sort()).toEqual(["loops_list", "system_identities_list"]);
+  // One jobs scan; filtering refreshes nothing and script identities read via SDK.
+  expect(invoke.mock.calls.map(([verb]) => verb).sort()).toEqual(["loops_list"]);
 });
 
 it("uses live project rows for the Deco inspector, including pause and details", async () => {

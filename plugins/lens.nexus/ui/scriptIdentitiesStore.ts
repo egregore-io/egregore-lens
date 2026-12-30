@@ -2,9 +2,9 @@
  * Per-kind store for script system identities on this machine.
  *
  * Shared across mounted Jobs views so two viewers trigger ONE read. Filled by
- * a single named adapter (`createLegacyScriptIdentitiesAdapter`) over
- * `system_identities_list` and `system_identity_show`, renewed by pushed
- * `loops_changed` events, optional `NexusStore` `sourceEpoch` changes,
+ * a single named adapter (`createLegacyScriptIdentitiesAdapter`) over the local
+ * Nexus SDK `ScriptIdentity` object via `ui.ctx.nexus.connect()`, renewed by
+ * pushed `loops_changed` events, optional `NexusStore` `sourceEpoch` changes,
  * explicit invalidation after revoke/restore, and reopen stale-while-revalidate.
  *
  * Bridge seam: replace `createLegacyScriptIdentitiesAdapter` once the local
@@ -16,9 +16,6 @@ import { isLocalOrBridgeGatewayUrl } from "./bridgeMcpGrants";
 import { subscribeLoopsChanged, type LoopsBackend } from "./loopsApi";
 import type { NexusUi } from "./runtime";
 import { readScriptIdentitiesOverSdk, type SystemIdentity } from "./systemIdentities";
-
-type ListReply = { available: boolean; identities?: SystemIdentity[] };
-type ShowReply = { available: boolean; identity?: SystemIdentity };
 
 export type ScriptIdentitiesReadResult = Readonly<
   | { supported: false }
@@ -64,44 +61,28 @@ function scriptIdentitySourceKey(ui?: NexusUi): string {
  * without falling back to local Gateway HTTP.
  */
 export function createLegacyScriptIdentitiesAdapter(
-  backend: LoopsBackend,
+  _backend: LoopsBackend,
   ui?: NexusUi,
 ): ScriptIdentitiesAdapter {
   return {
     getSourceKey: ui ? () => scriptIdentitySourceKey(ui) : undefined,
     async readIdentities(): Promise<ScriptIdentitiesReadResult> {
-      if (typeof ui?.ctx?.nexus?.connect === "function") {
-        const startKey = scriptIdentitySourceKey(ui);
-        const gatewayUrl = ui.store?.getSnapshot?.().status?.gatewayUrl;
-        if (gatewayUrl && !isLocalOrBridgeGatewayUrl(gatewayUrl)) {
-          return { supported: false };
-        }
-        const result = await readScriptIdentitiesOverSdk(ui);
-        if (scriptIdentitySourceKey(ui) !== startKey) {
-          const currentUrl = ui.store?.getSnapshot?.().status?.gatewayUrl;
-          if (currentUrl && !isLocalOrBridgeGatewayUrl(currentUrl)) {
-            return { supported: false };
-          }
-        }
-        return result;
-      }
-      const list = await backend.invoke<ListReply>("system_identities_list");
-      if (!list?.available || !Array.isArray(list.identities)) {
+      if (typeof ui?.ctx?.nexus?.connect !== "function") {
         return { supported: false };
       }
-      const detailed = await Promise.all(
-        list.identities.map(async (identity) => {
-          try {
-            const shown = await backend.invoke<ShowReply>("system_identity_show", {
-              name: identity.name,
-            });
-            return shown?.available && shown.identity ? shown.identity : identity;
-          } catch {
-            return identity;
-          }
-        }),
-      );
-      return { supported: true, identities: detailed };
+      const startKey = scriptIdentitySourceKey(ui);
+      const gatewayUrl = ui.store?.getSnapshot?.().status?.gatewayUrl;
+      if (gatewayUrl && !isLocalOrBridgeGatewayUrl(gatewayUrl)) {
+        return { supported: false };
+      }
+      const result = await readScriptIdentitiesOverSdk(ui);
+      if (scriptIdentitySourceKey(ui) !== startKey) {
+        const currentUrl = ui.store?.getSnapshot?.().status?.gatewayUrl;
+        if (currentUrl && !isLocalOrBridgeGatewayUrl(currentUrl)) {
+          return { supported: false };
+        }
+      }
+      return result;
     },
     subscribeInvalidation(listener: () => void) {
       const unsubLoops = subscribeLoopsChanged(() => {

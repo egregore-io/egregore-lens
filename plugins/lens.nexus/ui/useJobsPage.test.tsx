@@ -11,6 +11,7 @@ import {
   type LoopsList,
 } from "./loopsApi";
 import { setScriptIdentitiesStoreForTest } from "./scriptIdentitiesStore";
+import type { NexusUi } from "./runtime";
 import { useJobsPage, type JobsPageCommands, type JobsPageState } from "./useJobsPage";
 
 function makeLoopRow(overrides: Partial<LoopRow> = {}): LoopRow {
@@ -41,10 +42,12 @@ function makeLoopRow(overrides: Partial<LoopRow> = {}): LoopRow {
 function makeBackend(handlers: {
   onList?: () => Promise<LoopsList>;
   onHistory?: (loopId: string) => Promise<{ entries: LoopEntry[] }>;
-  onIdentities?: () => Promise<{ available: boolean; identities?: unknown[] }>;
+  onIdentities?: () => Promise<unknown[] | null>;
   onCommand?: (command: string, args?: Record<string, unknown>) => Promise<unknown>;
 }) {
   const counts = { list: 0, history: 0, identities: 0, mutations: [] as string[] };
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder();
   const backend: LoopsBackend = {
     async invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
       if (command === "loops_list") {
@@ -65,27 +68,60 @@ function makeBackend(handlers: {
           entries: [{ at: "2026-06-15T11:00:00Z", result: "success", message: "Run success." }],
         } as T;
       }
-      if (command === "system_identities_list") {
-        counts.identities += 1;
-        if (handlers.onIdentities) return (await handlers.onIdentities()) as T;
-        return { available: false } as T;
-      }
       counts.mutations.push(command);
       if (handlers.onCommand) return (await handlers.onCommand(command, args)) as T;
       return {} as T;
     },
   };
-  return { backend, counts };
+  const connect = vi.fn(async () => {
+    const controller = new AbortController();
+    return {
+      nodeId: "node-local",
+      generation: "grant-jobs",
+      daemonBootId: "boot-jobs",
+      capabilities: [],
+      signal: controller.signal,
+      current: () => !controller.signal.aborted,
+      transport: {
+        async write(bytes: Uint8Array) {
+          const call = JSON.parse(decoder.decode(bytes)) as { method: string };
+          if (call.method === "local.system.list") {
+            counts.identities += 1;
+            const rows = handlers.onIdentities ? await handlers.onIdentities() : null;
+            if (!rows) {
+              throw Object.assign(new Error("refused"), { state: "refused" });
+            }
+            return encoder.encode(JSON.stringify(rows));
+          }
+          throw Object.assign(new Error("refused"), { state: "refused" });
+        },
+      },
+    };
+  });
+  const ui = {
+    store: {
+      getSnapshot: () => ({
+        status: { connected: true, gatewayUrl: "http://127.0.0.1:4100" },
+        sourceEpoch: 1,
+        gatewayOffline: false,
+      }),
+      subscribe: () => () => undefined,
+    },
+    ctx: { backend, nexus: { connect } },
+  } as unknown as NexusUi;
+  return { backend, ui, counts };
 }
 
 function Harness({
   backend,
+  ui,
   onUpdate,
 }: {
   backend: LoopsBackend;
+  ui?: NexusUi;
   onUpdate: (snap: { state: JobsPageState; commands: JobsPageCommands }) => void;
 }) {
-  const result = useJobsPage({ backend, nowMs: Date.parse("2026-06-15T11:45:00Z") });
+  const result = useJobsPage({ backend, ui, nowMs: Date.parse("2026-06-15T11:45:00Z") });
   onUpdate(result);
   return (
     <div data-status={result.state.status} data-count={result.state.model.allItems.length}>
@@ -101,7 +137,7 @@ describe("useJobsPage and per-kind jobs stores", () => {
   });
 
   it("shares ONE read across two mounted viewers and keeps data separate from commands", async () => {
-    const { backend, counts } = makeBackend({});
+    const { backend, ui, counts } = makeBackend({});
     let latestState: JobsPageState | null = null;
     let latestCommands: JobsPageCommands | null = null;
 
@@ -109,12 +145,13 @@ describe("useJobsPage and per-kind jobs stores", () => {
       <>
         <Harness
           backend={backend}
+          ui={ui}
           onUpdate={({ state, commands }) => {
             latestState = state;
             latestCommands = commands;
           }}
         />
-        <Harness backend={backend} onUpdate={() => {}} />
+        <Harness backend={backend} ui={ui} onUpdate={() => {}} />
       </>,
     );
 

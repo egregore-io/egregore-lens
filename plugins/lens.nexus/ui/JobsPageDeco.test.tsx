@@ -89,9 +89,6 @@ function createFakeBackend(options: {
     if (command === "loops_history") {
       return { entries: options.history ?? [] };
     }
-    if (command === "system_identities_list") {
-      return { available: true, identities: [] };
-    }
     if (command === "loops_adopt") {
       return { id: "adopted-1" };
     }

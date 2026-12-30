@@ -20,9 +20,6 @@ export type SystemIdentity = {
   activity?: IdentityActivity[];
 };
 
-type ListReply = { available: boolean; identities?: SystemIdentity[] };
-type ShowReply = { available: boolean; identity?: SystemIdentity };
-
 /** The CLI counterpart of every identity action (`nexus admin scripts`). */
 export function scriptsCli(action: "list" | "show" | "revoke" | "restore", name?: string): string {
   const quoted = name === undefined ? "" : /^[\w./@:+-]+$/.test(name) ? ` ${name}` : ` '${name.replace(/'/g, `'\\''`)}'`;
@@ -230,44 +227,25 @@ export function useSystemIdentities(
     setSourceKey(startKey);
     setCanMutate(canMutateScriptIdentities(ui, gatewayUrl));
     if (!enabled) return;
-    if (typeof ui?.ctx?.nexus?.connect === "function") {
-      const activeGateway = gatewayUrl ?? ui.store?.getSnapshot?.().status?.gatewayUrl;
-      if (activeGateway && !isLocalOrBridgeGatewayUrl(activeGateway)) {
-        if (request === generation.current) setIdentities(false);
-        return;
-      }
-      try {
-        const result = await readScriptIdentitiesOverSdk(ui);
-        if (request !== generation.current || scriptIdentitySourceKey(ui, gatewayUrl) !== startKey) return;
-        setIdentities(result.supported ? [...result.identities] : false);
-      } catch {
-        if (request === generation.current && scriptIdentitySourceKey(ui, gatewayUrl) === startKey) {
-          setIdentities(false);
-        }
-      }
+    if (typeof ui?.ctx?.nexus?.connect !== "function") {
+      if (request === generation.current) setIdentities(false);
       return;
     }
-    let list: ListReply | null = null;
+    const activeGateway = gatewayUrl ?? ui.store?.getSnapshot?.().status?.gatewayUrl;
+    if (activeGateway && !isLocalOrBridgeGatewayUrl(activeGateway)) {
+      if (request === generation.current) setIdentities(false);
+      return;
+    }
     try {
-      list = await backend.invoke<ListReply>("system_identities_list");
+      const result = await readScriptIdentitiesOverSdk(ui);
+      if (request !== generation.current || scriptIdentitySourceKey(ui, gatewayUrl) !== startKey) return;
+      setIdentities(result.supported ? [...result.identities] : false);
     } catch {
-      list = null;
-    }
-    if (request !== generation.current) return;
-    if (!list?.available || !Array.isArray(list.identities)) {
-      setIdentities(false);
-      return;
-    }
-    const detailed = await Promise.all(list.identities.map(async identity => {
-      try {
-        const shown = await backend.invoke<ShowReply>("system_identity_show", { name: identity.name });
-        return shown?.available && shown.identity ? shown.identity : identity;
-      } catch {
-        return identity;
+      if (request === generation.current && scriptIdentitySourceKey(ui, gatewayUrl) === startKey) {
+        setIdentities(false);
       }
-    }));
-    if (request === generation.current) setIdentities(detailed);
-  }, [backend, enabled, ui, gatewayUrl]);
+    }
+  }, [enabled, ui, gatewayUrl]);
   useEffect(() => {
     const nextKey = scriptIdentitySourceKey(ui, gatewayUrl);
     if (nextKey !== sourceKeyRef.current) {

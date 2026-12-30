@@ -167,9 +167,21 @@ export function ChannelMessageTurn({
     outgoingRowId,
     typeof metadata?.messageId === "string" ? metadata.messageId : null,
   ]);
+  const primaryOriginalId = resendIds[0] ?? null;
+  const recipientAgentId =
+    typeof rawNexusMeta?.targetAgentId === "string" && rawNexusMeta.targetAgentId.trim()
+      ? rawNexusMeta.targetAgentId.trim()
+      : null;
+  const authoritativeResent =
+    typeof metadata?.resentByMessageId === "string" &&
+    metadata.resentByMessageId.trim().length > 0;
   const sharedResendState = useDeliveryResendState(resendIds);
   const [localResendState, setLocalResendState] = useState<"idle" | "sending" | "sent" | "uncertain">("idle");
-  const resendState = resendIds.length > 0 ? sharedResendState : localResendState;
+  const resendState = authoritativeResent
+    ? "sent"
+    : resendIds.length > 0
+      ? sharedResendState
+      : localResendState;
   const sentAgain = resendState === "sent";
   const sendingAgain = resendState === "sending";
   const resendUncertain = resendState === "uncertain";
@@ -232,7 +244,15 @@ export function ChannelMessageTurn({
       setLocalResendState("sending");
     }
     try {
-      await rowActions.resendMessage?.(content);
+      const resendContext = primaryOriginalId
+        ? {
+            originalMessageId: primaryOriginalId,
+            originalIds: resendIds,
+            recipient: deliveryRecipient ?? (typeof rawNexusMeta?.target === "string" ? rawNexusMeta.target : null),
+            ...(recipientAgentId ? { recipientAgentId } : {}),
+          }
+        : undefined;
+      await rowActions.resendMessage?.(content, resendContext);
       if (resendIds.length > 0) {
         completeDeliveryResend(resendIds);
       } else {

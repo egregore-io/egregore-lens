@@ -1,11 +1,21 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ObjectBinding } from "@egregore/nexus-sdk/objects";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { ChatRowActionsContext, composeReplyMessage, INERT_CHAT_ROW_ACTIONS } from "@/ui/features/chat/quotes/chatReplies";
 import { ChannelMessageTurn } from "./channelMessage";
 import { classifyDeliveryFailure, plainDeliveryFailureReason } from "./deliveryFailureReason";
-import { beginDeliveryResend, getDeliveryResendState, markDeliveryResendUncertain, resetResentDeliveryCacheForTests, rollbackDeliveryResend } from "./resentDeliveryStore";
-import { peerDmDeliveryOf } from "./runtime";
+import {
+  beginDeliveryResend,
+  buildCrossDeviceResendKey,
+  buildCrossDeviceResendMetadata,
+  getDeliveryResendState,
+  markDeliveryResendUncertain,
+  resetResentDeliveryCacheForTests,
+  rollbackDeliveryResend,
+} from "./resentDeliveryStore";
+import { NexusUi, peerDmDeliveryOf, type CapturedDmRecipient } from "./runtime";
+import type { PluginContext } from "./plugin-api";
 
 beforeEach(() => {
   window.localStorage.clear();
@@ -394,5 +404,380 @@ describe("ChannelMessageTurn failed direct messages", () => {
 
     expect(screen.getByRole("status").textContent).toBe("Sent again");
     expect(screen.queryByRole("button", { name: "Send again" })).toBeNull();
+  });
+
+  it("passes original durable IDs and recipient to resendMessage from ChannelMessageTurn", async () => {
+    const resendMessage = vi.fn(async () => {});
+    render(
+      <ChatRowActionsContext.Provider value={{ ...INERT_CHAT_ROW_ACTIONS, resendMessage }}>
+        <ChannelMessageTurn
+          content="Needs resend"
+          role="user"
+          streaming={false}
+          timestamp={1_700_000_000_000}
+          metadata={{
+            author: { id: "op", name: "Operator", kind: "human" },
+            nexus: { messageId: "m_ctx_1", producerMessageId: "m_prod_ctx_1", mode: "dm", target: "scout", targetAgentId: "a_scout" },
+            deliveryStatus: "not_delivered",
+            deliveryReason: "target_dead",
+            deliveryErrorCode: "target_dead",
+            deliveryRecipient: "scout",
+          }}
+        />
+      </ChatRowActionsContext.Provider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Send again" }));
+    await waitFor(() => {
+      expect(resendMessage).toHaveBeenCalledTimes(1);
+    });
+    expect(resendMessage).toHaveBeenCalledWith("Needs resend", {
+      originalMessageId: "m_prod_ctx_1",
+      originalIds: ["m_prod_ctx_1", "m_ctx_1"],
+      recipient: "scout",
+      recipientAgentId: "a_scout",
+    });
+  });
+
+  it("carries original durable ID and recipient through Message.dm across independent devices, concurrent clicks, lost ACK reconnect, and identical-text originals", async () => {
+    type StoredDm = {
+      messageId: string;
+      from: string;
+      fromSelf?: boolean;
+      when: number;
+      body: string;
+      deliveryStatus?: string;
+      deliveryError?: string;
+      metadata?: Record<string, unknown>;
+    };
+
+    const committedByKey = new Map<string, { fingerprint: string; messageId: string }>();
+    const storedHistory: StoredDm[] = [
+      {
+        messageId: "m_orig_1",
+        from: "operator",
+        fromSelf: true,
+        when: 1_700_000_001_000,
+        body: "Same words",
+        deliveryStatus: "not_delivered",
+        deliveryError: "target_dead",
+      },
+      {
+        messageId: "m_orig_2",
+        from: "operator",
+        fromSelf: true,
+        when: 1_700_000_002_000,
+        body: "Same words",
+        deliveryStatus: "not_delivered",
+        deliveryError: "target_dead",
+      },
+      {
+        messageId: "m_lost_ack",
+        from: "operator",
+        fromSelf: true,
+        when: 1_700_000_003_000,
+        body: "Lost ack body",
+        deliveryStatus: "not_delivered",
+        deliveryError: "target_dead",
+      },
+      {
+        messageId: "m_never_committed",
+        from: "operator",
+        fromSelf: true,
+        when: 1_700_000_004_000,
+        body: "Uncommitted body",
+        deliveryStatus: "not_delivered",
+        deliveryError: "target_dead",
+      },
+    ];
+    let dropNextReplyAfterCommit = false;
+    let dropNextReplyBeforeCommit = false;
+    let dmWireCalls = 0;
+
+    function createClient(): NexusUi {
+      const binding: ObjectBinding = {
+        daemonBootId: "boot-dm-1",
+        capabilities: [],
+        signal: new AbortController().signal,
+        current: () => true,
+        observe: () => () => {},
+        transport: {
+          async write(bytes: Uint8Array) {
+            const call = JSON.parse(new TextDecoder().decode(bytes)) as Record<string, unknown>;
+            if (call.method === "dm.history") {
+              return new TextEncoder().encode(
+                JSON.stringify({
+                  ok: true,
+                  daemonBootId: "boot-dm-1",
+                  livePosition: { bootId: "boot-dm-1", seq: storedHistory.length },
+                  items: storedHistory.map((item) => ({ ...item })),
+                  hasMore: false,
+                }),
+              );
+            }
+            if (call.method === "live.command") {
+              const inner = call.params as Record<string, unknown>;
+              if (inner.method === "message.dm") {
+                dmWireCalls += 1;
+                const p = (inner.params ?? {}) as Record<string, unknown>;
+                const idempotencyKey = String(p.idempotencyKey ?? "");
+                const body = String(p.body ?? "");
+                const metadata =
+                  p.metadata && typeof p.metadata === "object" && !Array.isArray(p.metadata)
+                    ? (p.metadata as Record<string, unknown>)
+                    : undefined;
+                if (dropNextReplyBeforeCommit) {
+                  dropNextReplyBeforeCommit = false;
+                  throw new Error("transport closed before reply");
+                }
+                const fingerprint = JSON.stringify({
+                  agentId: p.agentId,
+                  name: p.name,
+                  body,
+                  metadata,
+                });
+                const existing = committedByKey.get(idempotencyKey);
+                let messageId: string;
+                if (existing) {
+                  if (existing.fingerprint !== fingerprint) {
+                    return new TextEncoder().encode(
+                      JSON.stringify({
+                        ok: false,
+                        callId: idempotencyKey,
+                        status: "rejected",
+                        code: -32602,
+                        message: "idempotency key already belongs to a different command request",
+                      }),
+                    );
+                  }
+                  messageId = existing.messageId;
+                } else {
+                  messageId = `m_rep_${committedByKey.size + 1}`;
+                  committedByKey.set(idempotencyKey, { fingerprint, messageId });
+                  storedHistory.push({
+                    messageId,
+                    from: "operator",
+                    fromSelf: true,
+                    when: 1_700_000_010_000 + committedByKey.size,
+                    body,
+                    metadata,
+                  });
+                }
+                if (dropNextReplyAfterCommit) {
+                  dropNextReplyAfterCommit = false;
+                  throw new Error("transport closed after commit");
+                }
+                return new TextEncoder().encode(
+                  JSON.stringify({
+                    ok: true,
+                    callId: idempotencyKey,
+                    status: "done",
+                    result: { messageId },
+                  }),
+                );
+              }
+            }
+            throw new Error(`unexpected SDK call: ${JSON.stringify(call)}`);
+          },
+        },
+      };
+
+      const invoke = vi.fn(async (verb: string) => {
+        if (verb === "status") {
+          return {
+            configured: true,
+            connected: false,
+            gatewayUrl: "bridge://local",
+            recordingMode: "bridge",
+            sourceGeneration: "gen-local",
+            localOperatorName: "operator",
+            localOperatorProject: "default",
+            writeAuthenticated: true,
+          };
+        }
+        if (verb === "members") {
+          return {
+            members: [
+              {
+                agentId: "a_scout",
+                name: "scout",
+                sessionId: "s_scout",
+                agent: "claude",
+                role: null,
+                presence: "online",
+                currentWork: null,
+              },
+            ],
+          };
+        }
+        if (verb === "threads") return { threads: [] };
+        throw new Error(`unexpected gateway invoke ${verb}`);
+      });
+
+      const ctx = {
+        manifest: { id: "lens.nexus", name: "Nexus", version: "0.0.1" },
+        backend: { invoke },
+        nexus: { connect: async () => binding },
+        nav: { openSurface: vi.fn() },
+        storage: {
+          has: () => false,
+          get: (_k: string, fallback?: unknown) => fallback,
+          set: async () => {},
+          delete: async () => {},
+          keys: () => [],
+          clear: async () => {},
+        },
+        events: { on: () => () => undefined },
+        fail: vi.fn(),
+      } as unknown as PluginContext;
+
+      const ui = new NexusUi(ctx);
+      (ui as unknown as {
+        bridgeAgents: { isActive: () => boolean; nodeId: () => string | null };
+        bridgeCommands: { isAvailable: () => boolean };
+      }).bridgeAgents = { isActive: () => true, nodeId: () => "node-local" };
+      (ui as unknown as { bridgeCommands: { isAvailable: () => boolean } }).bridgeCommands.isAvailable = () => true;
+      return ui;
+    }
+
+    const dmRecipient: CapturedDmRecipient = {
+      name: "scout",
+      agentId: "a_scout",
+      gatewayUrl: "bridge://local",
+      node: null,
+    };
+
+    const clientA = createClient();
+    const clientB = createClient();
+    await clientA.store.refresh();
+    await clientB.store.refresh();
+
+    // 1. Concurrent resend clicks by Device A and Device B on m_orig_1 commit ONE authoritative replacement.
+    const key1 = buildCrossDeviceResendKey("m_orig_1", "a_scout");
+    const meta1 = buildCrossDeviceResendMetadata({
+      originalMessageId: "m_orig_1",
+      originalIds: ["m_orig_1"],
+      recipient: "scout",
+      recipientAgentId: "a_scout",
+    });
+    await Promise.all([
+      clientA.send("dm", "scout", "Same words", {
+        dmRecipient,
+        clientMessageId: key1,
+        metadata: meta1,
+      }),
+      clientB.send("dm", "scout", "Same words", {
+        dmRecipient,
+        clientMessageId: key1,
+        metadata: meta1,
+      }),
+    ]);
+
+    const replacementsForOrig1 = storedHistory.filter((row) => row.metadata?.resentOf === "m_orig_1");
+    expect(replacementsForOrig1).toHaveLength(1);
+
+    // 2. Device B with brand-new empty localStorage reads history via Message.dmHistory:
+    //    m_orig_1 is marked Sent again; identical-text m_orig_2 remains Not delivered.
+    window.localStorage.clear();
+    resetResentDeliveryCacheForTests();
+    const rowsOnDeviceB = await clientB.conversation("dm", "scout");
+    const row1B = rowsOnDeviceB.find((row) => row.messageId === "m_orig_1");
+    const row2B = rowsOnDeviceB.find((row) => row.messageId === "m_orig_2");
+    expect(row1B?.resentByMessageId).toBe(replacementsForOrig1[0]!.messageId);
+    expect(row2B?.resentByMessageId).toBeUndefined();
+
+    const { unmount } = render(
+      <ChatRowActionsContext.Provider value={{ ...INERT_CHAT_ROW_ACTIONS, resendMessage: vi.fn() }}>
+        <div data-testid="orig-1">
+          <ChannelMessageTurn
+            content="Same words"
+            role="user"
+            streaming={false}
+            timestamp={1_700_000_001_000}
+            metadata={{
+              author: { id: "op", name: "Operator", kind: "human" },
+              nexus: { messageId: "m_orig_1", mode: "dm", target: "scout" },
+              deliveryStatus: "not_delivered",
+              deliveryReason: "target_dead",
+              deliveryErrorCode: "target_dead",
+              deliveryRecipient: "scout",
+              resentByMessageId: row1B?.resentByMessageId,
+            }}
+          />
+        </div>
+        <div data-testid="orig-2">
+          <ChannelMessageTurn
+            content="Same words"
+            role="user"
+            streaming={false}
+            timestamp={1_700_000_002_000}
+            metadata={{
+              author: { id: "op", name: "Operator", kind: "human" },
+              nexus: { messageId: "m_orig_2", mode: "dm", target: "scout" },
+              deliveryStatus: "not_delivered",
+              deliveryReason: "target_dead",
+              deliveryErrorCode: "target_dead",
+              deliveryRecipient: "scout",
+              resentByMessageId: row2B?.resentByMessageId,
+            }}
+          />
+        </div>
+      </ChatRowActionsContext.Provider>,
+    );
+    expect(within(screen.getByTestId("orig-1")).getByRole("status").textContent).toBe("Sent again");
+    expect(within(screen.getByTestId("orig-1")).queryByRole("button", { name: "Send again" })).toBeNull();
+    expect(within(screen.getByTestId("orig-2")).getByRole("button", { name: "Send again" })).toBeTruthy();
+    unmount();
+
+    // 3. Lost ACK after commit: Device A marks uncertain (no auto-replay), then reconnect
+    //    reconciles to Sent again via Message.dmHistory with zero additional sends.
+    window.localStorage.clear();
+    resetResentDeliveryCacheForTests();
+    dropNextReplyAfterCommit = true;
+    const keyLost = buildCrossDeviceResendKey("m_lost_ack", "a_scout");
+    const metaLost = buildCrossDeviceResendMetadata({
+      originalMessageId: "m_lost_ack",
+      recipient: "scout",
+      recipientAgentId: "a_scout",
+    });
+    const callsBeforeLost = dmWireCalls;
+    beginDeliveryResend(["m_lost_ack"]);
+    await expect(
+      clientA.send("dm", "scout", "Lost ack body", {
+        dmRecipient,
+        clientMessageId: keyLost,
+        metadata: metaLost,
+      }),
+    ).rejects.toThrow();
+    markDeliveryResendUncertain(["m_lost_ack"]);
+    expect(getDeliveryResendState(["m_lost_ack"])).toBe("uncertain");
+    expect(dmWireCalls).toBe(callsBeforeLost + 1);
+
+    await clientA.conversation("dm", "scout");
+    expect(getDeliveryResendState(["m_lost_ack"])).toBe("sent");
+    expect(dmWireCalls).toBe(callsBeforeLost + 1);
+
+    // 4. Lost ACK before commit: reconnect keeps uncertain so no auto-replay occurs.
+    dropNextReplyBeforeCommit = true;
+    const keyUncommitted = buildCrossDeviceResendKey("m_never_committed", "a_scout");
+    const metaUncommitted = buildCrossDeviceResendMetadata({
+      originalMessageId: "m_never_committed",
+      recipient: "scout",
+      recipientAgentId: "a_scout",
+    });
+    beginDeliveryResend(["m_never_committed"]);
+    await expect(
+      clientA.send("dm", "scout", "Uncommitted body", {
+        dmRecipient,
+        clientMessageId: keyUncommitted,
+        metadata: metaUncommitted,
+      }),
+    ).rejects.toThrow();
+    markDeliveryResendUncertain(["m_never_committed"]);
+    await clientA.conversation("dm", "scout");
+    expect(getDeliveryResendState(["m_never_committed"])).toBe("uncertain");
+
+    clientA.dispose();
+    clientB.dispose();
   });
 });

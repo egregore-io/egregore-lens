@@ -13,9 +13,12 @@
 //
 //   sounds good, shipping now
 import { createContext } from "react";
+import type { ChatResendContext } from "@/ports/chat/ChatPort";
 import type { ChatStreamRow } from "@/lib/types";
 import { stripNexusAttachmentBlock } from "@/ui/features/chat/attachments/NexusAttachmentBlock";
 import { messageOwnText, quoteExcerpt } from "./chatQuotes";
+
+export type { ChatResendContext };
 
 /** A whole-message reply target waiting in the composer. */
 export type ChatMessageReplyTarget = {
@@ -39,7 +42,7 @@ export type ChatRowActionsContextValue = {
   messageAction: "quote" | "reply";
   replyToRow(rowId: string, fallback?: Partial<ChatMessageReplyTarget>): void;
   quoteRow(rowId: string): void;
-  resendMessage?: (text: string) => Promise<void> | void;
+  resendMessage?: (text: string, context?: ChatResendContext) => Promise<void> | void;
   retryOutgoing?: (rowId: string) => Promise<void> | void;
   dismissOutgoing?: (rowId: string) => Promise<void> | void;
   pendingItemCount?: number;

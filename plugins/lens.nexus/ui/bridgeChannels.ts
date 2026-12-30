@@ -128,6 +128,9 @@ export function parseBridgeHistoryItem(raw: unknown): {
       ? { clientMessageId: row.clientMessageId }
       : {}),
     ...(row.autoReply === true ? { autoReply: true } : {}),
+    ...(asNonEmptyString(row.deliveryStatus) ? { deliveryStatus: asNonEmptyString(row.deliveryStatus)! } : {}),
+    ...(asNonEmptyString(row.deliveryError) ? { deliveryError: asNonEmptyString(row.deliveryError)! } : {}),
+    ...(asNonEmptyString(row.waitingReason) ? { waitingReason: asNonEmptyString(row.waitingReason)! } : {}),
     ...(asRecord(row.metadata) ? { metadata: row.metadata } : {}),
   };
   return { entry, cursorOpaque };

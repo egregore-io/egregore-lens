@@ -89,6 +89,10 @@ import type {
 import { chatStillView } from "../chatStillView";
 import { conversationTitle, dmDraftTransferKey, isInterruptedHistoryRead, isStaleSourceRead, makeDmIdempotencyKey } from "../runtime";
 import {
+  buildCrossDeviceResendKey,
+  buildCrossDeviceResendMetadata,
+} from "../resentDeliveryStore";
+import {
   classifySideChatBinding,
   exactAgentParamsAgree,
   exactThreadParamsAgree,
@@ -5123,8 +5127,28 @@ function makeLiveConversation(ui: NexusUi) {
                 },
               }
             : {}),
-          onSubmit: async (text, preparedClientMessageId, answersSource, mentionText, voiceContext) => {
+          onSubmit: async (text, preparedClientMessageId, answersSource, mentionText, voiceContext, resendContext) => {
             const voice = voiceContext ? {metadata:{origin:"voice" as const, voiceContext}} : {};
+            const crossDeviceResendOriginalId =
+              mode === "dm" && typeof resendContext?.originalMessageId === "string"
+                ? resendContext.originalMessageId.trim()
+                : "";
+            const crossDeviceResendRecipient =
+              dmCapturedRecipient?.agentId?.trim() ||
+              resendContext?.recipientAgentId?.trim() ||
+              resendContext?.recipient?.trim() ||
+              target;
+            const crossDeviceResendKey = crossDeviceResendOriginalId
+              ? buildCrossDeviceResendKey(crossDeviceResendOriginalId, crossDeviceResendRecipient)
+              : null;
+            const crossDeviceResendMetadata = crossDeviceResendOriginalId
+              ? buildCrossDeviceResendMetadata({
+                  originalMessageId: crossDeviceResendOriginalId,
+                  originalIds: resendContext?.originalIds,
+                  recipient: resendContext?.recipient ?? target,
+                  recipientAgentId: dmCapturedRecipient?.agentId ?? resendContext?.recipientAgentId ?? null,
+                })
+              : null;
             requireSendReady();
             if (mode === "dm" && !viewAs) {
               const liveRemoteMember = resolveRemoteDmMember(
@@ -5165,7 +5189,7 @@ function makeLiveConversation(ui: NexusUi) {
             let dmAttemptOptions: DmAttemptOptions | undefined;
             let activeDmAttempt: DmDraftAttempt | null = null;
             let dmAttemptSettled = false;
-            if (mode === "dm" && dmCapturedRecipient) {
+            if (mode === "dm" && dmCapturedRecipient && !crossDeviceResendKey) {
               const verification = ui.verifyCapturedDmRecipient(dmCapturedRecipient);
               if (!verification.ok) {
                 throw new Error(verification.reason);
@@ -5357,6 +5381,8 @@ function makeLiveConversation(ui: NexusUi) {
                     : mode === "dm" && dmCapturedRecipient
                       ? {
                           dmRecipient: dmCapturedRecipient,
+                          ...(crossDeviceResendKey ? { clientMessageId: crossDeviceResendKey } : {}),
+                          ...(crossDeviceResendMetadata ? { metadata: crossDeviceResendMetadata } : {}),
                           ...(dmAttemptOptions ? { dmAttempt: dmAttemptOptions } : {}),
                           ...(answersGateway ? { gatewayUrl: answersGateway } : {}),
                         }
@@ -5365,10 +5391,20 @@ function makeLiveConversation(ui: NexusUi) {
                         // were written on.
                         mode === "thread" && (linkedGatewayUrl || answersGateway)
                         ? { gatewayUrl: linkedGatewayUrl ?? answersGateway! }
-                        : mode === "dm" && answersGateway
-                          ? { gatewayUrl: answersGateway }
+                        : mode === "dm" && (answersGateway || crossDeviceResendKey)
+                          ? {
+                              ...(answersGateway ? { gatewayUrl: answersGateway } : {}),
+                              ...(crossDeviceResendKey ? { clientMessageId: crossDeviceResendKey } : {}),
+                              ...(crossDeviceResendMetadata ? { metadata: crossDeviceResendMetadata } : {}),
+                            }
                           : undefined;
-              await ui.send(mode, target, outboundText, voiceContext ? {...sendOptions, ...voice} : sendOptions);
+              const mergedOptions =
+                voiceContext && sendOptions?.metadata
+                  ? { ...sendOptions, metadata: { ...sendOptions.metadata, ...voice.metadata } }
+                  : voiceContext
+                    ? { ...sendOptions, ...voice }
+                    : sendOptions;
+              await ui.send(mode, target, outboundText, mergedOptions);
               await notify?.();
             } catch (error) {
               if (clientMessageId) {

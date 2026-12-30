@@ -234,7 +234,8 @@ export function ChatPanel({
       composer != null && !contract.core.composer.readonly
         ? {
             ...chatQuotes.rowActions,
-            resendMessage: (text: string) => submitMessage({ text }),
+            resendMessage: (text: string, resendContext) =>
+              submitMessage({ text, ...(resendContext ? { resendContext } : {}) }),
             ...(retryOutgoing ? { retryOutgoing } : {}),
             ...(dismissOutgoing ? { dismissOutgoing } : {}),
           }

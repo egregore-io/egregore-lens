@@ -17,6 +17,10 @@ import type { RailSummary } from "./liveStreamReducer";
 import { readStreamWorkerMode } from "./streamWorkerMode";
 import { attachPlainActionError, formatAgentActionError } from "./lifecycleErrors";
 import {
+  extractAuthoritativeResentRefs,
+  reconcileAuthoritativeResends,
+} from "./resentDeliveryStore";
+import {
   BridgeLiveHub,
   type BridgeLiveHubEvent,
   anyBridgeChatEnabled,
@@ -569,6 +573,8 @@ type HistoryRow = {
   /** Who a peer DM did not reach, when its peer reported the failure. */
   outgoingRecipient?: string;
   outgoingErrorCode?: string;
+  /** Authoritative replacement messageId observed in Nexus history for a failed DM. */
+  resentByMessageId?: string;
   /** Drawn as one system line, not a message (an unmatched delivery report). */
   systemLine?: boolean;
 };
@@ -7468,6 +7474,36 @@ export class NexusUi {
       }
     }
     const recipient = dmTarget ? this.dmRecipientLabel(dmTarget) : null;
+    const recipientMember = dmTarget ? this.memberForAgent(dmTarget) : null;
+    const normalizedRecipientLabels = new Set(
+      [recipient, dmTarget, recipientMember?.name, recipientMember?.agentId]
+        .filter((value): value is string => typeof value === "string" && value.trim().length > 0)
+        .map((value) => value.trim().toLowerCase()),
+    );
+    const authoritativeResentBy = new Map<string, string>();
+    for (const entry of entries) {
+      if (reports.has(entry)) continue;
+      const fromMe = entry.fromSelf === true || entry.from === me;
+      if (!fromMe) continue;
+      const replacementId = entry.messageId?.trim();
+      if (!replacementId) continue;
+      if (failedMessageIds.has(replacementId) || entry.deliveryStatus === "not_delivered") continue;
+      const refs = extractAuthoritativeResentRefs(entry.metadata);
+      if (!refs) continue;
+      const refRecipientMatches =
+        normalizedRecipientLabels.size === 0 ||
+        (!refs.recipient && !refs.recipientAgentId) ||
+        (refs.recipient !== null && normalizedRecipientLabels.has(refs.recipient.toLowerCase())) ||
+        (refs.recipientAgentId !== null &&
+          normalizedRecipientLabels.has(refs.recipientAgentId.toLowerCase()));
+      if (!refRecipientMatches) continue;
+      for (const originalId of refs.originalIds) {
+        if (originalId !== replacementId && !authoritativeResentBy.has(originalId)) {
+          authoritativeResentBy.set(originalId, replacementId);
+        }
+      }
+      reconcileAuthoritativeResends(refs.originalIds, replacementId);
+    }
     return entries.flatMap((entry): HistoryRow[] => {
       const key = historyEntryKey(entry);
       if (seen.has(key)) return [];
@@ -7514,12 +7550,25 @@ export class NexusUi {
         // The Gateway's own state now speaks for this message.
         this.settlePeerQueuedDm(entry.messageId);
       }
+      const producerMessageId =
+        entry.metadata &&
+        typeof entry.metadata === "object" &&
+        !Array.isArray(entry.metadata) &&
+        typeof (entry.metadata as Record<string, unknown>).producerMessageId === "string"
+          ? String((entry.metadata as Record<string, unknown>).producerMessageId).trim()
+          : null;
+      const resentByMessageId =
+        peerDelivery?.outgoingStatus === "not_delivered"
+          ? (entry.messageId ? authoritativeResentBy.get(entry.messageId) : undefined) ??
+            (producerMessageId ? authoritativeResentBy.get(producerMessageId) : undefined)
+          : undefined;
       return [
         {
           key,
           rowSource: "dm",
           messageId: entry.messageId ?? null,
           ...(peerDelivery ?? {}),
+          ...(resentByMessageId ? { resentByMessageId } : {}),
           author: entry.from,
           authorKind,
           sessionId: this.sessionForAgent(entry.from),
@@ -19300,7 +19349,7 @@ export class NexusUi {
     target: string,
     body: string,
     options: {
-      metadata?: { origin: "voice"; voiceContext: NonNullable<import("@/ports/chat/ChatPort").ChatInput["voiceContext"]> };
+      metadata?: Record<string, unknown>;
       clientMessageId?: string;
       /** The same message under the same ID: only Nexus knows whether it had it. */
       sameAgain?: boolean;
@@ -19421,7 +19470,62 @@ export class NexusUi {
               }
             | undefined;
           try {
-            if (!verification.exactRecipient.node && this.isLocalBridgeSendReady()) {
+            if (this.store.replacingPublishedAuthority) {
+              result = {
+                status: "refused",
+                reason: "Local Nexus source changed; nothing was sent.",
+              };
+            } else if (
+              !verification.exactRecipient.node &&
+              this.ctx.nexus &&
+              this.isLocalBridgeSendReady() &&
+              this.hasProvenLocalBridgeAuthority(verification.exactRecipient.gatewayUrl)
+            ) {
+              const fence = this.captureLocalSourceFence(verification.exactRecipient.gatewayUrl);
+              if (!fence.valid) {
+                result = {
+                  status: "refused",
+                  reason: "Local Nexus source changed; nothing was sent.",
+                };
+              } else {
+                const binding = await this.connectLocalNexus();
+                if (!fence.isStillCurrent() || !this.isLocalBridgeSendReady()) {
+                  result = {
+                    status: "refused",
+                    reason: "Local Nexus source changed; nothing was sent.",
+                  };
+                } else {
+                  const answer = await Message.dm(
+                    binding,
+                    {
+                      agentId: verification.exactRecipient.agentId,
+                      name: verification.exactRecipient.name,
+                    },
+                    body,
+                    {
+                      idempotencyKey,
+                      ...(options.metadata ? { metadata: options.metadata } : {}),
+                    },
+                  );
+                  if (answer.state === "done") {
+                    result = { status: "accepted", messageId: answer.value.messageId };
+                  } else if (answer.state === "refused") {
+                    result = { status: "refused", reason: answer.reason };
+                  } else if (answer.state === "not_reached") {
+                    result = {
+                      status: "refused",
+                      reason: "The local Nexus service was not reached; nothing was sent.",
+                    };
+                  } else {
+                    result = {
+                      status: "unknown",
+                      reason:
+                        "Couldn't confirm delivery: Nexus did not confirm the message; it may have been sent. Check before resending.",
+                    };
+                  }
+                }
+              }
+            } else if (!verification.exactRecipient.node && this.isLocalBridgeSendReady()) {
               const bridgeOutcome = await this.bridgeCommands.sendChat({
                 clientMessageId: idempotencyKey,
                 text: body,

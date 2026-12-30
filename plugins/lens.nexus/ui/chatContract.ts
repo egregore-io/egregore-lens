@@ -184,6 +184,8 @@ export type NexusConversationRow = {
    * Not delivered line names them. */
   outgoingRecipient?: string;
   outgoingErrorCode?: string;
+  /** Authoritative replacement messageId observed in Nexus history for a failed DM. */
+  resentByMessageId?: string;
   /** One readable system line, not a message (e.g. a peer delivery report
    * that names no message shown here). */
   systemLine?: boolean;
@@ -574,6 +576,7 @@ export function toChatMessage(
         ...(row.outgoingReason ? { deliveryReason: row.outgoingReason } : {}),
         ...(row.outgoingErrorCode ? { deliveryErrorCode: row.outgoingErrorCode } : {}),
         ...(row.outgoingRecipient ? { deliveryRecipient: row.outgoingRecipient } : {}),
+        ...(row.resentByMessageId ? { resentByMessageId: row.resentByMessageId } : {}),
       }
     : row.mine && row.outgoingStatus
     ? {
@@ -763,7 +766,14 @@ export function buildNexusChatContract(options: {
   onCompact?: (text: string, command: CompactCommand) => void;
   onCompactRefused?: (text: string, reason: string) => void;
   /** `sourceKey`: the text carries a quote, reply or answer bound to that source visit. */
-  onSubmit: (text: string, clientMessageId?: string, sourceKey?: string, mentionText?: string, voiceContext?: ChatInput["voiceContext"]) => Promise<void>;
+  onSubmit: (
+    text: string,
+    clientMessageId?: string,
+    sourceKey?: string,
+    mentionText?: string,
+    voiceContext?: ChatInput["voiceContext"],
+    resendContext?: ChatInput["resendContext"],
+  ) => Promise<void>;
   /** Explicit mid-turn injection when supported by the target harness.
    * Availability never makes ordinary session Send choose strict steer. */
   onSteer?: (text: string) => Promise<void>;
@@ -1301,7 +1311,16 @@ export function buildNexusChatContract(options: {
         const body = formatNexusAttachmentBody(input.text.trim(), input.attachments);
         if (body) {
           const authored = input.mentionText ?? input.text;
-          if (input.voiceContext) {
+          if (input.resendContext) {
+            await options.onSubmit(
+              body,
+              input.clientMessageId,
+              input.sourceKey,
+              options.mode !== "session" && authored.includes("@") ? authored : undefined,
+              input.voiceContext,
+              input.resendContext,
+            );
+          } else if (input.voiceContext) {
             await options.onSubmit(body, input.clientMessageId, input.sourceKey,
               options.mode !== "session" && authored.includes("@") ? authored : undefined, input.voiceContext);
           } else if (options.mode !== "session" && authored.includes("@")) {

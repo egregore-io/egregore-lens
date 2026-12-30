@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // scripts design: script system identities on the existing Nexus > Jobs rows and job page.
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LoopsPage } from "./LoopsPage";
 import { setScriptIdentityState } from "./jobsPageCommands";
@@ -424,6 +424,7 @@ describe("script identities: Jobs page", () => {
     const encoder = new TextEncoder();
     const decoder = new TextDecoder();
     const listeners = new Set<() => void>();
+    const loadedAgentIds: string[] = [];
     let currentAgentId = "a_script_a";
     let snap = {
       status: {
@@ -459,6 +460,7 @@ describe("script identities: Jobs page", () => {
               return encoder.encode(JSON.stringify([row]));
             }
             if (call.method === "local.system.show" && call.params.name === "pm-notice") {
+              loadedAgentIds.push(row.agentId);
               return encoder.encode(JSON.stringify({ ...row, activity: [] }));
             }
             throw new Error(`unexpected ${call.method}`);
@@ -486,6 +488,7 @@ describe("script identities: Jobs page", () => {
     } as unknown as NexusUi;
 
     render(<LoopsPage backend={{ invoke } as LoopsBackend} ui={ui} />);
+    await waitFor(() => expect(loadedAgentIds).toContain("a_script_a"));
     const revokeBtn = await screen.findByRole("button", { name: "Revoke pm-notice" });
     fireEvent.click(revokeBtn);
     const dialogA = await screen.findByRole("dialog", { name: "Revoke pm-notice?" });
@@ -504,8 +507,11 @@ describe("script identities: Jobs page", () => {
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Revoke pm-notice?" })).toBeNull());
     expect(invoke).not.toHaveBeenCalledWith("system_identity_revoke", expect.anything());
 
-    // Emit the source switch to load B, open Revoke on B, then switch to C via subscription.
-    for (const fn of listeners) fn();
+    // Emit the source switch inside act so B loads before opening Revoke on B, then switch to C.
+    await act(async () => {
+      for (const fn of listeners) fn();
+    });
+    await waitFor(() => expect(loadedAgentIds).toContain("a_script_b"));
     const revokeBtnB = await screen.findByRole("button", { name: "Revoke pm-notice" });
     fireEvent.click(revokeBtnB);
     expect(await screen.findByRole("dialog", { name: "Revoke pm-notice?" })).toBeTruthy();
@@ -518,10 +524,13 @@ describe("script identities: Jobs page", () => {
         sourceGeneration: "gen-c",
       },
     };
-    for (const fn of listeners) fn();
+    await act(async () => {
+      for (const fn of listeners) fn();
+    });
 
     // Confirmation dialog must cancel immediately and stay closed after C loads, with zero mutations.
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Revoke pm-notice?" })).toBeNull());
+    await waitFor(() => expect(loadedAgentIds).toContain("a_script_c"));
     await waitFor(() => expect(screen.getByRole("button", { name: "Revoke pm-notice" })).toBeTruthy());
     expect(screen.queryByRole("dialog", { name: "Revoke pm-notice?" })).toBeNull();
     expect(invoke).not.toHaveBeenCalledWith("system_identity_revoke", expect.anything());

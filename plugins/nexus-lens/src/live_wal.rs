@@ -26,6 +26,7 @@ pub const MAX_OPEN_TURNS: usize = 256;
 const MAX_MAP_ITEMS: usize = 128;
 const MAX_TEXT_KINDS: usize = 32;
 const MAX_COVERAGE_RANGES: usize = 64;
+const PENDING_OOO_ENTRY_OVERHEAD: usize = 256;
 const MIN_SHRINK_CAP: usize = 4096;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -252,7 +253,9 @@ impl RunningTurn {
         for (k, v) in &self.text_by_kind {
             total = total.saturating_add(k.len()).saturating_add(v.text.len());
             for p in v.pending_ooo.values() {
-                total = total.saturating_add(p.text.len());
+                total = total
+                    .saturating_add(p.text.len())
+                    .saturating_add(PENDING_OOO_ENTRY_OVERHEAD);
             }
         }
         for (k, v) in &self.tool_calls {
@@ -341,7 +344,8 @@ impl RunningTurn {
             if let Some(ooo_kind) = self
                 .text_by_kind
                 .iter()
-                .find(|(_, s)| !s.pending_ooo.is_empty())
+                .filter(|(_, s)| !s.pending_ooo.is_empty())
+                .min_by_key(|(_, s)| s.pending_ooo.keys().next().copied().unwrap_or(u64::MAX))
                 .map(|(k, _)| k.clone())
             {
                 let mut remove_key = false;
@@ -472,7 +476,10 @@ impl RunningTurn {
                                 slot.update_meta(frame_seq, frame_step, frame_ts);
                                 self.coverage.insert_prefix(s);
                                 self.drain_contiguous_pending();
-                            } else if slot.pending_ooo.len() < MAX_MAP_ITEMS {
+                            } else {
+                                // Bound out-of-order pieces by MAX_TURN_BYTES in trim_to_budget()
+                                // (evicting oldest pending entries) so recent text is preserved
+                                // even when a prefix gap stalls >128 pieces.
                                 slot.pending_ooo.insert(
                                     s,
                                     PendingTextPiece {
@@ -482,8 +489,6 @@ impl RunningTurn {
                                         occurred_at: frame_ts,
                                     },
                                 );
-                            } else {
-                                self.truncated = true;
                             }
                         } else {
                             let slot = self
@@ -522,6 +527,18 @@ impl RunningTurn {
             .filter(|&&(s, _)| !(s == 1 && covered_prefix > 0))
             .map(|&(s, e)| [s, e])
             .collect();
+        let has_coverage = covered_prefix > 0 || !extra_ranges.is_empty();
+        let attach_coverage = |frame: &mut Value| {
+            if let Some(obj) = frame["data"].as_object_mut() {
+                if covered_prefix > 0 {
+                    obj.insert("coveredThroughPieceSeq".into(), json!(covered_prefix));
+                }
+                if !extra_ranges.is_empty() {
+                    obj.insert("coveredPieceRanges".into(), json!(extra_ranges));
+                }
+            }
+        };
+        let mut coverage_emitted = false;
         for (kind, slot) in &self.text_by_kind {
             if !slot.text.is_empty() || self.truncated {
                 let mut frame = json!({
@@ -552,15 +569,9 @@ impl RunningTurn {
                 {
                     obj.insert("ended".into(), json!(true));
                 }
-                if covered_prefix > 0
-                    && let Some(obj) = frame["data"].as_object_mut()
-                {
-                    obj.insert("coveredThroughPieceSeq".into(), json!(covered_prefix));
-                }
-                if !extra_ranges.is_empty()
-                    && let Some(obj) = frame["data"].as_object_mut()
-                {
-                    obj.insert("coveredPieceRanges".into(), json!(extra_ranges));
+                if has_coverage {
+                    attach_coverage(&mut frame);
+                    coverage_emitted = true;
                 }
                 frames.push(frame);
             }
@@ -587,11 +598,20 @@ impl RunningTurn {
                 {
                     obj.insert("ended".into(), json!(true));
                 }
+                if has_coverage && !coverage_emitted {
+                    attach_coverage(&mut pf);
+                    coverage_emitted = true;
+                }
                 frames.push(pf);
             }
         }
         for frame in self.tool_calls.values() {
-            frames.push(frame.clone());
+            let mut tf = frame.clone();
+            if has_coverage && !coverage_emitted {
+                attach_coverage(&mut tf);
+                coverage_emitted = true;
+            }
+            frames.push(tf);
         }
         for frame in self.questions.values() {
             frames.push(frame.clone());
@@ -1189,5 +1209,98 @@ mod tests {
         assert!(cov.insert(2), "bridging two existing ranges must succeed at cap");
         assert_eq!(cov.ranges.len(), MAX_COVERAGE_RANGES - 1);
         assert_eq!(cov.contiguous_prefix(), 3);
+    }
+
+    #[test]
+    fn missing_prefix_preserves_past_128_pending_and_bounds_by_bytes() {
+        let home = tempdir().unwrap();
+        let wal = LiveWal::open(home.path());
+
+        // Missing seq 1, arrive seq 2..=131 (1 byte each) -> all 130 preserved.
+        for s in 2..=131_u64 {
+            wal.apply_frame(
+                "s_mp",
+                None,
+                Some("a_mp"),
+                "t_mp",
+                Some("boot_1"),
+                &json!({"event": "live.piece", "liveSeq": s, "data": {"pieceKind": "text", "turnId": "t_mp", "pieceSeq": s, "payload": {"text": "x"}}}),
+            );
+        }
+        let mid = wal.snapshot_all();
+        let mp_mid = mid.iter().find(|t| t.turn_id.as_deref() == Some("t_mp")).unwrap();
+        assert!(!mp_mid.truncated);
+        assert_eq!(mp_mid.frames.len(), 130, "all 130 pending pieces must survive");
+
+        // Arrival of seq 1 flushes all 131 in order.
+        wal.apply_frame(
+            "s_mp",
+            None,
+            Some("a_mp"),
+            "t_mp",
+            Some("boot_1"),
+            &json!({"event": "live.piece", "liveSeq": 1, "data": {"pieceKind": "text", "turnId": "t_mp", "pieceSeq": 1, "payload": {"text": "A"}}}),
+        );
+        let end = wal.snapshot_all();
+        let mp_end = end.iter().find(|t| t.turn_id.as_deref() == Some("t_mp")).unwrap();
+        assert_eq!(mp_end.frames.len(), 1);
+        assert_eq!(mp_end.frames[0]["data"]["coveredThroughPieceSeq"], 131);
+        let full = mp_end.frames[0]["data"]["payload"]["text"].as_str().unwrap();
+        assert!(full.starts_with('A') && full.len() == 131);
+
+        // Exceeding MAX_TURN_BYTES with missing prefix drops oldest pending, keeps newest.
+        let chunk = "z".repeat(256 * 1024);
+        for s in 2..=7_u64 {
+            wal.apply_frame(
+                "s_mb",
+                None,
+                Some("a_mp"),
+                "t_mb",
+                Some("boot_1"),
+                &json!({"event": "live.piece", "liveSeq": s, "data": {"pieceKind": "text", "turnId": "t_mb", "pieceSeq": s, "payload": {"text": format!("P{s}-{chunk}")}}}),
+            );
+        }
+        let mb_snap = wal.snapshot_all();
+        let mb = mb_snap.iter().find(|t| t.turn_id.as_deref() == Some("t_mb")).unwrap();
+        assert!(mb.truncated);
+        assert!(
+            mb.frames.iter().any(|f| f["data"]["pieceSeq"] == 7),
+            "newest pending piece must be preserved when trimming oldest"
+        );
+        assert!(
+            !mb.frames.iter().any(|f| f["data"]["pieceSeq"] == 2),
+            "oldest pending piece must be evicted first"
+        );
+    }
+
+    #[test]
+    fn coverage_emitted_without_aggregate_when_question_precedes_pending_text() {
+        let home = tempdir().unwrap();
+        let wal = LiveWal::open(home.path());
+        wal.apply_frame(
+            "s_q",
+            None,
+            Some("a_q"),
+            "t_q",
+            Some("boot_1"),
+            &json!({"event": "live.question", "liveSeq": 1, "data": {"questionId": "q1", "turnId": "t_q", "pieceSeq": 1}}),
+        );
+        wal.apply_frame(
+            "s_q",
+            None,
+            Some("a_q"),
+            "t_q",
+            Some("boot_1"),
+            &json!({"event": "live.piece", "liveSeq": 2, "data": {"pieceKind": "text", "turnId": "t_q", "pieceSeq": 3, "payload": {"text": "C"}}}),
+        );
+        let snap = wal.snapshot_all();
+        assert_eq!(snap.len(), 1);
+        let pending = snap[0]
+            .frames
+            .iter()
+            .find(|f| f["event"] == "live.piece" && f["data"]["pieceSeq"] == 3)
+            .unwrap();
+        assert_eq!(pending["data"]["coveredThroughPieceSeq"], 1);
+        assert!(pending["data"].get("aggregate").is_none());
     }
 }

@@ -2066,5 +2066,119 @@ describe("headless bridge chat reader", () => {
       "Missing piece 3 of this turn.",
       "D",
     ]);
+
+    // 7. Live C seq 3 before aggregate A through 1 must keep C and report only missing 2.
+    const readerLiveFirst = new BridgeChatReader("a_agg", "s_agg");
+    readerLiveFirst.ingest({
+      event: "live.piece",
+      bootId: "boot-1",
+      liveSeq: 90,
+      agentId: "a_agg",
+      sessionId: "s_agg",
+      data: { pieceKind: "text", turnId: "t_lf", pieceSeq: 3, payload: { text: "C" } },
+    });
+    readerLiveFirst.ingestReplay([
+      {
+        walKey: "k_lf",
+        frames: [
+          {
+            event: "live.piece",
+            bootId: "boot-1",
+            liveSeq: 88,
+            agentId: "a_agg",
+            sessionId: "s_agg",
+            data: {
+              pieceKind: "text",
+              turnId: "t_lf",
+              aggregate: true,
+              coveredThroughPieceSeq: 1,
+              payload: { text: "A" },
+            },
+          },
+        ],
+      },
+    ]);
+    expect(readerLiveFirst.rows().map((r) => r.body)).toEqual([
+      "A",
+      "Missing piece 2 of this turn.",
+      "C",
+    ]);
+
+    // 8. Aggregate A through 1 before live A seq 1 must dedup overlap (no AA) and keep tools.
+    const readerAggFirst = new BridgeChatReader("a_agg", "s_agg");
+    readerAggFirst.ingestReplay([
+      {
+        walKey: "k_af",
+        frames: [
+          {
+            event: "live.piece",
+            bootId: "boot-1",
+            liveSeq: 91,
+            agentId: "a_agg",
+            sessionId: "s_agg",
+            data: {
+              pieceKind: "text",
+              turnId: "t_af",
+              aggregate: true,
+              coveredThroughPieceSeq: 1,
+              payload: { text: "A" },
+            },
+          },
+        ],
+      },
+    ]);
+    readerAggFirst.ingest({
+      event: "live.piece",
+      bootId: "boot-1",
+      liveSeq: 92,
+      agentId: "a_agg",
+      sessionId: "s_agg",
+      data: { pieceKind: "text", turnId: "t_af", pieceSeq: 1, payload: { text: "A" } },
+    });
+    readerAggFirst.ingest({
+      event: "live.piece",
+      bootId: "boot-1",
+      liveSeq: 93,
+      agentId: "a_agg",
+      sessionId: "s_agg",
+      data: {
+        pieceKind: "tool_call",
+        turnId: "t_af",
+        pieceSeq: 1,
+        payload: { toolCallId: "tc1", name: "read", input: { p: "a" } },
+      },
+    });
+    const aggFirstRows = readerAggFirst.rows();
+    expect(aggFirstRows.filter((r) => !r.tool).map((r) => r.body)).toEqual(["A"]);
+    expect(aggFirstRows.find((r) => r.tool)?.tool?.id).toBe("tc1");
+
+    // 9. Coverage carried on a non-aggregate pending piece (e.g. question seq 1, pending C seq 3)
+    //    suppresses covered seq 1 and reports only missing 2.
+    const readerNoAgg = new BridgeChatReader("a_agg", "s_agg");
+    readerNoAgg.ingestReplay([
+      {
+        walKey: "k_na",
+        frames: [
+          {
+            event: "live.piece",
+            bootId: "boot-1",
+            liveSeq: 95,
+            agentId: "a_agg",
+            sessionId: "s_agg",
+            data: {
+              pieceKind: "text",
+              turnId: "t_na",
+              pieceSeq: 3,
+              coveredThroughPieceSeq: 1,
+              payload: { text: "C" },
+            },
+          },
+        ],
+      },
+    ]);
+    expect(readerNoAgg.rows().map((r) => r.body)).toEqual([
+      "Missing piece 2 of this turn.",
+      "C",
+    ]);
   });
 });

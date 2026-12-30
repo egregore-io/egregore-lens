@@ -271,6 +271,7 @@ type InternalTurn = {
   pieces: Map<number, StoredPiece>;
   aggregateByKind: Map<string, StoredPiece>;
   aggregateCoveredThrough: Map<string, number>;
+  turnCoveredThrough: number;
   aggregateCoveredRanges: IntRange[];
   unsequenced: Map<string, StoredPiece>;
   toolsByCallId: Map<string, StoredPiece>;
@@ -1202,6 +1203,7 @@ export class BridgeTurnTable {
         pieces: new Map(),
         aggregateByKind: new Map(),
         aggregateCoveredThrough: new Map(),
+        turnCoveredThrough: 0,
         aggregateCoveredRanges: [],
         unsequenced: new Map(),
         toolsByCallId: new Map(),
@@ -2122,6 +2124,9 @@ export class BridgeTurnTable {
     );
 
     const turn = this.getOrCreateTurn(turnId, occurredAt, step, bootId);
+    if (inner.aggregate !== true) {
+      this.recordTurnCoverage(turn, inner, false);
+    }
 
     // 3. `turn_start`: marks this turn active (if not already ended by its own turn_end).
     if (pieceKind === "turn_start") {
@@ -2418,48 +2423,81 @@ export class BridgeTurnTable {
           return false;
         }
       }
+      const aggCoveredThrough = asPositiveInt(inner.coveredThroughPieceSeq);
+      const aggPieceSeqs: number[] = [];
+      if (Array.isArray(inner.pieceSeqs)) {
+        for (const rawSeq of inner.pieceSeqs) {
+          const s = asPositiveInt(rawSeq);
+          if (s !== null) aggPieceSeqs.push(s);
+        }
+      }
+      const aggCoveredRanges: IntRange[] = [];
+      if (Array.isArray(inner.coveredPieceRanges)) {
+        for (const pair of inner.coveredPieceRanges) {
+          if (Array.isArray(pair) && pair.length === 2) {
+            const start = asPositiveInt(pair[0]);
+            const end = asPositiveInt(pair[1]);
+            if (
+              start !== null &&
+              end !== null &&
+              end >= start &&
+              !aggCoveredRanges.some(([s, e]) => s === start && e === end)
+            ) {
+              aggCoveredRanges.push([start, end]);
+            }
+          }
+        }
+      }
+      const hasCoverageBounds =
+        aggCoveredThrough !== null || aggPieceSeqs.length > 0 || aggCoveredRanges.length > 0;
+      const aggPieceSeqSet = aggPieceSeqs.length > 0 ? new Set(aggPieceSeqs) : null;
+      const isSeqCoveredByIncoming = (seq: number): boolean =>
+        (aggCoveredThrough !== null && seq <= aggCoveredThrough) ||
+        (aggPieceSeqSet !== null && aggPieceSeqSet.has(seq)) ||
+        aggCoveredRanges.some(([s, e]) => seq >= s && seq <= e);
+
       for (const [seq, existing] of turn.pieces.entries()) {
-        if (existing.pieceKind === piece.pieceKind && existing.source !== "pact") {
+        if (
+          existing.pieceKind === piece.pieceKind &&
+          existing.source !== "pact" &&
+          !existing.tool &&
+          (hasCoverageBounds ? isSeqCoveredByIncoming(seq) : piece.text.length > 0)
+        ) {
           turn.pieces.delete(seq);
           turn.coveredAuxiliarySeqs.add(seq);
         }
       }
       for (const [ukey, existing] of turn.unsequenced.entries()) {
-        if (existing.pieceKind === piece.pieceKind && existing.source !== "pact") {
+        if (existing.pieceKind === piece.pieceKind && existing.source !== "pact" && !existing.tool) {
           turn.unsequenced.delete(ukey);
         }
       }
       turn.aggregateByKind.set(piece.pieceKind, piece);
-      const aggCoveredThrough = asPositiveInt(inner.coveredThroughPieceSeq);
       if (aggCoveredThrough !== null) {
         const prev = turn.aggregateCoveredThrough.get(piece.pieceKind) ?? 0;
         turn.aggregateCoveredThrough.set(piece.pieceKind, Math.max(prev, aggCoveredThrough));
       }
-      if (Array.isArray(inner.pieceSeqs)) {
-        for (const rawSeq of inner.pieceSeqs) {
-          const s = asPositiveInt(rawSeq);
-          if (s !== null) turn.coveredAuxiliarySeqs.add(s);
-        }
+      for (const s of aggPieceSeqs) {
+        turn.coveredAuxiliarySeqs.add(s);
       }
-      if (Array.isArray(inner.coveredPieceRanges)) {
-        const nextRanges: IntRange[] = [];
-        for (const pair of inner.coveredPieceRanges) {
-          if (Array.isArray(pair) && pair.length === 2) {
-            const start = asPositiveInt(pair[0]);
-            const end = asPositiveInt(pair[1]);
-            if (start !== null && end !== null && end >= start) {
-              if (!nextRanges.some(([s, e]) => s === start && e === end)) {
-                nextRanges.push([start, end]);
-              }
-            }
-          }
-        }
-        turn.aggregateCoveredRanges = nextRanges;
-      }
+      this.recordTurnCoverage(turn, inner, true);
       return true;
     }
 
     if (pieceSeq !== null) {
+      if (
+        !piece.tool &&
+        piece.source !== "pact" &&
+        turn.aggregateByKind.has(piece.pieceKind)
+      ) {
+        const covered = turn.aggregateCoveredThrough.get(piece.pieceKind) ?? 0;
+        if (
+          (covered > 0 && pieceSeq <= covered) ||
+          turn.aggregateCoveredRanges.some(([s, e]) => pieceSeq >= s && pieceSeq <= e)
+        ) {
+          return false;
+        }
+      }
       return this.upsertSequencedPiece(turn, piece);
     }
 
@@ -2470,6 +2508,36 @@ export class BridgeTurnTable {
     if (turn.unsequenced.has(key)) return false;
     turn.unsequenced.set(key, piece);
     return true;
+  }
+
+  private recordTurnCoverage(
+    turn: InternalTurn,
+    inner: Record<string, unknown>,
+    replaceRanges: boolean,
+  ): void {
+    if (turn.saved) return;
+    const ct = asPositiveInt(inner.coveredThroughPieceSeq);
+    if (ct !== null && ct > turn.turnCoveredThrough) {
+      turn.turnCoveredThrough = ct;
+    }
+    if (Array.isArray(inner.coveredPieceRanges)) {
+      const nextRanges: IntRange[] = replaceRanges ? [] : [...turn.aggregateCoveredRanges];
+      for (const pair of inner.coveredPieceRanges) {
+        if (Array.isArray(pair) && pair.length === 2) {
+          const start = asPositiveInt(pair[0]);
+          const end = asPositiveInt(pair[1]);
+          if (
+            start !== null &&
+            end !== null &&
+            end >= start &&
+            !nextRanges.some(([s, e]) => s === start && e === end)
+          ) {
+            nextRanges.push([start, end]);
+          }
+        }
+      }
+      turn.aggregateCoveredRanges = nextRanges;
+    }
   }
 
   /** Add a batch of WAL or snapshot replay turns without wiping existing state. */
@@ -2988,9 +3056,12 @@ export class BridgeTurnTable {
 
     if (upper > 0) {
       let maxAggCovered = 0;
-      if (!turn.saved && turn.aggregateByKind.size > 0) {
-        for (const covered of turn.aggregateCoveredThrough.values()) {
-          if (covered > maxAggCovered) maxAggCovered = covered;
+      if (!turn.saved) {
+        maxAggCovered = turn.turnCoveredThrough;
+        if (turn.aggregateByKind.size > 0) {
+          for (const covered of turn.aggregateCoveredThrough.values()) {
+            if (covered > maxAggCovered) maxAggCovered = covered;
+          }
         }
       }
       let pendingMissing: number[] = [];
@@ -3069,7 +3140,6 @@ export class BridgeTurnTable {
           coveredSeqs.has(seq) ||
           seq <= maxAggCovered ||
           (!turn.saved &&
-            turn.aggregateByKind.size > 0 &&
             turn.aggregateCoveredRanges.some(([s, e]) => seq >= s && seq <= e))
         ) {
           // Covered either by `turnEndPieceSeq`, a multi-seq complete block, or bridge-reported aggregate coverage.

@@ -2094,6 +2094,7 @@ it("keeps a half-written note while its pane is hidden and shown again, also whe
 });
 
 it("parks an open draft on explicit header version switch, pins restored older drafts across incoming versions, releases after save, and preserves element-edit pins", async () => {
+  const testPath = `${PATH}.pin-check`;
   const subs = new Set<(event: unknown) => void>();
   fixture.port.subscribe.mockImplementation((listener: (event: unknown) => void) => {
     subs.add(listener);
@@ -2101,6 +2102,7 @@ it("parks an open draft on explicit header version switch, pins restored older d
   });
   const makeFile = (top: number, marks: ReviewMark[] = []): ReviewFile => ({
     ...doc(marks),
+    path: testPath,
     versions: Array.from({ length: top }, (_, i) => ({
       number: i + 1,
       hash: `h${i + 1}`,
@@ -2135,7 +2137,7 @@ it("parks an open draft on explicit header version switch, pins restored older d
       inSurfaceFrame
       name="notify-settings"
       onHeaderChange={(next) => { header = next; }}
-      path={PATH}
+      path={testPath}
     />,
   );
   await screen.findByTestId("served");
@@ -2174,7 +2176,7 @@ it("parks an open draft on explicit header version switch, pins restored older d
       inSurfaceFrame
       name="notify-settings"
       onHeaderChange={(next) => { header = next; }}
-      path={PATH}
+      path={testPath}
     />,
   );
   await screen.findByTestId("served");
@@ -2199,7 +2201,7 @@ it("parks an open draft on explicit header version switch, pins restored older d
       inSurfaceFrame
       name="notify-settings"
       onHeaderChange={(next) => { header = next; }}
-      path={PATH}
+      path={testPath}
       elementEdit={{ edit: { on: true, ops: [], select: null, marks: [], hot: null }, onInspect: vi.fn() }}
     />,
   );
@@ -2215,7 +2217,7 @@ it("parks an open draft on explicit header version switch, pins restored older d
       inSurfaceFrame
       name="notify-settings"
       onHeaderChange={(next) => { header = next; }}
-      path={PATH}
+      path={testPath}
       elementEdit={null}
     />,
   );

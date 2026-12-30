@@ -1088,7 +1088,12 @@ it("restores Note mode when resuming a waiting draft and warns when its place di
         onToolChange={onToolChange}
         renderCanvas={(canvasProps) => {
           triggerDraftMissing = canvasProps.onDraftMissing;
-          return <button type="button" onClick={() => canvasProps.onAnchor(anchor)}>Place</button>;
+          return (
+            <>
+              <button type="button" onClick={() => canvasProps.onAnchor(anchor)}>Place</button>
+              {canvasProps.card}
+            </>
+          );
         }}
       />
     </ReviewNoteDraftContext.Provider>,

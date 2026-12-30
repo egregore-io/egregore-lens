@@ -208,7 +208,7 @@ describe("DesignRunView (3.1)", () => {
     expect(onAdoptNewer).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Note" }));
     expect(onAdoptNewer).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Select" }));
+    fireEvent.click(screen.getByRole("button", { name: "Look" }));
     expect(onAdoptNewer).toHaveBeenCalledTimes(1);
   });
 

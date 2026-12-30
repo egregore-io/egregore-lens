@@ -4090,6 +4090,30 @@
       "consumerScope": "app-wide"
     },
     {
+      "name": "--lens-picture-ink",
+      "kind": "text",
+      "source": "foundation",
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [],
+      "consumerScope": "app-wide"
+    },
+    {
+      "name": "--lens-picture-foot",
+      "kind": "surface",
+      "source": "foundation",
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [],
+      "consumerScope": "app-wide"
+    },
+    {
       "name": "--lens-agents-cluster",
       "kind": "color",
       "source": "alias",

@@ -1,0 +1,44 @@
+{
+  "format": 1,
+  "name": "Dusk",
+  "swatches": [
+    "#2f3580",
+    "#8a74a6",
+    "#f0a8a4"
+  ],
+  "dark": {
+    "whole": {
+      "accent": "#c9b2ff"
+    },
+    "basic": {
+      "text-on-accent": "#160f33",
+      "md-link": "accent",
+      "surface-selected": "#362f5c"
+    },
+    "components": {
+      "text": {
+        "codeInWords": "#f0b0a8"
+      }
+    }
+  },
+  "light": {
+    "whole": {
+      "accent": "#5a4fb4"
+    },
+    "basic": {
+      "text-on-accent": "#ffffff",
+      "md-link": "accent",
+      "surface-selected": "#dfdcf5",
+      "key-face": "linear-gradient(#6a60c4, #443a92)",
+      "key-ink": "#ffffff"
+    },
+    "components": {
+      "text": {
+        "codeInWords": "#a0455a"
+      },
+      "controls": {
+        "brightKey": "linear-gradient(#6a60c4, #443a92)"
+      }
+    }
+  }
+}

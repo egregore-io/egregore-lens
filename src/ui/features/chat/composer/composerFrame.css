@@ -351,7 +351,7 @@
     .lens-composer-model-plan.lens-menu-item { flex-direction: row-reverse; justify-content: space-between; min-height: 38px; padding: 4px 11px; color: var(--lens-text-secondary); font-size: calc(var(--lens-text-sm) * 1.03); }
   }
   /* The plate and corners every menu has under Obsidian Deco. */
-  :root[data-lens-theme="obsidian-deco"] .lens-composer-pop {
+  :root[data-lens-layout="quiet"] .lens-composer-pop {
     border: var(--lens-border-width) solid var(--lens-border-default);
     border-radius: var(--lens-radius-xl);
     background: var(--lens-surface-raised);

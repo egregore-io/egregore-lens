@@ -108,7 +108,7 @@
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--lens-sink-ink) 12%, transparent),0 4px 18px color-mix(in srgb, var(--lens-sink-ink) 15%, transparent);
 }
 /* The plate and rows every menu has under Obsidian Deco. */
-:root[data-lens-theme="obsidian-deco"] .nx-program-menu {
+:root[data-lens-layout="quiet"] .nx-program-menu {
   border: var(--lens-border-width) solid var(--lens-border-default);
   border-radius: var(--lens-radius-xl);
   background: var(--lens-surface-raised);

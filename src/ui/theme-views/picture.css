@@ -1,0 +1,9 @@
+/* The room a theme's picture stands in (Picture.tsx). The place gives it its size. */
+@layer lens-features {
+  .lens-picture {
+    display: block; overflow: hidden; pointer-events: none;
+    & > :is(svg, canvas, div, span) { display: block; inline-size: 100%; block-size: 100%; }
+  }
+  /* The tile of a theme in Settings. */
+  .lens-theme-screen-picture { block-size: 100%; border-radius: 10px; overflow: hidden; & > * { display: block; inline-size: 100%; block-size: 100%; } }
+}

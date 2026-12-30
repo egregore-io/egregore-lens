@@ -41,7 +41,7 @@ import { OperatorFace } from "@/ui/design/primitives/display";
 import { useOperatorProfile } from "@/stores/extensions/operatorProfile";
 import { ModalDialog } from "@/ui/design/patterns";
 import { OneOf, RowTabs, SettingsLookContext } from "@/ui/design/patterns/settingRows";
-import { useDecoTheme } from "@/lib/lensTheme";
+import { useQuietLayout } from "@/lib/lensTheme";
 import { CompanionContent, useCompanionStands } from "@/ui/workbench/RailCompanion";
 import { RailPageList } from "./frame/RailPageList";
 import { PageFrame } from "./frame/PageFrame";
@@ -104,13 +104,13 @@ const ROW_HIGHLIGHT_MS = 1600;
 const ROW_WAIT_MS = 1500;
 
 /** Whether the settings wear the quiet look. Everything below follows this one answer. */
-const useQuietSettings = useDecoTheme;
+const useQuietSettings = useQuietLayout;
 
 /** The registered pages, named the way this look names them. */
 function useSettingsPages(): readonly SettingsContribution[] {
   const contributions = useSettingsContributions();
   const quiet = useQuietSettings();
-  return useMemo(() => (quiet ? inPlainWords(contributions) : contributions), [contributions, quiet]);
+  return useMemo(() => inPlainWords(contributions, quiet), [contributions, quiet]);
 }
 
 export function SettingsPage() {
@@ -536,19 +536,21 @@ function SettingsContent({
   const surfaceId = contribution?.render.surfaceId;
   const scoped = contribution?.scope === "project";
   const projectId = scoped ? shell.projectId : null;
-  const words = quiet ? settingsPageWords(pageId) : undefined;
+  const known = settingsPageWords(pageId), fills = Boolean(known?.fills);
+  const plain = quiet || fills;
+  const words = plain ? known : undefined;
   const sections = useMemo(() => {
     const all = contribution?.sections ?? [];
     return words?.tabs ? all.filter((item) => words.tabs?.[item.key]) : all;
   }, [contribution, words]);
-  const tabbed = Boolean(sections.length && (contribution?.sectionTabs || words?.tabs));
+  const tabbed = Boolean(!fills && sections.length && (contribution?.sectionTabs || words?.tabs));
   const asked = shell.focus?.pageId === pageId ? shell.focus : null;
-  const focus = useMemo(() => asked && (quiet ? { ...asked, ...settingsPlace(pageId, asked.section, asked.row) } : asked), [asked, quiet, pageId]);
+  const focus = useMemo(() => asked && (plain ? { ...asked, ...settingsPlace(pageId, asked.section, asked.row) } : asked), [asked, plain, pageId]);
   const lastSection = rememberedSettingsSection(pageId, projectId) ??
     (scoped ? rememberedSettingsSection(pageId) : undefined);
   const sectionId =
     focus?.section ??
-    (quiet ? settingsPlace(pageId, lastSection).section : lastSection) ??
+    (plain ? settingsPlace(pageId, lastSection).section : lastSection) ??
     (tabbed ? sections[0]?.key : undefined);
   const rowId = focus?.row;
   const changeSection = (key: string) => {
@@ -624,10 +626,10 @@ function SettingsContent({
 
   if (look) return (<>
     <CompanionContent kind="lists"><RailPageList {...list} /></CompanionContent>
-    <PageFrame list={list} elsewhere={inRail ? "shown" : undefined} here={settingsRailPageFor(contributions, pageId)?.rail.label ?? ""}>
+    <PageFrame list={list} fills={fills} elsewhere={inRail ? "shown" : undefined} here={settingsRailPageFor(contributions, pageId)?.rail.label ?? ""}>
       <SettingsLookContext.Provider value={look}>
-        <div className="lens-set lens-page-col" ref={contentRef} data-inner={inner || undefined}>
-          {contribution && !inner ? (
+        <div className={fills ? "lens-set lens-page-fills" : "lens-set lens-page-col"} ref={contentRef} data-inner={inner || undefined}>
+          {contribution && !inner && !fills ? (
             <PageHead title={contribution.title} say={contribution.description} drawing={words?.drawing} />
           ) : null}
           {tabbed && !inner ? (
@@ -647,7 +649,7 @@ function SettingsContent({
         section={section}
         setSection={setSection}
       />
-      {contribution ? (
+      {contribution && !fills ? (
         <header className="lens-settings-shell-head" data-native-settings={Render ? componentId : undefined}>
           <h1 className="lens-settings-shell-title">{contribution.title}</h1>
           {contribution.description ? (
@@ -663,7 +665,7 @@ function SettingsContent({
           ) : null}
         </header>
       ) : null}
-      <div className="lens-settings-content" ref={contentRef}>
+      <div className={fills ? "lens-set lens-page-fills" : "lens-settings-content"} ref={contentRef}>
         {contribution?.sectionTabs && sections.length ? (
           <SettingsSectionTabs
             sections={sections}

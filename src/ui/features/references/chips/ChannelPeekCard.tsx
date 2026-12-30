@@ -1,3 +1,4 @@
+import { Picture } from "@/ui/theme-views/Picture";
 import { WaveLines } from "@/ui/design/primitives/WaveLines";
 import {
   useCallback,
@@ -173,7 +174,7 @@ export function ChannelPeekCard({
   const card = (
     <PeekShell className="lens-channel-peek" head={
       <div className="lens-peek-row">
-        <WaveLines className="lens-peek-wave" />
+        <Picture kind="peek" name="channel" className="lens-peek-wave"><WaveLines className="lens-peek-wave" /></Picture>
         <span className="lens-peek-lead" data-lead="channel"><ChannelMark /></span>
         <div className="lens-peek-main">
           <div className="lens-peek-l1">

@@ -9,7 +9,7 @@ function subscribe(notify: () => void) {
   listeners.add(notify);
   if (!observer) {
     observer = new MutationObserver(() => listeners.forEach(update => update()));
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-lens-theme", "data-chat-detail", "data-chat-senders", "data-moving-backgrounds"] });
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-lens-layout", "data-chat-detail", "data-chat-senders", "data-moving-backgrounds"] });
   }
   return () => {
     listeners.delete(notify);
@@ -30,9 +30,12 @@ export function useChatSenders(): boolean {
   return useSyncExternalStore(subscribe, () => document.documentElement.dataset.chatSenders !== "false", () => true);
 }
 
-/** True while the window wears Obsidian Deco. */
-export function useDecoTheme(): boolean {
-  return useSyncExternalStore(subscribe, () => document.documentElement.dataset.lensTheme === "obsidian-deco", () => false);
+/** The arrangements of the screens that come with Lens. A theme names the one it uses in theme.json, as `layout`; what it draws itself lies on top. */
+export type LayoutName = "quiet" | "classic";
+
+/** True while the theme uses the quiet arrangement. */
+export function useQuietLayout(): boolean {
+  return useSyncExternalStore(subscribe, () => document.documentElement.dataset.lensLayout === "quiet", () => false);
 }
 
 /** False when Appearance keeps the drawings behind a page still. Reduced motion is asked separately. */

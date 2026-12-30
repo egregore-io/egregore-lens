@@ -9,7 +9,7 @@ const HARNESSES = ["claude", "codex", "opencode", "antigravity"];
 export const OPERATOR = "host";
 /** Not on this computer, so what is unread is asked for and not pushed. Nobody answers there. */
 export const GATEWAY = "http://gateway.fixture.test:9/";
-const theme = readFileSync(fileURLToPath(new URL("../../../../src-tauri/src-python/lens/domains/themes/bundled/obsidian-deco/theme.css", import.meta.url)), "utf8");
+const [said, css] = ["theme.json", "theme.css"].map(file => readFileSync(fileURLToPath(new URL(`../../../../src/themes/obsidian-deco/${file}`, import.meta.url)), "utf8"));
 
 export function buildLeftRailFixture({ agents = 30, channels = 6, projects = 6, tasks = 191 } = {}) {
   const now = Date.now();
@@ -49,7 +49,7 @@ export function buildLeftRailFixture({ agents = 30, channels = 6, projects = 6, 
     operator: OPERATOR, members, threads, projects: shelf, items,
     reply(command, args) {
       switch (command) {
-        case "themes.read_css": return { css: theme };
+        case "themes.read_look": return { themes: [{ id: "obsidian-deco", said, css }], palette: null };
         case "nexus.rail_unread": {
           const marks = (args.agents ?? []).map((agent) => {
             const count = unread.get(agent.agentId);

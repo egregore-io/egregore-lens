@@ -1,7 +1,7 @@
 import { countedActionItems, countsInMetrics, isDone, isOpen, itemKind, useActionColumnScopes, useActionColumnsRevision } from "./actionBoardColumns";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { projectIconForValue } from "@/ui/design/projectIcons";
-import { useDecoTheme } from "@/lib/lensTheme";
+import { useQuietLayout } from "@/lib/lensTheme";
 import { egregoreChatEnabled } from "@/lib/buildFeatures";
 import {
   Archive,
@@ -83,7 +83,7 @@ export function ActionBoardRail({
   extension,
 }: ExtensionRailRenderProps) {
   useStandsInRail();
-  const deco = useDecoTheme();
+  const deco = useQuietLayout();
   const counts = useActionBoardCounts(deco);
   const navigation = useNavigation();
   const activeParams =

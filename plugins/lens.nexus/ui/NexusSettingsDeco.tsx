@@ -9,6 +9,7 @@
  * standalone `Wizard` dialog directly without redirecting to the old dashboard.
  */
 
+import { Picture } from "@/ui/theme-views/Picture";
 import { BarFill } from "@/ui/design/motion/Rolls";
 import { useSideSheet } from "@/ui/design/motion/useSideSheet";
 import { useCallback, useEffect } from "react";
@@ -74,7 +75,7 @@ function HeroWave({ active }: { active: boolean }) {
     [active],
   );
   if (!active) return null;
-  return <LineFigure draw={draw} className="nx-ns-hero-wave" />;
+  return <Picture kind="peek" name="agent" className="nx-ns-hero-wave"><LineFigure draw={draw} className="nx-ns-hero-wave" /></Picture>;
 }
 
 function RamWave({

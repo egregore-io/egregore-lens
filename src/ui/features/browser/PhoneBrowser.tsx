@@ -1,5 +1,6 @@
 import { ExternalLink, Globe, Moon, Pin, PinOff, Plus, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Picture } from "@/ui/theme-views/Picture";
 import { WaveLines } from "@/ui/design/primitives/WaveLines";
 import { IconButton } from "@/ui/design/primitives";
 import { TabStrip, type TabStripItem } from "@/ui/design/patterns/navigation/TabStrip";
@@ -322,7 +323,7 @@ function BrowserEmptyState({ address }: { address: React.ReactNode }) {
   return (
     <div className="browser-start">
       <div className="browser-start-card">
-        <WaveLines className="browser-start-wave" />
+        <Picture kind="backdrop" name="start" calm className="browser-start-wave"><WaveLines className="browser-start-wave" /></Picture>
         <div className="browser-start-mark"><Globe size={22} aria-hidden="true" /></div>
         <strong>Open a website</strong>
         <span>Enter a URL to open a Web tab.</span>

@@ -9,6 +9,8 @@ import {
 
 export type ThemingSelection = {
   themeId: string | null;
+  /** Null: the colours the theme brings, its Default. */
+  palette: string | null;
   snippets: string[];
 };
 
@@ -38,6 +40,7 @@ export function readThemingRecord(): ThemingRecord {
   const raw = readRaw();
   return {
     themeId: raw.themeId === undefined ? DEFAULT_THEME_ID : typeof raw.themeId === "string" ? raw.themeId : null,
+    palette: typeof raw.palette === "string" ? raw.palette : null,
     snippets: Array.isArray(raw.snippets)
       ? raw.snippets.filter((item): item is string => typeof item === "string")
       : [],

@@ -1,34 +1,11 @@
 {
-  "$comment": "Bundled theming data for the settings Themes card. `themes` renders inline (the screen gallery); `presets` seeds the More-presets modal alongside <config>/themes/presets.json (community) entries — all share one shape and selection is EXCLUSIVE (picking one resets the other layer): kind 'theme' selects a spine theme by theme_id (null = the foundations Void base); kind 'appearance' applies the knob deltas in `settings`. Paper's knob values must stay in lockstep with LIGHT_APPEARANCE (appearance.ts) and the light foundations block (tokens.css).",
+  "$comment": "The themes that Settings shows first. `theme_id` null is Obsidian Void. `day` is the name in light, where it has one of its own. The colours called palettes are in src/palettes.",
   "themes": [
-    {
-      "kind": "theme",
-      "id": "obsidian-void",
-      "name": "Obsidian Void",
-      "desc": "Monochrome base — color carries state, never chrome.",
-      "swatches": [
-        "#000000",
-        "#161616",
-        "#2c2c2c"
-      ],
-      "theme_id": null
-    },
-    {
-      "kind": "theme",
-      "id": "obsidian-starlight",
-      "name": "Obsidian Starlight",
-      "desc": "Obsidian surfaces with starlit accents and warm highlights.",
-      "swatches": [
-        "#000000",
-        "#abc5ff",
-        "#ffc78b"
-      ],
-      "theme_id": "obsidian-starlight"
-    },
     {
       "kind": "theme",
       "id": "obsidian-deco",
       "name": "Obsidian Deco",
+      "day": "Alabaster Deco",
       "desc": "Black surfaces, silver edges and sculpted linework.",
       "swatches": [
         "#000000",
@@ -39,89 +16,54 @@
     },
     {
       "kind": "theme",
-      "id": "obsidian-prism",
-      "name": "Obsidian Prism",
-      "desc": "Warm violet identity over the Void base.",
+      "id": "obsidian-starlight",
+      "name": "Obsidian Starlight",
+      "day": "Alabaster Sunlight",
+      "desc": "One night in many colours. By day, the same places in the morning.",
       "swatches": [
-        "#0a0a0a",
-        "#c792ea",
-        "#4cc6dc"
+        "#0b0d1c",
+        "#abc5ff",
+        "#ffc78b"
       ],
-      "theme_id": "obsidian-prism"
+      "theme_id": "obsidian-starlight"
     },
     {
       "kind": "theme",
-      "id": "obsidian-nocturne",
-      "name": "Obsidian Nocturne",
-      "desc": "Cool night-blue identity over the Void base.",
+      "id": "deep-sea",
+      "name": "Deep Sea",
+      "desc": "Sculptures of fine lines, turning slowly in deep water.",
       "swatches": [
-        "#0a0a0a",
-        "#82a6e8",
-        "#4fd2be"
+        "#01040a",
+        "#86cdf6",
+        "#e4f4ff"
       ],
-      "theme_id": "obsidian-nocturne"
+      "theme_id": "deep-sea"
     },
     {
-      "kind": "appearance",
-      "id": "ember",
-      "name": "Ember",
-      "desc": "Warm amber palette on charcoal, as knob deltas.",
-      "swatches": [
-        "#15140f",
-        "#d97706",
-        "#faf9f6"
-      ],
-      "settings": {
-        "themeMode": "dark",
-        "accent": "#d97706",
-        "background": "#15140f",
-        "foreground": "#faf9f6",
-        "contrast": 56
-      }
-    }
-  ],
-  "presets": [
-    {
-      "kind": "appearance",
+      "kind": "theme",
       "id": "paper",
       "name": "Paper",
-      "desc": "The shipped light look, as knob deltas.",
+      "desc": "Cut paper, by lamplight and by day.",
       "swatches": [
-        "#f6f3ec",
-        "#2463eb",
-        "#1a1916"
+        "#17120d",
+        "#ffc78b",
+        "#f6ead8"
       ],
-      "settings": {
-        "themeMode": "light",
-        "accent": "#2463eb",
-        "background": "#f6f3ec",
-        "foreground": "#1a1916",
-        "contrast": 48
-      }
+      "theme_id": "paper"
     },
     {
       "kind": "theme",
-      "id": "dracula",
-      "name": "Dracula",
-      "desc": "The classic purple-on-slate palette — full theme.",
+      "id": "obsidian-void",
+      "name": "Obsidian Void",
+      "day": "Alabaster Void",
+      "desc": "Monochrome base — color carries state, never chrome.",
       "swatches": [
-        "#282a36",
-        "#bd93f9",
-        "#ff79c6"
+        "#000000",
+        "#161616",
+        "#2c2c2c"
       ],
-      "theme_id": "dracula"
-    },
-    {
-      "kind": "theme",
-      "id": "one-dark",
-      "name": "One Dark",
-      "desc": "Atom's One Dark palette — full theme.",
-      "swatches": [
-        "#282c34",
-        "#61afef",
-        "#c678dd"
-      ],
-      "theme_id": "one-dark"
+      "theme_id": null
     }
-  ]
+  ],
+  "presets": []
 }

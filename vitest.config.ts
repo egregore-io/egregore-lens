@@ -39,6 +39,8 @@ export default defineConfig({
       "vendor/codemirror-vim-core/test/**/*.test.ts",
     ],
     environment: "node",
+    // Style sheets count for nothing in tests, but those of the shipped themes are read as text.
+    css: { include: [/src\/themes\//] },
     fileParallelism: false,
     globals: false,
   },

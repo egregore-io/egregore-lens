@@ -34,7 +34,7 @@ const needs = (...rows: ReturnType<typeof archive>[]) => ({ now, count: rows.len
 
 function page(more: Partial<OverviewDialProps> = {}) {
   const props: OverviewDialProps = {
-    projectId: "p", tickets, current: tickets.slice(0, 5).filter(t => t.status !== "todo"), closed: tickets.slice(5), total: 6, unavailable: false,
+    cover: 0, projectId: "p", tickets, current: tickets.slice(0, 5).filter(t => t.status !== "todo"), closed: tickets.slice(5), total: 6, unavailable: false,
     fleet: fleet(member("Scout", "working"), member("Keeper")), needs: needs(), threads: [], tracks: <p>Tracks here</p>, folders: <p>Folders here</p>,
     onOpen: vi.fn(), onActivity: vi.fn(), onQueue: vi.fn(), onStatistics: vi.fn(), onTeam: vi.fn(), onJobs: vi.fn(), onThreads: vi.fn(),
     onThread: vi.fn(), onSection: vi.fn(), onPage: vi.fn(), ...more,

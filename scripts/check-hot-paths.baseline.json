@@ -1408,12 +1408,6 @@
   "src-tauri/src-python/lens/domains/sessions/session_admin.py python-blocking rmtree ca755ee3653448e9ad81": [
     1150
   ],
-  "src-tauri/src-python/lens/domains/themes/service.py python-blocking Popen 8483be1ef62399515892": [
-    186
-  ],
-  "src-tauri/src-python/lens/domains/themes/service.py python-blocking read_text 865729a968fbccf9fd8a": [
-    129
-  ],
   "src-tauri/src-python/lens/domains/workspace/service.py python-blocking write_text e7c15f4d329b6cd58413": [
     84
   ],
@@ -2160,14 +2154,14 @@
   "src/ui/features/app-pages/marketplace/model/navigation.ts renderer-json stringify acb01bffa4d8e502ca7d": [
     220
   ],
-  "src/ui/features/app-pages/settings/AppearancePage.tsx renderer-json parse aa1b60e93b1195ce3c30": [
-    192
-  ],
   "src/ui/features/app-pages/settings/agent-profile/useAgentProfilePageModel.ts renderer-json parse f278ad1e458183acfcd9": [
     684
   ],
   "src/ui/features/app-pages/settings/agent-profile/useAgentProfilePageModel.ts renderer-json stringify 27f1f592e1b0ecf556cd": [
     656
+  ],
+  "src/ui/features/app-pages/settings/appearance/MorePanel.tsx renderer-json parse 7117bb3f7be64ab60dcd": [
+    43
   ],
   "src/ui/features/app-pages/settings/settingsContribution.ts renderer-json stringify 5539c375fb2d6c15637b": [
     273

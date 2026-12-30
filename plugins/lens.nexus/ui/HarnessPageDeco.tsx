@@ -7,6 +7,7 @@
  * Strictly thin view over `useHarnessPage` (`state` + `commands`).
  */
 
+import { Picture } from "@/ui/theme-views/Picture";
 import {
   useCallback,
   useEffect,
@@ -876,11 +877,11 @@ export function HarnessPageDeco({
       <span className="nx-hp-probe nx-hp-probe-faint" ref={faintProbeRef} aria-hidden="true" />
       <span className="nx-hp-probe nx-hp-probe-title" ref={titleProbeRef} aria-hidden="true" />
       <section className="nx-hp-po" data-harness={model.harness}>
-        <PortraitWaves
+        <Picture kind="backdrop" name="agents" className="nx-hp-po-cv"><PortraitWaves
           offline={model.installed === false || model.offline}
           probeRef={portraitWaveProbeRef}
           className="nx-hp-po-cv"
-        />
+        /></Picture>
         <button
           type="button"
           className="nx-hp-back"

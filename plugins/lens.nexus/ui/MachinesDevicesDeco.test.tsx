@@ -97,7 +97,7 @@ describe("MachinesDevicesDeco", () => {
 
   afterEach(() => {
     cleanup();
-    delete document.documentElement.dataset.lensTheme;
+    delete document.documentElement.dataset.lensLayout;
     consumePendingMachinesSettingsIntent();
     while (cleanups.length) cleanups.pop()?.();
   });
@@ -366,7 +366,7 @@ describe("MachinesDevicesDeco", () => {
   });
 
   it("does not let Dashboard's background MachinesDevicesDeco steal the Settings deep-link intent", async () => {
-    document.documentElement.dataset.lensTheme = "obsidian-deco";
+    document.documentElement.dataset.lensLayout = "quiet";
     const { ui } = makeMockUi();
     installStores(ui);
     const Dashboard = makeDashboard(ui);
@@ -413,7 +413,7 @@ describe("MachinesDevicesDeco", () => {
   });
 
   it("opens the unreachable machine page and consumes the pending intent in non-Deco themes", async () => {
-    delete document.documentElement.dataset.lensTheme;
+    delete document.documentElement.dataset.lensLayout;
     const now = Date.now();
     const { ui } = makeMockUi(async (cmd) => {
       if (cmd === "links_list") {

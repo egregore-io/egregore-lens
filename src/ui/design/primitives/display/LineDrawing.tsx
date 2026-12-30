@@ -10,7 +10,7 @@ export type LineDrawingName = "horizon" | "nerve" | "backlog" | "todo" | "active
 
 /** x, y, turn, width, height and stroke of one line. */
 type Line = [number, number, number, number, number, number];
-type Stops = [number, string][];
+export type Stops = readonly (readonly [number, string])[];
 type Drawing = { d: string; box: DOMRect; turn: number; filled: boolean; lines: Line[]; pace: number };
 const drawings = new Map<string, Drawing | null>();
 let source: Document | null = null;
@@ -72,13 +72,13 @@ function gradient(ctx: CanvasRenderingContext2D, from: DOMPointReadOnly, to: DOM
   return paint;
 }
 
-function paint(canvas: HTMLCanvasElement, drawing: Drawing, time: number, sway: number) {
+function paint(canvas: HTMLCanvasElement, drawing: Drawing, time: number, sway: number, inks: Stops, whole: boolean) {
   const page = sheetOf(canvas);
   if (!page) return;
   const { ctx, width: w, height: h, k } = page;
   const clock = time + 7;
   const flow = time * drawing.pace;
-  const zoom = Math.min(w / 370, h / 260) * k;
+  const zoom = Math.min(w / (whole ? 460 : 370), h / (whole ? 370 : 260)) * k;
   const { box, lines, turn, filled } = drawing;
   const shape = new Path2D(drawing.d);
   const last = lines.length - 1;
@@ -92,9 +92,11 @@ function paint(canvas: HTMLCanvasElement, drawing: Drawing, time: number, sway: 
   ctx.save();
   ctx.translate(canvas.width / 2, canvas.height / 2);
   ctx.scale(zoom, zoom);
-  ctx.beginPath();
-  ctx.rect(-185, -130, 370, 260);
-  ctx.clip();
+  if (!whole) {
+    ctx.beginPath();
+    ctx.rect(-185, -130, 370, 260);
+    ctx.clip();
+  }
   ctx.rotate(turn * Math.PI / 180);
   const base = ctx.getTransform();
   for (const i of order) {
@@ -113,7 +115,7 @@ function paint(canvas: HTMLCanvasElement, drawing: Drawing, time: number, sway: 
     const line = new Path2D();
     line.addPath(shape, place);
     ctx.setTransform(base);
-    ctx.strokeStyle = gradient(ctx, place.transformPoint(at(.02, 0)), place.transformPoint(at(.94, .91)), metal);
+    ctx.strokeStyle = gradient(ctx, place.transformPoint(at(.02, 0)), place.transformPoint(at(.94, .91)), inks);
     ctx.lineWidth = width * k * .92 / zoom;
     ctx.stroke(line);
   }
@@ -121,17 +123,30 @@ function paint(canvas: HTMLCanvasElement, drawing: Drawing, time: number, sway: 
 }
 
 /** One of the line drawings, softly in motion. Decoration only: never put it behind text. */
-export function LineDrawing({ name, card = false, className }: { name: LineDrawingName; card?: boolean; className?: string }) {
+export function LineDrawing({ name, card = false, whole = false, inks, className }: {
+  name: LineDrawingName;
+  card?: boolean;
+  /** With room around the figure, so that no line is cut off while it sways. */
+  whole?: boolean;
+  /** The colours along a line, in place of silver. */
+  inks?: Stops;
+  className?: string;
+}) {
   const ref = useRef<HTMLCanvasElement>(null);
   const moving = useMovingBackgrounds();
+  const worn = useRef(inks);
+  const redraw = useRef<(() => void) | null>(null);
   useLayoutEffect(() => {
     const canvas = ref.current;
     if (!canvas || typeof CanvasRenderingContext2D === "undefined") return;
     const drawing = drawingOf(name);
     if (!drawing) return;
-    return moveLines(canvas, (time, sway) => paint(canvas, drawing, time, sway), {
+    const lines = moveLines(canvas, (time, sway) => paint(canvas, drawing, time, sway, worn.current ?? metal, whole), {
       moving, card: card ? canvas.closest("a, button") : null,
-    }).stop;
-  }, [name, card, moving]);
+    });
+    redraw.current = lines.redraw;
+    return lines.stop;
+  }, [name, card, whole, moving]);
+  useLayoutEffect(() => { worn.current = inks; redraw.current?.(); }, [inks]);
   return <canvas ref={ref} key={name} className={cn("lens-line-drawing", className)} aria-hidden="true" />;
 }

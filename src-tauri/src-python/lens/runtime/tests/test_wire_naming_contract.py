@@ -15,7 +15,7 @@ def test_kernel_service_domains_are_registered():
     # Every real kernel service must already be in the closed set.
     for domain in (
         "agents", "bus", "context", "display_shape", "health", "logs",
-        "profile", "projects", "scaffolds", "sessions", "themes", "usage",
+        "profile", "projects", "scaffolds", "sessions", "usage",
         "workspace",
     ):
         assert domain in cmd.KERNEL_DOMAINS

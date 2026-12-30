@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useDecoTheme } from "@/lib/lensTheme";
+import { useQuietLayout } from "@/lib/lensTheme";
 import {
   ArrowUpRight,
   Check,
@@ -384,7 +384,7 @@ export function NexusDirectory({
   snapshot,
   params,
 }: Props & { params: Record<string, unknown> }) {
-  const deco = useDecoTheme();
+  const deco = useQuietLayout();
   const profile = params.view === "profile";
   const m = profile && memberFromParams(snapshot, params);
   if (profile && m && deco) {

@@ -1,0 +1,56 @@
+{
+  "format": 1,
+  "name": "Prism",
+  "swatches": [
+    "#2b1840",
+    "#c792ea",
+    "#4cc6dc"
+  ],
+  "dark": {
+    "basic": {
+      "accent": "#c792ea",
+      "accent-hover": "color-mix(in srgb, #c792ea 82%, var(--lens-text-primary))",
+      "accent-faint": "color-mix(in srgb, #c792ea 13%, transparent)",
+      "syntax-keyword": "#c792ea",
+      "syntax-function": "#e6b662",
+      "syntax-string": "#7ed492",
+      "syntax-number": "#6cb0ff",
+      "syntax-property": "#4cc6dc",
+      "syntax-escape": "#e589b8",
+      "md-link": "#4cc6dc"
+    },
+    "components": {
+      "rail": {
+        "running": {
+          "ground": "#c792ea",
+          "text": "#c792ea"
+        },
+        "newChat": {
+          "ground": "#ffffff",
+          "text": "#0a0a0a"
+        },
+        "dot": {
+          "edge": "color-mix(in srgb, #c792ea 55%, transparent)"
+        }
+      },
+      "row": {
+        "chosen": {
+          "ground": "color-mix(in srgb, #c792ea 10%, transparent)"
+        }
+      },
+      "text": {
+        "code": {
+          "type": "#e6b662",
+          "constant": "#e59866",
+          "comment": "#6b6b6b",
+          "bracket": "#9a9a9a",
+          "rest": "#dcdcdc"
+        },
+        "codeInWords": "#e6b662"
+      },
+      "drawings": {
+        "toolColour": "#4cc6dc"
+      }
+    }
+  }
+}

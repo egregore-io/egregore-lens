@@ -3,6 +3,7 @@ import { Ban, ChevronDown } from "lucide-react";
 import { Rolls } from "@/ui/design/motion/Rolls";
 import { TicketPresenter } from "@/ui/design/patterns";
 import { Ribbon, type RibbonPart } from "@/ui/design/primitives";
+import { Picture, usePictures } from "@/ui/theme-views/Picture";
 import { ProjectReferenceScope } from "@/ui/extensions/host";
 import { blockedTitle } from "./ActionBoardBlockedMark";
 import { QuickAddButton, QuickAddForm, type QuickCreate } from "./ActionBoardCreation";
@@ -185,6 +186,7 @@ export function FlowingBoard({ items, allItems, scope = null, finished, projectN
     });
     return { from: 0, parts };
   };
+  const pictures = usePictures();
   const opened = columns.filter(({ status }) => isOpen(status)).length;
   return (
     <ProjectReferenceScope inActionBoard ticketTarget="rail" projectId={scope}>
@@ -194,7 +196,7 @@ export function FlowingBoard({ items, allItems, scope = null, finished, projectN
       {scope !== null && !editable ? <p className="lens-board-columns-error" role="status">This board’s own stages could not be read. The usual ones are shown and cannot be changed.</p> : null}
       <div ref={grid} className="board-flow" role="group" aria-label="Stages"
         style={{ gridTemplateColumns: [...columns.map(({ status }) => isOpen(status) ? "minmax(16.375rem, 1fr)" : "3.625rem"), ...(editable ? [TRAILING] : [])].join(" ") }}>
-        <Ribbon way="across" className="board-flow-ribbon" stages={columns.map(({ status }) => stageOf(status))} plan={plan} beside={stages} draws={drawRibbon} />
+        {pictures ? null : <Ribbon way="across" className="board-flow-ribbon" stages={columns.map(({ status }) => stageOf(status))} plan={plan} beside={stages} draws={drawRibbon} />}
         {columns.map(({ status, items: tickets, column, label }) => {
           const name = stageWords(column?.name ?? label ?? statusLabel(status)), wide = isOpen(status);
           const addable = editable && onQuickCreate && column?.kind === "not_started" && (status === "backlog" || status === "todo");
@@ -202,6 +204,7 @@ export function FlowingBoard({ items, allItems, scope = null, finished, projectN
             <section key={status} className="board-stage" data-stage={status} data-open={wide || undefined} aria-label={name}
               {...(refuses(status, tickets) ? { "data-refuses": "" } : drag.columnProps(status))}>
               <header className="board-stage-head">
+                <Picture kind="stage" name={stageOf(status)} />
                 {column && admin.renaming === column.id ? <ColumnRename column={column} admin={board.admin} state={admin} /> : (
                   <button type="button" className="board-stage-name" aria-expanded={wide} disabled={wide && opened === 1}
                     title={wide ? opened === 1 ? "One stage stays open" : `Close ${name}` : `Open ${name}`} onClick={() => closed.toggleFold(status, wide)}>

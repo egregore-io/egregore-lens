@@ -38,6 +38,7 @@ export { takeoverLegacyBoard } from "./takeoverLegacyBoard";
 export { legacyProjectsTakeoverKind, takeoverLegacyProjectsAtomic } from "./takeoverLegacyProjects";
 export { legacySettingsTakeoverKind, takeoverLegacySettings, takeoverWindowLook } from "./takeoverLegacySettings";
 export { threadCli } from "./threadCli";
+export { createThemesHost } from "./themes/themesHost";
 export { createCoreFilesService } from "./files";
 export { createCoreLogsService } from "./logs";
 export {

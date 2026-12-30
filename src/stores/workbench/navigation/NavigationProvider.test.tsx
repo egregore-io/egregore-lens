@@ -119,7 +119,7 @@ const stubRuntime = {
   },
   themes: {
     list: neverResolve,
-    readThemeCss: neverResolve,
+    readThemeLook: neverResolve,
     readSnippetCss: neverResolve,
     openFolder: neverResolve,
   },

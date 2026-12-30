@@ -26,7 +26,7 @@ import { NEXUS_SYSTEM_NOTICE_KIND } from "../../../../plugins/lens.nexus/ui/inje
 import { NEXUS_INTERACTIVE_ELEMENT_KIND, NEXUS_INTERACTIVE_REFERENCE_KIND, projectNexusInteractive } from "../../../../plugins/lens.nexus/ui/interactiveElements";
 import { HistoryGapDivider, NEXUS_HISTORY_GAP_KIND } from "../../../../plugins/lens.nexus/ui/recordingEvidence";
 import { makeNexusSignalTurn, NEXUS_SIGNAL_KIND } from "../../../../plugins/lens.nexus/ui/signalTile";
-import deco from "../../../../src-tauri/src-python/lens/domains/themes/bundled/obsidian-deco/theme.css?raw";
+import { decoSheet } from "../decoSheet";
 
 const asked = new URLSearchParams(location.search);
 const no = () => {};
@@ -37,9 +37,9 @@ Appearance.applyAppearanceSettings({
 } as never);
 if (asked.get("theme") !== "void") {
   const style = document.createElement("style");
-  style.textContent = deco;
+  style.textContent = decoSheet();
   document.head.append(style);
-  document.documentElement.dataset.lensTheme = "obsidian-deco";
+  document.documentElement.dataset.lensLayout = "quiet";
 }
 const runtime = createTestRuntime();
 installLensRuntime(runtime);

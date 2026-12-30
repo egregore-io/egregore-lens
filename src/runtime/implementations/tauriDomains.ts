@@ -5308,9 +5308,23 @@ export type ThemeMeta = {
   version?: string | null;
   author?: string | null;
   min_lens_version?: string | null;
+  builds_on?: string | null;
+  /** Place in Lens, and the TypeScript file in the theme that draws it. */
+  views?: Record<string, string>;
+  /** Comes with Lens, or the person agreed that this installation draws parts of Lens. */
+  allowed?: boolean;
+  /** Names this very installation. Another theme in the same folder gets another one. */
+  installation?: string;
+  /** Where a theme of the person lies on this computer. */
+  folder?: string | null;
 };
 
 export type SnippetMeta = { id: string; name: string };
+export type PaletteMeta = { id: string; name: string; /** Up to three colours it is known by. */ swatches?: string[] };
+/** A font file the person brought. */
+export type FontMeta = { id: string; name: string };
+/** The files a look is made of. The theme it builds on comes first. */
+export type ThemeLook = { themes: { id: string; /** theme.json as it stands there. */ said: string | null; css: string }[]; palette: string | null };
 
 /** One entry of <config>/themes/presets.json (community presets) — same
  * shape as the bundled lineup in settings/bundledThemes.json. */
@@ -5327,6 +5341,8 @@ export type ThemePresetMeta = {
 export type ThemeListResult = {
   themes: ThemeMeta[];
   snippets: SnippetMeta[];
+  palettes?: PaletteMeta[];
+  fonts?: FontMeta[];
   root: string;
   presets?: ThemePresetMeta[];
 };
@@ -5335,11 +5351,17 @@ export async function listThemes(): Promise<ThemeListResult> {
   return invokeBackend<ThemeListResult>("themes.discover", {});
 }
 
-export async function readThemeCss(themeId: string): Promise<string> {
-  const result = await invokeBackend<{ css: string }>("themes.read_css", {
-    asset_id: themeId,
-  });
-  return result.css;
+export async function readThemeLook(themeId: string | null, paletteId: string | null): Promise<ThemeLook> {
+  return invokeBackend<ThemeLook>("themes.read_look", { theme_id: themeId, palette_id: paletteId });
+}
+
+/** Null when the theme has no such file. */
+export async function readThemeView(themeId: string, path: string, installation: string): Promise<string | null> {
+  return (await invokeBackend<{ source: string | null }>("themes.read_view", { theme_id: themeId, path, installation })).source;
+}
+
+export async function allowThemeViews(themeId: string, installation: string): Promise<void> {
+  await invokeBackend("themes.allow_views", { theme_id: themeId, installation });
 }
 
 export async function readSnippetCss(snippetId: string): Promise<string> {
@@ -5347,6 +5369,15 @@ export async function readSnippetCss(snippetId: string): Promise<string> {
     asset_id: snippetId,
   });
   return result.css;
+}
+
+/** The file of a font, in base64. */
+export async function readFontFile(fontId: string): Promise<string> {
+  return (await invokeBackend<{ data: string }>("themes.read_font", { font_id: fontId })).data;
+}
+
+export async function addFontFile(name: string, data: string): Promise<FontMeta> {
+  return invokeBackend<FontMeta>("themes.add_font", { name, data });
 }
 
 export async function openThemesFolder(): Promise<string> {

@@ -376,12 +376,12 @@
 }
 
 /* Preserve the wave and identity marks. Only the surrounding planes change. */
-:root[data-lens-theme="obsidian-deco"] .nx-home {
+:root[data-lens-layout="quiet"] .nx-home {
   --nx-edge: var(--lens-border-default);
   --nx-panel: var(--lens-surface-panel);
 }
 
-:root[data-lens-theme="obsidian-deco"] .nx-home .nx-signal {
+:root[data-lens-layout="quiet"] .nx-home .nx-signal {
   background-image: var(--lens-plate-top-light);
   box-shadow: var(--lens-plate-rim);
 }

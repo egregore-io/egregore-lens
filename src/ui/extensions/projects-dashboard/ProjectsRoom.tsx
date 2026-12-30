@@ -2,6 +2,8 @@ import { useMemo, type ReactNode } from "react";
 import { ArrowRight, ChevronLeft, Pin } from "lucide-react";
 import type { AgentHealthAlert, WaitingAgentRequest } from "@/ports/attention";
 import { ClothBackdrop, SoftScroll } from "@/ui/design/patterns";
+import { coverIndex } from "@/ui/design/ProjectLandscape";
+import { Picture } from "@/ui/theme-views/Picture";
 import { Button, IconButton, Identicon } from "@/ui/design/primitives";
 import { actionItemKind, SubagentListPopover, type PersistedActionItem } from "@/ui/extensions/host";
 import type { ProjectsHomeCardRow } from "./ProjectsHomeCards";
@@ -65,7 +67,9 @@ export function ProjectsRoom({
     {(matters > 0 || receipts.length > 0) && <section className="projects-today-needs"><SoftScroll label="Needs you">{matterList}</SoftScroll></section>}
   </div>;
   return <div className="projects-room">
-    <ClothBackdrop fold={card?.project.id} />
+    <Picture key={card?.project.id} {...(card ? { kind: "project", index: coverIndex(card.project.id, card.cover) } : { kind: "backdrop", name: "today" })} className="projects-room-picture">
+      <ClothBackdrop fold={card?.project.id} />
+    </Picture>
     <section className="projects-room-page" aria-label={card?.project.name ?? "Today"}>
       {/* Today stays mounted beside a project's page: an answer begun there is still there. */}
       <div className="projects-page" hidden={!!card}>

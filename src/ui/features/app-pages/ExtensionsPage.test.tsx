@@ -178,10 +178,10 @@ describe("Plugins marketplace page hosts plugin access", () => {
 
 describe("the Plugins page in the quiet look", () => {
   beforeEach(() => {
-    document.documentElement.dataset.lensTheme = "obsidian-deco";
+    document.documentElement.dataset.lensLayout = "quiet";
     catalog = [...catalog, { pluginId: "lens.ext.build-queue", installationId: "b", name: "Build queue", version: "1", status: "active", dependencies: [], exports: [], discoveryDecision: "pending" }];
   });
-  afterEach(() => { delete document.documentElement.dataset.lensTheme; });
+  afterEach(() => { delete document.documentElement.dataset.lensLayout; });
 
   it("lists the plugins without the tools for making Lens, and puts what waits on top", async () => {
     render(<ExtensionsPage />);

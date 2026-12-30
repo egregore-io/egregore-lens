@@ -8,7 +8,7 @@
 // text; a description goes through the card's own safe Markdown renderer.
 // Something missing shows its missing state; something unreadable shows
 // nothing more than the chip already says.
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactElement } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactElement, type ReactNode } from "react";
 import { Check, CheckCircle2, Copy, ExternalLink, MessageSquareWarning, PanelRight, SquareArrowOutUpRight, RotateCcw } from "lucide-react";
 import { fileNameOf, folderOf, insideOf } from "@/files/paths";
 import { cn } from "@/lib/utils";
@@ -95,7 +95,9 @@ import "./filePeek.css";
 import { WaveLines } from "@/ui/design/primitives/WaveLines";
 import { PeekScene } from "./PeekScene";
 import { CopyPeekRef, PeekHeaderTools, PeekFoot as Foot } from "./PeekFoot";
-import { PeekShell, revealInPeek } from "./PeekShell";
+import { PeekBase, PeekBody, PeekFrame, PeekHead, PeekShell, revealInPeek } from "./PeekShell";
+import { Picture } from "@/ui/theme-views/Picture";
+import { namedParts, ThemeView } from "@/ui/theme-views/ThemeView";
 import { AgentPeekCard } from "./AgentPeekCard";
 import { ChannelPeekCard } from "./ChannelPeekCard";
 import { useCancelPeekAction, usePeekKeepOpen, type PeekActions, type PeekTarget } from "./ReferencePeek";
@@ -652,6 +654,9 @@ function PhoneTicket({ alias, task, ...props }: CardProps & { alias: string; tas
   </PeekShell>;
 }
 
+const TICKET_PARTS = namedParts("Scene", "Mark", "CopyRef", "Tools", "StageLabel", "Owner", "Priority", "Description", "LatestUpdate", "Closing", "Comments", "Actions");
+const TICKET_COMPONENTS = { ...TICKET_PARTS, PeekHead, PeekBody, PeekFoot: PeekBase };
+
 function TicketBody({ alias, task, ...props }: CardProps & { alias: string; task: PersistedActionItem }) {
   const scope = task.egregoreProjectId ?? "";
   const stage = ticketStage(task);
@@ -740,13 +745,11 @@ function TicketBody({ alias, task, ...props }: CardProps & { alias: string; task
       </button>
     )
   ) : null;
-  const head = (
-    <div className="lens-peek-v2-header">
-      <PeekScene kind="ticket" />
-      <div className="lens-peek-v2-bar">
-        <TicketMark status={task.status} scope={scope} /> Ticket
-        <CopyPeekRef key={task.id} inline value={task.ref || alias} />
-        <PeekHeaderTools {...props} primaryAction={props.actions.openMain ? (
+  const drawn: Record<keyof typeof TICKET_PARTS, ReactNode> = {
+    Scene: <PeekScene kind="ticket" />,
+    Mark: <TicketMark status={task.status} scope={scope} />,
+    CopyRef: <CopyPeekRef key={task.id} inline value={task.ref || alias} />,
+    Tools: <PeekHeaderTools {...props} primaryAction={props.actions.openMain ? (
           <button
             type="button"
             className="lens-peek-action" aria-label="Open" title="Open"
@@ -757,38 +760,25 @@ function TicketBody({ alias, task, ...props }: CardProps & { alias: string; task
           >
             <SquareArrowOutUpRight aria-hidden="true" />
           </button>
-        ) : null} />
-      </div>
-      <div className={props.expanded ? "lens-peek-title" : "lens-peek-title lens-peek-title-clamp"}>
-        {task.title}
-      </div>
-      <div className="lens-peek-meta">
-        <span className={`lens-peek-state ${STAGE_CLASS[stage] ?? ""}`}>{ticketStatusLabel(task)}</span>
-        <TicketOwnerNamesSource projectIds={[scope]} />
-        {owner && shownOwner.unknown ? (
+        ) : null} />,
+    StageLabel: <span className={`lens-peek-state ${STAGE_CLASS[stage] ?? ""}`}>{ticketStatusLabel(task)}</span>,
+    Owner: <>
+      <TicketOwnerNamesSource projectIds={[scope]} />
+      {owner && shownOwner.unknown ? (
           <span className="lens-peek-owner-unknown" title={shownOwner.title}>{shownOwner.name}</span>
         ) : owner ? (
           <PersonChip name={shownOwner.name} projectId={scope} agent={task.assignee.type === "profile"} />
         ) : (
           <span>Unassigned</span>
         )}
-        {priority ? (
+    </>,
+    Priority: priority ? (
           <span className="lens-peek-prio" data-priority={priority}>
             <PriorityGlyph priority={priority} />
             <span>{PRIORITY_LABEL[priority]}</span>
           </span>
-        ) : null}
-        {task.project ? <span>{task.project}</span> : null}
-        {task.dueDate?.trim() ? (
-          <span className="lens-peek-due">{`due ${task.dueDate.trim()}`}</span>
-        ) : null}
-      </div>
-    </div>
-  );
-
-  const middle = (
-    <>
-      {showDesc ? (
+        ) : null,
+    Description: showDesc ? (
         <div className="lens-peek-desc" data-full={props.expanded ? "true" : "false"} data-structured={hasParts ? "true" : undefined}>
           {hasParts ? (
             <div className="lens-peek-parts">
@@ -818,8 +808,9 @@ function TicketBody({ alias, task, ...props }: CardProps & { alias: string; task
             </ProjectReferenceScope>
           )}
         </div>
-      ) : null}
-      <TicketLatestUpdate task={task} />
+      ) : null,
+    LatestUpdate: <TicketLatestUpdate task={task} />,
+    Closing: <>
       {closeOpen && !closed ? (
         <div ref={closePanel}>
         <TicketClosePanel
@@ -853,7 +844,31 @@ function TicketBody({ alias, task, ...props }: CardProps & { alias: string; task
         onRetry={closeAction.retryNotify}
         onDismiss={closeAction.clearFeedback}
       />
-    </>
+    </>,
+    Comments: null,
+    Actions: null,
+  };
+  const head = (
+    <div className="lens-peek-v2-header">
+      {drawn.Scene}
+      <div className="lens-peek-v2-bar">
+        {drawn.Mark} Ticket
+        {drawn.CopyRef}
+        {drawn.Tools}
+      </div>
+      <div className={props.expanded ? "lens-peek-title" : "lens-peek-title lens-peek-title-clamp"}>
+        {task.title}
+      </div>
+      <div className="lens-peek-meta">
+        {drawn.StageLabel}
+        {drawn.Owner}
+        {drawn.Priority}
+        {task.project ? <span>{task.project}</span> : null}
+        {task.dueDate?.trim() ? (
+          <span className="lens-peek-due">{`due ${task.dueDate.trim()}`}</span>
+        ) : null}
+      </div>
+    </div>
   );
 
   // Quick actions sit in the fixed foot (A-107), not the scrolling middle.
@@ -883,7 +898,17 @@ function TicketBody({ alias, task, ...props }: CardProps & { alias: string; task
         {quickActions}
         {closeControl}
       </>} />}
-      layout={(panel, footer) => <PeekShell head={head} foot={footer}>{middle}{panel}</PeekShell>}
+      layout={(panel, footer) => (
+        <ThemeView place="peek.ticket" components={TICKET_COMPONENTS} parts={{ ...drawn, Comments: panel, Actions: footer }}
+          given={{
+            ticket: { id: task.id, ref: task.ref || alias, title: task.title, stage, stageLabel: ticketStatusLabel(task), priority, project: task.project || null, due: task.dueDate?.trim() || null },
+            expanded: props.expanded,
+            open: () => { props.onClose?.(); (props.actions.openMain ?? props.actions.open)?.(); },
+          }}
+          frame={(view) => <PeekFrame>{view}</PeekFrame>}>
+          <PeekShell head={head} foot={footer}>{drawn.Description}{drawn.LatestUpdate}{drawn.Closing}{panel}</PeekShell>
+        </ThemeView>
+      )}
     />
   );
 }
@@ -1436,7 +1461,7 @@ function ScopedPeek(props: CardProps) {
     const card = (
       <PeekShell className="lens-channel-peek" head={
         <div className="lens-peek-row">
-          <WaveLines className="lens-peek-wave" />
+          <Picture kind="peek" name="channel" className="lens-peek-wave"><WaveLines className="lens-peek-wave" /></Picture>
           <span className="lens-peek-lead" data-lead="channel"><ChannelMark /></span>
           <div className="lens-peek-main">
             <div className="lens-peek-l1">

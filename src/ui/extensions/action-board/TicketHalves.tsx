@@ -19,7 +19,7 @@ import { TicketFrameControls, shownTicket, ticketHeaderDeclaration } from "./act
 import { openLinkedTicketPopup } from "./actionBoardTicketOpen";
 import { actionDisplayTitle, criteriaLines, formatActorDisplay, storyProgress, type ActionItem, type ActionStatus, type DraftAction } from "./actionBoardModel";
 import { readActionBoardItems } from "./actionBoardStore";
-import { CopyAlias, StatusRing } from "./ActionBoardShared";
+import { CopyAlias, StatusRing, statusStage } from "./ActionBoardShared";
 import { TaskDescription, TaskOwnerMark, TaskOwnerPeek, TaskTextField, type TaskOwnerControl } from "./ActionBoardTaskOpen";
 import { TicketRowsComing } from "./TicketComing";
 import { useIdleReminders } from "./AgentNudges";
@@ -34,6 +34,7 @@ import { said as inWords, wordOf } from "@/lib/boardWord";
 import { TicketOwnerNamesSource, useTicketOwnerDisplay } from "./ticketOwnerNames";
 import { useTicketTabs } from "./ticketSeats";
 import { useFocusAfterMenu } from "./useFocusAfterMenu";
+import { Picture } from "@/ui/theme-views/Picture";
 import { TicketOwnerMenu, TicketPriorityMenu, TicketReviewerMenu, TicketStart, TicketStatusMenu, TicketStrip, type TicketClosing } from "./TicketStanding";
 import { usePhoneBoard } from "./usePhoneBoard";
 import "./ticketHalves.css";
@@ -247,6 +248,7 @@ export function TicketHalves(props: TicketHalvesProps) {
     </div>}
     <div className="ticket-halves-in">
       <article className="ticket-what" aria-label={actionDisplayTitle(item)}>
+        <Picture kind="stage" name={held ? "blocked" : statusStage(item.status, item.egregoreProjectId || "")} />
         {story ? <button type="button" className="ticket-part" {...open(story)}>
           <CornerLeftUp aria-hidden="true" /><span>Part of {story.ref ? `${story.ref}, ` : ""}{actionDisplayTitle(story)}</span>
           {props.pathProgress ? <small>{props.pathProgress.done} of {props.pathProgress.total} done</small> : null}

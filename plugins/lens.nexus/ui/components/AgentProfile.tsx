@@ -3,7 +3,7 @@
 // the Nexus MCP Hub, and session facts on the runtime's own report.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Activity, BookOpen, Layers, ShieldCheck, SlidersHorizontal, Wrench } from "lucide-react";
-import { useDecoTheme } from "@/lib/lensTheme";
+import { useQuietLayout } from "@/lib/lensTheme";
 import { AgentPageDeco } from "../AgentPageDeco";
 import type { NexusUi } from "../runtime";
 import type { NexusSnapshot } from "../store";
@@ -76,7 +76,7 @@ export function AgentProfile({
   initialGroup?: unknown;
   initialFrom?: unknown;
 }) {
-  const deco = useDecoTheme();
+  const deco = useQuietLayout();
   if (deco) {
     return (
       <AgentPageDeco

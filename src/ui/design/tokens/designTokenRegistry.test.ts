@@ -8,8 +8,10 @@ import {
   DESIGN_TOKEN_REGISTRY,
   DESIGN_TOKEN_REGISTRY_DATA,
 } from "./designTokenRegistry";
+import { lookCss } from "@/lib/theme/resolveLook";
 import {
   compileAppearanceCss,
+  ownLook,
   DEFAULT_APPEARANCE,
   type AppearanceSettings,
 } from "@/lib/appearance";
@@ -57,7 +59,7 @@ function compiledAppearanceTokenWrites(): string[] {
     chatWidth: 61,
   };
   return Array.from(
-    compileAppearanceCss(allTouched).matchAll(/(--[a-zA-Z0-9-]+)\s*:/g),
+    `${compileAppearanceCss(allTouched)}\n${lookCss({ themes: [], palette: [], own: ownLook(allTouched) })}`.matchAll(/(--[a-zA-Z0-9-]+)\s*:/g),
     (match) => match[1],
   );
 }

@@ -50,6 +50,7 @@ import {
 } from "./agentPeekDrafts";
 import { AgentMark, peerColour, splitPeerAgentName } from "./ReferenceChip";
 import { HarnessIcon } from "./HarnessIcon";
+import { Picture } from "@/ui/theme-views/Picture";
 import { WaveLines } from "@/ui/design/primitives/WaveLines";
 import "./agentPeek.css";
 import { PeekMessageBody } from "./PeekMessageBody";
@@ -269,7 +270,7 @@ export function AgentPeekCard({
     return (
       <PeekShell className="lens-agent-peek" data-expanded={expanded ? "true" : "false"} head={
         <div className="lens-peek-row lens-agent-peek-head">
-          <WaveLines className="lens-peek-wave" />
+          <Picture kind="peek" name="agent" className="lens-peek-wave"><WaveLines className="lens-peek-wave" /></Picture>
           {headerPrimaryAction ? (
             <button
               type="button"
@@ -412,7 +413,7 @@ export function AgentPeekCard({
 
   const head = (
       <div className="lens-peek-row lens-agent-peek-head">
-        <WaveLines className="lens-peek-wave" />
+        <Picture kind="peek" name="agent" className="lens-peek-wave"><WaveLines className="lens-peek-wave" /></Picture>
         {headerPrimaryAction ? (
           <button
             type="button"

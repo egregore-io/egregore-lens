@@ -25,7 +25,7 @@ import {
   type SessionBriefContract,
 } from "@/ui/features/sessionBrief";
 import { humanAgentStatusLabel } from "@/lib/humanLabels";
-import { useDecoTheme } from "@/lib/lensTheme";
+import { useQuietLayout } from "@/lib/lensTheme";
 import { requestExplorerFileOpen } from "@/stores/workbench/explorer";
 import { FILES_SURFACE_ID } from "@/ui/features/files/filesSurface";
 import { requestPaneActivation } from "@/ui/workbench/routing";
@@ -190,7 +190,7 @@ type AgentBriefProps = {
 };
 
 export function AgentBrief(props: AgentBriefProps) {
-  const deco = useDecoTheme();
+  const deco = useQuietLayout();
   if (deco) {
     return <DecoAgentBrief {...props} />;
   }

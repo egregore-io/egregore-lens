@@ -1,0 +1,277 @@
+{
+  "format": 1,
+  "name": "Obsidian Starlight",
+  "version": "1.0.0",
+  "author": "Egregore",
+  "layout": "quiet",
+  "whole": {
+    "ground": "#000000",
+    "ink": "#f1f4fb",
+    "accent": "#abc5ff"
+  },
+  "basic": {
+    "bg-secondary": "#0a0c12",
+    "bg-tertiary": "#10131b",
+    "bg-hover": "#1c2230",
+    "surface-inset": "#03050a",
+    "surface-raised": "#141822",
+    "surface-selected": "#262e42",
+    "surface-panel": "bg-secondary",
+    "surface-panel-alt": "bg-tertiary",
+    "surface-control": "bg-tertiary",
+    "surface-subtle": "bg-secondary",
+    "surface-muted": "bg-hover",
+    "text-secondary": "#d3d9e6",
+    "text-muted": "#a2abbd",
+    "text-faint": "#8f99ae",
+    "text-on-accent": "#0b1022",
+    "good": "#65ca9e",
+    "warning": "#edb45b",
+    "danger": "#ef7274",
+    "border-subtle": "color-mix(in srgb, var(--lens-edge) 8%, transparent)",
+    "border-default": "color-mix(in srgb, var(--lens-edge) 12%, transparent)",
+    "border-strong": "color-mix(in srgb, var(--lens-edge) 21%, transparent)",
+    "key-ink": "#0b1022",
+    "key-rest-ink": "text-primary",
+    "accent-hover": "#d0dfff",
+    "syntax-keyword": "#dbbaf7",
+    "syntax-string": "#a5dfd9",
+    "syntax-number": "#ffb1ae",
+    "syntax-escape": "#c1b9ff",
+    "md-link": "var(--lens-accent)",
+    "syntax-function": "var(--lens-md-code)",
+    "syntax-property": "var(--lens-accent)",
+    "accent-faint": "color-mix(in srgb, var(--lens-accent) 12%, transparent)",
+    "border-focus": "var(--lens-accent)"
+  },
+  "components": {
+    "text": {
+      "codeInWords": "#ffc78b"
+    },
+    "rail": {
+      "dot": {
+        "edge": "color-mix(in srgb, var(--lens-accent) 55%, transparent)"
+      }
+    },
+    "surfaces": {
+      "edgeColour": "#c9d8ff",
+      "strong": {
+        "hover": {
+          "ground": "surface-selected"
+        }
+      }
+    },
+    "ticket": {
+      "stage": {
+        "doing": "var(--lens-good)",
+        "review": "var(--lens-warning)",
+        "blocked": "var(--lens-danger)"
+      }
+    },
+    "controls": {
+      "hover": {
+        "ground": "bg-hover"
+      }
+    }
+  },
+  "light": {
+    "whole": {
+      "ground": "#dfe5f1",
+      "ink": "#141a2b",
+      "accent": "#284f96"
+    },
+    "basic": {
+      "bg-secondary": "#f6f8fc",
+      "bg-tertiary": "#eaeff7",
+      "bg-hover": "#e9eef7",
+      "surface-inset": "#eaeff7",
+      "surface-raised": "#ffffff",
+      "surface-selected": "#d5ddee",
+      "surface-panel": "bg-secondary",
+      "surface-panel-alt": "bg-tertiary",
+      "surface-control": "bg-tertiary",
+      "surface-subtle": "bg-secondary",
+      "surface-muted": "bg-hover",
+      "text-secondary": "#2c3448",
+      "text-muted": "#4d5770",
+      "text-faint": "#566079",
+      "good": "#036c4a",
+      "warning": "#906100",
+      "danger": "#ad2e38",
+      "border-subtle": "color-mix(in srgb, var(--lens-edge) 8%, transparent)",
+      "border-default": "color-mix(in srgb, var(--lens-edge) 12%, transparent)",
+      "border-strong": "color-mix(in srgb, var(--lens-edge) 20%, transparent)",
+      "accent-faint": "color-mix(in srgb, var(--lens-accent) 12%, transparent)",
+      "border-focus": "var(--lens-accent)",
+      "key-ink": "#ffffff",
+      "text-on-accent": "#ffffff",
+      "accent-hover": "#203d78",
+      "syntax-keyword": "#693785",
+      "syntax-string": "#145754",
+      "syntax-number": "#922937",
+      "syntax-escape": "#493593"
+    },
+    "components": {
+      "text": {
+        "codeInWords": "#85450c"
+      },
+      "surfaces": {
+        "edgeColour": "#1d2f5c",
+        "strong": {
+          "hover": {
+            "ground": "surface-selected"
+          }
+        }
+      },
+      "controls": {
+        "hover": {
+          "ground": "bg-hover"
+        }
+      }
+    },
+    "glass": {
+      "basic": {
+        "stage-bg": "radial-gradient(ellipse 70% 50% at 72% -8%, #ffffff, transparent 70%), radial-gradient(ellipse 40% 50% at 100% 0, #ffe7c2, transparent 60%), var(--lens-bg-primary)",
+        "plate-center": "#f4f6fb",
+        "plate-top-light": "linear-gradient(248deg, #ffffff, transparent 52%)",
+        "plate-rim": "inset 0 1px 0 #ffffff, inset 0 0 0 1px color-mix(in srgb, var(--lens-edge) 12%, transparent)",
+        "plate-lift": "0 16px 30px -20px rgb(29 47 92 / 0.4)",
+        "key-face": "linear-gradient(#34467a, #17233f)",
+        "key-rest-face": "linear-gradient(#ffffff, #e8edf6)"
+      },
+      "components": {
+        "rail": {
+          "plate": {
+            "ground": "var(--lens-plate-center)"
+          }
+        },
+        "window": {
+          "side": {
+            "ground": "var(--lens-plate-center)"
+          }
+        }
+      }
+    },
+    "matte": {
+      "basic": {
+        "stage-bg": "var(--lens-bg-primary)",
+        "plate-center": "#f6f8fc",
+        "plate-rim": "inset 0 0 0 1px color-mix(in srgb, var(--lens-edge) 12%, transparent)",
+        "key-face": "linear-gradient(#1c2a4d 0 0)",
+        "key-rest-face": "linear-gradient(#ffffff 0 0)",
+        "rim": "inset 0 0 0 1px var(--lens-border-default)",
+        "ring": "color-mix(in srgb, var(--lens-edge) 20%, transparent)",
+        "sink": "inset 0 0 0 1px var(--lens-border-default)",
+        "cover": "linear-gradient(var(--lens-surface-raised) 0 0)"
+      },
+      "components": {
+        "rail": {
+          "plate": {
+            "ground": "#f6f8fc"
+          },
+          "row": {
+            "chosen": {
+              "ground": "linear-gradient(var(--lens-surface-selected) 0 0)"
+            }
+          },
+          "key": {
+            "shadow": "0 0 transparent"
+          }
+        },
+        "window": {
+          "side": {
+            "ground": "#f6f8fc"
+          }
+        },
+        "surfaces": {
+          "chosen": {
+            "ground": "surface-selected"
+          },
+          "topEdge": "0 0 transparent"
+        },
+        "tabs": {
+          "count": {
+            "ground": "linear-gradient(var(--lens-bg-hover) 0 0)"
+          }
+        },
+        "controls": {
+          "brightKey": "var(--lens-key-face)",
+          "darkKey": "var(--lens-key-rest-face)"
+        }
+      }
+    }
+  },
+  "dark": {
+    "glass": {
+      "basic": {
+        "stage-bg": "radial-gradient(ellipse 60% 46% at 72% -8%, rgb(171 197 255 / 0.18), rgb(171 197 255 / 0.05) 44%, transparent 66%), radial-gradient(ellipse 40% 60% at 0 40%, rgb(171 197 255 / 0.07), transparent 60%), var(--lens-bg-primary)",
+        "plate-center": "#121520",
+        "plate-top-light": "linear-gradient(248deg, rgb(201 216 255 / 0.12), transparent 42%)",
+        "plate-rim": "inset 0 1px 0 rgb(255 255 255 / 0.15), inset 0 0 0 1px color-mix(in srgb, var(--lens-edge) 12%, transparent)",
+        "plate-lift": "0 16px 34px -20px #000000",
+        "key-face": "linear-gradient(#f7f9ff, #cfd9f2)",
+        "key-rest-face": "linear-gradient(#212838, #161b27)"
+      },
+      "components": {
+        "rail": {
+          "plate": {
+            "ground": "var(--lens-plate-center)"
+          }
+        },
+        "window": {
+          "side": {
+            "ground": "var(--lens-plate-center)"
+          }
+        }
+      }
+    },
+    "matte": {
+      "basic": {
+        "stage-bg": "var(--lens-bg-primary)",
+        "plate-center": "#0a0c12",
+        "plate-rim": "inset 0 0 0 1px color-mix(in srgb, var(--lens-edge) 12%, transparent)",
+        "key-face": "linear-gradient(#e6edff 0 0)",
+        "key-rest-face": "linear-gradient(#141822 0 0)",
+        "rim": "inset 0 0 0 1px var(--lens-border-default)",
+        "ring": "color-mix(in srgb, var(--lens-edge) 21%, transparent)",
+        "sink": "inset 0 0 0 1px var(--lens-border-default)",
+        "cover": "linear-gradient(var(--lens-surface-raised) 0 0)"
+      },
+      "components": {
+        "rail": {
+          "plate": {
+            "ground": "#0a0c12"
+          },
+          "row": {
+            "chosen": {
+              "ground": "linear-gradient(var(--lens-surface-selected) 0 0)"
+            }
+          },
+          "key": {
+            "shadow": "0 0 transparent"
+          }
+        },
+        "window": {
+          "side": {
+            "ground": "#0a0c12"
+          }
+        },
+        "surfaces": {
+          "chosen": {
+            "ground": "surface-selected"
+          },
+          "topEdge": "0 0 transparent"
+        },
+        "tabs": {
+          "count": {
+            "ground": "linear-gradient(var(--lens-bg-hover) 0 0)"
+          }
+        },
+        "controls": {
+          "brightKey": "var(--lens-key-face)",
+          "darkKey": "var(--lens-key-rest-face)"
+        }
+      }
+    }
+  }
+}

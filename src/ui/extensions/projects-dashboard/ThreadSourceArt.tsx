@@ -1,4 +1,5 @@
 import { useId } from "react";
+import { Picture } from "@/ui/theme-views/Picture";
 
 const base = "var(--lens-bg-secondary)";
 const light = "var(--lens-text-primary)";
@@ -91,6 +92,10 @@ function Landmark({ kind, ink, sun, mid }: { kind: ThreadScene; ink: string; sun
 }
 
 export function ThreadSourceArt({ kind }: { kind: ThreadScene }) {
+  return <Picture kind="thread" name={kind}><Scene kind={kind} /></Picture>;
+}
+
+function Scene({ kind }: { kind: ThreadScene }) {
   const id = useId().replace(/:/g, "");
   const { x, y, tone, glow } = scenes[kind];
   const ink = mix(tone, 21);

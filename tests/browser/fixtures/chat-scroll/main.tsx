@@ -13,15 +13,15 @@ import { ChatPanel } from "@/ui/features/chat/ChatPanel";
 import { Composer } from "@/ui/features/chat/composer/Composer";
 import { useFreePlace } from "@/ui/extensions/projects-dashboard/useFreePlace";
 import { buildNexusChatContract } from "../../../../plugins/lens.nexus/ui/chatContract";
-import deco from "../../../../src-tauri/src-python/lens/domains/themes/bundled/obsidian-deco/theme.css?raw";
+import { decoSheet } from "../decoSheet";
 
 const asked = new URLSearchParams(location.search);
 const none = async () => undefined;
 Appearance.applyAppearanceSettings({ ...Appearance.DEFAULT_APPEARANCE, themeMode: "dark", chatDetail: asked.get("detail") ?? "detailed" } as never);
 const sheet = document.createElement("style");
-sheet.textContent = deco;
+sheet.textContent = decoSheet();
 document.head.append(sheet);
-document.documentElement.dataset.lensTheme = "obsidian-deco";
+document.documentElement.dataset.lensLayout = "quiet";
 const runtime = createTestRuntime();
 installLensRuntime(runtime);
 

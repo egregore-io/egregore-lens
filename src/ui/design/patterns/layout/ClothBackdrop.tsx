@@ -210,7 +210,7 @@ function hang(box: HTMLElement, first: string, mood: ClothMood = {}) {
     box = target;
     sizes.observe(box);
     sight.observe(box);
-    theme.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "data-lens-theme"] });
+    theme.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "data-lens-look"] });
     document.addEventListener("visibilitychange", refresh);
     window.addEventListener("pointermove", passBy, { passive: true });
     calm.addEventListener("change", refresh);

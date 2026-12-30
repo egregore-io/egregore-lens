@@ -2,6 +2,7 @@
 // the dial, and below it a card for each part of the project. All of it stands
 // in one window. An opened card takes the room below the big card, nothing
 // else moves.
+import { Picture } from "@/ui/theme-views/Picture";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowRight, MessagesSquare } from "lucide-react";
 import { Identicon } from "@/ui/design/primitives";
@@ -30,6 +31,8 @@ import "./overviewDial.css";
 
 export type OverviewDialProps = {
   projectId: string;
+  /** Which of the covers is the project's. */
+  cover: number;
   /** The project's tickets, newest first; those on the way; those closed. */
   tickets: Ticket[]; current: Ticket[]; closed: Ticket[];
   /** All that count. Null: not known. */
@@ -167,6 +170,7 @@ export function OverviewDial(props: OverviewDialProps) {
   return <div ref={root} className="overview-dial" data-waits={needs.count > 0 ? "" : undefined}>
     <TicketOwnerNamesSource projectIds={[projectId]} />
     <section className="od-hero">
+      <Picture kind="project" index={props.cover} />
       <div className="od-headline">
         <h1>{unavailable ? "Board unavailable" : n ? <>{n}{partial && "+"} {many(n, "ticket")}<br />{review ? "in review" : active ? "in progress" : "open"}</>
           : partial ? "Waiting for updates" : "No open tickets"}</h1>

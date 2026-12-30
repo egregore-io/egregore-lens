@@ -182,14 +182,14 @@ function makeTicketSource(
 }
 
 beforeEach(() => {
-  document.documentElement.dataset.lensTheme = "obsidian-deco";
+  document.documentElement.dataset.lensLayout = "quiet";
   window.localStorage.clear();
   resetChatHeaderCardPreferencesCacheForTest();
 });
 
 afterEach(() => {
   cleanup();
-  delete document.documentElement.dataset.lensTheme;
+  delete document.documentElement.dataset.lensLayout;
   window.localStorage.clear();
   resetChatHeaderCardPreferencesCacheForTest();
   setBriefButtonSeat(null);
@@ -211,7 +211,7 @@ describe("ChatHeaderCard in Obsidian Deco", () => {
       name: "Harbor",
     };
 
-    delete document.documentElement.dataset.lensTheme;
+    delete document.documentElement.dataset.lensLayout;
     const view = render(
       <AgentTools
         source={{ laneKey, ui, offline: false, openBrief: vi.fn(), target }}
@@ -224,7 +224,7 @@ describe("ChatHeaderCard in Obsidian Deco", () => {
     expect(screen.getByRole("button", { name: "Edit tools" })).toBeTruthy();
 
     act(() => {
-      document.documentElement.dataset.lensTheme = "obsidian-deco";
+      document.documentElement.dataset.lensLayout = "quiet";
     });
     view.rerender(
       <AgentTools

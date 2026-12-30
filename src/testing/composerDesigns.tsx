@@ -17,9 +17,9 @@ export function describeDesigns(name: string, tests: (design: Design) => void) {
     beforeEach(() => {
       if (design !== "framed") return;
       if (!getRegisteredExtension("lens.chat")) registerBundledExtension(CHAT_EXTENSION_META, registerComposerItems);
-      document.documentElement.dataset.lensTheme = "obsidian-deco";
+      document.documentElement.dataset.lensLayout = "quiet";
     });
-    afterEach(() => { delete document.documentElement.dataset.lensTheme; });
+    afterEach(() => { delete document.documentElement.dataset.lensLayout; });
     tests(design);
   });
 }

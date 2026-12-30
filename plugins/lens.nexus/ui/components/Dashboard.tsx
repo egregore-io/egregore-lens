@@ -108,7 +108,7 @@ import { Wizard } from "./Wizard";
 import { HarnessMark } from "./HarnessMark";
 import { DetailPage, ListRow, Panel, StatePanel, StatusPill } from "./kit";
 import { avatarForMember } from "../store";
-import { useDecoTheme } from "@/lib/lensTheme";
+import { useQuietLayout } from "@/lib/lensTheme";
 import {
   resolveJobRole,
   useJobRoles,
@@ -250,7 +250,7 @@ function HostedMachinesDevicesSettings({
 
 export function makeNexusSettings(ui: NexusUi) {
   return function NexusSettingsSurface({ params, updateParams }: SurfaceRenderProps) {
-    const deco = useDecoTheme();
+    const deco = useQuietLayout();
     const snapshot = useNexusSnapshot(ui.store);
     const jobRoles = useJobRoles();
     const section = normalizeNexusSettingsSection(params.sectionId);
@@ -349,7 +349,7 @@ export function makeDashboard(ui: NexusUi) {
   return function NexusDashboard({ params, updateParams }: SurfaceRenderProps) {
     const snapshot = useNexusSnapshot(ui.store);
     const jobRoles = useJobRoles();
-    const deco = useDecoTheme();
+    const deco = useQuietLayout();
     useIdentityVersion(ui); // re-render when first-boot completes
     // Sign-in-on-demand: opened from the banner below, closed by the same
     // [x]/Escape as first boot. Keyed off BACKEND write-auth readiness

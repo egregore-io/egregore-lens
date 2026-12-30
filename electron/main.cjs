@@ -473,8 +473,19 @@ const discussions = createSharedDiscussions({
     void appendMainLogEvents([{ event, summary: event, level: "warn", component: "lens.electron" }]).catch(() => {});
   },
 });
+let themesHost;
+/** Themes and snippets. Made when the first one is asked for. */
+function themes() {
+  themesHost ??= loadDiscussionsHost().createThemesHost({
+    async openFolder(folder) { const refused = await shell.openPath(folder); if (refused) throw new Error(refused); },
+    warn: (what) => void appendMainLogEvents([{ event: "lens.themes.left_out", summary: what.slice(0, 300), level: "warn", component: "lens.electron" }]).catch(() => {}),
+  });
+  return themesHost;
+}
+const isThemeCommand = (command) => typeof command === "string" && command.startsWith("themes.");
 // Every window and the phone come through here.
-bridge.invoke = (command, args, readSignal) => discussions.admit(command, () => invokePython(command, args, readSignal), args);
+bridge.invoke = (command, args, readSignal) => isThemeCommand(command)
+  ? Promise.resolve().then(() => themes().invoke(command, args, "elsewhere")) : discussions.admit(command, () => invokePython(command, args, readSignal), args);
 const shownTakeoverNotices = new Set();
 const pendingTakeoverNotices = [];
 const pendingOpenTargets = [];
@@ -1232,6 +1243,10 @@ ipcMain.handle("lens:invoke", (event, command, args) => {
       args,
       bridge.pending.timeoutMs,
     );
+  }
+  if (isThemeCommand(command)) {
+    const from = workbenchWindows.has(event.sender) && event.senderFrame === event.sender.mainFrame ? "window" : "elsewhere";
+    return answerInvoke(async () => themes().invoke(command, args, from), command, args, bridge.pending.timeoutMs);
   }
   if (typeof command === "string" && (command.startsWith("workspace.") || command.startsWith("logs."))) {
     const core = getCoreFilesAndLogs();

@@ -5,6 +5,7 @@ import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { LOCAL_TOKENS, TOKENS } from "../src/ui/design/tokens/tokenRegistry.ts";
+import { MIXED, WHOLE } from "../src/lib/theme/mixed.ts";
 
 const FOUNDATIONS = "src/ui/design/foundations", REGISTRY = "src/ui/design/tokens/designTokenRegistry.json", LIST = "src/ui/design/tokens/tokenRegistry.ts";
 const OPEN = "/* Written from tokenRegistry.ts by `npm run tokens`. Change it there. */", CLOSE = "/* End of what is written. */";
@@ -35,8 +36,10 @@ function stylesheet(file, now) {
 
 function registry(now) {
   const { tokens: _, ...rest } = JSON.parse(now), appearance = readFileSync("src/lib/appearance.ts", "utf8");
+  // The person's own ground, ink and accent, and what Lens mixes from them.
+  const mixed = new Set([...Object.values(WHOLE), ...Object.values(MIXED).flat().map(([token]) => token)].map((token) => `--lens-${token}`));
   const entry = (name, kind, file, is) => {
-    const written = appearance.includes(`"${name}"`), aliases = is === undefined ? [] : refs(is);
+    const written = appearance.includes(`"${name}"`) || mixed.has(name), aliases = is === undefined ? [] : refs(is);
     return { name, kind, source: written ? "foundation-and-runtime" : aliases.length ? "alias" : "foundation", foundationFiles: [file], appearanceKeys: written ? [name.slice(2).replaceAll("-", ".")] : [],
       runtimeWriter: written && { file: "src/lib/appearance.ts", function: "applyAppearanceSettings" }, aliases, consumerScope: "app-wide" };
   };

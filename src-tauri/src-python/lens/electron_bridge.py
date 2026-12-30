@@ -217,12 +217,7 @@ _EXPLICIT_READ_COMMANDS = frozenset({
     "projects.resolve_commits",
     "projects.resolve_symbols",
     "projects.search_content",
-    "read_snippet_css",
-    "read_theme_css",
     "record_layout_measurements",
-    "themes.discover",
-    "themes.read_css",
-    "themes.read_snippet",
 })
 
 _READ_METHODS = frozenset({

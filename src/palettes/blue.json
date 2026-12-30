@@ -1,0 +1,44 @@
+{
+  "format": 1,
+  "name": "Blue",
+  "swatches": [
+    "#0f2f66",
+    "#3f7fd8",
+    "#a9ccff"
+  ],
+  "dark": {
+    "whole": {
+      "accent": "#7db3ff"
+    },
+    "basic": {
+      "text-on-accent": "#04122b",
+      "md-link": "accent",
+      "surface-selected": "#1d3357"
+    },
+    "components": {
+      "text": {
+        "codeInWords": "#a9ccff"
+      }
+    }
+  },
+  "light": {
+    "whole": {
+      "accent": "#0a5cc7"
+    },
+    "basic": {
+      "text-on-accent": "#ffffff",
+      "md-link": "accent",
+      "surface-selected": "#cfe0f8",
+      "key-face": "linear-gradient(#2f7be0, #0f4fae)",
+      "key-ink": "#ffffff"
+    },
+    "components": {
+      "text": {
+        "codeInWords": "#0a4a9e"
+      },
+      "controls": {
+        "brightKey": "linear-gradient(#2f7be0, #0f4fae)"
+      }
+    }
+  }
+}

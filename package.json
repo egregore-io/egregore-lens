@@ -96,6 +96,7 @@
     "rehype-raw": "^7.0.0",
     "remark-math": "^6.0.0",
     "streamdown": "^2.5.0",
+    "sucrase": "^3.35.1",
     "tauri-plugin-pytauri-api": "^0.8.0",
     "unist-util-visit": "^5.1.0",
     "ws": "^8.21.1",

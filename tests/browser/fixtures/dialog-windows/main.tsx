@@ -29,15 +29,15 @@ import { NewChannelModal } from "../../../../plugins/lens.nexus/ui/components/Ne
 import { Wizard } from "../../../../plugins/lens.nexus/ui/components/Wizard";
 import { ConfirmDialog as ProfileConfirm } from "../../../../plugins/lens.nexus/ui/components/profile/ProfileParts";
 import { WhoGroup } from "../../../../plugins/lens.nexus/ui/toolShelf/ShelfParts";
-import decoTheme from "../../../../src-tauri/src-python/lens/domains/themes/bundled/obsidian-deco/theme.css?raw";
+import { decoSheet } from "../decoSheet";
 
 const query = new URLSearchParams(location.search);
 const root = document.documentElement;
 root.dataset.theme = query.get("mode") ?? "dark";
 root.dataset.surface = "matte";
 if (query.get("theme") !== "void") {
-  root.dataset.lensTheme = "obsidian-deco";
-  document.head.append(Object.assign(document.createElement("style"), { textContent: `@layer lens-theme {${decoTheme}}` }));
+  root.dataset.lensLayout = "quiet";
+  document.head.append(Object.assign(document.createElement("style"), { textContent: `@layer lens-theme {${decoSheet()}}` }));
 }
 if (innerWidth < 600) {
   root.dataset.lensPhone = "";

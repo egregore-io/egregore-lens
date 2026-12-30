@@ -80,6 +80,8 @@ vi.mock("@/stores/workbench/appChrome", () => ({
     selectTheme: vi.fn(),
     snippets: [],
     themes: [],
+    palettes: [],
+    fonts: [],
     toggleSnippet: vi.fn(),
   }),
 }));

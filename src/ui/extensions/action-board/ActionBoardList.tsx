@@ -1,4 +1,5 @@
 import { agentFaceSeed } from "@/lib/ticketOwnerDisplay";
+import { Picture, usePictures } from "@/ui/theme-views/Picture";
 import { libraryStageLabel } from "./boardLibraryModel";
 import { Button, Input } from "@/ui/design/primitives";
 import { TicketPresenter } from "@/ui/design/patterns";
@@ -485,6 +486,7 @@ const VirtualizedActionListGroups = memo(function VirtualizedActionListGroups<
 }) {
   const { containerRef, pendingProbe, virtualize, virtualizer, scrollMargin } =
     useActionBoardVirtualList(virtualEntries, { keep });
+  const pictures = usePictures();
   const stageOf = (group: ListGroup) => group.status ? statusStage(group.status, scope ?? "") : "todo";
   /** Where the middle of each part stands from the top of the canvas, whether its rows are drawn or not. */
   const plan = (canvas: HTMLCanvasElement) => {
@@ -511,7 +513,7 @@ const VirtualizedActionListGroups = memo(function VirtualizedActionListGroups<
   return (
     <div ref={containerRef} className="lens-abl-groups">
       <StackMotion within={containerRef} stamp={stamp} list={`${list}/${virtualize}`} still={pendingProbe} wave pieces={linesOf} nameOf={ticketOf} />
-      {falling && groups.length && !pendingProbe ? <Ribbon way="down" className="board-fall-ribbon" stages={groups.map(stageOf)} plan={plan} /> : null}
+      {falling && groups.length && !pendingProbe && !pictures ? <Ribbon way="down" className="board-fall-ribbon" stages={groups.map(stageOf)} plan={plan} /> : null}
       {pendingProbe ? null : virtualize ? (
         <div
           className="lens-abl-virtual"
@@ -653,6 +655,7 @@ function GroupHeader({ group, folded, falling, scope, onToggle, onOpen, quickAdd
       {group.uncounted ? <UncountedTag /> : null}
       {quickAdd}
       {grouping}
+      {group.kind === "status" && group.status ? <Picture kind="stage" name={statusStage(group.status, scope ?? "")} /> : null}
     </header>
   );
   return (

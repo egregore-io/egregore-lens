@@ -7,10 +7,12 @@ vi.mock("@/runtime", () => ({ useLensRuntime: vi.fn() }));
 
 const root = document.documentElement;
 const select = (themeId: string | null, snippets: string[] = []) =>
-  writeThemingSelection({ themeId, snippets });
+  writeThemingSelection({ themeId, palette: null, snippets });
 const reader = {
-  readThemeCss: async (id: string) => `/* ${id} */`,
+  readThemeLook: async (id: string | null) => ({ themes: id ? [{ id, said: null, css: `/* ${id} */` }] : [], palette: null }),
   readSnippetCss: async (id: string) => `/* ${id} */`,
+  list: async () => ({ themes: [], snippets: [], root: "" }),
+  readThemeView: async () => null,
 };
 
 afterEach(async () => {
@@ -31,18 +33,18 @@ it("restores the selected theme scope with its styles and clears both on reset",
   expect(document.querySelector("#lens-theme-css, #lens-user-css")).toBeNull();
 });
 
-it("ignores an obsolete theme read after switching to Prism", async () => {
+it("ignores an obsolete theme read after switching to Starlight", async () => {
   select("obsidian-deco");
-  let finish!: (value: string) => void;
+  let finish!: (value: Awaited<ReturnType<typeof reader.readThemeLook>>) => void;
   const slow = reapplyPersistedTheme({
-    ...reader, readThemeCss: () => new Promise(resolve => { finish = resolve; }),
+    ...reader, readThemeLook: () => new Promise(resolve => { finish = resolve; }),
   });
-  select("obsidian-prism");
+  select("obsidian-starlight");
   await reapplyPersistedTheme(reader);
-  finish("/* late */");
+  finish({ themes: [{ id: "obsidian-deco", said: null, css: "/* late */" }], palette: null });
   await slow;
-  expect(root.dataset.lensTheme).toBe("obsidian-prism");
-  expect(document.querySelector("#lens-theme-css")?.textContent).toContain("obsidian-prism");
+  expect(root.dataset.lensTheme).toBe("obsidian-starlight");
+  expect(document.querySelector("#lens-theme-css")?.textContent).toContain("obsidian-starlight");
 });
 
 it("wears Obsidian Deco until somebody chooses, and keeps Obsidian Void once it was chosen", async () => {

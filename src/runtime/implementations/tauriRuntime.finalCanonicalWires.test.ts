@@ -45,7 +45,7 @@ import {
   getSubscriptionUsage,
   listThemes,
   readSnippetCss,
-  readThemeCss,
+  readThemeLook,
 } from "./tauriDomains";
 
 describe("final runtime canonical wire names", () => {
@@ -200,12 +200,12 @@ describe("final runtime canonical wire names", () => {
 
   it("uses canonical themes wire names", async () => {
     await listThemes();
-    await readThemeCss("theme-1");
+    await readThemeLook("theme-1", null);
     await readSnippetCss("snippet-1");
 
     expect(vi.mocked(invokeBackend).mock.calls.map((call) => call[0])).toEqual([
       "themes.discover",
-      "themes.read_css",
+      "themes.read_look",
       "themes.read_snippet",
     ]);
   });

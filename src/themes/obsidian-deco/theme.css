@@ -1,0 +1,22 @@
+/* What Deco draws differently and no value can say. It goes as soon as a theme can draw these places itself. */
+
+/* A project may have a raised colour of its own. */
+:root[data-surface="matte"]:not([data-theme="light"]) [data-lens-theme-scope] {
+  --lens-cover: linear-gradient(var(--lens-surface-raised) 0 0);
+}
+
+/* A project's board lets the light of the page through. */
+:root[data-surface="matte"]:not([data-theme="light"]) .lens-projects-dashboard .lens-board-surface { background: none; }
+
+.lens-composer-shell, .lens-peek-shell, .lens-settings-card {
+  border-color: var(--lens-border-default);
+  background-color: var(--lens-surface-panel);
+  background-image: var(--lens-plate-top-light);
+}
+.lens-composer-shell:focus-within {
+  border-color: var(--lens-border-focus);
+  background-color: var(--lens-bg-tertiary);
+}
+.lens-settings-card-head, .lens-settings-section-title {
+  letter-spacing: -0.018em;
+}

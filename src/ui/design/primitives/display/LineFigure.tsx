@@ -52,7 +52,7 @@ export function LineFigure({ draw, label, className, warning, follows }: {
       ink.current = null;
       run.redraw();
     });
-    theme.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "data-lens-theme"] });
+    theme.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "data-lens-look"] });
     // What scrolls around it may show another part of it.
     const scrolled = (event: Event) => { if (event.target instanceof Node && event.target.contains(sheet)) run.redraw(); };
     document.addEventListener("scroll", scrolled, { capture: true, passive: true });

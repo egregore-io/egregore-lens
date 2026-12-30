@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
+import { Picture } from "@/ui/theme-views/Picture";
 import { ArrowLeft, Info, Pin, Settings, Shield } from "lucide-react";
 import { OnOff, RowButton, RowGroup, SettingLine, SettingsLookContext, StateWord, type SettingsLook } from "@/ui/design/patterns/settingRows";
 import { LineDrawing } from "@/ui/design/primitives/display/LineDrawing";
@@ -94,7 +95,7 @@ function Overview({ plugins, asking, busy, decide, setEnabled }: { plugins: read
           return (
             <li key={plugin.id}>
               <button type="button" className="lens-plugin-cell" onClick={start ?? (() => openPluginPage(plugin.id))}>
-                <LineDrawing card name={pluginWords(plugin.id)?.drawing ?? "active"} />
+                <Picture kind="thread" name={plugin.id} className="lens-plugin-picture"><LineDrawing card name={pluginWords(plugin.id)?.drawing ?? "active"} /></Picture>
                 <span className="lens-plugin-name"><PluginIcon id={plugin.id} /><b>{plugin.name}</b></span>
                 <small>{plugin.say}</small>
               </button>
@@ -177,7 +178,7 @@ function OnePlugin({ plugin, plugins, loaded, busy, decide, setEnabled, onBack, 
   const used = plugins.flatMap((other) => other.asks.filter((asked) => asked.id === plugin.id).map((asked) => ({ other, asked })));
   return (
     <div ref={root}>
-      <LineDrawing name={words?.drawing ?? "active"} className="lens-page-drawing" />
+      <Picture kind="backdrop" name="settings" of={plugin.id} className="lens-page-drawing"><LineDrawing name={words?.drawing ?? "active"} className="lens-page-drawing" /></Picture>
       <header className="lens-page-head" data-drawn="">
         <button type="button" className="lens-row-back" onClick={onBack}><ArrowLeft aria-hidden="true" />{backLabel}</button>
         <div className="lens-plugin-title">

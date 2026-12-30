@@ -23,7 +23,7 @@ import {
 } from "@/ui/workbench/contracts";
 import type { SurfaceInstance } from "@/ui/workbench/protocol";
 import { buildNexusChatContract } from "../../../../plugins/lens.nexus/ui/chatContract";
-import deco from "../../../../src-tauri/src-python/lens/domains/themes/bundled/obsidian-deco/theme.css?raw";
+import { decoSheet } from "../decoSheet";
 
 const asked = new URLSearchParams(location.search);
 const none = async () => undefined;
@@ -33,7 +33,7 @@ Appearance.applyAppearanceSettings({
   chatDetail: asked.get("detail") ?? "detailed",
 } as never);
 const sheet = document.createElement("style");
-sheet.textContent = deco + `
+sheet.textContent = decoSheet() + `
   html, body, #root { height: 100%; width: 100%; margin: 0; overflow: hidden; }
   .lens-app-shell { position: relative; height: 100%; width: 100%; display: flex; flex-direction: column; }
   .rs-bench-body { flex: 1; min-height: 0; position: relative; }
@@ -44,7 +44,7 @@ sheet.textContent = deco + `
   }
 `;
 document.head.append(sheet);
-document.documentElement.dataset.lensTheme = "obsidian-deco";
+document.documentElement.dataset.lensLayout = "quiet";
 const runtime = createTestRuntime();
 installLensRuntime(runtime);
 

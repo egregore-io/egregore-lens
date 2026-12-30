@@ -3,12 +3,14 @@ import type { RowWords } from "@/ui/design/patterns/settingRows";
 import type { SettingsContribution, SettingsRowDef } from "./settingsContribution";
 import { PROJECT_JOB_ROLES_PAGE } from "./jobRolesSettingsIds";
 
-/** `into`: the row that has taken this one's place. */
-type Row = RowWords & Readonly<{ into?: string; keywords?: readonly string[] }>;
+/** `into`: the row that has taken this one's place. `in`: the section it stands in now, when that is not the registered one. */
+type Row = RowWords & Readonly<{ into?: string; in?: string; keywords?: readonly string[] }>;
 type PageWords = Readonly<{
   title?: string;
   say: string;
   drawing?: LineDrawingName;
+  /** The page takes all the room and brings its own head. It is the same in every theme, and so are its words. */
+  fills?: boolean;
   /** The tabs of the page; `within` names the tab that holds a section without one. */
   tabs?: Readonly<Record<string, string>>;
   within?: Readonly<Record<string, string>>;
@@ -28,38 +30,40 @@ const PAGES: Readonly<Record<string, PageWords>> = {
     say: "Who you are in Lens, for your agents and for people you work with.",
   },
   appearance: {
-    say: "How Lens looks.", drawing: "horizon",
-    tabs: { themes: "Theme", layout: "Layout", typography: "Text", colors: "Colours" },
-    within: { advanced: "themes" },
+    say: "How Lens looks.", fills: true,
+    tabs: { themes: "Theme", layout: "Light or dark, and surface", typography: "Text and chat", colors: "Your own colours", movement: "Movement", advanced: "More" },
+    within: { layout: "themes" },
     rows: {
       themes: { label: "Theme" },
-      "import-theme": { label: "Bring in a theme" },
-      "copy-theme": { label: "Copy this theme" },
+      palette: { label: "Colours" },
+      "import-theme": { label: "Bring in a look", in: "advanced" },
+      "copy-theme": { label: "Copy my look", in: "advanced" },
+      "reset-appearance": { label: "Set everything back", in: "advanced" },
       "live-preview": { label: "Preview" },
-      mode: { options: { light: "Light", dark: "Dark", system: "Like the computer" } },
+      mode: { label: "Light or dark" },
       "surface-finish": { label: "Surface" },
-      density: { label: "Spacing" },
-      "chat-detail": { label: "Chat" },
-      "translucent-sidebar": { label: "See-through sidebar" },
-      "sound-when-lens-opens": { label: "Sound of the opening" },
+      density: { label: "Spacing", in: "typography" },
+      "chat-detail": { label: "How much of an agent’s work a chat shows", in: "typography" },
+      "chat-senders": { label: "Faces beside a chat", in: "typography" },
+      "translucent-sidebar": { label: "See-through sidebar", in: "colors" },
+      contrast: { in: "colors" },
+      "opening-animation": { label: "Opening", in: "movement" },
+      "sound-when-lens-opens": { label: "Sound of the opening", in: "movement" },
       "play-the-opening-again": { into: "opening-animation" },
+      "moving-backgrounds": { label: "Living pictures", in: "movement" },
+      "graphics-card": { in: "advanced" },
       "ui-font": { label: "Font" },
       "code-font": { label: "Font for code" },
-      "font-size": { label: "Text size" },
+      "font-size": { label: "Size of the text" },
       "ui-font-size": { into: "font-size" },
-      "code-font-size": { label: "Code size" },
-      "chat-width": { hint: "How long a line in a chat can get." },
+      "code-font-size": { label: "Size of code" },
+      "chat-width": { label: "Width of a line" },
       "chat-width-presets": { into: "chat-width" },
       accent: { label: "Highlights" },
-      foreground: { label: "Text" },
+      foreground: { label: "Words" },
       "custom-themes": { label: "Your own themes" },
-      "themes-folder": { hint: "Put your own themes and styles here. Lens finds them." },
+      "themes-folder": { label: "My folder" },
     },
-    more: [
-      { id: "opening-animation", section: "layout", label: "Opening animation", keywords: ["startup", "motion"] },
-      { id: "moving-backgrounds", section: "layout", label: "Moving backgrounds", keywords: ["background animation", "motion", "drawings"] },
-      { id: "graphics-card", section: "layout", label: "Graphics card", keywords: ["graphics", "gpu", "video", "card", "memory"] },
-    ],
   },
   context: {
     say: "What you see when you look into a request.", drawing: "decision",
@@ -166,15 +170,15 @@ export function settingsPageWords(pageId: string): PageWords | undefined {
 
 /** The tab a section stands in, and the row that took a row's place. */
 export function settingsPlace(pageId: string, section?: string, row?: string): { section?: string; row?: string } {
-  const words = PAGES[pageId];
-  return { section: section && (words?.within?.[section] ?? section), row: row && (words?.rows?.[row]?.into ?? row) };
+  const words = PAGES[pageId], now = row && (words?.rows?.[row]?.into ?? row);
+  return { section: (now && words?.rows?.[now]?.in) ?? (section && (words?.within?.[section] ?? section)), row: now };
 }
 
-/** The registered pages as the quiet look names them. Search finds the old names as well. */
-export function inPlainWords(pages: readonly SettingsContribution[]): SettingsContribution[] {
+/** The registered pages as the quiet look names them. Search finds the old names as well. Elsewhere only the pages that are the same in every theme. */
+export function inPlainWords(pages: readonly SettingsContribution[], quiet = true): SettingsContribution[] {
   return pages.map((page) => {
     const words = PAGES[page.route.pageId];
-    if (!words) return page;
+    if (!words || (!quiet && !words.fills)) return page;
     const title = words.title ?? page.title;
     const moved = (page.rows ?? []).filter((row) => words.rows?.[row.id]?.into);
     const rows = [...(page.rows ?? []).filter((row) => !moved.includes(row)), ...(words.more ?? [])].map((row) => {

@@ -102,7 +102,7 @@ export function Ribbon({ way, stages, plan, beside, draws, className }: {
     const sizes = new ResizeObserver(run.redraw);
     around.current?.().forEach(part => sizes.observe(part));
     const theme = new MutationObserver(() => { readInks(); run.redraw(); });
-    theme.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "data-lens-theme"] });
+    theme.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "data-lens-look"] });
     // Whatever scrolls around it takes the ribbon along, also while it stands still.
     const scrolled = (event: Event) => { if (event.target instanceof Node && event.target.contains(sheet)) run.redraw(); };
     document.addEventListener("scroll", scrolled, { capture: true, passive: true });

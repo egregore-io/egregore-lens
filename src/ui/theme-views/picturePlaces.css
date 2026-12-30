@@ -1,0 +1,66 @@
+/* How the screens are arranged when the theme draws pictures. Without one, none of this holds. */
+:root[data-lens-pictures] {
+  /* Drawings of lines are faint; pictures stand in their own colours. */
+  & .lens-picture:is(.nerve-poster-art, .kb-card-art, .lens-page-drawing, .pc-scene) { opacity: 1; filter: none; }
+  & .lens-picture.pc-scene { inset: 0; inline-size: 100%; block-size: 100%; }
+
+  /* Peeks: the place lies behind the end of the head. */
+  & .lens-picture.lens-peek-wave { inline-size: 62%; block-size: 100%; opacity: .85; mask-image: linear-gradient(to right, transparent, black 78%); }
+
+  /* Projects: the place stands over the page and fades into it. */
+  & .projects-room-picture { position: absolute; inset: 0 0 auto; block-size: 52%; mask-image: linear-gradient(black 58%, transparent); }
+
+  /* A project's page begins sooner: its cover is only as high as its name. */
+  & .projects-room-picture[data-picture="project"] { block-size: 34%; mask-image: linear-gradient(black 20%, transparent); }
+
+  /* A project: its cover fills the big card, under the words and the dial. */
+  & .od-hero > .lens-picture { position: absolute; inset: 0; }
+  & .od-hero > .lens-picture ~ * { position: relative; }
+  & .od-hero > .od-dial { border-radius: 50%; background: radial-gradient(circle closest-side, color-mix(in srgb, var(--od-hero) 86%, transparent) 88%, transparent); }
+
+  /* The board: every stage is a place, with its name on it. */
+  & .board-flow {
+    grid-template-rows: auto; padding-block-start: .75rem;
+    & .board-stage { grid-row: 1; min-block-size: calc(100cqb - .75rem); }
+    & .board-stage[data-open] .board-stage-head { position: relative; isolation: isolate; overflow: hidden; align-items: flex-end; block-size: 6.75rem; margin-block-end: .5rem; padding: .375rem; border-radius: var(--lens-radius-xl); }
+    & .board-stage-head > .lens-picture { position: absolute; inset: 0; z-index: -1; }
+    & .board-stage-head > .lens-picture::after { content: ""; position: absolute; inset: 0; background: var(--lens-picture-foot); }
+    & .board-stage[data-open] .board-stage-head :is(.board-stage-name, .board-stage-name > span, .board-stage-name > svg:last-child, .lens-board-quick-add-btn, .lens-board-column-menu) { color: var(--lens-picture-ink); }
+    & .board-stage:not([data-open]) .board-stage-head { overflow: hidden; border-radius: inherit; isolation: isolate; & > .lens-picture { opacity: .6; } }
+  }
+  /* The list: the place stands where the ribbon falls otherwise. */
+  & .lens-abl[data-falling] .board-fall-head > .lens-picture {
+    position: absolute; inset-inline-start: calc(1.125rem - var(--fall)); inset-block-start: 2.75rem; inline-size: calc(var(--fall) - 2.75rem); block-size: 5.25rem; border-radius: var(--lens-radius-xl);
+  }
+  & .lens-abl[data-falling] section.lens-abl-group { min-block-size: 8.5rem; }
+  & .lens-abl[data-falling] .lens-abl-group:is(section:first-of-type, [data-index="0"]) .board-fall-head > .lens-picture { inset-block-start: .875rem; }
+
+  /* A ticket: the place of its stage behind the title. */
+  & .ticket-what > .lens-picture { margin: -.6rem calc(-1 * var(--ticket-side)) -3.25rem; block-size: 10.5rem; mask-image: linear-gradient(black 46%, transparent); }
+  & .ticket-what > .lens-picture ~ * { position: relative; }
+
+  /* Pages: a cover shows its place upright and whole. */
+  & .lens-picture.nerve-cover-art { inset: 0; inline-size: 100%; block-size: 100%; transform: none; }
+  & button:hover > .nerve-cover .lens-picture.nerve-cover-art { transform: scale(1.04); }
+  & .nerve-cover.is-wide { mask-image: linear-gradient(black 40%, transparent 96%); }
+  & .lens-picture.nd-deco-banner-art, & .lens-picture.nd-deco-cover-art { inset: 0 0 0 auto; inline-size: 72%; block-size: 100%; mask-image: linear-gradient(90deg, transparent, black 56%); }
+
+  /* A new chat stands in the place itself. */
+  & .lens-chat-shell-place { position: absolute; inset: 0; z-index: 0; }
+
+  & .nx-first-place { position: absolute; inset: 0; }
+  & .nx-first-place ~ * { z-index: 1; }
+
+  /* A plugin in the list of all. */
+  & .lens-plugin-picture { block-size: 8.625rem; margin: 1rem 0 .625rem; border-radius: var(--lens-radius-xl); }
+
+  /* A page of the settings. */
+  & .lens-picture.lens-page-drawing { inset: 0 0 auto auto; inline-size: min(34rem, 72%); block-size: 13rem; }
+
+  /* These pages stand on the plate itself. */
+  & :is(.nx-ns-shell, .nx-ag-page) { background: none; }
+
+  /* The agents stand around the round body of their computer. */
+  & .nx-ag-ground { position: absolute; inset: 0; }
+  & .nx-ag-body { position: absolute; aspect-ratio: 1; translate: -50% -50%; }
+}

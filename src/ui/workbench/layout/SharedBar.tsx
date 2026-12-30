@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { usePictures } from "@/ui/theme-views/Picture";
 import { flushSync } from "react-dom";
 import { onceRailStill } from "@/stores/workbench/railShell";
 import { isLayoutResizeActive, subscribeLayoutResizeActive } from "@/ui/workbench/routing/panelDragSignals";
@@ -218,12 +219,14 @@ export function SharedBar({ stamp }: { stamp: unknown }) {
   // The lines are made once for a height and only stretched to the width, so an edge
   // that is dragged costs no new lines.
   const height = picture?.bar?.h ?? 0;
-  const lines = useMemo(() => (height ? barLines(LINES_WIDTH, height) : []).map(({ d, opacity }, index) => (
+  // A theme with pictures of its own has no lines beside them.
+  const pictures = usePictures();
+  const lines = useMemo(() => (height && !pictures ? barLines(LINES_WIDTH, height) : []).map(({ d, opacity }, index) => (
     <g key={index} opacity={opacity}>
       <path className="lens-shared-bar-lit" transform="translate(0 1)" d={d} />
       <path className="lens-shared-bar-cut" d={d} />
     </g>
-  )), [height]);
+  )), [height, pictures]);
   const stretched = picture?.bar ? `translate(${picture.bar.x} 0) scale(${picture.bar.w / LINES_WIDTH} 1)` : undefined;
   return (
     <svg ref={own} className="lens-shared-bar" aria-hidden="true" data-has-bar={picture?.bar ? "" : undefined}>

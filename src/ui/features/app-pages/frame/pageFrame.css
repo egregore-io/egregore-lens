@@ -207,6 +207,8 @@
   :is(.lens-page-side, .lens-page-main) { background: var(--lens-plate-light, var(--lens-plate-top-light)); }
   .lens-page-side { box-sizing: border-box; flex: none; width: 17rem; min-height: 0; border-inline-end: 1px solid var(--lens-border-subtle); }
   .lens-page-main { position: relative; flex: 1; min-width: 0; overflow-y: auto; scrollbar-gutter: stable; }
+  .lens-page-main[data-fills], .lens-settings-main:has(> .lens-page-fills) { display: flex; flex-direction: column; overflow: hidden; scrollbar-gutter: auto; }
+  .lens-page-fills { flex: 1; min-width: 0; min-height: 0; }
   @container lens-page-frame (max-width: 53.75rem) {
     .lens-page-side { display: none; }
     .lens-page-main > .lens-page-bar { display: flex; position: static; }

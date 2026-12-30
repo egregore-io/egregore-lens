@@ -1,4 +1,4 @@
-import { useDecoTheme } from "@/lib/lensTheme";
+import { useQuietLayout } from "@/lib/lensTheme";
 import type { Appearance, ThemeTab } from "./projectAppearance";
 
 export const designNames = { deco: "Obsidian Deco", starlight: "Obsidian Starlight" } as const;
@@ -9,5 +9,5 @@ export function resolveDesign(value: Appearance, tab: ThemeTab | undefined, lens
 }
 
 export function useLensDesign(): ProjectDesign {
-  return useDecoTheme() ? "deco" : "starlight";
+  return useQuietLayout() ? "deco" : "starlight";
 }

@@ -1,3 +1,4 @@
+import { verifyNexusPackage } from "./verify-nexus-package.mjs";
 import { bundleOfficeCli } from "./bundle-officecli.mjs";
 import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
@@ -86,6 +87,7 @@ await copyAppEntry("electron");
 await copyAppEntry(path.join("node_modules", "ws"));
 await copyAppEntry(path.join("node_modules", "@egregore", "nexus-sdk"));
 await copyNodePty();
+await verifyNexusPackage(outDir);
 await copyAppEntry(path.join("src-tauri", "src-python"));
 await copyAppEntry("plugins");
 await bundleOfficeCli(appDir);

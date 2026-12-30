@@ -7,6 +7,7 @@
  *   node scripts/build-electron-win32-installer.mjs [--source-dir <DIR>] [--skip-prealpha]
  */
 
+import { verifyNexusPackage } from "./verify-nexus-package.mjs";
 import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
@@ -61,6 +62,7 @@ await fs.access(iconFile);
 
 requireSoakedPayload(sourceDir, soak);
 await writeInstallManifest(sourceDir);
+await verifyNexusPackage(sourceDir);
 
 const makensis = await resolveMakensis();
 await fs.mkdir(outRoot, { recursive: true });

@@ -19,6 +19,7 @@ import { ConversationReplies } from "./ConversationReplies";
 // no message markup here. Session rows are pushed; thread/DM history follows
 // the gateway read projection.
 import {
+  createContext,
   type ReactNode,
   startTransition,
   useDeferredValue,
@@ -31,8 +32,10 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { Clock, RotateCcw, Send, TriangleAlert } from "lucide-react";
+import { Clock, RotateCcw, Send, TriangleAlert, X } from "lucide-react";
 import { humanErrorMessage } from "@/lib/humanErrors";
+import { withLookedAt } from "@/lib/lookedAt";
+import type { DockedChatContext } from "@/stores/workbench/agentReach";
 import { phoneCacheActive } from "@/lib/phoneCache";
 import { useLiveTextPreview } from "../liveTextPreview";
 import { HistoryGaps } from "../recordingEvidence";
@@ -748,6 +751,9 @@ function FirstTranscriptRows() {
   return null;
 }
 
+/** Optional "what the person is looking at" context when Conversation is docked beside a whole-screen window. */
+export const DockedChatLookedAtContext = createContext<DockedChatContext | null>(null);
+
 export function makeConversation(ui: NexusUi) {
   const LiveConversation = makeLiveConversation(ui);
   return function Conversation(props: SurfaceRenderProps) {
@@ -899,9 +905,10 @@ export function makeConversation(ui: NexusUi) {
       const activeMap = nexusDrafts(ui).seats;
       const held = transferArmed
         ? (requestedSourceKey ? activeMap?.get(requestedSourceKey) : undefined) ??
-          (draftKey ? activeMap?.get(draftKey) : undefined)
+          (draftKey ? activeMap?.get(draftKey) : undefined) ??
+          (identityDraftKey ? activeMap?.get(identityDraftKey) : undefined)
         : frameSurfaceId && draftKey
-          ? activeMap?.get(draftKey)
+          ? activeMap?.get(draftKey) ?? (identityDraftKey ? activeMap?.get(identityDraftKey) : undefined)
           : undefined;
       if (!mismatched && held && canReuse(held)) {
         return {
@@ -1046,12 +1053,16 @@ export function makeConversation(ui: NexusUi) {
           activeMap.delete(requestedSourceKey);
           nexusDrafts(ui).retained.delete(requestedSourceKey);
         }
-        activeMap.set(draftKey, {
+        const seatEntry = {
           draft,
           transferKey,
           viewer: drafts.viewer,
           gateway: drafts.gateway,
-        });
+        };
+        activeMap.set(draftKey, seatEntry);
+        if (identityDraftKey) {
+          activeMap.set(identityDraftKey, seatEntry);
+        }
       }
       return () => {
         draft.mounts--;
@@ -1060,6 +1071,9 @@ export function makeConversation(ui: NexusUi) {
           if (!draft.mounts) {
             if (draftKey) {
               const activeMap = nexusDrafts(ui).seats;
+              if (identityDraftKey && activeMap?.get(identityDraftKey)?.draft === draft) {
+                activeMap.delete(identityDraftKey);
+              }
               if (activeMap?.get(draftKey)?.draft === draft) {
                 activeMap.delete(draftKey);
                 if (frameSurfaceId && transferKey) {
@@ -1335,6 +1349,12 @@ function makeLiveConversation(ui: NexusUi) {
   return function NexusConversation({ params, active, close, chatBinding, updateParams, snapshot, draft, traceChat }: SurfaceRenderProps & { traceChat: boolean; snapshot: NexusSnapshot; draft: HeldDraft }) {
     const frameUnderAppHeader = useSurfaceFrameUnderAppHeader();
     const needsAppHeaderInset = frameUnderAppHeader ?? true;
+    const lookedAtContext = useContext(DockedChatLookedAtContext);
+    const [dismissedLookedAt, setDismissedLookedAt] = useState<string | null>(null);
+    const activeLookedAt =
+      params.mode === "session" && lookedAtContext && dismissedLookedAt !== lookedAtContext.link
+        ? lookedAtContext
+        : null;
     // In-place sign-in (Maintainer, dm m_4079e6ae): the human gets blocked HERE,
     // mid-conversation — a dashboard-only affordance doesn't repair the
     // failing surface. Keyed off backend write-auth readiness, never the
@@ -5078,6 +5098,9 @@ function makeLiveConversation(ui: NexusUi) {
                 remoteDmUnreachableError(displayTarget, remoteUnreachableNode),
               );
             }
+            if (mode === "session" && activeLookedAt) {
+              text = withLookedAt(text, activeLookedAt);
+            }
             let dmAttemptOptions: DmAttemptOptions | undefined;
             let activeDmAttempt: DmDraftAttempt | null = null;
             let dmAttemptSettled = false;
@@ -7136,6 +7159,25 @@ function makeLiveConversation(ui: NexusUi) {
                       )
                     ) : refusalNotice ? refusalNotice : (awaitedSince !== null || (firstReply && !answerDrawn)) && !turnRunning ? (
                       <PendingWork startedAt={awaitedSince ?? firstReply!.when} />
+                    ) : activeLookedAt ? (
+                      <AuxNoticeStrip
+                        tone="neutral"
+                        data-testid="nexus-looked-at-cue"
+                        role="status"
+                        title={`${displayTarget} is told what you are looking at: ${activeLookedAt.title}. Press to leave it out.`}
+                        icon={activeLookedAt.icon ? <activeLookedAt.icon aria-hidden="true" /> : undefined}
+                        label={activeLookedAt.words}
+                        action={
+                          <button
+                            type="button"
+                            aria-label={`Leave out ${activeLookedAt.words}`}
+                            title={`Leave out ${activeLookedAt.words}`}
+                            onClick={() => setDismissedLookedAt(activeLookedAt.link)}
+                          >
+                            <X aria-hidden="true" />
+                          </button>
+                        }
+                      />
                     ) : null
                   }
                 />

@@ -26,12 +26,12 @@ const nothing = () => () => {};
  * line and the field; opened, the chat above it. The messages and the way to
  * send are the agent's live chat, the unsent words stay when it closes.
  */
-export function SmallChat({ reach, agent, lookedAt, quiet = false, open, visible = true, setOpen, pin, others, back, somebodyElse, openChat, dock, docked = false }: {
+export function SmallChat({ reach, agent, lookedAt, quiet = false, open, visible = true, setOpen, pin, others, back, somebodyElse, openChat, dock }: {
   reach: AgentReach; agent: ReachableAgent; lookedAt: LookedAt | null;
   /** It came by itself: the person goes on with what they do. */
   quiet?: boolean;
   open: boolean;
-  /** Whether the panel is currently shown (e.g. active right-drawer tab). */
+  /** Whether the panel is currently shown. */
   visible?: boolean;
   setOpen(open: boolean): void;
   /** Absent where there is nothing to hold it for. */
@@ -40,8 +40,6 @@ export function SmallChat({ reach, agent, lookedAt, quiet = false, open, visible
   others: number | null; back(): void; somebodyElse(): void; openChat(): void;
   /** Absent where the page keeps the right rail closed. */
   dock?(unsent: UnsentWords): boolean;
-  /** Rendered inside the whole-screen right drawer (drawer header owns title & undock). */
-  docked?: boolean;
 }) {
   const session = useMemo(() => reach.openSession(agent.key), [reach, agent.key, agent.seat]);
   const read = useCallback(() => session?.getSnapshot() ?? null, [session]);
@@ -126,16 +124,16 @@ export function SmallChat({ reach, agent, lookedAt, quiet = false, open, visible
   </IconButton>;
   const Along = along?.icon;
 
-  return <section className={`lens-access-chat${docked ? " is-docked" : ""}`} aria-label={`Chat with ${name}`} data-choosing={choosing || undefined} onPaste={box.handlePaste} onDragOver={box.handleDragOver} onDrop={box.handleDrop}>
+  return <section className="lens-access-chat" aria-label={`Chat with ${name}`} data-choosing={choosing || undefined} onPaste={box.handlePaste} onDragOver={box.handleDragOver} onDrop={box.handleDrop}>
     {open ? <>
-      {!docked ? <header>
+      <header>
         <Identicon seed={agent.seed} /><h2>{name}</h2>
         <Button variant="ghost" size="sm" className="lens-access-to-chat" onClick={openChat}><span>Open chat</span><ChevronRight aria-hidden="true" /></Button>
         {dock && <IconButton variant="ghost" size="icon-sm" aria-label="Dock to right rail" title="Dock to right rail"
           onClick={() => { if (!dock({ text: words, files, clear: () => setAgentPeekDraft(draftKey, "") })) setTrouble(`The chat with ${name} cannot be opened there right now. Try again in a moment.`); }}><PanelRight aria-hidden="true" /></IconButton>}
         {pinKey}
         <IconButton variant="ghost" size="icon-sm" aria-label="Hide the chat" title="Hide the chat" onClick={() => setOpen(false)}><ChevronDown aria-hidden="true" /></IconButton>
-      </header> : null}
+      </header>
       <div ref={log} className="lens-access-said" role="log" tabIndex={0} aria-label={`Messages with ${name}`}
         onScroll={({ currentTarget: at }) => {
           if (at.clientHeight === 0 && at.scrollHeight === 0) return;
@@ -170,16 +168,8 @@ export function SmallChat({ reach, agent, lookedAt, quiet = false, open, visible
         for (const file of chosen) await box.attachImageFile(file);
       }} />
       <IconButton type="button" variant="ghost" size="icon-sm" aria-label="Attach a file" title={SUPPORTED_ATTACHMENT_TOOLTIP} disabled={!!refused} onClick={() => { setChoosing(true); choose.current?.click(); }}><Plus aria-hidden="true" /></IconButton>
-      {docked ? (
-        <div className="lens-access-field">
-          {!words && <span className="lens-access-hint" aria-hidden="true">{refused ?? `Message ${name}`}</span>}
-          <textarea ref={field} rows={1} aria-label={`Message ${name}`} placeholder={refused ?? `Message ${name}`} disabled={!!refused} value={words}
-            onChange={(event) => { setTrouble(null); setAgentPeekDraft(draftKey, event.target.value); }} onKeyDown={keyed} />
-        </div>
-      ) : (
-        <textarea ref={field} rows={1} aria-label={`Message ${name}`} placeholder={refused ?? `Message ${name}`} disabled={!!refused} value={words}
-          onChange={(event) => { setTrouble(null); setAgentPeekDraft(draftKey, event.target.value); }} onKeyDown={keyed} />
-      )}
+      <textarea ref={field} rows={1} aria-label={`Message ${name}`} placeholder={refused ?? `Message ${name}`} disabled={!!refused} value={words}
+        onChange={(event) => { setTrouble(null); setAgentPeekDraft(draftKey, event.target.value); }} onKeyDown={keyed} />
       {along && Along && <button type="button" className="lens-access-along" title={`${name} is told what you are looking at: ${along.title}. Press to leave it out.`}
         aria-label={`Leave out ${along.words}`} onClick={() => { setWithout(along.link); field.current?.focus(); }}>
         <Along aria-hidden="true" />{along.words}<X aria-hidden="true" />

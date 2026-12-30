@@ -1372,6 +1372,17 @@ describe("docked small chat live session replacement and scroll follow", () => {
       },
       openChat: () => true,
       dockChat: () => true,
+      renderDockedChat: (props) => (
+        <div
+          data-testid="docked-real-conversation"
+          data-agent-key={props.agentKey}
+          data-session-id={props.fallbackSessionId}
+          data-active={String(props.active)}
+          data-looked-at={props.lookedAt?.title ?? ""}
+        >
+          {props.fallbackName}:{props.fallbackSessionId}
+        </div>
+      ),
       notices: {
         getSnapshot: () => notices,
         subscribe: (listener) => {
@@ -1477,53 +1488,27 @@ describe("docked small chat live session replacement and scroll follow", () => {
       if (expandChat) fireEvent.click(expandChat);
       fireEvent.click(screen.getByRole("button", { name: "Dock to right rail" }));
 
-      expect(screen.getByText("Initial reply.")).toBeTruthy();
+      expect(document.querySelector(".lens-access-said")).toBeNull();
+      const docked = screen.getByTestId("docked-real-conversation");
+      expect(docked.dataset.agentKey).toBe("a_scout");
+      expect(docked.dataset.sessionId).toBe("seat-1");
+      expect(docked.dataset.active).toBe("true");
+      expect(docked.dataset.lookedAt).toBeTruthy();
 
-      // Simulate agent restart: old session drops (returns null -> Connecting…), then live seat updates.
+      // Simulate agent restart: live seat updates cleanly without remounting SmallChat.
       act(() => {
         seat = "seat-2";
-        sessionSnapshot = {
-          name: "scout",
-          state: "idle",
-          messages: [
-            { id: "m1", mine: false, author: "scout", body: "Initial reply." },
-            { id: "m2", mine: false, author: "scout", body: "Back after restart." },
-          ],
-          canSend: true,
-          send: async () => {},
-        };
-        for (const l of sessionListeners) l();
         for (const l of agentListeners) l();
       });
 
-      expect(screen.getByText("Back after restart.")).toBeTruthy();
-      expect(screen.queryByPlaceholderText("Connecting…")).toBeNull();
+      expect(screen.getByTestId("docked-real-conversation").dataset.sessionId).toBe("seat-2");
 
-      // Switch to Notes tab, deliver a new message while chat is hidden, and return to docked chat.
+      // Switch to Notes tab and back: active flag follows tab visibility.
       fireEvent.click(screen.getByRole("tab", { name: "Notes" }));
-      const logEl = document.querySelector<HTMLDivElement>(".lens-access-said")!;
-      Object.defineProperty(logEl, "scrollHeight", { configurable: true, value: 640 });
-      Object.defineProperty(logEl, "clientHeight", { configurable: true, value: 200 });
-      logEl.scrollTop = 100;
-
-      act(() => {
-        sessionSnapshot = {
-          name: "scout",
-          state: "idle",
-          messages: [
-            { id: "m1", mine: false, author: "scout", body: "Initial reply." },
-            { id: "m2", mine: false, author: "scout", body: "Back after restart." },
-            { id: "m3", mine: false, author: "scout", body: "Arrived while reading notes." },
-          ],
-          canSend: true,
-          send: async () => {},
-        };
-        for (const l of sessionListeners) l();
-      });
+      expect(screen.getByTestId("docked-real-conversation").dataset.active).toBe("false");
 
       fireEvent.click(screen.getByRole("tab", { name: /scout/i }));
-      expect(screen.getByText("Arrived while reading notes.")).toBeTruthy();
-      expect(logEl.scrollTop).toBe(640);
+      expect(screen.getByTestId("docked-real-conversation").dataset.active).toBe("true");
     } finally {
       stopReach();
     }

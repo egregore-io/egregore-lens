@@ -1,5 +1,6 @@
 // The agents one can write to from anywhere in Lens. The plugin that knows
 // them registers here; Lens itself knows no agent program.
+import type { ComponentType, ReactNode } from "react";
 import { useSyncExternalStore } from "react";
 import type { ComposerDraft } from "@/ui/features/chat/composer/ComposerDraft";
 import type { AgentPeekSession } from "@/ui/features/references/references";
@@ -33,6 +34,23 @@ export type AgentNotice = Readonly<{
 
 export type UnsentWords = Readonly<{ text: string; files: ComposerDraft; clear(): void }>;
 
+/** What the person is looking at alongside a docked chat. */
+export type DockedChatContext = Readonly<{
+  icon?: ComponentType<{ "aria-hidden"?: boolean }>;
+  words: string;
+  title: string;
+  link: string;
+}>;
+
+export type DockedChatProps = Readonly<{
+  agentKey: string;
+  fallbackName: string;
+  fallbackAgentId: string | null;
+  fallbackSessionId: string;
+  active: boolean;
+  lookedAt: DockedChatContext | null;
+}>;
+
 export type AgentReach = Readonly<{
   /**
    * Those at work first. `recent`: the keys of the agents the person wrote to
@@ -48,6 +66,8 @@ export type AgentReach = Readonly<{
    * into its message box and is cleared here; for an agent of somebody else it stays.
    */
   dockChat(key: string, unsent: UnsentWords): boolean;
+  /** Render the real chat component docked beside a whole-screen window. */
+  renderDockedChat?(props: DockedChatProps): ReactNode;
   notices: Readonly<{
     getSnapshot(): readonly AgentNotice[];
     subscribe(listener: () => void): () => void;

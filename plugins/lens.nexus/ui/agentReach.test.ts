@@ -93,3 +93,22 @@ it("docks a chat in the right rail and hands over what was not sent, but not to 
   expect(clear).toHaveBeenCalledOnce();
   reach.dispose();
 });
+
+it("exposes renderDockedChat for mounting the real Conversation component", () => {
+  const member = { name: "mason", agentId: "a_mason", sessionId: "s_mason", presence: "online", agent: "claude", kind: "agent" };
+  const ui = {
+    answersElsewhere: new AwaitedAnswers(), onWritten: () => () => {},
+    store: { getSnapshot: () => ({ status: { connected: true, gatewayUrl: "http://here" }, avatars: new Map(), members: [member] }), subscribe: () => () => {} },
+  } as unknown as NexusUi;
+  const reach = createAgentReach(ui);
+  const element = reach.renderDockedChat?.({
+    agentKey: "a_mason",
+    fallbackName: "mason",
+    fallbackAgentId: "a_mason",
+    fallbackSessionId: "s_mason",
+    active: true,
+    lookedAt: { words: "this mock-up", title: "garden-wall", link: "/work/garden-wall.html" },
+  });
+  expect(element).toBeTruthy();
+  reach.dispose();
+});

@@ -426,12 +426,12 @@ function Corner({ requests, limits, reach, layout, cover, agents, recent }: Prop
               title: fallbackPartner.name,
               avatar: <Identicon seed={fallbackPartner.seed} className="lens-pane-tab-avatar u-shrink-0" />,
               content: (
-                <DockedSmallChat
+                <DockedConversation
                   ownerId={wholeScreenOwner.id}
+                  ownerSurface={wholeScreenOwner}
                   reach={reach}
                   agentKey={partnerKey}
                   fallbackAgent={fallbackPartner}
-                  openChat={openChat}
                 />
               ),
               onUndock: () => {
@@ -455,40 +455,36 @@ function Corner({ requests, limits, reach, layout, cover, agents, recent }: Prop
   </div>;
 }
 
-/** Docked SmallChat resolves its agent live by key so session restarts reconnect cleanly. */
-function DockedSmallChat({
+/** Docked real Conversation resolves its agent live by key so session restarts reconnect cleanly. */
+function DockedConversation({
   ownerId,
+  ownerSurface,
   reach,
   agentKey,
   fallbackAgent,
-  openChat,
 }: {
   ownerId: string;
+  ownerSurface: SurfaceInstance;
   reach: AgentReach;
   agentKey: string;
   fallbackAgent: ReachableAgent;
-  openChat: (agent: ReachableAgent) => void;
 }) {
   const { agents } = reach.useAgents(true);
   const liveAgent =
     agents.find((candidate) => candidate.key === agentKey) ?? fallbackAgent;
   const rightState = useSurfaceRightState(ownerId);
   const visible = rightState.open && rightState.activeTabId === "@chat";
-  return (
-    <SmallChat
-      reach={reach}
-      agent={liveAgent}
-      lookedAt={null}
-      open={true}
-      visible={visible}
-      setOpen={() => {}}
-      others={null}
-      back={() => {}}
-      somebodyElse={() => {}}
-      openChat={() => openChat(liveAgent)}
-      docked
-    />
-  );
+  const lookedAt = useLookedAt(ownerSurface);
+  return reach.renderDockedChat
+    ? reach.renderDockedChat({
+        agentKey,
+        fallbackName: liveAgent.name,
+        fallbackAgentId: liveAgent.agentId,
+        fallbackSessionId: liveAgent.seat,
+        active: visible,
+        lookedAt,
+      })
+    : null;
 }
 
 /** Somebody wrote or asks: one line, with one key. An answer can be ticked off; a question only put aside. */
@@ -539,13 +535,22 @@ function DecisionWithTicket({ line, ...rest }: { line: Waiting; needs: Needs; re
   return <RowCard row={known} {...rest} />;
 }
 
+/** Build the "what the person is looking at" context from a covered or whole-screen surface. */
+function useLookedAt(surface: SurfaceInstance | null, fallbackWords?: string): LookedAt | null {
+  const declared = useSurfaceHeaderDeclaration(surface?.id);
+  const shown = useWhatIsShown(surface?.id);
+  return surface
+    ? {
+        icon: ICONS[surface.kind] ?? AppWindow,
+        words: shown?.words ?? fallbackWords ?? titleInFront(surface),
+        title: shown?.text ?? titleInFront(surface),
+        link: oneLine(shown?.text ?? (declared?.link?.trim() || titleInFront(surface))),
+      }
+    : null;
+}
+
 /** The small chat, with what is in front of the person now. */
 function Talk({ cover, ...chat }: Omit<Parameters<typeof SmallChat>[0], "lookedAt"> & { cover: InFront | null }) {
-  const declared = useSurfaceHeaderDeclaration(cover?.surface.id);
-  const shown = useWhatIsShown(cover?.surface.id);
-  const lookedAt: LookedAt | null = cover && {
-    icon: ICONS[cover.surface.kind] ?? AppWindow, words: shown?.words ?? cover.words, title: shown?.text ?? titleInFront(cover.surface),
-    link: oneLine(shown?.text ?? (declared?.link?.trim() || titleInFront(cover.surface))),
-  };
+  const lookedAt = useLookedAt(cover?.surface ?? null, cover?.words);
   return <SmallChat {...chat} lookedAt={lookedAt} />;
 }

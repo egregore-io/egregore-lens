@@ -1,10 +1,11 @@
 // What Lens needs to let the person write to an agent from anywhere: who
 // there is, who was written to last, the live chat with one of them, and the
 // answers that came while its chat was not in sight.
-import { useMemo, useSyncExternalStore } from "react";
-import type { AgentNotice, AgentReach, ReachableAgent } from "@/stores/workbench/agentReach";
+import { createElement, useMemo, useSyncExternalStore } from "react";
+import type { AgentNotice, AgentReach, DockedChatProps, ReachableAgent } from "@/stores/workbench/agentReach";
+import { SurfaceFrameContext } from "@/ui/workbench/frame/surfaceHeader";
 import { resolveAgentActivity } from "./agentActivity";
-import { returnDraftToSession } from "./components/Conversation";
+import { DockedChatLookedAtContext, makeConversation, returnDraftToSession } from "./components/Conversation";
 import { switcherOrder } from "./components/PhoneAgentSwitcher";
 import { useNexusSnapshot } from "./hooks";
 import { isLivePresence, isRemoteMember, isSignInRequiredPresence, isUnreachablePresence, remoteNodeOf, SIGN_IN_REQUIRED_LABEL, type NexusMember } from "./model";
@@ -63,6 +64,65 @@ export function createAgentReach(ui: NexusUi): AgentReach & { dispose(): void } 
     for (const listener of [...listeners]) listener();
   };
   const memberOf = (snapshot: NexusSnapshot, key: string) => snapshot.members.find((member) => keyOf(member) === key) ?? null;
+  const DockedRealConversation = makeConversation(ui);
+  function DockedRealChat(props: DockedChatProps) {
+    const snapshot = useNexusSnapshot(ui.store);
+    const liveMember = memberOf(snapshot, props.agentKey);
+    const gatewayUrl = gatewayOf(snapshot);
+    const node = liveMember ? remoteNodeOf(liveMember) ?? undefined : undefined;
+    const target = liveMember?.name ?? props.fallbackName;
+    const agentId = liveMember?.agentId?.trim() || props.fallbackAgentId || "";
+    const sessionId = liveMember?.sessionId?.trim() || props.fallbackSessionId;
+    const params = useMemo(
+      () => ({
+        mode: "session" as const,
+        target,
+        ...(agentId ? { agentId } : {}),
+        ...(sessionId ? { sessionId } : {}),
+        ...(gatewayUrl ? { gatewayUrl } : {}),
+        ...(node ? { node } : {}),
+      }),
+      [agentId, gatewayUrl, node, sessionId, target],
+    );
+    const chatBinding = useMemo(
+      () =>
+        gatewayUrl && agentId && sessionId
+          ? {
+              version: 1 as const,
+              kind: "agent" as const,
+              target: {
+                gatewayUrl,
+                agentId,
+                sessionId,
+                ...(node ? { node } : {}),
+              },
+            }
+          : undefined,
+      [agentId, gatewayUrl, node, sessionId],
+    );
+    const frameValue = useMemo(
+      () => ({
+        key: `docked-chat:${props.agentKey}`,
+        placement: "rail" as const,
+        underAppHeader: false,
+      }),
+      [props.agentKey],
+    );
+    return createElement(
+      SurfaceFrameContext.Provider,
+      { value: frameValue },
+      createElement(
+        DockedChatLookedAtContext.Provider,
+        { value: props.lookedAt },
+        createElement(DockedRealConversation, {
+          params,
+          chatBinding,
+          active: props.active,
+          updateParams: () => {},
+        }),
+      ),
+    );
+  }
 
   /** Chats written to and still without their answer. Each is listened to until it came, also with its window closed. */
   const waiting = new Map<string, { target: string; authority?: NexusSessionLaneAuthority; release(): void }>();
@@ -135,6 +195,9 @@ export function createAgentReach(ui: NexusUi): AgentReach & { dispose(): void } 
         clear();
       }
       return true;
+    },
+    renderDockedChat(props) {
+      return createElement(DockedRealChat, props);
     },
     notices: {
       getSnapshot: () => notices,

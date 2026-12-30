@@ -242,14 +242,12 @@ export function FilterAgentsView({ ui }: { ui: NexusUi }) {
 
 /** #channel actions (channel-menu): open, members, rename, archive. */
 export function ChannelActionsSheet({
-  thread,
   ui,
   name,
   onClose,
 }: {
   ui: NexusUi;
   name: string;
-  thread?: ReturnType<NexusUi["captureThread"]>;
   onClose: () => void;
 }) {
   const [mode, setMode] = useState<"rename" | "archive" | null>(null);
@@ -262,7 +260,7 @@ export function ChannelActionsSheet({
     setBusy(true);
     setError(null);
     try {
-      if (await ui.renameThread(thread, next)) onClose();
+      if (await ui.renameThread(name, next)) onClose();
     } catch (cause) {
       const formatted = formatNewChannelError(cause, next);
       setError(formatted.fieldError ?? formatted.formError ?? "Could not rename channel.");
@@ -295,15 +293,13 @@ export function ChannelActionsSheet({
           ui.openThreadBrief(name);
         }}
       />
-      {thread && (
-        <ListRow
-          chevron
-          leading={<Pencil size={17} aria-hidden="true" />}
-          title="Rename channel"
-          aria-expanded={mode === "rename"}
-          onClick={() => setMode(mode === "rename" ? null : "rename")}
-        />
-      )}
+      <ListRow
+        chevron
+        leading={<Pencil size={17} aria-hidden="true" />}
+        title="Rename channel"
+        aria-expanded={mode === "rename"}
+        onClick={() => setMode(mode === "rename" ? null : "rename")}
+      />
       <ListRow
         chevron
         leading={<Archive size={17} aria-hidden="true" />}
@@ -311,7 +307,7 @@ export function ChannelActionsSheet({
         aria-expanded={mode === "archive"}
         onClick={() => setMode(mode === "archive" ? null : "archive")}
       />
-      {thread && mode === "rename" && (
+      {mode === "rename" && (
         <form
           className="nx-sheet-inline"
           onSubmit={(event) => {

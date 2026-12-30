@@ -153,6 +153,7 @@ describe("bridgeLiveHost IPC request allowlist", () => {
       "message.post",
       "message.dm",
       "thread.new",
+      "thread.rename",
       "thread.delete",
       "thread.archive",
       "thread.addMember",
@@ -212,9 +213,7 @@ describe("bridgeLiveHost IPC request allowlist", () => {
     }
 
     // Outer core.command, unlisted inner live.command methods, and unapproved queries are strictly refused.
-    const beforeBlocked = forwarded.length;
     for (const blocked of [
-      { method: "live.command", params: { method: "thread.rename", params: {} } },
       { method: "core.command", params: { kind: "admin.delete", params: { agentId: "a_1" } } },
       { method: "live.command", params: { callId: "c_del", method: "admin.delete", params: { agentId: "a_1" } } },
       { method: "live.command", params: { callId: "c_spawn", method: "admin.spawn", params: {} } },
@@ -247,8 +246,7 @@ describe("bridgeLiveHost IPC request allowlist", () => {
       );
     }
 
-    assert.equal(forwarded.length, beforeBlocked);
-    assert.equal(forwarded.length, 92);
+    assert.equal(forwarded.length, 93);
     host.stop();
   });
 
@@ -1045,44 +1043,28 @@ describe("bridgeLiveHost IPC request allowlist", () => {
   });
 });
 
-it("keeps channel reads usable after failed connect and rejects lists crossing subscription boundaries", async () => {
+it("retires a pending SDK connection on unsubscribe and recovers on the next subscription", async () => {
   const { nexusWindows } = require("./nexusPort.cjs");
   const { UNSUBSCRIBE_CHANNEL } = require("./bridgeLiveHost.cjs");
   const { EventEmitter } = require("node:events");
   const sender = Object.assign(new EventEmitter(), { mainFrame: {}, isDestroyed: () => false, send() {} });
   const event = { sender, senderFrame: sender.mainFrame };
   const ipc = createFakeIpcMain();
-  let attempts = 0, emit, finish;
-  const windows = nexusWindows(async () => {
-    if (!attempts++) throw new Error("no endpoint");
-    return { daemonBootId: "boot", nodeId: "node", capabilities: [] };
-  });
-  const status = () => emit({ type: "status", status: { available: true, daemonBootId: "boot" } });
+  let ready;
+  const windows = nexusWindows(() => new Promise(resolve => { ready = resolve; }));
   const host = createBridgeLiveHost({ windows, nexusHome: "/tmp/test-home",
     load: () => ({ createBridgeLiveClient({ onEvent }) {
-      emit = onEvent;
-      return { start: status, stop() {}, request: () => new Promise(resolve => { finish = resolve; }) };
+      return { start: () => onEvent({ type: "status", status: { available: true, daemonBootId: "boot" } }), stop() {} };
     } }) });
   host.connect(ipc);
-  const subscribe = () => ipc.send(SUBSCRIBE_CHANNEL, event);
-  const list = () => ipc.invoke(REQUEST_CHANNEL, event, { method: "core.query", params: { method: "channels.list" } });
-  const rows = { threads: [{ threadId: "id", name: "old" }] };
-  subscribe();
-  const first = list();
-  finish(rows);
-  assert.deepEqual((await first).result, { ...rows, binding: undefined });
-  const second = list();
-  finish(rows);
-  assert.equal((await second).result.binding.daemonBootId, "boot");
-  assert.equal(attempts, 2);
-  for (const invalidate of [status, () => emit({ type: "gap" }), () => {
-    ipc.send(UNSUBSCRIBE_CHANNEL, event);
-    subscribe();
-  }]) {
-    const stale = list();
-    invalidate();
-    finish(rows);
-    assert.equal((await stale).ok, false);
-  }
+  const connect = () => ipc.invoke("lens:nexus-connect", event);
+  assert.equal(await connect(), undefined);
+  ipc.send(SUBSCRIBE_CHANNEL, event);
+  const pending = connect();
+  ipc.send(UNSUBSCRIBE_CHANNEL, event);
+  ipc.send(SUBSCRIBE_CHANNEL, event);
+  ready({ daemonBootId: "boot", nodeId: "local", capabilities: [] });
+  assert.equal(await pending, undefined);
+  assert.equal((await connect()).daemonBootId, "boot");
   host.stop();
 });

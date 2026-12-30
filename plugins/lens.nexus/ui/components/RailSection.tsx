@@ -128,8 +128,7 @@ import {
 
 const NOOP_SUBSCRIBE = () => () => {};
 
-type ChannelChoice = { name: string; thread: ReturnType<NexusUi["captureThread"]> };
-type ChannelMenu = ChannelChoice & {
+type ChannelMenu = {
   name: string;
   x: number;
   y: number;
@@ -145,7 +144,7 @@ type GroupMenu = {
   y: number;
   triggerEl?: HTMLElement | null;
 } | null;
-type RenameState = ChannelChoice & {
+type RenameState = {
   name: string;
   value: string;
   busy: boolean;
@@ -281,8 +280,8 @@ export function makeRailSection(ui: NexusUi) {
       }
     }, []);
     const [, setArchiveRevision] = useState(0);
-    const [editingChannel, setEditingChannel] = useState<ChannelChoice | null>(null);
-    const [channelSheet, setChannelSheet] = useState<ChannelChoice | null>(null);
+    const [editingChannel, setEditingChannel] = useState<string | null>(null);
+    const [channelSheet, setChannelSheet] = useState<string | null>(null);
     const [machineSheet, setMachineSheet] = useState<string | null>(null);
     const [renaming, setRenaming] = useState<RenameState>(null);
     const [deleting, setDeleting] = useState<DeleteState>(null);
@@ -396,7 +395,7 @@ export function makeRailSection(ui: NexusUi) {
         formError: null,
       });
       try {
-        const renamed = await ui.renameThread(renaming.thread, next);
+        const renamed = await ui.renameThread(renaming.name, next);
         if (renamed) setRenaming(null);
       } catch (error) {
         renameDone.current = false;
@@ -788,20 +787,20 @@ export function makeRailSection(ui: NexusUi) {
     // the row's ⋯ opens the Channel actions sheet; right-click keeps
     // the full menu (open as tab, in the right rail, edit, delete).
     const handleOpenChannelMenu = useCallback(
-      (name: string, threadId?: string | null) => {
+      (name: string) => {
         if (agentLatestRef.current.offline) return;
         setChannelMenu(null);
-        setChannelSheet({ name, thread: ui.captureThread(name, threadId) });
+        setChannelSheet(name);
       },
-      [ui],
+      [],
     );
 
     const handleChannelContextMenu = useCallback(
-      (name: string, event: ReactMouseEvent, threadId?: string | null) => {
+      (name: string, event: ReactMouseEvent) => {
         event.preventDefault();
         if (agentLatestRef.current.offline) return;
         setChannelMenu({
-          name, thread: ui.captureThread(name, threadId),
+          name,
           x: event.clientX,
           y: event.clientY,
           triggerEl:
@@ -810,7 +809,7 @@ export function makeRailSection(ui: NexusUi) {
               : null,
         });
       },
-      [ui],
+      [],
     );
 
     const handleChannelRenameValue = useCallback((name: string, value: string) => {
@@ -1120,8 +1119,7 @@ export function makeRailSection(ui: NexusUi) {
                       : null;
                   return (
                     <ChannelRow
-                      key={thread.threadId ?? thread.name}
-                      threadId={thread.threadId}
+                      key={thread.name}
                       name={thread.name}
                       arranged={!!arrangement}
                       active={selection?.mode === "thread" && selection.target === thread.name}
@@ -1237,8 +1235,7 @@ export function makeRailSection(ui: NexusUi) {
         {!offline && channelSheet ? (
           <ChannelActionsSheet
             ui={ui}
-            name={channelSheet.name}
-            thread={channelSheet.thread}
+            name={channelSheet}
             onClose={() => setChannelSheet(null)}
           />
         ) : null}
@@ -1280,7 +1277,6 @@ export function makeRailSection(ui: NexusUi) {
               renameDone.current = false;
               setRenaming({
                 name: channelMenu.name,
-                thread: channelMenu.thread,
                 value: channelMenu.name,
                 busy: false,
                 fieldError: null,
@@ -1289,7 +1285,7 @@ export function makeRailSection(ui: NexusUi) {
               setChannelMenu(null);
             }}
             onEdit={() => {
-              setEditingChannel(channelMenu);
+              setEditingChannel(channelMenu.name);
               setChannelMenu(null);
             }}
             onArchive={() => {
@@ -1323,10 +1319,9 @@ export function makeRailSection(ui: NexusUi) {
         {!offline && editingChannel ? (
           <EditChannelModal
             ui={ui}
-            name={editingChannel.name}
-            thread={editingChannel.thread}
+            name={editingChannel}
             members={
-              snapshot.threads.find((thread) => thread.name === editingChannel.name)
+              snapshot.threads.find((thread) => thread.name === editingChannel)
                 ?.members ?? []
             }
             onClose={() => setEditingChannel(null)}
@@ -1623,7 +1618,6 @@ function DeleteChannelModal({
 }
 
 function EditChannelModal({
-  thread,
   ui,
   name,
   members,
@@ -1631,7 +1625,6 @@ function EditChannelModal({
 }: {
   ui: NexusUi;
   name: string;
-  thread: ChannelChoice["thread"];
   members: readonly string[];
   onClose: () => void;
 }) {
@@ -1665,8 +1658,7 @@ function EditChannelModal({
     setError(null);
     try {
       const renamed =
-        nextName !== name ? await ui.renameThread(thread, nextName) : nextName;
-      if (nextName !== name && !thread?.isCurrent()) throw new Error("The channel changed.");
+        nextName !== name ? await ui.renameThread(name, nextName) : nextName;
       await ui.setThreadDescription(renamed ?? nextName, topic);
       onClose();
     } catch (err) {
@@ -1706,7 +1698,6 @@ function EditChannelModal({
         <div className="nx-input" data-invalid={activeFieldError ? "true" : undefined}>
           <span className="nx-input-prefix">#</span>
           <input
-            disabled={!thread}
             id="nx-edit-channel-name"
             className="nx-input-field"
             aria-invalid={activeFieldError ? true : undefined}
@@ -2562,7 +2553,6 @@ const AgentRow = memo(function AgentRow({
 }, areAgentRowPropsEqual);
 
 type ChannelRowProps = {
-  threadId?: string | null;
   name: string;
   arranged?: boolean;
   /** The channel is the conversation open in main (Workspace rail). */
@@ -2574,8 +2564,8 @@ type ChannelRowProps = {
   readOnly?: boolean;
   renaming: RenameState;
   onOpen: (name: string) => void;
-  onOpenMenu: (name: string, threadId?: string | null) => void;
-  onContextMenu: (name: string, event: ReactMouseEvent, threadId?: string | null) => void;
+  onOpenMenu: (name: string, x: number, y: number, triggerEl: HTMLElement | null) => void;
+  onContextMenu: (name: string, event: ReactMouseEvent) => void;
   onRenameValue: (name: string, value: string) => void;
   onRenameKeyDown: KeyboardEventHandler<HTMLInputElement>;
   onRenameBlur: () => void;
@@ -2586,7 +2576,7 @@ function areChannelRowPropsEqual(
   next: ChannelRowProps,
 ): boolean {
   return (
-    prev.name === next.name && prev.threadId === next.threadId &&
+    prev.name === next.name &&
     prev.arranged === next.arranged &&
     prev.active === next.active &&
     prev.peekScope === next.peekScope &&
@@ -2604,7 +2594,6 @@ function areChannelRowPropsEqual(
 }
 
 const ChannelRow = memo(function ChannelRow({
-  threadId,
   name,
   arranged = false,
   active = false,
@@ -2665,7 +2654,7 @@ const ChannelRow = memo(function ChannelRow({
           data-active={active || undefined}
           aria-current={active ? "page" : undefined}
           onClick={() => startTransition(() => onOpen(name))}
-          onContextMenu={(event) => readOnly ? event.preventDefault() : onContextMenu(name, event, threadId)}
+          onContextMenu={(event) => readOnly ? event.preventDefault() : onContextMenu(name, event)}
         >
           {arranged ? <Tag className="nx-chan-mark" aria-hidden="true" /> : <span className="nx-hash">#</span>}
           <span className="nx-name">{arranged ? `#${name}` : name}</span>
@@ -2693,7 +2682,9 @@ const ChannelRow = memo(function ChannelRow({
           title={`Actions for #${name}`}
           onClick={(event) => {
             event.stopPropagation();
-            onOpenMenu(name, threadId);
+            const trigger = event.currentTarget;
+            const rect = trigger.getBoundingClientRect();
+            onOpenMenu(name, rect.left, rect.bottom + 2, trigger);
           }}
         >
           <MoreHorizontal size={13} aria-hidden="true" />
@@ -2802,16 +2793,14 @@ function ChannelContextMenu({
           Open in right rail
         </button>
       ) : null}
-      {menu.thread && (
-        <button
-          type="button"
-          className="nx-menu-item nx-menu-item-l"
-          role="menuitem"
-          onClick={onRename}
-        >
-          Rename channel
-        </button>
-      )}
+      <button
+        type="button"
+        className="nx-menu-item nx-menu-item-l"
+        role="menuitem"
+        onClick={onRename}
+      >
+        Rename channel
+      </button>
       <button
         type="button"
         className="nx-menu-item nx-menu-item-l"

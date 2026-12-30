@@ -129,16 +129,10 @@ describe("Filter agents page", () => {
 });
 
 describe("Channel actions sheet", () => {
-  it("hides channel rename without write authority", () => {
-    const { ui } = makeUi(ROSTER);
-    render(<ChannelActionsSheet ui={ui} name="release" onClose={vi.fn()} />);
-    expect(screen.queryByRole("button", { name: "Rename channel" })).toBeNull();
-  });
   it("opens, shows members, renames in place and archives only after a confirm", async () => {
     const { ui } = makeUi(ROSTER);
     const onClose = vi.fn();
-    const thread = { id: "original", name: "release" } as ReturnType<NexusUi["captureThread"]>;
-    render(<ChannelActionsSheet ui={ui} name="release" thread={thread} onClose={onClose} />);
+    render(<ChannelActionsSheet ui={ui} name="release" onClose={onClose} />);
     expect(screen.getByRole("heading", { name: "#release" })).toBeTruthy();
     expect(screen.getByText("Channel actions")).toBeTruthy();
 
@@ -150,7 +144,7 @@ describe("Channel actions sheet", () => {
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Save" }));
     });
-    expect(ui.renameThread).toHaveBeenCalledWith(thread, "launch");
+    expect(ui.renameThread).toHaveBeenCalledWith("release", "launch");
 
     fireEvent.click(screen.getByRole("button", { name: "Archive channel" }));
     expect(ui.archiveThread).not.toHaveBeenCalled();
@@ -163,8 +157,7 @@ describe("Channel actions sheet", () => {
     const { ui } = makeUi(ROSTER);
     (ui.renameThread as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error("name taken"));
     const onClose = vi.fn();
-    const thread = { id: "original", name: "release" } as ReturnType<NexusUi["captureThread"]>;
-    render(<ChannelActionsSheet ui={ui} name="release" thread={thread} onClose={onClose} />);
+    render(<ChannelActionsSheet ui={ui} name="release" onClose={onClose} />);
     fireEvent.click(screen.getByRole("button", { name: "Rename channel" }));
     fireEvent.change(screen.getByRole("textbox", { name: "New name" }), { target: { value: "design" } });
     await act(async () => {

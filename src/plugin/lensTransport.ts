@@ -1,7 +1,6 @@
-import { toast } from "@/stores/toasts";
 import type { Transport } from "@egregore/nexus-sdk";
 
-import { Thread, type ObjectBinding } from "@egregore/nexus-sdk/objects";
+import type { ObjectBinding } from "@egregore/nexus-sdk/objects";
 type Options = NonNullable<Parameters<Transport["write"]>[1]>;
 export type Open = (generation: string, message: Uint8Array) =>
   Promise<Uint8Array | "not_reached" | "unknown" | { reason: string }>;
@@ -23,49 +22,45 @@ class LensTransport implements Pick<Transport, "write"> {
 export type Grant = { nodeId: string | null; generation: string; daemonBootId: string; capabilities: readonly string[] };
 export function nexusObjects() {
   const host = typeof window === "undefined" ? undefined : window.lensElectron;
-  if (!host?.openNexus || !host.observeNexus || !host.bridgeLive) return;
-  const { openNexus, observeNexus, connectNexus, bridgeLive } = host;
-  let binding: ObjectBinding | undefined, generation: string;
-  let controller: AbortController;
-  const arrivals = new Map<string, number>();
-  function bind(grant: Grant): ObjectBinding {
-    if (!binding || binding.signal.aborted || generation !== grant.generation) {
-      controller?.abort();
-      generation = grant.generation;
-      controller = new AbortController();
-      const active = controller, { signal } = active;
-      const off = bridgeLive.onEvent(event => {
-        if (event.type === "gap" || (event.type === "status" &&
-            (!event.status.available || event.status.daemonBootId !== grant.daemonBootId))) active.abort();
-      });
-      signal.addEventListener("abort", off, { once: true });
-      binding = { ...grant, signal, current: () => !signal.aborted,
-        transport: new LensTransport(openNexus, generation),
-        observe: (id, receive) => observeNexus(grant.generation, id, event => {
-          arrivals.set(id, performance.now());
-          receive(event);
-        }) };
-    }
-    return binding;
+  if (!host?.openNexus || !host.connectNexus || !host.retireNexus || !host.bridgeLive) return;
+  const { openNexus, connectNexus, retireNexus, bridgeLive } = host;
+  let active: AbortController | undefined;
+  let pending: Promise<ObjectBinding> | undefined;
+
+  function retire() {
+    if (!active) return;
+    active.abort();
+    active = undefined;
+    pending = undefined;
+    retireNexus();
   }
+
+  async function bind(controller: AbortController): Promise<ObjectBinding> {
+    const { signal } = controller;
+    let grant: Grant | undefined;
+    const off = bridgeLive.onEvent(event => {
+      if (active !== controller) return;
+      if (event.type === "gap" || (grant && event.type === "status" &&
+          (!event.status.available || event.status.daemonBootId !== grant.daemonBootId))) retire();
+    });
+    signal.addEventListener("abort", off, { once: true });
+    grant = await connectNexus();
+    if (!grant || signal.aborted) throw new Error("Local Nexus is unavailable.");
+    return { ...grant, signal, current: () => !signal.aborted,
+      transport: new LensTransport(openNexus, grant.generation),
+      observe() { throw new Error("Deferred commands are unavailable."); } };
+  }
+
   return {
-    async connect(): Promise<ObjectBinding> {
-      const grant = await connectNexus?.();
-      if (!grant) throw new Error("Local Nexus is unavailable.");
-      return bind(grant);
+    connect(): Promise<ObjectBinding> {
+      if (pending) return pending;
+      const controller = active = new AbortController();
+      pending = bind(controller).catch(error => {
+        if (controller === active) retire();
+        throw error;
+      });
+      return pending;
     },
-    completedAt(id: string) {
-      const at = arrivals.get(id);
-      arrivals.delete(id);
-      return at;
-    },
-    renamed(name: string, accepted: number | null, completed: number) {
-      toast({ kind: "success", durationMs: 8000,
-        message: accepted === null ? `Renamed to #${name} in ${completed.toFixed(1)} ms.` : `Renamed to #${name}. Accepted in ${accepted.toFixed(1)} ms. Completed in ${completed.toFixed(1)} ms.` });
-    },
-    retire() { controller?.abort(); binding = undefined; },
-    thread(grant: Grant, snapshot: { threadId: string; name: string }, current: () => boolean) {
-      return new Thread({ ...bind(grant), current }, snapshot);
-    },
+    retire,
   };
 }

@@ -544,9 +544,9 @@ const nexusWindows = require("./nexusPort.cjs").nexusWindows(async () => {
   const { Nexus } = await import("@egregore/nexus-sdk");
   objectMethods = await import("@egregore/nexus-sdk/objects");
   return Nexus.connect({ nexusHome: nexusSupervisor.getStatus().nexusHome });
-}, (call, scope) => objectMethods.permits(call, scope));
+}, () => objectMethods);
 ipcMain.handle("lens:nexus", nexusWindows.dispatch);
-ipcMain.on("lens:nexus-forget", nexusWindows.forget);
+ipcMain.on("lens:nexus-retire", nexusWindows.revoke);
 const bridgeLiveHost = createBridgeLiveHost({
   windows: nexusWindows,
   load: loadDiscussionsHost,

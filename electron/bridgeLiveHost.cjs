@@ -87,6 +87,7 @@ const ALLOWED_LIVE_COMMANDS = new Set([
   "message.post",
   "message.dm",
   "thread.new",
+  "thread.rename",
   "thread.delete",
   "thread.archive",
   "thread.addMember",
@@ -769,7 +770,6 @@ function createBridgeLiveHost({ load, nexusHome, windows, warn = () => {} }) {
           } else if (event.type === "subscribed") {
             seedFromSubscribed(event);
           } else if (event.type === "event") {
-            if (windows?.completion(event)) return;
             recordLiveEvent(event);
           } else if (event.type === "gap") {
             for (const wc of subscribers.keys()) subscribers.set(wc, Symbol());
@@ -794,6 +794,7 @@ function createBridgeLiveHost({ load, nexusHome, windows, warn = () => {} }) {
       if (assertMainFrame) assertMainFrame(event, "subscribe bridge live");
       const wc = event.sender;
       const alreadySubscribed = subscribers.has(wc);
+      if (alreadySubscribed) windows?.retire(wc);
       subscribers.set(wc, Symbol());
       if (!alreadySubscribed) {
         wc.once("destroyed", () => {
@@ -821,7 +822,7 @@ function createBridgeLiveHost({ load, nexusHome, windows, warn = () => {} }) {
       const current = () => status.available && status === lastStatus && !!subscription &&
         subscribers.get(event.sender) === subscription;
       if (!current()) return;
-      return windows.grant(event, status.daemonBootId, null, current);
+      return windows.grant(event, status.daemonBootId, current);
     });
     ipcMain.handle(REQUEST_CHANNEL, async (event, payload) => {
       if (assertMainFrame) assertMainFrame(event, "request bridge live");
@@ -864,18 +865,9 @@ function createBridgeLiveHost({ load, nexusHome, windows, warn = () => {} }) {
         return { ok: false, error: lastStatus?.reason || "bridge_unavailable", kind: "unavailable" };
       }
       try {
-        const status = lastStatus, subscription = subscribers.get(event.sender);
-        const current = () => subscription && subscribers.get(event.sender) === subscription && status === lastStatus;
         const result = requestOptions
           ? await client.request(method, params, requestOptions)
           : await client.request(method, params);
-        if (windows && method === "core.query" && params.method === "channels.list") {
-          const binding = status.available && current()
-            ? await windows.grant(event, status.daemonBootId, result?.threads, current) : undefined;
-          if (!current()) return { ok: false, kind: "unavailable", error: "Channel subscription changed" };
-          if (!binding) windows.retire(event.sender);
-          return { ok: true, result: { ...result, binding } };
-        }
         return { ok: true, result };
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);

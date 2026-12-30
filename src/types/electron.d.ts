@@ -250,7 +250,7 @@ declare global {
       /** Local bridge live stream (available when Nexus exposes live.subscribe). */
       readonly connectNexus?: () => Promise<import("@/plugin/lensTransport").Grant | undefined>;
       readonly openNexus?: import("@/plugin/lensTransport").Open;
-      observeNexus?(generation: string, callId: string, receive: (event: unknown) => void): () => void;
+      readonly retireNexus?: () => void;
       readonly bridgeLive?: {
         status(): Promise<import("@/host/bridgeLive").BridgeLiveStatus>;
         request?(

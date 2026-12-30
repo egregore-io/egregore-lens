@@ -132,8 +132,6 @@ NEXUS_COMMANDS = {
     "loops_delete",
     "loops_history",
     "loops_list",
-    "loops_register",
-    "loops_review_registration",
     "loops_run",
     "loops_save",
     "loops_set_enabled",
@@ -190,6 +188,7 @@ NEXUS_COMMANDS = {
     "remote_access_update",
     "remove_thread_member",
     "rename_agent",
+    "rename_thread",
     "rewind_session",
     "runtime_unwatch",
     "runtime_watch",
@@ -207,7 +206,6 @@ NEXUS_COMMANDS = {
     "set_agent_avatar",
     "set_agent_job_role",
     "set_gateway_url",
-    "set_local_bridge_mode",
     "set_thread_description",
     "skill_pack",
     "skill_pack_fetch",
@@ -569,14 +567,14 @@ def test_nexus_post_uses_the_messages_route(monkeypatch, tmp_path):
     }
 
 
-def test_nexus_thread_description_patches_the_metadata_route(monkeypatch, tmp_path):
-    """Exercise the awaited PATCH client after reading existing metadata."""
+def test_nexus_rename_thread_patches_the_thread_route(monkeypatch, tmp_path):
+    """CH-1 regression: _patch_json once called self._client() without await
+    ('cannot unpack non-iterable coroutine object'), killing rename_thread
+    AND set_thread_description. This drives the PATCH path end-to-end."""
     backend_module = _nexus_env(monkeypatch, tmp_path)
     seen = {}
 
     def handler(request):
-        if request.method == "GET":
-            return httpx.Response(200, json={"metadata": {"topic": "keep"}})
         seen["method"] = request.method
         seen["path"] = request.url.path
         seen["body"] = json.loads(request.content)
@@ -591,15 +589,15 @@ def test_nexus_thread_description_patches_the_metadata_route(monkeypatch, tmp_pa
     monkeypatch.setattr(backend_module.httpx, "AsyncClient", factory)
     result = asyncio.new_event_loop().run_until_complete(
         dispatch(
-            "nexus.set_thread_description",
-            {"name": "smoke_thread", "description": "new topic"},
+            "nexus.rename_thread",
+            {"name": "smoke_thread", "newName": "smoke-renamed"},
             object(),
         )
     )
     assert result.model_dump()["ok"] is True
     assert seen["method"] == "PATCH"
-    assert seen["path"] == "/api/v1/threads/smoke_thread/metadata"
-    assert seen["body"] == {"metadata": {"topic": "keep", "description": "new topic"}}
+    assert seen["path"] == "/api/v1/threads/smoke_thread"
+    assert seen["body"] == {"name": "smoke-renamed"}
 
 
 def test_nexus_compact_uses_the_structured_session_command(monkeypatch, tmp_path):

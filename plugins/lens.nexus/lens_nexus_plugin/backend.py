@@ -492,6 +492,7 @@ from lens_nexus_plugin.bridge_models import (
     NexusDeleteThreadArgs,
     NexusRenameAgentArgs,
     NexusRenameAgentResult,
+    NexusRenameThreadArgs,
     NexusHistoryEntry,
     NexusHistoryResult,
     NexusMember,
@@ -7623,6 +7624,18 @@ class NexusBackend:
             await client.threads.create(body.name, members=body.members)
         except (PluginCommandError, NexusUpstreamError) as error:
             _raise_thread_mutation_error(error, fallback_name=body.name)
+        return NexusOkResult()
+
+    async def rename_thread(
+        self, body: NexusRenameThreadArgs, app_handle: "AppHandle"
+    ) -> NexusOkResult:
+        """Rename a channel through the live gateway command route.
+        wire: nexus.rename_thread -> PATCH /api/v1/threads/:name"""
+        client = await self._source_client(body.expected_gateway_url)
+        try:
+            await client.threads.rename(body.name, body.new_name)
+        except (PluginCommandError, NexusUpstreamError) as error:
+            _raise_thread_mutation_error(error, fallback_name=body.new_name)
         return NexusOkResult()
 
     async def delete_thread(
@@ -15719,6 +15732,7 @@ def register(host: BackendHost) -> None:
     host.command(backend.register)
     host.command(backend.login)
     host.command(backend.create_thread)
+    host.command(backend.rename_thread)
     host.command(backend.delete_thread)
     host.command(backend.add_thread_member)
     host.command(backend.remove_thread_member)

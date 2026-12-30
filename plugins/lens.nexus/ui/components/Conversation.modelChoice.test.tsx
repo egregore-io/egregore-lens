@@ -261,7 +261,8 @@ describe("Conversation model choice with bridge switches off", () => {
     disposers.push(() => reach.dispose());
     const Conversation = makeConversation(ui);
     const sourceEpoch = ui.store.getSnapshot().sourceEpoch ?? 0;
-    const dock = { agentKey: AUTHORITY.agentId, gatewayUrl: GATEWAY, sourceEpoch, active: true, lookedAt: null };
+    const onVisible = vi.fn();
+    const dock = { onVisible, agentKey: AUTHORITY.agentId, gatewayUrl: GATEWAY, sourceEpoch, active: true, lookedAt: null };
     const views = (rail = dock) => <>
       <SurfaceFrameContext.Provider value={{ key: "pane", placement: "main", underAppHeader: false }}>
         <Conversation params={{ mode: "session", target: "worker", ...AUTHORITY }} active updateParams={() => {}} />
@@ -271,6 +272,10 @@ describe("Conversation model choice with bridge switches off", () => {
     const { container, rerender } = render(views());
     const inputs = () => Array.from(container.querySelectorAll<HTMLTextAreaElement>(".lens-composer-input"));
     await waitFor(() => expect(inputs()).toHaveLength(2));
+    expect(onVisible).toHaveBeenLastCalledWith(AUTHORITY.agentId);
+    rerender(views({ ...dock, active: false }));
+    expect(onVisible).toHaveBeenLastCalledWith(null);
+    rerender(views());
     fireEvent.change(inputs()[1]!, { target: { value: "Existing" } });
     expect(inputs()[0]!.value).toBe("Existing");
     const agent = { key: AUTHORITY.agentId, seat: AUTHORITY.sessionId, agentId: AUTHORITY.agentId,
@@ -281,6 +286,7 @@ describe("Conversation model choice with bridge switches off", () => {
     expect(inputs().map(input => input.value)).toEqual(["From corner\n\nExisting", "From corner\n\nExisting"]);
     rerender(views({ ...dock, sourceEpoch: sourceEpoch + 1 }));
     expect(inputs()).toHaveLength(1);
+    expect(onVisible).toHaveBeenLastCalledWith(null);
     fireEvent.change(inputs()[0]!, { target: { value: "Still here" } });
     rerender(views());
     expect(inputs()[1]!.value).toBe("Still here");

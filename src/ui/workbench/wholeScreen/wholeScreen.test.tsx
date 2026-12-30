@@ -1300,7 +1300,7 @@ describe("folded left rail and whole-screen tab title", () => {
 });
 
 describe("docked conversation visibility and context", () => {
-  it("reconnects docked chat when an agent restarts and follows new messages after returning from Notes", async () => {
+  it("shows the current page alongside the conversation and marks it hidden while reading Notes", async () => {
     const ids = createIdFactory();
     const talk = openSurface(
       createDefaultLayout(ids),

@@ -1,7 +1,7 @@
 // What Lens needs to let the person write to an agent from anywhere: who
 // there is, who was written to last, the live chat with one of them, and the
 // answers that came while its chat was not in sight.
-import { createElement, useMemo, useSyncExternalStore } from "react";
+import { createElement, useLayoutEffect, useMemo, useSyncExternalStore } from "react";
 import type { AgentNotice, AgentReach, DockedChatProps, ReachableAgent } from "@/stores/workbench/agentReach";
 import { SurfaceFrameContext } from "@/ui/workbench/frame/surfaceHeader";
 import { resolveAgentActivity } from "./agentActivity";
@@ -77,12 +77,18 @@ export function createAgentReach(ui: NexusUi): AgentReach & { dispose(): void } 
     });
   }
 
-  function DockedChat({ agentKey, gatewayUrl, sourceEpoch, active, lookedAt }: DockedChatProps) {
+  function DockedChat({ agentKey, gatewayUrl, sourceEpoch, active, lookedAt, onVisible }: DockedChatProps) {
     const snapshot = useNexusSnapshot(ui.store);
     const frame = useMemo(() => ({
       key: `docked-chat:${agentKey}`, placement: "rail" as const, underAppHeader: false,
     }), [agentKey]);
     const current = resolveDock(snapshot, agentKey, gatewayUrl, sourceEpoch);
+    const visible = active && !!current;
+    useLayoutEffect(() => {
+      if (!visible || !onVisible) return;
+      onVisible(agentKey);
+      return () => onVisible(null);
+    }, [agentKey, visible, onVisible]);
     if (!current) return createElement("div", { role: "status", className: "nx-banner" }, "Chat unavailable. Reopen it from the current list of agents.");
     const { name, authority } = current;
     return createElement(SurfaceFrameContext.Provider, { value: frame },

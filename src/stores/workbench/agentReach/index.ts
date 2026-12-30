@@ -50,6 +50,7 @@ export type DockedChatProps = Readonly<{
   gatewayUrl: string | null;
   sourceEpoch: number;
   active: boolean;
+  onVisible?(key: string | null): void;
   lookedAt: DockedChatContext | null;
 }>;
 

@@ -185,6 +185,7 @@ function Corner({ requests, limits, reach, layout, cover, agents, recent }: Prop
   const body = useRef<HTMLDivElement>(null);
   const main = useRef<HTMLButtonElement>(null);
   const [stack, setStack] = useState<readonly Face[]>([]);
+  const [visibleDock, setVisibleDock] = useState<string | null>(null);
   const [chatOpen, setChatOpen] = useState(false);
   const [byKeyboard, setByKeyboard] = useState(false);
   const [pinned, setPinned] = useState(readPinned);
@@ -210,9 +211,9 @@ function Corner({ requests, limits, reach, layout, cover, agents, recent }: Prop
   const [notices, inView] = useMemo(() => {
     const chats = [...inSight(layout.state), ...windows.flatMap(({ windowId, surfaces }) => windowId === here ? [] : surfaces.filter((surface) => surface.inSight))]
       .filter((surface) => isChatSurface(surface));
-    const isIn = (notice: Notice) => !!notice.agentKey && chats.some((chat) => isWith(chat, notice));
+    const isIn = (notice: Notice) => !!notice.agentKey && (notice.agentKey === visibleDock || chats.some((chat) => isWith(chat, notice)));
     return [unseen.filter((notice) => !isIn(notice)), unseen.filter(isIn)];
-  }, [here, layout.state, unseen, windows]);
+  }, [here, layout.state, unseen, visibleDock, windows]);
   useEffect(() => dismiss(inView), [dismiss, inView]);
   useWayBack(layout, needs.openKeys);
   useLayoutEffect(() => { live.current = { waiting, stack, held: pinned !== null && face?.at === "talk" && face.agent === pinned }; }, [face, pinned, stack, waiting]);
@@ -236,7 +237,7 @@ function Corner({ requests, limits, reach, layout, cover, agents, recent }: Prop
   // A pinned chat stands open everywhere, also beside other chats, but where its own chat is in sight.
   // It takes no focus when it comes by itself.
   const pinnedAgent = agents.find(({ key }) => key === pinned);
-  const itsChat = !!pinnedAgent && inSight(layout.state).some((surface) => isChatSurface(surface) && isWith(surface, pinnedAgent));
+  const itsChat = !!pinnedAgent && (visibleDock === pinnedAgent.key || inSight(layout.state).some((surface) => isChatSurface(surface) && isWith(surface, pinnedAgent)));
   const pin = itsChat ? undefined : pinnedAgent;
   // Agents can be written to from here.
   const reachable = cover !== null || pin !== undefined;
@@ -433,6 +434,7 @@ function Corner({ requests, limits, reach, layout, cover, agents, recent }: Prop
                   reach={reach}
                   agentKey={partnerKey}
                   capturedAgent={fallbackPartner}
+                  onVisible={setVisibleDock}
                 />
               ),
               onUndock: () => {
@@ -463,12 +465,14 @@ function DockedConversation({
   reach,
   agentKey,
   capturedAgent,
+  onVisible,
 }: {
   ownerId: string;
   ownerSurface: SurfaceInstance;
   reach: AgentReach;
   agentKey: string;
   capturedAgent: ReachableAgent;
+  onVisible(key: string | null): void;
 }) {
   const rightState = useSurfaceRightState(ownerId);
   const visible = rightState.open && rightState.activeTabId === "@chat";
@@ -479,6 +483,7 @@ function DockedConversation({
         gatewayUrl: capturedAgent.gatewayUrl ?? null,
         sourceEpoch: capturedAgent.sourceEpoch ?? 0,
         active: visible,
+        onVisible,
         lookedAt,
       })
     : null;

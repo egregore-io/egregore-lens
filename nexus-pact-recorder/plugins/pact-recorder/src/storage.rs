@@ -2,8 +2,9 @@
 //! Agent-scoped v5 `.pact` storage backed directly by `pactree::PactAppendWriter`.
 
 use crate::codec::{
-    agent_recording_identity, encode_batch_records, multi_batch_identity, source_identity,
-    validate_binding, validate_event,
+    agent_recording_identity, canonical_same, encode_batch_groups, event_equality_value,
+    multi_batch_identity, reassemble_chunked_event, record_chunk_ids, record_equality_value,
+    source_identity, validate_binding, validate_event,
 };
 use crate::gap::{encode_gap_record, gap_batch_identity, validate_gap};
 use crate::protocol::{
@@ -11,7 +12,7 @@ use crate::protocol::{
     validate_checkpoint, validate_identifier_str,
 };
 use pactree::{
-    PactAppendExtensionBatch, PactAppendFailure, PactAppendOptions, PactAppendOutcome,
+    PactAppendExtensionBatch, PactAppendExtensionOutcome, PactAppendFailure, PactAppendOptions,
     PactAppendReceipt, PactAppendWriter, PactExtensionRecord, PactFileVersion, PactMemoryOptions,
 };
 use serde_json::{Value, json};
@@ -1045,6 +1046,93 @@ impl AgentHookRecorder {
         Ok(cp)
     }
 
+    fn event_matches_existing(
+        &self,
+        incoming_event: &Value,
+        ev_records: &[PactExtensionRecord],
+    ) -> Result<bool> {
+        let Some(manifest_rec) = ev_records.last() else {
+            return Err(RecorderError::new("invalid_request"));
+        };
+        let existing_manifest = self
+            .writer
+            .lookup_extension(&manifest_rec.record_id)
+            .map_err(map_append_failure)?;
+        let Some(existing_manifest) = existing_manifest else {
+            for chunk_rec in &ev_records[..ev_records.len().saturating_sub(1)] {
+                if self
+                    .writer
+                    .lookup_extension(&chunk_rec.record_id)
+                    .map_err(map_append_failure)?
+                    .is_some()
+                {
+                    return Err(RecorderError::new("idempotency_conflict"));
+                }
+            }
+            return Ok(false);
+        };
+        let existing_val = serde_json::to_value(&existing_manifest)
+            .map_err(|_| RecorderError::new("corrupt_state"))?;
+        let incoming_val =
+            serde_json::to_value(manifest_rec).map_err(|_| RecorderError::new("invalid_request"))?;
+        // Verify envelope metadata (schema, kind, record_id, refs, index_keys, payload version & binding).
+        for field in [
+            "schema",
+            "kind",
+            "record_id",
+            "content_refs",
+            "external_refs",
+            "index_keys",
+        ] {
+            if existing_val.get(field) != incoming_val.get(field) {
+                return Err(RecorderError::new("idempotency_conflict"));
+            }
+        }
+        let ex_payload = existing_val
+            .get("payload")
+            .and_then(Value::as_object)
+            .ok_or_else(|| RecorderError::new("idempotency_conflict"))?;
+        let in_payload = incoming_val
+            .get("payload")
+            .and_then(Value::as_object)
+            .ok_or_else(|| RecorderError::new("idempotency_conflict"))?;
+        if ex_payload.get("version") != in_payload.get("version")
+            || !canonical_same(
+                ex_payload.get("binding").unwrap_or(&Value::Null),
+                in_payload.get("binding").unwrap_or(&Value::Null),
+            )?
+        {
+            return Err(RecorderError::new("idempotency_conflict"));
+        }
+        let existing_event = if let Some(ev) = ex_payload.get("event") {
+            ev.clone()
+        } else if let Some(chunk_ids) = record_chunk_ids(&existing_val) {
+            let mut chunks = Vec::with_capacity(chunk_ids.len());
+            for cid in chunk_ids {
+                let chunk_rec = self
+                    .writer
+                    .lookup_extension(&cid)
+                    .map_err(map_append_failure)?
+                    .ok_or_else(|| RecorderError::new("corrupt_state"))?;
+                chunks.push(
+                    serde_json::to_value(&chunk_rec)
+                        .map_err(|_| RecorderError::new("corrupt_state"))?,
+                );
+            }
+            reassemble_chunked_event(&existing_val, &chunks)
+                .map_err(|_| RecorderError::new("idempotency_conflict"))?
+        } else {
+            return Err(RecorderError::new("idempotency_conflict"));
+        };
+        if !canonical_same(
+            &event_equality_value(&existing_event),
+            &event_equality_value(incoming_event),
+        )? {
+            return Err(RecorderError::new("idempotency_conflict"));
+        }
+        Ok(true)
+    }
+
     pub fn record(&mut self, binding: &Value, event: &Value) -> Result<Value> {
         let normalized = validate_event(event, binding)?;
         self.record_batch(binding, &[normalized], None)
@@ -1061,11 +1149,26 @@ impl AgentHookRecorder {
             validate_checkpoint(&Value::String(cp.to_string()))?;
         }
         let source = source_identity(binding)?;
-        let (normalized, raw_records) = encode_batch_records(binding, events, &self.generation)?;
-        let batch_id = multi_batch_identity(binding, &normalized)?;
+        let groups = encode_batch_groups(binding, events, &self.generation)?;
+        let mut new_events = Vec::with_capacity(groups.len());
+        let mut new_records = Vec::new();
+        for (event, raw_ev_records) in groups {
+            let ev_records = values_to_extension_records(raw_ev_records)?;
+            if self.event_matches_existing(&event, &ev_records)? {
+                continue;
+            }
+            new_events.push(event);
+            new_records.extend(ev_records);
+        }
+        if new_records.is_empty() {
+            return Ok(json!({
+                "status": "already_committed",
+                "receipt": Value::Null,
+            }));
+        }
+        let batch_id = multi_batch_identity(binding, &new_events)?;
         let prev_cp = self.current_checkpoint(&source)?;
         let next_cp = checkpoint.map(|s| s.to_string()).or_else(|| prev_cp.clone());
-        let records = values_to_extension_records(raw_records)?;
 
         let batch = PactAppendExtensionBatch {
             source: source.clone(),
@@ -1073,22 +1176,27 @@ impl AgentHookRecorder {
             expected: self.writer.version().clone(),
             previous_checkpoint: prev_cp,
             checkpoint: next_cp.clone(),
-            records,
+            records: new_records,
         };
         let outcome = self
             .writer
             .append_extensions(batch)
             .map_err(map_append_failure)?;
         let (status, receipt) = match outcome {
-            PactAppendOutcome::Committed(r) => {
+            PactAppendExtensionOutcome::Committed(r) => {
                 self.checkpoints.insert(source, next_cp);
-                ("committed", r)
+                ("committed", receipt_to_json(&r))
             }
-            PactAppendOutcome::AlreadyCommitted(r) => ("already_committed", r),
+            PactAppendExtensionOutcome::AlreadyCommitted(r) => {
+                ("already_committed", receipt_to_json(&r))
+            }
+            PactAppendExtensionOutcome::RecordsAlreadyPresent { .. } => {
+                ("already_committed", Value::Null)
+            }
         };
         Ok(json!({
             "status": status,
-            "receipt": receipt_to_json(&receipt),
+            "receipt": receipt,
         }))
     }
 
@@ -1109,7 +1217,25 @@ impl AgentHookRecorder {
         let source = source_identity(binding)?;
         let batch_id = gap_batch_identity(binding, gap_id)?;
         let record_val = encode_gap_record(binding, &normalized, &self.generation)?;
-        let records = values_to_extension_records(vec![record_val])?;
+        let records = values_to_extension_records(vec![record_val.clone()])?;
+        if let Some(existing) = self
+            .writer
+            .lookup_extension(&records[0].record_id)
+            .map_err(map_append_failure)?
+        {
+            let existing_val = serde_json::to_value(&existing)
+                .map_err(|_| RecorderError::new("corrupt_state"))?;
+            if canonical_same(
+                &record_equality_value(&existing_val),
+                &record_equality_value(&record_val),
+            )? {
+                return Ok(json!({
+                    "status": "already_committed",
+                    "receipt": Value::Null,
+                }));
+            }
+            return Err(RecorderError::new("idempotency_conflict"));
+        }
         let prev_cp = self.current_checkpoint(&source)?;
         let next_cp = checkpoint.map(|s| s.to_string()).or_else(|| prev_cp.clone());
 
@@ -1126,15 +1252,20 @@ impl AgentHookRecorder {
             .append_extensions(batch)
             .map_err(map_append_failure)?;
         let (status, receipt) = match outcome {
-            PactAppendOutcome::Committed(r) => {
+            PactAppendExtensionOutcome::Committed(r) => {
                 self.checkpoints.insert(source, next_cp);
-                ("committed", r)
+                ("committed", receipt_to_json(&r))
             }
-            PactAppendOutcome::AlreadyCommitted(r) => ("already_committed", r),
+            PactAppendExtensionOutcome::AlreadyCommitted(r) => {
+                ("already_committed", receipt_to_json(&r))
+            }
+            PactAppendExtensionOutcome::RecordsAlreadyPresent { .. } => {
+                ("already_committed", Value::Null)
+            }
         };
         Ok(json!({
             "status": status,
-            "receipt": receipt_to_json(&receipt),
+            "receipt": receipt,
         }))
     }
 }
@@ -1219,5 +1350,139 @@ mod tests {
             user_sid,
             builtin_admins_sid
         ));
+    }
+
+    fn sample_binding() -> Value {
+        json!({
+            "gateway": "http://127.0.0.1:4100",
+            "agentId": "agent-1",
+            "sessionId": "session-1",
+        })
+    }
+
+    fn sample_event(inv_id: &str, runtime_id: &str, text: &str) -> Value {
+        json!({
+            "protocol": "nexus.agent-hook/v1",
+            "invocationId": inv_id,
+            "binding": {
+                "agentId": "agent-1",
+                "runtimeId": runtime_id,
+                "sessionId": "session-1",
+            },
+            "document": {
+                "kind": "text",
+                "data": { "text": text },
+            },
+        })
+    }
+
+    #[test]
+    fn per_record_idempotency_across_batches_generations_runtime_ids_and_conflicts() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        platform::set_private_dir_permissions(tmp.path());
+        let b = sample_binding();
+        let gw = b["gateway"].as_str().unwrap();
+        let agent = b["agentId"].as_str().unwrap();
+
+        let e1 = sample_event("inv-1", "rt-old", "hello one");
+        let e2 = sample_event("inv-2", "rt-old", "hello two");
+        let e3 = sample_event("inv-3", "rt-new", "hello three");
+
+        // Write [e1, e2] under gen-1.
+        let mut rec1 = AgentHookRecorder::open_or_create(tmp.path(), gw, agent, "gen-1").unwrap();
+        let pact_path = tmp
+            .path()
+            .join(agent_recording_identity(gw, agent).unwrap())
+            .join("pact")
+            .join(AGENT_PACT_FILENAME);
+        let first_result = rec1.record_batch(&b, &[e1.clone(), e2.clone()], None).unwrap();
+        assert_eq!(first_result["status"], "committed");
+        let rev_after_first = rec1.writer.version().revision;
+        let bytes_after_first = std::fs::read(&pact_path).unwrap();
+        drop(rec1);
+
+        // Reopen with gen-2 (simulating restart) and resend e1 with a different runtimeId.
+        let mut rec2 = AgentHookRecorder::open_or_create(tmp.path(), gw, agent, "gen-2").unwrap();
+        let e1_replayed = sample_event("inv-1", "rt-new", "hello one");
+        let r_dup = rec2.record_batch(&b, &[e1_replayed.clone()], None).unwrap();
+        assert_eq!(r_dup["status"], "already_committed");
+        assert_eq!(rec2.writer.version().revision, rev_after_first);
+        assert_eq!(std::fs::read(&pact_path).unwrap(), bytes_after_first);
+
+        // Mixed batch [e2 (different runtimeId), e3 (new)]: writes only e3 in one revision.
+        let e2_replayed = sample_event("inv-2", "rt-new", "hello two");
+        let r_mix = rec2
+            .record_batch(&b, &[e2_replayed, e3.clone()], None)
+            .unwrap();
+        assert_eq!(r_mix["status"], "committed");
+        assert_eq!(rec2.writer.version().revision, rev_after_first + 1);
+        let row_ids = r_mix["receipt"]["row_ids"].as_array().unwrap();
+        assert_eq!(row_ids.len(), 1);
+        let rev_after_mix = rec2.writer.version().revision;
+        let bytes_after_mix = std::fs::read(&pact_path).unwrap();
+
+        // Resend all three in one batch: all already known, file byte-for-byte identical.
+        let r_all = rec2
+            .record_batch(&b, &[e1_replayed, e2, e3], None)
+            .unwrap();
+        assert_eq!(r_all["status"], "already_committed");
+        assert_eq!(rec2.writer.version().revision, rev_after_mix);
+        assert_eq!(std::fs::read(&pact_path).unwrap(), bytes_after_mix);
+
+        // Changed content on existing invocationId + new e4: rejected atomically.
+        let e1_tampered = sample_event("inv-1", "rt-new", "TAMPERED");
+        let e4 = sample_event("inv-4", "rt-new", "should not persist");
+        let err = rec2.record_batch(&b, &[e1_tampered, e4.clone()], None).unwrap_err();
+        assert_eq!(err.code, "idempotency_conflict");
+        assert_eq!(rec2.writer.version().revision, rev_after_mix);
+        assert_eq!(std::fs::read(&pact_path).unwrap(), bytes_after_mix);
+
+        // Single-record conflict check.
+        let e1_tampered_single = sample_event("inv-1", "rt-new", "STILL TAMPERED");
+        let err_single = rec2.record(&b, &e1_tampered_single).unwrap_err();
+        assert_eq!(err_single.code, "idempotency_conflict");
+        assert_eq!(rec2.writer.version().revision, rev_after_mix);
+        assert_eq!(std::fs::read(&pact_path).unwrap(), bytes_after_mix);
+
+        // Confirm e4 was never written.
+        let e4_id = crate::codec::batch_identity(&b, &e4).unwrap();
+        assert!(rec2.writer.lookup_extension(&e4_id).unwrap().is_none());
+    }
+
+    #[test]
+    fn chunked_event_idempotency_ignores_generation_and_runtime_id() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        platform::set_private_dir_permissions(tmp.path());
+        let b = sample_binding();
+        let gw = b["gateway"].as_str().unwrap();
+        let agent = b["agentId"].as_str().unwrap();
+        let big_text = "x".repeat(600 * 1024);
+
+        let e_big_1 = sample_event("inv-big", "rt-a", &big_text);
+        let e_big_2 = sample_event("inv-big", "rt-b", &big_text);
+        let e_big_bad = sample_event("inv-big", "rt-b", &format!("{big_text}y"));
+
+        let mut rec1 = AgentHookRecorder::open_or_create(tmp.path(), gw, agent, "gen-a").unwrap();
+        let pact_path = tmp
+            .path()
+            .join(agent_recording_identity(gw, agent).unwrap())
+            .join("pact")
+            .join(AGENT_PACT_FILENAME);
+        assert_eq!(rec1.record(&b, &e_big_1).unwrap()["status"], "committed");
+        let bytes = std::fs::read(&pact_path).unwrap();
+        let rev = rec1.writer.version().revision;
+        drop(rec1);
+
+        let mut rec2 = AgentHookRecorder::open_or_create(tmp.path(), gw, agent, "gen-b").unwrap();
+        assert_eq!(
+            rec2.record(&b, &e_big_2).unwrap()["status"],
+            "already_committed"
+        );
+        assert_eq!(rec2.writer.version().revision, rev);
+        assert_eq!(std::fs::read(&pact_path).unwrap(), bytes);
+
+        assert_eq!(rec2.record(&b, &e_big_bad).unwrap_err().code, "idempotency_conflict");
+        assert_eq!(rec2.writer.version().revision, rev);
+        assert_eq!(std::fs::read(&pact_path).unwrap(), bytes);
     }
 }

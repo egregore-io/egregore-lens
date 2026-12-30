@@ -157,6 +157,115 @@ pub fn canonical_same(left: &Value, right: &Value) -> Result<bool> {
     Ok(encode_response(left)? == encode_response(right)?)
 }
 
+/// Remove volatile per-reconnect `binding.runtimeId` from an event value for content equality.
+/// Stored records keep `binding.runtimeId` intact as informational metadata.
+pub fn event_equality_value(event: &Value) -> Value {
+    let mut cloned = event.clone();
+    if let Some(ev_binding) = cloned
+        .as_object_mut()
+        .and_then(|o| o.get_mut("binding"))
+        .and_then(Value::as_object_mut)
+    {
+        ev_binding.remove("runtimeId");
+    }
+    cloned
+}
+
+/// Remove write-time timestamps, per-process `generation`, and volatile `event.binding.runtimeId`
+/// from a record value for content equality so old files compare cleanly across restarts.
+pub fn record_equality_value(record: &Value) -> Value {
+    let mut cloned = record.clone();
+    if let Some(obj) = cloned.as_object_mut() {
+        for key in [
+            "created_at_ns",
+            "created_at_ms",
+            "recorded_at_ns",
+            "recorded_at_ms",
+        ] {
+            obj.remove(key);
+        }
+        if let Some(payload) = obj.get_mut("payload").and_then(Value::as_object_mut) {
+            payload.remove("generation");
+            if let Some(ev_binding) = payload
+                .get_mut("event")
+                .and_then(Value::as_object_mut)
+                .and_then(|ev| ev.get_mut("binding"))
+                .and_then(Value::as_object_mut)
+            {
+                ev_binding.remove("runtimeId");
+            }
+        }
+    }
+    cloned
+}
+
+pub fn record_chunk_ids(record: &Value) -> Option<Vec<String>> {
+    let arr = record
+        .get("payload")
+        .and_then(Value::as_object)
+        .and_then(|p| p.get("chunkIds"))
+        .and_then(Value::as_array)?;
+    arr.iter()
+        .map(|v| v.as_str().map(str::to_string))
+        .collect()
+}
+
+pub fn reassemble_chunked_event(manifest: &Value, chunks: &[Value]) -> Result<Value> {
+    let payload = manifest
+        .get("payload")
+        .and_then(Value::as_object)
+        .ok_or_else(|| RecorderError::new("corrupt_evidence"))?;
+    require(
+        payload.get("encoding").and_then(Value::as_str) == Some("json-text"),
+        "corrupt_evidence",
+    )?;
+    let byte_len = payload
+        .get("byteLength")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| RecorderError::new("corrupt_evidence"))? as usize;
+    require(byte_len > 0 && byte_len <= MAX_FRAME_BYTES, "corrupt_evidence")?;
+    let expected_sha = payload
+        .get("sha256")
+        .and_then(Value::as_str)
+        .ok_or_else(|| RecorderError::new("corrupt_evidence"))?;
+    let chunk_ids = payload
+        .get("chunkIds")
+        .and_then(Value::as_array)
+        .ok_or_else(|| RecorderError::new("corrupt_evidence"))?;
+    require(chunk_ids.len() == chunks.len(), "corrupt_evidence")?;
+
+    let mut raw = Vec::with_capacity(byte_len);
+    for (idx, rec) in chunks.iter().enumerate() {
+        let rec_obj = rec
+            .as_object()
+            .ok_or_else(|| RecorderError::new("corrupt_evidence"))?;
+        require(
+            rec_obj.get("record_id") == Some(&chunk_ids[idx]),
+            "corrupt_evidence",
+        )?;
+        let chunk = rec_obj
+            .get("payload")
+            .and_then(Value::as_object)
+            .ok_or_else(|| RecorderError::new("corrupt_evidence"))?;
+        require(
+            chunk.get("version").and_then(Value::as_u64) == Some(1)
+                && chunk.get("encoding").and_then(Value::as_str) == Some("json-text")
+                && chunk.get("index").and_then(Value::as_u64) == Some(idx as u64),
+            "corrupt_evidence",
+        )?;
+        let data = chunk
+            .get("data")
+            .and_then(Value::as_str)
+            .ok_or_else(|| RecorderError::new("corrupt_evidence"))?;
+        raw.extend_from_slice(data.as_bytes());
+    }
+    require(
+        raw.len() == byte_len && sha256_hex(&raw) == expected_sha,
+        "corrupt_evidence",
+    )?;
+    decode_json(&raw).map_err(|_| RecorderError::new("corrupt_evidence"))
+}
+
 pub fn validate_document(document: &Value, event: &str) -> Result<()> {
     let obj = document
         .as_object()
@@ -384,16 +493,15 @@ pub fn encode_records(binding: &Value, event: &Value, generation: &str) -> Resul
     Ok(chunks)
 }
 
-pub fn encode_batch_records(
+pub fn encode_batch_groups(
     binding: &Value,
     events: &[Value],
     generation: &str,
-) -> Result<(Vec<Value>, Vec<Value>)> {
+) -> Result<Vec<(Value, Vec<Value>)>> {
     require(!events.is_empty(), "invalid_request")?;
     validate_token_str(generation)?;
-    let mut normalized = Vec::new();
+    let mut groups = Vec::new();
     let mut seen: std::collections::HashMap<String, Value> = std::collections::HashMap::new();
-    let mut records = Vec::new();
     for raw in events {
         let event = validate_event(raw, binding)?;
         let inv_id = event["invocationId"]
@@ -401,7 +509,10 @@ pub fn encode_batch_records(
             .ok_or_else(|| RecorderError::new("invalid_request"))?
             .to_string();
         if let Some(prior) = seen.get(&inv_id) {
-            require(canonical_same(prior, &event)?, "idempotency_conflict")?;
+            require(
+                canonical_same(&event_equality_value(prior), &event_equality_value(&event))?,
+                "idempotency_conflict",
+            )?;
             continue;
         }
         seen.insert(inv_id, event.clone());
@@ -414,6 +525,20 @@ pub fn encode_batch_records(
                 }
             }
         }
+        groups.push((event, ev_records));
+    }
+    Ok(groups)
+}
+
+pub fn encode_batch_records(
+    binding: &Value,
+    events: &[Value],
+    generation: &str,
+) -> Result<(Vec<Value>, Vec<Value>)> {
+    let groups = encode_batch_groups(binding, events, generation)?;
+    let mut normalized = Vec::with_capacity(groups.len());
+    let mut records = Vec::new();
+    for (event, ev_records) in groups {
         records.extend(ev_records);
         normalized.push(event);
     }

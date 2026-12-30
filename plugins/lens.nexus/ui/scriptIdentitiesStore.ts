@@ -2,9 +2,9 @@
  * Per-kind store for script system identities on this machine.
  *
  * Shared across mounted Jobs views so two viewers trigger ONE read. Filled by
- * a single named adapter (`createLegacyScriptIdentitiesAdapter`) over
- * `system_identities_list` and `system_identity_show`, renewed by pushed
- * `loops_changed` events, optional `NexusStore` `sourceEpoch` changes,
+ * a single named adapter (`createLegacyScriptIdentitiesAdapter`) over the local
+ * Nexus SDK `ScriptIdentity` object via `ui.ctx.nexus.connect()`, renewed by
+ * pushed `loops_changed` events, optional `NexusStore` `sourceEpoch` changes,
  * explicit invalidation after revoke/restore, and reopen stale-while-revalidate.
  *
  * Bridge seam: replace `createLegacyScriptIdentitiesAdapter` once the local
@@ -14,10 +14,12 @@
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { subscribeLoopsChanged, type LoopsBackend } from "./loopsApi";
 import type { NexusUi } from "./runtime";
-import type { SystemIdentity } from "./systemIdentities";
-
-type ListReply = { available: boolean; identities?: SystemIdentity[] };
-type ShowReply = { available: boolean; identity?: SystemIdentity };
+import {
+  isLocalScriptIdentityTarget,
+  readScriptIdentitiesOverSdk,
+  scriptIdentitySourceKey,
+  type SystemIdentity,
+} from "./systemIdentities";
 
 export type ScriptIdentitiesReadResult = Readonly<
   | { supported: false }
@@ -27,6 +29,7 @@ export type ScriptIdentitiesReadResult = Readonly<
 export type ScriptIdentitiesAdapter = Readonly<{
   readIdentities: () => Promise<ScriptIdentitiesReadResult>;
   subscribeInvalidation: (listener: () => void) => () => void;
+  getSourceKey?: () => string;
 }>;
 
 export type ScriptIdentitiesSnapshot = Readonly<{
@@ -46,32 +49,29 @@ const IDLE_SNAPSHOT: ScriptIdentitiesSnapshot = {
 };
 
 /**
- * Named legacy adapter over today's `system_identities_list` and
- * `system_identity_show` commands. One instance per `LoopsBackend`.
+ * Adapter for script system identities. Uses the local Nexus SDK
+ * `ScriptIdentity` object via `ui.ctx.nexus.connect()` when available,
+ * without falling back to local Gateway HTTP.
  */
 export function createLegacyScriptIdentitiesAdapter(
-  backend: LoopsBackend,
+  _backend: LoopsBackend,
   ui?: NexusUi,
 ): ScriptIdentitiesAdapter {
   return {
+    getSourceKey: ui ? () => scriptIdentitySourceKey(ui) : undefined,
     async readIdentities(): Promise<ScriptIdentitiesReadResult> {
-      const list = await backend.invoke<ListReply>("system_identities_list");
-      if (!list?.available || !Array.isArray(list.identities)) {
+      if (typeof ui?.ctx?.nexus?.connect !== "function") {
         return { supported: false };
       }
-      const detailed = await Promise.all(
-        list.identities.map(async (identity) => {
-          try {
-            const shown = await backend.invoke<ShowReply>("system_identity_show", {
-              name: identity.name,
-            });
-            return shown?.available && shown.identity ? shown.identity : identity;
-          } catch {
-            return identity;
-          }
-        }),
-      );
-      return { supported: true, identities: detailed };
+      const startKey = scriptIdentitySourceKey(ui);
+      if (!isLocalScriptIdentityTarget(ui)) {
+        return { supported: false };
+      }
+      const result = await readScriptIdentitiesOverSdk(ui);
+      if (scriptIdentitySourceKey(ui) !== startKey && !isLocalScriptIdentityTarget(ui)) {
+        return { supported: false };
+      }
+      return result;
     },
     subscribeInvalidation(listener: () => void) {
       const unsubLoops = subscribeLoopsChanged(() => {
@@ -81,11 +81,11 @@ export function createLegacyScriptIdentitiesAdapter(
       });
       let unsubEpoch = () => {};
       if (typeof ui?.store?.subscribe === "function") {
-        let lastEpoch = ui.store.getSnapshot?.().sourceEpoch;
+        let lastKey = scriptIdentitySourceKey(ui);
         unsubEpoch = ui.store.subscribe(() => {
-          const nextEpoch = ui.store.getSnapshot?.().sourceEpoch;
-          if (nextEpoch !== lastEpoch) {
-            lastEpoch = nextEpoch;
+          const nextKey = scriptIdentitySourceKey(ui);
+          if (nextKey !== lastKey) {
+            lastKey = nextKey;
             listener();
           }
         });
@@ -106,11 +106,35 @@ export class ScriptIdentitiesStore {
   private inFlight: Promise<void> | null = null;
   private pendingRescan = false;
   private generation = 0;
+  private lastSourceKey: string;
   private readonly listeners = new Set<() => void>();
   private unsubscribeInvalidation: (() => void) | null = null;
 
   constructor(adapter: ScriptIdentitiesAdapter) {
     this.adapter = adapter;
+    this.lastSourceKey = adapter.getSourceKey?.() ?? "";
+  }
+
+  private syncSourceState(notify: boolean): boolean {
+    const nextKey = this.adapter.getSourceKey?.() ?? "";
+    if (nextKey === this.lastSourceKey) return false;
+    this.lastSourceKey = nextKey;
+    this.generation += 1;
+    this.inFlight = null;
+    this.pendingRescan = false;
+    this.failed = false;
+    this.needsOpenRefresh = this.listeners.size === 0;
+    const nextSnapshot: ScriptIdentitiesSnapshot = {
+      status: this.listeners.size > 0 ? "loading" : "idle",
+      identities: EMPTY_IDENTITIES,
+      observedAt: null,
+      revision: this.snapshot.revision + 1,
+    };
+    this.snapshot = nextSnapshot;
+    if (notify) {
+      for (const listener of [...this.listeners]) listener();
+    }
+    return true;
   }
 
   private attachInvalidation(): void {
@@ -129,11 +153,13 @@ export class ScriptIdentitiesStore {
   }
 
   getSnapshot(): ScriptIdentitiesSnapshot {
+    this.syncSourceState(false);
     return this.snapshot;
   }
 
   subscribe(listener: () => void): () => void {
     this.listeners.add(listener);
+    this.syncSourceState(false);
     this.attachInvalidation();
     return () => {
       this.listeners.delete(listener);
@@ -145,8 +171,10 @@ export class ScriptIdentitiesStore {
 
   ensureLoaded(): void {
     this.attachInvalidation();
+    const sourceChanged = this.syncSourceState(true);
     if (this.inFlight) return;
     if (
+      !sourceChanged &&
       this.snapshot.status !== "idle" &&
       !this.failed &&
       !this.needsOpenRefresh
@@ -159,6 +187,7 @@ export class ScriptIdentitiesStore {
   }
 
   invalidate(): void {
+    const sourceChanged = this.syncSourceState(true);
     this.failed = false;
     if (this.listeners.size === 0) {
       this.generation += 1;
@@ -168,7 +197,7 @@ export class ScriptIdentitiesStore {
       return;
     }
     this.needsOpenRefresh = false;
-    if (this.inFlight) {
+    if (!sourceChanged && this.inFlight) {
       this.pendingRescan = true;
       return;
     }

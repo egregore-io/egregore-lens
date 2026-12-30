@@ -66,3 +66,20 @@ test("Windows installer build script writes build-time install-manifest.txt", as
   assert.match(buildScript, /writeInstallManifest/);
   assert.match(buildScript, /install-manifest\.txt/);
 });
+
+test("the installed app loads Nexus without borrowing the checkout's SDK or ws", async (t) => {
+  const { verifyNexusPackage } = await import("./verify-nexus-package.mjs");
+  const payload = await fs.mkdtemp(path.join(root, "package-check-"));
+  t.after(() => fs.rm(payload, { recursive: true, force: true }));
+  const modules = path.join(payload, "resources", "app", "node_modules");
+  for (const name of ["ws", "@egregore/nexus-sdk"]) {
+    await fs.cp(path.join(root, "node_modules", name), path.join(modules, name), { recursive: true });
+  }
+  await verifyNexusPackage(payload);
+  for (const entry of ["ws", "@egregore/nexus-sdk", "@egregore/nexus-sdk/dist/objects.mjs"]) {
+    const source = path.join(modules, entry);
+    await fs.rename(source, source + ".absent");
+    await assert.rejects(verifyNexusPackage(payload));
+    await fs.rename(source + ".absent", source);
+  }
+});

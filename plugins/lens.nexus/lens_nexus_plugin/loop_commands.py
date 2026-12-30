@@ -491,7 +491,7 @@ class LoopCommands:
             if not is_durable_agent_id(cleaned_owner):
                 raise PluginCommandError("Owner is not a known agent")
             if self._known_agent_ids is not None:
-                known = self._known_agent_ids()
+                known = self._known_agent_ids(app_handle)
                 if asyncio.iscoroutine(known):
                     known = await known
                 if known is not None and cleaned_owner not in known:

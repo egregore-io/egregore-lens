@@ -4,6 +4,7 @@ import asyncio
 import json
 from pathlib import Path
 import struct
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -36,13 +37,12 @@ class _DummyHost:
         self.data = None
 
 
-def test_switches_off_never_uses_local_daemon_ipc_for_status_or_members() -> None:
+def test_switches_off_never_uses_local_daemon_ipc_for_status() -> None:
     backend = NexusBackend(_DummyHost())
 
     async def _run() -> None:
         with (
             patch.object(daemon_ipc, "query_whoami", new_callable=AsyncMock) as mock_whoami,
-            patch.object(daemon_ipc, "query_agents_roster", new_callable=AsyncMock) as mock_roster,
             patch.object(
                 backend,
                 "_resolve_gateway",
@@ -53,13 +53,13 @@ def test_switches_off_never_uses_local_daemon_ipc_for_status_or_members() -> Non
             with pytest.raises(RuntimeError, match="no gateway"):
                 await backend.status(NexusEmptyArgs(), None)  # type: ignore[arg-type]
             mock_whoami.assert_not_called()
-            mock_roster.assert_not_called()
 
     asyncio.run(_run())
 
 
 def test_local_bridge_mode_serves_status_and_members_over_daemon_ipc() -> None:
     backend = NexusBackend(_DummyHost())
+    app = SimpleNamespace(agent_list=None)
 
     async def _run() -> None:
         res_toggle = await backend.set_local_bridge_mode(
@@ -75,8 +75,8 @@ def test_local_bridge_mode_serves_status_and_members_over_daemon_ipc() -> None:
                 return_value={"name": "operator", "project": "default"},
             ) as mock_whoami,
             patch.object(
-                daemon_ipc,
-                "query_agents_roster",
+                app,
+                "agent_list",
                 new_callable=AsyncMock,
                 return_value={
                     "agents": [
@@ -117,7 +117,7 @@ def test_local_bridge_mode_serves_status_and_members_over_daemon_ipc() -> None:
             assert status.local_operator_project == "default"
             mock_whoami.assert_awaited_once()
 
-            members = await backend.members(NexusMembersArgs(), None)  # type: ignore[arg-type]
+            members = await backend.members(NexusMembersArgs(), app)  # type: ignore[arg-type]
             assert len(members.members) == 1
             row = members.members[0]
             assert row.agent_id == "agt_worker"
@@ -135,11 +135,12 @@ def test_local_bridge_mode_serves_status_and_members_over_daemon_ipc() -> None:
 
 def test_explicit_bridge_authority_selector_reads_roster_even_when_mode_flag_off() -> None:
     backend = NexusBackend(_DummyHost())
+    app = SimpleNamespace(agent_list=None)
 
     async def _run() -> None:
         with patch.object(
-            daemon_ipc,
-            "query_agents_roster",
+            app,
+            "agent_list",
             new_callable=AsyncMock,
             return_value={
                 "agents": [
@@ -158,7 +159,7 @@ def test_explicit_bridge_authority_selector_reads_roster_even_when_mode_flag_off
                 "lens_nexus_plugin.backend._pid_alive", return_value=True
             ):
                 members = await backend.members(
-                    NexusMembersArgs(expectedGatewayUrl="bridge://local"), None  # type: ignore[arg-type]
+                    NexusMembersArgs(expectedGatewayUrl="bridge://local"), app  # type: ignore[arg-type]
                 )
             assert members.local_gateway_origin == "http://127.0.0.1:4200"
             assert [m.agent_id for m in members.members] == ["agt_scout"]
@@ -192,7 +193,7 @@ def test_manual_remote_gateway_override_is_not_hijacked_by_local_bridge_mode() -
     asyncio.run(_run())
 
 
-def test_daemon_ipc_query_whoami_and_agents_roster_round_trip(tmp_path: Path) -> None:
+def test_daemon_ipc_query_whoami_round_trip(tmp_path: Path) -> None:
     async def _run() -> None:
         sock_path = tmp_path / "daemon-ipc.sock"
         seen_methods: list[str] = []
@@ -239,14 +240,55 @@ def test_daemon_ipc_query_whoami_and_agents_roster_round_trip(tmp_path: Path) ->
         )
         try:
             whoami = await daemon_ipc.query_whoami(nexus_home=tmp_path)
-            roster = await daemon_ipc.query_agents_roster(nexus_home=tmp_path)
             assert whoami == {"name": "operator", "project": "default"}
-            assert roster == {
-                "agents": [{"agentId": "agt_1", "name": "worker", "presence": "online"}]
-            }
-            assert seen_methods == ["whoami", "agents.roster"]
+            assert seen_methods == ["whoami"]
         finally:
             server.close()
             await server.wait_closed()
 
     asyncio.run(_run())
+
+def test_local_roster_discards_late_replies_and_refusals_without_gateway(monkeypatch):
+    from lens import electron_bridge
+    from lens_nexus_plugin.backend import PluginCommandError
+
+    async def run():
+        backend = NexusBackend(_DummyHost())
+        app = electron_bridge.ElectronAppHandle()
+        loop = asyncio.get_running_loop()
+        requests = asyncio.Queue()
+        monkeypatch.setattr(electron_bridge, "_dispatch_write_line",
+                            lambda msg: loop.call_soon_threadsafe(requests.put_nowait, msg))
+        monkeypatch.setattr(backend, "_nexus", lambda: pytest.fail("unexpected Gateway read"))
+        body = NexusMembersArgs(expectedGatewayUrl="bridge://local")
+        first = asyncio.create_task(backend.members(body, app))
+        request = await asyncio.wait_for(requests.get(), 2)
+        second = asyncio.create_task(backend.members(body, app))
+        other = await asyncio.wait_for(requests.get(), 2)
+        app.agent_list_result({"id": other["id"], "ok": False})
+        with pytest.raises(PluginCommandError, match="unavailable"):
+            await second
+        backend._session_source_generation = "new-source"
+        app.agent_list_result({"id": request["id"], "ok": True, "result": {"agents": []}})
+        with pytest.raises(PluginCommandError, match="source changed"):
+            await first
+
+    asyncio.run(run())
+
+
+def test_loopback_tunnel_keeps_its_own_roster_and_member_stream():
+    url = "http://127.0.0.1:4200"
+    backend = NexusBackend(_DummyHost({"gatewayChoice": "manual", "gatewayUrl": url}))
+    app = SimpleNamespace(agent_list=AsyncMock())
+    backend._local_bridge_mode = True
+    with patch("lens_nexus_plugin.backend._local_gateway_address", return_value="http://127.0.0.1:4100"):
+        assert not backend._sdk_roster(app)
+        assert not backend._sdk_roster(app, url)
+        assert not backend._covers_member_events(url)
+    with patch("lens_nexus_plugin.backend._local_gateway_address", return_value=url):
+        assert backend._sdk_roster(app)
+        assert not backend._covers_member_events(url)
+        asyncio.run(backend.set_local_bridge_mode(NexusLocalBridgeModeArgs(enabled=True, agentsSubscribed=True), app))
+        assert backend._covers_member_events(url)
+        asyncio.run(backend.set_local_bridge_mode(NexusLocalBridgeModeArgs(enabled=False), app))
+        assert not backend._covers_member_events(url)

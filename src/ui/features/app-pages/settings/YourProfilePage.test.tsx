@@ -719,4 +719,28 @@ describe("YourProfilePage", () => {
       unregister();
     }
   });
+
+  it("renders the profile read-only without bogus devices errors when canEdit is false", () => {
+    const fake = createFakeProfileProvider({
+      connected: true,
+      canEdit: false,
+      devicesStatus: "unavailable",
+      devices: [],
+      passkeys: [],
+      devicesError: null,
+    });
+    const unregister = registerOperatorProfileProvider(fake.provider);
+    try {
+      render(<YourProfilePage />);
+      expect(screen.getByText("This profile is read-only right now.")).toBeTruthy();
+      expect((screen.getByLabelText("Your name") as HTMLInputElement).disabled).toBe(true);
+      expect((screen.getByLabelText("Your email") as HTMLInputElement).disabled).toBe(true);
+      expect((screen.getByRole("button", { name: "Choose a picture" }) as HTMLButtonElement).disabled).toBe(true);
+      expect((screen.getByRole("button", { name: "Draw another" }) as HTMLButtonElement).disabled).toBe(true);
+      expect(screen.queryByText("Your devices can't be read right now.")).toBeNull();
+      expect(fake.updateProfile).not.toHaveBeenCalled();
+    } finally {
+      unregister();
+    }
+  });
 });

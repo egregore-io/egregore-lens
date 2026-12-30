@@ -11,7 +11,8 @@ import { LoopEditor } from "./LoopDialog";
 import { JobFilterBar, JobTable, MachinePanels, filterJobs, filtersActive, jobNeedsAttention, noFilters, type Job, type JobFilters } from "./JobParts";
 import { JobAside } from "./JobAside";
 import { CliLine, CliToggle, ConfirmOverlay, IdentityConfirm } from "./ScriptIdentity";
-import { attachIdentities, identityNeedsAttention, scriptsCli, useSystemIdentities, type SystemIdentity } from "./systemIdentities";
+import { attachIdentities, identityNeedsAttention, scriptIdentitySourceKey, scriptsCli, useSystemIdentities, type SystemIdentity } from "./systemIdentities";
+import type { NexusUi } from "./runtime";
 
 /** Script identities with no job, under the same filters as the jobs (they are scripts with no agent). */
 function filterIdentities(identities: readonly SystemIdentity[], filters: JobFilters): SystemIdentity[] {
@@ -119,6 +120,7 @@ function LoopGroup({ id, title, count, meta, expanded, onSetFolded, children }: 
 
 export type LoopsPageProps = {
   backend: LoopsBackend;
+  ui?: NexusUi;
   projectId?: string;
   targets?: readonly string[];
   /** Project display name for human-readable previews. */
@@ -188,8 +190,8 @@ function FoundRow({ row, targetLabels, inspect, selected }: {
 }
 
 /** A scheduled job's row switch and ⋯ menu on the machine-wide list (scripts design). */
-function RowControls({ row, identity, busy, runUnavailable, actions, openLog, changeIdentity }: {
-  row: LoopRow; identity?: SystemIdentity; busy: boolean; runUnavailable: boolean; actions: ManagedActions;
+function RowControls({ row, identity, busy, identityDisabled = false, runUnavailable, actions, openLog, changeIdentity }: {
+  row: LoopRow; identity?: SystemIdentity; busy: boolean; identityDisabled?: boolean; runUnavailable: boolean; actions: ManagedActions;
   openLog(): void; changeIdentity(identity: SystemIdentity): void;
 }) {
   const canManage = row.can_manage !== false;
@@ -206,7 +208,7 @@ function RowControls({ row, identity, busy, runUnavailable, actions, openLog, ch
       {row.authority === "plain" && <DropdownMenu.Item onSelect={actions.register}><ShieldCheck />Register</DropdownMenu.Item>}
       <DropdownMenu.Separator className="nxl-menu-sep" />
       <DropdownMenu.Item className="nxj-menu-danger" disabled={!canManage} onSelect={actions.remove}><Trash2 />Delete</DropdownMenu.Item>
-      {identity && <DropdownMenu.Item className={identity.state === "revoked" ? undefined : "nxj-menu-danger"} onSelect={() => changeIdentity(identity)}>
+      {identity && <DropdownMenu.Item disabled={busy || identityDisabled} className={identity.state === "revoked" ? undefined : "nxj-menu-danger"} onSelect={() => changeIdentity(identity)}>
         {identity.state === "revoked" ? <RotateCcw /> : <ShieldOff />}{identity.state === "revoked" ? "Restore" : "Revoke"}
       </DropdownMenu.Item>}
     </DropdownMenu.Content></DropdownMenu.Portal></DropdownMenu.Root>
@@ -217,7 +219,7 @@ export function LoopsPage(props: LoopsPageProps) {
   return <LoopsView key={props.projectId ? JSON.stringify([props.projectId, props.gatewayUrl]) : "global"} {...props} />;
 }
 
-function LoopsView({ backend, projectId, projectName, targets = [], targetLabels, wakeTargets = targets, gatewayUrl, onOpenAllJobs, onOpenAgent, owners = [], initialQuery }: LoopsPageProps) {
+function LoopsView({ backend, ui, projectId, projectName, targets = [], targetLabels, wakeTargets = targets, gatewayUrl, onOpenAllJobs, onOpenAgent, owners = [], initialQuery }: LoopsPageProps) {
   const { data, globalData: listedGlobal, error, refresh } = useLoopsList(backend, projectId, targets, gatewayUrl, !onOpenAllJobs);
   // With an All jobs door, machine-wide jobs live behind it, not in this list.
   const globalData = projectId && onOpenAllJobs ? null : listedGlobal;
@@ -255,8 +257,18 @@ function LoopsView({ backend, projectId, projectName, targets = [], targetLabels
   const [feedback, setFeedback] = useState({ text: "", failed: false });
   const [version, setVersion] = useState(0);
   // Script identities belong to the machine-wide Jobs page, not a project's job list.
-  const scripts = useSystemIdentities(backend, !projectId);
-  const [identityChange, setIdentityChange] = useState<SystemIdentity | null>(null);
+  const scripts = useSystemIdentities(backend, !projectId, ui, gatewayUrl);
+  type PendingIdentityChange = Readonly<{
+    identity: SystemIdentity;
+    action: "revoke" | "restore";
+    sourceKey: string;
+    expectedGatewayUrl?: string;
+    expectedSourceGeneration?: string;
+  }>;
+  const [identityChange, setIdentityChange] = useState<PendingIdentityChange | null>(null);
+  useEffect(() => {
+    setIdentityChange(null);
+  }, [scripts.sourceKey, scripts.canMutate]);
   const [listCli, setListCli] = useState(false);
   const catalog = data?.loops ?? [];
   const projects = [...new Set(catalog.flatMap(row => row.project ? [row.project] : []))].sort();
@@ -435,24 +447,78 @@ function LoopsView({ backend, projectId, projectName, targets = [], targetLabels
   const pausedCount = loops.filter(r => r.enabled === false).length;
   const scopeLabel = (id: string) => /^[0-9a-f]{32}$/i.test(id) ? "Project " + (projects.indexOf(id) + 1) : id;
   const openEditor = (row: LoopRow | "new", schedule = false) => { setEditorSchedule(schedule); setEditor(row); };
-  const askIdentityChange = (identity: SystemIdentity) => { setFeedback({ text: "", failed: false }); setIdentityChange(identity); };
-  const changeIdentity = async (identity: SystemIdentity) => {
-    if (writing.current) return;
+  const askIdentityChange = (identity: SystemIdentity) => {
+    if (!scripts.canMutate) return;
+    const snap = ui?.store?.getSnapshot?.();
+    const expectedGatewayUrl = ui ? (gatewayUrl ?? snap?.status?.gatewayUrl ?? "").trim() : undefined;
+    const expectedSourceGeneration = ui ? (snap?.status?.sourceGeneration?.trim() ?? "") : undefined;
+    setFeedback({ text: "", failed: false });
+    setIdentityChange({
+      identity,
+      action: identity.state === "revoked" ? "restore" : "revoke",
+      sourceKey: scripts.sourceKey,
+      expectedGatewayUrl,
+      expectedSourceGeneration,
+    });
+  };
+  const changeIdentity = async (pending: PendingIdentityChange) => {
+    if (writing.current || !scripts.canMutate) {
+      setIdentityChange(null);
+      return;
+    }
+    const liveSourceKey = scriptIdentitySourceKey(ui, gatewayUrl);
+    if (pending.sourceKey !== scripts.sourceKey || pending.sourceKey !== liveSourceKey) {
+      setIdentityChange(null);
+      return;
+    }
+    const matched = Array.isArray(scripts.identities)
+      ? scripts.identities.find(
+          (row) =>
+            row.name === pending.identity.name &&
+            row.agentId === pending.identity.agentId &&
+            (pending.action === "revoke" ? row.state !== "revoked" : row.state === "revoked"),
+        )
+      : undefined;
+    if (!matched) {
+      setIdentityChange(null);
+      return;
+    }
     writing.current = true;
     setBusy(true);
-    const action = identity.state === "revoked" ? "restore" : "revoke";
     try {
-      await scripts.setState(identity.name, action);
+      await scripts.setState(pending.identity.name, pending.action, {
+        sourceKey: pending.sourceKey,
+        agentId: pending.identity.agentId,
+        expectedGatewayUrl: pending.expectedGatewayUrl,
+        expectedSourceGeneration: pending.expectedSourceGeneration,
+      });
       setIdentityChange(null);
-      setFeedback({ text: action === "revoke" ? `Revoked ${identity.name}.` : `Restored ${identity.name}.`, failed: false });
+      setFeedback({
+        text: pending.action === "revoke" ? `Revoked ${pending.identity.name}.` : `Restored ${pending.identity.name}.`,
+        failed: false,
+      });
     } catch {
-      setFeedback({ text: `Could not ${action} ${identity.name}.`, failed: true });
+      setIdentityChange(null);
+      setFeedback({ text: `Could not ${pending.action} ${pending.identity.name}.`, failed: true });
     } finally {
       writing.current = false;
       setBusy(false);
     }
   };
-  const pendingIdentity = identityChange && scripts.identities ? scripts.identities.find(row => row.name === identityChange.name) ?? null : null;
+  const pendingIdentityChange =
+    scripts.canMutate &&
+    identityChange &&
+    identityChange.sourceKey === scripts.sourceKey &&
+    Array.isArray(scripts.identities) &&
+    scripts.identities.some(
+      (row) =>
+        row.name === identityChange.identity.name &&
+        row.agentId === identityChange.identity.agentId &&
+        (identityChange.action === "revoke" ? row.state !== "revoked" : row.state === "revoked"),
+    )
+      ? identityChange
+      : null;
+  const pendingIdentity = pendingIdentityChange?.identity ?? null;
   // The machine-wide page confirms over the list (scripts design); a project's list keeps its Delete page.
   if (activeDeletion && projectId) return <DeleteJobPage row={activeDeletion} projectName={projectName} busy={busy}
     error={feedback.failed ? feedback.text : null} keep={() => setDeletion(null)} remove={() => void mutate("delete", activeDeletion)} />;
@@ -482,7 +548,7 @@ function LoopsView({ backend, projectId, projectName, targets = [], targetLabels
       projectLabel={managed ? (inspected.project ? (inspected.project === projectId ? projectName || "This project" : scopeLabel(inspected.project)) : undefined) : undefined}
       runUnavailable={offline && managed && inspected.scheduler === "in-process"}
       close={() => (projectId ? closeInspector() : setInspector({ id: inspected.id, logFocus: 0 }))}
-      identity={identityFor(inspected)} changeIdentity={askIdentityChange}
+      identity={identityFor(inspected)} changeIdentity={scripts.canMutate ? askIdentityChange : undefined}
       logFocus={inspector?.logFocus ?? 0} version={version} openAgent={onOpenAgent}
       notice={feedback.text && !activeDeletion ? feedback.text : undefined}
       adopt={!projectId && !managed ? () => { setFeedback({ text: "", failed: false }); setAdoption(inspected.id); } : undefined}
@@ -523,9 +589,9 @@ function LoopsView({ backend, projectId, projectName, targets = [], targetLabels
         remove={() => inspected.origin === "managed" && actions(inspected).remove()}
         register={() => inspected.origin === "managed" && actions(inspected).register()}
         adopt={inspected.origin === "managed" ? undefined : () => { setFeedback({ text: "", failed: false }); setAdoption(inspected.id); }}
-        changeIdentity={askIdentityChange} /> : null;
+        changeIdentity={scripts.canMutate ? askIdentityChange : undefined} /> : null;
       const rowControls = (job: Job) => job.origin === "managed"
-        ? <RowControls row={job} identity={identityFor(job)} busy={busy} runUnavailable={offline && job.scheduler === "in-process"}
+        ? <RowControls row={job} identity={identityFor(job)} busy={busy} identityDisabled={!scripts.canMutate} runUnavailable={offline && job.scheduler === "in-process"}
           actions={actions(job)} openLog={() => inspect(job.id, true)} changeIdentity={askIdentityChange} />
         : null;
       page = <DetailPage className="nxj-page" role="main" aria-label="Jobs" data-inspecting={!!inspected}>
@@ -547,7 +613,7 @@ function LoopsView({ backend, projectId, projectName, targets = [], targetLabels
                   {tableShown.length > 0 && <JobTable label="Scheduled jobs" jobs={tableShown} labels={targetLabels} identities={attached.byJob}
                     open={job => inspect(job.id)} empty={null} controls={rowControls} selected={inspected?.id} />}
                   <MachinePanels found={foundShownAll} global={globalShownAll} busy={busy} open={(job, log) => inspect(job.id, log)}
-                    identities={attached.byJob} unattached={unattachedShown} changeIdentity={askIdentityChange} selected={inspected?.id} controls={rowControls}
+                    identities={attached.byJob} unattached={unattachedShown} changeIdentity={scripts.canMutate ? askIdentityChange : undefined} selected={inspected?.id} controls={rowControls}
                     adopt={job => { setFeedback({ text: "", failed: false }); setAdoption(job.id); }} />
                 </>}
             </div>
@@ -555,10 +621,10 @@ function LoopsView({ backend, projectId, projectName, targets = [], targetLabels
             <ColumnMotion within={workspaceRef} column=".nxj-aside" open={!!inspected} />
           </div>
         </>}
-        {pendingIdentity && <IdentityConfirm identity={pendingIdentity} busy={busy}
-          scheduled={[...attached.byJob.values()].includes(pendingIdentity)}
+        {pendingIdentityChange && <IdentityConfirm identity={pendingIdentityChange.identity} busy={busy}
+          scheduled={[...attached.byJob.values()].includes(pendingIdentityChange.identity)}
           error={feedback.failed ? feedback.text : ""} keep={() => { setIdentityChange(null); setFeedback({ text: "", failed: false }); }}
-          confirm={() => void changeIdentity(pendingIdentity)} />}
+          confirm={() => void changeIdentity(pendingIdentityChange)} />}
         {activeDeletion && <ConfirmOverlay title="Delete this job?" busy={busy} close={() => setDeletion(null)} actions={<>
           <Button variant="outline" disabled={busy} onClick={() => setDeletion(null)}>Keep job</Button>
           <Button variant="destructive" disabled={busy} onClick={() => void mutate("delete", activeDeletion)}><Trash2 aria-hidden="true" />{busy ? "Deleting…" : "Delete job"}</Button>

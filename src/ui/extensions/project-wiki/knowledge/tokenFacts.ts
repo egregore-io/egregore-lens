@@ -1,9 +1,8 @@
 import { TOKENS, type Token } from "@/ui/design/tokens/tokenRegistry";
 
 export const ALL_TOKENS: readonly Token[] = Object.values(TOKENS).flat();
-/** What a theme may set: everything but the fixed measures of the layout. */
-export const THEME_TOKENS = ALL_TOKENS.filter(token => token.level !== "measure");
-export const MEASURES = ALL_TOKENS.length - THEME_TOKENS.length;
+/** What a theme may set: everything but the fixed measures of the layout and the names that only pass a value on. */
+export const THEME_TOKENS = ALL_TOKENS.filter(token => token.level !== "measure" && token.name.startsWith("--lens-"));
 const byName = new Map<string, Token>(ALL_TOKENS.map(token => [token.name, token]));
 export const tokenOf = (name: string): Token | undefined => byName.get(name);
 
@@ -52,20 +51,11 @@ function closesTooEarly(css: string): boolean {
   }
   return false;
 }
-export function openBracket(css: string): boolean {
-  return (css.match(/\{/g)?.length ?? 0) !== (css.match(/\}/g)?.length ?? 0);
-}
-
 /** A theme somebody writes on a page. It holds for the pieces that wear it and reaches nothing else, and it loads nothing. */
 export function wornBy(id: string, css: string): string {
   const own = css.replace(/@[a-z-]+[^;{]*(;|$)/gi, "").replace(/url\([^)]*\)/gi, "none").replace(/<\/?/g, "").replace(/:root/g, ":scope");
   if (closesTooEarly(own)) return "";
   return `@layer lens-theme { @scope (.kb-wear[data-wears="${id}"]) {\n${own}\n${"}".repeat(Math.max(0, (own.match(/\{/g)?.length ?? 0) - (own.match(/\}/g)?.length ?? 0)))} } }`;
-}
-
-/** The first name in a style sheet that is no token of Lens. */
-export function unknownToken(css: string): string | null {
-  return (css.match(/--[a-z0-9-]+(?=\s*:)/gi) ?? []).find(name => !byName.has(name)) ?? null;
 }
 
 /** #rrggbb, with "at n%" for what lets the ground through. Null for what is no colour. */

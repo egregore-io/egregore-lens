@@ -1,5 +1,5 @@
 // Local bridge agent roster reader & event-driven controller.
-// Reads `core.query "whoami"` and `core.query "agents.roster"` on
+// Reads `core.query "whoami"` and `Agent.list()` on
 // subscribe/boot/gap and applies live `live.agent_status`, `live.question`,
 // and `live.settled` events into the single fleet store (`NexusStore`) with
 // zero Gateway calls and zero polling.
@@ -726,7 +726,7 @@ export const MAX_BUFFERED_AGENT_EVENTS = 500;
 
 /**
  * Single event-driven controller bridging `BridgeLiveHub` (`live.subscribe` +
- * `core.query "whoami"` + `core.query "agents.roster"`) into `NexusStore`.
+ * `core.query "whoami"` + `Agent.list()`) into `NexusStore`.
  *
  * Subscribe FIRST -> read `whoami` + `agents.roster` -> apply buffered events
  * strictly after `livePosition.liveSeq` for the same `bootId` -> update
@@ -741,6 +741,7 @@ export class BridgeAgentsController {
   private viewer: BridgeViewerIdentity | null = null;
   private viewerBootId = "";
   private agents: BridgeRosterAgent[] = [];
+  private generation = 0;
   private inFlight: Promise<void> | null = null;
   private pendingRefresh = false;
   private bufferOverflowed = false;
@@ -750,6 +751,7 @@ export class BridgeAgentsController {
 
   constructor(
     private readonly hub: BridgeLiveHub,
+    private readonly listAgents: () => Promise<unknown>,
     private readonly onFleetUpdate: (update: BridgeFleetUpdate) => void,
     private readonly onFleetError: (errorMessage: string) => void = () => {},
   ) {}
@@ -768,6 +770,12 @@ export class BridgeAgentsController {
   stop(): void {
     this.unsubscribe?.();
     this.unsubscribe = null;
+    this.invalidate();
+  }
+
+  private invalidate(): void {
+    this.generation++;
+    this.inFlight = null;
     this.active = false;
     this.rosterLoaded = false;
     this.bootId = "";
@@ -797,7 +805,7 @@ export class BridgeAgentsController {
 
   refresh(): Promise<void> {
     if (
-      !this.unsubscribe ||
+      !this.unsubscribe || !this.active ||
       !this.hub.isAvailable() ||
       !this.hub.hasCapability("agents")
     ) {
@@ -825,43 +833,19 @@ export class BridgeAgentsController {
     if (event.type === "status") {
       const canServeAgents =
         Boolean(event.status.available) && this.hub.hasCapability("agents");
-      this.active = canServeAgents;
-      if (!canServeAgents) {
-        this.rosterLoaded = false;
-        this.bufferedEvents.length = 0;
-        this.bufferOverflowed = false;
-      }
+      if (!canServeAgents) this.invalidate();
+      else this.active = true;
       return;
     }
 
-    if (event.type === "subscribed") {
-      if (!this.hub.hasCapability("agents")) {
-        this.active = false;
-        return;
-      }
-      const nextBootId = event.daemonBootId ?? "";
-      if (this.bootId && nextBootId && this.bootId !== nextBootId) {
-        this.bufferedEvents.length = 0;
-        this.bufferOverflowed = false;
-        this.rosterLoaded = false;
-        this.viewer = null;
-        this.viewerBootId = "";
-        this.unknownTargets.clear();
-        this.pendingUnknownTargets.clear();
-      }
+    if (event.type === "subscribed" || event.type === "gap") {
+      if (event.type === "gap" && !this.active) return;
+      this.invalidate();
+      if (!this.hub.hasCapability("agents")) return;
       this.active = true;
+      // The live epoch can differ from the IPC connection boot.
+      if (event.type === "subscribed") this.bootId = asString(event.snapshot?.bootId).trim();
       void this.refresh();
-      return;
-    }
-
-    if (event.type === "gap") {
-      if (this.active) {
-        this.bufferedEvents.length = 0;
-        this.bufferOverflowed = false;
-        this.unknownTargets.clear();
-        this.pendingUnknownTargets.clear();
-        void this.refresh();
-      }
       return;
     }
 
@@ -880,16 +864,10 @@ export class BridgeAgentsController {
       const frameSeq = asNumber(frame.liveSeq, 0);
 
       if (this.bootId && frameBootId && frameBootId !== this.bootId) {
-        // Different daemon boot: re-read whoami + roster from scratch.
-        this.bufferedEvents.length = 0;
-        this.bufferOverflowed = false;
-        this.rosterLoaded = false;
-        this.viewer = null;
-        this.viewerBootId = "";
-        this.unknownTargets.clear();
-        this.pendingUnknownTargets.clear();
+        if (this.inFlight) return;
+        this.invalidate();
+        this.active = true;
         void this.refresh();
-        return;
       }
 
       if (!this.rosterLoaded || this.inFlight) {
@@ -944,18 +922,22 @@ export class BridgeAgentsController {
   }
 
   private async fetchRosterOnce(): Promise<void> {
+    const generation = this.generation;
+    const connectionBoot = this.hub.daemonBootId();
+    const current = () => this.generation === generation && this.isActive() &&
+      this.hub.daemonBootId() === connectionBoot;
     const requestedUnknowns = new Set(this.pendingUnknownTargets);
     this.pendingUnknownTargets.clear();
     try {
       const currentBootId = this.hub.daemonBootId() || this.bootId;
       const needsWhoami = !this.viewer || (currentBootId && this.viewerBootId !== currentBootId);
       const [rawRoster, rawWhoami] = await Promise.all([
-        this.hub.request("core.query", { method: "agents.roster", params: {} }),
+        this.listAgents(),
         needsWhoami
           ? this.hub.request("core.query", { method: "whoami", params: {} })
           : Promise.resolve(null),
       ]);
-      if (!this.unsubscribe || !this.active) return;
+      if (!current()) return;
 
       const parsedRoster = parseBridgeAgentsRoster(rawRoster);
       if (!parsedRoster) {
@@ -964,6 +946,7 @@ export class BridgeAgentsController {
       }
 
       const resolvedBootId = parsedRoster.livePosition.bootId || this.hub.daemonBootId() || "";
+      if (this.bootId && resolvedBootId !== this.bootId) return;
       if (needsWhoami) {
         const parsedViewer = parseBridgeWhoami(rawWhoami);
         if (!parsedViewer) {
@@ -1009,7 +992,7 @@ export class BridgeAgentsController {
 
       this.emitUpdate();
     } catch (error) {
-      if (!this.unsubscribe || !this.active) return;
+      if (!current()) return;
       const detail = error instanceof Error && error.message ? error.message : String(error);
       this.onFleetError(`Could not read the agent list (${detail}).`);
     }

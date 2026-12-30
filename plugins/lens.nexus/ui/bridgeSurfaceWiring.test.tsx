@@ -155,30 +155,10 @@ describe("local bridge wiring across project, brief, health, sessions, compact, 
     expect(invoke).not.toHaveBeenCalled();
   });
 
-  it("reads agent doctor over ui.readAgentDoctor for bridge://local sessions without Gateway invoke", async () => {
+  it("uses Agent runtime state for bridge://local sessions without calling agent_doctor or readAgentDoctor", async () => {
     const snap = makeBridgeSnapshot();
     const invoke = vi.fn().mockRejectedValue(new Error("Gateway must not be called"));
-    const readAgentDoctor = vi.fn().mockResolvedValue({
-      available: true,
-      checkedAtMs: Date.now(),
-      healthy: true,
-      agent: {
-        sessionId: "s_worker",
-        agentId: "agt_worker",
-        name: "worker",
-        harness: "claude",
-        healthy: true,
-        registryActive: true,
-        registryPresence: "online",
-        inputHealth: "ok",
-        promptReadiness: "ready",
-        promptReady: true,
-        pendingDeliveries: 0,
-        injectingDeliveries: 0,
-        deliveryStalled: false,
-        discrepancies: [],
-      },
-    });
+    const readAgentDoctor = vi.fn().mockRejectedValue(new Error("agent.doctor must not be called"));
     const ui = {
       ctx: { backend: { invoke } },
       store: { getSnapshot: () => snap },
@@ -212,12 +192,9 @@ describe("local bridge wiring across project, brief, health, sessions, compact, 
       />,
     );
 
-    await waitFor(() => expect(readAgentDoctor).toHaveBeenCalledTimes(1));
-    expect(readAgentDoctor).toHaveBeenCalledWith({
-      sessionId: "s_worker",
-      agentId: "agt_worker",
-      expectedGatewayUrl: "bridge://local",
-    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(readAgentDoctor).not.toHaveBeenCalled();
     expect(invoke).not.toHaveBeenCalled();
   });
 

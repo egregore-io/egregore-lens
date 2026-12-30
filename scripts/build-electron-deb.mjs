@@ -1,3 +1,4 @@
+import { verifyNexusPackage } from "./verify-nexus-package.mjs";
 import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -695,6 +696,7 @@ async function main() {
     await fs.writeFile(launcherDiskPath, renderLauncherScript(), { mode: 0o755 });
     await fs.chmod(launcherDiskPath, 0o755);
     await linkCommands(optDir, usrBinDir);
+    await verifyNexusPackage(optDir);
 
     // Write AppArmor userns profile inside resources/ for postinst to install conditionally.
     const apparmorStagePath = path.join(optDir, APPARMOR_STAGE_REL);

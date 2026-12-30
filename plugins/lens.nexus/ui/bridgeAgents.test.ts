@@ -140,19 +140,55 @@ function makeAgent(overrides: Record<string, unknown> = {}) {
 }
 
 describe("bridgeAgents", () => {
-  it("defaults per-kind switches (agents, history, send) off and makes zero bridge connection until enabled", () => {
+  it.each(["resubscribe", "restart", "disconnect"])("retires pending reads on %s and replays the new live frames", async change => {
+    let viewer = "first";
+    const mock = createMockTransport({ onRequest: async () => ({ name: viewer, project: "default", nodeId: viewer }) });
+    const hub = new BridgeLiveHub(mock.transport);
+    const reads: Array<(value: unknown) => void> = [];
+    const update = vi.fn(), error = vi.fn();
+    const controller = new BridgeAgentsController(hub, () => new Promise(resolve => reads.push(resolve)), update, error);
+    controller.start();
+    hub.start();
+    mock.connect("first");
+    viewer = "second";
+    if (change === "restart") {
+      controller.stop();
+      controller.start();
+    } else {
+      if (change === "disconnect") mock.emitRef.current?.({ type: "status", status: { available: false } });
+      mock.connect("second");
+    }
+    expect(reads).toHaveLength(2);
+    const bootId = change === "restart" ? "first" : "second";
+    mock.emitRef.current?.({ type: "event", event: "live.agent_status",
+      data: { bootId, liveSeq: 2, agentId: "a_worker", sessionId: "s_worker", data: { presence: "busy" } } });
+    reads[0]!(change === "disconnect" ? null :
+      { livePosition: { bootId: "first", liveSeq: 1 }, agents: [makeAgent({ name: "old" })] });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(update).not.toHaveBeenCalled();
+    expect(error).not.toHaveBeenCalled();
+    expect(controller.nodeId()).toBeNull();
+    reads[1]!({ livePosition: { bootId, liveSeq: 1 }, agents: [makeAgent()] });
+    await vi.waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+    expect(update.mock.calls[0]![0]).toMatchObject({ viewer: { nodeId: "second" }, liveSeq: 2,
+      members: [{ name: "worker", presence: "busy" }] });
+    controller.stop();
+    hub.stop();
+  });
+
+  it("defaults per-kind switches (agents, history, send) on and supports explicit per-kind opt-out", () => {
     const storage = memoryStorage();
     expect(BRIDGE_SWITCH_KEYS).toEqual({
       agents: "lens.bridge.agents",
       history: "lens.bridge.history",
       send: "lens.bridge.send",
     });
-    expect(isBridgeFeatureEnabled("agents", storage)).toBe(false);
-    expect(isBridgeFeatureEnabled("history", storage)).toBe(false);
-    expect(isBridgeFeatureEnabled("send", storage)).toBe(false);
-    expect(anyBridgeKindEnabled(storage)).toBe(false);
+    expect(isBridgeFeatureEnabled("agents", storage)).toBe(true);
+    expect(isBridgeFeatureEnabled("history", storage)).toBe(true);
+    expect(isBridgeFeatureEnabled("send", storage)).toBe(true);
+    expect(anyBridgeKindEnabled(storage)).toBe(true);
 
-    // With all switches off, creating NexusUi does not connect to the bridge socket.
+    // Explicitly disabling all switches prevents connecting to the bridge socket.
     const mock = createMockTransport();
     const prevElectron = window.lensElectron;
     Object.defineProperty(window, "lensElectron", {
@@ -160,9 +196,9 @@ describe("bridgeAgents", () => {
       value: { bridgeLive: mock.transport },
     });
     const prevLocalAgents = window.localStorage.getItem(BRIDGE_SWITCH_KEYS.agents);
-    window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.agents);
-    window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.history);
-    window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.send);
+    window.localStorage.setItem(BRIDGE_SWITCH_KEYS.agents, "0");
+    window.localStorage.setItem(BRIDGE_SWITCH_KEYS.history, "0");
+    window.localStorage.setItem(BRIDGE_SWITCH_KEYS.send, "0");
 
     const ui = new NexusUi(
       makeCtx(vi.fn(async () => ({ configured: false, connected: false }))),
@@ -188,6 +224,8 @@ describe("bridgeAgents", () => {
       } else {
         window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.agents);
       }
+      window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.history);
+      window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.send);
       Object.defineProperty(window, "lensElectron", {
         configurable: true,
         value: prevElectron,
@@ -195,6 +233,10 @@ describe("bridgeAgents", () => {
     }
 
     // Per-kind switches remain independent of each other.
+    setBridgeFeatureEnabled("agents", false, storage);
+    setBridgeFeatureEnabled("history", false, storage);
+    setBridgeFeatureEnabled("send", false, storage);
+    expect(anyBridgeKindEnabled(storage)).toBe(false);
     setBridgeFeatureEnabled("history", true, storage);
     expect(isBridgeFeatureEnabled("agents", storage)).toBe(false);
     expect(isBridgeFeatureEnabled("history", storage)).toBe(true);
@@ -225,6 +267,7 @@ describe("bridgeAgents", () => {
     const failingHub = new BridgeLiveHub(failingMock.transport);
     const failingController = new BridgeAgentsController(
       failingHub,
+      () => failingHub.request("core.query", { method: "agents.roster", params: {} }),
       (u) => failingStore.applyBridgeRoster(u),
       (err) => failingStore.applyBridgeRosterError(err),
     );
@@ -270,6 +313,7 @@ describe("bridgeAgents", () => {
     const okHub = new BridgeLiveHub(okMock.transport);
     const okController = new BridgeAgentsController(
       okHub,
+      () => okHub.request("core.query", { method: "agents.roster", params: {} }),
       (u) => okStore.applyBridgeRoster(u),
       (err) => okStore.applyBridgeRosterError(err),
     );
@@ -381,6 +425,7 @@ describe("bridgeAgents", () => {
     const hub = new BridgeLiveHub(mock.transport);
     const controller = new BridgeAgentsController(
       hub,
+      () => hub.request("core.query", { method: "agents.roster", params: {} }),
       (u) => ui.store.applyBridgeRoster(u),
       (err) => ui.store.applyBridgeRosterError(err),
     );
@@ -476,6 +521,7 @@ describe("bridgeAgents", () => {
     const hub = new BridgeLiveHub(mock.transport);
     const controller = new BridgeAgentsController(
       hub,
+      () => hub.request("core.query", { method: "agents.roster", params: {} }),
       (u) => store.applyBridgeRoster(u),
       (err) => store.applyBridgeRosterError(err),
     );
@@ -552,6 +598,7 @@ describe("bridgeAgents", () => {
     const hub = new BridgeLiveHub(mock.transport);
     const controller = new BridgeAgentsController(
       hub,
+      () => hub.request("core.query", { method: "agents.roster", params: {} }),
       (u) => store.applyBridgeRoster(u),
       (err) => store.applyBridgeRosterError(err),
     );
@@ -601,6 +648,7 @@ describe("bridgeAgents", () => {
     const hub = new BridgeLiveHub(mock.transport);
     const controller = new BridgeAgentsController(
       hub,
+      () => hub.request("core.query", { method: "agents.roster", params: {} }),
       (u) => store.applyBridgeRoster(u),
       (err) => store.applyBridgeRosterError(err),
     );
@@ -657,6 +705,7 @@ describe("bridgeAgents", () => {
     const hub = new BridgeLiveHub(mock.transport);
     const controller = new BridgeAgentsController(
       hub,
+      () => hub.request("core.query", { method: "agents.roster", params: {} }),
       (u) => store.applyBridgeRoster(u),
       (err) => store.applyBridgeRosterError(err),
     );
@@ -925,7 +974,8 @@ describe("bridgeAgents", () => {
     });
     const oldHub = new BridgeLiveHub(oldMock.transport);
     const oldUpdates: unknown[] = [];
-    const oldController = new BridgeAgentsController(oldHub, (u) => oldUpdates.push(u));
+    const oldController = new BridgeAgentsController(oldHub,
+      () => oldHub.request("core.query", { method: "agents.roster", params: {} }), (u) => oldUpdates.push(u));
     oldController.start();
     oldHub.start();
     oldMock.connect("boot_old");
@@ -1025,6 +1075,7 @@ describe("bridgeAgents", () => {
     const hub = new BridgeLiveHub(mock.transport);
     const controller = new BridgeAgentsController(
       hub,
+      () => hub.request("core.query", { method: "agents.roster", params: {} }),
       (u) => ui.store.applyBridgeRoster(u),
       (err) => ui.store.applyBridgeRosterError(err),
     );
@@ -1139,6 +1190,7 @@ describe("bridgeAgents", () => {
     const hub = new BridgeLiveHub(mock.transport);
     const controller = new BridgeAgentsController(
       hub,
+      () => hub.request("core.query", { method: "agents.roster", params: {} }),
       (u) => store.applyBridgeRoster(u),
       (err) => store.applyBridgeRosterError(err),
     );
@@ -1211,6 +1263,7 @@ describe("bridgeAgents", () => {
     const hub = new BridgeLiveHub(mock.transport);
     const controller = new BridgeAgentsController(
       hub,
+      () => hub.request("core.query", { method: "agents.roster", params: {} }),
       (u) => store.applyBridgeRoster(u),
       (err) => store.applyBridgeRosterError(err),
     );

@@ -1,7 +1,12 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Agent, type ObjectBinding } from "@egregore/nexus-sdk/objects";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
+import { bridgeRosterToFleet, parseBridgeAgentsRoster, writePersistedLocalNodeAddress } from "../bridgeAgents";
+import { setBridgeFeatureEnabled } from "../bridgeSwitches";
+import { acquireRuntimeWatch, retireIdleRuntimeWatchesForTests } from "../runtimeWatchHub";
+import type { RuntimeSnapshotState } from "../runtimeSnapshotState";
 import type { PluginContext } from "../plugin-api";
 import { NexusUi } from "../runtime";
 import { makeConversation } from "./Conversation";
@@ -482,5 +487,564 @@ describe("Conversation model choice with bridge switches off", () => {
     await waitFor(() => {
       expect(container.querySelector(".lens-composer-model-chip")).not.toBeNull();
     });
+  });
+
+  it("opens a local chat with Gateway off over the Agent SDK with no runtime_watch or agent.doctor error and shows the reported model", async () => {
+    const LOCAL_NODE_ID = "node_local_host";
+    setBridgeFeatureEnabled("agents", true);
+    setBridgeFeatureEnabled("history", true);
+    setBridgeFeatureEnabled("send", true);
+    writePersistedLocalNodeAddress(LOCAL_NODE_ID, GATEWAY);
+
+    const sdkCalls: Array<Record<string, unknown>> = [];
+    const rosterPayload = {
+      daemonBootId: "boot_local_1",
+      nodeId: LOCAL_NODE_ID,
+      localOperatorName: "operator",
+      livePosition: { bootId: "boot_local_1", liveSeq: 1 },
+      agents: [
+        {
+          agentId: AUTHORITY.agentId,
+          sessionId: AUTHORITY.sessionId,
+          name: "worker",
+          harness: "claude",
+          mode: "headless",
+          computer: "local",
+          project: "default",
+          presence: "online",
+          active: true,
+          startedAt: 10,
+          stoppedAt: null,
+          incarnation: { id: AUTHORITY.sessionId, startedAt: 10 },
+          incarnationRevision: 1,
+          model: "claude-sonnet-4-6",
+          runningModel: "claude-sonnet-4-6",
+          modelReport: makeModelReport("claude-sonnet-4-6", 1, 100),
+          subagents: [],
+          openQuestions: [],
+          backgroundTasks: 0,
+          turnActive: false,
+        },
+      ],
+    };
+
+    const binding: ObjectBinding = {
+      daemonBootId: "boot_local_1",
+      nodeId: LOCAL_NODE_ID,
+      capabilities: ["send", "operator_proof"],
+      signal: new AbortController().signal,
+      current: () => true,
+      observe: () => () => {},
+      transport: {
+        async write(bytes: Uint8Array) {
+          const call = JSON.parse(new TextDecoder().decode(bytes)) as Record<string, unknown>;
+          sdkCalls.push(call);
+          if (call.method === "agents.roster") {
+            return new TextEncoder().encode(JSON.stringify(rosterPayload));
+          }
+          return new TextEncoder().encode(JSON.stringify({ ok: true }));
+        },
+      },
+    } as ObjectBinding;
+
+    const fail = vi.fn();
+    const invoke = vi.fn(async (verb: string) => {
+      if (verb === "status") {
+        return {
+          configured: false,
+          connected: false,
+          recordingMode: "bridge",
+          localGatewayUrl: null,
+        };
+      }
+      if (
+        verb === "runtime_watch" ||
+        verb === "runtime_unwatch" ||
+        verb === "agent_doctor" ||
+        verb === "agent_runtimes" ||
+        verb === "models"
+      ) {
+        throw new Error("nexus gateway not configured");
+      }
+      if (verb === "queue_snapshot") {
+        return { sessionId: AUTHORITY.sessionId, commands: [] };
+      }
+      if (verb === "observe_tail") {
+        return { live: true, turnActive: false, events: [] };
+      }
+      if (verb === "session_transcript") {
+        return {
+          events: [],
+          head: { root_id: "root-worker", revision: 0 },
+          cursors: { before: null, after: null },
+          has_before: false,
+          has_after: false,
+        };
+      }
+      if (verb === "submission_recovery") {
+        return {
+          sessionId: AUTHORITY.sessionId,
+          sourceGeneration: "g1",
+          entries: [],
+          dismissed: [],
+        };
+      }
+      if (verb === "history") return { messages: [] };
+      return {};
+    });
+
+    const ctx = {
+      backend: { invoke },
+      events: {
+        on: (event: string) => {
+          const stop = () => {};
+          return event === "runtime-snapshot"
+            ? Object.assign(stop, { ready: Promise.resolve() })
+            : stop;
+        },
+      },
+      storage: {
+        get: (_key: string, fallback: unknown) => fallback,
+        set: async () => {},
+      },
+      fail,
+      chatPlane: createChatPlaneContract(),
+      nexus: {
+        connect: vi.fn(async () => binding),
+        retire: vi.fn(),
+      },
+    } as unknown as PluginContext;
+
+    const ui = new NexusUi(ctx);
+    disposers.push(() => ui.dispose());
+
+    const bridgeRequestSpy = vi
+      .spyOn(ui.bridgeLive, "request")
+      .mockImplementation(async (method: string, params?: Record<string, unknown>) => {
+        if (method === "core.query" && params?.method === "agent.doctor") {
+          throw new Error("agent.doctor requires admin authority for other agents");
+        }
+        return {};
+      });
+
+    // Seed local bridge authority with Gateway OFF (remembered local address + localGatewayUrl: null)
+    // by reading the exact Agent.list() SDK object through ctx.nexus.connect().
+    vi.spyOn(ui.bridgeAgents, "isActive").mockReturnValue(true);
+    vi.spyOn(ui.bridgeAgents, "nodeId").mockReturnValue(LOCAL_NODE_ID);
+    vi.spyOn(ui.bridgeAgents, "refresh").mockResolvedValue(undefined);
+    vi.spyOn(ui.bridgeCommands, "isAvailable").mockReturnValue(true);
+    vi.spyOn(ui.bridgeCommands, "isAgentsQueryAvailable").mockReturnValue(true);
+    const rosterAnswer = await Agent.list(await ctx.nexus!.connect());
+    expect(rosterAnswer.state).toBe("done");
+    expect(sdkCalls.some((call) => call.method === "agents.roster")).toBe(true);
+    const parsedInitial = parseBridgeAgentsRoster(
+      rosterAnswer.state === "done" ? rosterAnswer.value : null,
+    )!;
+    ui.store.applyBridgeRoster(
+      bridgeRosterToFleet(parsedInitial, {
+        localOperatorName: "operator",
+        localOperatorProject: "default",
+        nodeId: LOCAL_NODE_ID,
+      }),
+    );
+
+    expect(ui.store.getSnapshot().status?.gatewayUrl).toBe(GATEWAY);
+    expect(ui.store.getSnapshot().status?.localGatewayUrl).toBeNull();
+    expect(ui.usesLocalAgentSdk(GATEWAY, AUTHORITY.agentId)).toBe(true);
+
+    const Conversation = makeConversation(ui);
+    const { container } = render(
+      <Conversation
+        params={{ mode: "session", target: "worker", ...AUTHORITY }}
+        active={true}
+        updateParams={() => {}}
+      />,
+    );
+
+    await waitFor(() => {
+      const chip = container.querySelector(".lens-composer-chip-model");
+      expect(chip?.textContent).toContain("Sonnet 4.6");
+    });
+
+    expect(container.textContent).not.toContain("Model not reported");
+    expect(fail).not.toHaveBeenCalled();
+    expect(invoke).not.toHaveBeenCalledWith("runtime_watch", expect.anything(), expect.anything());
+    expect(invoke).not.toHaveBeenCalledWith("runtime_unwatch", expect.anything(), expect.anything());
+    expect(invoke).not.toHaveBeenCalledWith("agent_doctor", expect.anything(), expect.anything());
+    expect(invoke).not.toHaveBeenCalledWith("agent_runtimes", expect.anything(), expect.anything());
+    expect(
+      bridgeRequestSpy.mock.calls.some(
+        ([method, params]) =>
+          method === "core.query" &&
+          (params as Record<string, unknown> | undefined)?.method === "agent.doctor",
+      ),
+    ).toBe(false);
+
+    // Live Agent event updates the reported model without triggering runtime_watch or agent.doctor.
+    const updatedRoster = {
+      ...rosterPayload,
+      livePosition: { bootId: "boot_local_1", liveSeq: 2 },
+      agents: [
+        {
+          ...rosterPayload.agents[0]!,
+          presence: "busy",
+          turnActive: true,
+          model: "claude-opus-4-6",
+          runningModel: "claude-opus-4-6",
+          modelReport: makeModelReport("claude-opus-4-6", 2, 200),
+        },
+      ],
+    };
+    act(() => {
+      ui.store.applyBridgeRoster(
+        bridgeRosterToFleet(parseBridgeAgentsRoster(updatedRoster)!, {
+          localOperatorName: "operator",
+          localOperatorProject: "default",
+          nodeId: LOCAL_NODE_ID,
+        }),
+      );
+    });
+
+    await waitFor(() => {
+      const chip = container.querySelector(".lens-composer-chip-model");
+      expect(chip?.textContent).toContain("Opus 4.6");
+    });
+    expect(fail).not.toHaveBeenCalled();
+    expect(
+      bridgeRequestSpy.mock.calls.some(
+        ([method, params]) =>
+          method === "core.query" &&
+          (params as Record<string, unknown> | undefined)?.method === "agent.doctor",
+      ),
+    ).toBe(false);
+
+    // Linked/remote agents and unverified loopback tunnels stay on the Gateway path.
+    const linkedRoster = {
+      ...updatedRoster,
+      livePosition: { bootId: "boot_local_1", liveSeq: 3 },
+      agents: [
+        ...updatedRoster.agents,
+        {
+          ...rosterPayload.agents[0]!,
+          agentId: "a_remote_peer",
+          sessionId: "s_remote_peer",
+          name: "peer@remote-host",
+          computer: "linked",
+          node: "remote-host",
+          remoteName: "peer",
+        },
+      ],
+    };
+    act(() => {
+      ui.store.applyBridgeRoster(
+        bridgeRosterToFleet(parseBridgeAgentsRoster(linkedRoster)!, {
+          localOperatorName: "operator",
+          localOperatorProject: "default",
+          nodeId: LOCAL_NODE_ID,
+        }),
+      );
+    });
+    expect(ui.usesLocalAgentSdk(GATEWAY, "a_remote_peer")).toBe(false);
+    expect(ui.usesLocalAgentSdk("http://127.0.0.1:14100", AUTHORITY.agentId)).toBe(false);
+    expect(ui.usesLocalAgentSdk("https://remote.example:4100", AUTHORITY.agentId)).toBe(false);
+  });
+
+  it("honors Agents off, rejects discovery-only or mismatched-node bindings, fences held connect across unsubscribe/retry, and discards delayed rosters behind live snapshots", async () => {
+    const LOCAL_NODE_ID = "node_local_host";
+    const makeCtxAndUi = (options: {
+      connect: () => Promise<ObjectBinding>;
+    }) => {
+      const ctx = {
+        backend: {
+          invoke: vi.fn(async () => ({
+            configured: true,
+            connected: true,
+            recordingMode: "bridge",
+            gatewayUrl: GATEWAY,
+            localGatewayUrl: GATEWAY,
+            nodeId: LOCAL_NODE_ID,
+            sourceGeneration: "gen-1",
+          })),
+        },
+        events: {
+          on: (event: string) => {
+            const stop = () => {};
+            return event === "runtime-snapshot"
+              ? Object.assign(stop, { ready: Promise.resolve() })
+              : stop;
+          },
+        },
+        storage: { get: (_k: string, fb: unknown) => fb, set: async () => {} },
+        fail: vi.fn(),
+        chatPlane: createChatPlaneContract(),
+        nexus: { connect: options.connect, retire: vi.fn() },
+      } as unknown as PluginContext;
+      const ui = new NexusUi(ctx);
+      disposers.push(() => ui.dispose());
+      return { ctx, ui };
+    };
+
+    const seedStatus = (
+      ui: NexusUi,
+      overrides: Record<string, unknown> = {},
+      snapOverrides: Record<string, unknown> = {},
+    ) => {
+      const store = ui.store as unknown as {
+        snapshot: Record<string, unknown>;
+        listeners: Set<() => void>;
+      };
+      store.snapshot = {
+        ...store.snapshot,
+        loading: false,
+        gatewayOffline: false,
+        statusRetryPending: false,
+        runtimesAuthoritative: false,
+        sourceEpoch: 1,
+        members: [
+          {
+            agentId: AUTHORITY.agentId,
+            sessionId: AUTHORITY.sessionId,
+            name: "worker",
+            agent: "claude",
+            presence: "online",
+          },
+        ],
+        runtimes: [],
+        status: {
+          configured: true,
+          connected: true,
+          recordingMode: "bridge",
+          gatewayUrl: GATEWAY,
+          localGatewayUrl: GATEWAY,
+          nodeId: LOCAL_NODE_ID,
+          sourceGeneration: "gen-1",
+          ...overrides,
+        },
+        ...snapOverrides,
+      };
+      for (const listener of store.listeners) listener();
+    };
+
+    const makeSdkBinding = (
+      nodeId: string,
+      onWrite: (call: Record<string, unknown>) => Promise<Record<string, unknown>> | Record<string, unknown>,
+    ): ObjectBinding =>
+      ({
+        daemonBootId: "boot_local_1",
+        nodeId,
+        capabilities: ["send", "operator_proof"],
+        signal: new AbortController().signal,
+        current: () => true,
+        observe: () => () => {},
+        transport: {
+          async write(bytes: Uint8Array) {
+            const call = JSON.parse(new TextDecoder().decode(bytes)) as Record<string, unknown>;
+            const reply = await onWrite(call);
+            return new TextEncoder().encode(JSON.stringify(reply));
+          },
+        },
+      }) as ObjectBinding;
+
+    // 1. Agents off -> usesLocalAgentSdk is false even on bridge://local or matching local node.
+    {
+      setBridgeFeatureEnabled("agents", false);
+      const { ui } = makeCtxAndUi({
+        connect: vi.fn(async () => makeSdkBinding(LOCAL_NODE_ID, () => ({ ok: true }))),
+      });
+      vi.spyOn(ui.bridgeAgents, "nodeId").mockReturnValue(LOCAL_NODE_ID);
+      seedStatus(ui, { gatewayUrl: "bridge://local" });
+      expect(ui.usesLocalAgentSdk("bridge://local", AUTHORITY.agentId)).toBe(false);
+      seedStatus(ui, { gatewayUrl: GATEWAY, localGatewayUrl: GATEWAY, nodeId: LOCAL_NODE_ID });
+      expect(ui.usesLocalAgentSdk(GATEWAY, AUTHORITY.agentId)).toBe(false);
+    }
+
+    // 2. Discovery alone without selected authority or matching nodeId -> false.
+    {
+      setBridgeFeatureEnabled("agents", true);
+      const { ui } = makeCtxAndUi({
+        connect: vi.fn(async () => makeSdkBinding(LOCAL_NODE_ID, () => ({ ok: true }))),
+      });
+      vi.spyOn(ui.bridgeAgents, "nodeId").mockReturnValue(LOCAL_NODE_ID);
+      // Remote gateway selected while localGatewayUrl happens to be discovered:
+      seedStatus(ui, {
+        recordingMode: "gateway",
+        gatewayUrl: "https://remote.example:4100",
+        localGatewayUrl: GATEWAY,
+        nodeId: "node_remote",
+      });
+      expect(ui.usesLocalAgentSdk(GATEWAY, AUTHORITY.agentId)).toBe(false);
+      // Local URL selected without matching nodeId (e.g. unverified tunnel):
+      seedStatus(ui, {
+        recordingMode: "gateway",
+        gatewayUrl: GATEWAY,
+        localGatewayUrl: GATEWAY,
+        nodeId: null,
+      });
+      expect(ui.usesLocalAgentSdk(GATEWAY, AUTHORITY.agentId)).toBe(false);
+    }
+
+    // 3. Held connect + unsubscribe/retire OR unsubscribe+statusRetryPending -> zero Agent.list reads.
+    for (const reason of ["retire", "unsubscribe_and_retry"] as const) {
+      setBridgeFeatureEnabled("agents", true);
+      let resolveConnect!: (b: ObjectBinding) => void;
+      const writes: Array<Record<string, unknown>> = [];
+      const { ctx, ui } = makeCtxAndUi({
+        connect: () => new Promise<ObjectBinding>((resolve) => { resolveConnect = resolve; }),
+      });
+      vi.spyOn(ui.bridgeAgents, "isActive").mockReturnValue(false);
+      vi.spyOn(ui.bridgeAgents, "nodeId").mockReturnValue(LOCAL_NODE_ID);
+      seedStatus(ui);
+
+      const events: unknown[] = [];
+      const release = acquireRuntimeWatch(
+        ctx,
+        { gatewayUrl: GATEWAY, agentId: AUTHORITY.agentId },
+        1,
+        {
+          binding: { gatewayUrl: GATEWAY, agentId: AUTHORITY.agentId, runtimeId: AUTHORITY.sessionId },
+          onSeed: () => {},
+          onEvent: (ev) => events.push(ev),
+          onRestart: () => {},
+          onFailed: () => {},
+        },
+      );
+      expect(release).not.toBeNull();
+      release!();
+      if (reason === "retire") {
+        retireIdleRuntimeWatchesForTests(ctx);
+      } else {
+        seedStatus(ui, {}, { statusRetryPending: true });
+      }
+      resolveConnect(
+        makeSdkBinding(LOCAL_NODE_ID, (call) => {
+          writes.push(call);
+          return { ok: true };
+        }),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(writes).toHaveLength(0);
+      retireIdleRuntimeWatchesForTests(ctx);
+    }
+
+    // 4. Wrong node on binding -> zero Agent.list calls, watch reports unavailable.
+    {
+      setBridgeFeatureEnabled("agents", true);
+      const writes: Array<Record<string, unknown>> = [];
+      const { ctx, ui } = makeCtxAndUi({
+        connect: async () =>
+          makeSdkBinding("node_wrong_host", (call) => {
+            writes.push(call);
+            return { ok: true };
+          }),
+      });
+      vi.spyOn(ui.bridgeAgents, "isActive").mockReturnValue(false);
+      vi.spyOn(ui.bridgeAgents, "nodeId").mockReturnValue(LOCAL_NODE_ID);
+      seedStatus(ui);
+
+      const frames: unknown[] = [];
+      const release = acquireRuntimeWatch(
+        ctx,
+        { gatewayUrl: GATEWAY, agentId: AUTHORITY.agentId },
+        1,
+        {
+          binding: { gatewayUrl: GATEWAY, agentId: AUTHORITY.agentId, runtimeId: AUTHORITY.sessionId },
+          onSeed: () => {},
+          onEvent: (ev) => frames.push(ev),
+          onRestart: () => {},
+          onFailed: () => {},
+        },
+      );
+      await waitFor(() => {
+        expect(
+          frames.some(
+            (ev) =>
+              (ev as { frame?: { t?: string } })?.frame?.t === "runtime.unavailable",
+          ),
+        ).toBe(true);
+      });
+      expect(writes).toHaveLength(0);
+      release?.();
+    }
+
+    // 5. Delayed Agent.list response behind a newer live store snapshot is discarded.
+    {
+      setBridgeFeatureEnabled("agents", true);
+      let resolveRoster!: (payload: Record<string, unknown>) => void;
+      const { ctx, ui } = makeCtxAndUi({
+        connect: async () =>
+          makeSdkBinding(LOCAL_NODE_ID, (call) => {
+            if (call.method === "agents.roster") {
+              return new Promise<Record<string, unknown>>((resolve) => {
+                resolveRoster = resolve;
+              });
+            }
+            return { ok: true };
+          }),
+      });
+      vi.spyOn(ui.bridgeAgents, "isActive").mockReturnValue(false);
+      vi.spyOn(ui.bridgeAgents, "nodeId").mockReturnValue(LOCAL_NODE_ID);
+      seedStatus(ui);
+
+      let latestSeed: RuntimeSnapshotState | undefined;
+      const seenFrames: Array<{ t?: string; runtimes?: Array<{ modelReport?: { reportRevision?: number } }> }> = [];
+      const release = acquireRuntimeWatch(
+        ctx,
+        { gatewayUrl: GATEWAY, agentId: AUTHORITY.agentId },
+        1,
+        {
+          binding: { gatewayUrl: GATEWAY, agentId: AUTHORITY.agentId, runtimeId: AUTHORITY.sessionId },
+          onSeed: (s) => { latestSeed = s; },
+          onEvent: (ev) => {
+            const frame = (ev as { frame?: { t?: string; runtimes?: Array<{ modelReport?: { reportRevision?: number } }> } })?.frame;
+            if (frame) seenFrames.push(frame);
+          },
+          onRestart: () => {},
+          onFailed: () => {},
+        },
+      );
+      expect(latestSeed).toBeDefined();
+      await waitFor(() => expect(resolveRoster).toBeTypeOf("function"));
+
+      // Newer live store snapshot arrives with revision 2 before delayed Agent.list resolves.
+      seedStatus(
+        ui,
+        {},
+        {
+          runtimesAuthoritative: true,
+          runtimes: [makeRuntimeRow("claude-opus-4-6", 2, 200)],
+        },
+      );
+      expect(seenFrames).toHaveLength(1);
+      expect(seenFrames[0]?.runtimes?.[0]?.modelReport?.reportRevision).toBe(2);
+
+      // Now delayed stale Agent.list (revision 1) resolves -> must be discarded!
+      resolveRoster({
+        daemonBootId: "boot_local_1",
+        nodeId: LOCAL_NODE_ID,
+        livePosition: { bootId: "boot_local_1", liveSeq: 1 },
+        agents: [
+          {
+            agentId: AUTHORITY.agentId,
+            sessionId: AUTHORITY.sessionId,
+            name: "worker",
+            harness: "claude",
+            mode: "headless",
+            computer: "local",
+            project: "default",
+            presence: "online",
+            active: true,
+            startedAt: 10,
+            stoppedAt: null,
+            modelReport: makeModelReport("claude-sonnet-4-6", 1, 100),
+          },
+        ],
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(seenFrames).toHaveLength(1);
+      expect(seenFrames[0]?.runtimes?.[0]?.modelReport?.reportRevision).toBe(2);
+      release?.();
+    }
   });
 });

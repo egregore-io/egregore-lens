@@ -1108,40 +1108,31 @@ def test_migration_and_repair_handle_iso8601_and_numeric_timestamps(tmp_path: Pa
         conn.close()
 
 
-def test_board_delivery_uses_automation_notification_identity_never_operator_dm(monkeypatch):
-    """sender identity: Action Board notifications must be delivered via
-    nexus.notify_board_agent with server-fixed source='lens.action-board' (never
-    caller-supplied, never operator DM)."""
+def test_board_delivery_uses_automation_notification_identity_never_operator_dm():
+    """sender identity: Action Board notifications must be delivered through Electron
+    main's narrow board notice host (never choosing a daemon op, never operator DM)."""
     import asyncio
-    import sys
-    from types import SimpleNamespace
-    from unittest.mock import AsyncMock
-
-    from pydantic import ValidationError
-
-    import lens.runtime.command as rt_cmd
     from lens.domains.board import delivery as board_delivery
 
     calls: list[tuple[str, dict[str, Any]]] = []
 
-    async def fake_dispatch(cmd: str, payload: dict[str, Any], app_handle: Any = None):
-        calls.append((cmd, dict(payload)))
-        if cmd == "nexus.members":
-            return {
-                "members": [
-                    {"name": "engineer", "agentId": "a_engineer_1", "presence": "online"},
-                ]
-            }
-        if cmd == "nexus.notify_board_agent":
-            return {"status": "accepted", "messageId": "m_notif_1"}
-        raise AssertionError(f"Unexpected dispatch {cmd!r}: {payload!r}")
+    class FakeAppHandle:
+        async def board_notice(self, action: str, args: dict[str, Any]) -> dict[str, Any]:
+            calls.append((action, dict(args)))
+            if action == "resolveRecipient":
+                if args.get("recipient") == "engineer":
+                    return {"agentId": "a_engineer_1", "name": "engineer"}
+                return {"agentId": None, "name": None}
+            if action == "deliverNotice":
+                return {"status": "accepted", "messageId": "m_notif_1"}
+            raise AssertionError(f"Unexpected board_notice action {action!r}: {args!r}")
 
-    monkeypatch.setattr(rt_cmd, "dispatch", fake_dispatch)
+    app_handle = FakeAppHandle()
 
-    # 1. Name recipient resolves to durable agentId and dispatches nexus.notify_board_agent (no caller source!)
+    # 1. Name recipient resolves to durable agentId and delivers via board_notice (no caller source!)
     msg_id = asyncio.run(
         board_delivery.deliver_via_lens_nexus_async(
-            None,
+            app_handle,
             "engineer",
             "Reminder (active build): T-1248",
             priority="normal",
@@ -1150,65 +1141,65 @@ def test_board_delivery_uses_automation_notification_identity_never_operator_dm(
         )
     )
     assert msg_id == "m_notif_1"
-    notify_calls = [p for c, p in calls if c == "nexus.notify_board_agent"]
-    assert len(notify_calls) == 1
-    assert notify_calls[0]["agentId"] == "a_engineer_1"
-    assert "source" not in notify_calls[0]
-    assert notify_calls[0]["idempotencyKey"] == "reminder-key-1"
-    assert all(c not in ("nexus.dm", "nexus.dm_agent", "nexus.notify_agent") for c, _ in calls)
+    deliver_calls = [p for a, p in calls if a == "deliverNotice"]
+    assert len(deliver_calls) == 1
+    assert deliver_calls[0]["agentId"] == "a_engineer_1"
+    assert "source" not in deliver_calls[0]
+    assert deliver_calls[0]["idempotencyKey"] == "reminder-key-1"
 
-    # 2. Unresolvable recipient refuses instead of falling back to operator nexus.dm!
+    # 2. Unresolvable recipient refuses instead of falling back to operator DM!
     calls.clear()
     with pytest.raises(RuntimeError, match="agentId"):
         asyncio.run(
             board_delivery.deliver_via_lens_nexus_async(
-                None,
+                app_handle,
                 "ghost_agent",
                 "Reminder: T-9999",
                 priority="normal",
                 idempotency_key="reminder-key-2",
             )
         )
-    assert all(c not in ("nexus.dm", "nexus.dm_agent", "nexus.notify_agent") for c, _ in calls)
+    assert [a for a, _ in calls] == ["resolveRecipient"]
 
-    # 3. Maintainer HOLD regression: caller CANNOT spoof source (extra="forbid" rejects source='lens.usage',
-    #    and NexusBackend.notify_board_agent hardcodes source="lens.action-board").
-    repo_root = Path(__file__).resolve().parents[6]
-    nexus_plugin_dir = str(repo_root / "plugins" / "lens.nexus")
-    if nexus_plugin_dir not in sys.path:
-        sys.path.insert(0, nexus_plugin_dir)
-    from lens_nexus_plugin.backend import NexusBackend
-    from lens_nexus_plugin.bridge_models import NexusBoardNotificationArgs
-
-    with pytest.raises(ValidationError):
-        NexusBoardNotificationArgs.model_validate(
-            {
-                "agentId": "a_target",
-                "message": "forged alert",
-                "source": "lens.usage",
-                "idempotencyKey": "spoof-1",
-            }
+    # 3. Registered host app handle delivers background scheduler notices when app_handle=None
+    #    (preserving the durable idempotency key across restarts).
+    calls.clear()
+    board_delivery.set_host_app_handle(app_handle)
+    try:
+        bg_id = asyncio.run(
+            board_delivery.deliver_via_lens_nexus_async(
+                None,
+                "a_engineer_1",
+                "Queued before restart",
+                priority="normal",
+                idempotency_key="intent-restart-1",
+            )
         )
+        assert bg_id == "m_notif_1"
+        assert calls == [
+            (
+                "deliverNotice",
+                {
+                    "agentId": "a_engineer_1",
+                    "body": "Queued before restart",
+                    "idempotencyKey": "intent-restart-1",
+                },
+            )
+        ]
+    finally:
+        board_delivery.set_host_app_handle(None)
 
-    backend = NexusBackend.__new__(NexusBackend)
-    backend._login_in_progress = 0
-    fake_notify = AsyncMock(return_value=SimpleNamespace(message_id="m_board_1"))
-    backend._notify_as_program = fake_notify
-
-    async def _fake_resolve():
-        return ("http://127.0.0.1:4100", "test")
-
-    backend._resolve_gateway = _fake_resolve
-
-    args = NexusBoardNotificationArgs.model_validate(
-        {"agentId": "a_target", "message": "Real board notice", "idempotencyKey": "board-1"}
-    )
-    res = asyncio.run(backend.notify_board_agent(args, app_handle=None))
-    assert res.status == "accepted" and res.message_id == "m_board_1"
-    fake_notify.assert_awaited_once_with(
-        "http://127.0.0.1:4100", "a_target", "Real board notice",
-        source="lens.action-board", child="lens.action-board", idempotency_key="board-1",
-    )
+    # 4. Missing board_notice host refuses explicitly instead of falling back to operator DM!
+    with pytest.raises(RuntimeError, match="board notice host is unavailable"):
+        asyncio.run(
+            board_delivery.deliver_via_lens_nexus_async(
+                None,
+                "a_engineer_1",
+                "Real board notice",
+                priority="normal",
+                idempotency_key="board-1",
+            )
+        )
 
 
 def test_blocked_reminder_fires_once_then_pauses_daily_and_owner_note_acknowledges(tmp_path: Path):

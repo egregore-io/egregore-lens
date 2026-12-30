@@ -14,7 +14,7 @@ import pytest
 from lens_nexus_plugin import backend as plugin
 from lens_nexus_plugin import daemon_ipc, program_authority
 from lens_nexus_plugin.bridge_models import (
-    NexusBoardNotificationArgs, NexusDmAgentArgs, NexusDmArgs, NexusPostArgs,
+    NexusDmAgentArgs, NexusDmArgs, NexusPostArgs,
     NexusPromptArgs, NexusSteerArgs,
 )
 from lens_nexus_plugin.program_authority import OPERATOR_KEY_LOCKED, OperatorKeyLocked, ProgramUnavailable
@@ -36,12 +36,6 @@ def desktop(monkeypatch, tmp_path):
 
 def _locked(*_args):
     raise OperatorKeyLocked()
-
-
-def _notice():
-    return NexusBoardNotificationArgs(
-        agentId="a_worker", message="Review required", idempotencyKey="review",
-        expectedGatewayUrl=ORIGIN)
 
 
 def _session_text(kind):
@@ -154,12 +148,15 @@ def test_a_gateway_change_during_the_proof_stores_and_sends_nothing(desktop, mon
 
 
 @pytest.mark.parametrize("signed_in", [False, True])
-def test_board_notices_use_only_the_child_identity(monkeypatch, tmp_path, signed_in):
+def test_program_notices_use_only_the_child_identity(monkeypatch, tmp_path, signed_in):
     backend, _, requests, _ = _fenced_backend(monkeypatch, tmp_path, "cookie")
     monkeypatch.setattr(program_authority, "operator_proof", _locked)
     if not signed_in:
         backend._host.storage.get = {}.get
-    asyncio.run(backend.notify_board_agent(_notice(), None))
+    asyncio.run(backend._notify_as_program(
+        ORIGIN, "a_worker", "Review required",
+        source="lens.action-board", child="lens.action-board", idempotency_key="review",
+    ))
     request, = requests
     assert request.url.path == "/api/v1/notifications"
     assert request.headers["x-nexus-program-token"] == "nx_sys_test_lens.action-board"
@@ -181,13 +178,17 @@ def test_a_failed_identity_or_changed_gateway_sends_nothing(desktop, monkeypatch
         asyncio.run(desktop.backend.dm(NexusDmArgs(name="worker", message="hello"), None))
     assert "nx_sys_" not in str(refused.value)
     desktop.state["gateway"] = ORIGIN
-    notice = asyncio.run(desktop.backend.notify_board_agent(_notice(), None))
-    assert notice.status == "refused" and "nx_sys_" not in notice.reason
+    with pytest.raises(plugin.PluginCommandError) as notice_err:
+        asyncio.run(desktop.backend._notify_as_program(
+            ORIGIN, "a_worker", "Review required",
+            source="lens.action-board", child="lens.action-board", idempotency_key="review",
+        ))
+    assert "nx_sys_" not in str(notice_err.value)
     assert desktop.requests == []
 
 
-@pytest.mark.parametrize("second_status, outcome", [(200, "accepted"), (401, "refused")])
-def test_a_rejected_notice_token_is_replaced_once(desktop, monkeypatch, second_status, outcome):
+@pytest.mark.parametrize("second_status", [200, 401])
+def test_a_rejected_notice_token_is_replaced_once(desktop, monkeypatch, second_status):
     denials, sent = [], []
 
     async def token(_origin, child=None, *, denied=None):
@@ -203,7 +204,15 @@ def test_a_rejected_notice_token_is_replaced_once(desktop, monkeypatch, second_s
     monkeypatch.setattr(program_authority, "program_token", token)
     monkeypatch.setattr(plugin.httpx, "AsyncClient",
                         lambda **kw: REAL_CLIENT(**{**kw, "transport": httpx.MockTransport(gateway)}))
-    assert asyncio.run(desktop.backend.notify_board_agent(_notice(), None)).status == outcome
+    coro = desktop.backend._notify_as_program(
+        ORIGIN, "a_worker", "Review required",
+        source="lens.action-board", child="lens.action-board", idempotency_key="review",
+    )
+    if second_status == 200:
+        assert asyncio.run(coro).message_id == "m_one"
+    else:
+        with pytest.raises(Exception):
+            asyncio.run(coro)
     assert denials == [None, "nx_sys_old"]
     assert [r.headers["x-nexus-program-token"] for r in sent] == ["nx_sys_old", "nx_sys_new"]
     assert sent[0].content == sent[1].content

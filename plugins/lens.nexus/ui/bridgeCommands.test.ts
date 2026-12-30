@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { Question, type ObjectBinding, type QuestionAnswerPayload } from "@egregore/nexus-sdk/objects";
 import { BridgeLiveHub, type BridgeLiveHubEvent } from "./bridgeChatReader";
 import {
   BridgeCommandsClient,
@@ -171,39 +172,6 @@ describe("BridgeCommandsClient (local bridge sending without Gateway)", () => {
     });
     expect(steerRes).toMatchObject({ status: "done", callId: "st_1" });
 
-    // 5. Question / permission answer -> exact Rust DecisionReplyPayload (`method` + `runtimeId` inside payload)
-    mock.setHandler(async () => ({
-      ok: true,
-      callId: "qa_perm_1",
-      status: "done",
-      result: { requestId: "req_p1", state: "answered", resolvedBy: "lens", selectedOptionId: "allow_once", settledAtMs: 1234 },
-    }));
-    const qaRes = await client.answerQuestion({
-      callId: "qa_perm_1",
-      sessionId: "s_1",
-      requestId: "req_p1",
-      method: "session/request_permission",
-      runtimeId: "rt_1",
-      payload: { outcome: { outcome: "selected", optionId: "allow_once" } },
-    });
-    expect(qaRes).toMatchObject({ status: "done", callId: "qa_perm_1" });
-    expect(mock.requests[mock.requests.length - 1]).toEqual({
-      method: "live.command",
-      params: {
-        callId: "qa_perm_1",
-        method: "question.answer",
-        params: {
-          sessionId: "s_1",
-          requestId: "req_p1",
-          payload: {
-            method: "session/request_permission",
-            runtimeId: "rt_1",
-            outcome: { outcome: "selected", optionId: "allow_once" },
-          },
-        },
-      },
-    });
-
     client.dispose();
   });
 
@@ -238,27 +206,6 @@ describe("BridgeCommandsClient (local bridge sending without Gateway)", () => {
     });
 
     const GW = "bridge://local";
-    store.setBridgeQuestionSource({
-      isActive: () => client.isAvailable(),
-      readPending: () => client.readPendingQuestions(),
-    });
-    store.setBridgeQuestionReply((row, body) =>
-      client
-        .answerQuestion({
-          callId: `qa-${row.requestId}-${row.offerSeq}`,
-          sessionId: row.sessionId,
-          requestId: row.requestId,
-          method: row.method,
-          runtimeId: row.runtimeId,
-          payload: body as unknown as Record<string, unknown>,
-        })
-        .then((outcome) => (outcome.status === "done" ? outcome.result : null)),
-    );
-    const offQ = client.onQuestionEvent((ev) => store.receiveBridgeOpen(GW, ev.item));
-    const offS = client.onSettledEvent((ev) =>
-      store.receiveBridgeSettled(GW, ev.sessionId, ev.agentId, ev.questionId, ev.payload),
-    );
-
     const pendingPermission = {
       requestId: "req_perm_1",
       method: "session/request_permission",
@@ -276,21 +223,67 @@ describe("BridgeCommandsClient (local bridge sending without Gateway)", () => {
         ],
       },
     };
-    mock.setHandler(async (method) => {
-      if (method === "core.query") return { ok: true, items: [pendingPermission] };
-      return {
-        ok: true,
-        callId: "qa-req_perm_1-0",
-        status: "done",
-        result: {
-          requestId: "req_perm_1",
-          state: "settled",
-          resolvedBy: "lens",
-          selectedOptionId: "allow_once",
-          settledAtMs: 1_700_000_001_000,
+    const sdkCalls: Array<Record<string, unknown>> = [];
+    const binding: ObjectBinding = {
+      daemonBootId: "boot-q-1",
+      capabilities: [],
+      signal: new AbortController().signal,
+      current: () => true,
+      observe: () => () => {},
+      transport: {
+        async write(bytes: Uint8Array) {
+          const call = JSON.parse(new TextDecoder().decode(bytes)) as Record<string, unknown>;
+          sdkCalls.push(call);
+          if (call.method === "questions.pending") {
+            return new TextEncoder().encode(JSON.stringify({ ok: true, items: [pendingPermission] }));
+          }
+          if (call.method === "live.command") {
+            const p = call.params as Record<string, unknown>;
+            return new TextEncoder().encode(
+              JSON.stringify({
+                ok: true,
+                callId: p.callId,
+                status: "done",
+                result: {
+                  requestId: "req_perm_1",
+                  state: "settled",
+                  resolvedBy: "lens",
+                  selectedOptionId: "allow_once",
+                  settledAtMs: 1_700_000_001_000,
+                },
+              }),
+            );
+          }
+          throw new Error(`unexpected SDK call: ${JSON.stringify(call)}`);
         },
-      };
+      },
+    };
+    store.setBridgeQuestionSource({
+      isActive: () => client.isAvailable(),
+      readPending: async () => {
+        const answer = await Question.pending(binding);
+        if (answer.state !== "done") throw new Error("pending failed");
+        return answer.value.items;
+      },
     });
+    store.setBridgeQuestionReply(async (row, body) => {
+      const q = new Question(binding, { requestId: row.requestId, sessionId: row.sessionId });
+      const payload: QuestionAnswerPayload =
+        "outcome" in body
+          ? { method: "session/request_permission", runtimeId: row.runtimeId, outcome: body.outcome }
+          : {
+              method: "elicitation/create",
+              runtimeId: row.runtimeId,
+              action: body.action,
+              ...(body.content !== undefined ? { content: body.content } : {}),
+            };
+      const answer = await q.answer(payload, { callId: `qa-${row.requestId}-${row.offerSeq}` });
+      return answer.state === "done" ? answer.value : null;
+    });
+    const offQ = client.onQuestionEvent((ev) => store.receiveBridgeOpen(GW, ev.item));
+    const offS = client.onSettledEvent((ev) =>
+      store.receiveBridgeSettled(GW, ev.sessionId, ev.agentId, ev.questionId, ev.payload),
+    );
 
     store.reconcile({
       status: {

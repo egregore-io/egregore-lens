@@ -557,6 +557,36 @@ class ElectronAppHandle:
 
     def __init__(self) -> None:
         self._thread_calls: dict[str, asyncio.Future[Any]] = {}
+        self._board_notice_calls: dict[str, asyncio.Future[Any]] = {}
+
+    async def board_notice(self, action: str, args: dict[str, Any]) -> dict[str, Any]:
+        """Private Action Board delivery request to Electron main. Never chooses a daemon op or identity."""
+        key = uuid.uuid4().hex
+        response = asyncio.get_running_loop().create_future()
+        self._board_notice_calls[key] = response
+        try:
+            await asyncio.to_thread(_dispatch_write_line, {
+                "type": "boardNotice", "id": key, "action": action, "args": args,
+            })
+            try:
+                return await asyncio.wait_for(response, 20)
+            except asyncio.TimeoutError as exc:
+                raise RuntimeError("Board notice request timed out. Outcome unknown.") from exc
+        finally:
+            self._board_notice_calls.pop(key, None)
+
+    def board_notice_result(self, message: dict[str, Any]) -> None:
+        key = message.get("id")
+        response = self._board_notice_calls.get(key) if isinstance(key, str) else None
+        if response is None or response.done():
+            return
+        if message.get("ok") is True and isinstance(message.get("result"), dict):
+            response.set_result(message["result"])
+        else:
+            error = message.get("error")
+            if isinstance(error, dict):
+                error = error.get("message")
+            response.set_exception(RuntimeError(error if isinstance(error, str) and error else "Board notice request failed"))
 
     async def thread_cli(self, method: str, args: dict[str, Any], agent_id: str | None) -> Any:
         """Private request to the parent process. Never emitted as a window event."""
@@ -988,6 +1018,8 @@ async def read_stdin(app_handle: ElectronAppHandle) -> None:
                 scheduler.submit(message)
             elif message.get("type") == "threadCliResult":
                 app_handle.thread_cli_result(message)
+            elif message.get("type") == "boardNoticeResult":
+                app_handle.board_notice_result(message)
             elif message.get("type") == "cancelRead":
                 scheduler.cancel_read(message.get("id"))
             else:
@@ -1099,6 +1131,7 @@ async def main() -> None:
         len(warmup_domains),
     )
     app_handle = ElectronAppHandle()
+    board_delivery.set_host_app_handle(app_handle)
     # Seed default team-brief.md / team-rules.md before accepting any RPC so
     # an early agent launch or settings read never misses the brief.
     try:
@@ -1228,6 +1261,7 @@ async def main() -> None:
             asyncio.to_thread(board_scheduler.stop_board_scheduler),
             _flush_project_git(),
         )
+        board_delivery.set_host_app_handle(None)
         board_delivery.set_host_async_loop(None)
 
 

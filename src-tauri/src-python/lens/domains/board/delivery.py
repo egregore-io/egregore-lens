@@ -15,6 +15,7 @@ logger = logging.getLogger(__name__)
 
 _HOST_LOOP_LOCK = threading.Lock()
 _HOST_LOOP: asyncio.AbstractEventLoop | None = None
+_HOST_APP_HANDLE: Any = None
 
 
 def set_host_async_loop(loop: asyncio.AbstractEventLoop | None) -> None:
@@ -22,6 +23,19 @@ def set_host_async_loop(loop: asyncio.AbstractEventLoop | None) -> None:
     global _HOST_LOOP
     with _HOST_LOOP_LOCK:
         _HOST_LOOP = loop
+
+
+def set_host_app_handle(app_handle: Any) -> None:
+    """Register the Electron host bridge handle for background scheduler board deliveries."""
+    global _HOST_APP_HANDLE
+    with _HOST_LOOP_LOCK:
+        _HOST_APP_HANDLE = app_handle
+
+
+def get_host_app_handle() -> Any:
+    """Return the registered host bridge handle, or None if unavailable."""
+    with _HOST_LOOP_LOCK:
+        return _HOST_APP_HANDLE
 
 
 def get_host_async_loop() -> asyncio.AbstractEventLoop | None:
@@ -69,23 +83,23 @@ run_async = _run_coro
 
 
 async def _resolve_agent_id_by_name(app_handle: Any, recipient: str) -> tuple[str | None, str | None]:
-    """Look up a member's durable ``agentId`` and display ``name`` from ``nexus.members``."""
-    from lens.runtime.command import dispatch
-
+    """Look up a member's durable ``agentId`` and display ``name`` through Electron main's
+    narrow board notice host (backed by ``Agent.list`` on the shared Nexus SDK connection)."""
+    handle = app_handle if app_handle is not None else get_host_app_handle()
+    board_notice = getattr(handle, "board_notice", None)
+    if not callable(board_notice):
+        return None, None
+    target = recipient.strip()
+    if not target:
+        return None, None
     try:
-        res = await dispatch("nexus.members", {}, app_handle)
-        data = res.model_dump(by_alias=True) if hasattr(res, "model_dump") else (res if isinstance(res, dict) else {})
-        members = data.get("members") if isinstance(data, dict) else []
-        if not isinstance(members, list):
+        data = await board_notice("resolveRecipient", {"recipient": target})
+        if not isinstance(data, dict):
             return None, None
-        target = recipient.strip()
-        for m in members:
-            if not isinstance(m, dict):
-                continue
-            aid = str(m.get("agentId") or m.get("agent_id") or "").strip()
-            name = str(m.get("name") or "").strip()
-            if aid and (aid == target or name == target):
-                return aid, name or None
+        aid = str(data.get("agentId") or "").strip()
+        name = str(data.get("name") or "").strip()
+        if aid:
+            return aid, name or None
     except Exception as exc:  # noqa: BLE001
         logger.debug("resolve_agent_id_by_name failed: %s", exc)
     return None, None
@@ -100,15 +114,18 @@ async def deliver_via_lens_nexus_async(
     idempotency_key: str,
     gateway_url: str | None = None,
 ) -> str:
-    """Deliver one rendered notification through the Action Board notification command
-    (``nexus.notify_board_agent`` -> ``POST /api/v1/notifications`` with server-fixed
+    """Deliver one rendered notification through Electron main's narrow board notice host
+    (backed by ``Message.notifyBoard`` on the shared Nexus SDK connection with fixed
     ``source="lens.action-board"``), never under the human operator's DM identity."""
-    from lens.runtime.command import dispatch
+    handle = app_handle if app_handle is not None else get_host_app_handle()
+    board_notice = getattr(handle, "board_notice", None)
+    if not callable(board_notice):
+        raise RuntimeError("board notice host is unavailable; refusing to fall back to operator DM")
 
     target = recipient_id.strip()
     agent_id: str | None = target if target.startswith("a_") else None
     if agent_id is None:
-        resolved_id, _resolved_name = await _resolve_agent_id_by_name(app_handle, target)
+        resolved_id, _resolved_name = await _resolve_agent_id_by_name(handle, target)
         agent_id = resolved_id
     if not agent_id:
         raise RuntimeError(
@@ -117,17 +134,18 @@ async def deliver_via_lens_nexus_async(
 
     payload: dict[str, Any] = {
         "agentId": agent_id,
-        "message": body,
+        "body": body,
         "idempotencyKey": idempotency_key,
     }
     if gateway_url:
         payload["expectedGatewayUrl"] = gateway_url
 
-    res = await dispatch("nexus.notify_board_agent", payload, app_handle)
-    data = res.model_dump(by_alias=True) if hasattr(res, "model_dump") else (res if isinstance(res, dict) else {})
+    data = await board_notice("deliverNotice", payload)
+    if not isinstance(data, dict):
+        raise RuntimeError("board notice delivery returned an invalid result")
     status = str(data.get("status") or "")
     if status != "accepted":
-        raise RuntimeError(f"nexus.notify_board_agent refused ({status}): {data.get('reason') or 'unknown'}")
+        raise RuntimeError(f"board notice refused ({status}): {data.get('reason') or 'unknown'}")
     return str(data.get("messageId") or idempotency_key)
 
 

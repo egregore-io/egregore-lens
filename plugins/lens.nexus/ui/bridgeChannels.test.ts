@@ -210,26 +210,6 @@ describe("BridgeChannelsController and bridge unread badges", () => {
       ),
     ).toBe(true);
 
-    mock.setHandler(async (_method, params) => {
-      if (params.method === "dm.recency") {
-        return {
-          daemonBootId: "boot-1",
-          livePosition: { bootId: "boot-1", liveSeq: 5 },
-          peers: [
-            { name: "worker", agentId: "agt_worker", when: 2000, messageId: "m_dm_1", fromMe: false },
-            { name: "worker", agentId: "agt_worker", when: 2500, messageId: "m_dm_2", fromMe: true },
-            { name: "reviewer", agentId: "agt_reviewer", when: 1500, messageId: "m_dm_3", fromMe: false },
-          ],
-        };
-      }
-      return { ok: true };
-    });
-    const recency = await controller.readDmRecency({ limit: 20 });
-    expect(recency).toEqual({
-      worker: 2500,
-      reviewer: 1500,
-    });
-
     controller.stop();
   });
 
@@ -330,45 +310,12 @@ describe("BridgeChannelsController and bridge unread badges", () => {
     expect(parseBridgeUnreadFrame({ data: { action: "invalid", scope: "thread", target: "x" } })).toBeNull();
   });
 
-  it("sends signed thread mutations and reads/searches messages over the bridge", async () => {
+  it("sends signed thread mutations over the bridge", async () => {
     const mock = createMockBridgeHub();
     mock.setAvailable(["messaging", "send", "operator_proof"]);
     mock.setHandler(async (method: string, params: Record<string, unknown>) => {
       if (method === "core.query" && params.method === "channels.list") {
         return { threads: [] };
-      }
-      if (method === "core.query" && params.method === "messages.read") {
-        return {
-          message: {
-            id: "m_abc",
-            from: "worker",
-            scope: "thread",
-            thread: "ops",
-            body: "status green",
-            createdAt: 4200,
-          },
-        };
-      }
-      if (method === "core.query" && params.method === "messages.search") {
-        return {
-          daemonBootId: "boot-1",
-          livePosition: 42,
-          hits: [
-            {
-              messageId: "m_abc",
-              scope: "thread",
-              threadId: "th_1",
-              thread: "ops",
-              topic: null,
-              with: null,
-              from: "worker",
-              fromAgentId: "a_worker",
-              when: 4200,
-              snippet: "status green",
-              score: 1.5,
-            },
-          ],
-        };
       }
       if (method === "live.command") {
         return { ok: true, status: "done", callId: params.callId };
@@ -472,47 +419,6 @@ describe("BridgeChannelsController and bridge unread badges", () => {
         method: "thread.delete",
         params: { name: "ops-v2", expectedThreadId: "th_1" },
       },
-    });
-
-    const msg = await controller.readMessage("m_abc");
-    expect(msg).toEqual({
-      id: "m_abc",
-      from: "worker",
-      scope: "thread",
-      thread: "ops",
-      body: "status green",
-      createdAt: 4200,
-    });
-
-    const found = await controller.searchMessages({
-      query: "status",
-      thread: "ops",
-      since: 1000,
-      limit: 10,
-    });
-    expect(mock.requests).toContainEqual({
-      method: "core.query",
-      params: {
-        method: "messages.search",
-        params: { query: "status", thread: "ops", since: 1000, limit: 10 },
-      },
-    });
-    expect(found).toEqual({
-      hits: [
-        {
-          messageId: "m_abc",
-          scope: "thread",
-          threadId: "th_1",
-          thread: "ops",
-          topic: null,
-          with: null,
-          from: "worker",
-          fromAgentId: "a_worker",
-          when: 4200,
-          snippet: "status green",
-          score: 1.5,
-        },
-      ],
     });
 
     controller.stop();

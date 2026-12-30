@@ -88,16 +88,6 @@ export type BridgeChatSteerInput = {
   expectedSessionId?: string | null;
 };
 
-export type BridgeQuestionAnswerInput = {
-  callId: string;
-  sessionId: string;
-  requestId: string;
-  method: "session/request_permission" | "elicitation/create";
-  runtimeId: string;
-  payload: Record<string, unknown>;
-  reason?: string | null;
-};
-
 export type BridgeLiveQuestionEvent = Readonly<{
   agentId: string | null;
   sessionId: string | null;
@@ -623,38 +613,6 @@ export class BridgeCommandsClient {
     if (input.agentId?.trim()) params.agentId = input.agentId.trim();
     if (input.expectedSessionId?.trim()) params.expectedSessionId = input.expectedSessionId.trim();
     return this.tellArrival(input, callId, () => this.runLiveCommand(callId, "chat.steer", params));
-  }
-
-  answerQuestion(input: BridgeQuestionAnswerInput): Promise<BridgeCommandOutcome> {
-    const callId = input.callId.trim();
-    const wirePayload: Record<string, unknown> = {
-      ...input.payload,
-      method: input.method,
-      runtimeId: input.runtimeId,
-    };
-    const params: Record<string, unknown> = {
-      sessionId: input.sessionId,
-      requestId: input.requestId,
-      payload: wirePayload,
-    };
-    if (input.reason?.trim()) params.reason = input.reason.trim();
-    return this.runLiveCommand(callId, "question.answer", params);
-  }
-
-  async readPendingQuestions(sessionId?: string | null): Promise<unknown[]> {
-    if (!this.isAvailable()) {
-      throw Object.assign(new Error("The local Nexus bridge is not connected"), {
-        kind: "not_sent",
-      });
-    }
-    const params: Record<string, unknown> = {};
-    if (sessionId?.trim()) params.sessionId = sessionId.trim();
-    const raw = await this.hub.request("core.query", {
-      method: "questions.pending",
-      params,
-    });
-    const obj = asRecord(raw);
-    return Array.isArray(obj?.items) ? obj.items : [];
   }
 
   setAgentModel(input: BridgeAgentModelInput): Promise<BridgeCommandOutcome> {

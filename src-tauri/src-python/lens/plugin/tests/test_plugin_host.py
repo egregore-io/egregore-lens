@@ -156,7 +156,6 @@ NEXUS_COMMANDS = {
     "models",
     "notifications_list",
     "notifications_mark_read",
-    "notify_board_agent",
     "message_arrived",
     "notify_quota",
     "observe_park",

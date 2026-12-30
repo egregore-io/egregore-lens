@@ -1,6 +1,7 @@
 // NexusUi — the plugin's shared runtime: store + navigation + identity +
 // conversation data. Everything reaches the kernel exclusively through the
 // frozen ctx.
+import { Message, Question, type QuestionAnswerPayload } from "@egregore/nexus-sdk/objects";
 import type { NexusConversationRow } from "./chatContract";
 import {
   LiveStreamClient,
@@ -65,7 +66,11 @@ import {
   type BridgeHistoryRecordingSource,
   type BridgeHistorySessionStatus,
 } from "./bridgeHistory";
-import { assertBridgeChannelCommandOk, BridgeChannelsController } from "./bridgeChannels";
+import {
+  assertBridgeChannelCommandOk,
+  BridgeChannelsController,
+  parseBridgeHistoryItem,
+} from "./bridgeChannels";
 import {
   BridgeMcpGrantsClient,
   isLocalOrBridgeGatewayUrl,
@@ -1852,26 +1857,47 @@ export class NexusUi {
     });
   }
 
+  private async connectLocalNexus() {
+    if (!this.ctx.nexus) {
+      throw Object.assign(new Error("Local Nexus SDK connection is unavailable"), {
+        kind: "not_sent",
+      });
+    }
+    return this.ctx.nexus.connect();
+  }
+
   async readDmRecency(input: {
     names?: readonly string[];
     expectedGatewayUrl?: string | null;
   }): Promise<{ times: Record<string, number> }> {
     if (
       this.isLocalBridgeMessagingReady() &&
-      this.matchesLocalBridgeAuthority(input.expectedGatewayUrl)
+      this.matchesLocalBridgeAuthority(input.expectedGatewayUrl) &&
+      this.ctx.nexus
     ) {
       const limit =
         input.names && input.names.length > 0 ? Math.max(50, input.names.length * 2) : undefined;
-      const allTimes = await this.bridgeChannels.readDmRecency({ limit });
-      if (!input.names || input.names.length === 0) {
-        return { times: allTimes };
+      const binding = await this.connectLocalNexus();
+      const answer = await Message.dmRecency(binding, { ...(limit ? { limit } : {}) });
+      if (answer.state !== "done") {
+        throw Object.assign(
+          new Error(
+            (answer.state === "refused" && answer.reason) ||
+              `Local DM recency failed (${answer.state})`,
+          ),
+          { kind: answer.state === "not_reached" ? "not_sent" : answer.state },
+        );
       }
-      const allowed = new Set(input.names);
-      const filtered: Record<string, number> = {};
-      for (const [peerName, when] of Object.entries(allTimes)) {
-        if (allowed.has(peerName)) filtered[peerName] = when;
+      const allowed = input.names && input.names.length > 0 ? new Set(input.names) : null;
+      const times: Record<string, number> = {};
+      for (const peer of answer.value.peers) {
+        if (peer.when > 0 && (!allowed || allowed.has(peer.name))) {
+          if (times[peer.name] === undefined || peer.when > times[peer.name]) {
+            times[peer.name] = peer.when;
+          }
+        }
       }
-      return { times: filtered };
+      return { times };
     }
     const args: Record<string, unknown> = {};
     if (input.expectedGatewayUrl?.trim()) args.expectedGatewayUrl = input.expectedGatewayUrl.trim();
@@ -1888,12 +1914,25 @@ export class NexusUi {
   }): Promise<{ entries: readonly ChannelEntry[] }> {
     if (
       this.isLocalBridgeMessagingReady() &&
-      this.matchesLocalBridgeAuthority(input.expectedGatewayUrl)
+      this.matchesLocalBridgeAuthority(input.expectedGatewayUrl) &&
+      this.ctx.nexus
     ) {
-      const entries = await this.bridgeChannels.readDmHistory({
-        peer: input.name,
-        limit: input.limit,
-      });
+      const binding = await this.connectLocalNexus();
+      const answer = await Message.dmHistory(binding, input.name, { limit: input.limit });
+      if (answer.state !== "done") {
+        throw Object.assign(
+          new Error(
+            (answer.state === "refused" && answer.reason) ||
+              `Local DM history failed (${answer.state})`,
+          ),
+          { kind: answer.state === "not_reached" ? "not_sent" : answer.state },
+        );
+      }
+      const entries: ChannelEntry[] = [];
+      for (const rawItem of answer.value.items) {
+        const parsed = parseBridgeHistoryItem(rawItem);
+        if (parsed) entries.push(parsed.entry);
+      }
       return { entries };
     }
     const args: Record<string, unknown> = {
@@ -3238,50 +3277,77 @@ export class NexusUi {
       }),
     );
     this.hookRequests.setBridgeQuestionSource({
-      isActive: () => this.isLocalBridgeSendReady(),
-      readPending: () => this.bridgeCommands.readPendingQuestions(),
+      isActive: () => this.isLocalBridgeSendReady() && Boolean(this.ctx.nexus),
+      readPending: async () => {
+        const binding = await this.connectLocalNexus();
+        const answer = await Question.pending(binding);
+        if (answer.state !== "done") {
+          throw Object.assign(
+            new Error(
+              (answer.state === "refused" && answer.reason) ||
+                `Local pending questions failed (${answer.state})`,
+            ),
+            { kind: answer.state === "not_reached" ? "not_sent" : answer.state },
+          );
+        }
+        return answer.value.items;
+      },
     });
     this.hookRequests.setBridgeQuestionReply((row, body) => {
-      if (!this.canUseBridgeSend(row.agentId, row.sessionId)) return null;
+      if (!this.canUseBridgeSend(row.agentId, row.sessionId) || !this.ctx.nexus) return null;
       const callId = `qa-${row.requestId}-${row.offerSeq}`;
-      return this.bridgeCommands
-        .answerQuestion({
-          callId,
-          sessionId: row.sessionId,
-          requestId: row.requestId,
-          method: row.method,
-          runtimeId: row.runtimeId,
-          payload: body as unknown as Record<string, unknown>,
-        })
-        .then((outcome) => {
-          if (outcome.status === "done" || outcome.status === "already_settled") {
-            const raw =
-              outcome.result && typeof outcome.result === "object"
-                ? (outcome.result as Record<string, unknown>)
-                : null;
-            if (raw && typeof raw.requestId === "string" && typeof raw.settledAtMs === "number") {
-              return raw;
+      const wirePayload: QuestionAnswerPayload =
+        "outcome" in body
+          ? {
+              method: "session/request_permission",
+              runtimeId: row.runtimeId,
+              outcome: body.outcome,
             }
-            const selectedOptionId =
-              "outcome" in body && body.outcome.outcome === "selected"
-                ? body.outcome.optionId
-                : undefined;
-            return {
-              requestId: row.requestId,
-              state: "settled",
-              resolvedBy: "lens",
-              settledAtMs: Date.now(),
-              ...(selectedOptionId ? { selectedOptionId } : {}),
+          : {
+              method: "elicitation/create",
+              runtimeId: row.runtimeId,
+              action: body.action,
+              ...(body.content !== undefined ? { content: body.content } : {}),
             };
-          }
-          const err = new Error(
-            "message" in outcome && outcome.message
-              ? outcome.message
-              : `Question answer status: ${outcome.status}`,
-          ) as Error & { kind?: string };
-          err.kind = outcome.status;
-          throw err;
+      return (async () => {
+        const binding = await this.connectLocalNexus();
+        // Refresh the main-process Question snapshot so pushed questions are verified before signing.
+        await Question.pending(binding);
+        const question = new Question(binding, {
+          requestId: row.requestId,
+          sessionId: row.sessionId,
         });
+        const answer = await question.answer(wirePayload, { callId });
+        if (
+          answer.state === "done" ||
+          (answer.state === "refused" && answer.reason === "already_settled")
+        ) {
+          const raw =
+            answer.state === "done" && answer.value && typeof answer.value === "object"
+              ? (answer.value as Record<string, unknown>)
+              : null;
+          if (raw && typeof raw.requestId === "string" && typeof raw.settledAtMs === "number") {
+            return raw;
+          }
+          const selectedOptionId =
+            "outcome" in body && body.outcome.outcome === "selected"
+              ? body.outcome.optionId
+              : undefined;
+          return {
+            requestId: row.requestId,
+            state: "settled",
+            resolvedBy: "lens",
+            settledAtMs: Date.now(),
+            ...(selectedOptionId ? { selectedOptionId } : {}),
+          };
+        }
+        const err = new Error(
+          (answer.state === "refused" && answer.reason) ||
+            `Question answer status: ${answer.state}`,
+        ) as Error & { kind?: string };
+        err.kind = answer.state === "not_reached" ? "not_sent" : answer.state;
+        throw err;
+      })();
     });
     if (typeof window !== "undefined" && ctx.nexus) {
       const changed = ({ key }: StorageEvent) => {
@@ -6882,13 +6948,30 @@ export class NexusUi {
           ? this.isLocalBridgeMessagingReady()
             ? [...(await this.bridgeChannels.readThreadHistory({ thread: target, limit: 200 })).entries]
             : await this.store.threadHistory(target, 200, gatewayUrl)
-          : this.isLocalBridgeMessagingReady()
-            ? await this.bridgeChannels.readDmHistory({
-                peer: target,
-                agentId: dmAgentId,
-                ...(viewAs ? { me: viewAs } : {}),
-                limit: 200,
-              })
+          : this.isLocalBridgeMessagingReady() && this.ctx.nexus
+            ? await (async () => {
+                const binding = await this.connectLocalNexus();
+                const answer = await Message.dmHistory(binding, target, {
+                  ...(dmAgentId ? { agentId: dmAgentId } : {}),
+                  ...(viewAs ? { me: viewAs } : {}),
+                  limit: 200,
+                });
+                if (answer.state !== "done") {
+                  throw Object.assign(
+                    new Error(
+                      (answer.state === "refused" && answer.reason) ||
+                        `Local DM history failed (${answer.state})`,
+                    ),
+                    { kind: answer.state === "not_reached" ? "not_sent" : answer.state },
+                  );
+                }
+                const list: HistoryEntry[] = [];
+                for (const rawItem of answer.value.items) {
+                  const parsed = parseBridgeHistoryItem(rawItem);
+                  if (parsed) list.push(parsed.entry);
+                }
+                return list;
+              })()
             : (
                 await this.ctx.backend.invoke<{
                   entries: HistoryEntry[];
@@ -15979,12 +16062,22 @@ export class NexusUi {
     body?: string | null;
     createdAt?: number | null;
   } | null> {
-    if (this.isLocalBridgeMessagingReady()) {
+    if (this.isLocalBridgeMessagingReady() && this.ctx.nexus) {
       const expected = expectedGatewayUrl?.trim() || null;
       const current = this.store.getSnapshot().status?.gatewayUrl ?? null;
       if (!expected || expected === current || isBridgeOnlyAuthority(expected)) {
         try {
-          return await this.bridgeChannels.readMessage(id);
+          const binding = await this.connectLocalNexus();
+          const answer = await new Message(binding, { messageId: id }).read();
+          if (answer.state !== "done") return null;
+          const row = answer.value;
+          return {
+            from: typeof row.from === "string" ? row.from : null,
+            scope: typeof row.scope === "string" ? row.scope : null,
+            thread: typeof row.thread === "string" ? row.thread : null,
+            body: typeof row.body === "string" ? row.body : null,
+            createdAt: typeof row.when === "number" ? row.when : null,
+          };
         } catch {
           return null;
         }

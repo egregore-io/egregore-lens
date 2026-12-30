@@ -118,6 +118,7 @@ const {
 } = require("./openTarget.cjs");
 const { ensureLinuxTrayRunning } = require("./linuxTray.cjs");
 const { answerThreadCli, createSharedDiscussions } = require("./sharedDiscussions.cjs");
+const { answerBoardNotice, createBoardNoticeHost, readLocalMessageCommand } = require("./boardNoticeHost.cjs");
 const { createSharedProjects } = require("./sharedProjects.cjs");
 const { createCoreSettingsHost } = require("./coreSettings.cjs");
 const { resolveCoreFeatureSwitches } = require("./coreFeatureSwitches.cjs");
@@ -401,6 +402,13 @@ class PythonBridge {
       });
       return;
     }
+    if (message.type === "boardNotice") {
+      const child = this.child;
+      void answerBoardNotice(message, boardNoticeHost).then(answer => {
+        if (this.child === child && child?.stdin.writable) child.stdin.write(`${JSON.stringify(answer)}\n`, "utf8", () => {});
+      });
+      return;
+    }
     if (message.type === "event") {
       discussions.heard({ channel: message.event, payload: message.payload });
       // The lanes that the main process asked for itself.
@@ -540,11 +548,25 @@ const coreSettings = createCoreSettingsHost({
 });
 
 let objectMethods;
+async function loadNexusObjects() {
+  objectMethods ??= await import("@egregore/nexus-sdk/objects");
+  return objectMethods;
+}
 const nexusWindows = require("./nexusPort.cjs").nexusWindows(async () => {
   const { Nexus } = await import("@egregore/nexus-sdk");
-  objectMethods = await import("@egregore/nexus-sdk/objects");
+  await loadNexusObjects();
   return Nexus.connect({ nexusHome: nexusSupervisor.getStatus().nexusHome });
 }, () => objectMethods);
+const boardNoticeHost = createBoardNoticeHost({
+  hostBinding: () => nexusWindows.hostBinding(),
+  objects: loadNexusObjects,
+});
+const LOCAL_MESSAGE_READ_COMMANDS = new Set([
+  "nexus.dm_history",
+  "nexus.dm_recency",
+  "nexus.read_message",
+  "nexus.search",
+]);
 ipcMain.handle("lens:nexus", nexusWindows.dispatch);
 ipcMain.on("lens:nexus-retire", nexusWindows.revoke);
 const bridgeLiveHost = createBridgeLiveHost({
@@ -1234,6 +1256,33 @@ function getNeedsYouHost() {
 }
 
 ipcMain.handle("lens:invoke", (event, command, args) => {
+  if (command === "nexus.notify_board_agent") {
+    const payload = args && typeof args === "object" && !Array.isArray(args) ? args : {};
+    return answerInvoke(
+      () => boardNoticeHost.deliverNotice(payload),
+      command,
+      payload,
+      bridge.pending.timeoutMs,
+    );
+  }
+  if (typeof command === "string" && LOCAL_MESSAGE_READ_COMMANDS.has(command)) {
+    const payload = args && typeof args === "object" && !Array.isArray(args) ? args : {};
+    return answerInvoke(
+      async () => {
+        const local = await readLocalMessageCommand(
+          command,
+          payload,
+          (read) => nexusWindows.readLocal(event, read),
+          loadNexusObjects,
+        );
+        if (local.handled) return local.value;
+        return bridge.invoke(command, args);
+      },
+      command,
+      payload,
+      bridge.pending.timeoutMs,
+    );
+  }
   if (command === "nexus.observe_release_client") {
     return answerInvoke(
       () => Promise.reject(new Error("Observer client release is host-managed.")),

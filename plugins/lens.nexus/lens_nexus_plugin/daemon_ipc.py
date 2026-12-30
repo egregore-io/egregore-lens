@@ -1468,50 +1468,6 @@ async def send_dm_agent(
     )
 
 
-async def query_message_read(
-    message_id: str,
-    *,
-    nexus_home: Path | None = None,
-    timeout: float = DEFAULT_IPC_TIMEOUT_S,
-) -> dict | None:
-    """Query `messages.read` directly from local Nexus daemon IPC (returns None on NOT_FOUND)."""
-    clean_id = _non_empty_text(message_id, max_len=512)
-    if not clean_id:
-        raise DaemonIpcUnavailable("Message ID is required")
-    try:
-        return await _call_daemon(
-            {"mode": "query", "method": "messages.read", "params": {"id": clean_id}},
-            label="messages.read",
-            nexus_home=nexus_home,
-            timeout=timeout,
-            not_found_returns_none=True,
-        )
-    except _IpcNotFound:
-        return None
-
-
-async def query_messages_search(
-    query: str,
-    *,
-    limit: int | None = None,
-    nexus_home: Path | None = None,
-    timeout: float = DEFAULT_IPC_TIMEOUT_S,
-) -> dict:
-    """Query `messages.search` directly from local Nexus daemon IPC."""
-    clean_query = query.strip() if isinstance(query, str) else ""
-    if not clean_query:
-        raise DaemonIpcUnavailable("Search query is required")
-    params: dict[str, object] = {"query": clean_query}
-    if limit is not None:
-        params["limit"] = limit
-    return await _call_daemon(
-        {"mode": "query", "method": "messages.search", "params": params},
-        label="messages.search",
-        nexus_home=nexus_home,
-        timeout=timeout,
-    )
-
-
 async def query_thread_metadata(
     name: str,
     *,
@@ -1525,26 +1481,6 @@ async def query_thread_metadata(
     return await _call_daemon(
         {"mode": "query", "method": "thread.metadata.get", "params": {"name": clean_name}},
         label="thread.metadata.get",
-        nexus_home=nexus_home,
-        timeout=timeout,
-    )
-
-
-async def query_dm_recency(
-    me: str | None = None,
-    *,
-    limit: int = 200,
-    nexus_home: Path | None = None,
-    timeout: float = DEFAULT_IPC_TIMEOUT_S,
-) -> dict:
-    """Query `dm.recency` directly from local Nexus daemon IPC."""
-    params: dict[str, object] = {"limit": limit}
-    clean_me = me.strip() if isinstance(me, str) else ""
-    if clean_me:
-        params["me"] = clean_me
-    return await _call_daemon(
-        {"mode": "query", "method": "dm.recency", "params": params},
-        label="dm.recency",
         nexus_home=nexus_home,
         timeout=timeout,
     )

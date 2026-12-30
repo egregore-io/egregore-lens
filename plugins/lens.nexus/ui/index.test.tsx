@@ -3613,6 +3613,7 @@ describe("conversation", () => {
     const args = invoke.mock.calls.find(([verb]) => verb === "runtime_watch")![1] as { watchId: string };
     const base = { gatewayUrl: "http://g", agentId: "a1", watchId: args.watchId, subscriptionId: "telemetry", connectionGeneration: 1 };
     const runtime = { ...structuredClone(telemetryFixture), agentId: "a1", runtimeId: "s_475" };
+    runtime.modelReport.telemetry.quota.observation.windows[0]!.resetsAt = Date.now() + 18_000_000;
     act(() => {
       emitEvent("runtime-snapshot", { ...base, kind: "connecting" });
       emitEvent("runtime-snapshot", { ...base, kind: "frame", frame: { t: "runtime.snapshot", subscriptionId: "telemetry", agentId: "a1", sequence: 1, runtimes: [runtime] } });
@@ -3624,7 +3625,7 @@ describe("conversation", () => {
     );
     expect(await screen.findByText("Set to work · hello@example.org")).toBeTruthy();
     expect(screen.getByText("Running account not reported")).toBeTruthy();
-    expect(screen.getByText("89.5%")).toBeTruthy();
+    expect(screen.getByText("90%")).toBeTruthy();
     expect(screen.queryByText("120 tokens · session cumulative")).toBeNull();
     act(() => emitEvent("runtime-snapshot", { ...base, kind: "frame", frame: {
       t: "runtime.snapshot", subscriptionId: "telemetry", agentId: "a1", sequence: 2,
@@ -3646,11 +3647,11 @@ describe("conversation", () => {
     expect(await screen.findByText("Running as work · hello@example.org")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Context remaining · 65% · Live" })).toBeTruthy();
     expect(screen.getByText("70%")).toBeTruthy();
-    expect(screen.queryByText(/personal@example.org|89.5%/)).toBeNull();
+    expect(screen.queryByText(/personal@example.org|90%/)).toBeNull();
     expect(invoke.mock.calls.filter(([verb]) => verb === "runtime_watch")).toHaveLength(1);
     act(() => emitEvent("runtime-snapshot", { ...base, kind: "disconnected" }));
     expect(screen.getByRole("button", { name: "Context remaining · Disconnected" })).toBeTruthy();
-    expect(screen.queryByText("89.5%")).toBeNull();
+    expect(screen.queryByText("90%")).toBeNull();
     expect(screen.queryByText(/hello@example.org|personal@example.org/)).toBeNull();
     expect(screen.queryByText("Running account not reported")).toBeNull();
     view.unmount();

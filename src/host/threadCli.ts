@@ -31,6 +31,35 @@ function requireValue(value: unknown): asserts value {
 
 // Only the private, profile-bound socket supplies agentId. No caller names,
 // owner descriptors or delivery evidence are accepted in command arguments.
+const FORBIDDEN_DETAIL = new WeakSet<LensStoreError>();
+
+function forbiddenWithDetail(message: string): LensStoreError {
+  const error = new LensStoreError("forbidden", message);
+  FORBIDDEN_DETAIL.add(error);
+  return error;
+}
+
+function closedDiscussionMessage(thread: { closed_at: number | null; closed_reason?: string | null }): string {
+  const when =
+    typeof thread.closed_at === "number" && Number.isFinite(thread.closed_at)
+      ? new Date(thread.closed_at).toISOString()
+      : null;
+  const reason = typeof thread.closed_reason === "string" && thread.closed_reason.trim()
+    ? thread.closed_reason.trim()
+    : null;
+  const reopenHint = "Ask the operator to reopen it in Lens.";
+  if (reason && when) {
+    return `This discussion was closed (${reason}) at ${when}. The reply was not sent. ${reopenHint}`;
+  }
+  if (when) {
+    return `This discussion was closed by the operator at ${when}. The reply was not sent. ${reopenHint}`;
+  }
+  if (reason) {
+    return `This discussion is closed (${reason}). The reply was not sent. ${reopenHint}`;
+  }
+  return `This discussion is closed. The reply was not sent. ${reopenHint}`;
+}
+
 export function threadCli(visit: Visit) {
   const { store } = visit;
   /** What the message to an agent leaves out: the lines as they are now, the headings above them and the marked text. */
@@ -97,8 +126,13 @@ export function threadCli(visit: Visit) {
         && (title === null || typeof title === "string") && typeof body === "string" && body.trim()
         && Array.from(body).length <= 8000 && !/[\u0000\p{Cs}]/u.test(body));
       const owner = await visit.ticket(itemId);
-      if (owner.kind !== "task" || owner.key !== itemId || owner.projectId !== projectId || subjectClosure(owner)) {
-        throw new LensStoreError("forbidden", "Ticket changed");
+      const closedTicket = subjectClosure(owner);
+      if (owner.kind !== "task" || owner.key !== itemId || owner.projectId !== projectId || closedTicket) {
+        throw forbiddenWithDetail(
+          closedTicket
+            ? `This ticket is read-only (${closedTicket}). The comment was not sent.`
+            : "This ticket changed before the comment could be sent. Reload it and try again.",
+        );
       }
       const entryId = crypto.randomUUID().replaceAll("-", "");
       const mutationId = crypto.randomUUID();
@@ -121,7 +155,14 @@ export function threadCli(visit: Visit) {
     const { owner, thread: hint, entry } = await visit.lookup({ ref });
     requireValue(parsed.threadRef === hint.ref && (!parsed.subjectRef || parsed.subjectRef === hint.subject_ref)
       && (parsed.parent ? entry?.address === parsed.address : entry === null));
-    if (owner.detached || subjectClosure(owner)) throw new LensStoreError("forbidden", "Discussion is read-only");
+    const closedSubject = subjectClosure(owner);
+    if (owner.detached || closedSubject) {
+      throw forbiddenWithDetail(
+        owner.detached
+          ? "This discussion is read-only because its file is no longer in the workspace. The reply was not sent."
+          : `This discussion is read-only (${closedSubject}). The reply was not sent.`,
+      );
+    }
     const { subject } = owner;
     let boot: string | undefined;
     for (let attempt = 1; ; attempt++) {
@@ -140,7 +181,9 @@ export function threadCli(visit: Visit) {
         const { thread } = current;
         const reopen = thread.state === "closed" && owner.closedReason === "decision decided"
           && thread.closed_reason === owner.closedReason;
-        if (thread.state !== "open" && !reopen) throw new LensStoreError("forbidden", "Discussion closed");
+        if (thread.state !== "open" && !reopen) {
+          throw forbiddenWithDetail(closedDiscussionMessage(thread));
+        }
         const parent = entry?.address;
         const target = await replyTarget(snapshot, subject, thread, {
           providerId: "lens.nexus", integrationId: "nexus", source: visit.source,
@@ -179,7 +222,7 @@ export function threadCli(visit: Visit) {
         const kind = error instanceof LensStoreError ? error.kind : "unavailable";
         const message = frame.method === "comments.threads_list" ? "The comments could not be read. Try again." :
           kind === "not_found" ? "Discussion not found" :
-          kind === "forbidden" ? "This discussion cannot accept a reply from this agent." :
+          kind === "forbidden" ? (error instanceof LensStoreError && FORBIDDEN_DETAIL.has(error) ? error.message : "This discussion cannot accept a reply from this agent.") :
           error instanceof Error && error.message === "This discussion is full, start a new one." ? error.message :
           "Discussion request failed. Check the history before trying again.";
         return { ok: false as const, kind, message };

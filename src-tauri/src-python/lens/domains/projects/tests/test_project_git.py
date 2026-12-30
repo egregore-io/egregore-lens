@@ -1706,7 +1706,7 @@ def test_stale_empty_index_lock_is_moved_aside_and_missed_saves_recovered_with_k
 
     entries = _log_entries(home)
     authors_by_file: dict[str, str] = {}
-    for oid, author, _subject in entries[1:]:
+    for oid, author, _committer_email, _subject in entries[1:]:
         for path in _commit_files(home, oid):
             if path in result.committed_paths and path not in authors_by_file:
                 authors_by_file[path] = author
@@ -1750,6 +1750,8 @@ def test_fresh_or_open_or_git_process_index_lock_is_respected(tmp_path: Path, mo
         os.close(fd)
 
     # 3. Aged lock with a running git process (or unknown check) must be respected.
+    # Isolate the FD probe so the Git-process check itself is always exercised.
+    monkeypatch.setattr(project_git, "_is_file_open_by_any_process", lambda _p, _id: False)
     for fake_state in (True, None):
         monkeypatch.setattr(project_git, "_has_active_git_process_for_repo", lambda _p, _g, s=fake_state: s)
         res_proc = project_git.ensure_project_git_repo(home)
@@ -1786,7 +1788,7 @@ def test_stale_index_lock_cleared_on_queued_save(tmp_path: Path, monkeypatch):
     assert list((home / ".git").glob("index.lock.stale-*"))
     assert _git(home, "show", "HEAD:docs/saved.md") == "# Saved\n"
     assert _git(home, "show", "HEAD:docs/missed.md") == "---\nauthor: Carol\n---\n# Missed\n"
-    authors = {author for _oid, author, _subj in _log_entries(home)}
+    authors = {author for _oid, author, _committer_email, _subj in _log_entries(home)}
     assert "Carol" in authors
     assert "Dave" in authors
     assert project_git.get_project_git_status(home).working is True

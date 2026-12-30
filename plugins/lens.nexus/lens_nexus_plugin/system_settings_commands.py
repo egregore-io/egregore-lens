@@ -17,7 +17,7 @@ from typing import Any, Awaitable, Callable
 from pydantic import BaseModel, ConfigDict, Field, StrictStr
 
 from lens.domains.logs.nexus import count_nexus_log_warnings_today, resolve_nexus_logs_db_path
-from lens.plugin.errors import PluginCommandError
+from lens.plugin import PluginCommandError
 from lens.recording_root import inspect_recording_root, write_recording_root
 from lens_nexus.errors import NexusError
 

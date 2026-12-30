@@ -62,7 +62,7 @@ function nexusWindows(connect, objects) {
     if (!boot || !frame || frame !== sender.mainFrame || !current()) return;
     if (scopes.has(sender)) retire(sender);
     const scope = { frame, controller: new AbortController(), close: () => retire(sender),
-      generation: require("node:crypto").randomUUID(), rows: new Map() };
+      generation: require("node:crypto").randomUUID(), rows: new Map(), pendingTokens: new Map() };
     scopes.set(sender, scope);
     sender.once("destroyed", scope.close);
     try {
@@ -76,17 +76,36 @@ function nexusWindows(connect, objects) {
       if (scopes.get(sender) === scope) retire(sender);
     }
   }
+  function ensureKindMap(scope, kind) {
+    let map = scope.rows.get(kind);
+    if (!map) {
+      map = new Map();
+      scope.rows.set(kind, map);
+    }
+    return map;
+  }
+  function clearJobSourcesForAgent(scope, agentId) {
+    const map = scope.rows.get("JobSource");
+    if (!map) return;
+    const prefix = `${agentId}\0`;
+    for (const key of [...map.keys()]) {
+      if (key.startsWith(prefix)) map.delete(key);
+    }
+  }
   async function dispatch({ sender, senderFrame: frame }, generation, bytes) {
     const scope = scopes.get(sender);
     const current = () => !!scope?.nexus && scope === scopes.get(sender) && scope.frame === frame &&
       scope.generation === generation && !sender.isDestroyed() && sender.mainFrame === frame;
     if (!current() || !(bytes instanceof Uint8Array) || bytes.length > 65536) return "not_reached";
     const sdk = objects();
+    let launch;
+    const roster = scope.rows.get("Agent");
     const authorize = call => {
       if (!current() || call.mode !== "query") return false;
+      if (call.method === "live.command" && roster !== scope.rows.get("Agent")) return false;
       let bound = false;
       const lookup = (kind, id) => {
-        const row = scope.rows.get(kind)?.get(id);
+        const row = kind === "Program" && launch?.kind === id && scope.hasRoster ? launch : scope.rows.get(kind)?.get(id);
         if (row) bound = true;
         return row;
       };
@@ -96,29 +115,218 @@ function nexusWindows(connect, objects) {
     try {
       const decode = data => JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(data));
       const call = decode(bytes);
+      if (call.method === "live.command" && call.params?.method === sdk.Agent.startMethod) {
+        // This launch has no existing agent. Check its program in the host and
+        // keep the resulting permission private to this single signed request.
+        if (!scope.nexus.nodeId || !scope.hasRoster) return "not_reached";
+        const programs = await sdk.Program.list({ ...scope.nexus, current, signal: scope.controller.signal });
+        if (!current()) return "not_reached";
+        if (programs.state === "refused") return { reason: programs.reason };
+        if (programs.state !== "done") return "not_reached";
+        const matches = programs.value.harnesses.filter(item => item.kind === call.params.params?.kind);
+        if (matches.length !== 1) return "not_reached";
+        launch = matches[0];
+      }
       if (!authorize(call)) return "not_reached";
-      const kind = call.method === sdk.Agent.roster ? "Agent" :
-        sdk.Question && call.method === sdk.Question.pendingMethod ? "Question" : undefined;
-      const rows = new Map();
-      if (kind) scope.rows.set(kind, rows);
+      const Account = sdk.Account;
+      const ScheduledJob = sdk.ScheduledJob;
+      const method = call.method;
+      let tracking = null;
+      if (method === sdk.Agent.roster) {
+        const rows = new Map();
+        scope.hasRoster = false;
+        scope.rows.delete("AgentSession");
+        scope.rows.set("Agent", rows);
+        tracking = { kind: "Agent", rows };
+      } else if (sdk.Question && method === sdk.Question.pendingMethod) {
+        const rows = new Map();
+        scope.rows.set("Question", rows);
+        tracking = { kind: "Question", rows };
+      } else if (Account?.decodeList && method === Account.listMethod) {
+        const rows = new Map();
+        scope.rows.set("Account", rows);
+        scope.rows.delete("AccountRemoval");
+        scope.pendingTokens.delete("AccountRemoval");
+        tracking = { kind: "AccountList", rows };
+      } else if (Account?.decodeGet && method === Account.getMethod) {
+        const expectedMap = ensureKindMap(scope, "Account");
+        const id = call.params.id.trim();
+        tracking = { kind: "AccountGet", expectedMap, id };
+      } else if (Account?.decodeRemoval && method === Account.removalMethod) {
+        const id = call.params.id.trim();
+        const removalMap = ensureKindMap(scope, "AccountRemoval");
+        removalMap.delete(id);
+        const token = Symbol();
+        const tokens = scope.pendingTokens.get("AccountRemoval") ?? new Map();
+        scope.pendingTokens.set("AccountRemoval", tokens);
+        tokens.set(id, token);
+        tracking = { kind: "AccountRemoval", removalMap, tokens, id, token };
+      } else if (Account?.decodeLoginHarnesses && method === Account.loginHarnessesMethod) {
+        const rows = new Map();
+        scope.rows.set("LoginHarness", rows);
+        tracking = { kind: "LoginHarness", rows };
+      } else if (ScheduledJob?.decodeList && method === ScheduledJob.listMethod) {
+        const rows = new Map();
+        scope.rows.set("ScheduledJob", rows);
+        tracking = { kind: "ScheduledJobList", rows };
+      } else if (ScheduledJob?.decodeGet && method === ScheduledJob.getMethod) {
+        const expectedMap = ensureKindMap(scope, "ScheduledJob");
+        const id = call.params.id.trim();
+        tracking = { kind: "ScheduledJobGet", expectedMap, id };
+      } else if (ScheduledJob?.decodeForAgent && method === ScheduledJob.forAgentMethod) {
+        const agentId = call.params.agentId.trim();
+        clearJobSourcesForAgent(scope, agentId);
+        const token = Symbol();
+        const tokens = scope.pendingTokens.get("JobSource") ?? new Map();
+        scope.pendingTokens.set("JobSource", tokens);
+        tokens.set(agentId, token);
+        tracking = { kind: "JobSource", tokens, agentId, token };
+      }
+
       const reply = await scope.nexus.transport.write(bytes, { signal: scope.controller.signal,
-        current, authorize, operator: call.method !== "live.command" });
+        current, authorize, operator: method !== "live.command" });
       if (!current()) return "unknown";
-      if (kind) {
-        if (scope.rows.get(kind) !== rows) return "unknown";
+
+      if (tracking) {
         const value = decode(reply);
-        const agents = kind === "Agent";
-        if (agents && value.nodeId !== scope.nexus.nodeId) return "unknown";
-        const list = agents ? sdk.Agent.decodeRoster(value).agents : sdk.Question.decodePending(value).items;
-        const verified = new Map();
-        for (const row of list) {
-          const id = agents ? row.agentId : row.requestId;
-          if (verified.has(id) || (!agents && call.params.sessionId && row.sessionId !== call.params.sessionId))
+        if (tracking.kind === "Agent" || tracking.kind === "Question") {
+          if (scope.rows.get(tracking.kind) !== tracking.rows) return "unknown";
+          const agents = tracking.kind === "Agent";
+          if (agents && value.nodeId !== scope.nexus.nodeId) return "unknown";
+          const list = agents ? sdk.Agent.decodeRoster(value).agents : sdk.Question.decodePending(value).items;
+          const verified = new Map(), sessions = new Map();
+          for (const row of list) {
+            const id = agents ? row.agentId : row.requestId;
+            if (verified.has(id) || (!agents && call.params.sessionId && row.sessionId !== call.params.sessionId))
+              return "unknown";
+            if (agents && (row.computer === "linked" || row.node || row.remoteName || row.kind === "human")) continue;
+            if (agents && row.sessionId) {
+              if (sessions.has(row.sessionId)) return "unknown";
+              sessions.set(row.sessionId, row);
+            }
+            verified.set(id, row);
+          }
+          // A fresh local daemon can have no node ID. Its roster is read-only.
+          if (scope.nexus.nodeId) {
+            scope.rows.set(tracking.kind, verified);
+            if (agents) {
+              scope.hasRoster = true;
+              scope.rows.set("AgentSession", sessions);
+            }
+          }
+        } else if (tracking.kind === "AccountList") {
+          if (scope.rows.get("Account") !== tracking.rows) return "unknown";
+          const list = Account.decodeList(value).accounts;
+          const verified = new Map();
+          for (const row of list) {
+            if (verified.has(row.id)) return "unknown";
+            verified.set(row.id, row);
+          }
+          if (scope.nexus.nodeId) scope.rows.set("Account", verified);
+        } else if (tracking.kind === "AccountGet") {
+          if (scope.rows.get("Account") !== tracking.expectedMap) return "unknown";
+          const row = Account.decodeGet(value, tracking.id);
+          if (scope.nexus.nodeId) tracking.expectedMap.set(row.id, row);
+        } else if (tracking.kind === "AccountRemoval") {
+          if (
+            scope.rows.get("AccountRemoval") !== tracking.removalMap ||
+            scope.pendingTokens.get("AccountRemoval")?.get(tracking.id) !== tracking.token
+          ) {
             return "unknown";
-          verified.set(id, row);
+          }
+          const plan = Account.decodeRemoval(value);
+          if (scope.nexus.nodeId) {
+            tracking.removalMap.set(tracking.id, { id: tracking.id, revision: plan.revision });
+          }
+        } else if (tracking.kind === "LoginHarness") {
+          if (scope.rows.get("LoginHarness") !== tracking.rows) return "unknown";
+          const list = Account.decodeLoginHarnesses(value);
+          const verified = new Map();
+          for (const entry of list) {
+            if (verified.has(entry.harness)) return "unknown";
+            verified.set(entry.harness, entry);
+          }
+          if (scope.nexus.nodeId) scope.rows.set("LoginHarness", verified);
+        } else if (tracking.kind === "ScheduledJobList") {
+          if (scope.rows.get("ScheduledJob") !== tracking.rows) return "unknown";
+          const list = ScheduledJob.decodeList(value);
+          const verified = new Map();
+          for (const row of list) {
+            if (verified.has(row.id)) return "unknown";
+            verified.set(row.id, row);
+          }
+          if (scope.nexus.nodeId) scope.rows.set("ScheduledJob", verified);
+        } else if (tracking.kind === "ScheduledJobGet") {
+          if (scope.rows.get("ScheduledJob") !== tracking.expectedMap) return "unknown";
+          const row = ScheduledJob.decodeGet(value, tracking.id);
+          if (scope.nexus.nodeId) tracking.expectedMap.set(row.id, row);
+        } else if (tracking.kind === "JobSource") {
+          if (scope.pendingTokens.get("JobSource")?.get(tracking.agentId) !== tracking.token) {
+            return "unknown";
+          }
+          const res = ScheduledJob.decodeForAgent(value, tracking.agentId);
+          const verified = [];
+          const seen = new Set();
+          for (const item of res.items) {
+            if (seen.has(item.source)) return "unknown";
+            seen.add(item.source);
+            verified.push(item.source);
+          }
+          if (scope.nexus.nodeId) {
+            const map = ensureKindMap(scope, "JobSource");
+            clearJobSourcesForAgent(scope, tracking.agentId);
+            for (const source of verified) {
+              map.set(`${tracking.agentId}\0${source}`, {
+                agentId: tracking.agentId,
+                source,
+              });
+            }
+          }
         }
-        // A fresh local daemon can have no node ID. Its roster is read-only.
-        if (scope.nexus.nodeId) scope.rows.set(kind, verified);
+      } else if (method === "live.command") {
+        const innerMethod = call.params.method;
+        const innerParams = call.params.params;
+        if (Account?.decodeLoginSnapshot && innerMethod === Account.loginStartMethod) {
+          const value = decode(reply);
+          if (value?.callId !== call.params.callId) return "unknown";
+          if (value?.ok === true && value?.status === "done") {
+            const expectedHarness = Account.canonicalHarness?.(innerParams.harness) ?? undefined;
+            const snap = Account.decodeLoginSnapshot(value.result, {
+              harness: expectedHarness,
+              accountId: innerParams.accountId,
+            });
+            if (scope.nexus.nodeId) {
+              ensureKindMap(scope, "AccountLogin").set(snap.loginId, { loginId: snap.loginId });
+            }
+          }
+        } else if (Account && innerMethod === Account.removeMethod) {
+          const value = decode(reply);
+          if (value?.callId === call.params.callId && value?.ok === true && value?.status === "done" && value?.result?.removed === true) {
+            const prevAccounts = scope.rows.get("Account");
+            if (prevAccounts) {
+              const nextAccounts = new Map(prevAccounts);
+              nextAccounts.delete(innerParams.id);
+              scope.rows.set("Account", nextAccounts);
+            }
+            scope.rows.get("AccountRemoval")?.delete(innerParams.id);
+            scope.pendingTokens.get("AccountRemoval")?.delete(innerParams.id);
+          }
+        } else if (Account && innerMethod === Account.loginCancelMethod) {
+          const value = decode(reply);
+          if (value?.callId === call.params.callId && value?.ok === true && value?.status === "done") {
+            scope.rows.get("AccountLogin")?.delete(innerParams.loginId);
+          }
+        } else if (ScheduledJob && innerMethod === ScheduledJob.deleteMethod) {
+          const value = decode(reply);
+          if (value?.callId === call.params.callId && value?.ok === true && value?.status === "done" && value?.result?.deleted === true) {
+            const prevJobs = scope.rows.get("ScheduledJob");
+            if (prevJobs) {
+              const nextJobs = new Map(prevJobs);
+              nextJobs.delete(innerParams.id);
+              scope.rows.set("ScheduledJob", nextJobs);
+            }
+          }
+        }
       }
       return reply;
     } catch (error) {

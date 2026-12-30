@@ -168,3 +168,403 @@ test("retiring a main-frame scope rejects a profile read still awaiting connecti
   assert.equal(await read(), 1);
   assert.equal(sender.listenerCount("destroyed"), 0);
 });
+
+async function loadSdkObjects() {
+  return await import("@egregore/nexus-sdk/objects");
+}
+
+function makeFakeWindowEvent() {
+  const sender = new (require("node:events").EventEmitter)();
+  sender.mainFrame = {};
+  sender.isDestroyed = () => false;
+  return { sender, senderFrame: sender.mainFrame };
+}
+
+test("nexusWindows enforces per-window Account bindings, stale-signing checks, and cross-window isolation", async () => {
+  const sdk = await loadSdkObjects();
+  const { Agent, Account } = sdk;
+  const { nexusWindows } = require("./nexusPort.cjs");
+
+  const winA = makeFakeWindowEvent();
+  const winB = makeFakeWindowEvent();
+  let nodeId = "local-node";
+  let removalRev = "rev-1";
+  let pauseNextMutation = false;
+  let onPaused = null;
+  let releasePaused = null;
+  let holdAccountGet = false;
+  let releaseAccountGet = null;
+  const committedWrites = [];
+
+  const windows = nexusWindows(async () => ({
+    daemonBootId: "boot-acct",
+    nodeId,
+    capabilities: [],
+    transport: {
+      async write(bytes, options) {
+        const call = JSON.parse(new TextDecoder().decode(bytes));
+        if (!options.authorize(call)) throw Object.assign(new Error(), { state: "not_reached" });
+        if (options.operator) {
+          if (call.method === Agent.roster) {
+            return Buffer.from(JSON.stringify({
+              nodeId,
+              daemonBootId: "stream-1",
+              livePosition: { bootId: "stream-1", liveSeq: 1 },
+              agents: [{ agentId: "a_builder", name: "builder", sessionId: "s_1" }],
+            }));
+          }
+          if (call.method === Account.listMethod) {
+            return Buffer.from(JSON.stringify({
+              accounts: [{ id: "acct_1", label: "Primary", harness: "codex" }],
+              providerAvailable: true,
+              canRemove: true,
+            }));
+          }
+          if (call.method === Account.getMethod) {
+            if (holdAccountGet) {
+              await new Promise(resolve => { releaseAccountGet = resolve; });
+            }
+            return Buffer.from(JSON.stringify({
+              account: { id: call.params.id, label: "Primary", harness: "codex" },
+            }));
+          }
+          if (call.method === Account.removalMethod) {
+            return Buffer.from(JSON.stringify({
+              removable: true,
+              revision: removalRev,
+              agents: [],
+            }));
+          }
+          if (call.method === Account.loginHarnessesMethod) {
+            return Buffer.from(JSON.stringify({
+              harnesses: [{ harness: "codex", label: "Codex", modes: ["device_code"], defaultMode: "device_code" }],
+            }));
+          }
+          if (call.method === Account.loginStatusMethod) {
+            return Buffer.from(JSON.stringify({
+              loginId: call.params.loginId,
+              state: "pending",
+              harness: "codex",
+              mode: "device_code",
+              accountId: "acct_1",
+              expiresAt: "2026-12-30T14:00:00Z",
+            }));
+          }
+          throw new Error(`unexpected operator query ${call.method}`);
+        }
+
+        if (pauseNextMutation) {
+          pauseNextMutation = false;
+          onPaused?.();
+          await new Promise(resolve => { releasePaused = resolve; });
+        }
+        if (!options.current() || !options.authorize(call)) {
+          throw Object.assign(new Error(), { state: "not_reached" });
+        }
+        const inner = call.params.method;
+        committedWrites.push({ inner, params: call.params.params });
+        if (inner === Account.renameMethod) {
+          return Buffer.from(JSON.stringify({
+            ok: true, status: "done", callId: call.params.callId,
+            result: { account: { id: call.params.params.id, label: call.params.params.label } },
+          }));
+        }
+        if (inner === Account.attachMethod) {
+          return Buffer.from(JSON.stringify({
+            ok: true, status: "done", callId: call.params.callId,
+            result: { attachments: { byHarness: { codex: call.params.params.accountId } } },
+          }));
+        }
+        if (inner === Account.loginStartMethod) {
+          return Buffer.from(JSON.stringify({
+            ok: true, status: "done", callId: call.params.callId,
+            result: {
+              loginId: "login_win_a",
+              state: "pending",
+              harness: "codex",
+              mode: "device_code",
+              accountId: call.params.params.accountId ?? "acct_1",
+              expiresAt: "2026-12-30T14:00:00Z",
+            },
+          }));
+        }
+        if (inner === Account.loginCancelMethod) {
+          return Buffer.from(JSON.stringify({
+            ok: true, status: "done", callId: call.params.callId,
+            result: {
+              loginId: call.params.params.loginId,
+              state: "cancelled",
+              harness: "codex",
+              mode: "device_code",
+              accountId: "acct_1",
+              expiresAt: "2026-12-30T14:00:00Z",
+            },
+          }));
+        }
+        if (inner === Account.removeMethod) {
+          return Buffer.from(JSON.stringify({
+            ok: true, status: "done", callId: call.params.callId,
+            result: { removed: true },
+          }));
+        }
+        throw new Error(`unexpected live.command ${inner}`);
+      },
+    },
+  }), () => sdk);
+
+  const grantA = await windows.grant(winA, "boot-acct", () => true);
+  const grantB = await windows.grant(winB, "boot-acct", () => true);
+  const bindingA = {
+    ...grantA, current: () => true, signal: new AbortController().signal,
+    transport: { write: bytes => windows.dispatch(winA, grantA.generation, bytes) },
+  };
+  const bindingB = {
+    ...grantB, current: () => true, signal: new AbortController().signal,
+    transport: { write: bytes => windows.dispatch(winB, grantB.generation, bytes) },
+  };
+
+  // Unbound mutations and loginStart are refused before loading rows.
+  const unboundAcct = new Account(bindingA, { id: "acct_1" });
+  assert.equal((await unboundAcct.rename("Early")).state, "not_reached");
+  assert.equal((await Account.startLogin(bindingA, { harness: "codex" })).state, "not_reached");
+
+  // Populate Window A rows from SDK-validated reads.
+  assert.equal((await Agent.list(bindingA)).state, "done");
+  const listA = await Account.list(bindingA);
+  assert.equal(listA.state, "done");
+  const acctA = new Account(bindingA, listA.value.accounts[0]);
+  assert.equal((await acctA.rename("Renamed")).state, "done");
+  assert.equal((await acctA.attachToAgent("a_builder")).state, "done");
+  assert.equal((await Account.loginHarnesses(bindingA)).state, "done");
+  const started = await Account.startLogin(bindingA, { harness: "codex", accountId: "acct_1" });
+  assert.equal(started.state, "done");
+  assert.equal(started.value.loginId, "login_win_a");
+  assert.equal((await Account.loginStatus(bindingA, "login_win_a")).state, "done");
+
+  // Window B cannot use Window A's Account, Agent, or AccountLogin bindings.
+  const acctB = new Account(bindingB, { id: "acct_1" });
+  assert.equal((await acctB.rename("CrossWin")).state, "not_reached");
+  assert.equal((await acctB.attachToAgent("a_builder")).state, "not_reached");
+  assert.equal((await Account.loginStatus(bindingB, "login_win_a")).state, "not_reached");
+  assert.equal((await Account.cancelLogin(bindingB, "login_win_a")).state, "not_reached");
+
+  // Cancel retires AccountLogin from Window A so subsequent status/cancel are refused.
+  assert.equal((await Account.cancelLogin(bindingA, "login_win_a")).state, "done");
+  assert.equal((await Account.loginStatus(bindingA, "login_win_a")).state, "not_reached");
+
+  // Removal requires matching AccountRemoval revision and rechecks during signing.
+  assert.equal((await acctA.remove("rev-1")).state, "not_reached");
+  assert.equal((await acctA.removalPlan()).state, "done");
+  assert.equal((await acctA.remove("wrong-rev")).state, "not_reached");
+
+  pauseNextMutation = true;
+  const paused = new Promise(resolve => { onPaused = resolve; });
+  const staleRemove = acctA.remove("rev-1");
+  await paused;
+  // Refreshing removal preview to rev-2 while rev-1 is signing must block the stale remove.
+  removalRev = "rev-2";
+  assert.equal((await acctA.removalPlan()).state, "done");
+  releasePaused();
+  assert.equal((await staleRemove).state, "not_reached");
+
+  // Start an in-flight accounts.get before removing acct_1; after remove completes, stale get must not re-bind acct_1.
+  holdAccountGet = true;
+  const inflightGet = Account.get(bindingA, "acct_1");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal((await acctA.remove("rev-2")).state, "done");
+  releaseAccountGet();
+  assert.equal((await inflightGet).state, "unknown");
+  assert.equal((await acctA.rename("AfterRemove")).state, "not_reached");
+
+  assert.deepEqual(
+    committedWrites.map(w => w.inner),
+    ["accounts.rename", "accounts.attach", "accounts.login.start", "accounts.login.cancel", "accounts.remove"],
+  );
+  windows.reset();
+});
+
+test("nexusWindows enforces per-window ScheduledJob bindings, disables create, and blocks stale signing", async () => {
+  const sdk = await loadSdkObjects();
+  const { Agent, ScheduledJob } = sdk;
+  const { nexusWindows } = require("./nexusPort.cjs");
+
+  const winA = makeFakeWindowEvent();
+  const winB = makeFakeWindowEvent();
+  let agentSources = ["job_1"];
+  let pauseNextMutation = false;
+  let onPaused = null;
+  let releasePaused = null;
+  const committedWrites = [];
+
+  const sampleJob = (overrides = {}) => ({
+    id: "job_1",
+    name: "Hourly check",
+    kind: "reminder",
+    target: "coordinator",
+    delivery: "wake",
+    message: "Check queue",
+    scheduleKind: "interval",
+    intervalSecs: 3600,
+    clockHour: null,
+    clockMinute: null,
+    weekdays: [],
+    runAtMs: null,
+    timeZone: "UTC",
+    misfirePolicy: "skip",
+    ownerActorId: "h_owner",
+    allowedActors: [],
+    enabled: true,
+    nextRunAtMs: 1_797_003_600_000,
+    lastRunAtMs: null,
+    lastStatus: null,
+    lastError: null,
+    createdAtMs: 1_796_000_000_000,
+    updatedAtMs: 1_797_000_000_000,
+    ...overrides,
+  });
+
+  const windows = nexusWindows(async () => ({
+    daemonBootId: "boot-jobs",
+    nodeId: "local-node",
+    capabilities: [],
+    transport: {
+      async write(bytes, options) {
+        const call = JSON.parse(new TextDecoder().decode(bytes));
+        if (!options.authorize(call)) throw Object.assign(new Error(), { state: "not_reached" });
+        if (options.operator) {
+          if (call.method === Agent.roster) {
+            return Buffer.from(JSON.stringify({
+              nodeId: "local-node",
+              daemonBootId: "stream-1",
+              livePosition: { bootId: "stream-1", liveSeq: 1 },
+              agents: [{ agentId: "a_coord", name: "coord", sessionId: "s_1" }],
+            }));
+          }
+          if (call.method === ScheduledJob.listMethod) {
+            return Buffer.from(JSON.stringify({ jobs: [sampleJob()] }));
+          }
+          if (call.method === ScheduledJob.forAgentMethod) {
+            return Buffer.from(JSON.stringify({
+              agentId: call.params.agentId,
+              items: agentSources.map(source => ({
+                source,
+                kind: "nexus_job",
+                fromOutside: false,
+                title: source,
+                summary: "",
+                schedule: null,
+                nextRunAt: null,
+                paused: false,
+                provenSender: true,
+                enabled: true,
+                mutedBy: null,
+                mutedAt: null,
+                lastDeliveredAt: null,
+                deliveredToday: 0,
+                failure: null,
+                otherReceivers: [],
+                lastSeenAt: null,
+              })),
+            }));
+          }
+          throw new Error(`unexpected operator query ${call.method}`);
+        }
+
+        if (pauseNextMutation) {
+          pauseNextMutation = false;
+          onPaused?.();
+          await new Promise(resolve => { releasePaused = resolve; });
+        }
+        if (!options.current() || !options.authorize(call)) {
+          throw Object.assign(new Error(), { state: "not_reached" });
+        }
+        const inner = call.params.method;
+        committedWrites.push({ inner, params: call.params.params });
+        if (inner === ScheduledJob.pauseMethod) {
+          return Buffer.from(JSON.stringify({
+            ok: true, status: "done", callId: call.params.callId,
+            result: { job: sampleJob({ id: call.params.params.id, enabled: false }) },
+          }));
+        }
+        if (inner === ScheduledJob.setMutedMethod) {
+          return Buffer.from(JSON.stringify({
+            ok: true, status: "done", callId: call.params.callId,
+            result: {
+              source: call.params.params.source,
+              agentId: call.params.params.agentId,
+              enabled: call.params.params.enabled,
+              mutedBy: "operator",
+              mutedAt: 1_797_000_000_000,
+            },
+          }));
+        }
+        if (inner === ScheduledJob.deleteMethod) {
+          return Buffer.from(JSON.stringify({
+            ok: true, status: "done", callId: call.params.callId,
+            result: { deleted: true, id: call.params.params.id },
+          }));
+        }
+        throw new Error(`unexpected live.command ${inner}`);
+      },
+    },
+  }), () => sdk);
+
+  const grantA = await windows.grant(winA, "boot-jobs", () => true);
+  const grantB = await windows.grant(winB, "boot-jobs", () => true);
+  const bindingA = {
+    ...grantA, current: () => true, signal: new AbortController().signal,
+    transport: { write: bytes => windows.dispatch(winA, grantA.generation, bytes) },
+  };
+  const bindingB = {
+    ...grantB, current: () => true, signal: new AbortController().signal,
+    transport: { write: bytes => windows.dispatch(winB, grantB.generation, bytes) },
+  };
+
+  // Load ScheduledJob, Agent, and JobSource in Window A.
+  assert.equal((await Agent.list(bindingA)).state, "done");
+  const listA = await ScheduledJob.list(bindingA);
+  assert.equal(listA.state, "done");
+  const jobA = new ScheduledJob(bindingA, listA.value[0]);
+
+  // jobs.create stays disabled and executable field updates are refused.
+  assert.equal((await ScheduledJob.create(bindingA, { name: "Blocked" })).state, "not_reached");
+  assert.equal((await jobA.update({ program: "/bin/sh" })).state, "not_reached");
+  assert.equal((await jobA.update({ args: ["-c", "id"] })).state, "not_reached");
+  assert.equal((await jobA.update({ cwd: "/tmp" })).state, "not_reached");
+
+  // Duplicate jobs.for_agent entries return unknown and bind nothing.
+  agentSources = ["dup_source", "dup_source"];
+  assert.equal((await ScheduledJob.forAgent(bindingA, "a_coord")).state, "unknown");
+  assert.equal((await ScheduledJob.setMuted(bindingA, "dup_source", "a_coord", false)).state, "not_reached");
+
+  // Valid forAgent binds exact (agentId, source) pair.
+  agentSources = ["job_1"];
+  assert.equal((await ScheduledJob.forAgent(bindingA, "a_coord")).state, "done");
+  assert.equal((await jobA.pause()).state, "done");
+  assert.equal((await ScheduledJob.setMuted(bindingA, "job_1", "a_coord", false)).state, "done");
+
+  // Cross-window calls from Window B are refused.
+  const jobB = new ScheduledJob(bindingB, { id: "job_1" });
+  assert.equal((await jobB.pause()).state, "not_reached");
+  assert.equal((await ScheduledJob.setMuted(bindingB, "job_1", "a_coord", false)).state, "not_reached");
+
+  // Stale signing: refreshing forAgent without job_1 while setMuted is signing blocks the stale write.
+  pauseNextMutation = true;
+  const paused = new Promise(resolve => { onPaused = resolve; });
+  const staleMute = ScheduledJob.setMuted(bindingA, "job_1", "a_coord", true);
+  await paused;
+  agentSources = [];
+  assert.equal((await ScheduledJob.forAgent(bindingA, "a_coord")).state, "done");
+  releasePaused();
+  assert.equal((await staleMute).state, "not_reached");
+
+  // Deleting job_1 retires it so subsequent pause is refused.
+  assert.equal((await jobA.delete()).state, "done");
+  assert.equal((await jobA.pause()).state, "not_reached");
+
+  assert.deepEqual(
+    committedWrites.map(w => w.inner),
+    ["jobs.pause", "jobs.set_muted", "jobs.delete"],
+  );
+  windows.reset();
+});

@@ -13,7 +13,7 @@ import {
   nerveSectionOfDoc,
 } from "./projectWikiModel";
 import { checklistProgress } from "./projectDocumentModel";
-import { PageKindArt } from "./PageKindArt";
+import { NerveDecoArt } from "./NerveDecoArt";
 import { SearchPassage, type Selection as PassageSelection } from "./SearchPassage";
 import { useNerveSearch } from "./useNerveSearch";
 import "./nerveDeco.css";
@@ -114,7 +114,7 @@ export function NerveCoverThumb({
 }) {
   return (
     <span className={`nerve-cover is-${size}`} data-section={section} aria-hidden="true">
-      <PageKindArt section={section} className="nerve-cover-art" style={coverTransformStyle(title)} />
+      <NerveDecoArt section={section} className="nerve-cover-art" style={coverTransformStyle(title)} />
     </span>
   );
 }
@@ -601,7 +601,7 @@ export function NerveDecoHome({
                       }
                     }}
                   >
-                    <PageKindArt section={sec.id} className="nerve-poster-art" />
+                    <NerveDecoArt section={sec.id} className="nerve-poster-art" />
                     <button
                       type="button"
                       className="nerve-poster-head"
@@ -788,7 +788,7 @@ export function NerveDecoHome({
                       }}
                     >
                       <span className="nerve-deco-row-art" data-section={secId} aria-hidden="true">
-                        <PageKindArt section={secId} className="nerve-deco-row-svg" />
+                        <NerveDecoArt section={secId} className="nerve-deco-row-svg" />
                       </span>
                       <span className="nerve-deco-row-main">
                         <b>{doc.title}</b>

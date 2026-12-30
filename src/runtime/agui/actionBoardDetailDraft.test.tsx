@@ -12,11 +12,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useGlobalAguiBridge } from "@/stores/session/sessions/runtime/useGlobalAguiBridge";
 import { EMPTY_DRAFT } from "@/ui/extensions/action-board/actionBoardModel";
 import { writeSelectedActionId } from "@/ui/extensions/action-board/actionBoardStore";
+import { ActionBoardDetailSurface } from "@/ui/extensions/action-board/ActionBoardSurface";
 import { updateActionItem } from "@/ui/extensions/host";
 import { installLensRuntime } from "../LensRuntimeProvider";
 import { createTestRuntime } from "../implementations/testRuntime";
 import type { PersistedActionItem } from "../implementations/tauriDomains";
-import { ActionBoardDetailSurface } from "@/ui/extensions/action-board/ActionBoardSurface";
 import {
   createFakeActionItemsBackend,
   domainActionItemsRuntime,
@@ -59,8 +59,7 @@ function renderDetail() {
 const title = () => screen.getByRole("textbox", { name: "Title" }) as HTMLInputElement;
 const description = () =>
   screen.getByRole("textbox", { name: "Description" }) as HTMLTextAreaElement;
-const saveButton = () => screen.getByRole("button", { name: "Done" }) as HTMLButtonElement;
-const unsaved = () => screen.queryByText(/^Not saved yet\./);
+const saveButton = () => screen.getByRole("button", { name: "Save" }) as HTMLButtonElement;
 
 async function flush() {
   await act(async () => {
@@ -111,6 +110,7 @@ beforeEach(async () => {
   writeSelectedActionId("a1");
   renderDetail();
   fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+  fireEvent.click(screen.getByRole("button", { name: "More fields" })); // Edit is in place; the full form is behind More fields
   await waitFor(() => expect(title().value).toBe("Plan"));
   await flush();
 });
@@ -132,11 +132,13 @@ describe("Action Board detail draft ownership", () => {
 
     // Reopen the editor while the read carrying the accepted save's echo is held.
     fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    fireEvent.click(screen.getByRole("button", { name: "More fields" })); // Edit is in place; the full form is behind More fields
     await type(title(), "Plan v2 and more");
     await releaseReads();
 
     expect(title().value).toBe("Plan v2 and more");
-    expect(unsaved()).toBeTruthy();
+    expect(saveButton().disabled).toBe(false);
+    expect(screen.getByText("Unsaved")).toBeTruthy();
 
     await save();
     expect(backend.table.get("a1")?.title).toBe("Plan v2 and more");
@@ -148,6 +150,7 @@ describe("Action Board detail draft ownership", () => {
     await save();
     expect(screen.queryByRole("textbox", { name: "Title" })).toBeNull();
     fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    fireEvent.click(screen.getByRole("button", { name: "More fields" })); // Edit is in place; the full form is behind More fields
     const input = title();
     input.focus();
     input.setSelectionRange(2, 4);
@@ -157,7 +160,8 @@ describe("Action Board detail draft ownership", () => {
     expect(title()).toBe(input);
     expect(input.value).toBe("Plan v2");
     expect([input.selectionStart, input.selectionEnd]).toEqual([2, 4]);
-    expect(unsaved()).toBeNull();
+    expect(saveButton().disabled).toBe(true);
+    expect(screen.queryByText("Unsaved")).toBeNull();
   });
 
   it("adopts another writer's change to a field the user has not touched", async () => {
@@ -166,7 +170,7 @@ describe("Action Board detail draft ownership", () => {
 
     expect(description().value).toBe("From the agent");
     expect(title().value).toBe("Draft title");
-    expect(unsaved()).toBeTruthy();
+    expect(screen.getByText("Unsaved")).toBeTruthy();
     expect(screen.queryByRole("status", { name: "Changed elsewhere" })).toBeNull();
   });
 
@@ -193,7 +197,7 @@ describe("Action Board detail draft ownership", () => {
     });
 
     expect(title().value).toBe("Theirs");
-    expect(unsaved()).toBeNull();
+    expect(saveButton().disabled).toBe(true);
     expect(screen.queryByRole("status", { name: "Changed elsewhere" })).toBeNull();
   });
 
@@ -202,6 +206,7 @@ describe("Action Board detail draft ownership", () => {
     backend.state.hold = true;
     await save();
     fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    fireEvent.click(screen.getByRole("button", { name: "More fields" })); // Edit is in place; the full form is behind More fields
     await type(title(), "Plan v2 more");
     await releaseReads();
 

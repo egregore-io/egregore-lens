@@ -9,7 +9,7 @@
   position: relative;
   width: 100%;
   min-height: 100%;
-  /* The ground is that of the settings window, as on every other page of it. */
+  background: var(--lens-plate-light, var(--lens-plate-top-light)), var(--lens-nexus-settings-ground);
   color: var(--lens-nexus-settings-title);
   font-family: var(--lens-font-ui);
 }

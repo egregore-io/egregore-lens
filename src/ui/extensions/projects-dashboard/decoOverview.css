@@ -61,8 +61,6 @@
       background: url("../../design/projectDeco.svg#horizon") center / cover no-repeat;
       mask-image: linear-gradient(to right,transparent,black 28%);
     }
-    &[data-pictures=starlight]::before { content: none; }
-    & > svg.sky { position: absolute; z-index: -1; inset: 0 0 0 auto; width: 76%; height: 100%; mask-image: linear-gradient(to right,transparent,black 28%); }
     & div { display: flex; gap: .66rem; align-items: center; flex-wrap: wrap; }
     & h2 { display: block; font-size: clamp(2.4rem,4.8cqi,5.4rem); font-weight: 550;
       max-width: 62%; line-height: .99; letter-spacing: -.06em; margin: 1.1rem 0; overflow-wrap: anywhere; }

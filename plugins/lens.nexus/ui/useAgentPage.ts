@@ -50,14 +50,13 @@ import { isRuntimeCompactionLive } from "./components/CompactingStrip";
 import { memberProject } from "./components/NexusDirectory";
 import { agentWideConfig } from "./components/profile/skillScopes";
 import { parseMemoryLimitBytes, resolveEffectiveMemoryLimits } from "./memorySettingsApi";
-import { harnessKind, isRemoteMember, remoteNodeOf, type NexusMember, type NexusRuntime } from "./model";
+import { harnessKind, isRemoteMember, remoteNodeOf, type NexusMember } from "./model";
 import type { NexusUi } from "./runtime";
 import { countWaitingMessagesDuringCompaction } from "./sessionStreamStore";
 
 export type AgentPageViewModel = Readonly<{
   target: AgentChatTarget;
   member: NexusMember | null;
-  runtime: NexusRuntime | null;
   offline: boolean;
   connected: boolean;
   summary: AgentPageSummary;
@@ -154,25 +153,6 @@ export function useAgentPage(
     node,
     gatewayUrl,
   ]);
-
-  // The live stream runs only while something observes the session: without this
-  // the page would show files and steps only while the chat is open beside it.
-  const { agentId: targetAgentId, sessionId: targetSessionId, laneKey } = target;
-  const targetName = resolvedMember.name;
-  useEffect(() => {
-    if (!connected || !targetAgentId || !targetSessionId || typeof ui.retainSessionObserver !== "function") return;
-    const authority = {
-      agentId: targetAgentId,
-      sessionId: targetSessionId,
-      ...(gatewayUrl ? { gatewayUrl } : {}),
-      ...(node ? { node } : {}),
-    };
-    const release = ui.retainSessionObserver(targetName, targetSessionId, authority);
-    ui.bootstrapSession?.(targetName, targetSessionId, true, authority)?.catch(() => undefined);
-    return release;
-    // The lane names this exact session; a new name alone changes nothing about it.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ui, laneKey, connected, targetAgentId, targetSessionId, gatewayUrl, node]);
 
   const harness = harnessKind(runtime?.harness ?? resolvedMember.agent ?? "");
   const cwd = runtime?.cwd ?? null;
@@ -441,7 +421,6 @@ export function useAgentPage(
   return {
     target,
     member: resolvedMember,
-    runtime,
     offline,
     connected,
     summary,

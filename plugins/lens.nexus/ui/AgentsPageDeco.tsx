@@ -11,7 +11,6 @@ import { BarFill } from "@/ui/design/motion/Rolls";
 import { PageMotion } from "@/ui/design/motion/PageMotion";
 import { useSideSheet } from "@/ui/design/motion/useSideSheet";
 import {
-  Fragment,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -2118,7 +2117,6 @@ export function AgentsPageDeco({ ui }: { ui: NexusUi }) {
     ramObservedAt,
     pageOpenedAt,
   } = vm;
-  const waiting = summary.counts.waiting - summary.counts.signInRequired;
 
   const signInHost = useMemo(() => signInHostFromUi(ui), [ui]);
 
@@ -2343,29 +2341,22 @@ export function AgentsPageDeco({ ui }: { ui: NexusUi }) {
             <>
               <span>
                 {summary.counts.working} working
-                {/* Signing in is a matter of its own, neither a question of the agent nor being out of reach. */}
-                {([
-                  [waiting, waiting === 1 ? "waits for you" : "wait for you"],
-                  [summary.counts.signInRequired, "sign-in required"],
-                ] as const).map(([count, words]) => count > 0 ? (
-                  <Fragment key={words}>
-                    {", "}
-                    <button
-                      type="button"
-                      className="nx-ag-wait-btn"
-                      onClick={() => {
-                        vm.setQuery("");
-                        vm.setSelectedHarness(null);
-                        vm.setSelectedMachine(null);
-                        vm.setViewMode("list");
-                      }}
-                    >
-                      {`${count} ${words}`}
-                    </button>
-                  </Fragment>
-                ) : null)}
-                {summary.counts.quiet > 0 ? `, ${summary.counts.quiet} quiet` : ""}
-                {summary.counts.offline > 0 ? `, ${summary.counts.offline} not reachable` : ""}
+                {summary.counts.waiting > 0 ? ", " : ""}
+                {summary.counts.waiting > 0 ? (
+                  <button
+                    type="button"
+                    className="nx-ag-wait-btn"
+                    onClick={() => {
+                      vm.setQuery("");
+                      vm.setSelectedHarness(null);
+                      vm.setSelectedMachine(null);
+                      vm.setViewMode("list");
+                    }}
+                  >
+                    {summary.counts.waiting}{" "}
+                    {summary.counts.waiting === 1 ? "waits for you" : "wait for you"}
+                  </button>
+                ) : null}
               </span>
               {summary.ramOverview.available && summary.ramOverview.totalLabel ? (
                 <button

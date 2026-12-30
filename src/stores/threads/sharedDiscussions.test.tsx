@@ -69,12 +69,6 @@ describe("the ticket panel", () => {
   const panel = () => screen.getByRole("region", { name: /^(Task|Ticket) comments$/ });
   const shown = (text: string) => within(panel()).findByText(text, { selector: ".lens-comments-card-text, .lens-comments-card-text *" });
   const box = (name: string) => within(panel()).findByRole("textbox", { name }) as Promise<HTMLTextAreaElement>;
-  /** The box writes into a discussion once that one is answered. */
-  async function inThread() {
-    if (!within(panel()).queryByRole("textbox", { name: "Comment on TH-1" }))
-      fireEvent.click(await within(panel()).findByRole("button", { name: "Reply" }));
-    return box("Comment on TH-1");
-  }
   function write(target: HTMLTextAreaElement, text: string) {
     fireEvent.change(target, { target: { value: text } });
     fireEvent.keyDown(target, { key: "Enter", ctrlKey: true });
@@ -98,7 +92,7 @@ describe("the ticket panel", () => {
 
   it("starts a discussion in Nexus only and shows what another client writes there", async () => {
     await open();
-    write(await box("New comment"), "Check the totals");
+    write(await box("Start a comment thread"), "Check the totals");
     const card = (await shown("Check the totals")).closest("li");
     expect(card?.getAttribute("aria-label")).toMatch(/^Comment by you, .*\d/);
     expect(store.rows("comment_threads")).toMatchObject([{ subject_kind: "task", subject_key: "a1", project_id: "p1", state: "open" }]);
@@ -121,7 +115,7 @@ describe("the ticket panel", () => {
     fireEvent.click(within(panel()).getByRole("button", { name: /^(Close|Resolve)/ }));
     await waitFor(async () => expect((await other.port.listThreads(subject)).threads[0].thread.state).toBe("closed"));
     await act(async () => { await other.port.reopenThread(thread.id); });
-    await inThread();
+    await box("Comment on TH-1");
     expect(store.rows("comment_threads")).toMatchObject([{ state: "open", closed_at: null }]);
   });
 
@@ -149,7 +143,7 @@ describe("the ticket panel", () => {
     await other.port.appendComment((await other.port.openThread(subject)).id, "First");
     await open();
     await shown("First");
-    const target = await inThread();
+    const target = await box("Comment on TH-1");
     store.next("batch", { before: () => { throw refusal("forbidden", "paired device lacks write scope"); } });
     write(target, "Do not lose this");
     await within(panel()).findByText(/Not saved/);
@@ -158,7 +152,7 @@ describe("the ticket panel", () => {
     expect(store.rows("comment_entries")).toHaveLength(1);
     fireEvent.keyDown(target, { key: "Enter", ctrlKey: true });
     await shown("Do not lose this");
-    expect((await inThread()).value).toBe("");
+    expect(target.value).toBe("");
   });
 
   it("recovers a phone append by the original request even after a later entry and a new visit", async () => {
@@ -203,40 +197,35 @@ describe("the ticket panel", () => {
     await shown("First");
     const before = batches().length;
     store.next("batch", { after: () => { throw new Error("connection lost"); } });
-    write(await inThread(), "Confirmed");
+    write(await box("Comment on TH-1"), "Confirmed");
     // Its receipt is there, so it was saved.
-    await waitFor(async () => expect((await inThread()).value).toBe(""));
+    await waitFor(async () => expect((await box("Comment on TH-1")).value).toBe(""));
     expect(within(panel()).queryByText(/Not saved/)).toBeNull();
     expect(batches()).toHaveLength(before + 1);
 
     store.next("batch", { after: () => { throw new Error("connection lost"); } });
     store.next("receipt", { before: () => { throw new Error("connection lost"); } });
-    write(await inThread(), "Sent once");
+    write(await box("Comment on TH-1"), "Sent once");
     await within(panel()).findByText(/Not saved/);
     expect(batches()).toHaveLength(before + 2);
     // The watch shows the comment that did arrive.
     await shown("Sent once");
-    expect((await inThread()).value).toBe("Sent once");
+    expect((await box("Comment on TH-1")).value).toBe("Sent once");
   });
 
   it("starts one discussion, and closes and reopens it, when the answers are lost", async () => {
     const lost = () => store.next("batch", { after: () => { throw new Error("connection lost"); } });
     await open();
     lost();
-    write(await box("New comment"), "Only once");
+    write(await box("Start a comment thread"), "Only once");
     await shown("Only once");
     expect([store.rows("comment_threads").length, store.rows("comment_entries").length]).toEqual([1, 1]);
     for (const [name, state] of [[/^(Close|Resolve)/, "closed"], [/^Reopen/, "open"]] as const) {
       lost();
-      // A resolved discussion is folded away: its line opens it.
-      if (state === "open") {
-        fireEvent.click(await within(panel()).findByRole("button", { name: "Resolved 1" }));
-        fireEvent.click(within(panel()).getByRole("button", { name: /Only once/ }));
-      }
       fireEvent.click(await within(panel()).findByRole("button", { name }));
       await waitFor(() => expect(store.rows("comment_threads")).toMatchObject([{ state }]));
     }
-    await inThread();
+    await box("Comment on TH-1");
     expect(within(panel()).queryByText(/Could not|Not saved/)).toBeNull();
   });
 
@@ -249,29 +238,28 @@ describe("the ticket panel", () => {
     let refuse!: () => void;
     const held = new Promise<void>((resolve) => { refuse = resolve; });
     store.next("batch", { before: async () => { await held; throw refusal("forbidden", "no"); } });
-    write(await inThread(), "Do not lose me");
+    write(await box("Comment on TH-1"), "Do not lose me");
     cleanup();
     const toasts = renderHook(() => useToasts());
     await act(async () => { refuse(); });
     await waitFor(() => expect(toasts.result.current.at(-1)?.message).toMatch(/^Your comment on T-1 was not saved\. The text is still there\./));
     show();
-    await screen.findByRole("region", { name: /^(Task|Ticket) comments$/ });
-    expect((await inThread()).value).toBe("Do not lose me");
+    expect((await box("Comment on TH-1")).value).toBe("Do not lose me");
     expect(within(panel()).getByText("Answering your comment")).toBeTruthy();
-    write(await inThread(), "Do not lose me");
+    write(await box("Comment on TH-1"), "Do not lose me");
     await shown("Do not lose me");
-    expect((await inThread()).value).toBe("");
+    expect((await box("Comment on TH-1")).value).toBe("");
     expect(store.rows("comment_entries").at(-1)).toMatchObject({ body: "Do not lose me", address: "TH-1:001:001" });
   });
 
   it("stops writing when the ticket is finished and allows it again when it is reopened", async () => {
     await open();
-    await box("New comment");
+    await box("Start a comment thread");
     act(() => finish("a1", "done"));
-    await within(panel()).findByText(/T-1 is done: reopen it to start a discussion/);
+    await within(panel()).findByTitle("T-1 is done: reopen it to start a discussion");
     await expect(phone().port.openThread(subject)).rejects.toThrow("T-1 is done: reopen it to start a discussion");
     act(() => finish("a1", "todo"));
-    await box("New comment");
+    await box("Start a comment thread");
     expect(store.rows("comment_threads")).toEqual([]);
   });
 
@@ -309,7 +297,7 @@ describe("the ticket panel", () => {
     const row = (text: string) => within(panel()).getByText(text, { selector: ".lens-comments-card-text *" }).closest("li")!;
     const reply = async (to: string, text: string) => {
       fireEvent.click(within(row(to)).getByRole("button", { name: /^Reply to / }));
-      write(await inThread(), text);
+      write(await box("Comment on TH-1"), text);
       await shown(text);
     };
     fireEvent.click(within(row("From an agent")).getByRole("button", { name: "Reply to Peer" }));
@@ -319,8 +307,9 @@ describe("the ticket panel", () => {
     await reply("From an agent", "To the agent");
     // That was for one comment. The next stands by itself again.
     expect(within(panel()).queryByText(/^Answering/)).toBeNull();
+    fireEvent.click(within(panel()).getByRole("button", { name: /^Show \d+ earlier comments?$/ }));
     await reply("Question one", "To the first");
-    write(await inThread(), "By itself");
+    write(await box("Comment on TH-1"), "By itself");
     await shown("By itself");
 
     expect(store.rows("comment_entries").map(({ body, address }) => [body, address])).toEqual([
@@ -345,10 +334,10 @@ describe("the ticket panel", () => {
     await shown("Question");
     fireEvent.click(within(panel()).getByRole("button", { name: "Reply to your comment" }));
     store.next("batch", { before: () => { throw refusal("forbidden", "no"); } });
-    write(await inThread(), "Mine");
+    write(await box("Comment on TH-1"), "Mine");
     await within(panel()).findByText(/Not saved/);
     expect(within(panel()).getByText("Answering your comment")).toBeTruthy();
-    write(await inThread(), "Mine");
+    write(await box("Comment on TH-1"), "Mine");
     await shown("Mine");
     expect(store.rows("comment_entries").at(-1)).toMatchObject({ address: "TH-1:001:001" });
   });

@@ -137,11 +137,19 @@ describe("AppearancePage silent-failure surfacing", () => {
     );
   });
 
-  it("offers how much a chat shows", () => {
+  it("offers how much a chat shows only where the theme has the choice", () => {
     render(<AppearancePage />);
-    expect((screen.getByRole("radio", { name: /^Sleek/ }) as HTMLInputElement).checked).toBe(true);
-    fireEvent.click(screen.getByRole("radio", { name: /^Detailed/ }));
-    expect(updateAppearanceMock).toHaveBeenCalledWith({ chatDetail: "detailed" });
+    expect(screen.queryByRole("group", { name: "Chat" })).toBeNull();
+    cleanup();
+    document.documentElement.dataset.lensTheme = "obsidian-deco";
+    try {
+      render(<AppearancePage />);
+      expect((screen.getByRole("radio", { name: /^Sleek/ }) as HTMLInputElement).checked).toBe(true);
+      fireEvent.click(screen.getByRole("radio", { name: /^Detailed/ }));
+      expect(updateAppearanceMock).toHaveBeenCalledWith({ chatDetail: "detailed" });
+    } finally {
+      delete document.documentElement.dataset.lensTheme;
+    }
   });
 
   it("compares without writing until Apply, including wraparound", () => {

@@ -2,7 +2,6 @@
 // Iteration 2 story 2 (C-015 to C-027, T-33): the project bar shows the
 // project's Overview, Nerve Center pages, Fleet, Sessions and Sources, and an
 // agent session can be linked to a second project without moving it.
-import { standOnPhone } from "@/testing/phone";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import React, { type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -169,8 +168,6 @@ function ToastProbe() {
 }
 
 beforeEach(() => {
-  // The phone keeps the whole project in its rail; elsewhere only the pages of it stand there.
-  standOnPhone();
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
 });
 afterEach(() => {

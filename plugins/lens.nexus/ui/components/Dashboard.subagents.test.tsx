@@ -168,7 +168,8 @@ describe("Nexus Dashboard agent activity", () => {
     );
   });
 
-  it("renders the v5 home with recurring jobs, the All jobs door, and Nexus Settings", async () => {
+  it("renders the v5 home with recurring jobs, the All jobs door, and Nexus Settings with truthful No reading + real Restart now", async () => {
+    const runAgentLifecycleAction = vi.fn(async () => null);
     const invoke = vi.fn(async (verb: string) => {
       if (verb === "loops_list") {
         return {
@@ -243,6 +244,7 @@ describe("Nexus Dashboard agent activity", () => {
         nav: { openSurface: vi.fn() },
         fail: vi.fn(),
       },
+      runAgentLifecycleAction,
     } as unknown as NexusUi;
 
     const updateParams = vi.fn();
@@ -267,10 +269,36 @@ describe("Nexus Dashboard agent activity", () => {
     fireEvent.click(screen.getByRole("button", { name: /^Settings/ }));
     expect(ui.ctx.nav.openSurface).toHaveBeenCalledWith("nexus", { view: "settings", section: "memory" }, { title: "Nexus" });
 
+    // Render Nexus Settings → Memory & restarts: truthful "No reading", exact one-line note, and confirmed Restart now
     rerender(<Dashboard params={{ view: "settings", section: "memory" }} active updateParams={updateParams} />);
-    expect(screen.getByTestId("nexus-settings-ram")).toBeTruthy();
+    expect(screen.getByRole("heading", { level: 1, name: "Memory & restarts" })).toBeTruthy();
+    expect(screen.getByText("Memory in use is not available yet")).toBeTruthy();
+    expect(screen.getAllByText(/^No reading · /).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/\bHeld\b/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Delivery" })).toBeNull();
+    // Restart opens the focused review; nothing restarts until it is confirmed.
+    fireEvent.click(screen.getAllByRole("button", { name: "Restart" })[0]!);
+    expect(runAgentLifecycleAction).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Confirm restart" }));
+    expect(runAgentLifecycleAction).toHaveBeenCalledWith(snapshot.members[0], "restart");
+
+    // Clicking an agent name opens its Agent memory page.
+    fireEvent.click(screen.getByRole("button", { name: "Sender" }));
+    expect(ui.ctx.nav.openSurface).toHaveBeenCalledWith(
+      "nexus",
+      expect.objectContaining({ view: "agent-memory", agentId: expect.any(String) }),
+      { title: "Nexus" },
+    );
+
+    // Switch to Gateway section inside Nexus Settings
+    fireEvent.click(screen.getByRole("button", { name: "Gateway" }));
+    expect(ui.ctx.nav.openSurface).toHaveBeenCalledWith(
+      "nexus",
+      { view: "settings", section: "gateway" },
+      { title: "Nexus" },
+    );
     rerender(<Dashboard params={{ view: "settings", section: "gateway" }} active updateParams={updateParams} />);
-    expect(screen.getByTestId("nexus-settings-connection")).toBeTruthy();
+    expect(screen.getByTestId("nexus-settings-gateway")).toBeTruthy();
   });
 
   // RCA: the census counted every Gateway thread while the rail and

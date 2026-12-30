@@ -1,18 +1,27 @@
-// For tests that guard an ability of the composer in its frame.
+// For tests that guard an ability of the composer: they run in today's design and in the frame
+// of Obsidian Deco, where the same thing may stand in another place.
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type { ComponentProps } from "react";
-import { describe, vi } from "vitest";
-import "./composerItems";
+import { afterEach, beforeEach, describe, vi } from "vitest";
+import { getRegisteredExtension, registerBundledExtension } from "@/stores/extensions/extensionHost";
 import { AuxiliaryChatBar } from "@/ui/features/chat/composer/AuxiliaryChatBar";
 import { ComposerInput } from "@/ui/features/chat/composer/ComposerInput";
 import { useComposerFrame, useFramedComposer } from "@/ui/features/chat/composer/composerFrame";
+import { CHAT_EXTENSION_META, registerComposerItems } from "@/ui/features/chat/composer/composerItems";
 
-/** "today" is the bar the phone keeps; its own tests are beside the phone. */
 export type Design = "today" | "framed";
 
-/** The tests with the items that the composer has in Lens. */
+/** The same tests, once in each design. */
 export function describeDesigns(name: string, tests: (design: Design) => void) {
-  describe(name, () => tests("framed"));
+  describe.each<Design>(["today", "framed"])(`${name} (%s)`, (design) => {
+    beforeEach(() => {
+      if (design !== "framed") return;
+      if (!getRegisteredExtension("lens.chat")) registerBundledExtension(CHAT_EXTENSION_META, registerComposerItems);
+      document.documentElement.dataset.lensTheme = "obsidian-deco";
+    });
+    afterEach(() => { delete document.documentElement.dataset.lensTheme; });
+    tests(design);
+  });
 }
 
 /** The box alone in today's design, and in its bar where the framed composer needs one. */

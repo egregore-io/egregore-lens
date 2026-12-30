@@ -54,6 +54,16 @@ export function LinkButton({ children, onClick, disabled }: { children: ReactNod
   );
 }
 
+export type VerdictTone = "good" | "warn" | "muted";
+
+export function Verdict({ tone, children }: { tone: VerdictTone; children: ReactNode }) {
+  return (
+    <span className="nx-pf-verdict" data-tone={tone}>
+      {children}
+    </span>
+  );
+}
+
 export function Row({
   icon,
   title,

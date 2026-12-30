@@ -1,6 +1,5 @@
 // @vitest-environment jsdom
 // Jobs pages: job page, run history, custom schedule and the owner row.
-import { ThemeScope } from "@lens/plugin";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LoopsPage } from "./LoopsPage";
@@ -61,7 +60,7 @@ describe("Jobs pages: job page, run history, custom schedule and owner row", () 
   it("shows the job page with its big clock, machine time zone and owner row that opens the exact agent", async () => {
     const { backend } = backendWith(() => [{ at: new Date().toISOString(), result: "success", message: "Delivered to planner" }]);
     const onOpenAgent = vi.fn();
-    render(<ThemeScope value={{ "data-pc-layout": "compact" }}><LoopsPage backend={backend} projectId="lens" projectName="Lens" onOpenAllJobs={vi.fn()} onOpenAgent={onOpenAgent} /></ThemeScope>);
+    render(<LoopsPage backend={backend} projectId="lens" projectName="Lens" onOpenAllJobs={vi.fn()} onOpenAgent={onOpenAgent} />);
     fireEvent.click(await screen.findByRole("button", { name: "Inspect Morning review" }));
     const page = within(await screen.findByRole("region", { name: "Inspect Morning review" }));
     expect(page.getByText("Lens · Reminder")).toBeTruthy();
@@ -81,7 +80,7 @@ describe("Jobs pages: job page, run history, custom schedule and owner row", () 
       { at: "2026-12-16T01:00:00Z", result: "failed", message: "Provider unavailable" },
     ];
     const { backend, invoke } = backendWith(() => entries);
-    render(<ThemeScope value={{ "data-pc-layout": "compact" }}><LoopsPage backend={backend} projectId="lens" projectName="Lens" onOpenAllJobs={vi.fn()} /></ThemeScope>);
+    render(<LoopsPage backend={backend} projectId="lens" projectName="Lens" onOpenAllJobs={vi.fn()} />);
     fireEvent.click(await screen.findByRole("button", { name: "Inspect Morning review" }));
     fireEvent.click(within(await screen.findByRole("region", { name: "Inspect Morning review" })).getByRole("button", { name: "Run history" }));
     const history = within(await screen.findByRole("region", { name: "Run history for Morning review" }));
@@ -104,7 +103,7 @@ describe("Jobs pages: job page, run history, custom schedule and owner row", () 
 
   it("picks Monday to Friday on the custom schedule page and saves it with the new job", async () => {
     const { backend, invoke } = backendWith(() => []);
-    render(<ThemeScope value={{ "data-pc-layout": "compact" }}><LoopsPage backend={backend} projectId="lens" projectName="Lens" targets={["agent:planner"]} onOpenAllJobs={vi.fn()} /></ThemeScope>);
+    render(<LoopsPage backend={backend} projectId="lens" projectName="Lens" targets={["agent:planner"]} onOpenAllJobs={vi.fn()} />);
     fireEvent.click(await screen.findByRole("button", { name: "New job" }));
     let form = within(screen.getByRole("form", { name: "New job" }));
     fireEvent.change(form.getByLabelText("Name"), { target: { value: "Weekday review" } });
@@ -130,7 +129,7 @@ describe("Jobs pages: job page, run history, custom schedule and owner row", () 
 
   it("refuses to save a woken job without a target agent", async () => {
     const { backend, invoke } = backendWith(() => []);
-    render(<ThemeScope value={{ "data-pc-layout": "compact" }}><LoopsPage backend={backend} projectId="lens" projectName="Lens" onOpenAllJobs={vi.fn()} /></ThemeScope>);
+    render(<LoopsPage backend={backend} projectId="lens" projectName="Lens" onOpenAllJobs={vi.fn()} />);
     fireEvent.click(await screen.findByRole("button", { name: "New job" }));
     const form = within(screen.getByRole("form", { name: "New job" }));
     fireEvent.change(form.getByLabelText("Name"), { target: { value: "Wake nobody" } });

@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import {
   act,
   cleanup,
@@ -22,7 +24,7 @@ import {
 import { rankPaletteItems } from "@/ui/workbench/chrome/paletteSearch";
 import { useCommandPaletteHotkey } from "@/ui/workbench/chrome/useCommandPaletteHotkey";
 import { registerOverlay } from "@/ui/workbench/overlays/overlayRegistry";
-import { SettingsPage } from "../SettingsPage";
+import { SettingsContentPane, SettingsPage, SettingsRailPane } from "../SettingsPage";
 import { registerOperatorProfileProvider } from "@/stores/extensions/operatorProfile";
 import {
   CompanionTarget,
@@ -298,15 +300,18 @@ describe("grouping and order", () => {
     ]);
   });
 
-  it("renders the grouped list and the Find a setting control", () => {
+  it("renders the grouped rail with a plugin count and the Find a setting control", () => {
     registerTestPages();
-    render(<SettingsPage />);
-    expect(screen.getByRole("heading", { name: "Lens" })).toBeTruthy();
-    const plugins = screen.getByRole("heading", { name: "Plugins" }).parentElement!;
+    render(<SettingsRailPane />);
+    const lens = screen.getByTestId("settings-nav-group-lens");
+    const plugins = screen.getByTestId("settings-nav-group-plugins");
+    expect(within(lens).getByText("Lens")).toBeTruthy();
+    expect(within(plugins).getByText("Plugins")).toBeTruthy();
+    expect(within(plugins).getByText("3")).toBeTruthy();
     expect(
       within(plugins).getAllByRole("button").map((button) => button.textContent),
     ).toEqual(["Action Board", "Project settings", "Zeta"]);
-    expect(screen.getByRole("combobox", { name: "Find a setting" })).toBeTruthy();
+    expect(screen.getByTestId("settings-finder").textContent).toMatch(/Find a setting/);
     expect(screen.getByTestId("settings-nav-alpha").getAttribute("aria-current")).toBe("page");
   });
 
@@ -350,9 +355,9 @@ describe("section registration", () => {
   it("keeps v6-shaped pages (no sections) working", () => {
     registerSettingsContribution(page("plain", { owner: "core", title: "Plain" }));
     fake.set("plain");
-    render(<SettingsPage />);
+    render(<SettingsContentPane />);
     expect(screen.getByTestId("page-plain")).toBeTruthy();
-    expect(screen.queryByRole("group", { name: "Sections" })).toBeNull();
+    expect(screen.queryByTestId("settings-section-tabs")).toBeNull();
   });
 
   it("registers every native v6 page with sections whose row anchors render", () => {
@@ -383,12 +388,13 @@ describe("section registration", () => {
   it("passes the host section to the page and draws host section tabs", () => {
     registerTestPages();
     fake.set("zeta");
-    render(<SettingsPage />);
+    render(<SettingsContentPane />);
     expect(screen.getByTestId("page-zeta").getAttribute("data-section")).toBe("general");
     fireEvent.click(screen.getByTestId("settings-section-sync"));
     expect(screen.getByTestId("page-zeta").getAttribute("data-section")).toBe("sync");
     expect(screen.getByTestId("settings-section-sync").getAttribute("aria-pressed")).toBe("true");
-    fireEvent.click(screen.getByTestId("settings-section-general"));
+    // The phone "Section" select drives the same state.
+    fireEvent.change(screen.getByLabelText("Section"), { target: { value: "general" } });
     expect(screen.getByTestId("page-zeta").getAttribute("data-section")).toBe("general");
   });
 });
@@ -411,15 +417,17 @@ describe("shared search", () => {
     registerTestPages();
     render(<SettingsPage />);
     expect(screen.getByTestId("page-alpha")).toBeTruthy();
-    fireEvent.change(screen.getByRole("combobox", { name: "Find a setting" }), {
+    fireEvent.click(screen.getByTestId("settings-finder"));
+    const dialog = screen.getByTestId("settings-finder-dialog");
+    fireEvent.change(within(dialog).getByRole("searchbox", { name: "Find a setting" }), {
       target: { value: "speed" },
     });
-    const hit = screen.getByTestId("settings-finder-hit-beta/motion/beta-speed");
+    const hit = within(dialog).getByTestId("settings-finder-hit-beta/motion/beta-speed");
     expect(hit.textContent).toContain("Animation speed");
     expect(hit.textContent).toContain("Beta");
     fireEvent.click(hit);
 
-    expect(screen.queryByRole("listbox", { name: "Found" })).toBeNull();
+    expect(screen.queryByTestId("settings-finder-dialog")).toBeNull();
     expect(screen.getByTestId("page-beta").getAttribute("data-section")).toBe("motion");
     const row = document.querySelector<HTMLElement>('[data-settings-row="beta-speed"]')!;
     await waitFor(() => expect(row.getAttribute("data-settings-highlight")).toBe("true"));
@@ -430,7 +438,8 @@ describe("shared search", () => {
   it("Enter in the finder jumps to the top hit", async () => {
     registerTestPages();
     render(<SettingsPage />);
-    const input = screen.getByRole("combobox", { name: "Find a setting" });
+    fireEvent.click(screen.getByTestId("settings-finder"));
+    const input = screen.getByRole("searchbox", { name: "Find a setting" });
     fireEvent.change(input, { target: { value: "projects sync" } });
     fireEvent.keyDown(input, { key: "Enter" });
     await waitFor(() =>
@@ -439,6 +448,13 @@ describe("shared search", () => {
       ).toBe("true"),
     );
     expect(fake.get()).toBe("zeta");
+  });
+
+  it("does not bind '/' in Settings", () => {
+    registerTestPages();
+    render(<SettingsPage />);
+    fireEvent.keyDown(screen.getByTestId("settings-nav-alpha"), { key: "/" });
+    expect(screen.queryByTestId("settings-finder-dialog")).toBeNull();
   });
 
   it("registers Settings rows with the command palette as search-only items", () => {
@@ -556,31 +572,51 @@ describe("deep links", () => {
   });
 });
 
-describe("the bar of a narrow window", () => {
-  it("opens the list and navigates with it", () => {
+describe("phone drawer", () => {
+  it("opens the rail as a drawer from the Settings bar and navigates with it", () => {
     registerTestPages();
-    render(<SettingsPage />);
+    render(<SettingsContentPane />);
     fireEvent.click(screen.getByTestId("settings-section-switcher"));
-    const sheet = within(screen.getByRole("dialog", { name: "Settings" }));
-    expect(sheet.getByRole("button", { name: "Back to Lens" })).toBeTruthy();
-    fireEvent.click(sheet.getByTestId("settings-nav-zeta"));
-    expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
+    const drawer = screen.getByTestId("settings-drawer");
+    expect(screen.getByRole("dialog", { name: "Settings" })).toBeTruthy();
+    expect(screen.getByTestId("settings-drawer-dialog")).toBeTruthy();
+    expect(within(drawer).getByTestId("settings-drawer-group-lens")).toBeTruthy();
+    expect(within(drawer).getByTestId("settings-drawer-group-plugins")).toBeTruthy();
+    expect(within(drawer).getByTestId("settings-compact-back")).toBeTruthy();
+    fireEvent.click(within(drawer).getByTestId("settings-drawer-zeta"));
+    expect(screen.queryByTestId("settings-drawer")).toBeNull();
     expect(fake.get()).toBe("zeta");
   });
 
-  it("closes the list with Escape", () => {
+  it("closes the drawer with Escape and starts focus on the current page", () => {
     registerTestPages();
-    render(<SettingsPage />);
+    render(<SettingsContentPane />);
     fireEvent.click(screen.getByTestId("settings-section-switcher"));
-    fireEvent.keyDown(screen.getByRole("dialog", { name: "Settings" }), { key: "Escape" });
-    expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
+    expect(document.activeElement).toBe(screen.getByTestId("settings-drawer-alpha"));
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(screen.queryByTestId("settings-drawer")).toBeNull();
   });
 
-  it("starts in the search from its search button", () => {
+  it("opens the shared search from the phone search button", () => {
     registerTestPages();
-    render(<SettingsPage />);
-    fireEvent.click(screen.getByTestId("settings-compact-search"));
-    expect(document.activeElement).toBe(within(screen.getByRole("dialog", { name: "Settings" })).getByRole("combobox", { name: "Find a setting" }));
+    render(<SettingsContentPane />);
+    fireEvent.click(screen.getByRole("button", { name: "Find a setting" }));
+    expect(screen.getByTestId("settings-finder-dialog")).toBeTruthy();
+  });
+
+  it("gives phone targets 44px", () => {
+    const css = readFileSync(resolve(__dirname, "settingsShell.css"), "utf8");
+    for (const selector of [
+      ".lens-settings-compact-bar .lens-settings-compact-switcher",
+      ".lens-settings-compact-bar .lens-settings-compact-search",
+      ".lens-settings-drawer .lens-settings-nav-item",
+      ".lens-settings-finder-hit",
+    ]) {
+      const at = [`${selector} {`, `${selector},`].map((needle) => css.indexOf(needle));
+      const start = Math.max(...at);
+      expect(start, selector).toBeGreaterThan(-1);
+      expect(css.slice(start, css.indexOf("}", start)), selector).toMatch(/min-height: 44px/);
+    }
   });
 });
 
@@ -588,20 +624,21 @@ describe("project-scoped pages", () => {
   it("shows a project picker and keeps the last section per project", async () => {
     registerTestPages();
     fake.set("proj");
-    render(<SettingsPage />);
+    render(<SettingsContentPane />);
     const picker = await screen.findByTestId("settings-project-picker");
+    await waitFor(() => expect((picker as HTMLSelectElement).value).toBe("p-a"));
     const pageEl = () => screen.getByTestId("page-proj");
-    await waitFor(() => expect(pageEl().getAttribute("data-project")).toBe("p-a"));
+    expect(pageEl().getAttribute("data-project")).toBe("p-a");
     expect(pageEl().getAttribute("data-section")).toBe("team");
 
     fireEvent.click(screen.getByTestId("settings-section-themes"));
     expect(pageEl().getAttribute("data-section")).toBe("themes");
 
-    fireEvent.click(picker);
+    fireEvent.change(picker, { target: { value: "p-b" } });
     expect(pageEl().getAttribute("data-project")).toBe("p-b");
     expect(pageEl().getAttribute("data-section")).toBe("team");
 
-    fireEvent.click(screen.getByTestId("settings-project-picker"));
+    fireEvent.change(picker, { target: { value: "p-a" } });
     expect(pageEl().getAttribute("data-section")).toBe("themes");
   });
 
@@ -635,18 +672,24 @@ describe("Ctrl/⌘K", () => {
     screen.getByTestId("settings-nav-beta").focus();
     fireEvent.keyDown(screen.getByTestId("settings-nav-beta"), { key: "k", ctrlKey: true });
     expect(isOverlayKindOpen("command-palette")).toBe(true);
+    expect(screen.queryByTestId("settings-finder-dialog")).toBeNull();
     fireEvent.keyDown(window, { key: "k", ctrlKey: true });
-    fireEvent.keyDown(screen.getByRole("combobox", { name: "Find a setting" }), { key: "k", metaKey: true });
+    fireEvent.keyDown(screen.getByTestId("settings-finder"), { key: "k", metaKey: true });
     expect(isOverlayKindOpen("command-palette")).toBe(true);
   });
 });
 
-describe("the native pages", () => {
+describe("the quiet look", () => {
   beforeEach(() => {
+    document.documentElement.dataset.lensTheme = "obsidian-deco";
     clearSettingsContributionsForTest();
     resetSettingsShellStoreForTest();
     registerNativeSettingsContributions();
     fake.set("appearance");
+  });
+  afterEach(() => {
+    cleanup();
+    delete document.documentElement.dataset.lensTheme;
   });
 
   it("finds a setting by its old name, and lands on the row that took its place", async () => {
@@ -666,6 +709,13 @@ describe("the native pages", () => {
     await waitFor(() => expect(document.querySelector('[data-settings-row="themes-folder"]')?.getAttribute("data-settings-highlight")).toBe("true"));
     act(() => { openSettingsLink({ pageId: "appearance", section: "layout", row: "moving-backgrounds" }); });
     await waitFor(() => expect(document.querySelector('[data-settings-row="moving-backgrounds"]')?.getAttribute("data-settings-highlight")).toBe("true"));
+  });
+
+  it("leaves the other themes their own pages", () => {
+    document.documentElement.dataset.lensTheme = "obsidian-void";
+    render(<SettingsPage />);
+    expect(screen.getAllByTestId("settings-finder").length).toBe(1);
+    expect(screen.queryByRole("combobox", { name: "Find a setting" })).toBeNull();
   });
 
   it("shows icons, featured profile, branch lines for Nexus children, and omits Back to Lens in the wide rail", () => {

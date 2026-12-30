@@ -3,7 +3,9 @@ import "./settings/nativeSettings.css";
 import "./settings/settingsShell.css";
 import "./settings/settingsQuiet.css";
 import {
+  memo,
   useCallback,
+  useDeferredValue,
   useEffect,
   useMemo,
   useRef,
@@ -11,8 +13,12 @@ import {
   type ComponentType,
   type ReactNode,
 } from "react";
+import { createPortal } from "react-dom";
 import {
+  ArrowLeft,
   Archive,
+  ChevronDown,
+  ChevronRight,
   Clapperboard,
   ClipboardList,
   FileSearch,
@@ -22,14 +28,20 @@ import {
   Layers,
   MessageSquare,
   Network,
+  PanelLeft,
   Palette,
   Puzzle,
+  Search,
   Tag,
   UserRound,
 } from "lucide-react";
+import { cn } from "@/lib/utils";
+import { Button, Input, Select } from "@/ui/design/primitives";
 import { OperatorFace } from "@/ui/design/primitives/display";
 import { useOperatorProfile } from "@/stores/extensions/operatorProfile";
+import { ModalDialog } from "@/ui/design/patterns";
 import { OneOf, RowTabs, SettingsLookContext } from "@/ui/design/patterns/settingRows";
+import { useDecoTheme } from "@/lib/lensTheme";
 import { CompanionContent, useCompanionStands } from "@/ui/workbench/RailCompanion";
 import { RailPageList } from "./frame/RailPageList";
 import { PageFrame } from "./frame/PageFrame";
@@ -59,7 +71,7 @@ import { currentSettingsPageId } from "./settings/settingsLinks";
 import { openPluginAccessArea } from "./plugin-access/pluginAccessStore";
 import { LEGACY_PLUGINS_SETTINGS_PAGE, showPluginsPage } from "./plugin-access/pluginsPageView";
 import { inPlainWords, settingsPageWords, settingsPlace } from "./settings/settingsWords";
-import { searchSettings } from "./settings/settingsSearch";
+import { searchSettings, type SettingsSearchEntry } from "./settings/settingsSearch";
 import {
   clearSettingsFocus,
   rememberedSettingsSection,
@@ -91,10 +103,118 @@ const ROW_HIGHLIGHT_MS = 1600;
 /** How long to wait for a row that a section has not rendered yet. */
 const ROW_WAIT_MS = 1500;
 
-/** The registered pages, in plain words. */
+/** Whether the settings wear the quiet look. Everything below follows this one answer. */
+const useQuietSettings = useDecoTheme;
+
+/** The registered pages, named the way this look names them. */
 function useSettingsPages(): readonly SettingsContribution[] {
   const contributions = useSettingsContributions();
-  return useMemo(() => inPlainWords(contributions), [contributions]);
+  const quiet = useQuietSettings();
+  return useMemo(() => (quiet ? inPlainWords(contributions) : contributions), [contributions, quiet]);
+}
+
+export function SettingsPage() {
+  const [section, setSection] = useSettingsSection();
+  const quiet = useQuietSettings();
+  if (quiet) return <SettingsContentPane />;
+
+  return (
+    <div className="lens-settings-page lens-page-root">
+      <SettingsNavigation section={section} setSection={setSection} />
+
+      <main className="lens-settings-main u-min-w-0 u-flex-1 u-scroll-y">
+        <SettingsContent section={section} setSection={setSection} />
+      </main>
+    </div>
+  );
+}
+
+export function SettingsRailPane() {
+  const [section, setSection] = useSettingsSection();
+
+  return (
+    <div
+      className={cn(
+        "lens-settings-page",
+        "lens-page-root",
+      )}
+      style={{ height: "100%" }}
+    >
+      <SettingsNavigation section={section} setSection={setSection} />
+    </div>
+  );
+}
+
+export function SettingsContentPane() {
+  const [section, setSection] = useSettingsSection();
+  const content = <SettingsContent section={section} setSection={setSection} />;
+  // There the page brings its list along.
+  if (useQuietSettings()) return content;
+  return (
+    <div
+      className={cn(
+        "lens-settings-page",
+        "lens-page-root",
+      )}
+      style={{ height: "100%" }}
+    >
+      <main className="lens-settings-main u-min-w-0 u-flex-1 u-scroll-y">
+        {content}
+      </main>
+    </div>
+  );
+}
+
+function SettingsNavigation({
+  section,
+  setSection,
+}: {
+  section: string;
+  setSection: (section: string) => void;
+}) {
+  const { closeSettings } = useSettings();
+  const contributions = useSettingsPages();
+  const [finderOpen, setFinderOpen] = useState(false);
+
+  return (
+    <aside className="lens-settings-sidebar lens-settings-sidebar-inner">
+      <button type="button" className="lens-settings-back" onClick={closeSettings}
+        aria-label="Back to app" title="Back to app">
+        <span aria-hidden="true" className="lens-settings-brand-mark" />
+        Lens
+        <ArrowLeft aria-hidden="true" size={16} />
+      </button>
+      <div className="lens-settings-rail-title">Settings</div>
+
+      <button
+        type="button"
+        className="lens-settings-finder"
+        data-testid="settings-finder"
+        onClick={() => setFinderOpen(true)}
+      >
+        <Search aria-hidden="true" className="lens-settings-finder-icon" />
+        <span className="lens-settings-finder-label">Find a setting</span>
+        <kbd className="lens-settings-finder-kbd">{paletteShortcutLabel()}</kbd>
+      </button>
+
+      <SettingsNavGroups
+        contributions={contributions}
+        activePageId={section}
+        onSelect={setSection}
+        testidPrefix="settings-nav"
+      />
+      <div className="lens-settings-sidebar-footer">
+        <span>Egregore Lens · {LENS_VERSION}</span>
+      </div>
+      {finderOpen ? (
+        <SettingsFinder
+          contributions={contributions}
+          onClose={() => setFinderOpen(false)}
+          setSection={setSection}
+        />
+      ) : null}
+    </aside>
+  );
 }
 
 /** The same pages, groups and search for the list and for the bar of a narrow window. */
@@ -162,9 +282,216 @@ function usePageList(
   };
 }
 
-export function SettingsPage() {
-  const [section, setSection] = useSettingsSection();
+/** rail body: "Lens" pages, a divider, then "Plugins <count>". */
+function SettingsNavGroups({
+  contributions,
+  activePageId,
+  onSelect,
+  testidPrefix,
+}: {
+  contributions: readonly SettingsContribution[];
+  activePageId: string;
+  onSelect: (pageId: string) => void;
+  testidPrefix: string;
+}) {
+  const groups = groupSettingsContributions(contributions);
+  const activeId =
+    settingsRailPageFor(contributions, activePageId)?.id ??
+    (contributions.some((item) => item.route.pageId === activePageId)
+      ? undefined
+      : contributions[0]?.id);
+  return (
+    <nav className="lens-settings-nav" aria-label="Settings pages">
+      {groups.map((group) => (
+        <div
+          key={group.id}
+          className="lens-settings-nav-group"
+          data-group={group.id}
+          data-testid={`${testidPrefix}-group-${group.id}`}
+        >
+          <div
+            className={cn(
+              "lens-settings-nav-caption",
+              group.id === "plugins" && "lens-settings-nav-caption-plugins",
+            )}
+          >
+            <span>{group.label}</span>
+            {group.id === "plugins" ? (
+              <span className="lens-settings-nav-count">{group.items.length}</span>
+            ) : null}
+          </div>
+          {group.items.map((contribution) => (
+            <SettingsNavItem
+              key={contribution.id}
+              active={contribution.id === activeId}
+              icon={settingsNavGraphic(contribution)}
+              label={contribution.rail.label}
+              testid={`${testidPrefix}-${contribution.route.pageId}`}
+              onClick={() => onSelect(contribution.route.pageId)}
+            />
+          ))}
+        </div>
+      ))}
+    </nav>
+  );
+}
+
+const SettingsFinderHit = memo(function SettingsFinderHit({
+  hit,
+  page,
+  onPick,
+}: {
+  hit: SettingsSearchEntry;
+  page: SettingsContribution | undefined;
+  onPick: (hit: SettingsSearchEntry) => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="listitem"
+      className="lens-settings-finder-hit"
+      data-testid={`settings-finder-hit-${hit.key}`}
+      onClick={() => onPick(hit)}
+    >
+      {page ? settingsNavGraphic(page) : null}
+      <span className="lens-settings-finder-hit-text">
+        <span>{hit.label}</span>
+        {hit.kind !== "page" ? <small>{hit.pageLabel}</small> : null}
+      </span>
+      <ChevronRight aria-hidden="true" className="lens-settings-finder-hit-chevron" />
+    </button>
+  );
+});
+
+/** "Find a setting": shared search over every page's rows. */
+function SettingsFinder({
+  contributions,
+  onClose,
+  setSection,
+}: {
+  contributions: readonly SettingsContribution[];
+  onClose: () => void;
+  setSection: (section: string) => void;
+}) {
+  const [query, setQuery] = useState("");
+  const deferredQuery = useDeferredValue(query);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const hits = useMemo(
+    () => searchSettings(contributions, deferredQuery),
+    [contributions, deferredQuery],
+  );
+  const byId = useMemo(
+    () => new Map(contributions.map((item) => [item.id, item])),
+    [contributions],
+  );
+  useEffect(() => {
+    const frame = window.requestAnimationFrame(() => inputRef.current?.focus());
+    return () => window.cancelAnimationFrame(frame);
+  }, []);
+  const pick = useCallback((hit: SettingsSearchEntry | undefined) => {
+    if (!hit) return;
+    onClose();
+    applySettingsTarget(
+      {
+        pageId: hit.pageId,
+        ...(hit.section ? { section: hit.section } : {}),
+        ...(hit.row ? { row: hit.row } : {}),
+      },
+      setSection,
+    );
+  }, [onClose, setSection]);
+  return (
+    <SettingsDialog
+      title="Find a setting"
+      kind="finder"
+      onClose={onClose}
+      testid="settings-finder-dialog"
+    >
+      <Input
+        ref={inputRef}
+        type="search"
+        aria-label="Find a setting"
+        placeholder="Search by name or control…"
+        value={query}
+        onChange={(event) => setQuery(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") {
+            event.preventDefault();
+            // Resolve current hits synchronously so immediate Enter never opens a stale deferred result.
+            const currentHits = deferredQuery === query ? hits : searchSettings(contributions, query);
+            pick(currentHits[0]);
+          }
+        }}
+      />
+      <div className="lens-settings-finder-hits" role="list">
+        {hits.length ? (
+          hits.map((hit) => (
+            <SettingsFinderHit
+              key={hit.key}
+              hit={hit}
+              page={byId.get(hit.contributionId)}
+              onPick={pick}
+            />
+          ))
+        ) : (
+          <p className="lens-settings-finder-empty">No settings found.</p>
+        )}
+      </div>
+    </SettingsDialog>
+  );
+}
+
+/** Settings dialogs (finder, phone drawer): portalled so the rail's own
+ * layout cannot clip them. The drawer is a bottom sheet on narrow screens. */
+function SettingsDialog({
+  title,
+  kind,
+  onClose,
+  testid,
+  children,
+}: {
+  title: string;
+  kind: "finder" | "drawer";
+  onClose: () => void;
+  testid: string;
+  children: ReactNode;
+}) {
+  const panelRef = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    // The drawer starts on the current page; the finder focuses its input.
+    if (kind === "drawer") {
+      const panel = panelRef.current;
+      const target =
+        panel?.querySelector<HTMLElement>('[aria-current="page"]') ??
+        panel?.querySelector<HTMLElement>("button");
+      target?.focus({ preventScroll: true });
+    }
+  }, [kind]);
+  const dialog = (
+    <ModalDialog
+      title={title}
+      onClose={onClose}
+      placement={kind === "finder" ? "top" : "center"}
+      overlayClassName="lens-settings-overlay"
+      panelClassName={`lens-settings-${kind}-dialog`}
+      closeOnOverlayMouseDown
+      panelProps={{ "data-testid": testid, ref: panelRef }}
+    >
+      {children}
+    </ModalDialog>
+  );
+  return typeof document === "undefined" ? dialog : createPortal(dialog, document.body);
+}
+
+function SettingsContent({
+  section,
+  setSection,
+}: {
+  section: string;
+  setSection: (section: string) => void;
+}) {
   const contributions = useSettingsPages();
+  const quiet = useQuietSettings();
   const list = usePageList(contributions, section, setSection);
   // The left rail has a half for the open window: then the list stands there and not beside the page.
   const inRail = useCompanionStands();
@@ -209,19 +536,19 @@ export function SettingsPage() {
   const surfaceId = contribution?.render.surfaceId;
   const scoped = contribution?.scope === "project";
   const projectId = scoped ? shell.projectId : null;
-  const words = settingsPageWords(pageId);
+  const words = quiet ? settingsPageWords(pageId) : undefined;
   const sections = useMemo(() => {
     const all = contribution?.sections ?? [];
     return words?.tabs ? all.filter((item) => words.tabs?.[item.key]) : all;
   }, [contribution, words]);
   const tabbed = Boolean(sections.length && (contribution?.sectionTabs || words?.tabs));
   const asked = shell.focus?.pageId === pageId ? shell.focus : null;
-  const focus = useMemo(() => asked && { ...asked, ...settingsPlace(pageId, asked.section, asked.row) }, [asked, pageId]);
+  const focus = useMemo(() => asked && (quiet ? { ...asked, ...settingsPlace(pageId, asked.section, asked.row) } : asked), [asked, quiet, pageId]);
   const lastSection = rememberedSettingsSection(pageId, projectId) ??
     (scoped ? rememberedSettingsSection(pageId) : undefined);
   const sectionId =
     focus?.section ??
-    settingsPlace(pageId, lastSection).section ??
+    (quiet ? settingsPlace(pageId, lastSection).section : lastSection) ??
     (tabbed ? sections[0]?.key : undefined);
   const rowId = focus?.row;
   const changeSection = (key: string) => {
@@ -266,9 +593,9 @@ export function SettingsPage() {
   useEffect(() => {
     if (lastPlace.current === place) return;
     lastPlace.current = place;
-    if (!rowId) contentRef.current?.closest(".lens-page-main")?.scrollTo?.({ top: 0 });
-  }, [place, rowId]);
-  const look = useMemo(() => ({ rows: words?.rows ?? {}, onInner: setInner }), [words]);
+    if (quiet && !rowId) contentRef.current?.closest(".lens-page-main")?.scrollTo?.({ top: 0 });
+  }, [place, quiet, rowId]);
+  const look = useMemo(() => (quiet ? { rows: words?.rows ?? {}, onInner: setInner } : null), [quiet, words]);
   const body = Render ? (
     <Render
       sectionId={sectionId}
@@ -295,7 +622,7 @@ export function SettingsPage() {
     />
   ) : null;
 
-  return (<>
+  if (look) return (<>
     <CompanionContent kind="lists"><RailPageList {...list} /></CompanionContent>
     <PageFrame list={list} elsewhere={inRail ? "shown" : undefined} here={settingsRailPageFor(contributions, pageId)?.rail.label ?? ""}>
       <SettingsLookContext.Provider value={look}>
@@ -306,19 +633,105 @@ export function SettingsPage() {
           {tabbed && !inner ? (
             <RowTabs label="Sections" items={sections.map((item) => ({ id: item.key, label: item.title }))} value={sectionId} onChange={changeSection} />
           ) : null}
-          {scoped ? <SettingsProjectPicker projectId={shell.projectId} onChange={setSettingsProjectId} /> : null}
+          {scoped ? <SettingsProjectPicker quiet projectId={shell.projectId} onChange={setSettingsProjectId} /> : null}
           {body}
         </div>
       </SettingsLookContext.Provider>
     </PageFrame>
   </>);
+  return (
+    <>
+      <SettingsCompactNav
+        contributions={contributions}
+        activeContribution={contribution}
+        section={section}
+        setSection={setSection}
+      />
+      {contribution ? (
+        <header className="lens-settings-shell-head" data-native-settings={Render ? componentId : undefined}>
+          <h1 className="lens-settings-shell-title">{contribution.title}</h1>
+          {contribution.description ? (
+            <p className="lens-settings-shell-desc">
+              {contribution.description}
+            </p>
+          ) : null}
+          {scoped ? (
+            <SettingsProjectPicker
+              projectId={shell.projectId}
+              onChange={setSettingsProjectId}
+            />
+          ) : null}
+        </header>
+      ) : null}
+      <div className="lens-settings-content" ref={contentRef}>
+        {contribution?.sectionTabs && sections.length ? (
+          <SettingsSectionTabs
+            sections={sections}
+            active={sectionId}
+            onChange={changeSection}
+          />
+        ) : null}
+        {body}
+      </div>
+    </>
+  );
+}
+
+/** section tab bar; a "Section" select replaces it on narrow panes. */
+function SettingsSectionTabs({
+  sections,
+  active,
+  onChange,
+}: {
+  sections: NonNullable<SettingsContribution["sections"]>;
+  active: string | undefined;
+  onChange: (key: string) => void;
+}) {
+  return (
+    <div className="lens-settings-sections" data-testid="settings-section-tabs">
+      <label className="lens-settings-section-select">
+        <span>Section</span>
+        <span className="lens-settings-select-wrapper lens-settings-shell-select">
+          <Select
+            aria-label="Section"
+            className="lens-settings-select"
+            value={active ?? sections[0]?.key}
+            onChange={(event) => onChange(event.target.value)}
+          >
+            {sections.map((item) => (
+              <option key={item.key} value={item.key}>
+                {item.title}
+              </option>
+            ))}
+          </Select>
+          <ChevronDown className="lens-settings-select-caret" aria-hidden="true" />
+        </span>
+      </label>
+      <div className="lens-settings-section-tabs" role="group" aria-label="Sections">
+        {sections.map((item) => (
+          <button
+            key={item.key}
+            type="button"
+            className="lens-settings-section-tab"
+            aria-pressed={item.key === active}
+            data-testid={`settings-section-${item.key}`}
+            onClick={() => onChange(item.key)}
+          >
+            {item.title}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
 }
 
 /** Host project context for `scope: "project"` pages. */
 function SettingsProjectPicker({
+  quiet = false,
   projectId,
   onChange,
 }: {
+  quiet?: boolean;
   projectId: string | null;
   onChange: (projectId: string) => void;
 }) {
@@ -350,12 +763,133 @@ function SettingsProjectPicker({
   useEffect(() => {
     if (first && !known) onChange(first);
   }, [first, known, onChange]);
-  return (
+  if (quiet) return (
     <div className="lens-settings-of" data-lens-opening-pending={projects ? undefined : ""}>
       <span>Project</span>
       {projects ? (
         <OneOf label="Project" testid="settings-project-picker" value={known && projectId ? projectId : ""} disabled={!projects.length}
           shown={projects.length ? "" : "No projects"} options={projects.map((item) => ({ value: item.id, label: item.name }))} onChange={onChange} />
+      ) : null}
+    </div>
+  );
+  return (
+    <label className="lens-settings-scope" data-lens-opening-pending={projects ? undefined : ""}>
+      <span>Project</span>
+      <span className="lens-settings-select-wrapper lens-settings-shell-select">
+        <Select
+          aria-label="Project"
+          className="lens-settings-select"
+          data-testid="settings-project-picker"
+          value={known && projectId ? projectId : ""}
+          disabled={!projects?.length}
+          onChange={(event) => onChange(event.target.value)}
+        >
+          {projects?.length ? (
+            projects.map((item) => (
+              <option key={item.id} value={item.id}>
+                {item.name}
+              </option>
+            ))
+          ) : (
+            <option value="">{projects ? "No projects" : "Loading…"}</option>
+          )}
+        </Select>
+        <ChevronDown className="lens-settings-select-caret" aria-hidden="true" />
+      </span>
+    </label>
+  );
+}
+
+/** Phone bar: "Settings ▾" opens the rail as a drawer; search on the right. */
+function SettingsCompactNav({
+  contributions,
+  activeContribution,
+  section,
+  setSection,
+}: {
+  contributions: readonly SettingsContribution[];
+  activeContribution: SettingsContribution | null;
+  section: string;
+  setSection: (section: string) => void;
+}) {
+  const { closeSettings } = useSettings();
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [finderOpen, setFinderOpen] = useState(false);
+
+  return (
+    <div className="lens-settings-compact-bar">
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        className="lens-settings-compact-switcher"
+        data-testid="settings-section-switcher"
+        aria-haspopup="dialog"
+        aria-label={
+          activeContribution
+            ? `Settings pages, current: ${activeContribution.rail.label}`
+            : "Settings pages"
+        }
+        onClick={() => setDrawerOpen(true)}
+      >
+        <PanelLeft className="lens-settings-compact-switcher-icon" aria-hidden="true" />
+        <span className="lens-settings-compact-switcher-label">Settings</span>
+        <ChevronDown
+          className="lens-settings-compact-switcher-caret"
+          aria-hidden="true"
+        />
+      </Button>
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        className="lens-settings-compact-search"
+        data-testid="settings-compact-search"
+        aria-label="Find a setting"
+        onClick={() => setFinderOpen(true)}
+      >
+        <Search className="lens-settings-compact-search-icon" aria-hidden="true" />
+      </Button>
+      {drawerOpen ? (
+        <SettingsDialog
+          title="Settings"
+          kind="drawer"
+          onClose={() => setDrawerOpen(false)}
+          testid="settings-drawer-dialog"
+        >
+          <div className="lens-settings-drawer" data-testid="settings-drawer">
+            <SettingsNavGroups
+              contributions={contributions}
+              activePageId={section}
+              onSelect={(pageId) => {
+                setDrawerOpen(false);
+                setSection(pageId);
+              }}
+              testidPrefix="settings-drawer"
+            />
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                setDrawerOpen(false);
+                closeSettings();
+              }}
+              className="lens-settings-back lens-settings-drawer-back"
+              data-testid="settings-compact-back"
+            >
+              <ArrowLeft className="lens-settings-compact-back-icon" aria-hidden="true" />
+              <span>Back to app</span>
+            </Button>
+          </div>
+        </SettingsDialog>
+      ) : null}
+      {finderOpen ? (
+        <SettingsFinder
+          contributions={contributions}
+          onClose={() => setFinderOpen(false)}
+          setSection={setSection}
+        />
       ) : null}
     </div>
   );
@@ -393,6 +927,39 @@ function revealSettingsRow(row: HTMLElement): void {
 function useSettingsSection() {
   const settings = useSettings();
   return [settings.section, settings.setSection] as const;
+}
+
+function SettingsNavItem({
+  active,
+  icon,
+  label,
+  testid,
+  onClick,
+}: {
+  active: boolean;
+  icon: ReactNode;
+  label: string;
+  testid?: string;
+  onClick: () => void;
+}) {
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="sm"
+      onClick={onClick}
+      data-active={active ? "true" : "false"}
+      aria-current={active ? "page" : undefined}
+      data-testid={testid}
+      className="lens-settings-nav-item"
+    >
+      {icon}
+      <span>{label}</span>
+      {active ? (
+        <ChevronRight aria-hidden="true" className="lens-settings-nav-current" />
+      ) : null}
+    </Button>
+  );
 }
 
 function settingsNavGraphic(contribution: SettingsContribution): ReactNode {

@@ -49,7 +49,6 @@ export function mapLegacyBriefTabToSubview(initial: unknown): AgentBriefSubview 
     case "msgs":
     case "inbox":
       return "msgs";
-    case "tasks":
     case "help":
     case "helpers":
       return "help";

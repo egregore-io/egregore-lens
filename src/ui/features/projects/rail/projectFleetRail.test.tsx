@@ -2,7 +2,6 @@
 // The project-scoped rail's Fleet section: native running sessions behave as
 // before, provider-linked members render beside them, never count as running
 // and open only through the integration seat with their link id.
-import { standOnPhone } from "@/testing/phone";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import React from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -35,8 +34,6 @@ import { ProjectsRailSections } from "./ProjectsRailSections";
 
 afterEach(cleanup);
 beforeEach(() => {
-  // The phone keeps the whole project in its rail; elsewhere only the pages of it stand there.
-  standOnPhone();
   Object.assign(agentsChannels, { ready: false, header: null, body: null });
   linked.members = [];
   linked.open.mockReset();

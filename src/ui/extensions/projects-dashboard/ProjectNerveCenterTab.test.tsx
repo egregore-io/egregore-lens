@@ -158,7 +158,7 @@ describe("Nerve Center home header (C-028, C-037)", () => {
 
 describe("Nerve Center home widgets (C-029 to C-036)", () => {
   it("lists pages by title with section pills and their counts", async () => {
-    await renderHome({ layout: "spotlight" });
+    await renderHome();
     const pills = within(screen.getByRole("group", { name: "Filter pages by section" }));
     expect(pills.getAllByRole("button").map((pill) => pill.textContent)).toEqual([
       "All 5", "Plans 1", "Specs 1", "Briefs 1", "Reports 1", "Documents 1", "Decisions 0", "RCAs 0",
@@ -178,7 +178,7 @@ describe("Nerve Center home widgets (C-029 to C-036)", () => {
   });
 
   it("searches pages and works with the pills; a miss says so and offers the way back", async () => {
-    await renderHome({ layout: "spotlight" });
+    await renderHome();
     const search = screen.getByRole("searchbox", { name: "Search pages" });
     fireEvent.change(search, { target: { value: "brief" } });
     // The widgets step aside while searching; results come straight below.
@@ -198,7 +198,7 @@ describe("Nerve Center home widgets (C-029 to C-036)", () => {
   });
 
   it("says who writes here from owners, with the author header as the fallback", async () => {
-    await renderHome({ layout: "spotlight" });
+    await renderHome();
     expect(screen.getByLabelText("Who writes here").title).toBe("scribe, triage and 1 other write here");
   });
 
@@ -215,7 +215,7 @@ describe("Nerve Center home widgets (C-029 to C-036)", () => {
       ],
     };
     listProjectDocsMock.mockImplementation(async (_projectId: string, kind: string) => ({ project_id: "p1", kind, docs: docs[kind] ?? [] }));
-    await renderHome({ layout: "spotlight" });
+    await renderHome();
     expect(screen.getByLabelText("Who writes here").title).toBe("pilot, Planner and 1 other write here");
     const list = screen.getByRole("list", { name: "All pages" });
     const ownerOf = (title: string) =>
@@ -227,13 +227,22 @@ describe("Nerve Center home widgets (C-029 to C-036)", () => {
 
   it("shows Recently updated newest first, with section and age, and opens a page from it", async () => {
     const onPageSpy = vi.fn();
-    await renderHome({ layout: "spotlight", onPageSpy });
+    await renderHome({ onPageSpy });
     const recent = screen.getByRole("region", { name: "Recently updated" });
     const rows = within(recent).getAllByRole("button");
     expect(rows[0].textContent).toContain("Smoked glass token spec");
     expect(rows[0].textContent).toContain("Specs · 4m");
     fireEvent.click(rows[0]);
     expect(onPageSpy).toHaveBeenLastCalledWith({ kind: "docs", slug: "glass", title: "Smoked glass token spec" });
+  });
+
+  it("opens Horizon by default and links the landscape to the featured plan", async () => {
+    const onPageSpy = vi.fn();
+    const { container } = await renderHome({ onPageSpy });
+    expect(container.querySelector('[data-style="horizon"] .lens-nerve-feature svg.sky')).toBeTruthy();
+    expect(screen.getByText(/Reports show audit indexes/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "View details" }));
+    expect(onPageSpy).toHaveBeenLastCalledWith({ kind: "plans", slug: "v7-plan", title: "Nerve Center v7 build plan" });
   });
 
   it("has a tile for each section with its count; the spotlight opens the latest page", async () => {
@@ -257,6 +266,7 @@ describe("Section landing (C-038) and the narrow section strip", () => {
     container.style.overflowY = "auto";
     fireEvent.click(screen.getByRole("button", { name: "Open Briefs, 1 page" }));
     expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("region", { name: "Page collections" })).toBeNull();
     fireEvent.change(screen.getByRole("searchbox"), { target: { value: "close" } });
     fireEvent.change(screen.getByLabelText("Author"), { target: { value: "Planner" } });
     fireEvent.change(screen.getByLabelText("Sort pages"), { target: { value: "Title A–Z" } });
@@ -272,7 +282,7 @@ describe("Section landing (C-038) and the narrow section strip", () => {
     expect((screen.getByLabelText("Author") as HTMLSelectElement).value).toBe("Planner");
     expect((screen.getByLabelText("Sort pages") as HTMLSelectElement).value).toBe("Title A–Z");
     fireEvent.click(screen.getByRole("button", { name: "Nerve Center" }));
-    expect(screen.getByRole("button", { name: "Open Briefs, 1 page" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Page collections" })).toBeTruthy();
   });
 
   it("lists all six collections, keeping Decisions separate and offering the empty RCA template", async () => {
@@ -284,7 +294,7 @@ describe("Section landing (C-038) and the narrow section strip", () => {
       expect(screen.getByRole("heading", { level: 1, name: option.text })).toBeTruthy();
     }
     expect(screen.getByText("No RCAs yet")).toBeTruthy();
-    fireEvent.click(screen.getAllByRole("button", { name: /Use RCA template/ })[0]!);
+    fireEvent.click(screen.getByRole("button", { name: /Use RCA template/ }));
     expect(await screen.findByRole("dialog")).toBeTruthy();
   });
 
@@ -297,7 +307,7 @@ describe("Section landing (C-038) and the narrow section strip", () => {
     await renderHome({ initialTarget: { section: "rcas" } });
     const rows = () => within(screen.getByRole("list", { name: "RCAs pages" })).getAllByRole("button");
     expect(rows()).toHaveLength(24);
-    fireEvent.click(screen.getByRole("button", { name: /^Show 2 more of 26/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Show more/ }));
     expect(rows()).toHaveLength(26);
     fireEvent.change(screen.getByLabelText("Sort pages"), { target: { value: "Oldest first" } });
     expect(rows()[0].textContent).toContain("Report 00");
@@ -347,6 +357,7 @@ describe("Section landing (C-038) and the narrow section strip", () => {
     expect(screen.getByRole("heading", { level: 1, name: "Documents" })).toBeTruthy();
     fireEvent.click(within(screen.getByRole("navigation", { name: "Breadcrumb" })).getByRole("button", { name: "Nerve Center" }));
     expect(screen.getByRole("heading", { level: 1, name: "Nerve Center" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Page collections" })).toBeTruthy();
   });
 
   it("shows read, changed and new when the build keeps read state", async () => {

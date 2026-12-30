@@ -27,7 +27,7 @@ import {
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "@/ui/design/primitives";
 import { ProjectWidgetManagerContext } from "@/ui/design/primitives/projectWidgetSlots";
 import { OneOf, RowButton, RowGroup, SettingLine, TextField } from "@/ui/design/patterns/settingRows";
-import { usePictureFamily } from "./projectDesign";
+import { useThemeScopeProps } from "@/ui/design/ThemeScope";
 import { COVERS, ProjectLandscape, coverIndex } from "@/ui/design/ProjectLandscape";
 import { DecoProjectCover } from "@/ui/design/DecoProjectCover";
 import { PROJECT_ICONS, projectIconForValue } from "@/ui/design/projectIcons";
@@ -193,7 +193,7 @@ export function ProjectSettings({
   children?: ReactNode;
 }) {
   const project = detail.project;
-  const pictures = usePictureFamily();
+  const deco = useThemeScopeProps()["data-pc-design"] === "deco";
 
   const [openPanel, setOpenPanel] = useState<SettingsPanelKind>("general");
   const [teamRosterOpen, setTeamRosterOpen] = useState(false);
@@ -1048,10 +1048,10 @@ export function ProjectSettings({
                                   aria-pressed={!customCover && activeCoverIndex === index}
                                   onClick={() => selectCover(coverName)}
                                 >
-                                  {pictures === "starlight" ? (
-                                    <ProjectLandscape index={index} />
-                                  ) : (
+                                  {deco ? (
                                     <DecoProjectCover index={index} small />
+                                  ) : (
+                                    <ProjectLandscape index={index} />
                                   )}
                                 </button>
                               ))}

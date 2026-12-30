@@ -1692,8 +1692,8 @@
   }
 
   .lens-board-cal-day-badge[data-today="true"] {
-    background: var(--lens-text-primary);
-    color: var(--lens-bg-primary);
+    background: var(--lens-accent-faint);
+    color: var(--lens-text-on-accent);
   }
 
   .lens-board-cal-cell-count {

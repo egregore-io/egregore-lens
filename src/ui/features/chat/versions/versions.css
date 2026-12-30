@@ -1,4 +1,5 @@
-/* The two versions of the chat: Sleek and Detailed. The chat of the phone has none of these. */
+/* The two versions of the chat under Obsidian Deco: Sleek and Detailed. The chat of
+   every other theme has none of these. */
 @layer lens-features {
   .lens-chat-version, .lens-composer-auxbar[data-framed="true"] {
     --chat-line: color-mix(in srgb, var(--lens-text-primary) 9%, transparent);

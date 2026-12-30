@@ -1240,16 +1240,16 @@ html:not([data-lens-phone]) .nx-session-chat .lens-composer-auxbar {
 html:not([data-lens-phone]) .nx-session-chat .lens-chat-turn-user {
   padding-inline-end: max(0px, (100% - min(var(--lens-chat-max-width), 42rem)) / 2);
 }
-/* It ends where the text ends, like code, tables and steps. */
-html:root:not([data-lens-phone]) .nx-session-chat .lens-chat-turn-user {
+/* Under Obsidian Deco it ends where the text ends, like code, tables and steps. */
+html[data-lens-theme="obsidian-deco"]:not([data-lens-phone]) .nx-session-chat .lens-chat-turn-user {
   padding-inline-end: 0;
 }
-/* What a chat has to say about itself is a card of the theme, as wide as the text. */
-html:root:not([data-lens-phone]) .nx-session-chat .nx-conversation-banners {
+/* Under Obsidian Deco what a chat has to say about itself is a card of the theme, as wide as the text. */
+html[data-lens-theme="obsidian-deco"]:not([data-lens-phone]) .nx-session-chat .nx-conversation-banners {
   /* The room of the scrollbar, which the text has on both sides. */
   padding-inline-start: calc(var(--lens-space-4) + var(--lens-scrollbar-gutter));
 }
-html:root:not([data-lens-phone]) .nx-session-chat .nx-banner {
+html[data-lens-theme="obsidian-deco"]:not([data-lens-phone]) .nx-session-chat .nx-banner {
   inline-size: 100%;
   max-inline-size: min(var(--lens-chat-max-width), max(42rem, 26rem + 26cqi), calc(100cqi - 2 * var(--lens-space-6) - 2.75rem));
   margin-inline: auto;

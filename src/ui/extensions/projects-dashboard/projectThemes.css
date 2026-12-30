@@ -216,7 +216,7 @@
   }
 }
 
-.pc-themes[data-mode=gallery][data-pc-design] {
+.pc-themes[data-mode=gallery][data-pc-design=deco] {
   font-size: var(--lens-text-sm);
   & header, & .pc-design-picker, & .pc-designs > div {
     border: 1px solid var(--pc-form-line);

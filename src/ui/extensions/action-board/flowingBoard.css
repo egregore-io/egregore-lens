@@ -1,4 +1,4 @@
-/* The Kanban: one ribbon over all stages, and stages that open and close under it. */
+/* The Kanban of Obsidian Deco: one ribbon over all stages, and stages that open and close under it. */
 @layer lens-features {
   .board-flow {
     display: grid;

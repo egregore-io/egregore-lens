@@ -131,6 +131,7 @@ function makeUi(
 const cleanupUis = new Set<NexusUi>();
 
 beforeEach(() => {
+  document.documentElement.dataset.lensTheme = "obsidian-deco";
 });
 
 afterEach(() => {
@@ -141,6 +142,7 @@ afterEach(() => {
     setAgentAccountStoreForTest(ui, null);
   }
   cleanupUis.clear();
+  delete document.documentElement.dataset.lensTheme;
   vi.mocked(openProfile).mockReset();
   vi.mocked(openAgentPage).mockReset();
   vi.restoreAllMocks();
@@ -418,6 +420,14 @@ describe("AgentsPageDeco in Obsidian Deco", () => {
         outcome: { outcome: "selected", optionId: "opt-allow" },
       });
     });
+  });
+
+  it("keeps the classic Agents view untouched on non-Deco themes", () => {
+    delete document.documentElement.dataset.lensTheme;
+    const { ui } = makeUi([makeMember()], [makeRuntime()]);
+    render(<AgentsView ui={ui} />);
+    expect(screen.queryByTestId("nexus-agents-places")).toBeNull();
+    expect(screen.getByPlaceholderText("Search agents, roles or harnesses")).toBeTruthy();
   });
 
   it("shows Could not read the agent list with Try again instead of No agents yet when roster reading fails", () => {

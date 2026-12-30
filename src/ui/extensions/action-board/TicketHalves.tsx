@@ -16,14 +16,12 @@ import { useSurfaceFramePlacement, useSurfaceHeader, type SurfaceHeaderItem } fr
 import { reportKinds, ReportSaved, useBoardReport, type ReportKind } from "../ReportAction";
 import { captureBoardIntent, isDone, itemKind, type BoardIntent } from "./actionBoardColumns";
 import { TicketFrameControls, shownTicket, ticketHeaderDeclaration } from "./actionBoardTicketHeader";
-import { closeTicketPopup, openLinkedTicketPopup } from "./actionBoardTicketOpen";
+import { openLinkedTicketPopup } from "./actionBoardTicketOpen";
 import { actionDisplayTitle, criteriaLines, formatActorDisplay, storyProgress, type ActionItem, type ActionStatus, type DraftAction } from "./actionBoardModel";
 import { readActionBoardItems } from "./actionBoardStore";
 import { CopyAlias, StatusRing } from "./ActionBoardShared";
 import { TaskDescription, TaskOwnerMark, TaskOwnerPeek, TaskTextField, type TaskOwnerControl } from "./ActionBoardTaskOpen";
 import { TicketRowsComing } from "./TicketComing";
-import { TicketReview } from "./TicketReview";
-import { JiraConflictPanel } from "./jira/JiraConflictPanel";
 import { useIdleReminders } from "./AgentNudges";
 import { useFollowUp } from "./FileFollowUp";
 import { TicketBelongings } from "./TicketBelongings";
@@ -42,7 +40,7 @@ import "./ticketHalves.css";
 
 const SUBTASKS_SHOWN = 8;
 /** A part of the page, or the tab of another plug-in by its id. */
-type Side = "comments" | "updates" | "review" | "details" | (string & {});
+type Side = "comments" | "updates" | "details" | (string & {});
 
 export type TicketHalvesProps = {
   /** The ticket as it is stored. */
@@ -74,9 +72,6 @@ export type TicketHalvesProps = {
     asking: boolean;
     discard: () => void;
     goOn: () => void;
-    /** The form with every field, while it is asked for. It stands in the place of the texts. */
-    form?: ReactNode;
-    more: () => void;
   };
   onStatus: (status: ActionStatus, opened: BoardIntent) => void;
   onMoveToIdeas: ((opened: BoardIntent) => void) | null;
@@ -145,10 +140,8 @@ export function TicketHalves(props: TicketHalvesProps) {
   }, [item.id, comments.initialThreadRef, comments.threadOpenRequest]);
   useEffect(() => { setFilter("all"); setGoTo(null); setWide(false); }, [item.id]);
   const added = tabs.find((tab) => tab.id === chosen);
-  // Its rounds have a place of their own once somebody was asked to look at it.
-  const reviewed = Boolean(item.activeReview) || itemKind(item) === "review" || happened.rows.some((row) => row.kind === "review");
   // A plug-in that goes takes its tab along.
-  const side: Side | null = chosen === null ? null : added || chosen === "updates" || chosen === "details" || (chosen === "review" && reviewed) ? chosen : "comments";
+  const side: Side | null = chosen === null ? null : added || chosen === "updates" || chosen === "details" ? chosen : "comments";
   const arrives = view?.id === item.id && view.arrives ? "" : undefined;
 
   const back = sentBack(happened.rows);
@@ -172,17 +165,10 @@ export function TicketHalves(props: TicketHalvesProps) {
   const phone = usePhoneBoard();
   // A window and a phone page have no menu of their own to fold into, nor the link that is in it.
   const ownMenu = phone || placement === null || placement === "overlay";
-  // Taken when the menu opens and held: a choice made after the ticket moved on is refused, not sent elsewhere.
-  const menuOpened = useRef<BoardIntent | null>(null);
-  const onMenu = () => { menuOpened.current = captureBoardIntent(item.egregoreProjectId || "", item.id); };
   const extras: Extra[] = [
-    ...(item.ref ? [{ id: "board", label: "Show on the board", icon: <SquareKanban aria-hidden="true" />, run: () => {
-      // The window over the page would stand in front of the board.
-      if (placement === "overlay") closeTicketPopup({ restoreFocus: false });
-      void goToSource({ kind: "ticket", alias: item.ref! }, {
-        ...(layout ? { layout } : {}), ...(navigation ? { navigation } : {}), ...(runtime ? { runtime } : {}),
-      });
-    } }] : []),
+    ...(item.ref ? [{ id: "board", label: "Show on the board", icon: <SquareKanban aria-hidden="true" />, run: () => void goToSource({ kind: "ticket", alias: item.ref! }, {
+      ...(layout ? { layout } : {}), ...(navigation ? { navigation } : {}), ...(runtime ? { runtime } : {}),
+    }) }] : []),
     ...(props.onOpenOwn && item.ref ? [{ id: "own", label: "Open in its own tab", icon: <SquareArrowOutUpRight aria-hidden="true" />, run: () => props.onOpenOwn!(item) }] : []),
     ...(item.ref && ownMenu ? [{ id: "copy", label: "Copy link", icon: <Link2 aria-hidden="true" />, run: () => void navigator.clipboard?.writeText(item.ref!) }] : []),
     ...(report ? [{ id: "report", label: "Write a report", icon: <FileText aria-hidden="true" />, menu: (Object.entries(reportKinds) as [ReportKind, string][]).map(([kind, label]) =>
@@ -193,7 +179,7 @@ export function TicketHalves(props: TicketHalvesProps) {
       icon: <Bell aria-hidden="true" />, run: reminders.ready ? reminders.toggle : undefined }] : []),
     ...(item.idea && onPatch ? [{ id: "promote", label: "Move to To do", icon: <ListTodo aria-hidden="true" />, run: () => promote() }] : []),
     ...(!item.idea && props.onMoveToIdeas ? [{ id: "ideas", label: "Move to Ideas", icon: <Lightbulb aria-hidden="true" />,
-      run: () => props.onMoveToIdeas!(menuOpened.current?.target === item.id ? menuOpened.current : captureBoardIntent(item.egregoreProjectId || "", item.id)) }] : []),
+      run: () => props.onMoveToIdeas!(captureBoardIntent(item.egregoreProjectId || "", item.id)) }] : []),
     ...(!item.archivedAt ? [{ id: "archive", label: "Archive…", icon: <Archive aria-hidden="true" />, run: () => setAsking({ id: item.id, what: "archive" }) }] : []),
     ...(props.onDelete ? [{ id: "delete", label: "Delete…", icon: <Trash2 aria-hidden="true" />, run: () => setAsking({ id: item.id, what: "delete" }), danger: true }] : []),
   ];
@@ -205,7 +191,6 @@ export function TicketHalves(props: TicketHalvesProps) {
   const promote = () => patch({ idea: false, kind: "ticket", status: "todo" });
 
   const editing = edit.active;
-  const conflict = item.jira?.state === "linked" ? item.jira.link.conflict : null;
   const declared = frame?.taskId === item.id ? ticketHeaderDeclaration({
     task: item, onEdit: editing ? edit.save : edit.start, popOut: frame.popOut, keepOpen: frame.keepOpen,
     goToActionBoard: frame.goToActionBoard, dock: frame.dock, editDisabled: edit.blocked ? "Editing unavailable" : undefined,
@@ -221,7 +206,7 @@ export function TicketHalves(props: TicketHalvesProps) {
           // The page's own row in the menu says the same.
           : entry.id === "go-to-board" ? [] : [entry]),
       ...(ownMenu
-        ? [{ id: "more", label: `More ${word} actions`, kind: "tool" as const, content: <MoreMenu word={word} extras={extras} onOpen={onMenu} /> }]
+        ? [{ id: "more", label: `More ${word} actions`, kind: "tool" as const, content: <MoreMenu word={word} extras={extras} /> }]
         : extras.map(({ id, label, icon, run, menu }): SurfaceHeaderItem => ({
           id, label, icon, fold: "always", kind: "tool", ...(menu ? { menuContent: menu } : {}), ...(run ? { onSelect: run } : {}),
         }))),
@@ -258,17 +243,15 @@ export function TicketHalves(props: TicketHalvesProps) {
       {props.bar?.actions}
       {editing ? done
         : <IconButton size="icon-sm" variant="ghost" aria-label="Edit" title="Edit the title and the text" disabled={edit.blocked} onClick={edit.start}><Pencil aria-hidden="true" /></IconButton>}
-      <MoreMenu word={word} extras={extras} onOpen={onMenu} />
+      <MoreMenu word={word} extras={extras} />
     </div>}
     <div className="ticket-halves-in">
       <article className="ticket-what" aria-label={actionDisplayTitle(item)}>
-        {/* Nothing goes on between the two boards until the person has chosen: before everything else. */}
-        {conflict ? <JiraConflictPanel key={item.id} itemId={item.id} conflict={conflict} /> : null}
         {story ? <button type="button" className="ticket-part" {...open(story)}>
           <CornerLeftUp aria-hidden="true" /><span>Part of {story.ref ? `${story.ref}, ` : ""}{actionDisplayTitle(story)}</span>
           {props.pathProgress ? <small>{props.pathProgress.done} of {props.pathProgress.total} done</small> : null}
         </button> : null}
-        {editing && !edit.form ? <TaskTextField line autoFocus className="lens-task-title-field" label="Title" placeholder="Title" value={edit.draft.title}
+        {editing ? <TaskTextField line autoFocus className="lens-task-title-field" label="Title" placeholder="Title" value={edit.draft.title}
           control={mentionControl} onChange={(title) => edit.change({ title })} onSave={edit.save} onCancel={edit.escape} />
           : <h2>{actionDisplayTitle(item)}</h2>}
         <Standing key={item.id} {...props} held={held}
@@ -304,12 +287,12 @@ export function TicketHalves(props: TicketHalvesProps) {
           <span data-cut="" data-coming={!back.text && happened.loading ? "" : undefined}><b>{person(back.who) || "A review"} sent it back{back.text ? ":" : ""}</b> {back.text.split("\n")[0]}</span><ChevronRight aria-hidden="true" />
         </button> : null}
 
-        {edit.form && editing ? <div className="ticket-every-field">{edit.form}</div> : editing ? <TaskTextField label="Description" placeholder="Say what it is about" value={edit.draft.description}
+        {editing ? <TaskTextField label="Description" placeholder="Say what it is about" value={edit.draft.description}
           control={mentionControl} onChange={(description) => edit.change({ description })} onSave={edit.save} onCancel={edit.escape} />
           : item.description.trim() ? <TaskDescription text={item.description} />
             : <button type="button" className="ticket-quiet-action" disabled={edit.blocked} onClick={edit.start}><Pencil aria-hidden="true" />Say what it is about</button>}
         {bug.map(({ label, text }) => <section key={label}><h3>{label}</h3><TaskDescription text={text} /></section>)}
-        {edit.form && editing ? null : editing ? <section><h3>Done when</h3><TaskTextField label="Acceptance criteria" placeholder="It is done when…" value={edit.draft.acceptance_criteria}
+        {editing ? <section><h3>Done when</h3><TaskTextField label="Acceptance criteria" placeholder="It is done when…" value={edit.draft.acceptance_criteria}
           control={mentionControl} onChange={(acceptance_criteria) => edit.change({ acceptance_criteria })} onSave={edit.save} onCancel={edit.escape} /></section>
           : criteria.length ? <section><h3>Done when</h3><ul className="ticket-criteria" aria-label="Acceptance criteria">
             {criteria.map((line, index) => <li key={index} data-done={line.done || undefined}><ReferenceText text={line.text} code projectId={project} /></li>)}
@@ -319,7 +302,6 @@ export function TicketHalves(props: TicketHalvesProps) {
           <Button size="sm" variant="ghost" autoFocus onClick={edit.goOn}>Keep editing</Button>
         </>}>Discard your changes?</TicketStrip> : editing ? <p className="ticket-edit-state">
           <span role="status">{edit.saving ? "Saving…" : edit.dirty ? "Not saved yet. Done saves it." : ""}</span>
-          {edit.form ? null : <button type="button" className="ticket-quiet-action" disabled={edit.saving} onClick={edit.more}>More fields</button>}
           <button type="button" className="ticket-quiet-action" disabled={edit.saving} onClick={edit.escape}>Cancel</button>
         </p> : edit.dirty ? <TicketStrip actions={<Button size="sm" variant="ghost" disabled={edit.blocked} onClick={edit.start}>Go on</Button>}>
           What you wrote here is not saved.
@@ -338,8 +320,7 @@ export function TicketHalves(props: TicketHalvesProps) {
       </article>
       <section className="ticket-story-side" aria-label="What happened">
         <nav aria-label={inWords(item.egregoreProjectId, "Ticket sections")}>
-          {[{ id: "comments", label: "Comments", mark: said?.open ? <small>{said.open}</small> : null }, { id: "updates", label: "Updates", mark: null },
-            ...(reviewed ? [{ id: "review", label: "Review", mark: null }] : []), ...tabs,
+          {[{ id: "comments", label: "Comments", mark: said?.open ? <small>{said.open}</small> : null }, { id: "updates", label: "Updates", mark: null }, ...tabs,
             { id: "details", label: "Details", mark: null }].map(({ id, label, mark }) =>
             <button key={id} type="button" aria-pressed={side === id} onClick={() => setView({ id: item.id, side: id })}>{label}{mark}</button>)}
           <span />
@@ -359,7 +340,6 @@ export function TicketHalves(props: TicketHalvesProps) {
           <TicketHappenedList item={item} read={happened} filter={filter} goTo={goTo} />
           <TicketProgressBox item={item} addUpdate={happened.addUpdate} />
         </div> : null}
-        {side === "review" ? <div className="ticket-side-part"><TicketReview item={item} /></div> : null}
         {side === "details" ? <TicketFields item={item} projects={props.projects} tracks={props.tracks} manager={props.manager} onPatch={onPatch}
           reviewer={item.activeReview?.reviewerId} reviewerPicker={itemKind(item) === "review" ? <TicketReviewerMenu item={item} name={reviewerName}
             candidates={owner.control?.candidates ?? []} onAsk={onPatch ? (reviewerId) => patch({ reviewerId }) : undefined} /> : undefined} madeBy={made?.who} lastSeenAt={happened.rows.at(-1)?.at}
@@ -370,8 +350,8 @@ export function TicketHalves(props: TicketHalvesProps) {
   </div>;
 }
 
-function MoreMenu({ word, extras, onOpen }: { word: string; extras: readonly Extra[]; onOpen: () => void }) {
-  return <DropdownMenu onOpenChange={(open) => { if (open) onOpen(); }}>
+function MoreMenu({ word, extras }: { word: string; extras: readonly Extra[] }) {
+  return <DropdownMenu>
     <DropdownMenuTrigger asChild><IconButton size="icon-sm" variant="ghost" aria-label={`More ${word} actions`} title="More"><MoreHorizontal aria-hidden="true" /></IconButton></DropdownMenuTrigger>
     <DropdownMenuContent align="end" className="ticket-more-menu">{extras.map(({ id, label, icon, run, menu, danger }) => menu
       ? <DropdownMenuSub key={id}><DropdownMenuSubTrigger>{icon}{label}</DropdownMenuSubTrigger>

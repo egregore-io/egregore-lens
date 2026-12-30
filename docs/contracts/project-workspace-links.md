@@ -446,15 +446,14 @@ local to each tab. Imports and exports use the same validated names.
  adds optional `design` to `appearance.defaults` and each tab in v1
 bundles. A tab overrides its project, which otherwise follows the loaded
 Lens theme. Use `deco` for Obsidian Deco and `starlight` for Obsidian Starlight.
-An omitted key inherits. Global `obsidian-starlight` wears the pictures of
-Starlight, every other theme those of Deco. A design chooses pictures only:
-the layouts are the same in all of them. A change of design preserves layout, accent, finish and widget
+An omitted key inherits. Only global `obsidian-deco` opts into Deco by
+default. A change of design preserves layout, accent, finish and widget
 choices. The saved Horizon key remains `horizon`. Custom layouts and
 explicit widget arrangements keep their structure. The resolved
 `data-pc-design` travels with the verified target, including peeks.
 
-Standard layouts place the work queue and activity beside a
-project summary, and group documents around a featured page. The embedded
+On standard layouts Deco places the work queue and activity beside a
+project summary, and groups documents around a featured page. The embedded
 Board starts in Kanban unless a view was requested or saved. The project
 job list includes a selected job inspector. Threads opens the newest
 matching discussion when none is selected and uses a horizontal list on

@@ -6,7 +6,6 @@
 // wide or folded, whatever its placement. Nexus has no safe per-session
 // project field yet, so every pane's project picker is unavailable with its
 // reason and never writes, not even for two sessions of the same agent.
-import "@/testing/composerItems";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
@@ -14,7 +13,7 @@ import { SurfaceFrame } from "@/ui/workbench/frame/SurfaceFrame";
 import type { SurfacePlacement } from "@/ui/workbench/frame/surfaceHeader";
 import { makeConversation } from "./components/Conversation";
 import type { PluginContext } from "./plugin-api";
-import { describeDesigns, openComposerMenu, plusRows, press } from "@/testing/composerDesigns";
+import { describeDesigns, plusRows, press } from "@/testing/composerDesigns";
 import { NexusUi } from "./runtime";
 
 const lensProjects = vi.hoisted(() => ({
@@ -261,14 +260,20 @@ const projectWrites = (invoke: ReturnType<typeof vi.fn>) =>
   invoke.mock.calls.filter(([verb]) => /project|metadata/i.test(String(verb)));
 const UNAVAILABLE = "Nexus cannot save a project for one session yet";
 
+function openMore(name: string) {
+  const trigger = within(pane(name)).getByRole("button", { name: "More session controls" });
+  fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+  return within(screen.getByTestId("composer-overflow-menu"));
+}
+
 describe("each Nexus pane owns its session's project and Brief", () => {
-  it.each([WIDE, NARROW])("two panes on two sessions of the same agent, %ipx wide: neither picker writes", async (width) => {
+  it("two wide panes on two sessions of the same agent: neither picker writes", async () => {
     const { invoke } = await mountPanes(
       [
         { lane: SAME_A, placement: "main" },
         { lane: SAME_B, placement: "rail" },
       ],
-      width,
+      WIDE,
     );
     for (const name of ["a", "b"]) {
       const picker = within(pane(name)).getByTestId("composer-project-picker") as HTMLButtonElement;
@@ -276,6 +281,26 @@ describe("each Nexus pane owns its session's project and Brief", () => {
       expect(picker.title).toContain(UNAVAILABLE);
       fireEvent.pointerDown(picker, { button: 0, ctrlKey: false });
       expect(screen.queryByText("Project scope")).toBeNull();
+    }
+    expect(projectWrites(invoke)).toHaveLength(0);
+  });
+
+  it("two folded panes on two sessions of the same agent: the More entry is unavailable and writes nothing", async () => {
+    const { invoke } = await mountPanes(
+      [
+        { lane: SAME_A, placement: "split" },
+        { lane: SAME_B, placement: "window" },
+      ],
+      NARROW,
+    );
+    for (const name of ["a", "b"]) {
+      expect(within(pane(name)).queryByTestId("composer-project-picker")).toBeNull();
+      const entry = openMore(name).getByTestId("composer-overflow-project-picker");
+      expect(entry.getAttribute("data-disabled")).not.toBeNull();
+      expect(entry.textContent).toContain(UNAVAILABLE);
+      fireEvent.click(entry);
+      expect(screen.queryByText("Project scope")).toBeNull();
+      fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
     }
     expect(projectWrites(invoke)).toHaveLength(0);
   });
@@ -294,14 +319,13 @@ describe("each Nexus pane owns its session's project and Brief", () => {
 
   it("a peer lane says honestly that its Brief and project live on its own machine", async () => {
     const { invoke, openSurface } = await mountPanes([{ lane: PEER, placement: "rail" }], WIDE);
+    const brief = within(pane("peer")).getByRole("button", { name: "Session brief" }) as HTMLButtonElement;
+    expect(brief.disabled).toBe(true);
+    expect(brief.title).toBe("A peer lane's Brief opens on its own machine");
     const picker = within(pane("peer")).getByTestId("composer-project-picker") as HTMLButtonElement;
     expect(picker.disabled).toBe(true);
     expect(picker.title).toContain("A peer lane's project is set on its own machine");
-    const menu = await openComposerMenu(undefined, pane("peer"));
-    const brief = menu.getByTestId("composer-brief-button");
-    expect(brief.getAttribute("data-disabled")).not.toBeNull();
-    expect(brief.textContent).toContain("A peer lane's Brief opens on its own machine");
-    expect(menu.queryByTestId("composer-terminal-door")).toBeNull();
+    expect(within(pane("peer")).queryByTestId("composer-terminal-door")).toBeNull();
     fireEvent.click(brief);
     expect(openSurface).not.toHaveBeenCalled();
     expect(projectWrites(invoke)).toHaveLength(0);

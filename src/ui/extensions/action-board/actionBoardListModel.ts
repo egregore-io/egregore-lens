@@ -394,20 +394,17 @@ export function needsMockup(item: ActionItem) {
 
 export const possiblyStuck = (item: ActionItem) =>
   (item.activeReview?.round ?? 0) >= 3 || Number(item.metadata?.ignored_nudges) >= 2;
-const facetValues: Readonly<Record<Facet, (item: ActionItem) => string | readonly string[]>> = {
+const facetValues = {
   Status: (item: ActionItem) => statusLabel(item.status, item),
   Reviewer: (item: ActionItem) => item.activeReview?.reviewerId || "",
   "UI part": (item: ActionItem) => String(item.metadata?.ui_part || ""),
-  // One that both work on is found under either.
-  "Worked on by": (item: ActionItem) => ({ agent: "Agents", human: "People", mixed: ["Agents", "People"], unassigned: "" })[item.owner] ?? "",
   Project: (item: ActionItem) => item.project,
   Mine: (item: ActionItem) => isPersonAssignee(item.assignee.id) ? "Yes" : "No",
   "Has HOLD": (item: ActionItem) => hasHold(item) ? "Yes" : "No",
   "Possibly stuck": (item: ActionItem) => possiblyStuck(item) ? "Yes" : "No",
 };
-type Facet = "Status" | "Reviewer" | "UI part" | "Worked on by" | "Project" | "Mine" | "Has HOLD" | "Possibly stuck";
+type Facet = keyof typeof facetValues;
 export const facets = Object.keys(facetValues) as Facet[];
-const facetOf = (facet: Facet, item: ActionItem): readonly string[] => [facetValues[facet](item)].flat();
 
 export function typeGroups(items: readonly ActionItem[]): ListGroup[] {
   const groups = new Map<string, ListGroup>();
@@ -440,7 +437,7 @@ export function filterListItems(all: readonly ActionItem[], filter: ListFilter, 
   const active = facets.filter(key => filter.facets?.[key]?.size);
   const signals = listSignals(ctx);
   return decisionScope(all, filter).filter((item) => {
-    if (active.some(key => !facetOf(key, item).some(value => filter.facets?.[key]?.has(value)))) return false;
+    if (active.some(key => !filter.facets?.[key]?.has(facetValues[key](item)))) return false;
     if (filter.tags.size && !boardTags(item).some((tag) => filter.tags.has(tag))) return false;
     if (filter.types.size && !filter.types.has(taskType(item) ?? NO_TYPE)) return false;
     if (filter.assignees.size && !filter.assignees.has(item.assignee.id)) return false;
@@ -469,7 +466,7 @@ export function filterOptions(all: readonly ActionItem[]) {
   }
   const priorities = (Object.keys(PRIORITY_LABEL) as ActionPriority[]).filter((priority) => all.some((item) => item.priority === priority));
   return {
-    facets: facets.map(label => ({ label, values: [...new Set(all.flatMap(item => facetOf(label, item)))].sort() }))
+    facets: facets.map(label => ({ label, values: [...new Set(all.map(facetValues[label]))].sort() }))
       .filter(({ values }) => values.some(Boolean)),
     tags: [...tags].sort((a, b) => a.localeCompare(b)),
     types: [...types].sort((a, b) => Number(a === NO_TYPE) - Number(b === NO_TYPE) || a.localeCompare(b)),

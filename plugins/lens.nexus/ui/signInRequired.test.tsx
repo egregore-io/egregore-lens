@@ -20,8 +20,9 @@ import { agentStatus } from "./components/kit";
 import { AgentsGrid } from "./components/AgentsGrid";
 import { AgentsView } from "./components/AgentDirectory";
 import { makeRailSection } from "./components/RailSection";
-import { NexusSessionStreamStore } from "./sessionStreamStore";
 import { ProjectNexusIntegrationView, projectNexusFleetRows, type ProjectNexusUi } from "./ProjectNexusIntegration";
+import { briefState, supervisionLabel } from "./components/AgentBriefView";
+import type { AgentBriefFacts } from "./agentBrief";
 import { makeNexusPane } from "./components/NexusPane";
 import { Presence } from "./shared";
 import { buildProjectFleetLinkMembers } from "@/ui/extensions/projects-dashboard/projectFleet";
@@ -173,19 +174,16 @@ describe("Fleet rail", () => {
 });
 
 describe("Agents list and cards", () => {
-  const counted = (members?: NexusMember[]) => {
-    const { ui } = makeUi(members);
-    Object.assign(ui, { sessionStream: new NexusSessionStreamStore() });
-    render(<AgentsView ui={ui} />);
-    return document.querySelector(".nx-ag-subtitle > span")!.textContent;
-  };
-
   it("counts sign-in required apart from offline", () => {
-    expect(counted()).toBe("1 working, 1 sign-in required, 1 quiet, 1 not reachable");
+    const { ui } = makeUi();
+    render(<AgentsView ui={ui} />);
+    expect(screen.getByText("1 working · 1 idle · 1 sign-in required · 1 offline")).toBeTruthy();
   });
 
   it("keeps the count line unchanged when no agent needs sign-in", () => {
-    expect(counted(ROSTER.filter((m) => m.presence !== "needs_setup"))).toBe("1 working, 1 quiet, 1 not reachable");
+    const { ui } = makeUi(ROSTER.filter((m) => m.presence !== "needs_setup"));
+    render(<AgentsView ui={ui} />);
+    expect(screen.getByText("1 working · 1 idle · 1 offline")).toBeTruthy();
   });
 
   it("shows the Sign-in required pill and the card opens the sign-in lane", () => {
@@ -265,6 +263,25 @@ describe("project team", () => {
     const onlineRow = screen.getByRole("button", { name: "watcher, online" });
     expect(onlineRow.querySelector(".nx-project-presence")?.getAttribute("data-state")).toBe("online");
     expect(screen.queryByTestId("projects-fleet-sign-in-a_linker")).toBeNull();
+  });
+});
+
+describe("agent brief", () => {
+  const facts = (presence: string) => ({
+    presence,
+    connection: null,
+    runtimeStopped: false,
+    operatorStopped: false,
+    live: { turnActive: false, compactionActive: false, telemetry: null },
+  }) as unknown as AgentBriefFacts;
+
+  it("says Sign-in required in the warning tone, not Needs setup", () => {
+    expect(briefState(facts("needs_setup"), false)).toMatchObject({ label: SIGN_IN_REQUIRED_LABEL, tone: "warning" });
+    expect(supervisionLabel(facts("needs_setup"))).toBe(SIGN_IN_REQUIRED_LABEL);
+    // Others unchanged.
+    expect(briefState(facts("offline"), false).label).toBe("Offline");
+    expect(briefState(facts("online"), false).label).toBe("Idle");
+    expect(supervisionLabel(facts("offline"))).toBe("Offline");
   });
 });
 

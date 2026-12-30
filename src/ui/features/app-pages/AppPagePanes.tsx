@@ -3,7 +3,7 @@ import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
 import { AgentsPage } from "./AgentsPage";
 import { ExtensionsPage } from "./ExtensionsPage";
 import { MarketplacePage } from "./MarketplacePage";
-import { SettingsPage } from "./SettingsPage";
+import { SettingsContentPane, SettingsRailPane } from "./SettingsPage";
 
 export function ExtensionsPane(_props: PaneContributionRenderProps) {
   return <ExtensionsPage />;
@@ -22,10 +22,9 @@ export function ScaffoldsPane(_props: PaneContributionRenderProps) {
 }
 
 export function SettingsPane(_props: PaneContributionRenderProps) {
-  return <SettingsPage />;
+  return <SettingsContentPane />;
 }
 
-/** Says in the rail's contract that the settings are open. They bring their list along, so nothing is drawn here. */
 export function SettingsNavPane(_props: PaneContributionRenderProps) {
-  return null;
+  return <SettingsRailPane />;
 }

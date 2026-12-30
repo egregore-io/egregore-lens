@@ -1,7 +1,8 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { ArrowUpRight, Compass, Folder, Plus, Sparkles } from "lucide-react";
+import { ArrowUpRight, BookOpen, Compass, Folder, FolderGit2, Layers, Plus, Sparkles, Users } from "lucide-react";
 import { useLensRuntime } from "@/runtime";
 import { Button } from "@/ui/design/primitives";
+import { ProjectLandscape } from "@/ui/design/ProjectLandscape";
 import {
   listRegisteredExtensions,
   listRegisteredProjectIntegrations,
@@ -19,13 +20,22 @@ import "./ProjectWelcome.css";
 type Props = {
   projects: readonly Pick<ProjectMeta, "id" | "name">[];
   onOpenProject(id: string): void;
+  /** One sentence and one button, for a theme without the landscape. */
+  quiet?: boolean;
 };
 type Suggestions = { folders: string[]; harnesses: string[] };
+const VISITED = "lens.projects.welcome.v1";
 
-/** An invitation in the workspace: one sentence and one button. No wizard blocks navigation.
- * Suggestions never leave the guide behind it. */
+function firstVisit() {
+  try { return !window.localStorage.getItem(VISITED); }
+  catch { return true; }
+}
+
+/** First visit is an invitation in the workspace. No wizard blocks navigation.
+ * Only the local preference is durable. Suggestions never leave this guide. */
 export function ProjectWelcome(props: Props) {
   const runtime = useLensRuntime();
+  const [first, setFirst] = useState(() => props.projects.length === 0 && firstVisit());
   const [guide, setGuide] = useState(false);
   const [discover, setDiscover] = useState(false);
   const desktop = runtime.info?.kind === "electron-python" || runtime.info?.kind === "tauri-python";
@@ -43,21 +53,48 @@ export function ProjectWelcome(props: Props) {
     return () => { live = false; };
   }, [discover, probe]);
 
-  function openGuide() {
-    setGuide(true);
+  function enter(manual: boolean) {
+    try { window.localStorage.setItem(VISITED, "yes"); } catch { /* private browsing */ }
+    setFirst(false);
+    setGuide(manual);
     setDiscover(true);
   }
 
   if (guide) return <SetupGuide {...props} suggestions={probe ? suggestions : null} onExit={() => setGuide(false)} />;
-  const help = <Button className="pc-welcome-help" size="sm" variant="ghost" onClick={openGuide}>
+  const help = <Button className="pc-welcome-help" size="sm" variant="ghost" onClick={() => enter(true)}>
     <Sparkles aria-hidden="true" size={14} />What can Lens do?
   </Button>;
   if (props.projects.length) return help;
-  return <section className="pc-first-quiet" aria-label="Welcome to Lens">
+  if (props.quiet) return <section className="pc-first-quiet" aria-label="Welcome to Lens">
     <h1>Your first project</h1>
     <p>It brings repositories, people and decisions together. A name is enough to start.</p>
     <Button variant="primary" onClick={() => openOverlay({ kind: "create-project" })}><Plus aria-hidden="true" />New project</Button>
     {help}
+  </section>;
+  return <section className="pc-first" aria-label="Welcome to Lens">
+    <div className="pc-welcome-hero">
+      <ProjectLandscape index={2} />
+      <div className="pc-first-caption"><Layers aria-hidden="true" size={17} />Projects</div>
+      <h1>Create your first project</h1>
+      <p>Bring repositories, people and decisions together. A name is enough to start.</p>
+      <div className="pc-first-actions">
+        {first ? <>
+          <Button onClick={() => enter(false)}>Hop on</Button>
+          <Button variant="secondary" onClick={() => enter(true)}>Set it up</Button>
+        </> : <Button onClick={() => openOverlay({ kind: "create-project" })}><Plus size={16} />New project</Button>}
+      </div>
+    </div>
+    <div className="pc-first-steps">
+      {([
+        [FolderGit2, "Link your work", "Connect one folder or several repositories."],
+        [Users, "Bring in agents", "Link someone you know or launch a new agent."],
+        [BookOpen, "Set up your library", "Start with a plan, brief or decision."],
+      ] as const).map(([Icon, title, hint]) => <div key={title}>
+        <span><Icon size={22} aria-hidden="true" /></span><h2>{!first && Icon === FolderGit2
+          ? <button type="button" className="pc-setup-link" onClick={() => enter(true)}>{title}</button>
+          : title}</h2><p>{hint}</p>
+      </div>)}
+    </div>
   </section>;
 }
 

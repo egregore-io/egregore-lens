@@ -8,7 +8,6 @@ import type { UsageAccount } from "@/ports/usage/UsagePort";
 import { createNexusSessionModelProfile } from "./chatContract";
 import { makeDashboard } from "./components/Dashboard";
 import { harnessControlSupport } from "./harnesses";
-import { selectHarnessCapabilities } from "./harnessPageModel";
 import type { NexusUi } from "./runtime";
 import { EMPTY_SESSION_MODEL_SNAPSHOT, type SessionModelSnapshot } from "./sessionModelState";
 import type { NexusSnapshot } from "./store";
@@ -204,20 +203,20 @@ describe("explicit unsupported model switch and compact in chat", () => {
     } as unknown as NexusUi;
 
     const Dashboard = makeDashboard(ui);
-    const ability = (harness: "claude" | "opencode", id: string) => selectHarnessCapabilities(harness).find((row) => row.id === id)!;
     const { rerender } = render(
-      <Dashboard params={{ view: "harness-status", harness: "opencode", section: "can" }} active updateParams={() => {}} />,
+      <Dashboard params={{ view: "harness-status", harness: "opencode" }} active updateParams={() => {}} />,
     );
-    const rows = () => screen.getByTestId("harness-detail-can");
-    expect(rows().textContent).toContain(ability("opencode", "compact").summary);
-    expect(ability("opencode", "compact").headedLevel).toBe("unsupported");
+    expect(screen.getByTestId("nexus-harness-controls")).toBeTruthy();
+    // wording: Ready / When offered by session / Not available.
+    expect(screen.getByTestId("nexus-harness-control-compact-headed").textContent).toContain("Not available");
+    expect(screen.getByTestId("nexus-harness-control-compact-headed").getAttribute("data-support")).toBe("unsupported");
 
     rerender(
-      <Dashboard params={{ view: "harness-status", harness: "claude", section: "can" }} active updateParams={() => {}} />,
+      <Dashboard params={{ view: "harness-status", harness: "claude" }} active updateParams={() => {}} />,
     );
-    expect(rows().textContent).toContain(ability("claude", "compact").summary);
-    expect(ability("claude", "compact").headedLevel).toBe("supported");
-    expect(ability("claude", "model-switch").headlessLevel).toBe("supported");
+    expect(screen.getByTestId("nexus-harness-control-compact-headed").textContent).toContain("Ready");
+    expect(screen.getByTestId("nexus-harness-control-compact-headed").getAttribute("data-support")).toBe("supported");
+    expect(screen.getByTestId("nexus-harness-control-model-headless").textContent).toContain("Ready");
 
     // Verify agy entry exists in the shared per-harness support descriptor too.
     const agy = harnessControlSupport("agy");

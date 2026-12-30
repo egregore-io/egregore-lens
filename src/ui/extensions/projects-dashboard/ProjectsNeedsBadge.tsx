@@ -11,6 +11,7 @@ import {
   useWaitingAgentRequests,
 } from "@/ui/extensions/host";
 import { officialProjectIntegration } from "./projectDependencyState";
+import { useLensDesign } from "./projectDesign";
 import { healthMatters, useProjectsHomeRail } from "./projectsHomeCounts";
 import {
   usePublishWaitingRequestProjects,
@@ -53,7 +54,7 @@ export function ProjectsNeedsBadge({
   const source = officialProjectIntegration(listRegisteredProjectIntegrations(), "action-board")?.integration.actionItems;
   // Everything that needs the person: agent requests, what they asked for outside the board, health alerts, then the board.
   const asked = useNeedsYouQueue().items.filter((item) => !decidedOnBoard(item)).length;
-  const requestCount = useWaitingAgentRequests().length + asked + healthMatters(useAgentHealthAlerts());
+  const requestCount = useWaitingAgentRequests().length + asked + healthMatters(useAgentHealthAlerts(), useLensDesign());
   const rail = useProjectsHomeRail(homePaneId);
   const retainedRef = useRef<RetainedBoardCount | null>(null);
   const onBoardKnown = useCallback((next: RetainedBoardCount | null) => { retainedRef.current = next; }, []);

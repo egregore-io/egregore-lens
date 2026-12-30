@@ -68,12 +68,12 @@
   }
   & .lens-rail-project-scope-chip { font: var(--rail-row-font); min-height: 32px; }
   & .lens-rail-section-body { gap: 2px; }
-  & .lens-rail-section-header, & .lens-home-rail-caption {
+  & .lens-rail-section-header, & .lens-home-rail-caption, & .lens-rail-panel-section {
     min-height: 34px;
     padding: 0 8px;
   }
   & .lens-rail-section-toggle { padding: 0; opacity: 1; }
-  & .lens-rail-section-toggle span, & .lens-home-rail-caption {
+  & .lens-rail-section-toggle span, & .lens-home-rail-caption, & .lens-rail-panel-section {
     font: var(--rail-caption-font);
     letter-spacing: normal;
     text-transform: none;
@@ -86,6 +86,8 @@
   }
   & .lens-rail-nav { overflow: auto; }
 }
+.lens-rail-merged .lens-ws-body .lens-ws-tab { min-height: var(--rail-row); font: var(--rail-row-font); }
+.lens-rail-merged .lens-ws-body .lens-ws-tab[aria-current] { background: var(--rail-selection); }
 
 /* Every place shares the strip of the Workspace: icons below the Lens mark,
    words below its name, one row height, quiet headings. */
@@ -128,6 +130,7 @@
     color: var(--lens-ws-glyph);
     font: 400 0.78125rem/1.4 var(--lens-font-ui);
   }
+  & .lens-rail-divider { margin: 0.5rem 1rem; width: auto; }
 
   /* Projects: the monogram has the strip, the fold mark waits at the end. */
   & .lens-home-rail-search-head { padding: 0.25rem 0.875rem 0.625rem; }

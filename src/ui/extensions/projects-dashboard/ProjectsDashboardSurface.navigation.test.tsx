@@ -309,19 +309,6 @@ function seedAgentsWidgetAdded() {
   for (const id of ["project-1", "project-2"]) storageState.set(`overview:shown:v1:${id}`, ["agents"]);
 }
 
-/** The list of the Projects Center, where no rail shows it. */
-function projectList() {
-  if (!screen.queryByRole("navigation", { name: "Projects" })) fireEvent.click(screen.getByTitle("Choose a project"));
-  return within(screen.getByRole("navigation", { name: "Projects" }));
-}
-/** The big headline of the Overview, whatever it says. */
-const overview = () => waitFor(() => {
-  const headline = document.querySelector<HTMLElement>(".overview-dial h1");
-  expect(headline).toBeTruthy();
-  return headline!;
-});
-const needCards = () => document.querySelector<HTMLElement>(".needs-you-cards")!;
-
 describe("ProjectsDashboardSurface navigation", () => {
   afterEach(() => {
     cleanup();
@@ -801,11 +788,6 @@ describe("ProjectsDashboardSurface navigation", () => {
         actionItems: { getSnapshot: () => [], subscribe: () => () => {}, refresh: () => pendingTasks },
         ProjectView: ActionBoardProjectView,
       },
-    });
-    mockGetProject.mockResolvedValue({
-      project: { id: "project-1", name: "Egregore", description: "", trust_policy: { default_resource_trust: "trusted" },
-        metadata: { appearance: { ...DEFAULT_APPEARANCE, threads: { ...DEFAULT_APPEARANCE.threads, layout: "compact" } } } },
-      resources: [], runtime_links: [], sessions: [],
     });
     const Surface = ProjectsDashboardSurface as React.ComponentType<any>;
     render(<Surface contract={{
@@ -1563,7 +1545,7 @@ describe("ProjectsDashboardSurface navigation", () => {
       mockListSessions.mockResolvedValue({ sessions });
       renderProject();
       if (inspectWidgets) await screen.findByRole("heading", { name: "Nexus", level: 1 });
-      else await overview();
+      else await screen.findByText("Nexus", { selector: ".pc-horizon .eyebrow span" });
       expect(screen.queryAllByRole("button", { name: /New session|Local worker/ })).toHaveLength(0);
       const more = () => fireEvent.keyDown(screen.getByRole("button", { name: "More project actions" }), { key: "Enter" });
       if (inspectWidgets) {
@@ -1599,7 +1581,7 @@ describe("ProjectsDashboardSurface navigation", () => {
       expect(screen.queryByRole("button", { name: "New chat in Nexus" })).toBeNull();
     });
 
-    it("shows real Overview actions in the big card", async () => {
+    it("shows real Overview actions in the project’s Deco layout", async () => {
       inspectWidgets = false;
       const themed = { ...project, metadata: { appearance: { ...DEFAULT_APPEARANCE, defaults: { design: "deco" } } } };
       mockGetProject.mockResolvedValue({ project: themed, resources: [], runtime_links: [], sessions: [] });
@@ -1609,6 +1591,28 @@ describe("ProjectsDashboardSurface navigation", () => {
       const overview = within(container.querySelector<HTMLElement>(".overview-dial")!);
       expect(overview.getByRole("region", { name: /on the way$/ })).toBeTruthy();
       fireEvent.click(overview.getByRole("button", { name: "View queue" }));
+      expect(screen.getByRole("tab", { name: "Action Board" }).getAttribute("aria-selected")).toBe("true");
+    });
+
+    it("ends Horizon with a text-only footer and no legacy dashboard disclosure", async () => {
+      inspectWidgets = false;
+      mockGetProject.mockResolvedValue({ project, resources: [], runtime_links: [], sessions: [] });
+      const { container } = renderProject();
+      const footer = (await screen.findByText(/^Nexus · /, { selector: "footer span" })).closest("footer")!;
+      expect(footer.parentElement?.lastElementChild).toBe(footer);
+      expect(footer.querySelector("button, a, summary, details, [role=button], [tabindex]")).toBeNull();
+      expect(container.querySelector("details.pc-project-details, .lens-projects-hero, [data-arranged]")).toBeNull();
+      expect(screen.queryByLabelText("Project details")).toBeNull();
+      expect(screen.queryByRole("group", { name: "Project counts" })).toBeNull();
+      for (const name of ["Working now", "Trackers", "Project metrics", "Active work & tracks", "Activity"]) {
+        expect(screen.queryByRole("region", { name })).toBeNull();
+      }
+      const horizon = within(container.querySelector<HTMLElement>(".pc-horizon")!);
+      for (const name of [/^Current work/, /^Activity/, /^Linked agents/]) {
+        expect(horizon.getByRole("heading", { name })).toBeTruthy();
+      }
+      expect(screen.getByText("Folders", { selector: "summary" })).toBeTruthy();
+      fireEvent.click(screen.getByRole("tab", { name: "Action Board" }));
       expect(screen.getByRole("tab", { name: "Action Board" }).getAttribute("aria-selected")).toBe("true");
     });
 
@@ -1637,8 +1641,8 @@ describe("ProjectsDashboardSurface navigation", () => {
       expect(screen.getByRole("button", { name: "Key" }).getAttribute("aria-pressed")).toBe("true");
     });
 
-    it("links typed and browsed folders to the selected project from the widgets of the Overview", async () => {
-      inspectWidgets = true;
+    it("links typed and browsed folders to the selected project from the default Overview", async () => {
+      inspectWidgets = false;
       const makeFolder = (id: string, projectId: string, path: string) => ({
         id, project_id: projectId, kind: "folder", label: id, path,
         role: "supporting", trust_level: "ask", metadata: {},
@@ -1659,8 +1663,11 @@ describe("ProjectsDashboardSurface navigation", () => {
       vi.mocked(pickFolderPath).mockResolvedValueOnce("/home/u/browsed-folder");
       render(projectSurface("project-2"));
 
+      expect(screen.getByRole("button", { name: "Widget layout" })).toBeTruthy();
+      fireEvent.click(screen.getByText("Folders", { selector: "summary" }));
       const folders = within(await screen.findByRole("region", { name: "Folders" }));
       const emptyLink = folders.getByRole("button", { name: "Link folder" });
+      expect(emptyLink.textContent).toBe("Link folder");
       fireEvent.click(emptyLink);
       const input = folders.getByRole("textbox", { name: "Folder path" });
       fireEvent.change(input, { target: { value: "/home/u/typed-folder" } });
@@ -1740,7 +1747,7 @@ describe("ProjectsDashboardSurface navigation", () => {
       expect(counts.getByLabelText("blocked unavailable")).toBeTruthy();
     });
 
-    it("keeps its own Overview and workspace navigation on phone without changing the desktop preference", async () => {
+    it("keeps Horizon and workspace navigation on phone without changing the desktop preference", async () => {
       inspectWidgets = false;
       storageState.set("overview:layout:v1", "widgets");
       mockGetProject.mockResolvedValue({ project, resources: [], runtime_links: [], sessions: [] });
@@ -1763,7 +1770,7 @@ describe("ProjectsDashboardSurface navigation", () => {
         expect(screen.getByRole("tab", { name: "Action Board" })).toBeTruthy();
         expect(screen.getByRole("button", { name: "Project settings" })).toBeTruthy();
         expect(screen.queryByRole("button", { name: "Themes" })).toBeNull();
-        for (const name of [/^Current work/, /^Project activity/, /^Linked agents/, /^Progress/])
+        for (const name of [/^Current work/, /^Activity/, /^Linked agents/, /^Tracked tickets/])
           expect(overview.getByRole("heading", { name })).toBeTruthy();
         const menu = () => {
           const trigger = screen.getByRole("button", { name: "Create in Nexus" });
@@ -1785,20 +1792,20 @@ describe("ProjectsDashboardSurface navigation", () => {
     it("ignores legacy widgets on desktop entry and keeps explicit inspection local to this visit", async () => {
       inspectWidgets = false;
       storageState.set("overview:layout:v1", "widgets");
-      mockGetProject.mockImplementation(async (id: string) => ({ project: { ...project, id }, resources: [], runtime_links: [], sessions: [] }));
+      mockGetProject.mockResolvedValue({ project, resources: [], runtime_links: [], sessions: [] });
       const view = renderProject();
-      expect(await overview()).toBeTruthy();
+      expect(await screen.findByRole("heading", { name: /^Current work/ })).toBeTruthy();
       expect(screen.queryByRole("button", { name: "Edit widgets" })).toBeNull();
       fireEvent.click(await screen.findByRole("button", { name: "Widget layout" }));
       expect(await screen.findByRole("button", { name: "Edit widgets" })).toBeTruthy();
       expect(storageState.get("overview:layout:v1")).toBe("widgets");
       fireEvent.click(screen.getByRole("button", { name: "At a glance" }));
-      expect(await overview()).toBeTruthy();
+      expect(await screen.findByRole("heading", { name: /^Current work/ })).toBeTruthy();
       expect(screen.queryByRole("group", { name: "Project counts" })).toBeNull();
       expect(storageState.get("overview:layout:v1")).toBe("widgets");
       fireEvent.click(screen.getByRole("button", { name: "Widget layout" }));
       view.rerender(projectSurface("project-2"));
-      expect(await overview()).toBeTruthy();
+      expect(await screen.findByRole("heading", { name: /^Current work/ })).toBeTruthy();
       expect(screen.queryByRole("button", { name: "Edit widgets" })).toBeNull();
     });
 
@@ -1913,14 +1920,14 @@ describe("ProjectsDashboardSurface navigation", () => {
       expect(screen.getByRole("tab", { name: "Nerve Center" }).getAttribute("aria-selected")).toBe("true");
     });
 
-    it("keeps one tab row above the default Overview or the explicit widget header", async () => {
+    it("keeps one tab row above the Horizon artwork or the explicit widget header", async () => {
       mockGetProject.mockResolvedValue({ project, resources: [], sessions: [], runtime_links: [] });
       for (const layout of ["glance", "widgets"]) {
         inspectWidgets = layout === "widgets";
         const view = renderProject();
         const heading = inspectWidgets
           ? await screen.findByRole("heading", { name: "Nexus", level: 1 })
-          : await overview();
+          : await screen.findByText("Nexus", { selector: ".pc-horizon .eyebrow span" });
         const inner = document.querySelector<HTMLElement>(".lens-projects-dashboard-inner")!;
         expect(inner.dataset.project).toBe("true");
         const panel = document.getElementById("project-dashboard-panel")!;
@@ -2592,7 +2599,7 @@ describe("ProjectsDashboardSurface navigation", () => {
     });
   });
 
-  it("opens the Projects Center on what needs the person, without duplicating rail usage", async () => {
+  it("keeps the Projects Center queue and header controls without duplicating rail usage", async () => {
     const Surface = ProjectsDashboardSurface as React.ComponentType<any>;
     render(
       <Surface
@@ -2614,22 +2621,26 @@ describe("ProjectsDashboardSurface navigation", () => {
       />,
     );
 
-    expect(await screen.findByRole("heading", { level: 1, name: "Not everything is read yet" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Projects Center" })).toBeTruthy();
     expect(screen.queryByRole("heading", { name: /Needs you/ })).toBeNull();
     expect(screen.queryByText("What can Lens do?")).toBeNull();
     expect(screen.queryByText("Audit")).toBeNull();
+    expect(screen.getByRole("heading", { name: "Projects" })).toBeTruthy();
     expect(mockUpdateParams).toHaveBeenCalledWith({}, { title: "Projects Center" });
     // CLI Manager contributes the Usage strip to the rail footer, not this pane.
     expect(screen.queryByRole("region", { name: "Harness usage" })).toBeNull();
     expect(screen.queryByRole("region", { name: "Usage" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Open usage quick view" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Side panel" })).toBeNull();
+    const header = screen.getByRole("heading", { name: "Projects Center" }).closest("header")!;
+    expect(within(header).getByTitle("Active projects")).toBeTruthy();
+    expect(within(header).queryByTitle("Projects with agents working")).toBeNull();
+    expect(within(header).queryByTitle("Needs you")).toBeNull();
+    expect(within(header).queryByRole("button", { name: "Side panel" })).toBeNull();
     expect(screen.queryByText("scope: all projects")).toBeNull();
     expect(screen.queryByText("Not reported")).toBeNull();
     expect(screen.queryByRole("tab")).toBeNull();
 
     expect(screen.queryByTestId("project-tile")).toBeNull();
-    expect(projectList().getByRole("heading", { name: /^Projects/ })).toBeTruthy();
   });
 
   it("coalesces inventory refresh bursts without publishing a superseded result", async () => {
@@ -2642,8 +2653,8 @@ describe("ProjectsDashboardSurface navigation", () => {
     });
     expect(mockListProjects).toHaveBeenCalledOnce();
     await act(async () => finish({ projects: [{ id: "old", name: "Obsolete project", session_count: 0 }] }));
-    await waitFor(() => expect(projectList().getByRole("button", { name: /^Egregore/ })).toBeTruthy());
-    expect(projectList().queryByRole("button", { name: /^Obsolete project/ })).toBeNull();
+    await screen.findByRole("button", { name: "Egregore" });
+    expect(screen.queryByRole("button", { name: "Obsolete project" })).toBeNull();
     expect(mockListProjects).toHaveBeenCalledTimes(2);
   });
 
@@ -2739,12 +2750,12 @@ describe("ProjectsDashboardSurface navigation", () => {
       },
     });
     render(homeSurface());
-    await screen.findByRole("heading", { name: "Host: test the r8g build" });
+    const row = await screen.findByRole("button", { name: /Action Board, Host: test the r8g build/ });
     expect(screen.queryByText("Not Host's ticket")).toBeNull();
-    // The first one is open.
-    const card = needCards();
-    expect(card.textContent).toContain("READY. Lens-only.");
-    expect(within(card).getAllByRole("listitem").map((item) => item.textContent)).toEqual(["Host runs it.", "triage verifies."]);
+    fireEvent.click(row);
+    const brief = await screen.findByTestId("project-need-brief");
+    expect(brief.textContent).toContain("READY. Lens-only.");
+    expect(within(brief).getAllByRole("listitem").map((item) => item.textContent)).toEqual(["Host runs it.", "triage verifies."]);
     expect(screen.queryByRole("button", { name: "Done" })).toBeNull();
     expect(screen.getByRole("button", { name: "Open" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Send back" })).toBeNull();
@@ -2775,7 +2786,8 @@ describe("ProjectsDashboardSurface navigation", () => {
       },
     });
     render(homeSurface());
-    await screen.findByRole("heading", { name: "Host: install r8g package" });
+    const row = await screen.findByRole("button", { name: /Action Board, Host: install r8g package/ });
+    fireEvent.click(row);
     expect(await screen.findByRole("button", { name: "Go" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Later" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Open" })).toBeTruthy();
@@ -2844,7 +2856,7 @@ describe("ProjectsDashboardSurface navigation", () => {
       updatedAt: 30,
     }];
     act(() => listeners.forEach((fn) => fn()));
-    expect(await screen.findByRole("heading", { name: "Host: recovered ticket" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: /Action Board, Host: recovered ticket/ })).toBeTruthy();
   });
 
   it("drops global project provenance and retained openLane projectId while project inventory refresh is pending or fails", async () => {
@@ -2883,11 +2895,11 @@ describe("ProjectsDashboardSurface navigation", () => {
 
     try {
       render(homeSurface());
-      await screen.findByRole("heading", { name: /^Which / });
-      const queue = needCards();
-      await waitFor(() => expect(queue.textContent).toContain("Project A"));
+      const queue = await screen.findByRole("region", { name: "Agents waiting" });
+      await waitFor(() => expect(within(queue).getByText(/ · Project A · /)).toBeTruthy());
 
-      // The first card is open: capture its Open chat callback.
+      // Open row and capture retained Open chat callback.
+      fireEvent.click(within(queue).getByRole("button", { name: /Which strategy/ }));
       const openBtn = await within(queue).findByRole("button", { name: "Open chat with Planner" });
       const propsKey = Object.keys(openBtn).find((k) => k.startsWith("__reactProps$"))!;
       const retainedOpen = (openBtn as unknown as Record<string, { onClick: () => void }>)[propsKey]!.onClick;
@@ -2896,21 +2908,23 @@ describe("ProjectsDashboardSurface navigation", () => {
       act(() => {
         window.dispatchEvent(new CustomEvent("lens:projects-refresh", { detail: { id: "project-2" } }));
       });
-      await waitFor(() => expect(needCards().textContent).not.toContain("Project A"));
+      await waitFor(() => expect(within(queue).queryByText(/ · Project A · /)).toBeNull());
       retainedOpen();
       expect(openLane).toHaveBeenLastCalledWith();
 
-      // What waits is still told, only not where from.
-      expect(screen.getByRole("heading", { name: "Which strategy" })).toBeTruthy();
+      // Confirmed per-project card count for Project A stays intact.
+      const card = screen.getAllByRole("article").find((article) => !queue.contains(article))!;
+      expect(card.textContent).toContain("Project A");
+      expect(card.textContent).toContain("1");
 
       // Failed list read keeps global provenance cleared.
       await act(async () => releasePendingList({ projects: [projectA, projectB] }));
-      await waitFor(() => expect(needCards().textContent).toContain("Project A"));
+      await waitFor(() => expect(within(queue).getByText(/ · Project A · /)).toBeTruthy());
       act(() => {
         window.dispatchEvent(new CustomEvent("lens:projects-refresh", { detail: { id: "project-2" } }));
       });
       await waitFor(() => expect(mockListProjects).toHaveBeenCalledTimes(3));
-      await waitFor(() => expect(needCards().textContent).not.toContain("Project A"));
+      await waitFor(() => expect(within(queue).queryByText(/ · Project A · /)).toBeNull());
     } finally {
       waiting.rows = [];
     }
@@ -2953,9 +2967,9 @@ describe("ProjectsDashboardSurface navigation", () => {
     const view = render(homeSurface());
     const originalRuntime = runtimeStub.current as Record<string, any>;
     try {
-      await screen.findByRole("heading", { name: /^Which / });
-      const queue = needCards();
-      await waitFor(() => expect(queue.textContent).toContain("Project A"));
+      const queue = await screen.findByRole("region", { name: "Agents waiting" });
+      await waitFor(() => expect(within(queue).getByText(/ · Project A · /)).toBeTruthy());
+      expect(screen.getByLabelText("1 active projects")).toBeTruthy();
 
       // Switch runtime.projects from provider A to provider B while B's inventory read is still pending.
       runtimeStub.current = {
@@ -2967,10 +2981,11 @@ describe("ProjectsDashboardSurface navigation", () => {
       };
       view.rerender(homeSurface());
       await waitFor(() => expect(listB).toHaveBeenCalledTimes(1));
-      await waitFor(() => expect(needCards().textContent).not.toContain("Project A"));
+      expect(within(queue).queryByText(/ · Project A · /)).toBeNull();
+      expect(screen.queryByLabelText("1 active projects")).toBeNull();
 
       await act(async () => resolveB({ projects: [projectB] }));
-      await waitFor(() => expect(needCards().textContent).toContain("Project B"));
+      await waitFor(() => expect(within(queue).getByText(/ · Project B · /)).toBeTruthy());
     } finally {
       runtimeStub.current = originalRuntime;
       waiting.rows = [];
@@ -3069,7 +3084,7 @@ describe("ProjectsDashboardSurface navigation", () => {
       }),
     );
     render(homeSurface());
-    expect(await screen.findByRole("heading", { level: 1 })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Projects Center" })).toBeTruthy();
 
     projectIntegrations.splice(0);
     projectIntegrations.push(
@@ -3589,7 +3604,7 @@ describe("ProjectsDashboardSurface runtime link door", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: "Clear project manager" }));
     expect(manager.clear).toHaveBeenCalledWith("project-1", { designation_revision: 5, link_set: state.link_set });
     await waitFor(() => expect(screen.queryByRole("button", { name: "Stale project manager" })).toBeNull());
-  }, 15_000);
+  });
 
   it("writes through the declared integration's scoped door and refreshes its links", async () => {
     mockGetProject
@@ -3958,7 +3973,6 @@ describe("ProjectsDashboardSurface runtime link door", () => {
       render(surfaceFor("project-1"));
       const row = await screen.findByRole("heading", { name: "Choose strategy" });
       expect(row).toBeTruthy();
-      fireEvent.click(screen.getByRole("button", { name: "Show everything about it" }));
       const openBtn = await screen.findByRole("button", { name: "Open chat with Planner" });
       const propsKey = Object.keys(openBtn).find((k) => k.startsWith("__reactProps$"))!;
       const retainedOpen = (openBtn as unknown as Record<string, { onClick: () => void }>)[propsKey]!.onClick;
@@ -4078,10 +4092,11 @@ describe("ProjectsDashboardSurface runtime link door", () => {
       resource: { id: "r1", kind: "folder", path: "/home/u/same-visit-folder", label: "same-visit-folder", trust: "trusted", role: "workspace" },
     });
     mockGetProject.mockResolvedValue(projectDetail("project-1", []));
-    inspectWidgets = true;
     registerIntegrations();
 
     render(surfaceFor("project-1"));
+    const disclosure = screen.queryByText("Folders", { selector: "summary" });
+    if (disclosure) fireEvent.click(disclosure);
     const repos = await screen.findByRole("region", { name: "Folders" });
     const readsBefore = mockGetProject.mock.calls.length;
     fireEvent.click(within(repos).getByRole("button", { name: "Link folder" }));
@@ -4126,9 +4141,7 @@ describe("ProjectsDashboardSurface runtime link door", () => {
         updateParams={mockUpdateParams}
       />,
     );
-    await screen.findByRole("heading", { level: 1 });
-    fireEvent.click(projectList().getByRole("button", { name: /^Alpha Project/ }));
-    const projectBtn = screen.getByRole("button", { name: /Go to project/ });
+    const projectBtn = await screen.findByTitle("Go to project");
     mockUpdateParams.mockClear();
     mockTo.mockClear();
     fireEvent.click(projectBtn);
@@ -4176,7 +4189,7 @@ describe("ProjectsDashboardSurface runtime link door", () => {
 
       // Quiet loading state: no error banner, no /__lens/projects 404.
       expect(container.querySelector(".lens-projects-error")).toBeNull();
-      expect(screen.getByRole("heading", { level: 1, name: "Reading your projects" })).toBeTruthy();
+      expect(screen.getByText("Loading projects…")).toBeTruthy();
 
       // Automatic retry runs and renders the loaded project cleanly.
       await act(async () => {
@@ -4184,8 +4197,8 @@ describe("ProjectsDashboardSurface runtime link door", () => {
       });
 
       expect(container.querySelector(".lens-projects-error")).toBeNull();
-      expect(screen.queryByRole("heading", { level: 1, name: "Reading your projects" })).toBeNull();
-      expect(projectList().getByRole("button", { name: /^Delayed Project/ })).toBeTruthy();
+      expect(screen.queryByText("Loading projects…")).toBeNull();
+      expect(screen.getByRole("button", { name: "Delayed Project" })).toBeTruthy();
 
       // Unmounting while a subsequent refresh timeout retry is armed cancels the timer.
       mockListProjects.mockRejectedValueOnce(new BackendTimeoutError("projects.list_projects", 3000));

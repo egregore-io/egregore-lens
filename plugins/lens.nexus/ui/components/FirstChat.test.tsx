@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
-import "@/testing/composerItems";
 import { beginFirstChatBoot } from "@/ui/workbench/surfaces/firstChatIntro";
 import { LEGACY_RAIL_SHELL_STORAGE_KEY, TILING_LAYOUT_STORAGE_KEY } from "@/stores/workbench/layout/persistence";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { addRoleSkill, resetProjectRolesStoreForTest } from "@/stores/roles";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { WorkspaceLanding } from "@/ui/workbench/surfaces/WorkspaceLanding";
+import { registerFirstChat } from "@/ui/workbench/surfaces/firstChat";
 import type { NexusUi } from "../runtime";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
 import { composerDraftRegistry } from "@/ui/features/chat/composer/ComposerDraft";
@@ -169,6 +170,22 @@ it("prevents duplicate names and a launch after the authority changes", async ()
   expect(invoke.mock.calls.every(([verb]) => verb === "harness_availability")).toBe(true);
 });
 
+it("keeps the advanced dialog and abandons drafts without a launch", async () => {
+  const { ui, invoke } = fixture();
+  const dispose = registerFirstChat(() => <FirstChat ui={ui} />);
+  try {
+    const landing = render(<WorkspaceLanding />);
+    fireEvent.change(await screen.findByLabelText("Message"), { target: { value: "Explain something" } });
+    expect((screen.getByLabelText("Message") as HTMLTextAreaElement).value).toMatch(/^Explain/);
+    edit("Willa");
+    fireEvent.click(screen.getByLabelText("New agent settings"));
+    expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe("Willa");
+    fireEvent.click(screen.getByText("Cancel"));
+    landing.unmount();
+    expect(invoke).toHaveBeenCalledTimes(1);
+  } finally { dispose(); }
+});
+
 it("does not reoffer the sent message when refresh fails", async () => {
   const { invoke, refresh, box } = await draft();
   invoke.mockResolvedValueOnce({ name:"Willa",sessionId:"s_1" });
@@ -220,6 +237,19 @@ it.each([TILING_LAYOUT_STORAGE_KEY, LEGACY_RAIL_SHELL_STORAGE_KEY])("skips the o
   await screen.findByLabelText("Message");
   expect(container.querySelector(".nx-first-mark > span")).toBeNull();
   localStorage.clear();
+});
+
+it("pins the Advanced launch to the same Gateway and generation as the draft", async () => {
+  const { invoke, openAgentSession } = await draft();
+  edit("Willa");
+  fireEvent.click(screen.getByLabelText("New agent settings"));
+  invoke.mockResolvedValueOnce({name: "Willa", sessionId: "s_willa"});
+  fireEvent.click(screen.getByRole("button", { name: "Launch agent" }));
+  await waitFor(() => expect(openAgentSession).toHaveBeenCalledWith("Willa"));
+  expect(invoke).toHaveBeenLastCalledWith("agent_launch", expect.objectContaining({
+    kind: "agy", name: "Willa", expectedGatewayUrl: status.gatewayUrl, expectedSourceGeneration: "first",
+    initialPrompt: "Hello!",
+  }));
 });
 
 it("keeps edits across a restart and waits for a live harness before consuming the intro", async () => {
@@ -338,6 +368,32 @@ it.each(["claude", "codex", "agy", "opencode", "hermes"])("prefers ACP for %s", 
   send();
   await waitFor(() => expect(invoke).toHaveBeenLastCalledWith("agent_launch",
     expect.objectContaining({ kind, headless: true })));
+});
+
+it("allows a deliberate terminal launch when both modes work", async () => {
+  const { invoke } = await draft({ harnesses: [
+    { ...row("codex"), launchable: { headed: true, headless: true } },
+  ] });
+  fireEvent.click(screen.getByLabelText("New agent settings"));
+  expect(screen.getByRole("button", { name: /Headless/ }).getAttribute("data-on")).toBe("true");
+  fireEvent.click(screen.getByRole("button", { name: /Headed PTY/ }));
+  invoke.mockResolvedValueOnce({ name:"Rosa", sessionId:"s2" });
+  fireEvent.click(screen.getByRole("button", { name: "Launch agent" }));
+  await waitFor(() => expect(invoke).toHaveBeenCalledTimes(2));
+  expect(invoke.mock.calls[1][1]).not.toHaveProperty("headless");
+});
+
+it("limits Advanced to installed harnesses and their reported modes", async () => {
+  await draft({ harnesses: [row("claude"), row("agy", "unknown", false),
+    { ...row("codex"), launchable: { headed: false, headless: true } },
+    { ...row("hermes"), launchable: { headed: false, headless: false } },
+  ] });
+  fireEvent.click(screen.getByLabelText("New agent settings"));
+  expect(screen.getAllByRole("radio")).toHaveLength(2);
+  expect(screen.queryByRole("button", { name: /Headless/ })).toBeNull();
+  fireEvent.click(screen.getByRole("radio", { name: "codex" }));
+  expect(screen.queryByRole("button", { name: /Headed PTY/ })).toBeNull();
+  expect(screen.getByRole("button", { name: /Headless/ }).getAttribute("data-on")).toBe("true");
 });
 
 it("offers signed-out OpenCode over ACP and sends without signing in", async () => {
@@ -472,6 +528,7 @@ it("turns into the chat on Send and hands the message, the draft and the caret t
   expect(chat().textContent).not.toMatch(/Starting|Started|Model not reported|Folder unavailable/);
   expect(chat().querySelector(".lens-aux-working-dot")).toBeTruthy();
   expect(chat().querySelector(".lens-composer-chip-model")?.textContent).toBe("Default model");
+  expect(chat().querySelector(".lens-composer-scope-bar")?.textContent).toBe("No project");
   expect(screen.queryByText("Starting Willa…")).toBeNull();
   await waitFor(() => expect(document.activeElement).toBe(chatBox()));
   fireEvent.change(chatBox(), { target: { value: "And then" } });

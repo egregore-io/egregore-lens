@@ -10,7 +10,7 @@ import { SettingsProvider, useSettings } from "@/stores/workbench/appChrome";
 import { NavigationProvider, useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 import { useWorkbenchViewActivationEvents } from "@/ui/workbench/routing/viewActivation";
 import { registerDefaultWorkbenchViews } from "@/ui/workbench/views/register";
-import { SettingsPage } from "@/ui/features/app-pages/SettingsPage";
+import { SettingsContentPane, SettingsRailPane } from "@/ui/features/app-pages/SettingsPage";
 import { ExtensionsPage } from "@/ui/features/app-pages/ExtensionsPage";
 import { registerNativeSettingsContributions } from "@/ui/features/app-pages/settings/nativeSettingsContributions";
 import { openSettingsLink } from "@/ui/features/app-pages/settings/settingsLinks";
@@ -78,7 +78,7 @@ function Content({ settings: withSettings = false }: { settings?: boolean }) {
     <button onClick={() => navigation.to({ kind: "takeover", viewDefId: "settings", params: {} })}>Open settings</button>
     <button onClick={() => navigation.to({ kind: "app-page", page: "agents" })}>Open agents</button>
     {main === "page:extensions" ? <ExtensionsPage /> : null}
-    {withSettings ? <SettingsPage /> : null}
+    {withSettings ? <><SettingsRailPane /><SettingsContentPane /></> : null}
   </>;
 }
 function Shell({ bridge = true, settings = false }: { bridge?: boolean; settings?: boolean }) {
@@ -92,18 +92,20 @@ it("review opens the Plugins page on the exact pair, Back returns where the user
   fireEvent.click(screen.getByRole("button", { name: "Open agents" }));
   expect(screen.getByTestId("main-kind").textContent).toBe("page:agents");
   await act(async () => { await caller.api.reviewAccess({ pluginId: "test.provider" }); });
-  await screen.findByRole("heading", { level: 1, name: "Reviewer" });
+  await screen.findByRole("region", { name: "Reviewer uses Documents" });
   expect(screen.getByTestId("main-kind").textContent).toBe("page:extensions");
-  expect(await screen.findByText("With Documents")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Back" }));
+  expect(screen.getByRole("tab", { name: "Access" }).getAttribute("aria-selected")).toBe("true");
+  fireEvent.click(screen.getByRole("button", { name: "Back to previous view" }));
   await waitFor(() => expect(screen.getByTestId("main-kind").textContent).toBe("page:agents"));
   // The same pair reopens after Back.
   await act(async () => { await caller.api.reviewAccess({ pluginId: "test.provider" }); });
-  await screen.findByRole("heading", { level: 1, name: "Reviewer" });
+  await screen.findByRole("region", { name: "Reviewer uses Documents" });
   // A second request while the page is open switches to exactly that pair; Back stays on the page.
   await act(async () => { await caller.api.reviewAccess({ pluginId: "test.other" }); });
-  fireEvent.click(await screen.findByRole("button", { name: "Plugins" }));
-  await screen.findByRole("heading", { level: 1, name: "Plugins" });
+  await screen.findByRole("region", { name: "Reviewer uses Plugin without a name" });
+  expect(screen.getByText("Provider missing")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Back to plugins" }));
+  await screen.findByRole("region", { name: "Reviewer" });
   expect(screen.getByTestId("main-kind").textContent).toBe("page:extensions");
   const wires = invokeInterop.mock.calls.map(([wire]) => wire as string);
   expect(wires.some(wire => /set_decision|set_discovery|begin|dispatch/.test(wire))).toBe(false);
@@ -116,19 +118,19 @@ it("a review requested from inside Settings leaves Settings for the Plugins page
   expect(screen.queryByTestId("settings-nav-plugins")).toBeNull();
   await act(async () => { await caller.api.reviewAccess({ pluginId: "test.provider" }); });
   await waitFor(() => expect(screen.getByTestId("main-kind").textContent).toBe("page:extensions"));
-  await screen.findByRole("heading", { level: 1, name: "Reviewer" });
+  await screen.findByRole("region", { name: "Reviewer uses Documents" });
 });
 
 it("old Settings > Plugins links and stale section requests redirect to the Plugins page", async () => {
   render(<Shell settings />);
   act(() => { expect(openSettingsLink("lens://settings/plugins")).toBe(true); });
   await waitFor(() => expect(screen.getByTestId("main-kind").textContent).toBe("page:extensions"));
-  await screen.findByRole("heading", { level: 1, name: "What plugins may do" });
+  await screen.findByRole("region", { name: "Reviewer" });
   fireEvent.click(screen.getByRole("button", { name: "Open settings" }));
   expect(screen.getByTestId("main-kind").textContent).toBe("settings");
   fireEvent.click(screen.getByRole("button", { name: "Stale plugins section" }));
   await waitFor(() => expect(screen.getByTestId("main-kind").textContent).toBe("page:extensions"));
-  expect(screen.getByRole("heading", { level: 1, name: "What plugins may do" })).toBeTruthy();
+  expect(screen.getByRole("tab", { name: "Access" }).getAttribute("aria-selected")).toBe("true");
 });
 
 it("invoke failure never opens plugin access, and the mounted bridge unregisters/rebinds", async () => {
@@ -140,7 +142,7 @@ it("invoke failure never opens plugin access, and the mounted bridge unregisters
   view.rerender(<Shell />);
   await act(async () => { await caller.api.reviewAccess({ pluginId: "test.provider" }); });
   await waitFor(() => expect(screen.getByTestId("main-kind").textContent).toBe("page:extensions"));
-  await screen.findByRole("heading", { level: 1, name: "Reviewer" });
+  await screen.findByRole("region", { name: "Reviewer uses Documents" });
 });
 
 it("keeps a pending access review attached to its mounted bridge across ordinary navigation updates", async () => {
@@ -168,7 +170,7 @@ it("keeps a pending access review attached to its mounted bridge across ordinary
     release();
     expect(await pending).toEqual({ status: "fulfilled" });
   });
-  await screen.findByRole("heading", { level: 1, name: "Reviewer" });
+  await screen.findByRole("region", { name: "Reviewer uses Documents" });
   expect(navigate).toHaveBeenCalledExactlyOnceWith({ kind: "app-page", page: "extensions" });
   expect(screen.getByTestId("main-kind").textContent).toBe("page:extensions");
 });

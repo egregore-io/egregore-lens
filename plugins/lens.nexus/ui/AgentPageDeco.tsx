@@ -52,9 +52,6 @@ import { useRoleAgentDriver } from "@/stores/roles";
 import { resolveJobRole, useJobRoles } from "@/stores/workbench/appChrome/jobRolesSettings";
 import { AgentAccountSwitch } from "./AgentAccountSwitch";
 import { AgentAttachOverlay } from "./AgentAttachOverlay";
-import { AgentPageName } from "./AgentPageName";
-import { AgentActionsMenu } from "./components/AgentActionsMenu";
-import { AgentFace } from "./components/agentShared";
 import type { AgentAttachKind } from "./agentAttachModel";
 import { BriefModelMenu } from "./BriefModelMenu";
 import { BriefProviderWay, ProviderIcon } from "./AgentBriefParts";
@@ -676,10 +673,6 @@ export function AgentPageDeco({
       null
     );
   }, [activePermission, ui.hookRequests, vm.target.gatewayUrl, resolvedMember]);
-
-  // Only what the request itself offers for this one time; every other choice is made in the chat.
-  const canAllowOnce = activePermissionRequest?.method === "session/request_permission"
-    && activePermissionRequest.options.some(({ kind }) => kind === "allow_once");
 
   const canLifecycle = Boolean(
     vm.summary.showRestartAndStop &&
@@ -1859,7 +1852,7 @@ export function AgentPageDeco({
         </button>
         <div className="nx-ap-face-wrap">
           <span className="nx-ap-portrait-face">
-            <AgentFace ui={ui} snapshot={ui.store.getSnapshot()} member={resolvedMember} />
+            <Identicon name={avatar.seed} />
           </span>
         </div>
         <div className="nx-ap-portrait-id">
@@ -1867,7 +1860,7 @@ export function AgentPageDeco({
             <span className="nx-ap-dot" data-tone={vm.summary.statusTone} aria-hidden="true" />
             <span>{vm.summary.statusLabel}</span>
           </p>
-          <AgentPageName ui={ui} member={resolvedMember} shown={displayName} offline={vm.offline} />
+          <h1 className="nx-ap-name">{displayName}</h1>
           {vm.summary.subtitleLine ? (
             <p className="nx-ap-subtitle">{vm.summary.subtitleLine}</p>
           ) : null}
@@ -1905,25 +1898,15 @@ export function AgentPageDeco({
               {vm.summary.showPermissionPrimary && activePermissionRequest ? (
                 activePermissionRequest.method === "session/request_permission" ? (
                   <>
-                    {canAllowOnce ? (
-                      <button
-                        type="button"
-                        className="nx-ap-btn nx-ap-btn-key"
-                        disabled={pendingPermission !== null}
-                        aria-busy={pendingPermission === "allow" ? "true" : undefined}
-                        onClick={() => void handlePermissionReply("allow")}
-                      >
-                        {pendingPermission === "allow" ? "Allowing…" : "Allow once"}
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        className="nx-ap-btn nx-ap-btn-key"
-                        onClick={() => openChatFromAgentPage(ui, resolvedMember)}
-                      >
-                        Answer in the chat
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      className="nx-ap-btn nx-ap-btn-key"
+                      disabled={pendingPermission !== null}
+                      aria-busy={pendingPermission === "allow" ? "true" : undefined}
+                      onClick={() => void handlePermissionReply("allow")}
+                    >
+                      {pendingPermission === "allow" ? "Allowing…" : "Allow once"}
+                    </button>
                     <button
                       type="button"
                       className="nx-ap-btn"
@@ -1944,7 +1927,11 @@ export function AgentPageDeco({
                   </button>
                 )
               ) : null}
-              {!(vm.summary.showPermissionPrimary && activePermissionRequest && !canAllowOnce) ? (
+              {!(
+                vm.summary.showPermissionPrimary &&
+                activePermissionRequest &&
+                activePermissionRequest.method !== "session/request_permission"
+              ) ? (
                 <button
                   type="button"
                   className={`nx-ap-btn${vm.summary.showPermissionPrimary ? "" : " nx-ap-btn-key"}`}
@@ -1990,7 +1977,6 @@ export function AgentPageDeco({
               ) : null}
             </>
           )}
-          <AgentActionsMenu ui={ui} member={resolvedMember} runtime={vm.runtime} offline={vm.offline} compact />
         </div>
 
         {permissionFeedback ? (

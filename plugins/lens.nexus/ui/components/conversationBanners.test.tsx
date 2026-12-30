@@ -2,7 +2,6 @@
 // Conversation error and recording banners must be dismissible,
 // deduplicated, and placed inside ChatPanel's header slot below the floating
 // app header (never clipped behind it).
-import "@/testing/composerItems";
 import quick from "../../tests/fixtures/quick_refusal_mutations.json";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -64,8 +63,6 @@ vi.mock("@/stores/ai/providers", () => ({
 }));
 
 const authority = { agentId: "agent", sessionId: "session" };
-/** Over the message box, and in the chat where the answer will stand. */
-const WORKING = ".lens-composer-strip[data-live], .lens-aux-working-dot";
 const disposers: Array<() => void> = [];
 
 beforeEach(() => {
@@ -489,7 +486,7 @@ describe("mounted Nexus Conversation banners", () => {
       expect(screen.getAllByRole("alert")).toHaveLength(1);
       expect(screen.getByRole("alert").closest(".lens-composer-auxbar-notice-band")).toBeTruthy();
       expect(document.querySelector(".nx-banner")).toBeNull();
-      expect(document.querySelector(WORKING)).toBeNull();
+      expect(document.querySelector(".lens-aux-working-dot")).toBeNull();
       live.view.unmount();
 
       await mounted(true, false, reason);
@@ -497,7 +494,7 @@ describe("mounted Nexus Conversation banners", () => {
       expect(document.body.textContent).toContain("Hello!");
     });
 
-    const working = () => !!document.querySelector(WORKING);
+    const working = () => !!document.querySelector(".lens-aux-working-dot");
 
     it("ends Working with the failure and keeps the reason through the unknown after it, until another turn opens", async () => {
       const { ui } = await mounted(true);
@@ -817,14 +814,14 @@ describe("mounted Nexus Conversation banners", () => {
         const notice = (await screen.findByRole("alert")).parentElement!;
         fireEvent.click(within(notice).getByRole("button", { name: "Try again" }));
         await waitFor(() => expect(vi.mocked(invoke).mock.calls.filter(([verb]) => verb === "prompt")).toHaveLength(count));
-        await waitFor(() => expect(document.querySelector(WORKING)).toBeTruthy());
+        await waitFor(() => expect(document.querySelector(".lens-aux-working-dot")).toBeTruthy());
         expect(screen.queryByRole("alert")).toBeNull();
         const id = (vi.mocked(invoke).mock.calls.filter(([verb]) => verb === "prompt").at(-1)![1] as { clientMessageId: string }).clientMessageId;
         act(() => ui.sessionStream.apply({ session: "one", laneKey: ui.sessionLaneKey("one", authority), runtimeSessionId: authority.sessionId, op: "upsert",
           row: { id: "asked-" + count, role: "operator", text: "Hello!", when: Date.now(), clientMessageId: id } } as never));
         await waitFor(() => expect(shown()).toBe(1));
         failTurn(ui, FREE_LIMIT);
-        await waitFor(() => expect(document.querySelector(WORKING)).toBeNull());
+        await waitFor(() => expect(document.querySelector(".lens-aux-working-dot")).toBeNull());
         expect(shown()).toBe(1);
       }
     });

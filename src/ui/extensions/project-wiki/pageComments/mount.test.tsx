@@ -140,10 +140,7 @@ describe("page comments on a Nerve Center page", () => {
     const { container } = renderPage(page("brief"));
     expect(container.querySelector(".lens-page-comments")).toBeTruthy();
     const frames = [...container.querySelectorAll("[data-page-block-id]")].map((frame) => frame.getAttribute("data-page-block-id"));
-    // The bottom line of a brief stands on its cover, once, and is commented there.
-    expect(frames).toEqual(["BottomLine:11-13", "markdown:9-9"]);
-    expect(screen.getAllByText("Ready to ship.")).toHaveLength(1);
-    expect(screen.getByText("Ready to ship.").closest(".nd-cover")).toBeTruthy();
+    expect(frames).toEqual(["markdown:9-9", "BottomLine:11-13"]);
     expect(screen.getAllByRole("button", { name: "Comment here" })).toHaveLength(2);
     await waitFor(() => expect(container.querySelector('.lens-page-owner[data-owner-source="author"]')).toBeTruthy());
   });

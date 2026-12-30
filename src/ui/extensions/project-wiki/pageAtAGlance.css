@@ -1,4 +1,4 @@
-/* Covers and "At a glance" layouts for the six Nerve Center document types. */
+/* Obsidian Deco covers and "At a glance" layouts for the six Nerve Center document types. */
 @layer lens-features {
   /* ---- Deco cover extensions ---- */
   .nerve-directory.nd-cover.is-deco {
@@ -16,15 +16,6 @@
       line-height: 1.5;
       color: var(--lens-text-primary);
       text-wrap: pretty;
-    }
-
-    /* The button stands beside the words, inside the cover, which cuts off what leaves it. */
-    & .nd-cover-said {
-      position: relative;
-      width: fit-content;
-      max-width: 100%;
-      padding-inline-end: 2.75rem;
-      & .lens-page-block-comment { top: 1.125rem; right: -2.375rem; }
     }
 
     & .nd-cover-outcome {
@@ -485,8 +476,8 @@
     font-variant-numeric: tabular-nums;
   }
 
-  /* Unordered list markers: quiet en-dashes instead of squares */
-  [data-pc-design] .nerve-reader .lens-page-markdown ul > li:not(.nr-entry):not(.nr-check):not(.nr-question):not(:has(> input[type="checkbox"]))::before {
+  /* Obsidian Deco unordered list markers: quiet en-dashes instead of squares */
+  [data-pc-design="deco"] .nerve-reader .lens-page-markdown ul > li:not(.nr-entry):not(.nr-check):not(.nr-question):not(:has(> input[type="checkbox"]))::before {
     content: "–";
     color: var(--lens-text-muted);
     font-weight: 400;

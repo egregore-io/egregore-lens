@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { NexusUi } from "../../runtime";
 import type { NexusSnapshot } from "../../store";
+import { PreviousSessionsDialog } from "./ActivityTab";
 import { EarlierSessionView } from "./EarlierSession";
 
 let contract: { readOnly?: boolean; rows?: unknown[] } | null = null;
@@ -53,10 +54,44 @@ function world(rows: unknown[] | Error = runtimes) {
   };
   return { ui: ui as unknown as NexusUi, spies: ui, snapshot, invoke, answer: (next: unknown[] | Error) => { answer = next; } };
 }
+const list = (w: ReturnType<typeof world>, m: object = member) =>
+  render(<PreviousSessionsDialog ui={w.ui} snapshot={w.snapshot} member={m as never} onClose={() => {}} />);
 
 afterEach(() => {
   cleanup();
   contract = null;
+});
+
+describe("previous sessions", () => {
+  it("asks for this agent's ended sessions, and lists them newest first without the current one", async () => {
+    const w = world();
+    list(w);
+    const rows = await screen.findAllByRole("button", { name: /^Started/ });
+    expect(w.invoke).toHaveBeenCalledWith("runtimes", { endedForAgent: "a_designer", expectedGatewayUrl: GW }, { read: true });
+    expect(rows).toHaveLength(2);
+    fireEvent.click(rows[0]);
+    expect(w.spies.ctx.nav.openSurface).toHaveBeenCalledWith(
+      "nexus", expect.objectContaining({ view: "earlier-session", agentId: "a_designer", sessionId: "s_old" }), { title: "Nexus" });
+    // The live conversation's own way in would lead to the running session.
+    expect(w.spies.openAgentSession).not.toHaveBeenCalled();
+  });
+
+  it("says it found none only after an answer, and never what Nexus keeps", async () => {
+    const w = world([runtimes[0]]);
+    list(w);
+    expect(screen.queryByText("No earlier sessions were found.")).toBeNull();
+    expect(await screen.findByText("No earlier sessions were found.")).toBeTruthy();
+    expect(document.body.textContent).not.toContain("keeps no");
+  });
+
+  it("does not take a failed read for an empty list", async () => {
+    const w = world(new Error("down"));
+    list(w);
+    expect((await screen.findByRole("alert")).textContent).toContain("could not be read");
+    w.answer(runtimes);
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findAllByRole("button", { name: /^Started/ })).toHaveLength(2);
+  });
 });
 
 describe("an earlier session", () => {

@@ -1,4 +1,4 @@
-/* The left rail: the person's half, the half of the open window, and the pages at the foot.
+/* The left rail of Obsidian Deco: the person's half, the half of the open window, and the pages at the foot.
    Sizes are the drawing's, in rem. What moves is only pushed along or faded. */
 .lens-lr {
   --rail-ink: var(--lens-text-primary);

@@ -4,7 +4,6 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import type { WaitingAgentRequest } from "@/ports/attention";
 import { registerWaitingAgentSource } from "@/stores/attention";
 import { usePublishProjectsHomeCounts } from "@/ui/extensions/projects-dashboard/projectsHomeCounts";
-import { PAGE, resetLeftRailForTests, setPages } from "@/ui/features/left-rail/leftRailPreferences";
 import { Blocks } from "lucide-react";
 import { ProjectsRail } from "../ProjectsRail";
 import { buildRailContract, createUnavailableCapabilities, DEFAULT_HEADER_CHROME } from "@/ui/workbench/contracts";
@@ -75,15 +74,6 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-/** A page of the rail: by its icon, or behind "All pages". */
-function railPage(name: string) {
-  const pages = within(screen.getByRole("region", { name: "Pages" }));
-  const icon = pages.queryByRole("button", { name });
-  if (icon) return icon;
-  if (!pages.queryByRole("textbox", { name: "Find a page" })) fireEvent.click(pages.getByRole("button", { name: "All pages" }));
-  return pages.getByRole("button", { name: new RegExp(`^${name}`) });
-}
-
 // Workspace has no launcher; every other rail tab keeps it in its header.
 function launcher() {
   if (!screen.queryByRole("button", { name: "Open a tab" })) {
@@ -106,29 +96,50 @@ function dock() {
 }
 
 describe("ProjectsRail Workspace and collapsed spine", () => {
-  it("keeps the Workspace, the pages and the foot visible without a project switcher", () => {
-    railModel.current.surfaces = [{ ownerId: "lens.action-board", surfaceId: "action-board", label: "Action Board", Icon: Blocks }];
-    const { getByTestId, queryByTestId, getByRole, getByText } = render(<ProjectsRail />);
+  it("keeps Workspace, plugin sections and the footer visible without a project switcher", () => {
+    railModel.current.surfaces = [{ ownerId: "lens.action-board", surfaceId: "action-board" }];
+    const { container, getByTestId, queryByTestId, getByRole, getByText } = render(<ProjectsRail />);
     expect(getByTestId("merged-rail")).toBeTruthy();
     expect(queryByTestId("rail-spine")).toBeNull();
+    expect(dock().getByRole("button", { name: "Workspace", pressed: true })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Switch project" })).toBeNull();
-    for (const name of ["Search", "Collapse rail", "Settings"]) expect(getByRole("button", { name })).toBeTruthy();
+    expect(getByRole("button", { name: "Search" })).toBeTruthy();
+    expect(getByRole("button", { name: "Collapse rail" })).toBeTruthy();
+    expect(getByText("Nexus agents")).toBeTruthy();
+    expect(getByText("Workspace ticket list")).toBeTruthy();
+    expect(getByRole("button", { name: "Settings" })).toBeTruthy();
+    expect(container.querySelector('[data-rail-footer-plugin="lens.nexus"]')).not.toBeNull();
     expect(getByText("Usage strip")).toBeTruthy();
-    for (const name of ["Projects", "Files", "Browser", "Plugins"]) expect(railPage(name)).toBeTruthy();
+    const settings = getByRole("button", { name: "Settings" });
+    expect(dock().getByRole("button", { name: "Workspace" }).compareDocumentPosition(settings)
+      & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(settings.textContent).toContain("Settings");
+    expect(screen.queryByRole("button", { name: "Files in center" })).toBeNull();
+    const menu = launcher();
+    expect(menu.getByRole("navigation", { name: "Primary" })).toBeTruthy();
+    for (const name of ["Nerve Center", "Files", "Files in center", "Browser"]) {
+      expect(menu.getByRole("button", { name })).toBeTruthy();
+    }
   });
 
-  it("opens Files in the center from the rail", () => {
+  it("opens Files in center through the launcher without implicitly pinning it", () => {
     railModel.current = makeRailModel({ projectsHomeActive: true });
-    render(<ProjectsRail />);
-    fireEvent.click(railPage("Files"));
+    const view = render(<ProjectsRail />);
+    fireEvent.click(launcher().getByRole("button", { name: "Files in center" }));
     expect(navigate.mock.calls).toEqual([[{ kind: "files" }]]);
+    fireEvent.click(view.getByRole("button", { name: "Collapse rail" }));
+    expect(view.queryByRole("button", { name: "Files in center" })).toBeNull();
   });
 
-  it("offers no native chat where Lens is built without it, in the open and in the folded rail", () => {
+  it("Nexus keeps its rail, without native chat in the expanded rail or spine", () => {
     build.egregoreChatEnabled = false;
     const view = render(<ProjectsRail />);
+    expect(view.getByText("Nexus agents")).toBeTruthy();
+    fireEvent.click(dock().getByRole("button", { name: "Nexus" }));
+    expect(view.getByText("Nexus section")).toBeTruthy();
     expect(view.queryByText("Chat")).toBeNull();
     expect(view.queryByText("Agent sessions")).toBeNull();
+    expect(view.queryByLabelText("New agent session")).toBeNull();
     fireEvent.click(view.getByLabelText("Collapse rail"));
     expect(view.queryByLabelText("Chat")).toBeNull();
     expect(view.queryByLabelText("New agent session")).toBeNull();
@@ -173,24 +184,50 @@ describe("ProjectsRail Workspace and collapsed spine", () => {
     }
   });
 
-  it("opens the parts of the Plugins page on the phone, without desktop spine controls", () => {
+  it("opens both pinned and unpinned phone plugins without desktop spine controls", () => {
     build.egregoreChatEnabled = false;
+    const pin = { Icon: Blocks, label: "Notebook", id: "notes:pad", ownerId: "notes", surfaceId: "pad" };
+    railModel.current.pinnedSurfaces = [pin];
+    railModel.current.groupedSurfaces = [{ ...pin, id: "notes:index", label: "Index", surfaceId: "index" }];
     document.documentElement.dataset.lensMobile = "1";
     vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
     resetRailShellForTests({ narrow: true, peek: true });
     try {
       const view = render(<ProjectsRail />);
-      fireEvent.click(dock().getByRole("button", { name: /^More tabs/ }));
+      const click = (name:string) => fireEvent.click(screen.getByRole("button", { name }));
+      const more = () => fireEvent.click(dock().getByRole("button", { name: /^More tabs/ }));
+      more();
       expect(screen.queryByText("Show spine")).toBeNull();
-      fireEvent.click(screen.getByRole("button", { name: "Plugins" }));
+      click("Plugins");
+      expect(view.queryByText("Coming soon")).toBeNull();
+      expect(view.queryByText("Pinned")).toBeNull();
       expect(screen.queryByLabelText(/pin extension/i)).toBeNull();
-      fireEvent.click(screen.getByTestId("plugins-skills"));
-      expect(railModel.current.openAppPane).toHaveBeenCalledWith("extensions");
+      expect(screen.getByRole("button", { name: "Index" })).toBeTruthy();
+      click("Notebook");
+      expect(railModel.current.openRailSurface).toHaveBeenCalledWith("notes", "pad");
       expect(view.container.querySelector("[data-phone-more-drawer]")).toBeNull();
+      click("More");
+      expect(view.getByRole("navigation", { name: "Installed plugins" })).toBeTruthy();
     } finally {
       vi.unstubAllGlobals();
       delete document.documentElement.dataset.lensMobile;
     }
+  });
+
+  it("unpins and repins Files in center in the spine without hiding the expanded entry", () => {
+    window.localStorage.setItem("lens.rail.editor-pinned", "true");
+    const view = render(<ProjectsRail />);
+    fireEvent.contextMenu(launcher().getByRole("button", { name: "Files in center" }));
+    fireEvent.click(view.getByRole("menuitem", { name: "Unpin from collapsed rail" }));
+    expect(window.localStorage.getItem("lens.rail.editor-pinned")).toBe("false");
+    fireEvent.click(view.getByRole("button", { name: "Collapse rail" }));
+    expect(view.queryByRole("button", { name: "Files in center" })).toBeNull();
+    fireEvent.click(view.getByRole("button", { name: "Expand rail" }));
+    fireEvent.contextMenu(launcher().getByRole("button", { name: "Files in center" }));
+    fireEvent.click(view.getByRole("menuitem", { name: "Pin to collapsed rail" }));
+    fireEvent.click(view.getByRole("button", { name: "Collapse rail" }));
+    fireEvent.click(view.getByRole("button", { name: "Files in center" }));
+    expect(navigate.mock.calls).toEqual([[{ kind: "files" }]]);
   });
 
   it("leaves the footer plugin seat cleanly empty when no footer plugin is active", () => {
@@ -201,7 +238,7 @@ describe("ProjectsRail Workspace and collapsed spine", () => {
     expect(getByRole("button", { name: "Settings" })).toBeTruthy();
   });
 
-  it("collapses to the folded rail and expands back without closing the left region", () => {
+  it("collapses to the folded rail and expands back to the merged rail without closing the left region", () => {
     const { getByLabelText, getByTestId, queryByTestId } = render(
       <ProjectsRail />,
     );
@@ -209,7 +246,10 @@ describe("ProjectsRail Workspace and collapsed spine", () => {
     fireEvent.click(getByLabelText("Collapse rail"));
     expect(getByTestId("rail-spine")).toBeTruthy();
     expect(queryByTestId("merged-rail")).toBeNull();
-    expect(getByLabelText("Projects")).toBeTruthy();
+    expect(within(getByLabelText("Places")).getByLabelText("Projects")).toBeTruthy();
+    expect(getByLabelText("Chat")).toBeTruthy();
+    expect(getByLabelText("New agent session")).toBeTruthy();
+    expect(getByLabelText("Plugins")).toBeTruthy();
     expect(getByLabelText("Settings")).toBeTruthy();
     expect(layoutPort.current.closeRegion).not.toHaveBeenCalled();
 
@@ -219,31 +259,80 @@ describe("ProjectsRail Workspace and collapsed spine", () => {
     expect(layoutPort.current.closeRegion).not.toHaveBeenCalled();
   });
 
-  it("keeps Files in the folded rail when it is pinned there, also without a place in the open one", () => {
-    window.localStorage.removeItem("lens.left-rail.v1");
-    resetLeftRailForTests();
-    setPages([PAGE.board]);
-    try {
-      const view = render(<ProjectsRail />);
-      const choose = (name: string) => {
-        fireEvent.contextMenu(railPage("Files"));
-        fireEvent.click(view.getByRole("menuitem", { name }));
-      };
-      choose("Pin to collapsed rail");
-      expect(window.localStorage.getItem("lens.rail.editor-pinned")).toBe("true");
-      fireEvent.click(view.getByRole("button", { name: "Collapse rail" }));
-      const folded = () => within(screen.getByRole("toolbar", { name: "Pages" }));
-      fireEvent.click(folded().getByRole("button", { name: "Files" }));
-      expect(navigate.mock.calls).toEqual([[{ kind: "files" }]]);
-      choose("Unpin from collapsed rail");
-      expect(folded().queryByRole("button", { name: "Files" })).toBeNull();
-    } finally {
-      window.localStorage.removeItem("lens.left-rail.v1");
-      resetLeftRailForTests();
-    }
+  it("labels the aggregate Projects sessions list and shows live count hint", () => {
+    railModel.current = makeRailModel({
+      sessionSectionSummary: "Recent 5 · 12 total",
+      runningSessions: [
+        {
+          id: "s-live",
+          title: "Active run",
+          provider: "claude",
+          scaffolds: [],
+          created_at: Date.now() - 60_000,
+          updated_at: Date.now(),
+          is_current: false,
+          is_running: true,
+          project_id: null,
+        },
+      ],
+    });
+    const { container } = render(<ProjectsRail />);
+
+    fireEvent.click(dock().getByRole("button", { name: "More tabs" }));
+    fireEvent.click(screen.getByRole("button", { name: "Sessions" }));
+    expect(container.textContent).toContain("Recent 5 · 12 total");
+    expect(container.textContent).toContain("1 live");
   });
 
-  it("marks Projects while something there needs the person", () => {
+  it("switches Projects Center to its searchable project index inside the merged rail", () => {
+    railModel.current = makeRailModel({
+      projectsHomeActive: true,
+      projectGroups: [
+        {
+          project: { id: "p1", name: "Egregore", color: null },
+          sessions: [
+            {
+              id: "s1",
+              title: "Live work",
+              provider: "test",
+              scaffolds: [],
+              created_at: Date.now() - 120_000,
+              updated_at: Date.now() - 60_000,
+              is_current: false,
+              is_running: true,
+              project_id: "p1",
+            },
+          ],
+        },
+      ],
+    });
+    layoutPort.current = makeLayoutPort({
+      id: "projects-main",
+      kind: "extension",
+      extensionId: "lens.projects",
+      extensionSurfaceId: "projects-dashboard",
+      regionAffinity: "main",
+      title: "Projects",
+    });
+
+    const { container, getByRole, getByText, queryByText } = render(
+      <ProjectsRail />,
+    );
+
+    fireEvent.click(dock().getByRole("button", { name: "Projects" }));
+    const projectSearch = getByRole("searchbox", { name: "Search projects" });
+    expect(projectSearch).toBeTruthy();
+    expect(getByText("Egregore")).toBeTruthy();
+    expect(
+      getByRole("button", { name: "Egregore" }).getAttribute("aria-expanded"),
+    ).toBe("false");
+    expect(container.querySelector('[data-rail-band="sessions"]')).toBeNull();
+    fireEvent.change(projectSearch, { target: { value: "missing" } });
+    expect(queryByText("Egregore")).toBeNull();
+    expect(getByText("No projects match.")).toBeTruthy();
+  });
+
+  it("shows the needs-you queue total on Projects in the merged primary nav", () => {
     railModel.current = makeRailModel({
       projectsHomeActive: true,
     });
@@ -299,21 +388,22 @@ describe("ProjectsRail Workspace and collapsed spine", () => {
           <ProjectsRail />
         </>,
       );
-      const waits = () => within(railPage("Projects")).queryByRole("img", { name: "Something there needs you" });
-      expect(waits()).toBeTruthy();
+      const projectsBtn = launcher().getByRole("button", { name: "Projects" });
+      expect(projectsBtn.getAttribute("aria-description")).toBe("4 need you");
+      expect(projectsBtn.querySelector(".lens-rl-hot")?.textContent).toBe("4");
       act(() => {
         pending = [];
         notify();
       });
-      expect(waits()).toBeTruthy();
+      expect(projectsBtn.querySelector(".lens-rl-hot")?.textContent).toBe("3");
       rerender(
         <>
           <Counts count={0} />
           <ProjectsRail />
         </>,
       );
-      expect(waits()).toBeNull();
-      fireEvent.click(railPage("Projects"));
+      expect(projectsBtn.querySelector(".lens-rl-hot")).toBeNull();
+      fireEvent.click(projectsBtn);
       expect(railModel.current.openRailSurface).toHaveBeenCalledWith(
         "lens.projects",
         "projects-dashboard",
@@ -325,23 +415,26 @@ describe("ProjectsRail Workspace and collapsed spine", () => {
     }
   });
 
-  it("opens Search, Browser, Plugins and Libraries from the rail", () => {
+  it("opens Files, Browser, Search, Plugins, and Libraries from the merged rail", () => {
     const { getByRole } = render(<ProjectsRail />);
 
     fireEvent.click(getByRole("button", { name: "Search" }));
     expect(railModel.current.openCommandPalette).toHaveBeenCalled();
 
-    fireEvent.click(railPage("Browser"));
+    fireEvent.click(launcher().getByRole("button", { name: "Files" }));
+    expect(railModel.current.openFilesSurface).toHaveBeenCalled();
+
+    fireEvent.click(launcher().getByRole("button", { name: "Browser" }));
     expect(railModel.current.openBrowserSurface).toHaveBeenCalled();
 
-    fireEvent.click(railPage("Plugins"));
+    fireEvent.click(launcher().getByRole("button", { name: "Plugins" }));
     expect(railModel.current.openAppPane).toHaveBeenCalledWith("extensions");
 
-    fireEvent.click(railPage("Libraries"));
+    fireEvent.click(launcher().getByRole("button", { name: "Libraries" }));
     expect(railModel.current.openAppPane).toHaveBeenCalledWith("agents");
   });
 
-  it("gives the open Action Board its half of the rail without taking the Workspace or the chat away", () => {
+  it("offers Action Board as a rail tab without replacing Workspace or disrupting chat navigation", () => {
     layoutPort.current = makeLayoutPort({
       id: "board-main", kind: "extension", extensionId: "lens.action-board",
       extensionSurfaceId: "action-board", regionAffinity: "main", title: "Action Board",
@@ -356,23 +449,28 @@ describe("ProjectsRail Workspace and collapsed spine", () => {
       capabilities: createUnavailableCapabilities("test"),
     });
     const view = render(<ProjectsRail railContract={railContract} />);
-    // The open window has its own half of the rail; the Workspace is one press away.
+    expect(dock().getByRole("button", { name: "Workspace", pressed: true })).toBeTruthy();
+    expect(view.queryByText("Action Board rail")).toBeNull();
+    fireEvent.click(dock().getByRole("button", { name: "Action Board" }));
     expect(view.getByText("Action Board rail")).toBeTruthy();
     expect(view.getByRole("button", { name: "Settings" })).toBeTruthy();
-    fireEvent.click(view.getByRole("button", { name: "Workspace" }));
     expect(layoutPort.current.openSurface).not.toHaveBeenCalled();
-    fireEvent.click(railPage("Chat"));
+    const chat = launcher().getByRole("button", { name: "Chat" });
+    expect(chat.getAttribute("aria-current")).toBeNull();
+    fireEvent.click(chat);
     expect(railModel.current.focusActiveOrLatestChat).toHaveBeenCalledTimes(1);
     layoutPort.current = makeLayoutPort();
     view.rerender(<ProjectsRail railContract={railContract} />);
-    expect(view.queryByText("Action Board rail")).toBeNull();
+    expect(dock().getByRole("button", { name: "Action Board", pressed: true })).toBeTruthy();
+    expect(launcher().getByRole("button", { name: "Chat", current: "page" })).toBeTruthy();
   });
 
   it("omits the optional board when the plugin has no contribution", () => {
     vi.mocked(extensions.listExtensionRailContributions).mockReturnValue([]);
     render(<ProjectsRail />);
-    expect(railPage("Projects")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /^Action Board/ })).toBeNull();
+    expect(dock().queryByRole("button", { name: "Action Board" })).toBeNull();
+    expect(screen.queryByText("Workspace ticket list")).toBeNull();
+    expect(screen.getByText("Nexus agents")).toBeTruthy();
   });
 });
 

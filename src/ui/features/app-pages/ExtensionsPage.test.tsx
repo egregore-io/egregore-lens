@@ -70,10 +70,118 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-describe("the Plugins page", () => {
+describe("Plugins marketplace page hosts plugin access", () => {
+  it("shows the installed-plugin catalogue with Uses, Used by and provider choice on the Access tab, without Settings", async () => {
+    render(<ExtensionsPage />);
+    expect(screen.queryByRole("button", { name: "Manage plugin access" })).toBeNull();
+    fireEvent.click(screen.getByRole("tab", { name: "Access" }));
+    const reader = await screen.findByRole("region", { name: "Reader" });
+    expect(within(reader).getByText("Uses")).toBeTruthy();
+    expect(within(reader).getByText("Choose a provider")).toBeTruthy();
+    expect(within(reader).getByRole("button", { name: "View interfaces with Mirror" })).toBeTruthy();
+    expect(within(screen.getByRole("region", { name: "Documents" })).getByText("Used by")).toBeTruthy();
+    expect(mocks.navigate).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("tab", { name: "Bundled" }));
+    expect(screen.queryByRole("region", { name: "Reader" })).toBeNull();
+  });
+
+  it("allows, denies and revokes an operation, and decides discovery, through the host management API only", async () => {
+    act(() => openPluginAccessArea());
+    render(<ExtensionsPage />);
+    const reader = await screen.findByRole("region", { name: "Reader" });
+    fireEvent.click(within(reader).getByRole("button", { name: "Deny discovery for Reader" }));
+    await waitFor(() => expect(mocks.decideDiscovery).toHaveBeenCalledWith("example.consumer", "deny"));
+    fireEvent.click(within(await screen.findByRole("region", { name: "Reader" })).getByRole("button", { name: "View interfaces with Documents" }));
+    const pair = await screen.findByRole("region", { name: "Reader uses Documents" });
+    for (const [action, label] of [["Allow", "Allowed"], ["Deny", "Denied"], ["Revoke", "Revoked"]] as const) {
+      await waitFor(() => expect((within(pair).getByRole("button", { name: `${action} Read document` }) as HTMLButtonElement).disabled).toBe(false));
+      fireEvent.click(within(pair).getByRole("button", { name: `${action} Read document` }));
+      await within(pair).findByText(label);
+      expect(mocks.decide).toHaveBeenLastCalledWith({ callerPluginId: "example.consumer", pluginId: "example.provider", contract: "example.documents", version: 1, operations: ["read"], decision: action.toLowerCase() });
+    }
+    expect(mocks.invoke).not.toHaveBeenCalled();
+  });
+
+  it("opens a requested pair exactly, and Back returns to the view that asked", async () => {
+    render(<ExtensionsPage />);
+    act(() => openPluginAccessReview({ consumerId: "example.consumer", providerId: "example.mirror" }, { returnOnBack: true }));
+    const pair = await screen.findByRole("region", { name: "Reader uses Mirror" });
+    expect(screen.queryByRole("region", { name: "Reader uses Documents" })).toBeNull();
+    expect(screen.getByRole("tab", { name: "Access" }).getAttribute("aria-selected")).toBe("true");
+    fireEvent.click(within(pair).getByRole("button", { name: "Back to previous view" }));
+    expect(mocks.back).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("region", { name: "Reader uses Mirror" })).toBeNull();
+  });
+
+  it("a pair requested while the Plugins page is already open goes Back to the catalogue, not away", async () => {
+    render(<ExtensionsPage />);
+    act(() => openPluginAccessReview({ consumerId: "example.consumer", providerId: "example.provider" }, { returnOnBack: false }));
+    const pair = await screen.findByRole("region", { name: "Reader uses Documents" });
+    fireEvent.click(within(pair).getByRole("button", { name: "Back to plugins" }));
+    expect(mocks.back).not.toHaveBeenCalled();
+    await screen.findByRole("region", { name: "Reader" });
+  });
+
+  it("an in-page pair opened after a link review returns to the catalogue, never off the page", async () => {
+    render(<ExtensionsPage />);
+    act(() => openPluginAccessReview({ consumerId: "example.consumer", providerId: "example.provider" }, { returnOnBack: true }));
+    await screen.findByRole("region", { name: "Reader uses Documents" });
+    act(() => openPluginAccessArea());
+    fireEvent.click(within(await screen.findByRole("region", { name: "Reader" })).getByRole("button", { name: "View interfaces with Mirror" }));
+    const pair = await screen.findByRole("region", { name: "Reader uses Mirror" });
+    fireEvent.click(within(pair).getByRole("button", { name: "Back to plugins" }));
+    expect(mocks.back).not.toHaveBeenCalled();
+  });
+
+  it("hides core module lens.nexus from the Plugin Store Bundled and top-level Access lists while keeping it resolvable as a dependency provider", async () => {
+    mocks.bundledExtensions = [
+      { id: "lens.nexus", name: "Nexus", description: "Core Nexus module", status: "installed", surfaces: [{ id: "nexus", label: "Nexus" }] },
+      { id: "lens.action-board", name: "Action Board", description: "Tasks and tickets", status: "installed", surfaces: [{ id: "board", label: "Board" }] },
+    ];
+    catalog = [
+      ...catalog,
+      {
+        pluginId: "lens.nexus",
+        installationId: "nx",
+        name: "Nexus",
+        version: "0.1.0",
+        status: "active",
+        dependencies: [],
+        discoveryDecision: "allow",
+        exports: [{ contractId: "lens.nexus.agents", majorVersion: 1, title: "Agents", operations: [] }],
+      },
+      {
+        pluginId: "lens.video",
+        installationId: "vid",
+        name: "Video",
+        version: "0.1.0",
+        status: "active",
+        exports: [],
+        discoveryDecision: "pending",
+        dependencies: [
+          { pluginId: "lens.nexus", contractId: "lens.nexus.agents", majorVersion: 1, feature: "Agents", reason: "Call agents", required: false, operations: [] },
+        ],
+      },
+    ];
+    render(<ExtensionsPage />);
+    // Bundled store tab excludes Nexus, keeps optional bundled plugins.
+    expect(screen.getByText("Action Board")).toBeTruthy();
+    expect(screen.queryByText("Core Nexus module")).toBeNull();
+
+    // Access tab excludes Nexus as a top-level plugin card, but resolves it under Video's Uses.
+    fireEvent.click(screen.getByRole("tab", { name: "Access" }));
+    const video = await screen.findByRole("region", { name: "Video" });
+    expect(within(video).getByRole("button", { name: "View interfaces with Nexus" })).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Nexus" })).toBeNull();
+  });
+});
+
+describe("the Plugins page in the quiet look", () => {
   beforeEach(() => {
+    document.documentElement.dataset.lensTheme = "obsidian-deco";
     catalog = [...catalog, { pluginId: "lens.ext.build-queue", installationId: "b", name: "Build queue", version: "1", status: "active", dependencies: [], exports: [], discoveryDecision: "pending" }];
   });
+  afterEach(() => { delete document.documentElement.dataset.lensTheme; });
 
   it("lists the plugins without the tools for making Lens, and puts what waits on top", async () => {
     render(<ExtensionsPage />);
@@ -97,123 +205,8 @@ describe("the Plugins page", () => {
     expect(button.textContent).toBe("Allowed");
     fireEvent.click(button);
     await waitFor(() => expect(mocks.decide).toHaveBeenLastCalledWith(expect.objectContaining({ pluginId: "example.provider", decision: "revoke" })));
-    await waitFor(() => expect(screen.getAllByRole("switch", { name: "Read" })[0].textContent).toBe("Taken back"));
+    await waitFor(() => expect(screen.getAllByRole("switch", { name: "Read" })[0].textContent).toBe("Not allowed"));
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
     expect(mocks.back).toHaveBeenCalledTimes(1);
-  });
-
-  const review = (providerId = "example.provider") => {
-    act(() => openPluginAccessReview({ consumerId: "example.consumer", providerId }, { returnOnBack: true }));
-    render(<ExtensionsPage />);
-  };
-  const group = async (title: string) => (await screen.findByRole("heading", { name: title })).closest<HTMLElement>("section")!;
-
-  it("says what a plugin wants it for, what it does, in which version, and whether it needs it", async () => {
-    catalog[0].dependencies[1] = { ...catalog[0].dependencies[1], required: true };
-    review();
-    const documents = within(await group("With Documents"));
-    expect(documents.getByText("Document preview")).toBeTruthy();
-    expect(documents.getByText("Preview a document")).toBeTruthy();
-    expect(documents.getByText("Optional · Version 1")).toBeTruthy();
-    expect(documents.getByText("Required · Any plugin that has it · Version 1")).toBeTruthy();
-    expect(documents.getByText("Read Only reads.")).toBeTruthy();
-    expect(documents.getAllByRole("button", { name: "Allow: Read" })).toHaveLength(1);
-  });
-
-  it("keeps a request that no plugin here can answer, and offers nothing to allow", async () => {
-    catalog = [{ ...catalog[0], dependencies: [
-      { contractId: "example.unmatched", majorVersion: 3, provider: "select", feature: "Print", reason: "Print a page", required: true, operations: ["print_page"] },
-    ] }];
-    review();
-    const nobody = within(await group("With a plugin you don’t have"));
-    expect(nobody.getByText("Print a page")).toBeTruthy();
-    expect(nobody.getByText("Print page")).toBeTruthy();
-    expect(nobody.getAllByText("No plugin here offers this yet.").length).toBeGreaterThan(0);
-    const undecided = nobody.getByRole("switch", { name: "Print page" }) as HTMLButtonElement;
-    expect(undecided.textContent).toBe("Not decided");
-    expect(undecided.disabled).toBe(true);
-    cleanup();
-    act(() => { resetPluginAccessStateForTests(); openPluginAccessArea(); });
-    render(<ExtensionsPage />);
-    expect(await screen.findByRole("heading", { name: "Reader with a plugin you don’t have" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /^Reader/ })).toBeNull();
-  });
-
-  it("names a plugin that is missing, does not run, or has another version", async () => {
-    const own = { ...catalog[0], dependencies: [catalog[0].dependencies[0]] };
-    const [, provider] = catalog;
-    catalog = [own, { ...provider, status: "inactive" }];
-    review();
-    expect(await screen.findByText("Documents is not running. Open it first: allowing something does not start it.")).toBeTruthy();
-    expect((screen.getByRole("button", { name: "Allow: Read" }) as HTMLButtonElement).disabled).toBe(false);
-    cleanup();
-    catalog = [own, { ...provider, exports: [{ ...provider.exports[0], majorVersion: 2 }] }];
-    review();
-    expect(await screen.findByText("Documents has another version of this.")).toBeTruthy();
-    expect((screen.getByRole("switch", { name: "Read" }) as HTMLButtonElement).disabled).toBe(true);
-    cleanup();
-    catalog = [own];
-    review();
-    expect((await screen.findAllByText(/is not installed\.$/)).length).toBeGreaterThan(0);
-  });
-
-  it("asks for each plugin that could answer on its own", async () => {
-    catalog[0].dependencies = [catalog[0].dependencies[1]];
-    catalog[2].exports = catalog[1].exports;
-    review("example.mirror");
-    expect(await group("With Documents")).toBeTruthy();
-    fireEvent.click(within(await group("With Mirror")).getByRole("button", { name: "Allow: Read" }));
-    await waitFor(() => expect(mocks.decide).toHaveBeenCalledTimes(1));
-    expect(mocks.decide).toHaveBeenCalledWith(expect.objectContaining({ pluginId: "example.mirror", operations: ["read"], decision: "allow" }));
-  });
-
-  it("leads to the pair a link asked for, also the second one, and again when it is pressed again", async () => {
-    catalog[0].dependencies = [catalog[0].dependencies[1]];
-    catalog[2].exports = catalog[1].exports;
-    // What was read stays while the page is open, so the page of the link is drawn at once.
-    render(<ExtensionsPage />);
-    await screen.findByRole("region", { name: "Reader asks for Documents" });
-    const went: string[] = [];
-    const real = { scrollTo: Element.prototype.scrollTo, scrollIntoView: Element.prototype.scrollIntoView };
-    Element.prototype.scrollTo = function () { went.push("top"); } as never;
-    Element.prototype.scrollIntoView = function (this: HTMLElement) { went.push(this.dataset.askedOf ?? "?"); } as never;
-    try {
-      const ask = () => act(() => openPluginAccessReview({ consumerId: "example.consumer", providerId: "example.mirror" }));
-      ask();
-      await waitFor(() => expect(went.at(-1)).toBe("example.mirror"));
-      went.length = 0;
-      ask();
-      await waitFor(() => expect(went.at(-1)).toBe("example.mirror"));
-    } finally {
-      Object.assign(Element.prototype, real);
-    }
-  });
-
-  it("tells refused from taken back, and never shows an answer that was not saved", async () => {
-    decisions = [{ pluginId: "example.provider", contract: "example.documents", version: 1, operation: "read", decision: "deny" }];
-    review();
-    const read = () => screen.getAllByRole("switch", { name: "Read" })[0];
-    await waitFor(() => expect(read().textContent).toBe("Not allowed"));
-    mocks.decide.mockRejectedValueOnce(new Error("private provider detail"));
-    fireEvent.click(read());
-    expect((await screen.findByRole("alert")).textContent).toContain("This could not be saved. Try again.");
-    expect(read().textContent).toBe("Not allowed");
-    expect(screen.queryByText(/private provider detail/)).toBeNull();
-    expect(mocks.invoke).not.toHaveBeenCalled();
-  });
-
-  it("decides nothing on what it could not read, and claims nothing about it", async () => {
-    mocks.catalog.mockRejectedValueOnce(new Error("host unavailable"));
-    act(() => openPluginAccessArea());
-    render(<ExtensionsPage />);
-    expect((await screen.findByRole("alert")).textContent).toContain("Lens can’t say right now what plugins may do.");
-    expect(screen.queryByRole("heading", { name: "Nothing to decide" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-    const allow = (await screen.findAllByRole("button", { name: "Allow: Read" }))[0] as HTMLButtonElement;
-    await waitFor(() => expect(allow.disabled).toBe(false));
-    mocks.catalog.mockRejectedValueOnce(new Error("host unavailable"));
-    fireEvent.click(allow);
-    await screen.findByRole("alert");
-    for (const button of screen.queryAllByRole("button", { name: "Allow: Read" })) expect((button as HTMLButtonElement).disabled).toBe(true);
   });
 });

@@ -1,5 +1,4 @@
 // @vitest-environment jsdom
-import { standOnPhone } from "@/testing/phone";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ExtensionSurfaceRenderProps } from "@/ports";
@@ -147,7 +146,7 @@ it("detail assigns the same linked owner as New", async () => {
   render(<WorkbenchEngineProvider><LayoutStoreProvider ephemeral>
     <ActionBoardDetailSurface {...props as unknown as ExtensionSurfaceRenderProps} />
   </LayoutStoreProvider></WorkbenchEngineProvider>);
-  fireEvent.keyDown(await screen.findByRole("button", { name: "Change owner: nobody" }), { key: "Enter" });
+  fireEvent.keyDown(await screen.findByRole("button", { name: "Change owner: none" }), { key: "Enter" });
   fireEvent.click(await screen.findByRole("menuitem", { name: "Mara" }));
   await waitFor(() => expect(backend.table.get("parent")?.assignee).toEqual({ type: "user", id: "a-42" }));
   expect(await screen.findByRole("button", { name: "Change owner: Mara" })).toBeTruthy();
@@ -256,7 +255,6 @@ it("requires an exact same-project ticket before writing a decision with the fir
 });
 
 it.each(["List", "Board"])("quick-add in %s uses the group's status and Escape cancels the next entry", async (view) => {
-    standOnPhone();
   render(<ActionBoardProjectView projectId="p1" projectName="One" />);
   await screen.findByText("Parent");
   if (view === "Board") fireEvent.click(screen.getByRole("button", { name: "Board" }));
@@ -294,7 +292,6 @@ it("keeps a quick-add title through a refusal and shares one write while Enter i
 });
 
 it("renders project tickets in an embed without rail providers and disables its rail-only New button", async () => {
-    standOnPhone();
   render(<ActionBoardProjectView projectId="p1" projectName="One" />);
   await screen.findByText("Parent");
   const railNew = screen

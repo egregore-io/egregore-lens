@@ -7,8 +7,6 @@ import "./threadDeco.css";
 import { isAbsolutePath } from "@/files/paths";
 import { useThemeScopeProps } from "@/ui/design/ThemeScope";
 import { sources, threadCollections, ThreadCollections, type Source } from "./ThreadCollections";
-import { ThreadSourceArt } from "./ThreadSourceArt";
-import { usePictureFamily } from "./projectDesign";
 import { SurfaceThreadPanel } from "./SurfaceThreadPanel";
 import type { DecisionOrigin } from "./DecisionAnswerCard";
 import { projectAuthor } from "./projectActivityDisplay";
@@ -146,9 +144,9 @@ function useParticipants(project: string | null, agent: string, entries: Entry[]
   return result?.key === key ? result : undefined;
 }
 
-function useConversationLayout() {
+function useDecoConversation() {
   const scope = useThemeScopeProps();
-  return (scope["data-pc-layout"] ?? "conversation") === "conversation";
+  return scope["data-pc-design"] === "deco" && (scope["data-pc-layout"] ?? "conversation") === "conversation";
 }
 
 export function ProjectCommentThreads({ projectId, rows, unavailable, onRetry, decisions, surfaces, onOpenPage, onOpen, onLaunch, initialSearch = "", onTasks, projectName, onOpenDecision }: {
@@ -170,7 +168,7 @@ export function ProjectCommentThreads({ projectId, rows, unavailable, onRetry, d
   onOpen(taskId: string, commentThreadId: string): void;
 }) {
   const baseId = useId();
-  const deco = useConversationLayout();
+  const deco = useDecoConversation();
   const operator = useOperatorIdentity({ projectId })?.name;
   const [agent, setAgent] = useState(initialSearch.trim());
   const [query, setQuery] = useState("");
@@ -373,8 +371,7 @@ function SelectedThread({ onOpenDecision, operator, entry, entries, projectId, b
     && item.row.task.id === entry.row.task.id && item.key !== entry.key);
   const port = useRuntimeCommentsPort();
   const LinkedIcon = sources[entry.kind].Icon;
-  const deco = useConversationLayout();
-  const pictures = usePictureFamily();
+  const deco = useDecoConversation();
   const [details, setDetails] = useState(false);
   // A link that nothing here opens gets no button.
   const link = "link" in entry.row ? entry.row.link : undefined;
@@ -431,8 +428,7 @@ function SelectedThread({ onOpenDecision, operator, entry, entries, projectId, b
   );
   return <>
     <div id={baseId + "-panel"} onFocusCapture={() => onSelect(entry.key)} role="region" aria-labelledby={baseId + "-toggle"} className="pc-thread-detail">
-      {deco ? <div className="pc-deco-readhead" data-source={entry.kind} data-pictures={pictures}>
-        {pictures === "starlight" && <ThreadSourceArt kind={entry.kind === "file_range" ? "range" : entry.kind} />}
+      {deco ? <div className="pc-deco-readhead" data-source={entry.kind}>
         <div><MessagesSquare size={16} />{sources[entry.kind].name}{entry.state === "closed" && " · Closed"}</div>
         <h3>{entry.title}</h3>
         <div>
@@ -484,7 +480,7 @@ function ThreadRow({ operator, entry, baseId, open, onToggle, onOpen }: {
   const markSummary = entry.kind === "task" ? entry.row
     : { taskId: entry.key, count: entry.row.count, state: entry.state, latest: entry.row.latest };
   const context = "location" in entry.row ? entry.row.location : null;
-  const deco = useConversationLayout();
+  const deco = useDecoConversation();
   if (deco) return (
     <li className="pc-deco-message">
       <button type="button" id={toggleId} aria-label={label} aria-expanded={open}

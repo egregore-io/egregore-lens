@@ -1,9 +1,9 @@
-import { humanizeEnumToken, humanPluginName } from "@/lib/humanLabels";
+import { humanPluginName } from "@/lib/humanLabels";
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { getPluginInteropManagement } from "@/plugin/interop";
 import { getRegisteredPluginManifest } from "@/plugin/registerManifestPlugins";
 import { trackRegistryLoading } from "@/ui/workbench/protocol";
-import type { InteropDecision, InteropDecisionState, InteropManagementCatalogEntry, InteropPairDecision, PluginInteropDependency, PluginInteropOperation } from "@/plugin/interopTypes";
+import type { InteropDecision, InteropDecisionState, InteropManagementCatalogEntry, InteropPairDecision } from "@/plugin/interopTypes";
 import {
   listRegisteredExtensions,
   registeredExtensionIsDisabled,
@@ -42,29 +42,14 @@ import { inPluginOrder, isInternalPlugin, pluginWords } from "./pluginWords";
 /** One thing a plugin asks of another one, or of Lens, and what was decided about it. */
 export type Asked = Readonly<{
   key: string;
-  /** The request it belongs to; none for what is asked of Lens. */
-  request?: string;
   name: string;
   says: string;
   state: InteropDecisionState;
   /** False when the other plugin does not have it (any more): then it can not be allowed. */
   offered: boolean;
-  /** Why it can not be allowed. */
-  missing?: string;
-  /** What it does to the other plugin: only reads, changes something, opens something, runs something. */
-  effect?: PluginInteropOperation["effect"];
   decide: (decision: InteropDecision) => Promise<unknown>;
 }>;
-/** What a plugin wants the things for. */
-export type AskedFor = Readonly<{ key: string; request: string; feature: string; reason: string; required: boolean; version: number; anyone: boolean }>;
-export type AskedOf = Readonly<{
-  id: string;
-  name: string;
-  things: readonly Asked[];
-  wants: readonly AskedFor[];
-  /** What stands in the way on the other side: nobody offers it, it is not there, it does not run. */
-  notice?: string;
-}>;
+export type AskedOf = Readonly<{ id: string; name: string; things: readonly Asked[] }>;
 export type PluginEntry = Readonly<{
   id: string;
   name: string;
@@ -84,31 +69,8 @@ const providersOf = (plugin: InteropManagementCatalogEntry, catalog: readonly In
   [...new Set(plugin.dependencies.flatMap((dependency) => dependency.pluginId !== undefined ? [dependency.pluginId]
     : catalog.filter((entry) => matchesDependency(entry, dependency)).map((entry) => entry.pluginId)))];
 
-type Read = Readonly<{ data: Loaded | null; error: string | null; busy: boolean; unread: boolean }>;
-/** `unread`: the last reading failed, so what is shown may be out of date and nothing can be decided on it. */
-const NOTHING: Read = { data: null, error: null, busy: false, unread: false };
-/** Stands for the plugin that nobody has yet. */
-const NOBODY = "?";
-const requestOf = (dependency: PluginInteropDependency) => `${dependency.contractId}@${dependency.majorVersion}`;
-const wantOf = (dependency: PluginInteropDependency, at: number): AskedFor => ({
-  key: `${requestOf(dependency)}/${at}`, request: requestOf(dependency),
-  feature: dependency.feature, reason: dependency.reason, required: dependency.required, version: dependency.majorVersion, anyone: dependency.pluginId === undefined,
-});
-function unanswered(plugin: InteropManagementCatalogEntry, catalog: readonly InteropManagementCatalogEntry[]) {
-  const found = new Map<string, PluginInteropDependency[]>();
-  for (const dependency of plugin.dependencies) {
-    if (dependency.pluginId !== undefined || catalog.some((entry) => matchesDependency(entry, dependency))) continue;
-    found.set(requestOf(dependency), [...(found.get(requestOf(dependency)) ?? []), dependency]);
-  }
-  return found;
-}
-function noticeOf(provider: InteropManagementCatalogEntry | undefined, name: string): string | undefined {
-  if (!provider) return `${name} is not installed.`;
-  if (provider.status === "active") return undefined;
-  return provider.status === "inactive" ? `${name} is not running. Open it first: allowing something does not start it.`
-    : provider.status === "failed" ? `${name} did not start.` : `${name} can’t be used right now.`;
-}
-
+type Read = Readonly<{ data: Loaded | null; error: string | null; busy: boolean }>;
+const NOTHING: Read = { data: null, error: null, busy: false };
 /** One reading for the page and for the list in the rail. */
 let state = NOTHING;
 let turn = 0;
@@ -149,9 +111,9 @@ async function read() {
     const pairs = catalog.filter((plugin) => !isInternalPlugin(plugin.pluginId)).flatMap((plugin) => providersOf(plugin, catalog).map((provider) => [plugin.pluginId, provider] as const));
     const decisions = new Map(await Promise.all(pairs.map(async ([caller, provider]) =>
       [`${caller}>${provider}`, await readInteropPages((options) => management.decisions(caller, provider, options))] as const)));
-    if (mine === turn) set({ data: { catalog, decisions }, error: null, unread: false });
+    if (mine === turn) set({ data: { catalog, decisions }, error: null });
   } catch {
-    if (mine === turn) set({ error: "Lens can’t say right now what plugins may do.", unread: true });
+    if (mine === turn) set({ error: "Lens can’t say right now what plugins may do." });
   }
 }
 
@@ -161,15 +123,13 @@ export function usePlugins(): {
   loaded: boolean;
   error: string | null;
   busy: boolean;
-  /** False until the present decisions are read: then nothing can be decided. */
-  canDecide: boolean;
   decide: (things: readonly Asked[], decision: InteropDecision) => Promise<void>;
   setEnabled: (pluginId: string, enabled: boolean) => Promise<void>;
   retry: () => void;
 } {
   const management = useMemo(() => getPluginInteropManagement(), []);
   const revision = useSyncExternalStore(subscribeRegisteredExtensions, registeredExtensionsRevision, registeredExtensionsRevision);
-  const { data, error, busy, unread } = useSyncExternalStore(subscribe, () => state, () => state);
+  const { data, error, busy } = useSyncExternalStore(subscribe, () => state, () => state);
   useEffect(() => { void read(); }, [revision]);
   useEffect(() => {
     const bridge = getElectronPluginsBridge();
@@ -193,47 +153,27 @@ export function usePlugins(): {
         const provider = catalog.find((item) => item.pluginId === providerId);
         const decided = data?.decisions.get(`${id}>${providerId}`) ?? [];
         const seen = new Map<string, Asked>();
-        const wants: AskedFor[] = [];
-        const providerName = nameOf(providerId);
         for (const dependency of entry.dependencies) {
           if (dependency.pluginId !== undefined ? dependency.pluginId !== providerId : !provider || !matchesDependency(provider, dependency)) continue;
           const { contractId, majorVersion } = dependency;
-          wants.push(wantOf(dependency, wants.length));
           const contract = provider?.exports.find((item) => item.contractId === contractId && item.majorVersion === majorVersion);
           for (const operation of dependency.operations) {
             const key = `${contractId}@${majorVersion}/${operation}`;
             const offered = contract?.operations.find((item) => item.id === operation);
             seen.set(key, {
               key,
-              request: requestOf(dependency),
-              name: words?.asks?.things[operation]?.[0] ?? offered?.permission.title ?? humanizeEnumToken(operation, "Something without a name"),
-              says: words?.asks?.things[operation]?.[1] ?? offered?.permission.description ?? "",
-              effect: offered?.effect,
-              missing: offered ? undefined
-                : !provider ? `${providerName} is not installed.`
-                  : contract ? `${providerName} does not have this.`
-                    : provider.exports.some((item) => item.contractId === contractId) ? `${providerName} has another version of this.`
-                      : `${providerName} does not offer this.`,
+              name: words?.asks?.things[operation]?.[0] ?? offered?.permission.title ?? operation,
+              says: words?.asks?.things[operation]?.[1] ?? offered?.permission.description ?? dependency.reason,
               state: decided.find((item) => item.contract === contractId && item.version === majorVersion && item.operation === operation)?.decision ?? "pending",
               offered: Boolean(offered),
               decide: (decision) => management.decide({ callerPluginId: id, pluginId: providerId, contract: contractId, version: majorVersion, operations: [operation], decision }),
             });
           }
         }
-        asks.push({ id: providerId, name: providerName, things: [...seen.values()], wants, notice: noticeOf(provider, providerName) });
+        asks.push({ id: providerId, name: nameOf(providerId), things: [...seen.values()] });
       }
-      // A plugin that may be any one, and none here offers it: it still says what it wants.
-      if (entry) for (const [request, dependencies] of unanswered(entry, catalog)) asks.push({
-        id: `${NOBODY}${request}`, name: "a plugin you don’t have", notice: "No plugin here offers this yet.",
-        wants: dependencies.map(wantOf),
-        things: [...new Set(dependencies.flatMap((dependency) => dependency.operations))].map((operation) => ({
-          key: `${request}/${operation}`, request, name: humanizeEnumToken(operation, "Something without a name"), says: "", state: "pending", offered: false,
-          missing: "No plugin here offers this yet.",
-          decide: async () => undefined,
-        })),
-      });
       if (entry && getRegisteredPluginManifest(id)?.capabilities.includes("plugins:discover")) asks.push({
-        id: LENS_ITSELF, name: "Lens", wants: [], things: [{
+        id: LENS_ITSELF, name: "Lens", things: [{
           key: "discover", name: "See which plugins there are", says: "Their names, and what they offer to each other.", state: entry.discoveryDecision, offered: true,
           decide: (decision) => management.decideDiscovery(id, decision),
         }],
@@ -286,9 +226,9 @@ export function usePlugins(): {
       failed = true;
     }
     await read();
-    set({ busy: false, ...(failed && !state.unread ? { error: "This could not be saved. Try again." } : {}) });
+    set({ busy: false, ...(failed ? { error: "This could not be saved. Try again." } : {}) });
   };
-  return { plugins, loaded: data !== null, error, busy, canDecide: data !== null && !unread && !busy, decide, setEnabled, retry: () => void read() };
+  return { plugins, loaded: data !== null, error, busy, decide, setEnabled, retry: () => void read() };
 }
 
 /** What nobody has decided yet and can be allowed. */

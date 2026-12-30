@@ -7,8 +7,7 @@ import type { AgentHealthAlert, WaitingAgentRequest } from "@/ports/attention";
 import { openChatAtPlace, type WaitingQuestion } from "@/stores/workbench/chatPlace";
 import { isOpaqueAgentId } from "@/lib/humanLabels";
 import { NeedCard, type NeedAnswer, type NeedCardProps, type NeedResult, type NeedStatus } from "@/ui/design/patterns";
-import { Button, IconButton, Identicon } from "@/ui/design/primitives";
-import { ProjectFigure } from "./ProjectFigure";
+import { Button, EngravedFigure, IconButton, Identicon } from "@/ui/design/primitives";
 import {
   CommentThreads, fireUserAction, MarkdownPathLink, ReferenceText, SubjectThread, useProjectCommentDelivery,
   useTaskDiscussionSummaryMap, useTicketOwnerDisplay, WaitingAgentAnswer, waitingRequestLabel,
@@ -403,5 +402,5 @@ export function AgentsWithoutInputCard({ alerts, now, open, toggle }: Pick<NeedP
 }
 
 function Face({ name, project }: { name?: string | null; project: string }): ReactNode {
-  return name ? <Identicon seed={name} /> : <ProjectFigure id={project} />;
+  return name ? <Identicon seed={name} /> : <EngravedFigure seed={project} />;
 }

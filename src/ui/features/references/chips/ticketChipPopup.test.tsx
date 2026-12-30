@@ -236,8 +236,8 @@ describe("ticket chip click outside Action Board opens ActionBoardTicketPopup", 
     expect(dialog.textContent).not.toContain("This ticket is no longer on the board.");
     expect(document.querySelectorAll(".lens-ticket-popup-layer")).toHaveLength(1);
 
-    // The way to the board is in the ticket's own menu.
-    expect(within(dialog).getByRole("button", { name: "More ticket actions" })).toBeTruthy();
+    // Go to Action Board button is present in the header when opened outside Action Board.
+    expect(within(dialog).getByRole("button", { name: "Go to Action Board" })).toBeTruthy();
 
     // Close via Escape restores focus to the originating chip.
     fireEvent.keyDown(window, { key: "Escape" });
@@ -251,7 +251,7 @@ describe("ticket chip click outside Action Board opens ActionBoardTicketPopup", 
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("Show on the board closes the popup without restoring focus to trigger and navigates to the board", async () => {
+  it("Go to Action Board closes the popup without restoring focus to trigger and navigates to the board", async () => {
     mountHarness({
       lookupRef: async (ref) => {
         if (ref === "T-242") return { ref, kind: "task", task: task242 };
@@ -265,8 +265,7 @@ describe("ticket chip click outside Action Board opens ActionBoardTicketPopup", 
     fireEvent.click(trigger);
     const dialog = await screen.findByRole("dialog", { name: "T-242" }, { timeout: 5000 });
 
-    fireEvent.keyDown(within(dialog).getByRole("button", { name: "More ticket actions" }), { key: "Enter" });
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Show on the board" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Go to Action Board" }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "T-242" })).toBeNull());
     expect(document.activeElement).not.toBe(trigger);
 
@@ -282,7 +281,7 @@ describe("ticket chip click outside Action Board opens ActionBoardTicketPopup", 
     expect(layout.state.surfaces[layout.state.regions.main.activeSurfaceId ?? ""]?.params?.taskRef).toBe("T-242");
   });
 
-  it("supports backdrop pointerDown and Close button dismissal, while rail-originated pop-out keeps returning to rail", async () => {
+  it("supports backdrop pointerDown and Close button dismissal, while rail-originated pop-out keeps returning to rail without Go to Action Board", async () => {
     mountHarness({
       lookupRef: async (ref) => {
         if (ref === "T-242") return { ref, kind: "task", task: task242 };
@@ -309,12 +308,13 @@ describe("ticket chip click outside Action Board opens ActionBoardTicketPopup", 
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "T-242" })).toBeNull());
     expect(document.activeElement).toBe(trigger);
 
-    // Rail-originated pop-out returns focus to origin.
+    // Rail-originated pop-out has NO "Go to Action Board" and returns focus to origin.
     const originFocus = vi.fn();
     act(() => {
       expect(openTicketPopup(task242, { surfaceId: "rail-1", focus: originFocus })).toBe(true);
     });
     const railDialog = await screen.findByRole("dialog", { name: "T-242" });
+    expect(within(railDialog).queryByRole("button", { name: "Go to Action Board" })).toBeNull();
     fireEvent.click(within(railDialog).getByRole("button", { name: "Close" }));
     await waitFor(() => expect(readTicketPopup()).toBeNull());
     expect(originFocus).toHaveBeenCalledOnce();
@@ -387,6 +387,7 @@ describe("ticket chip click outside Action Board opens ActionBoardTicketPopup", 
     const dialog243 = await screen.findByRole("dialog", { name: "T-243" });
     expect(screen.queryByRole("dialog", { name: "T-242" })).toBeNull();
     expect(document.querySelectorAll(".lens-ticket-popup-layer")).toHaveLength(1);
+    expect(within(dialog243).getByRole("button", { name: "Go to Action Board" })).toBeTruthy();
     expect(readTicketPopup()?.outsideBoard).toBe(true);
 
     // Closing after navigating inside the popup returns focus to the original trigger outside the modal.

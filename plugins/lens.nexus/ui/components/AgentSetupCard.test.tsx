@@ -13,11 +13,13 @@ const runtime = vi.hoisted(() => ({
 vi.mock("@/runtime", async load => ({ ...await load<typeof import("@/runtime")>(), useLensRuntime: () => runtime, useLensRuntimeOptional: () => runtime }));
 
 beforeEach(() => {
+  document.documentElement.dataset.lensTheme = "obsidian-deco";
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   runtime.projects.list.mockResolvedValue({ projects: [{ id: "p1", name: "Garden" }, { id: "p2", name: "Attic" }] });
 });
 afterEach(() => {
   cleanup();
+  delete document.documentElement.dataset.lensTheme;
   vi.unstubAllGlobals();
   resetProjectRolesStoreForTest();
   localStorage.clear();

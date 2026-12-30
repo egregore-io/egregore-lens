@@ -209,4 +209,15 @@ describe("duplicate live rows without aliases", () => {
     const secondCopy = heard(2, { messageId: "msg_1", aliases: [], text: "different", settled: false });
     expect(oneRowPerItem([firstCopy, secondCopy], (row) => row.settled === false)).toHaveLength(2);
   });
+
+  it("preserves saved occurrenceId when only duplicate unaliased live rows share the messageId", () => {
+    const savedRow = record(1, "text", { itemId: "msg_1", occurrenceId: "occ-saved", text: ANSWER });
+    const liveA = heard(2, { occurrenceId: null, messageId: "msg_1", aliases: [], text: ANSWER });
+    const liveB = heard(3, { occurrenceId: "occ-live", messageId: "msg_1", aliases: [], text: ANSWER });
+    const result = oneRowPerItem([savedRow, liveA, liveB], () => false);
+    const savedOut = result.find((row) => row.evidence);
+    const data = (savedOut?.evidence?.entry.record.payload as { event: { document: { data: Record<string, unknown> } } }).event.document.data;
+    expect(data.occurrenceId).toBe("occ-saved");
+    expect(result).toHaveLength(3);
+  });
 });

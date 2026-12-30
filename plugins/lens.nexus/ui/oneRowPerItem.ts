@@ -159,6 +159,8 @@ export function oneRowPerItem(rows: readonly NexusStreamRow[], incomplete: (row:
   });
 
   for (const [group, copies] of savedItems) {
+    // Only normalize/strip occurrenceId on saved rows when an alias copy participates.
+    if (copies.every((copy) => copy.sign === "")) continue;
     const kind = group.slice(0, group.indexOf("\u0000")) as Kind, id = group.slice(kind.length + 1);
     const named = (index: number, more: Record<string, unknown> = {}) => {
       // The id says which item it is. An occurrence names one passing on of it, and they differ.

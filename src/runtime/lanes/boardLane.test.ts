@@ -52,11 +52,13 @@ describe("board lane -> existing board refresh events", () => {
       onEvent({ type: "board.changed", seq: 1, payload: { id: "a1", created: true } });
       onEvent({ type: "thread.changed", seq: 2, payload: { threadId: "t1", subjectKind: "task", subjectKey: "a1", change: "opened" } });
       onEvent({ type: "item.planning_moved", seq: 3, payload: { itemId: "a1", item: { id: "a1", status: "backlog" } } });
+      onEvent({ type: "item.note", seq: 4, payload: { itemId: "a1" } });
       onGap("evicted");
       expect(seen).toEqual([
         [LENS_ACTION_ITEMS_REFRESH_EVENT, { id: "a1", created: true }],
         [LENS_COMMENT_THREADS_REFRESH_EVENT, { threadId: "t1", subjectKind: "task", subjectKey: "a1", change: "opened" }],
         [LENS_ACTION_ITEMS_REFRESH_EVENT, { itemId: "a1", item: { id: "a1", status: "backlog" } }],
+        [LENS_ACTION_ITEMS_REFRESH_EVENT, { itemId: "a1" }],
         [LENS_ACTION_ITEMS_REFRESH_EVENT, { resync: true, reason: "evicted" }],
         [LENS_COMMENT_THREADS_REFRESH_EVENT, { resync: true, reason: "evicted" }],
       ]);

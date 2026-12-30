@@ -98,7 +98,9 @@ def test_scheduler_flushes_pending_and_failed_decision_outcomes(store, monkeypat
         calls.append((target, body, priority, idempotency_key))
         raise RuntimeError("offline")
 
-    BoardScheduler(sender_factory=lambda: failing_sender, runtime_facts_provider=lambda: {}).run_once(now_ms=1000)
+    sender = failing_sender
+    scheduler = BoardScheduler(sender_factory=lambda: sender, runtime_facts_provider=lambda: {})
+    scheduler.run_once(now_ms=1000)
     assert len(calls) == 1
     assert calls[0][0] == "alpha" and calls[0][3] == outcome.delivery_key
 
@@ -106,7 +108,13 @@ def test_scheduler_flushes_pending_and_failed_decision_outcomes(store, monkeypat
         calls.append((target, body, priority, idempotency_key))
         return "msg-99"
 
-    BoardScheduler(sender_factory=lambda: ok_sender, runtime_facts_provider=lambda: {}).run_once(now_ms=2000)
+    sender = ok_sender
+    scheduler.run_once(now_ms=6000)
+    scheduler.delivery_ready("other")
+    scheduler.run_once(now_ms=11000)
+    assert len(calls) == 1
+    scheduler.delivery_ready("alpha")
+    scheduler.run_once(now_ms=11001)
     assert len(calls) == 2
     assert calls[1][3] == outcome.delivery_key
     assert run(prepare_impl(DecisionOutcomePrepareArgs(id=d.id, expected_revision=answered.revision, recipient={"project_id": p.id, "kind": "nexus-agent", "source": GATEWAY, "target_id": "alpha"}), _FakeHandle())).status == "accepted_by_bus"

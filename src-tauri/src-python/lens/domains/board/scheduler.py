@@ -102,6 +102,11 @@ class BoardScheduler:
         self._mu = threading.RLock()
         self._stop = threading.Event()
         self._wake = threading.Event()
+        # Recover persisted failures once at startup. Thereafter only a
+        # subscription or a matching live recipient can reopen a failed send.
+        self._retry_targets: set[str] | None = None
+        self._waiting_targets: set[str] = set()
+        self._delivery_active = False
         self._thread: threading.Thread | None = None
         self._lock_fd: int | None = None
         self._tick_count = 0
@@ -200,6 +205,17 @@ class BoardScheduler:
         """Wake the loop immediately (e.g. right after a board event is processed)."""
         self._wake.set()
 
+    def delivery_ready(self, agent_id: str | None) -> None:
+        with self._mu:
+            if agent_id is not None and agent_id not in self._waiting_targets and not self._delivery_active:
+                return
+            if agent_id is None:
+                self._retry_targets = None
+            elif self._retry_targets is not None:
+                self._retry_targets.add(agent_id)
+            if not self._delivery_active or agent_id is None:
+                self.wake()
+
     def status(self) -> dict[str, Any]:
         with self._mu:
             running = self._thread is not None and self._thread.is_alive()
@@ -272,7 +288,23 @@ class BoardScheduler:
                         source_senders[source] = board_delivery.make_nexus_sender(None, gateway_url=source)
                     return source_senders[source]
 
-            action_decision_outcomes.flush_pending_outcomes(sender_for_source=_sender_for_source)
+            with self._mu:
+                retry_targets, self._retry_targets = self._retry_targets, set()
+                self._delivery_active = True
+            waiting: set[str] = set()
+            try:
+                action_decision_outcomes.flush_pending_outcomes(
+                    sender_for_source=_sender_for_source, retry_targets=retry_targets, waiting=waiting,
+                )
+            finally:
+                with self._mu:
+                    self._delivery_active = False
+                    self._waiting_targets = waiting
+                    # A recipient may have recovered while the send was in flight.
+                    if self._retry_targets is not None:
+                        self._retry_targets.intersection_update(waiting)
+                        if self._retry_targets:
+                            self.wake()
         except Exception as exc:  # noqa: BLE001
             logger.warning("[board.decision_outcomes.flush_failed] decision outcome flush error: %s", exc)
         reminders = board_hooks.evaluate_reminders(runtime_facts=facts, sender=sender, now_ms=ts_ms)

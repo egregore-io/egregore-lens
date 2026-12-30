@@ -601,6 +601,12 @@ const bridgeLiveHost = createBridgeLiveHost({
   previousDismissals: (...args) =>
     require("./queueDismissals.cjs").previousDismissals(resolveLensDataHome(), ...args),
   windows: nexusWindows,
+  onDeliveryReady(agentId) {
+    const input = bridge.child?.stdin;
+    if (input?.writable && !bridge.shuttingDown) {
+      input.write(JSON.stringify({ type: "boardDeliveryReady", agentId }) + "\n", "utf8", () => {});
+    }
+  },
   load: loadDiscussionsHost,
   nexusHome: () => nexusSupervisor.getStatus().nexusHome,
   warn(event) {

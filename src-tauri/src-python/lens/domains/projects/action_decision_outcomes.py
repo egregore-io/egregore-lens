@@ -152,6 +152,8 @@ def flush_pending_outcomes(
     *,
     sender: Any = None,
     sender_for_source: Any = None,
+    retry_targets: set[str] | None = None,
+    waiting: set[str] | None = None,
 ) -> dict[str, int]:
     """Deliver every eligible pending or failed decision outcome in one pass.
 
@@ -166,12 +168,12 @@ def flush_pending_outcomes(
     stale = 0
     with _write_transaction() as conn:
         rows = conn.execute(
-            """SELECT id, decision_id, recipient_json, body, link_row_id
+            """SELECT id, decision_id, recipient_json, body, link_row_id, status
                FROM action_decision_outcomes
                WHERE status IN ('pending', 'failed') AND recipient_json != 'null'
                ORDER BY rowid ASC"""
         ).fetchall()
-        for outcome_id, decision_id, recipient_json, body, link_row_id in rows:
+        for outcome_id, decision_id, recipient_json, body, link_row_id, status in rows:
             try:
                 recipient = json.loads(recipient_json)
             except Exception:
@@ -221,6 +223,10 @@ def flush_pending_outcomes(
                     (outcome_id,),
                 )
                 stale += 1
+                continue
+            if status == "failed" and retry_targets is not None and delivery_target not in retry_targets:
+                if waiting is not None:
+                    waiting.add(delivery_target)
                 continue
             candidates.append(
                 (
@@ -276,6 +282,8 @@ def flush_pending_outcomes(
                 raise RuntimeError("empty message id from outcome sender")
         except Exception as exc:
             failed += 1
+            if waiting is not None:
+                waiting.add(delivery_target)
             with _write_transaction() as conn:
                 conn.execute(
                     "UPDATE action_decision_outcomes SET status = 'failed', detail = ? "

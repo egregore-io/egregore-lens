@@ -24,6 +24,7 @@ const REFRESH_BY_TYPE: Record<string, string> = {
   "item.status_changed": LENS_ACTION_ITEMS_REFRESH_EVENT,
   "item.planning_moved": LENS_ACTION_ITEMS_REFRESH_EVENT,
   "item.priority_changed": LENS_ACTION_ITEMS_REFRESH_EVENT,
+  "item.note": LENS_ACTION_ITEMS_REFRESH_EVENT,
   "item.commented": LENS_ACTION_ITEMS_REFRESH_EVENT,
   "item.deleted": LENS_ACTION_ITEMS_REFRESH_EVENT,
   "link.added": LENS_ACTION_ITEMS_REFRESH_EVENT,

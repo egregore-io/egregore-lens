@@ -570,6 +570,7 @@
         "item.reassigned": { "type": "object" },
         "item.status_changed": { "type": "object" },
         "item.priority_changed": { "type": "object" },
+        "item.note": { "type": "object" },
         "item.commented": { "type": "object" },
         "item.deleted": { "type": "object" },
         "item.planning_moved": { "type": "object" },

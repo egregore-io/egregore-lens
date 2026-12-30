@@ -41,6 +41,7 @@ export type DevicesReadResult = Readonly<{
 export type DevicesAdapter = Readonly<{
   readDevices: () => Promise<DevicesReadResult>;
   subscribeInvalidation: (listener: () => void) => () => void;
+  subscribeAuthorityChange?: (listener: () => void) => () => void;
 }>;
 
 export type DevicesStoreSnapshot = Readonly<{
@@ -61,10 +62,23 @@ const INITIAL_SNAPSHOT: DevicesStoreSnapshot = {
   revision: 0,
 };
 
+function activeGatewayUrl(ui: NexusUi): string | null {
+  const snap = ui.store?.getSnapshot?.();
+  if (!snap?.status?.connected || snap.gatewayOffline) return null;
+  const url = snap.status.gatewayUrl?.trim() ?? "";
+  if (snap.status.recordingMode === "bridge" || url === "bridge://local") {
+    const proven = snap.status.localGatewayUrl?.trim() ?? "";
+    return proven && proven !== "bridge://local" ? proven : null;
+  }
+  return url || null;
+}
+
 function authorityKeyOf(ui: NexusUi): string {
   const snap = ui.store?.getSnapshot?.();
   return [
-    snap?.status?.connected ? (snap.status.gatewayUrl?.trim() ?? "") : "",
+    activeGatewayUrl(ui) ?? "",
+    snap?.status?.localGatewayUrl?.trim() ?? "",
+    snap?.status?.recordingMode ?? "",
     snap?.sourceEpoch ?? 0,
     snap?.status?.sourceGeneration?.trim() ?? "",
     snap?.status?.writeAuthenticated === true ? "1" : "0",
@@ -80,11 +94,7 @@ export function createLegacyDevicesAdapter(ui: NexusUi): DevicesAdapter {
   return {
     async readDevices(): Promise<DevicesReadResult> {
       const backend = ui.ctx?.backend;
-      const snap = ui.store?.getSnapshot?.();
-      const gatewayUrl =
-        snap?.status?.connected && !snap.gatewayOffline
-          ? (snap.status.gatewayUrl?.trim() ?? null)
-          : null;
+      const gatewayUrl = activeGatewayUrl(ui);
       if (!backend || !gatewayUrl) {
         return { overview: null, ownerAuth: null, error: null };
       }
@@ -109,28 +119,22 @@ export function createLegacyDevicesAdapter(ui: NexusUi): DevicesAdapter {
       };
     },
     subscribeInvalidation(listener: () => void) {
-      const cleanups: Array<() => void> = [];
-      if (typeof window !== "undefined") {
-        window.addEventListener(DEVICES_CHANGED, listener);
-        cleanups.push(() =>
-          window.removeEventListener(DEVICES_CHANGED, listener),
-        );
-      }
-      if (typeof ui.store?.subscribe === "function") {
-        let lastKey = authorityKeyOf(ui);
-        cleanups.push(
-          ui.store.subscribe(() => {
-            const nextKey = authorityKeyOf(ui);
-            if (nextKey !== lastKey) {
-              lastKey = nextKey;
-              listener();
-            }
-          }),
-        );
-      }
+      if (typeof window === "undefined") return () => {};
+      window.addEventListener(DEVICES_CHANGED, listener);
       return () => {
-        for (const off of cleanups) off();
+        window.removeEventListener(DEVICES_CHANGED, listener);
       };
+    },
+    subscribeAuthorityChange(listener: () => void) {
+      if (typeof ui.store?.subscribe !== "function") return () => {};
+      let lastKey = authorityKeyOf(ui);
+      return ui.store.subscribe(() => {
+        const nextKey = authorityKeyOf(ui);
+        if (nextKey !== lastKey) {
+          lastKey = nextKey;
+          listener();
+        }
+      });
     },
   };
 }
@@ -164,9 +168,16 @@ export class DevicesStore {
 
   private attachInvalidation(): void {
     if (this.unsubscribeInvalidation) return;
-    this.unsubscribeInvalidation = this.adapter.subscribeInvalidation(() => {
-      this.handleInvalidation();
+    const unsubInv = this.adapter.subscribeInvalidation(() => {
+      this.handleInvalidation(false);
     });
+    const unsubAuth = this.adapter.subscribeAuthorityChange?.(() => {
+      this.handleInvalidation(true);
+    });
+    this.unsubscribeInvalidation = () => {
+      unsubInv();
+      unsubAuth?.();
+    };
   }
 
   dispose(): void {
@@ -199,19 +210,34 @@ export class DevicesStore {
     this.refresh();
   }
 
-  private handleInvalidation(): void {
+  private handleInvalidation(authorityChanged = false): void {
     this.failed = false;
     if (this.listeners.size === 0) {
       this.generation += 1;
       this.inFlight = null;
       this.needsOpenRefresh = true;
+      if (authorityChanged) {
+        this.snapshot = {
+          ...INITIAL_SNAPSHOT,
+          revision: this.snapshot.revision + 1,
+        };
+      }
       return;
     }
     this.needsOpenRefresh = false;
-    this.refresh();
+    if (authorityChanged) {
+      this.commit({
+        status: "loading",
+        overview: null,
+        ownerAuth: null,
+        error: null,
+        observedAt: null,
+      });
+    }
+    this.refresh(authorityChanged);
   }
 
-  private refresh(): void {
+  private refresh(clearOnUnavailable = false): void {
     const gen = ++this.generation;
     if (this.snapshot.status === "idle") {
       this.commit({
@@ -229,7 +255,7 @@ export class DevicesStore {
         this.inFlight = null;
         this.failed = false;
         if (!result.overview) {
-          if (this.snapshot.status === "ready") return;
+          if (this.snapshot.status === "ready" && !clearOnUnavailable) return;
           this.commit({
             status: "unavailable",
             overview: null,

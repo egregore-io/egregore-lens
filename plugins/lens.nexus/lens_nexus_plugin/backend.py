@@ -3080,6 +3080,20 @@ class NexusBackend:
             self._link_auth.invalidate()
             self._reset_control_auth_retry()
 
+    def _is_local_gateway_absent_in_bridge(self, url: str | None = None) -> bool:
+        """True when local bridge mode is active and no proven live local Gateway
+        is discovered, so Python must never mint tokens or hit local HTTP."""
+        if self._is_remote_gateway_override():
+            return False
+        clean = url.strip() if isinstance(url, str) else ""
+        if clean == _LOCAL_BRIDGE:
+            return _local_gateway_address() is None
+        if not getattr(self, "_local_bridge_mode", False):
+            return False
+        if clean and not is_local_gateway_url(clean):
+            return False
+        return _local_gateway_address() is None
+
     async def _ensure_local_operator_auth(
         self,
         expected_source: tuple[str, str] | None = None,
@@ -3096,6 +3110,10 @@ class NexusBackend:
                 pass
         target_url = expected_source[0] if expected_source is not None else None
         target_src = expected_source[1] if expected_source is not None else None
+        if self._is_local_gateway_absent_in_bridge(target_url):
+            self._cancel_proactive_control_auth_refresh()
+            self._reset_control_auth_retry()
+            return
         env_err = self._env_bearer_error(target_url)
         if env_err is not None or self._has_explicit_credentials(target_url):
             self._cancel_proactive_control_auth_refresh()
@@ -3126,6 +3144,10 @@ class NexusBackend:
         if target_src is not None and target_src not in ("env", "storage", "discovery", "legacy"):
             return
         scope = await self._recording_auth_scope()
+        if self._is_local_gateway_absent_in_bridge(scope.gateway):
+            self._cancel_proactive_control_auth_refresh()
+            self._reset_control_auth_retry()
+            return
         if expected_source is not None and expected_source != (scope.gateway, scope.source):
             raise PluginCommandError("Gateway control scope changed before authentication", kind="user")
         env_err = self._env_bearer_error(scope.gateway)
@@ -3190,7 +3212,8 @@ class NexusBackend:
         )
         async def is_current():
             return (
-                self._env_bearer_error(scope.gateway) is None
+                not self._is_local_gateway_absent_in_bridge(scope.gateway)
+                and self._env_bearer_error(scope.gateway) is None
                 and self._is_proven_local_gateway(scope.gateway)
                 and not self._has_explicit_credentials(scope.gateway)
                 and scope == await self._recording_auth_scope()
@@ -3388,6 +3411,11 @@ class NexusBackend:
         """Dedicated client for `/api/v1/links*`: uses explicit credentials when configured,
         otherwise local-operator `LinkAdminAuth` (`admin:*`) isolated from `_control_auth`."""
         self._check_link_login_in_progress()
+        if self._is_local_gateway_absent_in_bridge(expected_gateway_url):
+            raise PluginCommandError(
+                "Start the local Gateway to manage paired devices and link other computers or phones.",
+                kind="unavailable",
+            )
         if "_source_client" in self.__dict__ or not hasattr(self, "_host"):
             generation = getattr(self, "_session_source_generation", None)
             client = await self._source_client(expected_gateway_url)
@@ -3400,6 +3428,11 @@ class NexusBackend:
         generation = self._session_source_generation
         url, source = await self._resolve_gateway()
         self._check_link_login_in_progress()
+        if self._is_local_gateway_absent_in_bridge(url):
+            raise PluginCommandError(
+                "Start the local Gateway to manage paired devices and link other computers or phones.",
+                kind="unavailable",
+            )
         if self._session_source_generation != generation:
             raise PluginCommandError("Gateway link scope changed before authentication", kind="user")
         _assert_loopback(url)
@@ -3455,7 +3488,8 @@ class NexusBackend:
             if not getattr(self, "_link_auth_stopped", False):
                 async def is_current():
                     return (
-                        getattr(self, "_login_in_progress", 0) == 0
+                        not self._is_local_gateway_absent_in_bridge(scope.gateway)
+                        and getattr(self, "_login_in_progress", 0) == 0
                         and self._env_bearer_error(scope.gateway) is None
                         and self._is_proven_local_gateway(scope.gateway)
                         and not self._has_explicit_credentials(scope.gateway)
@@ -4220,6 +4254,9 @@ class NexusBackend:
     ) -> NexusOkResult:
         """Toggle opt-in local daemon-IPC resolution for Python status/members callers."""
         self._local_bridge_mode = bool(body.enabled)
+        if self._local_bridge_mode and _local_gateway_address() is None:
+            self._cancel_proactive_control_auth_refresh()
+            self._reset_control_auth_retry()
         self._agents_subscribed = body.enabled and body.agents_subscribed
         reader = self._fleet
         if reader is not None and hasattr(reader, "set_member_coverage"):
@@ -8436,6 +8473,8 @@ class NexusBackend:
 
         if not body.agent_id or not body.session_id or not body.expected_gateway_url:
             raise PluginCommandError("Gateway history requires exact gateway, agentId and sessionId", kind="config")
+        if self._is_local_gateway_absent_in_bridge(body.expected_gateway_url):
+            raise PluginCommandError("Local history uses the Nexus bridge directly.", kind="unavailable")
         generation = self._session_source_generation
         scope = await self._recording_auth_scope()
         if not _same_nexus(scope.gateway, body.expected_gateway_url) or scope.generation != generation:

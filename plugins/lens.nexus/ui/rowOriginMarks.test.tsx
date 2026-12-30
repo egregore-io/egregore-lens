@@ -145,6 +145,7 @@ describe("Claude row origin marks (turnOrigin, isMeta, wakeupSource) never rende
     const parsed = parseBridgeSessionHistory({
       sessionId: "s_auditor",
       agentId: "a_auditor",
+      recordingSource: "pact",
       livePosition: { bootId: "boot-1", liveSeq: 5 },
       contiguousFinishedStep: 1,
       hasMore: false,

@@ -201,7 +201,12 @@ function isCompleteTurnReceipt(frame) {
   return true;
 }
 
-function extractTurnMeta(frame, fallbackWalKey) {
+function scopedTurnKey(sessionId, helperId, turnId) {
+  if (!turnId) return "";
+  return `live:${sessionId || ""}:${helperId || ""}:${turnId}`;
+}
+
+function extractReceiptScope(frame) {
   const outer = asObj(frame);
   if (!outer) return null;
   const inner = asObj(outer.data) || outer;
@@ -209,24 +214,61 @@ function extractTurnMeta(frame, fallbackWalKey) {
   const sessionId = asStr(outer.sessionId) || asStr(inner.sessionId) || asStr(payload.sessionId);
   const helperId = asStr(outer.helperId) || asStr(inner.helperId) || asStr(payload.helperId);
   const turnId = asStr(inner.turnId) || asStr(payload.turnId) || asStr(outer.turnId);
+  if (!turnId || !sessionId) return null;
+  return {
+    sessionId,
+    helperId,
+    turnId,
+    scopedKey: scopedTurnKey(sessionId, helperId, turnId),
+  };
+}
+
+function extractTurnMeta(frame, fallbackMeta) {
+  const outer = asObj(frame);
+  if (!outer) return null;
+  const inner = asObj(outer.data) || outer;
+  const payload = asObj(inner.payload) || inner;
+  const fb = asObj(fallbackMeta) || {};
+  const sessionId = asStr(outer.sessionId) || asStr(inner.sessionId) || asStr(payload.sessionId) || asStr(fb.sessionId);
+  const agentId = asStr(outer.agentId) || asStr(inner.agentId) || asStr(payload.agentId) || asStr(fb.agentId);
+  const helperId = asStr(outer.helperId) || asStr(inner.helperId) || asStr(payload.helperId) || asStr(fb.helperId);
+  const turnId = asStr(inner.turnId) || asStr(payload.turnId) || asStr(outer.turnId) || asStr(fb.turnId);
   const pieceKind = asStr(inner.pieceKind) || asStr(inner.kind) || asStr(outer.event);
   const rawSeq = inner.pieceSeq ?? payload.pieceSeq ?? null;
   const pieceSeq = typeof rawSeq === "number" && Number.isFinite(rawSeq) ? Math.floor(rawSeq) : null;
   const liveSeq = typeof outer.liveSeq === "number" && Number.isFinite(outer.liveSeq) ? outer.liveSeq : 0;
   const bridgeSeq = typeof outer.bridgeSeq === "number" && Number.isFinite(outer.bridgeSeq) ? outer.bridgeSeq : 0;
+  const rawStarted =
+    (typeof outer.occurredAt === "number" && Number.isFinite(outer.occurredAt) ? outer.occurredAt : 0) ||
+    (typeof inner.occurredAt === "number" && Number.isFinite(inner.occurredAt) ? inner.occurredAt : 0) ||
+    (typeof fb.startedAt === "number" && Number.isFinite(fb.startedAt) ? fb.startedAt : 0);
   const walKey = turnId
-    ? `live:${sessionId}:${helperId}:${turnId}`
-    : fallbackWalKey
-      ? String(fallbackWalKey)
-      : sessionId
-        ? `live:${sessionId}:${helperId}`
-        : "";
+    ? scopedTurnKey(sessionId, helperId, turnId)
+    : asStr(fb.walKey) || (sessionId ? `live:${sessionId}:${helperId}` : "");
   if (!walKey) return null;
   const dedupKey =
     pieceSeq !== null
       ? `seq:${pieceSeq}:${pieceKind}`
       : `raw:${pieceKind}:${liveSeq}:${bridgeSeq}`;
-  return { sessionId, helperId, turnId, pieceKind, pieceSeq, liveSeq, bridgeSeq, walKey, dedupKey };
+  const frameEnded =
+    pieceKind === "turn_end" ||
+    inner.ended === true ||
+    inner.snapshotTurnEnded === true ||
+    outer.snapshotTurnEnded === true;
+  return {
+    sessionId,
+    agentId,
+    helperId,
+    turnId,
+    startedAt: rawStarted,
+    pieceKind,
+    pieceSeq,
+    liveSeq,
+    bridgeSeq,
+    walKey,
+    dedupKey,
+    frameEnded,
+  };
 }
 
 function computeStateEventKey(eventName, data) {
@@ -273,8 +315,9 @@ function createBridgeLiveHost({ load, nexusHome, warn = () => {} }) {
   let latestCutoffSeq = 0;
   let totalCachedFrames = 0;
   let totalCachedBytes = 0;
+  let evictedOpenTurns = 0;
   const openTurnFrames = new Map();
-  const completedTurnIds = new Set();
+  const completedTurnKeys = new Set();
   const recentRecordedTurns = [];
   const latestStateEvents = new Map();
   const subscribers = new Set();
@@ -303,34 +346,41 @@ function createBridgeLiveHost({ load, nexusHome, warn = () => {} }) {
     latestCutoffSeq = 0;
     totalCachedFrames = 0;
     totalCachedBytes = 0;
+    evictedOpenTurns = 0;
     openTurnFrames.clear();
-    completedTurnIds.clear();
+    completedTurnKeys.clear();
     recentRecordedTurns.length = 0;
     latestStateEvents.clear();
   }
 
-  function rememberCompletedTurnId(turnId) {
-    if (!turnId) return;
-    if (completedTurnIds.has(turnId)) return;
-    completedTurnIds.add(turnId);
-    if (completedTurnIds.size > MAX_COMPLETED_TURN_IDS) {
-      const oldest = completedTurnIds.values().next().value;
-      if (oldest !== undefined) completedTurnIds.delete(oldest);
+  function rememberCompletedTurnScope(scope) {
+    if (!scope || !scope.turnId || !scope.sessionId) return;
+    const key = scope.scopedKey;
+    if (!key || completedTurnKeys.has(key)) return;
+    completedTurnKeys.add(key);
+    if (completedTurnKeys.size > MAX_COMPLETED_TURN_IDS) {
+      const oldest = completedTurnKeys.values().next().value;
+      if (oldest !== undefined) completedTurnKeys.delete(oldest);
     }
   }
 
-  function evictTurnByTurnId(turnId) {
-    if (!turnId) return;
+  function evictTurnByScope(scope) {
+    if (!scope || !scope.turnId || !scope.sessionId) return;
     for (const [key, entry] of openTurnFrames.entries()) {
-      if (entry.turnId === turnId) {
-        totalCachedFrames = Math.max(0, totalCachedFrames - entry.frames.length);
-        totalCachedBytes = Math.max(0, totalCachedBytes - (entry.bytes || 0));
-        openTurnFrames.delete(key);
+      if (
+        entry.turnId !== scope.turnId ||
+        entry.sessionId !== scope.sessionId ||
+        (entry.helperId || "") !== (scope.helperId || "")
+      ) {
+        continue;
       }
+      totalCachedFrames = Math.max(0, totalCachedFrames - entry.frames.length);
+      totalCachedBytes = Math.max(0, totalCachedBytes - (entry.bytes || 0));
+      openTurnFrames.delete(key);
     }
   }
 
-  function enforceOpenTurnBounds() {
+  function enforceOpenTurnBounds(protectKey) {
     while (
       openTurnFrames.size > MAX_CACHED_OPEN_TURNS ||
       totalCachedFrames > MAX_CACHED_FRAMES ||
@@ -338,74 +388,163 @@ function createBridgeLiveHost({ load, nexusHome, warn = () => {} }) {
     ) {
       let victimKey = null;
       for (const [key, entry] of openTurnFrames.entries()) {
+        if (key === protectKey) continue;
         if (entry.ended) {
           victimKey = key;
           break;
         }
       }
       if (victimKey === null) {
-        victimKey = openTurnFrames.keys().next().value ?? null;
+        for (const key of openTurnFrames.keys()) {
+          if (key === protectKey) continue;
+          victimKey = key;
+          break;
+        }
       }
       if (victimKey === null) break;
       const victim = openTurnFrames.get(victimKey);
       if (victim) {
         totalCachedFrames = Math.max(0, totalCachedFrames - victim.frames.length);
         totalCachedBytes = Math.max(0, totalCachedBytes - (victim.bytes || 0));
+        evictedOpenTurns += 1;
       }
       openTurnFrames.delete(victimKey);
     }
   }
 
-  function ingestOpenTurnFrame(frame, fallbackWalKey) {
-    const meta = extractTurnMeta(frame, fallbackWalKey);
-    if (!meta) return;
-    if (meta.bridgeSeq > latestCutoffSeq) latestCutoffSeq = meta.bridgeSeq;
-    else if (meta.liveSeq > latestCutoffSeq) latestCutoffSeq = meta.liveSeq;
-    if (meta.turnId && completedTurnIds.has(meta.turnId)) return;
-
+  function ensureOpenTurnEntry(meta, seedTurn) {
     let entry = openTurnFrames.get(meta.walKey);
+    let inserted = false;
     if (!entry) {
       entry = {
         walKey: meta.walKey,
-        turnId: meta.turnId || null,
+        sessionId: meta.sessionId || "",
+        agentId: meta.agentId || "",
+        helperId: meta.helperId || "",
+        turnId: meta.turnId || "",
+        startedAt: meta.startedAt || 0,
         ended: false,
+        framesTruncated: false,
+        framesOmitted: 0,
+        omittedFromSeq: null,
+        omittedToSeq: null,
+        truncatedReason: null,
         frames: [],
         bytes: 0,
         frameKeys: new Set(),
       };
       openTurnFrames.set(meta.walKey, entry);
+      inserted = true;
     }
-    if (meta.pieceKind === "turn_end") {
-      entry.ended = true;
+    if (!entry.sessionId && meta.sessionId) entry.sessionId = meta.sessionId;
+    if (!entry.agentId && meta.agentId) entry.agentId = meta.agentId;
+    if (!entry.helperId && meta.helperId) entry.helperId = meta.helperId;
+    if (!entry.turnId && meta.turnId) entry.turnId = meta.turnId;
+    if ((!entry.startedAt || entry.startedAt <= 0) && meta.startedAt > 0) entry.startedAt = meta.startedAt;
+    if (meta.frameEnded) entry.ended = true;
+    if (seedTurn) {
+      if (seedTurn.ended === true || seedTurn.completed === true) entry.ended = true;
+      const seedOmitted =
+        typeof seedTurn.framesOmitted === "number" && Number.isFinite(seedTurn.framesOmitted)
+          ? Math.max(0, Math.floor(seedTurn.framesOmitted))
+          : 0;
+      const seedTruncated = seedTurn.framesTruncated === true || seedOmitted > 0;
+      const seedHasFrames = Array.isArray(seedTurn.frames) && seedTurn.frames.length > 0;
+      if (!seedTruncated && seedHasFrames) {
+        // Authoritative full snapshot for this turn recovers prior per-turn omissions
+        // while keeping the turn unsaved in `openTurnFrames` until confirmed complete.
+        entry.framesTruncated = false;
+        entry.framesOmitted = 0;
+        entry.omittedFromSeq = null;
+        entry.omittedToSeq = null;
+        entry.truncatedReason = null;
+      } else if (seedTruncated) {
+        entry.framesTruncated = true;
+        if (seedOmitted > entry.framesOmitted) {
+          entry.framesOmitted = seedOmitted;
+        }
+        if (typeof seedTurn.omittedFromSeq === "number") {
+          entry.omittedFromSeq =
+            entry.omittedFromSeq === null
+              ? seedTurn.omittedFromSeq
+              : Math.min(entry.omittedFromSeq, seedTurn.omittedFromSeq);
+        }
+        if (typeof seedTurn.omittedToSeq === "number") {
+          entry.omittedToSeq =
+            entry.omittedToSeq === null
+              ? seedTurn.omittedToSeq
+              : Math.max(entry.omittedToSeq, seedTurn.omittedToSeq);
+        }
+        if (typeof seedTurn.truncatedReason === "string" && seedTurn.truncatedReason) {
+          entry.truncatedReason = seedTurn.truncatedReason;
+        }
+      }
     }
+    if (inserted) {
+      enforceOpenTurnBounds(meta.walKey);
+    }
+    return entry;
+  }
+
+  function ingestOpenTurnFrame(frame, fallbackMeta) {
+    const meta = extractTurnMeta(frame, fallbackMeta);
+    if (!meta) return;
+    if (meta.bridgeSeq > latestCutoffSeq) latestCutoffSeq = meta.bridgeSeq;
+    else if (meta.liveSeq > latestCutoffSeq) latestCutoffSeq = meta.liveSeq;
+    if (meta.turnId && meta.sessionId && completedTurnKeys.has(scopedTurnKey(meta.sessionId, meta.helperId, meta.turnId))) {
+      return;
+    }
+
+    const entry = ensureOpenTurnEntry(meta, null);
     if (entry.frameKeys.has(meta.dedupKey)) return;
+    const frameBytes = estimateFrameBytes(frame);
+    // Precheck before evicting siblings: if protected entry + incoming frame cannot fit alone,
+    // record explicit truncation on this entry without evicting sibling turns.
+    if (entry.bytes + frameBytes > MAX_CACHED_BYTES || entry.frames.length + 1 > MAX_CACHED_FRAMES) {
+      entry.framesTruncated = true;
+      entry.framesOmitted += 1;
+      const seqHint = meta.liveSeq || meta.bridgeSeq || meta.pieceSeq;
+      if (typeof seqHint === "number" && seqHint > 0) {
+        entry.omittedFromSeq =
+          entry.omittedFromSeq === null ? seqHint : Math.min(entry.omittedFromSeq, seqHint);
+        entry.omittedToSeq =
+          entry.omittedToSeq === null ? seqHint : Math.max(entry.omittedToSeq, seqHint);
+      }
+      if (!entry.truncatedReason) {
+        entry.truncatedReason = "open_turn_byte_budget";
+      }
+      return;
+    }
     entry.frameKeys.add(meta.dedupKey);
     entry.frames.push(frame);
-    const frameBytes = estimateFrameBytes(frame);
     entry.bytes += frameBytes;
     totalCachedFrames += 1;
     totalCachedBytes += frameBytes;
-    enforceOpenTurnBounds();
+    enforceOpenTurnBounds(meta.walKey);
   }
 
-  function seedFromSubscribed(event) {
-    resetCatchupState();
-    const rawSnapshot = asObj(event.snapshot);
-    baseSubscribed = {
-      daemonBootId: typeof event.daemonBootId === "string" ? event.daemonBootId : "",
-      cutoffSeq: typeof event.cutoffSeq === "number" && Number.isFinite(event.cutoffSeq) ? event.cutoffSeq : 0,
-      snapshot: rawSnapshot ? { ...rawSnapshot } : null,
-      walErrors: Array.isArray(event.walErrors) ? [...event.walErrors] : undefined,
-    };
-    latestCutoffSeq = baseSubscribed.cutoffSeq;
+  function ingestSnapshotOpenTurns(rawSnapshot) {
+    const snapObj = asObj(rawSnapshot);
+    if (!snapObj) return;
+    const snapData = asObj(snapObj.data) || snapObj;
 
-    if (rawSnapshot && Array.isArray(rawSnapshot.recordedTurns)) {
-      for (const rec of rawSnapshot.recordedTurns) {
+    const incomingOpenTurnsTruncated =
+      snapData.openTurnsTruncated === true ||
+      (typeof snapData.openTurnsOmitted === "number" && snapData.openTurnsOmitted > 0) ||
+      (Array.isArray(snapData.truncatedSections) && snapData.truncatedSections.includes("openTurns"));
+    if (Array.isArray(snapData.openTurns) && !incomingOpenTurnsTruncated) {
+      evictedOpenTurns = 0;
+    } else if (typeof snapData.openTurnsOmitted === "number" && snapData.openTurnsOmitted > evictedOpenTurns) {
+      evictedOpenTurns = snapData.openTurnsOmitted;
+    }
+
+    if (Array.isArray(snapData.recordedTurns)) {
+      for (const rec of snapData.recordedTurns) {
         recentRecordedTurns.push(rec);
-        const recObj = asObj(rec);
-        const tid = recObj ? asStr(recObj.turnId) : "";
-        if (tid && isCompleteTurnReceipt(recObj)) {
-          rememberCompletedTurnId(tid);
+        const scope = extractReceiptScope(rec);
+        if (scope && isCompleteTurnReceipt(rec)) {
+          rememberCompletedTurnScope(scope);
+          evictTurnByScope(scope);
         }
       }
       if (recentRecordedTurns.length > MAX_RECORDED_TURNS) {
@@ -413,30 +552,63 @@ function createBridgeLiveHost({ load, nexusHome, warn = () => {} }) {
       }
     }
 
-    if (rawSnapshot && Array.isArray(rawSnapshot.openTurns)) {
-      for (const openTurn of rawSnapshot.openTurns) {
+    if (Array.isArray(snapData.openTurns)) {
+      for (const openTurn of snapData.openTurns) {
         const turnObj = asObj(openTurn);
-        if (!turnObj || !Array.isArray(turnObj.frames)) continue;
+        if (!turnObj) continue;
+        const rawFrames = Array.isArray(turnObj.frames) ? turnObj.frames : [];
         const tid = asStr(turnObj.turnId);
         const sid = asStr(turnObj.sessionId);
+        const aid = asStr(turnObj.agentId);
         const hid = asStr(turnObj.helperId);
-        const fallbackKey = tid ? `live:${sid}:${hid}:${tid}` : undefined;
-        for (const frame of turnObj.frames) {
-          ingestOpenTurnFrame(frame, fallbackKey);
+        const startedAt =
+          typeof turnObj.startedAt === "number" && Number.isFinite(turnObj.startedAt)
+            ? turnObj.startedAt
+            : 0;
+        if (tid && sid && completedTurnKeys.has(scopedTurnKey(sid, hid, tid))) continue;
+        const fallbackMeta = {
+          sessionId: sid,
+          agentId: aid,
+          helperId: hid,
+          turnId: tid,
+          startedAt,
+          walKey: tid ? scopedTurnKey(sid, hid, tid) : "",
+        };
+        if (fallbackMeta.walKey) {
+          ensureOpenTurnEntry(
+            {
+              ...fallbackMeta,
+              frameEnded: turnObj.ended === true || turnObj.completed === true,
+            },
+            turnObj,
+          );
+        }
+        for (const frame of rawFrames) {
+          ingestOpenTurnFrame(frame, fallbackMeta);
         }
       }
     }
+  }
 
-    if (Array.isArray(event.replay)) {
-      for (const item of event.replay) {
-        const entryObj = asObj(item);
-        if (!entryObj || !Array.isArray(entryObj.frames)) continue;
-        const walKey = asStr(entryObj.walKey) || undefined;
-        for (const frame of entryObj.frames) {
-          ingestOpenTurnFrame(frame, walKey);
-        }
-      }
-    }
+  function seedFromSubscribed(event) {
+    resetCatchupState();
+    const rawSnapshot = asObj(event.snapshot);
+    const snapData = rawSnapshot ? asObj(rawSnapshot.data) : null;
+    baseSubscribed = {
+      daemonBootId: typeof event.daemonBootId === "string" ? event.daemonBootId : "",
+      cutoffSeq: typeof event.cutoffSeq === "number" && Number.isFinite(event.cutoffSeq) ? event.cutoffSeq : 0,
+      snapshot: rawSnapshot
+        ? snapData
+          ? { ...rawSnapshot, data: { ...snapData } }
+          : { ...rawSnapshot }
+        : null,
+      walErrors: Array.isArray(event.walErrors) ? [...event.walErrors] : undefined,
+    };
+    latestCutoffSeq = baseSubscribed.cutoffSeq;
+
+    // Seed ONLY from in-memory `snapshot.openTurns` (and `recordedTurns`).
+    // Never promote legacy disk WAL (`event.replay`) into in-memory `openTurns`.
+    ingestSnapshotOpenTurns(rawSnapshot);
   }
 
   function recordLiveEvent(event) {
@@ -458,16 +630,25 @@ function createBridgeLiveHost({ load, nexusHome, warn = () => {} }) {
       return;
     }
 
+    if (eventName === "live.snapshot") {
+      const snapData = asObj(data.data);
+      baseSubscribed.snapshot = snapData
+        ? { ...data, data: { ...snapData } }
+        : { ...data };
+      ingestSnapshotOpenTurns(data);
+      return;
+    }
+
     if (eventName === "live.turn_recorded") {
       const inner = asObj(data.data) || data;
-      const turnId = asStr(inner.turnId) || asStr(data.turnId);
+      const scope = extractReceiptScope(data);
       recentRecordedTurns.push(inner);
       if (recentRecordedTurns.length > MAX_RECORDED_TURNS) {
         recentRecordedTurns.shift();
       }
-      if (turnId && isCompleteTurnReceipt(data)) {
-        rememberCompletedTurnId(turnId);
-        evictTurnByTurnId(turnId);
+      if (scope && isCompleteTurnReceipt(data)) {
+        rememberCompletedTurnScope(scope);
+        evictTurnByScope(scope);
       }
       return;
     }
@@ -491,29 +672,61 @@ function createBridgeLiveHost({ load, nexusHome, warn = () => {} }) {
 
   function buildSubscriberCatchup() {
     if (!baseSubscribed) return null;
-    const replay = [];
+    const openTurns = [];
     for (const entry of openTurnFrames.values()) {
-      if (entry.frames.length === 0) continue;
-      replay.push({
-        walKey: entry.walKey,
+      if (entry.frames.length === 0 && !entry.framesTruncated) continue;
+      openTurns.push({
+        sessionId: entry.sessionId,
+        ...(entry.agentId ? { agentId: entry.agentId } : {}),
+        ...(entry.helperId ? { helperId: entry.helperId } : {}),
+        turnId: entry.turnId,
+        startedAt: entry.startedAt,
+        ended: entry.ended,
+        ...(entry.framesTruncated ? { framesTruncated: true } : {}),
+        ...(entry.framesOmitted > 0 ? { framesOmitted: entry.framesOmitted } : {}),
+        ...(entry.omittedFromSeq !== null ? { omittedFromSeq: entry.omittedFromSeq } : {}),
+        ...(entry.omittedToSeq !== null ? { omittedToSeq: entry.omittedToSeq } : {}),
+        ...(entry.truncatedReason ? { truncatedReason: entry.truncatedReason } : {}),
         frames: [...entry.frames],
-        nextOffset: entry.frames.length,
       });
     }
-    const snapshot = baseSubscribed.snapshot
-      ? {
-          ...baseSubscribed.snapshot,
-          openTurns: [],
-          recordedTurns: [...recentRecordedTurns],
-        }
-      : null;
+    const truncFields =
+      evictedOpenTurns > 0
+        ? { openTurnsTruncated: true, openTurnsOmitted: evictedOpenTurns }
+        : {};
+    let snapshot = null;
+    if (baseSubscribed.snapshot) {
+      const baseData = asObj(baseSubscribed.snapshot.data);
+      snapshot = baseData
+        ? {
+            ...baseSubscribed.snapshot,
+            data: {
+              ...baseData,
+              openTurns,
+              recordedTurns: [...recentRecordedTurns],
+              ...truncFields,
+            },
+          }
+        : {
+            ...baseSubscribed.snapshot,
+            openTurns,
+            recordedTurns: [...recentRecordedTurns],
+            ...truncFields,
+          };
+    } else if (openTurns.length > 0 || recentRecordedTurns.length > 0 || evictedOpenTurns > 0) {
+      snapshot = {
+        openTurns,
+        recordedTurns: [...recentRecordedTurns],
+        ...truncFields,
+      };
+    }
     return {
       subscribed: {
         type: "subscribed",
         daemonBootId: baseSubscribed.daemonBootId,
         cutoffSeq: latestCutoffSeq,
         snapshot,
-        replay,
+        replay: [],
         ...(baseSubscribed.walErrors && baseSubscribed.walErrors.length > 0
           ? { walErrors: [...baseSubscribed.walErrors] }
           : {}),
@@ -695,6 +908,7 @@ function createBridgeLiveHost({ load, nexusHome, warn = () => {} }) {
 
 module.exports = {
   createBridgeLiveHost,
+  MAX_CACHED_OPEN_TURNS,
   MAX_CACHED_BYTES,
   MAX_CACHED_FRAMES,
   STATUS_CHANNEL,

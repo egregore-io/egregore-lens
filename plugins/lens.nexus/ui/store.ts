@@ -1086,7 +1086,9 @@ export class NexusStore {
   private announcedStatus?: NexusStatus;
   private lastKnownLocalGatewayUrl: string | null = null;
   private discoveredGateway: string | null = null;
+  private discoveredGatewayNodeId: string | null = null;
   private lastKnownLocalNodeId: string | null = null;
+  private lastGatewayProbeConnected: boolean | null = null;
   private bridgeAgentsSource: {
     isActive(): boolean;
     nodeId(): string | null;
@@ -1140,7 +1142,52 @@ export class NexusStore {
     }
   }
 
+  /**
+   * Returns the proven-alive Gateway URL for Gateway history reads, or null
+   * when no reachable Gateway is known.
+   *
+   * In local bridge mode (`recordingMode === "bridge"` / `bridge://local`),
+   * this comes strictly from the proven-alive `localGatewayUrl` reported by
+   * the backend (`discoveredGateway`) rather than inferring unavailability
+   * from the connection kind.
+   */
+  gatewayHistoryUrl(): string | null {
+    if (this.snapshot.gatewayOffline) return null;
+    if (this.lastGatewayProbeConnected === false) return null;
+    if (this.discoveredGateway) return this.discoveredGateway;
+    const status = this.snapshot.status;
+    if (!status || status.connected !== true) return null;
+    if (isLocalHttpGatewayUrl(status.localGatewayUrl)) {
+      return normalizeGatewayUrl(status.localGatewayUrl!);
+    }
+    if (status.recordingMode === "bridge") return null;
+    const url = status.gatewayUrl?.trim();
+    if (!url || url.startsWith("bridge://")) return null;
+    return normalizeGatewayUrl(url);
+  }
+
+  /**
+   * True when a real Nexus Gateway is currently reachable for Gateway history
+   * reads (direct Gateway mode or local bridge with a proven-alive localGatewayUrl).
+   */
+  isGatewayHistoryAvailable(): boolean {
+    return this.gatewayHistoryUrl() !== null;
+  }
+
+  /** True once `nexus.status` has completed at least one probe (or offline transition). */
+  hasProbedGatewayStatus(): boolean {
+    return this.lastGatewayProbeConnected !== null;
+  }
+
   private knownGatewayUrlForNode(bridgeNodeId: string): string | null {
+    // Prefer a freshly probed, proven-alive local Gateway URL for the same node
+    // over stale in-memory or persisted addresses (e.g. after a local Gateway port change).
+    if (
+      this.discoveredGateway &&
+      (!this.discoveredGatewayNodeId || this.discoveredGatewayNodeId === bridgeNodeId)
+    ) {
+      return this.discoveredGateway;
+    }
     const currentStatus = this.snapshot.status;
     if (
       currentStatus?.nodeId?.trim() === bridgeNodeId &&
@@ -1164,7 +1211,6 @@ export class NexusStore {
       return normalizeGatewayUrl(persisted.gatewayUrl);
     }
     if (persisted && persisted.nodeId !== bridgeNodeId) return null;
-    if (this.discoveredGateway) return this.discoveredGateway;
     if (
       currentStatus?.connected !== true &&
       isLocalHttpGatewayUrl(currentStatus?.offlineGatewayUrl)
@@ -1323,6 +1369,7 @@ export class NexusStore {
             ...currentStatus,
             nodeId: bridgeNodeId,
             gatewayUrl: resolvedGatewayUrl,
+            ...(this.discoveredGateway ? { localGatewayUrl: this.discoveredGateway } : {}),
             localOperatorName,
             localOperatorProject,
             ...(currentStatus.writeAuthenticated === true || bridgeSendReady
@@ -1352,6 +1399,7 @@ export class NexusStore {
             nodeId: bridgeNodeId,
             recordingMode: currentStatus?.recordingMode ?? "bridge",
             gatewayUrl: resolvedGatewayUrl,
+            ...(this.discoveredGateway ? { localGatewayUrl: this.discoveredGateway } : {}),
             localOperatorName,
             localOperatorProject,
             ...(bridgeSendReady ? { writeAuthenticated: true } : {}),
@@ -1553,6 +1601,9 @@ export class NexusStore {
       this.recoveryFailureRevision++;
     }
     if (!this.offlineViewer) {
+      this.lastGatewayProbeConnected = false;
+      this.discoveredGateway = null;
+      this.discoveredGatewayNodeId = null;
       this.clearPendingConversationFlush();
       this.offlineReadEpoch = this.snapshot.sourceEpoch;
       this.offlineViewer = viewer;
@@ -2636,6 +2687,9 @@ export class NexusStore {
       status = confirmedStatus ?? await this.ctx.backend.invoke<NexusStatus>("status");
     } catch (error) {
       if (this.disposed || requestEpoch !== this.snapshot.sourceEpoch) return;
+      this.lastGatewayProbeConnected = false;
+      this.discoveredGateway = null;
+      this.discoveredGatewayNodeId = null;
       if (this.bridgeAgentsSource?.isActive()) {
         await this.bridgeAgentsSource.refresh();
         return;
@@ -2660,11 +2714,24 @@ export class NexusStore {
     const bridge = status.recordingMode === "bridge";
     if (requestEpoch !== this.snapshot.sourceEpoch &&
         !(bridge && this.snapshot.status?.recordingMode === "bridge" &&
-          this.snapshot.status.gatewayUrl === LOCAL_BRIDGE_AUTHORITY)) return;
-    this.discoveredGateway = bridge && isLocalHttpGatewayUrl(status.localGatewayUrl)
+          (this.snapshot.status.gatewayUrl === LOCAL_BRIDGE_AUTHORITY ||
+            isLocalHttpGatewayUrl(this.snapshot.status.gatewayUrl)))) return;
+    const discovered = bridge && isLocalHttpGatewayUrl(status.localGatewayUrl)
       ? normalizeGatewayUrl(status.localGatewayUrl!) : null;
+    const discoveredNodeId = discovered
+      ? (status.nodeId?.trim() || null)
+      : null;
+    this.discoveredGateway = discovered;
+    this.discoveredGatewayNodeId = discoveredNodeId;
+    const nextProbeConnected = Boolean(
+      status.connected && (!bridge || discovered !== null),
+    );
+    if (discovered && discoveredNodeId) {
+      this.recordLocalNodeAddress(discoveredNodeId, discovered);
+    }
     this.recordLocalNodeAddress(status.nodeId, status.gatewayUrl ?? status.offlineGatewayUrl);
     if (!status.connected) {
+      this.lastGatewayProbeConnected = false;
       const bridgeNodeId = this.bridgeAgentsSource?.nodeId();
       if (
         this.bridgeAgentsSource?.isActive() &&
@@ -2693,8 +2760,10 @@ export class NexusStore {
       if (this.bridgeAgentsSource?.isActive()) {
         await this.bridgeAgentsSource.refresh();
       }
+      this.lastGatewayProbeConnected = nextProbeConnected;
       return;
     }
+    this.lastGatewayProbeConnected = nextProbeConnected;
     // A status that names another source or authority retires the old one at
     // once (a new source epoch), not after unrelated reads come back. The
     // status itself is still published only with its own roster.

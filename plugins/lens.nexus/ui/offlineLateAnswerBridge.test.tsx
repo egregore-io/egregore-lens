@@ -79,6 +79,7 @@ function makeBridgeTransport(opts?: { nodeId?: string }) {
             result: {
               sessionId: "s_1",
               agentId: "a_1",
+              recordingSource: "pact",
               turns: [],
               lastRecordedStep: 0,
               hasMore: false,

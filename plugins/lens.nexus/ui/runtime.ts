@@ -59,7 +59,11 @@ import type {
   NexusAgentLaunchResult,
 } from "./model";
 import type { NexusHistoryRpcResult } from "./sessionHistory";
-import { BridgeHistoryController, type BridgeHistorySessionStatus } from "./bridgeHistory";
+import {
+  BridgeHistoryController,
+  type BridgeHistoryRecordingSource,
+  type BridgeHistorySessionStatus,
+} from "./bridgeHistory";
 import { assertBridgeChannelCommandOk, BridgeChannelsController } from "./bridgeChannels";
 import {
   BridgeMcpGrantsClient,
@@ -3285,6 +3289,11 @@ export class NexusUi {
     if (isBridgeFeatureEnabled("history")) {
       this.bridgeHistory.start();
     }
+    this.eventUnsubscribers.push(
+      this.bridgeHistory.onPactRejected((agentId, sessionId) => {
+        this.handleBridgePactRejected(agentId, sessionId);
+      }),
+    );
     if (anyBridgeKindEnabled()) {
       this.bridgeChannels.start();
     }
@@ -3370,6 +3379,8 @@ export class NexusUi {
     this.bridgeAccounts.stop();
     registerBridgeAccountsForBackend(this.ctx?.backend, null);
     this.bridgeHistory.stop();
+    this.gatewayHandoffLanes.clear();
+    this.gatewayHandoffPromises.clear();
     this.bridgeAgents.stop();
     this.syncBackendLocalBridgeMode(false);
     this.store.attachBridgeAgents(null);
@@ -4688,7 +4699,7 @@ export class NexusUi {
     if (
       this.disposed ||
       this.store.getSnapshot().gatewayOffline ||
-      this.store.getSnapshot().status?.recordingMode !== "gateway"
+      !this.canReadGatewayHistory()
     ) {
       return;
     }
@@ -5037,7 +5048,7 @@ export class NexusUi {
       this.sessionLoginPending ||
       this.awaitingGenerationProof !== null ||
       this.store.getSnapshot().gatewayOffline ||
-      this.store.getSnapshot().status?.recordingMode !== "gateway"
+      !this.canReadGatewayHistory()
     ) {
       return;
     }
@@ -5049,7 +5060,12 @@ export class NexusUi {
         !entry.authority?.node &&
         entry.gateway === gateway &&
         !entry.historyFailureCurrent?.() &&
-        !this.isSessionObserverUnretained(entry),
+        !this.isSessionObserverUnretained(entry) &&
+        !this.canUseBridgeHistory(
+          entry.authority?.agentId ?? null,
+          entry.authority?.sessionId ?? entry.sessionId ?? null,
+          entry.authority,
+        ),
     );
     if (!hasEligible) return;
     this.mountedGatewayRehydrateTimer = globalThis.setTimeout(() => {
@@ -5059,7 +5075,7 @@ export class NexusUi {
         this.sessionLoginPending ||
         this.awaitingGenerationProof !== null ||
         this.store.getSnapshot().gatewayOffline ||
-        this.store.getSnapshot().status?.recordingMode !== "gateway"
+        !this.canReadGatewayHistory()
       ) {
         return;
       }
@@ -5152,7 +5168,7 @@ export class NexusUi {
     if (
       this.disposed ||
       this.store.getSnapshot().gatewayOffline ||
-      this.store.getSnapshot().status?.recordingMode !== "gateway"
+      !this.canReadGatewayHistory()
     ) {
       return;
     }
@@ -6957,8 +6973,40 @@ export class NexusUi {
         this.bridgeHistory.ensureLoaded(bridgeAgentId!, bridgeSessionId!),
         queueHydrate,
       ])
-        .then(() => {
+        .then(async () => {
           const st = this.bridgeHistory.sessionState(bridgeAgentId, bridgeSessionId);
+          if (st?.pactSourceUnavailable) {
+            // When Nexus answers `session.history` without PACT (e.g. daemon without recording
+            // root or older Nexus without `recordingSource: "pact"`), take the Gateway for
+            // history whenever the Gateway is online instead of rendering partial history.
+            if (
+              (this.store.getSnapshot().status === null ||
+                this.store.hasProbedGatewayStatus?.() === false) &&
+              !this.store.getSnapshot().gatewayOffline
+            ) {
+              await this.store.refresh().catch(() => {});
+            }
+            let fallbackAuthority: NexusSessionLaneAuthority | undefined = exact ?? authority;
+            const liveGateway = this.store.getSnapshot().status?.gatewayUrl?.trim();
+            if (
+              fallbackAuthority &&
+              fallbackAuthority.gatewayUrl === "bridge://local" &&
+              liveGateway &&
+              liveGateway !== "bridge://local" &&
+              isLocalOrBridgeGatewayUrl(liveGateway)
+            ) {
+              fallbackAuthority = { ...fallbackAuthority, gatewayUrl: liveGateway };
+            }
+            if (this.canFallBackToGatewayHistory(fallbackAuthority)) {
+              release();
+              return this.switchRejectedBridgeLaneToGateway(
+                target,
+                bridgeAgentId!,
+                bridgeSessionId!,
+                fallbackAuthority,
+              );
+            }
+          }
           if (st?.error) {
             this.publishSessionHistory(key, st.error);
             throw new Error(st.error);
@@ -6991,7 +7039,7 @@ export class NexusUi {
         !this.sessionLoginPending &&
         !existingObserver?.historyFailureCurrent &&
         currentStatus?.connected === true &&
-        currentStatus.recordingMode === "gateway" &&
+        this.canReadGatewayHistory(exact ?? authority) &&
         (!gateway || currentStatus.gatewayUrl === gateway) &&
         (!exact || Boolean(this.memberForAgent(target, exact))) &&
         Boolean(knownSessionId);
@@ -7722,7 +7770,7 @@ export class NexusUi {
     // saved history through Gateway (falling back to live observe_tail if the
     // remote node has no recording service).
     const gatewayHistory =
-      !skipRemoteHistory && this.store.getSnapshot().status?.recordingMode === "gateway";
+      !skipRemoteHistory && this.canReadGatewayHistory(authority);
     const olderRead = this.sessionPageLoads.get(key);
     if (gatewayHistory && olderRead) return olderRead.promise.then(() =>
       historyReadCurrent() && isMountEpochCurrent()
@@ -8701,13 +8749,23 @@ export class NexusUi {
     const bridgeAgentId = authority?.agentId ?? bridgeMember?.agentId ?? null;
     const bridgeSessionId = authority?.sessionId ?? bridgeMember?.sessionId ?? null;
     if (this.canUseBridgeHistory(bridgeAgentId, bridgeSessionId, authority)) {
-      return this.bridgeHistory.loadEarlier(bridgeAgentId!, bridgeSessionId!);
+      return this.bridgeHistory.loadEarlier(bridgeAgentId!, bridgeSessionId!).then(() => {
+        const st = this.bridgeHistory.sessionState(bridgeAgentId, bridgeSessionId);
+        if (st?.pactSourceUnavailable && this.canFallBackToGatewayHistory(authority)) {
+          return this.switchRejectedBridgeLaneToGateway(
+            target,
+            bridgeAgentId!,
+            bridgeSessionId!,
+            authority,
+          );
+        }
+      });
     }
     const key = this.sessionLaneKey(target, authority);
     const historyReadCurrent = this.captureHistoryRead(target, authority);
     const observer = this.sessionObserverRefs.get(key);
     const latestRead = this.sessionBootstraps.get(key);
-    if (this.store.getSnapshot().status?.recordingMode === "gateway" && latestRead) {
+    if (this.canReadGatewayHistory(authority) && latestRead) {
       this.callerOwnedHistoryFailures.add(latestRead.promise);
       return latestRead.promise.then(() =>
         historyReadCurrent()
@@ -8717,8 +8775,7 @@ export class NexusUi {
     }
     const state = this.sessionStream.getSnapshot(key);
     const generation = this.sessionPactGenerations.get(key) ?? 0;
-    const isGatewayRecording =
-      this.store.getSnapshot().status?.recordingMode === "gateway";
+    const isGatewayRecording = this.canReadGatewayHistory(authority);
     const syntheticCursorDetected = Boolean(
       state.beforeCursor && isSyntheticGatewayCursor(state.beforeCursor),
     );
@@ -9955,6 +10012,83 @@ export class NexusUi {
     };
   }
 
+  private readonly gatewayHandoffLanes = new Set<string>();
+  private readonly gatewayHandoffPromises = new Map<string, Promise<void>>();
+
+  private switchRejectedBridgeLaneToGateway(
+    target: string,
+    agentId: string,
+    sessionId: string,
+    authority?: NexusSessionLaneAuthority,
+  ): Promise<void> {
+    const exact = normalizeSessionLaneAuthority(authority) ?? {
+      agentId,
+      sessionId,
+      ...(this.store.getSnapshot().status?.gatewayUrl
+        ? { gatewayUrl: this.store.getSnapshot().status!.gatewayUrl! }
+        : {}),
+    };
+    const key = this.sessionLaneKey(target, exact);
+    const existing = this.gatewayHandoffPromises.get(key);
+    if (existing) return existing;
+    this.gatewayHandoffLanes.add(key);
+    const pending = this.bootstrapSession(target, sessionId, true, exact).finally(() => {
+      this.gatewayHandoffLanes.delete(key);
+      if (this.gatewayHandoffPromises.get(key) === pending) {
+        this.gatewayHandoffPromises.delete(key);
+      }
+    });
+    this.gatewayHandoffPromises.set(key, pending);
+    return pending;
+  }
+
+  private handleBridgePactRejected(agentId: string, sessionId: string): void {
+    if (this.disposed) return;
+    const run = async (): Promise<void> => {
+      if (
+        (this.store.getSnapshot().status === null ||
+          this.store.hasProbedGatewayStatus?.() === false) &&
+        !this.store.getSnapshot().gatewayOffline
+      ) {
+        await this.store.refresh().catch(() => {});
+      }
+      if (this.disposed || !this.canFallBackToGatewayHistory()) return;
+      const status = this.store.getSnapshot().status;
+      const gatewayUrl = status?.gatewayUrl ?? undefined;
+      const member = this.store
+        .getSnapshot()
+        .members.find((m) => m.agentId === agentId && (!m.sessionId || m.sessionId === sessionId));
+      if (!member) return;
+      const authority: NexusSessionLaneAuthority = {
+        agentId,
+        sessionId,
+        ...(gatewayUrl ? { gatewayUrl } : {}),
+      };
+      await this.switchRejectedBridgeLaneToGateway(member.name, agentId, sessionId, authority);
+    };
+    void run().catch(() => {});
+  }
+
+  private canReadGatewayHistory(authority?: NexusSessionLaneAuthority): boolean {
+    const status = this.store.getSnapshot().status;
+    if (!status || status.connected !== true) return false;
+    if (status.recordingMode === "gateway") return true;
+    if (
+      status.recordingMode === "bridge" &&
+      !normalizeSessionLaneAuthority(authority)?.node &&
+      this.store.isGatewayHistoryAvailable?.()
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  private canFallBackToGatewayHistory(authority?: NexusSessionLaneAuthority): boolean {
+    if (!this.store.isGatewayHistoryAvailable?.()) return false;
+    if (authority?.gatewayUrl && !this.laneSourceCurrent(authority)) return false;
+    return true;
+  }
+
   private canUseBridgeHistory(
     agentId: string | null | undefined,
     sessionId: string | null | undefined,
@@ -9963,6 +10097,12 @@ export class NexusUi {
     if (!agentId || !sessionId || authority?.node) return false;
     if (!isLocalOrBridgeGatewayUrl(authority?.gatewayUrl)) return false;
     if (!this.bridgeHistory.isActive()) return false;
+    if (
+      this.bridgeHistory.isPactHistoryRejected?.(agentId, sessionId) &&
+      this.canFallBackToGatewayHistory(authority)
+    ) {
+      return false;
+    }
     const status = this.store.getSnapshot().status;
     const bridgeNodeId = this.bridgeAgents.nodeId()?.trim() || null;
     const statusNodeId = status?.nodeId?.trim() || null;
@@ -10106,9 +10246,15 @@ export class NexusUi {
     hasMore: boolean;
     loadingOlder: boolean;
     bootId: string;
+    recordingSource: BridgeHistoryRecordingSource | null;
+    pactSourceUnavailable: boolean;
   }> | null {
     if (!this.bridgeHistory.isActive()) return null;
-    return this.bridgeHistory.sessionState(agentId, sessionId);
+    const state = this.bridgeHistory.sessionState(agentId, sessionId);
+    if (state?.pactSourceUnavailable && this.canFallBackToGatewayHistory()) {
+      return null;
+    }
+    return state;
   }
 
   retryBridgeSessionHistory(
@@ -10237,7 +10383,12 @@ export class NexusUi {
       ? this.bridgeHistory.rowsForSession(bridgeAgentId, bridgeSessionId, { author: target, me })
       : null;
     const bridgeRows =
-      bridgeHistoryRows === null && bridgeAgentId && bridgeSessionId && runtimeMode
+      bridgeHistoryRows === null &&
+      !this.bridgeHistory.isActive() &&
+      !this.bridgeHistory.isPactHistoryRejected?.(bridgeAgentId, bridgeSessionId) &&
+      bridgeAgentId &&
+      bridgeSessionId &&
+      runtimeMode
         ? this.bridgeLive.rowsForSession(
             bridgeAgentId,
             bridgeSessionId,
@@ -10251,6 +10402,7 @@ export class NexusUi {
     const isObserved = this.isSessionLaneObserved(key);
     const canMemoize =
       isObserved &&
+      !this.gatewayHandoffLanes.has(key) &&
       !compactPrompts?.size &&
       state.queueCommands.size === 0 &&
       !this.apiErrorAutoContinue.getNotice(key);
@@ -10277,6 +10429,17 @@ export class NexusUi {
       me,
       authority,
     );
+    const handoffRows =
+      bridgeHistoryRows === null &&
+      legacyRows.length === 0 &&
+      this.gatewayHandoffLanes.has(key) &&
+      bridgeAgentId &&
+      bridgeSessionId
+        ? (this.bridgeHistory.retainedPactRowsForSession(bridgeAgentId, bridgeSessionId, {
+            author: target,
+            me,
+          }) as HistoryRow[])
+        : null;
     const result = answersOnce(
       bridgeHistoryRows !== null
         ? (() => {
@@ -10292,9 +10455,11 @@ export class NexusUi {
               bridgeHistoryRows as HistoryRow[],
             );
           })()
-        : bridgeRows
-          ? joinHistoryWithBridgeRows(legacyRows, bridgeRows as HistoryRow[])
-          : legacyRows,
+        : handoffRows && handoffRows.length > 0
+          ? handoffRows
+          : bridgeRows
+            ? joinHistoryWithBridgeRows(legacyRows, bridgeRows as HistoryRow[])
+            : legacyRows,
     );
     if (canMemoize) {
       this.activeLaneRowsMemo.set(key, {
@@ -11334,7 +11499,7 @@ export class NexusUi {
     if (!this.laneSourceCurrent(authority) || !this.memberForAgent(target, authority)) return {};
     const retained = collect(this.sessionConversationRows(target, this.identityName(), authority));
     if (retained.lastMessage && retained.steps && retained.steps.length >= 4) return retained;
-    if (this.store.getSnapshot().status?.recordingMode !== "gateway") return retained;
+    if (!this.canReadGatewayHistory(authority)) return retained;
     const isCurrent = this.captureHistoryRead(target, authority);
     try {
       const page = await this.readSessionHistory(target, authority, { limit: 32 });
@@ -18716,6 +18881,11 @@ export class NexusUi {
 
   private sessionHistoryArgs(target: string, authority?: NexusSessionLaneAuthority): Record<string, unknown> {
     const exact = normalizeSessionLaneAuthority(authority);
+    const rawGateway = this.laneGateway(authority);
+    const expectedGatewayUrl =
+      rawGateway === "bridge://local"
+        ? (this.store.gatewayHistoryUrl() ?? rawGateway)
+        : rawGateway;
     return {
       ...this.sessionBackendArgs(target, authority),
       // History may outlive the roster. An explicit retained identity is still
@@ -18723,7 +18893,7 @@ export class NexusUi {
       ...(authority ? { agentId: authority.agentId, sessionId: authority.sessionId } : {}),
       ...(exact?.node ? { node: exact.node } : {}),
       // A captured lane reads from its captured Gateway, never the newest one.
-      expectedGatewayUrl: this.laneGateway(authority),
+      expectedGatewayUrl,
     };
   }
 
@@ -18738,7 +18908,7 @@ export class NexusUi {
     }
     // Reject only the history read. Live observation and input/control retain
     // their own authority and must still hydrate when recording is unavailable.
-    if (this.store.getSnapshot().status?.recordingMode !== "gateway") {
+    if (!this.canReadGatewayHistory(authority)) {
       return Promise.reject(new Error("Gateway recording unavailable: this backend does not advertise Gateway-owned recording"));
     }
     if (!this.laneSourceCurrent(authority)) {
@@ -18808,7 +18978,7 @@ export class NexusUi {
     if (this.disposed || this.awaitingGenerationProof !== null) return false;
     if (normalizeSessionLaneAuthority(authority)?.node) return false;
     const snap = this.store.getSnapshot();
-    if (snap.gatewayOffline || snap.status?.recordingMode !== "gateway") return false;
+    if (snap.gatewayOffline || !this.canReadGatewayHistory(authority)) return false;
     if (
       isInterruptedHistoryRead(error) ||
       isStaleSourceRead(error) ||

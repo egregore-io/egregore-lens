@@ -431,20 +431,17 @@ describe("bridgeLiveHost IPC request allowlist", () => {
     assert.equal(win2Sub.cutoffSeq, 104);
 
     // Window 2 must NOT receive stale completed boot turn `turn_boot_old` in openTurns or replay.
-    const win2ReplayFrames = win2Sub.replay.flatMap((entry) => entry.frames);
+    assert.deepEqual(win2Sub.replay, [], "second-window catchup must keep disk WAL replay out of replay");
+    const win2OpenTurns = Array.isArray(win2Sub.snapshot?.openTurns) ? win2Sub.snapshot.openTurns : [];
+    const win2OpenFrames = win2OpenTurns.flatMap((entry) => entry.frames || []);
     assert.equal(
-      win2ReplayFrames.some((f) => f.data?.turnId === "turn_boot_old"),
+      win2OpenFrames.some((f) => f.data?.turnId === "turn_boot_old"),
       false,
       "completed boot turn must not be replayed as open",
     );
-    assert.equal(
-      Array.isArray(win2Sub.snapshot?.openTurns) ? win2Sub.snapshot.openTurns.length : 0,
-      0,
-      "stale boot snapshot.openTurns must be cleared once tracked in replay",
-    );
 
     // Window 2 MUST have both pieces 1 & 2 of the mid-stream answer `turn_live_mid` AND unsaved `turn_unsaved_keep`.
-    const midFrames = win2ReplayFrames.filter((f) => f.data?.turnId === "turn_live_mid");
+    const midFrames = win2OpenFrames.filter((f) => f.data?.turnId === "turn_live_mid");
     assert.deepEqual(
       midFrames.map((f) => [f.data?.pieceSeq, f.data?.pieceKind, f.data?.payload?.text]),
       [
@@ -453,7 +450,7 @@ describe("bridgeLiveHost IPC request allowlist", () => {
       ],
     );
     assert.equal(
-      win2ReplayFrames.some((f) => f.data?.turnId === "turn_unsaved_keep"),
+      win2OpenFrames.some((f) => f.data?.turnId === "turn_unsaved_keep"),
       true,
       "incomplete receipt must never evict unsaved turn from late-window catch-up",
     );
@@ -569,12 +566,478 @@ describe("bridgeLiveHost IPC request allowlist", () => {
 
     const sub = win2.received.find((m) => m.type === "subscribed");
     assert.ok(sub, "late-joining window must receive subscribed snapshot");
-    const keptTurnIds = sub.replay.flatMap((entry) =>
+    const keptTurnIds = (sub.snapshot?.openTurns || []).flatMap((entry) =>
       (entry.frames || []).map((f) => f.data?.turnId).filter(Boolean),
     );
     assert.equal(keptTurnIds.includes("turn_1"), false, "oldest ended turn must be evicted under byte cap");
     assert.equal(keptTurnIds.includes(`turn_${totalTurns}`), true, "newest turn must stay cached");
     assert.ok(keptTurnIds.length < totalTurns * 2, "cached frames must stay bounded below MAX_CACHED_BYTES");
+    assert.equal(sub.snapshot?.openTurnsTruncated, true, "eviction must be exposed via openTurnsTruncated");
+    assert.ok((sub.snapshot?.openTurnsOmitted || 0) >= 1, "evicted count must be exposed");
+
+    host.stop();
+  });
+
+  it("keeps in-memory openTurns distinct from disk WAL replay across a second window and enforces scoped confirmation", () => {
+    let emitFromClient = null;
+    const host = createBridgeLiveHost({
+      nexusHome: "/tmp/fake-nexus-home",
+      load: () => ({
+        createBridgeLiveClient: ({ onEvent }) => {
+          emitFromClient = onEvent;
+          return {
+            start() {},
+            stop() {},
+            resetOffsets() {},
+            async request() {
+              return { ok: true };
+            },
+          };
+        },
+      }),
+    });
+
+    const ipcMain = createFakeIpcMain();
+    host.connect(ipcMain, () => {});
+
+    const makeWin = () => {
+      const received = [];
+      return {
+        received,
+        event: {
+          sender: {
+            isDestroyed: () => false,
+            send(channel, payload) {
+              if (channel === EVENT_CHANNEL) received.push(payload);
+            },
+            once() {},
+          },
+        },
+      };
+    };
+
+    const win1 = makeWin();
+    ipcMain.send(SUBSCRIBE_CHANNEL, win1.event);
+    emitFromClient({
+      type: "status",
+      status: { available: true, daemonBootId: "boot_win2", capabilities: ["live_events"] },
+    });
+    // Empty initial snapshot + leftover disk WAL replay that MUST NOT leak into openTurns.
+    emitFromClient({
+      type: "subscribed",
+      daemonBootId: "boot_win2",
+      cutoffSeq: 5,
+      snapshot: {
+        event: "live.snapshot",
+        data: { openTurns: [], recordedTurns: [] },
+      },
+      replay: [
+        {
+          walKey: "wal_disk_leftover",
+          nextOffset: 1,
+          frames: [
+            {
+              event: "live.piece",
+              sessionId: "s_1",
+              agentId: "a_1",
+              liveSeq: 1,
+              bridgeSeq: 1,
+              data: { pieceKind: "text", turnId: "turn_disk_old", pieceSeq: 1, payload: { text: "Leftover disk WAL" } },
+            },
+          ],
+        },
+      ],
+    });
+
+    // Live turn A ends unconfirmed; live turn B is currently running.
+    emitFromClient({
+      type: "event",
+      event: "live.piece",
+      data: {
+        event: "live.piece",
+        sessionId: "s_1",
+        agentId: "a_1",
+        liveSeq: 10,
+        bridgeSeq: 10,
+        occurredAt: 1000,
+        data: { pieceKind: "text", turnId: "turn_A", pieceSeq: 1, payload: { text: "Ended unconfirmed A" } },
+      },
+    });
+    emitFromClient({
+      type: "event",
+      event: "live.piece",
+      data: {
+        event: "live.piece",
+        sessionId: "s_1",
+        agentId: "a_1",
+        liveSeq: 11,
+        bridgeSeq: 11,
+        occurredAt: 1100,
+        data: { pieceKind: "turn_end", turnId: "turn_A", pieceSeq: 2, pieceCount: 2, payload: { status: "completed" } },
+      },
+    });
+    emitFromClient({
+      type: "event",
+      event: "live.piece",
+      data: {
+        event: "live.piece",
+        sessionId: "s_1",
+        agentId: "a_1",
+        liveSeq: 12,
+        bridgeSeq: 12,
+        occurredAt: 2000,
+        data: { pieceKind: "text", turnId: "turn_B", pieceSeq: 1, payload: { text: "Running B" } },
+      },
+    });
+
+    // Sibling-session and helper-scoped complete receipts with the same turnId must NOT evict foreground s_1/turn_A.
+    emitFromClient({
+      type: "event",
+      event: "live.turn_recorded",
+      data: {
+        sessionId: "s_other",
+        agentId: "a_other",
+        liveSeq: 13,
+        bridgeSeq: 13,
+        data: { turnId: "turn_A", complete: true, dropped: false },
+      },
+    });
+    emitFromClient({
+      type: "event",
+      event: "live.turn_recorded",
+      data: {
+        sessionId: "s_1",
+        agentId: "a_1",
+        helperId: "h_sub",
+        liveSeq: 14,
+        bridgeSeq: 14,
+        data: { turnId: "turn_A", helperId: "h_sub", complete: true, dropped: false },
+      },
+    });
+
+    // Window 2 joins: must receive BOTH ended-unconfirmed A and running B in snapshot.data.openTurns,
+    // with empty replay and zero leftover disk WAL.
+    const win2 = makeWin();
+    ipcMain.send(SUBSCRIBE_CHANNEL, win2.event);
+    const sub2 = win2.received.find((m) => m.type === "subscribed");
+    assert.ok(sub2);
+    assert.deepEqual(sub2.replay, []);
+    const openTurns2 = sub2.snapshot?.data?.openTurns || [];
+    assert.deepEqual(
+      openTurns2.map((t) => ({ turnId: t.turnId, ended: t.ended, count: t.frames.length })),
+      [
+        { turnId: "turn_A", ended: true, count: 2 },
+        { turnId: "turn_B", ended: false, count: 1 },
+      ],
+    );
+    assert.equal(
+      openTurns2.some((t) => t.turnId === "turn_disk_old"),
+      false,
+      "disk WAL replay must never leak into openTurns",
+    );
+
+    // Exact foreground scoped receipt confirms s_1/turn_A -> Window 3 receives only running turn_B.
+    emitFromClient({
+      type: "event",
+      event: "live.turn_recorded",
+      data: {
+        sessionId: "s_1",
+        agentId: "a_1",
+        liveSeq: 15,
+        bridgeSeq: 15,
+        data: { turnId: "turn_A", complete: true, dropped: false },
+      },
+    });
+    const win3 = makeWin();
+    ipcMain.send(SUBSCRIBE_CHANNEL, win3.event);
+    const sub3 = win3.received.find((m) => m.type === "subscribed");
+    assert.deepEqual(
+      (sub3.snapshot?.data?.openTurns || []).map((t) => t.turnId),
+      ["turn_B"],
+    );
+
+    host.stop();
+  });
+
+  it("rejects unscoped live.turn_recorded receipts lacking sessionId and never evicts matching turnId across sessions", () => {
+    let emitFromClient = null;
+    const host = createBridgeLiveHost({
+      nexusHome: "/tmp/fake-nexus-home",
+      load: () => ({
+        createBridgeLiveClient: ({ onEvent }) => {
+          emitFromClient = onEvent;
+          return {
+            start() {},
+            stop() {},
+            resetOffsets() {},
+            async request() {
+              return { ok: true };
+            },
+          };
+        },
+      }),
+    });
+
+    const ipcMain = createFakeIpcMain();
+    host.connect(ipcMain, () => {});
+    const makeWin = () => {
+      const received = [];
+      return {
+        received,
+        event: {
+          sender: {
+            isDestroyed: () => false,
+            send(channel, payload) {
+              if (channel === EVENT_CHANNEL) received.push(payload);
+            },
+            once() {},
+          },
+        },
+      };
+    };
+
+    const win1 = makeWin();
+    ipcMain.send(SUBSCRIBE_CHANNEL, win1.event);
+    emitFromClient({
+      type: "status",
+      status: { available: true, daemonBootId: "boot_unscoped", capabilities: ["live_events"] },
+    });
+    emitFromClient({
+      type: "subscribed",
+      daemonBootId: "boot_unscoped",
+      cutoffSeq: 1,
+      snapshot: { event: "live.snapshot", data: { openTurns: [], recordedTurns: [] } },
+      replay: [],
+    });
+
+    // Both s1 and s2 have an open turn with identical turnId "turn_A".
+    emitFromClient({
+      type: "event",
+      event: "live.piece",
+      data: {
+        event: "live.piece",
+        sessionId: "s1",
+        agentId: "a1",
+        liveSeq: 2,
+        bridgeSeq: 2,
+        data: { pieceKind: "text", turnId: "turn_A", pieceSeq: 1, payload: { text: "s1 turn A" } },
+      },
+    });
+    emitFromClient({
+      type: "event",
+      event: "live.piece",
+      data: {
+        event: "live.piece",
+        sessionId: "s2",
+        agentId: "a2",
+        liveSeq: 3,
+        bridgeSeq: 3,
+        data: { pieceKind: "text", turnId: "turn_A", pieceSeq: 1, payload: { text: "s2 turn A" } },
+      },
+    });
+
+    // Unscoped complete receipt lacking sessionId must be ignored (neither s1 nor s2 evicted).
+    emitFromClient({
+      type: "event",
+      event: "live.turn_recorded",
+      data: {
+        liveSeq: 4,
+        bridgeSeq: 4,
+        data: { turnId: "turn_A", complete: true, dropped: false },
+      },
+    });
+
+    const win2 = makeWin();
+    ipcMain.send(SUBSCRIBE_CHANNEL, win2.event);
+    const sub2 = win2.received.find((m) => m.type === "subscribed");
+    assert.deepEqual(
+      (sub2.snapshot?.data?.openTurns || []).map((t) => `${t.sessionId}/${t.turnId}`).sort(),
+      ["s1/turn_A", "s2/turn_A"],
+    );
+
+    // Exact scoped receipt for s1/turn_A evicts only s1/turn_A, keeping s2/turn_A intact.
+    emitFromClient({
+      type: "event",
+      event: "live.turn_recorded",
+      data: {
+        sessionId: "s1",
+        liveSeq: 5,
+        bridgeSeq: 5,
+        data: { turnId: "turn_A", complete: true, dropped: false },
+      },
+    });
+
+    const win3 = makeWin();
+    ipcMain.send(SUBSCRIBE_CHANNEL, win3.event);
+    const sub3 = win3.received.find((m) => m.type === "subscribed");
+    assert.deepEqual(
+      (sub3.snapshot?.data?.openTurns || []).map((t) => `${t.sessionId}/${t.turnId}`),
+      ["s2/turn_A"],
+    );
+
+    host.stop();
+  });
+
+  it("clears per-turn omissions on authoritative full live.snapshot and enforces MAX_CACHED_OPEN_TURNS on empty truncated turns and rejected first frames", () => {
+    const { MAX_CACHED_OPEN_TURNS, MAX_CACHED_BYTES } = require("./bridgeLiveHost.cjs");
+    let emitFromClient = null;
+    const host = createBridgeLiveHost({
+      nexusHome: "/tmp/fake-nexus-home",
+      load: () => ({
+        createBridgeLiveClient: ({ onEvent }) => {
+          emitFromClient = onEvent;
+          return {
+            start() {},
+            stop() {},
+            resetOffsets() {},
+            async request() {
+              return { ok: true };
+            },
+          };
+        },
+      }),
+    });
+
+    const ipcMain = createFakeIpcMain();
+    host.connect(ipcMain, () => {});
+    const makeWin = () => {
+      const received = [];
+      return {
+        received,
+        event: {
+          sender: {
+            isDestroyed: () => false,
+            send(channel, payload) {
+              if (channel === EVENT_CHANNEL) received.push(payload);
+            },
+            once() {},
+          },
+        },
+      };
+    };
+
+    const win1 = makeWin();
+    ipcMain.send(SUBSCRIBE_CHANNEL, win1.event);
+    emitFromClient({
+      type: "status",
+      status: { available: true, daemonBootId: "boot_recover", capabilities: ["live_events"] },
+    });
+    // Subscribe with empty truncated turn A (frames: [], framesTruncated: true, framesOmitted: 1).
+    emitFromClient({
+      type: "subscribed",
+      daemonBootId: "boot_recover",
+      cutoffSeq: 1,
+      snapshot: {
+        event: "live.snapshot",
+        data: {
+          openTurns: [
+            {
+              sessionId: "s_1",
+              agentId: "a_1",
+              turnId: "turn_A",
+              startedAt: 1000,
+              ended: false,
+              framesTruncated: true,
+              framesOmitted: 1,
+              frames: [],
+            },
+          ],
+          recordedTurns: [],
+        },
+      },
+      replay: [],
+    });
+
+    // Authoritative full live.snapshot restores turn A text cleanly (no truncation).
+    emitFromClient({
+      type: "event",
+      event: "live.snapshot",
+      data: {
+        event: "live.snapshot",
+        data: {
+          openTurns: [
+            {
+              sessionId: "s_1",
+              agentId: "a_1",
+              turnId: "turn_A",
+              startedAt: 1000,
+              ended: false,
+              frames: [
+                {
+                  event: "live.piece",
+                  sessionId: "s_1",
+                  agentId: "a_1",
+                  liveSeq: 2,
+                  bridgeSeq: 2,
+                  data: { pieceKind: "text", turnId: "turn_A", pieceSeq: 1, payload: { text: "Restored A" } },
+                },
+              ],
+            },
+          ],
+          recordedTurns: [],
+        },
+      },
+    });
+
+    const win2 = makeWin();
+    ipcMain.send(SUBSCRIBE_CHANNEL, win2.event);
+    const sub2 = win2.received.find((m) => m.type === "subscribed");
+    const open2 = sub2.snapshot?.data?.openTurns || [];
+    assert.equal(open2.length, 1);
+    assert.equal(open2[0].turnId, "turn_A");
+    assert.equal(open2[0].frames.length, 1);
+    assert.equal(open2[0].frames[0].data.payload.text, "Restored A");
+    assert.equal(open2[0].framesTruncated, undefined, "recovered turn must clear stale framesTruncated");
+    assert.equal(open2[0].framesOmitted, undefined, "recovered turn must clear stale framesOmitted");
+
+    // Snapshot with 300 empty truncated turns must strictly enforce MAX_CACHED_OPEN_TURNS (256).
+    const emptyTruncTurns = Array.from({ length: 300 }, (_, i) => ({
+      sessionId: "s_bulk",
+      agentId: "a_bulk",
+      turnId: `turn_empty_${i}`,
+      startedAt: 2000 + i,
+      ended: true,
+      framesTruncated: true,
+      framesOmitted: 1,
+      frames: [],
+    }));
+    emitFromClient({
+      type: "event",
+      event: "live.snapshot",
+      data: {
+        event: "live.snapshot",
+        data: { openTurns: emptyTruncTurns, recordedTurns: [] },
+      },
+    });
+
+    // Also emit an oversized rejected first frame for a new turn -> total entries must stay <= 256.
+    emitFromClient({
+      type: "event",
+      event: "live.piece",
+      data: {
+        event: "live.piece",
+        sessionId: "s_bulk",
+        agentId: "a_bulk",
+        liveSeq: 999,
+        bridgeSeq: 999,
+        data: { pieceKind: "text", turnId: "turn_huge_first", pieceSeq: 1, payload: { text: "x".repeat(MAX_CACHED_BYTES + 1024) } },
+      },
+    });
+
+    const win3 = makeWin();
+    ipcMain.send(SUBSCRIBE_CHANNEL, win3.event);
+    const sub3 = win3.received.find((m) => m.type === "subscribed");
+    const open3 = sub3.snapshot?.data?.openTurns || [];
+    assert.ok(
+      open3.length <= MAX_CACHED_OPEN_TURNS,
+      `expected <= ${MAX_CACHED_OPEN_TURNS} openTurns, got ${open3.length}`,
+    );
+    assert.equal(sub3.snapshot?.data?.openTurnsTruncated, true);
+    assert.ok((sub3.snapshot?.data?.openTurnsOmitted || 0) >= 45);
+    const hugeEntry = open3.find((t) => t.turnId === "turn_huge_first");
+    assert.ok(hugeEntry, "rejected oversized first frame entry should remain tracked with truncation");
+    assert.equal(hugeEntry.framesTruncated, true);
+    assert.equal(hugeEntry.framesOmitted, 1);
 
     host.stop();
   });

@@ -238,12 +238,16 @@ export const FLOWS: readonly Flow[] = [
   ] },
   { id: "back", name: "The answer comes back", steps: BACK, troubles: [
     { id: "reload", name: "Reload the window", says: "You reload the Lens window while an agent is mid-reply.", steps: [...before(BACK, "hub"), lens({ id: "catchup", place: "main", fn: "buildSubscriberCatchup", file: MAIN,
-      does: "buildSubscriberCatchup in electron/bridgeLiveHost.cjs replays the open turn frames cached in the main process to the freshly loaded window.", why: "The main process does not reload with the window, so the window can be filled again without asking Nexus.",
-      code: `replay.push({
-  walKey: entry.walKey,
+      does: "buildSubscriberCatchup in electron/bridgeLiveHost.cjs sends the open turn frames cached in the main process to the freshly loaded window inside the catch-up snapshot.", why: "The main process does not reload with the window, so the window can be filled again without asking Nexus.",
+      code: `openTurns.push({
+  sessionId: entry.sessionId,
+  …
+  turnId: entry.turnId,
+  startedAt: entry.startedAt,
+  ended: entry.ended,
+  …
   frames: [...entry.frames],
-  nextOffset: entry.frames.length,
-});`, carries: () => ({ type: "subscribed", replay: [{ walKey: `${SESSION}:t-3`, frames: ["1", "2", "3", "4", "5"] }] }) }), { ...table, end: "good" }] },
+});`, carries: () => ({ type: "subscribed", snapshot: { data: { openTurns: [{ sessionId: SESSION, turnId: "t-3", ended: false, frames: ["1", "2", "3", "4", "5"] }] } } }) }), { ...table, end: "good" }] },
     { id: "restart", name: "Restart Lens", says: "You close Lens completely while an agent is mid-reply and reopen it.", steps: [...before(BACK, "fan"), lens({ id: "subscribe", place: "main", fn: "runSession", file: HOST,
       does: "Lens sends live.subscribe without any offsets, because it has not read anything yet. LiveBridge.subscribe_client then replays every saved frame of the open turns and continues with the live ones.", why: "If only the connection had dropped, Lens would send the offsets it remembers and receive just the frames after them.",
       code: `const fromOffsets: Record<string, number> = {};

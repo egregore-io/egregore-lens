@@ -22,7 +22,7 @@ const turn = (turnId: string, blocks: Json[], more: Json = {}): Json => ({
   messages: [{ id: `m_${turnId}`, ordinal: 0, role: "assistant", author: "worker", createdAt: 1000, finalizedAt: 2000, blocks }], ...more,
 });
 const page = (turns: Json[], more: Json = {}): Json => ({
-  ...WHERE, livePosition: { bootId: "boot", liveSeq: 0 }, contiguousFinishedStep: null, turns, openTurn: null, hasMore: false, nextBefore: null, ...more,
+  ...WHERE, recordingSource: "pact", livePosition: { bootId: "boot", liveSeq: 0 }, contiguousFinishedStep: null, turns, openTurn: null, hasMore: false, nextBefore: null, ...more,
 });
 const piece = (liveSeq: number, step: number, text: string, more: Json = {}): Json => ({
   event: "live.piece", ...WHERE, bootId: "boot", liveSeq, step, turnId: "t_open", occurredAt: 5000 + liveSeq,
@@ -195,7 +195,7 @@ describe("a chat put together from what is saved and what is live", () => {
     n.live(piece(1, 1, "done"));
     n.live(piece(2, 1, "", { pieceKind: "turn_recorded" })); await n.settle();
     expect(n.asked).toHaveLength(2);
-    n.asked[1]!.answer(page([turn("t_open", [block(1, "done")])])); await n.settle();
+    n.asked[1]!.answer(page([turn("t_open", [block(1, "done")], { complete: true })])); await n.settle();
     expect(n.texts()).toEqual(["done"]);
     expect(n.steps()).toBe(0);
   });

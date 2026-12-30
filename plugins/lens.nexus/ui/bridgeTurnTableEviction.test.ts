@@ -618,6 +618,7 @@ describe("BridgeTurnTable & BridgeChatReader bounded eviction", () => {
     const makeHistoryPage = (from: number, count: number) => ({
       agentId: "a_hc",
       sessionId: "s_hc",
+      recordingSource: "pact",
       livePosition: { bootId: "b1", liveSeq: from + count },
       contiguousFinishedStep: from + count - 1,
       openTurn: null,
@@ -797,6 +798,7 @@ describe("BridgeTurnTable & BridgeChatReader bounded eviction", () => {
             result: {
               agentId: "a_pg1200",
               sessionId: "s_pg1200",
+              recordingSource: "pact",
               livePosition: { bootId: "b1", liveSeq: TOTAL },
               contiguousFinishedStep: TOTAL,
               openTurn: null,
@@ -894,6 +896,7 @@ describe("BridgeTurnTable & BridgeChatReader bounded eviction", () => {
               result: {
                 agentId: "a_ov",
                 sessionId: "s_ov",
+                recordingSource: "pact",
                 livePosition: { bootId: "b1", liveSeq: 1 },
                 contiguousFinishedStep: 1,
                 openTurn: null,
@@ -998,12 +1001,45 @@ describe("BridgeTurnTable & BridgeChatReader bounded eviction", () => {
           type: "status",
           status: { available: true, reason: "ok", capabilities: ["live_piece", "history", "live_wal_read"] },
         });
-        cb({ type: "subscribed", daemonBootId: "b1", replay: [], snapshot: null });
+        cb({
+          type: "subscribed",
+          daemonBootId: "b1",
+          replay: [],
+          snapshot:
+            mode === "turns"
+              ? {
+                  openTurns: [
+                    {
+                      sessionId: "s_ov",
+                      agentId: "a_ov",
+                      turnId: "t_ov_turn_1",
+                      ended: false,
+                      frames: [
+                        {
+                          bootId: "b1",
+                          liveSeq: 800_001,
+                          bridgeSeq: 900_001,
+                          agentId: "a_ov",
+                          sessionId: "s_ov",
+                          turnId: "t_ov_turn_1",
+                          step: 3,
+                          pieceSeq: 1,
+                          pieceKind: "text",
+                          complete: false,
+                          occurredAt: 8001,
+                          payload: { text: "recovered-overflow-text" },
+                        },
+                      ],
+                    },
+                  ],
+                }
+              : null,
+        });
       }
       controller.openSession("a_ov", "s_ov");
       await new Promise((r) => setTimeout(r, 25));
 
-      expect(walReadCalls).toBeGreaterThanOrEqual(2);
+      expect(walReadCalls).toBe(0);
       if (mode === "pieces") {
         // After empty 2nd WAL read, p-2049 and p-2050 remain outstanding -> walError MUST stay non-null.
         expect(controller.sessionState("a_ov", "s_ov")?.walError).toBeTruthy();

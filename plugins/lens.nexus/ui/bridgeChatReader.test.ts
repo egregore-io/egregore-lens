@@ -190,37 +190,43 @@ describe("headless bridge chat reader", () => {
     });
     expect(hub.rowsForHeadlessSession("a_scout", "s_scout", true, storage)?.[0]?.body).toBe("First half ");
 
-    // Gap arrives, followed by a fresh subscribed replay containing the complete answer
+    // Gap arrives, followed by a fresh subscribed snapshot containing the running answer
     emitRef.current?.({ type: "gap" });
     emitRef.current?.({
       type: "subscribed",
-      replay: [
-        {
-          walKey: "s_scout:t_1",
-          frames: [
-            {
-              event: "live.piece",
-              bootId: "boot-1",
-              liveSeq: 1,
-              bridgeSeq: 1,
-              agentId: "a_scout",
-              sessionId: "s_scout",
-              step: 100,
-              data: { pieceKind: "text", turnId: "t_1", payload: { text: "First half " } },
-            },
-            {
-              event: "live.piece",
-              bootId: "boot-1",
-              liveSeq: 2,
-              bridgeSeq: 2,
-              agentId: "a_scout",
-              sessionId: "s_scout",
-              step: 100,
-              data: { pieceKind: "text", turnId: "t_1", payload: { text: "and second half." } },
-            },
-          ],
-        },
-      ],
+      snapshot: {
+        openTurns: [
+          {
+            sessionId: "s_scout",
+            agentId: "a_scout",
+            turnId: "t_1",
+            ended: false,
+            frames: [
+              {
+                event: "live.piece",
+                bootId: "boot-1",
+                liveSeq: 1,
+                bridgeSeq: 1,
+                agentId: "a_scout",
+                sessionId: "s_scout",
+                step: 100,
+                data: { pieceKind: "text", turnId: "t_1", payload: { text: "First half " } },
+              },
+              {
+                event: "live.piece",
+                bootId: "boot-1",
+                liveSeq: 2,
+                bridgeSeq: 2,
+                agentId: "a_scout",
+                sessionId: "s_scout",
+                step: 100,
+                data: { pieceKind: "text", turnId: "t_1", payload: { text: "and second half." } },
+              },
+            ],
+          },
+        ],
+      },
+      replay: [],
     });
 
     const rebuilt = hub.rowsForHeadlessSession("a_scout", "s_scout", true, storage);

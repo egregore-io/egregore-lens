@@ -30,6 +30,8 @@ jobs:
 
       - uses: taiki-e/install-action@cargo-deny
 
+      - uses: taiki-e/install-action@cargo-audit
+
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -42,8 +44,7 @@ jobs:
 
           for manifest in \
             Cargo.toml \
-            plugins/nexus-lens/Cargo.toml \
-            nexus-pact-recorder/plugins/pact-recorder/Cargo.toml; do
+            plugins/nexus-lens/Cargo.toml; do
             name=$(echo "$manifest" | tr '/' '_')
             echo "::group::cargo-deny $manifest"
             cargo deny --manifest-path "$manifest" --locked check --config deny.toml advisories > "advisory-reports/cargo-deny-${name}.txt" 2>&1
@@ -54,6 +55,17 @@ jobs:
               failed=1
             fi
           done
+
+          # Lockfile-only scan: pact-recorder references sibling ../pactree/Cargo.toml
+          # which is not present in the public hosted checkout.
+          echo "::group::cargo-audit nexus-pact-recorder/plugins/pact-recorder/Cargo.lock"
+          cargo audit --file nexus-pact-recorder/plugins/pact-recorder/Cargo.lock --json > advisory-reports/cargo-audit-pact-recorder.json 2> advisory-reports/cargo-audit-pact-recorder.err
+          rc=$?
+          echo "::endgroup::"
+          if [ "$rc" -ne 0 ]; then
+            echo "::error::cargo-audit reported advisories for pact-recorder (exit $rc)"
+            failed=1
+          fi
 
           for dir in \
             . \

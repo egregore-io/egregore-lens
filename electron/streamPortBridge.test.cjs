@@ -214,6 +214,7 @@ test("nexusWindows enforces per-window Account bindings, stale-signing checks, a
   let releasePaused = null;
   let holdAccountGet = false;
   let releaseAccountGet = null;
+  let failAccountGet = false;
   const committedWrites = [];
 
   const windows = nexusWindows(async () => ({
@@ -242,7 +243,11 @@ test("nexusWindows enforces per-window Account bindings, stale-signing checks, a
           }
           if (call.method === Account.getMethod) {
             if (holdAccountGet) {
+              holdAccountGet = false;
               await new Promise(resolve => { releaseAccountGet = resolve; });
+            }
+            if (failAccountGet) {
+              throw Object.assign(new Error("account not found"), { state: "refused" });
             }
             return Buffer.from(JSON.stringify({
               account: { id: call.params.id, label: "Primary", harness: "codex" },
@@ -381,13 +386,45 @@ test("nexusWindows enforces per-window Account bindings, stale-signing checks, a
   releasePaused();
   assert.equal((await staleRemove).state, "not_reached");
 
+  // Held Account.get A followed by newer missing Account.get B must invalidate old Account + AccountRemoval
+  // grants and reject A's late resolution instead of re-binding acct_1.
+  assert.equal((await acctA.removalPlan()).state, "done");
+  holdAccountGet = true;
+  const heldGetA = Account.get(bindingA, "acct_1");
+  await new Promise(resolve => setImmediate(resolve));
+  failAccountGet = true;
+  assert.equal((await Account.get(bindingA, "acct_1")).state, "refused");
+  failAccountGet = false;
+  releaseAccountGet();
+  assert.equal((await heldGetA).state, "unknown");
+  assert.equal((await acctA.rename("AfterMissingGet")).state, "not_reached");
+  assert.equal((await acctA.remove("rev-2")).state, "not_reached");
+
+  // Re-bind acct_1 and rev-2, verify signing during Account.get refresh is blocked.
+  assert.equal((await Account.get(bindingA, "acct_1")).state, "done");
+  assert.equal((await acctA.removalPlan()).state, "done");
+  pauseNextMutation = true;
+  const pausedRename = new Promise(resolve => { onPaused = resolve; });
+  const staleRename = acctA.rename("DuringGetRefresh");
+  await pausedRename;
+  holdAccountGet = true;
+  const refreshGet = Account.get(bindingA, "acct_1");
+  await new Promise(resolve => setImmediate(resolve));
+  releasePaused();
+  assert.equal((await staleRename).state, "not_reached");
+  releaseAccountGet();
+  assert.equal((await refreshGet).state, "done");
+  assert.equal((await acctA.removalPlan()).state, "done");
+
   // Start an in-flight accounts.get before removing acct_1; after remove completes, stale get must not re-bind acct_1.
   holdAccountGet = true;
   const inflightGet = Account.get(bindingA, "acct_1");
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal((await acctA.remove("rev-2")).state, "done");
+  // Re-bind acct_1 and rev-2? No: Account.get cleared acct_1; test list -> remove with a held get started before remove.
   releaseAccountGet();
-  assert.equal((await inflightGet).state, "unknown");
+  assert.equal((await inflightGet).state, "done");
+  assert.equal((await acctA.removalPlan()).state, "done");
+  assert.equal((await acctA.remove("rev-2")).state, "done");
   assert.equal((await acctA.rename("AfterRemove")).state, "not_reached");
 
   assert.deepEqual(
@@ -414,6 +451,11 @@ test("nexusWindows enforces per-window ScheduledJob bindings, disables create, a
   const winA = makeFakeWindowEvent();
   const winB = makeFakeWindowEvent();
   let agentSources = ["job_1"];
+  let holdJobGet = false;
+  let releaseJobGet = null;
+  let failJobGet = false;
+  let holdForAgent = false;
+  let releaseForAgent = null;
   let pauseNextMutation = false;
   let onPaused = null;
   let releasePaused = null;
@@ -466,7 +508,21 @@ test("nexusWindows enforces per-window ScheduledJob bindings, disables create, a
           if (call.method === ScheduledJob.listMethod) {
             return Buffer.from(JSON.stringify({ jobs: [sampleJob()] }));
           }
+          if (call.method === ScheduledJob.getMethod) {
+            if (holdJobGet) {
+              holdJobGet = false;
+              await new Promise(resolve => { releaseJobGet = resolve; });
+            }
+            if (failJobGet) {
+              throw Object.assign(new Error("job not found"), { state: "refused" });
+            }
+            return Buffer.from(JSON.stringify({ job: sampleJob({ id: call.params.id }) }));
+          }
           if (call.method === ScheduledJob.forAgentMethod) {
+            if (holdForAgent) {
+              holdForAgent = false;
+              await new Promise(resolve => { releaseForAgent = resolve; });
+            }
             return Buffer.from(JSON.stringify({
               agentId: call.params.agentId,
               items: agentSources.map(source => ({
@@ -575,13 +631,55 @@ test("nexusWindows enforces per-window ScheduledJob bindings, disables create, a
   releasePaused();
   assert.equal((await staleMute).state, "not_reached");
 
-  // Deleting job_1 retires it so subsequent pause is refused.
+  // Held ScheduledJob.get A followed by newer missing B invalidates job_1 and blocks late A from re-binding.
+  holdJobGet = true;
+  const heldJobGetA = jobA.get();
+  await new Promise(resolve => setImmediate(resolve));
+  failJobGet = true;
+  assert.equal((await jobA.get()).state, "refused");
+  failJobGet = false;
+  releaseJobGet();
+  assert.equal((await heldJobGetA).state, "unknown");
+  assert.equal((await jobA.pause()).state, "not_reached");
+
+  // Re-bind job_1 via get, then verify signing during get refresh is blocked.
+  assert.equal((await jobA.get()).state, "done");
+  pauseNextMutation = true;
+  const pausedJobPause = new Promise(resolve => { onPaused = resolve; });
+  const stalePause = jobA.pause();
+  await pausedJobPause;
+  holdJobGet = true;
+  const refreshJobGet = jobA.get();
+  await new Promise(resolve => setImmediate(resolve));
+  releasePaused();
+  assert.equal((await stalePause).state, "not_reached");
+  releaseJobGet();
+  assert.equal((await refreshJobGet).state, "done");
+
+  // 1. With (a_coord, job_1) bound, deleting job_1 immediately clears matching JobSource grants.
+  agentSources = ["job_1"];
+  assert.equal((await ScheduledJob.forAgent(bindingA, "a_coord")).state, "done");
   assert.equal((await jobA.delete()).state, "done");
   assert.equal((await jobA.pause()).state, "not_reached");
+  assert.equal((await ScheduledJob.setMuted(bindingA, "job_1", "a_coord", false)).state, "not_reached");
+
+  // 2. A held pre-delete jobs.for_agent across jobs.delete returns unknown and cannot re-bind (a_coord, job_1).
+  assert.equal((await ScheduledJob.list(bindingA)).state, "done");
+  holdForAgent = true;
+  const heldPreDeleteForAgent = ScheduledJob.forAgent(bindingA, "a_coord");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal((await jobA.delete()).state, "done");
+  releaseForAgent();
+  assert.equal((await heldPreDeleteForAgent).state, "unknown");
+  assert.equal((await ScheduledJob.setMuted(bindingA, "job_1", "a_coord", false)).state, "not_reached");
+
+  // 3. A fresh post-delete authoritative for_agent read may re-bind historical mute controls if returned.
+  assert.equal((await ScheduledJob.forAgent(bindingA, "a_coord")).state, "done");
+  assert.equal((await ScheduledJob.setMuted(bindingA, "job_1", "a_coord", false)).state, "done");
 
   assert.deepEqual(
     committedWrites.map(w => w.inner),
-    ["jobs.pause", "jobs.set_muted", "jobs.delete"],
+    ["jobs.pause", "jobs.set_muted", "jobs.delete", "jobs.delete", "jobs.set_muted"],
   );
   windows.reset();
 });

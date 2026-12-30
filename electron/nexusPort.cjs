@@ -84,12 +84,27 @@ function nexusWindows(connect, objects) {
     }
     return map;
   }
+  function ensureTokenMap(scope, kind) {
+    let map = scope.pendingTokens.get(kind);
+    if (!map) {
+      map = new Map();
+      scope.pendingTokens.set(kind, map);
+    }
+    return map;
+  }
   function clearJobSourcesForAgent(scope, agentId) {
     const map = scope.rows.get("JobSource");
     if (!map) return;
     const prefix = `${agentId}\0`;
     for (const key of [...map.keys()]) {
       if (key.startsWith(prefix)) map.delete(key);
+    }
+  }
+  function clearJobSourcesForSource(scope, source) {
+    const map = scope.rows.get("JobSource");
+    if (!map) return;
+    for (const [key, row] of [...map.entries()]) {
+      if (row?.source === source) map.delete(key);
     }
   }
   async function dispatch({ sender, senderFrame: frame }, generation, bytes) {
@@ -147,18 +162,23 @@ function nexusWindows(connect, objects) {
         scope.rows.set("Account", rows);
         scope.rows.delete("AccountRemoval");
         scope.pendingTokens.delete("AccountRemoval");
+        scope.pendingTokens.delete("AccountGet");
         tracking = { kind: "AccountList", rows };
       } else if (Account?.decodeGet && method === Account.getMethod) {
         const expectedMap = ensureKindMap(scope, "Account");
         const id = call.params.id.trim();
-        tracking = { kind: "AccountGet", expectedMap, id };
+        expectedMap.delete(id);
+        scope.rows.get("AccountRemoval")?.delete(id);
+        scope.pendingTokens.get("AccountRemoval")?.delete(id);
+        const token = Symbol();
+        ensureTokenMap(scope, "AccountGet").set(id, token);
+        tracking = { kind: "AccountGet", expectedMap, id, token };
       } else if (Account?.decodeRemoval && method === Account.removalMethod) {
         const id = call.params.id.trim();
         const removalMap = ensureKindMap(scope, "AccountRemoval");
         removalMap.delete(id);
         const token = Symbol();
-        const tokens = scope.pendingTokens.get("AccountRemoval") ?? new Map();
-        scope.pendingTokens.set("AccountRemoval", tokens);
+        const tokens = ensureTokenMap(scope, "AccountRemoval");
         tokens.set(id, token);
         tracking = { kind: "AccountRemoval", removalMap, tokens, id, token };
       } else if (Account?.decodeLoginHarnesses && method === Account.loginHarnessesMethod) {
@@ -168,17 +188,20 @@ function nexusWindows(connect, objects) {
       } else if (ScheduledJob?.decodeList && method === ScheduledJob.listMethod) {
         const rows = new Map();
         scope.rows.set("ScheduledJob", rows);
+        scope.pendingTokens.delete("ScheduledJobGet");
         tracking = { kind: "ScheduledJobList", rows };
       } else if (ScheduledJob?.decodeGet && method === ScheduledJob.getMethod) {
         const expectedMap = ensureKindMap(scope, "ScheduledJob");
         const id = call.params.id.trim();
-        tracking = { kind: "ScheduledJobGet", expectedMap, id };
+        expectedMap.delete(id);
+        const token = Symbol();
+        ensureTokenMap(scope, "ScheduledJobGet").set(id, token);
+        tracking = { kind: "ScheduledJobGet", expectedMap, id, token };
       } else if (ScheduledJob?.decodeForAgent && method === ScheduledJob.forAgentMethod) {
         const agentId = call.params.agentId.trim();
         clearJobSourcesForAgent(scope, agentId);
         const token = Symbol();
-        const tokens = scope.pendingTokens.get("JobSource") ?? new Map();
-        scope.pendingTokens.set("JobSource", tokens);
+        const tokens = ensureTokenMap(scope, "JobSource");
         tokens.set(agentId, token);
         tracking = { kind: "JobSource", tokens, agentId, token };
       }
@@ -224,7 +247,12 @@ function nexusWindows(connect, objects) {
           }
           if (scope.nexus.nodeId) scope.rows.set("Account", verified);
         } else if (tracking.kind === "AccountGet") {
-          if (scope.rows.get("Account") !== tracking.expectedMap) return "unknown";
+          if (
+            scope.rows.get("Account") !== tracking.expectedMap ||
+            scope.pendingTokens.get("AccountGet")?.get(tracking.id) !== tracking.token
+          ) {
+            return "unknown";
+          }
           const row = Account.decodeGet(value, tracking.id);
           if (scope.nexus.nodeId) tracking.expectedMap.set(row.id, row);
         } else if (tracking.kind === "AccountRemoval") {
@@ -257,7 +285,12 @@ function nexusWindows(connect, objects) {
           }
           if (scope.nexus.nodeId) scope.rows.set("ScheduledJob", verified);
         } else if (tracking.kind === "ScheduledJobGet") {
-          if (scope.rows.get("ScheduledJob") !== tracking.expectedMap) return "unknown";
+          if (
+            scope.rows.get("ScheduledJob") !== tracking.expectedMap ||
+            scope.pendingTokens.get("ScheduledJobGet")?.get(tracking.id) !== tracking.token
+          ) {
+            return "unknown";
+          }
           const row = ScheduledJob.decodeGet(value, tracking.id);
           if (scope.nexus.nodeId) tracking.expectedMap.set(row.id, row);
         } else if (tracking.kind === "JobSource") {
@@ -310,6 +343,7 @@ function nexusWindows(connect, objects) {
             }
             scope.rows.get("AccountRemoval")?.delete(innerParams.id);
             scope.pendingTokens.get("AccountRemoval")?.delete(innerParams.id);
+            scope.pendingTokens.get("AccountGet")?.delete(innerParams.id);
           }
         } else if (Account && innerMethod === Account.loginCancelMethod) {
           const value = decode(reply);
@@ -325,6 +359,9 @@ function nexusWindows(connect, objects) {
               nextJobs.delete(innerParams.id);
               scope.rows.set("ScheduledJob", nextJobs);
             }
+            scope.pendingTokens.get("ScheduledJobGet")?.delete(innerParams.id);
+            clearJobSourcesForSource(scope, innerParams.id);
+            scope.pendingTokens.delete("JobSource");
           }
         }
       }

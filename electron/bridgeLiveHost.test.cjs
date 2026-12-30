@@ -263,7 +263,9 @@ describe("bridgeLiveHost IPC request allowlist", () => {
 
   it("delivers up-to-date in-progress turn pieces and live state to a second window joining an hour later without disturbing the first window", () => {
     let emitFromClient = null;
+    const ready = [];
     const host = createBridgeLiveHost({
+      onDeliveryReady: (agentId) => ready.push(agentId),
       nexusHome: "/tmp/fake-nexus-home",
       load: () => ({
         createBridgeLiveClient: ({ onEvent }) => {
@@ -382,6 +384,8 @@ describe("bridgeLiveHost IPC request allowlist", () => {
       event: "live.unread",
       data: { agentId: "a_1", sessionId: "s_1", liveSeq: 41, bridgeSeq: 41, data: { unreadCount: 3 } },
     });
+
+    assert.deepEqual(ready, [null, "a_1"]);
 
     // 10:00 (1 hour later) — Turn T1 is mid-answer: prompt + first half of answer arrive on Window 1.
     const piece1 = {

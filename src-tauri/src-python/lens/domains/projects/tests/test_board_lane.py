@@ -116,6 +116,7 @@ def test_manifest_declares_the_board_lane():
         "item.reassigned",
         "item.status_changed",
         "item.priority_changed",
+        "item.note",
         "item.commented",
         "item.deleted",
         "item.planning_moved",

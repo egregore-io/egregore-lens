@@ -1036,6 +1036,12 @@ async def read_stdin(app_handle: ElectronAppHandle) -> None:
                 app_handle.agent_list_result(message)
             elif message.get("type") == "threadCliResult":
                 app_handle.thread_cli_result(message)
+            elif message.get("type") == "boardDeliveryReady":
+                from lens.domains.board.scheduler import default_board_scheduler
+
+                agent_id = message.get("agentId")
+                if agent_id is None or isinstance(agent_id, str) and agent_id:
+                    default_board_scheduler().delivery_ready(agent_id)
             elif message.get("type") == "boardNoticeResult":
                 app_handle.board_notice_result(message)
             elif message.get("type") == "cancelRead":

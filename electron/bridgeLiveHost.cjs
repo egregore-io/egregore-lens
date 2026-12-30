@@ -266,7 +266,7 @@ function computeStateEventKey(eventName, data) {
   return null;
 }
 
-function createBridgeLiveHost({ load, nexusHome, windows, previousDismissals, warn = () => {} }) {
+function createBridgeLiveHost({ load, nexusHome, windows, previousDismissals, onDeliveryReady, warn = () => {} }) {
   let client = null;
   let lastStatus = { available: false, reason: "not_started" };
   let baseSubscribed = null;
@@ -734,6 +734,21 @@ function createBridgeLiveHost({ load, nexusHome, windows, previousDismissals, wa
             windows?.reset();
           }
           broadcast(event);
+          if (!onDeliveryReady) return;
+          // A live subscription can recover a disconnected source. A recipient
+          // becoming reachable only wakes notices for that exact agent.
+          try {
+            if (event.type === "subscribed") onDeliveryReady(null);
+            if (event.type === "event" && event.event === "live.agent_status") {
+              const frame = event.data;
+              const data = frame?.data ?? frame;
+              const agentId = asStr(frame?.agentId) || asStr(data?.agentId);
+              if (agentId && !data.removed && !data.deleted &&
+                  (data.presence === "online" || data.presence === "busy")) onDeliveryReady(agentId);
+            }
+          } catch {
+            warn("bridge.live.delivery_wake_failed");
+          }
         },
       });
       client.start();

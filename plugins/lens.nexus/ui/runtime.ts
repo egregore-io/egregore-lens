@@ -1786,14 +1786,9 @@ export class NexusUi {
     ) {
       return true;
     }
-    const bridgeNodeId = this.bridgeAgents?.nodeId?.() ?? null;
-    if (
-      bridgeNodeId &&
-      canBridgeTakeOverLocalNode({
-        bridgeNodeId,
-        gatewayStatus: status,
-      })
-    ) {
+    const bridgeNodeId = this.bridgeAgents?.nodeId?.()?.trim() ?? "";
+    const statusNodeId = status.nodeId?.trim() ?? "";
+    if (bridgeNodeId && statusNodeId && bridgeNodeId === statusNodeId) {
       return true;
     }
     return false;

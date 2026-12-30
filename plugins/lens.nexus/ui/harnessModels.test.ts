@@ -159,6 +159,7 @@ function makeProgramRuntimeStub(options: {
   gatewayUrl?: string | null;
   localGatewayUrl?: string | null;
   nodeId?: string | null;
+  bridgeNodeId?: string | null;
   sourceGeneration?: string;
   statusAbsent?: boolean;
   connect: () => Promise<ObjectBinding>;
@@ -193,6 +194,10 @@ function makeProgramRuntimeStub(options: {
   const listeners = new Set<() => void>();
   const stub = Object.create(NexusUi.prototype) as NexusUi;
   Object.assign(stub, {
+    bridgeAgents:
+      options.bridgeNodeId !== undefined
+        ? { nodeId: () => options.bridgeNodeId ?? null }
+        : undefined,
     store: {
       get replacingPublishedAuthority() {
         return replacing;
@@ -411,6 +416,83 @@ it("refuses local SDK failure without falling back to backend and routes remote 
   invoke.mockRejectedValueOnce(new Error("remote offline"));
   await expect(ui.readHarnessAvailability()).rejects.toThrow("remote offline");
   expect(connect).not.toHaveBeenCalled();
+});
+
+it("never treats disconnected remote or loopback tunnel sources with null nodeId as local even when bridgeAgents has a live local nodeId", async () => {
+  const { binding } = makeProgramBinding((call) => {
+    if (call.method === "harness.availability") {
+      return { checkedAtMs: 55, harnesses: [] };
+    }
+    if (call.method === "harness.models") {
+      return { kind: "claude", status: "ok", models: [] };
+    }
+    throw new Error(`unexpected ${call.method}`);
+  });
+  const connect = vi.fn().mockResolvedValue(binding);
+  const invoke = vi.fn(async (verb: string) => {
+    if (verb === "harness_availability") return { checkedAtMs: 1, harnesses: [] };
+    if (verb === "harness_models") return { kind: "claude", status: "ok", models: [] };
+    throw new Error(`unexpected ${verb}`);
+  });
+
+  const { ui, setSnapshot } = makeProgramRuntimeStub({
+    sourceEpoch: 1,
+    connected: false,
+    recordingMode: "gateway",
+    gatewayUrl: "https://remote.example:4100",
+    localGatewayUrl: "http://127.0.0.1:4100",
+    nodeId: null,
+    bridgeNodeId: "node-local-live",
+    sourceGeneration: "gen-remote-disconnected",
+    connect,
+    invoke,
+  });
+
+  // Disconnected remote Gateway with null status.nodeId -> zero local SDK connects for both methods.
+  await ui.readHarnessAvailability();
+  await ui.readHarnessModels("claude");
+  expect(connect).not.toHaveBeenCalled();
+  expect(invoke).toHaveBeenCalledWith("harness_availability", {});
+  expect(invoke).toHaveBeenCalledWith("harness_models", { kind: "claude", refresh: false });
+  invoke.mockClear();
+
+  // Disconnected unverified loopback tunnel with null status.nodeId -> zero local SDK connects for both methods.
+  setSnapshot({
+    sourceEpoch: 2,
+    gatewayOffline: true,
+    status: {
+      connected: false,
+      recordingMode: "gateway",
+      gatewayUrl: "http://127.0.0.1:14100",
+      localGatewayUrl: "http://127.0.0.1:4100",
+      nodeId: null,
+      sourceGeneration: "gen-tunnel-disconnected",
+    },
+  });
+  await ui.readHarnessAvailability();
+  await ui.readHarnessModels("claude", { refresh: true });
+  expect(connect).not.toHaveBeenCalled();
+  expect(invoke).toHaveBeenCalledWith("harness_availability", {});
+  expect(invoke).toHaveBeenCalledWith("harness_models", { kind: "claude", refresh: true });
+  invoke.mockClear();
+
+  // Matching nonempty status.nodeId === bridgeAgents.nodeId() confirms local authority.
+  setSnapshot({
+    sourceEpoch: 3,
+    gatewayOffline: false,
+    status: {
+      connected: true,
+      recordingMode: "gateway",
+      gatewayUrl: "http://127.0.0.1:14100",
+      localGatewayUrl: null,
+      nodeId: "node-local-live",
+      sourceGeneration: "gen-local-node",
+    },
+  });
+  await ui.readHarnessAvailability();
+  await ui.readHarnessModels("claude");
+  expect(connect).toHaveBeenCalledTimes(2);
+  expect(invoke).not.toHaveBeenCalled();
 });
 
 it("clears immediately on two-stage NexusStore switch, waits while roster is held, and refreshes on publication", async () => {

@@ -3,7 +3,6 @@
     "plugins/lens.activity/ui/ChangesTab.test.tsx::shows a quiet checking-if-merged status while a branch merge check is pending and clears it on refresh",
     "plugins/lens.nexus/ui/components/MessageVoice.test.tsx::includes indented code in the assistant reply",
     "plugins/lens.nexus/ui/conversationSource.test.tsx::linked session pane on its captured Gateway replaces a display-only assistant preview with one actionable message in the same paint",
-    "plugins/lens.nexus/ui/index.test.tsx::conversation surfaces failed durable history with usable live sending (live=true)",
     "plugins/lens.nexus/ui/messagesRender.test.tsx::cursor_reset catch-up, transient hydrate recovery, reveal refresh, outgoing placement & withholding never splices an outgoing bubble above replayed live rows with newer reconnect timestamps",
     "plugins/lens.nexus/ui/runtimeFollowHistory.test.ts::mixed history preferSavedBody refuses reply proof when a reused producer ID belongs to a different occurrence",
     "plugins/lens.nexus/ui/runtimeFollowHistory.test.ts::reconnect producer-only live anchor: conflicting occurrence",

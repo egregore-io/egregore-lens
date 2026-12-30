@@ -2194,7 +2194,7 @@ describe("conversation", () => {
         expect.any(Error),
       );
       if (hasLive)
-        expect(screen.getByText("live reply remains readable")).toBeTruthy();
+        expect(await screen.findByText("live reply remains readable")).toBeTruthy();
       fireEvent.change(screen.getByRole("textbox"), {
         target: { value: "continue live work" },
       });

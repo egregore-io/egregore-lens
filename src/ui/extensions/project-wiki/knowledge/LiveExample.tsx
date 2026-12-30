@@ -1,8 +1,7 @@
 import { createContext, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Choice } from "./Choice";
 import { colouredCode } from "./colouredCode";
-import { readTheme } from "@/ui/theme-file/themeFile";
-import { hexOf, wornBy } from "./tokenFacts";
+import { hexOf, openBracket, unknownToken, wornBy } from "./tokenFacts";
 
 type Look = Readonly<{ mode: "dark" | "light"; surface: "glass" | "matte" }>;
 const DARK: Look = { mode: "dark", surface: "glass" };
@@ -105,50 +104,49 @@ function PieceOfLens({ turn, onTurn }: { turn: number; onTurn(): void }) {
   );
 }
 
-/** A theme.json one can change, and a piece of Lens that wears it. What stands inside follows it too. */
-export function LiveExample({ id, theme, note, surfaces, plays, wide, children }: {
-  id: string; theme: object; note?: string; surfaces?: boolean; plays?: boolean; wide?: boolean; children?: ReactNode;
+/** A theme.css one can change, and a piece of Lens that wears it. What stands inside follows it too. */
+export function LiveExample({ id, css: first, note, surfaces, plays, wide, children }: {
+  id: string; css: string; note?: string; surfaces?: boolean; plays?: boolean; wide?: boolean; children?: ReactNode;
 }) {
-  const first = useMemo(() => JSON.stringify(theme, null, 2), [theme]);
-  const [text, setText] = useState(first);
-  const { css, says } = useMemo(() => readTheme(text), [text]);
+  const [css, setCss] = useState(first);
   const [mode, setMode] = useState<Look["mode"]>("dark");
   const [surface, setSurface] = useState<Look["surface"]>("glass");
   const [turn, setTurn] = useState(0);
   const look = useMemo<Look>(() => ({ mode, surface }), [mode, surface]);
   const field = useRef<HTMLTextAreaElement>(null);
   const behind = useRef<HTMLDivElement>(null);
-  const { seen, probe } = useLineColours(text, look, id);
+  const { seen, probe } = useLineColours(css, look, id);
+  const unknown = unknownToken(css);
   const follow = () => {
-    const box = field.current;
-    if (!box) return;
+    const text = field.current;
+    if (!text) return;
     for (const layer of behind.current?.querySelectorAll<HTMLElement>(".kb-gutter, pre") ?? []) {
-      layer.scrollTop = box.scrollTop;
-      layer.scrollLeft = box.scrollLeft;
+      layer.scrollTop = text.scrollTop;
+      layer.scrollLeft = text.scrollLeft;
     }
   };
   useLayoutEffect(() => {
-    const box = field.current;
-    if (!box) return;
-    box.style.height = "0";
-    box.style.height = `${Math.min(560, box.scrollHeight + 4)}px`;
+    const text = field.current;
+    if (!text) return;
+    text.style.height = "0";
+    text.style.height = `${Math.min(560, text.scrollHeight + 4)}px`;
     follow();
-  }, [text]);
+  }, [css]);
   return (
     <ExampleCss.Provider value={css}>
       <style>{wornBy(id, css)}</style>
       <figure className="kb-code" data-wide={wide || undefined}>
         <div className="kb-code-head">
-          <span>theme.json</span>
-          {text !== first && <button type="button" onClick={() => setText(first)}>Undo my changes</button>}
-          <CopyButton text={text} />
+          <span>theme.css</span>
+          {css !== first && <button type="button" onClick={() => setCss(first)}>Undo my changes</button>}
+          <CopyButton text={css} />
         </div>
         <div className="kb-live">
           <div className="kb-edit" data-swatches data-writes ref={behind}>
             <Gutter seen={seen} />
-            <pre aria-hidden="true">{colouredCode("theme.json", text)}{"\n"}</pre>
-            <textarea ref={field} spellCheck={false} aria-label="theme.json, you can change it" value={text}
-              onScroll={follow} onChange={event => setText(event.target.value)} />
+            <pre aria-hidden="true">{colouredCode("theme.css", css)}{"\n"}</pre>
+            <textarea ref={field} spellCheck={false} aria-label="theme.css, you can change it" value={css}
+              onScroll={follow} onChange={event => setCss(event.target.value)} />
           </div>
           <div className="kb-live-side">
             <Wear look={look} wears={id}><PieceOfLens turn={turn} onTurn={() => setTurn(turn + 1)} /></Wear>
@@ -159,7 +157,8 @@ export function LiveExample({ id, theme, note, surfaces, plays, wide, children }
             </div>
           </div>
         </div>
-        {says && <p className="kb-code-says" role="status">{says}</p>}
+        {(openBracket(css) || unknown) && <p className="kb-code-says" role="status">{openBracket(css)
+          ? "A bracket is open. Everything after it is lost." : <>Lens knows no token called <code>{unknown}</code>.</>}</p>}
         {note && <figcaption>{note}</figcaption>}
         {probe}
       </figure>

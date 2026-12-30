@@ -14,9 +14,8 @@ import { TOGETHER } from "./lensArchitecture";
 import { flowAsText } from "./messageFlow";
 import { colouredCode } from "./colouredCode";
 import { DEVELOPER_PAGES } from "./developerPages";
-import { readTheme } from "@/ui/theme-file/themeFile";
-import { EXAMPLES, themePages } from "./themePages";
-import { movedBy, THEME_TOKENS, tokenOf, wornBy } from "./tokenFacts";
+import { COMPLETE_THEME, themePages } from "./themePages";
+import { movedBy, THEME_TOKENS, tokenOf, unknownToken, wornBy } from "./tokenFacts";
 
 beforeAll(() => {
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} unobserve() {} });
@@ -290,7 +289,8 @@ describe("the agents at the far end", () => {
 
 describe("what the pages say about tokens", () => {
   it("uses only names Lens has", () => {
-    expect(EXAMPLES.map(theme => readTheme(JSON.stringify(theme)).says)).toEqual(EXAMPLES.map(() => null));
+    expect(unknownToken(COMPLETE_THEME)).toBeNull();
+    expect(unknownToken(":root { --lens-acent: red; }")).toBe("--lens-acent");
     expect(THEME_TOKENS.every(token => tokenOf(token.name) === token)).toBe(true);
     expect(movedBy("--lens-text-primary")).toBeGreaterThan(movedBy("--lens-bg-primary"));
   });
@@ -302,7 +302,6 @@ describe("what the pages say about tokens", () => {
   });
   it("colours code without changing a letter", () => {
     const text = (nodes: ReturnType<typeof colouredCode>) => nodes.map(node => (typeof node === "string" ? node : (node as { props: { children: string } }).props.children)).join("");
-    const file = JSON.stringify(EXAMPLES[1], null, 2);
-    expect(text(colouredCode("theme.json", file))).toBe(file);
+    expect(text(colouredCode("theme.css", COMPLETE_THEME))).toBe(COMPLETE_THEME);
   });
 });

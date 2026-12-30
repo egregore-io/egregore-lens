@@ -29,10 +29,10 @@ export const GUIDES: readonly Guide[] = [
     { id: "start", name: "Start", say: "From the installer to your first answer.", questions: asked("Install Lens", "Sign in with the account you have", "Talk to your first agent") },
     { id: "chats", name: "Chats", say: "Ask, read along, and step in when it goes the wrong way.", questions: asked("Send a picture or a file", "Stop an agent", "Find what was said before") },
     { id: "projects", name: "Projects", say: "One piece of work, with everything that belongs to it.", questions: asked("Make a project", "Write a ticket", "See what waits for you") },
-    { id: "themes", name: "Themes", say: "A folder with one file, and Lens looks like yours.", questions: [
-      { label: "Create a theme", note: "A folder, a file, three colours.", page: "create-a-theme" },
+    { id: "themes", name: "Themes", say: "A folder with two files, and Lens looks like yours.", questions: [
+      { label: "Create a theme", note: "Folder, manifest, style sheet.", page: "create-a-theme" },
       { label: "Colours and light", note: "Three colours, and the rest mixed from them.", page: "colours-and-light" },
-      { label: "Make Lens your own", note: "Peeks, layouts, the whole app, your name.", page: "make-lens-your-own" },
+      { label: "Beyond tokens", note: "Own rules, fonts, snippets and presets.", page: "beyond-tokens" },
       { label: "Token reference", note: "Every token, in dark and in light.", page: "token-reference" },
     ] },
     { id: "computers", name: "Computers", say: "Your agents stay with you, on every machine and on your phone.", questions: asked("Use Lens on your phone", "Open a second window") },

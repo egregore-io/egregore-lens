@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 
 const CSS_WORDS = /(?<comment>\/\*[\s\S]*?(?:\*\/|$))|(?<string>"[^"\n]*"?)|(?<keyword>@[a-z-]+|:root|:[a-z-]+(?=[\s{,:[])|\.[a-z][\w-]*(?=[\s:{,]))|(?<property>--[\w-]+|[a-z-]+(?=\s*:\s))|(?<number>#[0-9a-f]{3,8}\b|-?\b\d*\.?\d+(?:px|rem|ms|s|%)?(?![\w-]))|(?<function>[a-z-]+(?=\())|(?<punct>[{}()[\]:;,=])/gi;
 const JSON_WORDS = /(?<property>"[^"\n]*"(?=\s*:))|(?<string>"[^"\n]*")|(?<number>-?\b\d+(?:\.\d+)?\b)|(?<keyword>\b(?:true|false|null)\b)|(?<punct>[{}[\]:,])/g;
-const PROGRAM_WORDS = /(?<comment>\/\/[^\n]*)|(?<string>"[^"\n]*"|`[^`]*`)|(?<keyword>\b(?:import|from|export|default|function|const|let|return|if|for|of|in|await|async|new|throw|match|Some|Ok|Err|None|mut|continue|fn|this|self|true|false|null)\b)|(?<number>\b\d+\b)|(?<function>[A-Za-z_]\w*!?(?=\())|(?<property>\b[A-Za-z_]\w*(?=:\s))|(?<punct>[{}()[\]:;,=<>&|.?!])/g;
+const PROGRAM_WORDS = /(?<comment>\/\/[^\n]*)|(?<string>"[^"\n]*"|`[^`]*`)|(?<keyword>\b(?:const|let|return|if|for|of|in|await|async|new|throw|match|Some|Ok|Err|None|mut|continue|fn|this|self|true|false|null)\b)|(?<number>\b\d+\b)|(?<function>[A-Za-z_]\w*!?(?=\())|(?<property>\b[A-Za-z_]\w*(?=:\s))|(?<punct>[{}()[\]:;,=<>&|.?!])/g;
 const FOLDER_WORDS = /(?<property>[\w-]+(?=\/))|(?<punct>\/)|(?<string>[\w-]+\.json)|(?<keyword>[\w-]+\.css)/g;
 
 /** The text in the colours Lens has for code. Together the parts are the text itself, letter by letter. */

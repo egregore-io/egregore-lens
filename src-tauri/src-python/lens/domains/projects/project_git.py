@@ -36,6 +36,7 @@ from __future__ import annotations
 import atexit
 from collections import Counter, deque
 from contextlib import contextmanager
+import json
 import logging
 import os
 import re
@@ -168,6 +169,16 @@ _GIT_OPERATION_MARKERS = (
 
 _ADOPTED_CONFIG_KEY = "lens.projectGitInitialized"
 
+DEFAULT_STALE_INDEX_LOCK_SECONDS = 300.0
+_STALE_INDEX_LOCK_GUARD = threading.Lock()
+_STALE_INDEX_LOCK_SECONDS = DEFAULT_STALE_INDEX_LOCK_SECONDS
+
+_ACTIVE_INDEX_LOCKS_GUARD = threading.Lock()
+_ACTIVE_INDEX_LOCKS: dict[Path, tuple[int, int]] = {}
+
+_LAST_STATUS_GUARD = threading.Lock()
+_LAST_STATUS: dict[str, "ProjectGitRuntimeIssue"] = {}
+
 _GIT_SAFE_CONFIG_ARGS: tuple[str, ...] = (
     "-c", "core.hooksPath=/dev/null",
     "-c", "commit.gpgsign=false",
@@ -199,11 +210,44 @@ RepoInitStatus = Literal[
     "initialized",
     "taken_over",
     "already_ready",
+    "disabled",
     "deferred_git_operation",
     "partial_failure",
     "git_unavailable",
     "failed",
 ]
+
+ProjectGitStatusCode = Literal[
+    "ok",
+    "disabled",
+    "git_unavailable",
+    "index_locked",
+    "git_operation",
+    "detached_head",
+    "unmerged_index",
+    "bare_repo",
+    "missing_repo",
+    "error",
+]
+
+
+@dataclass(frozen=True)
+class ProjectGitRuntimeIssue:
+    code: ProjectGitStatusCode
+    reason: str
+    action: str
+    at: float
+
+
+@dataclass(frozen=True)
+class ProjectGitStatus:
+    enabled: bool
+    working: bool
+    code: ProjectGitStatusCode
+    has_commits: bool = False
+    reason: str | None = None
+    action: str | None = None
+    recovered_lock: str | None = None
 
 
 @dataclass(frozen=True)
@@ -214,6 +258,7 @@ class ProjectGitInitResult:
     committed_paths: tuple[str, ...] = ()
     deferred_paths: tuple[str, ...] = ()
     reason: str | None = None
+    recovered_lock: str | None = None
 
 
 def _repo_lock(project_dir: Path) -> threading.Lock:
@@ -230,6 +275,107 @@ def reset_initialized_cache() -> None:
     """Clear the in-process memoized set of initialized project directories."""
     with _INITIALIZED_REPOS_GUARD:
         _INITIALIZED_REPOS.clear()
+    with _LAST_STATUS_GUARD:
+        _LAST_STATUS.clear()
+
+
+def set_stale_index_lock_seconds(seconds: float) -> float:
+    """Configure the minimum age (seconds) before an orphaned index.lock may be moved aside."""
+    val = max(0.0, float(seconds))
+    with _STALE_INDEX_LOCK_GUARD:
+        global _STALE_INDEX_LOCK_SECONDS
+        prev = _STALE_INDEX_LOCK_SECONDS
+        _STALE_INDEX_LOCK_SECONDS = val
+    return prev
+
+
+def get_stale_index_lock_seconds() -> float:
+    with _STALE_INDEX_LOCK_GUARD:
+        return _STALE_INDEX_LOCK_SECONDS
+
+
+def _record_runtime_issue(
+    project_dir: Path,
+    code: ProjectGitStatusCode,
+    reason: str,
+    action: str,
+) -> None:
+    key = os.path.abspath(project_dir)
+    with _LAST_STATUS_GUARD:
+        if len(_LAST_STATUS) >= _INITIALIZED_REPOS_MAX and key not in _LAST_STATUS:
+            _LAST_STATUS.clear()
+        _LAST_STATUS[key] = ProjectGitRuntimeIssue(
+            code=code,
+            reason=reason,
+            action=action,
+            at=time.time(),
+        )
+
+
+def _clear_runtime_issue(project_dir: Path) -> None:
+    key = os.path.abspath(project_dir)
+    with _LAST_STATUS_GUARD:
+        _LAST_STATUS.pop(key, None)
+
+
+def _get_runtime_issue(project_dir: Path) -> ProjectGitRuntimeIssue | None:
+    key = os.path.abspath(project_dir)
+    with _LAST_STATUS_GUARD:
+        return _LAST_STATUS.get(key)
+
+
+def _register_active_index_lock(lock_path: Path, lock_id: tuple[int, int]) -> None:
+    with _ACTIVE_INDEX_LOCKS_GUARD:
+        _ACTIVE_INDEX_LOCKS[lock_path] = lock_id
+
+
+def _unregister_active_index_lock(lock_path: Path, lock_id: tuple[int, int]) -> None:
+    with _ACTIVE_INDEX_LOCKS_GUARD:
+        if _ACTIVE_INDEX_LOCKS.get(lock_path) == lock_id:
+            _ACTIVE_INDEX_LOCKS.pop(lock_path, None)
+
+
+def _is_active_lock_held_by_self(lock_path: Path, lock_id: tuple[int, int]) -> bool:
+    with _ACTIVE_INDEX_LOCKS_GUARD:
+        return _ACTIVE_INDEX_LOCKS.get(lock_path) == lock_id
+
+
+def _release_active_index_locks() -> None:
+    """Best-effort cleanup of any index.lock still owned by this process at exit."""
+    with _ACTIVE_INDEX_LOCKS_GUARD:
+        locks = list(_ACTIVE_INDEX_LOCKS.items())
+        _ACTIVE_INDEX_LOCKS.clear()
+    for lock_path, lock_id in locks:
+        if _same_file_identity(lock_path, lock_id):
+            try:
+                lock_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def is_project_history_enabled(project_dir: Path | str) -> bool:
+    """Return False only when the project explicitly disables history in metadata.
+
+    Defaults to True for projects without the flag and for standalone directories
+    outside the `LENS_DATA_HOME/projects/<id>` layout.
+    """
+    home = Path(os.path.abspath(project_dir))
+    if home.parent.name != "projects":
+        return True
+    try:
+        from lens.domains.projects._helpers import _read_project, _validate_project_id
+
+        project_id = _validate_project_id(home.name)
+        project = _read_project(project_id)
+    except Exception:
+        return True
+    if project is None:
+        return True
+    metadata = project.metadata if isinstance(project.metadata, Mapping) else {}
+    value = metadata.get("historyEnabled")
+    if value is False:
+        return False
+    return True
 
 
 def is_forbidden_project_path(rel_posix: str) -> bool:
@@ -431,9 +577,454 @@ def _update_managed_excludes(git_dir: Path) -> None:
 
 
 def _has_active_git_operation(git_dir: Path) -> bool:
-    if (git_dir / "index.lock").exists():
+    if os.path.lexists(git_dir / "index.lock"):
         return True
     return any((git_dir / marker).exists() for marker in _GIT_OPERATION_MARKERS)
+
+
+def _path_is_within(candidate: str, root: str) -> bool:
+    if not candidate or not root:
+        return False
+    return candidate == root or candidate.startswith(root + os.sep)
+
+
+def _is_file_open_by_any_process(lock_path: Path, lock_id: tuple[int, int]) -> bool | None:
+    """Return True if any process holds `lock_id` open, False if confirmed none, None if unknown."""
+    if _is_active_lock_held_by_self(lock_path, lock_id):
+        return True
+
+    proc_dir = Path("/proc")
+    if proc_dir.is_dir():
+        try:
+            self_fd_dir = proc_dir / "self" / "fd"
+            os.listdir(self_fd_dir)
+        except OSError:
+            return None
+        try:
+            pids = [entry.name for entry in os.scandir(proc_dir) if entry.name.isdigit()]
+        except OSError:
+            return None
+        for pid in pids:
+            fd_dir = proc_dir / pid / "fd"
+            try:
+                fds = os.listdir(fd_dir)
+            except (FileNotFoundError, ProcessLookupError, NotADirectoryError, PermissionError):
+                continue
+            except OSError:
+                continue
+            for fd_name in fds:
+                try:
+                    st = os.stat(fd_dir / fd_name)
+                except OSError:
+                    continue
+                if (st.st_dev, st.st_ino) == lock_id:
+                    return True
+        return False
+
+    lsof_bin = shutil.which("lsof")
+    if lsof_bin:
+        try:
+            res = subprocess.run(
+                [lsof_bin, "-t", "--", str(lock_path)],
+                capture_output=True,
+                text=True,
+                timeout=3.0,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if res.returncode == 0 and res.stdout.strip():
+            return True
+        if res.returncode == 1 and not res.stdout.strip():
+            return False
+        return None
+
+    return None
+
+
+def _cmdline_references_repo(args: list[str], cwd: str | None, project_real: str, git_real: str) -> bool:
+    if cwd and (_path_is_within(cwd, project_real) or _path_is_within(cwd, git_real)):
+        return True
+    i = 1
+    while i < len(args):
+        arg = args[i]
+        candidate: str | None = None
+        if arg in ("-C", "--git-dir", "--work-tree") and i + 1 < len(args):
+            candidate = args[i + 1]
+            i += 1
+        elif arg.startswith("--git-dir="):
+            candidate = arg[len("--git-dir="):]
+        elif arg.startswith("--work-tree="):
+            candidate = arg[len("--work-tree="):]
+        elif arg.startswith("-C") and len(arg) > 2:
+            candidate = arg[2:]
+        elif os.path.isabs(arg):
+            candidate = arg
+        if candidate:
+            base = cwd if (cwd and not os.path.isabs(candidate)) else None
+            raw = os.path.join(base, candidate) if base else candidate
+            resolved = os.path.realpath(raw)
+            if _path_is_within(resolved, project_real) or _path_is_within(resolved, git_real):
+                return True
+        i += 1
+    return False
+
+
+def _has_active_git_process_for_repo(project_dir: Path, git_dir: Path) -> bool | None:
+    """Return True if a `git` process appears active on this repo, False if confirmed none, None if unknown."""
+    project_real = os.path.realpath(project_dir)
+    git_real = os.path.realpath(git_dir)
+    proc_dir = Path("/proc")
+    if proc_dir.is_dir():
+        my_pid = os.getpid()
+        my_uid = os.getuid() if hasattr(os, "getuid") else None
+        try:
+            entries = [entry.name for entry in os.scandir(proc_dir) if entry.name.isdigit()]
+        except OSError:
+            return None
+        for pid_str in entries:
+            if int(pid_str) == my_pid:
+                continue
+            pdir = proc_dir / pid_str
+            try:
+                raw_cmd = (pdir / "cmdline").read_bytes()
+            except (FileNotFoundError, ProcessLookupError, NotADirectoryError):
+                continue
+            except PermissionError:
+                continue
+            except OSError:
+                continue
+            if not raw_cmd:
+                continue
+            args = [part.decode("utf-8", errors="replace") for part in raw_cmd.split(b"\x00") if part]
+            if not args:
+                continue
+            exe_name = os.path.basename(args[0]).lower()
+            if not (exe_name == "git" or exe_name == "git.exe" or exe_name.startswith("git-")):
+                continue
+            cwd: str | None = None
+            try:
+                cwd = os.path.realpath(os.readlink(pdir / "cwd"))
+            except PermissionError:
+                if my_uid is not None:
+                    try:
+                        if os.stat(pdir).st_uid == my_uid:
+                            return None
+                    except OSError:
+                        pass
+            except OSError:
+                cwd = None
+            if _cmdline_references_repo(args, cwd, project_real, git_real):
+                return True
+        return False
+
+    return None
+
+
+@dataclass(frozen=True)
+class _IndexLockInspection:
+    present: bool
+    stale: bool
+    lock_id: tuple[int, int] | None = None
+    age_seconds: float = 0.0
+    size_bytes: int = 0
+    reason: str = ""
+
+
+def _inspect_index_lock(
+    project_dir: Path,
+    git_dir: Path,
+    *,
+    stale_seconds: float | None = None,
+) -> _IndexLockInspection:
+    lock_path = git_dir / "index.lock"
+    try:
+        st = os.lstat(lock_path)
+    except FileNotFoundError:
+        return _IndexLockInspection(present=False, stale=False)
+    except OSError as exc:
+        return _IndexLockInspection(present=True, stale=False, reason=f"could not inspect index.lock: {exc}")
+
+    if not stat.S_ISREG(st.st_mode):
+        return _IndexLockInspection(present=True, stale=False, reason="index.lock is not a regular file")
+
+    lock_id = (st.st_dev, st.st_ino)
+    age = max(0.0, time.time() - st.st_mtime)
+    threshold = get_stale_index_lock_seconds() if stale_seconds is None else max(0.0, float(stale_seconds))
+    if age < threshold:
+        return _IndexLockInspection(
+            present=True,
+            stale=False,
+            lock_id=lock_id,
+            age_seconds=age,
+            size_bytes=st.st_size,
+            reason=f"index.lock is recent ({age:.0f}s old)",
+        )
+
+    is_open = _is_file_open_by_any_process(lock_path, lock_id)
+    if is_open is not False:
+        return _IndexLockInspection(
+            present=True,
+            stale=False,
+            lock_id=lock_id,
+            age_seconds=age,
+            size_bytes=st.st_size,
+            reason="index.lock is open by a process" if is_open is True else "cannot verify whether index.lock is open",
+        )
+
+    git_running = _has_active_git_process_for_repo(project_dir, git_dir)
+    if git_running is not False:
+        return _IndexLockInspection(
+            present=True,
+            stale=False,
+            lock_id=lock_id,
+            age_seconds=age,
+            size_bytes=st.st_size,
+            reason="a git process is running in this project" if git_running is True else "cannot verify running git processes",
+        )
+
+    return _IndexLockInspection(
+        present=True,
+        stale=True,
+        lock_id=lock_id,
+        age_seconds=age,
+        size_bytes=st.st_size,
+        reason=f"stale index.lock ({age:.0f}s old, {st.st_size} bytes, no live owner)",
+    )
+
+
+def _move_aside_stale_lock(git_dir: Path, lock_id: tuple[int, int]) -> str | None:
+    """Atomically move aside a confirmed stale `index.lock` without overwriting any file."""
+    lock_path = git_dir / "index.lock"
+    if not _same_file_identity(lock_path, lock_id):
+        return None
+    stamp = int(time.time())
+    pid = os.getpid()
+    for seq in range(100):
+        suffix = f"index.lock.stale-{stamp}-{pid}" if seq == 0 else f"index.lock.stale-{stamp}-{pid}-{seq}"
+        dest = git_dir / suffix
+        if os.path.lexists(dest):
+            continue
+        try:
+            os.link(lock_path, dest)
+        except FileExistsError:
+            continue
+        except OSError:
+            if not _same_file_identity(lock_path, lock_id):
+                return None
+            try:
+                os.replace(lock_path, dest)
+                return suffix
+            except OSError:
+                return None
+        if not _same_file_identity(lock_path, lock_id):
+            try:
+                dest.unlink(missing_ok=True)
+            except OSError:
+                pass
+            return None
+        try:
+            lock_path.unlink()
+            return suffix
+        except OSError:
+            try:
+                dest.unlink(missing_ok=True)
+            except OSError:
+                pass
+            return None
+    return None
+
+
+def _maybe_recover_stale_index_lock(
+    project_dir: Path,
+    git_dir: Path,
+    *,
+    stale_seconds: float | None = None,
+) -> tuple[bool, str | None, _IndexLockInspection]:
+    """If `index.lock` is confirmed orphaned, move it aside and return `(cleared, backup_name, info)`."""
+    info = _inspect_index_lock(project_dir, git_dir, stale_seconds=stale_seconds)
+    if not info.present:
+        return False, None, info
+    if not info.stale or info.lock_id is None:
+        return False, None, info
+    backup_name = _move_aside_stale_lock(git_dir, info.lock_id)
+    if backup_name is None:
+        return False, None, _inspect_index_lock(project_dir, git_dir, stale_seconds=stale_seconds)
+    logger.warning(
+        "[project_git] moved stale index.lock in %s aside to %s (age=%.0fs, size=%d bytes)",
+        project_dir,
+        backup_name,
+        info.age_seconds,
+        info.size_bytes,
+    )
+    return True, backup_name, info
+
+
+def _parse_frontmatter_and_body(text: str) -> tuple[dict[str, object], str]:
+    if not text.startswith("---\n") and not text.startswith("---\r\n"):
+        return {}, text
+    lines = text.splitlines()
+    end_idx = None
+    for idx in range(1, len(lines)):
+        if lines[idx].strip() == "---":
+            end_idx = idx
+            break
+    if end_idx is None:
+        return {}, text
+    header: dict[str, object] = {}
+    for line in lines[1:end_idx]:
+        if ":" not in line or line.startswith((" ", "\t")):
+            continue
+        key, raw_val = line.split(":", 1)
+        k = key.strip().lower()
+        v = raw_val.strip().strip('"').strip("'")
+        if k and v:
+            header[k] = v
+    body = "\n".join(lines[end_idx + 1:])
+    return header, body
+
+
+def _resolve_recovered_author(project_dir: Path, rel_posix: str, data: bytes) -> str | None:
+    """Resolve the best known author for a recovered file using existing Lens metadata."""
+    parts = rel_posix.split("/")
+    if len(parts) == 2 and parts[0] in PAGE_FOLDERS and parts[1].lower().endswith(".md"):
+        if project_dir.parent.name == "projects":
+            try:
+                from lens.domains.comments.file_ownership import page_last_writers
+
+                writers = page_last_writers(project_dir.name, [rel_posix])
+                writer = writers.get(rel_posix)
+                if isinstance(writer, str) and writer.strip():
+                    return writer.strip()
+            except Exception:
+                pass
+        try:
+            from lens.domains.projects.page_history import page_authors
+
+            text = data.decode("utf-8", errors="replace")
+            header, body = _parse_frontmatter_and_body(text)
+            authors = page_authors(header, body)
+            if authors:
+                return authors[-1]
+        except Exception:
+            pass
+        return None
+
+    if len(parts) == 3 and parts[0] == "skills" and parts[2] == "SKILL.md":
+        try:
+            from lens.domains.projects.role_skills import _read_log
+
+            log = _read_log(project_dir / "skills" / parts[1])
+            if log:
+                by = getattr(log[-1], "by", None)
+                if isinstance(by, str) and by.strip():
+                    return by.strip()
+        except Exception:
+            pass
+        return None
+
+    if rel_posix in ROLE_ROOT_FILES:
+        try:
+            payload = json.loads(data.decode("utf-8"))
+            changes = payload.get("changes") if isinstance(payload, dict) else None
+            if isinstance(changes, list) and changes:
+                last = changes[-1]
+                if isinstance(last, dict):
+                    for key in ("author", "by", "updatedBy", "actor"):
+                        val = last.get(key)
+                        if isinstance(val, str) and val.strip():
+                            return val.strip()
+        except Exception:
+            pass
+        return None
+
+    return None
+
+
+def _recover_missed_saves(
+    git_bin: str,
+    project_dir: Path,
+    git_dir: Path,
+    branch_ref: str,
+    *,
+    path_env: str | None = None,
+    exclude_paths: frozenset[str] = frozenset(),
+) -> tuple[str | None, tuple[str, ...]]:
+    """Commit unstaged dirty/untracked allowed files after clearing a stale `index.lock`."""
+    if _has_active_git_operation(git_dir):
+        return None, ()
+    if _has_unmerged_index_entries(git_bin, project_dir, git_dir, path_env=path_env):
+        return None, ()
+    head_oid = _read_ref_oid(git_bin, project_dir, git_dir, branch_ref, path_env=path_env)
+    user_staged = _read_user_staged_paths(git_bin, project_dir, git_dir, head_oid, path_env=path_env)
+    if user_staged is None:
+        return None, ()
+
+    candidates = _collect_candidate_paths(project_dir)
+    eligible = _filter_git_ignored(git_bin, project_dir, git_dir, candidates, path_env=path_env)
+    head_blobs = _read_head_blob_oids(git_bin, project_dir, git_dir, head_oid, eligible, path_env=path_env)
+    blocked = set(exclude_paths) | set(_pending_paths_for_project(project_dir)) | set(user_staged)
+
+    grouped: dict[str, tuple[CommitAuthor, dict[str, bytes | None]]] = {}
+    for rel in eligible:
+        if rel in blocked:
+            continue
+        data = _safe_read_regular_text(project_dir, rel)
+        if data is None:
+            continue
+        hashed = _run_git(
+            git_bin,
+            project_dir,
+            ["hash-object", "--stdin"],
+            git_dir=git_dir,
+            stdin_bytes=data,
+            path_env=path_env,
+        )
+        if hashed.returncode != 0:
+            continue
+        blob_oid = hashed.stdout.decode("utf-8", errors="replace").strip()
+        if head_blobs.get(rel) == blob_oid:
+            continue
+        author = resolve_commit_author(_resolve_recovered_author(project_dir, rel, data))
+        entry = grouped.get(author.key)
+        if entry is None:
+            grouped[author.key] = (author, {rel: data})
+        else:
+            entry[1][rel] = data
+
+    last_commit: str | None = None
+    committed: list[str] = []
+    for author_key in sorted(grouped):
+        author, files = grouped[author_key]
+        cur_head = _read_ref_oid(git_bin, project_dir, git_dir, branch_ref, path_env=path_env)
+        msg = (
+            "Initial project snapshot"
+            if cur_head is None
+            else "Recover missed project saves"
+        )
+        outcome = _commit_paths_with_private_index(
+            git_bin,
+            project_dir,
+            git_dir,
+            branch_ref,
+            cur_head,
+            files,
+            message=msg,
+            author_name=author.name,
+            author_email=author.email,
+            path_env=path_env,
+            allow_stale_lock_recovery=False,
+        )
+        if outcome.status == "committed":
+            last_commit = outcome.commit
+            committed.extend(outcome.committed_paths)
+        elif outcome.status == "partial_failure":
+            last_commit = outcome.commit
+            committed.extend(outcome.committed_paths)
+            break
+        elif outcome.status in ("deferred", "failed"):
+            break
+    return last_commit, tuple(sorted(committed))
 
 
 def _safe_read_regular_text(project_dir: Path, rel_posix: str) -> bytes | None:
@@ -770,6 +1361,7 @@ class _PrivateCommitOutcome:
     committed_paths: tuple[str, ...] = ()
     newly_deferred: tuple[str, ...] = ()
     reason: str | None = None
+    recovered_lock: str | None = None
 
 
 _UNBORN_HEAD = ""
@@ -876,6 +1468,7 @@ def _commit_paths_with_private_index(
     path_env: str | None = None,
     exclude_paths_fn: Callable[[], frozenset[str]] | None = None,
     external_conflicts_fn: Callable[[str | None], frozenset[str] | None] | None = None,
+    allow_stale_lock_recovery: bool = True,
 ) -> _PrivateCommitOutcome:
     """Stage and commit ONLY `file_bytes` safely without clobbering concurrent user staging.
 
@@ -929,22 +1522,37 @@ def _commit_paths_with_private_index(
     lock_path = git_dir / "index.lock"
     real_index_path = git_dir / "index"
     open_flags = os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
-    try:
-        lock_fd: int | None = os.open(lock_path, open_flags, 0o600)
-    except FileExistsError:
-        return _PrivateCommitOutcome(
-            status="deferred",
-            reason="index.lock held by another process; baseline deferred",
-        )
-    except OSError as exc:
-        return _PrivateCommitOutcome(status="failed", reason=f"could not lock .git/index.lock: {exc}")
+    lock_fd: int | None = None
+    recovered_lock: str | None = None
+    for attempt in range(2):
+        try:
+            lock_fd = os.open(lock_path, open_flags, 0o600)
+            break
+        except FileExistsError:
+            if allow_stale_lock_recovery and attempt == 0:
+                cleared, backup_name, info = _maybe_recover_stale_index_lock(project_dir, git_dir)
+                if cleared:
+                    recovered_lock = backup_name
+                    continue
+                reason = info.reason or "index.lock held by another process"
+            else:
+                reason = "index.lock held by another process; baseline deferred"
+            return _PrivateCommitOutcome(
+                status="deferred",
+                reason=reason,
+            )
+        except OSError as exc:
+            return _PrivateCommitOutcome(status="failed", reason=f"could not lock .git/index.lock: {exc}")
 
-    lock_st = os.fstat(lock_fd)
-    lock_id = (lock_st.st_dev, lock_st.st_ino)
+    assert lock_fd is not None
+    lock_id: tuple[int, int] | None = None
     published = False
     tmp_index: Path | None = None
     staged_real_index: Path | None = None
     try:
+        lock_st = os.fstat(lock_fd)
+        lock_id = (lock_st.st_dev, lock_st.st_ino)
+        _register_active_index_lock(lock_path, lock_id)
         # 3a. Recheck active git ops, branch, HEAD, and unmerged entries under the lock.
         if any((git_dir / marker).exists() for marker in _GIT_OPERATION_MARKERS):
             return _PrivateCommitOutcome(
@@ -1186,6 +1794,7 @@ def _commit_paths_with_private_index(
             commit=new_commit,
             committed_paths=committed_sorted,
             newly_deferred=tuple(newly_deferred),
+            recovered_lock=recovered_lock,
         )
     finally:
         if lock_fd is not None:
@@ -1193,11 +1802,13 @@ def _commit_paths_with_private_index(
                 os.close(lock_fd)
             except OSError:
                 pass
-        if not published and _same_file_identity(lock_path, lock_id):
-            try:
-                lock_path.unlink(missing_ok=True)
-            except OSError:
-                pass
+        if lock_id is not None:
+            _unregister_active_index_lock(lock_path, lock_id)
+            if not published and _same_file_identity(lock_path, lock_id):
+                try:
+                    lock_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
         for leftover in (tmp_index, staged_real_index):
             if leftover is not None:
                 try:
@@ -1222,13 +1833,28 @@ def ensure_project_git_repo(
     """
     home = Path(os.path.abspath(project_dir))
     home_key = str(home)
+    if not force and not is_project_history_enabled(home):
+        return ProjectGitInitResult(
+            status="disabled",
+            project_dir=home_key,
+            reason="History is turned off for this project.",
+        )
     if not force:
         with _INITIALIZED_REPOS_GUARD:
             if home_key in _INITIALIZED_REPOS and os.path.lexists(home / GIT_DIR):
-                return ProjectGitInitResult(status="already_ready", project_dir=home_key)
+                fast_git_dir, _, fast_branch, fast_head = _capture_repo_branch(home)
+                has_lock = bool(fast_git_dir) and os.path.lexists(Path(fast_git_dir) / "index.lock")
+                if not has_lock and (fast_branch is None or (fast_head is not None and fast_head != _UNBORN_HEAD)):
+                    return ProjectGitInitResult(status="already_ready", project_dir=home_key)
 
     git_bin = _find_git(path_env)
     if git_bin is None:
+        _record_runtime_issue(
+            home,
+            "git_unavailable",
+            "Git is not installed or could not be found.",
+            "Install Git and restart Lens to record history.",
+        )
         return ProjectGitInitResult(
             status="git_unavailable",
             project_dir=home_key,
@@ -1284,22 +1910,95 @@ def ensure_project_git_repo(
 
         # Persist one-time initialization/adoption across restarts so reopening a
         # previously adopted project never re-commits dirty working-tree edits.
-        if preexisting and not force and _is_repo_adopted(git_bin, home, git_dir, path_env=path_env):
+        # Unborn repos (no first commit yet) are never skipped so projects that
+        # gained tracked files before their initial snapshot still get one.
+        fast_head_check = _capture_repo_branch(home)[3] if preexisting else None
+        is_unborn = preexisting and fast_head_check == _UNBORN_HEAD
+        if preexisting and not force and not is_unborn and _is_repo_adopted(git_bin, home, git_dir, path_env=path_env):
+            if os.path.lexists(git_dir / "index.lock"):
+                cleared, backup_name, lock_info = _maybe_recover_stale_index_lock(home, git_dir)
+                if cleared:
+                    branch_ref = _read_head_branch_ref(git_bin, home, git_dir, path_env=path_env)
+                    rec_commit: str | None = None
+                    rec_paths: tuple[str, ...] = ()
+                    if branch_ref is not None:
+                        rec_commit, rec_paths = _recover_missed_saves(
+                            git_bin,
+                            home,
+                            git_dir,
+                            branch_ref,
+                            path_env=path_env,
+                            exclude_paths=frozenset(exclude_paths),
+                        )
+                    _clear_runtime_issue(home)
+                    with _INITIALIZED_REPOS_GUARD:
+                        if len(_INITIALIZED_REPOS) >= _INITIALIZED_REPOS_MAX:
+                            _INITIALIZED_REPOS.clear()
+                        _INITIALIZED_REPOS.add(home_key)
+                    return ProjectGitInitResult(
+                        status="already_ready",
+                        project_dir=home_key,
+                        commit=rec_commit,
+                        committed_paths=rec_paths,
+                        recovered_lock=backup_name,
+                    )
+                if lock_info.present:
+                    _record_runtime_issue(
+                        home,
+                        "index_locked",
+                        f"A Git lock file (.git/index.lock) is blocking saves ({lock_info.reason}).",
+                        "Wait for Git to finish or close the running Git command.",
+                    )
+                    return ProjectGitInitResult(
+                        status="deferred_git_operation",
+                        project_dir=home_key,
+                        reason=f"active git operation or index.lock present ({lock_info.reason}); baseline deferred",
+                    )
             with _INITIALIZED_REPOS_GUARD:
                 if len(_INITIALIZED_REPOS) >= _INITIALIZED_REPOS_MAX:
                     _INITIALIZED_REPOS.clear()
                 _INITIALIZED_REPOS.add(home_key)
             return ProjectGitInitResult(status="already_ready", project_dir=home_key)
 
-        if _has_active_git_operation(git_dir):
+        recovered_lock: str | None = None
+        if os.path.lexists(git_dir / "index.lock"):
+            cleared, backup_name, lock_info = _maybe_recover_stale_index_lock(home, git_dir)
+            if cleared:
+                recovered_lock = backup_name
+            elif lock_info.present:
+                _record_runtime_issue(
+                    home,
+                    "index_locked",
+                    f"A Git lock file (.git/index.lock) is blocking saves ({lock_info.reason}).",
+                    "Wait for Git to finish or close the running Git command.",
+                )
+                return ProjectGitInitResult(
+                    status="deferred_git_operation",
+                    project_dir=home_key,
+                    reason=f"active git operation or index.lock present ({lock_info.reason}); baseline deferred",
+                )
+
+        if any((git_dir / marker).exists() for marker in _GIT_OPERATION_MARKERS):
+            _record_runtime_issue(
+                home,
+                "git_operation",
+                "A Git operation (merge, rebase, or cherry-pick) is in progress.",
+                "Finish or cancel that Git operation to resume saving history.",
+            )
             return ProjectGitInitResult(
                 status="deferred_git_operation",
                 project_dir=home_key,
-                reason="active git operation or index.lock present; baseline deferred",
+                reason="active git operation present; baseline deferred",
             )
 
         branch_ref = _read_head_branch_ref(git_bin, home, git_dir, path_env=path_env)
         if branch_ref is None:
+            _record_runtime_issue(
+                home,
+                "detached_head",
+                "HEAD is detached instead of on a branch.",
+                "Switch back to a branch in Git to resume saving history.",
+            )
             return ProjectGitInitResult(
                 status="deferred_git_operation",
                 project_dir=home_key,
@@ -1307,6 +2006,12 @@ def ensure_project_git_repo(
             )
 
         if _has_unmerged_index_entries(git_bin, home, git_dir, path_env=path_env):
+            _record_runtime_issue(
+                home,
+                "unmerged_index",
+                "The Git index has unresolved conflicts.",
+                "Resolve the conflicts in Git to resume saving history.",
+            )
             return ProjectGitInitResult(
                 status="deferred_git_operation",
                 project_dir=home_key,
@@ -1343,6 +2048,20 @@ def ensure_project_git_repo(
 
         commit_oid: str | None = None
         committed: tuple[str, ...] = ()
+        if recovered_lock is not None:
+            rec_commit, rec_paths = _recover_missed_saves(
+                git_bin,
+                home,
+                git_dir,
+                branch_ref,
+                path_env=path_env,
+                exclude_paths=frozenset(exclude_paths),
+            )
+            if rec_commit is not None:
+                commit_oid = rec_commit
+                committed = rec_paths
+                file_bytes = {}
+
         if file_bytes:
             commit_msg = (
                 "Initial project snapshot"
@@ -1363,6 +2082,12 @@ def ensure_project_git_repo(
             deferred.extend(outcome.newly_deferred)
             deferred_tuple = tuple(sorted(set(deferred)))
             if outcome.status == "deferred":
+                _record_runtime_issue(
+                    home,
+                    "index_locked" if outcome.reason and "index.lock" in outcome.reason else "git_operation",
+                    outcome.reason or "Git is busy; baseline deferred.",
+                    "Wait for Git to finish or close the running Git command.",
+                )
                 return ProjectGitInitResult(
                     status="deferred_git_operation",
                     project_dir=home_key,
@@ -1379,6 +2104,12 @@ def ensure_project_git_repo(
                     reason=outcome.reason,
                 )
             if outcome.status == "failed":
+                _record_runtime_issue(
+                    home,
+                    "error",
+                    outcome.reason or "Could not create the initial Git commit.",
+                    "Check the project's folder and Git setup, then try again.",
+                )
                 return ProjectGitInitResult(
                     status="failed",
                     project_dir=home_key,
@@ -1387,6 +2118,7 @@ def ensure_project_git_repo(
                 )
             commit_oid = outcome.commit
             committed = outcome.committed_paths
+            recovered_lock = recovered_lock or outcome.recovered_lock
 
         if not _mark_repo_adopted(git_bin, home, git_dir, path_env=path_env):
             return ProjectGitInitResult(
@@ -1396,12 +2128,15 @@ def ensure_project_git_repo(
                 committed_paths=committed,
                 deferred_paths=tuple(sorted(set(deferred))),
                 reason="could not persist adoption marker in local git config",
+                recovered_lock=recovered_lock,
             )
 
-        with _INITIALIZED_REPOS_GUARD:
-            if len(_INITIALIZED_REPOS) >= _INITIALIZED_REPOS_MAX:
-                _INITIALIZED_REPOS.clear()
-            _INITIALIZED_REPOS.add(home_key)
+        _clear_runtime_issue(home)
+        if commit_oid is not None or head_oid is not None:
+            with _INITIALIZED_REPOS_GUARD:
+                if len(_INITIALIZED_REPOS) >= _INITIALIZED_REPOS_MAX:
+                    _INITIALIZED_REPOS.clear()
+                _INITIALIZED_REPOS.add(home_key)
 
         status: RepoInitStatus = "taken_over" if preexisting else "initialized"
         return ProjectGitInitResult(
@@ -1410,6 +2145,7 @@ def ensure_project_git_repo(
             commit=commit_oid,
             committed_paths=committed,
             deferred_paths=tuple(sorted(set(deferred))),
+            recovered_lock=recovered_lock,
         )
 
 
@@ -1980,6 +2716,9 @@ def _commit_queued_batch(
             )
             return _PrivateCommitOutcome(status="deferred", reason="repository history changed since save")
 
+    if not is_project_history_enabled(home):
+        return _PrivateCommitOutcome(status="noop", reason="History is turned off for this project.")
+
     # Complete one-time safe takeover if an existing `.git` repo was not adopted yet,
     # excluding every pending/active/in-flight path so adoption never steals queued saves.
     init_res = ensure_project_git_repo(
@@ -1989,13 +2728,27 @@ def _commit_queued_batch(
     )
     if init_res.status in ("git_unavailable", "failed", "deferred_git_operation"):
         return _PrivateCommitOutcome(status="deferred", reason=init_res.reason)
+    if init_res.status == "disabled":
+        return _PrivateCommitOutcome(status="noop", reason=init_res.reason)
 
     with _repo_lock(home):
         git_bin = _find_git(batch.path_env)
         if git_bin is None:
+            _record_runtime_issue(
+                home,
+                "git_unavailable",
+                "Git is not installed or could not be found.",
+                "Install Git and restart Lens to record history.",
+            )
             return _PrivateCommitOutcome(status="failed", reason="git executable not found")
         git_dir = _resolve_git_dir(git_bin, home, path_env=batch.path_env)
         if git_dir is None:
+            _record_runtime_issue(
+                home,
+                "missing_repo",
+                "This project does not have a history repository yet.",
+                "Turn history off and back on, or restart Lens.",
+            )
             return _PrivateCommitOutcome(status="failed", reason="project git directory missing")
         try:
             resolved_git_dir = os.path.realpath(git_dir)
@@ -2013,12 +2766,46 @@ def _commit_queued_batch(
         if _is_legacy_enrolled_repo(git_dir):
             return _PrivateCommitOutcome(status="noop", reason="legacy enrolled repository handles page commits")
         if _is_bare_repo(git_bin, home, git_dir, path_env=batch.path_env):
+            _record_runtime_issue(
+                home,
+                "bare_repo",
+                "This project folder uses a bare Git repository.",
+                "Use a normal working-tree repository or turn history off.",
+            )
             return _PrivateCommitOutcome(status="deferred", reason="bare repository")
-        if _has_active_git_operation(git_dir):
-            return _PrivateCommitOutcome(status="deferred", reason="active git operation or index.lock present")
+        recovered_lock: str | None = init_res.recovered_lock
+        if os.path.lexists(git_dir / "index.lock"):
+            cleared, backup_name, lock_info = _maybe_recover_stale_index_lock(home, git_dir)
+            if cleared:
+                recovered_lock = backup_name
+            elif lock_info.present:
+                _record_runtime_issue(
+                    home,
+                    "index_locked",
+                    f"A Git lock file (.git/index.lock) is blocking saves ({lock_info.reason}).",
+                    "Wait for Git to finish or close the running Git command.",
+                )
+                return _PrivateCommitOutcome(
+                    status="deferred",
+                    reason=f"active git operation or index.lock present ({lock_info.reason})",
+                )
+        if any((git_dir / marker).exists() for marker in _GIT_OPERATION_MARKERS):
+            _record_runtime_issue(
+                home,
+                "git_operation",
+                "A Git operation (merge, rebase, or cherry-pick) is in progress.",
+                "Finish or cancel that Git operation to resume saving history.",
+            )
+            return _PrivateCommitOutcome(status="deferred", reason="active git operation present")
 
         branch_ref = _read_head_branch_ref(git_bin, home, git_dir, path_env=batch.path_env)
         if branch_ref is None:
+            _record_runtime_issue(
+                home,
+                "detached_head",
+                "HEAD is detached instead of on a branch.",
+                "Switch back to a branch in Git to resume saving history.",
+            )
             return _PrivateCommitOutcome(status="deferred", reason="detached HEAD")
         if branch_ref != batch.expected_branch_ref:
             logger.warning(
@@ -2033,6 +2820,12 @@ def _commit_queued_batch(
                 reason=f"branch changed from {batch.expected_branch_ref} to {branch_ref} since save",
             )
         if _has_unmerged_index_entries(git_bin, home, git_dir, path_env=batch.path_env):
+            _record_runtime_issue(
+                home,
+                "unmerged_index",
+                "The Git index has unresolved conflicts.",
+                "Resolve the conflicts in Git to resume saving history.",
+            )
             return _PrivateCommitOutcome(status="deferred", reason="unmerged index entries present")
 
         add_paths = sorted(rel for rel, val in batch.changes.items() if val is not None)
@@ -2074,7 +2867,19 @@ def _commit_queued_batch(
                 continue
             break
 
-        if outcome.status in ("failed", "deferred", "partial_failure"):
+        if recovered_lock or outcome.recovered_lock:
+            _recover_missed_saves(
+                git_bin,
+                home,
+                git_dir,
+                branch_ref,
+                path_env=batch.path_env,
+                exclude_paths=frozenset(eligible),
+            )
+
+        if outcome.status in ("committed", "noop"):
+            _clear_runtime_issue(home)
+        elif outcome.status in ("failed", "deferred", "partial_failure"):
             logger.warning(
                 "[project_git] commit %s in %s for %s: %s",
                 outcome.status,
@@ -2082,6 +2887,21 @@ def _commit_queued_batch(
                 batch.author.name,
                 outcome.reason or "",
             )
+            reason = outcome.reason or "Could not save project history."
+            if "index.lock" in reason:
+                _record_runtime_issue(
+                    home,
+                    "index_locked",
+                    "A Git lock file (.git/index.lock) is blocking saves.",
+                    "Wait for Git to finish or close the running Git command.",
+                )
+            else:
+                _record_runtime_issue(
+                    home,
+                    "error",
+                    reason,
+                    "Check the project's folder and Git setup, then try saving again.",
+                )
         return outcome
 
 
@@ -2128,6 +2948,8 @@ def schedule_project_git_commit(
             return False
         home = Path(os.path.abspath(project_dir))
         if home.is_symlink() or not home.is_dir():
+            return False
+        if not is_project_history_enabled(home):
             return False
         expected_git_dir, expected_git_dir_id, expected_branch_ref, expected_head_oid = _capture_repo_branch(home)
         resolved_author = resolve_commit_author(author)
@@ -2186,6 +3008,118 @@ def reset_commit_queues() -> None:
 
 
 atexit.register(flush_all_project_git_commits)
+atexit.register(_release_active_index_locks)
+
+
+def get_project_git_status(
+    project_dir: Path | str,
+    *,
+    path_env: str | None = None,
+) -> ProjectGitStatus:
+    """Return a read-only health report for one project's background Git history."""
+    home = Path(os.path.abspath(project_dir))
+    if not is_project_history_enabled(home):
+        return ProjectGitStatus(enabled=False, working=True, code="disabled")
+
+    git_bin = _find_git(path_env)
+    if git_bin is None:
+        return ProjectGitStatus(
+            enabled=True,
+            working=False,
+            code="git_unavailable",
+            reason="Git is not installed or could not be found.",
+            action="Install Git and restart Lens to record history.",
+        )
+
+    git_dir = _resolve_git_dir(git_bin, home, path_env=path_env)
+    if git_dir is None:
+        return ProjectGitStatus(
+            enabled=True,
+            working=False,
+            code="missing_repo",
+            reason="This project does not have a history repository yet.",
+            action="Turn history off and back on, or restart Lens.",
+        )
+
+    if _is_bare_repo(git_bin, home, git_dir, path_env=path_env):
+        return ProjectGitStatus(
+            enabled=True,
+            working=False,
+            code="bare_repo",
+            reason="This project folder uses a bare Git repository.",
+            action="Use a normal working-tree repository or turn history off.",
+        )
+
+    head_oid = _read_ref_oid(git_bin, home, git_dir, "HEAD", path_env=path_env)
+    has_commits = head_oid is not None
+
+    if os.path.lexists(git_dir / "index.lock"):
+        lock_info = _inspect_index_lock(home, git_dir)
+        if lock_info.stale:
+            return ProjectGitStatus(
+                enabled=True,
+                working=False,
+                code="index_locked",
+                has_commits=has_commits,
+                reason="A leftover Git lock file (.git/index.lock) is blocking saves.",
+                action="Save a page or restart Lens to move it aside automatically.",
+            )
+        return ProjectGitStatus(
+            enabled=True,
+            working=False,
+            code="index_locked",
+            has_commits=has_commits,
+            reason="A Git lock file (.git/index.lock) is currently blocking saves.",
+            action="Wait for Git to finish or close the running Git command.",
+        )
+
+    if any((git_dir / marker).exists() for marker in _GIT_OPERATION_MARKERS):
+        return ProjectGitStatus(
+            enabled=True,
+            working=False,
+            code="git_operation",
+            has_commits=has_commits,
+            reason="A Git operation (merge, rebase, or cherry-pick) is in progress.",
+            action="Finish or cancel that Git operation to resume saving history.",
+        )
+
+    if _read_head_branch_ref(git_bin, home, git_dir, path_env=path_env) is None:
+        return ProjectGitStatus(
+            enabled=True,
+            working=False,
+            code="detached_head",
+            has_commits=has_commits,
+            reason="HEAD is detached instead of on a branch.",
+            action="Switch back to a branch in Git to resume saving history.",
+        )
+
+    if _has_unmerged_index_entries(git_bin, home, git_dir, path_env=path_env):
+        return ProjectGitStatus(
+            enabled=True,
+            working=False,
+            code="unmerged_index",
+            has_commits=has_commits,
+            reason="The Git index has unresolved conflicts.",
+            action="Resolve the conflicts in Git to resume saving history.",
+        )
+
+    issue = _get_runtime_issue(home)
+    if issue is not None:
+        return ProjectGitStatus(
+            enabled=True,
+            working=False,
+            code=issue.code,
+            has_commits=has_commits,
+            reason=issue.reason,
+            action=issue.action,
+        )
+
+    return ProjectGitStatus(
+        enabled=True,
+        working=True,
+        code="ok",
+        has_commits=has_commits,
+    )
 
 
 def ensure_existing_project_repos(

@@ -528,6 +528,27 @@ class ProjectPageStateResult(BaseModel):
     identity_configured: bool | None = None
 
 
+class ProjectGitStatusResult(BaseModel):
+    enabled: bool
+    working: bool
+    code: Literal[
+        "ok",
+        "disabled",
+        "git_unavailable",
+        "index_locked",
+        "git_operation",
+        "detached_head",
+        "unmerged_index",
+        "bare_repo",
+        "missing_repo",
+        "error",
+    ]
+    has_commits: bool = False
+    reason: str | None = None
+    action: str | None = None
+    recovered_lock: str | None = None
+
+
 class ProjectPageHistoryArgs(ProjectPageInventoryArgs):
     kind: Literal["plans", "docs", "reports", "templates"]
     slug: str

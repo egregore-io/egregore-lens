@@ -16,6 +16,7 @@ const env = vi.hoisted(() => ({
   readAsset: vi.fn(),
   clearAsset: vi.fn(),
   readTeamRoles: vi.fn(),
+  readProjectGitStatus: vi.fn(),
   listJiraProjectLinks: vi.fn(),
   visit: 1,
   openSettingsLink: vi.fn(),
@@ -33,6 +34,7 @@ vi.mock("@/ui/extensions/host", () => ({
   readProjectAsset: env.readAsset,
   clearProjectAsset: env.clearAsset,
   readTeamRoles: env.readTeamRoles,
+  readProjectGitStatus: env.readProjectGitStatus,
   listJiraProjectLinks: env.listJiraProjectLinks,
   openSettingsLink: env.openSettingsLink,
 }));
@@ -796,4 +798,72 @@ it("advances acknowledged revision for queued Name and Purpose corrections after
 
   await waitFor(() => expect(env.get).toHaveBeenCalledTimes(6));
   expect(pendingUpdates).toHaveLength(5);
+});
+
+it("shows History toggle in General settings, preserves metadata when toggled, and shows failure reason and action", async () => {
+  const detail = {
+    project: {
+      id: "p-hist",
+      name: "Lens",
+      updated_at: 1,
+      status_revision: 1,
+      metadata: { unrelated: "keep" },
+      trust_policy: {},
+    },
+    resources: [],
+    runtime_links: [],
+  } as unknown as ProjectDetail;
+  env.get.mockResolvedValue(detail);
+  env.readProjectGitStatus.mockResolvedValue({
+    enabled: true,
+    working: false,
+    code: "index_locked",
+    has_commits: true,
+    reason: "A Git lock file (.git/index.lock) is currently blocking saves.",
+    action: "Wait for Git to finish or close the running Git command.",
+    recovered_lock: null,
+  });
+  env.update.mockResolvedValue({
+    ...detail.project,
+    updated_at: 2,
+    metadata: { unrelated: "keep", historyEnabled: false },
+  });
+
+  const onSaved = vi.fn();
+  const { rerender } = render(
+    <ProjectSettings detail={detail} entries={[]} board={false} go={vi.fn()} onSaved={onSaved}>
+      {null}
+    </ProjectSettings>,
+  );
+
+  const toggle = screen.getByRole("switch", { name: "History" });
+  expect(toggle).toHaveAttribute("aria-checked", "true");
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toContain("index.lock");
+  expect(alert.textContent).toContain("Wait for Git to finish");
+
+  fireEvent.click(toggle);
+  await waitFor(() =>
+    expect(env.update).toHaveBeenCalledWith(
+      "p-hist",
+      expect.objectContaining({
+        metadata: { unrelated: "keep", historyEnabled: false },
+      }),
+    ),
+  );
+  expect(onSaved).toHaveBeenCalled();
+
+  rerender(
+    <ProjectSettings
+      detail={{ ...detail, project: { ...detail.project, updated_at: 2, metadata: { unrelated: "keep", historyEnabled: false } } } as unknown as ProjectDetail}
+      entries={[]}
+      board={false}
+      go={vi.fn()}
+      onSaved={onSaved}
+    >
+      {null}
+    </ProjectSettings>,
+  );
+  expect(screen.getByRole("switch", { name: "History" })).toHaveAttribute("aria-checked", "false");
+  expect(screen.queryByRole("alert")).toBeNull();
 });

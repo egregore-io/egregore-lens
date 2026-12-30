@@ -134,6 +134,7 @@ function nexusWindows(connect, objects) {
           const id = agents ? row.agentId : row.requestId;
           if (verified.has(id) || (!agents && call.params.sessionId && row.sessionId !== call.params.sessionId))
             return "unknown";
+          if (agents && (row.computer === "linked" || row.node || row.remoteName || row.kind === "human")) continue;
           if (agents && row.sessionId) {
             if (sessions.has(row.sessionId)) return "unknown";
             sessions.set(row.sessionId, row);

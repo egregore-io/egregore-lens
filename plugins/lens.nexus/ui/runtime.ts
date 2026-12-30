@@ -1454,6 +1454,17 @@ export class NexusUi {
     return activeGateway.length > 0 && trimmed === activeGateway;
   }
 
+  private localAgentTarget(gateway?: string | null, node?: string | null): boolean {
+    if (!this.ctx.nexus || node || !isLocalOrBridgeGatewayUrl(gateway)) return false;
+    const status = this.store.getSnapshot().status;
+    const selected = status?.gatewayUrl || status?.offlineGatewayUrl;
+    if (!status || !isLocalOrBridgeGatewayUrl(selected)) return false;
+    if (gateway && gateway !== "bridge://local" && gateway !== selected && gateway !== status.localGatewayUrl) return false;
+    if (selected === "bridge://local") return true;
+    const local = this.bridgeAgents.nodeId();
+    return !!local && local === status.nodeId;
+  }
+
   private isLocalBridgeSendReady(): boolean {
     if (!isBridgeFeatureEnabled("send") || !this.bridgeCommands.isAvailable()) return false;
     const status = this.store.getSnapshot().status;
@@ -1693,7 +1704,7 @@ export class NexusUi {
   }
 
   async launchAgent(args: NexusAgentLaunchArgs): Promise<NexusAgentLaunchResult> {
-    if (this.isLocalBridgeLifecycleReady()) {
+    if (this.localAgentTarget()) {
       const launched = await spawnAgentOverBridge(this.bridgeCommands, args);
       if (!this.disposed) {
         void this.bridgeAgents.refresh().catch(() => {});
@@ -2205,7 +2216,8 @@ export class NexusUi {
     this.agentLifecycle = new AgentLifecycleTracker(
       {
         submit: (args) => {
-          if (!args.node && this.isLocalBridgeLifecycleReady()) {
+          if (args.action === "restart" ? !args.node && this.isLocalBridgeLifecycleReady()
+              : this.localAgentTarget(args.expectedGatewayUrl, args.node)) {
             return this.bridgeLifecycleTransport.submit(args);
           }
           let payload: Record<string, unknown> = args;
@@ -2236,7 +2248,8 @@ export class NexusUi {
           return this.ctx.backend.invoke("agent_lifecycle_submit", payload);
         },
         readStatus: (args) => {
-          if (!args.node && this.isLocalBridgeLifecycleReady()) {
+          if (args.action === "restart" ? !args.node && this.isLocalBridgeLifecycleReady()
+              : this.localAgentTarget(args.expectedGatewayUrl, args.node)) {
             return this.bridgeLifecycleTransport.readStatus(args);
           }
           return this.ctx.backend.invoke("agent_lifecycle_status", args);
@@ -2998,7 +3011,7 @@ export class NexusUi {
         }),
     });
     this.bridgeCommands = new BridgeCommandsClient(this.bridgeLive, ctx.nexus, () =>
-      isBridgeFeatureEnabled("agents") && this.bridgeAgents.isActive() && this.isLocalBridgeSendReady());
+      isBridgeFeatureEnabled("agents") && this.bridgeAgents.isActive() && this.localAgentTarget() && this.isLocalBridgeSendReady());
     this.bridgeCommands.gatewayNow = () => this.store.getSnapshot().status?.gatewayUrl ?? null;
     this.bridgeMcpGrants = new BridgeMcpGrantsClient(this.bridgeLive);
     registerMcpGrantsBridgeUi(this.ctx.backend, this);
@@ -10147,7 +10160,7 @@ export class NexusUi {
     const statusNodeId = status?.nodeId?.trim() || null;
     if (bridgeNodeId && statusNodeId && bridgeNodeId !== statusNodeId) return false;
     if (status?.recordingMode === "bridge") return true;
-    const effectiveBridgeNodeId = bridgeNodeId;
+    const effectiveBridgeNodeId = bridgeNodeId ?? statusNodeId;
     if (!effectiveBridgeNodeId) return false;
     return canBridgeTakeOverLocalNode({
       bridgeNodeId: effectiveBridgeNodeId,
@@ -13092,7 +13105,7 @@ export class NexusUi {
     });
     let outcome: unknown;
     try {
-      if (this.canUseBridgeSend(lane.args.agentId, lane.args.sessionId, authority)) {
+      if (this.localAgentTarget(authority?.gatewayUrl, authority?.node)) {
         const bridgeOutcome = await this.bridgeCommands.promptChat({
           clientMessageId,
           text,
@@ -18427,7 +18440,7 @@ export class NexusUi {
         : undefined;
       try {
         options.onCompactDispatch?.();
-        if (this.canUseBridgeSend(lane.args.agentId, lane.args.sessionId, options.sessionAuthority)) {
+        if (this.localAgentTarget(options.sessionAuthority?.gatewayUrl, options.sessionAuthority?.node)) {
           const bridgeOutcome = await this.bridgeCommands.promptChat({
             clientMessageId,
             text: body,

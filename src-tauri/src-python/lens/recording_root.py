@@ -37,6 +37,11 @@ def _is_private_dir(path: Path) -> bool:
     return hasattr(os, "getuid") and info.st_uid == os.getuid()
 
 
+_UNMAPPED_ROOT_SYSTEM_ANCESTORS = frozenset(
+    {Path("/"), Path("/tmp"), Path("/var"), Path("/var/tmp"), Path("/home")}
+)
+
+
 def _unmapped_root_uid() -> int | None:
     """Return Linux's overflowuid only when running inside a user namespace where
     UID 0 is unmapped (so host-root system directories like `/` and `/tmp` report
@@ -45,13 +50,25 @@ def _unmapped_root_uid() -> int | None:
         return None
     try:
         uid_map = Path("/proc/self/uid_map").read_text(encoding="ascii")
-        for line in uid_map.splitlines():
-            parts = line.split()
-            if len(parts) == 3:
-                inner_start, length = int(parts[0]), int(parts[2])
-                if inner_start <= 0 < inner_start + length:
-                    return None
+        valid_lines = 0
+        for raw_line in uid_map.splitlines():
+            stripped = raw_line.strip()
+            if not stripped:
+                continue
+            parts = stripped.split()
+            if len(parts) != 3:
+                return None
+            inner_start, _outer_start, length = int(parts[0]), int(parts[1]), int(parts[2])
+            if inner_start < 0 or length < 0:
+                return None
+            valid_lines += 1
+            if inner_start <= 0 < inner_start + length:
+                return None
+        if valid_lines == 0:
+            return None
         overflow_uid = int(Path("/proc/sys/kernel/overflowuid").read_text(encoding="ascii").strip())
+        if overflow_uid <= 0:
+            return None
         if Path("/").lstat().st_uid == overflow_uid:
             return overflow_uid
     except (OSError, ValueError):
@@ -59,10 +76,9 @@ def _unmapped_root_uid() -> int | None:
     return None
 
 
-def _is_top_level_system_ancestor(path: Path) -> bool:
-    """System-root paths that an unprivileged user cannot create under Linux FHS."""
-    root = Path("/")
-    return path == root or path.parent == root or path == Path("/var/tmp")
+def _is_allowed_unmapped_root_ancestor(path: Path) -> bool:
+    """Exact fixed FHS system ancestors that cannot be created by unprivileged users."""
+    return path in _UNMAPPED_ROOT_SYSTEM_ANCESTORS
 
 
 def _validate_checked_dir(candidate: Path, *, private_leaf: bool) -> None:
@@ -92,7 +108,7 @@ def _validate_checked_dir(candidate: Path, *, private_leaf: bool) -> None:
                 current != candidate
                 and unmapped_root is not None
                 and info.st_uid == unmapped_root
-                and _is_top_level_system_ancestor(current)
+                and _is_allowed_unmapped_root_ancestor(current)
             )
         )
         if not owner_ok:

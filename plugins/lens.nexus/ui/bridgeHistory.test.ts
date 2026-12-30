@@ -9534,4 +9534,191 @@ describe("bridgeHistory", () => {
     history.stop();
     hub.stop();
   });
+
+  it("rebases deferred loadEarlier (including duplicate-skip hops) onto concurrent mixed-source head refresh without dropping new PACT turn", async () => {
+    const makeSimpleTurn = (turnId: string, text: string, ts: number) => ({
+      turnId,
+      status: "finalized",
+      complete: true,
+      firstStep: null,
+      lastStep: null,
+      startedAt: ts,
+      finalizedAt: ts + 50,
+      messages: [
+        {
+          id: `m_${turnId}`,
+          ordinal: 0,
+          role: "assistant",
+          author: "worker",
+          createdAt: ts,
+          finalizedAt: ts + 50,
+          blocks: [
+            {
+              blockId: `b_${turnId}`,
+              type: "text",
+              stepNumber: null,
+              stepId: null,
+              helperId: null,
+              callId: null,
+              finished: true,
+              truncated: false,
+              text,
+              createdAt: ts,
+            },
+          ],
+        },
+      ],
+    });
+
+    // 20 initial SQLite turns (#20 newest .. #1 oldest), 1 older turn (#0), and 1 new PACT turn (#21).
+    const sqlTurnsNewestFirst = Array.from({ length: 20 }, (_, idx) => {
+      const n = 20 - idx;
+      return makeSimpleTurn(`t_race_${n}`, `Turn ${n}`, 10_000 + n * 100);
+    });
+    const olderTurn0 = makeSimpleTurn("t_race_0", "Turn 0", 10_000);
+    const newPactTurn21 = makeSimpleTurn("t_race_21", "Turn 21", 10_000 + 21 * 100);
+
+    let pactArrived = false;
+    let releaseDeferredOlder!: () => void;
+    let deferredOlderStartedResolve!: () => void;
+    const deferredOlderStarted = new Promise<void>((resolve) => {
+      deferredOlderStartedResolve = resolve;
+    });
+    const deferredOlderGate = new Promise<void>((resolve) => {
+      releaseDeferredOlder = resolve;
+    });
+
+    const mock = createMockTransport({
+      onRequest: async (_method, params) => {
+        const inner = params?.params as { before?: string; limitTurns?: number } | undefined;
+        const before = inner?.before ?? null;
+        if (!before) {
+          if (!pactArrived) {
+            return {
+              sessionId: "s_race_mix",
+              agentId: "a_race_mix",
+              recordingSourceVersion: 1,
+              recordingSource: "sqlite",
+              recordingSegmentId: "seg-sql-initial",
+              livePosition: { bootId: "boot_rm_1", liveSeq: 20 },
+              turns: sqlTurnsNewestFirst,
+              openTurn: null,
+              hasMore: true,
+              nextBefore: "chat:cursor_c",
+            };
+          }
+          // Head refresh after PACT resumes: 1 PACT turn + nextBefore crossing into SQLite top-up.
+          return {
+            sessionId: "s_race_mix",
+            agentId: "a_race_mix",
+            recordingSourceVersion: 1,
+            recordingSource: "pact",
+            recordingSegmentId: "seg-pact-new",
+            livePosition: { bootId: "boot_rm_1", liveSeq: 21 },
+            turns: [newPactTurn21],
+            openTurn: null,
+            hasMore: true,
+            nextBefore: "chat:topup_sql",
+          };
+        }
+        if (before === "chat:topup_sql") {
+          return {
+            sessionId: "s_race_mix",
+            agentId: "a_race_mix",
+            recordingSourceVersion: 1,
+            recordingSource: "sqlite",
+            recordingSegmentId: "seg-sql-initial",
+            livePosition: { bootId: "boot_rm_1", liveSeq: 21 },
+            turns: sqlTurnsNewestFirst.slice(0, 19),
+            openTurn: null,
+            hasMore: true,
+            nextBefore: "chat:cursor_c",
+          };
+        }
+        if (before === "chat:cursor_c") {
+          deferredOlderStartedResolve();
+          await deferredOlderGate;
+          // First hop returns already-loaded #1 (duplicate skip) pointing to cursor_c_older.
+          return {
+            sessionId: "s_race_mix",
+            agentId: "a_race_mix",
+            recordingSourceVersion: 1,
+            recordingSource: "sqlite",
+            recordingSegmentId: "seg-sql-initial",
+            livePosition: { bootId: "boot_rm_1", liveSeq: 21 },
+            turns: [sqlTurnsNewestFirst[19]!],
+            openTurn: null,
+            hasMore: true,
+            nextBefore: "chat:cursor_c_older",
+          };
+        }
+        if (before === "chat:cursor_c_older") {
+          return {
+            sessionId: "s_race_mix",
+            agentId: "a_race_mix",
+            recordingSourceVersion: 1,
+            recordingSource: "pact",
+            recordingSegmentId: "seg-pact-oldest",
+            livePosition: { bootId: "boot_rm_1", liveSeq: 21 },
+            turns: [olderTurn0],
+            openTurn: null,
+            hasMore: false,
+            nextBefore: null,
+          };
+        }
+        return null;
+      },
+    });
+
+    const hub = new BridgeLiveHub(mock.transport);
+    const history = new BridgeHistoryController(hub);
+    history.start();
+    hub.start();
+    mock.connect("boot_rm_1");
+
+    const close = history.openSession("a_race_mix", "s_race_mix");
+    await vi.waitFor(() =>
+      expect(history.sessionState("a_race_mix", "s_race_mix")?.status).toBe("ready"),
+    );
+    expect(
+      history.rowsForSession("a_race_mix", "s_race_mix", { author: "worker", me: "operator" })?.map((r) => r.body),
+    ).toEqual(Array.from({ length: 20 }, (_, i) => `Turn ${i + 1}`));
+
+    // 1. Start loadEarlier(C) and hold it in flight.
+    const earlierPromise = history.loadEarlier("a_race_mix", "s_race_mix");
+    await deferredOlderStarted;
+
+    // 2. While loadEarlier(C) is deferred, live.turn_recorded refreshes head with 1 PACT turn + 19 SQLite via top-up.
+    //    keptOlder retains Turn 1 and cursor C.
+    pactArrived = true;
+    mock.emitRef.current?.({
+      type: "event",
+      event: "live.turn_recorded",
+      data: {
+        bootId: "boot_rm_1",
+        sessionId: "s_race_mix",
+        agentId: "a_race_mix",
+        turnId: "t_race_21",
+        complete: true,
+      },
+    });
+    await vi.waitFor(() =>
+      expect(
+        history.rowsForSession("a_race_mix", "s_race_mix", { author: "worker", me: "operator" })?.map((r) => r.body),
+      ).toEqual(Array.from({ length: 21 }, (_, i) => `Turn ${i + 1}`)),
+    );
+
+    // 3. Resolve deferred loadEarlier(C) -> duplicate-skip hop + older Turn 0 rebase onto live.turns:
+    //    ALL 22 rows (Turn 0 .. Turn 21) MUST remain present in exact order!
+    releaseDeferredOlder();
+    await earlierPromise;
+
+    const finalRows =
+      history.rowsForSession("a_race_mix", "s_race_mix", { author: "worker", me: "operator" }) ?? [];
+    expect(finalRows.map((r) => r.body)).toEqual(Array.from({ length: 22 }, (_, i) => `Turn ${i}`));
+
+    close();
+    history.stop();
+    hub.stop();
+  });
 });

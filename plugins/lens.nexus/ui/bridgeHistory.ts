@@ -1254,7 +1254,7 @@ export class BridgeHistoryController {
     try {
       let cursor: string | null = capturedCursor;
       let hasMore = true;
-      let mergedTurns = session.turns;
+      let fetchedOlderTurns: BridgeHistoryTurn[] = [];
       let addedCount = 0;
       let lastParsed: ReturnType<typeof parseBridgeSessionHistory> = null;
       const maxDuplicateSkips = 25;
@@ -1304,10 +1304,11 @@ export class BridgeHistoryController {
         }
         lastParsed = parsed;
         const foregroundOlderTurns = parsed.turns.filter(isForegroundHistoryTurn);
-        const prevLen = mergedTurns.length;
-        const nextCombined = appendOlderTurnsDeduped(mergedTurns, foregroundOlderTurns);
-        addedCount = nextCombined.length - prevLen;
-        mergedTurns = nextCombined;
+        // Rebase against live.turns on every hop so concurrent head refreshes during await are never lost.
+        const currentBase = appendOlderTurnsDeduped(live.turns, fetchedOlderTurns);
+        const nextCombined = appendOlderTurnsDeduped(currentBase, foregroundOlderTurns);
+        addedCount = nextCombined.length - currentBase.length;
+        fetchedOlderTurns = appendOlderTurnsDeduped(fetchedOlderTurns, foregroundOlderTurns);
         hasMore = parsed.hasMore;
         const nextCursor = parsed.nextBefore;
         if (addedCount > 0 || !hasMore || !nextCursor || nextCursor === cursor) {
@@ -1323,12 +1324,13 @@ export class BridgeHistoryController {
       if (!currentAfter || currentAfter.generation !== capturedGen || !this.isActive()) return;
       if (lastParsed) {
         const lastForegroundTurns = lastParsed.turns.filter(isForegroundHistoryTurn);
+        const rebasedTurns = appendOlderTurnsDeduped(currentAfter.turns, fetchedOlderTurns);
         currentAfter.turns =
-          mergedTurns.length > BRIDGE_TURN_TABLE_LARGE_LIMIT
-            ? mergedTurns.slice(mergedTurns.length - BRIDGE_TURN_TABLE_LARGE_LIMIT)
-            : mergedTurns;
+          rebasedTurns.length > BRIDGE_TURN_TABLE_LARGE_LIMIT
+            ? rebasedTurns.slice(rebasedTurns.length - BRIDGE_TURN_TABLE_LARGE_LIMIT)
+            : rebasedTurns;
         this.hub.setTurnWindowLimit(currentAfter.agentId, currentAfter.sessionId, BRIDGE_TURN_TABLE_LARGE_LIMIT);
-        this.syncHistoryTurnsIntoTable(currentAfter, lastForegroundTurns, { evict: false });
+        this.syncHistoryTurnsIntoTable(currentAfter, fetchedOlderTurns, { evict: false });
         this.hub.pruneStaleLiveTurns(
           currentAfter.agentId,
           currentAfter.sessionId,

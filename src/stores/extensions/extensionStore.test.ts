@@ -100,23 +100,12 @@ describe("buildExtensionSurfaceOpenInput — exclusive surfaces", () => {
       params: { view: "dashboard" },
     });
 
-    expect(inputs).toHaveLength(2);
+    expect(inputs).toHaveLength(1);
     expect(inputs[0]).toMatchObject({
       extensionId: "lens.nexus",
       extensionSurfaceId: "nexus",
       regionAffinity: "main",
       surfaceId: "extension:lens.nexus:nexus:main",
-    });
-    expect(inputs[1]).toMatchObject({
-      extensionId: "lens.nexus",
-      extensionSurfaceId: "nexus-pane",
-      regionAffinity: "right",
-      regionClaim: "exclusive",
-      companionOf: {
-        extensionId: "lens.nexus",
-        extensionSurfaceId: "nexus",
-      },
-      surfaceId: "extension:lens.nexus:nexus-pane:right",
     });
   });
 

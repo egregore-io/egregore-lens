@@ -5502,14 +5502,20 @@ describe("plugin ctx.nav", () => {
       render(<PluginNavWrapper onProbe={(next) => { probe = next; }}><ChatRegions /></PluginNavWrapper>);
       const regions = () => probe.layout.state.regions;
       if (parked) {
-        // A global Board launches with an exclusive companion, then hides the right region.
-        const inputs = buildExtensionSurfaceOpenInputs({ extensionId: "lens.action-board", surfaceId: "action-board", params: {} });
+        // Simulate a legacy persisted global Board with an exclusive parked detail companion.
+        const [boardInput] = buildExtensionSurfaceOpenInputs({ extensionId: "lens.action-board", surfaceId: "action-board", params: {} });
+        const [detailInput] = buildExtensionSurfaceOpenInputs({ extensionId: "lens.action-board", surfaceId: "action-board-detail", params: {} });
+        const legacyDetailInput = {
+          ...detailInput!,
+          regionClaim: "exclusive" as const,
+          exit: { kind: "close-surface" as const, surfaceId: detailInput!.surfaceId },
+        };
         act(() => {
-          probe.layout.openTab!(inputs[0]!);
-          probe.layout.openSurface(inputs[1]!);
+          probe.layout.openTab!(boardInput!);
+          probe.layout.openSurface(legacyDetailInput);
         });
         act(() => probe.layout.closeRegion("right"));
-        expect(surfaceIdsInTree(regions().right.previousTree ?? null)).toContain(inputs[1]!.surfaceId);
+        expect(surfaceIdsInTree(regions().right.previousTree ?? null)).toContain(legacyDetailInput.surfaceId);
       }
       const main = regions().main.activeSurfaceId;
       const select = (ref: string, previous: string | null) => {

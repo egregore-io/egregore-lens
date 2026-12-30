@@ -356,7 +356,7 @@ export function registerActionBoardExtension(host: ExtensionHost): void {
     listed: false,
     preferredChrome: "inspector",
     preferredSlot: "right",
-    regionClaim: "exclusive",
+    regionClaim: "shared",
     companionOf: "action-board",
     Render: ActionBoardDetailSurface,
   });

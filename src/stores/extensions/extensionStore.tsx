@@ -186,32 +186,9 @@ export function buildExtensionSurfaceOpenInputs(
   });
   if (!ownerInput) return [];
 
-  // New session shares the Nexus dashboard surface but leaves the right
-  // rail alone, including an existing roster or another open inspector.
-  if (args.extensionId === "lens.nexus" && args.surfaceId === "nexus" && args.params.view === "new-agent") {
-    return [ownerInput];
-  }
-
-  const companionInputs = match.extension.surfaces
-    .filter((surface) => surface.companionOf === args.surfaceId)
-    .filter((surface) => shouldOpenAsTiledSurface(surface.preferredChrome))
-    .map((surface) =>
-      buildExtensionSurfaceOpenInput({
-        extensionId: args.extensionId,
-        surfaceId: surface.id,
-        paneId: extensionPaneId(
-          args.extensionId,
-          surface.id,
-          surface.preferredSlot,
-        ),
-        params: args.params,
-        chatBinding: args.chatBinding,
-        regionAffinity: surface.preferredSlot,
-      }),
-    )
-    .filter((input): input is SurfaceOpenInput => input !== null);
-
-  return [ownerInput, ...companionInputs];
+  // Opening a page changes only that surface's region; companions open only
+  // when explicitly requested instead of replacing right-rail tabs unasked.
+  return [ownerInput];
 }
 
 export function useOpenExtensionSurface() {

@@ -10,7 +10,6 @@ import {
 import { extensionSubViewFor, hasExtensionSubView, requestExtensionSubView } from "./extensionSubView";
 import { useStore } from "zustand";
 import {
-  isSlotStateAllowed,
   LAYOUT_MAIN_SURFACE_FOCUSED_EVENT,
   useLayoutPort,
 } from "@/stores/workbench/layout";
@@ -628,17 +627,6 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
   const activePage = appPageFromContributionId(
     mainContribution?.id ?? activePaneContribution?.id,
   );
-
-  // Close the side panel and dock whenever navigating to an app-page.
-  useEffect(() => {
-    if (!activePage) return;
-    if (isSlotStateAllowed("right", false)) {
-      layoutRef.current.closeRegion("right");
-    }
-    if (isSlotStateAllowed("bottom", false)) {
-      layoutRef.current.closeRegion("bottom");
-    }
-  }, [activePage]);
 
   // Stable param policy: injects live registries into deriveViewState so the
   // pure reducer never imports them directly.

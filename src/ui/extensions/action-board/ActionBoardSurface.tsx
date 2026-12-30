@@ -50,7 +50,6 @@ import {
   TaskDiscussionSummaries,
   useRuntimeCommentsPort,
   getMessages,
-  isSlotStateAllowed,
   listProjects,
   useLayoutPortOptional,
   useOpenTiledExtensionSurface,
@@ -229,7 +228,6 @@ export function ActionBoardSurface({
 }: ExtensionSurfaceRenderProps) {
   const revealActionBoardDetail = useRevealActionBoardDetail();
   const layout = useLayoutPortOptional();
-  const initialSidePolicyAppliedRef = useRef(false);
   const surfaceParams = contract.params ?? pane.params ?? {};
   const updateSurfaceParams = useCallback(
     (params: Record<string, unknown>) => {
@@ -247,15 +245,6 @@ export function ActionBoardSurface({
     contract.chrome?.frame !== "floating" &&
     contract.chrome?.frame !== "native";
   const detailRequested = surfaceParams.detail === "1";
-  const requestedTaskRef = typeof surfaceParams.taskRef === "string" ? surfaceParams.taskRef : null;
-
-  useEffect(() => {
-    if (initialSidePolicyAppliedRef.current) return;
-    initialSidePolicyAppliedRef.current = true;
-    if (inMain && !detailRequested && !requestedTaskRef && isSlotStateAllowed("right", false)) {
-      layout?.closeRegion("right");
-    }
-  }, [detailRequested, inMain, layout, requestedTaskRef]);
 
   // Deep links (e.g. the dashboard Actions widget) open the board with
   // detail=1: the board mounts first, then reveals its companion — the

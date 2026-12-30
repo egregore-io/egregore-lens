@@ -1854,4 +1854,55 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
     await waitFor(() => expect(findSurfaceRegion(port.state, filesId)).toBe("right"));
     expect(port.state.regions.main.tree?.type).toBe("leaf");
   });
+
+  it("keeps Files in the right rail under default auto mode when clicking a side chat (row 3)", async () => {
+    let port!: LayoutPort;
+    function PlacementObserver({ filesSurfaceId }: { filesSurfaceId: string }) {
+      port = useLayoutPort();
+      usePreviewPlacement(filesSurfaceId);
+      return null;
+    }
+    const { rerender } = render(
+      <WorkbenchEngineProvider>
+        <LayoutStoreProvider ephemeral>
+          <PlacementObserver filesSurfaceId="" />
+        </LayoutStoreProvider>
+      </WorkbenchEngineProvider>,
+    );
+
+    let filesId = "";
+    let rightChatId = "";
+    act(() => {
+      filesId = port.openSurface({
+        kind: "files",
+        title: "Files",
+        regionAffinity: "right",
+        placement: "tab",
+      });
+      rightChatId = port.openSurface({
+        kind: "chat",
+        title: "Side chat",
+        regionAffinity: "right",
+        placement: "tab",
+        params: { sessionId: "row3-side-chat" },
+      });
+    });
+    rerender(
+      <WorkbenchEngineProvider>
+        <LayoutStoreProvider ephemeral>
+          <PlacementObserver filesSurfaceId={filesId} />
+        </LayoutStoreProvider>
+      </WorkbenchEngineProvider>,
+    );
+    // Focus main chat first, then click the side chat in the right rail.
+    act(() => {
+      const mainChatId = port.state.regions.main.activeSurfaceId!;
+      port.focusSurface(mainChatId);
+    });
+    act(() => {
+      port.focusSurface(rightChatId);
+    });
+    expect(findSurfaceRegion(port.state, filesId)).toBe("right");
+    expect(port.state.regions.main.tree?.type).toBe("leaf");
+  });
 });

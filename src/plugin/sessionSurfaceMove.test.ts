@@ -1237,6 +1237,18 @@ describe("openOrMoveBoundChatSurface", () => {
           params: {},
           title: "Nexus",
         });
+        layout.openSurface({
+          kind: "extension",
+          extensionId: "lens.nexus",
+          extensionSurfaceId: "nexus-pane",
+          surfaceId: "extension:lens.nexus:nexus-pane:right",
+          title: "Nexus",
+          placement: "tab",
+          regionAffinity: "right",
+          regionClaim: "exclusive",
+          companionOf: { extensionId: "lens.nexus", extensionSurfaceId: "nexus" },
+          exit: { kind: "close-surface", surfaceId: "extension:lens.nexus:nexus-pane:right" },
+        });
       });
       await act(async () => {
         await nextAnimationFrame();
@@ -1561,6 +1573,18 @@ describe("openOrMoveBoundChatSurface", () => {
             params: {},
             title: "Nexus",
           });
+          layout.openSurface({
+            kind: "extension",
+            extensionId: "lens.nexus",
+            extensionSurfaceId: "nexus-pane",
+            surfaceId: "extension:lens.nexus:nexus-pane:right",
+            title: "Nexus",
+            placement: "tab",
+            regionAffinity: "right",
+            regionClaim: "exclusive",
+            companionOf: { extensionId: "lens.nexus", extensionSurfaceId: "nexus" },
+            exit: { kind: "close-surface", surfaceId: "extension:lens.nexus:nexus-pane:right" },
+          });
         });
         await act(async () => {
           await nextAnimationFrame();
@@ -1793,6 +1817,18 @@ describe("openOrMoveBoundChatSurface", () => {
           extensionSurfaceId: "nexus",
           params: {},
           title: "Nexus",
+        });
+        layout.openSurface({
+          kind: "extension",
+          extensionId: "lens.nexus",
+          extensionSurfaceId: "nexus-pane",
+          surfaceId: "extension:lens.nexus:nexus-pane:right",
+          title: "Nexus",
+          placement: "tab",
+          regionAffinity: "right",
+          regionClaim: "exclusive",
+          companionOf: { extensionId: "lens.nexus", extensionSurfaceId: "nexus" },
+          exit: { kind: "close-surface", surfaceId: "extension:lens.nexus:nexus-pane:right" },
         });
       });
       await act(async () => {
@@ -2247,6 +2283,18 @@ describe("openOrMoveBoundChatSurface", () => {
           extensionSurfaceId: "nexus",
           params: {},
           title: "Nexus",
+        });
+        layout.openSurface({
+          kind: "extension",
+          extensionId: "lens.nexus",
+          extensionSurfaceId: "nexus-pane",
+          surfaceId: "extension:lens.nexus:nexus-pane:right",
+          title: "Nexus",
+          placement: "tab",
+          regionAffinity: "right",
+          regionClaim: "exclusive",
+          companionOf: { extensionId: "lens.nexus", extensionSurfaceId: "nexus" },
+          exit: { kind: "close-surface", surfaceId: "extension:lens.nexus:nexus-pane:right" },
         });
       });
       await act(async () => {

@@ -792,6 +792,16 @@ export function regionHoldsExclusiveSurface(
   return false;
 }
 
+function hasParkedSharedTabs(
+  surfaces: Record<string, SurfaceInstance>,
+  region: { previousTree?: TileNode | null },
+): boolean {
+  return (
+    region.previousTree != null &&
+    !regionHoldsExclusiveSurface(surfaces, region.previousTree)
+  );
+}
+
 /** Singleton-ish dedupe: should `openSurface` focus an existing leaf instead? */
 function matchingSurface(
   surfaces: Record<string, SurfaceInstance>,
@@ -1877,11 +1887,22 @@ function replaceWholeRegionSurface(
     }
     const targetRegion = cloneRegion(next.regions[regionId]);
     const leaf: TileLeaf = { id: ids("leaf"), type: "leaf", surfaceId: existingId };
+    const parkTargetTabs =
+      isOptionalRegion(regionId) &&
+      input.regionClaim === "exclusive" &&
+      targetRegion.tree !== null &&
+      !regionHoldsExclusiveSurface(next.surfaces, targetRegion.tree);
     next = withRegion(next, regionId, {
       ...targetRegion,
       mode: "open",
       tree: leaf,
       activeSurfaceId: existingId,
+      ...(parkTargetTabs
+        ? {
+            previousTree: targetRegion.tree,
+            previousActiveSurfaceId: targetRegion.activeSurfaceId,
+          }
+        : {}),
     });
     next = {
       ...next,
@@ -1928,11 +1949,22 @@ function replaceWholeRegionSurface(
     resolvedReplace.remappedFromSurfaceId,
   );
   const leaf: TileLeaf = { id: ids("leaf"), type: "leaf", surfaceId: surface.id };
+  const parkExistingTabs =
+    isOptionalRegion(regionId) &&
+    input.regionClaim === "exclusive" &&
+    region.tree !== null &&
+    !regionHoldsExclusiveSurface(state.surfaces, region.tree);
   let next = withRegion(state, regionId, {
     ...region,
     mode: "open",
     tree: leaf,
     activeSurfaceId: surface.id,
+    ...(parkExistingTabs
+      ? {
+          previousTree: region.tree,
+          previousActiveSurfaceId: region.activeSurfaceId,
+        }
+      : {}),
   });
   next = {
     ...next,
@@ -2449,11 +2481,16 @@ export function closeSurface(
   let next: WorkbenchLayoutState;
   if (vacancy.action === "collapse") {
     // Optional region with nothing left: close the rail, preserve for restore.
+    // If closing an exclusive surface that parked non-exclusive tabs, keep
+    // those parked tabs instead of overwriting previousTree with the exclusive surface.
+    const keepParkedTabs =
+      surface.regionClaim === "exclusive" &&
+      hasParkedSharedTabs(state.surfaces, region);
     next = withRegion(state, regionId, {
       ...region,
       mode: "closed",
       tree: null,
-      previousTree: prevTree,
+      previousTree: keepParkedTabs ? region.previousTree : prevTree,
       activeSurfaceId: null,
     });
   } else {
@@ -2860,12 +2897,18 @@ function applyWholeScreenRestore(
       ? snap.rightSize
       : currentRight.size;
   if (targetRightMode === "closed" && currentRight.mode !== "closed") {
-    const savedTree =
-      currentRight.tree && snap.rightActiveSurfaceId && findLeaf(currentRight.tree, snap.rightActiveSurfaceId)
+    const keepParkedTabs =
+      currentRight.tree != null &&
+      regionHoldsExclusiveSurface(next.surfaces, currentRight.tree) &&
+      hasParkedSharedTabs(next.surfaces, currentRight);
+    const savedTree = keepParkedTabs
+      ? currentRight.previousTree ?? null
+      : currentRight.tree && snap.rightActiveSurfaceId && findLeaf(currentRight.tree, snap.rightActiveSurfaceId)
         ? activateSurfaceInTree(currentRight.tree, snap.rightActiveSurfaceId)
         : currentRight.tree ?? currentRight.previousTree ?? null;
-    const savedActive =
-      snap.rightActiveSurfaceId && savedTree && findLeaf(savedTree, snap.rightActiveSurfaceId)
+    const savedActive = keepParkedTabs
+      ? currentRight.previousActiveSurfaceId ?? null
+      : snap.rightActiveSurfaceId && savedTree && findLeaf(savedTree, snap.rightActiveSurfaceId)
         ? snap.rightActiveSurfaceId
         : survivingSelection(savedTree, currentRight.activeSurfaceId);
     next = withRegion(next, "right", {
@@ -3778,13 +3821,20 @@ export function closeRegion(
 ): WorkbenchLayoutState {
   const region = cloneRegion(state.regions[regionId]);
   if (region.mode === "closed") return state;
-  const savedTree =
-    region.tree && region.activeSurfaceId
+  const keepParkedTabs =
+    region.tree != null &&
+    regionHoldsExclusiveSurface(state.surfaces, region.tree) &&
+    hasParkedSharedTabs(state.surfaces, region);
+  const savedTree = keepParkedTabs
+    ? region.previousTree ?? null
+    : region.tree && region.activeSurfaceId
       ? activateSurfaceInTree(region.tree, region.activeSurfaceId)
       : region.tree ?? region.previousTree ?? null;
-  const savedActiveSurfaceId = region.tree
-    ? region.activeSurfaceId ?? firstSurfaceId(region.tree)
-    : region.previousActiveSurfaceId ?? null;
+  const savedActiveSurfaceId = keepParkedTabs
+    ? region.previousActiveSurfaceId ?? null
+    : region.tree
+      ? region.activeSurfaceId ?? firstSurfaceId(region.tree)
+      : region.previousActiveSurfaceId ?? null;
   let next = withRegion(state, regionId, {
     ...region,
     mode: "closed",

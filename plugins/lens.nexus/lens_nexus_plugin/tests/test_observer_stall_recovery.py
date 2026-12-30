@@ -328,6 +328,8 @@ def test_real_socket_permanent_topic_refusal_keeps_dm_live_and_recovers_transien
         reader._stop = threading.Event()
         reader._loop_lock = threading.Lock()
         reader._loop = None
+        reader._members_covered = False
+        reader._member_task = None
         reader._stop_async = None
         reader.live = False
 

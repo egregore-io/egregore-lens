@@ -35,18 +35,19 @@ import {
   mockupsSurfaceState,
   readMockupsSurfaceState,
 } from "@/ui/features/mockups/mockupsSurfaceState";
-import { registerPaneContribution, type SurfaceInstanceStateContract } from "@/ui/workbench/protocol";
+import { registerPaneContribution, surfaceIdsInTree, type SurfaceInstanceStateContract } from "@/ui/workbench/protocol";
 import { PhoneDrawerContext } from "../PhoneDrawerContext";
 import type { JsonObject } from "@/ui/workbench/contracts/surfaceInstanceState";
 
 let mockSessionId: string | null = "session-alpha";
+let mockSessionLayout: Record<string, unknown> | null = null;
 const mockPersistSessionLayout = vi.fn(async () => {});
 
 vi.mock("@/stores/workbench/layout/layoutStatePortAdapter", () => ({
   useLayoutStatePort: () => ({
     persistSessionLayout: mockPersistSessionLayout,
     sessionId: mockSessionId,
-    sessionLayout: null,
+    sessionLayout: mockSessionLayout,
     sessionLayoutHydrated: true,
   }),
 }));
@@ -612,5 +613,68 @@ describe("Right-drawer state persistence (in-session triggers + restart round-tr
     expect(restored.tabs[0]!.source.url).toBe("https://example.com/app?page=2");
     expect(restored.activeTabId).toBe("url:https://example.com/app?page=2");
     expect(restored.scrollByTabId?.["url:https://example.com/app?page=2"]).toEqual({ x: 0, y: 300 });
+  });
+
+  it("persists right-rail tabs and docked whole-screen chat at commit for crash recovery without unmount", () => {
+    mockSessionLayout = null;
+    const wb1 = mountWorkbench();
+    let browserId = "";
+    let filesId = "";
+    let mockupsId = "";
+    let dockedChatId = "";
+    act(() => {
+      browserId = wb1.layout.openSurface({ kind: "browser", title: "Browser", regionAffinity: "right", placement: "tab" });
+      filesId = wb1.layout.openSurface({ kind: "files", title: "Files", regionAffinity: "right", placement: "tab" });
+      mockupsId = wb1.layout.openSurface({ kind: "mockups", title: "Mock-ups", regionAffinity: "right", placement: "tab" });
+      wb1.layout.focusSurface(filesId);
+      const mainId = wb1.layout.state.regions.main.activeSurfaceId!;
+      wb1.layout.maximizeSurface(mainId);
+      dockedChatId = wb1.layout.openSurface({
+        kind: "chat",
+        title: "Docked chat",
+        regionAffinity: "right",
+        placement: "tab",
+        wholeScreenRight: true,
+        params: { sessionId: "docked-session" },
+      });
+    });
+
+    // Cold read directly from localStorage WITHOUT unmount, flush, or advancing the 250ms timer
+    // (simulating a hard crash right after opening/docking tabs in whole-screen mode).
+    const crashedRaw = window.localStorage.getItem(TILING_LAYOUT_STORAGE_KEY);
+    expect(crashedRaw).toBeTruthy();
+
+    // Restart with stale sessionLayout claiming the right rail is closed.
+    mockSessionLayout = { sideOpen: false };
+    try {
+      const wb2 = mountWorkbench();
+      expect(wb2.layout.state.maximized).not.toBeNull();
+      expect(wb2.layout.state.maximized?.wholeScreenRestore?.dockedRightSurfaceIds).toContain(dockedChatId);
+      expect(wb2.layout.state.regions.right.mode).toBe("open");
+      expect(surfaceIdsInTree(wb2.layout.state.regions.right.tree)).toEqual([
+        browserId,
+        filesId,
+        mockupsId,
+        dockedChatId,
+      ]);
+
+      // Exiting whole-screen brings every right tab back in exact order with the same tab in front.
+      act(() => {
+        wb2.layout.restoreMaximizedSurface();
+      });
+      expect(wb2.layout.state.maximized).toBeNull();
+      expect(wb2.layout.state.regions.right.mode).toBe("open");
+      expect(surfaceIdsInTree(wb2.layout.state.regions.right.tree)).toEqual([
+        browserId,
+        filesId,
+        mockupsId,
+        dockedChatId,
+      ]);
+      expect(wb2.layout.state.regions.right.activeSurfaceId).toBe(filesId);
+      wb2.view.unmount();
+    } finally {
+      mockSessionLayout = null;
+      wb1.view.unmount();
+    }
   });
 });

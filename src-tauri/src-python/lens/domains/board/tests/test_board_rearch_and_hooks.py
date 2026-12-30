@@ -4,6 +4,7 @@ D4 role-based PASS auto-assignment, D5 5s coalescing / 15m verified-idle reminde
 D6 reviewer as reviewed_by link, actor self-exclusion, replay idempotency)."""
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
 import time
@@ -1108,6 +1109,36 @@ def test_migration_and_repair_handle_iso8601_and_numeric_timestamps(tmp_path: Pa
         assert row[2] == "real" and abs(float(row[3]) - expected_epoch) < 1e-3
     finally:
         conn.close()
+
+
+def test_scheduler_reads_runtime_facts_through_registered_host(monkeypatch):
+    import asyncio
+    from lens.domains.board import delivery as board_delivery
+    from lens.runtime import command
+
+    class Host:
+        def __init__(self, presence: str):
+            self.presence = presence
+
+        async def agent_list(self):
+            return {"agents": [{"agentId": "a_worker", "presence": self.presence}]}
+
+    async def dispatch(name, args, app_handle):
+        assert name == "nexus.members"
+        roster = await app_handle.agent_list()
+        return {"members": roster["agents"]}
+
+    monkeypatch.setattr(command, "dispatch", dispatch)
+    previous = board_delivery.get_host_app_handle()
+    board_delivery.set_host_app_handle(Host("busy"))
+    try:
+        background = asyncio.run(board_delivery.collect_nexus_runtime_facts_async(None))
+        assert background["a_worker"]["fresh"] is True
+        assert background["a_worker"]["turnActive"] is True
+        explicit = asyncio.run(board_delivery.collect_nexus_runtime_facts_async(Host("online")))
+        assert explicit["a_worker"]["turnActive"] is False
+    finally:
+        board_delivery.set_host_app_handle(previous)
 
 
 def test_board_delivery_uses_automation_notification_identity_never_operator_dm():

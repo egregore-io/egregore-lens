@@ -104,23 +104,50 @@ export function createAgentReach(ui: NexusUi): AgentReach & { dispose(): void } 
   }
 
   /** Chats written to and still without their answer. Each is listened to until it came, also with its window closed. */
-  const waiting = new Map<string, { target: string; authority?: NexusSessionLaneAuthority; release(): void }>();
-  const stopWritten = ui.onWritten(({ lane, target, authority }) => {
+  const waiting = new Map<string, { target: string; authority?: NexusSessionLaneAuthority; messageId?: string; release(): void }>();
+  const stopWritten = ui.onWritten(({ lane, target, clientMessageId, authority }) => {
     const snapshot = ui.store.getSnapshot();
     const member = ui.memberForAgent(target, authority);
     if (!member) return;
-    noteWrittenTo(gatewayOf(snapshot), keyOf(member), Date.now());
-    if (waiting.has(lane)) return;
-    waiting.set(lane, { target, authority, release: ui.retainSessionObserver(target, authority?.sessionId ?? member.sessionId ?? null, authority) });
+    const agentKey = keyOf(member);
+    noteWrittenTo(gatewayOf(snapshot), agentKey, Date.now());
+    const remaining = notices.filter((notice) => notice.agentKey !== agentKey);
+    if (remaining.length !== notices.length) publish(remaining.length ? remaining : NONE);
+    const existing = waiting.get(lane);
+    waiting.set(lane, {
+      target,
+      authority,
+      messageId: clientMessageId,
+      release: existing?.release ?? ui.retainSessionObserver(target, authority?.sessionId ?? member.sessionId ?? null, authority),
+    });
   });
-  const stopEnds = ui.answersElsewhere.onEnd((lane, outcome) => {
+  const stopEnds = ui.answersElsewhere.onEnd((lane, outcome, messageId) => {
     const sent = waiting.get(lane);
     if (!sent) return;
+    if (sent.messageId && messageId && sent.messageId !== messageId) return;
     waiting.delete(lane);
     const member = ui.memberForAgent(sent.target, sent.authority);
     if (member) {
-      const last = outcome === "answered"
-        ? ui.sessionConversationRows(sent.target, ui.identityName(), sent.authority).filter((row) => !row.mine && !row.tool && !row.evidence && !row.channel && row.body.trim()).at(-1) : undefined;
+      const anchorId = sent.messageId ?? messageId;
+      const rows = outcome === "answered"
+        ? ui.sessionConversationRows(sent.target, ui.identityName(), sent.authority)
+        : [];
+      let last: (typeof rows)[number] | undefined;
+      if (outcome === "answered" && anchorId) {
+        const matches: number[] = [];
+        for (let i = 0; i < rows.length; i += 1) {
+          const row = rows[i];
+          if (row.mine && (row.messageId === anchorId || row.clientMessageId === anchorId)) {
+            matches.push(i);
+          }
+        }
+        if (matches.length === 1) {
+          const afterPrompt = rows.slice(matches[0] + 1);
+          const nextPromptIndex = afterPrompt.findIndex((row) => row.mine);
+          const turnRows = nextPromptIndex >= 0 ? afterPrompt.slice(0, nextPromptIndex) : afterPrompt;
+          last = turnRows.filter((row) => !row.mine && !row.tool && !row.evidence && !row.channel && row.body.trim()).at(-1);
+        }
+      }
       count += 1;
       const notice: AgentNotice = {
         key: `${outcome}:${lane}:${Date.now()}:${count}`, kind: outcome === "failed" ? "failed" : "answer", agentKey: keyOf(member), agentId: member.agentId ?? null,

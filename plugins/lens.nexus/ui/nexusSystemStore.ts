@@ -15,6 +15,7 @@
  */
 
 import { useEffect, useMemo, useSyncExternalStore } from "react";
+import type { HarnessAvailabilityPayload } from "./harnessInventoryStore";
 import type { NexusUi } from "./runtime";
 
 export const NEXUS_SYSTEM_CHANGED = "lens:nexus-system-changed";
@@ -378,7 +379,25 @@ export function createLegacyNexusSystemAdapter(ui: NexusUi): NexusSystemPort {
       if (typeof invoke !== "function") {
         throw new Error("Check-up is not available right now.");
       }
-      const raw = await invoke<{ findings?: unknown }>("system_checkup", scopeArgs(scope));
+      const args = scopeArgs(scope);
+      const epoch = ui.store.getSnapshot().sourceEpoch;
+      // Program availability is optional. A missing daemon must still yield the
+      // connection finding from the check-up, without probing a remote Gateway.
+      const programs = await ui.readHarnessAvailability<HarnessAvailabilityPayload>({ localOnly: true })
+        .catch(() => null);
+      if (ui.store.replacingPublishedAuthority || epoch !== ui.store.getSnapshot().sourceEpoch) {
+        throw new Error("The Nexus connection changed. Run the check-up again.");
+      }
+      const programIssues: Record<string, string> = {};
+      for (const program of programs?.harnesses ?? []) {
+        if (!program.installed) continue;
+        if (program.signedInState === "signed_out") {
+          programIssues[program.kind] = "Sign in to use this program.";
+        } else if (!program.launchable.headed && !program.launchable.headless) {
+          programIssues[program.kind] = "Nexus cannot start this program.";
+        }
+      }
+      const raw = await invoke<{ findings?: unknown }>("system_checkup", { ...args, programIssues });
       return normalizeCheckupFindings(raw?.findings);
     },
     async retryUndelivered(id: string, scope?: NexusSystemScope): Promise<void> {

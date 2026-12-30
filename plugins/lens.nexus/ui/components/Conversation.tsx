@@ -4721,6 +4721,31 @@ function makeLiveConversation(ui: NexusUi) {
       mode === "session" && !viewAs ? ui.awaitedAnswers : undefined, sessionLaneKey,
       turnRunning || (laneMember?.presence === "busy" && laneMember.turnActive !== false),
     );
+    // A provider failure can arrive after another prompt. Resolve only the
+    // named input in the live lane, never the newest text or a retained view.
+    const providerFailure = streamSnapshot.providerTurnFailure;
+    const providerInput = () => {
+      const id = providerFailure?.clientMessageId;
+      if (mode !== "session" || !providerFailure || !id || viewAs || linkedSourceBlocked || sessionUnretained ||
+          ui.store.getSnapshot().sourceEpoch !== snapshot.sourceEpoch ||
+          ui.sessionStream.getSnapshot(sessionLaneKey).providerTurnFailure !== providerFailure) return null;
+      const matches = (row: NexusConversationRow) =>
+        row.mine && !row.tool && !row.channel && !row.evidence &&
+        (row.clientMessageId ?? row.messageId) === id;
+      const saved = ui.sessionConversationRows(target, operator, sessionAuthority).filter(matches);
+      const outgoing = ui.sessionOutgoing?.project(sessionLaneKey, [], operator).filter(matches) ?? [];
+      if (saved.length > 1 || outgoing.length > 1 ||
+          (saved[0] && outgoing[0] && saved[0].body !== outgoing[0].body)) return null;
+      const row = saved[0] ?? outgoing[0];
+      if (!row?.body.trim()) return null;
+      return {
+        content: row.body,
+        timestamp: row.when,
+        outgoingKey: outgoing[0]?.key,
+        attemptKey: JSON.stringify([sessionLaneKey, snapshot.sourceEpoch, id, providerFailure.ts]),
+      };
+    };
+    const failedInput = providerInput();
     const answerAwaited = answerSince !== null;
     const contract = useMemo(
       () => {
@@ -4866,12 +4891,14 @@ function makeLiveConversation(ui: NexusUi) {
                       ? [...queueProjection.messages, ...pendingLocal]
                       : queueProjection.messages;
                   })(),
-                  removeQueuedMessage: (commandId: string) => {
-                    void ui
-                      .dismissQueueMessage(target, commandId, sessionAuthority)
-                      .catch((error) =>
-                        ui.ctx.fail(`nexus.queue_dismiss(${target})`, error),
+                  removeQueuedMessage: async (commandId: string) => {
+                    try {
+                      await ui.dismissQueueMessage(target, commandId, sessionAuthority);
+                    } catch {
+                      ui.sessionStream.setQueueActionError(
+                        sessionLaneKey, commandId, "Couldn’t remove this message. It’s still here. Nothing was sent.",
                       );
+                    }
                   },
                   retryQueuedMessage: (commandId: string) =>
                     ui.retryQueuedMessage(target, commandId, sessionAuthority),
@@ -5258,9 +5285,6 @@ function makeLiveConversation(ui: NexusUi) {
               ? (preparedClientMessageId ?? ui.createSessionMessageId(target))
               : null;
             const frozen = clientMessageId ? freezeChosenModel(clientMessageId, outboundText) : null;
-            // if the user types and sends again after Stop interrupted a trailing
-            // operator message (before any assistant reply), start its retry first.
-            // Its acknowledgement is independent of the fresh prompt.
             const deferredSameTextResolvedIds: string[] = [];
             if (clientMessageId && answersSource === undefined) {
               const currentRows = ui.sessionConversationRows(
@@ -5268,21 +5292,6 @@ function makeLiveConversation(ui: NexusUi) {
                 ui.identityName(),
                 sessionAuthority,
               );
-              const trailingInterrupted: Array<(typeof currentRows)[number]> = [];
-              for (let i = currentRows.length - 1; i >= 0; i -= 1) {
-                const candidate = currentRows[i]!;
-                if (!candidate.mine || candidate.tool || candidate.channel || candidate.evidence) {
-                  break;
-                }
-                const isInterrupted =
-                  candidate.deliveryStatus === "not_delivered" &&
-                  (candidate.interrupted === true ||
-                    candidate.deliveryReason === "Interrupted before reply");
-                if (isInterrupted && candidate.body.trim()) {
-                  trailingInterrupted.push(candidate);
-                }
-              }
-              trailingInterrupted.reverse();
               // A same-text replacement still uses the original row.
               for (let i = currentRows.length - 1; i >= 0; i -= 1) {
                 const candidate = currentRows[i]!;
@@ -5296,57 +5305,6 @@ function makeLiveConversation(ui: NexusUi) {
                   deferredSameTextResolvedIds.push(...rowIds);
                   break;
                 }
-              }
-              const resendSourceEpoch = ui.store.getSnapshot().sourceEpoch;
-              const resendSessionId = ui.memberForAgent(target, sessionAuthority)?.sessionId;
-              for (const interruptedRow of trailingInterrupted) {
-                const rowIds = [
-                  interruptedRow.clientMessageId,
-                  interruptedRow.messageId,
-                ].filter((id): id is string => typeof id === "string" && Boolean(id.trim()));
-                if (ui.hasPendingInterruptedResend(target, rowIds, sessionAuthority)) {
-                  continue;
-                }
-                if (interruptedRow.body.trim() === text.trim()) {
-                  continue;
-                }
-                const resendClientMessageId = ui.createSessionMessageId(target);
-                ui.registerInterruptedPromptReplacement(
-                  target,
-                  rowIds,
-                  resendClientMessageId,
-                  sessionAuthority,
-                );
-                ui.markQueueSaving(
-                  target,
-                  interruptedRow.body,
-                  resendClientMessageId,
-                  sessionAuthority,
-                );
-                void ui.send(mode, target, interruptedRow.body, {
-                  clientMessageId: resendClientMessageId,
-                  reuseInterruptedRow: true,
-                  ...(sessionAuthority ? { sessionAuthority } : {}),
-                }).catch((error) => {
-                  // A late refusal belongs only to this retry, never to the new
-                  // draft or another source/runtime with the same target name.
-                  if (ui.store.getSnapshot().sourceEpoch !== resendSourceEpoch ||
-                      ui.memberForAgent(target, sessionAuthority)?.sessionId !== resendSessionId ||
-                      ui.sessionLaneKey(target, sessionAuthority) !== sessionLaneKey) return;
-                  ui.clearInterruptedPromptReplacement(
-                    target,
-                    resendClientMessageId,
-                    sessionAuthority,
-                  );
-                  ui.markQueueFailed(
-                    target,
-                    interruptedRow.body,
-                    resendClientMessageId,
-                    error,
-                    sessionAuthority,
-                  );
-                  ui.ctx.fail(`nexus.resend_interrupted(${target})`, error);
-                });
               }
             }
             if (liveKey !== undefined && liveSourceKey() !== liveKey) {
@@ -6983,42 +6941,28 @@ function makeLiveConversation(ui: NexusUi) {
                   </div>
                   {mode === "session" && !linkedSourceBlocked ? (
                     <ProviderTurnErrorStrip
-                      failure={streamSnapshot.providerTurnFailure}
+                      failure={providerFailure}
+                      input={failedInput}
                       onDismiss={() => ui.sessionStream.dismissProviderTurnFailure(sessionLaneKey)}
                       onRetry={async () => {
-                        const failure = streamSnapshot.providerTurnFailure;
-                        if (!failure) return;
                         requireSendReady();
-                        if (failure.clientMessageId && ui.sessionOutgoing) {
-                          const outgoingRowId = `outgoing:${failure.clientMessageId}`;
-                          const hasOutgoing = ui.sessionOutgoing
-                            .project(sessionLaneKey, [], operator)
-                            .some((row) => row.key === outgoingRowId);
-                          if (hasOutgoing) {
-                            await ui.retrySessionOutgoing(target, outgoingRowId, sessionAuthority);
-                            ui.sessionStream.dismissProviderTurnFailure(sessionLaneKey);
-                            return;
-                          }
-                        }
-                        const lastUserRow = [...transcriptRows]
-                          .reverse()
-                          .find(
-                            (row) =>
-                              row.mine &&
-                              !row.tool &&
-                              !row.channel &&
-                              typeof row.body === "string" &&
-                              row.body.trim().length > 0,
-                          );
-                        if (lastUserRow) {
-                          await ui.send("session", target, lastUserRow.body, {
-                            ...(failure.requeued && failure.clientMessageId
-                              ? { clientMessageId: failure.clientMessageId, retry: true }
+                        const current = providerInput();
+                        if (!current || !failedInput || !providerFailure ||
+                            current.content !== failedInput.content || current.timestamp !== failedInput.timestamp ||
+                            current.outgoingKey !== failedInput.outgoingKey) return;
+                        if (current.outgoingKey) {
+                          await ui.retrySessionOutgoing(target, current.outgoingKey, sessionAuthority);
+                        } else {
+                          await ui.send("session", target, current.content, {
+                            ...(providerFailure.requeued
+                              ? { clientMessageId: providerFailure.clientMessageId, retry: true }
                               : {}),
                             ...(sessionAuthority ? { sessionAuthority } : {}),
                           });
                         }
-                        ui.sessionStream.dismissProviderTurnFailure(sessionLaneKey);
+                        if (ui.sessionStream.getSnapshot(sessionLaneKey).providerTurnFailure === providerFailure) {
+                          ui.sessionStream.dismissProviderTurnFailure(sessionLaneKey);
+                        }
                       }}
                     />
                   ) : null}

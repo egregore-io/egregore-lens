@@ -1,10 +1,15 @@
 import { useEffect, useSyncExternalStore } from "react";
 import {
+  deliveryStatusClientIds,
   deliveryStatusStage,
   isNexusDeliveryConfirmed,
 } from "./deliveryStatus";
 import type { NexusMember } from "./model";
-import type { NexusSessionStreamState, NexusSessionStreamStore } from "./sessionStreamStore";
+import type {
+  NexusDeliveryStatusEvent,
+  NexusSessionStreamState,
+  NexusSessionStreamStore,
+} from "./sessionStreamStore";
 
 /** True only while Nexus itself reports a turn of this exact session, so Stop
  * may rely on it. The roster fills in for a stream that can only say
@@ -32,9 +37,15 @@ type Awaited = {
   endRevision: number;
   /** Sent while another answer was under way: that one's end is not this one's. */
   behindTurn: boolean;
+  /** True once a turn was observed active after any earlier turn finished. */
+  sawOwnTurn: boolean;
   delivered: boolean;
   /** Nexus has it, queued or delivered. */
   taken?: boolean;
+  /** Baseline unkeyed failure already present or belonging to an earlier turn. */
+  priorTurnFailure?: NexusSessionStreamState["turnFailure"];
+  /** Baseline unkeyed __turn_latest__ event already present or belonging to an earlier turn. */
+  priorLastTurn?: NexusDeliveryStatusEvent;
   busyUntil?: number;
 };
 
@@ -44,10 +55,10 @@ export class AwaitedAnswers {
   private readonly lanes = new Map<string, Awaited>();
   private readonly ended = new Map<string, string>();
   private readonly listeners = new Set<() => void>();
-  private readonly enders = new Set<(lane: string, outcome: "answered" | "failed") => void>();
+  private readonly enders = new Set<(lane: string, outcome: "answered" | "failed", messageId: string) => void>();
 
   /** Called when the answer to the newest message of a chat is complete, or will not come. */
-  onEnd(listener: (lane: string, outcome: "answered" | "failed") => void) {
+  onEnd(listener: (lane: string, outcome: "answered" | "failed", messageId: string) => void) {
     this.enders.add(listener);
     return () => { this.enders.delete(listener); };
   }
@@ -68,8 +79,23 @@ export class AwaitedAnswers {
     for (const listener of this.listeners) listener();
   }
 
-  begin(lane: string, id: string, endRevision: number, turnRunning: boolean) {
-    this.set(lane, { id, since: Date.now(), endRevision, behindTurn: turnRunning || this.lanes.has(lane), delivered: false });
+  begin(
+    lane: string,
+    id: string,
+    endRevision: number,
+    turnRunning: boolean,
+    baseline?: Pick<NexusSessionStreamState, "turnFailure" | "deliveryEvents">,
+  ) {
+    this.set(lane, {
+      id,
+      since: Date.now(),
+      endRevision,
+      behindTurn: turnRunning,
+      sawOwnTurn: false,
+      delivered: false,
+      priorTurnFailure: baseline?.turnFailure ?? null,
+      priorLastTurn: baseline?.deliveryEvents?.get("__turn_latest__"),
+    });
   }
 
   noteBusy(lane: string) {
@@ -86,28 +112,81 @@ export class AwaitedAnswers {
 
   observe(stream: NexusSessionStreamStore) {
     for (const [lane, sent] of this.lanes) {
-      const { deliveryEvents, queueCommands, rows, turnEndRevision, turnFailure } = stream.getSnapshot(lane);
+      const { deliveryEvents, queueCommands, rows, turnActive, turnEndRevision, turnFailure } = stream.getSnapshot(lane);
       const state = [...queueCommands.values()].find(item => item.clientMessageId === sent.id);
       const event = deliveryEvents.get(sent.id);
-      const lastTurn = deliveryEvents.get("__turn_latest__");
-      const failed = deliveryStatusStage(event) === "failed" || state?.state === "failed" || state?.state === "cancelled" ||
-        (lastTurn?.kind === "turn_error" && lastTurn.ts >= sent.since) || (!!turnFailure && turnFailure.ts >= sent.since);
-      const delivered = sent.delivered || isNexusDeliveryConfirmed(event) || state?.state === "started" ||
+      const rawStage = typeof event?.stage === "string" ? event.stage.trim() : "";
+      const answeredById = rawStage === "answered";
+      const delivered = sent.delivered || answeredById || rawStage === "in_request" || rawStage === "recorded" ||
+        isNexusDeliveryConfirmed(event) || state?.state === "started" ||
         (state?.state === "completed" && !state.nativeQueued);
+      const stillQueued = !delivered && (
+        state?.state === "saving" ||
+        state?.state === "queued" ||
+        state?.state === "claimed"
+      );
+      const sawOwnTurn = sent.sawOwnTurn || (!sent.behindTurn && Boolean(turnActive));
+      const lastTurn = deliveryEvents.get("__turn_latest__");
+      const lastTurnIds = deliveryStatusClientIds(lastTurn);
+      const failedById =
+        deliveryStatusStage(event) === "failed" ||
+        state?.state === "failed" ||
+        state?.state === "cancelled" ||
+        (lastTurn?.kind === "turn_error" && lastTurnIds.includes(sent.id));
+      const unkeyedLastTurnFailed =
+        !sent.behindTurn &&
+        sawOwnTurn &&
+        lastTurn?.kind === "turn_error" &&
+        lastTurnIds.length === 0 &&
+        lastTurn !== sent.priorLastTurn;
+      const unkeyedTurnFailure =
+        !sent.behindTurn &&
+        sawOwnTurn &&
+        Boolean(turnFailure) &&
+        turnFailure !== sent.priorTurnFailure;
+      const failed = failedById || unkeyedLastTurnFailed || unkeyedTurnFailure;
       const ended = turnEndRevision > sent.endRevision;
-      if (failed || (ended && (delivered || !sent.behindTurn))) {
+      const hasOwnTurnEnd = ended && !sent.behindTurn && !stillQueued && (sawOwnTurn || sent.endRevision > 0);
+      if (failed || answeredById || hasOwnTurnEnd) {
         this.ended.set(lane, sent.id);
         this.retire(lane);
-        for (const listener of this.enders) listener(lane, failed ? "failed" : "answered");
+        for (const listener of this.enders) listener(lane, failed ? "failed" : "answered", sent.id);
       }
-      else if (ended) this.set(lane, { ...sent, endRevision: turnEndRevision, behindTurn: false });
+      else if (ended) {
+        this.set(lane, {
+          ...sent,
+          endRevision: turnEndRevision,
+          behindTurn: false,
+          sawOwnTurn,
+          delivered,
+          priorTurnFailure: turnFailure ?? sent.priorTurnFailure,
+          priorLastTurn: lastTurn ?? sent.priorLastTurn,
+        });
+      }
       else {
         const taken = sent.taken || delivered || state?.state === "queued" || state?.state === "claimed" || undefined;
         // An answer is work too, also from a program that reports no turn.
-        const answered = delivered && !sent.busyUntil && [...rows.values()].some(row =>
+        const answered = !sent.behindTurn && delivered && !sent.busyUntil && [...rows.values()].some(row =>
           (row.role === "assistant" || row.role === "agent" || row.role === "tool") && typeof row.when === "number" && row.when >= sent.since);
-        if (delivered !== sent.delivered || taken !== sent.taken || answered) {
-          this.set(lane, { ...sent, delivered, taken, ...(answered && { busyUntil: Date.now() }) });
+        const nextPriorTurnFailure = (sent.behindTurn || !sawOwnTurn) && turnFailure ? turnFailure : sent.priorTurnFailure;
+        const nextPriorLastTurn = (sent.behindTurn || !sawOwnTurn) && lastTurn ? lastTurn : sent.priorLastTurn;
+        if (
+          delivered !== sent.delivered ||
+          taken !== sent.taken ||
+          sawOwnTurn !== sent.sawOwnTurn ||
+          answered ||
+          nextPriorTurnFailure !== sent.priorTurnFailure ||
+          nextPriorLastTurn !== sent.priorLastTurn
+        ) {
+          this.set(lane, {
+            ...sent,
+            delivered,
+            taken,
+            sawOwnTurn,
+            priorTurnFailure: nextPriorTurnFailure,
+            priorLastTurn: nextPriorLastTurn,
+            ...(answered && { busyUntil: Date.now() }),
+          });
         }
       }
     }

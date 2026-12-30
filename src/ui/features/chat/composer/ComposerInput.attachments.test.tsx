@@ -107,7 +107,7 @@ vi.mock("@/ui/features/chat/attachments/imageCompression", () => ({
 import { ComposerInBar as ComposerInput, describeDesigns, showWaiting } from "@/testing/composerDesigns";
 import { MentionsContext } from "@/ui/features/mentions";
 import { ComposerDraft } from "./ComposerDraft";
-import { AuxiliaryChatBar } from "./AuxiliaryChatBar";
+import { AuxiliaryChatBar, DurableQueueRows } from "./AuxiliaryChatBar";
 
 import { ChatContractProvider } from "../chatContractContext";
 import {
@@ -2467,12 +2467,43 @@ describeDesigns("ComposerInput steer fork", (design) => {
     ).toBeNull();
   });
 
+  it("keeps a failed client removal separate from Retry and drops confirmation when the row changes", async () => {
+    const retryQueuedMessage = vi.fn();
+    const removeQueuedMessage = vi.fn();
+    const base = contractWithSteer(vi.fn(), { auxiliaryBar: true });
+    const failed = (content: string, actionError?: string) => (
+      <ChatContractProvider contract={base}>
+        <DurableQueueRows queue={{
+          available: true,
+          authority: "client",
+          pendingMessages: [{ id: "held", content, timestamp: 1, state: "failed", actionError }],
+          removeQueuedMessage,
+          retryQueuedMessage,
+        }} />
+      </ChatContractProvider>
+    );
+    const { rerender } = render(failed("original"));
+    const remove = screen.getByRole("button", { name: "Remove failed message" });
+    await act(async () => { fireEvent.click(remove); });
+    rerender(failed("original", "Could not remove this message."));
+    expect(screen.getByRole("alert")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Remove failed message" })).toBe(remove);
+    expect(removeQueuedMessage).toHaveBeenCalledWith("held");
+    expect(retryQueuedMessage).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(screen.getByRole("dialog").textContent).toContain("original");
+    rerender(failed("replacement"));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(retryQueuedMessage).not.toHaveBeenCalled();
+  });
+
   it("shows a Retry action on confirmed-failed runtime rows without auto-dismissing, and hides Retry on unconfirmed rows", async () => {
     vi.useFakeTimers();
     try {
       const retryQueuedMessage = vi.fn();
       const removeQueuedMessage = vi.fn();
       const base = contractWithSteer(vi.fn(), { auxiliaryBar: true });
+      const timestamp = Date.now() - 86_400_000;
       const contract = buildChatContract({
         ...base,
         addOns: {
@@ -2486,7 +2517,7 @@ describeDesigns("ComposerInput steer fork", (design) => {
                 commandId: "cmd-failed-retryable",
                 clientMessageId: "lens:nexus:triage:cm-1",
                 content: "hehllo",
-                timestamp: 1,
+                timestamp,
                 state: "failed",
                 error: "startup failed",
               },
@@ -2518,8 +2549,17 @@ describeDesigns("ComposerInput steer fork", (design) => {
       });
       expect(removeQueuedMessage).not.toHaveBeenCalled();
 
-      // Clicking Retry invokes retryQueuedMessage with the exact failed command id.
       fireEvent.click(retryButtons[0]!);
+      expect(retryQueuedMessage).not.toHaveBeenCalled();
+      const dialog = screen.getByRole("dialog");
+      expect(dialog.textContent).toContain("hehllo");
+      expect(dialog.textContent).toContain(new Date(timestamp).toLocaleString());
+      fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      expect(retryQueuedMessage).not.toHaveBeenCalled();
+      fireEvent.click(retryButtons[0]!);
+      await act(async () => {
+        fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Send again" }));
+      });
       expect(retryQueuedMessage).toHaveBeenCalledTimes(1);
       expect(retryQueuedMessage).toHaveBeenCalledWith("cmd-failed-retryable");
     } finally {
@@ -2590,6 +2630,10 @@ describeDesigns("ComposerInput steer fork", (design) => {
       expect(discardQueuedMessage).toHaveBeenCalledWith("cmd-stopped");
       await act(async () => {
         fireEvent.click(screen.getAllByRole("button", { name: "Retry" })[1]!);
+      });
+      expect(retryQueuedMessage).not.toHaveBeenCalled();
+      await act(async () => {
+        fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Send again" }));
       });
       expect(retryQueuedMessage).toHaveBeenCalledWith("cmd-expired");
     } finally {

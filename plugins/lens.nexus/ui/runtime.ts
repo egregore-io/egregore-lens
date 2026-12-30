@@ -324,7 +324,12 @@ const LIFECYCLE_SETTLE_TIMEOUT_MS = 1000;
 /** "dm" is the SYNTHETIC DM THREAD: the full two-way DM lane with one peer,
  * rendered like a channel. */
 /** One message the person sent to an agent's session. */
-export type WrittenMessage = Readonly<{ lane: string; target: string; authority?: NexusSessionLaneAuthority }>;
+export type WrittenMessage = Readonly<{
+  lane: string;
+  target: string;
+  clientMessageId?: string;
+  authority?: NexusSessionLaneAuthority;
+}>;
 
 type ChannelRosterMember = Omit<NexusMember, "agent"> & { agent?: string | null };
 
@@ -1916,7 +1921,7 @@ export class NexusUi {
     ].join("\0");
   }
 
-  async readHarnessAvailability<T = unknown>(): Promise<T | null> {
+  async readHarnessAvailability<T = unknown>(options?: { localOnly?: boolean }): Promise<T | null> {
     if (this.store.replacingPublishedAuthority) {
       throw new Error("Nexus source is switching while reading program availability.");
     }
@@ -1940,6 +1945,7 @@ export class NexusUi {
       }
       return projectProgramAvailability(answer.value) as unknown as T;
     }
+    if (options?.localOnly) return null;
     const result = await this.ctx.backend.invoke<T | null>("harness_availability", {});
     if (this.store.replacingPublishedAuthority || this.programSourceSignature() !== startSource) {
       throw new Error("Nexus source changed while reading program availability.");
@@ -3800,7 +3806,11 @@ export class NexusUi {
                 // Late `turn_end` for an earlier turn A while turn B is active: leave B untouched.
                 continue;
               }
-              if (snap.turnActive || this.awaitedAnswers.get(laneKey) !== undefined) {
+              if (
+                snap.turnActive ||
+                this.awaitedAnswers.get(laneKey) !== undefined ||
+                this.answersElsewhere.get(laneKey) !== undefined
+              ) {
                 this.sessionStream.apply({
                   session: ref.target,
                   laneKey,
@@ -3810,9 +3820,6 @@ export class NexusUi {
                   turnEndObserved: true,
                   forceClearIdle: true,
                 });
-              }
-              if (this.awaitedAnswers.get(laneKey) !== undefined) {
-                this.awaitedAnswers.retire(laneKey);
               }
               const hasNonTerminalQueue = [...snap.queueCommands.values()].some(
                 (cmd) => cmd.state === "saving" || cmd.state === "queued" || cmd.state === "claimed" || cmd.state === "started",
@@ -4008,6 +4015,18 @@ export class NexusUi {
     if (typeof window !== "undefined" && ctx.nexus) {
       const changed = ({ key }: StorageEvent) => {
         if (key === null || Object.values(BRIDGE_SWITCH_KEYS).includes(key)) ctx.nexus?.retire();
+        if (key?.includes("dismissedPrompt:")) {
+          for (const [laneKey, ref] of this.sessionObserverRefs) {
+            const member = this.memberForAgent(ref.target, ref.authority);
+            if (!member?.agentId || !member.sessionId || remoteNodeOf(member) ||
+                !this.canUseBridgeSend(member.agentId, member.sessionId, ref.authority)) continue;
+            const scope = this.localDismissalScope(member.agentId, member.sessionId);
+            if (!scope || !key.includes(scope)) continue;
+            const commands = this.sessionStream.getSnapshot(laneKey).queueCommands;
+            const markers = [...commands.values()].flatMap(row => this.localDismissal(scope, row) ?? []);
+            this.sessionStream.restoreQueueDismissals(laneKey, markers);
+          }
+        }
       };
       window.addEventListener("storage", changed);
       this.eventUnsubscribers.push(() => window.removeEventListener("storage", changed));
@@ -11245,6 +11264,24 @@ export class NexusUi {
     };
   }
 
+  // This daemon has no Message dismissal command. Keep only visibility
+  // metadata, independent of the app build, transport URL and daemon boot.
+  private localDismissalScope(agentId: string, sessionId: string) {
+    const { status, statusRetryPending } = this.store.getSnapshot();
+    if (this.disposed || this.sessionLoginPending || statusRetryPending ||
+        this.store.replacingPublishedAuthority || !status?.nodeId?.trim() ||
+        !status.localOperatorProject?.trim() || !status.localOperatorName?.trim()) return null;
+    return "dismissedPrompt:" + JSON.stringify([status.nodeId, status.localOperatorProject,
+      status.localOperatorName, agentId, sessionId]) + ":";
+  }
+
+  private localDismissal(scope: string | null, command: NexusQueueCommand) {
+    if (!scope) return;
+    const marker = this.ctx.storage.get<NexusQueueDismissal>(scope + command.commandId);
+    if (marker?.commandId === command.commandId &&
+        (!marker.clientMessageId || !command.clientMessageId || marker.clientMessageId === command.clientMessageId)) return marker;
+  }
+
   private async refreshBridgeSessionQueue(
     target: string,
     laneKey: string,
@@ -11253,15 +11290,37 @@ export class NexusUi {
     authority?: NexusSessionLaneAuthority,
   ): Promise<void> {
     if (!agentId || !sessionId || !this.canUseBridgeSend(agentId, sessionId, authority)) return;
+    const fence = this.captureLocalSourceFence();
+    const scope = this.localDismissalScope(agentId, sessionId);
     try {
+      const { status } = this.store.getSnapshot();
+      const gateway = status?.localGatewayUrl || status?.gatewayUrl;
+      const dismissalScope = scope && gateway && status?.nodeId &&
+        status.localOperatorName && status.localOperatorProject && /^https?:/.test(gateway)
+        ? { nodeId: status.nodeId, name: status.localOperatorName, project: status.localOperatorProject, gateway }
+        : undefined;
       const snapshot = await this.bridgeCommands.readSessionQueue({
+        ...(dismissalScope ? { dismissalScope } : {}),
         agentId,
         name: target,
         expectedSessionId: sessionId,
       });
-      if (this.disposed) return;
+      if (!fence.isStillCurrent() || scope !== this.localDismissalScope(agentId, sessionId) ||
+          !this.canUseBridgeSend(agentId, sessionId, authority)) return;
       const queue = normalizeQueueSnapshot(target, snapshot);
-      if (queue) {
+      if (queue?.op === "queue_snapshot" && (!queue.runtimeSessionId || queue.runtimeSessionId === sessionId)) {
+        const markers = (queue.commands ?? []).flatMap(command => this.localDismissal(scope, command) ?? []);
+        if (scope && dismissalScope) {
+          const previous = parseQueueDismissals((snapshot as { dismissed?: unknown }).dismissed) ?? [];
+          for (const command of queue.commands ?? []) {
+            const marker = previous.find(row => row.commandId === command.commandId &&
+              row.clientMessageId === (command.clientMessageId || undefined));
+            if (!marker || this.localDismissal(scope, command)) continue;
+            markers.push(marker);
+            void this.ctx.storage.set(scope + command.commandId, marker).catch(() => {});
+          }
+        }
+        this.sessionStream.restoreQueueDismissals(laneKey, markers);
         this.sessionStream.apply({
           ...queue,
           correlationCurrent: true,
@@ -13012,8 +13071,13 @@ export class NexusUi {
       }
       return false;
     };
+    const member = commands.size ? this.memberForAgent(target, authority) : null;
+    const localScope = member?.agentId && member.sessionId && !remoteNodeOf(member) &&
+      this.canUseBridgeSend(member.agentId, member.sessionId, authority)
+      ? this.localDismissalScope(member.agentId, member.sessionId) : null;
     const isDismissedOrCompact = (command: NexusQueueCommand): boolean =>
       Boolean(
+        (command.state === "failed" && this.localDismissal(localScope, command)) ||
         (command.clientMessageId &&
           this.isCurrentQueueCorrelation(command, command.clientMessageId) &&
           compactPrompts?.get(command.clientMessageId)?.text === command.text) ||
@@ -13433,9 +13497,9 @@ export class NexusUi {
     const lane = this.sessionLaneKey(target, authority);
     const stream = this.sessionStream.getSnapshot(lane);
     const running = nexusReportsTurn(stream, this.memberForAgent(target, authority));
-    this.awaitedAnswers.begin(lane, clientMessageId, stream.turnEndRevision, running);
-    this.answersElsewhere.begin(lane, clientMessageId, stream.turnEndRevision, running);
-    for (const listener of this.writeListeners) listener({ lane, target, authority });
+    this.awaitedAnswers.begin(lane, clientMessageId, stream.turnEndRevision, running, stream);
+    this.answersElsewhere.begin(lane, clientMessageId, stream.turnEndRevision, running, stream);
+    for (const listener of this.writeListeners) listener({ lane, target, clientMessageId, authority });
   }
 
   /** Admit a local presentation row before any awaited dispatch. It is never
@@ -14076,6 +14140,9 @@ export class NexusUi {
       await this.retrySessionOutgoing(target, commandId, authority);
       return;
     }
+    if (this.sessionStream.isQueueCommandDismissed(key, row.commandId) ||
+        (!lane.args.node && this.canUseBridgeSend(lane.args.agentId, lane.args.sessionId, authority) &&
+          this.localDismissal(this.localDismissalScope(lane.args.agentId, lane.args.sessionId), row))) return;
     if (row.state !== "failed") {
       return;
     }
@@ -14883,12 +14950,6 @@ export class NexusUi {
       return;
     }
     const lane = this.captureQueueLane(target, authority);
-    const sourceGeneration = this.sessionSourceGeneration;
-    const sourceEpoch = this.sessionSourceEpoch;
-    if (this.disposed || this.sessionLoginPending || !sourceGeneration)
-      throw new Error(
-        "Queue dismissal requires a current authenticated source",
-      );
     if (command.sessionId && command.sessionId !== lane.args.sessionId)
       throw new Error(
         "Queue dismissal does not match the captured runtime session",
@@ -14899,6 +14960,29 @@ export class NexusUi {
     const evidence = UNCONFIRMED_DELIVERY.has(command.deliveryEvidence ?? "")
       ? "unconfirmed"
       : "other";
+    const { agentId, sessionId, node } = lane.args;
+    if (!node && this.canUseBridgeSend(agentId, sessionId, authority)) {
+      const scope = this.localDismissalScope(agentId, sessionId);
+      const fence = this.captureLocalSourceFence();
+      if (!scope || !fence.valid) throw new Error("The chat is reconnecting.");
+      const message = new Message(await this.connectLocalNexus(), { messageId: selector.commandId });
+      const current = () => message.isCurrent() && fence.isStillCurrent() && lane.isCurrent() &&
+        scope === this.localDismissalScope(agentId, sessionId) &&
+        this.canUseBridgeSend(agentId, sessionId, authority);
+      if (!current()) throw new Error("The chat changed.");
+      const marker: NexusQueueDismissal = {
+        commandId: message.id, clientMessageId: command.clientMessageId || undefined, evidence,
+      };
+      await this.ctx.storage.set(scope + message.id, marker);
+      if (current()) this.sessionStream.restoreQueueDismissals(key, [marker]);
+      return;
+    }
+    const sourceGeneration = this.sessionSourceGeneration;
+    const sourceEpoch = this.sessionSourceEpoch;
+    if (this.disposed || this.sessionLoginPending || !sourceGeneration)
+      throw new Error(
+        "Queue dismissal requires a current authenticated source",
+      );
     const result = await this.ctx.backend.invoke<unknown>("queue_dismiss", {
       name: lane.args.name,
       agentId: lane.args.agentId,

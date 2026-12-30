@@ -593,6 +593,107 @@ describe("ProfileAccountsSection", () => {
     }
   });
 
+  it("propagates owner profile capability and shareEmailWithPeers without coupling non-avatar saves to metadata revision", async () => {
+    const snap = {
+      status: {
+        connected: true,
+        gatewayUrl: "http://127.0.0.1:4100",
+        sourceGeneration: "gen-owner",
+        writeAuthenticated: true,
+      },
+      sourceEpoch: 1,
+      gatewayOffline: false,
+    };
+    const updateCalls: Array<Record<string, unknown>> = [];
+    const invoke = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "operator_profile_get") {
+        return {
+          id: "h_owner01",
+          internalName: "Operator",
+          displayName: null,
+          name: "Operator",
+          avatar: null,
+          email: "operator@example.com",
+          shareEmailWithPeers: false,
+          ownerProfileSupported: true,
+          ownerProfileUpdatedAtMs: 500,
+          revision: 3,
+          source: "http://127.0.0.1:4100",
+        };
+      }
+      if (cmd === "operator_profile_update") {
+        updateCalls.push({ ...(args ?? {}) });
+        return {
+          id: "h_owner01",
+          internalName: String(args?.name ?? "Operator"),
+          displayName: null,
+          name: String(args?.name ?? "Operator"),
+          avatar: null,
+          email: "operator@example.com",
+          shareEmailWithPeers: Boolean(args?.shareEmailWithPeers ?? false),
+          ownerProfileSupported: true,
+          ownerProfileUpdatedAtMs: 510,
+          revision: 3,
+          source: "http://127.0.0.1:4100",
+        };
+      }
+      return { devices: [] };
+    });
+    const ui = {
+      store: {
+        getSnapshot: () => snap,
+        subscribe: () => () => undefined,
+      },
+      ctx: { backend: { invoke } },
+    } as unknown as NexusUi;
+
+    const store = new OperatorProfileStore(ui);
+    const unsub = store.subscribe(() => undefined);
+    try {
+      await waitFor(() =>
+        expect(store.getSnapshot().profile?.ownerProfileSupported).toBe(true),
+      );
+      expect(store.getSnapshot().profile?.shareEmailWithPeers).toBe(false);
+
+      const saved = await store.updateProfile({
+        name: "Renamed Operator",
+        shareEmailWithPeers: true,
+      });
+      expect(saved.name).toBe("Renamed Operator");
+      expect(saved.shareEmailWithPeers).toBe(true);
+      expect(updateCalls[0]).toEqual({
+        expectedGatewayUrl: "http://127.0.0.1:4100",
+        expectedOwnerId: "h_owner01",
+        name: "Renamed Operator",
+        shareEmailWithPeers: true,
+      });
+      expect("expectedRevision" in (updateCalls[0] ?? {})).toBe(false);
+
+      // Scope mismatch (source or ownerId) rejects with zero backend writes.
+      const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      try {
+        await expect(
+          store.updateProfile(
+            { avatar: { kind: "identicon", seed: "stale-seed" } },
+            { source: "http://127.0.0.1:4200", ownerId: "h_owner01" },
+          ),
+        ).rejects.toThrow("That could not be saved. Try again.");
+        await expect(
+          store.updateProfile(
+            { avatar: { kind: "identicon", seed: "stale-seed" } },
+            { source: "http://127.0.0.1:4100", ownerId: "h_other" },
+          ),
+        ).rejects.toThrow("That could not be saved. Try again.");
+      } finally {
+        warnSpy.mockRestore();
+      }
+      expect(updateCalls).toHaveLength(1);
+    } finally {
+      unsub();
+      store.dispose();
+    }
+  });
+
   it("reads the local operator profile through Me.read over ctx.nexus.connect() when the Gateway is off", async () => {
     const listeners = new Set<() => void>();
     const encoder = new TextEncoder();
@@ -714,6 +815,9 @@ describe("ProfileAccountsSection", () => {
         name: "Local Owner",
         avatar: { kind: "identicon", seed: "owner-seed" },
         email: "private@example.com",
+        shareEmailWithPeers: false,
+        ownerProfileSupported: true,
+        ownerProfileUpdatedAtMs: 1_797_000_000_000,
         revision: 4,
         source: "bridge://local",
       });
@@ -755,6 +859,45 @@ describe("ProfileAccountsSection", () => {
       });
     } finally {
       unsub();
+      store.dispose();
+    }
+  });
+
+  it("keeps a forwarded Gateway profile remote even while the tunnel is offline", async () => {
+    const tunnel = "http://127.0.0.1:14100";
+    const status = {
+      gatewayUrl: tunnel, offlineGatewayUrl: "", connected: true, configured: true,
+      localGatewayUrl: null, nodeId: "n_remote", writeAuthenticated: true,
+    };
+    const snap = { status, gatewayOffline: false, sourceEpoch: 1 };
+    const connect = vi.fn();
+    const invoke = vi.fn(async (cmd: string) => cmd === "operator_profile_get"
+      ? { id: "h_remote", internalName: "remote", name: "remote", source: tunnel,
+          email: "remote@example.com", ownerProfileSupported: true, shareEmailWithPeers: false }
+      : { devices: [] });
+    const ui = {
+      store: { getSnapshot: () => snap, subscribe: () => () => undefined },
+      bridgeAgents: { nodeId: () => "n_local" },
+      ctx: { backend: { invoke }, nexus: { connect } },
+    } as unknown as NexusUi;
+    const store = new OperatorProfileStore(ui);
+    const off = store.subscribe(() => undefined);
+    try {
+      await waitFor(() => expect(store.getSnapshot().profile?.id).toBe("h_remote"));
+      expect(invoke).toHaveBeenCalledWith("operator_profile_get", { expectedGatewayUrl: tunnel });
+      expect(store.getSnapshot().profile?.email).toBe("remote@example.com");
+      status.connected = false;
+      status.gatewayUrl = "";
+      status.offlineGatewayUrl = tunnel;
+      status.nodeId = "";
+      status.configured = false;
+      snap.gatewayOffline = true;
+      await store.refresh();
+      expect(store.getSnapshot().profile).toBeNull();
+      expect(store.getSnapshot().canEdit).toBe(false);
+      expect(connect).not.toHaveBeenCalled();
+    } finally {
+      off();
       store.dispose();
     }
   });

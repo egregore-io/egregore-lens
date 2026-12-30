@@ -12252,7 +12252,9 @@ class NexusBackend:
         cleaned = raw.strip()
         if not cleaned:
             return None
-        if len(cleaned) > 80 or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in cleaned):
+        if len(cleaned.encode("utf-8")) > 80 or any(
+            ord(ch) < 0x20 or ord(ch) == 0x7F for ch in cleaned
+        ):
             if strict:
                 raise PluginCommandError(
                     "Display name must be 1 to 80 printable characters.", kind="user"
@@ -12272,7 +12274,7 @@ class NexusBackend:
         if not cleaned:
             return None
         if (
-            len(cleaned) > 254
+            len(cleaned.encode("utf-8")) > 254
             or any(ord(ch) <= 0x20 or ord(ch) == 0x7F for ch in cleaned)
             or cleaned.count("@") != 1
         ):
@@ -12308,6 +12310,112 @@ class NexusBackend:
             )
         return owner_id, internal_name
 
+    @staticmethod
+    def _validate_owner_profile_payload(
+        payload: Any, *, expected_owner_id: str
+    ) -> dict[str, Any]:
+        if not isinstance(payload, dict):
+            raise PluginCommandError(
+                "Nexus returned an unexpected owner profile.", kind="upstream"
+            )
+        profile_owner_id = str(payload.get("ownerId") or "").strip()
+        profile_name = str(payload.get("name") or "").strip()
+        if not profile_owner_id.startswith("h_") or not profile_name:
+            raise PluginCommandError(
+                "Nexus returned an unexpected owner profile.", kind="upstream"
+            )
+        if profile_owner_id != expected_owner_id:
+            raise PluginCommandError(
+                "Nexus returned a mismatched owner profile identity.", kind="upstream"
+            )
+        return payload
+
+    async def _try_get_owner_profile(
+        self,
+        captured: tuple[str, NexusAuth] | None,
+        *,
+        expected_owner_id: str,
+    ) -> dict[str, Any] | None:
+        """Read operator-private owner profile from Nexus when available locally.
+
+        Falls back to None only when the endpoint is absent (404/405 on older
+        Nexus) or explicitly unavailable to a non-local caller (403). Transient,
+        auth (401), server (5xx), or malformed responses fail closed.
+        """
+        try:
+            payload = await self._get(
+                "/api/v1/owner/profile",
+                **({"captured_scope": captured} if captured is not None else {}),
+            )
+        except PluginCommandError as err:
+            if getattr(err, "status_code", None) in (403, 404, 405):
+                return None
+            raise
+        return self._validate_owner_profile_payload(
+            payload, expected_owner_id=expected_owner_id
+        )
+
+    async def _scrub_legacy_public_profile_metadata(
+        self,
+        *,
+        owner_id: str,
+        meta_payload: Any,
+        captured: tuple[str, NexusAuth] | None,
+    ) -> tuple[Any, bool]:
+        """Remove stale legacy email and displayName from public agent metadata.
+
+        Retries once on a 409/412 revision conflict. Returns `(meta_payload, cleanup_failed)`
+        so an already-committed owner profile update can still return the committed state
+        alongside a safe warning instead of dropping committed changes.
+        """
+        current_meta = meta_payload
+        scope_kw = {"captured_scope": captured} if captured is not None else {}
+        for attempt in range(2):
+            if not isinstance(current_meta, dict) or not isinstance(
+                current_meta.get("metadata"), dict
+            ):
+                try:
+                    current_meta = await self._get(
+                        f"/api/v1/agents/{quote(owner_id, safe='')}/metadata",
+                        **scope_kw,
+                    )
+                except PluginCommandError:
+                    return (meta_payload, True)
+            raw_meta = current_meta.get("metadata") if isinstance(current_meta, dict) else None
+            if not isinstance(raw_meta, dict):
+                return (current_meta, False)
+            scrub: dict[str, Any] = {}
+            if "email" in raw_meta:
+                scrub["email"] = None
+            if "displayName" in raw_meta:
+                scrub["displayName"] = None
+            if not scrub:
+                return (current_meta, False)
+            scrub_req: dict[str, Any] = {"metadata": scrub}
+            raw_rev = current_meta.get("revision") if isinstance(current_meta, dict) else None
+            if isinstance(raw_rev, int) and not isinstance(raw_rev, bool):
+                scrub_req["expectedRevision"] = raw_rev
+            try:
+                scrubbed = await self._patch_json(
+                    f"/api/v1/agents/{quote(owner_id, safe='')}/metadata",
+                    scrub_req,
+                    **scope_kw,
+                )
+                if isinstance(scrubbed, dict) and isinstance(scrubbed.get("metadata"), dict):
+                    return (scrubbed, False)
+                refreshed = await self._get(
+                    f"/api/v1/agents/{quote(owner_id, safe='')}/metadata",
+                    **scope_kw,
+                )
+                return (refreshed, False)
+            except PluginCommandError as err:
+                status = getattr(err, "status_code", None)
+                if attempt == 0 and status in (409, 412):
+                    current_meta = None
+                    continue
+                return (current_meta if isinstance(current_meta, dict) else meta_payload, True)
+        return (current_meta, True)
+
     def _build_operator_profile_result(
         self,
         *,
@@ -12315,6 +12423,8 @@ class NexusBackend:
         internal_name: str,
         metadata_payload: Any,
         source: str | None,
+        owner_profile: dict[str, Any] | None = None,
+        legacy_metadata_cleanup_failed: bool = False,
     ) -> NexusOperatorProfileResult:
         raw_meta = (
             metadata_payload.get("metadata")
@@ -12323,8 +12433,41 @@ class NexusBackend:
         )
         raw_rev = metadata_payload.get("revision") if isinstance(metadata_payload, dict) else 0
         revision = raw_rev if isinstance(raw_rev, int) and not isinstance(raw_rev, bool) and raw_rev >= 0 else 0
-        display_name = self._clean_operator_display_name(raw_meta.get("displayName"), strict=False)
         avatar_dict = parse_agent_avatar_safe(raw_meta.get("avatar"))
+        cleaned_source = source.rstrip("/") if isinstance(source, str) and source.strip() else None
+        if owner_profile is not None:
+            resolved_owner_id = str(owner_profile.get("ownerId") or owner_id).strip()
+            resolved_name = str(owner_profile.get("name") or internal_name).strip()
+            email = self._clean_operator_email(owner_profile.get("email"), strict=False) or ""
+            share_email = bool(owner_profile.get("shareEmailWithPeers"))
+            raw_updated = owner_profile.get("updatedAtMs")
+            updated_at_ms = (
+                raw_updated
+                if isinstance(raw_updated, int)
+                and not isinstance(raw_updated, bool)
+                and raw_updated >= 0
+                else None
+            )
+            return NexusOperatorProfileResult(
+                ok=True,
+                id=resolved_owner_id,
+                internalName=resolved_name,
+                displayName=None,
+                name=resolved_name,
+                avatar=(
+                    NexusAgentAvatar.model_validate(avatar_dict)
+                    if avatar_dict is not None
+                    else None
+                ),
+                email=email,
+                shareEmailWithPeers=share_email,
+                ownerProfileSupported=True,
+                ownerProfileUpdatedAtMs=updated_at_ms,
+                revision=revision,
+                source=cleaned_source,
+                legacyMetadataCleanupFailed=legacy_metadata_cleanup_failed,
+            )
+        display_name = self._clean_operator_display_name(raw_meta.get("displayName"), strict=False)
         email = self._clean_operator_email(raw_meta.get("email"), strict=False) or ""
         return NexusOperatorProfileResult(
             ok=True,
@@ -12338,14 +12481,17 @@ class NexusBackend:
                 else None
             ),
             email=email,
+            shareEmailWithPeers=False,
+            ownerProfileSupported=False,
+            ownerProfileUpdatedAtMs=None,
             revision=revision,
-            source=source.rstrip("/") if isinstance(source, str) and source.strip() else None,
+            source=cleaned_source,
         )
 
     async def operator_profile_get(
         self, body: NexusOperatorProfileGetArgs, app_handle: "AppHandle"
     ) -> NexusOperatorProfileResult:
-        """Read the local human operator's durable h_* identity and profile metadata from Nexus."""
+        """Read the local human operator's durable h_* identity and profile from Nexus."""
         client = await self._source_client(body.expected_gateway_url)
         captured = (
             (client.configured_gateway, client.auth)
@@ -12353,6 +12499,9 @@ class NexusBackend:
             else None
         )
         owner_id, internal_name = await self._resolve_operator_identity(captured)
+        owner_profile = await self._try_get_owner_profile(
+            captured, expected_owner_id=owner_id
+        )
         meta_payload = await self._get(
             f"/api/v1/agents/{quote(owner_id, safe='')}/metadata",
             **({"captured_scope": captured} if captured is not None else {}),
@@ -12361,19 +12510,31 @@ class NexusBackend:
             owner_id=owner_id,
             internal_name=internal_name,
             metadata_payload=meta_payload,
+            owner_profile=owner_profile,
             source=body.expected_gateway_url or client.configured_gateway,
         )
 
     async def operator_profile_update(
         self, body: NexusOperatorProfileUpdateArgs, app_handle: "AppHandle"
     ) -> NexusOperatorProfileResult:
-        """Update displayName, avatar, or email on the durable h_* identity metadata in Nexus."""
-        patch: dict[str, Any] = {}
+        """Update name, email, peer email visibility, or avatar for the durable h_* operator."""
         fields = body.model_fields_set
+        cleaned_name: str | None = None
+        cleaned_display_name: str | None = None
+        if "name" in fields:
+            cleaned_name = self._clean_operator_display_name(body.name, strict=True)
+            if cleaned_name is None:
+                raise PluginCommandError("Name can't be empty.", kind="user")
         if "display_name" in fields:
-            patch["displayName"] = self._clean_operator_display_name(
+            cleaned_display_name = self._clean_operator_display_name(
                 body.display_name, strict=True
             )
+        if "name" in fields and "display_name" in fields and cleaned_name != cleaned_display_name:
+            raise PluginCommandError(
+                "Provide either name or displayName, not conflicting values.", kind="user"
+            )
+
+        validated_avatar: Any = None
         if "avatar" in fields:
             raw_avatar = (
                 body.avatar.model_dump(by_alias=True, exclude_none=True)
@@ -12381,11 +12542,21 @@ class NexusBackend:
                 else None
             )
             try:
-                patch["avatar"] = validate_agent_avatar(raw_avatar)
+                validated_avatar = validate_agent_avatar(raw_avatar)
             except ValueError as error:
                 raise PluginCommandError(str(error), kind="user") from error
+
+        cleaned_email: str | None = None
         if "email" in fields:
-            patch["email"] = self._clean_operator_email(body.email, strict=True)
+            cleaned_email = self._clean_operator_email(body.email, strict=True)
+
+        share_email_value: bool | None = None
+        if "share_email_with_peers" in fields:
+            if not isinstance(body.share_email_with_peers, bool):
+                raise PluginCommandError(
+                    "shareEmailWithPeers must be true or false.", kind="user"
+                )
+            share_email_value = body.share_email_with_peers
 
         client = await self._source_client(body.expected_gateway_url)
         captured = (
@@ -12394,6 +12565,104 @@ class NexusBackend:
             else None
         )
         owner_id, internal_name = await self._resolve_operator_identity(captured)
+        if body.expected_owner_id is not None and body.expected_owner_id.strip() != owner_id:
+            raise PluginCommandError(
+                "Active operator profile identity changed before saving. Reload and try again.",
+                kind="stale",
+            )
+        current_owner_profile = await self._try_get_owner_profile(
+            captured, expected_owner_id=owner_id
+        )
+        source_label = body.expected_gateway_url or client.configured_gateway
+
+        if current_owner_profile is not None:
+            owner_patch: dict[str, Any] = {}
+            if "name" in fields:
+                owner_patch["name"] = cleaned_name
+            elif "display_name" in fields:
+                if cleaned_display_name is None:
+                    raise PluginCommandError("Name can't be empty.", kind="user")
+                owner_patch["name"] = cleaned_display_name
+            if "email" in fields:
+                owner_patch["email"] = cleaned_email
+            if share_email_value is not None:
+                owner_patch["shareEmailWithPeers"] = share_email_value
+
+            meta_patch: dict[str, Any] = {}
+            if "avatar" in fields:
+                meta_patch["avatar"] = validated_avatar
+
+            meta_payload: Any = None
+            updated_owner_profile: dict[str, Any] = current_owner_profile
+            if meta_patch:
+                req_payload: dict[str, Any] = {"metadata": meta_patch}
+                if body.expected_revision is not None:
+                    req_payload["expectedRevision"] = body.expected_revision
+                meta_payload = await self._patch_json(
+                    f"/api/v1/agents/{quote(owner_id, safe='')}/metadata",
+                    req_payload,
+                    **({"captured_scope": captured} if captured is not None else {}),
+                )
+            if owner_patch:
+                patched_owner = await self._patch_json(
+                    "/api/v1/owner/profile",
+                    owner_patch,
+                    **({"captured_scope": captured} if captured is not None else {}),
+                )
+                updated_owner_profile = self._validate_owner_profile_payload(
+                    patched_owner, expected_owner_id=owner_id
+                )
+            if meta_patch or owner_patch:
+                self._invalidate_affordance_cache(
+                    agent_ref=owner_id, reason="operator_profile_update"
+                )
+            # Scrub any stale legacy email or displayName left in agent-readable
+            # metadata on every owner-profile update (including sharing-only changes).
+            # Let the guarded scrub perform the first metadata GET when owner_patch
+            # committed so a transient metadata GET failure (e.g. 503) still returns
+            # the committed owner profile alongside the cleanup warning.
+            cleanup_failed = False
+            if owner_patch:
+                meta_payload, cleanup_failed = await self._scrub_legacy_public_profile_metadata(
+                    owner_id=owner_id,
+                    meta_payload=meta_payload,
+                    captured=captured,
+                )
+            elif not isinstance(meta_payload, dict) or not isinstance(
+                meta_payload.get("metadata"), dict
+            ):
+                meta_payload = await self._get(
+                    f"/api/v1/agents/{quote(owner_id, safe='')}/metadata",
+                    **({"captured_scope": captured} if captured is not None else {}),
+                )
+            return self._build_operator_profile_result(
+                owner_id=owner_id,
+                internal_name=internal_name,
+                metadata_payload=meta_payload,
+                owner_profile=updated_owner_profile,
+                source=source_label,
+                legacy_metadata_cleanup_failed=cleanup_failed,
+            )
+
+        if "email" in fields:
+            raise PluginCommandError(
+                "Saving your email requires a local Nexus connection that supports private owner profiles.",
+                kind="user",
+            )
+        if share_email_value is not None:
+            raise PluginCommandError(
+                "Sharing your email with linked computers requires a local Nexus connection that supports private owner profiles.",
+                kind="user",
+            )
+
+        patch: dict[str, Any] = {}
+        if "name" in fields:
+            patch["displayName"] = cleaned_name
+        elif "display_name" in fields:
+            patch["displayName"] = cleaned_display_name
+        if "avatar" in fields:
+            patch["avatar"] = validated_avatar
+
         if not patch:
             meta_payload = await self._get(
                 f"/api/v1/agents/{quote(owner_id, safe='')}/metadata",
@@ -12403,9 +12672,9 @@ class NexusBackend:
                 owner_id=owner_id,
                 internal_name=internal_name,
                 metadata_payload=meta_payload,
-                source=body.expected_gateway_url or client.configured_gateway,
+                source=source_label,
             )
-        req_payload: dict[str, Any] = {"metadata": patch}
+        req_payload = {"metadata": patch}
         if body.expected_revision is not None:
             req_payload["expectedRevision"] = body.expected_revision
         patched = await self._patch_json(
@@ -12423,7 +12692,7 @@ class NexusBackend:
             owner_id=owner_id,
             internal_name=internal_name,
             metadata_payload=patched,
-            source=body.expected_gateway_url or client.configured_gateway,
+            source=source_label,
         )
 
     async def kill_agent(

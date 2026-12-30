@@ -2,8 +2,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import { ArrowRight, ChevronDown, ChevronRight, ChevronUp, PanelRight, Pin, Plus, Settings, X, type LucideIcon } from "lucide-react";
 import { withLookedAt } from "@/lib/lookedAt";
 import type { AgentReach, ReachableAgent, UnsentWords } from "@/stores/workbench/agentReach";
-import { Button, IconButton, Identicon } from "@/ui/design/primitives";
-import { AttachmentTray, ComposerDraft, getAgentPeekDraft, PeekMessageBody, peekPreviewSnippet, revokeAttachmentPreview, setAgentPeekDraft, subscribeAgentPeekDraft, SUPPORTED_ATTACHMENT_TOOLTIP, useImageAttachment } from "@/ui/extensions/host";
+import { Button, IconButton, Identicon, Textarea } from "@/ui/design/primitives";
+import { AttachmentTray, ChatMessageItem, ComposerDraft, getAgentPeekDraft, PeekMessageBody, peekPreviewSnippet, revokeAttachmentPreview, setAgentPeekDraft, subscribeAgentPeekDraft, SUPPORTED_ATTACHMENT_TOOLTIP, useImageAttachment } from "@/ui/extensions/host";
 
 /** What the person is looking at. It goes along with a message until it is taken away. */
 export type LookedAt = Readonly<{ icon: LucideIcon; words: string; title: string; link: string }>;
@@ -67,6 +67,14 @@ export function SmallChat({ reach, agent, lookedAt, quiet = false, open, visible
   const atEnd = useRef(true);
   const { name } = agent;
   const messages = chat?.messages ?? [];
+  // A keystroke need not rebuild the conversation's Markdown and reference chips.
+  const rows = useMemo(() => open && messages.map(({ id, mine, body, streaming, aside }) =>
+    aside ? <p key={id} className="lens-access-aside">{body}</p> : (
+      <ChatMessageItem key={id} layout={mine ? "bubble-end" : "bubble-start"}>
+        <PeekMessageBody content={body} mine={mine} streaming={streaming} alreadyDecoded />
+      </ChatMessageItem>
+    )
+  ), [messages, open]);
   const last = messages.at(-1);
   const working = chat?.turnActive ?? agent.working;
   const refused = !chat ? "Connecting…" : chat.canSend === false || !chat.send ? chat.cannotSendReason ?? "It takes no messages now" : null;
@@ -140,9 +148,7 @@ export function SmallChat({ reach, agent, lookedAt, quiet = false, open, visible
           atEnd.current = at.scrollHeight - at.scrollTop - at.clientHeight < 28;
           scrollMemory.set(agent.key, { scrollTop: at.scrollTop, atEnd: atEnd.current });
         }}>
-        {messages.map(({ id, mine, body, streaming, aside }) => aside ? <p key={id} className="lens-access-aside">{body}</p> : <div key={id} data-mine={mine || undefined}>
-          <PeekMessageBody content={body} mine={mine} streaming={streaming} alreadyDecoded />
-        </div>)}
+        {rows}
         {!messages.length && chat && <p className="lens-access-first">Write the first message</p>}
         {working && <small role="status">Working</small>}
       </div>
@@ -168,7 +174,7 @@ export function SmallChat({ reach, agent, lookedAt, quiet = false, open, visible
         for (const file of chosen) await box.attachImageFile(file);
       }} />
       <IconButton type="button" variant="ghost" size="icon-sm" aria-label="Attach a file" title={SUPPORTED_ATTACHMENT_TOOLTIP} disabled={!!refused} onClick={() => { setChoosing(true); choose.current?.click(); }}><Plus aria-hidden="true" /></IconButton>
-      <textarea ref={field} rows={1} aria-label={`Message ${name}`} placeholder={refused ?? `Message ${name}`} disabled={!!refused} value={words}
+      <Textarea bare ref={field} rows={1} aria-label={`Message ${name}`} placeholder={refused ?? `Message ${name}`} disabled={!!refused} value={words}
         onChange={(event) => { setTrouble(null); setAgentPeekDraft(draftKey, event.target.value); }} onKeyDown={keyed} />
       {along && Along && <button type="button" className="lens-access-along" title={`${name} is told what you are looking at: ${along.title}. Press to leave it out.`}
         aria-label={`Leave out ${along.words}`} onClick={() => { setWithout(along.link); field.current?.focus(); }}>

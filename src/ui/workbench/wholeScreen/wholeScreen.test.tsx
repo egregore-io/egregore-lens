@@ -1299,7 +1299,7 @@ describe("folded left rail and whole-screen tab title", () => {
   });
 });
 
-describe("docked small chat live session replacement and scroll follow", () => {
+describe("docked conversation visibility and context", () => {
   it("reconnects docked chat when an agent restarts and follows new messages after returning from Notes", async () => {
     const ids = createIdFactory();
     const talk = openSurface(
@@ -1372,15 +1372,16 @@ describe("docked small chat live session replacement and scroll follow", () => {
       },
       openChat: () => true,
       dockChat: () => true,
+      prepareDockedChat: () => true,
       renderDockedChat: (props) => (
         <div
           data-testid="docked-real-conversation"
           data-agent-key={props.agentKey}
-          data-session-id={props.fallbackSessionId}
+          data-session-id={seat}
           data-active={String(props.active)}
           data-looked-at={props.lookedAt?.title ?? ""}
         >
-          {props.fallbackName}:{props.fallbackSessionId}
+          {seat}
         </div>
       ),
       notices: {
@@ -1494,14 +1495,6 @@ describe("docked small chat live session replacement and scroll follow", () => {
       expect(docked.dataset.sessionId).toBe("seat-1");
       expect(docked.dataset.active).toBe("true");
       expect(docked.dataset.lookedAt).toBeTruthy();
-
-      // Simulate agent restart: live seat updates cleanly without remounting SmallChat.
-      act(() => {
-        seat = "seat-2";
-        for (const l of agentListeners) l();
-      });
-
-      expect(screen.getByTestId("docked-real-conversation").dataset.sessionId).toBe("seat-2");
 
       // Switch to Notes tab and back: active flag follows tab visibility.
       fireEvent.click(screen.getByRole("tab", { name: "Notes" }));

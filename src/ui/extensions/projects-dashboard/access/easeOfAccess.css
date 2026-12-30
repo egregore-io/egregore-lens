@@ -160,8 +160,8 @@
     display: flex; flex-direction: column; gap: 12px; min-height: 190px; max-height: 340px; padding: 4px 18px 8px; overflow: auto;
     overscroll-behavior: contain; scrollbar-width: thin; outline: none;
   }
-  .lens-access-said > div { max-width: 88%; min-width: 0; overflow-wrap: anywhere; }
-  .lens-access-said > div[data-mine] { align-self: flex-end; padding: 8px 13px; border-radius: 14px; background: var(--lens-surface-selected); color: var(--lens-text-primary); }
+  .lens-access-said > .lens-chat-item { flex: none; max-width: 88%; min-width: 0; overflow-wrap: anywhere; }
+  .lens-access-said > .lens-chat-item-bubble-end { align-self: flex-end; padding: 8px 13px; border-radius: 14px; background: var(--lens-surface-selected); color: var(--lens-text-primary); }
   .lens-access-said .lens-peek-rich-body { font-size: .90625rem; line-height: 1.45; }
   .lens-access-chat small { color: var(--lens-good); font-size: .84375rem; }
   .lens-access-first { color: var(--lens-text-faint); }

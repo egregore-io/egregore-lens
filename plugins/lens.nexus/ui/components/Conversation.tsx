@@ -34,7 +34,6 @@ import {
 } from "react";
 import { Clock, RotateCcw, Send, TriangleAlert, X } from "lucide-react";
 import { humanErrorMessage } from "@/lib/humanErrors";
-import { withLookedAt } from "@/lib/lookedAt";
 import type { DockedChatContext } from "@/stores/workbench/agentReach";
 import { phoneCacheActive } from "@/lib/phoneCache";
 import { useLiveTextPreview } from "../liveTextPreview";
@@ -477,7 +476,7 @@ export function returnDraftToSession(
   const { seats, retained } = nexusDrafts(ui);
   const open = [...seats.values()].filter(seat => seat.transferKey === transferKey);
   if (open.length) {
-    for (const { draft } of open) draft.store.setText(add(draft.store.getSnapshot().text));
+    for (const draft of new Set(open.map(seat => seat.draft))) draft.store.setText(add(draft.store.getSnapshot().text));
     if (files) open[0]!.draft.store.restoreAttachments(files.takeAttachments(files.getSnapshot().attachments.map(item => item.id)));
     return;
   }
@@ -866,6 +865,8 @@ export function makeConversation(ui: NexusUi) {
         : null;
     /** The chat's own identity key in the draft registry. */
     const identityDraftKey = transferKey ? `${mode}:${transferKey}` : null;
+    const sharedKey = mode === "session" && !mismatched && frameSurfaceId ? identityDraftKey : null;
+    const [seatRevision, rejoin] = useState(0);
     const requestedSourceKey =
       typeof sourceSurfaceId === "string" && sourceSurfaceId.trim()
         ? `surface:${sourceSurfaceId.trim()}`
@@ -906,9 +907,9 @@ export function makeConversation(ui: NexusUi) {
       const held = transferArmed
         ? (requestedSourceKey ? activeMap?.get(requestedSourceKey) : undefined) ??
           (draftKey ? activeMap?.get(draftKey) : undefined) ??
-          (identityDraftKey ? activeMap?.get(identityDraftKey) : undefined)
+          (sharedKey ? activeMap.get(sharedKey) : undefined)
         : frameSurfaceId && draftKey
-          ? activeMap?.get(draftKey) ?? (identityDraftKey ? activeMap?.get(identityDraftKey) : undefined)
+          ? activeMap?.get(draftKey) ?? (sharedKey ? activeMap.get(sharedKey) : undefined)
           : undefined;
       if (!mismatched && held && canReuse(held)) {
         return {
@@ -986,6 +987,8 @@ export function makeConversation(ui: NexusUi) {
       agentId,
       sessionId,
       resolvedThreadId,
+      seatRevision,
+      sharedKey,
       frameSurfaceId,
       mismatched,
       params.node,
@@ -1036,8 +1039,16 @@ export function makeConversation(ui: NexusUi) {
         }
       }
     }
-    useEffect(() => {
+    useLayoutEffect(() => {
+      // Two surfaces may render in the same commit. The first to mount owns
+      // the editor. Join it before paint, without publishing the second one.
+      const other = sharedKey ? nexusDrafts(ui).seats.get(sharedKey) : null;
+      if (other && other.draft !== draft && other.viewer === drafts.viewer && other.gateway === drafts.gateway) {
+        rejoin(value => value + 1);
+        return;
+      }
       draft.mounts++;
+      const seatEntry = { draft, transferKey, viewer: drafts.viewer, gateway: drafts.gateway };
       if (drafts.consumedRetainedKey) {
         nexusDrafts(ui).retained.delete(drafts.consumedRetainedKey);
       }
@@ -1053,26 +1064,24 @@ export function makeConversation(ui: NexusUi) {
           activeMap.delete(requestedSourceKey);
           nexusDrafts(ui).retained.delete(requestedSourceKey);
         }
-        const seatEntry = {
-          draft,
-          transferKey,
-          viewer: drafts.viewer,
-          gateway: drafts.gateway,
-        };
         activeMap.set(draftKey, seatEntry);
-        if (identityDraftKey) {
-          activeMap.set(identityDraftKey, seatEntry);
+        if (sharedKey) {
+          activeMap.set(sharedKey, seatEntry);
         }
       }
       return () => {
         draft.mounts--;
         // A StrictMode effect remount or move handoff immediately reacquires the same draft.
         queueMicrotask(() => {
+          if (draft.mounts && draftKey && sharedKey) {
+            const seats = nexusDrafts(ui).seats;
+            if (seats.get(draftKey) === seatEntry) seats.delete(draftKey);
+          }
           if (!draft.mounts) {
             if (draftKey) {
               const activeMap = nexusDrafts(ui).seats;
-              if (identityDraftKey && activeMap?.get(identityDraftKey)?.draft === draft) {
-                activeMap.delete(identityDraftKey);
+              if (sharedKey && activeMap.get(sharedKey)?.draft === draft) {
+                activeMap.delete(sharedKey);
               }
               if (activeMap?.get(draftKey)?.draft === draft) {
                 activeMap.delete(draftKey);
@@ -1095,8 +1104,9 @@ export function makeConversation(ui: NexusUi) {
                     ...draft.restoring.map(row => row.body),
                     snap.text || (ownsOptimisticClear && pendingAttempt ? pendingAttempt.message : ""),
                   ].filter(Boolean).join("\n\n");
-                  if (text) {
+                  if (text || snap.attachments.length) {
                     const entry = {
+                      attachments: draft.store.takeAttachments(snap.attachments.map(file => file.id)),
                       text,
                       transferKey,
                       viewer: drafts.viewer,
@@ -1129,7 +1139,7 @@ export function makeConversation(ui: NexusUi) {
           }
         });
       };
-    }, [draft, draftKey, drafts.consumedRetainedKey, drafts.gateway, drafts.viewer, frameSurfaceId, identityDraftKey, requestedSourceKey, transferKey]);
+    }, [draft, draftKey, sharedKey, drafts.consumedRetainedKey, drafts.gateway, drafts.viewer, frameSurfaceId, identityDraftKey, requestedSourceKey, transferKey]);
     if (mismatched) {
       // Nothing loads: no history read, observer, composer or controls.
       return (
@@ -5101,9 +5111,6 @@ function makeLiveConversation(ui: NexusUi) {
                 remoteDmUnreachableError(displayTarget, remoteUnreachableNode),
               );
             }
-            if (mode === "session" && activeLookedAt) {
-              text = withLookedAt(text, activeLookedAt);
-            }
             let dmAttemptOptions: DmAttemptOptions | undefined;
             let activeDmAttempt: DmDraftAttempt | null = null;
             let dmAttemptSettled = false;
@@ -7069,6 +7076,7 @@ function makeLiveConversation(ui: NexusUi) {
                 <Composer
                   key={draft.key}
                   draftStore={draft.store}
+                  lookedAt={activeLookedAt}
                   autoFocus={draft.focus}
                   draftAction={active === false ? undefined : capture => (
                     <VoiceInput key={snapshot.sourceEpoch} capture={capture} backend={ui.ctx.backend}
@@ -7083,8 +7091,8 @@ function makeLiveConversation(ui: NexusUi) {
                   allowMentions={mode !== "session"}
                   // Any conversation with a composer: an ask-user card can come from a channel or DM too.
                   actionBand={<InteractiveElementDock embedded />}
-                  noticeBand={
-                    compactFailure ? (
+                  noticeBand={<>
+                    {compactFailure ? (
                       <AuxNoticeStrip
                         tone="danger"
                         className="nx-compact-held-cue nx-compact-request-cue"
@@ -7162,7 +7170,8 @@ function makeLiveConversation(ui: NexusUi) {
                       )
                     ) : refusalNotice ? refusalNotice : (awaitedSince !== null || (firstReply && !answerDrawn)) && !turnRunning ? (
                       <PendingWork startedAt={awaitedSince ?? firstReply!.when} />
-                    ) : activeLookedAt ? (
+                    ) : null}
+                    {activeLookedAt ? (
                       <AuxNoticeStrip
                         tone="neutral"
                         data-testid="nexus-looked-at-cue"
@@ -7181,8 +7190,8 @@ function makeLiveConversation(ui: NexusUi) {
                           </button>
                         }
                       />
-                    ) : null
-                  }
+                    ) : null}
+                  </>}
                 />
               )}
             />

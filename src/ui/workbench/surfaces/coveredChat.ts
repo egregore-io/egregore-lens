@@ -49,7 +49,11 @@ export function coversChat(state: WorkbenchLayoutState): InFront | null {
     ? surfaceForDisplay(state.surfaces[right.activeSurfaceId]) : null;
   const surface = beside ?? surfaceInFront(state);
   if (!surface || surface.kind === "picker") return null;
-  return { surface, words: LOOKED_AT[surface.kind] ?? "this page" };
+  return { surface, words: lookedAtWords(surface) };
+}
+
+export function lookedAtWords(surface: SurfaceInstance): string {
+  return LOOKED_AT[surface.kind] ?? "this page";
 }
 
 /** The chat that is behind it: the one looked at last while it is open, else the one opened last. */

@@ -9,6 +9,9 @@ import { acquireRuntimeWatch, retireIdleRuntimeWatchesForTests } from "../runtim
 import type { RuntimeSnapshotState } from "../runtimeSnapshotState";
 import type { PluginContext } from "../plugin-api";
 import { NexusUi } from "../runtime";
+import { createAgentReach } from "../agentReach";
+import { SurfaceFrameContext } from "@/ui/workbench/frame/surfaceHeader";
+import { ComposerDraft } from "@/ui/features/chat/composer/ComposerDraft";
 import { makeConversation } from "./Conversation";
 
 vi.mock("@/stores/ai/providers", () => ({
@@ -251,6 +254,38 @@ afterEach(() => {
 });
 
 describe("Conversation model choice with bridge switches off", () => {
+  it("shares one editor when the pane and whole-screen rail mount together and hands over unsent words once", async () => {
+    const { ui } = createHarness();
+    await ui.store.refresh();
+    const reach = createAgentReach(ui);
+    disposers.push(() => reach.dispose());
+    const Conversation = makeConversation(ui);
+    const sourceEpoch = ui.store.getSnapshot().sourceEpoch ?? 0;
+    const dock = { agentKey: AUTHORITY.agentId, gatewayUrl: GATEWAY, sourceEpoch, active: true, lookedAt: null };
+    const views = (rail = dock) => <>
+      <SurfaceFrameContext.Provider value={{ key: "pane", placement: "main", underAppHeader: false }}>
+        <Conversation params={{ mode: "session", target: "worker", ...AUTHORITY }} active updateParams={() => {}} />
+      </SurfaceFrameContext.Provider>
+      {reach.renderDockedChat?.(rail)}
+    </>;
+    const { container, rerender } = render(views());
+    const inputs = () => Array.from(container.querySelectorAll<HTMLTextAreaElement>(".lens-composer-input"));
+    await waitFor(() => expect(inputs()).toHaveLength(2));
+    fireEvent.change(inputs()[1]!, { target: { value: "Existing" } });
+    expect(inputs()[0]!.value).toBe("Existing");
+    const agent = { key: AUTHORITY.agentId, seat: AUTHORITY.sessionId, agentId: AUTHORITY.agentId,
+      name: "worker", seed: "worker", working: false, offline: false, state: "Idle", gatewayUrl: GATEWAY, sourceEpoch };
+    const unsent = { text: "From corner", files: new ComposerDraft(), clear: vi.fn() };
+    act(() => { expect(reach.prepareDockedChat?.(agent, unsent)).toBe(true); });
+    expect(unsent.clear).toHaveBeenCalledOnce();
+    expect(inputs().map(input => input.value)).toEqual(["From corner\n\nExisting", "From corner\n\nExisting"]);
+    rerender(views({ ...dock, sourceEpoch: sourceEpoch + 1 }));
+    expect(inputs()).toHaveLength(1);
+    fireEvent.change(inputs()[0]!, { target: { value: "Still here" } });
+    rerender(views());
+    expect(inputs()[1]!.value).toBe("Still here");
+  });
+
   it("falls back to fleet telemetry before runtime_watch arrives and lets the operator switch models over Gateway", async () => {
     const { ui, invoke, configureCalls } = createHarness();
     await ui.store.refresh();

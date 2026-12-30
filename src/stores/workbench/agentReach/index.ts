@@ -11,6 +11,8 @@ export type ReachableAgent = Readonly<{
   key: string;
   /** Another one each time it is started anew. */
   seat: string;
+  gatewayUrl?: string | null;
+  sourceEpoch?: number;
   name: string;
   agentId: string | null;
   seed: string;
@@ -45,9 +47,8 @@ export type DockedChatContext = Readonly<{
 
 export type DockedChatProps = Readonly<{
   agentKey: string;
-  fallbackName: string;
-  fallbackAgentId: string | null;
-  fallbackSessionId: string;
+  gatewayUrl: string | null;
+  sourceEpoch: number;
   active: boolean;
   lookedAt: DockedChatContext | null;
 }>;
@@ -68,6 +69,7 @@ export type AgentReach = Readonly<{
    */
   dockChat(key: string, unsent: UnsentWords): boolean;
   /** Render the real chat component docked beside a whole-screen window. */
+  prepareDockedChat?(agent: ReachableAgent, unsent: UnsentWords): boolean;
   renderDockedChat?(props: DockedChatProps): ReactNode;
   notices: Readonly<{
     getSnapshot(): readonly AgentNotice[];

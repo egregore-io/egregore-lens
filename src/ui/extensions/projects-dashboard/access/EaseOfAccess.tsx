@@ -27,7 +27,7 @@ import {
   useWholeScreenSurface,
 } from "@/ui/workbench/wholeScreen";
 import { activeWorkbenchViewIdFromSnapshot } from "@/ui/workbench/routing";
-import { chatBehind, coversChat, inSight, surfaceInFront, titleInFront, type InFront } from "@/ui/workbench/surfaces/coveredChat";
+import { chatBehind, coversChat, lookedAtWords, inSight, surfaceInFront, titleInFront, type InFront } from "@/ui/workbench/surfaces/coveredChat";
 import { AgentRequestCard, NeedsYouCard } from "../NeedsYouCard";
 import { NeedDiscussions } from "../ProjectMatters";
 import { officialProjectIntegration } from "../projectDependencyState";
@@ -418,7 +418,8 @@ function Corner({ requests, limits, reach, layout, cover, agents, recent }: Prop
       pin={reachable ? { held: pinned === partner.key, toggle: () => hold(partner.key) } : undefined}
       others={reachable || waiting.length || notices.length ? waiting.length : null} back={everything} somebodyElse={() => go({ at: "team" })} openChat={() => openChat(partner)}
       dock={wholeScreenOwner && slotsStore
-        ? () => {
+        ? (unsent) => {
+            if (!reach.renderDockedChat || !reach.prepareDockedChat?.(partner, unsent)) return false;
             const partnerKey = partner.key;
             const fallbackPartner = partner;
             slotsStore.dockChat(wholeScreenOwner.id, {
@@ -431,7 +432,7 @@ function Corner({ requests, limits, reach, layout, cover, agents, recent }: Prop
                   ownerSurface={wholeScreenOwner}
                   reach={reach}
                   agentKey={partnerKey}
-                  fallbackAgent={fallbackPartner}
+                  capturedAgent={fallbackPartner}
                 />
               ),
               onUndock: () => {
@@ -461,26 +462,22 @@ function DockedConversation({
   ownerSurface,
   reach,
   agentKey,
-  fallbackAgent,
+  capturedAgent,
 }: {
   ownerId: string;
   ownerSurface: SurfaceInstance;
   reach: AgentReach;
   agentKey: string;
-  fallbackAgent: ReachableAgent;
+  capturedAgent: ReachableAgent;
 }) {
-  const { agents } = reach.useAgents(true);
-  const liveAgent =
-    agents.find((candidate) => candidate.key === agentKey) ?? fallbackAgent;
   const rightState = useSurfaceRightState(ownerId);
   const visible = rightState.open && rightState.activeTabId === "@chat";
   const lookedAt = useLookedAt(ownerSurface);
   return reach.renderDockedChat
     ? reach.renderDockedChat({
         agentKey,
-        fallbackName: liveAgent.name,
-        fallbackAgentId: liveAgent.agentId,
-        fallbackSessionId: liveAgent.seat,
+        gatewayUrl: capturedAgent.gatewayUrl ?? null,
+        sourceEpoch: capturedAgent.sourceEpoch ?? 0,
         active: visible,
         lookedAt,
       })
@@ -542,7 +539,7 @@ function useLookedAt(surface: SurfaceInstance | null, fallbackWords?: string): L
   return surface
     ? {
         icon: ICONS[surface.kind] ?? AppWindow,
-        words: shown?.words ?? fallbackWords ?? titleInFront(surface),
+        words: shown?.words ?? fallbackWords ?? lookedAtWords(surface),
         title: shown?.text ?? titleInFront(surface),
         link: oneLine(shown?.text ?? (declared?.link?.trim() || titleInFront(surface))),
       }

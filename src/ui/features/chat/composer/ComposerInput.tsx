@@ -1,3 +1,4 @@
+import { withLookedAt } from "@/lib/lookedAt";
 import type { ComposerDraft, QueuedSend } from "./ComposerDraft";
 import { EffortSlider } from "@/ui/design/primitives/controls/EffortSlider";
 import { traceComposerSend } from "@/lib/lensSendTrace";
@@ -375,6 +376,7 @@ export function ComposerInput({
   defaultValue = "",
   draftStore,
   draftAction,
+  lookedAt,
   onChange,
   onSubmit,
   placeholder,
@@ -388,6 +390,7 @@ export function ComposerInput({
   defaultValue?: string;
   draftStore?: ComposerDraft;
   draftAction?: ComposerDraftAction;
+  lookedAt?: QueuedSend["lookedAt"];
   onChange?: (value: string) => void;
   onSubmit?: (
     text: string,
@@ -948,6 +951,7 @@ export function ComposerInput({
         clearAttachmentError();
         draftStore.enqueue({
           text: sourceText,
+          lookedAt,
           attachments: takeAttachments(sourceAttachments.map((attachment) => attachment.id)),
           ...(draftStore.voiceContext ? { voiceContext: draftStore.voiceContext } : {}),
         });
@@ -1031,7 +1035,7 @@ export function ComposerInput({
         await traceComposerSend(() => onSubmit(text, attachmentsToSend));
       } else {
         const input = {
-          text: textOnlyCommand ? submittedDraft : text,
+          text: textOnlyCommand ? submittedDraft : withLookedAt(text, (queued ? queued.lookedAt : lookedAt) ?? null),
           ...(voiceContext && !textOnlyCommand ? { voiceContext } : {}),
           ...(attachmentsToSend.length > 0
             ? { attachments: attachmentsToSend }
@@ -1057,6 +1061,7 @@ export function ComposerInput({
         draftStore.requeue(queued ?? {
           id: `requeued-${attemptId ?? "send"}`,
           text: submittedDraft,
+          lookedAt,
           attachments: sentAttachments,
           ...(voiceContext ? { voiceContext } : {}),
         });

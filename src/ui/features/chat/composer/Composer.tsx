@@ -1,6 +1,6 @@
 import { useDraftRecovery } from "./draftRecovery";
 import { useEffect, useRef, type ReactNode } from "react";
-import { useComposerDrafts, type ComposerDraft } from "./ComposerDraft";
+import { useComposerDrafts, type ComposerDraft, type QueuedSend } from "./ComposerDraft";
 import { AuxiliaryChatBar } from "./AuxiliaryChatBar";
 import { ComposerInput, type ComposerDraftAction } from "./ComposerInput";
 import { useChatContract } from "../chatContractContext";
@@ -23,6 +23,7 @@ export function Composer({
   onChange,
   draftStore,
   draftAction,
+  lookedAt,
   actionBand,
   noticeBand,
   allowMentions = true,
@@ -32,6 +33,7 @@ export function Composer({
   onChange?: (value: string) => void;
   draftStore?: ComposerDraft;
   draftAction?: ComposerDraftAction;
+  lookedAt?: QueuedSend["lookedAt"];
   actionBand?: ReactNode;
   noticeBand?: ReactNode;
   allowMentions?: boolean;
@@ -80,7 +82,7 @@ export function Composer({
       <div className="lens-chat-bar-column lens-composer-column u-stack">
         <AuxiliaryChatBar actionBand={actionBand} noticeBand={noticeBand} showWorkingState>
           <div className="lens-docked-composer lens-composer-shell u-stack u-relative">
-            <ComposerInput autoFocus={autoFocus} defaultValue={defaultValue} onChange={onChange} draftStore={ownedDraft} draftAction={draftAction} allowMentions={allowMentions} />
+            <ComposerInput lookedAt={lookedAt} autoFocus={autoFocus} defaultValue={defaultValue} onChange={onChange} draftStore={ownedDraft} draftAction={draftAction} allowMentions={allowMentions} />
           </div>
         </AuxiliaryChatBar>
       </div>

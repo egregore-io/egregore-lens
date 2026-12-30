@@ -11,6 +11,7 @@ import { switcherOrder } from "./components/PhoneAgentSwitcher";
 import { useNexusSnapshot } from "./hooks";
 import { isLivePresence, isRemoteMember, isSignInRequiredPresence, isUnreachablePresence, remoteNodeOf, SIGN_IN_REQUIRED_LABEL, type NexusMember } from "./model";
 import { createNexusAgentPeekSession } from "./nexusAgentPeek";
+import { resolveCurrentAgentOpenAuthority } from "./components/AgentContextMenu";
 import { openRosterAgent } from "./openRosterAgent";
 import type { NexusSessionLaneAuthority, NexusUi } from "./runtime";
 import { avatarForMember, type NexusSnapshot } from "./store";
@@ -29,10 +30,12 @@ const keyOf = (member: Pick<NexusMember, "agentId" | "name" | "node" | "remote">
 };
 const gatewayOf = ({ status }: NexusSnapshot) => status?.connected === true ? status.gatewayUrl?.trim() || null : null;
 
-function reachable(member: NexusMember, { avatars, gatewayOffline }: NexusSnapshot): ReachableAgent {
+function reachable(member: NexusMember, snapshot: NexusSnapshot): ReachableAgent {
+  const { avatars, gatewayOffline } = snapshot;
   const activity = resolveAgentActivity({ member, gatewayOffline: Boolean(gatewayOffline) });
   const away = Boolean(gatewayOffline) || isUnreachablePresence(member.presence) || !isLivePresence(member.presence);
   return {
+    gatewayUrl: gatewayOf(snapshot), sourceEpoch: snapshot.sourceEpoch ?? 0,
     key: keyOf(member), seat: member.sessionId ?? "", name: member.name, agentId: member.agentId ?? null,
     seed: avatarForMember(member, avatars).seed, working: activity.working, offline: away,
     state: gatewayOffline ? "Offline" : isUnreachablePresence(member.presence) ? "Unreachable"
@@ -65,60 +68,30 @@ export function createAgentReach(ui: NexusUi): AgentReach & { dispose(): void } 
     for (const listener of [...listeners]) listener();
   };
   const memberOf = (snapshot: NexusSnapshot, key: string) => snapshot.members.find((member) => keyOf(member) === key) ?? null;
-  const DockedRealConversation = makeConversation(ui);
-  function DockedRealChat(props: DockedChatProps) {
+  const Conversation = makeConversation(ui);
+  function resolveDock(snapshot: NexusSnapshot, agentKey: string, gatewayUrl: string | null, sourceEpoch: number) {
+    const member = memberOf(snapshot, agentKey);
+    if (!member || ui.store.replacingPublishedAuthority || snapshot.statusRetryPending) return null;
+    return resolveCurrentAgentOpenAuthority({
+      snapshot, member, capturedGatewayUrl: gatewayUrl, capturedSourceEpoch: sourceEpoch,
+    });
+  }
+
+  function DockedChat({ agentKey, gatewayUrl, sourceEpoch, active, lookedAt }: DockedChatProps) {
     const snapshot = useNexusSnapshot(ui.store);
-    const liveMember = memberOf(snapshot, props.agentKey);
-    const gatewayUrl = gatewayOf(snapshot);
-    const node = liveMember ? remoteNodeOf(liveMember) ?? undefined : undefined;
-    const target = liveMember?.name ?? props.fallbackName;
-    const agentId = liveMember?.agentId?.trim() || props.fallbackAgentId || "";
-    const sessionId = liveMember?.sessionId?.trim() || props.fallbackSessionId;
-    const params = useMemo(
-      () => ({
-        mode: "session" as const,
-        target,
-        ...(agentId ? { agentId } : {}),
-        ...(sessionId ? { sessionId } : {}),
-        ...(gatewayUrl ? { gatewayUrl } : {}),
-        ...(node ? { node } : {}),
-      }),
-      [agentId, gatewayUrl, node, sessionId, target],
-    );
-    const chatBinding = useMemo(
-      () =>
-        gatewayUrl && agentId && sessionId
-          ? exactAgentSideChatBinding(
-              {
-                gatewayUrl,
-                agentId,
-                sessionId,
-                ...(node ? { node } : {}),
-              },
-              target,
-            )
-          : undefined,
-      [agentId, gatewayUrl, node, sessionId, target],
-    );
-    const frameValue = useMemo(
-      () => ({
-        key: `docked-chat:${props.agentKey}`,
-        placement: "rail" as const,
-        underAppHeader: false,
-      }),
-      [props.agentKey],
-    );
-    return createElement(
-      SurfaceFrameContext.Provider,
-      { value: frameValue },
-      createElement(
-        DockedChatLookedAtContext.Provider,
-        { value: props.lookedAt },
-        createElement(DockedRealConversation, {
-          params,
-          chatBinding,
-          active: props.active,
-          updateParams: () => {},
+    const frame = useMemo(() => ({
+      key: `docked-chat:${agentKey}`, placement: "rail" as const, underAppHeader: false,
+    }), [agentKey]);
+    const current = resolveDock(snapshot, agentKey, gatewayUrl, sourceEpoch);
+    if (!current) return createElement("div", { role: "status", className: "nx-banner" }, "Chat unavailable. Reopen it from the current list of agents.");
+    const { name, authority } = current;
+    return createElement(SurfaceFrameContext.Provider, { value: frame },
+      createElement(DockedChatLookedAtContext.Provider, { value: lookedAt },
+        createElement(Conversation, {
+          key: authority.sessionId,
+          params: { mode: "session", target: name, ...authority },
+          chatBinding: exactAgentSideChatBinding(authority, name),
+          active, updateParams: () => {},
         }),
       ),
     );
@@ -160,7 +133,7 @@ export function createAgentReach(ui: NexusUi): AgentReach & { dispose(): void } 
       const gateway = gatewayOf(snapshot);
       const { members, avatars, gatewayOffline } = snapshot;
       const agents = useMemo(() => switcherOrder(members).filter(({ kind }) => kind !== "human").map((member) => reachable(member, snapshot))
-        .sort((a, b) => rank(a) - rank(b)), [avatars, gatewayOffline, members]);
+        .sort((a, b) => rank(a) - rank(b)), [avatars, gatewayOffline, members, gateway, snapshot.sourceEpoch]);
       const names = useMemo(() => wanted ? [...new Set(agents.map(({ name }) => name))] : NOBODY, [agents, wanted]);
       const spoken = useSwitcherRecency(ui, gateway, Boolean(gatewayOffline), names).times;
       const written = useSyncExternalStore(subscribeWrittenTo, () => readWrittenTo(gateway), () => readWrittenTo(gateway));
@@ -196,8 +169,17 @@ export function createAgentReach(ui: NexusUi): AgentReach & { dispose(): void } 
       }
       return true;
     },
+    prepareDockedChat(agent, { text, files, clear }) {
+      const current = resolveDock(ui.store.getSnapshot(), agent.key, agent.gatewayUrl ?? null, agent.sourceEpoch ?? 0);
+      if (!current || current.authority.sessionId !== agent.seat || current.authority.agentId !== agent.agentId) return false;
+      if (!current.authority.node && (text.trim() || files.getSnapshot().attachments.length)) {
+        returnDraftToSession(ui, current.authority, text, "", files);
+        clear();
+      }
+      return true;
+    },
     renderDockedChat(props) {
-      return createElement(DockedRealChat, props);
+      return createElement(DockedChat, props);
     },
     notices: {
       getSnapshot: () => notices,

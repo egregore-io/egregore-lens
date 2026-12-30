@@ -3741,7 +3741,9 @@ describe("conversation", () => {
       deliveryEvidence: "ack_pending_uncertain",
     } }));
     fireEvent.click(screen.getByRole("button", { name: "Dismiss queue message" }));
-    await waitFor(() => expect(ctx.fail).toHaveBeenCalledWith("nexus.queue_dismiss(integrator)", failure));
+    const queue = within(screen.getByTestId("durable-command-queue"));
+    expect((await queue.findByRole("alert")).textContent).toBeTruthy();
+    expect(invoke.mock.calls.filter(([verb]) => verb === "queue_dismiss")).toHaveLength(1);
     expect(screen.getByTestId("durable-command-queue").textContent).toContain("still unconfirmed");
     expect(invoke.mock.calls.filter(([verb]) => ["prompt", "steer", "queue_mutate"].includes(verb))).toEqual([]);
     view.unmount();

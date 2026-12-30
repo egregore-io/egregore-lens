@@ -666,18 +666,22 @@ it("coalesces thinking chunks by itemId separately from text chunks sharing the 
   const key = ui.sessionLaneKey("planner", authority);
   const sharedId = "item_shared_42";
   const events = [
-    savedHookEvent(1, { kind: "thinking", data: { itemId: sharedId, text: "Think " } }, 10),
-    savedHookEvent(2, { kind: "thinking", data: { itemId: sharedId, text: "harder." } }, 11),
-    savedHookEvent(3, { kind: "text", data: { itemId: sharedId, text: "Final " } }, 12),
-    savedHookEvent(4, { kind: "text", data: { itemId: sharedId, text: "answer." } }, 13),
+    savedHookEvent(1, { kind: "thinking", data: { itemId: sharedId, text: "Think" } }, 10),
+    savedHookEvent(2, { kind: "thinking", data: { itemId: sharedId, text: " " } }, 11),
+    savedHookEvent(3, { kind: "thinking", data: { itemId: sharedId, text: "harder." } }, 12),
+    savedHookEvent(4, { kind: "text", data: { itemId: sharedId, text: "Final " } }, 13),
+    savedHookEvent(5, { kind: "text", data: { itemId: sharedId, text: "answer." } }, 14),
   ];
   ui.sessionStream.seed(key, events as never, false);
-  // followingHistory === false with unresolved=raw projects both thinking (reasoning) and text
-  const rows = ui.sessionConversationRows("planner", "Supervisor", authority);
-  expect(rows.map((row) => ({ channel: row.channel ?? null, body: row.body }))).toEqual([
-    { channel: "reasoning", body: "Think harder." },
-    { channel: null, body: "Final answer." },
-  ]);
+  // Both followingHistory === false and followingHistory === true project non-empty thinking (reasoning) and text.
+  for (const following of [false, true]) {
+    ui.sessionStream.setFollowingHistory(key, following);
+    const rows = ui.sessionConversationRows("planner", "Supervisor", authority);
+    expect(rows.map((row) => ({ channel: row.channel ?? null, body: row.body }))).toEqual([
+      { channel: "reasoning", body: "Think harder." },
+      { channel: null, body: "Final answer." },
+    ]);
+  }
 });
 
 it("waitingRequestContext returns the full coalesced reply instead of only the final fragment", async () => {
@@ -1931,9 +1935,12 @@ it("respects boundaries for unkeyed text coalescing and keeps transparent update
     savedHookEvent(6, { kind: "thinking", data: { status: "compaction", phase: "pre", trigger: "auto", text: "" } }, 15),
     savedHookEvent(7, { kind: "tool_call", data: { id: "t-existing", tool: "Read", status: "completed", content: "ok" } }, 16),
     savedHookEvent(8, { kind: "text", data: { text: "Part B" } }, 17),
-    // Thinking block must split even when followingHistory is true (thinking rows omitted).
+    // Non-empty thinking block splits unkeyed text and projects as channel="reasoning"
+    // in both followingHistory modes; whitespace-only thinking stays hidden while still splitting.
     savedHookEvent(9, { kind: "thinking", data: { text: "Internal step" } }, 18),
     savedHookEvent(10, { kind: "text", data: { text: "After thinking" } }, 19),
+    savedHookEvent(21, { kind: "thinking", data: { text: "   " } }, 20),
+    savedHookEvent(22, { kind: "text", data: { text: "After empty thinking" } }, 21),
     // Keyed item closes unkeyed block and later unkeyed text starts a fresh block.
     savedHookEvent(11, { kind: "text", data: { itemId: "keyed-1", text: "Keyed msg" } }, 20),
     savedHookEvent(12, { kind: "text", data: { text: "After keyed" } }, 21),
@@ -1957,7 +1964,7 @@ it("respects boundaries for unkeyed text coalescing and keeps transparent update
     hasAfter: false,
     beforeCursor: null,
     headRootId: "file-claude",
-    headRevision: 20,
+    headRevision: 22,
   });
   const secondWindow = [
     savedHookEvent(30, { kind: "text", data: { text: "After gap" } }, 40),
@@ -1982,6 +1989,7 @@ it("respects boundaries for unkeyed text coalescing and keeps transparent update
   ).toEqual([
     { body: "Part A Part B", mine: false, gapBefore: false },
     { body: "After thinking", mine: false, gapBefore: false },
+    { body: "After empty thinking", mine: false, gapBefore: false },
     { body: "Keyed msg", mine: false, gapBefore: false },
     { body: "After keyed", mine: false, gapBefore: false },
     { body: "After new tool", mine: false, gapBefore: false },
@@ -1990,6 +1998,9 @@ it("respects boundaries for unkeyed text coalescing and keeps transparent update
     { body: "Next prompt", mine: true, gapBefore: false },
     { body: "Before gap", mine: false, gapBefore: false },
     { body: "After gap", mine: false, gapBefore: true },
+  ]);
+  expect(rows.filter((r) => r.channel === "reasoning").map((r) => r.body)).toEqual([
+    "Internal step",
   ]);
 
   ui.sessionStream.setFollowingHistory(key, false);
@@ -2001,6 +2012,7 @@ it("respects boundaries for unkeyed text coalescing and keeps transparent update
   ).toEqual([
     { body: "Part A Part B", mine: false, gapBefore: false },
     { body: "After thinking", mine: false, gapBefore: false },
+    { body: "After empty thinking", mine: false, gapBefore: false },
     { body: "Keyed msg", mine: false, gapBefore: false },
     { body: "After keyed", mine: false, gapBefore: false },
     { body: "After new tool", mine: false, gapBefore: false },

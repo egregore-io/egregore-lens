@@ -130,8 +130,18 @@ export function sanitizeReachError(
 
 function activeGatewayUrl(ui: NexusUi): string {
   const snap = ui.store.getSnapshot();
-  const url = snap.status?.connected ? snap.status.gatewayUrl?.trim() : "";
-  if (!url || snap.gatewayOffline) {
+  if (!snap.status?.connected || snap.gatewayOffline) {
+    throw new Error("Nexus is offline.");
+  }
+  const url = snap.status.gatewayUrl?.trim() ?? "";
+  if (snap.status.recordingMode === "bridge" || url === "bridge://local") {
+    const proven = snap.status.localGatewayUrl?.trim() ?? "";
+    if (!proven || proven === "bridge://local") {
+      throw new Error(LOCAL_GATEWAY_NEEDED_MESSAGE);
+    }
+    return proven;
+  }
+  if (!url) {
     throw new Error("Nexus is offline.");
   }
   return url;

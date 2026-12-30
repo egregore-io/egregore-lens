@@ -869,7 +869,7 @@ describe("ProfileAccountsSection", () => {
       gatewayUrl: tunnel, offlineGatewayUrl: "", connected: true, configured: true,
       localGatewayUrl: null, nodeId: "n_remote", writeAuthenticated: true,
     };
-    const snap = { status, gatewayOffline: false, sourceEpoch: 1 };
+    const snap = { status, gatewayOffline: false, sourceEpoch: 1, statusRetryPending: false };
     const connect = vi.fn();
     const invoke = vi.fn(async (cmd: string) => cmd === "operator_profile_get"
       ? { id: "h_remote", internalName: "remote", name: "remote", source: tunnel,
@@ -886,6 +886,14 @@ describe("ProfileAccountsSection", () => {
       await waitFor(() => expect(store.getSnapshot().profile?.id).toBe("h_remote"));
       expect(invoke).toHaveBeenCalledWith("operator_profile_get", { expectedGatewayUrl: tunnel });
       expect(store.getSnapshot().profile?.email).toBe("remote@example.com");
+      snap.statusRetryPending = true;
+      expect(store.getSnapshot().profile).toBeNull();
+      invoke.mockClear();
+      await store.refresh();
+      expect(invoke).not.toHaveBeenCalledWith("operator_profile_get", expect.anything());
+      snap.statusRetryPending = false;
+      await store.refresh();
+      expect(store.getSnapshot().profile?.id).toBe("h_remote");
       status.connected = false;
       status.gatewayUrl = "";
       status.offlineGatewayUrl = tunnel;
@@ -906,6 +914,7 @@ describe("ProfileAccountsSection", () => {
     const encoder = new TextEncoder();
     const decoder = new TextDecoder();
     let snap = {
+      statusRetryPending: false,
       status: {
         connected: false,
         gatewayUrl: "",
@@ -969,11 +978,10 @@ describe("ProfileAccountsSection", () => {
         },
       };
     });
+    const source = { replacingPublishedAuthority: false, getSnapshot: () => snap, subscribe: () => () => undefined };
     const ui = {
-      store: {
-        getSnapshot: () => snap,
-        subscribe: () => () => undefined,
-      },
+      store: source,
+      bridgeAgents: { nodeId: () => "node-local" },
       ctx: { backend: { invoke }, nexus: { connect } },
     } as unknown as NexusUi;
 
@@ -981,6 +989,39 @@ describe("ProfileAccountsSection", () => {
     const unsubFirst = store.subscribe(() => undefined);
     try {
       await waitFor(() => expect(store.getSnapshot().profile?.email).toBe("local-secret@example.com"));
+      for (const pending of ["replacement", "retry"]) {
+        const calls = connect.mock.calls.length;
+        source.replacingPublishedAuthority = pending === "replacement";
+        snap.statusRetryPending = pending === "retry";
+        expect(store.getSnapshot().profile).toBeNull();
+        await store.refresh();
+        expect(connect).toHaveBeenCalledTimes(calls);
+        expect(store.getSnapshot().profile).toBeNull();
+        source.replacingPublishedAuthority = false;
+        snap.statusRetryPending = false;
+        await store.refresh();
+        expect(store.getSnapshot().profile?.id).toBe("h_local_detach");
+      }
+      const remembered = "http://127.0.0.1:14100";
+      const bridgeStatus = {
+        ...snap.status, connected: true, recordingMode: "bridge", nodeId: "node-local",
+        gatewayUrl: remembered, localGatewayUrl: remembered as string | null,
+        writeAuthenticated: true,
+      };
+      snap = { ...snap, status: bridgeStatus, gatewayOffline: false };
+      await store.refresh();
+      expect(store.getSnapshot().canEdit).toBe(true);
+      bridgeStatus.localGatewayUrl = null;
+      expect(store.getSnapshot().canEdit).toBe(false);
+      await store.refresh();
+      expect(store.getSnapshot().profile?.id).toBe("h_local_detach");
+      await expect(store.updateProfile({ name: "changed" }, {
+        ownerId: "h_local_detach", source: remembered,
+      })).rejects.toThrow();
+      expect(invoke).not.toHaveBeenCalledWith("operator_profile_update", expect.anything());
+      bridgeStatus.localGatewayUrl = remembered;
+      await store.refresh();
+      expect(store.getSnapshot().canEdit).toBe(true);
       unsubFirst();
 
       // Switch to a remote Gateway while detached (no active subscribers).

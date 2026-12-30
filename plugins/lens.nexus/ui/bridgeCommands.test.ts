@@ -758,3 +758,43 @@ describe("messages that arrived over the direct way", () => {
     expect(capturedActivityState?.()).toBe("idle");
   });
 });
+
+it("checks a lost SDK reply before offering a deliberate resend with the original key", async () => {
+  const { Agent } = await import("@egregore/nexus-sdk/objects");
+  const { nexusObjects } = await import("@/plugin/lensTransport");
+  const notices = await import("@/stores/toasts");
+  const toast = vi.spyOn(notices, "toast").mockReturnValue("notice");
+  const keys: string[] = [];
+  let found = true;
+  const done = (callId: string) => ({ ok: true, callId, status: "done", result: null });
+  const request = vi.fn(async (_: string, { callId }: { callId: string }) =>
+    ({ ok: true, result: { callId, found, outcome: found ? done(callId) : null } }));
+  vi.stubGlobal("lensElectron", {
+    bridgeLive: { onEvent: () => () => {}, request },
+    retireNexus: vi.fn(),
+    connectNexus: async () => ({ generation: "grant", daemonBootId: "boot", capabilities: [] }),
+    openNexus: async (_: string, bytes: Uint8Array) => {
+      const { callId } = JSON.parse(new TextDecoder().decode(bytes)).params;
+      keys.push(callId);
+      return keys.length < 3 ? "unknown" : new TextEncoder().encode(JSON.stringify(done(callId)));
+    },
+  });
+  try {
+    const nexus = nexusObjects()!;
+    const agent = new Agent(await nexus.connect(), { name: "worker", agentId: "id", sessionId: "session" });
+    expect((await agent.stop("first")).state).toBe("done");
+    expect(toast).not.toHaveBeenCalled();
+    found = false;
+    const pending = agent.stop("second");
+    await vi.waitFor(() => expect(toast).toHaveBeenCalledOnce());
+    expect(keys).toEqual(["first", "second"]);
+    expect(request).toHaveBeenLastCalledWith("live.command.status", { callId: "second" });
+    toast.mock.calls[0][0].onAction?.();
+    expect((await pending).state).toBe("done");
+    expect(keys).toEqual(["first", "second", "second"]);
+    nexus.retire();
+  } finally {
+    toast.mockRestore();
+    vi.unstubAllGlobals();
+  }
+});

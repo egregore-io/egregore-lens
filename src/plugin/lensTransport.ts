@@ -1,3 +1,4 @@
+import { dismissToast, toast } from "@/stores/toasts";
 import type { Transport } from "@egregore/nexus-sdk";
 
 import type { ObjectBinding } from "@egregore/nexus-sdk/objects";
@@ -34,6 +35,37 @@ export function nexusObjects() {
     retireNexus();
   }
 
+  // Lens owns the status check and the decision to offer a manual resend.
+  function withConfirmation(signal: AbortSignal): Open {
+    return async (generation, bytes) => {
+      const reply = await openNexus(generation, bytes).catch(() => "unknown" as const);
+      if (reply !== "unknown" || signal.aborted) return reply;
+      const call = JSON.parse(new TextDecoder().decode(bytes));
+      const callId = call.params?.callId;
+      if (call.method !== "live.command" || !callId) return reply;
+      const status = await bridgeLive.request?.("live.command.status", { callId }).catch(() => undefined);
+      if (signal.aborted) return reply;
+      if (status?.ok) {
+        const result = status.result as { callId?: string; found?: boolean; outcome?: { callId?: string } };
+        if (result?.callId === callId && result.found && result.outcome?.callId === callId)
+          return new TextEncoder().encode(JSON.stringify(result.outcome));
+      }
+      const resend = await new Promise<boolean>(resolve => {
+        const id = toast({ message: "Nexus couldn’t confirm delivery.", actionLabel: "Resend", durationMs: 15000,
+          onAction: () => finish(true), onExpire: () => finish(false) });
+        const cancel = () => dismissToast(id, { expire: true });
+        function finish(answer: boolean) {
+          signal.removeEventListener("abort", cancel);
+          resolve(answer);
+        }
+        signal.addEventListener("abort", cancel, { once: true });
+      });
+      if (!resend || signal.aborted) return reply;
+      const retry = await openNexus(generation, bytes).catch(() => "unknown" as const);
+      return retry === "not_reached" ? "unknown" : retry;
+    };
+  }
+
   async function bind(controller: AbortController): Promise<ObjectBinding> {
     const { signal } = controller;
     let grant: Grant | undefined;
@@ -46,7 +78,7 @@ export function nexusObjects() {
     grant = await connectNexus();
     if (!grant || signal.aborted) throw new Error("Local Nexus is unavailable.");
     return { ...grant, signal, current: () => !signal.aborted,
-      transport: new LensTransport(openNexus, grant.generation),
+      transport: new LensTransport(withConfirmation(signal), grant.generation),
       observe() { throw new Error("Deferred commands are unavailable."); } };
   }
 

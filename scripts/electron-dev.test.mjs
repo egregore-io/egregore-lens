@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import test from "node:test";
-import { electronSpawnSpec, localPythonFor, viteSpawnSpec } from "./electron-dev.mjs";
+import { electronSpawnSpec, ensureElectronRuntime, localPythonFor, viteSpawnSpec } from "./electron-dev.mjs";
 
 test("localPythonFor resolves .venv\\Scripts\\python.exe on win32", () => {
   const root = "C:\\work\\egregore-lens";
@@ -55,4 +55,27 @@ test("viteSpawnSpec runs vite.js via node and electronSpawnSpec runs resolved el
     command: "/work/egregore-lens/node_modules/.bin/electron",
     prefixArgs: [],
   });
+});
+
+test("ensureElectronRuntime runs install.js only when dist or path.txt is missing", () => {
+  const root = "/work/lens";
+  const pkgDir = path.join(root, "node_modules", "electron");
+  const distDir = path.join(pkgDir, "dist");
+  const pathTxt = path.join(pkgDir, "path.txt");
+  const installScript = path.join(pkgDir, "install.js");
+  const calls = [];
+  const runSync = (cmd, args, opts) => {
+    calls.push({ cmd, args, cwd: opts.cwd });
+    return { status: 0 };
+  };
+
+  ensureElectronRuntime(root, () => true, runSync, "/bin/node");
+  assert.equal(calls.length, 0);
+
+  ensureElectronRuntime(root, (p) => p === distDir || p === installScript, runSync, "/bin/node");
+  assert.deepEqual(calls, [{ cmd: "/bin/node", args: [installScript], cwd: root }]);
+
+  calls.length = 0;
+  ensureElectronRuntime(root, (p) => p === pathTxt || p === installScript, runSync, "/bin/node");
+  assert.deepEqual(calls, [{ cmd: "/bin/node", args: [installScript], cwd: root }]);
 });

@@ -68,11 +68,24 @@ const electronDist = path.join(root, "node_modules", "electron", "dist");
 const electronBinary = path.join(outDir, isWindows ? "electron.exe" : "electron");
 const appBinary = path.join(outDir, isWindows ? "egregore-lens.exe" : "egregore-lens");
 
+await ensureElectronRuntime(electronDist);
 await assertDirectory(electronDist, "Electron runtime");
 await assertDirectory(path.join(root, "dist"), "frontend dist");
 await assertDirectory(path.join(root, "electron"), "Electron main process files");
 await assertDirectory(path.join(root, "src-tauri", "src-python"), "Python bridge source");
 await assertDirectory(path.join(root, "plugins"), "bundled plugins");
+
+async function ensureElectronRuntime(distDir) {
+  try {
+    const stat = await fs.stat(distDir);
+    if (stat.isDirectory()) return;
+  } catch {
+    // Missing after a clean install because Electron 42 dropped postinstall.
+  }
+  const installScript = path.join(root, "node_modules", "electron", "install.js");
+  await fs.access(installScript);
+  await run(process.execPath, [installScript]);
+}
 
 await fs.rm(outDir, { recursive: true, force: true });
 await fs.mkdir(outRoot, { recursive: true });

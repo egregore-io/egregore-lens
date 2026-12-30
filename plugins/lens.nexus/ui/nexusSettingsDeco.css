@@ -607,6 +607,67 @@ button.nx-ns-row:hover .nx-ns-nm {
   letter-spacing: -0.03em;
 }
 
+.nx-ns-row-stack {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+}
+
+.nx-ns-row-top {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+}
+
+.nx-ns-path {
+  display: block;
+  margin-top: 4px;
+  font-family: var(--lens-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 0.78125rem;
+  color: var(--lens-nexus-settings-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 56ch;
+}
+
+.nx-ns-inline-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: var(--lens-radius-tile);
+  background: var(--lens-nexus-settings-raised);
+  box-shadow: inset 0 0 0 1px var(--lens-nexus-settings-edge);
+}
+
+.nx-ns-ud-item {
+  padding: 14px 0 16px;
+  border-top: 1px solid var(--lens-nexus-settings-line);
+}
+
+.nx-ns-ud-head {
+  margin: 0 0 6px;
+  font-size: 0.90625rem;
+  color: var(--lens-nexus-settings-title);
+}
+
+.nx-ns-ud-head small {
+  float: right;
+  font-size: 0.8125rem;
+  color: var(--lens-nexus-settings-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.nx-ns-ud-body {
+  margin: 0 0 6px;
+  font-size: 0.875rem;
+  color: var(--lens-nexus-settings-title);
+  line-height: 1.45;
+  word-break: break-word;
+}
+
 .nx-ns-skel {
   height: 44px;
   border-radius: var(--lens-radius-tile);

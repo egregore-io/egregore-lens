@@ -255,3 +255,30 @@ export async function rebuildNexusSearchIndexCommand(ui: NexusUi): Promise<void>
   }
   await port.rebuildSearchIndex();
 }
+
+export async function openNexusLogCommand(ui: NexusUi): Promise<void> {
+  const port = getNexusSystemStore(ui).getPort();
+  if (port.openLog) {
+    await port.openLog();
+    return;
+  }
+  ui.ctx.nav.openSurface("logs", {}, { title: "Logs" });
+}
+
+export async function openNexusRecordingsFolderCommand(
+  ui: NexusUi,
+  folderPath: string,
+): Promise<void> {
+  const port = getNexusSystemStore(ui).getPort();
+  if (!port.openRecordingsFolder) {
+    throw new Error("Opening the recording folder is not available on this platform.");
+  }
+  await port.openRecordingsFolder(folderPath);
+}
+
+export async function saveNexusRecordingRootCommand(
+  ui: NexusUi,
+  root: string | null,
+): Promise<void> {
+  await getNexusSystemStore(ui).setRecordingRoot(root);
+}

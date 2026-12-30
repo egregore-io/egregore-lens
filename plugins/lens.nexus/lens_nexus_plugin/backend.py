@@ -15972,6 +15972,20 @@ def register(host: BackendHost) -> None:
     host.command(system_identities.system_identity_show)
     host.command(system_identities.system_identity_revoke)
     host.command(system_identities.system_identity_restore)
+    from lens_nexus_plugin.system_settings_commands import SystemSettingsCommands
+    system_settings = SystemSettingsCommands(
+        backend._nexus,
+        gateway_scope_fn=lambda: (
+            backend._configured_gateway(),
+            backend._session_source_generation,
+            is_local_gateway_url(backend._effective_local_skills_gateway(None)),
+        ),
+    )
+    host.command(system_settings.system_status)
+    host.command(system_settings.system_checkup)
+    host.command(system_settings.system_dlq_retry)
+    host.command(system_settings.system_dlq_dismiss)
+    host.command(system_settings.recording_root_set)
     register_inventory = getattr(host, "register_active_agent_inventory", None)
     if callable(register_inventory):
         register_inventory(backend.active_agents_inventory)

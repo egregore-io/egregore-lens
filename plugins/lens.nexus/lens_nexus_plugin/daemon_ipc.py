@@ -1700,3 +1700,73 @@ async def send_accounts_ipc(
         before_write=before_write,
         timeout=timeout,
     )
+
+
+async def query_plugins_list(
+    *,
+    nexus_home: Path | None = None,
+    timeout: float = DEFAULT_IPC_TIMEOUT_S,
+) -> dict[str, Any]:
+    """Query installed Nexus plugins and live runtime states over local daemon IPC."""
+    return await _call_daemon(
+        {"mode": "query", "method": "plugin.list", "params": {}},
+        label="plugin.list",
+        nexus_home=nexus_home,
+        timeout=timeout,
+    )
+
+
+async def query_dlq_list(
+    *,
+    limit: int = 50,
+    nexus_home: Path | None = None,
+    timeout: float = DEFAULT_IPC_TIMEOUT_S,
+) -> dict[str, Any]:
+    """Query undelivered (dead-letter) messages over local Nexus daemon IPC."""
+    bounded = max(1, min(int(limit), 200))
+    return await _call_daemon(
+        {"mode": "query", "method": "admin.dlq.list", "params": {"limit": bounded}},
+        label="admin.dlq.list",
+        nexus_home=nexus_home,
+        timeout=timeout,
+    )
+
+
+async def requeue_dlq_entry(
+    in_flight_id: str,
+    *,
+    nexus_home: Path | None = None,
+    timeout: float = DEFAULT_IPC_TIMEOUT_S,
+) -> dict[str, Any]:
+    """Requeue one dead-letter entry back to pending over local Nexus daemon IPC."""
+    clean_id = _non_empty_text(in_flight_id, max_len=256)
+    if not clean_id:
+        raise DaemonIpcCommandRefused("inFlightId is required to requeue a dead-letter entry")
+    endpoint = read_daemon_ipc_endpoint(nexus_home)
+    return await send_live_operator_command(
+        endpoint,
+        method="admin.dlq.requeue",
+        params={"inFlightId": clean_id},
+        call_id=f"dlq-requeue:{uuid.uuid4().hex}",
+        timeout=timeout,
+    )
+
+
+async def purge_dlq_entry(
+    in_flight_id: str,
+    *,
+    nexus_home: Path | None = None,
+    timeout: float = DEFAULT_IPC_TIMEOUT_S,
+) -> dict[str, Any]:
+    """Discard one dead-letter entry permanently over local Nexus daemon IPC."""
+    clean_id = _non_empty_text(in_flight_id, max_len=256)
+    if not clean_id:
+        raise DaemonIpcCommandRefused("inFlightId is required to dismiss a dead-letter entry")
+    endpoint = read_daemon_ipc_endpoint(nexus_home)
+    return await send_live_operator_command(
+        endpoint,
+        method="admin.dlq.purge",
+        params={"inFlightId": clean_id, "yes": True},
+        call_id=f"dlq-purge:{uuid.uuid4().hex}",
+        timeout=timeout,
+    )

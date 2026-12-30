@@ -319,3 +319,67 @@ def test_windows_recording_rejects_redirected_directory(monkeypatch):
     monkeypatch.setattr(fallback, "os", SimpleNamespace(name="nt"))
     info = SimpleNamespace(st_mode=stat.S_IFDIR, st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT)
     assert not fallback._private_dir(SimpleNamespace(lstat=lambda: info))
+
+
+def test_recording_root_inspect_and_write_preserves_other_nexus_toml_settings(tmp_path):
+    import tomllib
+    from lens.recording_root import inspect_recording_root, write_recording_root
+
+    home = tmp_path / "nexus-home"
+    home.mkdir(mode=0o700)
+    custom_a = tmp_path / "archive-a"
+    custom_a.mkdir(mode=0o700)
+    (custom_a / "sample.pact").write_bytes(b"1234567890")
+    custom_b = tmp_path / "archive-b"
+    custom_b.mkdir(mode=0o700)
+
+    toml_path = home / "nexus.toml"
+    toml_path.write_text(
+        'db_url = "sqlite:///tmp/nexus.db"\n\n'
+        "[peer]\n"
+        "allow_talk_links = true\n\n"
+        "[recording]\n"
+        "keep_extra = 42\n",
+        encoding="utf-8",
+    )
+
+    before = inspect_recording_root(home)
+    assert before["configured"] is False
+    assert before["path"] == str(home / "recordings")
+    assert before["error"] is None
+
+    updated = write_recording_root(home, str(custom_a))
+    assert updated["configured"] is True
+    assert updated["path"] == str(custom_a)
+    assert updated["bytes"] == 10
+    parsed = tomllib.loads(toml_path.read_text(encoding="utf-8"))
+    assert parsed["db_url"] == "sqlite:///tmp/nexus.db"
+    assert parsed["peer"] == {"allow_talk_links": True}
+    assert parsed["recording"] == {"keep_extra": 42, "root": str(custom_a)}
+
+    replaced = write_recording_root(home, str(custom_b))
+    assert replaced["path"] == str(custom_b)
+    assert tomllib.loads(toml_path.read_text(encoding="utf-8"))["recording"] == {
+        "keep_extra": 42,
+        "root": str(custom_b),
+    }
+
+    # Reject relative path, .., symlink target, and malformed nexus.toml without touching disk.
+    link = tmp_path / "symlink-dir"
+    link.symlink_to(custom_a)
+    for bad in ("relative/dir", str(custom_a / ".." / "archive-b"), str(link), str(tmp_path / "missing")):
+        with pytest.raises(ValueError):
+            write_recording_root(home, bad)
+    assert tomllib.loads(toml_path.read_text(encoding="utf-8"))["recording"]["root"] == str(custom_b)
+
+    # Reset removes only `root` and keeps `keep_extra` and other sections intact.
+    reset = write_recording_root(home, None)
+    assert reset["configured"] is False
+    assert reset["path"] == str(home / "recordings")
+    assert tomllib.loads(toml_path.read_text(encoding="utf-8"))["recording"] == {"keep_extra": 42}
+
+    # Refuse malformed nexus.toml rather than overwriting it.
+    toml_path.write_text("[recording\nbroken = true\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="could not be parsed"):
+        write_recording_root(home, str(custom_a))
+    assert toml_path.read_text(encoding="utf-8") == "[recording\nbroken = true\n"

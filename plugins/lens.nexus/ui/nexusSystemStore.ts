@@ -65,6 +65,8 @@ export type NexusSystemCapabilities = Readonly<{
 }>;
 
 export type NexusSystemStateData = Readonly<{
+  gatewayUrl?: string | null;
+  sourceGeneration?: string | null;
   capabilities: NexusSystemCapabilities;
   startedAt: number | null;
   startWithComputer: boolean | null;
@@ -80,9 +82,22 @@ export type NexusSystemStateData = Readonly<{
   webConsoleUrl: string | null;
   logWarningsToday: number | null;
   logRetentionDays: number | null;
+  recordingsPath?: string | null;
+  recordingsConfigured?: boolean;
+  recordingsDefaultPath?: string | null;
   recordingsBytes: number | null;
+  recordingsError?: string | null;
   searchIndexBytes: number | null;
   machineTotalMemoryBytes: number | null;
+}>;
+
+export type NexusRecordingRootInfo = Readonly<{
+  path: string;
+  configured: boolean;
+  defaultPath: string;
+  exists: boolean;
+  bytes: number | null;
+  error: string | null;
 }>;
 
 export type NexusSystemPort = Readonly<{
@@ -101,7 +116,8 @@ export type NexusSystemPort = Readonly<{
   openWebConsole?: () => Promise<void>;
   openLog?: () => Promise<void>;
   createReportBundle?: () => Promise<string | null>;
-  openRecordingsFolder?: () => Promise<void>;
+  openRecordingsFolder?: (path: string) => Promise<void>;
+  setRecordingRoot?: (root: string | null) => Promise<NexusRecordingRootInfo>;
   rebuildSearchIndex?: () => Promise<void>;
   subscribeInvalidation: (listener: () => void) => () => void;
 }>;
@@ -128,6 +144,8 @@ export const EMPTY_NEXUS_SYSTEM_CAPABILITIES: NexusSystemCapabilities = {
 };
 
 export const EMPTY_NEXUS_SYSTEM_DATA: NexusSystemStateData = {
+  gatewayUrl: null,
+  sourceGeneration: null,
   capabilities: EMPTY_NEXUS_SYSTEM_CAPABILITIES,
   startedAt: null,
   startWithComputer: null,
@@ -143,7 +161,11 @@ export const EMPTY_NEXUS_SYSTEM_DATA: NexusSystemStateData = {
   webConsoleUrl: null,
   logWarningsToday: null,
   logRetentionDays: null,
+  recordingsPath: null,
+  recordingsConfigured: false,
+  recordingsDefaultPath: null,
   recordingsBytes: null,
+  recordingsError: null,
   searchIndexBytes: null,
   machineTotalMemoryBytes: null,
 };
@@ -155,15 +177,232 @@ const INITIAL_SNAPSHOT: NexusSystemStoreSnapshot = {
   revision: 0,
 };
 
+function asNullableString(value: unknown): string | null {
+  return typeof value === "string" && value.trim() ? value.trim() : null;
+}
+
+function asNullableNumber(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function normalizeCheckupFindings(raw: unknown): readonly NexusCheckupFinding[] {
+  if (!Array.isArray(raw)) return [];
+  const out: NexusCheckupFinding[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Record<string, unknown>;
+    const id = asNullableString(obj.id);
+    const title = asNullableString(obj.title);
+    if (!id || !title) continue;
+    let actionTarget: NexusCheckupFinding["actionTarget"] = null;
+    if (obj.actionTarget && typeof obj.actionTarget === "object") {
+      const t = obj.actionTarget as Record<string, unknown>;
+      if (t.kind === "providers") actionTarget = { kind: "providers" };
+      else if (t.kind === "connection") actionTarget = { kind: "connection" };
+      else if (t.kind === "harness" && typeof t.harness === "string" && t.harness.trim()) {
+        actionTarget = { kind: "harness", harness: t.harness.trim() };
+      }
+    }
+    out.push({
+      id,
+      title,
+      detail: typeof obj.detail === "string" ? obj.detail : "",
+      actionLabel: asNullableString(obj.actionLabel),
+      actionTarget,
+    });
+  }
+  return out;
+}
+
+function normalizeSystemState(raw: unknown): NexusSystemStateData {
+  if (!raw || typeof raw !== "object") return EMPTY_NEXUS_SYSTEM_DATA;
+  const obj = raw as Record<string, unknown>;
+  const capsRaw =
+    obj.capabilities && typeof obj.capabilities === "object"
+      ? (obj.capabilities as Record<string, unknown>)
+      : {};
+  const capabilities: NexusSystemCapabilities = {
+    daemonControl: capsRaw.daemonControl === true,
+    startWithComputer: capsRaw.startWithComputer === true,
+    updates: capsRaw.updates === true,
+    checkup: capsRaw.checkup === true,
+    undelivered: capsRaw.undelivered === true,
+    pluginsList: capsRaw.pluginsList === true,
+    webConsole: capsRaw.webConsole === true,
+    logs: capsRaw.logs === true,
+    reportBundle: capsRaw.reportBundle === true,
+    recordingsFolder: capsRaw.recordingsFolder === true,
+    rebuildSearchIndex: capsRaw.rebuildSearchIndex === true,
+  };
+  const plugins: NexusInstalledPluginFact[] = [];
+  if (Array.isArray(obj.plugins)) {
+    for (const item of obj.plugins) {
+      if (!item || typeof item !== "object") continue;
+      const p = item as Record<string, unknown>;
+      const id = asNullableString(p.id);
+      if (!id) continue;
+      plugins.push({
+        id,
+        name: asNullableString(p.name) ?? "Plugin",
+        version: asNullableString(p.version),
+        description: typeof p.description === "string" ? p.description : "",
+        running: p.running === true,
+        error: asNullableString(p.error),
+        capabilities: Array.isArray(p.capabilities)
+          ? p.capabilities.filter((c): c is string => typeof c === "string" && c.trim().length > 0)
+          : [],
+      });
+    }
+  }
+  const undelivered: NexusUndeliveredMessage[] = [];
+  if (Array.isArray(obj.undelivered)) {
+    for (const item of obj.undelivered) {
+      if (!item || typeof item !== "object") continue;
+      const u = item as Record<string, unknown>;
+      const id = asNullableString(u.id);
+      if (!id) continue;
+      undelivered.push({
+        id,
+        from: asNullableString(u.from) ?? "Unknown",
+        to: asNullableString(u.to) ?? "Agent",
+        body: typeof u.body === "string" ? u.body : "",
+        reason: asNullableString(u.reason) ?? "Could not be delivered",
+        at: asNullableNumber(u.at),
+      });
+    }
+  }
+  return {
+    gatewayUrl: asNullableString(obj.gatewayUrl),
+    sourceGeneration: asNullableString(obj.sourceGeneration),
+    capabilities,
+    startedAt: asNullableNumber(obj.startedAt),
+    startWithComputer: typeof obj.startWithComputer === "boolean" ? obj.startWithComputer : null,
+    autoCheckUpdates: typeof obj.autoCheckUpdates === "boolean" ? obj.autoCheckUpdates : null,
+    availableUpdateVersion: asNullableString(obj.availableUpdateVersion),
+    availableUpdateNotes: asNullableString(obj.availableUpdateNotes),
+    lastUpdateCheckAt: asNullableNumber(obj.lastUpdateCheckAt),
+    checkupCheckedAt: asNullableNumber(obj.checkupCheckedAt),
+    checkupFindings: normalizeCheckupFindings(obj.checkupFindings),
+    undelivered,
+    plugins,
+    webConsoleEnabled: typeof obj.webConsoleEnabled === "boolean" ? obj.webConsoleEnabled : null,
+    webConsoleUrl: asNullableString(obj.webConsoleUrl),
+    logWarningsToday: asNullableNumber(obj.logWarningsToday),
+    logRetentionDays: asNullableNumber(obj.logRetentionDays),
+    recordingsPath: asNullableString(obj.recordingsPath),
+    recordingsConfigured: obj.recordingsConfigured === true,
+    recordingsDefaultPath: asNullableString(obj.recordingsDefaultPath),
+    recordingsBytes: asNullableNumber(obj.recordingsBytes),
+    recordingsError: asNullableString(obj.recordingsError),
+    searchIndexBytes: asNullableNumber(obj.searchIndexBytes),
+    machineTotalMemoryBytes: asNullableNumber(obj.machineTotalMemoryBytes),
+  };
+}
+
 /**
- * Single named legacy adapter for bridge-pending Nexus daemon, plugins, and
- * records capabilities. Reports every unsupported capability honestly so the UI
- * never guesses or invents numbers.
+ * Live adapter for Nexus daemon, plugins, undelivered messages, check-up, logs,
+ * and `nexus.toml` recording folder settings. Calls `lens.nexus` backend
+ * commands (which read local Nexus daemon IPC directly without needing the
+ * Gateway) and falls back cleanly when backend commands are unavailable.
  */
 export function createLegacyNexusSystemAdapter(ui: NexusUi): NexusSystemPort {
+  let pinnedGatewayUrl: string | null = null;
+  let pinnedSourceGeneration: string | null = null;
+
+  const scopeArgs = (): Record<string, string> => {
+    const out: Record<string, string> = {};
+    const snap = ui.store?.getSnapshot?.();
+    const gw = pinnedGatewayUrl ?? snap?.status?.gatewayUrl ?? null;
+    if (gw && gw.trim()) out.expectedGatewayUrl = gw.trim();
+    if (pinnedSourceGeneration && pinnedSourceGeneration.trim()) {
+      out.expectedSourceGeneration = pinnedSourceGeneration.trim();
+    }
+    return out;
+  };
+
   return {
     async readSystemState(): Promise<NexusSystemStateData> {
-      return EMPTY_NEXUS_SYSTEM_DATA;
+      const invoke = ui.ctx?.backend?.invoke;
+      if (typeof invoke !== "function") {
+        return EMPTY_NEXUS_SYSTEM_DATA;
+      }
+      const snap = ui.store?.getSnapshot?.();
+      const gw = snap?.status?.gatewayUrl ?? null;
+      try {
+        const raw = await invoke<Record<string, unknown>>(
+          "system_status",
+          gw && gw.trim() ? { expectedGatewayUrl: gw.trim() } : {},
+          { read: true },
+        );
+        const normalized = normalizeSystemState(raw);
+        pinnedGatewayUrl = normalized.gatewayUrl ?? gw ?? null;
+        pinnedSourceGeneration = normalized.sourceGeneration ?? null;
+        return normalized;
+      } catch {
+        return EMPTY_NEXUS_SYSTEM_DATA;
+      }
+    },
+    async runCheckup(): Promise<readonly NexusCheckupFinding[]> {
+      const invoke = ui.ctx?.backend?.invoke;
+      if (typeof invoke !== "function") {
+        throw new Error("Check-up is not available right now.");
+      }
+      const raw = await invoke<{ findings?: unknown }>("system_checkup", scopeArgs());
+      return normalizeCheckupFindings(raw?.findings);
+    },
+    async retryUndelivered(id: string): Promise<void> {
+      const invoke = ui.ctx?.backend?.invoke;
+      if (typeof invoke !== "function") {
+        throw new Error("Retrying undelivered messages is not available right now.");
+      }
+      await invoke("system_dlq_retry", { inFlightId: id, ...scopeArgs() });
+    },
+    async dismissUndelivered(id: string): Promise<void> {
+      const invoke = ui.ctx?.backend?.invoke;
+      if (typeof invoke !== "function") {
+        throw new Error("Dismissing undelivered messages is not available right now.");
+      }
+      await invoke("system_dlq_dismiss", { inFlightId: id, ...scopeArgs() });
+    },
+    async openLog(): Promise<void> {
+      ui.ctx?.nav?.openSurface?.("logs", {}, { title: "Logs" });
+    },
+    async openRecordingsFolder(folderPath: string): Promise<void> {
+      const trimmed = folderPath.trim();
+      if (!trimmed) {
+        throw new Error("Recording folder path is not known yet.");
+      }
+      const electronOpen = (
+        typeof window !== "undefined"
+          ? (window as { lensElectron?: { openPath?: (p: string) => Promise<{ ok?: boolean; error?: string }> } }).lensElectron?.openPath
+          : undefined
+      );
+      if (typeof electronOpen === "function") {
+        const res = await electronOpen(trimmed);
+        if (res && res.ok === false) {
+          throw new Error(res.error || "Could not open the recording folder.");
+        }
+        return;
+      }
+      throw new Error("Opening folders is only available in the Lens desktop app.");
+    },
+    async setRecordingRoot(root: string | null): Promise<NexusRecordingRootInfo> {
+      const invoke = ui.ctx?.backend?.invoke;
+      if (typeof invoke !== "function") {
+        throw new Error("Changing the recording folder is not available right now.");
+      }
+      const raw = await invoke<Record<string, unknown>>("recording_root_set", {
+        root: root && root.trim() ? root.trim() : null,
+        ...scopeArgs(),
+      });
+      return {
+        path: asNullableString(raw?.path) ?? "",
+        configured: raw?.configured === true,
+        defaultPath: asNullableString(raw?.defaultPath) ?? "",
+        exists: raw?.exists === true,
+        bytes: asNullableNumber(raw?.bytes),
+        error: asNullableString(raw?.error),
+      };
     },
     subscribeInvalidation(listener: () => void) {
       const cleanups: Array<() => void> = [];
@@ -172,14 +411,37 @@ export function createLegacyNexusSystemAdapter(ui: NexusUi): NexusSystemPort {
         cleanups.push(() =>
           window.removeEventListener(NEXUS_SYSTEM_CHANGED, listener),
         );
+        const onBridgeEvent = (
+          window as {
+            lensElectron?: {
+              onBridgeLiveEvent?: (
+                cb: (event: { type?: string; event?: string }) => void,
+              ) => () => void;
+            };
+          }
+        ).lensElectron?.onBridgeLiveEvent;
+        if (typeof onBridgeEvent === "function") {
+          const off = onBridgeEvent((event) => {
+            if (event?.type === "event" && event?.event === "live.plugins") {
+              listener();
+            }
+          });
+          if (typeof off === "function") cleanups.push(off);
+        }
       }
       if (typeof ui.store?.subscribe === "function") {
         let lastEpoch = ui.store.getSnapshot?.().sourceEpoch;
+        let lastGateway = ui.store.getSnapshot?.().status?.gatewayUrl ?? null;
         cleanups.push(
           ui.store.subscribe(() => {
-            const nextEpoch = ui.store.getSnapshot?.().sourceEpoch;
-            if (nextEpoch !== lastEpoch) {
+            const snap = ui.store.getSnapshot?.();
+            const nextEpoch = snap?.sourceEpoch;
+            const nextGateway = snap?.status?.gatewayUrl ?? null;
+            if (nextEpoch !== lastEpoch || nextGateway !== lastGateway) {
               lastEpoch = nextEpoch;
+              lastGateway = nextGateway;
+              pinnedGatewayUrl = null;
+              pinnedSourceGeneration = null;
               listener();
             }
           }),
@@ -286,6 +548,26 @@ export class NexusSystemStore {
       },
       observedAt: Date.now(),
     });
+  }
+
+  async setRecordingRoot(root: string | null): Promise<NexusRecordingRootInfo> {
+    if (!this.port.setRecordingRoot) {
+      throw new Error("Changing the recording folder is not available on this Nexus yet.");
+    }
+    const info = await this.port.setRecordingRoot(root);
+    this.commit({
+      status: "ready",
+      data: {
+        ...this.snapshot.data,
+        recordingsPath: info.path || null,
+        recordingsConfigured: info.configured,
+        recordingsDefaultPath: info.defaultPath || null,
+        recordingsBytes: info.bytes,
+        recordingsError: info.error,
+      },
+      observedAt: Date.now(),
+    });
+    return info;
   }
 
   private handleInvalidation(): void {

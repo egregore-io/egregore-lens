@@ -224,4 +224,180 @@ describe("NexusSettingsDeco", () => {
     expect(screen.queryByText("Running")).toBeNull();
     expect(screen.queryByTestId("nexus-settings-plugin-sheet")).toBeNull();
   });
+
+  it("renders live plugins, check-up findings, undelivered messages sheet, and Records with nexus.toml recording folder", async () => {
+    const { ui } = makeMockUi();
+    installStores(ui);
+
+    const retried: string[] = [];
+    const dismissed: string[] = [];
+    const openedFolders: string[] = [];
+    const savedRoots: Array<string | null> = [];
+    let openedLog = false;
+
+    setNexusSystemStoreForTest(
+      ui,
+      new NexusSystemStore({
+        readSystemState: async () => ({
+          ...EMPTY_NEXUS_SYSTEM_DATA,
+          capabilities: {
+            ...EMPTY_NEXUS_SYSTEM_DATA.capabilities,
+            checkup: true,
+            undelivered: true,
+            pluginsList: true,
+            logs: true,
+            recordingsFolder: true,
+          },
+          plugins: [
+            {
+              id: "proxy",
+              name: "Proxy",
+              version: "0.3.9",
+              description: "Streams answers live",
+              running: true,
+              error: null,
+              capabilities: ["proxy.stream"],
+            },
+            {
+              id: "weather",
+              name: "Weather",
+              version: "1.0.0",
+              description: "External plugin",
+              running: false,
+              error: "Missing configuration",
+              capabilities: ["weather.read"],
+            },
+          ],
+          undelivered: [
+            {
+              id: "dlq_1",
+              from: "operator",
+              to: "helper",
+              body: "Check the nightly log",
+              reason: "Agent stopped",
+              at: 1_798_000_000_000,
+            },
+          ],
+          logWarningsToday: 2,
+          logRetentionDays: 3,
+          recordingsPath: "/home/user/.nexus/recordings",
+          recordingsConfigured: false,
+          recordingsDefaultPath: "/home/user/.nexus/recordings",
+          recordingsBytes: 512 * 1024 * 1024,
+          recordingsError: null,
+        }),
+        runCheckup: async () => [
+          {
+            id: "plugin:weather",
+            title: "Weather plugin is not running",
+            detail: "Missing configuration",
+            actionLabel: null,
+            actionTarget: null,
+          },
+        ],
+        retryUndelivered: async (id) => {
+          retried.push(id);
+        },
+        dismissUndelivered: async (id) => {
+          dismissed.push(id);
+        },
+        openLog: async () => {
+          openedLog = true;
+        },
+        openRecordingsFolder: async (folderPath) => {
+          openedFolders.push(folderPath);
+        },
+        setRecordingRoot: async (root) => {
+          savedRoots.push(root);
+          return {
+            path: root ?? "/home/user/.nexus/recordings",
+            configured: Boolean(root),
+            defaultPath: "/home/user/.nexus/recordings",
+            exists: true,
+            bytes: 0,
+            error: null,
+          };
+        },
+        subscribeInvalidation: () => () => {},
+      }),
+    );
+
+    await act(async () => {
+      render(<NexusSettingsDeco ui={ui} />);
+      await Promise.resolve();
+    });
+
+    // General: Check-up renders real findings and Undelivered opens side sheet with Send again / Let it go.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Check now" }));
+      await Promise.resolve();
+    });
+    expect(screen.getByText("Weather plugin is not running")).toBeTruthy();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "See 1" }));
+    });
+    expect(screen.getByTestId("nexus-settings-undelivered-sheet")).toBeTruthy();
+    expect(screen.getByText("Check the nightly log")).toBeTruthy();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send again" }));
+      await Promise.resolve();
+    });
+    expect(retried).toEqual(["dlq_1"]);
+    expect(screen.getByText("Nothing waits. Every message has arrived.")).toBeTruthy();
+
+    // Close undelivered sheet via Escape
+    await act(async () => {
+      fireEvent.keyDown(window, { key: "Escape" });
+    });
+    expect(screen.queryByTestId("nexus-settings-undelivered-sheet")).toBeNull();
+
+    // Plugins tab: live inventory shows Managed by Lens + Others and opens detail sheet.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("tab", { name: /Plugins/i }));
+    });
+    expect(screen.getByText("Others")).toBeTruthy();
+    expect(screen.getByText("Weather")).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(screen.getByText("Weather"));
+    });
+    expect(screen.getByTestId("nexus-settings-plugin-sheet")).toBeTruthy();
+    expect(screen.getByText("weather.read")).toBeTruthy();
+    await act(async () => {
+      fireEvent.keyDown(window, { key: "Escape" });
+    });
+
+    // Records tab: Log opens logs surface, Recordings shows path + opens folder + edits nexus.toml root.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("tab", { name: "Records" }));
+    });
+    expect(screen.getByText("3 days")).toBeTruthy();
+    expect(screen.getByText("/home/user/.nexus/recordings")).toBeTruthy();
+
+    await act(async () => {
+      fireEvent.click(screen.getByText("Log"));
+      await Promise.resolve();
+    });
+    expect(openedLog).toBe(true);
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Open folder" }));
+      await Promise.resolve();
+    });
+    expect(openedFolders).toEqual(["/home/user/.nexus/recordings"]);
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Change folder" }));
+    });
+    const input = screen.getByLabelText(/Recording folder in nexus\.toml/i) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "/srv/nexus-recordings" } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      await Promise.resolve();
+    });
+    expect(savedRoots).toEqual(["/srv/nexus-recordings"]);
+    expect(screen.getByText("/srv/nexus-recordings")).toBeTruthy();
+    expect(dismissed).toEqual([]);
+  });
 });

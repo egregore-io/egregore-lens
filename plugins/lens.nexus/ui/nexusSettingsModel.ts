@@ -278,6 +278,10 @@ export type NexusRecordsViewModel = Readonly<{
   logSubtitle: string;
   retentionLabel: string;
   reportBundleSupported: boolean;
+  recordingsPath: string | null;
+  recordingsConfigured: boolean;
+  recordingsDefaultPath: string | null;
+  recordingsError: string | null;
   recordingsSizeLabel: string | null;
   recordingsFolderSupported: boolean;
   searchIndexSizeLabel: string | null;
@@ -788,6 +792,10 @@ export function buildNexusSettingsViewModel(
         ? `${retentionDays} ${retentionDays === 1 ? "day" : "days"}`
         : "Not reported",
     reportBundleSupported: input.system.capabilities.reportBundle,
+    recordingsPath: input.system.recordingsPath ?? null,
+    recordingsConfigured: input.system.recordingsConfigured === true,
+    recordingsDefaultPath: input.system.recordingsDefaultPath ?? null,
+    recordingsError: input.system.recordingsError ?? null,
     recordingsSizeLabel: formatBytesAsGb(input.system.recordingsBytes),
     recordingsFolderSupported: input.system.capabilities.recordingsFolder,
     searchIndexSizeLabel: formatBytesAsGb(input.system.searchIndexBytes),
@@ -817,7 +825,7 @@ export function buildNexusSettingsViewModel(
       ram: false,
       connection: false,
       plugins: plugins.hasAttentionDot,
-      records: false,
+      records: Boolean(records.recordingsError),
     },
   };
 }

@@ -291,7 +291,6 @@ def test_operator_profile_read_and_update_on_human_identity_metadata(monkeypatch
         backend.operator_profile_update(
             NexusOperatorProfileUpdateArgs(
                 displayName="  Studio Owner  ",
-                email="  owner@example.com  ",
                 avatar=NexusAgentAvatar(kind="image", mime="image/png", data=png_b64),
                 expectedRevision=1,
                 expectedGatewayUrl="http://127.0.0.1:7777",
@@ -303,16 +302,15 @@ def test_operator_profile_read_and_update_on_human_identity_metadata(monkeypatch
     assert updated.internal_name == "operator-internal"
     assert updated.display_name == "Studio Owner"
     assert updated.name == "Studio Owner"
-    assert updated.email == "owner@example.com"
+    assert updated.email == ""
     assert updated.avatar is not None and updated.avatar.kind == "image"
     assert updated.revision == 2
 
-    # Clearing email and displayName falls back to internal name without touching avatar
+    # Clearing displayName falls back to internal name without touching avatar
     cleared = asyncio.run(
         backend.operator_profile_update(
             NexusOperatorProfileUpdateArgs(
                 displayName="",
-                email="",
                 expectedRevision=2,
             ),
             None,  # type: ignore[arg-type]
@@ -324,26 +322,22 @@ def test_operator_profile_read_and_update_on_human_identity_metadata(monkeypatch
     assert cleared.avatar is not None and cleared.avatar.kind == "image"
     assert cleared.revision == 3
 
-    # Invalid email rejected before any Gateway patch
+    # Email and peer email visibility are rejected with zero writes on legacy fallback
     before_len = len(patched_calls)
-    with pytest.raises(PluginCommandError):
-        asyncio.run(
-            backend.operator_profile_update(
-                NexusOperatorProfileUpdateArgs(email="not-an-email"),
-                None,  # type: ignore[arg-type]
+    for blocked_args in (
+        NexusOperatorProfileUpdateArgs(email="not-an-email"),
+        NexusOperatorProfileUpdateArgs(email="private@example.com"),
+        NexusOperatorProfileUpdateArgs(shareEmailWithPeers=True),
+    ):
+        with pytest.raises(PluginCommandError):
+            asyncio.run(
+                backend.operator_profile_update(
+                    blocked_args,
+                    None,  # type: ignore[arg-type]
+                )
             )
-        )
     assert len(patched_calls) == before_len
-
-    # Peer email visibility requires owner profile support — rejected with zero writes on legacy Gateway
-    with pytest.raises(PluginCommandError):
-        asyncio.run(
-            backend.operator_profile_update(
-                NexusOperatorProfileUpdateArgs(shareEmailWithPeers=True),
-                None,  # type: ignore[arg-type]
-            )
-        )
-    assert len(patched_calls) == before_len
+    assert "email" not in state["metadata"]
 
 
 def test_operator_profile_uses_private_owner_profile_route_and_scrubs_legacy_metadata(
@@ -375,6 +369,8 @@ def test_operator_profile_uses_private_owner_profile_route_and_scrubs_legacy_met
     owner_patches: list[dict[str, Any]] = []
     meta_patches: list[dict[str, Any]] = []
     fail_owner_get_status: list[int] = []
+    patch_owner_id_override: list[str] = []
+    meta_patch_fail_statuses: list[int] = []
 
     class _FakeClient:
         configured_gateway = "http://127.0.0.1:7777"
@@ -409,6 +405,8 @@ def test_operator_profile_uses_private_owner_profile_route_and_scrubs_legacy_met
     async def _fake_patch_json(path: str, payload: dict[str, Any], **kwargs):
         if path == "/api/v1/owner/profile":
             owner_patches.append(dict(payload))
+            if patch_owner_id_override:
+                return {**owner_state, "ownerId": patch_owner_id_override[0]}
             if "name" in payload:
                 owner_state["name"] = payload["name"]
             if "email" in payload:
@@ -419,6 +417,15 @@ def test_operator_profile_uses_private_owner_profile_route_and_scrubs_legacy_met
             return dict(owner_state)
         assert path == "/api/v1/agents/h_owner01/metadata"
         meta_patches.append(dict(payload))
+        if meta_patch_fail_statuses:
+            code = meta_patch_fail_statuses.pop(0)
+            if code in (409, 412):
+                meta_state["revision"] += 1
+            err = PluginCommandError(
+                f"nexus gateway {code} on /api/v1/agents/h_owner01/metadata", kind="upstream"
+            )
+            err.status_code = code  # type: ignore[attr-defined]
+            raise err
         if "expectedRevision" in payload:
             assert payload["expectedRevision"] == meta_state["revision"]
         for key, value in payload["metadata"].items():
@@ -448,30 +455,86 @@ def test_operator_profile_uses_private_owner_profile_route_and_scrubs_legacy_met
     assert loaded.share_email_with_peers is False
     assert loaded.owner_profile_updated_at_ms == 1000
 
-    # Updating name, email, and shareEmailWithPeers writes to /api/v1/owner/profile and scrubs stale metadata copies.
-    updated = asyncio.run(
+    # Sharing-only update still scrubs BOTH stale email and stale displayName from agent-readable metadata,
+    # retrying cleanly once on a transient 412 revision conflict.
+    meta_patch_fail_statuses.append(412)
+    shared = asyncio.run(
         backend.operator_profile_update(
             NexusOperatorProfileUpdateArgs(
-                name="  Updated Operator  ",
-                email="  shared@example.com  ",
                 shareEmailWithPeers=True,
                 expectedGatewayUrl="http://127.0.0.1:7777",
             ),
             None,  # type: ignore[arg-type]
         )
     )
-    assert owner_patches == [
-        {
-            "name": "Updated Operator",
-            "email": "shared@example.com",
-            "shareEmailWithPeers": True,
-        }
-    ]
-    assert updated.name == "Updated Operator"
-    assert updated.email == "shared@example.com"
-    assert updated.share_email_with_peers is True
+    assert owner_patches == [{"shareEmailWithPeers": True}]
+    assert shared.share_email_with_peers is True
     assert "email" not in meta_state["metadata"]
     assert "displayName" not in meta_state["metadata"]
+    assert len(meta_patches) == 2
+
+    # Persistent cleanup failure on stale public metadata raises explicitly instead of being swallowed.
+    meta_state["metadata"]["email"] = "still-stale@example.com"
+    meta_patch_fail_statuses.extend([412, 412])
+    with pytest.raises(PluginCommandError, match="old public profile metadata"):
+        asyncio.run(
+            backend.operator_profile_update(
+                NexusOperatorProfileUpdateArgs(
+                    shareEmailWithPeers=False,
+                    expectedGatewayUrl="http://127.0.0.1:7777",
+                ),
+                None,  # type: ignore[arg-type]
+            )
+        )
+    meta_state["metadata"].pop("email", None)
+
+    # Updating name and email writes cleanly to /api/v1/owner/profile.
+    updated = asyncio.run(
+        backend.operator_profile_update(
+            NexusOperatorProfileUpdateArgs(
+                name="  Updated Operator  ",
+                email="  shared@example.com  ",
+                expectedGatewayUrl="http://127.0.0.1:7777",
+            ),
+            None,  # type: ignore[arg-type]
+        )
+    )
+    assert updated.name == "Updated Operator"
+    assert updated.email == "shared@example.com"
+
+    # Wrong ownerId in PATCH response fails closed and never publishes another h_* profile.
+    patch_owner_id_override.append("h_other99")
+    with pytest.raises(PluginCommandError, match="mismatched owner profile identity"):
+        asyncio.run(
+            backend.operator_profile_update(
+                NexusOperatorProfileUpdateArgs(
+                    name="Hijacked",
+                    expectedGatewayUrl="http://127.0.0.1:7777",
+                ),
+                None,  # type: ignore[arg-type]
+            )
+        )
+    patch_owner_id_override.clear()
+
+    # Downgrade mid-session (403/404/405 during email save) rejects email with zero writes to public metadata.
+    for downgrade_status in (403, 404, 405):
+        fail_owner_get_status[:] = [downgrade_status]
+        before_meta = len(meta_patches)
+        before_owner = len(owner_patches)
+        with pytest.raises(PluginCommandError):
+            asyncio.run(
+                backend.operator_profile_update(
+                    NexusOperatorProfileUpdateArgs(
+                        email="secret@example.com",
+                        expectedGatewayUrl="http://127.0.0.1:7777",
+                    ),
+                    None,  # type: ignore[arg-type]
+                )
+            )
+        assert len(meta_patches) == before_meta
+        assert len(owner_patches) == before_owner
+        assert "email" not in meta_state["metadata"]
+    fail_owner_get_status.clear()
 
     # Blank name is rejected with zero writes when private owner profile is active.
     before_owner = len(owner_patches)

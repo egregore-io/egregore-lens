@@ -12310,6 +12310,26 @@ class NexusBackend:
             )
         return owner_id, internal_name
 
+    @staticmethod
+    def _validate_owner_profile_payload(
+        payload: Any, *, expected_owner_id: str
+    ) -> dict[str, Any]:
+        if not isinstance(payload, dict):
+            raise PluginCommandError(
+                "Nexus returned an unexpected owner profile.", kind="upstream"
+            )
+        profile_owner_id = str(payload.get("ownerId") or "").strip()
+        profile_name = str(payload.get("name") or "").strip()
+        if not profile_owner_id.startswith("h_") or not profile_name:
+            raise PluginCommandError(
+                "Nexus returned an unexpected owner profile.", kind="upstream"
+            )
+        if profile_owner_id != expected_owner_id:
+            raise PluginCommandError(
+                "Nexus returned a mismatched owner profile identity.", kind="upstream"
+            )
+        return payload
+
     async def _try_get_owner_profile(
         self,
         captured: tuple[str, NexusAuth] | None,
@@ -12331,21 +12351,68 @@ class NexusBackend:
             if getattr(err, "status_code", None) in (403, 404, 405):
                 return None
             raise
-        if not isinstance(payload, dict):
-            raise PluginCommandError(
-                "Nexus returned an unexpected owner profile.", kind="upstream"
-            )
-        profile_owner_id = str(payload.get("ownerId") or "").strip()
-        profile_name = str(payload.get("name") or "").strip()
-        if not profile_owner_id.startswith("h_") or not profile_name:
-            raise PluginCommandError(
-                "Nexus returned an unexpected owner profile.", kind="upstream"
-            )
-        if profile_owner_id != expected_owner_id:
-            raise PluginCommandError(
-                "Nexus returned a mismatched owner profile identity.", kind="upstream"
-            )
-        return payload
+        return self._validate_owner_profile_payload(
+            payload, expected_owner_id=expected_owner_id
+        )
+
+    async def _scrub_legacy_public_profile_metadata(
+        self,
+        *,
+        owner_id: str,
+        meta_payload: Any,
+        captured: tuple[str, NexusAuth] | None,
+    ) -> Any:
+        """Remove stale legacy email and displayName from public agent metadata.
+
+        Retries once on a 409/412 revision conflict and raises explicitly if
+        cleanup still fails so residual agent-readable copies are never ignored.
+        """
+        current_meta = meta_payload
+        scope_kw = {"captured_scope": captured} if captured is not None else {}
+        for attempt in range(2):
+            if not isinstance(current_meta, dict) or not isinstance(
+                current_meta.get("metadata"), dict
+            ):
+                current_meta = await self._get(
+                    f"/api/v1/agents/{quote(owner_id, safe='')}/metadata",
+                    **scope_kw,
+                )
+            raw_meta = current_meta.get("metadata") if isinstance(current_meta, dict) else None
+            if not isinstance(raw_meta, dict):
+                return current_meta
+            scrub: dict[str, Any] = {}
+            if "email" in raw_meta:
+                scrub["email"] = None
+            if "displayName" in raw_meta:
+                scrub["displayName"] = None
+            if not scrub:
+                return current_meta
+            scrub_req: dict[str, Any] = {"metadata": scrub}
+            raw_rev = current_meta.get("revision") if isinstance(current_meta, dict) else None
+            if isinstance(raw_rev, int) and not isinstance(raw_rev, bool):
+                scrub_req["expectedRevision"] = raw_rev
+            try:
+                scrubbed = await self._patch_json(
+                    f"/api/v1/agents/{quote(owner_id, safe='')}/metadata",
+                    scrub_req,
+                    **scope_kw,
+                )
+                if isinstance(scrubbed, dict) and isinstance(scrubbed.get("metadata"), dict):
+                    return scrubbed
+                return await self._get(
+                    f"/api/v1/agents/{quote(owner_id, safe='')}/metadata",
+                    **scope_kw,
+                )
+            except PluginCommandError as err:
+                status = getattr(err, "status_code", None)
+                if attempt == 0 and status in (409, 412):
+                    current_meta = None
+                    continue
+                raise PluginCommandError(
+                    "Saved your owner profile, but could not clear old public profile metadata. Reload and try again.",
+                    kind="upstream",
+                ) from err
+        return current_meta
 
     def _build_operator_profile_result(
         self,
@@ -12533,13 +12600,9 @@ class NexusBackend:
                     owner_patch,
                     **({"captured_scope": captured} if captured is not None else {}),
                 )
-                if not isinstance(patched_owner, dict) or not str(
-                    patched_owner.get("ownerId") or ""
-                ).startswith("h_"):
-                    patched_owner = await self._try_get_owner_profile(
-                        captured, expected_owner_id=owner_id
-                    ) or current_owner_profile
-                updated_owner_profile = patched_owner
+                updated_owner_profile = self._validate_owner_profile_payload(
+                    patched_owner, expected_owner_id=owner_id
+                )
             if meta_patch or owner_patch:
                 self._invalidate_affordance_cache(
                     agent_ref=owner_id, reason="operator_profile_update"
@@ -12551,34 +12614,14 @@ class NexusBackend:
                     f"/api/v1/agents/{quote(owner_id, safe='')}/metadata",
                     **({"captured_scope": captured} if captured is not None else {}),
                 )
-            # Scrub any stale legacy email/displayName left in public agent metadata once
-            # private owner_profile owns those fields, so agents cannot read stale copies.
-            if owner_patch and isinstance(meta_payload, dict):
-                raw_meta = meta_payload.get("metadata")
-                if isinstance(raw_meta, dict):
-                    scrub: dict[str, Any] = {}
-                    if "email" in owner_patch and "email" in raw_meta:
-                        scrub["email"] = None
-                    if "name" in owner_patch and "displayName" in raw_meta:
-                        scrub["displayName"] = None
-                    if scrub:
-                        scrub_req: dict[str, Any] = {"metadata": scrub}
-                        raw_rev = meta_payload.get("revision")
-                        if isinstance(raw_rev, int) and not isinstance(raw_rev, bool):
-                            scrub_req["expectedRevision"] = raw_rev
-                        try:
-                            scrubbed = await self._patch_json(
-                                f"/api/v1/agents/{quote(owner_id, safe='')}/metadata",
-                                scrub_req,
-                                **({"captured_scope": captured} if captured is not None else {}),
-                            )
-                            if isinstance(scrubbed, dict) and isinstance(
-                                scrubbed.get("metadata"), dict
-                            ):
-                                meta_payload = scrubbed
-                        except PluginCommandError:
-                            # Best-effort cleanup after owner_profile already committed.
-                            pass
+            # Scrub any stale legacy email or displayName left in agent-readable
+            # metadata on every owner-profile update (including sharing-only changes).
+            if owner_patch:
+                meta_payload = await self._scrub_legacy_public_profile_metadata(
+                    owner_id=owner_id,
+                    meta_payload=meta_payload,
+                    captured=captured,
+                )
             return self._build_operator_profile_result(
                 owner_id=owner_id,
                 internal_name=internal_name,
@@ -12587,9 +12630,14 @@ class NexusBackend:
                 source=source_label,
             )
 
+        if "email" in fields:
+            raise PluginCommandError(
+                "Saving your email requires a local Nexus connection that supports private owner profiles.",
+                kind="user",
+            )
         if share_email_value is not None:
             raise PluginCommandError(
-                "Sharing your email with linked computers requires a local Nexus connection that supports owner profiles.",
+                "Sharing your email with linked computers requires a local Nexus connection that supports private owner profiles.",
                 kind="user",
             )
 
@@ -12600,8 +12648,6 @@ class NexusBackend:
             patch["displayName"] = cleaned_display_name
         if "avatar" in fields:
             patch["avatar"] = validated_avatar
-        if "email" in fields:
-            patch["email"] = cleaned_email
 
         if not patch:
             meta_payload = await self._get(

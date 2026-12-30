@@ -667,6 +667,26 @@ describe("ProfileAccountsSection", () => {
         shareEmailWithPeers: true,
       });
       expect("expectedRevision" in (updateCalls[0] ?? {})).toBe(false);
+
+      // Scope mismatch (source or ownerId) rejects with zero backend writes.
+      const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      try {
+        await expect(
+          store.updateProfile(
+            { avatar: { kind: "identicon", seed: "stale-seed" } },
+            { source: "http://127.0.0.1:4200", ownerId: "h_owner01" },
+          ),
+        ).rejects.toThrow("That could not be saved. Try again.");
+        await expect(
+          store.updateProfile(
+            { avatar: { kind: "identicon", seed: "stale-seed" } },
+            { source: "http://127.0.0.1:4100", ownerId: "h_other" },
+          ),
+        ).rejects.toThrow("That could not be saved. Try again.");
+      } finally {
+        warnSpy.mockRestore();
+      }
+      expect(updateCalls).toHaveLength(1);
     } finally {
       unsub();
       store.dispose();

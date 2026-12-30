@@ -25,6 +25,11 @@ export type OperatorProfilePatch = Readonly<{
   shareEmailWithPeers?: boolean;
 }>;
 
+export type OperatorProfileWriteScope = Readonly<{
+  source: string | null;
+  ownerId: string;
+}>;
+
 export type OperatorProfilePasskey = Readonly<{
   deviceId: string;
   label: string;
@@ -59,7 +64,10 @@ export type OperatorProfileProvider = Readonly<{
   getSnapshot(): OperatorProfileSnapshot;
   subscribe(listener: () => void): () => void;
   refresh(): Promise<void>;
-  updateProfile(patch: OperatorProfilePatch): Promise<OperatorProfileRecord>;
+  updateProfile(
+    patch: OperatorProfilePatch,
+    scope?: OperatorProfileWriteScope,
+  ): Promise<OperatorProfileRecord>;
   revokeDevice(deviceId: string): Promise<void>;
   revokePasskey(deviceId?: string): Promise<void>;
   openMachinesAndDevices(): void;

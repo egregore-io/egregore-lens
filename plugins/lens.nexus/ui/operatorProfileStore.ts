@@ -7,6 +7,7 @@ import type {
   OperatorProfileProvider,
   OperatorProfileRecord,
   OperatorProfileSnapshot,
+  OperatorProfileWriteScope,
 } from "@/stores/extensions/operatorProfile";
 import { getDevicesStore } from "./devicesStore";
 import {
@@ -434,8 +435,23 @@ export class OperatorProfileStore implements OperatorProfileProvider {
     return run;
   };
 
-  updateProfile = async (patch: OperatorProfilePatch): Promise<OperatorProfileRecord> => {
+  updateProfile = async (
+    patch: OperatorProfilePatch,
+    scope?: OperatorProfileWriteScope,
+  ): Promise<OperatorProfileRecord> => {
     const gen = this.generation;
+    const assertExpectedScope = (gatewayUrl: string | null): void => {
+      if (!scope) return;
+      if (normalizeGatewayUrl(scope.source) !== gatewayUrl) {
+        logSanitizedError("profile save cancelled by source mismatch", "source changed");
+        throw new Error(PROFILE_SAVE_ERROR);
+      }
+      if (!this.profile || this.profile.id !== scope.ownerId) {
+        logSanitizedError("profile save cancelled by identity mismatch", "source changed");
+        throw new Error(PROFILE_SAVE_ERROR);
+      }
+    };
+    assertExpectedScope(this.currentGatewayUrl());
     const prev = this.writeChain;
     let release!: () => void;
     this.writeChain = new Promise<void>((resolve) => {
@@ -454,6 +470,7 @@ export class OperatorProfileStore implements OperatorProfileProvider {
         logSanitizedError("profile save unavailable", "not connected");
         throw new Error(PROFILE_SAVE_ERROR);
       }
+      assertExpectedScope(gatewayUrl);
       const args: Record<string, unknown> = {
         expectedGatewayUrl: gatewayUrl,
       };

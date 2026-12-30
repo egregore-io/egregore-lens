@@ -1622,4 +1622,363 @@ describe("headless bridge chat reader", () => {
     expect(reader.pruneFinishedSteps([legacyUntaggedSavedRow])).toBe(1);
     expect(reader.rows().filter((r) => Boolean(r.tool))).toHaveLength(0);
   });
+
+  it("handles cold and reconnect aggregate running-turn frames without ABA duplication, dropped user_input, or lost truncated flag", () => {
+    const reader = new BridgeChatReader("a_agg", "s_agg");
+
+    // Cold start with aggregate user_input + aggregate truncated assistant text (distinct liveSeqs).
+    reader.ingestReplay([
+      {
+        walKey: "k_agg",
+        truncated: true,
+        frames: [
+          {
+            event: "live.piece",
+            bootId: "boot-1",
+            liveSeq: 1,
+            agentId: "a_agg",
+            sessionId: "s_agg",
+            data: { pieceKind: "user_input", turnId: "t_agg", aggregate: true, payload: { text: "Prompt" } },
+          },
+          {
+            event: "live.piece",
+            bootId: "boot-1",
+            liveSeq: 2,
+            agentId: "a_agg",
+            sessionId: "s_agg",
+            data: { pieceKind: "text", turnId: "t_agg", aggregate: true, truncated: true, payload: { text: "A" } },
+          },
+        ],
+      },
+    ]);
+    const coldRows = reader.rows();
+    expect(coldRows.map((r) => r.body)).toEqual(["Prompt", "A"]);
+
+    // Verify truncated is preserved on the rendered turn segment.
+    const coldTurn = reader.turnTable.getTurn("t_agg");
+    expect(coldTurn?.segments.some((s) => s.kind === "piece" && s.truncated === true)).toBe(true);
+
+    // Reconnect scenario on a fresh reader: numbered "A" arrives, then aggregate "A" arrives,
+    // then numbered "B" arrives -> MUST yield "AB", never "ABA" or "BA".
+    const reader2 = new BridgeChatReader("a_agg", "s_agg");
+    reader2.ingest({
+      event: "live.piece",
+      bootId: "boot-1",
+      liveSeq: 10,
+      agentId: "a_agg",
+      sessionId: "s_agg",
+      data: { pieceKind: "text", turnId: "t_rec", pieceSeq: 1, payload: { text: "A" } },
+    });
+    reader2.ingestReplay([
+      {
+        walKey: "k_rec",
+        truncated: true,
+        frames: [
+          {
+            event: "live.piece",
+            bootId: "boot-1",
+            liveSeq: 10,
+            agentId: "a_agg",
+            sessionId: "s_agg",
+            data: { pieceKind: "text", turnId: "t_rec", aggregate: true, truncated: true, payload: { text: "A" } },
+          },
+        ],
+      },
+    ]);
+    reader2.ingest({
+      event: "live.piece",
+      bootId: "boot-1",
+      liveSeq: 11,
+      agentId: "a_agg",
+      sessionId: "s_agg",
+      data: { pieceKind: "text", turnId: "t_rec", pieceSeq: 2, payload: { text: "B" } },
+    });
+    expect(reader2.rows().map((r) => r.body)).toEqual(["AB"]);
+    expect(
+      reader2.turnTable.getTurn("t_rec")?.segments.some((s) => s.kind === "piece" && s.truncated === true),
+    ).toBe(true);
+
+    // Truncated aggregate "B" must NOT delete fuller live text "AB".
+    const reader3 = new BridgeChatReader("a_agg", "s_agg");
+    reader3.ingest({
+      event: "live.piece",
+      bootId: "boot-1",
+      liveSeq: 20,
+      agentId: "a_agg",
+      sessionId: "s_agg",
+      data: { pieceKind: "text", turnId: "t_trunc", pieceSeq: 1, payload: { text: "AB" } },
+    });
+    reader3.ingestReplay([
+      {
+        walKey: "k_trunc",
+        truncated: true,
+        frames: [
+          {
+            event: "live.piece",
+            bootId: "boot-1",
+            liveSeq: 20,
+            agentId: "a_agg",
+            sessionId: "s_agg",
+            data: { pieceKind: "text", turnId: "t_trunc", aggregate: true, truncated: true, payload: { text: "B" } },
+          },
+        ],
+      },
+    ]);
+    expect(reader3.rows().map((r) => r.body)).toEqual(["AB"]);
+
+    // Incomplete sequenced PACT "A" must NOT delete aggregate "AB"; authoritative complete "ABC" replaces it.
+    const reader4 = new BridgeChatReader("a_agg", "s_agg");
+    reader4.ingestReplay([
+      {
+        walKey: "k_pact",
+        frames: [
+          {
+            event: "live.piece",
+            bootId: "boot-1",
+            liveSeq: 30,
+            agentId: "a_agg",
+            sessionId: "s_agg",
+            data: { pieceKind: "text", turnId: "t_pact", aggregate: true, payload: { text: "AB" } },
+          },
+        ],
+      },
+    ]);
+    reader4.addHistoryTurn({
+      turnId: "t_pact",
+      status: "incomplete",
+      complete: false,
+      firstStep: 1,
+      lastStep: 1,
+      startedAt: 1000,
+      finalizedAt: null,
+      messages: [
+        {
+          id: "m_p1",
+          ordinal: 0,
+          role: "assistant",
+          author: "scout",
+          createdAt: 1000,
+          finalizedAt: null,
+          blocks: [
+            {
+              blockId: "b_p1",
+              type: "text",
+              stepNumber: 1,
+              stepId: "st_1",
+              pieceSeq: 1,
+              helperId: null,
+              callId: null,
+              finished: false,
+              truncated: false,
+              text: "A",
+              name: null,
+              input: "",
+              output: "",
+              status: null,
+              createdAt: 1000,
+            },
+          ],
+        },
+      ],
+    });
+    expect(reader4.rows().map((r) => r.body)).toEqual(["AB"]);
+
+    reader4.addHistoryTurn({
+      turnId: "t_pact",
+      status: "finalized",
+      complete: true,
+      firstStep: 1,
+      lastStep: 1,
+      startedAt: 1000,
+      finalizedAt: 1001,
+      messages: [
+        {
+          id: "m_p1",
+          ordinal: 0,
+          role: "assistant",
+          author: "scout",
+          createdAt: 1000,
+          finalizedAt: 1001,
+          blocks: [
+            {
+              blockId: "b_p1",
+              type: "text",
+              stepNumber: 1,
+              stepId: "st_1",
+              pieceSeq: 1,
+              helperId: null,
+              callId: null,
+              finished: true,
+              truncated: false,
+              text: "ABC",
+              name: null,
+              input: "",
+              output: "",
+              status: null,
+              createdAt: 1000,
+            },
+          ],
+        },
+      ],
+    });
+    expect(reader4.rows().map((r) => r.body)).toEqual(["ABC"]);
+
+    // 1. Authoritative complete pieceParts (A+BC) must delete aggregate "AB" and render "ABC".
+    const readerParts = new BridgeChatReader("a_agg", "s_agg");
+    readerParts.ingestReplay([
+      {
+        walKey: "k_parts",
+        frames: [
+          {
+            event: "live.piece",
+            bootId: "boot-1",
+            liveSeq: 40,
+            agentId: "a_agg",
+            sessionId: "s_agg",
+            data: {
+              pieceKind: "text",
+              turnId: "t_parts",
+              aggregate: true,
+              coveredThroughPieceSeq: 1,
+              payload: { text: "AB" },
+            },
+          },
+        ],
+      },
+    ]);
+    readerParts.addHistoryTurn({
+      turnId: "t_parts",
+      status: "finalized",
+      complete: true,
+      firstStep: 1,
+      lastStep: 1,
+      startedAt: 1000,
+      finalizedAt: 1001,
+      messages: [
+        {
+          id: "m_parts",
+          ordinal: 0,
+          role: "assistant",
+          author: "scout",
+          createdAt: 1000,
+          finalizedAt: 1001,
+          blocks: [
+            {
+              blockId: "b_parts",
+              type: "text",
+              stepNumber: 1,
+              stepId: "st_1",
+              pieceSeqs: [1, 2],
+              pieceParts: [
+                { pieceSeq: 1, text: "A" },
+                { pieceSeq: 2, text: "BC" },
+              ],
+              helperId: null,
+              callId: null,
+              finished: true,
+              truncated: false,
+              text: "ABC",
+              name: null,
+              input: "",
+              output: "",
+              status: null,
+              createdAt: 1000,
+            },
+          ],
+        },
+      ],
+    });
+    expect(readerParts.rows().map((r) => r.body)).toEqual(["ABC"]);
+
+    // 2. Cold aggregate "A" with bridge-supplied coveredThroughPieceSeq: 1 and NO prior numbered "A",
+    //    then live "B" (pieceSeq: 2) -> "AB" with no false missing piece 1 and bridgeTruncated preserved.
+    const readerCold = new BridgeChatReader("a_agg", "s_agg");
+    readerCold.ingestReplay([
+      {
+        walKey: "k_cold",
+        truncated: true,
+        frames: [
+          {
+            event: "live.piece",
+            bootId: "boot-1",
+            liveSeq: 50,
+            agentId: "a_agg",
+            sessionId: "s_agg",
+            data: {
+              pieceKind: "text",
+              turnId: "t_cold",
+              aggregate: true,
+              coveredThroughPieceSeq: 1,
+              truncated: true,
+              payload: { text: "A" },
+            },
+          },
+        ],
+      },
+    ]);
+    readerCold.ingest({
+      event: "live.piece",
+      bootId: "boot-1",
+      liveSeq: 51,
+      agentId: "a_agg",
+      sessionId: "s_agg",
+      data: { pieceKind: "text", turnId: "t_cold", pieceSeq: 2, payload: { text: "B" } },
+    });
+    const coldAggRows = readerCold.rows();
+    expect(coldAggRows.map((r) => r.body)).toEqual(["AB"]);
+    expect(coldAggRows[0]?.bridgeTruncated).toBe(true);
+
+    // 3. Cold aggregate "A" covering only through pieceSeq: 1 followed by live "C" (pieceSeq: 3)
+    //    must still surface the real gap at pieceSeq: 2.
+    const readerColdGap = new BridgeChatReader("a_agg", "s_agg");
+    readerColdGap.ingestReplay([
+      {
+        walKey: "k_cold_gap",
+        frames: [
+          {
+            event: "live.piece",
+            bootId: "boot-1",
+            liveSeq: 60,
+            agentId: "a_agg",
+            sessionId: "s_agg",
+            data: {
+              pieceKind: "text",
+              turnId: "t_cold_gap",
+              aggregate: true,
+              coveredThroughPieceSeq: 1,
+              payload: { text: "A" },
+            },
+          },
+        ],
+      },
+    ]);
+    readerColdGap.ingest({
+      event: "live.piece",
+      bootId: "boot-1",
+      liveSeq: 61,
+      agentId: "a_agg",
+      sessionId: "s_agg",
+      data: { pieceKind: "text", turnId: "t_cold_gap", pieceSeq: 3, payload: { text: "C" } },
+    });
+    expect(readerColdGap.rows().map((r) => r.body)).toEqual([
+      "A",
+      "Missing piece 2 of this turn.",
+      "C",
+    ]);
+
+    // 4. A real gap after the first live sequenced piece (pieceSeq: 4 skipping 3) must still surface.
+    readerCold.ingest({
+      event: "live.piece",
+      bootId: "boot-1",
+      liveSeq: 52,
+      agentId: "a_agg",
+      sessionId: "s_agg",
+      data: { pieceKind: "text", turnId: "t_cold", pieceSeq: 4, payload: { text: "D" } },
+    });
+    expect(readerCold.rows().map((r) => r.body)).toEqual([
+      "AB",
+      "Missing piece 3 of this turn.",
+      "D",
+    ]);
+  });
 });

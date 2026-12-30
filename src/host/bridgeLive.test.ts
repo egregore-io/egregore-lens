@@ -867,6 +867,7 @@ describe("createBridgeLiveClient", () => {
                 {
                   walKey: keyUnknown,
                   nextOffset: 128,
+                  truncated: true,
                   frames: [],
                 },
               ],
@@ -920,6 +921,11 @@ describe("createBridgeLiveClient", () => {
         corruptedLines: 0,
       },
     ]);
+    expect(
+      sub?.type === "subscribed"
+        ? sub.replay.find((r) => r.walKey === keyUnknown)?.truncated
+        : undefined,
+    ).toBe(true);
     expect(client.currentOffsets()).toEqual({
       [keyS1]: 256,
       [keyS2]: 512,

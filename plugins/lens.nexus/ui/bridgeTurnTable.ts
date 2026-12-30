@@ -269,6 +269,8 @@ type InternalTurn = {
   lastStep: number | null;
   stepsByBoot: Map<string, Set<number>>;
   pieces: Map<number, StoredPiece>;
+  aggregateByKind: Map<string, StoredPiece>;
+  aggregateCoveredThrough: Map<string, number>;
   unsequenced: Map<string, StoredPiece>;
   toolsByCallId: Map<string, StoredPiece>;
   coveredAuxiliarySeqs: Set<number>;
@@ -1197,6 +1199,8 @@ export class BridgeTurnTable {
         lastStep: step,
         stepsByBoot,
         pieces: new Map(),
+        aggregateByKind: new Map(),
+        aggregateCoveredThrough: new Map(),
         unsequenced: new Map(),
         toolsByCallId: new Map(),
         coveredAuxiliarySeqs: new Set(),
@@ -2086,7 +2090,7 @@ export class BridgeTurnTable {
           stepId: asTrimmedNullable(inner.stepId ?? outer.stepId ?? payload.stepId),
           partIndex: 0,
           blockId: null,
-          truncated: false,
+          truncated: inner.truncated === true,
           fullBytes: null,
           finished: true,
           messageId: null,
@@ -2276,7 +2280,7 @@ export class BridgeTurnTable {
         stepId,
         partIndex: 0,
         blockId: null,
-        truncated: false,
+        truncated: inner.truncated === true,
         fullBytes: null,
         finished: status === "done" || status === "error" || status === "stopped",
         messageId,
@@ -2376,7 +2380,7 @@ export class BridgeTurnTable {
       stepId,
       partIndex: 0,
       blockId: null,
-      truncated: false,
+      truncated: inner.truncated === true,
       fullBytes: null,
       finished: false,
       messageId,
@@ -2391,6 +2395,52 @@ export class BridgeTurnTable {
       systemLine: stoppedError,
       author: null,
     };
+
+    if (inner.aggregate === true) {
+      // Synthesized running-turn state replaces prior non-PACT pieces of the same kind
+      // instead of appending an unsequenced duplicate. Never let a head-truncated aggregate
+      // wipe fuller live text already held in memory.
+      const hasPactPiece = [...turn.pieces.values()].some(
+        (p) => p.pieceKind === piece.pieceKind && p.source === "pact",
+      );
+      if (hasPactPiece) return false;
+      if (piece.truncated) {
+        const existingAgg = turn.aggregateByKind.get(piece.pieceKind)?.text ?? "";
+        const existingSeq = [...turn.pieces.entries()]
+          .filter(([, p]) => p.pieceKind === piece.pieceKind && p.source !== "pact")
+          .sort(([a], [b]) => a - b)
+          .map(([, p]) => p.text)
+          .join("");
+        const existingText = existingAgg + existingSeq;
+        if (existingText.length > piece.text.length && existingText.endsWith(piece.text)) {
+          return false;
+        }
+      }
+      for (const [seq, existing] of turn.pieces.entries()) {
+        if (existing.pieceKind === piece.pieceKind && existing.source !== "pact") {
+          turn.pieces.delete(seq);
+          turn.coveredAuxiliarySeqs.add(seq);
+        }
+      }
+      for (const [ukey, existing] of turn.unsequenced.entries()) {
+        if (existing.pieceKind === piece.pieceKind && existing.source !== "pact") {
+          turn.unsequenced.delete(ukey);
+        }
+      }
+      turn.aggregateByKind.set(piece.pieceKind, piece);
+      const aggCoveredThrough = asPositiveInt(inner.coveredThroughPieceSeq);
+      if (aggCoveredThrough !== null) {
+        const prev = turn.aggregateCoveredThrough.get(piece.pieceKind) ?? 0;
+        turn.aggregateCoveredThrough.set(piece.pieceKind, Math.max(prev, aggCoveredThrough));
+      }
+      if (Array.isArray(inner.pieceSeqs)) {
+        for (const rawSeq of inner.pieceSeqs) {
+          const s = asPositiveInt(rawSeq);
+          if (s !== null) turn.coveredAuxiliarySeqs.add(s);
+        }
+      }
+      return true;
+    }
 
     if (pieceSeq !== null) {
       return this.upsertSequencedPiece(turn, piece);
@@ -2670,6 +2720,10 @@ export class BridgeTurnTable {
               systemLine: false,
               author: msgAuthor,
             };
+            if (isAuthoritativeComplete) {
+              turn.aggregateByKind.delete(partPiece.pieceKind);
+              turn.aggregateCoveredThrough.delete(partPiece.pieceKind);
+            }
             if (this.upsertSequencedPiece(turn, partPiece)) changed = true;
           }
           continue;
@@ -2774,6 +2828,10 @@ export class BridgeTurnTable {
         };
 
         if (pieceSeq !== null) {
+          if (isAuthoritativeComplete) {
+            turn.aggregateByKind.delete(piece.pieceKind);
+            turn.aggregateCoveredThrough.delete(piece.pieceKind);
+          }
           if (this.upsertSequencedPiece(turn, piece)) changed = true;
         } else {
           const key = callId ? `tool:${callId}` : `block:${blockId}`;
@@ -2880,7 +2938,42 @@ export class BridgeTurnTable {
     const textParts: string[] = [];
     const emittedToolIds = new Set<string>();
 
+    // Emit any aggregate running-turn replacement BEFORE newer sequenced pieces.
+    for (const piece of turn.aggregateByKind.values()) {
+      if (piece.role === "assistant" && piece.channel === null && !piece.systemLine && !piece.turnFailed && !piece.tool) {
+        textParts.push(piece.text);
+      }
+      segments.push({
+        kind: "piece",
+        pieceSeq: 0,
+        pieceKind: piece.pieceKind,
+        role: piece.role,
+        channel: piece.channel,
+        text: piece.text,
+        source: piece.source,
+        step: piece.step,
+        stepId: piece.stepId,
+        blockId: piece.blockId,
+        truncated: piece.truncated,
+        fullBytes: piece.fullBytes,
+        messageId: piece.messageId,
+        clientMessageId: piece.clientMessageId,
+        turnOrigin: piece.turnOrigin,
+        isMeta: piece.isMeta,
+        wakeupSource: piece.wakeupSource,
+        occurredAt: piece.occurredAt,
+        turnFailed: piece.turnFailed,
+        systemLine: piece.systemLine,
+      });
+    }
+
     if (upper > 0) {
+      let maxAggCovered = 0;
+      if (!turn.saved && turn.aggregateByKind.size > 0) {
+        for (const covered of turn.aggregateCoveredThrough.values()) {
+          if (covered > maxAggCovered) maxAggCovered = covered;
+        }
+      }
       let pendingMissing: number[] = [];
       const flushMissing = () => {
         if (pendingMissing.length > 0) {
@@ -2922,6 +3015,12 @@ export class BridgeTurnTable {
             });
             continue;
           }
+          if (!piece.tool && piece.source === "pact" && turn.aggregateByKind.has(piece.pieceKind)) {
+            // Preserve the fuller aggregate text while PACT history is still incomplete
+            // (never suppress new live sequenced pieces; authoritative complete history
+            // deletes the aggregate entry above).
+            continue;
+          }
           if (piece.role === "assistant" && piece.channel === null && !piece.systemLine && !piece.turnFailed) {
             textParts.push(piece.text);
           }
@@ -2947,8 +3046,8 @@ export class BridgeTurnTable {
             turnFailed: piece.turnFailed,
             systemLine: piece.systemLine,
           });
-        } else if (coveredSeqs.has(seq)) {
-          // Covered either by `turnEndPieceSeq` or a multi-seq complete block.
+        } else if (coveredSeqs.has(seq) || seq <= maxAggCovered) {
+          // Covered either by `turnEndPieceSeq`, a multi-seq complete block, or bridge-reported aggregate coverage.
           flushMissing();
         } else {
           holes.push(seq);
@@ -3177,7 +3276,7 @@ export class BridgeTurnTable {
           seg.role === "assistant" &&
           !seg.turnFailed &&
           !seg.systemLine &&
-          !seg.truncated;
+          (!seg.truncated || seg.pieceSeq === 0);
 
         if (canCoalesce) {
           let body = seg.text;
@@ -3225,7 +3324,7 @@ export class BridgeTurnTable {
               bridgePartIndex: 0,
               bridgeFinished: turn.saved,
               bridgeBlockId: seg.blockId,
-              bridgeTruncated: false,
+              bridgeTruncated: seg.truncated,
               bridgeFullBytes: null,
               mine: false,
               when: seg.occurredAt || turn.startedAt,

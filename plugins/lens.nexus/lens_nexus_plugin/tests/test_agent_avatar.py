@@ -369,6 +369,7 @@ def test_operator_profile_uses_private_owner_profile_route_and_scrubs_legacy_met
     owner_patches: list[dict[str, Any]] = []
     meta_patches: list[dict[str, Any]] = []
     fail_owner_get_status: list[int] = []
+    fail_meta_get_status: list[int] = []
     patch_owner_id_override: list[str] = []
     meta_patch_fail_statuses: list[int] = []
 
@@ -400,6 +401,13 @@ def test_operator_profile_uses_private_owner_profile_route_and_scrubs_legacy_met
                 raise err
             return dict(owner_state)
         assert path == "/api/v1/agents/h_owner01/metadata"
+        if fail_meta_get_status:
+            code = fail_meta_get_status.pop(0)
+            err = PluginCommandError(
+                f"nexus gateway {code} on /api/v1/agents/h_owner01/metadata", kind="upstream"
+            )
+            err.status_code = code  # type: ignore[attr-defined]
+            raise err
         return {"metadata": dict(meta_state["metadata"]), "revision": meta_state["revision"]}
 
     async def _fake_patch_json(path: str, payload: dict[str, Any], **kwargs):
@@ -490,6 +498,22 @@ def test_operator_profile_uses_private_owner_profile_route_and_scrubs_legacy_met
     assert cleanup_partial.share_email_with_peers is False
     assert cleanup_partial.legacy_metadata_cleanup_failed is True
     meta_state["metadata"].pop("email", None)
+
+    # Sharing-only update when first metadata GET raises 503 after owner PATCH commits:
+    # still returns committed shareEmailWithPeers=True alongside legacyMetadataCleanupFailed=True.
+    fail_meta_get_status.append(503)
+    first_get_failed = asyncio.run(
+        backend.operator_profile_update(
+            NexusOperatorProfileUpdateArgs(
+                shareEmailWithPeers=True,
+                expectedGatewayUrl="http://127.0.0.1:7777",
+                expectedOwnerId="h_owner01",
+            ),
+            None,  # type: ignore[arg-type]
+        )
+    )
+    assert first_get_failed.share_email_with_peers is True
+    assert first_get_failed.legacy_metadata_cleanup_failed is True
 
     # Same-URL owner identity change (A -> B): expectedOwnerId rejects before ANY PATCH is sent.
     before_owner = len(owner_patches)

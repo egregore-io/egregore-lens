@@ -12616,21 +12616,24 @@ class NexusBackend:
                 self._invalidate_affordance_cache(
                     agent_ref=owner_id, reason="operator_profile_update"
                 )
-            if not isinstance(meta_payload, dict) or not isinstance(
-                meta_payload.get("metadata"), dict
-            ):
-                meta_payload = await self._get(
-                    f"/api/v1/agents/{quote(owner_id, safe='')}/metadata",
-                    **({"captured_scope": captured} if captured is not None else {}),
-                )
             # Scrub any stale legacy email or displayName left in agent-readable
             # metadata on every owner-profile update (including sharing-only changes).
+            # Let the guarded scrub perform the first metadata GET when owner_patch
+            # committed so a transient metadata GET failure (e.g. 503) still returns
+            # the committed owner profile alongside the cleanup warning.
             cleanup_failed = False
             if owner_patch:
                 meta_payload, cleanup_failed = await self._scrub_legacy_public_profile_metadata(
                     owner_id=owner_id,
                     meta_payload=meta_payload,
                     captured=captured,
+                )
+            elif not isinstance(meta_payload, dict) or not isinstance(
+                meta_payload.get("metadata"), dict
+            ):
+                meta_payload = await self._get(
+                    f"/api/v1/agents/{quote(owner_id, safe='')}/metadata",
+                    **({"captured_scope": captured} if captured is not None else {}),
                 )
             return self._build_operator_profile_result(
                 owner_id=owner_id,

@@ -166,7 +166,7 @@ function createFakeProfileProvider(initial?: Partial<OperatorProfileSnapshot>) {
 }
 
 describe("YourProfilePage", () => {
-  it("edits display name, email, and drawn picture via Nexus and updates live preview immediately", async () => {
+  it("edits display name and drawn picture on legacy fallback while disabling email with an explanation", async () => {
     const fake = createFakeProfileProvider();
     const unregister = registerOperatorProfileProvider(fake.provider);
     try {
@@ -182,16 +182,18 @@ describe("YourProfilePage", () => {
 
       fireEvent.blur(nameInput);
       await waitFor(() =>
-        expect(fake.updateProfile).toHaveBeenCalledWith({ displayName: "Lead Designer" }),
+        expect(fake.updateProfile).toHaveBeenCalledWith(
+          { displayName: "Lead Designer" },
+          { source: "http://127.0.0.1:4100", ownerId: "h_owner01" },
+        ),
       );
 
-      // Email saves on blur and stays optional
+      // Email editing is disabled with explanation when private owner profiles are unsupported
       const emailInput = screen.getByLabelText("Your email") as HTMLInputElement;
-      fireEvent.change(emailInput, { target: { value: "owner@example.com" } });
-      fireEvent.blur(emailInput);
-      await waitFor(() =>
-        expect(fake.updateProfile).toHaveBeenCalledWith({ email: "owner@example.com" }),
-      );
+      expect(emailInput.disabled).toBe(true);
+      expect(
+        screen.getByText(/requires a local Nexus connection that supports private owner profiles/i),
+      ).toBeTruthy();
 
       // Draw another persists a fresh identicon seed
       fireEvent.click(screen.getByRole("button", { name: "Draw another" }));
@@ -200,6 +202,7 @@ describe("YourProfilePage", () => {
           expect.objectContaining({
             avatar: expect.objectContaining({ kind: "identicon" }),
           }),
+          { source: "http://127.0.0.1:4100", ownerId: "h_owner01" },
         ),
       );
 
@@ -334,7 +337,10 @@ describe("YourProfilePage", () => {
       releaseFirst(firstSaved);
 
       await waitFor(() => expect(fake.updateProfile).toHaveBeenCalledTimes(2));
-      expect(fake.updateProfile).toHaveBeenLastCalledWith({ displayName: "Studio Owner" });
+      expect(fake.updateProfile).toHaveBeenLastCalledWith(
+        { displayName: "Studio Owner" },
+        { source: "http://127.0.0.1:4100", ownerId: "h_owner01" },
+      );
       await waitFor(() => expect(nameInput.value).toBe("Studio Owner"));
     } finally {
       unregister();
@@ -342,7 +348,20 @@ describe("YourProfilePage", () => {
   });
 
   it("resets dirty drafts across disconnect and reconnect so edits from A never write to B", async () => {
-    const fake = createFakeProfileProvider();
+    const fake = createFakeProfileProvider({
+      profile: {
+        id: "h_owner01",
+        internalName: "host-owner",
+        displayName: null,
+        name: "Studio Owner",
+        avatar: { kind: "identicon", seed: "seed-initial" },
+        email: "",
+        ownerProfileSupported: true,
+        shareEmailWithPeers: false,
+        revision: 1,
+        source: "http://127.0.0.1:4100",
+      },
+    });
     const unregister = registerOperatorProfileProvider(fake.provider);
     try {
       render(<YourProfilePage />);
@@ -362,10 +381,12 @@ describe("YourProfilePage", () => {
         profile: {
           id: "h_owner01",
           internalName: "host-owner-b",
-          displayName: "Gateway B Owner",
+          displayName: null,
           name: "Gateway B Owner",
           avatar: null,
           email: "b@example.com",
+          ownerProfileSupported: true,
+          shareEmailWithPeers: false,
           revision: 1,
           source: "http://127.0.0.1:4200",
         },
@@ -445,10 +466,12 @@ describe("YourProfilePage", () => {
       profile: {
         id: "h_owner01",
         internalName: "host-owner",
-        displayName: "Q",
+        displayName: null,
         name: "Q",
         avatar: { kind: "identicon", seed: "seed-initial" },
         email: "",
+        ownerProfileSupported: true,
+        shareEmailWithPeers: false,
         revision: 1,
         source: "http://127.0.0.1:4100",
       },
@@ -504,6 +527,195 @@ describe("YourProfilePage", () => {
       expect(logged).not.toContain('"name"');
     } finally {
       warnSpy.mockRestore();
+      unregister();
+    }
+  });
+
+  it("supports durable owner rename, linked-computer preview, and share-email switch when owner profile is available", async () => {
+    const fake = createFakeProfileProvider({
+      profile: {
+        id: "h_owner01",
+        internalName: "Studio Owner",
+        displayName: null,
+        name: "Studio Owner",
+        avatar: { kind: "identicon", seed: "seed-initial" },
+        email: "owner@example.com",
+        shareEmailWithPeers: false,
+        ownerProfileSupported: true,
+        ownerProfileUpdatedAtMs: 100,
+        revision: 1,
+        source: "http://127.0.0.1:4100",
+      },
+    });
+    fake.updateProfile.mockImplementation(async (patch: OperatorProfilePatch) => {
+      const cur = fake.provider.getSnapshot().profile!;
+      const nextName = "name" in patch && patch.name ? patch.name : cur.name;
+      const updated: OperatorProfileRecord = {
+        ...cur,
+        internalName: nextName,
+        displayName: null,
+        name: nextName,
+        email: "email" in patch ? (patch.email ?? "") : cur.email,
+        shareEmailWithPeers:
+          "shareEmailWithPeers" in patch
+            ? Boolean(patch.shareEmailWithPeers)
+            : cur.shareEmailWithPeers,
+        ownerProfileUpdatedAtMs: (cur.ownerProfileUpdatedAtMs ?? 100) + 1,
+      };
+      fake.setState({ profile: updated });
+      return updated;
+    });
+    const unregister = registerOperatorProfileProvider(fake.provider);
+    try {
+      render(<YourProfilePage />);
+
+      // Linked-computer preview row replaces the local-only disclaimer.
+      expect(screen.getByText(/on a linked computer/i)).toBeTruthy();
+      expect(screen.queryByText(/Shown across Lens on this computer\./i)).toBeNull();
+
+      // Blank name is rejected locally without sending an invalid rename to Nexus.
+      const nameInput = screen.getByLabelText("Your name") as HTMLInputElement;
+      fireEvent.change(nameInput, { target: { value: "   " } });
+      fireEvent.blur(nameInput);
+      expect(screen.getByText("Enter your name.")).toBeTruthy();
+      expect(fake.updateProfile).not.toHaveBeenCalled();
+
+      // Non-empty name sends durable `name` update and reflects across all 3 preview lines.
+      fireEvent.change(nameInput, { target: { value: "Primary Operator" } });
+      expect(screen.getAllByText("Primary Operator").length).toBe(3);
+      fireEvent.blur(nameInput);
+      await waitFor(() =>
+        expect(fake.updateProfile).toHaveBeenCalledWith(
+          { name: "Primary Operator" },
+          { source: "http://127.0.0.1:4100", ownerId: "h_owner01" },
+        ),
+      );
+
+      // Email saves via private owner profile when supported.
+      const emailInput = screen.getByLabelText("Your email") as HTMLInputElement;
+      expect(emailInput.disabled).toBe(false);
+      fireEvent.change(emailInput, { target: { value: "updated@example.com" } });
+      fireEvent.blur(emailInput);
+      await waitFor(() =>
+        expect(fake.updateProfile).toHaveBeenCalledWith(
+          { email: "updated@example.com" },
+          { source: "http://127.0.0.1:4100", ownerId: "h_owner01" },
+        ),
+      );
+
+      // Share email switch persists shareEmailWithPeers via Nexus owner profile.
+      const shareSwitch = screen.getByRole("switch", {
+        name: "Show my email to people I am linked with",
+      });
+      expect(shareSwitch.getAttribute("aria-checked")).toBe("false");
+      fireEvent.click(shareSwitch);
+      await waitFor(() =>
+        expect(fake.updateProfile).toHaveBeenCalledWith(
+          { shareEmailWithPeers: true },
+          { source: "http://127.0.0.1:4100", ownerId: "h_owner01" },
+        ),
+      );
+      await waitFor(() => expect(shareSwitch.getAttribute("aria-checked")).toBe("true"));
+    } finally {
+      unregister();
+    }
+  });
+
+  it("cancels delayed image decode on unmount and gateway switch so A's picture never writes to B", async () => {
+    const fake = createFakeProfileProvider();
+    const unregister = registerOperatorProfileProvider(fake.provider);
+    try {
+      const { container, unmount } = render(<YourProfilePage />);
+      const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+
+      let resolveBytes!: (buf: ArrayBuffer) => void;
+      const slowFile = new File([new Uint8Array([137, 80, 78, 71])], "slow.png", {
+        type: "image/png",
+      });
+      Object.defineProperty(slowFile, "arrayBuffer", {
+        value: () =>
+          new Promise<ArrayBuffer>((resolve) => {
+            resolveBytes = resolve;
+          }),
+      });
+
+      fireEvent.change(fileInput, { target: { files: [slowFile] } });
+      await waitFor(() => expect(typeof resolveBytes).toBe("function"));
+
+      // Unmount while decode is in flight, then switch provider to Gateway B before decode finishes.
+      unmount();
+      fake.setState({
+        connected: true,
+        status: "ready",
+        profile: {
+          id: "h_owner02",
+          internalName: "host-owner-b",
+          displayName: null,
+          name: "Gateway B Owner",
+          avatar: null,
+          email: "",
+          ownerProfileSupported: true,
+          shareEmailWithPeers: false,
+          revision: 1,
+          source: "http://127.0.0.1:4200",
+        },
+      });
+
+      resolveBytes(new Uint8Array([137, 80, 78, 71]).buffer);
+      await new Promise((r) => setTimeout(r, 30));
+      expect(fake.updateProfile).not.toHaveBeenCalled();
+    } finally {
+      unregister();
+    }
+  });
+
+  it("keeps committed share-email state and shows a safe cleanup warning when legacy metadata scrub conflicts", async () => {
+    const fake = createFakeProfileProvider({
+      profile: {
+        id: "h_owner01",
+        internalName: "host-owner",
+        displayName: null,
+        name: "Studio Owner",
+        avatar: { kind: "identicon", seed: "seed-initial" },
+        email: "owner@example.com",
+        ownerProfileSupported: true,
+        shareEmailWithPeers: false,
+        revision: 1,
+        source: "http://127.0.0.1:4100",
+      },
+    });
+    fake.updateProfile.mockImplementation(async (patch) => {
+      const current = fake.provider.getSnapshot().profile!;
+      const next = {
+        ...current,
+        ...("displayName" in patch ? { displayName: patch.displayName ?? null } : {}),
+        ...("avatar" in patch ? { avatar: patch.avatar ?? null } : {}),
+        ...("email" in patch ? { email: patch.email ?? "" } : {}),
+        ...("shareEmailWithPeers" in patch
+          ? { shareEmailWithPeers: patch.shareEmailWithPeers }
+          : {}),
+        legacyMetadataCleanupFailed: true,
+      };
+      fake.setState({ profile: next });
+      return next;
+    });
+    const unregister = registerOperatorProfileProvider(fake.provider);
+    try {
+      render(<YourProfilePage />);
+      const shareSwitch = screen.getByRole("switch", {
+        name: "Show my email to people I am linked with",
+      });
+      expect(shareSwitch.getAttribute("aria-checked")).toBe("false");
+
+      fireEvent.click(shareSwitch);
+      await waitFor(() => expect(shareSwitch.getAttribute("aria-checked")).toBe("true"));
+      expect(
+        screen.getByText(
+          "Your change was saved, but an older copy in shared agent metadata could not be cleared. Try saving again.",
+        ),
+      ).toBeTruthy();
+      expect(screen.queryByText("That could not be saved. Try again.")).toBeNull();
+    } finally {
       unregister();
     }
   });

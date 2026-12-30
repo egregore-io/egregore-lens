@@ -97,13 +97,13 @@ def test_integrity_change_reports_attention(program, monkeypatch):
     report.assert_called_once()
 
 
-def test_unverified_identity_never_posts(program, monkeypatch, tmp_path):
+def test_local_log_delivery_spools_without_program_token(program, tmp_path):
     program.delegation_scope = None
-    post = Mock()
-    monkeypatch.setattr(logs, "_post_batch_once", post)
     logs._deliver_records_to_nexus(tmp_path, [{"event": "queued"}], gateway_url=ORIGIN)
-    post.assert_not_called()
-    assert "queued" in (tmp_path / "logs/spool-lens.jsonl").read_text()
+    program.gateway_token_sync.assert_not_called()
+    spools = list((tmp_path / "logs").glob("spool-lens-*.jsonl"))
+    assert len(spools) == 1
+    assert "queued" in spools[0].read_text()
 
 
 def test_child_and_boot_cannot_cross(program):
@@ -255,20 +255,6 @@ def test_who_lens_is_now_is_never_answered_from_memory(program):
     assert asked_afresh() is True
 
 
-def test_trace_refusal_is_logged_once_and_records_stay_queued(tmp_path, monkeypatch, caplog):
-    import threading
-
-    queued = []
-    monkeypatch.setattr(logs, "_TRACE_IDENTITY_WARNING", threading.Event())
-    monkeypatch.setattr(logs, "_append_records_to_spool", lambda home, records: queued.extend(records))
-    monkeypatch.setattr(logs, "gateway_token", Mock(side_effect=api.ProgramIdentityError("sdk_missing")))
-    with caplog.at_level("WARNING", logger=logs.__name__):
-        for n in range(2):
-            logs._deliver_records_to_nexus(tmp_path, [{"n": n}], gateway_url=ORIGIN)
-    assert queued == [{"n": 0}, {"n": 1}]
-    assert len([r for r in caplog.records if r.name == logs.__name__]) == 1
-
-
 def test_no_new_direct_program_identity_clients():
     """Keep SDK and token acquisition inside the reviewed identity boundaries."""
     import ast
@@ -278,7 +264,6 @@ def test_no_new_direct_program_identity_clients():
     plugins = host.parents[2] / "plugins"
     allowed = {
         host / "program_identity.py": {"connect_program_sync", "gateway_token_sync"},
-        host / "trace_context.py": {"gateway_token"},
         host / "bus/nexus_transport.py": {"gateway_token", "ipc_auth"},
         plugins / "lens.nexus/lens_nexus_plugin/program_authority.py": {
             "program_token", "gateway_token", "ipc_auth", "program_info", "probe_program_info",

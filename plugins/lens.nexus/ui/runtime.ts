@@ -1454,8 +1454,34 @@ export class NexusUi {
     return activeGateway.length > 0 && trimmed === activeGateway;
   }
 
+  private checkAgentSource(expectedGatewayUrl?: string, expectedSourceGeneration?: string): void {
+    const { status } = this.store.getSnapshot();
+    if (this.store.replacingPublishedAuthority ||
+        (expectedGatewayUrl !== undefined && expectedGatewayUrl !== (status?.gatewayUrl || status?.offlineGatewayUrl)) ||
+        (expectedSourceGeneration !== undefined && expectedSourceGeneration !== status?.sourceGeneration)) {
+      throw new Error("The selected Nexus changed. Select the agent again.");
+    }
+  }
+
+  private agentScopeReady(): boolean {
+    return !this.store.replacingPublishedAuthority && isBridgeFeatureEnabled("agents") &&
+      this.bridgeAgents.isActive() && this.localAgentTarget() && this.isLocalBridgeSendReady();
+  }
+
+  private captureAgentScope(): () => boolean {
+    const snapshot = this.store.getSnapshot();
+    const source = snapshot.status;
+    if (!this.agentScopeReady()) return () => false;
+    return () => {
+      const next = this.store.getSnapshot();
+      return this.agentScopeReady() && snapshot.sourceEpoch === next.sourceEpoch &&
+        source?.gatewayUrl === next.status?.gatewayUrl && source?.offlineGatewayUrl === next.status?.offlineGatewayUrl &&
+        source?.sourceGeneration === next.status?.sourceGeneration && source?.nodeId === next.status?.nodeId;
+    };
+  }
+
   private localAgentTarget(gateway?: string | null, node?: string | null): boolean {
-    if (!this.ctx.nexus || node || !isLocalOrBridgeGatewayUrl(gateway)) return false;
+    if (this.store.replacingPublishedAuthority || !this.ctx.nexus || node || !isLocalOrBridgeGatewayUrl(gateway)) return false;
     const status = this.store.getSnapshot().status;
     const selected = status?.gatewayUrl || status?.offlineGatewayUrl;
     if (!status || !isLocalOrBridgeGatewayUrl(selected)) return false;
@@ -1704,7 +1730,11 @@ export class NexusUi {
   }
 
   async launchAgent(args: NexusAgentLaunchArgs): Promise<NexusAgentLaunchResult> {
+    this.checkAgentSource(args.expectedGatewayUrl, args.expectedSourceGeneration);
     if (this.localAgentTarget()) {
+      if (!this.agentScopeReady() || !this.bridgeCommands.isLifecycleAvailable()) {
+        throw new Error("Enable Agents and Send and connect to local Nexus before starting an agent.");
+      }
       const launched = await spawnAgentOverBridge(this.bridgeCommands, args);
       if (!this.disposed) {
         void this.bridgeAgents.refresh().catch(() => {});
@@ -2216,6 +2246,7 @@ export class NexusUi {
     this.agentLifecycle = new AgentLifecycleTracker(
       {
         submit: (args) => {
+          if (args.action !== "restart") this.checkAgentSource(args.expectedGatewayUrl, args.expectedSourceGeneration);
           if (args.action === "restart" ? !args.node && this.isLocalBridgeLifecycleReady()
               : this.localAgentTarget(args.expectedGatewayUrl, args.node)) {
             return this.bridgeLifecycleTransport.submit(args);
@@ -2248,6 +2279,7 @@ export class NexusUi {
           return this.ctx.backend.invoke("agent_lifecycle_submit", payload);
         },
         readStatus: (args) => {
+          if (args.action !== "restart") this.checkAgentSource(args.expectedGatewayUrl, args.expectedSourceGeneration);
           if (args.action === "restart" ? !args.node && this.isLocalBridgeLifecycleReady()
               : this.localAgentTarget(args.expectedGatewayUrl, args.node)) {
             return this.bridgeLifecycleTransport.readStatus(args);
@@ -3010,8 +3042,7 @@ export class NexusUi {
           ...input,
         }),
     });
-    this.bridgeCommands = new BridgeCommandsClient(this.bridgeLive, ctx.nexus, () =>
-      isBridgeFeatureEnabled("agents") && this.bridgeAgents.isActive() && this.localAgentTarget() && this.isLocalBridgeSendReady());
+    this.bridgeCommands = new BridgeCommandsClient(this.bridgeLive, ctx.nexus, () => this.captureAgentScope());
     this.bridgeCommands.gatewayNow = () => this.store.getSnapshot().status?.gatewayUrl ?? null;
     this.bridgeMcpGrants = new BridgeMcpGrantsClient(this.bridgeLive);
     registerMcpGrantsBridgeUi(this.ctx.backend, this);
@@ -13105,6 +13136,7 @@ export class NexusUi {
     });
     let outcome: unknown;
     try {
+      this.checkAgentSource();
       if (this.localAgentTarget(authority?.gatewayUrl, authority?.node)) {
         const bridgeOutcome = await this.bridgeCommands.promptChat({
           clientMessageId,
@@ -18440,6 +18472,7 @@ export class NexusUi {
         : undefined;
       try {
         options.onCompactDispatch?.();
+        this.checkAgentSource();
         if (this.localAgentTarget(options.sessionAuthority?.gatewayUrl, options.sessionAuthority?.node)) {
           const bridgeOutcome = await this.bridgeCommands.promptChat({
             clientMessageId,

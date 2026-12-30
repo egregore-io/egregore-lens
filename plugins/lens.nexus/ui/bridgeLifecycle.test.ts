@@ -13,6 +13,7 @@ import {
   spawnAgentOverBridge,
 } from "./bridgeLifecycle";
 import { parseAcpModelCatalog } from "./acpModelCatalog";
+import { NexusUi } from "./runtime";
 import { NexusStore } from "./store";
 
 type MockBridge = {
@@ -159,6 +160,7 @@ describe("bridgeLifecycle (spawn, stop, resume, restart, and harness queries ove
         params: {
           kind: "claude",
           name: "scout",
+          identityPolicy: "freshName",
           headless: true,
           returnWhenStarting: true,
         },
@@ -526,4 +528,43 @@ describe("bridgeLifecycle (spawn, stop, resume, restart, and harness queries ove
 
     commands.dispose();
   });
+});
+
+it("does not launch on a replacement source, during publication or after a delayed connect", async () => {
+  const invoke = vi.fn(), write = vi.fn();
+  let generation = "current", replacing = false;
+  let gatewayUrl = "bridge://local";
+  const status = () => ({ gatewayUrl, sourceGeneration: generation, nodeId: "local" });
+  const hub = createMockBridgeHub();
+  hub.setAvailable(["agents", "send", "operator_proof", "agent_lifecycle"]);
+  let release!: () => void;
+  const connection = new Promise<void>(resolve => { release = resolve; });
+  const nexus = { async connect() {
+    await connection;
+    return { ...await rosterFixture(hub.hub).connect(), transport: { write } };
+  } };
+  const ui = Object.assign(Object.create(NexusUi.prototype), {
+    ctx: { nexus, backend: { invoke } },
+    store: { getSnapshot: () => ({ status: status(), sourceEpoch: 1 }), get replacingPublishedAuthority() { return replacing; } },
+    agentScopeReady: () => true,
+  });
+  ui.bridgeCommands = new BridgeCommandsClient(hub.hub, nexus, () => ui.captureAgentScope());
+  const args = { kind: "claude", name: "worker", expectedGatewayUrl: "bridge://local", expectedSourceGeneration: generation };
+  await expect(ui.launchAgent({ ...args, expectedGatewayUrl: "https://remote.example" })).rejects.toThrow();
+  await expect(ui.launchAgent({ ...args, expectedSourceGeneration: "old" })).rejects.toThrow();
+  replacing = true;
+  await expect(ui.launchAgent(args)).rejects.toThrow();
+  replacing = false;
+  gatewayUrl = "http://127.0.0.1:4100";
+  ui.bridgeAgents = { nodeId: () => "local", isActive: () => true };
+  ui.agentScopeReady = () => false;
+  await expect(ui.launchAgent({ ...args, expectedGatewayUrl: gatewayUrl })).rejects.toThrow();
+  gatewayUrl = "bridge://local";
+  ui.agentScopeReady = () => true;
+  const pending = ui.launchAgent(args);
+  generation = "next";
+  release();
+  await expect(pending).rejects.toThrow();
+  expect(write).not.toHaveBeenCalled();
+  expect(invoke).not.toHaveBeenCalled();
 });

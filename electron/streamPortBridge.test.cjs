@@ -309,7 +309,7 @@ test("a launch requires a launchable local program and the same roster through s
       if (replace) await replace();
       if (!options.authorize(call)) throw Object.assign(new Error(), { state: "not_reached" });
       sent.push(call.params.method);
-      return reply({ ok: true, status: "done", callId: call.params.callId, result: { sessionId: "new" } });
+      return reply({ ok: true, status: "done", callId: call.params.callId, result: { sessionId: call.params.params.sessionId ?? "new" } });
     } },
   }), () => sdk);
   const grant = await windows.grant(event, "boot", () => true);

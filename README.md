@@ -1,12 +1,14 @@
 # Egregore Lens
 
-Desktop and mobile workbench for working with AI coding agents on [Egregore Nexus](https://github.com/egregore-io/egregore-nexus).
+Desktop and mobile workbench for working with AI coding agents on [Egregore Nexus](https://github.com/egregore-io/egregore-nexus). Both Nexus and Lens are still in active development.
 
-Lens runs as an **Electron** desktop app paired with a local Python host (`src-tauri/src-python/lens/`) and a React UI. Packaged AppImage and prealpha builds bundle a self-contained, relocatable Python 3.11+ runtime (`resources/python`) so no system Python setup is required.
+Lens runs as an **Electron** desktop app paired with a local Python host (`src-tauri/src-python/lens/`) and a React UI.
 
-## Quick start (Nexus 0.2.x + Electron Lens)
+## Quick start
 
 ### 1. Install and start Nexus
+
+On npm, `@egregore/nexus` is currently `0.2.2` (source on `main`/`nightly` is `0.3.9`).
 
 ```bash
 npm install --global @egregore/nexus
@@ -17,7 +19,8 @@ nexus daemon install
 
 ### 2. Run Electron Lens
 
-- **Packaged release (recommended):** launch the Egregore Lens AppImage (Linux) or prealpha bundle directly.
+- **Windows (pre-release):** download a Windows canary installer (`v0.1.18-canary.2` to `v0.1.20-canary.1`) from [GitHub Releases](https://github.com/egregore-io/egregore-lens/releases).
+- **Linux:** run and build from source (see [Development](#development-from-source) below).
 - **Zero-config local connection:** on startup, Lens automatically discovers the local Nexus Gateway (`~/.nexus/gateway.json`) and authenticates via daemon-issued operator tokens (`daemon-ipc.sock`, `SO_PEERCRED` UID-verified) — no manual password or token configuration is required on loopback.
 
 ### 3. CLI (`lens-cmd`)
@@ -39,7 +42,7 @@ Open `/lens/` on your Nexus Remote Access HTTPS URL from a paired phone or brows
 ## Development (from source)
 
 Requires:
-- **Node.js 20+** and npm
+- **Node.js 22+** and npm (matches `package.json` `engines` and CI)
 - **Python 3.11+** (or `uv`) for local host development
 
 ```bash
@@ -58,7 +61,7 @@ npm run electron:dev
 ### Packaging
 
 - Prealpha bundle: `node scripts/build-electron-prealpha.mjs`
-- Linux AppImage (with bundled relocatable Python): `node scripts/build-electron-appimage.mjs`
+- Windows installer: `npm run electron:win32:installer`
 
 ## Layout
 

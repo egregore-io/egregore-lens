@@ -4,6 +4,9 @@
   "version": "0.1.20",
   "license": "MIT",
   "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "dev": "vite",
     "build": "node scripts/check-case-collisions.mjs && node scripts/check-mentions-single-module.mjs && tsc && vite build && node scripts/bundle-discussions-host.mjs",

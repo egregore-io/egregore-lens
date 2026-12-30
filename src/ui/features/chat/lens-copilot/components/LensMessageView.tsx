@@ -56,6 +56,7 @@ import {
 } from "./chatScrollPhysics";
 import { surfaceUserActionError } from "@/stores/userActions";
 import {
+  ChatReadingPeers,
   carryReadingPosition,
   forgetReadingPosition,
   holdsRow,
@@ -232,6 +233,7 @@ export function LensMessageView({
   // height growth is the stick-to-bottom signal (see the ResizeObserver below).
   const contentRef = useRef<HTMLDivElement | null>(null);
 
+  const peers = useContext(ChatReadingPeers);
   const positionKey = JSON.stringify([viewModel.surfaceId, viewModel.sessionId, viewModel.chatId]);
   const [detached, setDetached] = useState(false);
   const [restoring, setRestoring] = useState(false);
@@ -275,12 +277,13 @@ export function LensMessageView({
     if (enabled) {
       forgetReadingPosition(positionKey);
       setRestoring(false);
+      if (scrollEl && peers) for (const sync of peers) sync(scrollEl);
     } else {
       const last = tailRef.current;
       readThroughRef.current = last && { id: last.id, timestamp: last.timestamp };
       remember();
     }
-  }, [positionKey, remember]);
+  }, [positionKey, remember, peers, scrollEl]);
   // At the end after a gesture toward it: follow again, also when the view got
   // there by coasting, a growing answer or an address bar that slid away. Under
   // a resting finger only the finger moves the reader, never the layout; a
@@ -1150,6 +1153,7 @@ export function LensMessageView({
         followAtEnd();
       }
       remember();
+      if (peers && !pinnedRef.current && !comesBack.current) for (const sync of peers) sync(scrollEl);
     };
     const controller = createChatScrollController({
       scrollEl,
@@ -1286,7 +1290,7 @@ export function LensMessageView({
         scrollControllerRef.current = null;
       }
     };
-  }, [follow, followAtEnd, remember, scrollEl, threadKey]);
+  }, [follow, followAtEnd, peers, remember, scrollEl, threadKey]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1402,6 +1406,28 @@ export function LensMessageView({
   }, [scrollEl, positionKey, version]);
   // Another version, chosen while one reads further up: back to the same message.
   const [placeSought, setPlaceSought] = useState(0);
+  useLayoutEffect(() => {
+    if (!peers || !scrollEl) return;
+    const sync = (origin: HTMLElement) => {
+      if (origin === scrollEl || fingerDownRef.current) return;
+      const saved = readingPosition(positionKey);
+      scrollControllerRef.current?.cancel();
+      pinnedRef.current = !saved;
+      readThroughRef.current = saved?.readThrough;
+      setDetached(Boolean(saved));
+      if (saved) {
+        if (!restorePosition()) {
+          setRestoring(true);
+          setPlaceSought(count => count + 1);
+        }
+      } else {
+        setRestoring(false);
+        scrollToBottom("instant");
+      }
+    };
+    peers.add(sync);
+    return () => { peers.delete(sync); };
+  }, [peers, positionKey, restorePosition, scrollEl, scrollToBottom]);
   const pagesBack = useRef(0);
   const drawnAs = useRef(version);
   useLayoutEffect(() => {

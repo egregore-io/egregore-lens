@@ -20,6 +20,7 @@ export type QueuedSend = {
   readonly id: string;
   readonly text: string;
   readonly attachments: readonly ComposerImageAttachment[];
+  readonly lookedAt?: Readonly<{ words: string; link: string }> | null;
   readonly voiceContext?: ChatInput["voiceContext"];
 };
 

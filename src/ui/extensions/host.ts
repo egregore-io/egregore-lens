@@ -234,6 +234,7 @@ export { formatHarnessLabel, HarnessIcon } from "@/ui/features/references/chips/
 export { AttachmentTray } from "@/ui/features/chat/attachments/AttachmentTray";
 export { revokeAttachmentPreview, SUPPORTED_ATTACHMENT_TOOLTIP, useImageAttachment } from "@/ui/features/chat/attachments/useImageAttachment";
 export { ComposerDraft } from "@/ui/features/chat/composer/ComposerDraft";
+export { ChatMessageItem } from "@/ui/features/chat/rows/ChatMessageItem";
 export { PeekMessageBody } from "@/ui/features/references/chips/PeekMessageBody";
 export { peekPreviewSnippet } from "@/ui/features/references/chips/peekMessageContent";
 export { openFileInApp } from "@/ui/features/references/chips/kindChips";

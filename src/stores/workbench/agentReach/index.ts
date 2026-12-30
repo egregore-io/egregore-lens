@@ -1,6 +1,8 @@
 // The agents one can write to from anywhere in Lens. The plugin that knows
 // them registers here; Lens itself knows no agent program.
+import type { ReactNode } from "react";
 import { useSyncExternalStore } from "react";
+import type { LucideIcon } from "lucide-react";
 import type { ComposerDraft } from "@/ui/features/chat/composer/ComposerDraft";
 import type { AgentPeekSession } from "@/ui/features/references/references";
 
@@ -9,6 +11,8 @@ export type ReachableAgent = Readonly<{
   key: string;
   /** Another one each time it is started anew. */
   seat: string;
+  gatewayUrl?: string | null;
+  sourceEpoch?: number;
   name: string;
   agentId: string | null;
   seed: string;
@@ -31,7 +35,25 @@ export type AgentNotice = Readonly<{
   at: number;
 }>;
 
+export type ReturnUnsent = (text: string, files: ComposerDraft) => void;
 export type UnsentWords = Readonly<{ text: string; files: ComposerDraft; clear(): void }>;
+
+/** What the person is looking at alongside a docked chat. */
+export type DockedChatContext = Readonly<{
+  icon?: LucideIcon;
+  words: string;
+  title: string;
+  link: string;
+}>;
+
+export type DockedChatProps = Readonly<{
+  agentKey: string;
+  gatewayUrl: string | null;
+  sourceEpoch: number;
+  active: boolean;
+  onVisible?(key: string | null): void;
+  lookedAt: DockedChatContext | null;
+}>;
 
 export type AgentReach = Readonly<{
   /**
@@ -48,6 +70,10 @@ export type AgentReach = Readonly<{
    * into its message box and is cleared here; for an agent of somebody else it stays.
    */
   dockChat(key: string, unsent: UnsentWords): boolean;
+  /** Render the real chat component docked beside a whole-screen window. */
+  prepareDockedChat?(agent: ReachableAgent, unsent: UnsentWords): boolean;
+  renderCornerDraft?(agent: ReachableAgent, render: (draft: ComposerDraft, restore: ReturnUnsent) => ReactNode): ReactNode;
+  renderDockedChat?(props: DockedChatProps): ReactNode;
   notices: Readonly<{
     getSnapshot(): readonly AgentNotice[];
     subscribe(listener: () => void): () => void;

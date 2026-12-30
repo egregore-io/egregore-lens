@@ -1,5 +1,11 @@
+import { createContext } from "react";
 import type { CodexTurn } from "../../history/types";
 import type { LensChatViewModel } from "../adapters/chatContractAdapter";
+
+// Only mounted projections of one editor share reading gestures. A peer
+// restores the saved message anchor at its own width, never a pixel scrollTop.
+export type ReadingPeers = Set<(origin: HTMLElement) => void>;
+export const ChatReadingPeers = createContext<ReadingPeers | null>(null);
 
 export type ReadThrough = Pick<LensChatViewModel["messages"][number], "id" | "timestamp">;
 export type ReadingPosition = {

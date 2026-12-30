@@ -88,6 +88,23 @@ describeDesigns("A send made while the phone reconnects goes out exactly once", 
     delete document.documentElement.dataset.lensMobile;
   });
 
+  it("keeps the context chosen at Send when a different view drains the queue", async () => {
+    const draft = new ComposerDraft();
+    draft.setText("Check the wall");
+    const rail = render(
+      <ChatContractProvider contract={contract(false)}>
+        <ComposerInput draftStore={draft} lookedAt={{ words: "this file", link: "lens://files/plan" }} />
+      </ChatContractProvider>,
+    );
+    act(() => mobile.set("reconnecting"));
+    await act(async () => { fireEvent.click(sendButton()); });
+    rail.unmount();
+    mount(draft);
+    await act(async () => mobile.set("connected"));
+    expect(mockSendMessage).toHaveBeenCalledOnce();
+    expect(mockSendMessage.mock.calls[0]![0].text).toBe("Check the wall\n\n(I am looking at this file: lens://files/plan)");
+  });
+
   it("queues sends while reconnecting without holding the composer, and sends each once, in order, on reconnect", async () => {
     const draft = new ComposerDraft();
     draft.setText("sent while down");

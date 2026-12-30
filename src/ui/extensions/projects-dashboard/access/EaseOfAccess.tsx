@@ -27,7 +27,7 @@ import {
   useWholeScreenSurface,
 } from "@/ui/workbench/wholeScreen";
 import { activeWorkbenchViewIdFromSnapshot } from "@/ui/workbench/routing";
-import { chatBehind, coversChat, inSight, surfaceInFront, titleInFront, type InFront } from "@/ui/workbench/surfaces/coveredChat";
+import { chatBehind, coversChat, lookedAtWords, inSight, surfaceInFront, titleInFront, type InFront } from "@/ui/workbench/surfaces/coveredChat";
 import { AgentRequestCard, NeedsYouCard } from "../NeedsYouCard";
 import { NeedDiscussions } from "../ProjectMatters";
 import { officialProjectIntegration } from "../projectDependencyState";
@@ -185,6 +185,7 @@ function Corner({ requests, limits, reach, layout, cover, agents, recent }: Prop
   const body = useRef<HTMLDivElement>(null);
   const main = useRef<HTMLButtonElement>(null);
   const [stack, setStack] = useState<readonly Face[]>([]);
+  const [visibleDock, setVisibleDock] = useState<string | null>(null);
   const [chatOpen, setChatOpen] = useState(false);
   const [byKeyboard, setByKeyboard] = useState(false);
   const [pinned, setPinned] = useState(readPinned);
@@ -210,9 +211,9 @@ function Corner({ requests, limits, reach, layout, cover, agents, recent }: Prop
   const [notices, inView] = useMemo(() => {
     const chats = [...inSight(layout.state), ...windows.flatMap(({ windowId, surfaces }) => windowId === here ? [] : surfaces.filter((surface) => surface.inSight))]
       .filter((surface) => isChatSurface(surface));
-    const isIn = (notice: Notice) => !!notice.agentKey && chats.some((chat) => isWith(chat, notice));
+    const isIn = (notice: Notice) => !!notice.agentKey && (notice.agentKey === visibleDock || chats.some((chat) => isWith(chat, notice)));
     return [unseen.filter((notice) => !isIn(notice)), unseen.filter(isIn)];
-  }, [here, layout.state, unseen, windows]);
+  }, [here, layout.state, unseen, visibleDock, windows]);
   useEffect(() => dismiss(inView), [dismiss, inView]);
   useWayBack(layout, needs.openKeys);
   useLayoutEffect(() => { live.current = { waiting, stack, held: pinned !== null && face?.at === "talk" && face.agent === pinned }; }, [face, pinned, stack, waiting]);
@@ -236,7 +237,7 @@ function Corner({ requests, limits, reach, layout, cover, agents, recent }: Prop
   // A pinned chat stands open everywhere, also beside other chats, but where its own chat is in sight.
   // It takes no focus when it comes by itself.
   const pinnedAgent = agents.find(({ key }) => key === pinned);
-  const itsChat = !!pinnedAgent && inSight(layout.state).some((surface) => isChatSurface(surface) && isWith(surface, pinnedAgent));
+  const itsChat = !!pinnedAgent && (visibleDock === pinnedAgent.key || inSight(layout.state).some((surface) => isChatSurface(surface) && isWith(surface, pinnedAgent)));
   const pin = itsChat ? undefined : pinnedAgent;
   // Agents can be written to from here.
   const reachable = cover !== null || pin !== undefined;
@@ -418,7 +419,8 @@ function Corner({ requests, limits, reach, layout, cover, agents, recent }: Prop
       pin={reachable ? { held: pinned === partner.key, toggle: () => hold(partner.key) } : undefined}
       others={reachable || waiting.length || notices.length ? waiting.length : null} back={everything} somebodyElse={() => go({ at: "team" })} openChat={() => openChat(partner)}
       dock={wholeScreenOwner && slotsStore
-        ? () => {
+        ? (unsent) => {
+            if (!reach.renderDockedChat || !reach.prepareDockedChat?.(partner, unsent)) return false;
             const partnerKey = partner.key;
             const fallbackPartner = partner;
             slotsStore.dockChat(wholeScreenOwner.id, {
@@ -426,12 +428,13 @@ function Corner({ requests, limits, reach, layout, cover, agents, recent }: Prop
               title: fallbackPartner.name,
               avatar: <Identicon seed={fallbackPartner.seed} className="lens-pane-tab-avatar u-shrink-0" />,
               content: (
-                <DockedSmallChat
+                <DockedConversation
                   ownerId={wholeScreenOwner.id}
+                  ownerSurface={wholeScreenOwner}
                   reach={reach}
                   agentKey={partnerKey}
-                  fallbackAgent={fallbackPartner}
-                  openChat={openChat}
+                  capturedAgent={fallbackPartner}
+                  onVisible={setVisibleDock}
                 />
               ),
               onUndock: () => {
@@ -455,40 +458,35 @@ function Corner({ requests, limits, reach, layout, cover, agents, recent }: Prop
   </div>;
 }
 
-/** Docked SmallChat resolves its agent live by key so session restarts reconnect cleanly. */
-function DockedSmallChat({
+/** Docked real Conversation resolves its agent live by key so session restarts reconnect cleanly. */
+function DockedConversation({
   ownerId,
+  ownerSurface,
   reach,
   agentKey,
-  fallbackAgent,
-  openChat,
+  capturedAgent,
+  onVisible,
 }: {
   ownerId: string;
+  ownerSurface: SurfaceInstance;
   reach: AgentReach;
   agentKey: string;
-  fallbackAgent: ReachableAgent;
-  openChat: (agent: ReachableAgent) => void;
+  capturedAgent: ReachableAgent;
+  onVisible(key: string | null): void;
 }) {
-  const { agents } = reach.useAgents(true);
-  const liveAgent =
-    agents.find((candidate) => candidate.key === agentKey) ?? fallbackAgent;
   const rightState = useSurfaceRightState(ownerId);
   const visible = rightState.open && rightState.activeTabId === "@chat";
-  return (
-    <SmallChat
-      reach={reach}
-      agent={liveAgent}
-      lookedAt={null}
-      open={true}
-      visible={visible}
-      setOpen={() => {}}
-      others={null}
-      back={() => {}}
-      somebodyElse={() => {}}
-      openChat={() => openChat(liveAgent)}
-      docked
-    />
-  );
+  const lookedAt = useLookedAt(ownerSurface);
+  return reach.renderDockedChat
+    ? reach.renderDockedChat({
+        agentKey,
+        gatewayUrl: capturedAgent.gatewayUrl ?? null,
+        sourceEpoch: capturedAgent.sourceEpoch ?? 0,
+        active: visible,
+        onVisible,
+        lookedAt,
+      })
+    : null;
 }
 
 /** Somebody wrote or asks: one line, with one key. An answer can be ticked off; a question only put aside. */
@@ -539,13 +537,24 @@ function DecisionWithTicket({ line, ...rest }: { line: Waiting; needs: Needs; re
   return <RowCard row={known} {...rest} />;
 }
 
+/** Build the "what the person is looking at" context from a covered or whole-screen surface. */
+function useLookedAt(surface: SurfaceInstance | null, fallbackWords?: string): LookedAt | null {
+  const declared = useSurfaceHeaderDeclaration(surface?.id);
+  const shown = useWhatIsShown(surface?.id);
+  return surface
+    ? {
+        icon: ICONS[surface.kind] ?? AppWindow,
+        words: shown?.words ?? fallbackWords ?? lookedAtWords(surface),
+        title: shown?.text ?? titleInFront(surface),
+        link: oneLine(shown?.text ?? (declared?.link?.trim() || titleInFront(surface))),
+      }
+    : null;
+}
+
 /** The small chat, with what is in front of the person now. */
 function Talk({ cover, ...chat }: Omit<Parameters<typeof SmallChat>[0], "lookedAt"> & { cover: InFront | null }) {
-  const declared = useSurfaceHeaderDeclaration(cover?.surface.id);
-  const shown = useWhatIsShown(cover?.surface.id);
-  const lookedAt: LookedAt | null = cover && {
-    icon: ICONS[cover.surface.kind] ?? AppWindow, words: shown?.words ?? cover.words, title: shown?.text ?? titleInFront(cover.surface),
-    link: oneLine(shown?.text ?? (declared?.link?.trim() || titleInFront(cover.surface))),
-  };
-  return <SmallChat {...chat} lookedAt={lookedAt} />;
+  const lookedAt = useLookedAt(cover?.surface ?? null, cover?.words);
+  return chat.reach.renderCornerDraft?.(chat.agent, (draft, restore) =>
+    <SmallChat {...chat} draft={draft} restore={restore} lookedAt={lookedAt} />
+  ) ?? <SmallChat {...chat} lookedAt={lookedAt} />;
 }

@@ -1,3 +1,4 @@
+import { withLookedAt } from "@/lib/lookedAt";
 import type { ComposerDraft, QueuedSend } from "./ComposerDraft";
 import { EffortSlider } from "@/ui/design/primitives/controls/EffortSlider";
 import { traceComposerSend } from "@/lib/lensSendTrace";
@@ -279,6 +280,18 @@ export const PhoneDraftActionFallback = createContext<ReactElement | null>(null)
 /** Notifies the phone send slot while a draft action (e.g. live dictation) actively owns it. */
 export const PhoneDraftActionActive = createContext<((active: boolean) => void) | null>(null);
 
+// In an idle desktop chat the first letter only enables Send. Subscribe
+// here so both mounted views can skip rebuilding their menus and toolbars.
+function DraftSendButton({ textRequiredFrom, ...props }: ComponentProps<typeof IconButton> & {
+  textRequiredFrom?: ComposerDraft;
+}) {
+  const empty = useSyncExternalStore(
+    textRequiredFrom?.subscribe ?? noSubscription,
+    () => textRequiredFrom ? !textRequiredFrom.getSnapshot().text.trim() : false,
+  );
+  return <IconButton {...props} disabled={props.disabled || empty} />;
+}
+
 function DraftTextarea({
   draftStore,
   fallbackValue,
@@ -375,6 +388,7 @@ export function ComposerInput({
   defaultValue = "",
   draftStore,
   draftAction,
+  lookedAt,
   onChange,
   onSubmit,
   placeholder,
@@ -388,6 +402,7 @@ export function ComposerInput({
   defaultValue?: string;
   draftStore?: ComposerDraft;
   draftAction?: ComposerDraftAction;
+  lookedAt?: QueuedSend["lookedAt"];
   onChange?: (value: string) => void;
   onSubmit?: (
     text: string,
@@ -448,6 +463,7 @@ export function ComposerInput({
   // Keep ComposerInput subscribed only to coarse draft metadata so normal
   // letter edits redraw only <DraftTextarea> instead of the full composer,
   // including when completed @mentions or /paths already appear in the draft.
+  const buttonOnly = !!draftStore && !controlled && !phone && !inFlight;
   const metaCacheRef = useRef<{
     source: ReturnType<ComposerDraft["getSnapshot"]> | null;
     snapshot: {
@@ -466,8 +482,8 @@ export function ComposerInput({
     if (!draftStore) return null;
     const raw = draftStore.getSnapshot();
     const cached = metaCacheRef.current;
-    if (cached?.source === raw) return cached.snapshot;
-    const hasText = raw.text.trim().length > 0;
+    const hasText = !buttonOnly && raw.text.trim().length > 0;
+    if (cached?.source === raw && cached.snapshot.hasText === hasText) return cached.snapshot;
     const commandText = /^[/$]\S*[ \t]*$/.test(raw.text) ? raw.text : "";
     const rawCaret = textareaRef.current?.selectionStart;
     const caret =
@@ -507,7 +523,7 @@ export function ComposerInput({
     };
     metaCacheRef.current = { source: raw, snapshot: next };
     return next;
-  }, [draftStore]);
+  }, [draftStore, buttonOnly]);
   const held = useSyncExternalStore(
     draftStore?.subscribe ?? noSubscription,
     getComposerMeta,
@@ -948,6 +964,7 @@ export function ComposerInput({
         clearAttachmentError();
         draftStore.enqueue({
           text: sourceText,
+          lookedAt,
           attachments: takeAttachments(sourceAttachments.map((attachment) => attachment.id)),
           ...(draftStore.voiceContext ? { voiceContext: draftStore.voiceContext } : {}),
         });
@@ -1031,7 +1048,7 @@ export function ComposerInput({
         await traceComposerSend(() => onSubmit(text, attachmentsToSend));
       } else {
         const input = {
-          text: textOnlyCommand ? submittedDraft : text,
+          text: textOnlyCommand ? submittedDraft : withLookedAt(text, (queued ? queued.lookedAt : lookedAt) ?? null),
           ...(voiceContext && !textOnlyCommand ? { voiceContext } : {}),
           ...(attachmentsToSend.length > 0
             ? { attachments: attachmentsToSend }
@@ -1057,6 +1074,7 @@ export function ComposerInput({
         draftStore.requeue(queued ?? {
           id: `requeued-${attemptId ?? "send"}`,
           text: submittedDraft,
+          lookedAt,
           attachments: sentAttachments,
           ...(voiceContext ? { voiceContext } : {}),
         });
@@ -1223,7 +1241,7 @@ export function ComposerInput({
     busySendBlocked ||
     sendBusy ||
     stopping ||
-    !(hasDraftContent || hasPendingContent);
+    !(buttonOnly || hasDraftContent || hasPendingContent);
 
   const rowActions = useContext(ChatRowActionsContext);
   // story 2: a chat tab owns its chat, so every chat composer
@@ -1501,7 +1519,8 @@ export function ComposerInput({
       <Square className="lens-composer-icon-sm" />
     </IconButton>
   ) : (
-    <IconButton
+    <DraftSendButton
+      textRequiredFrom={buttonOnly && !hasAttachments && !hasPendingContent ? draftStore : undefined}
       type="button"
       title={
         inFlight && !submitByDefault
@@ -1534,7 +1553,7 @@ export function ComposerInput({
     >
       <ArrowUp className="lens-composer-icon" />
       {replies > 0 && <span className="lens-composer-reply-count" aria-hidden="true">{replies}</span>}
-    </IconButton>
+    </DraftSendButton>
   );
 
   const afterMenuRef = useRef<(() => void) | null>(null);

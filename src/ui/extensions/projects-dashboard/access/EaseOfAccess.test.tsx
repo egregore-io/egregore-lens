@@ -275,7 +275,9 @@ describe("a few words to an agent", () => {
     await waitFor(() => expect(send).toHaveBeenLastCalledWith("Higher, please\n\n(I am looking at this mock-up: /work/garden-wall.html)"));
     await settle();
     fireEvent.click(screen.getByRole("button", { name: "Leave out this mock-up" }));
-    fireEvent.change(field, { target: { value: "Thanks" } });
+    // Some input methods commit the last edit without another change event.
+    fireEvent.compositionStart(field);
+    fireEvent.compositionEnd(field, { target: { value: "Thanks" } });
     fireEvent.keyDown(field, { key: "Enter" });
     await waitFor(() => expect(send).toHaveBeenLastCalledWith("Thanks"));
   });

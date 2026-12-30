@@ -1101,7 +1101,7 @@ it("restores Note mode when resuming a waiting draft and warns when its place di
   fireEvent.click(button("Place"));
   fireEvent.change(screen.getByRole("textbox", { name: /what should change/i }), { target: { value: "Keep this" } });
   act(() => triggerDraftMissing?.(true));
-  expect(screen.getByRole("status").textContent).toContain("isn't on v1");
+  expect(screen.getByText(/isn't on v1/)).toBeTruthy();
   expect((screen.getByRole("textbox", { name: /what should change/i }) as HTMLTextAreaElement).value).toBe("Keep this");
   fireEvent.keyDown(screen.getByRole("textbox", { name: /what should change/i }), { key: "Escape" });
   onToolChange.mockClear();

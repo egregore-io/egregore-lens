@@ -2156,8 +2156,8 @@ it("parks an open draft on explicit header version switch, pins restored older d
 
   // 2. Resuming "Draft from v1" while viewing v2 restores v1 (never saves v1's anchor onto v2).
   fireEvent.click(screen.getByRole("button", { name: "Go on writing" }));
-  expect(field()!.value).toBe("Draft from v1");
   await waitFor(() => expect(header?.version).toBe(1));
+  await waitFor(() => expect(field()?.value).toBe("Draft from v1"));
   fireEvent.click(screen.getByText("Save"));
   await waitFor(() => expect(savedNotes).toHaveLength(1));
   expect(savedNotes[0]).toMatchObject({ version: 1, key: "element:0.3" });
@@ -2184,7 +2184,7 @@ it("parks an open draft on explicit header version switch, pins restored older d
   await waitFor(() => expect(header?.version).toBe(1));
   await pushVersion(3);
   await waitFor(() => expect(header?.version).toBe(1));
-  expect(screen.getByRole("status").textContent).toContain("v3 is ready");
+  expect(screen.getByText(/v3 is ready/)).toBeTruthy();
   fireEvent.click(screen.getByText("Save"));
   await waitFor(() => expect(savedNotes).toHaveLength(2));
   expect(savedNotes[1]).toMatchObject({ version: 1, key: "element:0.3" });

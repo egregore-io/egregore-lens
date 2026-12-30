@@ -6289,8 +6289,8 @@ function makeLiveConversation(ui: NexusUi) {
           : mode === "session" && bridgeHistoryState?.error && !bridgeHistoryState?.olderError
             ? {
                 laneKey: bannerLaneKey,
-                message: `Could not load history for ${target}`,
-                detail: bridgeHistoryState.error,
+                message: bridgeHistoryState.retrying ? bridgeHistoryState.error : `Could not load history for ${target}`,
+                detail: bridgeHistoryState.retrying ? null : bridgeHistoryState.error,
               }
             : null;
     if (effectiveLoadError && !historySilenced) {

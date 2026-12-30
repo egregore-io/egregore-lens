@@ -96,6 +96,7 @@ export type RenderedTurnSegment =
 export type RenderedTurn = Readonly<{
   turnId: string;
   saved: boolean;
+  durablePage?: boolean;
   ended: boolean;
   stopped: boolean;
   expectedPieces: number | null;
@@ -150,6 +151,8 @@ export type TurnTableHistoryMessage = Readonly<{
 }>;
 
 export type TurnTableHistoryTurn = Readonly<{
+  continuesBefore?: boolean;
+  continuesAfter?: boolean;
   turnId: string;
   helperId?: string | null;
   status: string;
@@ -261,6 +264,8 @@ export type SavedTurnsWatermark = Readonly<{
 }>;
 
 type InternalTurn = {
+  continuesBefore: boolean;
+  durablePage: boolean;
   turnId: string;
   orderIndex: number;
   startedAt: number;
@@ -1257,6 +1262,8 @@ export class BridgeTurnTable {
         ended: false,
         stopped: false,
         failed: false,
+        continuesBefore: false,
+        durablePage: false,
         saved: this.earlyCompleteTurnIds.delete(turnId),
         expectedPieces: null,
         turnEndPieceSeq: null,
@@ -2709,7 +2716,9 @@ export class BridgeTurnTable {
       typeof historyTurn.finalizedAt === "number" && Number.isFinite(historyTurn.finalizedAt)
         ? historyTurn.finalizedAt
         : null;
-    const effectiveComplete = historyTurn.dropped === true ? false : historyTurn.complete;
+    const effectiveComplete = historyTurn.dropped || historyTurn.continuesBefore || historyTurn.continuesAfter
+      ? false
+      : historyTurn.complete;
     const isAuthoritativeComplete = effectiveComplete === true && finalizedAt !== null;
     if (isAuthoritativeComplete) {
       // Authoritative finalized history fully covers any outstanding WAL gap for this turn.
@@ -2735,7 +2744,14 @@ export class BridgeTurnTable {
     }
 
     const turn = this.getOrCreateTurn(turnId, startedAt, firstStep);
-    let changed = false;
+    // A finalized PACT page is durable, but cannot authorize pruning the
+    // unread prefix or any live pieces that have not appeared on this page.
+    const durablePage = Boolean(historyTurn.continuesBefore && !historyTurn.dropped &&
+      historyTurn.complete !== false && finalizedAt !== null);
+    let changed = turn.continuesBefore !== Boolean(historyTurn.continuesBefore) ||
+      turn.durablePage !== durablePage;
+    turn.durablePage = durablePage;
+    turn.continuesBefore = Boolean(historyTurn.continuesBefore);
 
     if (lastStep !== null && lastStep > 0) {
       if (turn.lastStep === null || lastStep > turn.lastStep) {
@@ -3164,7 +3180,13 @@ export class BridgeTurnTable {
         }
       };
 
-      for (let seq = 1; seq <= upper; seq += 1) {
+      // The cursor, not a missing-piece warning, represents the unread prefix.
+      let first = 1;
+      if (turn.continuesBefore) {
+        first = upper + 1;
+        for (const seq of turn.pieces.keys()) first = Math.min(first, seq);
+      }
+      for (let seq = first; seq <= upper; seq += 1) {
         const piece = turn.pieces.get(seq);
         if (piece) {
           flushMissing();
@@ -3286,6 +3308,9 @@ export class BridgeTurnTable {
     return {
       turnId: turn.turnId,
       saved: turn.saved,
+      ...(turn.durablePage && !turn.snapshotTruncated && segments.length &&
+        segments.every(segment => segment.kind !== "hole" && segment.source === "pact")
+        ? { durablePage: true } : {}),
       ended: turn.ended,
       stopped: turn.stopped,
       expectedPieces: turn.expectedPieces,
@@ -3406,7 +3431,7 @@ export class BridgeTurnTable {
     const rows: TurnTableConversationRow[] = [];
 
     for (const turn of this.renderTurns()) {
-      const unsaved = !turn.saved;
+      const durable = turn.saved || turn.durablePage === true;
       const missingSeqs = turn.holes.length > 0 ? turn.holes : undefined;
       const turnRows: TurnTableConversationRow[] = [];
       let hasStoppedRow = false;
@@ -3493,7 +3518,7 @@ export class BridgeTurnTable {
           if (body.trim().length > 0) {
             turnRows.push({
               key: `bridge:turn:${turn.turnId}:seq:${seg.pieceSeq}:${seg.channel ?? "text"}`,
-              rowSource: turn.saved && allPact ? "pact" : "live",
+              rowSource: durable && allPact ? "pact" : "live",
               ...(seg.step !== null ? { order: { kind: "step", step: seg.step } } : {}),
               channel: seg.channel,
               author: authorName,
@@ -3509,7 +3534,7 @@ export class BridgeTurnTable {
               ...(missingSeqs ? { bridgeMissingPieceSeqs: missingSeqs } : {}),
               bridgeStepId: seg.stepId,
               bridgePartIndex: 0,
-              bridgeFinished: turn.saved,
+              bridgeFinished: durable,
               bridgeBlockId: seg.blockId,
               bridgeTruncated: seg.truncated,
               bridgeFullBytes: null,
@@ -3529,7 +3554,7 @@ export class BridgeTurnTable {
           : `bridge:turn:${turn.turnId}:seq:${seg.pieceSeq}:${seg.pieceKind}`;
         turnRows.push({
           key: rowKey,
-          rowSource: turn.saved && seg.source === "pact" ? "pact" : "live",
+          rowSource: durable && seg.source === "pact" ? "pact" : "live",
           ...(seg.step !== null ? { order: { kind: "step", step: seg.step } } : {}),
           channel: seg.channel,
           author: isUser ? meName : authorName,
@@ -3544,7 +3569,7 @@ export class BridgeTurnTable {
           ...(missingSeqs ? { bridgeMissingPieceSeqs: missingSeqs } : {}),
           bridgeStepId: seg.stepId,
           bridgePartIndex: 0,
-          bridgeFinished: turn.saved,
+          bridgeFinished: durable,
           bridgeBlockId: seg.blockId,
           bridgeTruncated: seg.truncated,
           bridgeFullBytes: seg.fullBytes,
@@ -3567,7 +3592,7 @@ export class BridgeTurnTable {
       if (turn.stopped && !hasStoppedRow) {
         turnRows.push({
           key: `bridge:turn:${turn.turnId}:stopped`,
-          rowSource: turn.saved ? "pact" : "live",
+          rowSource: durable ? "pact" : "live",
           ...(turn.lastStep !== null
             ? { order: { kind: "step", step: turn.lastStep, liveSeq: Number.MAX_SAFE_INTEGER } }
             : {}),
@@ -3579,7 +3604,7 @@ export class BridgeTurnTable {
           bridgeHelperId: null,
           bridgeTurnId: turn.turnId,
           bridgeTurnComplete: turn.saved,
-          bridgeFinished: turn.saved,
+          bridgeFinished: durable,
           mine: false,
           when: turn.finalizedAt || turn.startedAt,
           body: STOPPED_TEXT,
@@ -3639,15 +3664,15 @@ export class BridgeTurnTable {
         }
       }
       if (terminalRow) {
-        if (unsaved) {
+        if (!durable) {
           terminalRow.bridgeUnsaved = true;
           if (turn.finalizedAt !== null && turn.finalizedAt > 0) {
             terminalRow.bridgeFinalizedAt = turn.finalizedAt;
           }
         }
-        if (turn.ended && !turn.saved) {
+        if (turn.ended && !durable) {
           terminalRow.liveTurnEnded = true;
-        } else if (turn.ended && turn.saved) {
+        } else if (turn.ended && durable) {
           terminalRow.recordedTurnEnded = true;
         }
       }

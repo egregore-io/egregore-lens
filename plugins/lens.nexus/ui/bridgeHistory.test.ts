@@ -8279,7 +8279,7 @@ describe("bridgeHistory", () => {
         ],
       },
     ];
-    // Confirm top-level openTurnsTruncated surfaces even when no per-turn truncated row remains.
+    // Only one of the evicted turns belongs to this chat and is still missing.
     mock.emitRef.current?.({
       type: "event",
       event: "live.snapshot",
@@ -8287,7 +8287,13 @@ describe("bridgeHistory", () => {
         event: "live.snapshot",
         data: {
           openTurnsTruncated: true,
-          openTurnsOmitted: 1,
+          openTurnsOmitted: 223,
+          omittedTurns: [
+            { agentId: "a_trunc", sessionId: "s_trunc", turnId: "turn_missing" },
+            { agentId: "a_trunc", sessionId: "s_trunc", turnId: "turn_A" },
+            { agentId: "a_other", sessionId: "s_trunc", turnId: "turn_other" },
+            { agentId: "a_trunc", sessionId: "s_other", turnId: "turn_elsewhere" },
+          ],
           openTurns: [
             {
               sessionId: "s_trunc",
@@ -8311,13 +8317,15 @@ describe("bridgeHistory", () => {
     ).toBe(true);
     expect(history.sessionState("a_trunc", "s_trunc")?.walError).toBeTruthy();
 
-    // Now authoritative non-truncated live.snapshot clears top-level openTurnsTruncated and walError cleanly.
+    // A global count with no scoped evidence must not leave a warning in this chat.
     mock.emitRef.current?.({
       type: "event",
       event: "live.snapshot",
       data: {
         event: "live.snapshot",
         data: {
+          openTurnsTruncated: true,
+          openTurnsOmitted: 223,
           openTurns: [
             {
               sessionId: "s_trunc",
@@ -9983,4 +9991,147 @@ describe("bridgeHistory", () => {
     history.stop();
     hub.stop();
   });
+});
+
+it("loads a long saved turn one page at a time and keeps the older cursor across a head refresh", async () => {
+  const reads: unknown[] = [];
+  const mock = createMockTransport({
+    onRequest: async (_method, query) => {
+      const before = (query?.params as { before?: string }).before;
+      reads.push(before);
+      const seq = before === "start" ? 1 : before === "middle" ? 2 : 3;
+      return {
+        sessionId: "s_long",
+        agentId: "a_long",
+        livePosition: { bootId: "boot_long", liveSeq: 10 },
+        recordingSource: "pact",
+        recordingSourceVersion: 1,
+        recordingSegmentId: "segment",
+        turns: [{
+          turnId: "long_turn",
+          continuesBefore: seq > 1,
+          continuesAfter: seq < 3,
+          complete: true,
+          startedAt: 1000,
+          finalizedAt: 1004,
+          messages: [{
+            id: `message_${seq}`,
+            ordinal: 0,
+            role: seq === 1 ? "user" : "assistant",
+            blocks: [{
+              blockId: `pact:${seq}`,
+              type: "text",
+              pieceSeq: seq,
+              stepNumber: 1,
+              stepId: "step",
+              text: seq === 1 ? "Question" : seq === 2 ? "First " : "last",
+              finished: true,
+              createdAt: 1000 + seq,
+            }],
+          }],
+        }],
+        hasMore: seq > 1,
+        nextBefore: seq === 3 ? "middle" : seq === 2 ? "start" : null,
+      };
+    },
+  });
+  const hub = new BridgeLiveHub(mock.transport);
+  const history = new BridgeHistoryController(hub);
+  history.start();
+  hub.start();
+  mock.connect("boot_long");
+  const close = history.openSession("a_long", "s_long");
+  const bodies = () => history.rowsForSession("a_long", "s_long", { author: "worker", me: "operator" })
+    ?.map((row) => row.body);
+  try {
+    await vi.waitFor(() => expect(bodies()).toEqual(["last"]));
+    const suffix = history.rowsForSession("a_long", "s_long", { author: "worker", me: "operator" })![0]!;
+    expect(suffix.bridgeUnsaved).toBeFalsy();
+    expect(suffix.liveTurnEnded).toBeFalsy();
+    expect(suffix.rowSource).toBe("pact");
+    mock.emitRef.current?.({
+      type: "event", event: "live.snapshot",
+      data: { event: "live.snapshot", data: {
+        omittedTurns: [{ agentId: "a_long", sessionId: "s_long", turnId: "long_turn" }],
+      } },
+    });
+    await history.loadEarlier("a_long", "s_long");
+    expect(history.sessionState("a_long", "s_long")?.walError).toBeTruthy();
+    await history.loadEarlier("a_long", "s_long");
+    expect(reads.at(-1)).toBe("start");
+    expect(bodies()).toEqual(["Question", "First last"]);
+    expect(history.sessionState("a_long", "s_long")?.walError).toBeNull();
+    mock.connect("boot_long");
+    await history.ensureLoaded("a_long", "s_long");
+    expect(reads).toEqual([undefined, "middle", "start", undefined]);
+    expect(bodies()).toEqual(["Question", "First last"]);
+    expect(history.sessionState("a_long", "s_long")?.hasMore).toBe(false);
+  } finally {
+    close();
+    history.stop();
+    hub.stop();
+  }
+});
+
+it("retries slow reads with backoff, preserves rows, wakes on reconnect and stops on close", async () => {
+  vi.useFakeTimers();
+  let slow = true;
+  const mock = createMockTransport({
+    onRequest: async () => {
+      if (slow) throw new Error("bridge_request_timeout");
+      return {
+        agentId: "a_reader", sessionId: "s_reader", recordingSource: "pact",
+        livePosition: { bootId: "boot_hist_1", liveSeq: 1 },
+        turns: [{
+          turnId: "saved", startedAt: 1000, finalizedAt: 1001, complete: true,
+          messages: [{
+            id: "answer", ordinal: 0, role: "assistant",
+            blocks: [{ blockId: "body", type: "text", text: "Here", finished: true, createdAt: 1000 }],
+          }],
+        }],
+        hasMore: false, nextBefore: null,
+      };
+    },
+  });
+  const hub = new BridgeLiveHub(mock.transport);
+  const history = new BridgeHistoryController(hub);
+  history.start();
+  hub.start();
+  mock.connect();
+  const ids = ["a_reader", "s_reader"] as const;
+  const close = history.openSession(...ids);
+  const state = () => history.sessionState(...ids);
+  const bodies = () => history.rowsForSession(...ids, { author: "worker", me: "operator" })?.map(r => r.body);
+  try {
+    await history.ensureLoaded(...ids);
+    expect(state()?.retrying).toBe(true);
+    let hydrated = 0;
+    history.onReadRecovery(...ids, "lane", () => { hydrated++; });
+    slow = false;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(bodies()).toEqual(["Here"]);
+    expect(state()?.error).toBeNull();
+    slow = true;
+    await history.retry(...ids);
+    expect(bodies()).toEqual(["Here"]);
+    await vi.advanceTimersByTimeAsync(2999);
+    expect(mock.requestSpy).toHaveBeenCalledTimes(4);
+    expect(bodies()).toEqual(["Here"]);
+    slow = false;
+    mock.connect();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(mock.requestSpy).toHaveBeenCalledTimes(5);
+    expect(state()?.error).toBeNull();
+    slow = true;
+    await history.retry(...ids);
+    close();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(mock.requestSpy).toHaveBeenCalledTimes(6);
+    expect(hydrated).toBe(1);
+  } finally {
+    close();
+    history.stop();
+    hub.stop();
+    vi.useRealTimers();
+  }
 });

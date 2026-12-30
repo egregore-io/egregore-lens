@@ -7899,6 +7899,7 @@ export class NexusUi {
     const bridgeAgentId = exact?.agentId ?? bridgeMember?.agentId ?? null;
     const bridgeSessionId = runtimeSessionId ?? bridgeMember?.sessionId ?? null;
     if (this.canUseBridgeHistory(bridgeAgentId, bridgeSessionId, exact ?? authority)) {
+      const sourceEpoch = this.sessionSourceEpoch;
       const release = this.bridgeHistory.openSession(bridgeAgentId!, bridgeSessionId!);
       const queueHydrate = this.canUseBridgeSend(bridgeAgentId, bridgeSessionId, exact ?? authority)
         ? this.refreshBridgeSessionQueue(target, key, bridgeAgentId, bridgeSessionId, exact ?? authority)
@@ -7941,17 +7942,17 @@ export class NexusUi {
               );
             }
           }
+          if (st?.retrying) {
+            this.hydrateOnHistoryRecovery(key, bridgeAgentId!, bridgeSessionId!, sourceEpoch, exact ?? authority);
+            return;
+          }
           if (st?.error) {
             this.publishSessionHistory(key, st.error);
             throw new Error(st.error);
           }
           if (st?.status === "ready") {
             this.deferredBridgeHistoryLanes.delete(key);
-            const hadHydrated = this.hydratedSessionLanes.has(key);
-            this.hydratedSessionLanes.add(key);
-            this.pactAuthoritativeLanes.add(key);
-            if (!hadHydrated) this.notifySessionHydration(key);
-            this.publishSessionHistory(key, null);
+            this.publishBridgeHistoryReady(key);
           } else if (
             !this.bridgeHistory.isActive() &&
             !this.bridgeLive.isAvailable() &&
@@ -11085,6 +11086,29 @@ export class NexusUi {
     return Boolean(bridgeNode) && Boolean(statusNode) && bridgeNode === statusNode;
   }
 
+  private publishBridgeHistoryReady(lane: string): void {
+    const hydrated = this.hydratedSessionLanes.has(lane);
+    this.hydratedSessionLanes.add(lane);
+    this.pactAuthoritativeLanes.add(lane);
+    if (!hydrated) this.notifySessionHydration(lane);
+    this.publishSessionHistory(lane, null);
+  }
+
+  private hydrateOnHistoryRecovery(
+    lane: string,
+    agentId: string,
+    sessionId: string,
+    sourceEpoch: object,
+    authority?: NexusSessionLaneAuthority,
+  ): void {
+    this.bridgeHistory.onReadRecovery(agentId, sessionId, lane, () => {
+      if (this.disposed || sourceEpoch !== this.sessionSourceEpoch ||
+          !this.canUseBridgeHistory(agentId, sessionId, authority)) return;
+      this.deferredBridgeHistoryLanes.delete(lane);
+      this.publishBridgeHistoryReady(lane);
+    });
+  }
+
   private handleDeferredBridgeHistoryEvent(event: BridgeLiveHubEvent): void {
     if (this.disposed || this.deferredBridgeHistoryLanes.size === 0) return;
     const unavailableDetail = "Local Nexus does not advertise bridge chat history yet.";
@@ -11225,6 +11249,10 @@ export class NexusUi {
         return;
       }
     }
+    if (st?.retrying) {
+      this.hydrateOnHistoryRecovery(laneKey, deferred.agentId, deferred.sessionId, deferred.sourceEpoch, deferred.authority);
+      return;
+    }
     if (st?.error) {
       this.publishSessionHistory(laneKey, st.error);
       return;
@@ -11233,11 +11261,7 @@ export class NexusUi {
       st?.status === "ready" &&
       this.canUseBridgeHistory(deferred.agentId, deferred.sessionId, deferred.authority)
     ) {
-      const hadHydrated = this.hydratedSessionLanes.has(laneKey);
-      this.hydratedSessionLanes.add(laneKey);
-      this.pactAuthoritativeLanes.add(laneKey);
-      if (!hadHydrated) this.notifySessionHydration(laneKey);
-      this.publishSessionHistory(laneKey, null);
+      this.publishBridgeHistoryReady(laneKey);
       return;
     }
     if (
@@ -11524,6 +11548,7 @@ export class NexusUi {
     agentId: string | null | undefined,
     sessionId: string | null | undefined,
   ): Readonly<{
+    retrying?: boolean;
     status: BridgeHistorySessionStatus;
     error: string | null;
     olderError: string | null;

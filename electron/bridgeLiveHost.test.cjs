@@ -589,6 +589,9 @@ describe("bridgeLiveHost IPC request allowlist", () => {
     assert.ok(keptTurnIds.length < totalTurns * 2, "cached frames must stay bounded below MAX_CACHED_BYTES");
     assert.equal(sub.snapshot?.openTurnsTruncated, true, "eviction must be exposed via openTurnsTruncated");
     assert.ok((sub.snapshot?.openTurnsOmitted || 0) >= 1, "evicted count must be exposed");
+    assert.deepEqual(sub.snapshot.omittedTurns[0], {
+      sessionId: "s_bytes", agentId: "a_bytes", turnId: "turn_1",
+    });
 
     host.stop();
   });

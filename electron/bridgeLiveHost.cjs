@@ -274,6 +274,9 @@ function createBridgeLiveHost({ load, nexusHome, windows, previousDismissals, on
   let totalCachedFrames = 0;
   let totalCachedBytes = 0;
   let evictedOpenTurns = 0;
+  // The aggregate also includes remote omissions with no known owner.
+  // Keep bounded identities only for the turns this host actually evicted.
+  const omittedTurns = new Map();
   const openTurnFrames = new Map();
   const completedTurnKeys = new Set();
   const recentRecordedTurns = [];
@@ -305,6 +308,7 @@ function createBridgeLiveHost({ load, nexusHome, windows, previousDismissals, on
     totalCachedFrames = 0;
     totalCachedBytes = 0;
     evictedOpenTurns = 0;
+    omittedTurns.clear();
     openTurnFrames.clear();
     completedTurnKeys.clear();
     recentRecordedTurns.length = 0;
@@ -314,6 +318,7 @@ function createBridgeLiveHost({ load, nexusHome, windows, previousDismissals, on
   function rememberCompletedTurnScope(scope) {
     if (!scope || !scope.turnId || !scope.sessionId) return;
     const key = scope.scopedKey;
+    omittedTurns.delete(key);
     if (!key || completedTurnKeys.has(key)) return;
     completedTurnKeys.add(key);
     if (completedTurnKeys.size > MAX_COMPLETED_TURN_IDS) {
@@ -365,6 +370,13 @@ function createBridgeLiveHost({ load, nexusHome, windows, previousDismissals, on
         totalCachedFrames = Math.max(0, totalCachedFrames - victim.frames.length);
         totalCachedBytes = Math.max(0, totalCachedBytes - (victim.bytes || 0));
         evictedOpenTurns += 1;
+        const { agentId, sessionId, turnId, helperId } = victim;
+        if (agentId && sessionId && turnId && !helperId) {
+          omittedTurns.set(scopedTurnKey(sessionId, helperId, turnId), { agentId, sessionId, turnId });
+          if (omittedTurns.size > MAX_COMPLETED_TURN_IDS) {
+            omittedTurns.delete(omittedTurns.keys().next().value);
+          }
+        }
       }
       openTurnFrames.delete(victimKey);
     }
@@ -492,6 +504,7 @@ function createBridgeLiveHost({ load, nexusHome, windows, previousDismissals, on
       (Array.isArray(snapData.truncatedSections) && snapData.truncatedSections.includes("openTurns"));
     if (Array.isArray(snapData.openTurns) && !incomingOpenTurnsTruncated) {
       evictedOpenTurns = 0;
+      omittedTurns.clear();
     } else if (typeof snapData.openTurnsOmitted === "number" && snapData.openTurnsOmitted > evictedOpenTurns) {
       evictedOpenTurns = snapData.openTurnsOmitted;
     }
@@ -650,7 +663,7 @@ function createBridgeLiveHost({ load, nexusHome, windows, previousDismissals, on
     }
     const truncFields =
       evictedOpenTurns > 0
-        ? { openTurnsTruncated: true, openTurnsOmitted: evictedOpenTurns }
+        ? { openTurnsTruncated: true, openTurnsOmitted: evictedOpenTurns, omittedTurns: [...omittedTurns.values()] }
         : {};
     let snapshot = null;
     if (baseSubscribed.snapshot) {

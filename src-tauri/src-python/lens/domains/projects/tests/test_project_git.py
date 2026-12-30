@@ -1412,3 +1412,140 @@ def test_role_skill_save_without_explicit_by_uses_resolved_version_author():
     assert entries[0][1] == expected_author
     assert _git(home, "show", "HEAD:skills/role-reviewer/SKILL.md") == "# Reviewer Skill\n\nDefault author check\n"
     assert _git(home, "status", "--porcelain") == ""
+
+
+def test_manual_commit_before_flush_defers_conflicting_queued_path_while_allowing_queue_chain(tmp_path: Path):
+    home = tmp_path / "manual-commit-conflict"
+    (home / "docs").mkdir(parents=True)
+    (home / "docs" / "a.md").write_text("# A base\n", encoding="utf-8")
+    (home / "docs" / "c.md").write_text("# C base\n", encoding="utf-8")
+    assert project_git.ensure_project_git_repo(home).status == "initialized"
+
+    # 1. Queue author-one saving docs/a.md (will conflict) and docs/b.md (clean).
+    (home / "docs" / "a.md").write_text("# Stale queued A\n", encoding="utf-8")
+    (home / "docs" / "b.md").write_text("# Clean queued B\n", encoding="utf-8")
+    assert project_git.schedule_project_git_commit(
+        home,
+        {"docs/a.md": b"# Stale queued A\n", "docs/b.md": b"# Clean queued B\n"},
+        author="author-one",
+        debounce_seconds=30.0,
+    )
+
+    # 2. Before flush, operator manually commits newer docs/a.md on main.
+    (home / "docs" / "a.md").write_text("# Manual newer A\n", encoding="utf-8")
+    _git(home, "add", "docs/a.md")
+    _git(home, "commit", "-m", "Manual edit to A")
+
+    # 3. Flush -> conflicting docs/a.md is deferred (manual commit stays HEAD, disk clean),
+    #    while non-conflicting docs/b.md still commits authored by author-one.
+    assert project_git.flush_project_git_commits(home, timeout=10.0)
+    assert _git(home, "show", "HEAD:docs/a.md") == "# Manual newer A\n"
+    assert _git(home, "show", "HEAD:docs/b.md") == "# Clean queued B\n"
+    assert _git(home, "status", "--porcelain") == ""
+
+    # 4. Prior queue commits on the same path still chain cleanly when no external commit intervened.
+    (home / "docs" / "c.md").write_text("# Queue first C\n", encoding="utf-8")
+    assert project_git.schedule_project_git_commit(
+        home,
+        {"docs/c.md": b"# Queue first C\n"},
+        author="author-one",
+        debounce_seconds=30.0,
+    )
+    (home / "docs" / "c.md").write_text("# Queue second C\n", encoding="utf-8")
+    assert project_git.schedule_project_git_commit(
+        home,
+        {"docs/c.md": b"# Queue second C\n"},
+        author="author-two",
+        debounce_seconds=30.0,
+    )
+    assert project_git.flush_project_git_commits(home, timeout=10.0)
+    entries = _log_entries(home)
+    assert [e[1] for e in entries[-2:]] == ["author-one", "author-two"]
+    assert _git(home, "show", f"{entries[-2][0]}:docs/c.md") == "# Queue first C\n"
+    assert _git(home, "show", f"{entries[-1][0]}:docs/c.md") == "# Queue second C\n"
+    assert _git(home, "status", "--porcelain") == ""
+
+
+def test_same_author_save_after_branch_reset_splits_from_stale_batch_and_commits_fresh_save(tmp_path: Path):
+    home = tmp_path / "reset-split"
+    (home / "docs").mkdir(parents=True)
+    (home / "docs" / "a.md").write_text("# Base\n", encoding="utf-8")
+    assert project_git.ensure_project_git_repo(home).status == "initialized"
+    head_zero = _git(home, "rev-parse", "HEAD").strip()
+
+    (home / "docs" / "a.md").write_text("# Second commit\n", encoding="utf-8")
+    _git(home, "add", "docs/a.md")
+    _git(home, "commit", "-m", "Advance main")
+
+    # Save before reset (at advanced tip) with long debounce.
+    (home / "docs" / "a.md").write_text("# Stale pre-reset\n", encoding="utf-8")
+    assert project_git.schedule_project_git_commit(
+        home,
+        {"docs/a.md": b"# Stale pre-reset\n"},
+        author="author-one",
+        debounce_seconds=30.0,
+    )
+
+    # Reset main back to ancestor, then same author saves fresh content before flush.
+    _git(home, "reset", "--hard", head_zero)
+    (home / "docs" / "a.md").write_text("# Fresh post-reset\n", encoding="utf-8")
+    assert project_git.schedule_project_git_commit(
+        home,
+        {"docs/a.md": b"# Fresh post-reset\n"},
+        author="author-one",
+        debounce_seconds=30.0,
+    )
+
+    assert project_git.flush_project_git_commits(home, timeout=10.0)
+    entries = _log_entries(home)
+    assert len(entries) == 2
+    assert entries[0][0] == head_zero
+    assert entries[1][1] == "author-one"
+    assert _git(home, "show", "HEAD:docs/a.md") == "# Fresh post-reset\n"
+    assert _git(home, "status", "--porcelain") == ""
+
+
+def test_create_project_page_suffixed_slug_reserves_actual_candidate_before_publish(monkeypatch):
+    from lens.domains.projects import page_templates
+
+    ProjectsService()
+    project_git.set_project_git_debounce_seconds(30.0)
+
+    created_proj = _bridge("projects.create_project", {"name": "Suffixed Reserve"})
+    assert created_proj["ok"], created_proj
+    pid = created_proj["result"]["id"]
+    home = _project_internal_workspace_dir(pid)
+
+    # Pre-seed docs/foo.md on disk and clear adoption marker so adoption can race on foo-2.md.
+    (home / "docs").mkdir(parents=True, exist_ok=True)
+    (home / "docs" / "foo.md").write_text("# Foo\n\nExisting\n", encoding="utf-8")
+    _git(home, "config", "--local", "--unset", project_git._ADOPTED_CONFIG_KEY)
+    project_git.reset_initialized_cache()
+
+    real_open = page_templates.os.open
+    adoption_result: list[project_git.ProjectGitInitResult] = []
+
+    def racing_open(path, flags, mode=0o777, *args, **kwargs):
+        fd = real_open(path, flags, mode, *args, **kwargs)
+        if Path(path).name == "foo-2.md" and not adoption_result:
+            # Trigger adoption RIGHT AFTER O_EXCL created foo-2.md and BEFORE enqueue runs.
+            adoption_result.append(project_git.ensure_project_git_repo(home))
+        return fd
+
+    monkeypatch.setattr(page_templates.os, "open", racing_open)
+
+    created_page = _bridge(
+        "projects.project_page_create",
+        {"project_id": pid, "section": "documents", "title": "Foo", "created_by": "author-one"},
+    )
+    assert created_page["ok"], created_page
+    assert created_page["result"]["page"]["slug"] == "foo-2"
+    assert adoption_result and adoption_result[0].status == "taken_over", adoption_result
+    assert adoption_result[0].committed_paths == ("docs/foo.md",)
+
+    assert project_git.flush_project_git_commits(home, timeout=10.0)
+    entries = _log_entries(home)
+    assert [e[1] for e in entries] == [project_git.LENS_AUTHOR_NAME, "author-one"]
+    assert _commit_files(home, entries[0][0]) == {"docs/foo.md"}
+    assert _commit_files(home, entries[1][0]) == {"docs/foo.md", "docs/foo-2.md"}
+    assert _git(home, "status", "--porcelain", "--untracked-files=no") == ""

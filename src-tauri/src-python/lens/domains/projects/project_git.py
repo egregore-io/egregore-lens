@@ -772,6 +772,76 @@ class _PrivateCommitOutcome:
     reason: str | None = None
 
 
+def _read_external_changed_paths(
+    git_bin: str,
+    project_dir: Path,
+    git_dir: Path,
+    expected_head_oid: str | None,
+    cur_head: str | None,
+    queue_commits: frozenset[str],
+    *,
+    path_env: str | None = None,
+) -> frozenset[str] | None:
+    """Return paths touched by non-queue commits between `expected_head_oid` and `cur_head`.
+
+    Returns `None` when history diverged, was reset/replaced, or could not be verified,
+    signaling that the whole batch must be deferred.
+    """
+    if cur_head == expected_head_oid:
+        return frozenset()
+    if expected_head_oid is not None:
+        if cur_head is None:
+            return None
+        anc = _run_git(
+            git_bin,
+            project_dir,
+            ["merge-base", "--is-ancestor", expected_head_oid, cur_head],
+            git_dir=git_dir,
+            path_env=path_env,
+        )
+        if anc.returncode != 0:
+            return None
+        rev_range = f"{expected_head_oid}..{cur_head}"
+    else:
+        if cur_head is None:
+            return frozenset()
+        rev_range = cur_head
+
+    rl = _run_git(
+        git_bin,
+        project_dir,
+        ["rev-list", "--first-parent", "--max-count=257", rev_range],
+        git_dir=git_dir,
+        path_env=path_env,
+    )
+    if rl.returncode != 0:
+        return None
+    commits = [line.strip() for line in rl.stdout.decode("utf-8", errors="replace").splitlines() if line.strip()]
+    if len(commits) > 256:
+        return None
+    external = [oid for oid in commits if oid not in queue_commits]
+    if not external:
+        return frozenset()
+
+    changed: set[str] = set()
+    for ext_oid in external:
+        dt = _run_git(
+            git_bin,
+            project_dir,
+            ["diff-tree", "--no-commit-id", "--name-only", "-r", "-z", "--root", ext_oid],
+            git_dir=git_dir,
+            path_env=path_env,
+        )
+        if dt.returncode != 0:
+            return None
+        for raw_path in dt.stdout.split(b"\x00"):
+            if not raw_path:
+                continue
+            rel = raw_path.decode("utf-8", errors="surrogateescape")
+            changed.add(rel)
+    return frozenset(changed)
+
+
 def _commit_paths_with_private_index(
     git_bin: str,
     project_dir: Path,
@@ -785,6 +855,7 @@ def _commit_paths_with_private_index(
     author_email: str = LENS_AUTHOR_EMAIL,
     path_env: str | None = None,
     exclude_paths_fn: Callable[[], frozenset[str]] | None = None,
+    external_conflicts_fn: Callable[[str | None], frozenset[str] | None] | None = None,
 ) -> _PrivateCommitOutcome:
     """Stage and commit ONLY `file_bytes` safely without clobbering concurrent user staging.
 
@@ -888,6 +959,19 @@ def _commit_paths_with_private_index(
         newly_deferred = sorted(rel for rel in to_commit if rel in staged_now)
         for rel in newly_deferred:
             to_commit.pop(rel, None)
+        if external_conflicts_fn is not None:
+            ext_conflicts = external_conflicts_fn(cur_head)
+            if ext_conflicts is None:
+                return _PrivateCommitOutcome(
+                    status="deferred",
+                    newly_deferred=tuple(newly_deferred),
+                    reason="repository history changed since save",
+                )
+            if ext_conflicts:
+                ext_deferred = sorted(rel for rel in to_commit if rel in ext_conflicts)
+                for rel in ext_deferred:
+                    to_commit.pop(rel, None)
+                newly_deferred = sorted(set(newly_deferred) | set(ext_deferred))
         if exclude_paths_fn is not None:
             excluded_now = exclude_paths_fn()
             if excluded_now:
@@ -1472,12 +1556,28 @@ class _ProjectCommitQueue:
         self._open: _PendingBatch | None = None
         self._active_batch: _PendingBatch | None = None
         self._reserved: Counter[str] = Counter()
+        self._queue_commit_order: deque[str] = deque()
+        self._queue_commits: set[str] = set()
         self._timer: threading.Timer | None = None
         self._timer_gen = 0
         self._worker_running = False
         self._flush_waiters = 0
         self._idle = threading.Event()
         self._idle.set()
+
+    def record_commit(self, commit_oid: str) -> None:
+        with self._lock:
+            if commit_oid in self._queue_commits:
+                return
+            self._queue_commits.add(commit_oid)
+            self._queue_commit_order.append(commit_oid)
+            while len(self._queue_commit_order) > 256:
+                old = self._queue_commit_order.popleft()
+                self._queue_commits.discard(old)
+
+    def snapshot_queue_commits(self) -> frozenset[str]:
+        with self._lock:
+            return frozenset(self._queue_commits)
 
     def reserve_paths(self, paths: Iterable[str]) -> tuple[str, ...]:
         tracked = tuple(
@@ -1597,6 +1697,7 @@ class _ProjectCommitQueue:
                 and self._open.expected_git_dir == expected_git_dir
                 and self._open.expected_git_dir_id == expected_git_dir_id
                 and self._open.expected_branch_ref == expected_branch_ref
+                and self._open.expected_head_oid == expected_head_oid
             )
             if can_coalesce and self._open is not None:
                 self._open.changes.update(changes)
@@ -1665,7 +1766,13 @@ class _ProjectCommitQueue:
                 batch = self._ready.popleft()
                 self._active_batch = batch
             try:
-                _commit_queued_batch(self.project_dir, batch)
+                outcome = _commit_queued_batch(
+                    self.project_dir,
+                    batch,
+                    queue_commits=self.snapshot_queue_commits(),
+                )
+                if outcome.commit is not None:
+                    self.record_commit(outcome.commit)
             except Exception:
                 logger.exception("[project_git] unexpected error committing batch in %s", self.project_dir)
             finally:
@@ -1724,7 +1831,12 @@ def reserve_project_git_paths(project_dir: Path | str, paths: Iterable[str]) -> 
                 pass
 
 
-def _commit_queued_batch(project_dir: Path, batch: _PendingBatch) -> _PrivateCommitOutcome:
+def _commit_queued_batch(
+    project_dir: Path,
+    batch: _PendingBatch,
+    *,
+    queue_commits: frozenset[str] = frozenset(),
+) -> _PrivateCommitOutcome:
     """Commit one sealed per-author batch using captured bytes (never reads live working tree)."""
     home = Path(os.path.abspath(project_dir))
     if not home.is_dir() or home.is_symlink():
@@ -1854,19 +1966,6 @@ def _commit_queued_batch(project_dir: Path, batch: _PendingBatch) -> _PrivateCom
         outcome = _PrivateCommitOutcome(status="noop")
         for attempt in range(2):
             head_oid = _read_ref_oid(git_bin, home, git_dir, branch_ref, path_env=batch.path_env)
-            if batch.expected_head_oid is not None:
-                if head_oid is None:
-                    return _PrivateCommitOutcome(status="deferred", reason="repository reset or replaced since save")
-                if head_oid != batch.expected_head_oid:
-                    anc = _run_git(
-                        git_bin,
-                        home,
-                        ["merge-base", "--is-ancestor", batch.expected_head_oid, head_oid],
-                        git_dir=git_dir,
-                        path_env=batch.path_env,
-                    )
-                    if anc.returncode != 0:
-                        return _PrivateCommitOutcome(status="deferred", reason="repository history changed since save")
             outcome = _commit_paths_with_private_index(
                 git_bin,
                 home,
@@ -1878,6 +1977,15 @@ def _commit_queued_batch(project_dir: Path, batch: _PendingBatch) -> _PrivateCom
                 author_name=batch.author.name,
                 author_email=batch.author.email,
                 path_env=batch.path_env,
+                external_conflicts_fn=lambda cur_head: _read_external_changed_paths(
+                    git_bin,
+                    home,
+                    git_dir,
+                    batch.expected_head_oid,
+                    cur_head,
+                    queue_commits,
+                    path_env=batch.path_env,
+                ),
             )
             if outcome.status == "failed" and attempt == 0 and outcome.reason and "concurrent" in outcome.reason:
                 continue

@@ -576,30 +576,57 @@ def _clean_title(value: str | None) -> str:
     return title[:_TITLE_MAX]
 
 
-def _create_exclusive(folder: Path, base_slug: str, text: str, created_by: str | None) -> Path:
+def _create_exclusive(
+    folder: Path,
+    base_slug: str,
+    text: str,
+    created_by: str | None,
+    *,
+    project_home: Path | None = None,
+) -> Path:
     """Write ``text`` to the first free ``<slug>[-n].md`` in ``folder``; never
     replaces a file (``O_EXCL``), so two creates cannot take the same name."""
+    from contextlib import nullcontext
+    from lens.domains.projects.page_history import saving
+    from lens.domains.projects.project_git import reserve_project_git_paths, schedule_project_git_commit
+
     data = text.encode("utf-8")
     for index in range(1, 1000):
         slug = _suffixed_project_doc_slug(base_slug, index)
         candidate = folder / f"{slug}.md"
         if candidate.name == "index.md":
             continue
-        from lens.domains.projects.page_history import saving
         if candidate.exists():
             continue
-        try:
-            with saving(candidate, data, created_by):
-                fd = os.open(candidate, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+        rel_path = candidate.relative_to(project_home).as_posix() if project_home is not None else None
+        reserve_ctx = (
+            reserve_project_git_paths(project_home, (rel_path,))
+            if project_home is not None and rel_path is not None
+            else nullcontext()
+        )
+        with reserve_ctx:
+            try:
+                with saving(candidate, data, created_by):
+                    fd = os.open(candidate, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+                    try:
+                        with os.fdopen(fd, "wb") as handle:
+                            handle.write(data)
+                    except Exception:
+                        candidate.unlink(missing_ok=True)
+                        raise
+            except FileExistsError:
+                continue
+            if project_home is not None and rel_path is not None:
                 try:
-                    with os.fdopen(fd, "wb") as handle:
-                        handle.write(data)
-                except Exception:
-                    candidate.unlink(missing_ok=True)
-                    raise
-        except FileExistsError:
-            continue
-        return candidate
+                    schedule_project_git_commit(
+                        project_home,
+                        {rel_path: data},
+                        author=created_by,
+                        summary=f"Create {rel_path}",
+                    )
+                except Exception:  # noqa: BLE001 - git commit failure must never block page creation
+                    pass
+            return candidate
     raise ProjectPageRefused("destination_refused", "There is no free name for this page; choose another title.")
 
 
@@ -647,22 +674,9 @@ def create_project_page(
     base_slug = slug_from_title(clean_title) or section_id
     _validate_page_text(project_id, text, kind=kind)
     from lens.domains.projects.docs import _PAGE_WRITE_LOCK
-    from lens.domains.projects.project_git import reserve_project_git_paths, schedule_project_git_commit
 
     with _PAGE_WRITE_LOCK:
-        with reserve_project_git_paths(home, (f"{kind}/{base_slug}.md",)):
-            path = _create_exclusive(folder, base_slug, text, created_by)
-            rel_path = path.relative_to(home).as_posix()
-            with reserve_project_git_paths(home, (rel_path,)):
-                try:
-                    schedule_project_git_commit(
-                        home,
-                        {rel_path: text.encode("utf-8")},
-                        author=created_by,
-                        summary=f"Create {rel_path}",
-                    )
-                except Exception:  # noqa: BLE001 - git commit failure must never block page creation
-                    pass
+        path = _create_exclusive(folder, base_slug, text, created_by, project_home=home)
 
     _write_project_doc_indexes(project_id)
     page = _with_page_owners([_project_doc_summary(project_id, kind, path)])[0]

@@ -317,7 +317,7 @@ function Harness({
 
 describe("FileOwnerChip + FileOwnershipBar + useFileOwnership", () => {
   it("a margin reply previews its parent even when the port only exposes the latest mark", async () => {
-    const mark = makeDraftMark("t1", "TH-1", "@pilot hello", 10);
+    const mark = makeDraftMark("t1", "TH-1", "hello @pilot", 10);
     mark.latest!.address = "TH-1:001:001";
     const parent = { ...mark.latest!, id: "parent", address: "TH-1:001", provenance: "relay",
       author: { kind: "agent", label: "nel", id: "a_nel" } };

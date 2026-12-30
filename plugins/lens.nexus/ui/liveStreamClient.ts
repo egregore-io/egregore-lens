@@ -382,7 +382,9 @@ export class LiveStreamClient {
     this.clearRailCache();
     try {
       this.worker?.terminate();
-    } catch {}
+    } catch (error) {
+      this.onListenerError?.(error);
+    }
     this.worker = null;
     this.restartAttempts += 1;
     this.onRestart?.(this.restartAttempts);

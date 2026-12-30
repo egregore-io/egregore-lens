@@ -12,7 +12,6 @@
     "plugins/lens.nexus/ui/runtimeFollowHistory.test.ts::mixed history preferSavedBody refuses reply proof when a reused producer ID belongs to a different occurrence",
     "plugins/lens.nexus/ui/runtimeFollowHistory.test.ts::reconnect producer-only live anchor: ambiguous live producer",
     "plugins/lens.nexus/ui/runtimeFollowHistory.test.ts::reconnect producer-only live anchor: conflicting occurrence",
-    "plugins/lens.nexus/ui/silentFailuresLint.test.ts::silent-failure CI lint (plugins/lens.nexus/ui) forbids bare empty catch blocks across plugins/lens.nexus/ui production files",
     "src/plugin/__tests__/interopHost.integration.test.ts::production TypeScript → Python Electron interop enforces discovery/grants and exact results, keeps four workers responsive, revokes and cancels without disclosing held results",
     "src/plugin/__tests__/registerManifestPlugins.test.tsx::registerManifestPlugins ctx.terminal.open reaches PluginNavBridge and opens a main terminal surface with the binding",
     "src/runtime/agui/actionBoardProjectTab.test.tsx::Action Board in a project tab shares the store's one window listener with the global board",

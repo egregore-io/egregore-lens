@@ -3336,6 +3336,9 @@ export class NexusUi {
         onPortNeeded: () => {
           window.lensElectron?.attachStreamPort?.();
         },
+        onListenerError: (error) => {
+          this.ctx.fail("nexus.live_stream", error);
+        },
       });
       const onStreamPortMessage = (event: MessageEvent) => {
         if (event.source !== window || event.data?.type !== "lens:stream-port") return;

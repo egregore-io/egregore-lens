@@ -375,6 +375,8 @@ describe("JobsPageDeco", () => {
       status: {
         connected: true,
         gatewayUrl: "http://127.0.0.1:4100",
+        localGatewayUrl: "http://127.0.0.1:4100",
+        nodeId: "node-local",
         sourceGeneration: "gen-a",
       },
       sourceEpoch: 1,

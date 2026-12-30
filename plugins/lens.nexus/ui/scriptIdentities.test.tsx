@@ -85,6 +85,8 @@ function makeSdkIdentitiesUi(
         status: {
           connected: true,
           gatewayUrl: "http://127.0.0.1:4100",
+          localGatewayUrl: "http://127.0.0.1:4100",
+          nodeId: "node-local",
           sourceGeneration: "gen-local",
         },
         sourceEpoch: 1,
@@ -92,6 +94,7 @@ function makeSdkIdentitiesUi(
       }),
       subscribe: () => () => undefined,
     },
+    bridgeAgents: { nodeId: () => "node-local" },
     ctx: { backend: { invoke }, nexus: { connect } },
   } as unknown as NexusUi;
 }
@@ -471,6 +474,8 @@ describe("script identities: Jobs page", () => {
           status: {
             connected: true,
             gatewayUrl: "http://127.0.0.1:4100",
+            localGatewayUrl: "http://127.0.0.1:4100",
+            nodeId: "node-local",
             sourceGeneration: "gen-local-1",
           },
           sourceEpoch: 4,
@@ -478,6 +483,7 @@ describe("script identities: Jobs page", () => {
         }),
         subscribe: () => () => undefined,
       },
+      bridgeAgents: { nodeId: () => "node-local" },
       ctx: { backend: { invoke: mutateInvoke }, nexus: { connect } },
     } as unknown as NexusUi;
     const onlineMutation = await setScriptIdentityState(
@@ -504,6 +510,8 @@ describe("script identities: Jobs page", () => {
       status: {
         connected: true,
         gatewayUrl: "http://127.0.0.1:4100",
+        localGatewayUrl: "http://127.0.0.1:4100",
+        nodeId: "node-local",
         sourceGeneration: "gen-a",
       },
       sourceEpoch: 1,
@@ -608,5 +616,64 @@ describe("script identities: Jobs page", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "Revoke pm-notice" })).toBeTruthy());
     expect(screen.queryByRole("dialog", { name: "Revoke pm-notice?" })).toBeNull();
     expect(invoke).not.toHaveBeenCalledWith("system_identity_revoke", expect.anything());
+  });
+
+  it("refuses local SDK script identity reads and mutations for connected or offline loopback tunnels", async () => {
+    const tunnel = "http://127.0.0.1:14100";
+    const status = {
+      connected: true,
+      configured: true,
+      gatewayUrl: tunnel,
+      offlineGatewayUrl: "",
+      localGatewayUrl: null as string | null,
+      nodeId: "n_remote",
+      sourceGeneration: "gen-tunnel",
+    };
+    const snap = { status, gatewayOffline: false, sourceEpoch: 1 };
+    const connect = vi.fn();
+    const invoke = vi.fn(async (verb: string) => {
+      if (verb === "loops_list") {
+        return { loops: [digest], candidates: [found("pm-notice")], scheduler: "systemd", companion_ready: true };
+      }
+      if (verb === "loops_history") return { entries: [] };
+      throw new Error(`unexpected ${verb}`);
+    });
+    const ui = {
+      store: { getSnapshot: () => snap, subscribe: () => () => undefined },
+      bridgeAgents: { nodeId: () => "n_local" },
+      ctx: { backend: { invoke }, nexus: { connect } },
+    } as unknown as NexusUi;
+
+    const store = new ScriptIdentitiesStore(
+      createLegacyScriptIdentitiesAdapter({ invoke } as LoopsBackend, ui),
+    );
+    const unsub = store.subscribe(() => undefined);
+    try {
+      store.ensureLoaded();
+      await waitFor(() => expect(store.getSnapshot().status).toBe("unsupported"));
+      expect(store.getSnapshot().identities).toEqual([]);
+      expect(connect).not.toHaveBeenCalled();
+
+      // Mutation over the loopback tunnel must also be refused with zero invokes.
+      const res = await setScriptIdentityState({ invoke } as LoopsBackend, "pm-notice", "revoke", ui);
+      expect(res.ok).toBe(false);
+      expect(invoke).not.toHaveBeenCalledWith("system_identity_revoke", expect.anything());
+
+      // Offline loopback tunnel keeps its offlineGatewayUrl and must not fall back to local SDK.
+      status.connected = false;
+      status.configured = false;
+      status.gatewayUrl = "";
+      status.offlineGatewayUrl = tunnel;
+      status.nodeId = "";
+      snap.gatewayOffline = true;
+      snap.sourceEpoch = 2;
+      store.invalidate();
+      await waitFor(() => expect(store.getSnapshot().status).toBe("unsupported"));
+      expect(store.getSnapshot().identities).toEqual([]);
+      expect(connect).not.toHaveBeenCalled();
+    } finally {
+      unsub();
+      store.dispose();
+    }
   });
 });

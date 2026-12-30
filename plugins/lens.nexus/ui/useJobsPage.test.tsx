@@ -101,12 +101,18 @@ function makeBackend(handlers: {
   const ui = {
     store: {
       getSnapshot: () => ({
-        status: { connected: true, gatewayUrl: "http://127.0.0.1:4100" },
+        status: {
+          connected: true,
+          gatewayUrl: "http://127.0.0.1:4100",
+          localGatewayUrl: "http://127.0.0.1:4100",
+          nodeId: "node-local",
+        },
         sourceEpoch: 1,
         gatewayOffline: false,
       }),
       subscribe: () => () => undefined,
     },
+    bridgeAgents: { nodeId: () => "node-local" },
     ctx: { backend, nexus: { connect } },
   } as unknown as NexusUi;
   return { backend, ui, counts };

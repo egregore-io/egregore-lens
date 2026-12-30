@@ -140,25 +140,67 @@ export type IdentitiesState = {
   ): Promise<void>;
 };
 
+function normalizeGatewayUrl(url?: string | null): string | null {
+  const clean = url?.trim();
+  if (!clean) return null;
+  if (clean === "bridge://local") return clean;
+  return clean.replace(/\/+$/, "").toLowerCase();
+}
+
 export function scriptIdentitySourceKey(ui?: NexusUi, gatewayUrl?: string): string {
   const snap = ui?.store?.getSnapshot?.();
-  const activeUrl = (gatewayUrl ?? snap?.status?.gatewayUrl ?? "").trim();
-  const sourceGeneration = snap?.status?.sourceGeneration?.trim() ?? "";
+  const status = snap?.status;
+  const activeUrl = normalizeGatewayUrl(gatewayUrl) ?? normalizeGatewayUrl(status?.gatewayUrl) ?? "";
+  const sourceGeneration = status?.sourceGeneration?.trim() ?? "";
   return [
-    snap?.status?.connected ? "1" : "0",
+    status?.connected ? "1" : "0",
     snap?.sourceEpoch ?? 0,
     activeUrl,
+    normalizeGatewayUrl(status?.offlineGatewayUrl) ?? "",
+    normalizeGatewayUrl(snap?.bootGateway) ?? "",
+    normalizeGatewayUrl(status?.localGatewayUrl) ?? "",
+    status?.nodeId?.trim() ?? "",
+    ui?.bridgeAgents?.nodeId?.()?.trim() ?? "",
     sourceGeneration,
     snap?.gatewayOffline ? "1" : "0",
   ].join("\0");
+}
+
+export function isLocalScriptIdentityTarget(ui?: NexusUi, gatewayUrl?: string): boolean {
+  const snap = ui?.store?.getSnapshot?.();
+  const status = snap?.status;
+  if (!status) return false;
+  const activeUrl =
+    normalizeGatewayUrl(gatewayUrl) ??
+    normalizeGatewayUrl(status.gatewayUrl) ??
+    normalizeGatewayUrl(status.offlineGatewayUrl) ??
+    normalizeGatewayUrl(snap.bootGateway);
+  if (activeUrl === "bridge://local") return true;
+  if (!activeUrl) {
+    if (status.recordingMode === "bridge") return true;
+    // No Gateway configured is a local-only session. A disconnected tunnel
+    // retains its offline URL and must never fall through to this case.
+    return !status.connected && !status.nodeId && !status.configured;
+  }
+  if (!isLocalOrBridgeGatewayUrl(activeUrl)) {
+    return false;
+  }
+  const localGatewayUrl = normalizeGatewayUrl(status.localGatewayUrl);
+  if (localGatewayUrl && activeUrl === localGatewayUrl) {
+    return true;
+  }
+  const localNode = ui?.bridgeAgents?.nodeId?.()?.trim() ?? "";
+  const statusNode = status.nodeId?.trim() ?? "";
+  return Boolean(localNode && statusNode && localNode === statusNode);
 }
 
 export function canMutateScriptIdentities(ui?: NexusUi, gatewayUrl?: string): boolean {
   if (!ui) return true;
   const snap = ui.store?.getSnapshot?.();
   if (!snap?.status?.connected || snap.gatewayOffline) return false;
-  const activeUrl = (gatewayUrl ?? snap.status.gatewayUrl ?? "").trim();
-  return Boolean(activeUrl && activeUrl !== "bridge://local" && isLocalOrBridgeGatewayUrl(activeUrl));
+  const activeUrl = normalizeGatewayUrl(gatewayUrl) ?? normalizeGatewayUrl(snap.status.gatewayUrl);
+  if (!activeUrl || activeUrl === "bridge://local") return false;
+  return isLocalScriptIdentityTarget(ui, gatewayUrl);
 }
 
 export function systemIdentityFromSdk(row: ScriptIdentitySnapshot): SystemIdentity {
@@ -193,6 +235,11 @@ export async function readScriptIdentitiesOverSdk(
     throw new Error("Local Nexus SDK connection is unavailable.");
   }
   const binding = await connect();
+  const selectedNode = ui.store?.getSnapshot?.().status?.nodeId?.trim();
+  const bindingNodeId = (binding as { nodeId?: string | null }).nodeId;
+  if (selectedNode && selectedNode !== bindingNodeId) {
+    return { supported: false };
+  }
   const answer = await ScriptIdentity.listDetailed(binding);
   if (answer.state === "done") {
     return {
@@ -231,8 +278,7 @@ export function useSystemIdentities(
       if (request === generation.current) setIdentities(false);
       return;
     }
-    const activeGateway = gatewayUrl ?? ui.store?.getSnapshot?.().status?.gatewayUrl;
-    if (activeGateway && !isLocalOrBridgeGatewayUrl(activeGateway)) {
+    if (!isLocalScriptIdentityTarget(ui, gatewayUrl)) {
       if (request === generation.current) setIdentities(false);
       return;
     }
@@ -314,7 +360,11 @@ export function useSystemIdentities(
       ) {
         throw new Error("Script identity source generation changed before dispatch.");
       }
-      if (!liveGatewayUrl || liveGatewayUrl === "bridge://local" || !isLocalOrBridgeGatewayUrl(liveGatewayUrl)) {
+      if (
+        !liveGatewayUrl ||
+        liveGatewayUrl === "bridge://local" ||
+        !isLocalScriptIdentityTarget(ui, liveGatewayUrl)
+      ) {
         throw new Error("Script identity changes require the local Nexus Gateway.");
       }
       payload.expectedGatewayUrl = expected?.expectedGatewayUrl ?? liveGatewayUrl;

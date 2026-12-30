@@ -491,7 +491,8 @@ export class OperatorProfileStore implements OperatorProfileProvider {
           const binding = await this.ui.ctx!.nexus!.connect();
           if (gen !== this.generation || authorityKeyOf(this.ui) !== startAuthorityKey) return;
           const selectedNode = this.ui.store.getSnapshot().status?.nodeId;
-          if (selectedNode && selectedNode !== binding.nodeId) {
+          const bindingNodeId = (binding as { nodeId?: string | null }).nodeId;
+          if (selectedNode && selectedNode !== bindingNodeId) {
             throw new Error("Profile source changed.");
           }
           const answer = await Me.read(binding);

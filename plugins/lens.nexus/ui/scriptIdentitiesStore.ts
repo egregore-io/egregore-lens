@@ -12,10 +12,14 @@
  */
 
 import { useCallback, useEffect, useSyncExternalStore } from "react";
-import { isLocalOrBridgeGatewayUrl } from "./bridgeMcpGrants";
 import { subscribeLoopsChanged, type LoopsBackend } from "./loopsApi";
 import type { NexusUi } from "./runtime";
-import { readScriptIdentitiesOverSdk, type SystemIdentity } from "./systemIdentities";
+import {
+  isLocalScriptIdentityTarget,
+  readScriptIdentitiesOverSdk,
+  scriptIdentitySourceKey,
+  type SystemIdentity,
+} from "./systemIdentities";
 
 export type ScriptIdentitiesReadResult = Readonly<
   | { supported: false }
@@ -44,17 +48,6 @@ const IDLE_SNAPSHOT: ScriptIdentitiesSnapshot = {
   revision: 0,
 };
 
-function scriptIdentitySourceKey(ui?: NexusUi): string {
-  const snap = ui?.store?.getSnapshot?.();
-  return [
-    snap?.status?.connected ? "1" : "0",
-    snap?.sourceEpoch ?? 0,
-    snap?.status?.gatewayUrl?.trim() ?? "",
-    snap?.status?.sourceGeneration?.trim() ?? "",
-    snap?.gatewayOffline ? "1" : "0",
-  ].join("\0");
-}
-
 /**
  * Adapter for script system identities. Uses the local Nexus SDK
  * `ScriptIdentity` object via `ui.ctx.nexus.connect()` when available,
@@ -71,16 +64,12 @@ export function createLegacyScriptIdentitiesAdapter(
         return { supported: false };
       }
       const startKey = scriptIdentitySourceKey(ui);
-      const gatewayUrl = ui.store?.getSnapshot?.().status?.gatewayUrl;
-      if (gatewayUrl && !isLocalOrBridgeGatewayUrl(gatewayUrl)) {
+      if (!isLocalScriptIdentityTarget(ui)) {
         return { supported: false };
       }
       const result = await readScriptIdentitiesOverSdk(ui);
-      if (scriptIdentitySourceKey(ui) !== startKey) {
-        const currentUrl = ui.store?.getSnapshot?.().status?.gatewayUrl;
-        if (currentUrl && !isLocalOrBridgeGatewayUrl(currentUrl)) {
-          return { supported: false };
-        }
+      if (scriptIdentitySourceKey(ui) !== startKey && !isLocalScriptIdentityTarget(ui)) {
+        return { supported: false };
       }
       return result;
     },

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { NexusSettingsDeco } from "./NexusSettingsDeco";
 import { AgentRamStore, setAgentRamStoreForTest } from "./agentRamStore";
 import { AgentAccountStore, setAgentAccountStoreForTest } from "./agentAccountStore";
@@ -381,7 +381,7 @@ describe("NexusSettingsDeco", () => {
 
     // Records tab: Log opens logs surface, Recordings shows path + opens folder + edits nexus.toml root.
     await act(async () => {
-      fireEvent.click(screen.getByRole("tab", { name: "Records" }));
+      fireEvent.click(screen.getByRole("tab", { name: /^Records/i }));
     });
     expect(screen.getByText("3 days")).toBeTruthy();
     expect(screen.getByText("/home/user/.nexus/recordings")).toBeTruthy();
@@ -474,7 +474,9 @@ describe("NexusSettingsDeco", () => {
 
     await act(async () => {
       fireEvent.keyDown(window, { key: "Escape" });
-      fireEvent.click(screen.getByRole("tab", { name: "Records" }));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("tab", { name: /^Records/i }));
     });
     expect(screen.getByText("/srv/moved-recordings")).toBeTruthy();
     expect(screen.getByText("The configured recording folder does not exist.")).toBeTruthy();
@@ -569,8 +571,7 @@ describe("NexusSettingsDeco", () => {
         capabilities: { undelivered: true, undeliveredActions: true },
         undelivered: [{ id: "dlq_a", from: "a", to: "b", body: "stale", reason: "err", at: 1 }],
       });
-      await Promise.resolve();
-      await Promise.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 0));
       expect(store.getSnapshot().status).toBe("loading");
       expect(store.getSnapshot().data.undelivered).toEqual([]);
 
@@ -581,9 +582,7 @@ describe("NexusSettingsDeco", () => {
         capabilities: { undelivered: true, undeliveredActions: true },
         undelivered: [{ id: "dlq_b", from: "x", to: "y", body: "live-b", reason: "err", at: 2 }],
       });
-      await Promise.resolve();
-      await Promise.resolve();
-      expect(store.getSnapshot().status).toBe("ready");
+      await waitFor(() => expect(store.getSnapshot().status).toBe("ready"));
       expect(store.getSnapshot().data.undelivered.map((u) => u.id)).toEqual(["dlq_b"]);
 
       // count=0 must reject and keep row in store; count=1 removes it with B's pinned scope.

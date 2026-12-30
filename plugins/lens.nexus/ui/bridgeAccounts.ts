@@ -4,10 +4,11 @@
 // local Nexus, keeping the bridge hub strictly for live `live.accounts` change notifications
 // and applying defensive secret scrubbing on every payload.
 
-import { Account, type Answer, type ObjectBinding } from "@egregore/nexus-sdk/objects";
+import { Account, Agent, type Answer, type ObjectBinding } from "@egregore/nexus-sdk/objects";
 import { signInUrl } from "@/lib/signInPage";
 import { LOCAL_BRIDGE_AUTHORITY } from "./bridgeAgents";
 import type { BridgeLiveHub, BridgeLiveHubEvent } from "./bridgeChatReader";
+import { isBridgeFeatureEnabled } from "./bridgeSwitches";
 import type { NexusStatus } from "./model";
 import type {
   AccountDetailView,
@@ -190,6 +191,7 @@ export interface BridgeAccountsAuthorityOptions {
   readonly connectNexus?: () => Promise<ObjectBinding>;
   readonly isReplacingAuthority?: () => boolean;
   readonly getSourceSignature?: () => string;
+  readonly storage?: Storage | null;
 }
 
 export class BridgeAccountsClient {
@@ -199,6 +201,7 @@ export class BridgeAccountsClient {
   private readonly connectNexus?: () => Promise<ObjectBinding>;
   private readonly isReplacingAuthority: () => boolean;
   private readonly getSourceSignature: () => string;
+  private readonly storage?: Storage | null;
 
   constructor(
     private readonly hub: BridgeLiveHub,
@@ -206,13 +209,13 @@ export class BridgeAccountsClient {
     private readonly getBridgeNodeId: () => string | null,
     optionsOrStorage?: BridgeAccountsAuthorityOptions | Storage | null,
   ) {
-    const opts =
-      optionsOrStorage && typeof optionsOrStorage === "object" && !("getItem" in optionsOrStorage)
-        ? (optionsOrStorage as BridgeAccountsAuthorityOptions)
-        : undefined;
+    const isOptions =
+      optionsOrStorage && typeof optionsOrStorage === "object" && !("getItem" in optionsOrStorage);
+    const opts = isOptions ? (optionsOrStorage as BridgeAccountsAuthorityOptions) : undefined;
     this.connectNexus = opts?.connectNexus;
     this.isReplacingAuthority = opts?.isReplacingAuthority ?? (() => false);
     this.getSourceSignature = opts?.getSourceSignature ?? (() => this.defaultSourceSignature());
+    this.storage = isOptions ? opts?.storage : (optionsOrStorage as Storage | null | undefined);
   }
 
   private defaultSourceSignature(): string {
@@ -308,50 +311,59 @@ export class BridgeAccountsClient {
   }
 
   /**
-   * True when local SDK signed account mutations and vendor sign-in are active.
+   * True when local SDK signed account mutations and vendor sign-in are active
+   * (requires the bridge Send switch alongside confirmed local authority).
    */
   isWriteActive(): boolean {
-    return this.isReadActive();
+    return this.isReadActive() && isBridgeFeatureEnabled("send", this.storage);
   }
 
   /**
-   * Whenever local SDK accounts are active for this computer (or authority is
-   * mid-transition), no account UI component may fall back to the Gateway HTTP API.
+   * Whenever local SDK accounts are active for this computer — or authority is
+   * mid-transition (even without an SDK connector) — no account UI component
+   * may fall back to the Gateway HTTP API.
    */
   shouldBlockGatewayFallback(): boolean {
-    return (
-      typeof this.connectNexus === "function" &&
-      (this.isConfirmedLocalAuthority() || this.isReplacingAuthority())
-    );
+    if (this.isReplacingAuthority()) return true;
+    return this.isReadActive();
+  }
+
+  private assertSourceUnchanged(startSource: string): void {
+    if (
+      this.isReplacingAuthority() ||
+      this.getSourceSignature() !== startSource ||
+      !this.isConfirmedLocalAuthority()
+    ) {
+      throw new Error("Nexus source changed while accessing accounts.");
+    }
   }
 
   private async runSdk<T>(
     label: string,
     op: (binding: ObjectBinding) => Promise<Answer<T>>,
+    options?: { mutation?: boolean },
   ): Promise<Answer<T>> {
     if (this.isReplacingAuthority()) {
       throw new Error("Nexus source is switching while accessing accounts.");
+    }
+    if (options?.mutation && !this.isWriteActive()) {
+      throw new Error(
+        "Enable bridge sending to change accounts without the Gateway.",
+      );
     }
     if (!this.isReadActive() || !this.connectNexus) {
       throw new Error(`Local Nexus accounts are unavailable for ${label}.`);
     }
     const startSource = this.getSourceSignature();
     const binding = await this.connectNexus();
-    if (
-      this.isReplacingAuthority() ||
-      this.getSourceSignature() !== startSource ||
-      !this.isConfirmedLocalAuthority()
-    ) {
-      throw new Error("Nexus source changed while accessing accounts.");
+    this.assertSourceUnchanged(startSource);
+    if (options?.mutation && !this.isWriteActive()) {
+      throw new Error(
+        "Enable bridge sending to change accounts without the Gateway.",
+      );
     }
     const answer = await op(binding);
-    if (
-      this.isReplacingAuthority() ||
-      this.getSourceSignature() !== startSource ||
-      !this.isConfirmedLocalAuthority()
-    ) {
-      throw new Error("Nexus source changed while accessing accounts.");
-    }
+    this.assertSourceUnchanged(startSource);
     return answer;
   }
 
@@ -384,8 +396,10 @@ export class BridgeAccountsClient {
   async renameAccount(id: string, label: string): Promise<AccountView> {
     const cleanId = id.trim();
     const cleanLabel = label.trim();
-    const answer = await this.runSdk("rename", (binding) =>
-      new Account(binding, { id: cleanId }).rename(cleanLabel),
+    const answer = await this.runSdk(
+      "rename",
+      (binding) => new Account(binding, { id: cleanId }).rename(cleanLabel),
+      { mutation: true },
     );
     const value = this.requireDone(answer, "Local Nexus could not rename this account.");
     return unwrapAccountObject(value);
@@ -393,8 +407,10 @@ export class BridgeAccountsClient {
 
   async pauseAccount(id: string): Promise<AccountView> {
     const cleanId = id.trim();
-    const answer = await this.runSdk("pause", (binding) =>
-      new Account(binding, { id: cleanId }).pause(),
+    const answer = await this.runSdk(
+      "pause",
+      (binding) => new Account(binding, { id: cleanId }).pause(),
+      { mutation: true },
     );
     const value = this.requireDone(answer, "Local Nexus could not pause this account.");
     return unwrapAccountObject(value);
@@ -402,8 +418,10 @@ export class BridgeAccountsClient {
 
   async resumeAccount(id: string): Promise<AccountView> {
     const cleanId = id.trim();
-    const answer = await this.runSdk("resume", (binding) =>
-      new Account(binding, { id: cleanId }).resume(),
+    const answer = await this.runSdk(
+      "resume",
+      (binding) => new Account(binding, { id: cleanId }).resume(),
+      { mutation: true },
     );
     const value = this.requireDone(answer, "Local Nexus could not resume this account.");
     return unwrapAccountObject(value);
@@ -411,8 +429,10 @@ export class BridgeAccountsClient {
 
   async refreshUsage(id: string): Promise<AccountView> {
     const cleanId = id.trim();
-    const answer = await this.runSdk("refreshUsage", (binding) =>
-      new Account(binding, { id: cleanId }).refreshUsage(),
+    const answer = await this.runSdk(
+      "refreshUsage",
+      (binding) => new Account(binding, { id: cleanId }).refreshUsage(),
+      { mutation: true },
     );
     const value = this.requireDone(answer, "Local Nexus could not refresh account usage.");
     return unwrapAccountObject(value);
@@ -468,8 +488,10 @@ export class BridgeAccountsClient {
   async removeAccount(id: string, revision: string): Promise<AccountRemoved> {
     const cleanId = id.trim();
     const cleanRev = revision.trim();
-    const answer = await this.runSdk("remove", (binding) =>
-      new Account(binding, { id: cleanId }).remove(cleanRev),
+    const answer = await this.runSdk(
+      "remove",
+      (binding) => new Account(binding, { id: cleanId }).remove(cleanRev),
+      { mutation: true },
     );
     if (answer.state === "unknown") {
       return { outcome: "unknown" };
@@ -510,10 +532,30 @@ export class BridgeAccountsClient {
   ): Promise<IdentityAttachResponse> {
     const cleanAgentId = agentId.trim();
     const cleanAccountId = accountId.trim();
-    const answer = await this.runSdk("attach", (binding) =>
-      new Account(binding, { id: cleanAccountId }).attachToAgent(cleanAgentId, {
-        replace: Boolean(replace),
-      }),
+    const answer = await this.runSdk(
+      "attach",
+      async (binding) => {
+        // Ensure both Agent and Account (including newly signed-in accounts) are bound in
+        // this window's main-process scope before submitting the signed attach command.
+        const [roster, accounts] = await Promise.all([
+          Agent.list(binding),
+          Account.list(binding),
+        ]);
+        if (roster.state !== "done" || accounts.state !== "done") {
+          return roster.state === "refused"
+            ? roster
+            : accounts.state === "refused"
+              ? accounts
+              : { state: "not_reached" as const, callId: roster.callId };
+        }
+        if (!this.isWriteActive()) {
+          throw new Error("Enable bridge sending to change accounts without the Gateway.");
+        }
+        return new Account(binding, { id: cleanAccountId }).attachToAgent(cleanAgentId, {
+          replace: Boolean(replace),
+        });
+      },
+      { mutation: true },
     );
     const value = this.requireDone(answer, "Local Nexus could not attach this account.");
     return unwrapAttachmentsObject(value, cleanAgentId);
@@ -525,8 +567,21 @@ export class BridgeAccountsClient {
   ): Promise<IdentityAttachResponse> {
     const cleanAgentId = agentId.trim();
     const cleanHarness = harness.trim();
-    const answer = await this.runSdk("detach", (binding) =>
-      Account.detachFromAgent(binding, cleanAgentId, cleanHarness),
+    const answer = await this.runSdk(
+      "detach",
+      async (binding) => {
+        const roster = await Agent.list(binding);
+        if (roster.state !== "done") {
+          return roster.state === "refused"
+            ? roster
+            : { state: "not_reached" as const, callId: roster.callId };
+        }
+        if (!this.isWriteActive()) {
+          throw new Error("Enable bridge sending to change accounts without the Gateway.");
+        }
+        return Account.detachFromAgent(binding, cleanAgentId, cleanHarness);
+      },
+      { mutation: true },
     );
     const value = this.requireDone(answer, "Local Nexus could not detach this account.");
     return unwrapAttachmentsObject(value, cleanAgentId);
@@ -557,7 +612,11 @@ export class BridgeAccountsClient {
         ? { preferDeviceCode: Boolean(args.preferDeviceCode) }
         : {}),
     };
-    const answer = await this.runSdk("loginStart", (binding) => Account.startLogin(binding, input));
+    const answer = await this.runSdk(
+      "loginStart",
+      (binding) => Account.startLogin(binding, input),
+      { mutation: true },
+    );
     const value = this.requireDone(answer, "Nexus did not start the sign-in.");
     const raw = asRecord(value);
     if (!raw) {
@@ -592,8 +651,10 @@ export class BridgeAccountsClient {
 
   async loginCancel(loginId: string): Promise<unknown> {
     const cleanId = loginId.trim();
-    const answer = await this.runSdk("loginCancel", (binding) =>
-      Account.cancelLogin(binding, cleanId),
+    const answer = await this.runSdk(
+      "loginCancel",
+      (binding) => Account.cancelLogin(binding, cleanId),
+      { mutation: true },
     );
     const value = this.requireDone(answer, "Local Nexus could not cancel the sign-in.");
     return scrubAccountSecrets(value);
@@ -602,8 +663,10 @@ export class BridgeAccountsClient {
   async setAccountProxy(id: string, proxyUrl: string | null): Promise<AccountView> {
     const cleanId = id.trim();
     const cleanProxy = proxyUrl && proxyUrl.trim() ? proxyUrl.trim() : null;
-    const answer = await this.runSdk("setProxy", (binding) =>
-      new Account(binding, { id: cleanId }).setProxy(cleanProxy),
+    const answer = await this.runSdk(
+      "setProxy",
+      (binding) => new Account(binding, { id: cleanId }).setProxy(cleanProxy),
+      { mutation: true },
     );
     const value = this.requireDone(answer, "Local Nexus could not update the account proxy.");
     return unwrapAccountObject(value);

@@ -241,6 +241,21 @@ describe("bridgeAccounts", () => {
     const loginId = "login_bridge_screen_1";
 
     const { binding, seen: sdkCalls } = makeSdkBinding((call) => {
+      if (call.method === "agents.roster") {
+        return {
+          nodeId: "node_local",
+          daemonBootId: "boot_accounts_test",
+          livePosition: { bootId: "boot_accounts_test", liveSeq: 1 },
+          agents: [
+            {
+              agentId: "agt_worker",
+              sessionId: "s_worker",
+              name: "worker",
+              harness: "claude",
+            },
+          ],
+        };
+      }
       if (call.method === "accounts.list") {
         return { providerAvailable: true, canRemove: true, accounts };
       }
@@ -711,5 +726,297 @@ describe("bridgeAccounts", () => {
       nexusStore.dispose();
       hub.stop();
     }
+  });
+
+  it("binds Agent and newly signed-in Account through real nexusPort for attach and detach", async () => {
+    window.localStorage.setItem(BRIDGE_SWITCH_KEYS.agents, "1");
+    window.localStorage.setItem(BRIDGE_SWITCH_KEYS.send, "1");
+
+    const sdk = await import("@egregore/nexus-sdk/objects");
+    const { nexusWindows } = (await import("../../../electron/nexusPort.cjs")) as {
+      nexusWindows: (connect: () => Promise<unknown>, objects: () => unknown) => {
+        grant: (
+          ev: { sender: unknown; senderFrame: unknown },
+          boot: string,
+          current: () => boolean,
+        ) => Promise<{
+          generation: string;
+          daemonBootId: string;
+          nodeId: string | null;
+          capabilities: readonly string[];
+        }>;
+        dispatch: (
+          ev: { sender: unknown; senderFrame: unknown },
+          generation: string,
+          bytes: Uint8Array,
+        ) => Promise<Uint8Array | string | { reason: string }>;
+        reset: () => void;
+      };
+    };
+    const { EventEmitter } = await import("node:events");
+    const sender = new EventEmitter() as EventEmitter & {
+      mainFrame: Record<string, unknown>;
+      isDestroyed: () => boolean;
+    };
+    sender.mainFrame = {};
+    sender.isDestroyed = () => false;
+    const winEvent = { sender, senderFrame: sender.mainFrame };
+
+    let accountsList: Array<Record<string, unknown>> = [
+      makeAccount({ id: "acc_existing", label: "Existing Claude" }) as unknown as Record<string, unknown>,
+    ];
+    let loginState: "pending" | "succeeded" = "pending";
+    const committed: string[] = [];
+
+    const windows = nexusWindows(async () => ({
+      daemonBootId: "boot_port_test",
+      nodeId: "node_local_port",
+      capabilities: [],
+      transport: {
+        async write(bytes: Uint8Array, options: { operator?: boolean; authorize: (c: unknown) => boolean; current: () => boolean }) {
+          const call = JSON.parse(decoder.decode(bytes)) as Record<string, unknown>;
+          if (!options.current() || !options.authorize(call)) {
+            throw Object.assign(new Error("not_reached"), { state: "not_reached" });
+          }
+          if (options.operator) {
+            if (call.method === "agents.roster") {
+              return encoder.encode(
+                JSON.stringify({
+                  nodeId: "node_local_port",
+                  daemonBootId: "boot_port_test",
+                  livePosition: { bootId: "boot_port_test", liveSeq: 1 },
+                  agents: [{ agentId: "agt_worker", name: "worker", sessionId: "s_worker" }],
+                }),
+              );
+            }
+            if (call.method === "accounts.list") {
+              return encoder.encode(
+                JSON.stringify({ providerAvailable: true, canRemove: true, accounts: accountsList }),
+              );
+            }
+            if (call.method === "accounts.login.harnesses") {
+              return encoder.encode(
+                JSON.stringify({
+                  harnesses: [{ harness: "claude", label: "Claude", modes: ["browser"], defaultMode: "browser" }],
+                }),
+              );
+            }
+            if (call.method === "accounts.login.status") {
+              return encoder.encode(
+                JSON.stringify({
+                  loginId: "login_fresh_1",
+                  accountId: "acc_fresh_signed_in",
+                  harness: "claude",
+                  mode: "browser",
+                  state: loginState,
+                  expiresAt: "2026-12-30T14:00:00Z",
+                }),
+              );
+            }
+            throw new Error(`unexpected operator query ${String(call.method)}`);
+          }
+          const outer = call.params as Record<string, unknown>;
+          const inner = outer.method as string;
+          const params = (outer.params ?? {}) as Record<string, unknown>;
+          committed.push(inner);
+          if (inner === "accounts.login.start") {
+            return encoder.encode(
+              JSON.stringify({
+                ok: true,
+                status: "done",
+                callId: outer.callId,
+                result: {
+                  loginId: "login_fresh_1",
+                  accountId: "acc_fresh_signed_in",
+                  harness: "claude",
+                  mode: "browser",
+                  state: "pending",
+                  expiresAt: "2026-12-30T14:00:00Z",
+                },
+              }),
+            );
+          }
+          if (inner === "accounts.attach") {
+            return encoder.encode(
+              JSON.stringify({
+                ok: true,
+                status: "done",
+                callId: outer.callId,
+                result: {
+                  attachments: {
+                    agentId: params.agentId,
+                    byHarness: { claude: params.accountId },
+                    version: 3,
+                  },
+                },
+              }),
+            );
+          }
+          if (inner === "accounts.detach") {
+            return encoder.encode(
+              JSON.stringify({
+                ok: true,
+                status: "done",
+                callId: outer.callId,
+                result: {
+                  attachments: {
+                    agentId: params.agentId,
+                    byHarness: {},
+                    version: 4,
+                  },
+                },
+              }),
+            );
+          }
+          throw new Error(`unexpected command ${inner}`);
+        },
+      },
+    }), () => sdk);
+
+    const grant = await windows.grant(winEvent, "boot_port_test", () => true);
+    const portBinding: ObjectBinding = {
+      daemonBootId: grant.daemonBootId,
+      capabilities: grant.capabilities,
+      signal: new AbortController().signal,
+      current: () => true,
+      observe: () => () => {},
+      transport: {
+        async write(bytes) {
+          const res = await windows.dispatch(winEvent, grant.generation, bytes);
+          if (res === "not_reached" || res === "unknown") {
+            throw Object.assign(new Error(res), { state: res });
+          }
+          if (res && typeof res === "object" && !(res instanceof Uint8Array) && "reason" in res) {
+            throw Object.assign(new Error(res.reason), { state: "refused" });
+          }
+          return res as Uint8Array;
+        },
+      },
+    };
+
+    const mock = createMockBridge();
+    const hub = new BridgeLiveHub(mock.transport);
+    const client = new BridgeAccountsClient(
+      hub,
+      () => ({ configured: true, connected: false, recordingMode: "bridge", gatewayUrl: "bridge://local" }),
+      () => "node_local_port",
+      { connectNexus: async () => portBinding },
+    );
+
+    try {
+      // Load initial accounts WITHOUT calling Agent.list first, then sign in a new account,
+      // attach the newly signed-in account, and detach it — all enforced by real nexusPort.cjs.
+      await client.listAccounts();
+      await client.loginHarnesses();
+      const started = await client.loginStart({ harness: "claude" });
+      expect(started.loginId).toBe("login_fresh_1");
+      loginState = "succeeded";
+      accountsList = [
+        ...accountsList,
+        makeAccount({ id: "acc_fresh_signed_in", label: "Fresh Claude" }) as unknown as Record<string, unknown>,
+      ];
+      const status = await client.loginStatus("login_fresh_1");
+      expect(status.state).toBe("succeeded");
+
+      const attached = await client.attachIdentityAccount("agt_worker", "acc_fresh_signed_in", true);
+      expect(attached.byHarness.claude).toBe("acc_fresh_signed_in");
+      const detached = await client.detachIdentityAccount("agt_worker", "claude");
+      expect(detached.byHarness).toEqual({});
+      expect(committed).toEqual(["accounts.login.start", "accounts.attach", "accounts.detach"]);
+    } finally {
+      windows.reset();
+      hub.stop();
+    }
+  });
+
+  it("gates mutations on bridge Send switch (including after held connect) with zero HTTP fallback, and blocks HTTP during replacingPublishedAuthority even without connectNexus", async () => {
+    window.localStorage.setItem(BRIDGE_SWITCH_KEYS.agents, "1");
+    window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.send);
+
+    const { binding, seen } = makeSdkBinding((call) => {
+      if (call.method === "accounts.list") {
+        return { providerAvailable: true, canRemove: true, accounts: [makeAccount()] };
+      }
+      throw new Error(`mutation must not reach SDK when Send is off: ${String(call.method)}`);
+    });
+    const invoke = vi.fn(async () => {
+      throw new Error("Gateway HTTP must not be called");
+    });
+    const mock = createMockBridge();
+    const hub = new BridgeLiveHub(mock.transport);
+
+    let replacing = false;
+    let releaseConnect: (() => void) | null = null;
+    const connectNexus = vi.fn(async () => {
+      if (releaseConnect) {
+        await new Promise<void>((resolve) => {
+          const prev = releaseConnect;
+          releaseConnect = () => {
+            prev?.();
+            resolve();
+          };
+        });
+      }
+      return binding;
+    });
+
+    const localStatus: NexusStatus = {
+      configured: true,
+      connected: true,
+      recordingMode: "gateway",
+      gatewayUrl: "http://127.0.0.1:4100",
+      localGatewayUrl: "http://127.0.0.1:4100",
+    };
+
+    const bridgeClient = new BridgeAccountsClient(hub, () => localStatus, () => null, {
+      connectNexus,
+      isReplacingAuthority: () => replacing,
+    });
+    const { registerBridgeAccountsForBackend } = await import("./bridgeAccounts");
+    const backend = { invoke } as unknown as PluginContext["backend"];
+    registerBridgeAccountsForBackend(backend, bridgeClient);
+    const manager = createNexusManagerClient(backend);
+
+    // 1. Confirmed local Gateway + Agents on + Send off: reads use SDK, mutations reject with ZERO HTTP fallback.
+    expect(bridgeClient.isReadActive()).toBe(true);
+    expect(bridgeClient.isWriteActive()).toBe(false);
+    expect(bridgeClient.shouldBlockGatewayFallback()).toBe(true);
+    const listed = await manager.listAccounts();
+    expect(listed.accounts).toHaveLength(1);
+    await expect(manager.renameAccount("acc_claude_work", "Blocked")).rejects.toThrow(/Enable bridge sending/i);
+    await expect(manager.loginStart({ harness: "claude" })).rejects.toThrow(/Enable bridge sending/i);
+    expect(invoke).not.toHaveBeenCalled();
+
+    // 2. Held connect where Send turns off before connect resolves: zero SDK mutation writes and zero HTTP.
+    window.localStorage.setItem(BRIDGE_SWITCH_KEYS.send, "1");
+    let holdResolve!: () => void;
+    const heldConnect = vi.fn(
+      () =>
+        new Promise<ObjectBinding>((resolve) => {
+          holdResolve = () => resolve(binding);
+        }),
+    );
+    const heldClient = new BridgeAccountsClient(hub, () => localStatus, () => null, {
+      connectNexus: heldConnect,
+      isReplacingAuthority: () => replacing,
+    });
+    const pendingRename = heldClient.renameAccount("acc_claude_work", "AfterSendOff");
+    await waitFor(() => expect(heldConnect).toHaveBeenCalledTimes(1));
+    window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.send);
+    holdResolve();
+    await expect(pendingRename).rejects.toThrow(/Enable bridge sending/i);
+    expect(seen.map((c) => c.method)).toEqual(["accounts.list"]);
+
+    // 3. Missing connectNexus during replacingPublishedAuthority still blocks HTTP fallback.
+    replacing = true;
+    const noConnClient = new BridgeAccountsClient(hub, () => localStatus, () => null, {
+      isReplacingAuthority: () => replacing,
+    });
+    const noConnBackend = { invoke: vi.fn(async () => ({ accounts: [], providerAvailable: true })) } as unknown as PluginContext["backend"];
+    registerBridgeAccountsForBackend(noConnBackend, noConnClient);
+    expect(noConnClient.shouldBlockGatewayFallback()).toBe(true);
+    await expect(createNexusManagerClient(noConnBackend).listAccounts()).rejects.toThrow(/switching/i);
+    expect(noConnBackend.invoke).not.toHaveBeenCalled();
+    hub.stop();
   });
 });

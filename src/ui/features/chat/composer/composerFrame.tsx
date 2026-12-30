@@ -15,15 +15,18 @@ import {
 import { createPortal } from "react-dom";
 import type { ComposerPlace as Place } from "@/ports/extensions/ExtensionPort";
 import type { FileBlock, ToolCallChip } from "@/lib/types";
+import { useDecoTheme } from "@/lib/lensTheme";
 import { listRegisteredChips, registeredExtensionsRevision, subscribeRegisteredExtensions } from "@/stores/extensions/extensionHost";
 import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import type { ChatContract } from "@/ui/workbench/contracts";
 import type { StopFeedbackPhase } from "./composerStopContext";
 import "./composerFrame.css";
 
-/** The composer is framed in every theme. The phone keeps today's. */
+/** The framed composer belongs to Obsidian Deco. Every other theme and the phone keep today's. */
 export function useFramedComposer(): boolean {
-  return !usePhoneLayout();
+  const deco = useDecoTheme();
+  const phone = usePhoneLayout();
+  return deco && !phone;
 }
 
 /** What happens in the chat, for the bar on top. */

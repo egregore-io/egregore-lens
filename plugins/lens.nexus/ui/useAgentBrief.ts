@@ -43,7 +43,6 @@ import {
   type AgentBriefSummary,
 } from "./agentBriefModel";
 import type { AutoApproveScope } from "./components/AgentAutoApprove";
-import { isOwnerPeerLink, peerLinksLookupScopeKey, usePeerLinkLookup } from "./linksApi";
 import type { NexusUi } from "./runtime";
 
 export type AgentBriefViewModel = Readonly<{
@@ -69,7 +68,7 @@ export function useAgentBrief(
     permissionScope?: AutoApproveScope | null;
   },
 ): AgentBriefViewModel {
-  const { snapshot, member, runtime, offline, attention, watch } = useAgentMemberAndRuntime(
+  const { snapshot, member, runtime, offline, attention } = useAgentMemberAndRuntime(
     ui,
     target,
   );
@@ -126,8 +125,8 @@ export function useAgentBrief(
     [runtime, offline],
   );
   const helpers = useMemo(
-    () => selectAgentHelpers(member, runtime, offline, watch),
-    [member, runtime, offline, watch],
+    () => selectAgentHelpers(member, runtime, offline),
+    [member, runtime, offline],
   );
   const inbox = useChatInboxFact(ui, resolvedTarget);
   const waiting = useAgentWaitingFact(ui, resolvedTarget);
@@ -138,13 +137,6 @@ export function useAgentBrief(
     [agent.remote, timeline],
   );
 
-  const link = usePeerLinkLookup(
-    ui.ctx?.backend,
-    offline ? null : snapshot?.status?.gatewayUrl,
-    resolvedTarget.node,
-    peerLinksLookupScopeKey(snapshot?.sourceEpoch, snapshot?.status?.sourceGeneration, ui.store?.cacheAuthority),
-  );
-  const mayControl = !agent.remote || isOwnerPeerLink(link);
   const sessionMeta = useMemo(
     () =>
       selectAgentSessionMetadata({
@@ -153,9 +145,8 @@ export function useAgentBrief(
         runtime,
         target: resolvedTarget,
         isPinned: options?.isPinned,
-        mayControl,
       }),
-    [snapshot, member, runtime, resolvedTarget, options?.isPinned, mayControl],
+    [snapshot, member, runtime, resolvedTarget, options?.isPinned],
   );
 
   const permissionScope = useMemo<AutoApproveScope | null>(() => {

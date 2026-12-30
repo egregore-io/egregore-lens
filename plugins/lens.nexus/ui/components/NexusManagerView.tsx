@@ -115,6 +115,19 @@ export interface NexusManagerViewProps {
   signIn?: SignInHost;
 }
 
+export function normalizeNexusManagerSection(raw: unknown): NexusManagerSection {
+  if (
+    raw === "accounts" ||
+    raw === "usage" ||
+    raw === "identities" ||
+    raw === "proxy" ||
+    raw === "secrets"
+  ) {
+    return raw;
+  }
+  return "accounts";
+}
+
 const TABS = [
   { id: "accounts", label: "Accounts" },
   { id: "usage", label: "Allowance" },

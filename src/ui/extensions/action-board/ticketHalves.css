@@ -415,12 +415,6 @@
   color: var(--lens-text-faint);
 }
 
-/* Every field of it, in the place of its texts. */
-.ticket-every-field {
-  display: grid;
-  gap: 0.75rem;
-}
-
 /* Closing it, with a word to its owner. */
 .ticket-halves .lens-ticket-close-panel {
   border: 0;

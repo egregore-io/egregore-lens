@@ -5,8 +5,7 @@
 // backend; the task reference stays a separate link to the task. The host's
 // project delivery is a test double.
 import { expectDiscussionMarkdown, markdownFollowup, discussionVerification } from "@/runtime/agui/__tests__/discussionMarkdown";
-import { act, cleanup, fireEvent, render as draw, screen, waitFor, within } from "@testing-library/react";
-import type { ReactElement } from "react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CommentDelivery, CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
 import { ThemeScope } from "@/ui/design/ThemeScope";
@@ -96,11 +95,8 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-/** The list whose rows open and close, which a project keeps when it chose that arrangement. */
-const render = (view: ReactElement) => draw(view, { wrapper: ({ children }) => <ThemeScope value={{ "data-pc-layout": "compact" }}>{children}</ThemeScope> });
-
 describe("Threads tab: reply in place", () => {
-  it("opens the newest discussion and preserves source navigation and selection after search", async () => {
+  it("opens the newest discussion in Deco and preserves source navigation and selection after search", async () => {
     const onOpen = vi.fn();
     const release = await threadOn(RELEASE, "Release day", 1);
     const ship = await threadOn(SHIP, "Approved", 2);
@@ -117,22 +113,13 @@ describe("Threads tab: reply in place", () => {
     await screen.findByRole("article", { name: "Comment thread TH-1" });
   });
 
-  it.each(["focus", "compact"])("keeps the %s thread layout", async layout => {
+  it.each(["focus", "compact"])("keeps the %s thread layout under Deco", async layout => {
     const row = await threadOn(SHIP, "Ready?", 1);
     const { container } = render(<ThemeScope value={{ "data-pc-design": "deco", "data-pc-layout": layout }}>
       <ProjectCommentThreads projectId="p1" rows={[row]} unavailable={false} onOpen={vi.fn()} />
     </ThemeScope>);
     expect(toggle("T-113 Ship it")).toBeTruthy();
     expect(container.querySelector(".pc-deco-message")).toBeNull();
-  });
-
-  it.each(["deco", "starlight"])("heads an open discussion with the picture of %s", async (family) => {
-    const ship = await threadOn(SHIP, "Ready?", 1);
-    const { container } = render(<ThemeScope value={{ "data-pc-design": family, "data-pc-layout": "conversation" }}>
-      <ProjectCommentThreads projectId="p1" rows={[ship]} unavailable={false} decisions={noDecisions()} onOpen={vi.fn()} />
-    </ThemeScope>);
-    await waitFor(() => expect(container.querySelector(".pc-deco-readhead")).toBeTruthy());
-    expect(!!container.querySelector(".pc-deco-readhead > svg[data-source=task]")).toBe(family === "starlight");
   });
 
   it("uses the project operator only for placeholder local message headers", async () => {

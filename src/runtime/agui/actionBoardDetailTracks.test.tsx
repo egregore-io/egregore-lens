@@ -12,11 +12,11 @@ import {
   readActionBoardItems,
   writeSelectedActionId,
 } from "@/ui/extensions/action-board/actionBoardStore";
+import { ActionBoardDetailSurface } from "@/ui/extensions/action-board/ActionBoardSurface";
 import { installLensRuntime } from "../LensRuntimeProvider";
 import { createTestRuntime } from "../implementations/testRuntime";
 import * as domain from "../implementations/tauriDomains";
 import type { PersistedActionItem } from "../implementations/tauriDomains";
-import { ActionBoardDetailSurface } from "@/ui/extensions/action-board/ActionBoardSurface";
 import {
   createFakeActionItemsBackend,
   domainActionItemsRuntime,
@@ -75,7 +75,7 @@ async function flush() {
 
 async function save() {
   await act(async () => {
-    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
   });
   await flush();
 }
@@ -137,7 +137,7 @@ describe("Action Board task detail", () => {
     fireEvent.keyDown(status, { key: "Enter" });
     // Detail status menus offer only real planning/lifecycle commands, never raw writes to workflow columns like Done.
     expect(await screen.findByRole("menuitem", { name: "Backlog" })).toBeTruthy();
-    expect(screen.getByRole("menuitem", { name: "Close as done…" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "Close…" })).toBeTruthy();
     expect(screen.queryByRole("menuitem", { name: "Done" })).toBeNull();
     expect(backend.state.updateCalls).toHaveLength(0);
     expect(screen.queryByRole("tablist")).toBeNull();
@@ -158,7 +158,6 @@ describe("Action Board task detail", () => {
     await editTab("Details");
     fireEvent.change(screen.getByRole("textbox", { name: "Title" }), { target: { value: "Discard me" } });
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    fireEvent.click(screen.getByRole("button", { name: "Discard" }));
     expect(screen.queryByRole("tablist")).toBeNull();
     await editTab("Details");
     expect((screen.getByRole("textbox", { name: "Title" }) as HTMLInputElement).value).toBe("Edited plan");
@@ -224,7 +223,7 @@ describe("Action Board detail: track", () => {
     expect(alert.textContent).toBe(`Not saved: action track not found: ${build.id}`);
     expect(backend.table.get("a1")?.trackId).toBe(design.id);
     expect(trackSelect().value).toBe(build.id);
-    expect(screen.getByText(/^Not saved yet\./)).toBeTruthy();
+    expect(screen.getByText("Unsaved")).toBeTruthy();
   });
 
   it("disables the track field for a task with no project", async () => {
@@ -241,7 +240,7 @@ describe("Action Board detail: alias and delete", () => {
     const writeText = vi.fn(async () => undefined);
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
     renderDetail();
-    fireEvent.click(await screen.findByRole("button", { name: "Copy ticket alias T-4" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Copy task alias T-4" }));
     await flush();
     expect(writeText).toHaveBeenCalledWith("T-4");
   });
@@ -315,7 +314,7 @@ describe("Action Board detail: cache-write failures are not backend failures", (
     await save();
     await waitFor(() => expect(backend.table.get("a1")?.trackId).toBe(build.id));
     expect(screen.queryByRole("alert")).toBeNull();
-    expect(screen.queryByText(/^Not saved yet\./)).toBeNull();
+    expect(screen.queryByText("Unsaved")).toBeNull();
     expect(warn).toHaveBeenCalled();
     failing.mockRestore();
   });

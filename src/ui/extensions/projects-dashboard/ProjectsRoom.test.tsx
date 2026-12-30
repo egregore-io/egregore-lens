@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { registerAgentHealthSource, type PersistedActionItem, type ProjectMeta } from "@/ui/extensions/host";
 import { ProjectHomeIndex } from "@/ui/features/projects/rail/ProjectHomeIndex";
 import { ProjectsNeedsBadge } from "./ProjectsNeedsBadge";
@@ -46,15 +46,17 @@ const page = (more: Partial<Parameters<typeof ProjectsHome>[0]> = {}) => <Projec
   projectsLoaded homePaneId="home" homeActive onOpenProject={open} onOpenItem={vi.fn()} {...more} />;
 const home = (more: Parameters<typeof page>[0] = {}) => <>{rail}{page(more)}</>;
 
+beforeEach(() => { document.documentElement.dataset.lensTheme = "obsidian-deco"; });
 afterEach(() => { cleanup(); delete document.documentElement.dataset.lensTheme; localStorage.clear(); vi.clearAllMocks(); });
 const list = () => within(screen.getByRole("navigation", { name: "Projects" }));
 const entry = (name: RegExp) => list().getByRole("button", { name });
 
-it.each(["obsidian-deco", "obsidian-starlight", undefined])("draws the list and its page the same under the theme %s", theme => {
-  if (theme) document.documentElement.dataset.lensTheme = theme;
+it("draws the list and its page for Obsidian Deco only, and follows the theme while open", async () => {
   render(home());
   expect(screen.getByRole("heading", { level: 1, name: "Nothing needs you" })).toBeTruthy();
-  expect(screen.getByRole("navigation", { name: "Projects" })).toBeTruthy();
+  await act(async () => { document.documentElement.dataset.lensTheme = "obsidian-void"; });
+  expect(screen.getByRole("heading", { name: "Projects Center" })).toBeTruthy();
+  expect(screen.queryByRole("navigation", { name: "Projects" })).toBeNull();
 });
 
 it("lists the projects once, in the rail, and shows the chosen one on the page", () => {
@@ -125,7 +127,7 @@ it("claims nothing before the projects are read, and welcomes the first one", ()
   expect(screen.getByRole("region", { name: "Project setup" })).toBeTruthy();
 });
 
-it("counts agents that take no messages as one matter on the page, in its list and in the rail alike", () => {
+it("counts agents that take no messages as one matter on the page, in its list and in the rail alike", async () => {
   const alert = (name: string) => ({ key: name, kind: "unreachable", title: "", agent: { name, harnessLabel: "" }, sinceMs: 1 }) as const;
   const alerts = [alert("Miller"), alert("Porter")];
   const stop = registerAgentHealthSource({ getSnapshot: () => alerts, subscribe: () => () => {} });
@@ -136,6 +138,8 @@ it("counts agents that take no messages as one matter on the page, in its list a
     expect(screen.getByRole("heading", { level: 1, name: "One thing needs you" })).toBeTruthy();
     const numbers = () => ["Rail", "Badge"].map(name => screen.getByRole("status", { name }).textContent);
     expect(numbers()).toEqual(["1", "1"]);
+    await act(async () => { document.documentElement.dataset.lensTheme = "obsidian-void"; });
+    expect(numbers()).toEqual(["2", "2"]);
   } finally { stop(); }
 });
 

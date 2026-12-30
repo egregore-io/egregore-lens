@@ -5,7 +5,6 @@
 // on. Nothing started on A is sent to B; A's answers after the switch apply
 // nowhere; a refused write leaves no phantom and says why. Reviewer's subtask
 // board review probe is first, verbatim.
-import { fromTicketMenu, openSubtaskField, takeTicket } from "@/testing/boardTickets";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -79,22 +78,14 @@ function readyTicket() {
 
 async function confirmClose() {
   await flush();
-  await fromTicketMenu("Wire it", /Close/);
+  fireEvent.click(await screen.findByRole("button", {name:"Close Wire it…"}));
   return screen.findByRole("button", {name:"Close as Done"});
 }
 
-async function moveToBacklog() {
+async function chooseBacklog() {
   await flush();
-  (await takeTicket("Wire it"))("backlog");
-}
-
-/** Writes what the assistant is asked for; its field comes from the menu beside New. */
-async function submitProbe() {
-  if (!screen.queryByText("probe submit")) {
-    fireEvent.keyDown(screen.getByRole("button", { name: /^Another way to a new / }), { key: "Enter" });
-    fireEvent.click(await screen.findByRole("menuitem", { name: /^Describe new / }));
-  }
-  fireEvent.click(await screen.findByText("probe submit"));
+  fireEvent.keyDown(await screen.findByRole("button", {name:/^Change status of Wire it/}), {key:"Enter"});
+  fireEvent.click(await screen.findByRole("menuitem", {name:"Backlog"}));
 }
 
 beforeEach(() => {
@@ -124,10 +115,10 @@ afterEach(async () => {
 
 describe("Worker session successor independent controls", () => {
   it("does not submit a child opened on A into B after switching before the queued create", async()=>{
-    const stories = byStories();
     const createB=vi.fn(async(row:any)=>row);
-    render(<GlobalBoard initial={stories}/>); await flush();
-    const input = await openSubtaskField("Wire it");
+    render(<GlobalBoard initial={{view:"kanban",projectId:"p1",project:"Project One"}}/>); await flush();
+    fireEvent.click(await screen.findByRole("button",{name:"Add subtask to Wire it"}));
+    const input=screen.getByRole("textbox",{name:"Subtask title"});
     fireEvent.change(input,{target:{value:"A child"}});
     act(()=>{
       fireEvent.keyDown(input,{key:"Enter"});
@@ -137,12 +128,6 @@ describe("Worker session successor independent controls", () => {
   });
 });
 
-/** The list by stories; a story is a ticket that has a subtask. */
-function byStories() {
-  backend.table.set("a1", item("a1", { ref: "T-1", title: "Wire it", kind: "story", updatedAt: 3 }));
-  backend.table.set("a2", item("a2", { ref: "T-2", title: "Ship it", parent_id: "a1", updatedAt: 2 }));
-  return { view: "list", group: "story", projectId: "p1", project: "Project One" };
-}
 const kanban = { view: "kanban", projectId: "p1", project: "Project One" };
 it("independent: delete acknowledgement after same-id recreate preserves the newer create", async () => {
   const {deleteActionBoardItem,createActionBoardItem,readActionBoardItems}=await import("@/ui/extensions/action-board/actionBoardStore");
@@ -208,11 +193,11 @@ it.skipIf(commentsOverNexus.use)("witness: the delete fence does not suppress ne
   expect(readActionBoardItems().find(i=>i.id === "a1")?.title).toBe("New committed edit");
 });
 it("review: a title composed on A cannot create in B when Enter follows the switch", async () => {
-  const stories = byStories();
   const createB = vi.fn(async (row: PersistedActionItem) => row);
-  render(<GlobalBoard initial={stories} />);
+  render(<GlobalBoard initial={kanban} />);
   await flush();
-  const input = await openSubtaskField("Wire it");
+  fireEvent.click(await screen.findByRole("button", { name: "Add subtask to Wire it" }));
+  const input = screen.getByRole("textbox", { name: "Subtask title" });
   fireEvent.change(input, { target: { value: "only for A" } });
   act(() => {
     installLensRuntime(createTestRuntime({ actionItems: { ...domainActionItemsRuntime(), create: createB }, comments: domainCommentsRuntime() }));
@@ -234,16 +219,16 @@ it("review: a displayed A row cannot mark a same-id B ticket done before repaint
   expect(updateB.mock.calls).toEqual([]);
 });
 it("independent: opening a child on A cannot submit its text in B", async () => {
-  const stories = byStories();
   const createB = vi.fn(async (row:any) => row);
-  const board = render(<GlobalBoard initial={stories} />);
+  const board = render(<GlobalBoard initial={kanban} />);
   await flush();
-  const input = await openSubtaskField("Wire it");
+  fireEvent.click(await screen.findByRole("button",{name:"Add subtask to Wire it"}));
+  const input=screen.getByRole("textbox",{name:"Subtask title"});
   fireEvent.change(input,{target:{value:"private A notes"}});
   act(() => installLensRuntime(createTestRuntime({actionItems:{...domainActionItemsRuntime(),create:createB},comments:domainCommentsRuntime()})));
-  board.rerender(<GlobalBoard initial={stories}/>);
+  board.rerender(<GlobalBoard initial={kanban}/>);
   await flush();
-  const after = screen.queryByRole("textbox",{name:/^New subtask of/});
+  const after = screen.queryByRole("textbox",{name:"Subtask title"});
   if(after) fireEvent.keyDown(after,{key:"Enter"});
   await flush();
   expect(createB.mock.calls.map(([row])=>[row.title,row.parent_id])).toEqual([]);
@@ -268,9 +253,9 @@ it("probe same runtime scope switch replans instead of replaying p1 remainder in
   installLensRuntime(createTestRuntime({actionItems:{...domainActionItemsRuntime(),create:writes}, comments:domainCommentsRuntime()}));
   planProbe.mockResolvedValueOnce({sessionId:"s1",messages:[],actions:[{title:"First",egregoreProjectId:"p1"},{title:"A remainder",egregoreProjectId:"p1"}]}).mockResolvedValueOnce({sessionId:"s2",messages:[],actions:[{title:"Fresh",egregoreProjectId:"p2"}]});
   const board=render(<GlobalBoard initial={{controlled:"1",projectId:"p1",project:"Project One"}}/>);
-  await flush();await submitProbe();await waitFor(()=>expect(writes).toHaveBeenCalledTimes(2));await flush();
+  await flush();fireEvent.click(screen.getByText("probe submit"));await waitFor(()=>expect(writes).toHaveBeenCalledTimes(2));await flush();
   board.rerender(<GlobalBoard initial={{controlled:"1",projectId:"p2",project:"Project Two"}}/>);await flush();
-  await submitProbe();await waitFor(()=>expect(writes).toHaveBeenCalledTimes(3));
+  fireEvent.click(screen.getByText("probe submit"));await waitFor(()=>expect(writes).toHaveBeenCalledTimes(3));
   expect([planProbe.mock.calls.length,writes.mock.calls[2][0].egregoreProjectId,writes.mock.calls[2][0].title]).toEqual([2,"p2","Fresh"]);
 });
 const realPlanner = () => vi.importActual<typeof import("@/ui/extensions/action-board/actionBoardAssistant")>("@/ui/extensions/action-board/actionBoardAssistant");
@@ -322,7 +307,7 @@ it("independent: delayed move cannot reinsert a subsequently deleted ticket on s
   const ai={...domainActionItemsRuntime(),movePlanning:update,delete: remove,remove};
   installLensRuntime(createTestRuntime({actionItems:ai as any,comments:domainCommentsRuntime()}));
   render(<GlobalBoard initial={kanban}/>);
-  await moveToBacklog();
+  await chooseBacklog();
   await waitFor(()=>expect(update).toHaveBeenCalledOnce());
   await act(async()=>{await deleteActionBoardItem("a1")});
   expect(screen.queryByText("Wire it")).toBeNull();
@@ -335,7 +320,7 @@ it("independent: A's delayed refusal is not displayed on B",async()=>{
   const update=vi.fn(()=>new Promise<PersistedActionItem>((_r,j)=>refuse=j));
   installLensRuntime(createTestRuntime({actionItems:{...domainActionItemsRuntime(),movePlanning:update},comments:domainCommentsRuntime()}));
   const board=render(<GlobalBoard initial={kanban}/>);
-  await moveToBacklog();
+  await chooseBacklog();
   await waitFor(()=>expect(update).toHaveBeenCalledOnce());
   act(()=>installLensRuntime(createTestRuntime({actionItems:domainActionItemsRuntime(),comments:domainCommentsRuntime()})));
   board.rerender(<GlobalBoard initial={kanban}/>);
@@ -346,32 +331,33 @@ it("independent: A's delayed refusal is not displayed on B",async()=>{
 
 describe("subtasks: the visit's own create door, no phantom", () => {
   it("adds a subtask on the same visit under its story, shown once the store accepted it", async () => {
-    const stories = byStories();
-    render(<GlobalBoard initial={stories} />);
+    render(<GlobalBoard initial={kanban} />);
     await flush();
-    const input = await openSubtaskField("Wire it");
+    fireEvent.click(await screen.findByRole("button", { name: "Add subtask to Wire it" }));
+    const input = screen.getByRole("textbox", { name: "Subtask title" });
     fireEvent.change(input, { target: { value: "A child" } });
     fireEvent.keyDown(input, { key: "Enter" });
     await waitFor(() => expect(creates()).toHaveLength(1));
     expect(creates()[0]).toMatchObject({ title: "A child", parent_id: "a1", egregoreProjectId: "p1" });
-    expect(await screen.findByRole("button", { name: /^Open (T-\d+ )?A child$/ })).toBeTruthy();
+    await waitFor(() => expect(screen.getByRole("progressbar", { name: "Subtasks of Wire it done" }).getAttribute("aria-valuemax")).toBe("1"));
   });
 
   it("a refused subtask leaves no row, attaches nothing and says why", async () => {
-    const stories = byStories();
     const refusing = vi.fn(async () => { throw new Error("a subtask cannot have subtasks"); });
     installLensRuntime(createTestRuntime({
       actionItems: { ...domainActionItemsRuntime(), create: refusing },
       comments: domainCommentsRuntime(),
     }));
-    render(<GlobalBoard initial={stories} />);
+    render(<GlobalBoard initial={kanban} />);
     await flush();
-    const input = await openSubtaskField("Wire it");
+    fireEvent.click(await screen.findByRole("button", { name: "Add subtask to Wire it" }));
+    const input = screen.getByRole("textbox", { name: "Subtask title" });
     fireEvent.change(input, { target: { value: "Refused child" } });
     fireEvent.keyDown(input, { key: "Enter" });
     await waitFor(() => expect(refusing).toHaveBeenCalledTimes(1));
     expect((await screen.findByRole("alert")).textContent).toContain("a subtask cannot have subtasks");
     expect(screen.queryByText("Refused child")).toBeNull();
+    expect(screen.queryByRole("progressbar", { name: "Subtasks of Wire it done" })).toBeNull();
   });
 });
 
@@ -383,18 +369,18 @@ describe("column moves: the visit's own update door, no phantom", () => {
       comments: domainCommentsRuntime(),
     }));
     render(<GlobalBoard initial={kanban}/>);
-    await moveToBacklog();
+    await chooseBacklog();
     await waitFor(() => expect(refusing).toHaveBeenCalledTimes(1));
     expect((await screen.findByRole("alert")).textContent).toContain("unknown column for this board");
-    expect(document.querySelector('[data-stage="todo"] [data-ticket="a1"]')).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^Change status of Wire it: To/ })).toBeTruthy();
     expect(backend.table.get("a1")?.status).toBe("todo");
   });
 
   it("a move on the same visit is saved and shown (positive control)", async () => {
     render(<GlobalBoard initial={kanban}/>);
-    await moveToBacklog();
+    await chooseBacklog();
     await waitFor(() => expect(backend.table.get("a1")?.status).toBe("backlog"));
-    await waitFor(() => expect(document.querySelector('[data-stage="backlog"] [data-ticket="a1"]')).toBeTruthy());
+    expect(await screen.findByRole("button", { name: "Change status of Wire it: Backlog" })).toBeTruthy();
     expect(backend.state.updateCalls).toEqual([]);
   });
 });
@@ -408,7 +394,7 @@ describe("the assistant's enriched, batch capture belongs to its visit", () => {
     const createB = vi.fn(async (row: PersistedActionItem) => row);
     render(<GlobalBoard initial={{ projectId: "p1", project: "Project One" }} />);
     await flush();
-    await submitProbe();
+    fireEvent.click(screen.getByText("probe submit"));
     await flush();
     act(() => {
       installLensRuntime(createTestRuntime({ actionItems: { ...domainActionItemsRuntime(), create: createB }, comments: domainCommentsRuntime() }));
@@ -428,13 +414,13 @@ describe("the assistant's enriched, batch capture belongs to its visit", () => {
     planProbe.mockResolvedValueOnce({ sessionId: "s-A", messages: [], actions: [{ title: "First" }, { title: "Remainder from A" }] });
     render(<GlobalBoard initial={{ projectId: "p1", project: "Project One" }} />);
     await flush();
-    await submitProbe();
+    fireEvent.click(screen.getByText("probe submit"));
     await waitFor(() => expect(createA).toHaveBeenCalledTimes(2));
     await flush();
     const createB = vi.fn(async (row: PersistedActionItem) => row);
     act(() => installLensRuntime(createTestRuntime({ actionItems: { ...domainActionItemsRuntime(), create: createB }, comments: domainCommentsRuntime() })));
     planProbe.mockResolvedValueOnce({ sessionId: "s-B", messages: [], actions: [{ title: "Planned on B" }] });
-    await submitProbe();
+    fireEvent.click(screen.getByText("probe submit"));
     await waitFor(() => expect(createB).toHaveBeenCalledTimes(1));
     expect(planProbe).toHaveBeenCalledTimes(2);
     expect(createB.mock.calls.map(([row]) => row.title)).toEqual(["Planned on B"]);
@@ -444,7 +430,7 @@ describe("the assistant's enriched, batch capture belongs to its visit", () => {
     planProbe.mockResolvedValueOnce({ sessionId: "s", messages: [], actions: [{ title: "No status" }] });
     render(<GlobalBoard initial={{ projectId: "p1", project: "Project One" }} />);
     await flush();
-    await submitProbe();
+    fireEvent.click(screen.getByText("probe submit"));
     await waitFor(() => expect(creates()).toHaveLength(1));
     expect(creates()[0]!.status).toBe("");
   });
@@ -458,12 +444,12 @@ describe("a submit on B never carries A's assistant session", () => {
     planProbe.mockResolvedValueOnce({ sessionId: "s-A", messages: [{ id: "m", role: "assistant", content: "A context", timestamp: 1 }], actions: [{ title: "On A" }] });
     render(<GlobalBoard initial={{ projectId: "p1", project: "Project One" }} />);
     await flush();
-    await submitProbe();
+    fireEvent.click(screen.getByText("probe submit"));
     await waitFor(() => expect(creates()).toHaveLength(1));
     await flush();
     act(() => { installLensRuntime(createTestRuntime({ actionItems: domainActionItemsRuntime(), comments: domainCommentsRuntime() })); });
     planProbe.mockResolvedValueOnce({ sessionId: "s-B", messages: [], actions: [{ title: "On B" }] });
-    await submitProbe();
+    fireEvent.click(screen.getByText("probe submit"));
     await waitFor(() => expect(planProbe).toHaveBeenCalledTimes(2));
     const onB = planProbe.mock.calls[1]![0] as { assistantSessionId: string | null; assistantMessages: unknown[] };
     expect([onB.assistantSessionId, onB.assistantMessages]).toEqual([null, []]);
@@ -473,11 +459,11 @@ describe("a submit on B never carries A's assistant session", () => {
     planProbe.mockResolvedValueOnce({ sessionId: "s-A", messages: [], actions: [{ title: "First" }] });
     render(<GlobalBoard initial={{ projectId: "p1", project: "Project One" }} />);
     await flush();
-    await submitProbe();
+    fireEvent.click(screen.getByText("probe submit"));
     await waitFor(() => expect(creates()).toHaveLength(1));
     await flush();
     planProbe.mockResolvedValueOnce({ sessionId: "s-A", messages: [], actions: [{ title: "Second" }] });
-    await submitProbe();
+    fireEvent.click(screen.getByText("probe submit"));
     await waitFor(() => expect(planProbe).toHaveBeenCalledTimes(2));
     expect((planProbe.mock.calls[1]![0] as { assistantSessionId: string | null }).assistantSessionId).toBe("s-A");
   });

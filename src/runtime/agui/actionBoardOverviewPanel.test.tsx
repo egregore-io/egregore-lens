@@ -13,10 +13,11 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { useMemo, useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useGlobalAguiBridge } from "@/stores/session/sessions/runtime/useGlobalAguiBridge";
-import { EMPTY_DRAFT } from "@/ui/extensions/action-board/actionBoardModel";
+import { EMPTY_DRAFT, toDateKey } from "@/ui/extensions/action-board/actionBoardModel";
 import { createActionBoardProjectIntegration } from "@/ui/extensions/action-board/ActionBoardProjectIntegration";
 import { resetProjectTabBoardScopesForTest } from "@/ui/extensions/action-board/actionBoardStore";
-import { ActionBoardDetailSurface,
+import {
+  ActionBoardDetailSurface,
   ActionBoardHeaderControls,
   ActionBoardProjectView,
   ActionBoardSurface,
@@ -183,7 +184,7 @@ describe("Overview Action Board panel: a list that opens tickets outside itself"
       fireEvent.click(opened, { ctrlKey: true });
       const popup = await screen.findByRole("dialog");
       expect(taskHeading(within(popup), "Ship it")).toBeTruthy();
-      expect(await within(popup).findByRole("region", { name: /^(Task|Ticket) comments$/ })).toBeTruthy();
+      expect(await within(popup).findByRole("region", { name: "Discussion" })).toBeTruthy();
       expect(opened.getAttribute("data-selected")).toBe("true");
       expect(panelDetail()).toBeNull();
       expect(navigateTo).not.toHaveBeenCalled();
@@ -264,14 +265,28 @@ describe("Overview Action Board panel: a list that opens tickets outside itself"
   });
 });
 
-it("marks a ticket with a new discussion in the Overview without reading every discussion, until it is opened", async () => {
+it("shows discussion across every board view and the Overview, and clears new across both on open", async () => {
+  const preview = "Please verify the recording buffer";
   const thread = await domain.openCommentThread({ kind: "task", v: 1, taskId: "a1" });
-  await domain.appendComment(thread.id, { kind: "note", body: "Please verify the recording buffer" });
-  render(<Bridge><Panel initiallyExpanded /></Bridge>);
+  await domain.appendComment(thread.id, { kind: "note", body: preview });
+  const scheduledPreview = "Discuss the tests";
+  backend.table.set("a2", item("a2", { title: "Ship it", dueDate: toDateKey(new Date()) }));
+  const scheduled = await domain.openCommentThread({ kind: "task", v: 1, taskId: "a2" });
+  await domain.appendComment(scheduled.id, { kind: "note", body: scheduledPreview });
+  render(<Bridge><GlobalBoard /><Panel initiallyExpanded /></Bridge>);
+  const board = within(screen.getByTestId("global-board"));
+  expect((await board.findByTitle(preview)).dataset.unread).toBe("true");
+  // The panel's talk column: the count, with the unread dot.
   const talk = async () => (await panel().findByRole("button", { name: "Open T-1 Wire it" })).querySelector<HTMLElement>(".lens-abl-disc")!;
   await waitFor(async () => expect((await talk()).dataset.unread).toBe("true"));
   expect((await talk()).textContent).toBe("1");
+  for (const name of ["Board", "Calendar", "List"]) {
+    fireEvent.click(board.getByRole("button", { name }));
+    expect((await board.findByTitle(preview)).textContent).toBe("1");
+    expect((await board.findByTitle(scheduledPreview)).textContent).toBe("1");
+  }
   expect(backend.state.calls.filter((call) => call.command === "comments.threads_list")).toHaveLength(0);
   fireEvent.click(panel().getByRole("button", { name: "Open T-1 Wire it" }), { ctrlKey: true });
+  await waitFor(() => expect(board.getByTitle(preview).dataset.unread).toBe("false"));
   await waitFor(async () => expect((await talk()).dataset.unread).toBeUndefined());
 });

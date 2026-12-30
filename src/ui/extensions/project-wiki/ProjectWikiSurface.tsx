@@ -35,7 +35,7 @@ import {
 import type { ProjectNerveIndex } from "./nerveIndex";
 import { sectionLabelFrom, type NervePageReadState, type NerveSectionRecord } from "./nerveHomeApi";
 import { docRefOf, nerveAge, nerveSectionIcon, NerveOwner, type NerveDocRef } from "./ProjectSectionPage";
-import { NerveShowcase, type NerveShelfLayout } from "./NerveShowcase";
+import { NerveShowcase } from "./NerveShowcase";
 import { NerveDecoHome } from "./NerveDecoHome";
 import type { Appearance } from "../projects-dashboard/projectAppearance";
 import { SearchPassage, type Selection as PassageSelection } from "./SearchPassage";
@@ -721,7 +721,8 @@ export function ProjectNerveHome({
   onNewReport?(): void;
   onCreate(): void;
 }) {
-  if (layout === "horizon") {
+  const isDecoHome = useThemeScopeProps()["data-pc-design"] === "deco" && layout === "horizon";
+  if (isDecoHome) {
     return (
       <NerveDecoHome
         projectId={projectId}
@@ -741,7 +742,7 @@ export function ProjectNerveHome({
     );
   }
   return (
-    <NerveShelfHome
+    <ClassicNerveHome
       layout={layout}
       tools={tools}
       projectId={projectId}
@@ -759,9 +760,8 @@ export function ProjectNerveHome({
   );
 }
 
-/** The pages of a project that chose one of the other arrangements. */
-function NerveShelfHome({
-  layout,
+function ClassicNerveHome({
+  layout = "horizon",
   tools,
   projectId,
   projectName,
@@ -777,7 +777,7 @@ function NerveShelfHome({
 }: {
   projectId: string;
   projectName?: string;
-  layout: NerveShelfLayout;
+  layout?: Appearance["nerve"]["layout"];
   tools?: ReactNode;
   onRefresh?: () => void;
   heading: ReactNode;
@@ -968,6 +968,14 @@ function NerveShelfHome({
           )}
         </section>
       </details>
+      {layout === "horizon" && !searching && (
+        <footer className="lens-nerve-source-note">
+          {projectName && <>{projectName} · </>}
+          {new Date().toLocaleString("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" })}
+          {" "}{Intl.DateTimeFormat().resolvedOptions().timeZone.split("/").pop()?.replaceAll("_", " ")}
+          {"　/　"}Project documents and decisions. Reports show audit indexes. Templates contain example content.
+        </footer>
+      )}
     </div>
   );
 }

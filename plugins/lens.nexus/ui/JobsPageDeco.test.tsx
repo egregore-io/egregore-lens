@@ -293,27 +293,6 @@ describe("JobsPageDeco", () => {
     });
   });
 
-  it("takes a new job while the scheduler is away, and says when it will run", async () => {
-    const saved: unknown[] = [];
-    const backend = createFakeBackend({
-      list: { companion_ready: false, scheduler: "in-process", loops: [], candidates: [] },
-      onInvoke: (command, args) => {
-        if (command !== "loops_save") return undefined;
-        saved.push(args);
-        return { id: "loop-new" };
-      },
-    });
-    render(<JobsPageDeco backend={backend} targets={["agent:assistant"]} nowMs={NOW_MS} />);
-    await screen.findByText("Lens cannot run its own jobs yet");
-    fireEvent.click(screen.getByTestId("jobs-new-btn"));
-    expect(screen.getByRole("note").textContent).toContain("it runs as soon as they start again");
-    fireEvent.change(screen.getByLabelText("Job name"), { target: { value: "Review queue" } });
-    fireEvent.change(screen.getByLabelText("What"), { target: { value: "reminder" } });
-    fireEvent.change(screen.getByLabelText("What it says"), { target: { value: "Check open reviews" } });
-    fireEvent.click(screen.getByRole("button", { name: "Create" }));
-    await waitFor(() => expect(saved).toHaveLength(1));
-  });
-
   it("shows a found job from what it declares and really sent, and leaves out the rest", async () => {
     const backend = createFakeBackend({
       list: {
@@ -364,9 +343,10 @@ describe("JobsPageDeco", () => {
     expect(card.textContent).toContain("did not arrive");
     expect(card.textContent).toContain("5 more since yesterday");
     expect(card.textContent).toContain("mail-watch/watch.py");
-    // Nothing here would run it: no taking over, and one sentence why.
+    // Nothing here would run it: no taking over, no new job, and one sentence why.
     expect(card.textContent).not.toContain("The old service is switched off");
     expect(screen.queryByRole("button", { name: "Adopt into Nexus" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "New job" })).toBeNull();
     expect(screen.queryByText("Only if")).toBeNull();
     expect(screen.queryByText("Subscribed to")).toBeNull();
     expect(screen.queryByRole("button", { name: "Pause" })).toBeNull();

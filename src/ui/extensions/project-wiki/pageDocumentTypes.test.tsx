@@ -80,7 +80,7 @@ function makeDoc(partial: Partial<ProjectDoc> & { content: string; kind: Project
   };
 }
 
-function renderDoc(doc: ProjectDoc) {
+function renderDoc(doc: ProjectDoc, { deco = true }: { deco?: boolean } = {}) {
   const view = (
     <ProjectDocumentView
       projectId="proj-1"
@@ -96,7 +96,7 @@ function renderDoc(doc: ProjectDoc) {
       onResolveComment={vi.fn()}
     />
   );
-  return render(<ThemeScope value={{ "data-pc-design": "deco" }}>{view}</ThemeScope>);
+  return render(deco ? <ThemeScope value={{ "data-pc-design": "deco" }}>{view}</ThemeScope> : view);
 }
 
 describe("Obsidian Deco document covers and At a glance views", () => {
@@ -420,6 +420,39 @@ describe("Obsidian Deco document covers and At a glance views", () => {
     fireEvent.keyDown(window, { key: "ArrowLeft" });
     expect(container.querySelector(".nd-cover.is-compact")).toBeNull();
     expect(screen.getByRole("heading", { name: "What it brings" })).toBeTruthy();
+  });
+
+  it("leaves non-Deco themes on today's reader untouched", () => {
+    const content = [
+      "---",
+      "template: plan",
+      "section: plans",
+      "status: draft",
+      "---",
+      "",
+      "# Legacy theme plan",
+      "",
+      "<BottomLine>Unchanged outside Obsidian Deco.</BottomLine>",
+      "",
+      "## Goals",
+      "",
+      "- Keep existing layout.",
+    ].join("\n");
+
+    const { container } = renderDoc(
+      makeDoc({
+        kind: "plans",
+        slug: "legacy-theme-plan",
+        title: "Legacy theme plan",
+        content,
+      }),
+      { deco: false },
+    );
+
+    expect(container.querySelector(".nd-cover.is-deco")).toBeNull();
+    expect(container.querySelector(".ng-glance")).toBeNull();
+    expect(container.querySelector(".lens-page-bottomline")).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "What it brings" })).toBeNull();
   });
 
   it("shows plan requester with bright Approve and quiet Review while unapproved, omits duplicate rail outline when wide", async () => {

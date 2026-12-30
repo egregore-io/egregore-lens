@@ -174,10 +174,8 @@ describe("ProjectsHome subagents machine total", () => {
       />,
     );
 
-    // The list of the projects says it, in the rail or behind the title of the page.
-    fireEvent.click(screen.getByTitle("Choose a project"));
     const chip = screen.getByTestId("projects-home-subagents");
-    expect(chip.textContent).toBe("2");
+    expect(chip.textContent).toBe("2 subagents running");
 
     fireEvent.click(chip);
     expect(screen.getByText("Ace")).toBeTruthy();

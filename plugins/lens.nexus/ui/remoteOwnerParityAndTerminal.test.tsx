@@ -1,9 +1,7 @@
 // @vitest-environment jsdom
-import "@/testing/composerItems";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
-import { openComposerMenu, press } from "@/testing/composerDesigns";
 import { AgentBrief } from "./agentBrief";
 import { makeConversation } from "./components/Conversation";
 import { makeRailSection } from "./components/RailSection";
@@ -437,8 +435,10 @@ describe("Owner remote parity & terminal attach", () => {
             updateParams={vi.fn()}
           />,
         );
-        await screen.findByRole("button", { name: "Add content" });
-        await press("framed", "limits");
+        await waitFor(() =>
+          expect(screen.getByRole("button", { name: /^Context remaining/i })).toBeTruthy(),
+        );
+        fireEvent.click(screen.getByRole("button", { name: /^Context remaining/i }));
         const compactBtn = await screen.findByTestId("composer-context-compact-btn");
         expect((compactBtn as HTMLButtonElement).disabled).toBe(false);
         fireEvent.click(compactBtn);
@@ -469,8 +469,8 @@ describe("Owner remote parity & terminal attach", () => {
             updateParams={vi.fn()}
           />,
         );
-        await screen.findByRole("button", { name: "Add content" });
-        await press("framed", "limits");
+        const talkContextBtn = await screen.findByRole("button", { name: /^Context remaining/i });
+        fireEvent.click(talkContextBtn);
         await act(async () => {});
         expect(screen.queryByTestId("composer-context-compact-btn")).toBeNull();
         expect(screen.queryByRole("button", { name: "Compact" })).toBeNull();
@@ -793,7 +793,7 @@ describe("Owner remote parity & terminal attach", () => {
     }
   });
 
-  it("carries node in agentTerminalEndpoint + terminalProvider and un-gates terminalDoor for Owner remote headed agents only", async () => {
+  it("carries node in agentTerminalEndpoint + terminalProvider and un-gates terminalDoor/Brief terminal for Owner remote headed agents only", async () => {
     // 1. Pure endpoint + provider forwarding of node
     const remoteEndpoint = agentTerminalEndpoint("checker@laptop", {
       gatewayUrl: GATEWAY_URL,
@@ -838,7 +838,8 @@ describe("Owner remote parity & terminal attach", () => {
           updateParams={vi.fn()}
         />,
       );
-      await press("framed", "terminal");
+      const door = await screen.findByTestId("composer-terminal-door");
+      fireEvent.click(door);
       const dialog = await screen.findByRole("dialog", { name: "Open checker@laptop's terminal?" });
       fireEvent.click(within(dialog).getByRole("button", { name: "Open terminal" }));
       expect((await screen.findByTestId("terminal-pane-stub")).textContent).toBe(
@@ -862,11 +863,10 @@ describe("Owner remote parity & terminal attach", () => {
         />,
       );
       await act(async () => {});
-      const menu = await openComposerMenu();
-      expect(menu.queryByTestId("composer-terminal-door")).toBeNull();
+      expect(screen.queryByTestId("composer-terminal-door")).toBeNull();
       talkView.unmount();
 
-      // 4. AgentBrief offers the terminal with node for Owner remote headed agent, omits for Talk
+      // 4. AgentBrief exposes Open terminal with node for Owner remote headed agent, omits for Talk
       const ownerBrief = render(
         <AgentBrief
           ui={h.ui}
@@ -881,8 +881,8 @@ describe("Owner remote parity & terminal attach", () => {
         />,
       );
       expect(await screen.findByTestId("nexus-agent-brief")).toBeTruthy();
-      fireEvent.click(within(screen.getByRole("navigation", { name: "Parts of the brief" })).getByText("Controls"));
-      const openTermBtn = await screen.findByRole("button", { name: /^Terminal/ });
+      fireEvent.click(within(screen.getByTestId("nexus-agent-brief-tabs")).getByRole("button", { name: /^Session/ }));
+      const openTermBtn = await screen.findByRole("button", { name: "Open terminal" });
       fireEvent.click(openTermBtn);
       expect(h.openTerminal).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -909,8 +909,8 @@ describe("Owner remote parity & terminal attach", () => {
         />,
       );
       expect(await screen.findByTestId("nexus-agent-brief")).toBeTruthy();
-      fireEvent.click(within(screen.getByRole("navigation", { name: "Parts of the brief" })).getByText("Controls"));
-      expect(screen.queryByRole("button", { name: /^Terminal/ })).toBeNull();
+      fireEvent.click(within(screen.getByTestId("nexus-agent-brief-tabs")).getByRole("button", { name: /^Session/ }));
+      expect(screen.queryByRole("button", { name: "Open terminal" })).toBeNull();
       talkBrief.unmount();
     } finally {
       h.ui.dispose();

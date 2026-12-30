@@ -5,7 +5,6 @@
  * a HEADED agent a Chat | Terminal switch that flips the lane in place on the
  * existing openAgentTerminal endpoint. Disabled with a reason when offline.
  */
-import "@/testing/composerItems";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { offersAgentTerminal, type NexusMember, type NexusRuntime } from "./model";
@@ -222,7 +221,7 @@ function fakeUi(presence = "online", transport = "pty"): NexusUi {
     laneSourceCurrent: () => true,
     memberForAgent: (name: string) => (name === "coordinator" ? snapshot.members[0] : null),
     sessionLaneKey: (target: string) => target,
-    sessionStream: { subscribe: () => () => {}, getSnapshot: () => ({ turnActive: false, rows: new Map() }) },
+    sessionStream: { subscribe: () => () => {}, getSnapshot: () => ({ turnActive: false }) },
     interruptSession: vi.fn(async () => {}),
     ctx: {
       backend: { invoke: vi.fn(async () => ({ runtimes: [runtime({ presence, transport })] })) },
@@ -705,7 +704,7 @@ it("keeps an open LaneTerminal mounted while stopped with a Resume button, shows
     laneSourceCurrent: () => true,
     memberForAgent: (name: string) => (name === "coordinator" ? snapshot.members[0] : null),
     sessionLaneKey: (target: string) => target,
-    sessionStream: { subscribe: () => () => {}, getSnapshot: () => ({ turnActive: false, rows: new Map() }) },
+    sessionStream: { subscribe: () => () => {}, getSnapshot: () => ({ turnActive: false }) },
     interruptSession: vi.fn(async () => {}),
     runAgentLifecycleAction,
     ctx: {

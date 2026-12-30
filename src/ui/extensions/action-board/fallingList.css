@@ -1,4 +1,4 @@
-/* The list: a ribbon falls beside the stages, and a ticket is its title over what was last said. */
+/* The list of Obsidian Deco: a ribbon falls beside the stages, and a ticket is its title over what was last said. */
 @layer lens-features {
   .lens-abl[data-falling] {
     --fall: 14.375rem;

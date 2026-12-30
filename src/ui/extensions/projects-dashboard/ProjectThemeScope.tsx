@@ -1,4 +1,4 @@
-import { useLookFamily } from "@/lib/lensTheme";
+import { useLensDesign } from "./projectDesign";
 import { useMemo, useSyncExternalStore, type ReactNode } from "react";
 import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import { useLensRuntimeOptional, type LensProjectsRuntime, type LensRuntimeContract } from "@/runtime";
@@ -450,7 +450,7 @@ export function useProjectAppearanceState(
 }
 
 export function useProjectTheme(projectId?: string | null, tab?: ThemeTab): ThemeAttributes | null {
-  const lens = useLookFamily();
+  const lens = useLensDesign();
   const state = useProjectAppearanceState(projectId, { fetch: true });
   return useMemo(() => {
     if (state.appearance) return projectThemeScope(state.appearance, tab, lens);

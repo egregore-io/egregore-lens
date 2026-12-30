@@ -2,7 +2,6 @@ import { useState, type ReactNode } from "react";
 import { AlarmClock, ArrowUpRight, Bell, CalendarClock, ChevronRight, Clock3, Pause, Play, Radio, Terminal } from "lucide-react";
 import { Button } from "@lens/plugin";
 import { JobFilterBar, JobPill, jobCadence, type Job, type JobFilters } from "./JobParts";
-import { KindNetwork } from "./LoopKindStrip";
 import { Target } from "./LoopInspector";
 import { humanJobName, humanKind, humanResult, humanTarget, loopTime, type LoopRow } from "./loopsApi";
 import "./projectJobSplit.css";
@@ -53,7 +52,7 @@ export function ProjectJobSplit({ jobs, shown, labels, filters, change, inspect,
         </section>
       </div>
       <aside className="nxjf-chosen" data-kind={selected.kind} aria-label="Selected job">
-        <div className="nxjf-art" aria-hidden="true"><KindNetwork kind={selected.kind} /></div>
+        <div className="nxjf-art" aria-hidden="true" />
         <JobPill job={selected} />
         <h2>{humanJobName(selected)}</h2>
         <div>Schedule <span>{jobCadence(selected)}</span></div>

@@ -2,9 +2,7 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import type { PersistedActionItem } from "@/ui/extensions/host";
-import { ThemeScope } from "@/ui/design/ThemeScope";
 import { DecoOverview } from "./DecoOverview";
-import { ProjectFigure } from "./ProjectFigure";
 import type { OverviewFleet } from "./OverviewRightColumn";
 
 vi.mock("@/ui/extensions/host", async importOriginal => ({
@@ -40,17 +38,4 @@ it("keeps long ticket and review rows actionable and passes the original event t
   fireEvent.click(screen.getByText("Passed review · " + titles[0]));
   expect(onActivity).toHaveBeenCalledWith(entries[0]);
   expect(container.textContent).not.toContain("Detailed review");
-});
-
-it.each(["deco", "starlight"])("wears the pictures of %s", (family) => {
-  const { container } = render(<ThemeScope value={{ "data-pc-design": family }}>
-    <DecoOverview projectId="p" name="Lens" tickets={[]} current={[]} closed={[]} total={0} unavailable={false} now={now}
-      fleet={{ linked: [] } as unknown as OverviewFleet} needs={null} tracks={null} folders={null}
-      onOpen={vi.fn()} onActivity={vi.fn()} />
-    <ProjectFigure id="p" cover="Peaks" />
-  </ThemeScope>);
-  const stars = family === "starlight";
-  expect(!!container.querySelector(".deco-lead > svg.sky")).toBe(stars);
-  expect(!!container.querySelector(".project-cover-figure .pc-scene")).toBe(stars);
-  expect(!!container.querySelector("canvas.lens-engraved")).toBe(!stars);
 });

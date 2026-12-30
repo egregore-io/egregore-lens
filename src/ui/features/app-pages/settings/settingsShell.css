@@ -2,6 +2,55 @@
    setting", phone bar + drawer, host section tabs, project picker and the
    row highlight used by search and deep links. */
 @layer lens-features {
+  .lens-settings-finder {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+    width: 100%;
+    margin-bottom: var(--lens-space-2);
+    padding: 9px 10px; /* lens-style-allow: finder metrics */
+    border: 1px solid var(--lens-border-default);
+    border-radius: var(--lens-radius-sm);
+    background: var(--lens-surface-inset);
+    color: var(--lens-text-muted);
+    font: 400 13px/1.2 var(--lens-font-ui); /* lens-style-allow: finder metrics */
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .lens-settings-finder:hover {
+    border-color: var(--lens-border-strong);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-settings-finder:focus-visible {
+    outline: 2px solid var(--lens-accent);
+    outline-offset: 1px;
+  }
+
+  .lens-settings-finder-icon {
+    width: 16px; /* lens-style-allow: icon size */
+    height: 16px; /* lens-style-allow: icon size */
+    flex: none;
+  }
+
+  .lens-settings-finder-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .lens-settings-finder-kbd {
+    flex: none;
+    margin-left: auto;
+    white-space: nowrap;
+    padding: 2px 4px; /* lens-style-allow: kbd metrics */
+    border-radius: var(--lens-radius-sm);
+    background: var(--lens-bg-hover);
+    font: 400 11px/1.2 var(--lens-font-ui); /* lens-style-allow: kbd metrics */
+    color: var(--lens-text-muted);
+  }
 
   :where(.lens-settings-nav-icon) {
     width: 16px; /* lens-style-allow: icon size */
@@ -9,7 +58,244 @@
     flex: none;
   }
 
+  .lens-settings-nav .lens-settings-nav-group {
+    display: flex;
+    flex-direction: column;
+    gap: var(--lens-space-1);
+  }
+
+  .lens-settings-nav-caption {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin: 14px 10px 6px; /* lens-style-allow: caption metrics */
+    font: 530 12px/1.2 var(--lens-font-ui); /* lens-style-allow: caption metrics */
+    color: var(--lens-text-muted);
+  }
+
+  .lens-settings-nav-caption-plugins {
+    margin: 14px 0 6px; /* lens-style-allow: divider metrics */
+    padding: 19px 10px 0; /* lens-style-allow: divider metrics */
+    border-top: 1px solid var(--lens-border-subtle);
+  }
+
+  .lens-settings-nav-count {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .lens-settings-nav-current {
+    width: 14px; /* lens-style-allow: chevron size */
+    height: 14px; /* lens-style-allow: chevron size */
+    margin-left: auto;
+    flex: none;
+  }
+
   .lens-settings-finder-dialog { --dialog-width: 35rem; }
+
+  .lens-settings-finder-hits {
+    margin-block-start: var(--lens-space-3);
+  }
+
+  .lens-settings-finder-hit {
+    display: flex;
+    align-items: center;
+    gap: 13px; /* lens-style-allow: result metrics */
+    width: 100%;
+    min-height: 44px;
+    padding: 6px 10px; /* lens-style-allow: result metrics */
+    border: 0;
+    border-radius: var(--lens-radius-sm);
+    background: transparent;
+    color: var(--lens-text-primary);
+    font: 400 14px/1.3 var(--lens-font-ui); /* lens-style-allow: result metrics */
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .lens-settings-finder-hit:hover,
+  .lens-settings-finder-hit:focus-visible {
+    background: var(--lens-bg-hover);
+    outline: none;
+  }
+
+  .lens-settings-finder-hit > svg,
+  .lens-settings-finder-hit > .lens-settings-nav-glyph {
+    color: var(--lens-accent);
+    flex: none;
+  }
+
+  .lens-settings-finder-hit-text {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  .lens-settings-finder-hit-text small {
+    font-size: 12px; /* lens-style-allow: result metrics */
+    color: var(--lens-text-muted);
+  }
+
+  .lens-settings-finder-hit > .lens-settings-finder-hit-chevron {
+    width: 16px; /* lens-style-allow: icon size */
+    height: 16px; /* lens-style-allow: icon size */
+    margin-left: auto;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-settings-finder-empty {
+    margin: 0;
+    padding: var(--lens-space-3) 10px; /* lens-style-allow: result metrics */
+    color: var(--lens-text-muted);
+  }
+
+  /* Phone bar (.phone): pages drawer on the left, search on the right. */
+  .lens-settings-compact-bar {
+    justify-content: space-between;
+  }
+
+  .lens-settings-compact-bar .lens-settings-compact-switcher {
+    min-height: 44px;
+    gap: 10px; /* lens-style-allow: phone metrics */
+  }
+
+  .lens-settings-compact-switcher-icon,
+  .lens-settings-compact-search-icon {
+    width: 17px; /* lens-style-allow: icon size */
+    height: 17px; /* lens-style-allow: icon size */
+    flex: none;
+    color: var(--lens-accent);
+  }
+
+  .lens-settings-compact-bar .lens-settings-compact-search {
+    width: 44px;
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0;
+    justify-content: center;
+  }
+
+  .lens-settings-drawer {
+    display: flex;
+    flex-direction: column;
+    gap: var(--lens-space-2);
+  }
+
+  .lens-settings-drawer .lens-settings-nav-item,
+  .lens-settings-drawer .lens-settings-drawer-back {
+    justify-content: flex-start;
+    gap: 12px; /* lens-style-allow: drawer metrics */
+    width: 100%;
+    min-height: 44px;
+    padding: 12px; /* lens-style-allow: drawer metrics */
+  }
+
+  .lens-settings-drawer .lens-settings-nav-caption {
+    margin: 14px 0 4px; /* lens-style-allow: drawer metrics */
+  }
+
+  .lens-settings-drawer .lens-settings-nav-caption-plugins {
+    padding: 19px 12px 0; /* lens-style-allow: drawer metrics */
+  }
+
+  /* Host section tabs (.subnav) and the narrow "Section" select. */
+  .lens-settings-sections {
+    container-type: inline-size;
+    container-name: settings-sections;
+    margin-bottom: 18px; /* lens-style-allow: subnav metrics */
+  }
+
+  .lens-settings-section-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--lens-space-1);
+  }
+
+  .lens-settings-section-tab {
+    padding: var(--lens-space-1) var(--lens-space-3);
+    min-height: var(--lens-space-8);
+    border: 0;
+    border-radius: var(--lens-radius-sm);
+    background: transparent;
+    color: var(--lens-text-muted);
+    font: 400 var(--lens-text-xs)/var(--lens-line-tight) var(--lens-font-ui);
+    cursor: pointer;
+  }
+
+  .lens-settings-section-tab:hover {
+    color: var(--lens-text-primary);
+  }
+
+  .lens-settings-section-tab[aria-pressed="true"] {
+    background: var(--lens-surface-inset);
+    color: var(--lens-text-primary);
+    box-shadow: inset 0 0 0 1px var(--lens-border-default);
+  }
+
+  .lens-settings-section-select {
+    display: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--lens-space-3);
+    color: var(--lens-text-muted);
+    font-size: 13px; /* lens-style-allow: subselect metrics */
+  }
+
+  .lens-settings-shell-select {
+    width: auto;
+    min-width: 10rem;
+  }
+
+  .lens-settings-section-select .lens-settings-shell-select {
+    height: auto;
+    max-width: 75%;
+  }
+
+  .lens-settings-section-select select {
+    min-height: 44px;
+    padding-right: var(--lens-space-8);
+    font-size: 15px; /* lens-style-allow: subselect metrics */
+  }
+
+  @container settings-sections (max-width: 600px) {
+    .lens-settings-section-tabs {
+      display: none;
+    }
+
+    .lens-settings-section-select {
+      display: flex;
+    }
+  }
+
+  /* Project context for scope: "project" pages (.scope). */
+  .lens-settings-scope {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+    margin-top: var(--lens-space-2);
+    color: var(--lens-text-muted);
+    font-size: 13px; /* lens-style-allow: scope metrics */
+  }
+
+  .lens-settings-scope select {
+    padding-right: var(--lens-space-8);
+    font-weight: 500;
+    color: var(--lens-text-primary);
+  }
+
+  @media (max-width: 899px) {
+    .lens-settings-scope {
+      display: grid;
+      gap: 6px; /* lens-style-allow: scope metrics */
+    }
+
+    .lens-settings-scope .lens-settings-shell-select {
+      height: auto;
+    }
+
+    .lens-settings-scope select {
+      min-height: 44px;
+    }
+  }
 
   /* Search and deep-link reveal: a brief accent wash on the target row. */
   [data-settings-row][data-settings-highlight="true"] {
@@ -33,6 +319,63 @@
     [data-settings-row][data-settings-highlight="true"] {
       animation: none;
       box-shadow: inset 0 0 0 1px var(--lens-accent);
+    }
+  }
+}
+
+@layer lens-features {
+  .lens-settings-sidebar {
+    & .lens-settings-back {
+      display: flex;
+      align-items: center;
+      gap: var(--lens-space-2);
+      padding: var(--lens-space-1) var(--lens-space-2);
+      font: 600 var(--lens-text-sm)/1.4 var(--lens-font-ui);
+      color: var(--lens-text-primary);
+      cursor: pointer;
+      background: transparent;
+      border: 0;
+      border-radius: var(--lens-radius-md);
+      & svg { margin-inline-start: auto; color: var(--lens-text-muted); }
+      &:hover { background: var(--lens-bg-hover); }
+    }
+    & .lens-settings-brand-mark {
+      width: 1.25rem;
+      height: 1.25rem;
+      background: currentColor;
+      mask: var(--lens-rail-sigil-mask) center / contain no-repeat;
+    }
+    & .lens-settings-rail-title {
+      margin: var(--lens-space-5) var(--lens-space-2) var(--lens-space-3);
+      font: 600 var(--lens-text-xl)/1.2 var(--lens-font-ui);
+      letter-spacing: -.04em;
+      color: var(--lens-text-primary);
+    }
+    & .lens-settings-finder {
+      border-radius: var(--lens-radius-md);
+      font-size: var(--lens-text-xs);
+    }
+    & .lens-settings-nav { margin-block-end: var(--lens-space-4); }
+    & .lens-settings-nav-caption { font-size: var(--lens-text-tiny); }
+    & .lens-settings-nav-group { gap: 0; }
+    & .lens-settings-nav .lens-settings-nav-item {
+      gap: var(--lens-space-3);
+      min-height: 2.25rem;
+      height: auto;
+      padding: var(--lens-space-2) var(--lens-space-3);
+      font: 400 var(--lens-text-xs)/1.35 var(--lens-font-ui);
+      color: var(--lens-text-secondary);
+      border-radius: var(--lens-radius-md);
+      white-space: normal;
+      overflow-wrap: anywhere;
+      & > svg { flex: none; }
+      &[data-active="true"] {
+        color: var(--lens-text-primary);
+        background: color-mix(in srgb, currentColor 7%, transparent);
+        font-weight: 550;
+        box-shadow: none;
+      }
+      & .lens-settings-nav-current { display: none; }
     }
   }
 }

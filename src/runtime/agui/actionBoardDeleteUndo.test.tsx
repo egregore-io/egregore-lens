@@ -9,6 +9,7 @@ import { LENS_ACTION_ITEMS_REFRESH_EVENT } from "@/lib/protocol";
 import { useGlobalAguiBridge } from "@/stores/session/sessions/runtime/useGlobalAguiBridge";
 import { EMPTY_DRAFT } from "@/ui/extensions/action-board/actionBoardModel";
 import { writeSelectedActionId, readSelectedActionId } from "@/ui/extensions/action-board/actionBoardStore";
+import { ActionBoardDetailSurface } from "@/ui/extensions/action-board/ActionBoardSurface";
 import { CommentThreads } from "@/ui/features/comments";
 import { PhoneBannerProvider } from "@/ui/features/notifications/PhoneBanner";
 import { ToastHost } from "@/ui/features/notifications/ToastHost";
@@ -16,7 +17,6 @@ import { installLensRuntime } from "../LensRuntimeProvider";
 import { createTestRuntime } from "../implementations/testRuntime";
 import * as domain from "../implementations/tauriDomains";
 import type { PersistedActionItem } from "../implementations/tauriDomains";
-import { ActionBoardDetailSurface } from "@/ui/extensions/action-board/ActionBoardSurface";
 import { createFakeActionItemsBackend, domainActionItemsRuntime, domainCommentsRuntime } from "./__tests__/fakeActionItemsBackend";
 
 const backend = createFakeActionItemsBackend();

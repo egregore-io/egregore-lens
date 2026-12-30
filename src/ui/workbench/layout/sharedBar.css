@@ -1,5 +1,5 @@
 /*
- * The bar that the center and the right side share.
+ * The bar that the center and the right side share (Obsidian Deco).
  * SharedBar.tsx draws the bar, its lines and every pane with its open tab;
  * here the plates and tabs give up their own grounds, edges and corners.
  */
@@ -26,7 +26,7 @@
 .lens-shared-bar-on-tab .lens-shared-bar-cut { stroke: color-mix(in srgb, var(--lens-bg-primary) 80%, transparent); }
 
 /* One tight gap and one height for every head; the plates run down to the edge of the window. */
-:root:root[data-has-shared-bar] {
+:root[data-lens-theme="obsidian-deco"][data-has-shared-bar] {
   --lens-plate-gap: 5px;
   --lens-header-height: 40px;
 }
@@ -83,14 +83,14 @@
 .lens-app-shell[data-has-shared-bar] .lens-header-rail-seat :is(.lens-surface-frame-row) { border: 0; }
 
 /* The open tab is part of the outline: the button itself has no box. */
-:root:root .lens-app-shell[data-has-shared-bar]
+:root[data-lens-theme="obsidian-deco"] .lens-app-shell[data-has-shared-bar]
   :is(.lens-pane-tabs .lens-pane-tab, .lens-header-side-tabs .lens-button[role="tab"]) {
   min-block-size: 0;
   height: calc(var(--lens-header-height) - 4px);
   padding-inline: 13px;
 }
 
-:root:root .lens-app-shell[data-has-shared-bar]
+:root[data-lens-theme="obsidian-deco"] .lens-app-shell[data-has-shared-bar]
   :is(.lens-pane-tabs .lens-pane-tab, .lens-header-side-tabs .lens-button[role="tab"]):not(:focus-visible) {
   border-color: transparent;
   background: none;

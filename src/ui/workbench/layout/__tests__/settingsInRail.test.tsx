@@ -10,7 +10,7 @@ import { CompanionContent, CompanionTarget, MainRailOwner, RailCompanions, useCo
 import { TiledLayout } from "../TiledLayout";
 
 beforeEach(() => vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} }));
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); delete document.documentElement.dataset.lensTheme; vi.unstubAllGlobals(); });
 
 function railInSettings() {
   const base = createDefaultLayout(createIdFactory());
@@ -30,8 +30,13 @@ function railInSettings() {
   return view.container.querySelector(".lens-tiled-rail [data-pane]")?.getAttribute("data-pane");
 }
 
-it("keeps the rail of every other window in the settings", () => {
+it("keeps the rail of every other window in the settings, in Obsidian Deco", () => {
+  document.documentElement.dataset.lensTheme = "obsidian-deco";
   expect(railInSettings()).toBe("projects");
+});
+
+it("keeps the settings' own rail in the other themes", () => {
+  expect(railInSettings()).toBe("settings_nav");
 });
 
 it("hands a page's list to the rail while the rail has a place for it, and tells the page", () => {

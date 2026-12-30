@@ -46,8 +46,8 @@ describe("agent chat widths", () => {
     expect(mine).toMatch(/padding-inline-end: max\(0px, \(100% - min\(var\(--lens-chat-max-width\), 42rem\)\) \/ 2\)/);
     expect(cssRule("html:not([data-lens-phone]) .nx-session-chat .lens-copilot__column")).toMatch(/max\(42rem, 26rem \+ 26cqi\)/);
   });
-  it("ends them where the text ends", () => {
-    expect(cssRule('html:root:not([data-lens-phone]) .nx-session-chat .lens-chat-turn-user')).toMatch(/padding-inline-end: 0;/);
+  it("ends them where the text ends in Obsidian Deco", () => {
+    expect(cssRule('html[data-lens-theme="obsidian-deco"]:not([data-lens-phone]) .nx-session-chat .lens-chat-turn-user')).toMatch(/padding-inline-end: 0;/);
   });
   it("keeps the box at that width in every design, framed or not", () => {
     expect(css).not.toMatch(/obsidian-deco[^{]*\.lens-composer-auxbar[^}]*max-inline-size/);

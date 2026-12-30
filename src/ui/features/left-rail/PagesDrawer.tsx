@@ -1,7 +1,6 @@
 // The pages at the foot of the rail. Shut: one line of icons. Open: their names, or all pages there are.
-import { memo, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type ReactElement, type ReactNode } from "react";
+import { memo, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
 import { Check, ChevronDown, LayoutDashboard, Plus, Search } from "lucide-react";
-import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/ui/design/primitives";
 import { toast } from "@/stores/toasts";
 import { restPair, setDrawerOpen, setPages, countPress, useLeftRail } from "./leftRailPreferences";
 import { byUse, keepAbsent, MOST_PAGES, pagesInRail, placePage, suggestSwap, usesOf, type RailPage } from "./railPages";
@@ -34,10 +33,8 @@ export const PagesDrawer = memo(function PagesDrawer({ pages, folded, unfold, ag
   const inside = useMemo(() => pagesInRail(chosen, pages), [chosen, pages]);
   const outside = useMemo(() => pages.filter((page) => !inside.includes(page)), [pages, inside]);
   /** An open page that has no place of its own stands where More was, so one always sees where one is. */
-  const kept = folded ? outside.filter((page) => page.folded?.kept) : [];
-  const behind = outside.filter((page) => !kept.includes(page));
-  const guest = behind.find((page) => page.current);
-  const waits = !guest && behind.some((page) => page.waiting);
+  const guest = outside.find((page) => page.current);
+  const waits = !guest && outside.some((page) => page.waiting);
   const ids = inside.map((page) => page.id);
 
   const press = (page: RailPage) => {
@@ -118,11 +115,12 @@ export const PagesDrawer = memo(function PagesDrawer({ pages, folded, unfold, ag
     buttons[next].focus();
   };
 
-  const row = (page: RailPage, end: ReactNode, extra: object = {}) => keepable(page,
+  const row = (page: RailPage, end: ReactNode, extra: object = {}) => (
     <button key={page.id} type="button" className="lens-lr-row" title={page.label} data-page={page.id}
       aria-current={page.current ? "page" : undefined} onClick={() => press(page)} {...drag(page)} {...extra}>
       <i className="lens-lr-mark" aria-hidden><page.Icon /></i><span>{page.label}</span>{end}
-    </button>);
+    </button>
+  );
   const MoreIcon = guest?.Icon ?? LayoutDashboard;
   const moreName = guest?.label ?? "All pages";
 
@@ -153,12 +151,13 @@ export const PagesDrawer = memo(function PagesDrawer({ pages, folded, unfold, ag
       </div>
       <div className="lens-lr-base">
         <div className="lens-lr-icons" role="toolbar" aria-label="Pages" ref={icons} onKeyDown={alongIcons}>
-          {[...inside, ...kept].map((page) => keepable(page,
+          {inside.map((page) => (
             <button key={page.id} type="button" className="lens-lr-icon" title={page.count ? `${page.label}, ${page.count}` : page.label} aria-label={page.label}
-              data-page={page.id} aria-current={page.current ? "page" : undefined} onClick={() => press(page)} {...drag(page)} {...(kept.includes(page) ? {} : { ...slot(page), onKeyDown: nudge(page) })}>
+              data-page={page.id} aria-current={page.current ? "page" : undefined} onClick={() => press(page)} {...drag(page)} {...slot(page)} onKeyDown={nudge(page)}>
               <i className="lens-lr-mark" aria-hidden><page.Icon /></i>
               {page.waiting ? <i className="lens-lr-unseen" role="img" aria-label="Something there needs you" /> : null}
-            </button>))}
+            </button>
+          ))}
           <button type="button" className="lens-lr-icon" title={moreName} aria-label={moreName} aria-current={guest ? "page" : undefined} onClick={() => showAll(true)}>
             <i className="lens-lr-mark" aria-hidden><MoreIcon /></i>
             {waits ? <i className="lens-lr-unseen" role="img" aria-label="Something there needs you" /> : null}
@@ -172,19 +171,6 @@ export const PagesDrawer = memo(function PagesDrawer({ pages, folded, unfold, ag
     </section>
   );
 });
-
-/** A page that can be kept in the folded rail says so in its menu. */
-function keepable(page: RailPage, drawn: ReactElement): ReactElement {
-  if (!page.folded) return drawn;
-  return (
-    <ContextMenu key={page.id}>
-      <ContextMenuTrigger asChild>{drawn}</ContextMenuTrigger>
-      <ContextMenuContent>
-        <ContextMenuItem onSelect={page.folded.toggle}>{page.folded.kept ? "Unpin from collapsed rail" : "Pin to collapsed rail"}</ContextMenuItem>
-      </ContextMenuContent>
-    </ContextMenu>
-  );
-}
 
 function AllPages({ inside, outside, query, setQuery, uses, rests, row, slot, nudge, change, put, close }: {
   inside: readonly RailPage[];

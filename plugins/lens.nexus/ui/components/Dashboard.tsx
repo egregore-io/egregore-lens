@@ -34,10 +34,12 @@ import {
   machineSubagentsFromSnapshot,
   remoteNodeOf,
   agentMembers,
+  visibleMembers,
   type NexusMember,
   type RunningSubagentItem,
 } from "../model";
 import { HARNESS_DESCRIPTORS } from "../harnesses";
+import { signInHostFromUi } from "../accountSignIn";
 import { JobsSurfaceView } from "../JobsPageDeco";
 import "../loops.css";
 import {
@@ -46,7 +48,13 @@ import {
   loopTime,
   useLoopsList,
 } from "../loopsApi";
-import { Avatar, NexusDirectory, sessionRows } from "./NexusDirectory";
+import {
+  Avatar,
+  NexusDirectory,
+  memberProject,
+  openProfile,
+  sessionRows,
+} from "./NexusDirectory";
 import {
   McpAccessView,
   normalizeMcpAccessTab,
@@ -56,7 +64,12 @@ import {
   HarnessStatusView,
   HarnessesView,
 } from "./AgentDirectory";
+import {
+  DevicesRemoteAccessView,
+  devicesPageFromParams,
+} from "./DevicesRemoteAccessView";
 import { MachinesDevicesDeco } from "../MachinesDevicesDeco";
+import { PeerLinksView, peerLinksPageFromParams } from "./PeerLinksView";
 import {
   NexusSettingsView,
   normalizeNexusSettingsSection,
@@ -64,20 +77,26 @@ import {
 import { NexusSettingsDeco } from "../NexusSettingsDeco";
 import { openSettingsLink } from "@/ui/features/app-pages/settings/settingsLinks";
 import {
+  consumePendingMachinesSettingsIntent,
   consumePendingProviderSettingsIntent,
   NEXUS_MACHINES_SETTINGS_PAGE_ID,
   NEXUS_PROVIDERS_SETTINGS_PAGE_ID,
   NEXUS_SETTINGS_PAGE_ID,
   setPendingMachinesSettingsIntent,
   setPendingProviderSettingsIntent,
+  subscribePendingMachinesSettingsIntent,
 } from "../nexusSettingsCommands";
 import type { NexusSettingsTabId } from "../nexusSettingsModel";
+import {
+  NexusManagerView,
+  normalizeNexusManagerSection,
+} from "./NexusManagerView";
 import { ProviderManagementDeco } from "../ProviderManagementDeco";
 import { FilterAgentsView } from "./RailPages";
 import { AgentActionsView, MoreView, SessionControlsView } from "./DetailPages";
 import { EarlierSessionView } from "./profile/EarlierSession";
 import { AgentMemoryView } from "./AgentMemoryPage";
-import { FirstChat } from "./FirstChat";
+import { FirstChat, canInstallPrograms, source } from "./FirstChat";
 import { StatusBanner } from "./StatusBanner";
 import {
   FirstConversationHome,
@@ -88,6 +107,12 @@ import {
 import { Wizard } from "./Wizard";
 import { HarnessMark } from "./HarnessMark";
 import { DetailPage, ListRow, Panel, StatePanel, StatusPill } from "./kit";
+import { avatarForMember } from "../store";
+import { useDecoTheme } from "@/lib/lensTheme";
+import {
+  resolveJobRole,
+  useJobRoles,
+} from "@/stores/workbench/appChrome/jobRolesSettings";
 
 function gatewayWriter(ui: NexusUi, current?: string | null) {
   return async (url: string | null) => {
@@ -156,37 +181,134 @@ function HostedProviderManagementSettings({
 
 function HostedMachinesDevicesSettings({
   ui,
+  deco,
   params,
 }: {
   ui: NexusUi;
+  deco: boolean;
   params: SurfaceRenderProps["params"];
 }) {
   const paramNode =
     typeof params.node === "string" && params.node.trim()
       ? params.node.trim()
       : null;
+  const [classicMachineNode, setClassicMachineNode] = useState<string | null>(() => {
+    if (deco) return null;
+    return consumePendingMachinesSettingsIntent()?.node ?? paramNode;
+  });
+
+  useEffect(() => {
+    if (deco) return;
+    const pending = consumePendingMachinesSettingsIntent()?.node ?? null;
+    if (pending) {
+      setClassicMachineNode(pending);
+    } else if (paramNode) {
+      setClassicMachineNode(paramNode);
+    }
+    return subscribePendingMachinesSettingsIntent(() => {
+      const next = consumePendingMachinesSettingsIntent();
+      if (next?.node) setClassicMachineNode(next.node);
+    });
+  }, [deco, paramNode]);
+
+  if (deco) {
+    return (
+      <MachinesDevicesDeco
+        ui={ui}
+        initialNode={paramNode}
+        acceptSettingsIntent
+      />
+    );
+  }
+  if (classicMachineNode) {
+    return (
+      <PeerLinksView
+        ui={ui}
+        initialNode={classicMachineNode}
+        initialPage={peerLinksPageFromParams(params)}
+        onBack={() => setClassicMachineNode(null)}
+        onOpenDevices={() => setClassicMachineNode(null)}
+      />
+    );
+  }
   return (
-    <MachinesDevicesDeco
+    <DevicesRemoteAccessView
       ui={ui}
-      initialNode={paramNode}
-      createPasskey={params.page === "signup"}
-      acceptSettingsIntent
+      initialPage={devicesPageFromParams(params)}
+      onBack={() => ui.ctx.nav.openSurface("nexus", {}, { title: "Nexus" })}
+      onOpenPeerLinks={() => ui.ctx.nav.openSurface("nexus", { view: "links" }, { title: "Nexus" })}
+      onOpenSettings={(nextSection) =>
+        ui.ctx.nav.openSurface(
+          "nexus",
+          nextSection ? { view: "settings", section: nextSection } : { view: "settings" },
+          { title: "Nexus" },
+        )
+      }
     />
   );
 }
 
 export function makeNexusSettings(ui: NexusUi) {
   return function NexusSettingsSurface({ params, updateParams }: SurfaceRenderProps) {
+    const deco = useDecoTheme();
+    const snapshot = useNexusSnapshot(ui.store);
+    const jobRoles = useJobRoles();
     const section = normalizeNexusSettingsSection(params.sectionId);
     useEffect(() => { void ui.store.refresh(); }, []);
 
     const pageId = typeof params.pageId === "string" ? params.pageId : "";
     if (pageId === NEXUS_PROVIDERS_SETTINGS_PAGE_ID) {
+      if (deco) {
+        return (
+          <HostedProviderManagementSettings
+            ui={ui}
+            params={params}
+            updateParams={updateParams}
+          />
+        );
+      }
+      const members = visibleMembers(snapshot.members);
+      const availableIdentities = members
+        .filter((m) => Boolean(m.agentId))
+        .map((m) => ({
+          agentId: m.agentId!,
+          name: m.name,
+          harness: harnessKind(m.agent),
+          role:
+            [
+              resolveJobRole(jobRoles, m.jobRole)?.label ?? m.role,
+              memberProject(m),
+            ]
+              .filter(Boolean)
+              .join(" · ") || undefined,
+          avatar: avatarForMember(m, snapshot.avatars).seed,
+        }));
       return (
-        <HostedProviderManagementSettings
-          ui={ui}
-          params={params}
-          updateParams={updateParams}
+        <NexusManagerView
+          backend={ui.ctx.backend}
+          signIn={signInHostFromUi(ui) ?? undefined}
+          initialSection="accounts"
+          availableIdentities={availableIdentities}
+          runtimes={snapshot.runtimes}
+          onOpenSettings={(nextSection, model) =>
+            ui.ctx.nav.openSurface(
+              "nexus",
+              model
+                ? { view: "settings", section: nextSection, model }
+                : { view: "settings", section: nextSection },
+              { title: "Nexus" },
+            )
+          }
+          onOpenProfile={(agentId) => {
+            const member = members.find((m) => m.agentId === agentId);
+            if (member) openProfile(ui, member);
+          }}
+          source={source(snapshot)}
+          onInstallOpenCode={
+            canInstallPrograms(snapshot)
+              ? () => ui.ctx.nav.openSurface("nexus", { view: "new-agent", install: "opencode" }, { title: "Nexus" })
+              : undefined
+          }
         />
       );
     }
@@ -195,12 +317,13 @@ export function makeNexusSettings(ui: NexusUi) {
       return (
         <HostedMachinesDevicesSettings
           ui={ui}
+          deco={deco}
           params={params}
         />
       );
     }
 
-    if (params.sectionId !== "voice") {
+    if (deco && params.sectionId !== "voice") {
       return (
         <NexusSettingsDeco
           ui={ui}
@@ -225,6 +348,8 @@ export function makeNexusSettings(ui: NexusUi) {
 export function makeDashboard(ui: NexusUi) {
   return function NexusDashboard({ params, updateParams }: SurfaceRenderProps) {
     const snapshot = useNexusSnapshot(ui.store);
+    const jobRoles = useJobRoles();
+    const deco = useDecoTheme();
     useIdentityVersion(ui); // re-render when first-boot completes
     // Sign-in-on-demand: opened from the banner below, closed by the same
     // [x]/Escape as first boot. Keyed off BACKEND write-auth readiness
@@ -254,10 +379,11 @@ export function makeDashboard(ui: NexusUi) {
 
     const view = typeof params.view === "string" ? params.view : "dashboard";
 
-    // Provider Management, Machines and Devices, and Nexus
+    // In Obsidian Deco, Provider Management, Machines and Devices, and Nexus
     // Settings live under Settings > Nexus so every entry point leads to the
     // single Settings page instead of duplicating a standalone manager tab.
     useEffect(() => {
+      if (!deco) return;
       if (view === "manager") {
         const initialAccountId =
           typeof params.accountId === "string" && params.accountId.trim()
@@ -303,6 +429,7 @@ export function makeDashboard(ui: NexusUi) {
         });
       }
     }, [
+      deco,
       view,
       params.section,
       params.model,
@@ -312,6 +439,7 @@ export function makeDashboard(ui: NexusUi) {
       params.harness,
       params.node,
     ]);
+    const members = visibleMembers(snapshot.members);
     const agents = agentMembers(snapshot.members, snapshot.runtimes);
     const online = agents.filter((m) => isLivePresence(m.presence)).length;
     const sessions = sessionRows(snapshot).length;
@@ -337,46 +465,118 @@ export function makeDashboard(ui: NexusUi) {
         typeof params.node === "string" && params.node.trim()
           ? params.node.trim().toLowerCase()
           : null;
+      if (deco) {
+        return (
+          <MachinesDevicesDeco
+            ui={ui}
+            initialNode={initialNode}
+            acceptSettingsIntent={false}
+          />
+        );
+      }
       return (
-        <MachinesDevicesDeco
+        <PeerLinksView
           ui={ui}
           initialNode={initialNode}
-          acceptSettingsIntent={false}
+          initialPage={peerLinksPageFromParams(params)}
+          onBack={() => openDashboardView({})}
+          onOpenDevices={(page) =>
+            openDashboardView(page ? { view: "devices", page } : { view: "devices" })
+          }
         />
       );
     }
     if (view === "devices" || view === "reach") {
-      return <MachinesDevicesDeco ui={ui} createPasskey={params.page === "signup"} acceptSettingsIntent={false} />;
+      if (deco) {
+        return <MachinesDevicesDeco ui={ui} acceptSettingsIntent={false} />;
+      }
+      return (
+        <DevicesRemoteAccessView
+          ui={ui}
+          initialPage={devicesPageFromParams(params)}
+          onBack={() => openDashboardView({})}
+          onOpenPeerLinks={() => openDashboardView({ view: "links" })}
+          onOpenSettings={(section) =>
+            openDashboardView(section ? { view: "settings", section } : { view: "settings" })
+          }
+        />
+      );
     }
     if (view === "manager") {
+      if (deco) {
+        return (
+          <ProviderManagementDeco
+            ui={ui}
+            initialAccountId={
+              typeof params.accountId === "string" && params.accountId.trim()
+                ? params.accountId.trim()
+                : null
+            }
+            addAccountRequest={
+              typeof params.addAccountRequest === "string"
+                ? params.addAccountRequest
+                : undefined
+            }
+            reSignInRequest={
+              typeof params.reSignInRequest === "string" &&
+              params.reSignInRequest &&
+              typeof params.accountId === "string" &&
+              typeof params.harness === "string"
+                ? {
+                    key: params.reSignInRequest,
+                    accountId: params.accountId,
+                    harness: params.harness,
+                  }
+                : undefined
+            }
+            onAccountRequestHandled={() =>
+              updateParams({ addAccountRequest: "", reSignInRequest: "" })
+            }
+          />
+        );
+      }
+      const availableIdentities = members
+        .filter((m) => Boolean(m.agentId))
+        .map((m) => ({
+          agentId: m.agentId!,
+          name: m.name,
+          harness: harnessKind(m.agent),
+          role:
+            [
+              resolveJobRole(jobRoles, m.jobRole)?.label ?? m.role,
+              memberProject(m),
+            ]
+              .filter(Boolean)
+              .join(" · ") || undefined,
+          avatar: avatarForMember(m, snapshot.avatars).seed,
+        }));
       return (
-        <ProviderManagementDeco
-          ui={ui}
-          initialAccountId={
-            typeof params.accountId === "string" && params.accountId.trim()
-              ? params.accountId.trim()
-              : null
+        <NexusManagerView
+          backend={ui.ctx.backend}
+          signIn={signInHostFromUi(ui) ?? undefined}
+          addAccountRequest={typeof params.addAccountRequest === "string" ? params.addAccountRequest : undefined}
+          reSignInRequest={typeof params.reSignInRequest === "string" && params.reSignInRequest
+            && typeof params.accountId === "string" && typeof params.harness === "string"
+            ? { key: params.reSignInRequest, accountId: params.accountId, harness: params.harness } : undefined}
+          onAccountRequestHandled={() => updateParams({ addAccountRequest: "", reSignInRequest: "" })}
+          initialSection={normalizeNexusManagerSection(params.section)}
+          availableIdentities={availableIdentities}
+          runtimes={snapshot.runtimes}
+          initialAgentId={
+            typeof params.agentId === "string" ? params.agentId : undefined
           }
-          addAccountRequest={
-            typeof params.addAccountRequest === "string"
-              ? params.addAccountRequest
-              : undefined
+          onOpenSettings={(section, model) =>
+            openDashboardView(
+              model ? { view: "settings", section, model } : { view: "settings", section },
+            )
           }
-          reSignInRequest={
-            typeof params.reSignInRequest === "string" &&
-            params.reSignInRequest &&
-            typeof params.accountId === "string" &&
-            typeof params.harness === "string"
-              ? {
-                  key: params.reSignInRequest,
-                  accountId: params.accountId,
-                  harness: params.harness,
-                }
-              : undefined
-          }
-          onAccountRequestHandled={() =>
-            updateParams({ addAccountRequest: "", reSignInRequest: "" })
-          }
+          onOpenProfile={(agentId) => {
+            const member = members.find((m) => m.agentId === agentId);
+            if (member) openProfile(ui, member);
+          }}
+          source={source(snapshot)}
+          onInstallOpenCode={canInstallPrograms(snapshot)
+            ? () => openDashboardView({ view: "new-agent", install: "opencode" }) : undefined}
         />
       );
     }
@@ -393,7 +593,7 @@ export function makeDashboard(ui: NexusUi) {
       );
     }
     if (view === "settings") {
-      if (params.section !== "voice" && !params.model) {
+      if (deco && params.section !== "voice" && !params.model) {
         return (
           <NexusSettingsDeco
             ui={ui}
@@ -518,7 +718,7 @@ export function makeDashboard(ui: NexusUi) {
           {wizard}
           <FirstConversationHome
             ui={ui}
-            onNewChat={() => openDashboardView({ view: "new-agent" })}
+            onNewChat={deco ? () => openDashboardView({ view: "new-agent" }) : undefined}
             onConnectGateway={() =>
               openDashboardView({ view: "settings", section: "gateway" })
             }

@@ -1,6 +1,5 @@
 // @vitest-environment jsdom
 import {
-  act,
   cleanup,
   fireEvent,
   render,
@@ -21,7 +20,6 @@ import {
   setAgentGrantsStoreForTest,
   type AgentGrantsReadResult,
 } from "./agentGrantsStore";
-import { openAnalytics } from "@/ui/features/analytics/analyticsLink";
 import { openAgentPage, openProfile } from "./components/NexusDirectory";
 import type { LaneHookRequest } from "./hookRequests";
 import type { McpGrantEffectiveResponse } from "./mcpGrantsApi";
@@ -57,7 +55,6 @@ vi.mock("@/ui/features/analytics/useAnalytics", () => ({
     },
   }),
 }));
-vi.mock("@/ui/features/analytics/analyticsLink", () => ({ openAnalytics: vi.fn() }));
 vi.mock("./components/AgentActivityBars", () => ({
   useAgentActivity: () => null,
   ActivityBars: () => <div data-testid="activity-bars-stub" />,
@@ -279,12 +276,9 @@ function makeUi(options?: {
     },
     openConversation,
     runAgentLifecycleAction,
-    killAgent: vi.fn(async () => {}),
-    evictAgent: vi.fn(async () => {}),
     openAgentSessionInRail: vi.fn(),
     ctx: {
       nav: { openSurface: vi.fn() },
-      backend: { invoke: vi.fn(async () => ({})) },
       fail: vi.fn(),
     },
   } as unknown as NexusUi;
@@ -295,6 +289,7 @@ function makeUi(options?: {
 const cleanupUis = new Set<NexusUi>();
 
 beforeEach(() => {
+  document.documentElement.dataset.lensTheme = "obsidian-deco";
   window.localStorage.clear();
 });
 
@@ -305,6 +300,7 @@ afterEach(() => {
     setAgentAccountStoreForTest(ui, null);
   }
   cleanupUis.clear();
+  delete document.documentElement.dataset.lensTheme;
   window.localStorage.clear();
   vi.mocked(requestExplorerFileOpen).mockReset();
   vi.mocked(requestPaneActivation).mockReset();
@@ -553,147 +549,5 @@ describe("AgentBriefRail in Obsidian Deco", () => {
     expect(screen.queryByText(/help it/i)).toBeNull();
     expect(screen.queryByText(/from others/i)).toBeNull();
     expect(screen.getAllByText("Unknown").length).toBeGreaterThanOrEqual(1);
-  });
-
-  it("leads from the use in the brief to all of it", () => {
-    const { ui } = makeUi();
-    cleanupUis.add(ui);
-    render(<AgentBrief ui={ui} name="Harbor" authority={{ agentId: "agent-harbor", sessionId: "sess-harbor", gatewayUrl: "http://local-test" }} />);
-    fireEvent.click(screen.getAllByRole("button", { name: /^Use/ })[0]!);
-    fireEvent.click(screen.getByRole("button", { name: "Everything it used" }));
-    expect(openAnalytics).toHaveBeenCalledWith({ tab: "overview", agentId: "agent-harbor", agentName: "Harbor" });
-  });
-
-  describe("opened for one Nexus", () => {
-    const HELD = { agentId: "agent-harbor", sessionId: "sess-harbor" };
-    const reads = (ui: NexusUi) => vi.mocked(ui.ctx.backend.invoke).mock.calls.map(([command]) => command);
-
-    it("does not rebind an exact brief to a different Gateway", async () => {
-      const { ui } = makeUi();
-      cleanupUis.add(ui);
-      render(<AgentBrief ui={ui} name="Harbor" authority={HELD} gatewayUrl="http://other" />);
-      await act(async () => {});
-      expect(screen.queryByTestId("nexus-agent-brief")).toBeNull();
-      expect(screen.getByRole("status").textContent).toBe("Harbor runs in another Nexus than the one Lens is connected to now.");
-      expect(reads(ui)).toEqual([]);
-      expect(ui.hookRequests.watchLane).not.toHaveBeenCalled();
-    });
-
-    it("is taken down with all it reads when Lens connects to another one, and comes back with its own", async () => {
-      const { ui } = makeUi();
-      cleanupUis.add(ui);
-      const unwatch = vi.fn();
-      vi.mocked(ui.hookRequests.watchLane).mockReturnValue(unwatch);
-      vi.mocked(ui.ctx.backend.invoke).mockImplementation(async (command: string) => command === "dm_history"
-        ? { entries: [{ messageId: "m1", from: "Harbor", when: 1_700_000_001_000, body: "Harbor only" }] } : {});
-      const own = ui.store.getSnapshot();
-      const brief = <AgentBrief ui={ui} name="Harbor" authority={HELD} gatewayUrl="http://local-test" />;
-      const view = render(brief);
-      fireEvent.click(screen.getAllByRole("button", { name: /^Others/ })[0]!);
-      expect(await screen.findByText("Harbor only")).toBeTruthy();
-      const connect = (snapshot: typeof own) => {
-        (ui.store as unknown as { getSnapshot: unknown }).getSnapshot = () => snapshot;
-        view.rerender(<AgentBrief ui={ui} name="Harbor" authority={HELD} gatewayUrl="http://local-test" />);
-      };
-      vi.mocked(ui.ctx.backend.invoke).mockClear();
-      connect({ ...own, status: { ...own.status!, gatewayUrl: "http://other" } });
-      await act(async () => {});
-      expect(screen.queryByText("Harbor only")).toBeNull();
-      expect(screen.queryByTestId("nexus-agent-brief")).toBeNull();
-      expect(unwatch).toHaveBeenCalled();
-      expect(reads(ui)).toEqual([]);
-      connect(own);
-      expect(screen.getByTestId("nexus-agent-brief")).toBeTruthy();
-    });
-  });
-
-  describe("the last direct messages, under Others", () => {
-    const HELD = { sessionId: "sess-harbor", gatewayUrl: "http://local-test" };
-    const others = (invoke: (command: string, args?: unknown) => Promise<unknown>, member = makeMember()) => {
-      const { ui } = makeUi({ member });
-      cleanupUis.add(ui);
-      (ui.ctx.backend as unknown as { invoke: unknown }).invoke = vi.fn(async (command: string, args?: unknown) => command === "dm_history" ? invoke(command, args) : {});
-      const view = render(<AgentBrief ui={ui} name={member.name} authority={{ ...HELD, agentId: member.agentId! }} />);
-      fireEvent.click(screen.getAllByRole("button", { name: /^Others/ })[0]!);
-      return { ui, view, direct: () => within(screen.getByTestId("nexus-brief-direct")) };
-    };
-
-    it("shows the last two, oldest first, though nothing reached the session", async () => {
-      const row = (messageId: string, from: string, when: number, body: string) => ({ messageId, from, when, body });
-      const { ui, direct } = others(async () => ({ entries: [
-        row("m1", "Harbor", 1_700_000_001_000, "First"), row("m4", "Harbor", 1_700_000_004_000, "Newest"),
-        row("m3", "principal", 1_700_000_003_000, "Third"), row("m3", "principal", 1_700_000_003_000, "Third"),
-      ] }));
-      expect(await direct().findByText("Newest")).toBeTruthy();
-      expect([...screen.getByTestId("nexus-brief-direct").querySelectorAll(".nx-brief-message p")].map((p) => p.textContent)).toEqual(["Third", "Newest"]);
-      expect(screen.getByText("Nothing reached this session yet.")).toBeTruthy();
-      expect(ui.ctx.backend.invoke).toHaveBeenCalledWith("dm_history", { name: "Harbor", limit: 6, expectedGatewayUrl: "http://local-test" }, { read: true });
-    });
-
-    it("draws a comment that Lens passed on as one quiet line, never its text or its JSON", async () => {
-      const body = JSON.stringify({ type: "message-thread", source: "action-board", payload: {
-        id: "D-118/TH-617", type: "decision", seq: 2, content: "Ship **Postgres**", history: "python3 -I /opt/lens_thread.py history D-118/TH-617" } });
-      const { direct } = others(async () => ({ entries: [{ messageId: "m1", from: "Principal One", when: 1_700_000_001_000, body }] }));
-      expect((await direct().findByTestId("commented-line")).textContent).toMatch(/ commented on D-118$/);
-      expect(screen.getByTestId("nexus-brief-direct").textContent).not.toMatch(/Postgres|payload|python3|history/);
-    });
-
-    it("says that they cannot be read instead of saying there are none", async () => {
-      const refused = others(async () => { throw new Error("refused"); });
-      expect(await refused.direct().findByText("Recent messages are not available here right now.")).toBeTruthy();
-      cleanup();
-      const none = others(async () => ({ entries: [] }));
-      expect(await none.direct().findByText("No direct messages with Harbor yet.")).toBeTruthy();
-    });
-
-    it("never shows the messages of one agent under another", async () => {
-      const invoke = vi.fn(async (_command: string, args?: unknown) => (args as { name: string }).name === "Harbor"
-        ? { entries: [{ messageId: "m1", from: "Harbor", when: 1_700_000_001_000, body: "Harbor only" }] } : new Promise(() => {}));
-      const { ui, view, direct } = others(invoke);
-      expect(await direct().findByText("Harbor only")).toBeTruthy();
-      const pier = makeMember({ agentId: "agent-pier", name: "Pier" });
-      const now = { ...ui.store.getSnapshot(), members: [pier], runtimes: [] };
-      (ui.store as unknown as { getSnapshot: unknown }).getSnapshot = () => now;
-      view.rerender(<AgentBrief ui={ui} name="Pier" authority={{ ...HELD, agentId: "agent-pier" }} />);
-      expect(screen.queryByText("Harbor only")).toBeNull();
-    });
-  });
-
-  describe("held on one session", () => {
-    const held = (options?: Parameters<typeof makeUi>[0]) => {
-      const made = makeUi(options);
-      cleanupUis.add(made.ui);
-      setAgentGrantsStoreForTest(made.ui, new AgentGrantsStore({ readAgentGrants: async () => makeGrantsData(), subscribeInvalidation: () => () => {} }));
-      setAgentAccountStoreForTest(made.ui, new AgentAccountStore({
-        readAccounts: async () => ({ providerAvailable: false, accounts: [] }), subscribeInvalidation: () => () => {},
-      }));
-      render(<AgentBrief ui={made.ui} name="Harbor" authority={{ agentId: "agent-harbor", sessionId: "sess-harbor", gatewayUrl: "http://local-test" }} />);
-      fireEvent.click(within(screen.getByRole("navigation", { name: "Parts of the brief" })).getByText("Controls"));
-      return made;
-    };
-    const neverAgentWide = (ui: NexusUi) => {
-      expect(ui.killAgent).not.toHaveBeenCalled();
-      expect(ui.evictAgent).not.toHaveBeenCalled();
-      expect(ui.ctx.backend.invoke).not.toHaveBeenCalledWith(expect.stringMatching(/^(kill|evict|delete)_agent$/), expect.anything());
-    };
-
-    it("offers no Kill and no Evict, and ends exactly this session", async () => {
-      const { ui, runAgentLifecycleAction } = held();
-      expect(screen.queryByRole("button", { name: /\b(kill|evict)\b/i })).toBeNull();
-      fireEvent.click(screen.getByRole("button", { name: /^End its process/ }));
-      fireEvent.click(await screen.findByRole("button", { name: "End it now" }));
-      await waitFor(() => expect(runAgentLifecycleAction).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ agentId: "agent-harbor", sessionId: "sess-harbor" }), "stop"));
-      neverAgentWide(ui);
-    });
-
-    it("cannot end or restart the session that came after it", () => {
-      const { ui, runAgentLifecycleAction } = held({
-        member: makeMember({ sessionId: "sess-later" }), runtime: makeRuntime({ runtimeId: "sess-later" }),
-      });
-      expect(screen.queryByRole("button", { name: /\b(kill|evict)\b|^End its process|^Restart|^Start again/i })).toBeNull();
-      expect(runAgentLifecycleAction).not.toHaveBeenCalled();
-      neverAgentWide(ui);
-    });
   });
 });

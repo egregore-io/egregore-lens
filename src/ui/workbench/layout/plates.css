@@ -48,7 +48,7 @@
 }
 
 /* The outer keyline sits within the stage gap. */
-:root:root .lens-tiled-root {
+:root[data-lens-theme="obsidian-deco"] .lens-tiled-root {
   box-shadow: inset 0 0 0 1px var(--lens-border-default);
 }
 
@@ -215,7 +215,7 @@
 }
 
 /* Bevel only the painted markers, leaving the row hit areas intact. */
-:root:root .lens-tiled-rail :is(
+:root[data-lens-theme="obsidian-deco"] .lens-tiled-rail :is(
   .lens-styled-row[data-selected],
   .lens-spine-btn[data-rail-active="true"]
 )::before {

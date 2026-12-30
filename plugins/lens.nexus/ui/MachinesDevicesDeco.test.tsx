@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen, within, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { bindSettingsLinkOpener } from "@/ui/features/app-pages/settings/settingsLinks";
 import { MachinesDevicesDeco } from "./MachinesDevicesDeco";
 import { makeDashboard, makeNexusSettings } from "./components/Dashboard";
@@ -97,6 +97,7 @@ describe("MachinesDevicesDeco", () => {
 
   afterEach(() => {
     cleanup();
+    delete document.documentElement.dataset.lensTheme;
     consumePendingMachinesSettingsIntent();
     while (cleanups.length) cleanups.pop()?.();
   });
@@ -364,27 +365,8 @@ describe("MachinesDevicesDeco", () => {
     expect(screen.getByRole("heading", { name: "builder-1" })).toBeTruthy();
   });
 
-  it("sets up a passkey from the first start, and stands on the passkeys afterwards", async () => {
-    const remoteAccess = { enabled: false, carrierMode: "direct", publicUrl: null, relayUrl: null, policyRevision: 1 };
-    const { ui } = makeMockUi(async (command) =>
-      command === "devices_overview" ? { nodeId: "n_local", keyEpoch: 1, remoteAccess, devices: [], enrollments: [] }
-        : command === "links_list" ? { node: "This computer", links: [] } : {});
-    installStores(ui);
-    const Dashboard = makeDashboard(ui);
-    await act(async () => {
-      render(<Dashboard params={{ view: "devices", page: "signup" }} active updateParams={() => {}} />);
-      await Promise.resolve();
-    });
-    expect(screen.getByRole("heading", { name: "Create your passkey" })).toBeTruthy();
-    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Cancel" })); });
-    const passkeys = screen.getByTestId("reach-detail-you");
-    expect(within(passkeys).getByText("Primary passkey")).toBeTruthy();
-    // Another one can be made from there.
-    await act(async () => { fireEvent.click(within(passkeys).getByRole("button", { name: "Create a passkey" })); });
-    expect(screen.getByRole("heading", { name: "Create your passkey" })).toBeTruthy();
-  });
-
   it("does not let Dashboard's background MachinesDevicesDeco steal the Settings deep-link intent", async () => {
+    document.documentElement.dataset.lensTheme = "obsidian-deco";
     const { ui } = makeMockUi();
     installStores(ui);
     const Dashboard = makeDashboard(ui);
@@ -428,6 +410,89 @@ describe("MachinesDevicesDeco", () => {
     const settingsScope = within(settingsContainer);
     expect(settingsScope.getByTestId("reach-detail-machine")).toBeTruthy();
     expect(settingsScope.getByRole("heading", { name: "other-computer" })).toBeTruthy();
+  });
+
+  it("opens the unreachable machine page and consumes the pending intent in non-Deco themes", async () => {
+    delete document.documentElement.dataset.lensTheme;
+    const now = Date.now();
+    const { ui } = makeMockUi(async (cmd) => {
+      if (cmd === "links_list") {
+        return {
+          localNode: "This computer",
+          ownerName: "Operator",
+          fingerprint: "abcd1234efgh5678",
+          localNexusVersion: "0.3.3",
+          links: [
+            {
+              node: "other-computer",
+              direction: "outbound",
+              mode: "owner",
+              status: "disconnected",
+              generation: 1,
+              rosterSynced: false,
+              rosterRevision: 1,
+              remoteAgentCount: 2,
+              queuedDmCount: 0,
+              lastDisconnectedAt: now - 2 * 3_600_000,
+              remoteNexusVersion: "0.3.3",
+              createdAt: now - 86_400_000,
+              updatedAt: now,
+            },
+          ],
+        };
+      }
+      if (cmd === "link_invites_list") {
+        return { invites: [] };
+      }
+      if (cmd === "link_detail" || cmd === "link_threads_list") {
+        return { sharedThreads: [] };
+      }
+      if (cmd === "devices_overview") {
+        return {
+          nodeId: "n_local",
+          keyEpoch: 1,
+          signingFingerprint: "abcd1234efgh5678ijkl",
+          publicKeySpkiB64: "pk",
+          remoteAccess: {
+            enabled: true,
+            carrierMode: "direct",
+            publicUrl: null,
+            relayUrl: null,
+            policyRevision: 2,
+            updatedAt: now - 60_000,
+          },
+          devices: [],
+          enrollments: [],
+        };
+      }
+      if (cmd === "owner_auth_status") {
+        return { ownerEnrolled: true };
+      }
+      return { ok: true };
+    });
+    installStores(ui);
+    const SettingsPage = makeNexusSettings(ui);
+
+    setPendingMachinesSettingsIntent({ node: "other-computer" });
+    await act(async () => {
+      render(
+        <SettingsPage
+          params={{ pageId: NEXUS_MACHINES_SETTINGS_PAGE_ID }}
+          active
+          updateParams={() => {}}
+        />,
+      );
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("nexus-machine-connection-other-computer")).toBeTruthy();
+    });
+    expect(screen.getByTestId("nexus-machine-unreachable-note").textContent).toMatch(
+      /Can't be reached since /i,
+    );
+    expect(screen.getByRole("button", { name: "Remove link" })).toBeTruthy();
+    expect(consumePendingMachinesSettingsIntent()).toBeNull();
   });
 
   it("asks for Egregore relay consent on first switch-on, skips consent on second switch-on, handles refusal and already-open state, and hides raw errors", async () => {

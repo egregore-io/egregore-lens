@@ -2,7 +2,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
-import { plusRows } from "@/testing/composerDesigns";
 import { createAgentHealthSource } from "./agentHealth";
 import { AgentContextMenuContent } from "./components/AgentContextMenu";
 import { AgentsGrid } from "./components/AgentsGrid";
@@ -600,9 +599,8 @@ describe("Lens remote session unlock for Owner peer links", () => {
         />,
       );
       await waitFor(() => {
-        expect(screen.getByRole("button", { name: "Add content" })).toBeTruthy();
+        expect(screen.getByRole("img", { name: "Headed" })).toBeTruthy();
       });
-      await waitFor(async () => expect(await plusRows()).toContain("Headed"));
       expect(h.invoke).toHaveBeenCalledWith(
         "runtime_watch",
         expect.objectContaining({
@@ -629,7 +627,7 @@ describe("Lens remote session unlock for Owner peer links", () => {
         />,
       );
       await act(async () => {});
-      expect(await plusRows()).not.toMatch(/Headed|Headless/);
+      expect(screen.queryByRole("img", { name: "Headless" })).toBeNull();
       expect(h.invoke.mock.calls.filter(([verb]) => verb === "runtime_watch")).toHaveLength(0);
       talkView.unmount();
     } finally {

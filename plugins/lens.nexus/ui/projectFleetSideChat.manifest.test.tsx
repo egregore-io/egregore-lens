@@ -1107,7 +1107,8 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
       // In-pane updates inside the docked right-rail Action Board stay in the rail without pulling main away.
       const rightRegion = document.querySelector('[data-region="right"]') as HTMLElement;
       expect(rightRegion).toBeTruthy();
-      fireEvent.click(await within(rightRegion).findByRole("button", { name: "List" }));
+      const allTasksTab = await within(rightRegion).findByRole("tab", { name: "All tickets" });
+      fireEvent.click(allTasksTab);
 
       expect(current().layout.state.regions.main.activeSurfaceId).toBe(dashboardId);
       expect(current().layout.state.regions.right.mode).toBe("open");

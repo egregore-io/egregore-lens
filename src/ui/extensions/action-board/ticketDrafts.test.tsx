@@ -22,9 +22,6 @@ const backend = createFakeActionItemsBackend();
 const pier = { ...EMPTY_DRAFT, id: "pier", ref: "T-12", title: "Mend the pier", description: "Loose planks", createdAt: 1, updatedAt: 1 };
 const crane = { ...pier, id: "crane", ref: "T-31", title: "Oil the crane", description: "It squeaks" };
 let extension: RegisteredExtension;
-const COMMENT = "Comment, or @ someone";
-/** The page says so where the text was left. */
-const UNSAVED = "What you wrote here is not saved.";
 
 const newLens = () => createTestRuntime({ actionItems: domainActionItemsRuntime(), comments: domainCommentsRuntime() });
 
@@ -71,7 +68,7 @@ function openTab(ref: string) {
 async function openWindow(ticket = pier) {
   act(() => void openTicketPopup(ticket));
   const dialog = await screen.findByRole("dialog", { name: ticket.ref });
-  await within(dialog).findByPlaceholderText(COMMENT);
+  await within(dialog).findByPlaceholderText("Comment or @mention…");
   return within(dialog);
 }
 
@@ -82,7 +79,7 @@ const edit = async (box: Box) => {
   await box.findByRole("textbox", { name: "Description" });
 };
 const write = (box: Box, name: string, text: string) => fireEvent.change(box.getByRole("textbox", { name }), { target: { value: text } });
-const comment = (box: Box) => box.findByPlaceholderText(COMMENT);
+const comment = (box: Box) => box.findByPlaceholderText("Comment or @mention…");
 
 describe("a ticket's unsaved title and description", () => {
   it("are there, marked, when the closed window is opened again, and Cancel drops them", async () => {
@@ -95,17 +92,16 @@ describe("a ticket's unsaved title and description", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
 
     box = await openWindow();
-    expect(box.getByText(UNSAVED)).toBeTruthy();
+    expect(box.getByText("Unsaved")).toBeTruthy();
     await edit(box);
     expect(value(box.getByRole("textbox", { name: "Title" }))).toBe("Mend the long pier");
     expect(value(box.getByRole("textbox", { name: "Description" }))).toBe("Two loose planks");
     fireEvent.click(box.getByRole("button", { name: "Cancel" }));
-    fireEvent.click(box.getByRole("button", { name: "Discard" }));
-    expect(box.queryByText(UNSAVED)).toBeNull();
+    expect(box.queryByText("Unsaved")).toBeNull();
     fireEvent.click(box.getByRole("button", { name: "Close" }));
 
     box = await openWindow();
-    expect(box.queryByText(UNSAVED)).toBeNull();
+    expect(box.queryByText("Unsaved")).toBeNull();
     expect(backend.table.get(pier.id)?.title).toBe("Mend the pier");
   });
 
@@ -149,12 +145,12 @@ describe("a ticket's unsaved title and description", () => {
     tab.unmount();
     const other = openTab(crane.ref);
     await comment(other.box());
-    expect(other.box().queryByText(UNSAVED)).toBeNull();
+    expect(other.box().queryByText("Unsaved")).toBeNull();
     other.unmount();
     installLensRuntime(newLens());
     const elsewhere = openTab(pier.ref);
     await comment(elsewhere.box());
-    expect(elsewhere.box().queryByText(UNSAVED)).toBeNull();
+    expect(elsewhere.box().queryByText("Unsaved")).toBeNull();
   });
 });
 
@@ -196,24 +192,24 @@ describe("an update being written on a ticket", () => {
     render(<OverlayHost />);
     let box = await openWindow();
     await openUpdates(box);
-    write(box, "Add progress", "Half the planks are in");
+    fireEvent.click(box.getByTitle("Write an update"));
+    write(box, "Write an update", "Half the planks are in");
     act(() => closeTicketPopup({ restoreFocus: false }));
 
     box = await openWindow(crane);
     await openUpdates(box);
-    expect(value(box.getByRole("textbox", { name: "Add progress" }))).toBe("");
+    expect(box.queryByRole("textbox", { name: "Write an update" })).toBeNull();
     act(() => closeTicketPopup({ restoreFocus: false }));
 
     const tab = openTab(pier.ref);
     await openUpdates(tab.box());
-    const field = tab.box().getByRole("textbox", { name: "Add progress" });
+    const field = tab.box().getByRole("textbox", { name: "Write an update" });
     expect(value(field)).toBe("Half the planks are in");
     fireEvent.keyDown(field, { key: "Enter" });
-    await waitFor(() => expect(value(tab.box().getByRole("textbox", { name: "Add progress" }))).toBe(""));
-    expect(await tab.box().findByText("Half the planks are in")).toBeTruthy();
+    await waitFor(() => expect(tab.box().queryByRole("textbox", { name: "Write an update" })).toBeNull());
     tab.unmount();
     box = await openWindow();
     await openUpdates(box);
-    expect(value(box.getByRole("textbox", { name: "Add progress" }))).toBe("");
+    expect(box.queryByRole("textbox", { name: "Write an update" })).toBeNull();
   });
 });

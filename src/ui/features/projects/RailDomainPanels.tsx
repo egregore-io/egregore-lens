@@ -1,5 +1,12 @@
-import { Blocks, Bot, Sparkles } from "lucide-react";
-import { Button } from "@/ui/design/primitives";
+import {
+  Blocks,
+  Bot,
+  Pin,
+  PinOff,
+  Sparkles,
+} from "lucide-react";
+import { Button, IconButton } from "@/ui/design/primitives";
+import type { ProjectRailSurfaceEntry } from "./projectRailSlots";
 
 // Domain panels for the collapsible-spine rail. These replace the old
 // Extensions/Agents nav-tree folds: each is the whole panel for its spine
@@ -48,6 +55,132 @@ export function AgentsDomainPanel({
         session&rsquo;s current state lives in its session brief.
       </div>
     </div>
+  );
+}
+
+/** ✚ Extensions — the browser. Pinning promotes an extension surface to its
+ * own spine icon (the existing pin contract); unpinning retreats it here. */
+export function ExtensionsDomainPanel({
+  phone = false,
+  pinnedSurfaces,
+  groupedSurfaces,
+  activeSurfaceKey,
+  onOpenSurface,
+  onTogglePin,
+  onOpenCatalog,
+}: {
+  phone?: boolean;
+  pinnedSurfaces: ProjectRailSurfaceEntry[];
+  groupedSurfaces: ProjectRailSurfaceEntry[];
+  activeSurfaceKey: string | null;
+  onOpenSurface: (ownerId: string, surfaceId: string) => void;
+  onTogglePin: (surfaceId: string) => void;
+  onOpenCatalog: () => void;
+}) {
+  if (phone) {
+    return (
+      <nav aria-label="Installed plugins" className="lens-ws-destinations">
+        {[...pinnedSurfaces, ...groupedSurfaces].map(({ id, label, Icon, ownerId, surfaceId }) => (
+          <button
+            key={id}
+            className="lens-ws-tab"
+            aria-current={activeSurfaceKey === id ? "page" : undefined}
+            onClick={() => onOpenSurface(ownerId, surfaceId)}
+          >
+            <Icon /><span>{label}</span>
+          </button>
+        ))}
+        <button className="lens-ws-tab" onClick={onOpenCatalog}>
+          <Blocks /><span>Browse plugins</span>
+        </button>
+      </nav>
+    );
+  }
+  return (
+    <div className="lens-rail-domain-panel" data-rail-domain="extensions">
+      <div className="lens-rail-panel-title">Plugins</div>
+      <div className="lens-rail-nav">
+        {pinnedSurfaces.length > 0 ? (
+          <>
+            <div className="lens-rail-panel-section">Pinned</div>
+            {pinnedSurfaces.map((entry) => (
+              <ExtensionRow
+                key={entry.id}
+                entry={entry}
+                pinned
+                active={activeSurfaceKey === entry.id}
+                onOpen={() => onOpenSurface(entry.ownerId, entry.surfaceId)}
+                onTogglePin={() => onTogglePin(entry.id)}
+              />
+            ))}
+          </>
+        ) : null}
+        {groupedSurfaces.length > 0 ? (
+          <>
+            <div className="lens-rail-panel-section">Installed</div>
+            {groupedSurfaces.map((entry) => (
+              <ExtensionRow
+                key={entry.id}
+                entry={entry}
+                pinned={false}
+                active={activeSurfaceKey === entry.id}
+                onOpen={() => onOpenSurface(entry.ownerId, entry.surfaceId)}
+                onTogglePin={() => onTogglePin(entry.id)}
+              />
+            ))}
+          </>
+        ) : null}
+        <div className="lens-rail-divider" />
+        <PanelRow
+          icon={<Blocks className="lens-rail-icon" />}
+          label="Open Plugins"
+          onClick={onOpenCatalog}
+        />
+      </div>
+    </div>
+  );
+}
+
+function ExtensionRow({
+  entry,
+  pinned,
+  active,
+  onOpen,
+  onTogglePin,
+}: {
+  entry: ProjectRailSurfaceEntry;
+  pinned: boolean;
+  active: boolean;
+  onOpen: () => void;
+  onTogglePin: () => void;
+}) {
+  const Icon = entry.Icon;
+  return (
+    <PanelRow
+      icon={<Icon className="lens-rail-icon" />}
+      label={entry.label}
+      active={active}
+      onClick={onOpen}
+      right={
+        <IconButton
+          variant="ghost"
+          size="icon-xs"
+          onClick={(e) => {
+            e.stopPropagation();
+            onTogglePin();
+          }}
+          title={pinned ? "Unpin from spine" : "Pin to spine"}
+          aria-label={pinned ? "Unpin plugin" : "Pin plugin"}
+          className="lens-rail-row-action lens-rail-row-reveal lens-rail-muted"
+        >
+          {pinned ? (
+            <PinOff className="lens-rail-icon-xs" />
+          ) : (
+            <Pin className="lens-rail-icon-xs" />
+          )}
+        </IconButton>
+      }
+    />
   );
 }
 

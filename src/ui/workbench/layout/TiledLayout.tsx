@@ -24,6 +24,7 @@ import {
   WORKBENCH_SURFACE_REVEALED,
   type SurfaceOpenRequest,
 } from "@/stores/workbench/layout/surfaceReveal";
+import { useDecoTheme } from "@/lib/lensTheme";
 import { bindRailEscapeDismissal } from "@/ui/workbench/overlays/escapeCoordinator";
 import { workbenchShortcutOwner } from "@/ui/workbench/overlays/workbenchShortcutOwner";
 import { NARROW_RIGHT_RAIL_HIDE_REQUESTED, setNarrowRightRailStashed } from "@/stores/workbench/layout/narrowRightRail";
@@ -192,6 +193,68 @@ function plateGapPx(element: Element | null): number {
   return Number.isFinite(value) ? value : 0;
 }
 
+const SETTINGS_COMPACT_NAV_QUERY = "(max-width: 899px)";
+
+function useSettingsNavCompact(enabled: boolean): boolean {
+  const [compact, setCompact] = useState(() => {
+    if (!enabled || typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      return false;
+    }
+    try {
+      return window.matchMedia(SETTINGS_COMPACT_NAV_QUERY).matches;
+    } catch {
+      return false;
+    }
+  });
+
+  useEffect(() => {
+    if (!enabled) {
+      setCompact(false);
+      return;
+    }
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      return;
+    }
+    let query: MediaQueryList;
+    try {
+      query = window.matchMedia(SETTINGS_COMPACT_NAV_QUERY);
+    } catch {
+      return;
+    }
+    setCompact(query.matches);
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const onChange = () => {
+      // Yield one macrotask after matchMedia change so phoneViewport's
+      // attribute toggle settles before React remounts layout chrome.
+      if (timer !== null) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = null;
+        setCompact(query.matches);
+      }, 0);
+    };
+    const cleanupTimer = () => {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    };
+    if (typeof query.addEventListener === "function") {
+      query.addEventListener("change", onChange);
+      return () => {
+        cleanupTimer();
+        query.removeEventListener("change", onChange);
+      };
+    }
+    query.addListener?.(onChange);
+    return () => {
+      cleanupTimer();
+      query.removeListener?.(onChange);
+    };
+  }, [enabled]);
+
+  return compact;
+}
+
 // Shared region layout for the tiling multiplexer. Left is a rail (no tile tree
 // in the first pass); main/right/bottom are real tiled regions. Bottom is a
 // genuine drawer ROW that pushes main/right up (not an overlay). An expanded
@@ -214,12 +277,13 @@ export function TiledLayout({
 }) {
   const { left, main, right, bottom } = port.state.regions;
   const phone = usePhoneLayout();
-  // The rail has a half for the open window, and the settings stand in that half:
+  // In the theme whose rail has a half for the open window, the settings stand in that half:
   // the rail itself stays where it is. On a phone the page brings its list along.
+  const deco = useDecoTheme();
   const settingsAsked = givenRail != null && railShowsSettingsNav(givenRail);
   const railContract = useMemo(
-    () => (!phone && settingsAsked && givenRail ? withProjectsRail(givenRail) : givenRail),
-    [phone, settingsAsked, givenRail],
+    () => (deco && !phone && settingsAsked && givenRail ? withProjectsRail(givenRail) : givenRail),
+    [deco, phone, settingsAsked, givenRail],
   );
   const showLeft = left.mode === "open" && railContract != null && renderRailPane != null;
   // Collapsible-spine rail: in "spine" mode the left region shrinks to the
@@ -229,8 +293,11 @@ export function TiledLayout({
   const railShell = useRailShell();
   const isSettingsNav =
     railContract != null && railShowsSettingsNav(railContract);
-  // Settings bring their list along, so they take no rail of their own.
-  const renderLeftRail = showLeft && !isSettingsNav;
+  const settingsNavCompact = useSettingsNavCompact(isSettingsNav);
+  const settingsBringList = deco && isSettingsNav;
+  // Below 900px, Settings moves its section switcher to an in-page top bar so
+  // the content plate gets full width instead of an overlay rail covering it.
+  const renderLeftRail = showLeft && !settingsBringList && !(isSettingsNav && settingsNavCompact);
   const spineOnly =
     renderLeftRail &&
     railShell.mode === "spine" &&
@@ -355,7 +422,10 @@ export function TiledLayout({
   // changed, so widening the window restores it, and the stepped-aside rail
   // stays mounted (hidden and inert) so unsaved edits and writers survive.
   const narrow = phone || railShell.narrow === true;
-  const leftOverlay = narrow && renderLeftRail && !spineOnly;
+  // Settings nav switches at 900px (in-flow column from 900px up, top bar below)
+  // rather than floating as a narrow overlay.
+  const leftOverlay =
+    narrow && renderLeftRail && !spineOnly && !isSettingsNav;
   const rightKey = `${right.mode}:${right.activeSurfaceId ?? ""}`;
   const [rightSuppressedKey, setRightSuppressedKey] = useState<string | null>(
     () => (narrow && !rightHasMaximized ? rightKey : null),
@@ -473,8 +543,8 @@ export function TiledLayout({
   const roomToGrow = useRoomToGrow();
   const rightLarge = !wholeScreenOwnerId && roomToGrow && rightHasMaximized && rightVisible;
 
-  // Center and right side hang from one bar, including when a right-rail pane takes the whole screen.
-  const sharedBar = !phone && !bottomHasMaximized;
+  // Deco: center and right side hang from one bar, including when a right-rail pane takes the whole screen.
+  const sharedBar = deco && !phone && !bottomHasMaximized;
 
   const rootRef = useRef<HTMLDivElement>(null);
   const portRef = useRef(port);

@@ -3,7 +3,8 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { afterEach, expect, it, vi } from "vitest";
 import type { ProjectDocSummary } from "@/ui/extensions/host";
 import { nerveLayouts } from "../projects-dashboard/projectAppearance";
-import { NerveShowcase, type NerveShelfLayout } from "./NerveShowcase";
+import { ThemeScope } from "@/ui/design/ThemeScope";
+import { NerveShowcase } from "./NerveShowcase";
 import { SEEDED_SECTIONS } from "./nerveHomeApi";
 import { groupNerveDocsBySection } from "./projectWikiModel";
 
@@ -14,8 +15,7 @@ const spec: ProjectDocSummary = {
 };
 const docs = [spec, { ...spec, section: "decisions", slug: "order", path: "decisions/order.md", title: "Rollout order" }];
 const groups = groupNerveDocsBySection(docs, SEEDED_SECTIONS.map(s => s.id));
-const shelves = nerveLayouts.filter((layout): layout is NerveShelfLayout => layout !== "horizon");
-const show = (layout: NerveShelfLayout) => {
+const show = (layout: typeof nerveLayouts[number]) => {
   const onOpenDocument = vi.fn();
   const onOpenSection = vi.fn();
   render(<NerveShowcase layout={layout} docs={docs} groups={groups} sections={SEEDED_SECTIONS}
@@ -24,7 +24,7 @@ const show = (layout: NerveShelfLayout) => {
 };
 afterEach(cleanup);
 
-it.each(shelves)("keeps the real section targets in %s", layout => {
+it.each(nerveLayouts)("keeps the real section targets in %s", layout => {
   const { onOpenSection } = show(layout);
   const shelf = within(screen.getByRole("region", { name: "Page collections" }));
   const target = layout === "gallery" ? /^Specs 1/ : "Open Specs, 1 page";
@@ -54,4 +54,29 @@ it("Decision Desk features a decision even when a spec was edited later", () => 
   const { onOpenDocument } = show("desk");
   fireEvent.click(screen.getByRole("button", { name: "Read Rollout order" }));
   expect(onOpenDocument).toHaveBeenCalledWith(expect.objectContaining({ slug: "order" }));
+});
+
+it("pairs the Horizon landscape with its library and keeps recent pages above contributors", () => {
+  const { onOpenDocument } = show("horizon");
+  const stacks = screen.getByRole("region", { name: "Page collections" }).querySelectorAll(".lens-nerve-stack");
+  expect(stacks[0].querySelector(".lens-nerve-feature > svg.sky")).toBeTruthy();
+  expect(stacks[0].lastElementChild?.classList.contains("lens-nerve-tiles")).toBe(true);
+  expect(stacks[1].firstElementChild?.classList.contains("lens-nerve-recent")).toBe(true);
+  expect(stacks[1].lastElementChild?.classList.contains("lens-nerve-contributors")).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "View details" }));
+  expect(onOpenDocument).toHaveBeenCalledWith({ kind: "docs", slug: "scope", title: "Release scope" });
+});
+
+it("uses the Deco shelf with real counts, document targets and contributor totals", () => {
+  const onOpenDocument = vi.fn();
+  const onOpenSection = vi.fn();
+  render(<ThemeScope value={{ "data-pc-design": "deco" }}>
+    <NerveShowcase layout="horizon" docs={docs} groups={groups} sections={SEEDED_SECTIONS}
+      loaded failed={false} onOpenDocument={onOpenDocument} onOpenSection={onOpenSection} onCreate={vi.fn()} />
+  </ThemeScope>);
+  fireEvent.click(screen.getByRole("button", { name: "Open Specs, 1 page" }));
+  expect(onOpenSection).toHaveBeenCalledWith("specs");
+  fireEvent.click(screen.getByRole("button", { name: "Read page" }));
+  expect(onOpenDocument).toHaveBeenCalledWith(expect.objectContaining({ slug: "scope" }));
+  expect(screen.getByLabelText("Who writes here").textContent).toContain("one 2 pages");
 });

@@ -17,6 +17,11 @@
   }
 }
 @layer lens-features {
+  .lens-peek-shell[data-pc-design=deco] .lens-peek-scene {
+    background: url("../../design/projectDeco.svg#task") right center / contain no-repeat;
+    &[data-scene=decision] { background-image: url("../../design/projectDeco.svg#decision"); }
+    & .pc-scene { display: none; }
+  }
   /* Hold first paint on a cold appearance miss so a project never flashes an old theme. */
   .lens-projects-dashboard-inner[data-theme-pending="true"],
   [data-lens-theme-pending="true"] {

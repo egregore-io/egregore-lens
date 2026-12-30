@@ -2,7 +2,6 @@
 /** A failed or unsupported exact-session `/models` read is never retried on a
  * timer or on runtime telemetry ticks; only `session.model`, a roster change
  * for that session's runtime, or an explicit picker open read it again. */
-import "@/testing/composerItems";
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createChatPlaneContract } from "@/plugin/chat-plane";

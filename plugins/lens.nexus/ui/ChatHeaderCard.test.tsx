@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -181,12 +182,14 @@ function makeTicketSource(
 }
 
 beforeEach(() => {
+  document.documentElement.dataset.lensTheme = "obsidian-deco";
   window.localStorage.clear();
   resetChatHeaderCardPreferencesCacheForTest();
 });
 
 afterEach(() => {
   cleanup();
+  delete document.documentElement.dataset.lensTheme;
   window.localStorage.clear();
   resetChatHeaderCardPreferencesCacheForTest();
   setBriefButtonSeat(null);
@@ -197,7 +200,45 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("ChatHeaderCard", () => {
+describe("ChatHeaderCard in Obsidian Deco", () => {
+  it("keeps the classic layout on non-Deco themes and renders the list card on Obsidian Deco", () => {
+    const { ui } = makeUi();
+    const laneKey = JSON.stringify(["gw", "agent-harbor", "sess-harbor", "local"]);
+    const target = {
+      laneKey,
+      agentId: "agent-harbor",
+      sessionId: "sess-harbor",
+      name: "Harbor",
+    };
+
+    delete document.documentElement.dataset.lensTheme;
+    const view = render(
+      <AgentTools
+        source={{ laneKey, ui, offline: false, openBrief: vi.fn(), target }}
+        owner="sess-harbor"
+        member={makeMember()}
+        runtime={makeRuntime()}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Session tools" }));
+    expect(screen.getByRole("button", { name: "Edit tools" })).toBeTruthy();
+
+    act(() => {
+      document.documentElement.dataset.lensTheme = "obsidian-deco";
+    });
+    view.rerender(
+      <AgentTools
+        source={{ laneKey, ui, offline: false, openBrief: vi.fn(), target }}
+        owner="sess-harbor"
+        member={makeMember()}
+        runtime={makeRuntime()}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "Choose what it shows" })).toBeTruthy();
+    expect(screen.getByText("Open the brief")).toBeTruthy();
+    expect(screen.getByText("Agent page")).toBeTruthy();
+  });
+
   it("renders fullness wave, changed files, top 3 inline tickets, helpers, inbox, shell and footer actions", () => {
     const stream = new NexusSessionStreamStore();
     const laneKey = JSON.stringify(["gw", "agent-harbor", "sess-harbor", "local"]);

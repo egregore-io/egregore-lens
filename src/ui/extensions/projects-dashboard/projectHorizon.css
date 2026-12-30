@@ -34,13 +34,13 @@
     grid-template-areas: "hero hero progress" "active feed people";
   }
   .pc-horizon * { box-sizing: border-box; min-width: 0; }
-  .pc-horizon button {
+  .pc-horizon button, .pc-under > details > button {
     cursor: pointer; background: none; color: inherit; padding: 0; border: 0; font: inherit; text-align: left;
   }
-  .pc-horizon :is(button,h2,.by,.eyebrow,.legend) {
+  .pc-horizon :is(button,h2,.by,.eyebrow,.legend), .pc-under > details > button {
     display: flex; align-items: center; gap: .7em;
   }
-  .pc-horizon button:hover { color: var(--blue); }
+  .pc-horizon button:hover, .pc-under > details > button:hover { color: var(--blue); }
   .pc-horizon svg { flex-shrink: 0; }
   .pc-workspace .person {
     display: inline-flex; align-items: center; gap: 5px; vertical-align: middle; font-weight: 500;
@@ -69,10 +69,13 @@
   .pc-horizon .member:disabled { cursor: default; }
   .pc-horizon .moreRows { display: inline-flex; align-items: center; gap: .45em; color: var(--blue); font-size: .9em; font-weight: 550; margin-top: .9em; padding: .28em 0; }
   .pc-horizon .progress h2 { flex-wrap: wrap; }
-  .pc-workspace > details { min-width: 0; flex: 1; border-radius: calc(var(--lens-radius-xl) * 1.5); background: var(--base); }
-  .pc-workspace > details > summary { padding: 1em var(--p); cursor: pointer; }
-  .pc-workspace > details > div { padding: 0 var(--p) var(--p); }
-  .pc-workspace > details > summary::marker { color: var(--m); }
+  .pc-under { display: flex; margin-block: var(--g); gap: var(--g); align-items: start; }
+  .pc-under > details, .pc-workspace > details { min-width: 0; flex: 1; border-radius: calc(var(--lens-radius-xl) * 1.5); background: var(--base); }
+  .pc-under > details > summary, .pc-workspace > details > summary { padding: 1em var(--p); cursor: pointer; }
+  .pc-under > details > button { padding: .6em var(--p); width: 100%; overflow-wrap: anywhere; }
+  .pc-under > details > button .person { margin-inline-start: auto; }
+  .pc-under > details > :is(section,p), .pc-workspace > details > div { padding: 0 var(--p) var(--p); }
+  .pc-under > details > summary::marker, .pc-workspace > details > summary::marker { color: var(--m); }
   .pc-workspace > .lens-glance-page { margin-top: var(--g); }
   .pc-workspace > footer.pc-project-details {
     padding: .6em 0; color: var(--m); font-size: .84em; list-style: none;
@@ -194,6 +197,7 @@
   .pc-horizon .task > :last-child { max-width: 8em; justify-self: end; }
   @container projects-dashboard (max-width: 730px) {
     .pc-workspace { padding-inline: 14px; }
+    .pc-under { display: grid; grid-template-columns: minmax(0,1fr); }
   }
   @container project-glance (max-width: 1500px) {
     .pc-horizon .task > :last-child { grid-column: 3; grid-row: 1/3; }
@@ -226,6 +230,7 @@
       & .meter { width: min(60%, 18cqb, 13rem); }
       & .meter strong { font-size: clamp(1.5rem, 3.2cqb, 2.5rem); }
       & .pc-horizon :is(.task,.member,.log) { padding-block: clamp(.25em, .6cqb, .55em); }
+      & .pc-under > details > summary { padding-block: .65em; }
     }
   }
 }
@@ -244,6 +249,7 @@
       & .caption p { margin: 0; }
       & .review { padding-block: .5em; }
       & .meter { width: min(50%, 15cqb); }
+      & .pc-under > details > summary { padding-block: .45em; }
       & footer.pc-project-details { padding-block: 0; }
     }
   }

@@ -4,7 +4,6 @@
 // Coding Mode, a wiki, the Action Board): the project-scoped rail's project
 // chip and the default rail's project row name both navigate; the row's
 // triangle keeps expand/collapse on its own.
-import { standOnPhone } from "@/testing/phone";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import React, { type ComponentType, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -43,8 +42,6 @@ import { projectsDashboardViewRef } from "@/ui/extensions/projects-dashboard/pro
 import { ProjectsRailSections } from "./ProjectsRailSections";
 
 beforeEach(() => {
-  // The phone keeps the whole project in its rail; elsewhere only the pages of it stand there.
-  standOnPhone();
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
 });
 afterEach(() => {

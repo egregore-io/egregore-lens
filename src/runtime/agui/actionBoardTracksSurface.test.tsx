@@ -99,14 +99,15 @@ function selectedTab() {
     .find((tab) => tab.getAttribute("aria-selected") === "true")?.textContent;
 }
 
-/** Finished tickets stand in the list once it shows everything. */
-async function showEverything() {
-  fireEvent.keyDown(screen.getByRole("button", { name: "View" }), { key: "Enter" });
-  fireEvent.keyDown(await screen.findByRole("menuitem", { name: "Show" }), { key: "ArrowRight" });
-  fireEvent.click(await screen.findByRole("menuitemradio", { name: /^Everything\d/ }));
+// Done starts folded in the List view; open it so its rows can be read.
+function unfoldAll(): void {
+  for (const fold of screen.queryAllByRole("button", { name: /^Unfold / })) fireEvent.click(fold);
 }
 
-const rowTitles = () => screen.queryAllByRole("button", { name: /^Open / }).map((row) => row.getAttribute("aria-label")!.replace(/^Open (T-\d+ )?/, ""));
+function rowTitles() {
+  unfoldAll();
+  return Array.from(document.querySelectorAll(".lens-board-triage-title")).map((node) => node.textContent);
+}
 
 async function flush() {
   await act(async () => {
@@ -148,32 +149,9 @@ describe("Action Board track tabs", () => {
       expect(tabNames()).toEqual(["Overview", "Design", "Build", "No track", "All tickets"]),
     );
     expect(selectedTab()).toBe("All tickets");
-    await waitFor(() => expect(rowTitles().sort()).toEqual(["Loose in project", "Review sketch", "Wire it"]));
-    await showEverything();
-    fireEvent.click(await screen.findByRole("button", { name: /done/i, expanded: false }));
     await waitFor(() =>
       expect(rowTitles().sort()).toEqual(["Loose in project", "Review sketch", "Sketch", "Wire it"]),
     );
-  });
-
-  it("adds the first track of a project that has none, and lets go of it again", async () => {
-    backend.reset();
-    backend.install();
-    renderBoard();
-    await screen.findByRole("toolbar", { name: "Action Board" });
-    const ask = async () => {
-      fireEvent.keyDown(screen.getByRole("button", { name: "Another way to a new ticket" }), { key: "Enter" });
-      fireEvent.click(await screen.findByRole("menuitem", { name: "Add a track" }));
-      return screen.findByRole("textbox", { name: "New track name" });
-    };
-    await waitFor(() => expect(document.querySelector("[data-lens-opening-pending]")).toBeNull());
-    expect(screen.queryByRole("tablist", { name: "Project tracks" })).toBeNull();
-    await ask();
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(screen.queryByRole("tablist", { name: "Project tracks" })).toBeNull();
-    fireEvent.change(await ask(), { target: { value: "Foundations" } });
-    fireEvent.click(screen.getByRole("button", { name: "Add" }));
-    await waitFor(() => expect(selectedTab()).toBe("Foundations"));
   });
 
   it("shows a track's name, summary, progress and only its tasks", async () => {
@@ -184,7 +162,7 @@ describe("Action Board track tabs", () => {
     expect(within(header).getByText("Shape the release")).toBeTruthy();
     expect(within(header).getByText("1 / 2 done")).toBeTruthy();
     expect(within(header).getByText(design.ref)).toBeTruthy();
-    expect(rowTitles()).toEqual(["Review sketch"]);
+    expect(rowTitles().sort()).toEqual(["Review sketch", "Sketch"]);
 
     fireEvent.click(screen.getByRole("tab", { name: "No track" }));
     await waitFor(() => expect(rowTitles()).toEqual(["Loose in project"]));
@@ -281,7 +259,9 @@ describe("Action Board track tabs", () => {
     expect(tabNames()).toEqual(["Overview", "Build", "No track", "All tickets"]);
     expect(selectedTab()).toBe("Overview");
     fireEvent.click(screen.getByRole("tab", { name: "No track" }));
-    await waitFor(() => expect(rowTitles().sort()).toEqual(["Loose in project", "Review sketch"]));
+    await waitFor(() =>
+      expect(rowTitles().sort()).toEqual(["Loose in project", "Review sketch", "Sketch"]),
+    );
   });
 });
 

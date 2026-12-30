@@ -1449,7 +1449,7 @@ describe("Devices wiring and wording", () => {
     fireEvent.click(screen.getByTestId("nexus-dashboard-devices-card"));
     expect(harness.openSurface).toHaveBeenCalledWith("nexus", { view: "devices" }, { title: "Nexus" });
     view.rerender(<Dashboard params={{ view: "devices" }} active updateParams={vi.fn()} />);
-    expect(await screen.findByTestId("machines-devices-deco")).toBeTruthy();
+    expect(await screen.findByTestId("nexus-devices-view")).toBeTruthy();
 
     cleanup();
     const onOpenDevices = vi.fn();

@@ -5,7 +5,7 @@ import type { NexusSnapshot } from "../store";
 import type { NexusUi } from "../runtime";
 import { NexusDirectory } from "./NexusDirectory";
 import { AgentsGrid } from "./AgentsGrid";
-import { HarnessesView } from "./AgentDirectory";
+import { HarnessStatusView, HarnessesView } from "./AgentDirectory";
 
 afterEach(cleanup);
 
@@ -141,17 +141,33 @@ describe("Sessions", () => {
 });
 
 describe("Agent profile", () => {
-  it("opens the page of the exact agent", () => {
+  it("renders the hero and overview and opens real actions on the exact agent", async () => {
     const snapshot = snapshotWith();
+    const ui = makeUi(snapshot);
     render(
       <NexusDirectory
-        ui={makeUi(snapshot)}
+        ui={ui}
         snapshot={snapshot}
         params={{ view: "profile", gatewayUrl: GW, agentId: "a_designer", sessionId: "s_designer" }}
       />,
     );
-    const page = screen.getByTestId("nexus-agent-page-deco");
-    expect(within(page).getByRole("heading", { level: 1 }).textContent).toContain("Designer");
+    const hero = screen.getByTestId("nexus-profile");
+    expect(within(hero).getByRole("heading", { name: "Designer" })).toBeTruthy();
+    expect(within(hero).getByText("Working")).toBeTruthy();
+    expect(within(hero).getByText("Codex")).toBeTruthy();
+    expect(within(hero).getByText("This machine · local")).toBeTruthy();
+    expect(await screen.findByRole("button", { name: /^Configured account: (?!No account|Checking)/ })).toBeTruthy();
+    expect(screen.getByText("2 min ago")).toBeTruthy();
+    expect(screen.queryByText("Shared spaces")).toBeNull();
+    expect(screen.queryByText("Project role")).toBeNull();
+    fireEvent.click(within(hero).getByRole("button", { name: /Message/ }));
+    expect(ui.openConversation).toHaveBeenCalledWith("dm", "Designer", {
+      agentId: "a_designer",
+      sessionId: "s_designer",
+    });
+    expect(screen.getByTestId("nexus-profile-task").textContent).toContain("Refining the usage strip");
+    fireEvent.click(screen.getByRole("button", { name: /^Codex · .*Since/ }));
+    expect(ui.openAgentSession).toHaveBeenCalledWith("Designer", { agentId: "a_designer", sessionId: "s_designer" });
   });
 
   it("explains a session that is no longer on the roster", () => {
@@ -185,13 +201,21 @@ describe("Agents directory cards", () => {
 });
 
 describe("Harnesses", () => {
-  it("shows each harness's agents and interface", () => {
+  it("shows each harness's agents and interface, and the status page's mode controls", () => {
     const snapshot = snapshotWith();
     const ui = makeUi(snapshot);
-    render(<HarnessesView ui={ui} />);
+    const { unmount } = render(<HarnessesView ui={ui} />);
     const codex = document.querySelector<HTMLElement>('[data-nxh="codex"]')!;
     expect(within(codex).getByText("Model switching and compact controls")).toBeTruthy();
     expect(within(codex).getByText("Agents").nextSibling?.textContent).toBe("1");
     expect(within(codex).getByText("Headed & headless")).toBeTruthy();
+    unmount();
+    render(<HarnessStatusView ui={ui} harness="codex" />);
+    const headed = screen.getByTestId("nexus-harness-mode-headed");
+    expect(within(headed).getByText("When offered by session")).toBeTruthy();
+    expect(within(headed).getByText("Ready")).toBeTruthy();
+    const running = screen.getByRole("button", { name: /Designer/ });
+    expect(running.textContent).toContain("Headless · Lens");
+    expect(within(running).getByText("Working")).toBeTruthy();
   });
 });

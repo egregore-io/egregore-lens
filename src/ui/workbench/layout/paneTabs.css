@@ -64,7 +64,7 @@
 
 /* Engrave the selected tab with a short second stroke above its lower
    edge. Keep the fill free for jump flashes and the outline for focus. */
-:root:root :is(
+:root[data-lens-theme="obsidian-deco"] :is(
   .lens-pane-tabs .lens-pane-tab[data-active="true"],
   .lens-header-side-tabs .lens-button[role="tab"][aria-selected="true"]
 ):not(:focus-visible) {

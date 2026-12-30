@@ -14,7 +14,7 @@ type Matters = {
   alerts?: readonly AgentHealthAlert[];
 };
 /** Agents that take no messages are one matter, however many they are. */
-export const countMatters = ({ rows, requests, alerts = [] }: Matters) => rows.length + requests.length + healthMatters(alerts);
+export const countMatters = ({ rows, requests, alerts = [] }: Matters) => rows.length + requests.length + healthMatters(alerts, "deco");
 
 /**
  * What needs the person, a card for each, longest waiting first; agents that

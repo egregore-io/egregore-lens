@@ -93,7 +93,7 @@ it("carries a plugin variant through a phone portal without changing global chro
 it("follows a loaded Lens design live without overriding an explicit project tab or refetching", async () => {
   const get = vi.fn(async (id: string) => {
     const record = detail(id, "Green");
-    Object.assign(record.project.metadata.appearance.board, { design: "deco" });
+    Object.assign(record.project.metadata.appearance.board, { design: "starlight" });
     return record;
   });
   const runtime = createTestRuntime({ projects: { get } } as never);
@@ -106,12 +106,12 @@ it("follows a loaded Lens design live without overriding an explicit project tab
       <ProjectThemeScope projectId="one">{createPortal(<Target name="portal" />, document.body)}</ProjectThemeScope>
     </LensRuntimeProvider>);
     const design = (id: string) => screen.getByTestId(id).dataset.pcDesign;
-    await waitFor(() => expect(design("portal")).toBe("deco"));
-    root.dataset.lensTheme = "obsidian-starlight";
     await waitFor(() => expect(design("portal")).toBe("starlight"));
-    expect(design("locked")).toBe("deco");
-    delete root.dataset.lensTheme;
+    root.dataset.lensTheme = "obsidian-deco";
     await waitFor(() => expect(design("portal")).toBe("deco"));
+    expect(design("locked")).toBe("starlight");
+    delete root.dataset.lensTheme;
+    await waitFor(() => expect(design("portal")).toBe("starlight"));
     expect(get).toHaveBeenCalledTimes(1);
   } finally {
     cleanup();

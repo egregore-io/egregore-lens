@@ -30,7 +30,6 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => {
     listProjectDocs: listProjectDocsMock,
     getProjectPlanComments: getProjectPlanCommentsMock,
     writeProjectDoc: writeProjectDocMock,
-    readProjectPageReview: () => new Promise(() => {}),
     CodeMirrorViewer: ({ contents, onChange, onSave }: PageSourceEditorProps) => (
       <textarea
         aria-label="Page source"

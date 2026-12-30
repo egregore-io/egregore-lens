@@ -1,11 +1,12 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
+import { useThemeScopeProps } from "@/ui/design/ThemeScope";
 import { DecoOverview } from "./DecoOverview";
 import { OverviewDial, type OverviewDialProps } from "./overview-dial/OverviewDial";
 import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import { ControlLayouts } from "./ControlLayouts";
 import type { Appearance, GlanceWidget } from "./projectAppearance";
 import { countedActionItems, knownActionItemKind, useActionColumns, type ProjectActivityEntry } from "@/ui/extensions/host";
-import { CurrentWork, LinkedAgents, RecentActivity } from "./HorizonCards";
+import { CurrentWork, LinkedAgents, RecentActivity, RecentlyClosed } from "./HorizonCards";
 import type { ProjectDashboardTab } from "./projectDashboardTabs";
 import "./project-sections.css";
 import type { ProjectOverviewProps } from "./ProjectOverview";
@@ -44,6 +45,7 @@ export function ProjectOverviewAtAGlance(props: Props) {
   const fleet = useOverviewFleet({ projectId, detail, sessions: props.sessions, onOpenSession: props.onOpenSession });
   const needs = useOverviewNeeds(props);
   useActionColumns(projectId);
+  const [foldersOpen, setFoldersOpen] = useState(false);
   const projectActions = actionsUnavailable ? [] : actions.filter(t => t.egregoreProjectId === projectId);
   const tickets = countedActionItems(projectActions)
     .sort((a, b) => b.updatedAt - a.updatedAt);
@@ -95,10 +97,11 @@ export function ProjectOverviewAtAGlance(props: Props) {
     }
   };
   const activity = <RecentActivity projectId={projectId} actions={projectActions} open={openActivity} />;
+  const deco = useThemeScopeProps()["data-pc-design"] === "deco";
   const phone = usePhoneLayout();
   const tracks = <OverviewTrackRows projectId={projectId} actions={actions} actionsUnavailable={actionsUnavailable}
     integrations={props.integrations} />;
-  if (!phone && props.layout === "horizon" && !props.widgets) {
+  if (deco && !phone && props.layout === "horizon" && !props.widgets) {
     return <div className="lens-glance pc-workspace">
       <OverviewDial projectId={projectId} tickets={tickets} current={current} closed={closed}
         total={partial || actionsUnavailable ? null : included.length} unavailable={actionsUnavailable}
@@ -109,7 +112,7 @@ export function ProjectOverviewAtAGlance(props: Props) {
       {header}
     </div>;
   }
-  if (props.layout === "horizon" && !props.widgets) {
+  if (deco && props.layout === "horizon" && !props.widgets) {
     return <div className="lens-glance pc-workspace">
       <DecoOverview projectId={projectId} name={detail?.project.name ?? "Project"}
         tickets={projectActions} unavailable={actionsUnavailable} current={current} closed={closed}
@@ -143,6 +146,13 @@ export function ProjectOverviewAtAGlance(props: Props) {
     {props.widgets ? <div className="lens-glance-stack lens-glance-page" data-arranged>
       {props.widgets.map(({id, size}) => <div key={id} data-pc-width={size}>{content[id]}</div>)}
     </div> : <>
+      {props.layout === "horizon" && <div className="pc-under">
+        {!actionsUnavailable && <RecentlyClosed tickets={closed} open={props.onOpenTicket} />}
+        <details onToggle={event => setFoldersOpen(event.currentTarget.open)}>
+          <summary>Folders</summary>
+          {(foldersOpen || (detail && !detail.resources.some(isWorkspaceResource))) && content.folders}
+        </details>
+      </div>}
       {(needs.count > 0 || needs.receipts.length > 0) && content.needs}
       <footer className="pc-project-details">
         <span>{detail?.project.name} · {stamp.toLocaleDateString("en-GB", {day: "numeric", month: "short", year: "numeric"})}

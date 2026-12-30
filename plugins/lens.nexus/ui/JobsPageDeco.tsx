@@ -36,6 +36,7 @@ import {
   ShieldOff,
   Trash2,
 } from "lucide-react";
+import { useDecoTheme } from "@/lib/lensTheme";
 import {
   Identicon,
   LineFigure,
@@ -75,6 +76,7 @@ import {
   type LoopsBackend,
 } from "./loopsApi";
 import type { NexusUi } from "./runtime";
+import { LoopsPage } from "./LoopsPage";
 import { openProfile } from "./components/NexusDirectory";
 import type { SystemIdentity } from "./systemIdentities";
 import { CompanionContent, useCompanionStands } from "@/ui/workbench/RailCompanion";
@@ -1574,11 +1576,6 @@ export function JobsPageDeco({
             onSave={handleSaveDraft}
             onCancel={() => setEditingDraft(null)}
           />
-          {model.offline && (
-            <p className="nx-jb-feedback" role="note">
-              Lens cannot run its own jobs right now. What you save here is kept, and it runs as soon as they start again.
-            </p>
-          )}
           {state.feedback.text && (
             <p
               className={`nx-jb-feedback${state.feedback.failed ? " is-failed" : ""}`}
@@ -1987,7 +1984,7 @@ export function JobsPageDeco({
                 ? "No job found. Search looks at names, what is watched, conditions, agents and projects."
                 : "No jobs here yet."}
             </p>
-            {!model.isSearching && (
+            {!model.isSearching && !model.offline && (
               <button
                 type="button"
                 className="nx-jb-btn nx-jb-btn-key"
@@ -2134,15 +2131,17 @@ export function JobsPageDeco({
             onKeyDown={handleSearchKeyDown}
           />
         </label>
-        <button
-          type="button"
-          className="nx-jb-btn nx-jb-btn-key"
-          onClick={openNewJobEditor}
-          data-testid="jobs-new-btn"
-        >
-          <Plus aria-hidden="true" />
-          New job
-        </button>
+        {!model.offline && (
+          <button
+            type="button"
+            className="nx-jb-btn nx-jb-btn-key"
+            onClick={openNewJobEditor}
+            data-testid="jobs-new-btn"
+          >
+            <Plus aria-hidden="true" />
+            New job
+          </button>
+        )}
       </header>
 
       <div className="nx-jb-kd">
@@ -2258,7 +2257,8 @@ function resolveMemberForTarget(
 
 /**
  * Surface wrapper shared by the dedicated `nexus-jobs` surface and the legacy
- * `nexus` dashboard `view === "loops" | "jobs"` route.
+ * `nexus` dashboard `view === "loops" | "jobs"` route. Renders the Obsidian
+ * Deco Jobs page when Deco is active and preserves `LoopsPage` in classic mode.
  */
 export function JobsSurfaceView({
   ui,
@@ -2267,6 +2267,7 @@ export function JobsSurfaceView({
   ui: NexusUi;
   initialQuery?: string;
 }) {
+  const deco = useDecoTheme();
   const snapshot = useNexusSnapshot(ui.store);
   const members = snapshot.members;
   const gateway = loopTargetGateway(snapshot);
@@ -2321,15 +2322,30 @@ export function JobsSurfaceView({
     [members, ui],
   );
 
+  if (deco) {
+    return (
+      <JobsPageDeco
+        backend={ui.ctx.backend}
+        ui={ui}
+        targets={targets}
+        targetLabels={targetLabels}
+        gatewayUrl={gateway}
+        owners={owners}
+        initialQuery={initialQuery}
+        onOpenAgent={handleOpenAgent}
+      />
+    );
+  }
+
   return (
-    <JobsPageDeco
+    <LoopsPage
       backend={ui.ctx.backend}
-      ui={ui}
+      initialQuery={initialQuery}
       targets={targets}
       targetLabels={targetLabels}
       gatewayUrl={gateway}
       owners={owners}
-      initialQuery={initialQuery}
+      onDashboard={() => ui.ctx.nav.openSurface("nexus", {}, { title: "Nexus" })}
       onOpenAgent={handleOpenAgent}
     />
   );

@@ -1,6 +1,6 @@
 import { PageComing } from "@/ui/design/patterns/layout";
 import { useShownHere } from "@/ui/workbench/frame/shownHere";
-import { useLookFamily } from "@/lib/lensTheme";
+import { useLensDesign } from "./projectDesign";
 import {
   useCallback,
   useEffect,
@@ -32,10 +32,7 @@ import {
   Textarea,
 } from "@/ui/design/primitives";
 import { StatusBadge } from "@/ui/design/patterns";
-import { ProjectLandscape, portfolioCovers } from "@/ui/design/ProjectLandscape";
-import { SectionArt } from "../project-wiki/SectionArt";
-import { ProjectCovers } from "./ProjectFigure";
-import { resolveDesign } from "./projectDesign";
+import { portfolioCovers } from "@/ui/design/ProjectLandscape";
 import {
   ensureProjectConciergeSession,
   enterProjectCodingMode,
@@ -1266,14 +1263,8 @@ function DashboardSurface({
     : effectiveDashboardTab === "threads" ? "threads"
     : effectiveDashboardTab === "overview" ? "control" : undefined;
   const center = themedTab ?? editing?.center ?? "control";
-  // The project's own choice first, then the cover it wears in the Projects Center.
-  const ownCover = projectDetail?.project.id === projectId ? projectDetail?.project.metadata?.cover : undefined;
-  const projectCovers = useMemo(() => new Map<string, unknown>(projectId ? [[projectId, ownCover ?? portfolioScenes.current.get(projectId) ??
-    portfolioCovers(visibleProjects.filter(p => p.status !== "archived")).get(projectId)]] : []), [projectId, ownCover, visibleProjects]);
-  const lookFamily = useLookFamily();
-  const pictures = resolveDesign(theme, themedTab, lookFamily);
   const themeScope = {
-    ...projectThemeScope(theme, themedTab, lookFamily),
+    ...projectThemeScope(theme, themedTab, useLensDesign()),
     ...(themedTab ? { "data-pc-layout": theme[themedTab].layout } : {}),
   };
   const showThemes = () => {
@@ -1444,6 +1435,7 @@ function DashboardSurface({
               openCommentCount={openCommentCount}
               onChange={selectWorkspaceTab}
               themesOpen={Boolean(editing)}
+              deco={themeScope["data-pc-design"] === "deco"}
             />
             <div className="pc-quick">
               <details key={effectiveDashboardTab} onBlur={event => {
@@ -1555,14 +1547,13 @@ function DashboardSurface({
             id="project-dashboard-panel"
             role={phone ? "region" : "tabpanel"}
           >
-            {effectiveDashboardTab === "reports" &&
-              <h1 className="pc-reports-title">Recent reports{pictures === "starlight" && <SectionArt section="reports" />}</h1>}
+            {themeScope["data-pc-design"] === "deco" && effectiveDashboardTab === "reports" &&
+              <h1 className="pc-reports-title">Recent reports</h1>}
             {effectiveDashboardTab === "statistics" ? (
               <ProjectStatistics key={scope.projectId} projectId={scope.projectId} name={selectedProject?.name ?? "Project"}
                 owner={actionItemsSource} revision={JSON.stringify(scopedActions.map(item => [item.id, item.updatedAt, item.status, item.assignee?.id]))}
                 onBack={() => chooseDashboardTab("overview")} />
             ) : atAGlance ? (
-              <ProjectCovers.Provider value={projectCovers}>
               <ProjectOverviewAtAGlance key={scope.projectId} widgets={theme.control.widgets}
                 layout={theme.control.layout}
                 navigate={chooseDashboardTab}
@@ -1590,7 +1581,6 @@ function DashboardSurface({
                 }}
                 renderHeader={renderProjectHero}
               />
-              </ProjectCovers.Provider>
             ) : effectiveDashboardTab === "overview" ? (<>
               {renderProjectHero()}
               <ProjectOverview
@@ -1709,7 +1699,6 @@ function DashboardSurface({
                   useNoteSender={useDecisionCardSender}
                   readDecisionBacklinks={readProjectDecisionBacklinks}
                   onOpenPage={openDecisionOrigin}
-                  scene={pictures === "starlight" ? <span className="pc-topic-scene" aria-hidden="true"><ProjectLandscape index={0} /></span> : undefined}
                 />
               </div>
             ) : effectiveDashboardTab === "jobs" && !jobsEntry ? (
@@ -1873,6 +1862,7 @@ function ProjectDashboardTabButton({
   ordered,
   active,
   themesOpen,
+  deco,
   projectId,
   onChange,
 }: {
@@ -1888,6 +1878,7 @@ function ProjectDashboardTabButton({
   ordered: readonly { id: ActiveProjectDashboardTab }[];
   active: ActiveProjectDashboardTab;
   themesOpen: boolean;
+  deco: boolean;
   projectId: string;
   onChange(tab: ActiveProjectDashboardTab): void;
 }) {
@@ -1933,7 +1924,7 @@ function ProjectDashboardTabButton({
       title={item.title ?? item.label}
     >
       {Icon && <Icon size={16} aria-hidden="true" />}
-      <span>{item.id === "overview" ? "Overview" : item.label}</span>
+      <span>{item.id === "overview" ? (deco ? "Overview" : "Control Center") : item.label}</span>
       {effectiveCount?.text != null ? (
         <StatusBadge aria-hidden="true" className="lens-projects-tab-count">
           {effectiveCount.text}
@@ -1950,6 +1941,7 @@ function ProjectDashboardTabs({
   integrationTabs,
   openCommentCount,
   themesOpen,
+  deco,
   onChange,
 }: {
   projectId: string;
@@ -1958,6 +1950,7 @@ function ProjectDashboardTabs({
   integrationTabs: readonly ProjectIntegrationTabEntry[];
   openCommentCount: number | null;
   themesOpen: boolean;
+  deco: boolean;
   onChange(tab: ActiveProjectDashboardTab): void;
 }) {
   const strip = useRef<HTMLDivElement>(null);
@@ -2015,6 +2008,7 @@ function ProjectDashboardTabs({
           ordered={ordered}
           active={active}
           themesOpen={themesOpen}
+          deco={deco}
           projectId={projectId}
           onChange={onChange}
         />

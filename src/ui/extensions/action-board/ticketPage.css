@@ -3,6 +3,65 @@
 .lens-ticket-popup:has(.ticket-page) {
   inline-size:min(100%,var(--lens-size-content-max));
 }
+.lens-task-open[data-ticket-detail]:not([data-editing=form]) > .u-stack {
+  container-type:inline-size;
+}
+.lens-task-open[data-ticket-detail]:not([data-editing=form]) > .u-stack > :is(.lens-board-detail-header,.lens-board-detail-body) {
+  box-sizing:border-box;
+  width:100%;
+  max-inline-size:var(--lens-size-content-max);
+  margin-inline:auto;
+  padding:var(--lens-space-2) clamp(var(--lens-space-3), 2.5cqi, var(--lens-space-6));
+  border:0;
+}
+.lens-task-open[data-ticket-detail]:not([data-editing=form]) > .u-stack > .lens-board-detail-body > .lens-task-read > * {
+  max-inline-size:none;
+}
+[data-ticket-detail] .lens-board-detail-header-row {
+  flex-wrap:wrap;
+  min-block-size:var(--lens-size-header);
+  gap:var(--lens-space-1);
+}
+[data-ticket-detail] .lens-board-detail-back-btn {margin-inline-end:var(--lens-space-2);}
+[data-ticket-detail] .lens-task-read > .lens-task-meta {
+  gap:var(--lens-space-1);
+  font-size:var(--lens-text-xs);
+}
+[data-ticket-detail] .lens-task-read > .lens-task-meta > .lens-task-chip {
+  background:none;
+  border:0;
+  padding-inline:0;
+}
+[data-ticket-detail] .lens-task-read > .lens-task-meta > .lens-task-meta-tail {margin-inline-start:auto;}
+.ticket-byline {
+  order:-1;
+  display:inline-flex;
+  align-items:center;
+  flex-wrap:wrap;
+  gap:var(--lens-space-1);
+  min-inline-size:0;
+  overflow-wrap:anywhere;
+  color:var(--lens-text-muted);
+  font-size:var(--lens-text-xs);
+}
+.ticket-byline:has(.lens-board-ticket-tags) {flex:1 1 8rem;}
+.ticket-byline > .lens-board-ticket-tags {max-inline-size:100%;flex-wrap:wrap;}
+.ticket-byline:empty {display:none;}
+.ticket-byline > :first-child:not([title]) {margin-inline-end:var(--lens-space-2);}
+[data-ticket-detail] .lens-task-read > .lens-task-meta > .lens-board-status-chip {
+  border-color:transparent;
+  font-size:var(--lens-text-xs);
+  color:var(--lens-text-muted);
+  padding-inline:0;
+}
+[data-ticket-detail] .lens-board-detail-header-row .lens-board-detail-title {
+  order:5;
+  flex:1 0 100%;
+  margin:0;
+  font:600 clamp(21px,4cqi,24px)/var(--lens-line-tight) var(--lens-font-display);
+  overflow-wrap:anywhere;
+  white-space:normal;
+}
 .ticket-page {container:ticket / inline-size;width:100%;min-width:0;}
 .ticket-layout {
   display:grid;
@@ -149,8 +208,27 @@
 @container ticket (min-width:620px) {
   .ticket-layout {grid-template-columns:minmax(0,1fr) minmax(212px,32%);}
 }
+[data-ticket-detail] > .u-stack[hidden] {display:none;}
+[data-ticket-detail] .ticket-identity {
+  display:inline-flex;
+  gap:var(--lens-space-1);
+  align-items:center;
+  margin-inline-end:auto;
+  background:var(--lens-bg-tertiary);
+  padding:var(--lens-space-1) var(--lens-space-2);
+  border-radius:var(--lens-radius-md);
+  font:var(--lens-text-sm) var(--lens-font-mono);
+}
 .ticket-identity .ticket-id {font:inherit;color:inherit;}
-.ticket-more summary {
+[data-ticket-detail] .lens-board-detail-header-row {row-gap:var(--lens-space-5);}
+[data-ticket-detail] .lens-board-detail-header-row .lens-board-status-chip {
+  border-radius:var(--lens-radius-full);
+  background:var(--lens-bg-tertiary);
+  color:var(--lens-text-secondary);
+  padding:var(--lens-space-1) var(--lens-space-2);
+}
+[data-ticket-detail] .lens-task-read > .lens-task-meta > .lens-task-meta-tail {margin-inline-start:0;}
+.ticket-audit-link,.ticket-more summary {
   display:inline-flex;
   align-items:center;
   gap:var(--lens-space-1);
@@ -161,7 +239,8 @@
   cursor:pointer;
   min-height:var(--lens-space-7);
 }
-.ticket-more summary:hover {color:var(--lens-text-primary);}
+.ticket-audit-link {margin-inline-start:auto;}
+.ticket-audit-link:hover,.ticket-more summary:hover {color:var(--lens-text-primary);}
 .ticket-more {position:relative;}
 .ticket-more > button {
   position:absolute;
@@ -182,6 +261,10 @@
 .ticket-brief > div.ticket-subtasks {padding:var(--lens-space-3) var(--lens-space-2);}
 .lens-ticket-popup:has(.ticket-page) {
   max-block-size:calc(100dvh - var(--lens-space-8));
+}
+.lens-task-open[data-ticket-detail]:not([data-editing=form]) > .u-stack,
+.lens-task-open[data-ticket-detail]:not([data-editing=form]) > .u-stack > :is(.lens-board-detail-header,.lens-board-detail-body) {
+  background:var(--lens-bg-primary);
 }
 .ticket-page .ticket-aside .ticket-fold,.ticket-aside .ticket-decisions summary,.ticket-aside .ticket-work summary {
   font-weight:400;

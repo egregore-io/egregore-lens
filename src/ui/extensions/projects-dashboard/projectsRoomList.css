@@ -28,7 +28,7 @@
   .projects-list-heading > h2 { flex: 1; }
   .projects-list .lens-list-entry { min-height: 60px; padding-block: 4px; }
   .projects-list .lens-list-entry-mark { position: relative; width: 48px; }
-  .projects-list .lens-list-entry-mark > :is(.lens-engraved, .project-cover-figure) { width: 48px; height: 48px; }
+  .projects-list .lens-list-entry-mark > .lens-engraved { width: 48px; height: 48px; }
   .projects-list .lens-list-entry-mark > svg { width: 16px; height: 16px; }
   .projects-live { position: absolute; inset: auto 5px 5px auto; width: 8px; height: 8px; border-radius: 50%; background: var(--lens-good); }
 
@@ -58,7 +58,7 @@
   .projects-figures { display: grid; justify-items: center; gap: 2px; padding-block: 4px; }
   .projects-figure { position: relative; display: grid; place-items: center; width: 40px; height: 40px; border-radius: var(--lens-radius-lg); color: var(--lens-text-faint); font-size: var(--lens-text-micro); cursor: pointer; }
   .projects-figure:is(:hover, [aria-current]) { background: var(--lens-bg-active); color: var(--lens-text-primary); }
-  .projects-figure > :is(.lens-engraved, .project-cover-figure) { width: 34px; height: 34px; color: var(--lens-text-primary); }
+  .projects-figure > .lens-engraved { width: 34px; height: 34px; color: var(--lens-text-primary); }
   .projects-figure > svg { width: 16px; height: 16px; }
   .projects-figure > small { position: absolute; inset: 0 0 auto auto; display: grid; place-items: center; min-width: 15px; height: 15px; padding: 0 3px; border-radius: var(--lens-radius-full); background: var(--lens-warning); color: color-mix(in srgb, var(--lens-warning) 10%, black); font-size: .625rem; font-weight: 600; }
   .projects-figure > .projects-live { inset: auto 3px 3px auto; }

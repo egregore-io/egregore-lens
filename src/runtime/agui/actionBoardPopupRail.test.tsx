@@ -59,7 +59,7 @@ it.each([
         act(() => { expect(openTicketPopup(child)).toBe(true); });
       }
       const popup = await screen.findByRole("dialog", { name: child.ref });
-      const name = entry === "parent breadcrumb" ? /^Part of T-31, Parent ticket/ : parent.ref;
+      const name = entry === "parent breadcrumb" ? "Open T-31 Parent ticket" : parent.ref;
       const link = await within(popup).findByRole("button", { name });
       const before = layout.state.regions.right;
       if (gesture === "middle") fireEvent(link, new MouseEvent("auxclick", { button: 1, bubbles: true, cancelable: true }));

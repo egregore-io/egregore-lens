@@ -1,5 +1,3 @@
-import type { CSSProperties } from "react";
-
 // The Spotlight illustrations use a single crop for the large cover and the
 // small section books. All strokes use the section's current theme colour.
 const curves = Array.from({ length: 19 }, (_, index) => index);
@@ -7,9 +5,9 @@ const reportEnds = [78, 89, 97, 100, 98, 91, 81, 70, 61, 56, 56, 62, 72, 82, 93,
 const reportLengths = [36, 31, 21, 10, 5, 7, 17, 28, 35, 34, 25, 14, 6, 5, 13, 24, 33, 35, 29];
 const decisionRadii = [53, 52, 49, 44, 39, 35, 29, 25, 22, 22, 23, 25, 30, 35, 39, 45, 49, 52, 52];
 
-export function SectionArt({ section, className = "lens-nerve-art", style }: { section: string; className?: string; style?: CSSProperties }) {
+export function SectionArt({ section }: { section: string }) {
   return (
-    <svg className={className} style={style} data-section-art={section} viewBox="0 0 300 130" preserveAspectRatio="xMidYMid slice"
+    <svg className="lens-nerve-art" viewBox="0 0 300 130" preserveAspectRatio="xMidYMid slice"
       fill="none" stroke="currentColor" strokeWidth={section === "rcas" ? 1.35 : 1.3} aria-hidden="true" focusable="false">
       {curves.map(i => {
         const delta = i * 4;

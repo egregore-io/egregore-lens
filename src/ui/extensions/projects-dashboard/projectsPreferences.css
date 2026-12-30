@@ -4,6 +4,35 @@
     .lens-set .pp-project.lens-row { grid-template-columns: minmax(0, 1fr) auto; }
     .lens-set .pp-project > .lens-row-lead { display: none; }
   }
+  /* A9 uses a 1240px column including two 64px gutters at full width. */
+  .lens-settings-main:has(.projects-prefs) {
+    & > :is(.lens-settings-shell-head, .lens-settings-content) {
+      box-sizing: border-box;
+      inline-size: min(1112px, 92%); /* lens-style-allow: A9 content measure */
+      margin-inline: auto;
+    }
+    & > .lens-settings-content {
+      padding-inline: 0;
+      padding-block-start: var(--lens-space-5);
+    }
+  }
+  .lens-settings-main:has(.projects-prefs) > .lens-settings-shell-head {
+    overflow: hidden;
+    position: relative;
+    isolation: isolate;
+    margin-block: clamp(var(--lens-space-4), 3%, 44px) 0; /* lens-style-allow: A9 top inset */
+    padding: var(--lens-space-5) 36% var(--lens-space-5) var(--lens-space-4);
+    background: var(--lens-bg-secondary);
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: var(--lens-radius-lg);
+    &::before {
+      content: "";
+      position: absolute;
+      inset: 0 0 0 64%;
+      z-index: -1;
+      background: url("../../design/projectDeco.svg#horizon") center / cover no-repeat;
+    }
+  }
   .projects-prefs {
     container: projects-prefs / inline-size;
     font-size: var(--lens-text-base);

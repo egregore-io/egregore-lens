@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useDecoTheme } from "@/lib/lensTheme";
 import { humanErrorMessage } from "@/lib/humanErrors";
 import { missingHarnessHint } from "../harnesses";
 import { useNexusSnapshot } from "../hooks";
@@ -17,6 +18,7 @@ import { AccountSignInDialog } from "./AccountSignIn";
 import { formatHarnessLabel } from "./HarnessMark";
 import { useProgramInstall } from "../programInstall";
 import { FirstChatView } from "./FirstChatView";
+import { NewAgentModal } from "./NewAgentModal";
 import { AgentSetupCard, type SetupProgram } from "./AgentSetupCard";
 import { chosenTools, finishStart, isChanged, NO_SETUP, startParts, type AfterStart, type AgentSetup } from "../agentSetup";
 import { chatMentionControl } from "../chatMentions";
@@ -146,7 +148,9 @@ export function FirstChat({ ui, landing = false, install, onInstall }: {
   const [cancelledLogin, setCancelledLogin] = useState<{ source: string; kind: LaunchableHarness } | null>(null);
   const [choosingAgain, setChoosingAgain] = useState(false);
   const [refusal, setRefusal] = useState<{ kind: LaunchableHarness; why: SignInRefusal } | null>(null);
-  /** The card for the setup of the agent. */
+  const [advanced, setAdvanced] = useState<string | null>(null);
+  /** Obsidian Deco has a card for the setup; the other designs have today's window. */
+  const deco = useDecoTheme();
   const [card, setCard] = useState<{ openAt?: "project" } | null>(null);
   const [setup, setSetup] = useState<AgentSetup>(NO_SETUP);
   const changeSetup = useCallback((change: Partial<AgentSetup>) => setSetup(old => ({ ...old, ...change })), []);
@@ -287,6 +291,7 @@ export function FirstChat({ ui, landing = false, install, onInstall }: {
 
   useEffect(() => {
     let cancelled = false;
+    setAdvanced(null);
     setLimit(null);
     setRetrySource(null);
     setLogin(null);
@@ -1341,8 +1346,9 @@ export function FirstChat({ ui, landing = false, install, onInstall }: {
       text={installation?.text || text} onText={installation ? installation.setText : writeText} onSend={installation ? installation.queue : () => {
         if (preparing || pendingInventory) holdMessage();
         else void send();
-      }} settingsChanged={isChanged(setup) || attached.length > 0} onAdvanced={openAt => {
+      }} settingsChanged={deco && (isChanged(setup) || attached.length > 0)} onAdvanced={openAt => {
         if (ready && current() && !creatingRef.current && !pending && !running && choices.length && !problem) {
+          if (!deco) return setAdvanced(key);
           files.restoreAttachments(images.current);
           images.current = [];
           setSetupSeen(true);
@@ -1415,7 +1421,7 @@ export function FirstChat({ ui, landing = false, install, onInstall }: {
           if (!pending && !running) giveBack();
         }
       }} />}
-    {card && !opening && !installation && !pick && !connecting && !login && <AgentSetupCard
+    {card && deco && !opening && !installation && !pick && !connecting && !login && <AgentSetupCard
       name={name} onName={rename} onAnotherName={() => {
         const next = suggestAgentName([...names(snapshot), name]);
         setName(next.charAt(0).toUpperCase() + next.slice(1));
@@ -1438,5 +1444,15 @@ export function FirstChat({ ui, landing = false, install, onInstall }: {
       text={text} onText={writeText} files={files} mentions={chatMentionControl(snapshot)}
       error={error} busy={busy} ready={ready && !loading && !pending && !running} here={!wantedKind} openAt={card.openAt}
       onStart={() => void send(false, true)} onClose={() => { setCard(null); setWantedKind(null); }} />}
+    {advanced === key && ready && !loading && !problem && choices.length > 0 && <NewAgentModal ui={ui} source={launchSource} availability={rows.length ? rows : undefined} initialProject={project} projects={projects} initialRole={role} initialName={name} initialKind={kind} initialPrompt={text}
+      onClose={() => setAdvanced(null)} onLaunched={(target, authority) => {
+        setAdvanced(null);
+        setSent(true);
+        setText("");
+        if (current()) {
+          if (authority) ui.openAgentSession(target, authority);
+          else ui.openAgentSession(target);
+        }
+      }} />}
   </>;
 }

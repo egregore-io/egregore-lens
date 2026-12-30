@@ -319,3 +319,183 @@ def test_windows_recording_rejects_redirected_directory(monkeypatch):
     monkeypatch.setattr(fallback, "os", SimpleNamespace(name="nt"))
     info = SimpleNamespace(st_mode=stat.S_IFDIR, st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT)
     assert not fallback._private_dir(SimpleNamespace(lstat=lambda: info))
+
+
+def test_recording_root_inspect_and_write_preserves_other_nexus_toml_settings():
+    import tempfile
+    import tomllib
+    from lens.recording_root import inspect_recording_root, write_recording_root
+
+    with tempfile.TemporaryDirectory() as raw_base:
+        base = Path(raw_base)
+        os.chmod(base, 0o700)
+        home = base / "nexus-home"
+        home.mkdir(mode=0o700)
+        os.chmod(home, 0o700)
+        custom_a = base / "archive-a"
+        custom_a.mkdir(mode=0o700)
+        os.chmod(custom_a, 0o700)
+        (custom_a / "sample.pact").write_bytes(b"1234567890")
+        custom_b = base / "archive-b"
+        custom_b.mkdir(mode=0o700)
+        os.chmod(custom_b, 0o700)
+
+        toml_path = home / "nexus.toml"
+        toml_path.write_text(
+            'db_url = "sqlite:///tmp/nexus.db"\n\n'
+            "[peer]\n"
+            "allow_talk_links = true\n\n"
+            "[recording]\n"
+            "keep_extra = 42\n",
+            encoding="utf-8",
+        )
+
+        before = inspect_recording_root(home)
+        assert before["configured"] is False
+        assert before["path"] == str(home / "recordings")
+        assert before["exists"] is False
+        assert before["error"] is None
+
+        updated = write_recording_root(home, str(custom_a))
+        assert updated["configured"] is True
+        assert updated["path"] == str(custom_a)
+        assert updated["exists"] is True
+        assert updated["bytes"] == 10
+        parsed = tomllib.loads(toml_path.read_text(encoding="utf-8"))
+        assert parsed["db_url"] == "sqlite:///tmp/nexus.db"
+        assert parsed["peer"] == {"allow_talk_links": True}
+        assert parsed["recording"] == {"keep_extra": 42, "root": str(custom_a)}
+
+        replaced = write_recording_root(home, str(custom_b))
+        assert replaced["path"] == str(custom_b)
+        assert tomllib.loads(toml_path.read_text(encoding="utf-8"))["recording"] == {
+            "keep_extra": 42,
+            "root": str(custom_b),
+        }
+
+        # Reject 0755 leaf and group/world-writable non-sticky ancestors (matching Nexus config.ts).
+        if os.name != "nt":
+            open_leaf = base / "open-0755"
+            open_leaf.mkdir()
+            os.chmod(open_leaf, 0o755)
+            with pytest.raises(ValueError, match="0700"):
+                write_recording_root(home, str(open_leaf))
+
+            unsafe_parent = base / "unsafe-parent"
+            unsafe_parent.mkdir()
+            os.chmod(unsafe_parent, 0o775)
+            nested_leaf = unsafe_parent / "private-leaf"
+            nested_leaf.mkdir()
+            os.chmod(nested_leaf, 0o700)
+            with pytest.raises(ValueError, match="ancestor"):
+                write_recording_root(home, str(nested_leaf))
+
+        # Reject relative path, .., symlink target, and missing folder without touching disk.
+        link = base / "symlink-dir"
+        link.symlink_to(custom_a)
+        for bad in ("relative/dir", str(custom_a / ".." / "archive-b"), str(link), str(base / "missing")):
+            with pytest.raises(ValueError):
+                write_recording_root(home, bad)
+        assert tomllib.loads(toml_path.read_text(encoding="utf-8"))["recording"]["root"] == str(custom_b)
+
+        # Renaming a configured folder retains configured=True, the configured path, exists=False, and error.
+        renamed = base / "archive-b-moved"
+        custom_b.rename(renamed)
+        missing_state = inspect_recording_root(home)
+        assert missing_state["configured"] is True
+        assert missing_state["path"] == str(custom_b)
+        assert missing_state["defaultPath"] == str(home / "recordings")
+        assert missing_state["exists"] is False
+        assert missing_state["bytes"] is None
+        assert missing_state["error"] is not None
+
+        # Reset removes only `root` and keeps `keep_extra` and other sections intact.
+        reset = write_recording_root(home, None)
+        assert reset["configured"] is False
+        assert reset["path"] == str(home / "recordings")
+        assert tomllib.loads(toml_path.read_text(encoding="utf-8"))["recording"] == {"keep_extra": 42}
+
+        # Refuse malformed nexus.toml rather than overwriting it.
+        toml_path.write_text("[recording\nbroken = true\n", encoding="utf-8")
+        with pytest.raises(ValueError, match="could not be parsed"):
+            write_recording_root(home, str(custom_a))
+        assert toml_path.read_text(encoding="utf-8") == "[recording\nbroken = true\n"
+
+
+def test_recording_root_unmapped_userns_accepts_fixed_system_ancestors_only(monkeypatch):
+    if os.name == "nt":
+        pytest.skip("POSIX user namespace ownership semantics")
+    import stat
+    from lens import recording_root
+
+    uid = os.getuid()
+    overflow = 65534
+    leaf = Path("/tmp/user-sandbox/recordings")
+    user_parent = Path("/tmp/user-sandbox")
+    other_parent = Path("/tmp/other-user")
+    other_leaf = other_parent / "recordings"
+    workspace_mount = Path("/workspace")
+    workspace_leaf = workspace_mount / "recordings"
+
+    def fake_lstat(self: Path):
+        if self == Path("/"):
+            return SimpleNamespace(st_mode=stat.S_IFDIR | 0o755, st_uid=overflow)
+        if self == Path("/tmp"):
+            return SimpleNamespace(st_mode=stat.S_IFDIR | 0o1777, st_uid=overflow)
+        if self == user_parent:
+            return SimpleNamespace(st_mode=stat.S_IFDIR | 0o700, st_uid=uid)
+        if self in (other_parent, workspace_mount):
+            return SimpleNamespace(st_mode=stat.S_IFDIR | 0o755, st_uid=overflow)
+        if self in (leaf, other_leaf, workspace_leaf):
+            return SimpleNamespace(st_mode=stat.S_IFDIR | 0o700, st_uid=uid)
+        raise FileNotFoundError(self)
+
+    monkeypatch.setattr(Path, "lstat", fake_lstat)
+
+    # Exercise real _unmapped_root_uid() with mocked /proc data.
+    proc_files: dict[str, str | Exception] = {}
+    orig_read_text = Path.read_text
+
+    def fake_read_text(self: Path, *args, **kwargs):
+        key = str(self)
+        if key in proc_files:
+            val = proc_files[key]
+            if isinstance(val, Exception):
+                raise val
+            return val
+        return orig_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", fake_read_text)
+    monkeypatch.setattr(recording_root.sys, "platform", "linux")
+
+    # 1. Mapped root -> None (normal host/container rejects overflowuid on /tmp).
+    proc_files["/proc/self/uid_map"] = "         0          0 4294967295\n"
+    proc_files["/proc/sys/kernel/overflowuid"] = "65534\n"
+    assert recording_root._unmapped_root_uid() is None
+    with pytest.raises(ValueError, match="another user"):
+        recording_root._validate_checked_dir(leaf, private_leaf=True)
+
+    # 2. Missing uid_map -> None.
+    proc_files["/proc/self/uid_map"] = FileNotFoundError("/proc/self/uid_map")
+    assert recording_root._unmapped_root_uid() is None
+
+    # 3. Malformed uid_map / empty uid_map / malformed overflowuid -> None.
+    for bad_map, bad_overflow in (
+        ("not-a-valid-map\n", "65534\n"),
+        ("1000 1000\n", "65534\n"),
+        ("\n   \n", "65534\n"),
+        ("1000 1000 1\n", "not-an-int\n"),
+        ("1000 1000 1\n", "0\n"),
+    ):
+        proc_files["/proc/self/uid_map"] = bad_map
+        proc_files["/proc/sys/kernel/overflowuid"] = bad_overflow
+        assert recording_root._unmapped_root_uid() is None
+
+    # 4. Unmapped root (single-UID userns): / and /tmp pass; /workspace/recordings, /tmp/other-user, and overflow leaf stay rejected.
+    proc_files["/proc/self/uid_map"] = f"  {uid}  {uid}  1\n"
+    proc_files["/proc/sys/kernel/overflowuid"] = f"{overflow}\n"
+    assert recording_root._unmapped_root_uid() == overflow
+    recording_root._validate_checked_dir(leaf, private_leaf=True)
+    for bad_target in (workspace_leaf, other_leaf, other_parent):
+        with pytest.raises(ValueError, match="another user"):
+            recording_root._validate_checked_dir(bad_target, private_leaf=True)

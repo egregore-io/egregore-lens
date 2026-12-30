@@ -56,6 +56,30 @@ def nexus_source_info(db_path: Path | None = None) -> LogSourceInfo:
     )
 
 
+def count_nexus_log_warnings_today(db_path: Path | None = None) -> int | None:
+    """Count Nexus warn/error events since local midnight from logs.db (read-only)."""
+    path = db_path or resolve_nexus_logs_db_path()
+    if path.is_symlink() or not path.is_file():
+        return None
+    local_now = datetime.now().astimezone()
+    midnight = local_now.replace(hour=0, minute=0, second=0, microsecond=0)
+    since_ms = int(midnight.timestamp() * 1000)
+    try:
+        conn = _open_readonly(path)
+    except sqlite3.Error:
+        return None
+    try:
+        row = conn.execute(
+            "SELECT COUNT(*) FROM log_events WHERE ts_ms >= ? AND LOWER(level) IN ('warn', 'warning', 'error', 'err')",
+            (since_ms,),
+        ).fetchone()
+        return int(row[0]) if row is not None else 0
+    except sqlite3.Error:
+        return None
+    finally:
+        conn.close()
+
+
 def _parse_lens_nexus_line(context: LogParseContext, raw: str) -> ParsedLogLine:
     raw_hash = hashlib.sha256(raw.encode("utf-8", "replace")).hexdigest()[:16]
     line_id = f"{context.source_id}:{context.line_number or 0}:{raw_hash}"

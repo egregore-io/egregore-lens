@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { NexusSettingsDeco } from "./NexusSettingsDeco";
 import { AgentRamStore, setAgentRamStoreForTest } from "./agentRamStore";
 import { AgentAccountStore, setAgentAccountStoreForTest } from "./agentAccountStore";
 import { NexusConnectionStore, setNexusConnectionStoreForTest } from "./nexusConnectionStore";
 import {
+  createLegacyNexusSystemAdapter,
   EMPTY_NEXUS_SYSTEM_DATA,
   NexusSystemStore,
   setNexusSystemStoreForTest,
@@ -223,5 +224,391 @@ describe("NexusSettingsDeco", () => {
     expect(screen.getAllByText("Managed by Lens").length).toBeGreaterThanOrEqual(4);
     expect(screen.queryByText("Running")).toBeNull();
     expect(screen.queryByTestId("nexus-settings-plugin-sheet")).toBeNull();
+  });
+
+  it("renders live plugins, check-up findings, undelivered messages sheet, and Records with nexus.toml recording folder", async () => {
+    const { ui } = makeMockUi();
+    installStores(ui);
+
+    const retried: string[] = [];
+    const dismissed: string[] = [];
+    const openedFolders: string[] = [];
+    const savedRoots: Array<string | null> = [];
+    let openedLog = false;
+
+    setNexusSystemStoreForTest(
+      ui,
+      new NexusSystemStore({
+        readSystemState: async () => ({
+          ...EMPTY_NEXUS_SYSTEM_DATA,
+          capabilities: {
+            ...EMPTY_NEXUS_SYSTEM_DATA.capabilities,
+            checkup: true,
+            undelivered: true,
+            undeliveredActions: true,
+            pluginsList: true,
+            logs: true,
+            recordingsFolder: true,
+          },
+          plugins: [
+            {
+              id: "proxy",
+              name: "Proxy",
+              version: "0.3.9",
+              description: "Streams answers live",
+              running: true,
+              error: null,
+              capabilities: ["proxy.stream"],
+            },
+            {
+              id: "weather",
+              name: "Weather",
+              version: "1.0.0",
+              description: "External plugin",
+              running: false,
+              error: "Missing configuration",
+              capabilities: ["weather.read"],
+            },
+          ],
+          undelivered: [
+            {
+              id: "dlq_1",
+              from: "operator",
+              to: "helper",
+              body: "Check the nightly log",
+              reason: "Agent stopped",
+              at: 1_798_000_000_000,
+            },
+          ],
+          logWarningsToday: 2,
+          logRetentionDays: 3,
+          recordingsPath: "/home/user/.nexus/recordings",
+          recordingsConfigured: false,
+          recordingsDefaultPath: "/home/user/.nexus/recordings",
+          recordingsExists: true,
+          recordingsBytes: 512 * 1024 * 1024,
+          recordingsError: null,
+        }),
+        runCheckup: async () => [
+          {
+            id: "plugin:weather",
+            title: "Weather plugin is not running",
+            detail: "Missing configuration",
+            actionLabel: null,
+            actionTarget: null,
+          },
+        ],
+        retryUndelivered: async (id) => {
+          retried.push(id);
+        },
+        dismissUndelivered: async (id) => {
+          dismissed.push(id);
+        },
+        openLog: async () => {
+          openedLog = true;
+        },
+        openRecordingsFolder: async (folderPath) => {
+          openedFolders.push(folderPath);
+        },
+        setRecordingRoot: async (root) => {
+          savedRoots.push(root);
+          return {
+            path: root ?? "/home/user/.nexus/recordings",
+            configured: Boolean(root),
+            defaultPath: "/home/user/.nexus/recordings",
+            exists: true,
+            bytes: 0,
+            error: null,
+          };
+        },
+        subscribeInvalidation: () => () => {},
+      }),
+    );
+
+    await act(async () => {
+      render(<NexusSettingsDeco ui={ui} />);
+      await Promise.resolve();
+    });
+
+    // General: Check-up renders real findings and Undelivered opens side sheet with Send again / Let it go.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Check now" }));
+      await Promise.resolve();
+    });
+    expect(screen.getByText("Weather plugin is not running")).toBeTruthy();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "See 1" }));
+    });
+    expect(screen.getByTestId("nexus-settings-undelivered-sheet")).toBeTruthy();
+    expect(screen.getByText("Check the nightly log")).toBeTruthy();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Requeue" }));
+      await Promise.resolve();
+    });
+    expect(retried).toEqual(["dlq_1"]);
+    expect(
+      screen.getByTestId("nexus-settings-undelivered-sheet").textContent,
+    ).toContain("Requeued for delivery.");
+    expect(
+      screen.getByTestId("nexus-settings-undelivered-sheet").textContent,
+    ).toContain("Nothing waits. Every message has arrived.");
+    expect(
+      screen.getAllByText("Nothing waits. Every message has arrived.").length,
+    ).toBe(2);
+
+    // Close undelivered sheet via Escape
+    await act(async () => {
+      fireEvent.keyDown(window, { key: "Escape" });
+    });
+    expect(screen.queryByTestId("nexus-settings-undelivered-sheet")).toBeNull();
+
+    // Plugins tab: live inventory shows Managed by Lens + Others and opens detail sheet.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("tab", { name: /Plugins/i }));
+    });
+    expect(screen.getByText("Others")).toBeTruthy();
+    expect(screen.getByText("Weather")).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(screen.getByText("Weather"));
+    });
+    expect(screen.getByTestId("nexus-settings-plugin-sheet")).toBeTruthy();
+    expect(screen.getByText("weather.read")).toBeTruthy();
+    await act(async () => {
+      fireEvent.keyDown(window, { key: "Escape" });
+    });
+
+    // Records tab: Log opens logs surface, Recordings shows path + opens folder + edits nexus.toml root.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("tab", { name: /^Records/i }));
+    });
+    expect(screen.getByText("3 days")).toBeTruthy();
+    expect(screen.getByText("/home/user/.nexus/recordings")).toBeTruthy();
+
+    await act(async () => {
+      fireEvent.click(screen.getByText("Log"));
+      await Promise.resolve();
+    });
+    expect(openedLog).toBe(true);
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Open folder" }));
+      await Promise.resolve();
+    });
+    expect(openedFolders).toEqual(["/home/user/.nexus/recordings"]);
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Change folder" }));
+    });
+    const input = screen.getByLabelText(/Recording folder in nexus\.toml/i) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "/srv/nexus-recordings" } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      await Promise.resolve();
+    });
+    expect(savedRoots).toEqual(["/srv/nexus-recordings"]);
+    expect(screen.getByText("/srv/nexus-recordings")).toBeTruthy();
+    expect(dismissed).toEqual([]);
+  });
+
+  it("omits local DLQ mutations when unsupported and retains missing configured recording folder with Reset and no Open button", async () => {
+    const { ui } = makeMockUi();
+    installStores(ui);
+    const resetCalls: Array<string | null> = [];
+
+    setNexusSystemStoreForTest(
+      ui,
+      new NexusSystemStore({
+        readSystemState: async () => ({
+          ...EMPTY_NEXUS_SYSTEM_DATA,
+          capabilities: {
+            ...EMPTY_NEXUS_SYSTEM_DATA.capabilities,
+            undelivered: true,
+            undeliveredActions: false,
+            recordingsFolder: true,
+          },
+          undelivered: [
+            {
+              id: "dlq_local",
+              from: "operator",
+              to: "helper",
+              body: "Queued locally",
+              reason: "Agent stopped",
+              at: 1_798_000_000_000,
+            },
+          ],
+          recordingsPath: "/srv/moved-recordings",
+          recordingsConfigured: true,
+          recordingsDefaultPath: "/home/user/.nexus/recordings",
+          recordingsExists: false,
+          recordingsBytes: null,
+          recordingsError: "The configured recording folder does not exist.",
+        }),
+        setRecordingRoot: async (root) => {
+          resetCalls.push(root);
+          return {
+            path: "/home/user/.nexus/recordings",
+            configured: false,
+            defaultPath: "/home/user/.nexus/recordings",
+            exists: false,
+            bytes: null,
+            error: null,
+          };
+        },
+        subscribeInvalidation: () => () => {},
+      }),
+    );
+
+    await act(async () => {
+      render(<NexusSettingsDeco ui={ui} />);
+      await Promise.resolve();
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "See 1" }));
+    });
+    expect(screen.getByText("Queued locally")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Requeue" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Let it go" })).toBeNull();
+
+    await act(async () => {
+      fireEvent.keyDown(window, { key: "Escape" });
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("tab", { name: /^Records/i }));
+    });
+    expect(screen.getByText("/srv/moved-recordings")).toBeTruthy();
+    expect(screen.getByText("The configured recording folder does not exist.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Open folder" })).toBeNull();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Reset to default" }));
+      await Promise.resolve();
+    });
+    expect(resetCalls).toEqual([null]);
+  });
+
+  it("clears stale rows on gateway switch, ignores late prior responses, enforces count=1, and listens on bridgeLive.onEvent", async () => {
+    let sourceEpoch = 1;
+    let gatewayUrl = "http://gateway-a.local";
+    const storeListeners = new Set<() => void>();
+    const invokeCalls: Array<{ cmd: string; args: Record<string, unknown> }> = [];
+    let resolveA!: (val: Record<string, unknown>) => void;
+    let resolveB!: (val: Record<string, unknown>) => void;
+    let dlqReply: Record<string, unknown> = { count: 0 };
+
+    const ui = {
+      store: {
+        getSnapshot: () => ({
+          sourceEpoch,
+          status: { gatewayUrl },
+        }),
+        subscribe: (fn: () => void) => {
+          storeListeners.add(fn);
+          return () => storeListeners.delete(fn);
+        },
+      },
+      ctx: {
+        backend: {
+          invoke: async (cmd: string, args: Record<string, unknown>) => {
+            invokeCalls.push({ cmd, args });
+            if (cmd === "system_status") {
+              if (args.expectedGatewayUrl === "http://gateway-a.local") {
+                return await new Promise<Record<string, unknown>>((resolve) => {
+                  resolveA = resolve;
+                });
+              }
+              return await new Promise<Record<string, unknown>>((resolve) => {
+                resolveB = resolve;
+              });
+            }
+            if (cmd === "system_dlq_retry") {
+              return dlqReply;
+            }
+            return {};
+          },
+        },
+      },
+    } as unknown as NexusUi;
+
+    // Verify real Electron preload shape: window.lensElectron.bridgeLive.onEvent
+    const bridgeListeners: Array<(event: { type?: string; event?: string }) => void> = [];
+    const prevElectron = (window as { lensElectron?: unknown }).lensElectron;
+    const unsubSpy = vi.fn();
+    (window as { lensElectron?: unknown }).lensElectron = {
+      bridgeLive: {
+        onEvent: (cb: (event: { type?: string; event?: string }) => void) => {
+          bridgeListeners.push(cb);
+          return unsubSpy;
+        },
+      },
+    };
+
+    const adapter = createLegacyNexusSystemAdapter(ui);
+    const store = new NexusSystemStore(adapter);
+    const unsub = store.subscribe(() => {});
+
+    try {
+      store.ensureLoaded();
+      expect(invokeCalls.length).toBe(1);
+      expect(bridgeListeners.length).toBe(1);
+
+      // Switch from A -> B while A's readSystemState is still in flight.
+      gatewayUrl = "http://gateway-b.local";
+      sourceEpoch = 2;
+      for (const fn of [...storeListeners]) fn();
+
+      // Snapshot cleared immediately while B is loading; actions are rejected before invoke.
+      expect(store.getSnapshot().status).toBe("loading");
+      expect(store.getSnapshot().data.undelivered).toEqual([]);
+      await expect(store.retryUndelivered("dlq_a")).rejects.toThrow(/reloading/i);
+
+      // Late response from A must be ignored and must not leak A's rows or scope into B.
+      resolveA({
+        gatewayUrl: "http://gateway-a.local",
+        sourceGeneration: "gen-a",
+        capabilities: { undelivered: true, undeliveredActions: true },
+        undelivered: [{ id: "dlq_a", from: "a", to: "b", body: "stale", reason: "err", at: 1 }],
+      });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(store.getSnapshot().status).toBe("loading");
+      expect(store.getSnapshot().data.undelivered).toEqual([]);
+
+      // B resolves cleanly with its own row and scope.
+      resolveB({
+        gatewayUrl: "http://gateway-b.local",
+        sourceGeneration: "gen-b",
+        capabilities: { undelivered: true, undeliveredActions: true },
+        undelivered: [{ id: "dlq_b", from: "x", to: "y", body: "live-b", reason: "err", at: 2 }],
+      });
+      await waitFor(() => expect(store.getSnapshot().status).toBe("ready"));
+      expect(store.getSnapshot().data.undelivered.map((u) => u.id)).toEqual(["dlq_b"]);
+
+      // count=0 must reject and keep row in store; count=1 removes it with B's pinned scope.
+      dlqReply = { count: 0 };
+      await expect(store.retryUndelivered("dlq_b")).rejects.toThrow(/no longer waiting/i);
+      expect(store.getSnapshot().data.undelivered.map((u) => u.id)).toEqual(["dlq_b"]);
+
+      dlqReply = { count: 1 };
+      await store.retryUndelivered("dlq_b");
+      expect(store.getSnapshot().data.undelivered).toEqual([]);
+      const retryCall = invokeCalls.filter((c) => c.cmd === "system_dlq_retry").at(-1);
+      expect(retryCall?.args).toEqual({
+        inFlightId: "dlq_b",
+        expectedGatewayUrl: "http://gateway-b.local",
+        expectedSourceGeneration: "gen-b",
+      });
+
+      // bridgeLive.onEvent live.plugins triggers a refresh.
+      const beforeCount = invokeCalls.filter((c) => c.cmd === "system_status").length;
+      bridgeListeners[0]({ type: "event", event: "live.plugins" });
+      expect(invokeCalls.filter((c) => c.cmd === "system_status").length).toBe(beforeCount + 1);
+    } finally {
+      unsub();
+      store.dispose();
+      expect(unsubSpy).toHaveBeenCalledTimes(1);
+      (window as { lensElectron?: unknown }).lensElectron = prevElectron;
+    }
   });
 });

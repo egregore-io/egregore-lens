@@ -190,6 +190,7 @@ export type NexusGeneralViewModel = Readonly<{
   checkupCheckedAt: number | null;
   checkupFindings: readonly NexusCheckupFinding[];
   undeliveredSupported: boolean;
+  undeliveredActionsSupported: boolean;
   undelivered: readonly NexusUndeliveredMessage[];
   hasAttentionDot: boolean;
 }>;
@@ -278,6 +279,11 @@ export type NexusRecordsViewModel = Readonly<{
   logSubtitle: string;
   retentionLabel: string;
   reportBundleSupported: boolean;
+  recordingsPath: string | null;
+  recordingsConfigured: boolean;
+  recordingsDefaultPath: string | null;
+  recordingsExists: boolean;
+  recordingsError: string | null;
   recordingsSizeLabel: string | null;
   recordingsFolderSupported: boolean;
   searchIndexSizeLabel: string | null;
@@ -492,6 +498,7 @@ export function buildNexusSettingsViewModel(
     checkupCheckedAt: input.system.checkupCheckedAt,
     checkupFindings: input.system.checkupFindings,
     undeliveredSupported: input.system.capabilities.undelivered,
+    undeliveredActionsSupported: input.system.capabilities.undeliveredActions,
     undelivered: input.system.undelivered,
     hasAttentionDot: Boolean(
       input.system.availableUpdateVersion ||
@@ -788,6 +795,11 @@ export function buildNexusSettingsViewModel(
         ? `${retentionDays} ${retentionDays === 1 ? "day" : "days"}`
         : "Not reported",
     reportBundleSupported: input.system.capabilities.reportBundle,
+    recordingsPath: input.system.recordingsPath ?? null,
+    recordingsConfigured: input.system.recordingsConfigured === true,
+    recordingsDefaultPath: input.system.recordingsDefaultPath ?? null,
+    recordingsExists: input.system.recordingsExists === true,
+    recordingsError: input.system.recordingsError ?? null,
     recordingsSizeLabel: formatBytesAsGb(input.system.recordingsBytes),
     recordingsFolderSupported: input.system.capabilities.recordingsFolder,
     searchIndexSizeLabel: formatBytesAsGb(input.system.searchIndexBytes),
@@ -817,7 +829,7 @@ export function buildNexusSettingsViewModel(
       ram: false,
       connection: false,
       plugins: plugins.hasAttentionDot,
-      records: false,
+      records: Boolean(records.recordingsError),
     },
   };
 }

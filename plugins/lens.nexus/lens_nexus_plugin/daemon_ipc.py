@@ -1700,3 +1700,33 @@ async def send_accounts_ipc(
         before_write=before_write,
         timeout=timeout,
     )
+
+
+async def query_plugins_list(
+    *,
+    nexus_home: Path | None = None,
+    timeout: float = DEFAULT_IPC_TIMEOUT_S,
+) -> dict[str, Any]:
+    """Query installed Nexus plugins and live runtime states over local daemon IPC."""
+    return await _call_daemon(
+        {"mode": "query", "method": "plugin.list", "params": {}},
+        label="plugin.list",
+        nexus_home=nexus_home,
+        timeout=timeout,
+    )
+
+
+async def query_dlq_list(
+    *,
+    limit: int = 50,
+    nexus_home: Path | None = None,
+    timeout: float = DEFAULT_IPC_TIMEOUT_S,
+) -> dict[str, Any]:
+    """Query undelivered (dead-letter) messages over local Nexus daemon IPC."""
+    bounded = max(1, min(int(limit), 200))
+    return await _call_daemon(
+        {"mode": "query", "method": "admin.dlq.list", "params": {"limit": bounded}},
+        label="admin.dlq.list",
+        nexus_home=nexus_home,
+        timeout=timeout,
+    )

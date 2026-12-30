@@ -59,6 +59,7 @@ const ALLOWED_CORE_QUERIES = new Set([
   "accounts.login.harnesses",
   "accounts.login.status",
   "accounts.proxy.get",
+  "plugin.list",
 ]);
 
 const ALLOWED_LIVE_COMMANDS = new Set([

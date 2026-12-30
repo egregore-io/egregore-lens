@@ -24,6 +24,8 @@ import {
   openHarnessFromNexusSettingsCommand,
   openLensPluginsFromNexusSettingsCommand,
   openMachinesAndDevicesSettingsCommand,
+  openNexusLogCommand,
+  openNexusRecordingsFolderCommand,
   openProviderManagementSettingsCommand,
   rebuildNexusSearchIndexCommand,
   restartNexusDaemonCommand,
@@ -31,6 +33,7 @@ import {
   runNexusCheckupCommand,
   saveNexusGatewayAddressCommand,
   saveNexusGlobalRamLimitsCommand,
+  saveNexusRecordingRootCommand,
   startNexusDaemonCommand,
   stopNexusDaemonCommand,
   testNexusGatewayConnectionCommand,
@@ -61,7 +64,13 @@ export type NexusSettingsHookState = Readonly<{
   runningCheckup: boolean;
   selectedPlugin: NexusPluginRowModel | null;
   undeliveredOpen: boolean;
+  busyUndeliveredId: string | null;
+  undeliveredNotice: NexusSettingsNotice | null;
   releaseNotesOpen: boolean;
+  recordingRootEditing: boolean;
+  recordingRootDraft: string;
+  savingRecordingRoot: boolean;
+  recordsNotice: NexusSettingsNotice | null;
   ramNotice: NexusSettingsNotice | null;
   connectionNotice: NexusSettingsNotice | null;
   generalNotice: NexusSettingsNotice | null;
@@ -94,6 +103,13 @@ export type NexusSettingsHookActions = Readonly<{
   runCheckup: () => Promise<void>;
   retryUndelivered: (id: string) => Promise<void>;
   dismissUndelivered: (id: string) => Promise<void>;
+  openLog: () => Promise<void>;
+  openRecordingsFolder: () => Promise<void>;
+  startEditRecordingRoot: () => void;
+  cancelEditRecordingRoot: () => void;
+  setRecordingRootDraft: (value: string) => void;
+  saveRecordingRoot: () => Promise<void>;
+  resetRecordingRoot: () => Promise<void>;
   rebuildSearchIndex: () => Promise<void>;
 }>;
 
@@ -136,7 +152,15 @@ export function useNexusSettings(
   const [selectedPluginId, setSelectedPluginId] = useState<string | null>(null);
   const [signInOpen, setSignInOpen] = useState(false);
   const [undeliveredOpen, setUndeliveredOpen] = useState(false);
+  const [busyUndeliveredId, setBusyUndeliveredId] = useState<string | null>(null);
+  const [undeliveredNotice, setUndeliveredNotice] =
+    useState<NexusSettingsNotice | null>(null);
   const [releaseNotesOpen, setReleaseNotesOpen] = useState(false);
+  const [recordingRootEditing, setRecordingRootEditing] = useState(false);
+  const [recordingRootDraft, setRecordingRootDraft] = useState("");
+  const [savingRecordingRoot, setSavingRecordingRoot] = useState(false);
+  const [recordsNotice, setRecordsNotice] =
+    useState<NexusSettingsNotice | null>(null);
 
   const writeAuthenticated = snapshot.status?.writeAuthenticated === true;
   useEffect(() => {
@@ -153,10 +177,14 @@ export function useNexusSettings(
     setAddressDraftState((prev) => (prev ? prev : currentGatewayUrl ?? ""));
   }, [currentGatewayUrl]);
 
-  // Reset pending RAM draft whenever the Gateway authority epoch changes.
+  // Reset pending drafts whenever the Gateway authority epoch changes.
   useEffect(() => {
     setLimitsDraft(null);
     setRamNotice(null);
+    setRecordingRootEditing(false);
+    setRecordsNotice(null);
+    setUndeliveredOpen(false);
+    setUndeliveredNotice(null);
   }, [snapshot.sourceEpoch, currentGatewayUrl]);
 
   const model = useMemo(
@@ -379,17 +407,129 @@ export function useNexusSettings(
 
   const retryUndelivered = useCallback(
     async (id: string) => {
-      await retryUndeliveredMessageCommand(ui, id);
+      setBusyUndeliveredId(id);
+      setUndeliveredNotice(null);
+      try {
+        await retryUndeliveredMessageCommand(ui, id);
+        setUndeliveredNotice({ tone: "good", text: "Requeued for delivery." });
+      } catch (error) {
+        setUndeliveredNotice({
+          tone: "error",
+          text: error instanceof Error ? error.message : String(error),
+        });
+      } finally {
+        setBusyUndeliveredId(null);
+      }
     },
     [ui],
   );
 
   const dismissUndelivered = useCallback(
     async (id: string) => {
-      await dismissUndeliveredMessageCommand(ui, id);
+      setBusyUndeliveredId(id);
+      setUndeliveredNotice(null);
+      try {
+        await dismissUndeliveredMessageCommand(ui, id);
+        setUndeliveredNotice({
+          tone: "good",
+          text: "Gone. It will not be sent.",
+        });
+      } catch (error) {
+        setUndeliveredNotice({
+          tone: "error",
+          text: error instanceof Error ? error.message : String(error),
+        });
+      } finally {
+        setBusyUndeliveredId(null);
+      }
     },
     [ui],
   );
+
+  const openLog = useCallback(async () => {
+    setRecordsNotice(null);
+    try {
+      await openNexusLogCommand(ui);
+    } catch (error) {
+      setRecordsNotice({
+        tone: "error",
+        text: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }, [ui]);
+
+  const openRecordingsFolder = useCallback(async () => {
+    const folder = model.records.recordingsPath;
+    if (!folder) return;
+    setRecordsNotice(null);
+    try {
+      await openNexusRecordingsFolderCommand(ui, folder);
+    } catch (error) {
+      setRecordsNotice({
+        tone: "error",
+        text: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }, [model.records.recordingsPath, ui]);
+
+  const startEditRecordingRoot = useCallback(() => {
+    setRecordsNotice(null);
+    setRecordingRootDraft(model.records.recordingsPath ?? "");
+    setRecordingRootEditing(true);
+  }, [model.records.recordingsPath]);
+
+  const cancelEditRecordingRoot = useCallback(() => {
+    setRecordingRootEditing(false);
+    setRecordsNotice(null);
+  }, []);
+
+  const saveRecordingRoot = useCallback(async () => {
+    const trimmed = recordingRootDraft.trim();
+    if (!trimmed) {
+      setRecordsNotice({
+        tone: "error",
+        text: "Enter an absolute folder path, or use Reset to default.",
+      });
+      return;
+    }
+    setSavingRecordingRoot(true);
+    setRecordsNotice(null);
+    try {
+      await saveNexusRecordingRootCommand(ui, trimmed);
+      setRecordingRootEditing(false);
+      setRecordsNotice({
+        tone: "good",
+        text: "Saved to nexus.toml. Takes effect when Nexus starts again.",
+      });
+    } catch (error) {
+      setRecordsNotice({
+        tone: "error",
+        text: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      setSavingRecordingRoot(false);
+    }
+  }, [recordingRootDraft, ui]);
+
+  const resetRecordingRoot = useCallback(async () => {
+    setSavingRecordingRoot(true);
+    setRecordsNotice(null);
+    try {
+      await saveNexusRecordingRootCommand(ui, null);
+      setRecordingRootEditing(false);
+      setRecordsNotice({
+        tone: "good",
+        text: "Reset to the default recording folder in nexus.toml. Takes effect when Nexus starts again.",
+      });
+    } catch (error) {
+      setRecordsNotice({
+        tone: "error",
+        text: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      setSavingRecordingRoot(false);
+    }
+  }, [ui]);
 
   const rebuildSearchIndex = useCallback(async () => {
     await rebuildNexusSearchIndexCommand(ui);
@@ -425,6 +565,13 @@ export function useNexusSettings(
       runCheckup,
       retryUndelivered,
       dismissUndelivered,
+      openLog,
+      openRecordingsFolder,
+      startEditRecordingRoot,
+      cancelEditRecordingRoot,
+      setRecordingRootDraft,
+      saveRecordingRoot,
+      resetRecordingRoot,
       rebuildSearchIndex,
     }),
     [
@@ -444,6 +591,12 @@ export function useNexusSettings(
       runCheckup,
       retryUndelivered,
       dismissUndelivered,
+      openLog,
+      openRecordingsFolder,
+      startEditRecordingRoot,
+      cancelEditRecordingRoot,
+      saveRecordingRoot,
+      resetRecordingRoot,
       rebuildSearchIndex,
     ],
   );
@@ -459,7 +612,13 @@ export function useNexusSettings(
     runningCheckup,
     selectedPlugin,
     undeliveredOpen,
+    busyUndeliveredId,
+    undeliveredNotice,
     releaseNotesOpen,
+    recordingRootEditing,
+    recordingRootDraft,
+    savingRecordingRoot,
+    recordsNotice,
     ramNotice,
     connectionNotice,
     generalNotice,

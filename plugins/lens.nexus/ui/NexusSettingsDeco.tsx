@@ -169,17 +169,19 @@ export function NexusSettingsDeco({
     ? state.tab
     : "general";
 
-  // Escape closes plugin detail sheet (honoring defaultPrevented)
+  // Escape closes open detail sheets (honoring defaultPrevented)
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
       if (state.selectedPlugin) {
         actions.openPlugin(null);
+      } else if (state.undeliveredOpen) {
+        actions.setUndeliveredOpen(false);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [state.selectedPlugin, actions]);
+  }, [state.selectedPlugin, state.undeliveredOpen, actions]);
 
   const { general, ram, connection, plugins, records } = model;
 
@@ -348,26 +350,102 @@ export function NexusSettingsDeco({
               </button>
             </section>
 
-            {general.checkupSupported ? (
+            {general.checkupSupported || general.undeliveredSupported ? (
               <section className="nx-ns-section">
                 <h3>Is everything all right</h3>
-                <div className="nx-ns-row">
-                  <span className="nx-ns-grow">
-                    <span className="nx-ns-nm">Check-up</span>
-                    <span className="nx-ns-sm">
-                      Looks at Nexus, the harnesses, and the accounts of your
-                      agents.
-                    </span>
-                  </span>
-                  <button
-                    type="button"
-                    className="nx-ns-btn"
-                    disabled={state.runningCheckup}
-                    onClick={() => void actions.runCheckup()}
+                {general.checkupSupported ? (
+                  <>
+                    <div className="nx-ns-row">
+                      <span className="nx-ns-grow">
+                        <span className="nx-ns-nm">Check-up</span>
+                        <span className="nx-ns-sm">
+                          {general.checkupCheckedAt === null
+                            ? "Looks at Nexus, the harnesses, and the plugins on this computer."
+                            : general.checkupFindings.length === 0
+                              ? "Everything looks good."
+                              : general.checkupFindings.length === 1
+                                ? "1 item needs a look."
+                                : `${general.checkupFindings.length} items need a look.`}
+                        </span>
+                      </span>
+                      <button
+                        type="button"
+                        className="nx-ns-btn"
+                        disabled={state.runningCheckup}
+                        onClick={() => void actions.runCheckup()}
+                      >
+                        {state.runningCheckup ? "Checking…" : "Check now"}
+                      </button>
+                    </div>
+                    {general.checkupFindings.map((finding) => (
+                      <div
+                        key={finding.id}
+                        className="nx-ns-row nx-ns-finding"
+                        data-testid="nexus-checkup-finding"
+                      >
+                        <span className="nx-ns-grow">
+                          <span className="nx-ns-nm">{finding.title}</span>
+                          {finding.detail ? (
+                            <span className="nx-ns-sm" data-tone="warn">
+                              {finding.detail}
+                            </span>
+                          ) : null}
+                        </span>
+                        {finding.actionLabel && finding.actionTarget ? (
+                          <button
+                            type="button"
+                            className="nx-ns-btn"
+                            onClick={() => {
+                              const target = finding.actionTarget;
+                              if (!target) return;
+                              if (target.kind === "providers") {
+                                actions.openProviderManagement();
+                              } else if (target.kind === "harness") {
+                                actions.openHarness(target.harness);
+                              } else if (target.kind === "connection") {
+                                actions.setTab("connection");
+                              }
+                            }}
+                          >
+                            {finding.actionLabel}
+                          </button>
+                        ) : null}
+                      </div>
+                    ))}
+                  </>
+                ) : null}
+
+                {general.undeliveredSupported ? (
+                  <div
+                    className="nx-ns-row"
+                    data-testid="nexus-settings-undelivered-row"
                   >
-                    {state.runningCheckup ? "Checking…" : "Check now"}
-                  </button>
-                </div>
+                    <span className="nx-ns-grow">
+                      <span className="nx-ns-nm">Could not be delivered</span>
+                      <span
+                        className="nx-ns-sm"
+                        data-tone={
+                          general.undelivered.length > 0 ? "warn" : undefined
+                        }
+                      >
+                        {general.undelivered.length === 0
+                          ? "Nothing waits. Every message has arrived."
+                          : general.undelivered.length === 1
+                            ? "1 message could not be delivered."
+                            : `${general.undelivered.length} messages could not be delivered.`}
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      className="nx-ns-btn"
+                      onClick={() => actions.setUndeliveredOpen(true)}
+                    >
+                      {general.undelivered.length > 0
+                        ? `See ${general.undelivered.length}`
+                        : "See them"}
+                    </button>
+                  </div>
+                ) : null}
               </section>
             ) : null}
           </div>
@@ -834,39 +912,200 @@ export function NexusSettingsDeco({
 
         {activeTab === "records" ? (
           <div data-testid="nexus-settings-records">
-            <section className="nx-ns-section">
-              <h3>Records</h3>
-              {records.logsSupported ? (
-                <div className="nx-ns-row">
+            {state.recordsNotice ? (
+              <div
+                className="nx-ns-notice"
+                data-tone={state.recordsNotice.tone}
+                role={state.recordsNotice.tone === "error" ? "alert" : "status"}
+              >
+                {state.recordsNotice.text}
+              </div>
+            ) : null}
+
+            {records.logsSupported ? (
+              <section className="nx-ns-section">
+                <h3>What Nexus wrote down</h3>
+                <button
+                  type="button"
+                  className="nx-ns-row"
+                  onClick={() => void actions.openLog()}
+                >
                   <span className="nx-ns-grow">
                     <span className="nx-ns-nm">Log</span>
                     <span className="nx-ns-sm">{records.logSubtitle}</span>
                   </span>
-                  {records.retentionLabel !== "Not reported" ? (
-                    <span className="nx-ns-val">{records.retentionLabel}</span>
-                  ) : null}
-                </div>
-              ) : null}
-              {records.rebuildSearchIndexSupported ? (
-                <div className="nx-ns-row">
-                  <span className="nx-ns-grow">
-                    <span className="nx-ns-nm">Search in chats</span>
-                    <span className="nx-ns-sm">
-                      {records.searchIndexSizeLabel
-                        ? `Index takes ${records.searchIndexSizeLabel}.`
-                        : "Rebuild the local search index."}
+                  <ChevronRight size={15} aria-hidden="true" />
+                </button>
+                {records.retentionLabel !== "Not reported" ? (
+                  <div className="nx-ns-row">
+                    <span className="nx-ns-grow">
+                      <span className="nx-ns-nm">Kept for</span>
+                      <span className="nx-ns-sm">
+                        The full story of every message and step. Older parts
+                        are cleared by themselves.
+                      </span>
                     </span>
-                  </span>
-                  <button
-                    type="button"
-                    className="nx-ns-btn"
-                    onClick={() => void actions.rebuildSearchIndex()}
+                    <span className="nx-ns-val">{records.retentionLabel}</span>
+                  </div>
+                ) : null}
+              </section>
+            ) : null}
+
+            {records.recordingsFolderSupported ||
+            records.rebuildSearchIndexSupported ? (
+              <section className="nx-ns-section">
+                <h3>Chats of your agents</h3>
+                {records.recordingsFolderSupported ? (
+                  <div
+                    className="nx-ns-row nx-ns-row-stack"
+                    data-testid="nexus-settings-recordings-row"
                   >
-                    Make it again
-                  </button>
-                </div>
-              ) : null}
-            </section>
+                    <div className="nx-ns-row-top">
+                      <span className="nx-ns-grow">
+                        <span className="nx-ns-nm">Recordings</span>
+                        <span className="nx-ns-sm">
+                          What was said and done, so a chat can go on or be
+                          found again.
+                        </span>
+                        {records.recordingsPath ? (
+                          <span
+                            className="nx-ns-path"
+                            title={records.recordingsPath}
+                          >
+                            {records.recordingsPath}
+                          </span>
+                        ) : null}
+                        {records.recordingsError ? (
+                          <span className="nx-ns-sm" data-tone="error">
+                            {records.recordingsError}
+                          </span>
+                        ) : null}
+                      </span>
+                      {records.recordingsSizeLabel ? (
+                        <span className="nx-ns-val">
+                          {records.recordingsSizeLabel}
+                        </span>
+                      ) : null}
+                      <div className="nx-ns-go">
+                        {records.recordingsPath && records.recordingsExists ? (
+                          <button
+                            type="button"
+                            className="nx-ns-btn"
+                            onClick={() => void actions.openRecordingsFolder()}
+                          >
+                            Open folder
+                          </button>
+                        ) : null}
+                        {records.recordingsConfigured &&
+                        !records.recordingsExists &&
+                        !state.recordingRootEditing ? (
+                          <button
+                            type="button"
+                            className="nx-ns-btn"
+                            disabled={state.savingRecordingRoot}
+                            onClick={() => void actions.resetRecordingRoot()}
+                          >
+                            Reset to default
+                          </button>
+                        ) : null}
+                        {!state.recordingRootEditing ? (
+                          <button
+                            type="button"
+                            className="nx-ns-btn"
+                            onClick={actions.startEditRecordingRoot}
+                          >
+                            Change folder
+                          </button>
+                        ) : null}
+                      </div>
+                    </div>
+
+                    {state.recordingRootEditing ? (
+                      <div
+                        className="nx-ns-inline-edit"
+                        data-testid="nexus-recordings-editor"
+                      >
+                        <label
+                          className="nx-ns-sm"
+                          htmlFor="nx-ns-recording-root-input"
+                        >
+                          Recording folder in nexus.toml (takes effect when
+                          Nexus starts again)
+                        </label>
+                        <input
+                          id="nx-ns-recording-root-input"
+                          type="text"
+                          className="nx-ns-input"
+                          value={state.recordingRootDraft}
+                          disabled={state.savingRecordingRoot}
+                          placeholder={
+                            records.recordingsDefaultPath ??
+                            "/path/to/recordings"
+                          }
+                          onChange={(e) =>
+                            actions.setRecordingRootDraft(e.target.value)
+                          }
+                        />
+                        <div className="nx-ns-go">
+                          <button
+                            type="button"
+                            className="nx-ns-btn"
+                            data-tone="key"
+                            disabled={state.savingRecordingRoot}
+                            onClick={() => void actions.saveRecordingRoot()}
+                          >
+                            {state.savingRecordingRoot ? "Saving…" : "Save"}
+                          </button>
+                          {records.recordingsConfigured ? (
+                            <button
+                              type="button"
+                              className="nx-ns-btn"
+                              disabled={state.savingRecordingRoot}
+                              onClick={() => void actions.resetRecordingRoot()}
+                            >
+                              Reset to default
+                            </button>
+                          ) : null}
+                          <button
+                            type="button"
+                            className="nx-ns-btn"
+                            data-tone="quiet"
+                            disabled={state.savingRecordingRoot}
+                            onClick={actions.cancelEditRecordingRoot}
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+
+                {records.rebuildSearchIndexSupported ? (
+                  <div className="nx-ns-row">
+                    <span className="nx-ns-grow">
+                      <span className="nx-ns-nm">Search in chats</span>
+                      <span className="nx-ns-sm">
+                        {records.searchIndexSizeLabel
+                          ? `Index takes ${records.searchIndexSizeLabel}.`
+                          : "Rebuild the local search index."}
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      className="nx-ns-btn"
+                      onClick={() => void actions.rebuildSearchIndex()}
+                    >
+                      Make it again
+                    </button>
+                  </div>
+                ) : null}
+              </section>
+            ) : null}
+
+            <p className="nx-ns-link-line">
+              Nexus itself deletes no chat. To delete one, open it.
+            </p>
           </div>
         ) : null}
       </div>
@@ -923,6 +1162,115 @@ export function NexusSettingsDeco({
                 </div>
               ))}
             </section>
+          </section>
+        </>
+      ) : null}
+
+      {/* Undelivered messages side sheet */}
+      {general.undeliveredSupported && state.undeliveredOpen ? (
+        <>
+          <div
+            className="nx-ns-sheet-backdrop"
+            onClick={() => actions.setUndeliveredOpen(false)}
+            aria-hidden="true"
+          />
+          <section
+            ref={sideSheet}
+            className="nx-ns-sheet"
+            role="dialog"
+            aria-label="Could not be delivered"
+            data-testid="nexus-settings-undelivered-sheet"
+          >
+            <button
+              type="button"
+              className="nx-ns-btn nx-ns-sheet-close"
+              data-tone="quiet"
+              data-icon-only="true"
+              aria-label="Close"
+              onClick={() => actions.setUndeliveredOpen(false)}
+            >
+              <X size={14} aria-hidden="true" />
+            </button>
+            <h2>Could not be delivered</h2>
+            {state.undeliveredNotice ? (
+              <div
+                className="nx-ns-notice"
+                data-tone={state.undeliveredNotice.tone}
+                role={
+                  state.undeliveredNotice.tone === "error" ? "alert" : "status"
+                }
+              >
+                {state.undeliveredNotice.text}
+              </div>
+            ) : null}
+            {general.undelivered.length === 0 ? (
+              <p className="nx-ns-sm">
+                Nothing waits. Every message has arrived.
+              </p>
+            ) : (
+              <>
+                <p className="nx-ns-sm">
+                  The one it was for could not receive it.
+                </p>
+                {general.undelivered.map((item) => {
+                  const busy = state.busyUndeliveredId === item.id;
+                  const when =
+                    typeof item.at === "number"
+                      ? new Date(item.at).toLocaleTimeString(undefined, {
+                          hour: "2-digit",
+                          minute: "2-digit",
+                        })
+                      : null;
+                  return (
+                    <div
+                      key={item.id}
+                      className="nx-ns-ud-item"
+                      data-testid="nexus-undelivered-item"
+                    >
+                      <p className="nx-ns-ud-head">
+                        <b>{item.from}</b> to <b>{item.to}</b>
+                        {when ? <small>{when}</small> : null}
+                      </p>
+                      {item.body ? (
+                        <p className="nx-ns-ud-body">{item.body}</p>
+                      ) : null}
+                      <p className="nx-ns-sm" data-tone="warn">
+                        {item.reason}
+                      </p>
+                      {general.undeliveredActionsSupported ? (
+                        <div className="nx-ns-go">
+                          <button
+                            type="button"
+                            className="nx-ns-btn"
+                            disabled={busy}
+                            onClick={() => void actions.retryUndelivered(item.id)}
+                          >
+                            {busy ? "Working…" : "Requeue"}
+                          </button>
+                          <button
+                            type="button"
+                            className="nx-ns-btn"
+                            data-tone="quiet"
+                            disabled={busy}
+                            onClick={() =>
+                              void actions.dismissUndelivered(item.id)
+                            }
+                          >
+                            Let it go
+                          </button>
+                        </div>
+                      ) : null}
+                    </div>
+                  );
+                })}
+                {!general.undeliveredActionsSupported ? (
+                  <p className="nx-ns-sm">
+                    Requeueing or clearing undelivered messages on this computer
+                    is not available on this Nexus version yet.
+                  </p>
+                ) : null}
+              </>
+            )}
           </section>
         </>
       ) : null}

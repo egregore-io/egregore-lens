@@ -2419,12 +2419,15 @@ def test_a_captured_send_survives_a_new_login_and_names_a_locked_one(setup, monk
 
 
 @pytest.mark.parametrize("page", ["owner_auth_state", "devices_overview", "links_list"])
-def test_local_bridge_mode_refuses_gateway_device_and_link_reads_without_minting_tokens(setup, page):
+def test_local_bridge_mode_without_discovered_gateway_makes_zero_http_or_token_calls(
+    setup, monkeypatch, page
+):
     from lens.plugin import PluginCommandError
     from lens_nexus_plugin import bridge_models as models
 
     backend = setup.backend
     backend._local_bridge_mode = True
+    monkeypatch.setattr(backend_module, "_gateway_discovery", lambda: {})
     seen = []
 
     def handler(request):
@@ -2451,21 +2454,28 @@ def test_local_bridge_mode_refuses_gateway_device_and_link_reads_without_minting
     assert [r.url.path for r in setup.requests] == []
 
 
-@pytest.mark.parametrize("page", ["operator_profile_get", "mcp_grants_effective"])
+@pytest.mark.parametrize("page", ["owner_auth_state", "devices_overview", "operator_profile_get", "mcp_grants_effective"])
 def test_bridge_selector_uses_only_the_discovered_gateway(setup, monkeypatch, page):
     from lens.plugin import PluginCommandError
     from lens_nexus_plugin import bridge_models as models
 
     backend = setup.backend
-    backend._local_bridge_mode = False
+    backend._local_bridge_mode = True
     source = {"expectedGatewayUrl": "bridge://local"}
     args = {
+        "owner_auth_state": models.NexusOwnerAuthStateArgs(**source),
+        "devices_overview": models.NexusDevicesOverviewArgs(**source),
         "operator_profile_get": models.NexusOperatorProfileGetArgs(**source),
         "mcp_grants_effective": models.NexusMcpGrantsEffectiveArgs(agent="worker", **source),
     }
     seen = []
     replies = {
         "/api/login": {"ok": True},
+        "/api/v1/device-auth/info": {"nodeId": "local", "keyEpoch": 1, "ownerEnrolled": False,
+                                     "remoteAccessEnabled": False},
+        "/api/v1/devices": {"nodeId": "local", "keyEpoch": 1, "signingFingerprint": "fingerprint",
+                            "publicKeySpkiB64": "AA==", "remoteAccess": {"enabled": False,
+                            "carrierMode": "proxy", "policyRevision": 1, "updatedAt": 1}},
         "/api/v1/identities/resolve": {"route": {"id": "h_person", "name": "person"}},
         "/api/v1/agents/h_person/metadata": {"metadata": {"displayName": "Operator"}, "revision": 7},
         "/api/v1/mcp/grants/effective": {"revision": 1, "agentId": "a_worker", "origin": "local",

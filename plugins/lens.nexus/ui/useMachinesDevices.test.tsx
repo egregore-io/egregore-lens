@@ -1,6 +1,11 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi, afterEach } from "vitest";
 import { act, render, cleanup } from "@testing-library/react";
+import {
+  LOCAL_GATEWAY_NEEDED_MESSAGE,
+  toggleRemoteAccessCommand,
+} from "./machinesDevicesCommands";
+import { OperatorProfileStore } from "./operatorProfileStore";
 import { useMachinesDevices } from "./useMachinesDevices";
 import {
   createLegacyDevicesAdapter,
@@ -260,15 +265,16 @@ describe("useMachinesDevices architecture and shared stores", () => {
     expect(devicesStore.getSnapshot().status).toBe("unavailable");
     expect(peerLinksStore.getSnapshot().status).toBe("unavailable");
 
-    // Turn Gateway on -> loads devices & links once.
+    // Bridge coexisting with a proven live local Gateway -> uses the proven localGatewayUrl (never bridge://local).
     await act(async () => {
       snap = {
         ...snap,
         sourceEpoch: 2,
         status: {
           connected: true,
-          gatewayUrl: "http://127.0.0.1:4100",
-          recordingMode: "gateway",
+          gatewayUrl: "bridge://local",
+          localGatewayUrl: "http://127.0.0.1:4788",
+          recordingMode: "bridge",
           writeAuthenticated: true,
         } as NexusSnapshot["status"],
       } as unknown as NexusSnapshot;
@@ -278,9 +284,42 @@ describe("useMachinesDevices architecture and shared stores", () => {
     });
     expect(devicesStore.getSnapshot().overview?.devices).toHaveLength(1);
     expect(peerLinksStore.getSnapshot().links).toHaveLength(1);
+    expect(invoke).toHaveBeenCalledWith("devices_overview", {
+      expectedGatewayUrl: "http://127.0.0.1:4788",
+    });
+    expect(invoke).toHaveBeenCalledWith("links_list", {
+      expectedGatewayUrl: "http://127.0.0.1:4788",
+    });
+    // Explicit Gateway mutation also targets the proven localGatewayUrl, never bridge://local.
+    await toggleRemoteAccessCommand(ui, true);
+    expect(invoke).toHaveBeenCalledWith("remote_access_update", {
+      expectedGatewayUrl: "http://127.0.0.1:4788",
+      enabled: true,
+    });
     invoke.mockClear();
 
-    // Turn Gateway off (back to bridge://local) -> clears stale devices & links with zero calls.
+    // OperatorProfileStore subscribed at boot (board/chat avatars) must not poll devices in bridge mode
+    // until YourProfilePage calls attachDevices().
+    const profileStore = new OperatorProfileStore(ui);
+    const unsubProfile = profileStore.subscribe(() => {});
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(
+      invoke.mock.calls.filter(([cmd]) => cmd === "devices_overview" || cmd === "owner_auth_state"),
+    ).toHaveLength(0);
+    const detachDevices = profileStore.attachDevices();
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    detachDevices();
+    unsubProfile();
+    profileStore.dispose();
+    invoke.mockClear();
+
+    // Turn Gateway off (bridge://local with no localGatewayUrl) -> clears stale devices & links with zero calls.
     await act(async () => {
       snap = {
         ...snap,
@@ -288,6 +327,7 @@ describe("useMachinesDevices architecture and shared stores", () => {
         status: {
           connected: true,
           gatewayUrl: "bridge://local",
+          localGatewayUrl: null,
           recordingMode: "bridge",
           writeAuthenticated: true,
         } as NexusSnapshot["status"],
@@ -296,6 +336,7 @@ describe("useMachinesDevices architecture and shared stores", () => {
       await Promise.resolve();
       await Promise.resolve();
     });
+    await expect(toggleRemoteAccessCommand(ui, true)).rejects.toThrow(LOCAL_GATEWAY_NEEDED_MESSAGE);
     expect(invoke).not.toHaveBeenCalled();
     expect(devicesStore.getSnapshot().overview).toBeNull();
     expect(peerLinksStore.getSnapshot().links).toEqual([]);

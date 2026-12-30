@@ -194,13 +194,16 @@ export function useMachinesDevices(
     detailNode: activeMachineNode,
   });
 
-  const gatewayUrl = snapshot.status?.gatewayUrl?.trim() ?? "";
+  const rawGatewayUrl = snapshot.status?.gatewayUrl?.trim() ?? "";
+  const provenLocalGatewayUrl = snapshot.status?.localGatewayUrl?.trim() ?? "";
+  const effectiveGatewayUrl =
+    snapshot.status?.recordingMode === "bridge" || rawGatewayUrl === "bridge://local"
+      ? (provenLocalGatewayUrl && provenLocalGatewayUrl !== "bridge://local"
+          ? provenLocalGatewayUrl
+          : "")
+      : rawGatewayUrl;
   const gatewayAvailable = Boolean(
-    snapshot.status?.connected &&
-      !snapshot.gatewayOffline &&
-      snapshot.status.recordingMode !== "bridge" &&
-      gatewayUrl &&
-      gatewayUrl !== "bridge://local",
+    snapshot.status?.connected && !snapshot.gatewayOffline && effectiveGatewayUrl,
   );
 
   const model = useMemo(

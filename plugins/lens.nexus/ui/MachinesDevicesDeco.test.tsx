@@ -851,12 +851,66 @@ describe("MachinesDevicesDeco", () => {
     expect(screen.getByTestId("reach-gateway-needed").textContent).toMatch(
       /Start the local Gateway/i,
     );
-    expect(screen.getByText(/This computer/i)).toBeTruthy();
+    expect(screen.getByText(/^This computer$/)).toBeTruthy();
     expect(screen.getByText(/1 agent/i)).toBeTruthy();
     expect((screen.getByRole("button", { name: /^Add$/i }) as HTMLButtonElement).disabled).toBe(true);
     expect(
       (screen.getByRole("switch", { name: /Toggle the way in/i }) as HTMLButtonElement).disabled,
     ).toBe(true);
     expect(invoke).not.toHaveBeenCalled();
+    cleanup();
+
+    // When bridge mode coexists with a proven live localGatewayUrl, Machines & Devices stays active and uses that address.
+    const liveInvoke = vi.fn(async (cmd: string) => {
+      if (cmd === "devices_overview") {
+        return {
+          nodeId: "n_live",
+          keyEpoch: 1,
+          signingFingerprint: "fp_live",
+          publicKeySpkiB64: "pk",
+          remoteAccess: {
+            enabled: false,
+            carrierMode: "direct",
+            publicUrl: null,
+            relayUrl: null,
+            policyRevision: 1,
+            updatedAt: 1,
+          },
+          devices: [],
+          enrollments: [],
+        };
+      }
+      if (cmd === "owner_auth_state") {
+        return { nodeId: "n_live", keyEpoch: 1, ownerEnrolled: false, remoteAccessEnabled: false };
+      }
+      if (cmd === "links_list") {
+        return { node: "desk", ownerName: "Operator", fingerprint: "fp_live", localNexusVersion: "0.3.9", links: [] };
+      }
+      if (cmd === "link_invites_list") return { invites: [] };
+      return { ok: true };
+    });
+    const liveSnap: NexusSnapshot = {
+      ...snap,
+      status: {
+        connected: true,
+        gatewayUrl: "bridge://local",
+        localGatewayUrl: "http://127.0.0.1:4788",
+        recordingMode: "bridge",
+        writeAuthenticated: true,
+      } as NexusSnapshot["status"],
+    };
+    const liveUi = {
+      ...ui,
+      store: { ...ui.store, getSnapshot: () => liveSnap },
+      ctx: { ...ui.ctx, backend: { invoke: liveInvoke } },
+    } as unknown as NexusUi;
+    render(<MachinesDevicesDeco ui={liveUi} />);
+    await waitFor(() => {
+      expect(liveInvoke).toHaveBeenCalledWith("devices_overview", {
+        expectedGatewayUrl: "http://127.0.0.1:4788",
+      });
+    });
+    expect(screen.queryByTestId("reach-gateway-needed")).toBeNull();
+    expect((screen.getByRole("button", { name: /^Add$/i }) as HTMLButtonElement).disabled).toBe(false);
   });
 });

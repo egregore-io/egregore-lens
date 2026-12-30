@@ -76,16 +76,19 @@ const INITIAL_SNAPSHOT: PeerLinksStoreSnapshot = {
 function activePeerGatewayUrl(ui: NexusUi): string | null {
   const snap = ui.store?.getSnapshot?.();
   if (!snap?.status?.connected || snap.gatewayOffline) return null;
-  if (snap.status.recordingMode === "bridge") return null;
   const url = snap.status.gatewayUrl?.trim() ?? "";
-  if (!url || url === "bridge://local") return null;
-  return url;
+  if (snap.status.recordingMode === "bridge" || url === "bridge://local") {
+    const proven = snap.status.localGatewayUrl?.trim() ?? "";
+    return proven && proven !== "bridge://local" ? proven : null;
+  }
+  return url || null;
 }
 
 function authorityKeyOf(ui: NexusUi): string {
   const snap = ui.store?.getSnapshot?.();
   return [
     activePeerGatewayUrl(ui) ?? "",
+    snap?.status?.localGatewayUrl?.trim() ?? "",
     snap?.status?.recordingMode ?? "",
     snap?.sourceEpoch ?? 0,
     snap?.status?.sourceGeneration?.trim() ?? "",

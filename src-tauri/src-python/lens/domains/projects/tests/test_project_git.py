@@ -1992,4 +1992,66 @@ def test_competing_recoverers_never_delete_new_writers_lock_at_handoff(tmp_path:
     assert lock_path.exists()
     assert (os.lstat(lock_path).st_dev, os.lstat(lock_path).st_ino) == new_writer_id
     assert lock_path.read_bytes() == b"live-writer-lock"
-    assert not (git_dir / ".lens-index-recovery.lock").exists()
+
+
+def test_recovery_mutex_released_by_os_after_sigkill_and_restart(tmp_path: Path):
+    import signal
+    import sys
+
+    home = tmp_path / "sigkill-recovery"
+    (home / "docs").mkdir(parents=True)
+    (home / "docs" / "base.md").write_text("# Base\n", encoding="utf-8")
+    assert project_git.ensure_project_git_repo(home).status == "initialized"
+
+    git_dir = home / ".git"
+    lock_path = _make_aged_empty_lock(git_dir, age_seconds=900.0)
+    (home / "docs" / "missed.md").write_text("---\nauthor: Frank\n---\n# Missed\n", encoding="utf-8")
+
+    # Spawn a subprocess that acquires the OS-held recovery mutex and waits until SIGKILL.
+    pythonpath = str(Path(project_git.__file__).resolve().parents[3])
+    env = {**os.environ, "PYTHONPATH": pythonpath}
+    holder = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import sys, time; from pathlib import Path; "
+                "from lens.domains.projects import project_git; "
+                "cm = project_git._index_lock_recovery_mutex(Path(sys.argv[1])); "
+                "acquired = cm.__enter__(); "
+                "print('ACQUIRED' if acquired else 'BUSY', flush=True); "
+                "time.sleep(60)"
+            ),
+            str(git_dir),
+        ],
+        env=env,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert holder.stdout is not None
+        assert holder.stdout.readline().strip() == "ACQUIRED"
+
+        # While the subprocess is alive holding the mutex, recovery must defer.
+        during = project_git.ensure_project_git_repo(home)
+        assert during.status == "deferred_git_operation"
+        assert lock_path.exists()
+
+        # Hard-kill the holder (no Python finally block runs).
+        os.kill(holder.pid, signal.SIGKILL)
+        holder.wait(timeout=5.0)
+    finally:
+        if holder.poll() is None:
+            holder.kill()
+            holder.wait(timeout=5.0)
+
+    # Even though `.lens-index-recovery.lock` still exists on disk, the OS released
+    # the flock on process exit so the restarted recoverer succeeds immediately.
+    assert (git_dir / ".lens-index-recovery.lock").exists()
+    after = project_git.ensure_project_git_repo(home)
+    assert after.recovered_lock is not None
+    assert not lock_path.exists()
+    assert (git_dir / after.recovered_lock).is_file()
+    assert after.committed_paths == ("docs/missed.md",)
+    assert _git(home, "show", "HEAD:docs/missed.md") == "---\nauthor: Frank\n---\n# Missed\n"
+    assert _log_entries(home)[-1][1] == "Frank"

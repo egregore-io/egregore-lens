@@ -50,6 +50,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterable, Iterator, Literal, Mapping
 
+try:
+    import fcntl as _fcntl
+except ImportError:  # pragma: no cover - non-POSIX fallback
+    _fcntl = None  # type: ignore[assignment]
+
+try:
+    import msvcrt as _msvcrt
+except ImportError:  # pragma: no cover - POSIX
+    _msvcrt = None  # type: ignore[assignment]
+
 logger = logging.getLogger(__name__)
 
 GIT_DIR = ".git"
@@ -812,37 +822,65 @@ def _inspect_index_lock(
 
 @contextmanager
 def _index_lock_recovery_mutex(git_dir: Path) -> Iterator[bool]:
-    """Serialize competing stale-lock recoverers across threads and processes.
+    """Serialize competing stale-lock recoverers with an OS-held advisory lock.
 
-    Yields True when this caller owns the exclusive recovery lock, or False if
-    another recoverer currently holds it (so this caller must defer rather than
-    racing to unlink a lock file).
+    Because the lock is owned by the open file description (`flock` on POSIX,
+    `msvcrt.locking` on Windows), the kernel releases it automatically if the
+    recovering process crashes or is killed (`SIGKILL`). The inode stays in
+    place so competing processes always contend on the same file.
     """
     mutex_path = git_dir / ".lens-index-recovery.lock"
-    flags = os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
     try:
         fd = os.open(mutex_path, flags, 0o600)
     except OSError:
         yield False
         return
-    mutex_id: tuple[int, int] | None = None
+    locked_posix = False
+    locked_win = False
     try:
         st = os.fstat(fd)
-        mutex_id = (st.st_dev, st.st_ino)
-        os.close(fd)
-        fd = -1
+        if not stat.S_ISREG(st.st_mode):
+            yield False
+            return
+        if _fcntl is not None:
+            try:
+                _fcntl.flock(fd, _fcntl.LOCK_EX | _fcntl.LOCK_NB)
+                locked_posix = True
+            except BlockingIOError:
+                yield False
+                return
+            except OSError:
+                yield False
+                return
+        elif _msvcrt is not None:
+            try:
+                os.lseek(fd, 0, os.SEEK_SET)
+                _msvcrt.locking(fd, _msvcrt.LK_NBLCK, 1)
+                locked_win = True
+            except OSError:
+                yield False
+                return
+        else:
+            yield False
+            return
         yield True
     finally:
-        if fd >= 0:
+        if locked_posix and _fcntl is not None:
             try:
-                os.close(fd)
+                _fcntl.flock(fd, _fcntl.LOCK_UN)
             except OSError:
                 pass
-        if mutex_id is not None and _same_file_identity(mutex_path, mutex_id):
+        if locked_win and _msvcrt is not None:
             try:
-                mutex_path.unlink(missing_ok=True)
+                os.lseek(fd, 0, os.SEEK_SET)
+                _msvcrt.locking(fd, _msvcrt.LK_UNLCK, 1)
             except OSError:
                 pass
+        try:
+            os.close(fd)
+        except OSError:
+            pass
 
 
 def _move_aside_stale_lock(git_dir: Path, lock_id: tuple[int, int]) -> str | None:

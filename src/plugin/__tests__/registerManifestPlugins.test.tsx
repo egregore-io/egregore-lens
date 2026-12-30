@@ -5505,17 +5505,43 @@ describe("plugin ctx.nav", () => {
         // Simulate a legacy persisted global Board with an exclusive parked detail companion.
         const [boardInput] = buildExtensionSurfaceOpenInputs({ extensionId: "lens.action-board", surfaceId: "action-board", params: {} });
         const [detailInput] = buildExtensionSurfaceOpenInputs({ extensionId: "lens.action-board", surfaceId: "action-board-detail", params: {} });
-        const legacyDetailInput = {
-          ...detailInput!,
-          regionClaim: "exclusive" as const,
-          exit: { kind: "close-surface" as const, surfaceId: detailInput!.surfaceId! },
-        };
+        const detailSurfaceId = detailInput!.surfaceId!;
         act(() => {
           probe.layout.openTab!(boardInput!);
-          probe.layout.openSurface(legacyDetailInput);
         });
-        act(() => probe.layout.closeRegion("right"));
-        expect(surfaceIdsInTree(regions().right.previousTree ?? null)).toContain(legacyDetailInput.surfaceId);
+        act(() => {
+          const state = probe.layout.state;
+          probe.layout.restoreLayout({
+            ...state,
+            surfaces: {
+              ...state.surfaces,
+              [detailSurfaceId]: {
+                id: detailSurfaceId,
+                kind: "extension",
+                extensionId: "lens.action-board",
+                extensionSurfaceId: "action-board-detail",
+                title: detailInput!.title ?? "Action",
+                regionAffinity: "right",
+                closePolicy: "close-leaf",
+                regionClaim: "exclusive",
+                companionOf: { extensionId: "lens.action-board", extensionSurfaceId: "action-board" },
+                exit: { kind: "close-surface", surfaceId: detailSurfaceId },
+              },
+            },
+            regions: {
+              ...state.regions,
+              right: {
+                ...state.regions.right,
+                mode: "closed",
+                tree: null,
+                activeSurfaceId: null,
+                previousTree: { id: "leaf-legacy-detail", type: "leaf", surfaceId: detailSurfaceId },
+                previousActiveSurfaceId: detailSurfaceId,
+              },
+            },
+          });
+        });
+        expect(surfaceIdsInTree(regions().right.previousTree ?? null)).toContain(detailSurfaceId);
       }
       const main = regions().main.activeSurfaceId;
       const select = (ref: string, previous: string | null) => {

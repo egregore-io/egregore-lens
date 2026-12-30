@@ -2971,10 +2971,18 @@ describe("PDF whole-screen left tab (Find, Contents, Pages) and right tabs (Comm
     expect(screen.getByText("No comments yet.")).toBeTruthy();
   });
 
-  it.each(["mockups", "files", "pdf"] as const)(
-    "keeps %s left tab owned by the rail when the left rail closes instead of falling back inline",
+  it.each(["mockups", "files", "pdf", "clips"] as const)(
+    "keeps %s left tab owned by a folded rail host while falling back inline when no host exists",
     (tabId) => {
       const ownerId = `ws-${tabId}`;
+      function HostRegistrar({ owner }: { owner: string }) {
+        const store = useWholeScreenSlotsStore();
+        useLayoutEffect(() => {
+          if (!store) return undefined;
+          return store.registerLeftRailHost(owner);
+        }, [store, owner]);
+        return null;
+      }
       function Surface() {
         const hosted = useWholeScreenLeftHosted(tabId);
         return (
@@ -2986,36 +2994,58 @@ describe("PDF whole-screen left tab (Find, Contents, Pages) and right tabs (Comm
           </div>
         );
       }
-      function Harness({ railOpen, ownsLeftRail }: { railOpen: boolean; ownsLeftRail: boolean }) {
+      function Harness({
+        hasHost,
+        railOpen,
+        wholeScreen,
+        ownsLeftRail,
+      }: {
+        hasHost: boolean;
+        railOpen: boolean;
+        wholeScreen: boolean;
+        ownsLeftRail: boolean;
+      }) {
         return (
           <WholeScreenSlotsProvider>
+            {hasHost ? <HostRegistrar owner={ownerId} /> : null}
             <WholeScreenOwnerContext.Provider
-              value={{ surfaceId: ownerId, wholeScreen: ownsLeftRail, ownsLeftRail, ownsRightDrawer: ownsLeftRail }}
+              value={{ surfaceId: ownerId, wholeScreen, ownsLeftRail, ownsRightDrawer: wholeScreen }}
             >
               <Surface />
             </WholeScreenOwnerContext.Provider>
-            {railOpen ? <WholeScreenLeftTarget owner={ownerId} tabId={tabId} /> : null}
+            {hasHost && railOpen ? <WholeScreenLeftTarget owner={ownerId} tabId={tabId} /> : null}
           </WholeScreenSlotsProvider>
         );
       }
 
-      const { rerender } = render(<Harness railOpen ownsLeftRail />);
+      // Quiet desktop with open rail host: hosted in rail, no inline fallback.
+      const { rerender } = render(<Harness hasHost railOpen wholeScreen ownsLeftRail />);
       expect(screen.getByTestId("surface-state").dataset.leftHosted).toBe("true");
       expect(screen.getByTestId("rail-list")).toBeTruthy();
       expect(screen.queryByTestId("inline-fallback")).toBeNull();
 
-      // Closing the left rail unmounts the target, but ownership stays with the rail.
-      rerender(<Harness railOpen={false} ownsLeftRail />);
+      // Folding the capable rail host unmounts the target, yet keeps ownership with the rail.
+      rerender(<Harness hasHost railOpen={false} wholeScreen ownsLeftRail />);
       expect(screen.getByTestId("surface-state").dataset.leftHosted).toBe("true");
       expect(screen.queryByTestId("rail-list")).toBeNull();
       expect(screen.queryByTestId("inline-fallback")).toBeNull();
 
-      // Reopening the left rail restores the portaled list.
-      rerender(<Harness railOpen ownsLeftRail />);
+      // Reopening the folded rail host restores the portaled list.
+      rerender(<Harness hasHost railOpen wholeScreen ownsLeftRail />);
       expect(screen.getByTestId("rail-list")).toBeTruthy();
 
-      // Leaving whole-screen (or narrow/phone) returns ownership to the surface inline.
-      rerender(<Harness railOpen={false} ownsLeftRail={false} />);
+      // Classic main-region (wholeScreen=false, ownsLeftRail=true) with no host keeps inline fallback.
+      rerender(<Harness hasHost={false} railOpen={false} wholeScreen={false} ownsLeftRail />);
+      expect(screen.getByTestId("surface-state").dataset.leftHosted).toBe("false");
+      expect(screen.getByTestId("inline-fallback")).toBeTruthy();
+
+      // Whole-screen without any rail host also keeps inline fallback.
+      rerender(<Harness hasHost={false} railOpen={false} wholeScreen ownsLeftRail />);
+      expect(screen.getByTestId("surface-state").dataset.leftHosted).toBe("false");
+      expect(screen.getByTestId("inline-fallback")).toBeTruthy();
+
+      // Non-owning surface (narrow/phone/non-main) keeps inline fallback.
+      rerender(<Harness hasHost={false} railOpen={false} wholeScreen={false} ownsLeftRail={false} />);
       expect(screen.getByTestId("surface-state").dataset.leftHosted).toBe("false");
       expect(screen.getByTestId("inline-fallback")).toBeTruthy();
     },

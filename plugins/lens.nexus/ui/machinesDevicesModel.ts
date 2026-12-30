@@ -189,6 +189,7 @@ export type MachinesHeroModel =
   | Readonly<{ kind: "only_this" }>;
 
 export type MachinesDevicesViewModel = Readonly<{
+  gatewayRequired: boolean;
   connectedCount: number;
   connectedDevicesCount: number;
   connectedMachinesCount: number;
@@ -280,6 +281,7 @@ function scopesPhrase(canSee: boolean, canMessage: boolean): string {
 
 export type BuildMachinesDevicesModelInput = Readonly<{
   connected: boolean;
+  gatewayAvailable?: boolean;
   members: readonly NexusMember[];
   runtimes: readonly NexusRuntime[];
   threads: readonly NexusThread[];
@@ -535,12 +537,14 @@ export function buildMachinesDevicesViewModel(
       )
     : machines;
 
+  const gatewayRequired = !(input.gatewayAvailable ?? input.connected);
   const connectedDevicesCount = devices.filter((d) => d.online).length;
   const connectedMachinesCount = machines.filter((m) => m.connected).length;
   const connectedCount = connectedDevicesCount + connectedMachinesCount;
   const wayInStateWord = remoteOn ? "open" : "closed";
-  const statusSummary =
-    connectedMachinesCount > 0 && connectedDevicesCount > 0
+  const statusSummary = gatewayRequired
+    ? "Only this computer · Paired devices and linked computers need the Nexus Gateway"
+    : connectedMachinesCount > 0 && connectedDevicesCount > 0
       ? `${plural(connectedMachinesCount, "linked computer")}, ${plural(connectedDevicesCount, "device")} connected`
       : connectedMachinesCount > 0
         ? `${plural(connectedMachinesCount, "linked computer")} · Phones and browsers ${wayInStateWord}`
@@ -570,6 +574,7 @@ export function buildMachinesDevicesViewModel(
     .filter((name) => Boolean(name && name.trim()));
 
   return {
+    gatewayRequired,
     connectedCount,
     connectedDevicesCount,
     connectedMachinesCount,

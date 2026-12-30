@@ -310,6 +310,7 @@ function ProfilePluginSections() {
 
 export function YourProfilePage(_props: NativeSettingsRenderProps) {
   const { snapshot, provider } = useOperatorProfile();
+  useEffect(() => provider?.attachDevices?.(), [provider]);
   const profile = snapshot.profile;
   const profileKey =
     snapshot.connected && profile ? `${profile.source ?? ""}\0${profile.id}` : null;

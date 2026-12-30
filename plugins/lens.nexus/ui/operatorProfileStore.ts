@@ -249,6 +249,8 @@ export class OperatorProfileStore implements OperatorProfileProvider {
   private snapshot: OperatorProfileSnapshot;
   private unsubscribes: Array<() => void> = [];
   private attached = false;
+  private deviceConsumers = 0;
+  private unsubDevices: (() => void) | null = null;
 
   constructor(ui: NexusUi) {
     this.ui = ui;
@@ -286,18 +288,62 @@ export class OperatorProfileStore implements OperatorProfileProvider {
     return true;
   }
 
+  attachDevices = (): (() => void) => {
+    this.deviceConsumers += 1;
+    this.syncDevicesSubscription();
+    if (this.shouldTrackDevices()) {
+      getDevicesStore(this.ui).ensureLoaded();
+    }
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.deviceConsumers = Math.max(0, this.deviceConsumers - 1);
+      this.syncDevicesSubscription();
+    };
+  };
+
+  private isBridgeMode(): boolean {
+    const snap = this.ui.store?.getSnapshot?.();
+    const url = normalizeGatewayUrl(snap?.status?.gatewayUrl);
+    return snap?.status?.recordingMode === "bridge" || url === "bridge://local";
+  }
+
+  private shouldTrackDevices(): boolean {
+    if (!this.isBridgeMode()) return this.isGatewayConnected();
+    const snap = this.ui.store.getSnapshot();
+    return this.deviceConsumers > 0 && !this.ui.store.replacingPublishedAuthority &&
+      !snap.statusRetryPending && !snap.gatewayOffline && Boolean(
+        snap.status?.connected && normalizeGatewayUrl(snap.status.localGatewayUrl),
+      );
+  }
+
+  private syncDevicesSubscription(): void {
+    const want = this.attached && this.shouldTrackDevices();
+    if (want && !this.unsubDevices) {
+      this.unsubDevices = getDevicesStore(this.ui).subscribe(() => {
+        this.publish();
+      });
+    } else if (!want && this.unsubDevices) {
+      const off = this.unsubDevices;
+      this.unsubDevices = null;
+      try {
+        off();
+      } catch {
+        // Ignore cleanup errors.
+      }
+    }
+  }
+
   private attach(): void {
     if (this.attached) return;
     this.attached = true;
     this.syncAuthorityState();
-    const devicesStore = getDevicesStore(this.ui);
-    const unsubDevices = devicesStore.subscribe(() => {
-      this.publish();
-    });
-    this.unsubscribes.push(unsubDevices);
+    this.syncDevicesSubscription();
 
     if (typeof this.ui.store?.subscribe === "function") {
       const unsubStore = this.ui.store.subscribe(() => {
+        this.syncDevicesSubscription();
         if (this.syncAuthorityState()) {
           if (!this.isConnected()) {
             this.profileStatus = "unavailable";
@@ -332,6 +378,7 @@ export class OperatorProfileStore implements OperatorProfileProvider {
   private detach(): void {
     if (!this.attached) return;
     this.attached = false;
+    this.syncDevicesSubscription();
     for (const off of this.unsubscribes) {
       try {
         off();
@@ -392,7 +439,7 @@ export class OperatorProfileStore implements OperatorProfileProvider {
   private buildSnapshot(): OperatorProfileSnapshot {
     const uiSnap = this.ui.store?.getSnapshot?.();
     const connected = this.isConnected();
-    const devicesConnected = this.isGatewayConnected();
+    const devicesConnected = this.isGatewayConnected() || this.shouldTrackDevices();
     const fallbackName =
       !this.ui.store?.replacingPublishedAuthority && !uiSnap?.statusRetryPending &&
       typeof uiSnap?.status?.localOperatorName === "string" &&
@@ -413,7 +460,7 @@ export class OperatorProfileStore implements OperatorProfileProvider {
     return Object.freeze({
       status: connected ? this.profileStatus : "unavailable",
       connected,
-      canEdit: devicesConnected,
+      canEdit: this.isGatewayConnected(),
       profile: connected ? this.profile : null,
       fallbackName,
       devicesStatus: devicesConnected ? dev.devicesStatus : "unavailable",
@@ -441,7 +488,7 @@ export class OperatorProfileStore implements OperatorProfileProvider {
       if (changed) this.publish();
       return;
     }
-    if (this.isGatewayConnected()) {
+    if (this.shouldTrackDevices()) {
       getDevicesStore(this.ui).ensureLoaded();
     }
     if (this.profileStatus === "idle" || this.profileStatus === "unavailable") {
@@ -458,7 +505,7 @@ export class OperatorProfileStore implements OperatorProfileProvider {
       this.publish();
       return;
     }
-    if (this.isGatewayConnected()) {
+    if (this.shouldTrackDevices()) {
       getDevicesStore(this.ui).refreshNow();
     }
     await this.refreshProfileRecord();

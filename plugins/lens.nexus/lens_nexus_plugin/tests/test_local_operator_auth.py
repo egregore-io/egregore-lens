@@ -2418,6 +2418,44 @@ def test_a_captured_send_survives_a_new_login_and_names_a_locked_one(setup, monk
     assert len(minted) >= 2
 
 
+@pytest.mark.parametrize("page", ["owner_auth_state", "devices_overview", "links_list"])
+def test_local_bridge_mode_without_discovered_gateway_makes_zero_http_or_token_calls(
+    setup, monkeypatch, page
+):
+    from lens.plugin import PluginCommandError
+    from lens_nexus_plugin import bridge_models as models
+
+    backend = setup.backend
+    backend._local_bridge_mode = True
+    monkeypatch.setattr(backend_module, "_gateway_discovery", lambda: {})
+    seen = []
+
+    def handler(request):
+        seen.append((request.method, request.url.path))
+        return httpx.Response(503, json={"error": {"message": "the Gateway is off"}})
+
+    setup.install(handler)
+
+    args_for = {
+        "owner_auth_state": lambda url: models.NexusOwnerAuthStateArgs(expectedGatewayUrl=url),
+        "devices_overview": lambda url: models.NexusDevicesOverviewArgs(expectedGatewayUrl=url),
+        "links_list": lambda url: models.NexusLinksListArgs(expectedGatewayUrl=url),
+    }
+
+    async def exercise():
+        read = getattr(backend, page)
+        for selector in ("bridge://local", GATEWAY):
+            with pytest.raises(PluginCommandError, match="Start the local Gateway"):
+                await read(args_for[page](selector), None)
+        with pytest.raises(PluginCommandError, match="Start the local Gateway"):
+            await backend._link_client(None)
+        await backend._ensure_local_operator_auth((GATEWAY, "discovery"))
+
+    asyncio.run(exercise())
+    assert seen == []
+    assert [r.url.path for r in setup.requests] == []
+
+
 @pytest.mark.parametrize("page", ["owner_auth_state", "devices_overview", "operator_profile_get", "mcp_grants_effective"])
 def test_bridge_selector_uses_only_the_discovered_gateway(setup, monkeypatch, page):
     from lens.plugin import PluginCommandError

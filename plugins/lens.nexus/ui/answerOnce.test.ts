@@ -71,6 +71,23 @@ describe("what was really said twice", () => {
     const rows = [row("a", { rowSource: "live", messageId: "msg_1" }), row("b", { rowSource: "live", messageId: "msg_2" })];
     expect(answersOnce(rows)).toBe(rows);
   });
+  it("stays: two live rows sharing messageId with distinct explicit occurrenceIds", () => {
+    const rows = [
+      row("a", { rowSource: "live", messageId: "msg_1", occurrenceId: "occ-1" }),
+      row("b", { rowSource: "live", messageId: "msg_1", occurrenceId: "occ-2" }),
+    ];
+    expect(answersOnce(rows)).toBe(rows);
+    const nullVsExplicit = [
+      row("a", { rowSource: "live", messageId: "msg_1", occurrenceId: null }),
+      row("b", { rowSource: "live", messageId: "msg_1", occurrenceId: "occ-2" }),
+    ];
+    expect(answersOnce(nullVsExplicit)).toBe(nullVsExplicit);
+    const synthetic = [
+      row("a", { rowSource: "live", messageId: "msg_1", occurrenceId: "nexus-occurrence:v1:1" }),
+      row("b", { rowSource: "live", messageId: "msg_1", occurrenceId: "nexus-occurrence:v1:2" }),
+    ];
+    expect(answersOnce(synthetic)).toHaveLength(1);
+  });
 });
 
 describe("words that grow", () => {

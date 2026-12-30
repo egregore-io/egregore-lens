@@ -8,6 +8,10 @@ const LONG_ENOUGH = 80;
 const words = (row: NexusConversationRow) =>
   !row.mine && !row.tool && !row.evidence && !row.channel && !row.systemLine ? row.body.trim() : "";
 const saved = (row: NexusConversationRow) => row.rowSource === "pact";
+const explicitOccurrence = (value: string | null | undefined) => {
+  const occ = typeof value === "string" ? value.trim() : "";
+  return occ && !occ.startsWith("nexus-occurrence:") ? occ : "";
+};
 
 /** Leaves out what is there already between two messages of the person: the same long words,
  * or their beginning while the rest is still coming. Two saved rows are two answers. */
@@ -23,6 +27,9 @@ export function answersOnce<Row extends NexusConversationRow>(rows: readonly Row
         const oneId = one.messageId?.trim() || "";
         const rowId = row.messageId?.trim() || "";
         if (oneId && rowId && oneId !== rowId) return false;
+        const oneOcc = explicitOccurrence(one.occurrenceId);
+        const rowOcc = explicitOccurrence(row.occurrenceId);
+        if (oneOcc !== rowOcc) return false;
       }
       const other = words(one);
       return other.length >= LONG_ENOUGH && (other.startsWith(text) || text.startsWith(other));

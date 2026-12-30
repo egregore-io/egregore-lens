@@ -53,6 +53,11 @@ function explicitOccurrenceOf(row: NexusStreamRow): string {
   return occ && !occ.startsWith("nexus-occurrence:") ? occ : "";
 }
 
+function explicitSavedOccurrence(data: Record<string, unknown> | undefined): string {
+  const occ = words(data?.occurrenceId) || words(data?.occurrence_id);
+  return occ && !occ.startsWith("nexus-occurrence:") ? occ : "";
+}
+
 function hasDistinctOccurrence(rows: readonly NexusStreamRow[], last: readonly number[], index: number): boolean {
   const currOcc = explicitOccurrenceOf(rows[index]!);
   return last.some((at) => explicitOccurrenceOf(rows[at]!) !== currOcc);
@@ -212,10 +217,22 @@ export function oneRowPerItem(rows: readonly NexusStreamRow[], incomplete: (row:
       };
     }
     // The saved and the live copy are the same item. Where one knows more, the other says it too.
-    const saved = savedItems.get(group)?.[0];
+    const savedCopies = savedItems.get(group);
+    const saved = savedCopies?.[0];
     if (!saved || heard.length !== 1 || kind === "tool_call") continue;
-    const at = heard[0]![0]!, live = out[at]!;
-    const text = savedItems.get(group)!.reduce((one, copy) => copy.text.trim().length > one.length ? copy.text : one, "");
+    const liveIndices = heard[0]!;
+    const at = liveIndices[0]!, live = out[at]!;
+    const hasAliasCopy = savedCopies.some((copy) => copy.sign !== "")
+      || liveIndices.some((idx) => items[idx]!.aliases.length > 0 || items[idx]!.id !== id);
+    if (!hasAliasCopy) {
+      const liveOcc = explicitOccurrenceOf(live);
+      const incompatibleSaved = saved.at.some((place) => {
+        const savedOcc = explicitSavedOccurrence(items[place]?.data);
+        return savedOcc !== liveOcc;
+      });
+      if (incompatibleSaved) continue;
+    }
+    const text = savedCopies.reduce((one, copy) => copy.text.trim().length > one.length ? copy.text : one, "");
     if (incomplete(live) || live.text === text) continue;
     if (text.trim().length >= live.text.trim().length) out[at] = { ...live, text };
     else saved.at.forEach((place, piece) => {

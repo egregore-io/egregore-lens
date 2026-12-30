@@ -36,6 +36,8 @@ let machine: ReturnType<typeof computer>;
 const client = (identity: string, visit?: () => number | null) => lensClient(store, identity, { visit, machine });
 const placement: CommentFilePlacement = { startLine: 3, endLine: 3, block: "paragraph", anchor: "Boats leave at nine." };
 const file = (path = PLAN) => ({ kind: "file", path, placement }) as const;
+const atCommit = (subject: ReturnType<typeof file>) =>
+  ({ ...subject, placement: { ...placement, revision: { commit: "a".repeat(40), branch: "feat/queue" } } }) as typeof subject;
 const identities = () => store.rows("file_identities");
 const bodies = async (lens: ReturnType<typeof client>, path = PLAN) =>
   (await lens.port.listThreads(file(path))).threads.flatMap(page => page.entries.map(entry => entry.body));
@@ -402,6 +404,8 @@ describe("the comments port on a file", () => {
 
     it.each<[string, ReturnType<typeof file> | typeof part, () => unknown, (desk: Desk) => unknown]>([
       ["the link points elsewhere", byLink, linked, () => machine.links.set("/work/two/link.md", NOTES)],
+      ["the link points elsewhere, for lines of a commit", atCommit(byLink), linked, () => machine.links.set("/work/two/link.md", NOTES)],
+      ["the file came into another project, for lines of a commit", atCommit(file()), () => {}, () => { machine.folder("p1", null); machine.folder("p2", "/work/one"); }],
       ["the place became a link", file(), () => {}, () => machine.links.set(PLAN, NOTES)],
       ["the place became a link, for a part of it", part, () => {}, () => machine.links.set(PLAN, NOTES)],
       ["the file left its project", file(), () => {}, () => machine.folder("p1", null)],

@@ -2107,12 +2107,16 @@
   padding: 0.375rem 0;
 
   & .chg-ln.chg-sp-cell {
-    --chg-number: 2.625rem;
+    /* No column for a sign here: the + has its room between the number and the code. */
+    --chg-number: 3.25rem;
     grid-template-columns: var(--chg-number) minmax(0, 1fr) auto;
     padding-right: var(--lens-space-2);
 
     & i {
-      padding-right: 0.625rem;
+      padding-right: 1.3125rem;
+    }
+    & .chg-ln-add {
+      left: calc(var(--chg-number) - 1.28125rem);
     }
     & > span.chg-ln-code {
       overflow-wrap: break-word;

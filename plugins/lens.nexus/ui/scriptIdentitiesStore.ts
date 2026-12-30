@@ -53,6 +53,7 @@ function scriptIdentitySourceKey(ui?: NexusUi): string {
     snap?.status?.connected ? "1" : "0",
     snap?.sourceEpoch ?? 0,
     snap?.status?.gatewayUrl?.trim() ?? "",
+    snap?.status?.sourceGeneration?.trim() ?? "",
     snap?.gatewayOffline ? "1" : "0",
   ].join("\0");
 }

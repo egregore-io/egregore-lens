@@ -30,7 +30,7 @@ import { useJobsFact, type JobsScope } from "./jobsStore";
 import type { LoopDraft, LoopEntry, LoopsBackend } from "./loopsApi";
 import type { NexusUi } from "./runtime";
 import { useScriptIdentitiesFact } from "./scriptIdentitiesStore";
-import { canMutateScriptIdentities } from "./systemIdentities";
+import { canMutateScriptIdentities, scriptIdentitySourceKey } from "./systemIdentities";
 
 export type UseJobsPageOptions = Readonly<{
   backend: LoopsBackend;
@@ -71,6 +71,7 @@ export type JobsPageState = Readonly<{
   historyObservedAt: number | null;
   identitiesStatus: "idle" | "loading" | "ready" | "unsupported" | "unavailable";
   canMutateIdentities: boolean;
+  identitySourceKey: string;
   busy: boolean;
   pendingAction: JobsPendingAction | null;
   feedback: JobsPageFeedback;
@@ -155,11 +156,16 @@ export function useJobsPage(options: UseJobsPageOptions): Readonly<{
   const [canMutateIdentities, setCanMutateIdentities] = useState(() =>
     canMutateScriptIdentities(ui, gatewayUrl),
   );
+  const [identitySourceKey, setIdentitySourceKey] = useState(() =>
+    scriptIdentitySourceKey(ui, gatewayUrl),
+  );
   useEffect(() => {
     setCanMutateIdentities(canMutateScriptIdentities(ui, gatewayUrl));
+    setIdentitySourceKey(scriptIdentitySourceKey(ui, gatewayUrl));
     if (typeof ui?.store?.subscribe !== "function") return;
     return ui.store.subscribe(() => {
       setCanMutateIdentities(canMutateScriptIdentities(ui, gatewayUrl));
+      setIdentitySourceKey(scriptIdentitySourceKey(ui, gatewayUrl));
     });
   }, [ui, gatewayUrl]);
   const [pendingAction, setPendingAction] = useState<JobsPendingAction | null>(null);
@@ -369,6 +375,7 @@ export function useJobsPage(options: UseJobsPageOptions): Readonly<{
       historyObservedAt: historyFact.observedAt,
       identitiesStatus: identitiesFact.status,
       canMutateIdentities,
+      identitySourceKey,
       busy,
       pendingAction,
       feedback,
@@ -388,6 +395,7 @@ export function useJobsPage(options: UseJobsPageOptions): Readonly<{
       historyFact.observedAt,
       identitiesFact.status,
       canMutateIdentities,
+      identitySourceKey,
       busy,
       pendingAction,
       feedback,

@@ -11,7 +11,7 @@ import { LoopEditor } from "./LoopDialog";
 import { JobFilterBar, JobTable, MachinePanels, filterJobs, filtersActive, jobNeedsAttention, noFilters, type Job, type JobFilters } from "./JobParts";
 import { JobAside } from "./JobAside";
 import { CliLine, CliToggle, ConfirmOverlay, IdentityConfirm } from "./ScriptIdentity";
-import { attachIdentities, identityNeedsAttention, scriptsCli, useSystemIdentities, type SystemIdentity } from "./systemIdentities";
+import { attachIdentities, identityNeedsAttention, scriptIdentitySourceKey, scriptsCli, useSystemIdentities, type SystemIdentity } from "./systemIdentities";
 import type { NexusUi } from "./runtime";
 
 /** Script identities with no job, under the same filters as the jobs (they are scripts with no agent). */
@@ -258,7 +258,17 @@ function LoopsView({ backend, ui, projectId, projectName, targets = [], targetLa
   const [version, setVersion] = useState(0);
   // Script identities belong to the machine-wide Jobs page, not a project's job list.
   const scripts = useSystemIdentities(backend, !projectId, ui, gatewayUrl);
-  const [identityChange, setIdentityChange] = useState<SystemIdentity | null>(null);
+  type PendingIdentityChange = Readonly<{
+    identity: SystemIdentity;
+    action: "revoke" | "restore";
+    sourceKey: string;
+    expectedGatewayUrl?: string;
+    expectedSourceGeneration?: string;
+  }>;
+  const [identityChange, setIdentityChange] = useState<PendingIdentityChange | null>(null);
+  useEffect(() => {
+    setIdentityChange(null);
+  }, [scripts.sourceKey, scripts.canMutate]);
   const [listCli, setListCli] = useState(false);
   const catalog = data?.loops ?? [];
   const projects = [...new Set(catalog.flatMap(row => row.project ? [row.project] : []))].sort();
@@ -439,29 +449,76 @@ function LoopsView({ backend, ui, projectId, projectName, targets = [], targetLa
   const openEditor = (row: LoopRow | "new", schedule = false) => { setEditorSchedule(schedule); setEditor(row); };
   const askIdentityChange = (identity: SystemIdentity) => {
     if (!scripts.canMutate) return;
+    const snap = ui?.store?.getSnapshot?.();
+    const expectedGatewayUrl = ui ? (gatewayUrl ?? snap?.status?.gatewayUrl ?? "").trim() : undefined;
+    const expectedSourceGeneration = ui ? (snap?.status?.sourceGeneration?.trim() ?? "") : undefined;
     setFeedback({ text: "", failed: false });
-    setIdentityChange(identity);
+    setIdentityChange({
+      identity,
+      action: identity.state === "revoked" ? "restore" : "revoke",
+      sourceKey: scripts.sourceKey,
+      expectedGatewayUrl,
+      expectedSourceGeneration,
+    });
   };
-  const changeIdentity = async (identity: SystemIdentity) => {
-    if (writing.current || !scripts.canMutate) return;
+  const changeIdentity = async (pending: PendingIdentityChange) => {
+    if (writing.current || !scripts.canMutate) {
+      setIdentityChange(null);
+      return;
+    }
+    const liveSourceKey = scriptIdentitySourceKey(ui, gatewayUrl);
+    if (pending.sourceKey !== scripts.sourceKey || pending.sourceKey !== liveSourceKey) {
+      setIdentityChange(null);
+      return;
+    }
+    const matched = Array.isArray(scripts.identities)
+      ? scripts.identities.find(
+          (row) =>
+            row.name === pending.identity.name &&
+            row.agentId === pending.identity.agentId &&
+            (pending.action === "revoke" ? row.state !== "revoked" : row.state === "revoked"),
+        )
+      : undefined;
+    if (!matched) {
+      setIdentityChange(null);
+      return;
+    }
     writing.current = true;
     setBusy(true);
-    const action = identity.state === "revoked" ? "restore" : "revoke";
     try {
-      await scripts.setState(identity.name, action);
+      await scripts.setState(pending.identity.name, pending.action, {
+        sourceKey: pending.sourceKey,
+        agentId: pending.identity.agentId,
+        expectedGatewayUrl: pending.expectedGatewayUrl,
+        expectedSourceGeneration: pending.expectedSourceGeneration,
+      });
       setIdentityChange(null);
-      setFeedback({ text: action === "revoke" ? `Revoked ${identity.name}.` : `Restored ${identity.name}.`, failed: false });
+      setFeedback({
+        text: pending.action === "revoke" ? `Revoked ${pending.identity.name}.` : `Restored ${pending.identity.name}.`,
+        failed: false,
+      });
     } catch {
-      setFeedback({ text: `Could not ${action} ${identity.name}.`, failed: true });
+      setIdentityChange(null);
+      setFeedback({ text: `Could not ${pending.action} ${pending.identity.name}.`, failed: true });
     } finally {
       writing.current = false;
       setBusy(false);
     }
   };
-  const pendingIdentity =
-    scripts.canMutate && identityChange && scripts.identities
-      ? scripts.identities.find(row => row.name === identityChange.name) ?? null
+  const pendingIdentityChange =
+    scripts.canMutate &&
+    identityChange &&
+    identityChange.sourceKey === scripts.sourceKey &&
+    Array.isArray(scripts.identities) &&
+    scripts.identities.some(
+      (row) =>
+        row.name === identityChange.identity.name &&
+        row.agentId === identityChange.identity.agentId &&
+        (identityChange.action === "revoke" ? row.state !== "revoked" : row.state === "revoked"),
+    )
+      ? identityChange
       : null;
+  const pendingIdentity = pendingIdentityChange?.identity ?? null;
   // The machine-wide page confirms over the list (scripts design); a project's list keeps its Delete page.
   if (activeDeletion && projectId) return <DeleteJobPage row={activeDeletion} projectName={projectName} busy={busy}
     error={feedback.failed ? feedback.text : null} keep={() => setDeletion(null)} remove={() => void mutate("delete", activeDeletion)} />;
@@ -564,10 +621,10 @@ function LoopsView({ backend, ui, projectId, projectName, targets = [], targetLa
             <ColumnMotion within={workspaceRef} column=".nxj-aside" open={!!inspected} />
           </div>
         </>}
-        {pendingIdentity && <IdentityConfirm identity={pendingIdentity} busy={busy}
-          scheduled={[...attached.byJob.values()].includes(pendingIdentity)}
+        {pendingIdentityChange && <IdentityConfirm identity={pendingIdentityChange.identity} busy={busy}
+          scheduled={[...attached.byJob.values()].includes(pendingIdentityChange.identity)}
           error={feedback.failed ? feedback.text : ""} keep={() => { setIdentityChange(null); setFeedback({ text: "", failed: false }); }}
-          confirm={() => void changeIdentity(pendingIdentity)} />}
+          confirm={() => void changeIdentity(pendingIdentityChange)} />}
         {activeDeletion && <ConfirmOverlay title="Delete this job?" busy={busy} close={() => setDeletion(null)} actions={<>
           <Button variant="outline" disabled={busy} onClick={() => setDeletion(null)}>Keep job</Button>
           <Button variant="destructive" disabled={busy} onClick={() => void mutate("delete", activeDeletion)}><Trash2 aria-hidden="true" />{busy ? "Deleting…" : "Delete job"}</Button>

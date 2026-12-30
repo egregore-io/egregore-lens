@@ -1300,14 +1300,19 @@ function IdentityActionPopover({
   identity,
   pending,
   disabled,
+  sourceKey,
   onConfirm,
 }: {
   identity: SystemIdentity;
   pending: boolean;
   disabled: boolean;
+  sourceKey: string;
   onConfirm: () => void;
 }) {
   const [open, setOpen] = useState(false);
+  useEffect(() => {
+    setOpen(false);
+  }, [sourceKey, identity.agentId, identity.state, disabled]);
   const isRevoked = identity.state === "revoked";
   const label = pending
     ? isRevoked
@@ -1864,6 +1869,7 @@ export function JobsPageDeco({
                   identity={job.identity}
                   pending={isPending("identity", job.identity.name)}
                   disabled={state.busy || !state.canMutateIdentities}
+                  sourceKey={state.identitySourceKey}
                   onConfirm={() =>
                     void commands.changeIdentity(
                       job.identity!.name,
@@ -2016,6 +2022,7 @@ export function JobsPageDeco({
                   identity={identity}
                   pending={isPending("identity", identity.name)}
                   disabled={state.busy || !state.canMutateIdentities}
+                  sourceKey={state.identitySourceKey}
                   onConfirm={() =>
                     void commands.changeIdentity(
                       identity.name,

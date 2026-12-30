@@ -419,4 +419,111 @@ describe("script identities: Jobs page", () => {
       expectedSourceGeneration: "gen-local-1",
     });
   });
+
+  it("cancels an open Revoke confirmation when sourceGeneration switches to a replacement identity with the same name", async () => {
+    const encoder = new TextEncoder();
+    const decoder = new TextDecoder();
+    const listeners = new Set<() => void>();
+    let currentAgentId = "a_script_a";
+    let snap = {
+      status: {
+        connected: true,
+        gatewayUrl: "http://127.0.0.1:4100",
+        sourceGeneration: "gen-a",
+      },
+      sourceEpoch: 1,
+      gatewayOffline: false,
+    };
+    const connect = vi.fn(async () => {
+      const controller = new AbortController();
+      return {
+        nodeId: "node-local",
+        generation: "grant-gen",
+        daemonBootId: "boot-gen",
+        capabilities: [],
+        signal: controller.signal,
+        current: () => !controller.signal.aborted,
+        transport: {
+          async write(bytes: Uint8Array) {
+            const call = JSON.parse(decoder.decode(bytes)) as { method: string; params: Record<string, unknown> };
+            const row = {
+              agentId: currentAgentId,
+              name: "pm-notice",
+              owner: "Supervisor",
+              state: "active",
+              fingerprint: { path: "/usr/local/bin/pm-notice.py", sha256: "9c2e41d7aa55" },
+              lastSeenAt: NOW - 2 * MIN,
+              createdAt: NOW - 20 * 86_400_000,
+            };
+            if (call.method === "local.system.list") {
+              return encoder.encode(JSON.stringify([row]));
+            }
+            if (call.method === "local.system.show" && call.params.name === "pm-notice") {
+              return encoder.encode(JSON.stringify({ ...row, activity: [] }));
+            }
+            throw new Error(`unexpected ${call.method}`);
+          },
+        },
+      };
+    });
+    const invoke = vi.fn(async (verb: string) => {
+      if (verb === "loops_list") {
+        return { loops: [digest], candidates: [found("pm-notice")], scheduler: "systemd", companion_ready: true };
+      }
+      if (verb === "loops_history") return { entries: [] };
+      if (verb === "system_identity_revoke") return { name: "pm-notice", state: "revoked" };
+      throw new Error(`unexpected ${verb}`);
+    });
+    const ui = {
+      store: {
+        getSnapshot: () => snap,
+        subscribe: (fn: () => void) => {
+          listeners.add(fn);
+          return () => void listeners.delete(fn);
+        },
+      },
+      ctx: { backend: { invoke }, nexus: { connect } },
+    } as unknown as NexusUi;
+
+    render(<LoopsPage backend={{ invoke } as LoopsBackend} ui={ui} />);
+    const revokeBtn = await screen.findByRole("button", { name: "Revoke pm-notice" });
+    fireEvent.click(revokeBtn);
+    const dialogA = await screen.findByRole("dialog", { name: "Revoke pm-notice?" });
+
+    // Even if Confirm is clicked synchronously after sourceGeneration flips before React re-renders,
+    // dispatch must verify original source/pin and refuse with zero mutations on B.
+    currentAgentId = "a_script_b";
+    snap = {
+      ...snap,
+      status: {
+        ...snap.status,
+        sourceGeneration: "gen-b",
+      },
+    };
+    fireEvent.click(within(dialogA).getByRole("button", { name: "Revoke" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Revoke pm-notice?" })).toBeNull());
+    expect(invoke).not.toHaveBeenCalledWith("system_identity_revoke", expect.anything());
+
+    // Emit the source switch to load B, open Revoke on B, then switch to C via subscription.
+    for (const fn of listeners) fn();
+    const revokeBtnB = await screen.findByRole("button", { name: "Revoke pm-notice" });
+    fireEvent.click(revokeBtnB);
+    expect(await screen.findByRole("dialog", { name: "Revoke pm-notice?" })).toBeTruthy();
+
+    currentAgentId = "a_script_c";
+    snap = {
+      ...snap,
+      status: {
+        ...snap.status,
+        sourceGeneration: "gen-c",
+      },
+    };
+    for (const fn of listeners) fn();
+
+    // Confirmation dialog must cancel immediately and stay closed after C loads, with zero mutations.
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Revoke pm-notice?" })).toBeNull());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Revoke pm-notice" })).toBeTruthy());
+    expect(screen.queryByRole("dialog", { name: "Revoke pm-notice?" })).toBeNull();
+    expect(invoke).not.toHaveBeenCalledWith("system_identity_revoke", expect.anything());
+  });
 });

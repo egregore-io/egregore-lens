@@ -1660,7 +1660,10 @@ def _make_aged_empty_lock(git_dir: Path, age_seconds: float = 600.0) -> Path:
     return lock_path
 
 
-def test_stale_empty_index_lock_is_moved_aside_and_missed_saves_recovered_with_known_authors(tmp_path: Path):
+def test_stale_empty_index_lock_is_moved_aside_and_missed_saves_recovered_with_known_authors(tmp_path: Path, monkeypatch):
+    # Isolate recovery tests from unreadable ancestor /proc entries inside user-namespace sandboxes.
+    monkeypatch.setattr(project_git, "_is_file_open_by_any_process", lambda _p, _id: False)
+    monkeypatch.setattr(project_git, "_has_active_git_process_for_repo", lambda _p, _g: False)
     home = tmp_path / "stale-lock-recovery"
     (home / "docs").mkdir(parents=True)
     (home / "docs" / "base.md").write_text("# Base\n", encoding="utf-8")
@@ -1760,7 +1763,9 @@ def test_fresh_or_open_or_git_process_index_lock_is_respected(tmp_path: Path, mo
     assert status.reason and status.action
 
 
-def test_stale_index_lock_cleared_on_queued_save(tmp_path: Path):
+def test_stale_index_lock_cleared_on_queued_save(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(project_git, "_is_file_open_by_any_process", lambda _p, _id: False)
+    monkeypatch.setattr(project_git, "_has_active_git_process_for_repo", lambda _p, _g: False)
     home = tmp_path / "stale-lock-queued"
     (home / "docs").mkdir(parents=True)
     (home / "docs" / "base.md").write_text("# Base\n", encoding="utf-8")
@@ -1934,6 +1939,8 @@ def test_unreadable_same_user_proc_fd_fails_closed_and_keeps_live_lock(tmp_path:
 def test_competing_recoverers_never_delete_new_writers_lock_at_handoff(tmp_path: Path, monkeypatch):
     import threading
 
+    monkeypatch.setattr(project_git, "_is_file_open_by_any_process", lambda _p, _id: False)
+    monkeypatch.setattr(project_git, "_has_active_git_process_for_repo", lambda _p, _g: False)
     home = tmp_path / "competing-recoverers"
     (home / "docs").mkdir(parents=True)
     (home / "docs" / "base.md").write_text("# Base\n", encoding="utf-8")
@@ -1994,9 +2001,11 @@ def test_competing_recoverers_never_delete_new_writers_lock_at_handoff(tmp_path:
     assert lock_path.read_bytes() == b"live-writer-lock"
 
 
-def test_recovery_mutex_released_by_os_after_process_kill_and_restart(tmp_path: Path):
+def test_recovery_mutex_released_by_os_after_process_kill_and_restart(tmp_path: Path, monkeypatch):
     import sys
 
+    monkeypatch.setattr(project_git, "_is_file_open_by_any_process", lambda _p, _id: False)
+    monkeypatch.setattr(project_git, "_has_active_git_process_for_repo", lambda _p, _g: False)
     home = tmp_path / "kill-recovery"
     (home / "docs").mkdir(parents=True)
     (home / "docs" / "base.md").write_text("# Base\n", encoding="utf-8")

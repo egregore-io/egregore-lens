@@ -1939,23 +1939,23 @@ it("respects boundaries for unkeyed text coalescing and keeps transparent update
     // in both followingHistory modes; whitespace-only thinking stays hidden while still splitting.
     savedHookEvent(9, { kind: "thinking", data: { text: "Internal step" } }, 18),
     savedHookEvent(10, { kind: "text", data: { text: "After thinking" } }, 19),
-    savedHookEvent(21, { kind: "thinking", data: { text: "   " } }, 20),
-    savedHookEvent(22, { kind: "text", data: { text: "After empty thinking" } }, 21),
+    savedHookEvent(11, { kind: "thinking", data: { text: "   " } }, 20),
+    savedHookEvent(12, { kind: "text", data: { text: "After empty thinking" } }, 21),
     // Keyed item closes unkeyed block and later unkeyed text starts a fresh block.
-    savedHookEvent(11, { kind: "text", data: { itemId: "keyed-1", text: "Keyed msg" } }, 20),
-    savedHookEvent(12, { kind: "text", data: { text: "After keyed" } }, 21),
+    savedHookEvent(13, { kind: "text", data: { itemId: "keyed-1", text: "Keyed msg" } }, 22),
+    savedHookEvent(14, { kind: "text", data: { text: "After keyed" } }, 23),
     // Brand-new tool_call splits unkeyed text.
-    savedHookEvent(13, { kind: "tool_call", data: { id: "t-new", tool: "Bash", status: "completed" } }, 22),
-    savedHookEvent(14, { kind: "text", data: { text: "After new tool" } }, 23),
+    savedHookEvent(15, { kind: "tool_call", data: { id: "t-new", tool: "Bash", status: "completed" } }, 24),
+    savedHookEvent(16, { kind: "text", data: { text: "After new tool" } }, 25),
     // turn_end splits unkeyed text.
-    savedHookEvent(15, { kind: "turn_end", data: {} }, 24),
-    savedHookEvent(16, { kind: "text", data: { text: "After turn_end" } }, 25),
+    savedHookEvent(17, { kind: "turn_end", data: {} }, 26),
+    savedHookEvent(18, { kind: "text", data: { text: "After turn_end" } }, 27),
     // error splits unkeyed text.
-    savedHookEvent(17, { kind: "error", data: { message: "boom" } }, 26),
-    savedHookEvent(18, { kind: "text", data: { text: "After error" } }, 27),
+    savedHookEvent(19, { kind: "error", data: { message: "boom" } }, 28),
+    savedHookEvent(20, { kind: "text", data: { text: "After error" } }, 29),
     // user_input splits unkeyed text.
-    savedHookEvent(19, { kind: "user_input", data: { text: "Next prompt" } }, 28),
-    savedHookEvent(20, { kind: "text", data: { text: "Before gap" } }, 29),
+    savedHookEvent(21, { kind: "user_input", data: { text: "Next prompt" } }, 30),
+    savedHookEvent(22, { kind: "text", data: { text: "Before gap" } }, 31),
   ];
   ui.sessionStream.seed(key, firstWindow as never, false, 0, {
     canonicalRowIds: firstWindow.map((e) => e.id),

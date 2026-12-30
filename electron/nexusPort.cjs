@@ -14,7 +14,7 @@ function nexusWindows(connect, permits, expiry = 30000) {
     connection = undefined;
   }
   async function grant({ sender, senderFrame }, boot, threads, current = () => true) {
-    if (!boot || !senderFrame || senderFrame !== sender.mainFrame || !Array.isArray(threads)) return;
+    if (!boot || !senderFrame || senderFrame !== sender.mainFrame || (threads !== null && !Array.isArray(threads))) return;
     const selected = connection ??= connect();
     let nexus;
     try { nexus = await selected; }
@@ -30,7 +30,7 @@ function nexusWindows(connect, permits, expiry = 30000) {
       scope.close = () => retire(sender);
       sender.once("destroyed", scope.close);
     }
-    scope.threads = new Map(threads.filter(t => t?.threadId).map(t => [t.threadId, t]));
+    if (threads) scope.threads = new Map(threads.filter(t => t?.threadId).map(t => [t.threadId, t]));
     return { generation: scope.generation, daemonBootId: boot, nodeId: nexus.nodeId, capabilities: nexus.capabilities };
   }
   function forget({ sender, senderFrame }, generation, callId) {
@@ -61,8 +61,9 @@ function nexusWindows(connect, permits, expiry = 30000) {
       let target;
       if (!current() || !permits(call, { capabilities: scope.nexus.capabilities, lookup(kind, id) {
         target = id;
-        return kind === "Thread" ? scope.threads.get(id) : undefined;
-      } }) || !target) return false;
+        return kind === "Thread" ? scope.threads?.get(id) : undefined;
+      } })) return false;
+      if (!target) return true;
       const { callId } = call.params;
       if (owner) return pending.get(callId) === owner && target === owner.target;
       if (pending.has(callId)) return false;
@@ -71,9 +72,14 @@ function nexusWindows(connect, permits, expiry = 30000) {
       return true;
     }
     try {
-      const reply = await scope.nexus.transport.write(bytes, { signal: scope.controller.signal, current, authorize });
-      if (owner && pending.get(owner.callId) === owner)
-        owner.timer = setTimeout(() => pending.delete(owner.callId), expiry).unref();
+      // The SDK checks the full envelope before each write. The window never chooses the caller.
+      const operator = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)).method !== "live.command";
+      const reply = await scope.nexus.transport.write(bytes, { signal: scope.controller.signal, current, authorize, operator });
+      if (owner && pending.get(owner.callId) === owner) {
+        if (JSON.parse(new TextDecoder().decode(reply)).accepted === true)
+          owner.timer = setTimeout(() => pending.delete(owner.callId), expiry).unref();
+        else pending.delete(owner.callId);
+      }
       return current() ? reply : "unknown";
     } catch (error) {
       if (owner && pending.get(owner.callId) === owner) pending.delete(owner.callId);

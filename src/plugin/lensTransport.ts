@@ -20,45 +20,52 @@ class LensTransport implements Pick<Transport, "write"> {
   }
 }
 
-type Grant = { nodeId: string | null; generation: string; daemonBootId: string; capabilities: readonly string[] };
+export type Grant = { nodeId: string | null; generation: string; daemonBootId: string; capabilities: readonly string[] };
 export function nexusObjects() {
   const host = typeof window === "undefined" ? undefined : window.lensElectron;
   if (!host?.openNexus || !host.observeNexus || !host.bridgeLive) return;
-  const { openNexus, observeNexus } = host;
+  const { openNexus, observeNexus, connectNexus, bridgeLive } = host;
   let binding: ObjectBinding | undefined, generation: string;
   let controller: AbortController;
   const arrivals = new Map<string, number>();
+  function bind(grant: Grant): ObjectBinding {
+    if (!binding || binding.signal.aborted || generation !== grant.generation) {
+      controller?.abort();
+      generation = grant.generation;
+      controller = new AbortController();
+      const active = controller, { signal } = active;
+      const off = bridgeLive.onEvent(event => {
+        if (event.type === "gap" || (event.type === "status" &&
+            (!event.status.available || event.status.daemonBootId !== grant.daemonBootId))) active.abort();
+      });
+      signal.addEventListener("abort", off, { once: true });
+      binding = { ...grant, signal, current: () => !signal.aborted,
+        transport: new LensTransport(openNexus, generation),
+        observe: (id, receive) => observeNexus(grant.generation, id, event => {
+          arrivals.set(id, performance.now());
+          receive(event);
+        }) };
+    }
+    return binding;
+  }
   return {
+    async connect(): Promise<ObjectBinding> {
+      const grant = await connectNexus?.();
+      if (!grant) throw new Error("Local Nexus is unavailable.");
+      return bind(grant);
+    },
     completedAt(id: string) {
       const at = arrivals.get(id);
       arrivals.delete(id);
       return at;
     },
-    renamed(name: string, accepted: number, completed: number) {
+    renamed(name: string, accepted: number | null, completed: number) {
       toast({ kind: "success", durationMs: 8000,
-        message: `Renamed to #${name}. Accepted in ${accepted.toFixed(1)} ms. Completed in ${completed.toFixed(1)} ms.` });
+        message: accepted === null ? `Renamed to #${name} in ${completed.toFixed(1)} ms.` : `Renamed to #${name}. Accepted in ${accepted.toFixed(1)} ms. Completed in ${completed.toFixed(1)} ms.` });
     },
     retire() { controller?.abort(); binding = undefined; },
     thread(grant: Grant, snapshot: { threadId: string; name: string }, current: () => boolean) {
-      if (!grant.capabilities.includes(Thread.renameCapability)) return;
-      if (!binding || generation !== grant.generation) {
-        controller?.abort();
-        generation = grant.generation;
-        controller = new AbortController();
-        const active = controller, { signal } = active;
-        const off = host.bridgeLive!.onEvent(event => {
-          if (event.type === "gap" || (event.type === "status" &&
-              (!event.status.available || event.status.daemonBootId !== grant.daemonBootId))) active.abort();
-        });
-        signal.addEventListener("abort", off, { once: true });
-        binding = { ...grant, signal, current: () => !signal.aborted,
-          transport: new LensTransport(openNexus, generation),
-          observe: (id, receive) => observeNexus(grant.generation, id, event => {
-            arrivals.set(id, performance.now());
-            receive(event);
-          }) };
-      }
-      return new Thread({ ...binding, current }, snapshot);
+      return new Thread({ ...bind(grant), current }, snapshot);
     },
   };
 }

@@ -14642,7 +14642,8 @@ export class NexusUi {
       if (updated?.name !== nextName || !thread.isCurrent())
         throw new Error("The channel changed. Check its current name.");
       this.openConversation("thread", updated.name);
-      if (completed !== undefined) this.ctx.nexus?.renamed(updated.name, accepted, completed - started);
+      if (answer.state === "done") this.ctx.nexus?.renamed(updated.name, null, accepted);
+      else if (completed !== undefined) this.ctx.nexus?.renamed(updated.name, accepted, completed - started);
       return updated.name;
     } catch (error) {
       this.ctx.fail("Channel rename", error);

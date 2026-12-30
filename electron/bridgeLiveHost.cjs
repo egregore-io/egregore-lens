@@ -815,6 +815,14 @@ function createBridgeLiveHost({ load, nexusHome, windows, warn = () => {} }) {
         }
       } catch {}
     });
+    if (windows) ipcMain.handle("lens:nexus-connect", async event => {
+      if (assertMainFrame) assertMainFrame(event, "connect to local Nexus");
+      const status = lastStatus, subscription = subscribers.get(event.sender);
+      const current = () => status.available && status === lastStatus && !!subscription &&
+        subscribers.get(event.sender) === subscription;
+      if (!current()) return;
+      return windows.grant(event, status.daemonBootId, null, current);
+    });
     ipcMain.handle(REQUEST_CHANNEL, async (event, payload) => {
       if (assertMainFrame) assertMainFrame(event, "request bridge live");
       const method = typeof payload?.method === "string" ? payload.method : "";

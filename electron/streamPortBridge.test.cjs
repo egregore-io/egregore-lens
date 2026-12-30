@@ -104,7 +104,7 @@ test("window commands stay bound through delayed signing and cannot deliver to a
     },
   } }));
   const grant = () => windows.grant(frame, "boot", []);
-  const send = binding => windows.dispatch(frame, binding.generation, Uint8Array.of(7));
+  const send = binding => windows.dispatch(frame, binding.generation, Buffer.from("{}"));
   const original = await grant();
   assert.equal(await send(original), "not_reached");
   const replacement = await grant();
@@ -175,4 +175,43 @@ test("only the granted window receives an accepted command's bridge result", asy
   windows.reset();
   done({ ...result, callId: "c" });
   assert.equal(events.length, 1);
+});
+
+test("a local SDK read needs a live window grant and cannot replace the channel snapshot", async () => {
+  const { nexusWindows } = require("./nexusPort.cjs");
+  const { Agent, Thread, permits } = await import("@egregore/nexus-sdk/objects");
+  const sender = new (require("node:events").EventEmitter)();
+  sender.isDestroyed = () => false;
+  sender.mainFrame = {};
+  const event = { sender, senderFrame: sender.mainFrame };
+  let connections = 0;
+  const writes = [];
+  const windows = nexusWindows(async () => {
+    connections++;
+    return { daemonBootId: "boot", capabilities: [], transport: {
+      async write(bytes, options) {
+        const call = JSON.parse(new TextDecoder().decode(bytes));
+        if (!options.authorize(call)) throw Object.assign(new Error(), { state: "not_reached" });
+        writes.push(options.operator);
+        return Buffer.from(JSON.stringify(options.operator
+          ? { daemonBootId: "boot", agents: [] }
+          : { ok: true, status: "done", result: null, callId: call.params.callId }));
+      },
+    } };
+  }, permits);
+  const grant = await windows.grant(event, "boot", null);
+  const send = bytes => windows.dispatch(event, grant.generation, bytes);
+  const binding = { ...grant, current: () => true, signal: new AbortController().signal, transport: { write: send } };
+  assert.equal((await Agent.list(binding)).state, "done");
+  const snapshot = { threadId: "original", name: "shared" };
+  const thread = new Thread(binding, snapshot);
+  assert.notEqual((await thread.rename("changed")).state, "done");
+  await windows.grant(event, "boot", [snapshot]);
+  await windows.grant(event, "boot", null);
+  assert.equal((await thread.rename("changed")).state, "done");
+  assert.equal(await send(Buffer.from(JSON.stringify({ mode: "query", method: "other", params: {} }))), "not_reached");
+  windows.reset();
+  assert.notEqual((await Agent.list(binding)).state, "done");
+  assert.deepEqual(writes, [true, false]);
+  assert.equal(connections, 1);
 });

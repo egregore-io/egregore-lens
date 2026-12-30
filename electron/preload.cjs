@@ -76,6 +76,7 @@ contextBridge.exposeInMainWorld("lensElectron", {
       ipcRenderer.send("lens:nexus-forget", generation, callId);
     };
   },
+  connectNexus: () => ipcRenderer.invoke("lens:nexus-connect"),
   openNexus: (generation, bytes) => ipcRenderer.invoke("lens:nexus", generation, bytes),
   // Only there when the shared discussions are on (electron/sharedDiscussions.cjs).
   discussions: Array.isArray(discussionOperations) ? {

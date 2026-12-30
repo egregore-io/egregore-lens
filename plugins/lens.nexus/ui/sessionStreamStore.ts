@@ -2443,7 +2443,7 @@ export class NexusSessionStreamStore {
           ? this.queueOrdering.get(session)?.commands.get(id)?.clientMessageId
           : undefined);
       if (knownClientId === clientMessageId &&
-          (id === clientMessageId || commandId === clientMessageId)) return true;
+          (!marker.persisted || id === clientMessageId || commandId === clientMessageId)) return true;
     }
     return false;
   }

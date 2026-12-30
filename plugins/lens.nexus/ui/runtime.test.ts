@@ -1758,7 +1758,7 @@ describe("NexusUi session runtime contract", () => {
         localOperatorName: "operator", localOperatorProject: "default", writeAuthenticated: true };
       const { ctx, invoke } = fakeCtx({ ...CONNECTED, status });
       const write = vi.fn();
-      Object.assign(ctx, { nexus: { connect: async () => ({ nodeId: status.nodeId,
+      Object.assign(ctx, { nexus: { retire: vi.fn(), connect: async () => ({ nodeId: status.nodeId,
         signal: new AbortController().signal, current: () => true, capabilities: [], transport: { write } }) } });
       const open = async (upgrade = false) => {
         const ui = new NexusUi({ ...ctx });

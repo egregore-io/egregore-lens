@@ -37,7 +37,8 @@ export type PeerLinksReadResult = Readonly<{
 export type PeerLinksAdapter = Readonly<{
   readLinksAndInvites: () => Promise<PeerLinksReadResult | null>;
   readLinkDetail: (node: string) => Promise<PeerLinkDetailResult | null>;
-  subscribeInvalidation: (listener: (authorityChanged?: boolean) => void) => () => void;
+  subscribeInvalidation: (listener: () => void) => () => void;
+  subscribeAuthorityChange?: (listener: () => void) => () => void;
 }>;
 
 export type PeerLinksStoreSnapshot = Readonly<{
@@ -131,24 +132,19 @@ export function createLegacyPeerLinksAdapter(ui: NexusUi): PeerLinksAdapter {
       if (!backend || !gatewayUrl || !node.trim()) return null;
       return createPeerLinksApi(backend, gatewayUrl).getLinkDetail(node.trim());
     },
-    subscribeInvalidation(listener: (authorityChanged?: boolean) => void) {
-      const cleanups: Array<() => void> = [];
-      cleanups.push(subscribePeerLinksChanged(() => listener(false)));
-      if (typeof ui.store?.subscribe === "function") {
-        let lastKey = authorityKeyOf(ui);
-        cleanups.push(
-          ui.store.subscribe(() => {
-            const nextKey = authorityKeyOf(ui);
-            if (nextKey !== lastKey) {
-              lastKey = nextKey;
-              listener(true);
-            }
-          }),
-        );
-      }
-      return () => {
-        for (const off of cleanups) off();
-      };
+    subscribeInvalidation(listener: () => void) {
+      return subscribePeerLinksChanged(listener);
+    },
+    subscribeAuthorityChange(listener: () => void) {
+      if (typeof ui.store?.subscribe !== "function") return () => {};
+      let lastKey = authorityKeyOf(ui);
+      return ui.store.subscribe(() => {
+        const nextKey = authorityKeyOf(ui);
+        if (nextKey !== lastKey) {
+          lastKey = nextKey;
+          listener();
+        }
+      });
     },
   };
 }
@@ -183,9 +179,16 @@ export class PeerLinksStore {
 
   private attachInvalidation(): void {
     if (this.unsubscribeInvalidation) return;
-    this.unsubscribeInvalidation = this.adapter.subscribeInvalidation((authorityChanged) => {
-      this.handleInvalidation(authorityChanged === true);
+    const unsubInv = this.adapter.subscribeInvalidation(() => {
+      this.handleInvalidation(false);
     });
+    const unsubAuth = this.adapter.subscribeAuthorityChange?.(() => {
+      this.handleInvalidation(true);
+    });
+    this.unsubscribeInvalidation = () => {
+      unsubInv();
+      unsubAuth?.();
+    };
   }
 
   dispose(): void {

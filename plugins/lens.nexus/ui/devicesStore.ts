@@ -40,7 +40,8 @@ export type DevicesReadResult = Readonly<{
 
 export type DevicesAdapter = Readonly<{
   readDevices: () => Promise<DevicesReadResult>;
-  subscribeInvalidation: (listener: (authorityChanged?: boolean) => void) => () => void;
+  subscribeInvalidation: (listener: () => void) => () => void;
+  subscribeAuthorityChange?: (listener: () => void) => () => void;
 }>;
 
 export type DevicesStoreSnapshot = Readonly<{
@@ -114,30 +115,23 @@ export function createLegacyDevicesAdapter(ui: NexusUi): DevicesAdapter {
         error: null,
       };
     },
-    subscribeInvalidation(listener: (authorityChanged?: boolean) => void) {
-      const cleanups: Array<() => void> = [];
-      if (typeof window !== "undefined") {
-        const onDevicesChanged = () => listener(false);
-        window.addEventListener(DEVICES_CHANGED, onDevicesChanged);
-        cleanups.push(() =>
-          window.removeEventListener(DEVICES_CHANGED, onDevicesChanged),
-        );
-      }
-      if (typeof ui.store?.subscribe === "function") {
-        let lastKey = authorityKeyOf(ui);
-        cleanups.push(
-          ui.store.subscribe(() => {
-            const nextKey = authorityKeyOf(ui);
-            if (nextKey !== lastKey) {
-              lastKey = nextKey;
-              listener(true);
-            }
-          }),
-        );
-      }
+    subscribeInvalidation(listener: () => void) {
+      if (typeof window === "undefined") return () => {};
+      window.addEventListener(DEVICES_CHANGED, listener);
       return () => {
-        for (const off of cleanups) off();
+        window.removeEventListener(DEVICES_CHANGED, listener);
       };
+    },
+    subscribeAuthorityChange(listener: () => void) {
+      if (typeof ui.store?.subscribe !== "function") return () => {};
+      let lastKey = authorityKeyOf(ui);
+      return ui.store.subscribe(() => {
+        const nextKey = authorityKeyOf(ui);
+        if (nextKey !== lastKey) {
+          lastKey = nextKey;
+          listener();
+        }
+      });
     },
   };
 }
@@ -171,9 +165,16 @@ export class DevicesStore {
 
   private attachInvalidation(): void {
     if (this.unsubscribeInvalidation) return;
-    this.unsubscribeInvalidation = this.adapter.subscribeInvalidation((authorityChanged) => {
-      this.handleInvalidation(authorityChanged === true);
+    const unsubInv = this.adapter.subscribeInvalidation(() => {
+      this.handleInvalidation(false);
     });
+    const unsubAuth = this.adapter.subscribeAuthorityChange?.(() => {
+      this.handleInvalidation(true);
+    });
+    this.unsubscribeInvalidation = () => {
+      unsubInv();
+      unsubAuth?.();
+    };
   }
 
   dispose(): void {

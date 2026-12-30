@@ -111,10 +111,25 @@ impl ReadHandleCache {
         self.prune_expired(now);
         let fp = file_fingerprint(path)?;
         let key = (path.to_path_buf(), branch_id.to_string());
-        let needs_open = match self.entries.get(&key) {
-            Some(existing) if existing.fingerprint == fp => false,
+        let mut needs_open = match self.entries.get(&key) {
+            Some(existing) if existing.fingerprint.dev_ino == fp.dev_ino => false,
             _ => true,
         };
+        if !needs_open {
+            // Always recheck the committed PACT revision via `refresh()` rather than trusting
+            // file metadata alone, so overlapping append publications or same-tick writes are
+            // observed immediately while reusing the open handle when unchanged.
+            if let Some(existing) = self.entries.get_mut(&key) {
+                if existing.handle.refresh().is_ok() {
+                    existing.fingerprint = fp.clone();
+                    existing.last_used = now;
+                } else {
+                    needs_open = true;
+                }
+            } else {
+                needs_open = true;
+            }
+        }
         if needs_open {
             self.entries.remove(&key);
             self.lru.retain(|k| k != &key);
@@ -136,8 +151,6 @@ impl ReadHandleCache {
                     receipt_ts_by_rev: HashMap::new(),
                 },
             );
-        } else if let Some(entry) = self.entries.get_mut(&key) {
-            entry.last_used = now;
         }
         self.touch_lru(&key);
         self.entries

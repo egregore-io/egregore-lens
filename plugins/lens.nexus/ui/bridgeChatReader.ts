@@ -896,6 +896,25 @@ export class BridgeChatReader {
     raw: BridgeFrame,
     source: "wal" | "snapshot" | "live" = "live",
   ): boolean {
+    if (str(raw.event) === "live.question") {
+      const outer = rec(raw.data) ?? raw;
+      const inner = rec(outer.data) ?? outer;
+      const frameSid = str(outer.sessionId ?? raw.sessionId);
+      const frameAid = str(outer.agentId ?? raw.agentId);
+      if (this.sessionId) {
+        if (!frameSid || frameSid !== this.sessionId) return false;
+        if (this.agentId && frameAid && frameAid !== this.agentId) return false;
+      } else if (!this.agentId || !frameAid || frameAid !== this.agentId) {
+        return false;
+      }
+      if (str(inner.helperId ?? outer.helperId ?? raw.helperId)) return false;
+      const changed = this.turnTable.addLiveFrame(raw, source);
+      if (changed) {
+        this.cachedRows = null;
+        this.cachedRowsKey = "";
+      }
+      return changed;
+    }
     const piece = normalizeBridgeFrame(raw);
     if (!piece || !this.matches(piece)) return false;
     // Helper sub-streams carry their own step sequence; keep top-level chat clean.
@@ -2624,10 +2643,10 @@ export class BridgeLiveHub {
           return;
         }
         this.emitBridgeEvent({ type: "event", event: eventName, data: msg.data });
-        if (eventName !== "live.piece" && eventName !== "live.turn_recorded") return;
+        if (eventName !== "live.piece" && eventName !== "live.turn_recorded" && eventName !== "live.question") return;
         const frame =
-          eventName === "live.turn_recorded"
-            ? { ...msg.data, event: "live.turn_recorded" }
+          eventName === "live.turn_recorded" || eventName === "live.question"
+            ? { ...msg.data, event: eventName }
             : msg.data;
         const isSnapshotBackfill =
           frame.snapshotBackfill === true || rec(frame.data)?.snapshotBackfill === true;

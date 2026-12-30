@@ -614,7 +614,24 @@ impl RunningTurn {
             frames.push(tf);
         }
         for frame in self.questions.values() {
-            frames.push(frame.clone());
+            let mut qf = frame.clone();
+            if let Some(obj) = qf.as_object_mut() {
+                obj.entry("sessionId")
+                    .or_insert_with(|| json!(self.meta.session_id));
+                if let Some(agent_id) = &self.meta.agent_id {
+                    obj.entry("agentId").or_insert_with(|| json!(agent_id));
+                }
+                if let Some(turn_id) = &self.meta.turn_id
+                    && let Some(data_obj) = obj.get_mut("data").and_then(Value::as_object_mut)
+                {
+                    data_obj.entry("turnId").or_insert_with(|| json!(turn_id));
+                }
+            }
+            if has_coverage && !coverage_emitted {
+                attach_coverage(&mut qf);
+                coverage_emitted = true;
+            }
+            frames.push(qf);
         }
         TurnSnapshot {
             wal_key: self.meta.wal_key.clone(),
@@ -1302,5 +1319,27 @@ mod tests {
             .unwrap();
         assert_eq!(pending["data"]["coveredThroughPieceSeq"], 1);
         assert!(pending["data"].get("aggregate").is_none());
+
+        // Question-only snapshot (no aggregate, no pending text, no tool call) still carries coverage.
+        let wal_q = LiveWal::open(home.path());
+        wal_q.apply_frame(
+            "s_qo",
+            None,
+            Some("a_qo"),
+            "t_qo",
+            Some("boot_1"),
+            &json!({"event": "live.question", "liveSeq": 1, "data": {"questionId": "q1", "turnId": "t_qo", "pieceSeq": 1}}),
+        );
+        let q_snap = wal_q.snapshot_all();
+        assert_eq!(q_snap.len(), 1);
+        let qf = q_snap[0]
+            .frames
+            .iter()
+            .find(|f| f["event"] == "live.question")
+            .unwrap();
+        assert_eq!(qf["sessionId"], "s_qo");
+        assert_eq!(qf["agentId"], "a_qo");
+        assert_eq!(qf["data"]["turnId"], "t_qo");
+        assert_eq!(qf["data"]["coveredThroughPieceSeq"], 1);
     }
 }

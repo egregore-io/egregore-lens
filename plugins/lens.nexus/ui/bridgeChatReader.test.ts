@@ -2180,5 +2180,131 @@ describe("headless bridge chat reader", () => {
       "Missing piece 2 of this turn.",
       "C",
     ]);
+
+    // 10. Regressing aggregate snapshot (AB through 2, then older A through 1, then live B2 + C3)
+    //     must be rejected so text stays AB and live B2 dedups while C3 appends -> ABC, no holes.
+    const readerRegress = new BridgeChatReader("a_agg", "s_agg");
+    readerRegress.ingestReplay([
+      {
+        walKey: "k_reg1",
+        frames: [
+          {
+            event: "live.piece",
+            bootId: "boot-1",
+            liveSeq: 100,
+            agentId: "a_agg",
+            sessionId: "s_agg",
+            data: {
+              pieceKind: "text",
+              turnId: "t_reg",
+              aggregate: true,
+              coveredThroughPieceSeq: 2,
+              payload: { text: "AB" },
+            },
+          },
+        ],
+      },
+      {
+        walKey: "k_reg2",
+        frames: [
+          {
+            event: "live.piece",
+            bootId: "boot-1",
+            liveSeq: 99,
+            agentId: "a_agg",
+            sessionId: "s_agg",
+            data: {
+              pieceKind: "text",
+              turnId: "t_reg",
+              aggregate: true,
+              coveredThroughPieceSeq: 1,
+              payload: { text: "A" },
+            },
+          },
+        ],
+      },
+    ]);
+    readerRegress.ingest({
+      event: "live.piece",
+      bootId: "boot-1",
+      liveSeq: 101,
+      agentId: "a_agg",
+      sessionId: "s_agg",
+      data: { pieceKind: "text", turnId: "t_reg", pieceSeq: 2, payload: { text: "B" } },
+    });
+    readerRegress.ingest({
+      event: "live.piece",
+      bootId: "boot-1",
+      liveSeq: 102,
+      agentId: "a_agg",
+      sessionId: "s_agg",
+      data: { pieceKind: "text", turnId: "t_reg", pieceSeq: 3, payload: { text: "C" } },
+    });
+    expect(readerRegress.rows().map((r) => r.body)).toEqual(["ABC"]);
+
+    // 11. Aggregate with explicit pieceSeqs: [1] dedups subsequent live A seq 1 (no AA).
+    const readerSeqs = new BridgeChatReader("a_agg", "s_agg");
+    readerSeqs.ingestReplay([
+      {
+        walKey: "k_seqs",
+        frames: [
+          {
+            event: "live.piece",
+            bootId: "boot-1",
+            liveSeq: 110,
+            agentId: "a_agg",
+            sessionId: "s_agg",
+            data: {
+              pieceKind: "text",
+              turnId: "t_seqs",
+              aggregate: true,
+              pieceSeqs: [1],
+              payload: { text: "A" },
+            },
+          },
+        ],
+      },
+    ]);
+    readerSeqs.ingest({
+      event: "live.piece",
+      bootId: "boot-1",
+      liveSeq: 111,
+      agentId: "a_agg",
+      sessionId: "s_agg",
+      data: { pieceKind: "text", turnId: "t_seqs", pieceSeq: 1, payload: { text: "A" } },
+    });
+    expect(readerSeqs.rows().map((r) => r.body)).toEqual(["A"]);
+
+    // 12. Question-only snapshot carrying coveredThroughPieceSeq: 1 then live B seq 2 -> B, no hole.
+    const readerQuestionOnly = new BridgeChatReader("a_agg", "s_agg");
+    readerQuestionOnly.ingestReplay([
+      {
+        walKey: "k_qo",
+        frames: [
+          {
+            event: "live.question",
+            bootId: "boot-1",
+            liveSeq: 120,
+            agentId: "a_agg",
+            sessionId: "s_agg",
+            data: {
+              questionId: "q1",
+              turnId: "t_qo",
+              pieceSeq: 1,
+              coveredThroughPieceSeq: 1,
+            },
+          },
+        ],
+      },
+    ]);
+    readerQuestionOnly.ingest({
+      event: "live.piece",
+      bootId: "boot-1",
+      liveSeq: 121,
+      agentId: "a_agg",
+      sessionId: "s_agg",
+      data: { pieceKind: "text", turnId: "t_qo", pieceSeq: 2, payload: { text: "B" } },
+    });
+    expect(readerQuestionOnly.rows().map((r) => r.body)).toEqual(["B"]);
   });
 });

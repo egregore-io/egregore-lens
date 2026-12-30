@@ -68,6 +68,7 @@ import {
 import { assertBridgeChannelCommandOk, BridgeChannelsController } from "./bridgeChannels";
 import {
   BridgeMcpGrantsClient,
+  type BridgeMcpGrantsTargetScope,
   isLocalOrBridgeGatewayUrl,
   registerMcpGrantsBridgeUi,
 } from "./bridgeMcpGrants";
@@ -1643,16 +1644,16 @@ export class NexusUi {
     );
   }
 
-  isLocalBridgeMcpGrantsReadReady(expectedGatewayUrl?: string | null): boolean {
-    return this.bridgeMcpGrants.isReadAvailable(expectedGatewayUrl);
+  isLocalBridgeMcpGrantsReadReady(scope?: BridgeMcpGrantsTargetScope): boolean {
+    return this.bridgeMcpGrants.isReadAvailable(scope);
   }
 
-  isLocalBridgeMcpGrantsWriteReady(expectedGatewayUrl?: string | null): boolean {
-    return this.bridgeMcpGrants.isWriteAvailable(expectedGatewayUrl);
+  isLocalBridgeMcpGrantsWriteReady(scope?: BridgeMcpGrantsTargetScope): boolean {
+    return this.bridgeMcpGrants.isWriteAvailable(scope);
   }
 
-  shouldBlockGatewayMcpGrantsFallback(expectedGatewayUrl?: string | null): boolean {
-    return this.bridgeMcpGrants.shouldBlockGatewayFallback(expectedGatewayUrl);
+  shouldBlockGatewayMcpGrantsFallback(scope?: BridgeMcpGrantsTargetScope): boolean {
+    return this.bridgeMcpGrants.shouldBlockGatewayFallback(scope);
   }
 
   async readHarnessAvailability<T = unknown>(): Promise<T | null> {

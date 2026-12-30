@@ -16,7 +16,11 @@ import type {
   RoleSkillEntry,
 } from "@/stores/roles";
 import { RoleChangedElsewhereError, bootLine, readProjectRoles } from "@/stores/roles";
-import { generateMcpGrantCallId, type BridgeMcpGrantsClient } from "./bridgeMcpGrants";
+import {
+  generateMcpGrantCallId,
+  type BridgeMcpGrantsClient,
+  type BridgeMcpGrantsTargetScope,
+} from "./bridgeMcpGrants";
 import type { SessionSkillsResult } from "./composerCommands";
 import { loopSchedule, type LoopsList } from "./loopsApi";
 import { subscribeMcpHubChanged } from "./mcpGrantsApi";
@@ -27,9 +31,9 @@ export type RoleDriverUi = {
   store: { getSnapshot(): NexusSnapshot; refresh(): Promise<unknown> };
   ctx: { backend: { invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> } };
   bridgeMcpGrants?: BridgeMcpGrantsClient;
-  isLocalBridgeMcpGrantsReadReady?(expectedGatewayUrl?: string | null): boolean;
-  isLocalBridgeMcpGrantsWriteReady?(expectedGatewayUrl?: string | null): boolean;
-  shouldBlockGatewayMcpGrantsFallback?(expectedGatewayUrl?: string | null): boolean;
+  isLocalBridgeMcpGrantsReadReady?(scope?: BridgeMcpGrantsTargetScope): boolean;
+  isLocalBridgeMcpGrantsWriteReady?(scope?: BridgeMcpGrantsTargetScope): boolean;
+  shouldBlockGatewayMcpGrantsFallback?(scope?: BridgeMcpGrantsTargetScope): boolean;
   setAgentJobRole(agentRef: string, jobRole: string | null, expectedGatewayUrl?: string): Promise<void>;
   sendAgentDm(input: {
     agentId: string;

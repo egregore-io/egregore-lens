@@ -1,10 +1,15 @@
 // @vitest-environment jsdom
-import type { ObjectBinding } from "@egregore/nexus-sdk/objects";
+import {
+  Agent,
+  ToolRight,
+  type ObjectBinding,
+} from "@egregore/nexus-sdk/objects";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BridgeLiveHub, BridgeLiveHubEvent } from "./bridgeChatReader";
 import {
   BridgeMcpGrantsClient,
   type BridgeMcpGrantsGatewayStatus,
+  type BridgeMcpGrantsTargetScope,
   registerMcpGrantsBridgeUi,
 } from "./bridgeMcpGrants";
 import { BRIDGE_SWITCH_KEYS } from "./bridgeSwitches";
@@ -39,7 +44,9 @@ function createFakeHub() {
   };
 }
 
-async function createPortHarness() {
+async function createPortHarness(options?: {
+  onBeforeCommandReply?: (kind: string) => void | Promise<void>;
+}) {
   const sdk = await import("@egregore/nexus-sdk/objects");
   const { createRequire } = await import("node:module");
   const { nexusWindows } = createRequire(import.meta.url)("../../../electron/nexusPort.cjs") as {
@@ -73,6 +80,8 @@ async function createPortHarness() {
 
   const queries: string[] = [];
   const commands: Array<{ kind: string; commandId: string; params: Record<string, unknown> }> = [];
+  let failNextRoster = false;
+  let failNextGlobal = false;
 
   const windows = nexusWindows(async () => ({
     daemonBootId: "boot_tool_right_ui",
@@ -81,16 +90,20 @@ async function createPortHarness() {
     transport: {
       async write(
         bytes: Uint8Array,
-        options: { operator?: boolean; authorize: (c: unknown) => boolean; current: () => boolean },
+        writeOptions: { operator?: boolean; authorize: (c: unknown) => boolean; current: () => boolean },
       ) {
         const call = JSON.parse(Buffer.from(bytes).toString("utf8")) as Record<string, unknown>;
-        if (!options.current() || !options.authorize(call)) {
+        if (!writeOptions.current() || !writeOptions.authorize(call)) {
           throw Object.assign(new Error("not_reached"), { state: "not_reached" });
         }
         if (call.mode === "query") {
           const method = String(call.method);
           queries.push(method);
           if (method === "agents.roster") {
+            if (failNextRoster) {
+              failNextRoster = false;
+              throw Object.assign(new Error("roster failed"), { state: "refused" });
+            }
             return Buffer.from(
               JSON.stringify({
                 nodeId: "node_local_tr",
@@ -122,6 +135,10 @@ async function createPortHarness() {
             return Buffer.from(JSON.stringify({ revision: 1, entries: [] }));
           }
           if (method === "mcp_hub.global") {
+            if (failNextGlobal) {
+              failNextGlobal = false;
+              throw Object.assign(new Error("global failed"), { state: "refused" });
+            }
             return Buffer.from(
               JSON.stringify({
                 revision: 1,
@@ -154,6 +171,7 @@ async function createPortHarness() {
           const commandId = String(call.commandId);
           const params = (call.params ?? {}) as Record<string, unknown>;
           commands.push({ kind, commandId, params });
+          await options?.onBeforeCommandReply?.(kind);
           if (kind === "mcp_hub.grant" || kind === "mcp_hub.revoke") {
             return Buffer.from(
               JSON.stringify({
@@ -199,8 +217,9 @@ async function createPortHarness() {
   }), () => sdk);
 
   const grant = await windows.grant(winEvent, "boot_tool_right_ui", () => true);
-  const binding: ObjectBinding = {
+  const binding: ObjectBinding & { nodeId: string | null } = {
     daemonBootId: grant.daemonBootId,
+    nodeId: grant.nodeId,
     capabilities: grant.capabilities,
     signal: new AbortController().signal,
     current: () => true,
@@ -218,16 +237,29 @@ async function createPortHarness() {
       },
     },
   };
-  return { binding, queries, commands, reset: () => windows.reset() };
+  return {
+    binding,
+    queries,
+    commands,
+    setFailNextRoster: () => {
+      failNextRoster = true;
+    },
+    setFailNextGlobal: () => {
+      failNextGlobal = true;
+    },
+    reset: () => windows.reset(),
+  };
 }
 
 function makeUi(client: BridgeMcpGrantsClient): NexusUi {
   return {
     bridgeMcpGrants: client,
-    isLocalBridgeMcpGrantsReadReady: (url?: string | null) => client.isReadAvailable(url),
-    isLocalBridgeMcpGrantsWriteReady: (url?: string | null) => client.isWriteAvailable(url),
-    shouldBlockGatewayMcpGrantsFallback: (url?: string | null) =>
-      client.shouldBlockGatewayFallback(url),
+    isLocalBridgeMcpGrantsReadReady: (scope?: BridgeMcpGrantsTargetScope) =>
+      client.isReadAvailable(scope),
+    isLocalBridgeMcpGrantsWriteReady: (scope?: BridgeMcpGrantsTargetScope) =>
+      client.isWriteAvailable(scope),
+    shouldBlockGatewayMcpGrantsFallback: (scope?: BridgeMcpGrantsTargetScope) =>
+      client.shouldBlockGatewayFallback(scope),
   } as unknown as NexusUi;
 }
 
@@ -269,6 +301,9 @@ describe("bridgeMcpGrants", () => {
         "mcp_hub.audit",
         "mcp_hub.global",
         "agents.roster",
+        "agents.roster",
+        "agents.roster",
+        "mcp_hub.global",
       ]);
       expect(port.commands.map((c) => c.kind)).toEqual([
         "mcp_hub.grant",
@@ -382,10 +417,10 @@ describe("bridgeMcpGrants", () => {
       );
       registerMcpGrantsBridgeUi(backend, makeUi(noConnectClient));
       replacing = true;
-      await expect(api.list()).rejects.toThrow(/switching/);
-      await expect(api.grant({ agent: "a_1", target: "playwright" })).rejects.toThrow(
-        /Enable bridge sending/,
-      );
+      await expect(api.list()).rejects.toMatchObject({ kind: "not_sent" });
+      await expect(api.grant({ agent: "a_1", target: "playwright" })).rejects.toMatchObject({
+        kind: "not_sent",
+      });
       expect(backend.invoke).not.toHaveBeenCalled();
     } finally {
       port.reset();
@@ -461,6 +496,105 @@ describe("bridgeMcpGrants", () => {
         api.revoke({ agent: "a_1", target: "playwright" }),
       ]);
       expect(new Set(port.commands.map((c) => c.commandId)).size).toBe(3);
+    } finally {
+      port.reset();
+    }
+  });
+
+  it("enforces pinned expectedSourceGeneration and binding nodeId, reports post-dispatch switches as unknown, and recovers after external port row loss", async () => {
+    window.localStorage.setItem(BRIDGE_SWITCH_KEYS.send, "1");
+    const { hub } = createFakeHub();
+    let status: BridgeMcpGrantsGatewayStatus = {
+      connected: false,
+      recordingMode: "bridge",
+      gatewayUrl: "bridge://local",
+      nodeId: "node_local_tr",
+      sourceGeneration: "gen-A",
+    };
+    let switchOnNextCommand = false;
+    const port = await createPortHarness({
+      onBeforeCommandReply: () => {
+        if (switchOnNextCommand) {
+          switchOnNextCommand = false;
+          status = { ...status, sourceGeneration: "gen-C" };
+        }
+      },
+    });
+    try {
+      const bridgeClient = new BridgeMcpGrantsClient(
+        hub,
+        () => status,
+        () => "node_local_tr",
+        { connectNexus: async () => port.binding },
+      );
+      const backend: McpGrantsBackend = {
+        invoke: vi.fn(async () => {
+          throw new Error("HTTP fallback must never run for stale local generation");
+        }) as unknown as McpGrantsBackend["invoke"],
+      };
+      registerMcpGrantsBridgeUi(backend, makeUi(bridgeClient));
+
+      // 1. Same bridge://local client pinned to gen-A is rejected once live generation advances to gen-B (zero writes, zero HTTP).
+      const apiA = createMcpGrantsClient(backend, {
+        expectedGatewayUrl: "bridge://local",
+        expectedSourceGeneration: "gen-A",
+      });
+      await expect(apiA.grant({ agent: "a_1", target: "playwright" })).resolves.toMatchObject({ revision: 2 });
+      expect(port.commands).toHaveLength(1);
+
+      status = { ...status, sourceGeneration: "gen-B" };
+      await expect(apiA.list()).rejects.toMatchObject({ kind: "not_sent" });
+      await expect(apiA.grant({ agent: "a_1", target: "playwright" })).rejects.toMatchObject({
+        kind: "not_sent",
+      });
+      // Missing live sourceGeneration must also fail a pinned client with zero writes and zero HTTP.
+      status = { ...status, sourceGeneration: "" };
+      await expect(apiA.grant({ agent: "a_1", target: "playwright" })).rejects.toMatchObject({
+        kind: "not_sent",
+      });
+      expect(port.commands).toHaveLength(1);
+      expect(backend.invoke).not.toHaveBeenCalled();
+
+      // 2. Selected local node mismatch vs binding nodeId is rejected before dispatch.
+      status = { ...status, nodeId: "node_other", sourceGeneration: "gen-B" };
+      const apiB = createMcpGrantsClient(backend, {
+        expectedGatewayUrl: "bridge://local",
+        expectedSourceGeneration: "gen-B",
+      });
+      await expect(apiB.grant({ agent: "a_1", target: "playwright" })).rejects.toMatchObject({
+        kind: "not_sent",
+      });
+      expect(port.commands).toHaveLength(1);
+
+      // 3. Post-dispatch source switch (gen-B -> gen-C while grant is returning done) discards stale data
+      //    and classifies outcome as kind="unknown" (never "not_sent") with zero automatic replay.
+      status = { ...status, nodeId: "node_local_tr", sourceGeneration: "gen-B" };
+      switchOnNextCommand = true;
+      await expect(apiB.grant({ agent: "a_1", target: "playwright" })).rejects.toMatchObject({
+        kind: "unknown",
+      });
+      expect(port.commands).toHaveLength(2);
+
+      // 4. External consumer fails Agent.list and ToolRight.global on the same window port, dropping
+      //    main-process Agent and ToolRightGlobal rows; next explicit grant and setGlobal rebind and succeed.
+      const apiC = createMcpGrantsClient(backend, {
+        expectedGatewayUrl: "bridge://local",
+        expectedSourceGeneration: "gen-C",
+      });
+      port.setFailNextRoster();
+      expect((await Agent.list(port.binding)).state).toBe("refused");
+      await expect(apiC.grant({ agent: "a_1", target: "playwright" })).resolves.toMatchObject({
+        revision: 2,
+      });
+      expect(port.commands).toHaveLength(3);
+
+      port.setFailNextGlobal();
+      expect((await ToolRight.global(port.binding)).state).toBe("refused");
+      await expect(apiC.setGlobal({ target: "playwright", enabled: false })).resolves.toMatchObject({
+        revision: 2,
+      });
+      expect(port.commands).toHaveLength(4);
+      expect(backend.invoke).not.toHaveBeenCalled();
     } finally {
       port.reset();
     }

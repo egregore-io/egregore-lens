@@ -78,6 +78,28 @@ export type BridgeMcpGrantsGatewayStatus = Readonly<{
   sourceGeneration?: string | null;
 }>;
 
+export type BridgeMcpGrantsTargetScope =
+  | string
+  | null
+  | undefined
+  | Readonly<{
+      expectedGatewayUrl?: string | null;
+      expectedSourceGeneration?: string | null;
+    }>;
+
+function unpackTargetScope(scope?: BridgeMcpGrantsTargetScope): {
+  expectedGatewayUrl: string;
+  expectedSourceGeneration: string;
+} {
+  if (typeof scope === "string") {
+    return { expectedGatewayUrl: scope.trim(), expectedSourceGeneration: "" };
+  }
+  return {
+    expectedGatewayUrl: scope?.expectedGatewayUrl?.trim() ?? "",
+    expectedSourceGeneration: scope?.expectedSourceGeneration?.trim() ?? "",
+  };
+}
+
 export type BridgeMcpGrantsOptions = Readonly<{
   connectNexus?: () => Promise<ObjectBinding>;
   storage?: Storage | null;
@@ -105,17 +127,19 @@ export class BridgeMcpGrantsClient {
   private readonly storage: Storage | null | undefined;
   private readonly isReplacingAuthority: () => boolean;
   private readonly getSourceSignature: () => string;
-  private agentBindState: {
+  private agentWave: {
     binding: ObjectBinding;
     source: string;
     agents: Set<string>;
     inFlight: Promise<Answer<unknown>> | null;
+    activeWrites: number;
   } | null = null;
-  private globalBindState: {
+  private globalWave: {
     binding: ObjectBinding;
     source: string;
     targets: Set<string>;
     inFlight: Promise<Answer<unknown>> | null;
+    activeWrites: number;
   } | null = null;
 
   constructor(
@@ -144,7 +168,7 @@ export class BridgeMcpGrantsClient {
     ].join("\0");
   }
 
-  private isConfirmedLocalAuthority(expectedGatewayUrl?: string | null): boolean {
+  private isConfirmedLocalAuthority(scope?: BridgeMcpGrantsTargetScope): boolean {
     if (this.isReplacingAuthority()) return false;
     const status = this.getGatewayStatus?.();
     if (!status) return false;
@@ -163,9 +187,9 @@ export class BridgeMcpGrantsClient {
       ) ||
       Boolean(bridgeNodeId && statusNodeId && bridgeNodeId === statusNodeId);
     if (!activeLocal) return false;
-    const expected = expectedGatewayUrl?.trim() ?? "";
-    if (!expected) return true;
-    const normalizedExpected = normalizeUrl(expected);
+    const { expectedGatewayUrl } = unpackTargetScope(scope);
+    if (!expectedGatewayUrl) return true;
+    const normalizedExpected = normalizeUrl(expectedGatewayUrl);
     if (normalizedExpected === LOCAL_BRIDGE_AUTHORITY) {
       return bridgeMode;
     }
@@ -178,83 +202,128 @@ export class BridgeMcpGrantsClient {
     return false;
   }
 
-  isReadAvailable(expectedGatewayUrl?: string | null): boolean {
+  private matchesPinnedGeneration(scope?: BridgeMcpGrantsTargetScope): boolean {
+    const { expectedSourceGeneration } = unpackTargetScope(scope);
+    if (!expectedSourceGeneration) return true;
+    const liveGeneration = this.getGatewayStatus?.()?.sourceGeneration?.trim() ?? "";
+    return Boolean(liveGeneration && liveGeneration === expectedSourceGeneration);
+  }
+
+  isReadAvailable(scope?: BridgeMcpGrantsTargetScope): boolean {
     return (
       typeof this.connectNexus === "function" &&
-      this.isConfirmedLocalAuthority(expectedGatewayUrl)
+      this.isConfirmedLocalAuthority(scope) &&
+      this.matchesPinnedGeneration(scope)
     );
   }
 
-  isWriteAvailable(expectedGatewayUrl?: string | null): boolean {
+  isWriteAvailable(scope?: BridgeMcpGrantsTargetScope): boolean {
     return (
-      this.isReadAvailable(expectedGatewayUrl) &&
+      this.isReadAvailable(scope) &&
       isBridgeFeatureEnabled("send", this.storage)
     );
   }
 
   /**
    * Blocks Gateway HTTP fallback whenever this window targets confirmed local
-   * Nexus authority OR authority is mid-transition (even when no SDK connector
-   * is mounted yet).
+   * Nexus authority (including when a pinned sourceGeneration is stale/missing
+   * or bridge sending is disabled) OR authority is mid-transition (even when
+   * no SDK connector is mounted yet).
    */
-  shouldBlockGatewayFallback(expectedGatewayUrl?: string | null): boolean {
+  shouldBlockGatewayFallback(scope?: BridgeMcpGrantsTargetScope): boolean {
     if (this.isReplacingAuthority()) return true;
-    return this.isReadAvailable(expectedGatewayUrl);
+    return (
+      typeof this.connectNexus === "function" &&
+      this.isConfirmedLocalAuthority(scope)
+    );
   }
 
-  private assertSourceUnchanged(
+  private assertPreDispatchValid(
     startSource: string,
-    expectedGatewayUrl?: string | null,
+    scope: BridgeMcpGrantsTargetScope,
+    mutation: boolean,
   ): void {
     if (
       this.isReplacingAuthority() ||
       this.getSourceSignature() !== startSource ||
-      !this.isConfirmedLocalAuthority(expectedGatewayUrl)
+      !this.isConfirmedLocalAuthority(scope) ||
+      !this.matchesPinnedGeneration(scope)
     ) {
       throw Object.assign(new Error("Nexus source changed while accessing MCP access."), {
         kind: "not_sent",
       });
+    }
+    if (mutation && !this.isWriteAvailable(scope)) {
+      throw Object.assign(
+        new Error("Enable bridge sending to change MCP access without the Gateway."),
+        { kind: "not_sent" },
+      );
+    }
+  }
+
+  private assertBindingNodeMatches(binding: ObjectBinding): void {
+    const selectedNode = this.getGatewayStatus?.()?.nodeId?.trim() ?? "";
+    if (!selectedNode) return;
+    if (!("nodeId" in binding) || binding.nodeId !== selectedNode) {
+      throw Object.assign(
+        new Error("Local Nexus node changed before dispatching MCP access request."),
+        { kind: "not_sent" },
+      );
     }
   }
 
   private async runSdk<T>(
     label: string,
     op: (binding: ObjectBinding, assertStillValid: () => void) => Promise<Answer<T>>,
-    options?: { mutation?: boolean; expectedGatewayUrl?: string | null },
+    options?: { mutation?: boolean; scope?: BridgeMcpGrantsTargetScope },
   ): Promise<Answer<T>> {
-    const expectedGatewayUrl = options?.expectedGatewayUrl;
+    const scope = options?.scope;
+    const mutation = options?.mutation === true;
     if (this.isReplacingAuthority()) {
       throw Object.assign(
         new Error("Nexus source is switching while accessing MCP access."),
         { kind: "not_sent" },
       );
     }
-    if (options?.mutation && !this.isWriteAvailable(expectedGatewayUrl)) {
+    if (!this.matchesPinnedGeneration(scope)) {
+      throw Object.assign(
+        new Error("Nexus source generation changed before accessing MCP access."),
+        { kind: "not_sent" },
+      );
+    }
+    if (mutation && !this.isWriteAvailable(scope)) {
       throw Object.assign(
         new Error("Enable bridge sending to change MCP access without the Gateway."),
         { kind: "not_sent" },
       );
     }
-    if (!this.isReadAvailable(expectedGatewayUrl) || !this.connectNexus) {
+    if (!this.isReadAvailable(scope) || !this.connectNexus) {
       throw Object.assign(
         new Error(`Local Nexus MCP access is unavailable for ${label}.`),
         { kind: "not_sent" },
       );
     }
     const startSource = this.getSourceSignature();
-    const assertStillValid = () => {
-      this.assertSourceUnchanged(startSource, expectedGatewayUrl);
-      if (options?.mutation && !this.isWriteAvailable(expectedGatewayUrl)) {
-        throw Object.assign(
-          new Error("Enable bridge sending to change MCP access without the Gateway."),
-          { kind: "not_sent" },
-        );
-      }
-    };
+    const assertStillValid = () => this.assertPreDispatchValid(startSource, scope, mutation);
     const binding = await this.connectNexus();
     assertStillValid();
+    this.assertBindingNodeMatches(binding);
     const answer = await op(binding, assertStillValid);
-    this.assertSourceUnchanged(startSource, expectedGatewayUrl);
+    if (
+      this.isReplacingAuthority() ||
+      this.getSourceSignature() !== startSource ||
+      !this.isConfirmedLocalAuthority(scope) ||
+      !this.matchesPinnedGeneration(scope)
+    ) {
+      throw Object.assign(
+        new Error(
+          mutation && answer.state !== "not_reached"
+            ? "Nexus source changed after submitting MCP access change; outcome is uncertain."
+            : "Nexus source changed while accessing MCP access.",
+        ),
+        { kind: mutation && answer.state !== "not_reached" ? "unknown" : "not_sent" },
+      );
+    }
     return answer;
   }
 
@@ -271,7 +340,7 @@ export class BridgeMcpGrantsClient {
 
   async list(
     args?: { agent?: string; provider?: string },
-    expectedGatewayUrl?: string | null,
+    scope?: BridgeMcpGrantsTargetScope,
   ): Promise<McpGrantListResponse> {
     const filter: { agent?: string; provider?: string } = {};
     if (args?.agent?.trim()) filter.agent = args.agent.trim();
@@ -279,7 +348,7 @@ export class BridgeMcpGrantsClient {
     const answer = await this.runSdk(
       "list",
       (binding) => ToolRight.list(binding, filter),
-      { expectedGatewayUrl },
+      { scope },
     );
     return this.requireDone(
       answer,
@@ -289,13 +358,13 @@ export class BridgeMcpGrantsClient {
 
   async effective(
     agent: string,
-    expectedGatewayUrl?: string | null,
+    scope?: BridgeMcpGrantsTargetScope,
   ): Promise<McpGrantEffectiveResponse> {
     const cleanAgent = agent.trim();
     const answer = await this.runSdk(
       "effective",
       (binding) => ToolRight.effective(binding, cleanAgent),
-      { expectedGatewayUrl },
+      { scope },
     );
     return this.requireDone(
       answer,
@@ -305,12 +374,12 @@ export class BridgeMcpGrantsClient {
 
   async audit(
     limit = 50,
-    expectedGatewayUrl?: string | null,
+    scope?: BridgeMcpGrantsTargetScope,
   ): Promise<McpGrantAuditResponse> {
     const answer = await this.runSdk(
       "audit",
       (binding) => ToolRight.audit(binding, { limit }),
-      { expectedGatewayUrl },
+      { scope },
     );
     return this.requireDone(
       answer,
@@ -318,112 +387,134 @@ export class BridgeMcpGrantsClient {
     ) as McpGrantAuditResponse;
   }
 
-  private async ensureAgentBound(
+  private async runWithAgentBound<T>(
     binding: ObjectBinding,
     source: string,
     agentId: string,
-  ): Promise<Answer<unknown>> {
+    assertStillValid: () => void,
+    write: () => Promise<Answer<T>>,
+  ): Promise<Answer<T>> {
+    let wave = this.agentWave;
     if (
-      this.agentBindState &&
-      this.agentBindState.binding === binding &&
-      this.agentBindState.source === source
+      !wave ||
+      wave.binding !== binding ||
+      wave.source !== source ||
+      (!wave.inFlight && wave.activeWrites === 0)
     ) {
-      if (this.agentBindState.agents.has(agentId)) {
-        return { state: "done", callId: "bound-agent", value: undefined };
-      }
-      if (this.agentBindState.inFlight) {
-        const res = await this.agentBindState.inFlight;
-        if (res.state !== "done" || this.agentBindState?.agents.has(agentId)) {
-          return res;
+      wave = {
+        binding,
+        source,
+        agents: new Set<string>(),
+        inFlight: null,
+        activeWrites: 0,
+      };
+      this.agentWave = wave;
+    }
+    wave.activeWrites += 1;
+    try {
+      if (!wave.agents.has(agentId)) {
+        const currentWave = wave;
+        const pending =
+          currentWave.inFlight ??
+          (currentWave.inFlight = Agent.list(binding).then((roster) => {
+            if (roster.state === "done") {
+              for (const row of roster.value.agents) {
+                if (typeof row.agentId === "string" && row.agentId.trim()) {
+                  currentWave.agents.add(row.agentId.trim());
+                }
+              }
+            }
+            currentWave.inFlight = null;
+            return roster;
+          }));
+        const roster = await pending;
+        if (roster.state !== "done") {
+          if (this.agentWave === wave) this.agentWave = null;
+          return roster.state === "refused"
+            ? roster
+            : { state: "not_reached" as const, callId: roster.callId };
         }
+      }
+      assertStillValid();
+      const result = await write();
+      if (result.state === "not_reached" && this.agentWave === wave) {
+        this.agentWave = null;
+      }
+      return result;
+    } finally {
+      wave.activeWrites = Math.max(0, wave.activeWrites - 1);
+      if (wave.activeWrites === 0 && !wave.inFlight && this.agentWave === wave) {
+        this.agentWave = null;
       }
     }
-    const state = {
-      binding,
-      source,
-      agents: new Set<string>(),
-      inFlight: null as Promise<Answer<unknown>> | null,
-    };
-    const run = Agent.list(binding).then((roster) => {
-      if (roster.state === "done") {
-        for (const row of roster.value.agents) {
-          if (typeof row.agentId === "string" && row.agentId.trim()) {
-            state.agents.add(row.agentId.trim());
-          }
-        }
-      } else if (this.agentBindState === state) {
-        this.agentBindState = null;
-      }
-      state.inFlight = null;
-      return roster;
-    });
-    state.inFlight = run;
-    this.agentBindState = state;
-    return run;
   }
 
-  private async ensureGlobalBound(
+  private async runWithGlobalBound<T>(
     binding: ObjectBinding,
     source: string,
     target: string,
-  ): Promise<Answer<unknown>> {
+    assertStillValid: () => void,
+    write: () => Promise<Answer<T>>,
+  ): Promise<Answer<T>> {
     const canonical = canonicalToolRightTarget(target);
+    let wave = this.globalWave;
     if (
-      this.globalBindState &&
-      this.globalBindState.binding === binding &&
-      this.globalBindState.source === source
+      !wave ||
+      wave.binding !== binding ||
+      wave.source !== source ||
+      (!wave.inFlight && wave.activeWrites === 0)
     ) {
-      if (this.globalBindState.targets.has(canonical)) {
-        return { state: "done", callId: "bound-global", value: undefined };
-      }
-      if (this.globalBindState.inFlight) {
-        const res = await this.globalBindState.inFlight;
-        if (res.state !== "done" || this.globalBindState?.targets.has(canonical)) {
-          return res;
+      wave = {
+        binding,
+        source,
+        targets: new Set<string>(),
+        inFlight: null,
+        activeWrites: 0,
+      };
+      this.globalWave = wave;
+    }
+    wave.activeWrites += 1;
+    try {
+      if (!wave.targets.has(canonical)) {
+        const currentWave = wave;
+        const pending =
+          currentWave.inFlight ??
+          (currentWave.inFlight = ToolRight.global(binding).then((snap) => {
+            if (snap.state === "done") {
+              for (const item of ToolRight.globalTargets(snap.value)) {
+                currentWave.targets.add(item);
+              }
+            }
+            currentWave.inFlight = null;
+            return snap;
+          }));
+        const snap = await pending;
+        if (snap.state !== "done") {
+          if (this.globalWave === wave) this.globalWave = null;
+          return snap.state === "refused"
+            ? snap
+            : { state: "not_reached" as const, callId: snap.callId };
         }
+      }
+      assertStillValid();
+      const result = await write();
+      if (result.state === "not_reached" && this.globalWave === wave) {
+        this.globalWave = null;
+      }
+      return result;
+    } finally {
+      wave.activeWrites = Math.max(0, wave.activeWrites - 1);
+      if (wave.activeWrites === 0 && !wave.inFlight && this.globalWave === wave) {
+        this.globalWave = null;
       }
     }
-    const state = {
-      binding,
-      source,
-      targets: new Set<string>(),
-      inFlight: null as Promise<Answer<unknown>> | null,
-    };
-    const run = ToolRight.global(binding).then((snap) => {
-      if (snap.state === "done") {
-        for (const item of ToolRight.globalTargets(snap.value)) {
-          state.targets.add(item);
-        }
-      } else if (this.globalBindState === state) {
-        this.globalBindState = null;
-      }
-      state.inFlight = null;
-      return snap;
-    });
-    state.inFlight = run;
-    this.globalBindState = state;
-    return run;
   }
 
-  async global(expectedGatewayUrl?: string | null): Promise<McpGrantGlobalResponse> {
+  async global(scope?: BridgeMcpGrantsTargetScope): Promise<McpGrantGlobalResponse> {
     const answer = await this.runSdk(
       "global",
-      async (binding) => {
-        const source = this.getSourceSignature();
-        const snap = await ToolRight.global(binding);
-        if (snap.state === "done") {
-          this.globalBindState = {
-            binding,
-            source,
-            targets: new Set(ToolRight.globalTargets(snap.value)),
-            inFlight: null,
-          };
-        } else if (this.globalBindState?.binding === binding) {
-          this.globalBindState = null;
-        }
-        return snap;
-      },
-      { expectedGatewayUrl },
+      (binding) => ToolRight.global(binding),
+      { scope },
     );
     return this.requireDone(
       answer,
@@ -434,29 +525,28 @@ export class BridgeMcpGrantsClient {
   async grant(
     callId: string,
     args: { agent: string; target: string; note?: string; expectedRevision?: number },
-    expectedGatewayUrl?: string | null,
+    scope?: BridgeMcpGrantsTargetScope,
   ): Promise<McpGrantMutationResponse> {
     const cleanAgent = args.agent.trim();
     const cleanTarget = args.target.trim();
     const answer = await this.runSdk(
       "grant",
-      async (binding, assertStillValid) => {
-        const roster = await this.ensureAgentBound(binding, this.getSourceSignature(), cleanAgent);
-        if (roster.state !== "done") {
-          return roster.state === "refused"
-            ? roster
-            : { state: "not_reached" as const, callId: roster.callId };
-        }
-        assertStillValid();
-        return new ToolRight(binding, { agentId: cleanAgent }).grant(cleanTarget, {
-          ...(args.note?.trim() ? { note: args.note.trim() } : {}),
-          ...(args.expectedRevision !== undefined
-            ? { expectedRevision: args.expectedRevision }
-            : {}),
-          callId: callId.trim(),
-        });
-      },
-      { mutation: true, expectedGatewayUrl },
+      (binding, assertStillValid) =>
+        this.runWithAgentBound(
+          binding,
+          this.getSourceSignature(),
+          cleanAgent,
+          assertStillValid,
+          () =>
+            new ToolRight(binding, { agentId: cleanAgent }).grant(cleanTarget, {
+              ...(args.note?.trim() ? { note: args.note.trim() } : {}),
+              ...(args.expectedRevision !== undefined
+                ? { expectedRevision: args.expectedRevision }
+                : {}),
+              callId: callId.trim(),
+            }),
+        ),
+      { mutation: true, scope },
     );
     return this.requireDone(
       answer,
@@ -467,29 +557,28 @@ export class BridgeMcpGrantsClient {
   async revoke(
     callId: string,
     args: { agent: string; target: string; note?: string; expectedRevision?: number },
-    expectedGatewayUrl?: string | null,
+    scope?: BridgeMcpGrantsTargetScope,
   ): Promise<McpGrantMutationResponse> {
     const cleanAgent = args.agent.trim();
     const cleanTarget = args.target.trim();
     const answer = await this.runSdk(
       "revoke",
-      async (binding, assertStillValid) => {
-        const roster = await this.ensureAgentBound(binding, this.getSourceSignature(), cleanAgent);
-        if (roster.state !== "done") {
-          return roster.state === "refused"
-            ? roster
-            : { state: "not_reached" as const, callId: roster.callId };
-        }
-        assertStillValid();
-        return new ToolRight(binding, { agentId: cleanAgent }).revoke(cleanTarget, {
-          ...(args.note?.trim() ? { note: args.note.trim() } : {}),
-          ...(args.expectedRevision !== undefined
-            ? { expectedRevision: args.expectedRevision }
-            : {}),
-          callId: callId.trim(),
-        });
-      },
-      { mutation: true, expectedGatewayUrl },
+      (binding, assertStillValid) =>
+        this.runWithAgentBound(
+          binding,
+          this.getSourceSignature(),
+          cleanAgent,
+          assertStillValid,
+          () =>
+            new ToolRight(binding, { agentId: cleanAgent }).revoke(cleanTarget, {
+              ...(args.note?.trim() ? { note: args.note.trim() } : {}),
+              ...(args.expectedRevision !== undefined
+                ? { expectedRevision: args.expectedRevision }
+                : {}),
+              callId: callId.trim(),
+            }),
+        ),
+      { mutation: true, scope },
     );
     return this.requireDone(
       answer,
@@ -500,28 +589,27 @@ export class BridgeMcpGrantsClient {
   async reset(
     callId: string,
     args: { agent: string; target?: string; expectedRevision?: number },
-    expectedGatewayUrl?: string | null,
+    scope?: BridgeMcpGrantsTargetScope,
   ): Promise<McpGrantResetResponse> {
     const cleanAgent = args.agent.trim();
     const answer = await this.runSdk(
       "reset",
-      async (binding, assertStillValid) => {
-        const roster = await this.ensureAgentBound(binding, this.getSourceSignature(), cleanAgent);
-        if (roster.state !== "done") {
-          return roster.state === "refused"
-            ? roster
-            : { state: "not_reached" as const, callId: roster.callId };
-        }
-        assertStillValid();
-        return new ToolRight(binding, { agentId: cleanAgent }).reset({
-          ...(args.target?.trim() ? { target: args.target.trim() } : {}),
-          ...(args.expectedRevision !== undefined
-            ? { expectedRevision: args.expectedRevision }
-            : {}),
-          callId: callId.trim(),
-        });
-      },
-      { mutation: true, expectedGatewayUrl },
+      (binding, assertStillValid) =>
+        this.runWithAgentBound(
+          binding,
+          this.getSourceSignature(),
+          cleanAgent,
+          assertStillValid,
+          () =>
+            new ToolRight(binding, { agentId: cleanAgent }).reset({
+              ...(args.target?.trim() ? { target: args.target.trim() } : {}),
+              ...(args.expectedRevision !== undefined
+                ? { expectedRevision: args.expectedRevision }
+                : {}),
+              callId: callId.trim(),
+            }),
+        ),
+      { mutation: true, scope },
     );
     return this.requireDone(
       answer,
@@ -532,7 +620,7 @@ export class BridgeMcpGrantsClient {
   async setGlobal(
     callId: string,
     args: { target: string; enabled: boolean; note?: string; expectedRevision?: number },
-    expectedGatewayUrl?: string | null,
+    scope?: BridgeMcpGrantsTargetScope,
   ): Promise<McpGrantGlobalMutationResponse> {
     const target = args.target.trim();
     if (!target || target === "*") {
@@ -540,23 +628,22 @@ export class BridgeMcpGrantsClient {
     }
     const answer = await this.runSdk(
       "setGlobal",
-      async (binding, assertStillValid) => {
-        const globalSnap = await this.ensureGlobalBound(binding, this.getSourceSignature(), target);
-        if (globalSnap.state !== "done") {
-          return globalSnap.state === "refused"
-            ? globalSnap
-            : { state: "not_reached" as const, callId: globalSnap.callId };
-        }
-        assertStillValid();
-        return ToolRight.setGlobal(binding, target, args.enabled, {
-          ...(args.note?.trim() ? { note: args.note.trim() } : {}),
-          ...(args.expectedRevision !== undefined
-            ? { expectedRevision: args.expectedRevision }
-            : {}),
-          callId: callId.trim(),
-        });
-      },
-      { mutation: true, expectedGatewayUrl },
+      (binding, assertStillValid) =>
+        this.runWithGlobalBound(
+          binding,
+          this.getSourceSignature(),
+          target,
+          assertStillValid,
+          () =>
+            ToolRight.setGlobal(binding, target, args.enabled, {
+              ...(args.note?.trim() ? { note: args.note.trim() } : {}),
+              ...(args.expectedRevision !== undefined
+                ? { expectedRevision: args.expectedRevision }
+                : {}),
+              callId: callId.trim(),
+            }),
+        ),
+      { mutation: true, scope },
     );
     return this.requireDone(
       answer,

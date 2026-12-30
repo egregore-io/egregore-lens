@@ -56,9 +56,22 @@ function openedAgain(saved: ReviewNoteDraft | null, serial = 1) {
 type Left = ReviewNoteLeft & { readonly serial: number };
 /** Numbers below zero: no draft of this layer has one. */
 const leftAgain = (saved: ReviewNoteDraft | null): readonly Left[] =>
-  (saved?.left ?? []).map(({ anchor, words }, index) => ({ anchor, words, serial: -1 - index }));
+  (saved?.left ?? []).map(({ anchor, words, version }, index) => ({
+    anchor,
+    words,
+    ...(version === undefined ? {} : { version }),
+    serial: -1 - index,
+  }));
 const leftToKeep = (left: readonly Left[]) =>
-  left.length ? { left: left.map(({ anchor, words }) => ({ anchor, words })) } : {};
+  left.length
+    ? {
+        left: left.map(({ anchor, words, version }) => ({
+          anchor,
+          words,
+          ...(version === undefined ? {} : { version }),
+        })),
+      }
+    : {};
 
 export function ReviewLayer(
   props: ReviewLayerProps & {
@@ -156,8 +169,11 @@ export function ReviewLayer(
     dropDraftText();
     const words = draft ? composerTexts["draft-" + draft.serial] : undefined;
     if (!draft || !words?.trim()) return;
-    const { anchor, serial } = draft;
-    setLeft((prev) => [...prev.filter((one) => one.serial !== serial), { anchor, words, serial }]);
+    const { anchor, version: draftVersion, serial } = draft;
+    setLeft((prev) => [
+      ...prev.filter((one) => one.serial !== serial),
+      { anchor, words, version: draftVersion, serial },
+    ]);
   }, [dropDraftText]);
   const goOnWriting = (one: Left) => {
     leaveDraft();
@@ -168,7 +184,7 @@ export function ReviewLayer(
     setError("");
     setDraftMissing(false);
     setComposerText("draft-" + next, one.words);
-    setDraft({ anchor: one.anchor, version: versionRef.current, serial: next });
+    setDraft({ anchor: one.anchor, version: one.version ?? versionRef.current, serial: next });
     setMinimized(false);
     setLocalTool("note");
     props.onToolChange?.("note");

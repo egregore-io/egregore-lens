@@ -373,8 +373,13 @@ function MockupReviewVisit({
   };
   const latestRef = useRef<number | undefined>(undefined);
   const shownNumberRef = useRef<number | undefined>(undefined);
-  const elementEditActiveRef = useRef(false);
-  elementEditActiveRef.current = Boolean(elementEdit?.edit);
+  const chosenVersionRef = useRef<number | null>(chosenVersion);
+  chosenVersionRef.current = chosenVersion;
+  const hasElementEdit = Boolean(elementEdit?.edit);
+  const elementEditActiveRef = useRef(hasElementEdit);
+  elementEditActiveRef.current = hasElementEdit;
+  const prevElementEditActiveRef = useRef(hasElementEdit);
+  const prevCanvasModeRef = useRef(canvasMode);
   const parkDraftRef = useRef<(() => void) | null>(null);
   const autoPinnedRef = useRef(false);
   const prevEditingVersionRef = useRef<number | null>(null);
@@ -454,6 +459,12 @@ function MockupReviewVisit({
     prevEditingVersionRef.current = next;
     editingVersionRef.current = next;
     setEditingVersion(next);
+    // Resuming a parked draft from another version brings that draft's own version into view.
+    if (next !== null && next !== prev && chosenVersionRef.current !== null && chosenVersionRef.current !== next) {
+      autoPinnedRef.current = false;
+      setChosenVersion(null);
+      return;
+    }
     // Release an automatic pin only when real layer work ends (and no element edit is active),
     // never on a replayed null when latest changes. Manual version choices stay untouched.
     if (prev !== null && next === null && !elementEditActiveRef.current) {
@@ -465,6 +476,22 @@ function MockupReviewVisit({
       }
     }
   }, []);
+  useEffect(() => {
+    const wasEditing = prevElementEditActiveRef.current;
+    prevElementEditActiveRef.current = hasElementEdit;
+    if (wasEditing && !hasElementEdit && autoPinnedRef.current && editingVersionRef.current === null && canvasModeRef.current !== "note") {
+      autoPinnedRef.current = false;
+      setChosenVersion(null);
+    }
+  }, [hasElementEdit]);
+  useEffect(() => {
+    const wasMode = prevCanvasModeRef.current;
+    prevCanvasModeRef.current = canvasMode;
+    if (wasMode === "note" && canvasMode === "look" && autoPinnedRef.current && editingVersionRef.current === null && !elementEditActiveRef.current) {
+      autoPinnedRef.current = false;
+      setChosenVersion(null);
+    }
+  }, [canvasMode]);
   const selectVersion = useCallback((number: number) => {
     if (number !== shownNumberRef.current) {
       parkDraftRef.current?.();

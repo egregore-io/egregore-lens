@@ -102,7 +102,8 @@ function protocolScopeKey(scope: ReferenceScope | null): string {
   const gateway = scope.gateway ?? "";
   const projectId = scope.projectId ?? "";
   const agentLinksProject = scope.agentLinks?.projectId ?? "";
-  return `${gateway}\x1f${projectId}\x1f${agentLinksProject}`;
+  const roster = scope.allowAgentRosterLookup === true ? "1" : "";
+  return `${gateway}\x1f${projectId}\x1f${agentLinksProject}\x1f${roster}`;
 }
 
 function protocolPeekCacheKey(

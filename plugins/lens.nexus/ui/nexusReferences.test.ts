@@ -16,6 +16,7 @@ type ScopeLink = { kind: string; source: string | null; targetId: string; provid
 type Scope = {
   gateway?: string; projectId?: string; links?: readonly ScopeLink[];
   allowPeerAgentLookup?: boolean;
+  allowAgentRosterLookup?: boolean;
   agentLinks?: { projectId: string; links: readonly ScopeLink[] };
 };
 type Entry = { id: string; label: string };
@@ -215,6 +216,47 @@ describe("@agent", () => {
     expect(state.agent.confirm("box", alias, commentScope)).toMatchObject({
       sideChat: { params: { mode: "dm", target: "box@other-computer", node: "other-computer" } },
     });
+  });
+
+  it("lets a document opt into lookup-only roster @agents (including bridge://local) while keeping channels, messages, and unlinked/projectless scopes strict", () => {
+    const bridgeSnap = snapshotOf({
+      status: { configured: true, connected: true, gatewayUrl: "bridge://local" },
+      members: [
+        member("checker", "a_checker", { agent: "codex", jobRole: "security", currentWork: "checking rights" }),
+        member("coordinator", "a_coordinator", { agent: "claude" }),
+        member("principal", null, { agent: "human" }),
+        member("twin", "a_twin1"),
+        member("twin", "a_twin2"),
+      ],
+      threads: [{ name: "lens", members: [], lastAt: null }],
+    });
+    const state = owners(bridgeSnap);
+    const legacyLink = { kind: "nexus-agent", source: G, targetId: "a_coordinator", provider: null };
+    const strictScope: Scope = { projectId: "p1", links: [legacyLink] };
+    expect(state.agent.index(strictScope)?.size ?? 0).toBe(0);
+
+    const rosterScope: Scope = { projectId: "p1", links: [legacyLink], allowAgentRosterLookup: true };
+    const index = state.agent.index(rosterScope);
+    expect(keys(index)).toEqual(["checker", "coordinator"]);
+    expect(index?.get("unknown")).toBeUndefined();
+    expect(state.agent.peek?.("checker", index!.get("checker")!, rosterScope, new AbortController().signal)).toEqual({
+      type: "agent",
+      name: "checker",
+      harness: "codex",
+      jobRole: "security",
+      authRole: "agent",
+      state: "online",
+      work: "checking rights",
+    });
+    // Channels and messages remain strictly restricted on documents.
+    expect(state.channel.index(rosterScope)?.size ?? 0).toBe(0);
+    expect(state.message.index(rosterScope)).toBeNull();
+    // Without projectId or inside agentLinks, allowAgentRosterLookup does not widen scope.
+    expect(state.agent.index({ allowAgentRosterLookup: true })).toBeNull();
+    expect(state.agent.index({
+      allowAgentRosterLookup: true,
+      agentLinks: { projectId: "p1", links: [] },
+    })?.size ?? 0).toBe(0);
   });
 
   it("preserves peer node across @agent confirm, attention peek, and openPeekSession even on same-ID collision", async () => {

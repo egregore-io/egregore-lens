@@ -97,6 +97,12 @@ export type ReferenceScope = Readonly<{
   /** Lookup-only seat for peer agent references in a stored project's comment body. */
   allowPeerAgentLookup?: boolean;
   /**
+   * Lookup-only seat for every non-human agent known to the local Nexus store
+   * on a document surface (chips and hover peeks only; never grants project
+   * authority, writes, channels, or messages).
+   */
+  allowAgentRosterLookup?: boolean;
+  /**
    * Lookup only: the agent links a surface that owns no project (a
    * projectless comment thread) may resolve @mentions against, with the
    * project they are stored in. Never project authority: it sets no

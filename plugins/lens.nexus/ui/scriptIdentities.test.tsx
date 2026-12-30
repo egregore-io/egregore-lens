@@ -301,6 +301,7 @@ describe("script identities: Jobs page", () => {
       if (verb === "loops_history") return { entries: [] };
       throw new Error(`unexpected Gateway invoke ${verb}`);
     });
+    const nexus = { connect };
     const ui = {
       store: {
         getSnapshot: () => snap,
@@ -311,7 +312,7 @@ describe("script identities: Jobs page", () => {
       },
       ctx: {
         backend: { invoke },
-        nexus: { connect },
+        nexus,
       },
     } as unknown as NexusUi;
 
@@ -344,7 +345,7 @@ describe("script identities: Jobs page", () => {
         });
         return connect();
       });
-      (ui.ctx as { nexus: { connect: typeof connect } }).nexus.connect = stalledConnect;
+      nexus.connect = stalledConnect;
       store.invalidate();
       await waitFor(() => expect(releaseStaleLocal).toBeDefined());
       expect(store.getSnapshot().identities).toHaveLength(1);
@@ -360,7 +361,7 @@ describe("script identities: Jobs page", () => {
       releaseStaleLocal();
       await waitFor(() => expect(store.getSnapshot().status).toBe("unsupported"));
       expect(store.getSnapshot().identities).toEqual([]);
-      (ui.ctx as { nexus: { connect: typeof connect } }).nexus.connect = connect;
+      nexus.connect = connect;
     } finally {
       unsub();
       store.dispose();

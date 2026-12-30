@@ -1644,28 +1644,15 @@ export class NexusUi {
   }
 
   isLocalBridgeMcpGrantsReadReady(expectedGatewayUrl?: string | null): boolean {
-    if (!anyBridgeKindEnabled() || !this.bridgeMcpGrants.isReadAvailable()) {
-      return false;
-    }
-    if (!isLocalOrBridgeGatewayUrl(expectedGatewayUrl)) {
-      return false;
-    }
-    const status = this.store.getSnapshot().status;
-    if (status?.recordingMode === "bridge") return true;
-    const bridgeNodeId = this.bridgeAgents.nodeId() ?? status?.nodeId ?? null;
-    if (!bridgeNodeId) return false;
-    return canBridgeTakeOverLocalNode({
-      bridgeNodeId,
-      gatewayStatus: status,
-    });
+    return this.bridgeMcpGrants.isReadAvailable(expectedGatewayUrl);
   }
 
   isLocalBridgeMcpGrantsWriteReady(expectedGatewayUrl?: string | null): boolean {
-    return (
-      this.isLocalBridgeMcpGrantsReadReady(expectedGatewayUrl) &&
-      this.isLocalBridgeSendReady() &&
-      this.bridgeMcpGrants.isWriteAvailable()
-    );
+    return this.bridgeMcpGrants.isWriteAvailable(expectedGatewayUrl);
+  }
+
+  shouldBlockGatewayMcpGrantsFallback(expectedGatewayUrl?: string | null): boolean {
+    return this.bridgeMcpGrants.shouldBlockGatewayFallback(expectedGatewayUrl);
   }
 
   async readHarnessAvailability<T = unknown>(): Promise<T | null> {
@@ -2990,7 +2977,34 @@ export class NexusUi {
     });
     this.bridgeCommands = new BridgeCommandsClient(this.bridgeLive);
     this.bridgeCommands.gatewayNow = () => this.store.getSnapshot().status?.gatewayUrl ?? null;
-    this.bridgeMcpGrants = new BridgeMcpGrantsClient(this.bridgeLive);
+    const localSdkOptions = {
+      connectNexus:
+        typeof this.ctx?.nexus?.connect === "function"
+          ? () => this.ctx.nexus!.connect()
+          : undefined,
+      isReplacingAuthority: () => this.store.replacingPublishedAuthority,
+      getSourceSignature: () => {
+        const snap = this.store.getSnapshot();
+        const status = snap.status;
+        return [
+          this.store.replacingPublishedAuthority ? "1" : "0",
+          snap.sourceEpoch,
+          status?.connected ? "1" : "0",
+          status?.recordingMode ?? "",
+          status?.gatewayUrl?.trim() ?? "",
+          status?.localGatewayUrl?.trim() ?? "",
+          status?.nodeId?.trim() ?? "",
+          status?.sourceGeneration?.trim() ?? "",
+          snap.gatewayOffline ? "1" : "0",
+        ].join("\0");
+      },
+    };
+    this.bridgeMcpGrants = new BridgeMcpGrantsClient(
+      this.bridgeLive,
+      () => this.store.getSnapshot().status,
+      () => this.bridgeAgents.nodeId() ?? null,
+      localSdkOptions,
+    );
     registerMcpGrantsBridgeUi(this.ctx.backend, this);
     this.bridgeMcpGrantsUnsub = this.bridgeMcpGrants.subscribeChanged((detail) => {
       if (!this.disposed) {
@@ -3008,28 +3022,7 @@ export class NexusUi {
       this.bridgeLive,
       () => this.store.getSnapshot().status,
       () => this.bridgeAgents.nodeId() ?? null,
-      {
-        connectNexus:
-          typeof this.ctx?.nexus?.connect === "function"
-            ? () => this.ctx.nexus!.connect()
-            : undefined,
-        isReplacingAuthority: () => this.store.replacingPublishedAuthority,
-        getSourceSignature: () => {
-          const snap = this.store.getSnapshot();
-          const status = snap.status;
-          return [
-            this.store.replacingPublishedAuthority ? "1" : "0",
-            snap.sourceEpoch,
-            status?.connected ? "1" : "0",
-            status?.recordingMode ?? "",
-            status?.gatewayUrl?.trim() ?? "",
-            status?.localGatewayUrl?.trim() ?? "",
-            status?.nodeId?.trim() ?? "",
-            status?.sourceGeneration?.trim() ?? "",
-            snap.gatewayOffline ? "1" : "0",
-          ].join("\0");
-        },
-      },
+      localSdkOptions,
     );
     registerBridgeAccountsForBackend(this.ctx?.backend, this.bridgeAccounts);
     this.store.attachBridgeAgents({

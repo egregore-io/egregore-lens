@@ -115,8 +115,25 @@ function nexusWindows(connect, objects) {
     const sdk = objects();
     let launch;
     const roster = scope.rows.get("Agent");
+    const globalToolRights = scope.rows.get("ToolRightGlobal");
     const authorize = call => {
-      if (!current() || call.mode !== "query") return false;
+      if (!current()) return false;
+      if (call.mode === "command") {
+        if (!scope.nexus.nodeId || !sdk.permitsToolRight || !sdk.ToolRight) return false;
+        if (call.kind === sdk.ToolRight.setGlobalMethod) {
+          if (globalToolRights !== scope.rows.get("ToolRightGlobal")) return false;
+        } else if (roster !== scope.rows.get("Agent")) {
+          return false;
+        }
+        let bound = false;
+        const lookup = (kind, id) => {
+          const row = scope.rows.get(kind)?.get(id);
+          if (row) bound = true;
+          return row;
+        };
+        return sdk.permitsToolRight(call, { capabilities: scope.nexus.capabilities, lookup }) && bound;
+      }
+      if (call.mode !== "query") return false;
       if (call.method === "live.command" && roster !== scope.rows.get("Agent")) return false;
       let bound = false;
       const lookup = (kind, id) => {
@@ -145,7 +162,8 @@ function nexusWindows(connect, objects) {
       if (!authorize(call)) return "not_reached";
       const Account = sdk.Account;
       const ScheduledJob = sdk.ScheduledJob;
-      const method = call.method;
+      const ToolRight = sdk.ToolRight;
+      const method = call.mode === "query" ? call.method : null;
       let tracking = null;
       if (method === sdk.Agent.roster) {
         const rows = new Map();
@@ -157,6 +175,10 @@ function nexusWindows(connect, objects) {
         const rows = new Map();
         scope.rows.set("Question", rows);
         tracking = { kind: "Question", rows };
+      } else if (ToolRight?.decodeGlobal && method === ToolRight.globalMethod) {
+        const rows = new Map();
+        scope.rows.set("ToolRightGlobal", rows);
+        tracking = { kind: "ToolRightGlobal", rows };
       } else if (Account?.decodeList && method === Account.listMethod) {
         const rows = new Map();
         scope.rows.set("Account", rows);
@@ -243,6 +265,15 @@ function nexusWindows(connect, objects) {
               scope.rows.set("AgentSession", sessions);
             }
           }
+        } else if (tracking.kind === "ToolRightGlobal") {
+          if (scope.rows.get("ToolRightGlobal") !== tracking.rows) return "unknown";
+          const snap = ToolRight.decodeGlobal(value);
+          const verified = new Map();
+          for (const target of ToolRight.globalTargets(snap)) {
+            if (verified.has(target)) return "unknown";
+            verified.set(target, { target });
+          }
+          if (scope.nexus.nodeId) scope.rows.set("ToolRightGlobal", verified);
         } else if (tracking.kind === "AccountList") {
           if (
             scope.rows.get("Account") !== tracking.rows ||

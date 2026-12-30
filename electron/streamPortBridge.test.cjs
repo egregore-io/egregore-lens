@@ -717,3 +717,228 @@ test("nexusWindows enforces per-window ScheduledJob bindings, disables create, a
   );
   windows.reset();
 });
+
+test("nexusWindows gates durable ToolRight commands on bound Agent/ToolRightGlobal, refuses unrelated commands, and retires on failed refresh or read-only node", async () => {
+  const { nexusWindows } = require("./nexusPort.cjs");
+  const sdk = await import("@egregore/nexus-sdk/objects");
+  const { Agent, ToolRight } = sdk;
+
+  const makeWin = () => {
+    const sender = new EventEmitter();
+    sender.mainFrame = {};
+    sender.isDestroyed = () => false;
+    return { sender, senderFrame: sender.mainFrame };
+  };
+  const winA = makeWin();
+  const winB = makeWin();
+
+  let failGlobal = false;
+  let globalProviders = [
+    {
+      providerId: "playwright",
+      displayName: "Playwright",
+      online: true,
+      enabled: true,
+      tools: [{ toolId: "browser_click", wireName: "playwright__browser_click", enabled: true }],
+    },
+  ];
+  let rosterAgents = [{ agentId: "a_coord", name: "coord", sessionId: "s_1" }];
+  let pauseNextCommand = false;
+  let onPaused = null;
+  let releasePaused = null;
+  const committedCommands = [];
+
+  const windows = nexusWindows(async () => ({
+    daemonBootId: "boot-tool-rights",
+    nodeId: "local-node",
+    capabilities: [],
+    transport: {
+      async write(bytes, options) {
+        const call = JSON.parse(new TextDecoder().decode(bytes));
+        if (!options.authorize(call)) throw Object.assign(new Error(), { state: "not_reached" });
+        if (call.mode === "query") {
+          assert.equal(options.operator, true);
+          if (call.method === Agent.roster) {
+            return Buffer.from(JSON.stringify({
+              nodeId: "local-node",
+              daemonBootId: "boot-tool-rights",
+              livePosition: { bootId: "boot-tool-rights", liveSeq: 1 },
+              agents: rosterAgents,
+            }));
+          }
+          if (call.method === ToolRight.globalMethod) {
+            if (failGlobal) {
+              throw Object.assign(new Error("mcp hub offline"), { state: "refused" });
+            }
+            return Buffer.from(JSON.stringify({
+              revision: 2,
+              defaultPolicy: "allow_local",
+              migrationVersion: 1,
+              enforceDenyAll: false,
+              disabledProviders: [],
+              disabledTools: [],
+              providers: globalProviders,
+            }));
+          }
+          if (call.method === ToolRight.listMethod) {
+            return Buffer.from(JSON.stringify({
+              revision: 2,
+              defaultPolicy: "allow_local",
+              grants: [],
+            }));
+          }
+          throw new Error(`unexpected query ${call.method}`);
+        }
+        if (call.mode === "command") {
+          assert.equal(options.operator, true);
+          if (pauseNextCommand) {
+            pauseNextCommand = false;
+            onPaused?.();
+            await new Promise(resolve => { releasePaused = resolve; });
+          }
+          if (!options.current() || !options.authorize(call)) {
+            throw Object.assign(new Error(), { state: "not_reached" });
+          }
+          committedCommands.push({ kind: call.kind, params: call.params });
+          if (call.kind === ToolRight.grantMethod || call.kind === ToolRight.revokeMethod) {
+            const effect = call.kind === ToolRight.grantMethod ? "allow" : "deny";
+            return Buffer.from(JSON.stringify({
+              revision: 3,
+              changed: true,
+              entry: {
+                agentId: call.params.agent,
+                agentName: "coord",
+                target: call.params.target.replace("__", "/"),
+                effect,
+                updatedAt: 1_797_000_000_000,
+                updatedBy: "lens",
+              },
+            }));
+          }
+          if (call.kind === ToolRight.resetMethod) {
+            return Buffer.from(JSON.stringify({
+              revision: 4,
+              agentId: call.params.agent,
+              agentName: "coord",
+              removedCount: 1,
+            }));
+          }
+          if (call.kind === ToolRight.setGlobalMethod) {
+            return Buffer.from(JSON.stringify({
+              revision: 5,
+              target: call.params.target.replace("__", "/"),
+              enabled: call.params.enabled,
+              changed: true,
+              notifiedSessions: 1,
+            }));
+          }
+          throw new Error(`unexpected command ${call.kind}`);
+        }
+        throw new Error(`unexpected call mode ${call.mode}`);
+      },
+    },
+  }), () => sdk);
+
+  const grantA = await windows.grant(winA, "boot-tool-rights", () => true);
+  const grantB = await windows.grant(winB, "boot-tool-rights", () => true);
+  const bindingA = makeWindowBinding(windows, winA, grantA);
+  const bindingB = makeWindowBinding(windows, winB, grantB);
+
+  // Unrelated durable commands (notification.send, arbitrary kind) are strictly refused.
+  const sendNotif = Buffer.from(JSON.stringify({
+    mode: "command",
+    kind: "notification.send",
+    commandId: "cmd_notif_1",
+    idempotencyKey: "cmd_notif_1",
+    params: { target: "a_coord", body: "hi" },
+  }));
+  assert.equal(await windows.dispatch(winA, grantA.generation, sendNotif), "not_reached");
+
+  // Unbound Agent and ToolRightGlobal refuse all four ToolRight durable writes.
+  const trA = new ToolRight(bindingA, { agentId: "a_coord" });
+  assert.equal((await trA.grant("playwright")).state, "not_reached");
+  assert.equal((await trA.revoke("playwright")).state, "not_reached");
+  assert.equal((await trA.reset()).state, "not_reached");
+  assert.equal((await ToolRight.setGlobal(bindingA, "playwright", false)).state, "not_reached");
+  assert.equal(committedCommands.length, 0);
+
+  // Binding Agent and ToolRightGlobal in Window A allows all four durable writes in Window A only.
+  assert.equal((await Agent.list(bindingA)).state, "done");
+  assert.equal((await ToolRight.global(bindingA)).state, "done");
+  assert.equal((await trA.grant("playwright")).state, "done");
+  assert.equal((await trA.revoke("playwright__browser_click")).state, "done");
+  assert.equal((await trA.reset({ target: "playwright" })).state, "done");
+  assert.equal((await ToolRight.setGlobal(bindingA, "playwright/browser_click", false)).state, "done");
+
+  // Unbound target and Window B cross-window attempts are refused with zero writes.
+  assert.equal((await ToolRight.setGlobal(bindingA, "unknown_provider", false)).state, "not_reached");
+  const trB = new ToolRight(bindingB, { agentId: "a_coord" });
+  assert.equal((await trB.grant("playwright")).state, "not_reached");
+  assert.equal((await ToolRight.setGlobal(bindingB, "playwright", false)).state, "not_reached");
+
+  // Failed mcp_hub.global refresh immediately retires prior ToolRightGlobal grants.
+  failGlobal = true;
+  assert.equal((await ToolRight.global(bindingA)).state, "refused");
+  failGlobal = false;
+  assert.equal((await ToolRight.setGlobal(bindingA, "playwright", true)).state, "not_reached");
+
+  // Stale mid-flight recheck: refreshing ToolRight.global while setGlobal is paused blocks the stale write.
+  assert.equal((await ToolRight.global(bindingA)).state, "done");
+  pauseNextCommand = true;
+  const pausedGlobal = new Promise(resolve => { onPaused = resolve; });
+  const staleGlobal = ToolRight.setGlobal(bindingA, "playwright", false);
+  await pausedGlobal;
+  globalProviders = [];
+  assert.equal((await ToolRight.global(bindingA)).state, "done");
+  releasePaused();
+  assert.equal((await staleGlobal).state, "not_reached");
+
+  // Stale mid-flight recheck for Agent-bound grant: refreshing roster without a_coord blocks the stale write.
+  pauseNextCommand = true;
+  const pausedGrant = new Promise(resolve => { onPaused = resolve; });
+  const staleGrant = trA.grant("playwright");
+  await pausedGrant;
+  rosterAgents = [];
+  assert.equal((await Agent.list(bindingA)).state, "done");
+  releasePaused();
+  assert.equal((await staleGrant).state, "not_reached");
+
+  assert.deepEqual(
+    committedCommands.map(c => c.kind),
+    [ToolRight.grantMethod, ToolRight.revokeMethod, ToolRight.resetMethod, ToolRight.setGlobalMethod],
+  );
+  windows.reset();
+
+  // A read-only daemon (nodeId === null) permits ToolRight reads but refuses durable writes.
+  const readOnlyWrites = [];
+  const readOnlyWindows = nexusWindows(async () => ({
+    daemonBootId: "boot-ro",
+    nodeId: null,
+    capabilities: [],
+    transport: {
+      async write(bytes, options) {
+        const call = JSON.parse(new TextDecoder().decode(bytes));
+        if (!options.authorize(call)) throw Object.assign(new Error(), { state: "not_reached" });
+        if (call.mode === "command") {
+          readOnlyWrites.push(call.kind);
+          throw new Error("read-only daemon must not receive durable commands");
+        }
+        if (call.method === ToolRight.globalMethod) {
+          return Buffer.from(JSON.stringify({
+            revision: 1,
+            defaultPolicy: "allow_local",
+            providers: [{ providerId: "playwright", displayName: "Playwright", online: true, enabled: true, tools: [] }],
+          }));
+        }
+        throw new Error(`unexpected ro query ${call.method}`);
+      },
+    },
+  }), () => sdk);
+  const winRo = makeWin();
+  const grantRo = await readOnlyWindows.grant(winRo, "boot-ro", () => true);
+  const bindingRo = makeWindowBinding(readOnlyWindows, winRo, grantRo);
+  assert.equal((await ToolRight.global(bindingRo)).state, "done");
+  assert.equal((await ToolRight.setGlobal(bindingRo, "playwright", false)).state, "not_reached");
+  assert.deepEqual(readOnlyWrites, []);
+  readOnlyWindows.reset();
+});

@@ -81,10 +81,6 @@ describe("bridgeLiveHost IPC request allowlist", () => {
       "session.skills",
       "agent.access",
       "agent.activity",
-      "mcp_hub.list",
-      "mcp_hub.effective",
-      "mcp_hub.audit",
-      "mcp_hub.global",
     ]) {
       const res = await ipcMain.invoke(REQUEST_CHANNEL, event, {
         method: "core.query",
@@ -156,10 +152,6 @@ describe("bridgeLiveHost IPC request allowlist", () => {
       "topic.subscribe",
       "topic.unsubscribe",
       "unread.seen",
-      "mcp_hub.grant",
-      "mcp_hub.revoke",
-      "mcp_hub.reset",
-      "mcp_hub.set_global",
     ]) {
       const res = await ipcMain.invoke(REQUEST_CHANNEL, event, {
         method: "live.command",
@@ -204,8 +196,12 @@ describe("bridgeLiveHost IPC request allowlist", () => {
       { method: "core.query", params: { method: "local.operator.token", params: {} } },
       { method: "core.query", params: { method: "local.operator.proof.register", params: {} } },
       { method: "core.query", params: { method: "accounts.list", params: {} } },
+      { method: "core.query", params: { method: "mcp_hub.list", params: {} } },
+      { method: "core.query", params: { method: "mcp_hub.global", params: {} } },
       { method: "live.command", params: { callId: "c_acct", method: "accounts.rename", params: { id: "a", label: "b" } } },
       { method: "live.command", params: { callId: "c_login", method: "accounts.login.start", params: { harness: "codex" } } },
+      { method: "live.command", params: { callId: "c_mcp_grant", method: "mcp_hub.grant", params: { agent: "a_1", target: "playwright" } } },
+      { method: "live.command", params: { callId: "c_mcp_global", method: "mcp_hub.set_global", params: { target: "playwright", enabled: false } } },
       { method: "sql.exec", params: { sql: "SELECT 1" } },
       { method: "storage.write", params: {} },
     ]) {
@@ -214,7 +210,7 @@ describe("bridgeLiveHost IPC request allowlist", () => {
       assert.equal(res.kind, "forbidden");
     }
 
-    assert.equal(forwarded.length, 75);
+    assert.equal(forwarded.length, 67);
     host.stop();
   });
 

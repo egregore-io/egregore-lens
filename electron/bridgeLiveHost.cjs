@@ -49,10 +49,6 @@ const ALLOWED_CORE_QUERIES = new Set([
   "session.skills",
   "agent.access",
   "agent.activity",
-  "mcp_hub.list",
-  "mcp_hub.effective",
-  "mcp_hub.audit",
-  "mcp_hub.global",
 ]);
 
 const ALLOWED_LIVE_COMMANDS = new Set([
@@ -90,10 +86,6 @@ const ALLOWED_LIVE_COMMANDS = new Set([
   "topic.subscribe",
   "topic.unsubscribe",
   "unread.seen",
-  "mcp_hub.grant",
-  "mcp_hub.revoke",
-  "mcp_hub.reset",
-  "mcp_hub.set_global",
 ]);
 
 const LONG_LIFECYCLE_COMMANDS = new Set([

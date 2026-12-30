@@ -604,20 +604,39 @@ function CommentThreadsPanel({
   );
   const mentionCandidates = mentionTargets.map(({ candidate }) => candidate);
   const commentOwner = deliveryOn ? ownerOf(delivery) : null;
-  const decide = (key: string): Decision => {
+  const defaultReplyEntry = (entry: CommentThreadState): CommentEntryView | undefined => {
+    // Rule 2: last agent/reply_door writer in this thread.
+    for (let i = entry.entries.length - 1; i >= 0; i -= 1) {
+      const candidate = entry.entries[i]!;
+      if (candidate.author.kind === "agent" || candidate.author.kind === "reply_door") {
+        return candidate;
+      }
+    }
+    // Rule 3: only humans have written yet — whoever the thread was addressed to.
+    for (let i = entry.entries.length - 1; i >= 0; i -= 1) {
+      const candidate = entry.entries[i]!;
+      if (candidate.author.kind === "user" && candidate.delivery.length > 0) {
+        return candidate;
+      }
+    }
+    return undefined;
+  };
+  const replyTargetFor = (key: string, entry?: CommentThreadState): CommentEntryView | undefined =>
+    answering[key] ?? (entry ? defaultReplyEntry(entry) : undefined);
+  const decide = (key: string, entry?: CommentThreadState): Decision => {
     if (!deliveryOn) return SAVE_ONLY;
     const text = readCommentDraft(drafts, key);
-    const decision = recipientsDecision(delivery, text, answering[key], newEntryOwnerPolicy(subject.kind));
+    const decision = recipientsDecision(delivery, text, replyTargetFor(key, entry), newEntryOwnerPolicy(subject.kind));
     if (!decision.targets?.length || (!text.trim() && !answering[key] && !readDraftFiles(files, key).length)) return decision;
     const line = "to " + namesOf(decision.targets, true);
     return { ...decision, note: [line, decision.note].filter(Boolean).join(" · ") };
   };
   const ownerCandidate = commentOwner ? mentionCandidates.find((candidate) => candidate.key === commentOwner.linkId) ?? null : null;
-  const mentionsFor = (decision: Decision): CommentMentionControl | null => {
+  const mentionsFor = (decision: Decision, isReply = false): CommentMentionControl | null => {
     if (!deliveryOn || !mentionCandidates.length) return null;
     return {
       candidates: mentionCandidates,
-      owner: commentOwner && decision.targets?.includes(commentOwner) ? ownerCandidate : null,
+      owner: !isReply && commentOwner && decision.targets?.includes(commentOwner) ? ownerCandidate : null,
       ownerTitle: MENTION_OWNER_THREAD,
       reachOf: (linkId) => {
         const chosen = decision.targets;
@@ -647,12 +666,12 @@ function CommentThreadsPanel({
         sendMark: names ? <Send aria-hidden="true" className="lens-comments-mark-icon" /> : null,
         sendLabel: sendText,
         sendTitle,
-        placeholder: names ? `Comment or ask ${names}` : "Write a comment",
+        placeholder: reply && names ? `Reply to ${names}` : names ? `Comment or ask ${names}` : "Write a comment",
       };
     }
     return {
       sendText, sendLabel: sendText, sendTitle,
-      placeholder: names ? `Comment or ask ${names} about this` : "Write a comment",
+      placeholder: reply && names ? `Reply to ${names}` : names ? `Comment or ask ${names} about this` : "Write a comment",
     };
   };
   const resolving = useResolveWithUnsent({ port, delivery: deliveryOn ? delivery : null, ownerPolicy: newEntryOwnerPolicy(subject.kind), asksAlways: subject.kind === "file" || subject.kind === "file_range",
@@ -713,11 +732,11 @@ function CommentThreadsPanel({
 
   // The Send of a comment: it is saved, then handed to Nexus for the
   // recipients resolved from the parent and the live roster at this click.
-  const sendIntentFor = (key: string, written: string, saveOnly: boolean, chosen: ComposerTarget) => {
+  const sendIntentFor = (key: string, written: string, saveOnly: boolean, chosen: ComposerTarget, entry?: CommentThreadState) => {
     if (!deliveryOn || saveOnly) return undefined;
     const draft = drafts[key];
     const voice = typeof draft === "object" && draft.text === written ? { voiceContext: draft.voiceContext } : {};
-    return { delivery, typed: written, answered: answering[key], shownTo: (chosen ?? []).map(({ label }) => label), ...voice };
+    return { delivery, typed: written, answered: replyTargetFor(key, entry), shownTo: (chosen ?? []).map(({ label }) => label), ...voice };
   };
 
   const forgetSave = (key: string, requestId: string) => uiSeat.update(current =>
@@ -731,10 +750,11 @@ function CommentThreadsPanel({
     const written = readCommentDraft(drafts, key);
     const sent = readDraftFiles(files, key);
     if ((!written.trim() && !sent.length) || (chosen === undefined && !saveOnly)) return;
+    const replyTarget = replyTargetFor(key, entry);
     //: the owner leads the comment it is sent to them in ("@manager I need this to change").
-    const body = !saveOnly && !answering[key] && commentOwner && chosen?.includes(commentOwner) ? withOwnerLead(written, commentOwner) : written;
+    const body = !saveOnly && !replyTarget && commentOwner && chosen?.includes(commentOwner) ? withOwnerLead(written, commentOwner) : written;
     const intent = sendIntent.capture();
-    const send = sendIntentFor(key, written, saveOnly, chosen);
+    const send = sendIntentFor(key, written, saveOnly, chosen, entry);
     const answered = answering[key];
     const parent = answered?.address;
     const kept = uiSeat.snapshot().saving[key];
@@ -897,7 +917,7 @@ function CommentThreadsPanel({
   const renderThread = (entry: CommentThreadState, index: number) => {
     const { thread } = entry;
     const key = commentDraftKey(identity, thread.id);
-    const decision = decide(key);
+    const decision = decide(key, entry);
     const target = decision.targets;
     const open = thread.state === "open";
     const replyable = open || (subject.kind === "decision" && thread.closedReason === "decision decided" && !subjectClosed);
@@ -975,7 +995,7 @@ function CommentThreadsPanel({
           onSend={() => void sendTo(entry, target)}
           onSaveOnly={target === undefined ? () => void sendTo(entry, [], true) : undefined}
           saveOnlyBusy={entry.busy !== null}
-          mentions={mentionsFor(decision)}
+          mentions={mentionsFor(decision, Boolean(replyTargetFor(key, entry)))}
           note={decision.note}
         />
       </>) : storeRefused ? (
@@ -1087,7 +1107,7 @@ function CommentThreadsPanel({
       );
     };
     const key = into ? commentDraftKey(identity, into.thread.id) : newKey;
-    const decision = decide(key);
+    const decision = decide(key, into);
     const chosen = decision.targets;
     const names = chosen?.length ? namesOf(chosen) : null;
     const opening = state.openingThread || Boolean(newThreadBlocked) || checkingNew;
@@ -1205,20 +1225,27 @@ function CommentThreadsPanel({
     );
     // The reply row's words: the hint, and the action named by the decision.
     const replyLabels = (base: string, decision: Decision, isNew: boolean) => {
-      const labels = composerLabels(base, decision);
+      const labels = composerLabels(base, decision, !isNew);
       const chosen = decision.targets;
+      const names = chosen?.length ? namesOf(chosen) : null;
       return {
         sendLabel: labels.sendLabel,
         sendTitle: labels.sendTitle ?? labels.sendLabel,
         saves: chosen !== undefined && chosen.length === 0,
-        // Recipient-aware in both (A-136): "Comment or ask <who> about this", else "Write a comment".
-        placeholder: ticket ? "Comment or @mention…" : tight ? "Comment" : labels.placeholder ?? (isNew ? "Write a comment" : "Reply"),
+        // Recipient-aware in both (A-136): "Reply to <who>" for replies, else "Comment or ask <who> about this".
+        placeholder: !isNew && names
+          ? `Reply to ${names}`
+          : ticket
+            ? "Comment or @mention…"
+            : tight
+              ? "Comment"
+              : labels.placeholder ?? (isNew ? "Write a comment" : "Reply"),
       };
     };
     const renderCardThread = (entry: CommentThreadState) => {
       const { thread } = entry;
       const key = commentDraftKey(identity, thread.id);
-      const decision = decide(key);
+      const decision = decide(key, entry);
       const target = decision.targets;
       const open = thread.state === "open" || (subject.kind === "decision" && thread.closedReason === "decision decided" && !subjectClosed);
       const addressed = Boolean(initialThreadRef && initial?.thread.id === thread.id);
@@ -1336,7 +1363,7 @@ function CommentThreadsPanel({
               onSend={() => void sendTo(entry, target)}
               onSaveOnly={target === undefined ? () => void sendTo(entry, [], true) : undefined}
               saveOnlyBusy={entry.busy !== null}
-              mentions={mentionsFor(decision)}
+              mentions={mentionsFor(decision, Boolean(replyTargetFor(key, entry)))}
               note={decision.note}
             />
           </>) : storeRefused && open ? (

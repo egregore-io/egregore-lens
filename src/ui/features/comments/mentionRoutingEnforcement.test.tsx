@@ -281,7 +281,7 @@ describe("Operator's rule (12-10) on threads: the owner leads; no sticky members
     expect(document.body.textContent ?? "").not.toMatch(/joins this thread|will receive later comments/i);
   });
 
-  it("a mention does not make anyone sticky: the next comment with no mention goes only to the owner, and no recipient row is joined by the mention", async () => {
+  it("keeps addressing the previous human comment's recipients when no agent has written yet", async () => {
     const send = sender();
     const thread = await openCommentThread({ kind: "task", v: 1, taskId: "t-proj" });
     await appendComment(thread.id, { kind: "note", body: "Is this gate right?" });
@@ -295,11 +295,61 @@ describe("Operator's rule (12-10) on threads: the owner leads; no sticky members
     expect(send.mock.calls.map(([target]) => target.label)).toEqual(["triage", "ray"]);
     send.mockClear();
     await typeKeys(input, "and one more thing");
-    expect(chips(input)).toEqual(["triage (owner)"]);
+    expect(input.placeholder).toBe("Reply to triage and ray");
     fireEvent.click(screen.getByRole("button", { name: /^Send( to [^#]*)?$/ }));
-    await waitFor(() => expect(send).toHaveBeenCalled());
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(2));
     await flush();
-    expect(send.mock.calls.map(([target]) => target.label)).toEqual(["triage"]);
+    expect(send.mock.calls.map(([target]) => target.label)).toEqual(["triage", "ray"]);
+  });
+
+  it("ticket owned by A, thread answered by B: reply without mention goes only to B and the box says so", async () => {
+    const send = sender();
+    const thread = await openCommentThread({ kind: "task", v: 1, taskId: "t-proj" });
+    await appendComment(thread.id, { kind: "note", body: "Question for the thread" });
+    backend.comments.relayEntry(thread.id, {
+      body: "I checked this.",
+      author: { type: "agent", id: "a_ray", label: "ray" },
+    });
+    const { rerender } = render(
+      <Bridge><CommentThreads subject={PROJECT} delivery={deliveryOf(send)} presentation="card" /></Bridge>,
+    );
+    const input = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: /Comment on/i });
+    await flush();
+
+    // Empty box names ray (B), not triage (owner A).
+    expect(input.placeholder).toBe("Reply to ray");
+
+    // Plain reply without a mention goes ONLY to ray (B), not triage (owner A).
+    await typeKeys(input, "sounds good");
+    expect(chips(input)).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: /^Send to ray$/ }));
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    await flush();
+    expect(send.mock.calls.map(([target]) => target.label)).toEqual(["ray"]);
+    send.mockClear();
+
+    // Leading mention replaces ray (B) with navigator.
+    await typeKeys(input, "@navigator check this");
+    fireEvent.click(screen.getByRole("button", { name: /^Send to navigator$/ }));
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    await flush();
+    expect(send.mock.calls.map(([target]) => target.label)).toEqual(["navigator"]);
+    send.mockClear();
+
+    // If ray (B) is away/unavailable, say so before sending and never quietly fall back to owner A.
+    const gone = { ...linked("ray"), state: "unavailable" as const };
+    rerender(
+      <Bridge>
+        <CommentThreads
+          subject={PROJECT}
+          delivery={{ ...deliveryOf(send), targets: [linked("triage"), gone, linked("navigator")] }}
+          presentation="card"
+        />
+      </Bridge>,
+    );
+    await flush();
+    expect(document.querySelector(".lens-comments-hint")?.textContent ?? "").toMatch(/Cannot reach ray for this reply/i);
+    expect(screen.queryByRole("button", { name: /Send to triage/i })).toBeNull();
   });
 
   it("a reply that mentions @builder goes to builder plus the owner; the thread's earlier @ray does not route it", async () => {

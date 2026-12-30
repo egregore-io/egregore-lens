@@ -58,24 +58,26 @@ describe("thread recipients for one authored entry", () => {
 
 describe("explicit replies", () => {
   const answered = { author: kim, recipients: [ray] };
-  it("keeps a required owner for new notes only", () => {
+  it("keeps a required owner for new notes only, and replaces reply target on leading mention", () => {
     const required = { ...options, ownerPolicy: "required" as const };
     expect(threadRecipients("@Ray Yu", required).targets).toEqual([owner, ray]);
-    expect(threadRecipients("@Ray Yu", { ...required, reply: answered }).targets).toEqual([kim, ray]);
-    expect(threadRecipients("@Kim", { ...required, reply: { author: "self", recipients: [ray] } }).targets).toEqual([ray, kim]);
+    expect(threadRecipients("@Ray Yu", { ...required, reply: answered }).targets).toEqual([ray]);
+    expect(threadRecipients("@Kim", { ...required, reply: { author: "self", recipients: [ray] } }).targets).toEqual([kim]);
   });
 
   it("addresses the author without copying the subject owner", () => {
     expect(threadRecipients("thanks", { ...options, reply: answered }).targets).toEqual([kim]);
   });
-  it("keeps the author before leading and later mentions, once per identity", () => {
-    expect(threadRecipients("@Ray Yu ask @Kim and @Lee", { ...options, reply: answered }).targets).toEqual([kim, owner, ray]);
+  it("replaces the reply author when text starts with a mention, adding later mentions", () => {
+    expect(threadRecipients("@Ray Yu ask @Kim and @Lee", { ...options, reply: answered }).targets).toEqual([ray, kim, owner]);
+    expect(threadRecipients("ask @Ray Yu too", { ...options, reply: answered }).targets).toEqual([kim, ray]);
   });
-  it("addresses the owner when answering them", () => {
-    expect(threadRecipients("@Kim", { ...options, reply: { author: owner, recipients: [] } }).targets).toEqual([owner, kim]);
+  it("addresses the owner when answering them, and replaces with a leading mention", () => {
+    expect(threadRecipients("@Kim", { ...options, reply: { author: owner, recipients: [] } }).targets).toEqual([kim]);
+    expect(threadRecipients("thanks @Kim", { ...options, reply: { author: owner, recipients: [] } }).targets).toEqual([owner, kim]);
   });
-  it("reuses only the answered entry's recipients for a self-reply", () => {
-    expect(threadRecipients("@Ray Yu", { ...options, reply: { author: "self", recipients: [kim, ray] } }).targets).toEqual([kim, ray]);
+  it("replaces the answered entry's recipients when a self-reply starts with a mention", () => {
+    expect(threadRecipients("@Ray Yu", { ...options, reply: { author: "self", recipients: [kim, ray] } }).targets).toEqual([ray]);
   });
   it("does not default an unaddressed self-reply to the owner", () => {
     expect(threadRecipients("more", { ...options, reply: { author: "self", recipients: [] } }).targets).toEqual([]);

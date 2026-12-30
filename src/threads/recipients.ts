@@ -141,7 +141,9 @@ export function threadRecipients<T>(text: string, options: {
   const { leading, names } = parseMentions(text, ownerLabel ? [...known, ownerLabel] : known);
   const reply = options.reply;
   const includeOwner = (!reply && (options.ownerPolicy === "required" || !leading)) || names.some(name => nameOf(name) === ownerName);
-  const primary = reply?.author === "self" ? reply.recipients : reply?.author != null ? [reply.author] : [];
+  const primary = reply && !leading
+    ? (reply.author === "self" ? reply.recipients : reply.author != null ? [reply.author] : [])
+    : [];
   const selected = new Map<string, T>();
   for (const target of [...primary, ...(includeOwner && owner !== null ? [owner] : [])]) {
     const key = identity(target);

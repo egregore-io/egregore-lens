@@ -981,6 +981,7 @@ describe("ProfileAccountsSection", () => {
     const source = { replacingPublishedAuthority: false, getSnapshot: () => snap, subscribe: () => () => undefined };
     const ui = {
       store: source,
+      bridgeAgents: { nodeId: () => "node-local" },
       ctx: { backend: { invoke }, nexus: { connect } },
     } as unknown as NexusUi;
 
@@ -1001,6 +1002,26 @@ describe("ProfileAccountsSection", () => {
         await store.refresh();
         expect(store.getSnapshot().profile?.id).toBe("h_local_detach");
       }
+      const remembered = "http://127.0.0.1:14100";
+      const bridgeStatus = {
+        ...snap.status, connected: true, recordingMode: "bridge", nodeId: "node-local",
+        gatewayUrl: remembered, localGatewayUrl: remembered as string | null,
+        writeAuthenticated: true,
+      };
+      snap = { ...snap, status: bridgeStatus, gatewayOffline: false };
+      await store.refresh();
+      expect(store.getSnapshot().canEdit).toBe(true);
+      bridgeStatus.localGatewayUrl = null;
+      expect(store.getSnapshot().canEdit).toBe(false);
+      await store.refresh();
+      expect(store.getSnapshot().profile?.id).toBe("h_local_detach");
+      await expect(store.updateProfile({ name: "changed" }, {
+        ownerId: "h_local_detach", source: remembered,
+      })).rejects.toThrow();
+      expect(invoke).not.toHaveBeenCalledWith("operator_profile_update", expect.anything());
+      bridgeStatus.localGatewayUrl = remembered;
+      await store.refresh();
+      expect(store.getSnapshot().canEdit).toBe(true);
       unsubFirst();
 
       // Switch to a remote Gateway while detached (no active subscribers).

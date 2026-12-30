@@ -182,6 +182,8 @@ function authorityKeyOf(ui: NexusUi): string {
     snap?.status?.connected ? "1" : "0",
     normalizeGatewayUrl(snap?.status?.gatewayUrl) ?? "",
     normalizeGatewayUrl(snap?.status?.offlineGatewayUrl) ?? "",
+    normalizeGatewayUrl(snap?.status?.localGatewayUrl) ?? "",
+    snap?.status?.recordingMode ?? "",
     normalizeGatewayUrl(snap?.bootGateway) ?? "",
     snap?.status?.nodeId ?? "",
     ui.bridgeAgents?.nodeId?.() ?? "",
@@ -425,6 +427,12 @@ export class OperatorProfileStore implements OperatorProfileProvider {
     if (!snap?.status?.connected || snap.gatewayOffline ||
         snap.statusRetryPending || this.ui.store.replacingPublishedAuthority) return null;
     const url = normalizeGatewayUrl(snap.status.gatewayUrl);
+    if (this.isBridgeMode()) {
+      // A saved address keeps chat state stable across restarts. Only live
+      // discovery can authorize an HTTP write to that same address.
+      const discovered = normalizeGatewayUrl(snap.status.localGatewayUrl);
+      if (!discovered || discovered !== url || !this.isLocalTarget()) return null;
+    }
     return url && url !== "bridge://local" ? url : null;
   }
 

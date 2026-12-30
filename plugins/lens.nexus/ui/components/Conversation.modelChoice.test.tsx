@@ -284,6 +284,10 @@ describe("Conversation model choice with bridge switches off", () => {
     fireEvent.change(inputs()[0]!, { target: { value: "Still here" } });
     rerender(views());
     expect(inputs()[1]!.value).toBe("Still here");
+    rerender(<></>);
+    await act(async () => {});
+    rerender(views());
+    expect(inputs().map(input => input.value)).toEqual(["Still here", "Still here"]);
   });
 
   it("falls back to fleet telemetry before runtime_watch arrives and lets the operator switch models over Gateway", async () => {

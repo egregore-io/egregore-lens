@@ -69,6 +69,7 @@ import {
 import { agentAttentionEndpoint } from "../laneAttention";
 import { projectNexusInteractive } from "../interactiveElements";
 import { AuxNoticeStrip } from "@/ui/features/chat/composer/AuxNoticeStrip";
+import { ChatReadingPeers, type ReadingPeers } from "@/ui/features/chat/lens-copilot/components/chatReadingPosition";
 import { ComposerDraft, composerDraftRegistry } from "@/ui/features/chat/composer/ComposerDraft";
 import { registerTabStateCarrier } from "@/stores/workbench/windows/tabStateCarriers";
 import { Composer } from "@/ui/features/chat/composer/Composer";
@@ -364,6 +365,7 @@ function newDraft() {
     store: new ComposerDraft(),
     key: ++nextComposerId,
     mounts: 0,
+    readers: new Set() as ReadingPeers,
     dmAttempt: null as DmDraftAttempt | null,
     pendingAttemptToken: null as number | null,
     optimisticClear: null as OptimisticClearOwnership | null,
@@ -904,12 +906,12 @@ export function makeConversation(ui: NexusUi) {
           ui.consumeDraftTransferForSession?.(transferKey, frameSurfaceId),
       );
       const activeMap = nexusDrafts(ui).seats;
-      const held = transferArmed
+      const shared = sharedKey ? activeMap.get(sharedKey) : undefined;
+      const held = shared && canReuse(shared) ? shared : transferArmed
         ? (requestedSourceKey ? activeMap?.get(requestedSourceKey) : undefined) ??
-          (draftKey ? activeMap?.get(draftKey) : undefined) ??
-          (sharedKey ? activeMap.get(sharedKey) : undefined)
+          (draftKey ? activeMap?.get(draftKey) : undefined)
         : frameSurfaceId && draftKey
-          ? activeMap?.get(draftKey) ?? (sharedKey ? activeMap.get(sharedKey) : undefined)
+          ? activeMap?.get(draftKey)
           : undefined;
       if (!mismatched && held && canReuse(held)) {
         return {
@@ -1050,7 +1052,13 @@ export function makeConversation(ui: NexusUi) {
       draft.mounts++;
       const seatEntry = { draft, transferKey, viewer: drafts.viewer, gateway: drafts.gateway };
       if (drafts.consumedRetainedKey) {
-        nexusDrafts(ui).retained.delete(drafts.consumedRetainedKey);
+        const retained = nexusDrafts(ui).retained;
+        const taken = retained.get(drafts.consumedRetainedKey);
+        retained.delete(drafts.consumedRetainedKey);
+        if (sharedKey && taken) {
+          // The same entry may also be indexed by the tab it came from.
+          for (const [key, entry] of retained) if (entry === taken) retained.delete(key);
+        }
       }
       if (draftKey) {
         nexusDrafts(ui).retained.delete(draftKey);
@@ -1070,12 +1078,13 @@ export function makeConversation(ui: NexusUi) {
         }
       }
       return () => {
-        draft.mounts--;
+        const lastMount = --draft.mounts === 0;
         // A StrictMode effect remount or move handoff immediately reacquires the same draft.
         queueMicrotask(() => {
-          if (draft.mounts && draftKey && sharedKey) {
+          if (draftKey && sharedKey && (!lastMount || draft.mounts)) {
             const seats = nexusDrafts(ui).seats;
             if (seats.get(draftKey) === seatEntry) seats.delete(draftKey);
+            return;
           }
           if (!draft.mounts) {
             if (draftKey) {
@@ -1184,9 +1193,11 @@ export function makeConversation(ui: NexusUi) {
           : {}),
       });
     return <MessageVoice ui={ui} active={props.active} epoch={snapshot.sourceEpoch}>
+      <ChatReadingPeers.Provider value={sharedKey ? draft.readers : null}>
       {snapshot.gatewayOffline && !offlineBridgeSessionReady
         ? <OfflineConversation traceChat={traceChat} ui={ui} params={params} snapshot={snapshot} draft={draft} />
         : <LiveConversation key={dmRecipientKey} {...props} params={params} traceChat={traceChat} snapshot={snapshot} draft={draft} />}
+      </ChatReadingPeers.Provider>
     </MessageVoice>;
   };
 }

@@ -137,6 +137,30 @@ import { LAYOUT_SURFACE_CLOSED_EVENT } from "./surfaceReveal";
 
 const PERSIST_DEBOUNCE_MS = 250;
 const SESSION_LAYOUT_PERSIST_DEBOUNCE_MS = 140;
+
+function tileTreeStructureKey(node: TileNode | null | undefined): string {
+  if (!node) return "";
+  if (node.type === "leaf") {
+    return `L:${node.id}:${node.surfaceId}:${(node.tabSurfaceIds ?? []).join(",")}`;
+  }
+  return `S:${node.id}:${node.direction}:(${tileTreeStructureKey(node.children[0])}|${tileTreeStructureKey(node.children[1])})`;
+}
+
+/** Structural key ignoring pure drag-resize geometry so tab/whole-screen changes
+ * persist immediately at commit while drag-resizing stays debounced. */
+function layoutStructureKey(state: WorkbenchLayoutState): string {
+  const regions = (["left", "main", "right", "bottom"] as const)
+    .map((id) => {
+      const r = state.regions[id];
+      return `${id}:${r.mode}:${r.activeSurfaceId ?? ""}:${r.previousActiveSurfaceId ?? ""}:${tileTreeStructureKey(r.tree)}:${tileTreeStructureKey(r.previousTree)}`;
+    })
+    .join(";");
+  const max = state.maximized
+    ? `${state.maximized.regionId}:${state.maximized.surfaceId}:${(state.maximized.wholeScreenRestore?.dockedRightSurfaceIds ?? []).join(",")}:${(state.maximized.wholeScreenRestore?.stashedRightSurfaceIds ?? []).join(",")}`
+    : "";
+  const floating = state.floating.map((f) => `${f.id}:${f.ref.surfaceId}`).join(",");
+  return `${state.activeRegionId}:${state.activeSurfaceId}|${regions}|${max}|${floating}`;
+}
 export { LAYOUT_SURFACE_CLOSED_EVENT };
 export const LAYOUT_MAIN_SURFACE_FOCUSED_EVENT = "lens:main-surface-focused";
 
@@ -412,6 +436,7 @@ export function LayoutStoreProvider({
   // structural layout and the records used by its children on one snapshot.
   const state = useStore(surfaceStore, slice => slice.layout!);
   const persistTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingPersistRef = useRef<(() => void) | null>(null);
   // a pop-out that is closing stops saving: its tabs now live in another window.
   const persistenceSuspended = useRef(false);
   // Freshest state for command callbacks that must return a value synchronously
@@ -427,6 +452,8 @@ export function LayoutStoreProvider({
     if (typeof window === "undefined" || ephemeral) return;
     if (persistTimer.current) clearTimeout(persistTimer.current);
     const persist = () => {
+      persistTimer.current = null;
+      pendingPersistRef.current = null;
       if (persistenceSuspended.current) return;
       try {
         // each OS window saves under its own key; this session's copy wins
@@ -443,6 +470,7 @@ export function LayoutStoreProvider({
         // ignore quota / serialization failures
       }
     };
+    pendingPersistRef.current = persist;
     persistTimer.current = setTimeout(persist, PERSIST_DEBOUNCE_MS);
     window.addEventListener("lens:before-asset-reload", persist);
     window.addEventListener("beforeunload", persist);
@@ -454,6 +482,18 @@ export function LayoutStoreProvider({
       if (persistTimer.current) clearTimeout(persistTimer.current);
     };
   }, [state, ephemeral, engine, windowId, surfaceStateKey]);
+
+  // Flush any pending debounced layout write on unmount so closing, reloading,
+  // or updating Lens within 250ms of a tab change never drops tabs.
+  useEffect(() => {
+    return () => {
+      if (persistTimer.current) {
+        clearTimeout(persistTimer.current);
+        persistTimer.current = null;
+      }
+      pendingPersistRef.current?.();
+    };
+  }, []);
 
   // Persist right-drawer surface instance state (Browser tabs/URL/scroll,
   // Mock-ups set/page/Notes mode, Files open files/expanded folders/selection)
@@ -503,9 +543,35 @@ export function LayoutStoreProvider({
       engine.stores.surfaceState
         .getState()
         .reconcile(enforced, resolveSurfaceInstanceStateDefinition);
+      // Persist structural changes (tabs, active tab, whole-screen, docked right
+      // surfaces) immediately at commit so a hard crash inside the 250ms
+      // drag-resize debounce never loses right-rail tabs.
+      if (
+        !ephemeral &&
+        typeof window !== "undefined" &&
+        !persistenceSuspended.current &&
+        layoutStructureKey(enforced) !== layoutStructureKey(before)
+      ) {
+        if (persistTimer.current) {
+          clearTimeout(persistTimer.current);
+          persistTimer.current = null;
+        }
+        pendingPersistRef.current = null;
+        try {
+          if (!popout || windowTabIds(enforced).length > 0) {
+            writeWindowLayout(windowId, serializeLayout(enforced));
+          }
+          window.localStorage.setItem(
+            surfaceStateKey,
+            engine.stores.surfaceState.getState().serializePersistedSnapshots(),
+          );
+        } catch {
+          // ignore quota / serialization failures
+        }
+      }
       return enforced;
     },
-    [engine],
+    [engine, ephemeral, popout, surfaceStateKey, windowId],
   );
 
   // Every state change computes from stateRef and advances it synchronously:
@@ -1035,6 +1101,11 @@ export function LayoutStoreProvider({
     ];
     for (const [slot, open] of slots) {
       if (typeof open !== "boolean" || !isSlotStateAllowed(slot, open)) {
+        continue;
+      }
+      // Never let a stale per-session sideOpen override a stashed right rail
+      // or exit whole-screen mode while a non-right surface holds whole-screen.
+      if (slot === "right" && next.maximized && next.maximized.regionId !== "right") {
         continue;
       }
       const isOpen = next.regions[slot]?.mode === "open";

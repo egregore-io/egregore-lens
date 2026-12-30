@@ -393,9 +393,28 @@ export function deserializeLayout(
   }
   for (const regionId of REGION_IDS) {
     const region = candidate.regions[regionId] as RegionLayout;
-    for (const surfaceId of surfaceIdsInTree(region.tree)) {
-      const surface = surfaces[surfaceId];
-      if (!surface) return null;
+    if (regionId === "main") {
+      for (const surfaceId of surfaceIdsInTree(region.tree)) {
+        const surface = surfaces[surfaceId];
+        if (!surface) return null;
+      }
+    } else if (region.tree) {
+      let prunedTree: TileNode | null = region.tree;
+      for (const surfaceId of surfaceIdsInTree(prunedTree)) {
+        if (prunedTree && !surfaces[surfaceId]) prunedTree = closeLeaf(prunedTree, surfaceId);
+      }
+      if (prunedTree !== region.tree) {
+        region.tree = prunedTree;
+        if (!prunedTree && (regionId === "right" || regionId === "bottom")) {
+          region.mode = "closed";
+          region.activeSurfaceId = null;
+        } else if (
+          region.activeSurfaceId &&
+          (!prunedTree || !surfaceIdsInTree(prunedTree).includes(region.activeSurfaceId))
+        ) {
+          region.activeSurfaceId = prunedTree ? leaves(prunedTree)[0]?.surfaceId ?? null : null;
+        }
+      }
     }
     if (region.previousTree) {
       let pruned: TileNode | null = region.previousTree;
@@ -411,6 +430,19 @@ export function deserializeLayout(
           region.previousActiveSurfaceId = pruned ? leaves(pruned)[0]?.surfaceId ?? null : null;
         }
       }
+    }
+  }
+  const dockedIds = candidate.maximized?.wholeScreenRestore?.dockedRightSurfaceIds;
+  if (candidate.maximized?.wholeScreenRestore && Array.isArray(dockedIds)) {
+    const filteredDocked = dockedIds.filter((id) => typeof id === "string" && Boolean(surfaces[id]));
+    if (filteredDocked.length !== dockedIds.length) {
+      candidate.maximized = {
+        ...candidate.maximized,
+        wholeScreenRestore: {
+          ...candidate.maximized.wholeScreenRestore,
+          dockedRightSurfaceIds: filteredDocked,
+        },
+      };
     }
   }
 

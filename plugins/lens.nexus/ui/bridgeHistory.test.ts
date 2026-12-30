@@ -5904,9 +5904,11 @@ describe("bridgeHistory", () => {
       await vi.waitFor(() => expect(ui.store.getSnapshot().members).toHaveLength(1));
       expect(ui.store.isGatewayHistoryAvailable()).toBe(true);
 
+      expect(ui.store.getSnapshot().status?.localGatewayUrl).toBe(localGatewayUrl);
       // Local Gateway stops: backend omits localGatewayUrl -> availability flips false.
       localGatewayUrl = null;
       await ui.store.refresh();
+      expect(ui.store.getSnapshot().status?.localGatewayUrl).toBeNull();
       expect(ui.store.gatewayHistoryUrl()).toBeNull();
       expect(ui.store.isGatewayHistoryAvailable()).toBe(false);
 

@@ -7,7 +7,16 @@ import { setScriptIdentityState } from "./jobsPageCommands";
 import { resetLoopsCacheForTest, type LoopCandidate, type LoopRow, type LoopsBackend } from "./loopsApi";
 import type { NexusUi } from "./runtime";
 import { createLegacyScriptIdentitiesAdapter, ScriptIdentitiesStore } from "./scriptIdentitiesStore";
-import { attachIdentities, scriptsCli, seenAgo, seenText, type SystemIdentity } from "./systemIdentities";
+import {
+  attachIdentities,
+  canMutateScriptIdentities,
+  isLocalScriptIdentityTarget,
+  readScriptIdentitiesOverSdk,
+  scriptsCli,
+  seenAgo,
+  seenText,
+  type SystemIdentity,
+} from "./systemIdentities";
 
 afterEach(() => {
   cleanup();
@@ -675,5 +684,125 @@ describe("script identities: Jobs page", () => {
       unsub();
       store.dispose();
     }
+  });
+
+  it("blocks script identity reads and mutations during authority replacement, status retry, held connect, and lost bridge discovery, then recovers on same source", async () => {
+    const encoder = new TextEncoder();
+    const decoder = new TextDecoder();
+    const remembered = "http://127.0.0.1:14100";
+    const status = {
+      connected: true,
+      configured: true,
+      recordingMode: "bridge",
+      gatewayUrl: remembered,
+      offlineGatewayUrl: "",
+      localGatewayUrl: remembered as string | null,
+      nodeId: "n_local",
+      sourceGeneration: "gen-bridge",
+    };
+    const snap = {
+      status,
+      gatewayOffline: false,
+      statusRetryPending: false,
+      sourceEpoch: 1,
+    };
+    const storeSource = {
+      replacingPublishedAuthority: false,
+      getSnapshot: () => snap,
+      subscribe: () => () => undefined,
+    };
+    const sdkMethods: string[] = [];
+    let holdConnect = false;
+    let releaseConnect: (() => void) | null = null;
+    const connect = vi.fn(async () => {
+      if (holdConnect) {
+        holdConnect = false;
+        await new Promise<void>((resolve) => {
+          releaseConnect = resolve;
+        });
+      }
+      const controller = new AbortController();
+      return {
+        nodeId: "n_local",
+        generation: "grant-transient",
+        daemonBootId: "boot-transient",
+        capabilities: [],
+        signal: controller.signal,
+        current: () => !controller.signal.aborted,
+        transport: {
+          async write(bytes: Uint8Array) {
+            const call = JSON.parse(decoder.decode(bytes)) as { method: string };
+            sdkMethods.push(call.method);
+            return encoder.encode(JSON.stringify([]));
+          },
+        },
+      };
+    });
+    const invoke = vi.fn(async () => ({ name: "pm-notice", state: "revoked" }));
+    const ui = {
+      store: storeSource,
+      bridgeAgents: { nodeId: () => "n_local" },
+      ctx: { backend: { invoke }, nexus: { connect } },
+    } as unknown as NexusUi;
+
+    // 1. Bridge mode with live matching discovery allows mutations; dropping discovery blocks them even at the remembered URL.
+    expect(isLocalScriptIdentityTarget(ui)).toBe(true);
+    expect(canMutateScriptIdentities(ui)).toBe(true);
+    status.localGatewayUrl = null;
+    expect(canMutateScriptIdentities(ui)).toBe(false);
+    expect((await setScriptIdentityState({ invoke } as LoopsBackend, "pm-notice", "revoke", ui)).ok).toBe(false);
+    expect((await setScriptIdentityState({ invoke } as LoopsBackend, "pm-notice", "restore", ui)).ok).toBe(false);
+    expect(invoke).not.toHaveBeenCalled();
+
+    // Same-source discovery recovery re-enables mutations.
+    status.localGatewayUrl = remembered;
+    expect(canMutateScriptIdentities(ui)).toBe(true);
+
+    // 2. Stage 1 authority replacement with retired connected local status blocks both target and mutation.
+    storeSource.replacingPublishedAuthority = true;
+    expect(isLocalScriptIdentityTarget(ui)).toBe(false);
+    expect(canMutateScriptIdentities(ui)).toBe(false);
+    expect((await readScriptIdentitiesOverSdk(ui)).supported).toBe(false);
+    expect((await setScriptIdentityState({ invoke } as LoopsBackend, "pm-notice", "revoke", ui)).ok).toBe(false);
+    expect(connect).not.toHaveBeenCalled();
+    expect(invoke).not.toHaveBeenCalled();
+    storeSource.replacingPublishedAuthority = false;
+
+    // 3. Failed status discovery (statusRetryPending with unconfigured blank status) blocks local reads and writes.
+    const retryStatus = {
+      connected: false,
+      configured: false,
+      recordingMode: "gateway",
+      gatewayUrl: "",
+      offlineGatewayUrl: "",
+      localGatewayUrl: null as string | null,
+      nodeId: "",
+      sourceGeneration: "",
+    };
+    snap.status = retryStatus;
+    snap.statusRetryPending = true;
+    expect(isLocalScriptIdentityTarget(ui)).toBe(false);
+    expect(canMutateScriptIdentities(ui)).toBe(false);
+    expect((await readScriptIdentitiesOverSdk(ui)).supported).toBe(false);
+    expect(connect).not.toHaveBeenCalled();
+
+    // 4. Held connect followed by statusRetryPending with NO selected node must NOT dispatch listDetailed.
+    snap.statusRetryPending = false;
+    holdConnect = true;
+    const heldRead = readScriptIdentitiesOverSdk(ui);
+    await waitFor(() => expect(releaseConnect).not.toBeNull());
+    snap.statusRetryPending = true;
+    releaseConnect!();
+    expect((await heldRead).supported).toBe(false);
+    expect(sdkMethods).toEqual([]);
+    expect(invoke).not.toHaveBeenCalled();
+
+    // Same-source recovery after retry clears restores reads and mutations.
+    snap.status = status;
+    snap.statusRetryPending = false;
+    expect(isLocalScriptIdentityTarget(ui)).toBe(true);
+    expect(canMutateScriptIdentities(ui)).toBe(true);
+    expect((await readScriptIdentitiesOverSdk(ui)).supported).toBe(true);
+    expect(sdkMethods).toEqual(["local.system.list"]);
   });
 });

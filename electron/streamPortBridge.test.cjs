@@ -212,6 +212,8 @@ test("nexusWindows enforces per-window Account bindings, stale-signing checks, a
   let pauseNextMutation = false;
   let onPaused = null;
   let releasePaused = null;
+  let holdAccountList = false;
+  let releaseAccountList = null;
   let holdAccountGet = false;
   let releaseAccountGet = null;
   let failAccountGet = false;
@@ -235,6 +237,10 @@ test("nexusWindows enforces per-window Account bindings, stale-signing checks, a
             }));
           }
           if (call.method === Account.listMethod) {
+            if (holdAccountList) {
+              holdAccountList = false;
+              await new Promise(resolve => { releaseAccountList = resolve; });
+            }
             return Buffer.from(JSON.stringify({
               accounts: [{ id: "acct_1", label: "Primary", harness: "codex" }],
               providerAvailable: true,
@@ -400,6 +406,17 @@ test("nexusWindows enforces per-window Account bindings, stale-signing checks, a
   assert.equal((await acctA.rename("AfterMissingGet")).state, "not_reached");
   assert.equal((await acctA.remove("rev-2")).state, "not_reached");
 
+  // Held Account.list A followed by newer missing Account.get B must invalidate A so A cannot bind acct_1.
+  holdAccountList = true;
+  const heldAccountList = Account.list(bindingA);
+  await new Promise(resolve => setImmediate(resolve));
+  failAccountGet = true;
+  assert.equal((await Account.get(bindingA, "acct_1")).state, "refused");
+  failAccountGet = false;
+  releaseAccountList();
+  assert.equal((await heldAccountList).state, "unknown");
+  assert.equal((await acctA.rename("AfterHeldListAndMissingGet")).state, "not_reached");
+
   // Re-bind acct_1 and rev-2, verify signing during Account.get refresh is blocked.
   assert.equal((await Account.get(bindingA, "acct_1")).state, "done");
   assert.equal((await acctA.removalPlan()).state, "done");
@@ -451,6 +468,8 @@ test("nexusWindows enforces per-window ScheduledJob bindings, disables create, a
   const winA = makeFakeWindowEvent();
   const winB = makeFakeWindowEvent();
   let agentSources = ["job_1"];
+  let holdJobList = false;
+  let releaseJobList = null;
   let holdJobGet = false;
   let releaseJobGet = null;
   let failJobGet = false;
@@ -506,6 +525,10 @@ test("nexusWindows enforces per-window ScheduledJob bindings, disables create, a
             }));
           }
           if (call.method === ScheduledJob.listMethod) {
+            if (holdJobList) {
+              holdJobList = false;
+              await new Promise(resolve => { releaseJobList = resolve; });
+            }
             return Buffer.from(JSON.stringify({ jobs: [sampleJob()] }));
           }
           if (call.method === ScheduledJob.getMethod) {
@@ -640,6 +663,17 @@ test("nexusWindows enforces per-window ScheduledJob bindings, disables create, a
   failJobGet = false;
   releaseJobGet();
   assert.equal((await heldJobGetA).state, "unknown");
+  assert.equal((await jobA.pause()).state, "not_reached");
+
+  // Held ScheduledJob.list A followed by newer missing ScheduledJob.get B must invalidate A so A cannot bind job_1.
+  holdJobList = true;
+  const heldJobList = ScheduledJob.list(bindingA);
+  await new Promise(resolve => setImmediate(resolve));
+  failJobGet = true;
+  assert.equal((await jobA.get()).state, "refused");
+  failJobGet = false;
+  releaseJobList();
+  assert.equal((await heldJobList).state, "unknown");
   assert.equal((await jobA.pause()).state, "not_reached");
 
   // Re-bind job_1 via get, then verify signing during get refresh is blocked.

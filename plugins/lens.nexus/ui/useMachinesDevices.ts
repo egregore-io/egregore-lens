@@ -194,10 +194,20 @@ export function useMachinesDevices(
     detailNode: activeMachineNode,
   });
 
+  const gatewayUrl = snapshot.status?.gatewayUrl?.trim() ?? "";
+  const gatewayAvailable = Boolean(
+    snapshot.status?.connected &&
+      !snapshot.gatewayOffline &&
+      snapshot.status.recordingMode !== "bridge" &&
+      gatewayUrl &&
+      gatewayUrl !== "bridge://local",
+  );
+
   const model = useMemo(
     () =>
       buildMachinesDevicesViewModel({
         connected: Boolean(snapshot.status?.connected && !snapshot.gatewayOffline),
+        gatewayAvailable,
         members: snapshot.members,
         runtimes: snapshot.runtimes,
         threads: snapshot.threads,
@@ -208,6 +218,7 @@ export function useMachinesDevices(
     [
       snapshot.status?.connected,
       snapshot.gatewayOffline,
+      gatewayAvailable,
       snapshot.members,
       snapshot.runtimes,
       snapshot.threads,

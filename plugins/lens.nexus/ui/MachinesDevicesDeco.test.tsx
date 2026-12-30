@@ -800,4 +800,63 @@ describe("MachinesDevicesDeco", () => {
     expect(screen.queryByTestId("reach-gateway-needed")).toBeNull();
     expect(screen.getByTestId("reach-load-error").textContent).toMatch(/no longer matches/i);
   });
+
+  it("opens cleanly with Gateway off in bridge mode, shows local agents and Gateway-needed notice, and makes zero backend calls", async () => {
+    const invoke = vi.fn(async () => ({}));
+    const snap: NexusSnapshot = {
+      loading: false,
+      gatewayOffline: false,
+      status: {
+        connected: true,
+        gatewayUrl: "bridge://local",
+        recordingMode: "bridge",
+        writeAuthenticated: true,
+      } as NexusSnapshot["status"],
+      members: [
+        {
+          name: "Builder",
+          kind: "agent",
+          agent: "claude",
+          agentId: "ag-1",
+          sessionId: "sess-1",
+          presence: "online",
+        },
+      ],
+      runtimes: [],
+      threads: [{ name: "general", unread: 0, members: [] }],
+      avatars: new Map(),
+      sourceEpoch: 1,
+    } as unknown as NexusSnapshot;
+    const ui = {
+      store: {
+        getSnapshot: () => snap,
+        subscribe: () => () => {},
+        refresh: vi.fn(async () => {}),
+      },
+      ctx: {
+        backend: { invoke },
+        nav: { openSurface: vi.fn() },
+      },
+      openConversation: vi.fn(),
+      needsFirstBoot: () => false,
+      showFirstBootWizard: () => false,
+      onIdentityChange: () => () => {},
+      archivedThreadNames: () => new Set<string>(),
+    } as unknown as NexusUi;
+
+    render(<MachinesDevicesDeco ui={ui} />);
+    await waitFor(() => {
+      expect(screen.getByTestId("reach-gateway-needed")).toBeTruthy();
+    });
+    expect(screen.getByTestId("reach-gateway-needed").textContent).toMatch(
+      /Start the local Gateway/i,
+    );
+    expect(screen.getByText(/This computer/i)).toBeTruthy();
+    expect(screen.getByText(/1 agent/i)).toBeTruthy();
+    expect((screen.getByRole("button", { name: /^Add$/i }) as HTMLButtonElement).disabled).toBe(true);
+    expect(
+      (screen.getByRole("switch", { name: /Toggle the way in/i }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    expect(invoke).not.toHaveBeenCalled();
+  });
 });

@@ -1286,6 +1286,7 @@ export function MachinesDevicesDeco({
             type="button"
             className="nx-md-btn"
             data-tone="key"
+            disabled={model.gatewayRequired}
             onClick={() => actions.openAdd(null)}
           >
             <Plus size={16} aria-hidden="true" />
@@ -1324,6 +1325,14 @@ export function MachinesDevicesDeco({
               Open Devices
             </button>
           ) : null}
+        </div>
+      ) : model.gatewayRequired ? (
+        <div
+          className="nx-md-notice"
+          role="status"
+          data-testid="reach-gateway-needed"
+        >
+          <span className="nx-md-notice-text">{LOCAL_GATEWAY_NEEDED_MESSAGE}</span>
         </div>
       ) : state.error ? (
         isLocalGatewayUnavailableError(state.error) ? (
@@ -1392,7 +1401,7 @@ export function MachinesDevicesDeco({
                   aria-label="Toggle the way in"
                   aria-checked={model.wayIn.enabled}
                   className="nx-md-sw"
-                  disabled={state.busyKey !== null}
+                  disabled={state.busyKey !== null || model.gatewayRequired}
                   onClick={() => void actions.toggleWayIn(!model.wayIn.enabled)}
                 />
               </div>

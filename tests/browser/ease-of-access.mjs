@@ -36,7 +36,7 @@ try {
 
   await button.click();
   await page.getByRole("menuitem", { name: /Write to Bruno/ }).click();
-  await page.locator(".lens-access-bar textarea").fill("Nearer to the house");
+  await page.locator(".lens-access-chat .lens-composer-input").fill("Nearer to the house");
   await page.keyboard.press("Enter");
   await page.waitForTimeout(500);
   assert.equal(server.commands.get("nexus.prompt"), 1);

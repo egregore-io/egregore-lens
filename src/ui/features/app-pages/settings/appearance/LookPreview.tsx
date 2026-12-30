@@ -8,7 +8,7 @@ import { moving } from "@/ui/design/motion/moving";
 import { useThemeScopeProps } from "@/ui/design/ThemeScope";
 import { LINEUP, MODES, shortName, SURFACES, type Look } from "./look";
 import { Swatch, wearById } from "./LookLayers";
-import { PreviewLens } from "./PreviewLens";
+import { PreviewLens, SCENES, type Scene } from "./PreviewLens";
 import { RadioSet } from "./RadioSet";
 
 export type PreviewState = "closed" | "open" | "pinned";
@@ -55,6 +55,7 @@ export function LookPreview({ look, state, leaving, onState, onLeave, button, pa
 }) {
   const pinned = state === "pinned", scope = useThemeScopeProps();
   const [large, setLarge] = useState(false);
+  const [scene, setScene] = useState<Scene>("chat");
   const frame = useRef<HTMLElement>(null), moved = useRef(false), stood = useRef<DOMRect | null>(null), fresh = useRef(!pinned);
 
   /** Beside the title and above the choices, or over a small window. */
@@ -132,16 +133,17 @@ export function LookPreview({ look, state, leaving, onState, onLeave, button, pa
   const pinWords = pinned ? "Unpin the preview" : "Pin the preview beside the page";
   const drawn = (
     <section {...scope} ref={frame} className="lens-set lens-look-preview" role={pinned ? "region" : "dialog"} aria-label="Preview" data-testid="appearance-preview" data-state={state} data-large={large || undefined}>
-      <header onDoubleClick={() => setLarge(!large)} onPointerDown={(event) => pull(event, (start, x, y, style) => {
+      <header onDoubleClick={(event) => { if (!(event.target as Element).closest("button")) setLarge(!large); }} onPointerDown={(event) => pull(event, (start, x, y, style) => {
         style.left = within(80 - start.width, start.left + x, window.innerWidth - 80);
         style.top = within(0, start.top + y, window.innerHeight - 44);
       })}>
         <b>Preview</b><span>{look.name}</span>
+        <RadioSet className="lens-look-bar lens-look-scenes" label="What it shows" items={SCENES} value={scene} onChange={setScene} />
         <button type="button" aria-pressed={pinned} aria-label={pinWords} title={pinWords} onClick={pin}><Pin aria-hidden="true" /></button>
         <button type="button" aria-label={large ? "Smaller" : "Larger"} onClick={() => setLarge(!large)}><Square aria-hidden="true" data-size="" /></button>
         <button type="button" aria-label="Close the preview" onClick={onLeave}><X aria-hidden="true" /></button>
       </header>
-      <PreviewLens look={look} />
+      <PreviewLens look={look} scene={scene} />
       <div className="lens-look-choices">
         <RadioSet className="lens-look-dots" label="Colours" items={look.palettes} value={loader.activePalette ?? ""} onChange={(id) => loader.selectPalette(id || null)} draw={({ swatches }) => <Swatch colours={swatches} />} />
         <RadioSet label="Theme" items={THEMES} value={look.other ? null : look.chosen?.id ?? null} onChange={(id) => wearById(look, id)} />

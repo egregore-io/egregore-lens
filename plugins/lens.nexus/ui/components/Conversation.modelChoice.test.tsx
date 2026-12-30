@@ -9,11 +9,12 @@ import { acquireRuntimeWatch, retireIdleRuntimeWatchesForTests } from "../runtim
 import type { RuntimeSnapshotState } from "../runtimeSnapshotState";
 import type { PluginContext } from "../plugin-api";
 import { NexusUi } from "../runtime";
-import { SmallChat } from "@/ui/extensions/projects-dashboard/access/SmallChat";
 import { createAgentReach } from "../agentReach";
 import { SurfaceFrameContext } from "@/ui/workbench/frame/surfaceHeader";
-import { ComposerDraft } from "@/ui/features/chat/composer/ComposerDraft";
-import { makeConversation } from "./Conversation";
+import { composerDraftRegistry, type ComposerDraft } from "@/ui/features/chat/composer/ComposerDraft";
+import { makeConversation, registerNexusDraftCarrier } from "./Conversation";
+import { exportTabState, releaseTabState } from "@/stores/workbench/windows/tabStateCarriers";
+import type { SurfaceInstance } from "@/ui/workbench/protocol";
 
 vi.mock("@/stores/ai/providers", () => ({
   useProviderPort: () => ({ listProviders: async () => ({ groups: [] }) }),
@@ -157,6 +158,10 @@ function createHarness(options?: {
         ],
       };
     }
+    if (verb === "prompt") return {
+      ok: true, status: "accepted", sessionId: AUTHORITY.sessionId,
+      commandId: "submitted", clientMessageId: args?.clientMessageId,
+    };
     if (verb === "threads") return { threads: [] };
     if (verb === "runtimes") {
       return { runtimes: fleetRuntime ? [fleetRuntime] : [] };
@@ -284,10 +289,8 @@ describe("Conversation model choice with bridge switches off", () => {
     expect(inputs()[0]!.value).toBe("Existing");
     const agent = { key: AUTHORITY.agentId, seat: AUTHORITY.sessionId, agentId: AUTHORITY.agentId,
       name: "worker", seed: "worker", working: false, offline: false, state: "Idle", gatewayUrl: GATEWAY, sourceEpoch };
-    const unsent = { text: "From corner", files: new ComposerDraft(), clear: vi.fn() };
-    act(() => { expect(reach.prepareDockedChat?.(agent, unsent)).toBe(true); });
-    expect(unsent.clear).toHaveBeenCalledOnce();
-    expect(inputs().map(input => input.value)).toEqual(["From corner\n\nExisting", "From corner\n\nExisting"]);
+    expect(reach.canDockChat?.(agent)).toBe(true);
+    expect(reach.canDockChat?.({ ...agent, seat: "replaced" })).toBe(false);
     rerender(views({ ...dock, sourceEpoch: sourceEpoch + 1 }));
     expect(inputs()).toHaveLength(1);
     expect(onVisible).toHaveBeenLastCalledWith(null);
@@ -311,46 +314,111 @@ describe("Conversation model choice with bridge switches off", () => {
     const Conversation = makeConversation(ui);
     const sourceEpoch = ui.store.getSnapshot().sourceEpoch ?? 0;
     const key = AUTHORITY.agentId + (node ? "@" + node : "");
-    const agent = { key, seat: AUTHORITY.sessionId, agentId: AUTHORITY.agentId,
-      name: "worker", seed: "worker", working: false, offline: false, state: "Idle", gatewayUrl: GATEWAY, sourceEpoch };
-    const dock = { agentKey: key, gatewayUrl: GATEWAY, sourceEpoch, active: true, lookedAt: null };
-    const files = new ComposerDraft();
-    files.addAttachment({ id: "file", path: "/plan.txt", media_kind: "file", label: "plan.txt" });
-    const clear = vi.fn();
-    expect(reach.prepareDockedChat?.(agent, { text: "From corner", files, clear })).toBe(true);
-    expect(clear).toHaveBeenCalledOnce();
-    expect(files.getSnapshot().attachments).toHaveLength(0);
-    let corner!: ComposerDraft;
-    const views = (docked: boolean) => <>
+    const dock = { agentKey: key, seat: AUTHORITY.sessionId, gatewayUrl: GATEWAY, sourceEpoch, active: true, lookedAt: null };
+    const views = (corner: boolean) => <>
       <SurfaceFrameContext.Provider value={{ key: "pane", placement: "main", underAppHeader: false }}>
-        <Conversation params={{ mode: "session", target: "worker", ...AUTHORITY, gatewayUrl: GATEWAY, node }} active updateParams={() => {}} />
+        <Conversation params={{ mode: node ? "dm" : "session", target: "worker", ...AUTHORITY, gatewayUrl: GATEWAY, node }} active updateParams={() => {}} />
       </SurfaceFrameContext.Provider>
-      {docked ? reach.renderDockedChat?.(dock) : reach.renderCornerDraft?.(agent, (draft, restore) => {
-        corner = draft;
-        return <SmallChat reach={reach} agent={agent} draft={draft} restore={restore} lookedAt={null}
-          open setOpen={() => {}} others={null} back={() => {}} somebodyElse={() => {}} openChat={() => {}} />;
-      })}
+      {reach.renderDockedChat?.({ ...dock, corner })}
     </>;
     const { container, rerender } = render(views(true));
     const inputs = () => Array.from(container.querySelectorAll<HTMLTextAreaElement>(".lens-composer-input"));
-    await waitFor(() => expect(inputs().map(field => field.value)).toEqual(["From corner", "From corner"]));
+    await waitFor(() => expect(inputs()).toHaveLength(2));
+    const registry = composerDraftRegistry<{ draft: { store: ComposerDraft } }, unknown>(ui);
+    const editor = registry.seats.get("surface:pane")!.draft.store;
+    act(() => editor.addAttachment({ id: "file", path: "/plan.txt", media_kind: "file", label: "plan.txt" }));
     fireEvent.change(inputs()[1]!, { target: { value: "Unsent" } });
     window.dispatchEvent(new Event("pagehide"));
     expect(Object.values(sessionStorage)).toContain("Unsent");
     rerender(views(false));
-    const field = container.querySelector<HTMLTextAreaElement>(".lens-access-chat textarea")!;
-    expect(field.value).toBe("Unsent");
-    fireEvent.change(field, { target: { value: "Edited in corner" } });
-    expect(inputs()[0]!.value).toBe("Edited in corner");
-    expect(corner.getSnapshot().attachments.map(file => file.id)).toEqual(["file"]);
-    act(() => corner.removeAttachment("file"));
+    expect(inputs().map(input => input.value)).toEqual(["Unsent", "Unsent"]);
+    expect(editor.getSnapshot().attachments.map(file => file.id)).toEqual(["file"]);
+    act(() => editor.removeAttachment("file"));
     fireEvent.change(inputs()[0]!, { target: { value: "" } });
-    expect(field.value).toBe("");
+    expect(inputs()[1]!.value).toBe("");
     rerender(<></>);
     await act(async () => {});
     expect(Object.values(sessionStorage)).not.toContain("Unsent");
     rerender(<>{reach.renderDockedChat?.(dock)}</>);
     await waitFor(() => expect(inputs().map(field => field.value)).toEqual([""]));
+  });
+
+  it.each([false, true])("keeps a transferred remote draft checkpoint only for a remaining view (%s)", async keepCorner => {
+    const previous = window.lensElectron;
+    window.lensElectron = { draftUnsafe: vi.fn() } as unknown as Window["lensElectron"];
+    disposers.push(() => { window.lensElectron = previous; sessionStorage.clear(); });
+    const node = "peer";
+    const { ui } = createHarness({ node });
+    await ui.store.refresh();
+    const reach = createAgentReach(ui);
+    disposers.push(() => reach.dispose(), registerNexusDraftCarrier(ui));
+    const Conversation = makeConversation(ui);
+    const params = { mode: "dm", target: "worker", ...AUTHORITY, gatewayUrl: GATEWAY, node };
+    const tab: SurfaceInstance = {
+      id: "pane", kind: "extension", title: "Chat", params, closePolicy: "close-leaf", regionAffinity: "main",
+    };
+    const views = (corner: boolean) => <>
+      <SurfaceFrameContext.Provider value={{ key: tab.id, placement: "main", underAppHeader: false }}>
+        <Conversation params={params} active updateParams={() => {}} />
+      </SurfaceFrameContext.Provider>
+      {corner && reach.renderDockedChat?.({
+        agentKey: AUTHORITY.agentId + "@" + node, seat: AUTHORITY.sessionId, gatewayUrl: GATEWAY,
+        sourceEpoch: ui.store.getSnapshot().sourceEpoch ?? 0, active: true, lookedAt: null, corner,
+      })}
+    </>;
+    const view = render(views(true));
+    const inputs = () => view.container.querySelectorAll<HTMLTextAreaElement>(".lens-composer-input");
+    await waitFor(() => expect(inputs()).toHaveLength(2));
+    fireEvent.change(inputs()[1]!, { target: { value: "Unsent" } });
+    window.dispatchEvent(new Event("pagehide"));
+    expect(Object.values(sessionStorage)).toContain("Unsent");
+    view.rerender(views(keepCorner));
+    await act(async () => {});
+    expect(exportTabState(tab)["nexus-drafts"]).toMatchObject({ text: "Unsent" });
+    releaseTabState(tab);
+    expect(Object.values(sessionStorage).includes("Unsent")).toBe(keepCorner);
+  });
+
+  it.each([false, true])("moves a half-written message from corner through rail and center and sends once (omit context %s)", async omit => {
+    const { ui, invoke } = createHarness();
+    await ui.store.refresh();
+    const reach = createAgentReach(ui);
+    disposers.push(() => reach.dispose());
+    const Conversation = makeConversation(ui);
+    const dock = {
+      agentKey: AUTHORITY.agentId, seat: AUTHORITY.sessionId, gatewayUrl: GATEWAY,
+      sourceEpoch: ui.store.getSnapshot().sourceEpoch ?? 0, active: true,
+      lookedAt: { words: "this file", title: "Plan", link: "lens://files/plan" },
+    };
+    const show = (place: "corner" | "rail" | "center") => <div key={place}>
+      {place === "center" ? <SurfaceFrameContext.Provider value={{ key: "pane", placement: "main", underAppHeader: false }}>
+        <Conversation params={{ mode: "session", target: "worker", ...AUTHORITY, gatewayUrl: GATEWAY }} active updateParams={() => {}} />
+      </SurfaceFrameContext.Provider> : reach.renderDockedChat?.({ ...dock, corner: place === "corner" })}
+    </div>;
+    const view = render(show("corner"));
+    const input = () => view.container.querySelector<HTMLTextAreaElement>(".lens-composer-input")!;
+    await waitFor(() => expect(input()).toBeTruthy());
+    input().focus();
+    fireEvent.change(input(), { target: { value: "Start with" } });
+    input().setSelectionRange(5, 5);
+    fireEvent.select(input());
+    for (const place of ["rail", "center", "corner"] as const) {
+      view.rerender(show(place));
+      await waitFor(() => expect(input()?.value).toBe("Start with"));
+      await waitFor(() => expect(document.activeElement === input()).toBe(true));
+      expect(input().selectionStart).toBe(5);
+    }
+    if (omit) fireEvent.click(view.getByRole("button", { name: "Leave out this file" }));
+    fireEvent.change(input(), { target: { value: "Start with the wall" } });
+    fireEvent.click(view.getByRole("button", { name: "Send" }));
+    const prompts = () => invoke.mock.calls.filter(([verb]) => verb === "prompt");
+    await waitFor(() => expect(prompts()).toHaveLength(1));
+    expect(prompts()[0]![1]?.message).toBe(omit ? "Start with the wall" :
+      "Start with the wall\n\n(I am looking at this file: lens://files/plan)");
+    await waitFor(() => expect(input().value).toBe(""));
+    view.rerender(show("rail"));
+    await waitFor(() => expect(input()?.value).toBe(""));
+    expect(prompts()).toHaveLength(1);
   });
 
   it("falls back to fleet telemetry before runtime_watch arrives and lets the operator switch models over Gateway", async () => {

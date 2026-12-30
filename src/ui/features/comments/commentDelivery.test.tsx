@@ -193,7 +193,10 @@ describe("CommentThreads: choosing who a comment goes to", () => {
 
     rerender(renderOwner(next, "a_next"));
     const input = await screen.findByRole("textbox", { name: "Comment on TH-1" });
-    fireEvent.change(input, { target: { value: "New note" } });
+    // Rule 3 + 5: replying to the thread addressed to old owner box@peer warns instead of
+    // silently redirecting to the new owner; a leading @mention explicitly sends to box.
+    expect(screen.queryByRole("button", { name: "Send comment on TH-1 to box" })).toBeNull();
+    fireEvent.change(input, { target: { value: "@box New note" } });
     fireEvent.click(screen.getByRole("button", { name: "Send comment on TH-1 to box" }));
     await waitFor(() => expect(host.send).toHaveBeenCalledTimes(2));
     expect(host.send.mock.calls[1][0]).toEqual(next);

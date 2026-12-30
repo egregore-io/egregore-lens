@@ -37,6 +37,7 @@ import { useFocusAfterMenu } from "./useFocusAfterMenu";
 import { Picture } from "@/ui/theme-views/Picture";
 import { TicketOwnerMenu, TicketPriorityMenu, TicketReviewerMenu, TicketStart, TicketStatusMenu, TicketStrip, type TicketClosing } from "./TicketStanding";
 import { usePhoneBoard } from "./usePhoneBoard";
+import { TicketPlace, type TicketParts } from "./TicketPlace";
 import "./ticketHalves.css";
 
 const SUBTASKS_SHOWN = 8;
@@ -234,6 +235,99 @@ export function TicketHalves(props: TicketHalvesProps) {
     setGoTo({ id: back.id });
   };
 
+  const stage = held ? "blocked" : statusStage(item.status, item.egregoreProjectId || "");
+  const parts: TicketParts = {
+    Parent: story ? <button type="button" className="ticket-part" {...open(story)}>
+      <CornerLeftUp aria-hidden="true" /><span>Part of {story.ref ? `${story.ref}, ` : ""}{actionDisplayTitle(story)}</span>
+      {props.pathProgress ? <small>{props.pathProgress.done} of {props.pathProgress.total} done</small> : null}
+    </button> : null,
+    Heading: editing ? <TaskTextField line autoFocus className="lens-task-title-field" label="Title" placeholder="Title" value={edit.draft.title}
+      control={mentionControl} onChange={(title) => edit.change({ title })} onSave={edit.save} onCancel={edit.escape} />
+      : <h2>{actionDisplayTitle(item)}</h2>,
+    Standing: <Standing key={item.id} {...props} held={held}
+      onOther={owner.assign ? () => setAsking({ id: item.id, what: "owner" }) : undefined}
+      onPriority={onPatch ? (priority) => patch({ priority }) : undefined}
+      onPromote={item.idea && onPatch ? promote : undefined}
+      onProject={project && navigation ? () => navigation.to(projectsDashboardViewRef(project)) : undefined}
+      onField={() => setView({ id: item.id, side: "details" })} />,
+    Notes: <>
+      {props.notes}
+      {refused?.id === item.id ? <TicketStrip tone="stop" role="alert">Not saved: {refused.text}</TicketStrip> : null}
+      {ask === "owner" ? <AskLine label="Owner" ask="Whose is it?" button="Give it" onCancel={() => setAsking(null)}
+        onSay={async (name) => { owner.assign?.(name); setAsking(null); }} /> : null}
+      {ask === "archive" ? <AskLine label="Archive" ask="Why? For example, the same as another one" button="Archive" busy={props.archive.busy} error={props.archive.error}
+        onCancel={() => setAsking(null)} onSay={async (reason) => { if (await props.archive.run(reason)) setAsking(null); }} /> : null}
+      {ask === "delete" ? <TicketStrip tone="stop" actions={<>
+        <Button size="sm" variant="destructive" autoFocus onClick={() => { setAsking(null); props.onDelete?.(); }}>Delete</Button>
+        <Button size="sm" variant="ghost" onClick={() => setAsking(null)}>Cancel</Button>
+      </>}>{inWords(item.egregoreProjectId, "Delete this ticket? This cannot be undone.")}</TicketStrip> : null}
+      {report && (report.busy || report.failed || report.result) ? <TicketStrip>
+        {report.busy ? "Lens writes the report…" : report.failed ? "Lens could not write the report." : <ReportSaved {...report.result!} />}
+      </TicketStrip> : null}
+      {item.archivedAt ? <TicketStrip face={item.archivedBy ? <TicketFace id={item.archivedBy} name={person(item.archivedBy)} projectId={project} /> : undefined}
+        actions={<Button size="sm" variant="ghost" disabled={props.archive.busy} onClick={props.archive.restore}>{props.archive.busy ? "Restoring…" : "Restore"}</Button>}>
+        <b>Archived{item.archivedBy ? ` by ${person(item.archivedBy)}` : ""}{item.archiveReason ? ":" : ""}</b> {item.archiveReason}
+        {item.canonicalItemRef ? <> <ReferenceText text={item.canonicalItemRef} projectId={project} /></> : null}
+        {props.archive.error && ask !== "archive" ? ` ${props.archive.error}` : ""}
+      </TicketStrip> : null}
+      {waits ? <button type="button" className="ticket-strip" data-tone="stop" disabled={!waitsFor} {...(waitsFor ? open(waitsFor) : {})}>
+        <StatusRing status="blocked" /><span><b>Waits for {waits}{waitsFor || waitingWord ? ":" : ""}</b> {waitingWord || (waitsFor ? actionDisplayTitle(waitsFor) : "")}</span><ChevronRight aria-hidden="true" />
+      </button> : waitingWord && live ? <TicketStrip tone="stop" face={<StatusRing status="blocked" />}><b>Waits for</b> {waitingWord}</TicketStrip> : null}
+      {back && live ? <button type="button" className="ticket-strip" data-tone="stop" onClick={goToReview}>
+        <span className="ticket-face"><TaskOwnerMark id={back.who} /></span>
+        <span data-cut="" data-coming={!back.text && happened.loading ? "" : undefined}><b>{person(back.who) || "A review"} sent it back{back.text ? ":" : ""}</b> {back.text.split("\n")[0]}</span><ChevronRight aria-hidden="true" />
+      </button> : null}
+    </>,
+    About: <>
+      {editing ? <TaskTextField label="Description" placeholder="Say what it is about" value={edit.draft.description}
+        control={mentionControl} onChange={(description) => edit.change({ description })} onSave={edit.save} onCancel={edit.escape} />
+        : item.description.trim() ? <TaskDescription text={item.description} />
+          : <button type="button" className="ticket-quiet-action" disabled={edit.blocked} onClick={edit.start}><Pencil aria-hidden="true" />Say what it is about</button>}
+      {bug.map(({ label, text }) => <section key={label}><h3>{label}</h3><TaskDescription text={text} /></section>)}
+    </>,
+    DoneWhen: editing ? <section><h3>Done when</h3><TaskTextField label="Acceptance criteria" placeholder="It is done when…" value={edit.draft.acceptance_criteria}
+      control={mentionControl} onChange={(acceptance_criteria) => edit.change({ acceptance_criteria })} onSave={edit.save} onCancel={edit.escape} /></section>
+      : criteria.length ? <section><h3>Done when</h3><ul className="ticket-criteria" aria-label="Acceptance criteria">
+        {criteria.map((line, index) => <li key={index} data-done={line.done || undefined}><ReferenceText text={line.text} code projectId={project} /></li>)}
+      </ul></section> : null,
+    Unsaved: editing && edit.asking ? <TicketStrip actions={<>
+      <Button size="sm" variant="destructive" onClick={edit.discard}>Discard</Button>
+      <Button size="sm" variant="ghost" autoFocus onClick={edit.goOn}>Keep editing</Button>
+    </>}>Discard your changes?</TicketStrip> : editing ? <p className="ticket-edit-state">
+      <span role="status">{edit.saving ? "Saving…" : edit.dirty ? "Not saved yet. Done saves it." : ""}</span>
+      <button type="button" className="ticket-quiet-action" disabled={edit.saving} onClick={edit.escape}>Cancel</button>
+    </p> : edit.dirty ? <TicketStrip actions={<Button size="sm" variant="ghost" disabled={edit.blocked} onClick={edit.start}>Go on</Button>}>
+      What you wrote here is not saved.
+    </TicketStrip> : null,
+    Subtasks: progress ? <section className="ticket-parts" aria-label="Subtasks">
+      <small>Subtasks, {progress.allDropped ? "none left" : `${progress.done} of ${progress.total} done`}</small>
+      <ul>{(wide ? ordered : ordered.slice(0, SUBTASKS_SHOWN)).map((row) => <li key={row.id}>
+        <button type="button" title={row.ref ?? undefined} {...open(row)}><StatusRing status={row.status} scope={row.egregoreProjectId} /><span>{actionDisplayTitle(row)}</span></button>
+        {row.assignee.id ? <TaskOwnerPeek id={row.assignee.id} projectId={row.egregoreProjectId || null} role="Owner of this subtask" /> : null}
+      </li>)}</ul>
+      {!wide && ordered.length > SUBTASKS_SHOWN ? <button type="button" className="ticket-quiet-action" onClick={() => setWide(true)}>{ordered.length - SUBTASKS_SHOWN} more</button> : null}
+    </section> : null,
+    Belongings: <TicketBelongings item={item} tests={happened.tests} dropped={props.dropped} onPatch={onPatch} onAddSubtask={props.onAddSubtask} />,
+    Extensions: props.extensions,
+    Comments: <CommentThreads {...comments} presentation="cards" onOwnPage onAnswered={onAnswered} whileLoading={<TicketRowsComing label="Loading comments" />} label={inWords(item.egregoreProjectId, "Ticket comments")} onCount={onCount}
+      threadMenu={followUp ? (thread, entries) => entries[0] ? <DropdownMenuItem onSelect={() => {
+        const { author, body } = entries[0]!;
+        followUp({ source: thread.alias, sourceLabel: "Comment", author: author.kind === "user" ? "You" : author.label, body });
+      }}>Make a {word} of it</DropdownMenuItem> : null : undefined} />,
+    Tab: added ? <div className="ticket-seat" role="region" aria-label={added.label}>{added.body}</div> : null,
+    Updates: <>
+      <TicketHappenedList item={item} read={happened} filter={filter} goTo={goTo} />
+      <TicketProgressBox item={item} addUpdate={happened.addUpdate} />
+    </>,
+    Filter: <HappenedFilterMenu value={filter} onChange={setFilter} />,
+    Details: <TicketFields item={item} projects={props.projects} tracks={props.tracks} manager={props.manager} onPatch={onPatch}
+      reviewer={item.activeReview?.reviewerId} reviewerPicker={itemKind(item) === "review" ? <TicketReviewerMenu item={item} name={reviewerName}
+        candidates={owner.control?.candidates ?? []} onAsk={onPatch ? (reviewerId) => patch({ reviewerId }) : undefined} /> : undefined} madeBy={made?.who} lastSeenAt={happened.rows.at(-1)?.at}
+      status={<StatusOnly key={item.id} {...props} onPromote={item.idea && onPatch ? promote : undefined} />}
+      ownerPicker={<TicketOwnerMenu item={item} name={owner.name} owner={owner.control} onOther={owner.assign ? () => setAsking({ id: item.id, what: "owner" }) : undefined} />} />,
+  };
+  const show = (id: Side) => setView({ id: item.id, side: id });
+
   return <div className="ticket-halves" data-ticket-halves="">
     <TicketOwnerNamesSource projectIds={[item.egregoreProjectId, ...props.subtasks.map((row) => row.egregoreProjectId)]} />
     {framed ? null : <div className="ticket-top">
@@ -246,109 +340,41 @@ export function TicketHalves(props: TicketHalvesProps) {
         : <IconButton size="icon-sm" variant="ghost" aria-label="Edit" title="Edit the title and the text" disabled={edit.blocked} onClick={edit.start}><Pencil aria-hidden="true" /></IconButton>}
       <MoreMenu word={word} extras={extras} />
     </div>}
-    <div className="ticket-halves-in">
-      <article className="ticket-what" aria-label={actionDisplayTitle(item)}>
-        <Picture kind="stage" name={held ? "blocked" : statusStage(item.status, item.egregoreProjectId || "")} />
-        {story ? <button type="button" className="ticket-part" {...open(story)}>
-          <CornerLeftUp aria-hidden="true" /><span>Part of {story.ref ? `${story.ref}, ` : ""}{actionDisplayTitle(story)}</span>
-          {props.pathProgress ? <small>{props.pathProgress.done} of {props.pathProgress.total} done</small> : null}
-        </button> : null}
-        {editing ? <TaskTextField line autoFocus className="lens-task-title-field" label="Title" placeholder="Title" value={edit.draft.title}
-          control={mentionControl} onChange={(title) => edit.change({ title })} onSave={edit.save} onCancel={edit.escape} />
-          : <h2>{actionDisplayTitle(item)}</h2>}
-        <Standing key={item.id} {...props} held={held}
-          onOther={owner.assign ? () => setAsking({ id: item.id, what: "owner" }) : undefined}
-          onPriority={onPatch ? (priority) => patch({ priority }) : undefined}
-          onPromote={item.idea && onPatch ? promote : undefined}
-          onProject={project && navigation ? () => navigation.to(projectsDashboardViewRef(project)) : undefined}
-          onField={() => setView({ id: item.id, side: "details" })} />
-        {props.notes}
-        {refused?.id === item.id ? <TicketStrip tone="stop" role="alert">Not saved: {refused.text}</TicketStrip> : null}
-        {ask === "owner" ? <AskLine label="Owner" ask="Whose is it?" button="Give it" onCancel={() => setAsking(null)}
-          onSay={async (name) => { owner.assign?.(name); setAsking(null); }} /> : null}
-        {ask === "archive" ? <AskLine label="Archive" ask="Why? For example, the same as another one" button="Archive" busy={props.archive.busy} error={props.archive.error}
-          onCancel={() => setAsking(null)} onSay={async (reason) => { if (await props.archive.run(reason)) setAsking(null); }} /> : null}
-        {ask === "delete" ? <TicketStrip tone="stop" actions={<>
-          <Button size="sm" variant="destructive" autoFocus onClick={() => { setAsking(null); props.onDelete?.(); }}>Delete</Button>
-          <Button size="sm" variant="ghost" onClick={() => setAsking(null)}>Cancel</Button>
-        </>}>{inWords(item.egregoreProjectId, "Delete this ticket? This cannot be undone.")}</TicketStrip> : null}
-        {report && (report.busy || report.failed || report.result) ? <TicketStrip>
-          {report.busy ? "Lens writes the report…" : report.failed ? "Lens could not write the report." : <ReportSaved {...report.result!} />}
-        </TicketStrip> : null}
-        {item.archivedAt ? <TicketStrip face={item.archivedBy ? <TicketFace id={item.archivedBy} name={person(item.archivedBy)} projectId={project} /> : undefined}
-          actions={<Button size="sm" variant="ghost" disabled={props.archive.busy} onClick={props.archive.restore}>{props.archive.busy ? "Restoring…" : "Restore"}</Button>}>
-          <b>Archived{item.archivedBy ? ` by ${person(item.archivedBy)}` : ""}{item.archiveReason ? ":" : ""}</b> {item.archiveReason}
-          {item.canonicalItemRef ? <> <ReferenceText text={item.canonicalItemRef} projectId={project} /></> : null}
-          {props.archive.error && ask !== "archive" ? ` ${props.archive.error}` : ""}
-        </TicketStrip> : null}
-        {waits ? <button type="button" className="ticket-strip" data-tone="stop" disabled={!waitsFor} {...(waitsFor ? open(waitsFor) : {})}>
-          <StatusRing status="blocked" /><span><b>Waits for {waits}{waitsFor || waitingWord ? ":" : ""}</b> {waitingWord || (waitsFor ? actionDisplayTitle(waitsFor) : "")}</span><ChevronRight aria-hidden="true" />
-        </button> : waitingWord && live ? <TicketStrip tone="stop" face={<StatusRing status="blocked" />}><b>Waits for</b> {waitingWord}</TicketStrip> : null}
-        {back && live ? <button type="button" className="ticket-strip" data-tone="stop" onClick={goToReview}>
-          <span className="ticket-face"><TaskOwnerMark id={back.who} /></span>
-          <span data-cut="" data-coming={!back.text && happened.loading ? "" : undefined}><b>{person(back.who) || "A review"} sent it back{back.text ? ":" : ""}</b> {back.text.split("\n")[0]}</span><ChevronRight aria-hidden="true" />
-        </button> : null}
-
-        {editing ? <TaskTextField label="Description" placeholder="Say what it is about" value={edit.draft.description}
-          control={mentionControl} onChange={(description) => edit.change({ description })} onSave={edit.save} onCancel={edit.escape} />
-          : item.description.trim() ? <TaskDescription text={item.description} />
-            : <button type="button" className="ticket-quiet-action" disabled={edit.blocked} onClick={edit.start}><Pencil aria-hidden="true" />Say what it is about</button>}
-        {bug.map(({ label, text }) => <section key={label}><h3>{label}</h3><TaskDescription text={text} /></section>)}
-        {editing ? <section><h3>Done when</h3><TaskTextField label="Acceptance criteria" placeholder="It is done when…" value={edit.draft.acceptance_criteria}
-          control={mentionControl} onChange={(acceptance_criteria) => edit.change({ acceptance_criteria })} onSave={edit.save} onCancel={edit.escape} /></section>
-          : criteria.length ? <section><h3>Done when</h3><ul className="ticket-criteria" aria-label="Acceptance criteria">
-            {criteria.map((line, index) => <li key={index} data-done={line.done || undefined}><ReferenceText text={line.text} code projectId={project} /></li>)}
-          </ul></section> : null}
-        {editing && edit.asking ? <TicketStrip actions={<>
-          <Button size="sm" variant="destructive" onClick={edit.discard}>Discard</Button>
-          <Button size="sm" variant="ghost" autoFocus onClick={edit.goOn}>Keep editing</Button>
-        </>}>Discard your changes?</TicketStrip> : editing ? <p className="ticket-edit-state">
-          <span role="status">{edit.saving ? "Saving…" : edit.dirty ? "Not saved yet. Done saves it." : ""}</span>
-          <button type="button" className="ticket-quiet-action" disabled={edit.saving} onClick={edit.escape}>Cancel</button>
-        </p> : edit.dirty ? <TicketStrip actions={<Button size="sm" variant="ghost" disabled={edit.blocked} onClick={edit.start}>Go on</Button>}>
-          What you wrote here is not saved.
-        </TicketStrip> : null}
-
-        {progress ? <section className="ticket-parts" aria-label="Subtasks">
-          <small>Subtasks, {progress.allDropped ? "none left" : `${progress.done} of ${progress.total} done`}</small>
-          <ul>{(wide ? ordered : ordered.slice(0, SUBTASKS_SHOWN)).map((row) => <li key={row.id}>
-            <button type="button" title={row.ref ?? undefined} {...open(row)}><StatusRing status={row.status} scope={row.egregoreProjectId} /><span>{actionDisplayTitle(row)}</span></button>
-            {row.assignee.id ? <TaskOwnerPeek id={row.assignee.id} projectId={row.egregoreProjectId || null} role="Owner of this subtask" /> : null}
-          </li>)}</ul>
-          {!wide && ordered.length > SUBTASKS_SHOWN ? <button type="button" className="ticket-quiet-action" onClick={() => setWide(true)}>{ordered.length - SUBTASKS_SHOWN} more</button> : null}
-        </section> : null}
-        <TicketBelongings item={item} tests={happened.tests} dropped={props.dropped} onPatch={onPatch} onAddSubtask={props.onAddSubtask} />
-        {props.extensions}
-      </article>
-      <section className="ticket-story-side" aria-label="What happened">
-        <nav aria-label={inWords(item.egregoreProjectId, "Ticket sections")}>
-          {[{ id: "comments", label: "Comments", mark: said?.open ? <small>{said.open}</small> : null }, { id: "updates", label: "Updates", mark: null }, ...tabs,
-            { id: "details", label: "Details", mark: null }].map(({ id, label, mark }) =>
-            <button key={id} type="button" aria-pressed={side === id} onClick={() => setView({ id: item.id, side: id })}>{label}{mark}</button>)}
-          <span />
-          {side === "updates" ? <HappenedFilterMenu value={filter} onChange={setFilter} /> : null}
-        </nav>
-        {/* They stay in place while another part is shown: what is half written is not lost, and new ones are counted. */}
-        {side === null ? <div className="ticket-side-part"><TicketRowsComing label="Loading what happened" /></div> : null}
-        <div className="ticket-side-part" data-arrives={arrives} hidden={side !== "comments"}>
-          <CommentThreads {...comments} presentation="cards" onOwnPage onAnswered={onAnswered} whileLoading={<TicketRowsComing label="Loading comments" />} label={inWords(item.egregoreProjectId, "Ticket comments")} onCount={onCount}
-            threadMenu={followUp ? (thread, entries) => entries[0] ? <DropdownMenuItem onSelect={() => {
-              const { author, body } = entries[0]!;
-              followUp({ source: thread.alias, sourceLabel: "Comment", author: author.kind === "user" ? "You" : author.label, body });
-            }}>Make a {word} of it</DropdownMenuItem> : null : undefined} />
-        </div>
-        {added ? <div className="ticket-side-part"><div className="ticket-seat" role="region" aria-label={added.label}>{added.body}</div></div> : null}
-        {side === "updates" ? <div className="ticket-side-part" data-arrives={arrives}>
-          <TicketHappenedList item={item} read={happened} filter={filter} goTo={goTo} />
-          <TicketProgressBox item={item} addUpdate={happened.addUpdate} />
-        </div> : null}
-        {side === "details" ? <TicketFields item={item} projects={props.projects} tracks={props.tracks} manager={props.manager} onPatch={onPatch}
-          reviewer={item.activeReview?.reviewerId} reviewerPicker={itemKind(item) === "review" ? <TicketReviewerMenu item={item} name={reviewerName}
-            candidates={owner.control?.candidates ?? []} onAsk={onPatch ? (reviewerId) => patch({ reviewerId }) : undefined} /> : undefined} madeBy={made?.who} lastSeenAt={happened.rows.at(-1)?.at}
-          status={<StatusOnly key={item.id} {...props} onPromote={item.idea && onPatch ? promote : undefined} />}
-          ownerPicker={<TicketOwnerMenu item={item} name={owner.name} owner={owner.control} onOther={owner.assign ? () => setAsking({ id: item.id, what: "owner" }) : undefined} />} /> : null}
-      </section>
-    </div>
+    <TicketPlace parts={parts} given={{
+      place: [props.project, item.ref].filter(Boolean).join(" / "), stage, editing, criteria: criteria.length > 0, comments: said?.open ?? 0,
+      side, show, tabs: tabs.map(({ id, label }) => ({ id, label })), sections: inWords(item.egregoreProjectId, "Ticket sections"), title: actionDisplayTitle(item),
+    }}>
+      <div className="ticket-halves-in">
+        <article className="ticket-what" aria-label={actionDisplayTitle(item)}>
+          <Picture kind="stage" name={stage} />
+          {parts.Parent}
+          {parts.Heading}
+          {parts.Standing}
+          {parts.Notes}
+          {parts.About}
+          {parts.DoneWhen}
+          {parts.Unsaved}
+          {parts.Subtasks}
+          {parts.Belongings}
+          {parts.Extensions}
+        </article>
+        <section className="ticket-story-side" aria-label="What happened">
+          <nav aria-label={inWords(item.egregoreProjectId, "Ticket sections")}>
+            {[{ id: "comments", label: "Comments", mark: said?.open ? <small>{said.open}</small> : null }, { id: "updates", label: "Updates", mark: null }, ...tabs,
+              { id: "details", label: "Details", mark: null }].map(({ id, label, mark }) =>
+              <button key={id} type="button" aria-pressed={side === id} onClick={() => show(id)}>{label}{mark}</button>)}
+            <span />
+            {side === "updates" ? parts.Filter : null}
+          </nav>
+          {/* They stay in place while another part is shown: what is half written is not lost, and new ones are counted. */}
+          {side === null ? <div className="ticket-side-part"><TicketRowsComing label="Loading what happened" /></div> : null}
+          <div className="ticket-side-part" data-arrives={arrives} hidden={side !== "comments"}>{parts.Comments}</div>
+          {added ? <div className="ticket-side-part">{parts.Tab}</div> : null}
+          {side === "updates" ? <div className="ticket-side-part" data-arrives={arrives}>{parts.Updates}</div> : null}
+          {side === "details" ? parts.Details : null}
+        </section>
+      </div>
+    </TicketPlace>
   </div>;
 }
 

@@ -1,0 +1,54 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { installLensRuntime } from "@/runtime/LensRuntimeProvider";
+import { createTestRuntime } from "@/runtime/implementations/testRuntime";
+import { builtInColumns } from "./actionBoardColumns";
+import { EMPTY_DRAFT, type ActionItem } from "./actionBoardModel";
+import { FlowingBoard } from "./FlowingBoard";
+import { openStages, StageRoom, stagesThatFit } from "./stageRoom";
+
+const wish = (status: string, more = {}) => ({ status, held: false, needs: 0, tickets: 1, ...more });
+
+it("counts the open stages that fit beside the closed ones, and never less than one", () => {
+  expect(stagesThatFit(1300, 11, 220, 58, 8, 40)).toBe(3);
+  expect(stagesThatFit(1300, 4, 220, 58, 8, 40)).toBe(6);
+  expect(stagesThatFit(300, 11, 220, 58, 8, 40)).toBe(1);
+});
+
+it("keeps what is worked in, then what was opened last, then what needs the person, and an empty stage last", () => {
+  const all = [wish("empty", { tickets: 0 }), wish("full"), wish("asks", { needs: 2 }), wish("late"), wish("held", { held: true, tickets: 0 })];
+  expect([1, 2, 3, 4].map((fit) => [...openStages(all, fit, ["late"])].at(-1))).toEqual(["held", "late", "asks", "full"]);
+});
+
+let wide = 0;
+beforeEach(() => {
+  window.localStorage.clear();
+  vi.spyOn(Element.prototype, "clientWidth", "get").mockImplementation(() => wide);
+  installLensRuntime(createTestRuntime({ projects: {}, actionItems: { listColumns: async (scope: string) => builtInColumns(scope) } } as never));
+});
+afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+
+const item = (id: string, status: string) => ({ ...EMPTY_DRAFT, id, ref: id.toUpperCase(), title: id, status, egregoreProjectId: "p", createdAt: 1, updatedAt: 1 }) as ActionItem;
+const items = Array.from({ length: 900 }, (_, i) => item(`t${i}`, ["backlog", "todo", "in_progress", "in_review", "blocked"][i % 5]!));
+const board = async (room: number) => {
+  render(<StageRoom.Provider value={room}><div><FlowingBoard items={items} allItems={items} scope="p" finished projectNames={new Map()} selectedId={null} onOpen={vi.fn()} onMove={vi.fn()} /></div></StageRoom.Provider>);
+  await act(async () => undefined);
+};
+const open = () => [...document.querySelectorAll<HTMLElement>(".board-stage[data-open]")].map((stage) => stage.dataset.stage);
+
+it("closes the open stages that have no room, and gives the room to the one that is opened", async () => {
+  wide = 640;
+  await board(13.75);
+  expect(open()).toEqual(["in_progress"]);
+  fireEvent.click(screen.getByRole("button", { name: /In review/i, expanded: false }));
+  expect(open()).toEqual(["in_review"]);
+  fireEvent.click(screen.getByRole("button", { name: /Blocked/i, expanded: false }));
+  expect(open()).toEqual(["blocked"]);
+});
+
+it("leaves every stage as the person has it when no room is asked for", async () => {
+  wide = 640;
+  await board(0);
+  expect(open()).toEqual(["in_progress", "in_review"]);
+});

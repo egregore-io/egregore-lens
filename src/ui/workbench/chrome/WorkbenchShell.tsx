@@ -16,6 +16,7 @@ import {
 import { useRailShell } from "@/stores/workbench/railShell";
 import { buildTitlebarContract } from "@/ui/workbench/contracts";
 import { TitleBar } from "./TitleBar";
+import { useWindowMark, WindowPlace } from "./WindowPlace";
 import { useAppChromePort } from "@/stores/workbench/appChrome";
 import { DevInspector } from "@/ui/dev/DevInspector";
 import { SettingsProvider } from "@/stores/workbench/appChrome";
@@ -562,8 +563,10 @@ function WorkbenchShellFrame({
     </div>
   );
 
+  const windowMark = useWindowMark();
   return (
-    <div className="lens-app-shell" data-lens-window={popout ? "popout" : "main"}>
+    <div className="lens-app-shell" {...windowMark} data-lens-window={popout ? "popout" : "main"}>
+      <WindowPlace popout={popout} />
       {!popout ? <MainWindowOnly /> : null}
       <TitleBar contract={titlebarContract} />
       {document.documentElement.dataset.lensMobile && <MobileHeader />}

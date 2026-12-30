@@ -2,12 +2,12 @@ import { useSyncExternalStore } from "react";
 import { onFileChange } from "@/lib/fileChanges";
 import type { ThemeMeta } from "@/runtime/implementations/tauriDomains";
 import type { LensThemesRuntime } from "@/runtime/LensRuntimeContract";
-import type { View } from "./compileView";
+import type { View } from "./lens";
 import { fileOf, Outdated } from "./themeFiles";
 import { SHIPPED_VIEWS } from "@/themes/views";
 
 /** Every place that a theme can draw itself. A new one is added here together with the place that asks for it. */
-export const PLACES = ["peek.ticket", "board", "picture"] as const;
+export const PLACES = ["peek.ticket", "peek.agent", "peek.channel", "peek.decision", "peek.file", "board", "picture", "projects", "project.overview", "ticket", "threads", "pages", "agents", "chat.beside", "start", "window"] as const;
 export type Place = (typeof PLACES)[number];
 
 export type ThemeViews = Readonly<{

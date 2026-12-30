@@ -5,12 +5,10 @@ import { createElement, useLayoutEffect, useMemo, useSyncExternalStore } from "r
 import type { AgentNotice, AgentReach, DockedChatProps, ReachableAgent } from "@/stores/workbench/agentReach";
 import { SurfaceFrameContext } from "@/ui/workbench/frame/surfaceHeader";
 import { resolveAgentActivity } from "./agentActivity";
-import { DockedChatLookedAtContext, makeConversation, returnDraftToSession } from "./components/Conversation";
-import { exactAgentSideChatBinding } from "./exactAgentSideChat";
+import { DockedChatLookedAtContext, makeConversation } from "./components/Conversation";
 import { switcherOrder } from "./components/PhoneAgentSwitcher";
 import { useNexusSnapshot } from "./hooks";
 import { isLivePresence, isRemoteMember, isSignInRequiredPresence, isUnreachablePresence, remoteNodeOf, SIGN_IN_REQUIRED_LABEL, type NexusMember } from "./model";
-import { createNexusAgentPeekSession } from "./nexusAgentPeek";
 import { resolveCurrentAgentOpenAuthority } from "./components/AgentContextMenu";
 import { openRosterAgent } from "./openRosterAgent";
 import type { NexusSessionLaneAuthority, NexusUi } from "./runtime";
@@ -77,12 +75,13 @@ export function createAgentReach(ui: NexusUi): AgentReach & { dispose(): void } 
     });
   }
 
-  function DockedChat({ agentKey, gatewayUrl, sourceEpoch, active, lookedAt, onVisible }: DockedChatProps) {
+  function DockedChat({ agentKey, seat, corner, gatewayUrl, sourceEpoch, active, lookedAt, onVisible }: DockedChatProps) {
     const snapshot = useNexusSnapshot(ui.store);
     const frame = useMemo(() => ({
-      key: `docked-chat:${agentKey}`, placement: "rail" as const, underAppHeader: false,
-    }), [agentKey]);
-    const current = resolveDock(snapshot, agentKey, gatewayUrl, sourceEpoch);
+      key: `${corner ? "corner" : "docked"}-chat:${agentKey}`, placement: "rail" as const, underAppHeader: false,
+    }), [agentKey, corner]);
+    const resolved = resolveDock(snapshot, agentKey, gatewayUrl, sourceEpoch);
+    const current = seat && resolved?.authority.sessionId !== seat ? null : resolved;
     const visible = active && !!current;
     useLayoutEffect(() => {
       if (!visible || !onVisible) return;
@@ -91,12 +90,13 @@ export function createAgentReach(ui: NexusUi): AgentReach & { dispose(): void } 
     }, [agentKey, visible, onVisible]);
     if (!current) return createElement("div", { role: "status", className: "nx-banner" }, "Chat unavailable. Reopen it from the current list of agents.");
     const { name, authority } = current;
+    const mode = authority.node && !ui.isOwnerRemoteNode(authority.node) ? "dm" : "session";
+    const { params, chatBinding } = ui.buildConversationOpenSpec(mode, name, { authority });
     return createElement(SurfaceFrameContext.Provider, { value: frame },
       createElement(DockedChatLookedAtContext.Provider, { value: lookedAt },
         createElement(Conversation, {
           key: authority.sessionId,
-          params: { mode: "session", target: name, ...authority },
-          chatBinding: exactAgentSideChatBinding(authority, name),
+          params, chatBinding,
           active, updateParams: () => {},
         }),
       ),
@@ -173,15 +173,6 @@ export function createAgentReach(ui: NexusUi): AgentReach & { dispose(): void } 
       const recent = useMemo(() => writtenToLast(agents, written, spoken), [agents, spoken, written]);
       return useMemo(() => ({ agents, recent }), [agents, recent]);
     },
-    openSession(key) {
-      const snapshot = ui.store.getSnapshot();
-      const member = memberOf(snapshot, key);
-      const gatewayUrl = gatewayOf(snapshot);
-      if (!member?.agentId || !member.sessionId || !gatewayUrl) return null;
-      const node = remoteNodeOf(member) ?? undefined;
-      return createNexusAgentPeekSession(ui, member.name, { gatewayUrl, agentId: member.agentId, sessionId: member.sessionId, ...(node ? { node } : {}) },
-        (now) => memberOf(now, key));
-    },
     openChat(key, gatewayUrl) {
       const snapshot = ui.store.getSnapshot();
       const member = memberOf(snapshot, key);
@@ -189,48 +180,17 @@ export function createAgentReach(ui: NexusUi): AgentReach & { dispose(): void } 
       if (!member?.agentId || !member.sessionId || (gatewayUrl && same(gatewayUrl) !== same(gatewayOf(snapshot)))) return false;
       return openRosterAgent(ui, member, { gatewayUrl: gatewayOf(snapshot), sourceEpoch: snapshot.sourceEpoch ?? 0, offline: Boolean(snapshot.gatewayOffline) });
     },
-    dockChat(key, { text, files, clear }) {
+    dockChat(key) {
       const snapshot = ui.store.getSnapshot();
       const member = memberOf(snapshot, key);
-      const gatewayUrl = gatewayOf(snapshot);
       if (!member?.agentId || !member.sessionId) return false;
-      if (!openRosterAgent(ui, member, { gatewayUrl, sourceEpoch: snapshot.sourceEpoch ?? 0, offline: Boolean(snapshot.gatewayOffline) }, "rail")) return false;
-      // Only now, so that nothing typed leaves this chat for one that did not open. Its box takes the words over when it is drawn.
-      if (gatewayUrl && !isRemoteMember(member) && (text.trim() || files.getSnapshot().attachments.length)) {
-        returnDraftToSession(ui, { gatewayUrl, agentId: member.agentId, sessionId: member.sessionId }, text, "", files);
-        clear();
-      }
-      return true;
+      return openRosterAgent(ui, member, {
+        gatewayUrl: gatewayOf(snapshot), sourceEpoch: snapshot.sourceEpoch ?? 0, offline: Boolean(snapshot.gatewayOffline),
+      }, "rail");
     },
-    prepareDockedChat(agent, { text, files, clear }) {
+    canDockChat(agent) {
       const current = resolveDock(ui.store.getSnapshot(), agent.key, agent.gatewayUrl ?? null, agent.sourceEpoch ?? 0);
-      if (!current || current.authority.sessionId !== agent.seat || current.authority.agentId !== agent.agentId) return false;
-      if (text.trim() || files.getSnapshot().attachments.length) {
-        returnDraftToSession(ui, current.authority, text, "", files);
-        clear();
-      }
-      return true;
-    },
-    renderCornerDraft(agent, render) {
-      const current = resolveDock(ui.store.getSnapshot(), agent.key, agent.gatewayUrl ?? null, agent.sourceEpoch ?? 0);
-      if (!current || current.authority.sessionId !== agent.seat || current.authority.agentId !== agent.agentId) return null;
-      const { name, authority } = current;
-      const viewer = ui.store.cacheAuthority;
-      return createElement(SurfaceFrameContext.Provider, {
-        value: { key: `corner-chat:${agent.key}`, placement: "rail", underAppHeader: false },
-      }, createElement(Conversation, {
-        key: authority.sessionId, params: { mode: "session", target: name, ...authority },
-        chatBinding: exactAgentSideChatBinding(authority, name),
-        active: false, updateParams: () => {},
-        renderDraft: draft => render(draft, (text, files) => {
-          // A rejected send can outlive the corner. Restore it to the exact
-          // original session, even when a different view owns the editor now.
-          if (viewer === ui.store.cacheAuthority && !ui.store.replacingPublishedAuthority) {
-            returnDraftToSession(ui, authority, text, "", files);
-          }
-          files.dispose();
-        }),
-      }));
+      return !!current && current.authority.sessionId === agent.seat && current.authority.agentId === agent.agentId;
     },
     renderDockedChat(props) {
       return createElement(DockedChat, props);

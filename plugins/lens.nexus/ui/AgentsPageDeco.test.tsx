@@ -30,6 +30,7 @@ import { openAgentPage, openProfile } from "./components/NexusDirectory";
 import type { NexusMember, NexusRuntime } from "./model";
 import type { AccountView } from "./nexusManagerApi";
 import type { NexusUi } from "./runtime";
+import { wearShipped } from "@/ui/theme-views/wearForTests";
 import { NexusSessionStreamStore } from "./sessionStreamStore";
 import type { NexusSnapshot } from "./store";
 
@@ -134,8 +135,9 @@ beforeEach(() => {
   document.documentElement.dataset.lensLayout = "quiet";
 });
 
-afterEach(() => {
+afterEach(async () => {
   cleanup();
+  await wearShipped(null);
   for (const ui of cleanupUis) {
     setAgentActivityStoreForTest(ui, null);
     setAgentRamStoreForTest(ui, null);
@@ -490,5 +492,60 @@ describe("AgentsPageDeco in Obsidian Deco", () => {
     } finally {
       unbind();
     }
+  });
+});
+
+describe("in a theme that draws the page", () => {
+  const names = ["Harbor", "Beacon", "Anchor", "Buoy", "Cable", "Deck", "Ebb", "Fog", "Gale", "Helm"];
+  const crew = (count: number) => makeUi(
+    names.slice(0, count).map((name, at) => makeMember({ agentId: `agent-${at}`, name, sessionId: `sess-${at}`, presence: at ? "online" : "busy", currentWork: at ? undefined : "Building the pier" })),
+    names.slice(0, count).map((_, at) => makeRuntime({ agentId: `agent-${at}`, runtimeId: `sess-${at}`, presence: at ? "online" : "busy" })),
+  ).ui;
+
+  it("puts the agents around their computer, opens one, a program, the list, and finds somebody", async () => {
+    await wearShipped("obsidian-starlight");
+    const ui = crew(2);
+    cleanupUis.add(ui);
+    render(<AgentsView ui={ui} />);
+    expect(screen.queryByTestId("nexus-agents-places")).toBeNull();
+    const harbor = screen.getByRole("button", { name: /^Harbor,/ });
+    expect(harbor.textContent).toContain("Building the pier");
+    fireEvent.click(harbor);
+    expect(await screen.findByTestId("nexus-agents-agent-sheet")).toBeTruthy();
+    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.click(within(screen.getByRole("navigation", { name: "Programs" })).getByRole("button", { name: /2 agents$/ }));
+    expect(await screen.findByTestId("nexus-agents-harness-sheet")).toBeTruthy();
+    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.click(screen.getByRole("button", { name: "List" }));
+    expect(screen.getByTestId("nexus-agents-list")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Places" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Find an agent" }), { target: { value: "Beacon" } });
+    expect(within(screen.getByTestId("nexus-agents-list")).getAllByRole("button")).toHaveLength(1);
+  });
+
+  it("draws no more of 60 agents on 7 computers than the sky holds, who waits first, and leads to all of them", async () => {
+    await wearShipped("obsidian-starlight");
+    const at = (n: number) => (n < 40 ? {} : { node: `box-${n % 6}`, remote: true });
+    const { ui } = makeUi(
+      Array.from({ length: 60 }, (_, n) => makeMember({ agentId: `a${n}`, name: `Agent ${n}`, sessionId: `s${n}`, presence: n === 39 ? "waiting" : n % 2 ? "busy" : "online", currentWork: undefined, ...at(n) } as never)),
+      Array.from({ length: 60 }, (_, n) => makeRuntime({ agentId: `a${n}`, runtimeId: `s${n}`, presence: n === 39 ? "waiting" : n % 2 ? "busy" : "online", ...at(n) } as never)),
+    );
+    cleanupUis.add(ui);
+    render(<AgentsView ui={ui} />);
+    const bodies = [...document.querySelectorAll(".sl-agent")];
+    expect(bodies.length).toBeLessThanOrEqual(14);
+    expect(bodies[0].textContent).toContain("Agent 39");
+    expect(document.querySelectorAll(".sl-moon")).toHaveLength(3);
+    expect(screen.getByRole("button", { name: /4 more computers/ })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /^\d+ rest, show all 40$/ }));
+    expect(screen.getByTestId("nexus-agents-list")).toBeTruthy();
+  });
+
+  it("shows many of them with face and name alone", async () => {
+    await wearShipped("obsidian-starlight");
+    const ui = crew(10);
+    cleanupUis.add(ui);
+    render(<AgentsView ui={ui} />);
+    expect(document.querySelectorAll(".sl-agent[data-small]")).toHaveLength(10);
   });
 });

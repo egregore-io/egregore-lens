@@ -16,6 +16,8 @@ import type { ChatProject } from "../firstChatLaunch";
 import type { FirstModel as Model } from "../harnessModels";
 import type { OpenCodeKeys } from "../opencodeKeys";
 import { FirstModel } from "./FirstModel";
+import { useDrawnByTheme } from "@/ui/theme-views/ThemeView";
+import { StartPlace, type StartParts } from "./StartPlace";
 import { localShellsAvailable } from "@/ui/terminal/localShell";
 import "./firstChat.css";
 
@@ -127,6 +129,8 @@ export function FirstChatView({
   const [draft, setDraft] = useState<string | null>(null);
   const [copiedDetails, setCopiedDetails] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
+  // The views of a theme come a moment after the page: then its message box is a new one.
+  const drawnByTheme = useDrawnByTheme("start");
   const roleText = firstChatRoleText(role);
   const [reduced, setReduced] = useState(() => window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches ?? false);
   const [interacted, setInteracted] = useState(!!text);
@@ -198,20 +202,20 @@ export function FirstChatView({
       }
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [text, available, keepComposer, opening]);
+  }, [text, available, keepComposer, opening, drawnByTheme]);
 
   // Give the desktop landing its first keystroke before discovery finishes.
   // Later discovery and installer updates must not reclaim keyboard focus.
-  const initialFocus = useRef(false);
+  const initialFocus = useRef<boolean | null>(null);
   useLayoutEffect(() => {
     const field = input.current;
-    if (!landing || !window.lensElectron || !field || initialFocus.current) return;
-    initialFocus.current = true;
+    if (!landing || !window.lensElectron || !field || initialFocus.current === drawnByTheme) return;
+    initialFocus.current = drawnByTheme;
     const active = document.activeElement;
     if (active === document.body || active?.closest(".lens-shell-titlebar")) {
       field.focus({ preventScroll: true });
     }
-  }, [landing, keepComposer]);
+  }, [landing, keepComposer, drawnByTheme]);
 
   useLayoutEffect(() => {
     if (!busy && error && available) input.current?.focus();
@@ -257,32 +261,21 @@ export function FirstChatView({
     <div className="nx-first-opening">{chat}</div>
   </section>;
 
-  return <section className="nx-first-chat" aria-label="New agent"
-    data-lens-opening-starting={localStarting ? "" : undefined}
-    data-lens-opening-ready={landing && pageReady ? "" : undefined}
-    data-lens-opening-pending={!pageReady ? "" : undefined}
-    onKeyDownCapture={event => {
-      setInteracted(true);
-      setManual(false);
-      if (event.key === "Tab" || event.key.startsWith("Arrow")) delete event.currentTarget.dataset.pointer;
-    }}
-    onPointerDownCapture={event => { setInteracted(true); event.currentTarget.dataset.pointer = "true"; }}>
-    <Picture kind="backdrop" name="start" className="nx-first-place"><Rosette kind={installation?.job?.kind ?? shown} progress={installation ? installProgress(installation.job) : undefined} duration={duration} typing={!!text && !busy}
-      flow={available && !busy && !sent && !text && !reduced && (!preview || finished)} /></Picture>
-    <button type="button" className="nx-first-settings" title={settingsChanged ? "New agent settings, changed" : "New agent settings"} aria-label="New agent settings"
+  const parts: StartParts = {
+    Settings: <button type="button" className="nx-first-settings" title={settingsChanged ? "New agent settings, changed" : "New agent settings"} aria-label="New agent settings"
       data-changed={settingsChanged || undefined}
-      disabled={disabled || !available || !!checkAgents || !!connect} onClick={() => onAdvanced()}><Settings2 size={18} /></button>
-    <div data-lens-opening-mark="" className="nx-first-mark" role="img" aria-label="Lens">
+      disabled={disabled || !available || !!checkAgents || !!connect} onClick={() => onAdvanced()}><Settings2 size={18} /></button>,
+    Mark: <div data-lens-opening-mark="" className="nx-first-mark" role="img" aria-label="Lens">
       {glint && !interacted && !reduced && !text &&
         <span onAnimationEnd={() => setGlint(false)} />}
-    </div>
-    {available && !providerLimited && !onChooseAnother && !connect && <FirstChatRoles role={role} onRole={onRole} project={project} projects={projects}
+    </div>,
+    Roles: available && !providerLimited && !onChooseAnother && !connect && <FirstChatRoles role={role} onRole={onRole} project={project} projects={projects}
       busy={busy || creating} opening={preview} onProject={onProject}
       onCreateProject={onCreateProject && (async value => {
         await onCreateProject(value);
         input.current?.focus();
-      })} />}
-    {connect ? <div className="nx-first-talk" data-connect="">{connect}</div> : <div className="nx-first-talk">
+      })} />,
+    Greeting: <>
       {!setup && !name && <div className="nx-first-greeting" role="status">Hi, I’m Lens.{loading && <><br />{loadingText}</>}</div>}
       {setup ? <ProgramInstall name={editableName} install={setup} early={earlyPrograms} /> : name && <div className="nx-first-greeting">
         Hi, I’m {editableName}
@@ -297,23 +290,25 @@ export function FirstChatView({
           <HarnessWord kind={shown} duration={duration} />
         </ProgramPicker></> : <>.<br />{loading ? loadingText : unavailable ? null : "What should I run on?"}</>}
       </div>}
-      {keepComposer && <div className="nx-first-seat"><div className="nx-first-well">
-        {onAttach && <button type="button" disabled={disabled} aria-label="Attach" title="Attach"
-          onClick={onAttach}><Plus size={19} /></button>}
-        <button type="button" disabled={!!installation || disabled || !!checkAgents} aria-label="Choose project" title="Choose project"
-          onClick={() => onAdvanced("project")}><Folder size={17} /></button>
-        <Textarea bare ref={input} rows={1} value={text} disabled={busy} aria-label="Message"
-          placeholder={roleText.placeholder} onChange={e => { setInteracted(true); onText(e.target.value); }}
-          onKeyDown={e => {
-            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-              e.preventDefault();
-              if (canSend) onSend();
-            }
-          }} />
-        <button type="button" className="nx-first-send" aria-label="Send" title="Send"
-          disabled={!canSend} onClick={onSend}><ArrowUp size={19} /></button>
-      </div></div>}
-      {keepComposer && <FirstModel model={model} why={noModels} disabled={busy || creating || !!checkAgents} onSignIn={onSignIn} keys={keys} />}
+    </>,
+    Message: keepComposer && <div className="nx-first-seat"><div className="nx-first-well">
+      {onAttach && <button type="button" disabled={disabled} aria-label="Attach" title="Attach"
+        onClick={onAttach}><Plus size={19} /></button>}
+      <button type="button" disabled={!!installation || disabled || !!checkAgents} aria-label="Choose project" title="Choose project"
+        onClick={() => onAdvanced("project")}><Folder size={17} /></button>
+      <Textarea bare ref={input} rows={1} value={text} disabled={busy} aria-label="Message"
+        placeholder={roleText.placeholder} onChange={e => { setInteracted(true); onText(e.target.value); }}
+        onKeyDown={e => {
+          if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+            e.preventDefault();
+            if (canSend) onSend();
+          }
+        }} />
+      <button type="button" className="nx-first-send" aria-label="Send" title="Send"
+        disabled={!canSend} onClick={onSend}><ArrowUp size={19} /></button>
+    </div></div>,
+    Model: keepComposer && <FirstModel model={model} why={noModels} disabled={busy || creating || !!checkAgents} onSignIn={onSignIn} keys={keys} />,
+    Below: connect || <>
       {(earlyQueued || installation?.queued) && !installation?.retryAvailability && installation?.job?.state !== "failed" && <p role="status">It is sent as soon as I am ready.</p>}
       {olderDaemon && <div className="nx-first-install" role="alert">
         <p>
@@ -396,6 +391,31 @@ export function FirstChatView({
       {!installation && available && !providerLimited && (checkAgents || (error && retryLaunch)) &&
         <button type="button" className="nx-first-login" disabled={disabled || (!checkAgents && !canSend)}
           onClick={checkAgents ?? onSend}>Try again</button>}
+    </>,
+  };
+  const ready = available && !loading && !connect && !providerLimited && !onChooseAnother;
+  return <section className="nx-first-chat" aria-label="New agent"
+    data-lens-opening-starting={localStarting ? "" : undefined}
+    data-lens-opening-ready={landing && pageReady ? "" : undefined}
+    data-lens-opening-pending={!pageReady ? "" : undefined}
+    onKeyDownCapture={event => {
+      setInteracted(true);
+      setManual(false);
+      if (event.key === "Tab" || event.key.startsWith("Arrow")) delete event.currentTarget.dataset.pointer;
+    }}
+    onPointerDownCapture={event => { setInteracted(true); event.currentTarget.dataset.pointer = "true"; }}>
+    <StartPlace parts={parts} given={{ ready, asking: !!connect }}>
+    <Picture kind="backdrop" name="start" className="nx-first-place"><Rosette kind={installation?.job?.kind ?? shown} progress={installation ? installProgress(installation.job) : undefined} duration={duration} typing={!!text && !busy}
+      flow={available && !busy && !sent && !text && !reduced && (!preview || finished)} /></Picture>
+    {parts.Settings}
+    {parts.Mark}
+    {parts.Roles}
+    {connect ? <div className="nx-first-talk" data-connect="">{parts.Below}</div> : <div className="nx-first-talk">
+      {parts.Greeting}
+      {parts.Message}
+      {parts.Model}
+      {parts.Below}
     </div>}
+    </StartPlace>
   </section>;
 }

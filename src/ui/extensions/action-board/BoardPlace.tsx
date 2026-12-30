@@ -9,15 +9,18 @@ import { actionDisplayTitle, statusLabel, type ActionItem, type ActionStatus } f
 import { backendRefusalText } from "./actionBoardStore";
 import { globalDropTarget, statusColumns, UNPLACED } from "./BoardColumnsViewport";
 import { takesMove } from "./manualMove";
+import { StageRoom } from "./stageRoom";
 import { inLibraryStage, type LibraryStage } from "./boardLibraryModel";
 
 const PARTS = namedParts("Toolbar", "Tracks", "Tickets", "NewTicket");
 export type BoardParts = Record<keyof typeof PARTS, ReactNode>;
 
 const Scroll = createContext("");
-/** The part of the board that scrolls. */
-const BoardScroll = ({ children }: { children?: ReactNode }) => <div className={useContext(Scroll)}>{children}</div>;
+/** The part of the board that scrolls. With `stageRoom` no open stage is narrower than so many rem: as many stay open as fit, the others close to their number and name. */
+const BoardScroll = ({ stageRoom = 0, children }: { stageRoom?: number; children?: ReactNode }) =>
+  <StageRoom.Provider value={stageRoom}><div className={useContext(Scroll)}>{children}</div></StageRoom.Provider>;
 const COMPONENTS = { ...PARTS, BoardScroll };
+export type BoardOffer = typeof COMPONENTS;
 
 type Shown = {
   scroll: string;

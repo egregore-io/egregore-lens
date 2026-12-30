@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProjectDocSummary } from "@/ui/extensions/host";
 import { publishTicketOwnerNames } from "@/lib/ticketOwnerNamesCache";
 import { ThemeScope } from "@/ui/design/ThemeScope";
+import { wearShipped } from "@/ui/theme-views/wearForTests";
 import { SEEDED_SECTIONS, type NervePageReadState } from "./nerveHomeApi";
 import type { ProjectNerveIndex } from "./nerveIndex";
 import type { NerveSearchState } from "./useNerveSearch";
@@ -100,8 +101,9 @@ const SAMPLE_INDEX: ProjectNerveIndex = {
   ],
 };
 
-afterEach(() => {
+afterEach(async () => {
   cleanup();
+  await wearShipped(null);
   surfaceThreadsMock.current = [];
   searchStateMock.current = null;
   publishTicketOwnerNames("__nexus_fleet__", []);
@@ -291,4 +293,41 @@ describe("Obsidian Deco Nerve Center first page", () => {
     expect(document.querySelector("details.lens-nerve-index")).toBeTruthy();
     expect(document.querySelector(".nerve-deco-home")).toBeNull();
   });
+});
+
+it("leaves the first page to a theme that draws it: every kind is a place, and each way on is still there", async () => {
+  await wearShipped("obsidian-starlight");
+  const did = renderDecoHome({ readPages: new Map([[PLAN_READ.path, "read"], [REPORT_DOC.path, "read"]]) });
+  expect(document.querySelector(".nerve-posters")).toBeNull();
+  const hero = within(screen.getByRole("region", { name: "Featured page" }));
+  fireEvent.click(hero.getByRole("button", { name: "Read and comment" }));
+  expect(did.onOpenDocument).toHaveBeenCalledWith(expect.objectContaining({ slug: "queue-plan" }));
+  fireEvent.click(hero.getByRole("button", { name: "Next new one" }));
+  expect(hero.getByRole("button", { name: "Older completed plan" })).toBeTruthy();
+  const wall = within(screen.getByRole("group", { name: "Page collections" }));
+  fireEvent.click(wall.getByRole("button", { name: "Open Plans, 2 pages, something new" }));
+  expect(did.onOpenSection).toHaveBeenCalledWith("plans");
+  expect(wall.queryByRole("button", { name: /Decisions/ })).toBeNull();
+  fireEvent.click(wall.getByRole("button", { name: /New page/ }));
+  expect(did.onCreate).toHaveBeenCalledOnce();
+  fireEvent.click(within(screen.getByRole("region", { name: "Who writes here" })).getByRole("button", { name: /builder/ }));
+  expect(within(screen.getByRole("list", { name: "All pages" })).getAllByRole("button")).toHaveLength(2);
+  // While something is looked for, only the list has the word, and the field keeps the focus.
+  const find = screen.getByRole("searchbox", { name: "Search pages" });
+  find.focus();
+  fireEvent.change(find, { target: { value: "queue" } });
+  expect(screen.queryByRole("region", { name: "Featured page" })).toBeNull();
+  expect(document.activeElement).toBe(screen.getByRole("searchbox", { name: "Search pages" }));
+});
+
+it("stays the same size in a theme's own page with 600 pages", async () => {
+  await wearShipped("obsidian-starlight");
+  const docs = Array.from({ length: 600 }, (_, n) => makeDoc({ slug: `s${n}`, section: "plans", title: `Page ${n}`, path: `/w/${n}.md`, updated_at: n }));
+  renderDecoHome({ index: { total: 600, kinds: [{ kind: "plans", label: "Plans", docs }] }, readPages: new Map() });
+  const also = within(screen.getByRole("region", { name: "Also new" }));
+  expect(also.getAllByRole("button")).toHaveLength(4);
+  fireEvent.click(also.getByRole("button", { name: "Show all 5" }));
+  expect(also.getAllByRole("button")).toHaveLength(6);
+  expect(screen.getByRole("button", { name: "Open Plans, 600 pages, something new" })).toBeTruthy();
+  expect(within(screen.getByRole("list", { name: "All pages" })).getAllByRole("button")).toHaveLength(10);
 });

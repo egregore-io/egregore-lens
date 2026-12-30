@@ -30,7 +30,7 @@ import {
 } from "./agentPeekDrafts";
 import { ChannelMark } from "./ReferenceChip";
 import { PeekFoot as Foot } from "./PeekFoot";
-import { PeekShell } from "./PeekShell";
+import { PeekPlace, type PeekParts } from "./PeekPlace";
 import { PeekMessageBody } from "./PeekMessageBody";
 import { decodePeekMessageText } from "./peekMessageContent";
 import type { PeekActions, PeekTarget } from "./ReferencePeek";
@@ -171,43 +171,50 @@ export function ChannelPeekCard({
   });
   const onOpenMain = data.openMain ?? actions.openMain ?? actions.open;
   const onOpenRail = phone ? undefined : data.openRail ?? actions.openRail;
+  const parts: PeekParts = {
+    Mark: <span className="lens-peek-lead" data-lead="channel"><ChannelMark /></span>,
+    Label: <span className="lens-peek-scope">
+      {data.members != null ? `${data.members} ${data.members === 1 ? "member" : "members"}` : "channel"}
+    </span>,
+    Title: <span className="lens-peek-who">{data.name}</span>,
+    Facts: null,
+    Tools: onOpenMain || onOpenRail ? (
+      <span className="lens-peek-head-actions">
+        {onOpenMain ? (
+          <button
+            type="button"
+            className="lens-agent-peek-icb"
+            aria-label="Open in main area"
+            title="Open in main area"
+            onClick={() => { if (phone) onClose?.(); onOpenMain(); }}
+          >
+            <SquareArrowOutUpRight aria-hidden="true" />
+          </button>
+        ) : null}
+        {onOpenRail ? (
+          <button
+            type="button"
+            className="lens-agent-peek-icb"
+            aria-label="Open in right rail"
+            title="Open in right rail"
+            onClick={onOpenRail}
+          >
+            <PanelRight aria-hidden="true" />
+          </button>
+        ) : null}
+      </span>
+    ) : null,
+  };
   const card = (
-    <PeekShell className="lens-channel-peek" head={
+    <PeekPlace place="peek.channel" title={data.name} parts={parts} className="lens-channel-peek" head={
       <div className="lens-peek-row">
         <Picture kind="peek" name="channel" className="lens-peek-wave"><WaveLines className="lens-peek-wave" /></Picture>
-        <span className="lens-peek-lead" data-lead="channel"><ChannelMark /></span>
+        {parts.Mark}
         <div className="lens-peek-main">
           <div className="lens-peek-l1">
-            <span className="lens-peek-who">{data.name}</span>
-            <span className="lens-peek-scope">
-              {data.members != null ? `${data.members} ${data.members === 1 ? "member" : "members"}` : "channel"}
-            </span>
-            {onOpenMain || onOpenRail ? (
-              <span className="lens-peek-head-actions">
-                {onOpenMain ? (
-                  <button
-                    type="button"
-                    className="lens-agent-peek-icb"
-                    aria-label="Open in main area"
-                    title="Open in main area"
-                    onClick={() => { if (phone) onClose?.(); onOpenMain(); }}
-                  >
-                    <SquareArrowOutUpRight aria-hidden="true" />
-                  </button>
-                ) : null}
-                {onOpenRail ? (
-                  <button
-                    type="button"
-                    className="lens-agent-peek-icb"
-                    aria-label="Open in right rail"
-                    title="Open in right rail"
-                    onClick={onOpenRail}
-                  >
-                    <PanelRight aria-hidden="true" />
-                  </button>
-                ) : null}
-              </span>
-            ) : null}
+            {parts.Title}
+            {parts.Label}
+            {parts.Tools}
           </div>
         </div>
       </div>
@@ -264,7 +271,7 @@ export function ChannelPeekCard({
       ) : (
         <div className="lens-peek-note">No messages yet.</div>
       )}
-    </PeekShell>
+    </PeekPlace>
   );
   return channelFrame ? channelFrame(card) : card;
 }

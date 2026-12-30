@@ -9,6 +9,7 @@ import type { LensActionItemsRuntime } from "@/runtime/LensRuntimeContract";
 import {
   createFakeActionItemsBackend, domainActionItemsRuntime, domainCommentsRuntime,
 } from "@/runtime/agui/__tests__/fakeActionItemsBackend";
+import { wearShipped } from "@/ui/theme-views/wearForTests";
 import { EMPTY_DRAFT } from "./actionBoardModel";
 import { refreshActionBoardItems } from "./actionBoardStore";
 import { ActionBoardTicketDetail } from "./ActionBoardSurface";
@@ -60,6 +61,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   cleanup();
+  await wearShipped(null);
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   delete window.lensElectron;
   delete document.documentElement.dataset.lensLayout;
@@ -345,4 +347,30 @@ it("a link that came with the board as well can still be removed", async () => {
   fireEvent.click(within(await screen.findByRole("group", { name: "D-7" })).getByRole("button"));
   await choose(await screen.findByRole("menu"), "Remove");
   expect(removeBoardLink).toHaveBeenCalledWith(expect.objectContaining({ itemId: pier.id, linkId: "b1" }));
+});
+
+it("leaves the page to a theme that draws it: the talk stands with the work, and everything is still there", async () => {
+  await wearShipped("obsidian-starlight");
+  backend.table.set(pier.id, pier);
+  const thread = await openCommentThread({ kind: "task", v: 1, taskId: pier.id });
+  await appendComment(thread.id, { kind: "note", body: "Use oak" });
+  links = [link("l", "relates")];
+  await show({ listUpdates: (async () => ({ updates: [{ id: "u", itemId: pier.id, kind: "note", body: "Two planks done", findings: [], author: "worker", source: "cli", auto: false, createdAt: Date.now() }] })) as never },
+    { ...pier, acceptance_criteria: "- [x] It holds" });
+  expect(document.querySelector(".ticket-halves-in")).toBeNull();
+  expect(await screen.findByText("Use oak")).toBeTruthy();
+  const side = within(screen.getByRole("complementary", { name: "What happened" }));
+  expect(await side.findByText("Two planks done")).toBeTruthy();
+  expect(side.getByText("It holds")).toBeTruthy();
+  expect(side.getByText("Related")).toBeTruthy();
+  // The talk stays while another part is looked at.
+  fireEvent.click(side.getByRole("button", { name: "Details" }));
+  expect(side.queryByText("Two planks done")).toBeNull();
+  expect(side.getByText("Priority")).toBeTruthy();
+  expect(screen.getByText("Use oak")).toBeTruthy();
+  press("Edit");
+  fireEvent.change(screen.getByRole("textbox", { name: "Title" }), { target: { value: "Mend the whole pier" } });
+  expect(screen.getByRole("textbox", { name: "Acceptance criteria" })).toBeTruthy();
+  await act(async () => { press("Done"); });
+  expect(await screen.findByRole("heading", { name: "Mend the whole pier" })).toBeTruthy();
 });

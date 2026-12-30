@@ -45,6 +45,19 @@
     "border-focus": "var(--lens-accent)"
   },
   "components": {
+    "overlays": {
+      "access": {
+        "line": "0.85",
+        "strength": "1",
+        "faint": "0.8",
+        "shadow": "var(--lens-shadow-popover)"
+      }
+    },
+    "drawings": {
+      "picture": {
+        "foot": "linear-gradient(to top, color-mix(in srgb, color-mix(in srgb, var(--lens-shade) 80%, var(--lens-accent)) 68%, transparent) 2.25rem, color-mix(in srgb, color-mix(in srgb, var(--lens-shade) 80%, var(--lens-accent)) 57%, transparent) 2.875rem, color-mix(in srgb, color-mix(in srgb, var(--lens-shade) 80%, var(--lens-accent)) 27%, transparent) 3.875rem, transparent 5.25rem)"
+      }
+    },
     "text": {
       "codeInWords": "#ffc78b"
     },
@@ -93,8 +106,8 @@
       "surface-subtle": "bg-secondary",
       "surface-muted": "bg-hover",
       "text-secondary": "#2c3448",
-      "text-muted": "#4d5770",
-      "text-faint": "#566079",
+      "text-muted": "#3f4962",
+      "text-faint": "#444d63",
       "good": "#036c4a",
       "warning": "#906100",
       "danger": "#ad2e38",
@@ -106,12 +119,29 @@
       "key-ink": "#ffffff",
       "text-on-accent": "#ffffff",
       "accent-hover": "#203d78",
+      "live": "#03603f",
+      "ask": "#744700",
+      "shadow-popover": "0 18px 36px -18px rgb(29 47 92 / 0.38), 0 3px 12px -4px rgb(29 47 92 / 0.14)",
       "syntax-keyword": "#693785",
       "syntax-string": "#145754",
       "syntax-number": "#922937",
       "syntax-escape": "#493593"
     },
     "components": {
+      "overlays": {
+        "largeShadow": "var(--lens-shadow-popover)",
+        "windowShadow": "var(--lens-shadow-popover)"
+      },
+      "chat": {
+        "step": {
+          "shell": "#07694a",
+          "write": "#a87400",
+          "read": "#2f6fd0",
+          "search": "#7a4fd0",
+          "web": "#0a7fa6",
+          "note": "#2a74c4"
+        }
+      },
       "text": {
         "codeInWords": "#85450c"
       },

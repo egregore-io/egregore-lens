@@ -1,6 +1,6 @@
 // Two weeks as hills: one line a day from midnight to midnight, as high as
 // things happened, today in front and ending now.
-import { useId, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
 import { between, dayTitle, type ChangeDay } from "./changes";
 
 const WIDE = 1000, POINTS = 120;
@@ -68,7 +68,7 @@ export function Hills({ days, now, day, choose, label }: {
       </linearGradient>)}</defs>
       {lines.map(({ day: i, whole, near, line, shape }, k) => {
         const today = k === lines.length - 1, on = whole && !today && (hot?.day === i || day === i);
-        return <g key={k}>
+        return <g key={k} style={{ "--near": `${Math.round(near * 100)}%` } as CSSProperties}>
           <path className="od-hill-ground" d={shape} />
           <path className="od-hill" d={line} stroke={`url(#${fade}${today ? "today" : "day"})`} data-strong={on || today ? "" : undefined}
             opacity={on ? 1 : today ? .95 : whole ? .2 + .42 * near : .08 + .12 * near} />

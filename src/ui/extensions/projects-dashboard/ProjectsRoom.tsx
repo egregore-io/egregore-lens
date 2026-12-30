@@ -4,6 +4,7 @@ import type { AgentHealthAlert, WaitingAgentRequest } from "@/ports/attention";
 import { ClothBackdrop, SoftScroll } from "@/ui/design/patterns";
 import { coverIndex } from "@/ui/design/ProjectLandscape";
 import { Picture } from "@/ui/theme-views/Picture";
+import { useDrawnByTheme } from "@/ui/theme-views/ThemeView";
 import { Button, IconButton, Identicon } from "@/ui/design/primitives";
 import { actionItemKind, SubagentListPopover, type PersistedActionItem } from "@/ui/extensions/host";
 import type { ProjectsHomeCardRow } from "./ProjectsHomeCards";
@@ -12,6 +13,7 @@ import { useNeeds } from "./ProjectsHomeNeeds";
 import { KIND_LABEL, previewTickets, useOpenTicket } from "./ProjectsHomePreview";
 import { countMatters, ProjectMatters } from "./ProjectMatters";
 import { agentNames, agentsAtWork, counted, inWords, sentenceCase, standingStill, waited, type AtWork, type StandsStill } from "./projectsToday";
+import { ProjectPlace, shownProject, TodayPlace } from "./ProjectsPlace";
 import { ProjectsRoomMenu, WORK, workKinds } from "./ProjectsRoomList";
 import { usePublishProjectsRoom, useProjectsRoomShown, type ProjectsRoomList } from "./projectsRoomStore";
 import "./projectsRoom.css";
@@ -59,28 +61,29 @@ export function ProjectsRoom({
   usePublishProjectsRoom(paneId, room);
   const listed = useProjectsRoomShown(paneId);
 
+  const themed = useDrawnByTheme("projects");
   const receipts = needs.receipts;
-  const matterList = <ProjectMatters {...{ rows, receipts, requests, alerts, nameOf, now }} side={needs.side} />;
+  const matterList = <ProjectMatters few={themed} {...{ rows, receipts, requests, alerts, nameOf, now }} side={needs.side} />;
   const receiptsOf = (id: string) => receipts.filter(receipt => receipt.row.project.id === id);
   if (first) return <div className="projects-room projects-first">
     {first}
     {(matters > 0 || receipts.length > 0) && <section className="projects-today-needs"><SoftScroll label="Needs you">{matterList}</SoftScroll></section>}
   </div>;
   return <div className="projects-room">
-    <Picture key={card?.project.id} {...(card ? { kind: "project", index: coverIndex(card.project.id, card.cover) } : { kind: "backdrop", name: "today" })} className="projects-room-picture">
+    {!themed && <Picture key={card?.project.id} {...(card ? { kind: "project", index: coverIndex(card.project.id, card.cover) } : { kind: "backdrop", name: "today" })} className="projects-room-picture">
       <ClothBackdrop fold={card?.project.id} />
-    </Picture>
+    </Picture>}
     <section className="projects-room-page" aria-label={card?.project.name ?? "Today"}>
       {/* Today stays mounted beside a project's page: an answer begun there is still there. */}
       <div className="projects-page" hidden={!!card}>
-        <Today {...{ sentence, unread, matters: matters + receipts.length, cards, working, still }} showProject={choose}
+        <Today {...{ sentence, unread, matters: matters + receipts.length, cards, shown, working, still }} showProject={choose}
           menu={!listed && <ProjectsRoomMenu room={room} title="Today" />} needs={matterList} now={now} />
       </div>
       {card && <div className="projects-page" key={card.project.id}>
         <ProjectPage card={card} tickets={tickets} now={now} back={() => choose(null)} go={() => enter(card.project.id)}
           menu={!listed && <ProjectsRoomMenu room={room} title={card.project.name} />}
           working={working.filter(agent => agent.project.id === card.project.id)}
-          needs={(!!card.needs || receiptsOf(card.project.id).length > 0) && <ProjectMatters inProject side={needs.side} receipts={receiptsOf(card.project.id)} rows={rows.filter(row => row.project.id === card.project.id)}
+          needs={(!!card.needs || receiptsOf(card.project.id).length > 0) && <ProjectMatters inProject few={themed} side={needs.side} receipts={receiptsOf(card.project.id)} rows={rows.filter(row => row.project.id === card.project.id)}
             requests={requestsByProject.get(card.project.id) ?? EMPTY_REQUESTS} nameOf={nameOf} now={now} />} />
       </div>}
     </section>
@@ -99,41 +102,45 @@ function GlanceRow({ mark, text, note, label, open }: { mark: ReactNode; text: s
   </button>;
 }
 
-function Today({ menu, sentence, unread, matters, needs, cards, working, still, showProject, now }: {
-  menu: ReactNode; sentence: string; unread: boolean; matters: number; needs: ReactNode; cards: readonly ProjectsHomeCardRow[];
+function Today({ menu, sentence, unread, matters, needs, cards, shown, working, still, showProject, now }: {
+  menu: ReactNode; sentence: string; unread: boolean; matters: number; needs: ReactNode; cards: readonly ProjectsHomeCardRow[]; shown: readonly ProjectsHomeCardRow[];
   working: readonly AtWork[]; still: readonly StandsStill[]; showProject(id: string): void; now: number;
 }) {
   const openTicket = useOpenTicket();
   const known = working.length > 0 || cards.every(card => card.working != null);
   const places = new Set(working.map(agent => agent.project.id)).size;
   const sum = (kind: keyof typeof WORK) => cards.reduce((total, card) => total + (card[kind] ?? 0), 0);
-  return <div className="projects-today" data-calm={!matters || undefined}>
-    <header>
-      {menu}
-      <h1>{sentence}</h1>
-      {!unread && <p>
-        {!known ? "" : working.length ? `${sentenceCase(counted(working.length, "agent is", "agents are"))} at work in ${counted(places, "project", "projects")}.` : "Nobody is at work right now."}
-        {still.length ? ` ${sentenceCase(counted(still.length, "thing stands", "things stand"))} still.` : ""}
-      </p>}
-      <WorkFacts counts={{ blocked: sum("blocked"), review: sum("review"), progress: sum("progress") }} />
-    </header>
-    {matters > 0 && <section className="projects-today-needs"><SoftScroll label="Needs you">{needs}</SoftScroll></section>}
-    <div className="projects-today-rest"><SoftScroll label="At a glance">
-      <div className="projects-glance">
-        {still.length > 0 && <section>
-          <h2>Stands still <span>{still.length}</span></h2>
-          {still.map(({ key, text, project, since, ticket }) => <GlanceRow key={key} mark={<i data-still="" />} text={text}
-            label={[ticket?.ref, text].filter(Boolean).join(", ")} note={`${project.name}, ${waited(now - since)}`}
-            open={ticket ? (ticket.ref && openTicket ? () => openTicket(ticket.ref!) : undefined) : () => showProject(project.id)} />)}
-        </section>}
-        {working.length > 0 && <section>
-          <h2>At work <span>{working.length}</span></h2>
-          {working.map(({ key, name, seed, text, project, open }) => <GlanceRow key={key} mark={<Identicon seed={seed} />} text={text}
-            label={text === name ? name : `${name}: ${text}`} note={project.name} open={open} />)}
-        </section>}
-      </div>
-    </SoftScroll></div>
-  </div>;
+  const line = unread ? "" : [
+    !known ? "" : working.length ? `${sentenceCase(counted(working.length, "agent is", "agents are"))} at work in ${counted(places, "project", "projects")}.` : "Nobody is at work right now.",
+    still.length ? ` ${sentenceCase(counted(still.length, "thing stands", "things stand"))} still.` : "",
+  ].join("");
+  const facts = <WorkFacts counts={{ blocked: sum("blocked"), review: sum("review"), progress: sum("progress") }} />;
+  const openStill = ({ ticket, project }: StandsStill) => ticket ? (ticket.ref && openTicket ? () => openTicket(ticket.ref!) : undefined) : () => showProject(project.id);
+  return <TodayPlace {...{ sentence, line, matters, working, still, openStill, now }} cards={shown} choose={showProject} parts={{ Menu: menu, Facts: facts, Needs: needs }}>
+    <div className="projects-today" data-calm={!matters || undefined}>
+      <header>
+        {menu}
+        <h1>{sentence}</h1>
+        {!unread && <p>{line}</p>}
+        {facts}
+      </header>
+      {matters > 0 && <section className="projects-today-needs"><SoftScroll label="Needs you">{needs}</SoftScroll></section>}
+      <div className="projects-today-rest"><SoftScroll label="At a glance">
+        <div className="projects-glance">
+          {still.length > 0 && <section>
+            <h2>Stands still <span>{still.length}</span></h2>
+            {still.map(one => <GlanceRow key={one.key} mark={<i data-still="" />} text={one.text}
+              label={[one.ticket?.ref, one.text].filter(Boolean).join(", ")} note={`${one.project.name}, ${waited(now - one.since)}`} open={openStill(one)} />)}
+          </section>}
+          {working.length > 0 && <section>
+            <h2>At work <span>{working.length}</span></h2>
+            {working.map(({ key, name, seed, text, project, open }) => <GlanceRow key={key} mark={<Identicon seed={seed} />} text={text}
+              label={text === name ? name : `${name}: ${text}`} note={project.name} open={open} />)}
+          </section>}
+        </div>
+      </SoftScroll></div>
+    </div>
+  </TodayPlace>;
 }
 
 function ProjectPage({ menu, card, tickets, working, needs, back, go, now }: {
@@ -151,56 +158,69 @@ function ProjectPage({ menu, card, tickets, working, needs, back, go, now }: {
   const most = Math.max(1, ...days);
   const folders = (sources ?? 0) - repos;
   const linked = [repos && `${repos} ${repos === 1 ? "repo" : "repos"}`, folders && `${folders} ${folders === 1 ? "folder" : "folders"}`].filter(Boolean).join(", ");
-  return <SoftScroll label={`About ${project.name}`}><div className="projects-project">
-    <Button variant="ghost" size="sm" className="projects-back" onClick={back}><ChevronLeft aria-hidden="true" />Today</Button>
-    <h1>{menu || project.name}</h1>
-    <p className="projects-now">{working.length ? working.map(({ key, name, seed, text, open: chat }) => <span key={key}>
+  const parts = {
+    Menu: menu || project.name,
+    Back: <Button variant="ghost" size="sm" className="projects-back" onClick={back}><ChevronLeft aria-hidden="true" />Today</Button>,
+    Now: <p className="projects-now">{working.length ? working.map(({ key, name, seed, text, open: chat }) => <span key={key}>
       <button type="button" title={`Open the chat with ${name}`} onClick={chat}><Identicon seed={seed} />{name}</button>
       {text === name ? "" : ` ${text}.`} </span>)
-      : card.working === 0 ? "Nobody is at work here right now." : ""}</p>
-    <WorkFacts counts={card} />
-    <div className="projects-go">
+      : card.working === 0 ? "Nobody is at work here right now." : ""}</p>,
+    Facts: <WorkFacts counts={card} />,
+    Go: <div className="projects-go">
       <Button variant="primary" onClick={go}>Go to project<ArrowRight aria-hidden="true" /></Button>
       <IconButton variant="ghost" size="icon-sm" aria-label={`Pin ${project.name}`} aria-pressed={!!card.pinned}
         title={card.pinned ? "Pinned to the top" : "Pin to the top"} onClick={card.togglePin}>
         <Pin aria-hidden="true" fill={card.pinned ? "currentColor" : "none"} />
       </IconButton>
-    </div>
-    {needs && <section className="projects-project-needs" aria-label="Needs you in this project">{needs}</section>}
-    <div className="projects-project-more">
-      <section>
-        <h2>Open tickets</h2>
-        {open.map(ticket => {
-          const ref = ticket.ref && /^T-[1-9]\d*$/.test(ticket.ref) ? ticket.ref : null;
-          return <button key={ticket.id} type="button" className="projects-ticket" disabled={!ref || !openTicket} title={ticket.title}
-            onClick={() => ref && openTicket?.(ref)}>
-            <code>{ref}</code><span>{ticket.title}</span><small>{ticket.blocked ? "Blocked" : KIND_LABEL[actionItemKind(ticket)]}</small>
-          </button>;
-        })}
-        {!open.length && <p>{card.blocked == null ? "Tickets are not available right now." : "No open tickets."}</p>}
-        {!!(card.ready || card.todo || card.backlog) && <p>{[card.ready && `${card.ready} ready`, card.todo && `${card.todo} to do`,
-          card.backlog && `${card.backlog} in the backlog`].filter(Boolean).join(", ")}</p>}
-      </section>
-      <div>
-        <section>
-          <h2>This week</h2>
-          {done + sum(previous) > 0 && <span className="projects-bars" aria-hidden="true">
-            {days.map((n, index) => <i key={index} style={{ height: `${Math.max(8, 100 * n / most)}%`, opacity: !n ? .13 : index < 7 ? .4 : .95 }} />)}
-          </span>}
-          <p>{!completions ? "Not known right now." : !done ? "Nothing done this week."
-            : `${done} done this week${change ? `, ${inWords(Math.abs(change))} ${change > 0 ? "more" : "fewer"} than before` : ""}.`}</p>
-        </section>
-        <section>
-          <h2>The project</h2>
-          {purpose && <p className="projects-purpose">{purpose}</p>}
-          <p className="projects-led">{manager ? <>Led by {manager} {managerName}</>
-            : <Button variant="ghost" size="sm" onClick={go} aria-label={`Open ${project.name} to assign a project manager`}>Choose who leads it</Button>}</p>
-          {team != null && <p>{team ? `${team} ${team === 1 ? "agent" : "agents"}${card.online ? `, ${card.online} online` : ""}` : "No agents"}</p>}
-          <p>{[sources == null ? null : linked || "No sources linked",
-            card.lastActivity && `last change ${now - card.lastActivity < 60_000 ? "just now" : `${waited(now - card.lastActivity)} ago`}`]
-            .filter(Boolean).join(", ")}</p>
-        </section>
+    </div>,
+    Needs: needs,
+    Tickets: <section>
+      <h2>Open tickets</h2>
+      {open.map(ticket => {
+        const ref = ticket.ref && /^T-[1-9]\d*$/.test(ticket.ref) ? ticket.ref : null;
+        return <button key={ticket.id} type="button" className="projects-ticket" disabled={!ref || !openTicket} title={ticket.title}
+          onClick={() => ref && openTicket?.(ref)}>
+          <code>{ref}</code><span>{ticket.title}</span><small>{ticket.blocked ? "Blocked" : KIND_LABEL[actionItemKind(ticket)]}</small>
+        </button>;
+      })}
+      {!open.length && <p>{card.blocked == null ? "Tickets are not available right now." : "No open tickets."}</p>}
+      {!!(card.ready || card.todo || card.backlog) && <p>{[card.ready && `${card.ready} ready`, card.todo && `${card.todo} to do`,
+        card.backlog && `${card.backlog} in the backlog`].filter(Boolean).join(", ")}</p>}
+    </section>,
+    Week: <section>
+      <h2>This week</h2>
+      {done + sum(previous) > 0 && <span className="projects-bars" aria-hidden="true">
+        {days.map((n, index) => <i key={index} style={{ height: `${Math.max(8, 100 * n / most)}%`, opacity: !n ? .13 : index < 7 ? .4 : .95 }} />)}
+      </span>}
+      <p>{!completions ? "Not known right now." : !done ? "Nothing done this week."
+        : `${done} done this week${change ? `, ${inWords(Math.abs(change))} ${change > 0 ? "more" : "fewer"} than before` : ""}.`}</p>
+    </section>,
+    About: <section>
+      <h2>The project</h2>
+      {purpose && <p className="projects-purpose">{purpose}</p>}
+      <p className="projects-led">{manager ? <>Led by {manager} {managerName}</>
+        : <Button variant="ghost" size="sm" onClick={go} aria-label={`Open ${project.name} to assign a project manager`}>Choose who leads it</Button>}</p>
+      {team != null && <p>{team ? `${team} ${team === 1 ? "agent" : "agents"}${card.online ? `, ${card.online} online` : ""}` : "No agents"}</p>}
+      <p>{[sources == null ? null : linked || "No sources linked",
+        card.lastActivity && `last change ${now - card.lastActivity < 60_000 ? "just now" : `${waited(now - card.lastActivity)} ago`}`]
+        .filter(Boolean).join(", ")}</p>
+    </section>,
+  };
+  return <ProjectPlace project={shownProject(card, working, now)} needs={!!needs} parts={parts}>
+    <SoftScroll label={`About ${project.name}`}><div className="projects-project">
+      {parts.Back}
+      <h1>{parts.Menu}</h1>
+      {parts.Now}
+      {parts.Facts}
+      {parts.Go}
+      {needs && <section className="projects-project-needs" aria-label="Needs you in this project">{needs}</section>}
+      <div className="projects-project-more">
+        {parts.Tickets}
+        <div>
+          {parts.Week}
+          {parts.About}
+        </div>
       </div>
-    </div>
-  </div></SoftScroll>;
+    </div></SoftScroll>
+  </ProjectPlace>;
 }

@@ -36,7 +36,6 @@ import {
 import { PaneTab } from "@/ui/workbench/frame/PaneTab";
 import { SurfaceFrameRailSeat } from "@/ui/workbench/frame/SurfaceFrameRailSeat";
 import { EaseOfAccess } from "@/ui/extensions/projects-dashboard/access/EaseOfAccess";
-import type { AgentPeekLiveState } from "@/ui/features/references/references";
 
 vi.mock("@/stores/workbench/navigation/NavigationProvider", async (original) => ({
   ...(await original<object>()),
@@ -1323,29 +1322,12 @@ describe("docked conversation visibility and context", () => {
     );
     const expanded = maximizeSurface(mockups.state, mockups.surfaceId);
 
-    let seat = "seat-1";
-    let sessionSnapshot: AgentPeekLiveState | null = {
-      name: "scout",
-      state: "idle",
-      messages: [{ id: "m1", mine: false, author: "scout", body: "Initial reply." }],
-      canSend: true,
-      send: async () => {},
-    };
-    const agentListeners = new Set<() => void>();
-    const sessionListeners = new Set<() => void>();
+    const seat = "seat-1";
     const noticeListeners = new Set<() => void>();
     const notices: AgentNotice[] = [];
 
     const reach: AgentReach = {
       useAgents: () => {
-        const [, setTick] = useState(0);
-        useEffect(() => {
-          const bump = () => setTick((t) => t + 1);
-          agentListeners.add(bump);
-          return () => {
-            agentListeners.delete(bump);
-          };
-        }, []);
         const agent: ReachableAgent = {
           key: "a_scout",
           seat,
@@ -1358,24 +1340,12 @@ describe("docked conversation visibility and context", () => {
         };
         return { agents: [agent], recent: ["a_scout"] };
       },
-      openSession: () => {
-        const capturedSeat = seat;
-        return {
-          getSnapshot: () => (capturedSeat === seat ? sessionSnapshot : null),
-          subscribe: (listener) => {
-            sessionListeners.add(listener);
-            return () => {
-              sessionListeners.delete(listener);
-            };
-          },
-        };
-      },
       openChat: () => true,
       dockChat: () => true,
-      prepareDockedChat: () => true,
       renderDockedChat: (props) => (
         <div
           data-testid="docked-real-conversation"
+          data-frame={props.corner ? "corner" : "rail"}
           data-agent-key={props.agentKey}
           data-session-id={seat}
           data-active={String(props.active)}
@@ -1485,12 +1455,15 @@ describe("docked conversation visibility and context", () => {
       expect(cornerBtn).not.toBeNull();
       fireEvent.click(cornerBtn);
       fireEvent.click(screen.getByRole("menuitem", { name: /scout/i }));
-      const expandChat = document.querySelector<HTMLButtonElement>(".lens-access-line");
-      if (expandChat) fireEvent.click(expandChat);
+      const corner = screen.getByTestId("docked-real-conversation");
+      expect(corner.dataset.frame).toBe("corner");
+      expect(corner.dataset.agentKey).toBe("a_scout");
+      expect(corner.dataset.lookedAt).toBeTruthy();
       fireEvent.click(screen.getByRole("button", { name: "Dock to right rail" }));
 
-      expect(document.querySelector(".lens-access-said")).toBeNull();
       const docked = screen.getByTestId("docked-real-conversation");
+      expect(docked.dataset.frame).toBe("rail");
+      expect(docked.dataset.lookedAt).toBe(corner.dataset.lookedAt);
       expect(docked.dataset.agentKey).toBe("a_scout");
       expect(docked.dataset.sessionId).toBe("seat-1");
       expect(docked.dataset.active).toBe("true");

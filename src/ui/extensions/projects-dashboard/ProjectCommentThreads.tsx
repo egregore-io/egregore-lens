@@ -8,6 +8,8 @@ import { isAbsolutePath } from "@/files/paths";
 import { useThemeScopeProps } from "@/ui/design/ThemeScope";
 import { sources, threadCollections, ThreadCollections, type Source } from "./ThreadCollections";
 import { SurfaceThreadPanel } from "./SurfaceThreadPanel";
+import { useDrawnByTheme } from "@/ui/theme-views/ThemeView";
+import { ThreadsPlace, type ShownThread, type ThreadsParts } from "./ThreadsPlace";
 import type { DecisionOrigin } from "./DecisionAnswerCard";
 import { projectAuthor } from "./projectActivityDisplay";
 import { HorizonPerson } from "./ProjectHorizon";
@@ -169,6 +171,8 @@ export function ProjectCommentThreads({ projectId, rows, unavailable, onRetry, d
 }) {
   const baseId = useId();
   const deco = useDecoConversation();
+  // Another layout that the person chose for this project stays theirs.
+  const themed = useDrawnByTheme("threads") && deco;
   const operator = useOperatorIdentity({ projectId })?.name;
   const [agent, setAgent] = useState(initialSearch.trim());
   const [query, setQuery] = useState("");
@@ -241,7 +245,7 @@ export function ProjectCommentThreads({ projectId, rows, unavailable, onRetry, d
     setExpanded(null);
     setLimit(30);
   }
-  const selected = chosen ? visible.find(item => item.key === expanded) : wide || deco ? visible[0] : undefined;
+  const selected = chosen ? visible.find(item => item.key === expanded) : !themed && (wide || deco) ? visible[0] : undefined;
   const tasksKnown = rows !== null && !unavailable;
   const decisionsKnown = decisionRows !== null && !decisions?.failed;
   const emptyText = filter === "all" ? "No comment threads." : `No ${filter} comment threads.`;
@@ -249,52 +253,42 @@ export function ProjectCommentThreads({ projectId, rows, unavailable, onRetry, d
   const displayLimit = selected ? Math.max(limit, visible.indexOf(selected) + 1) : limit;
   const ready = tasksKnown && decisionsKnown && surfaceRows !== null && !surfaces?.failed;
   const open = groups.reduce((total, group) => total + group.open, 0);
-  const controls = <>
-      <div className="pc-thread-filters">
-        {(!deco || filters || filter !== (source ? "all" : "open")) && <div className="pc-thread-status" role="group" aria-label="Filter comment threads">
-          {FILTERS.map(value => {
-            const label = value[0].toUpperCase() + value.slice(1);
-            return <button key={value} type="button" aria-label={label} aria-pressed={filter === value}
-              onClick={() => { refilter(); setFilter(value); }}>
-              {label}<small>{matching.filter(row => value === "all" || row.state === value).length.toLocaleString()}</small>
-            </button>;
-          })}
-        </div>}
-        <label className="pc-find-thread"><Search size={16} aria-hidden="true" />
-          <Input type="search" aria-label="Find threads" placeholder="Search threads"
-            value={query} onChange={event => { refilter(); setQuery(event.target.value); }} />
-        </label>
-        <button type="button" aria-label="Filters" className="pc-thread-filter-toggle" aria-expanded={filters}
-          onClick={() => setFilters(!filters)}><SlidersHorizontal size={16}/>{!deco && " Filters"}</button>
-      </div>
-      {(filters || agent || lastAuthor) && <div className="pc-thread-authors">
-        {agent && <Button size="xs" variant="quiet" aria-label="Clear agent filter" onClick={() => { refilter(); setAgent(""); }}>
-          {agent} <X size={14}/>
-        </Button>}
-        {filters && <select aria-label="Latest author" value={lastAuthor} onChange={e => { refilter(); setLastAuthor(e.target.value); }}>
-          <option value="">Latest author</option>
-          {names.map(name => <option key={name}>{name}</option>)}
-        </select>}
-        {lastAuthor && <Button size="xs" variant="quiet" aria-label="Clear latest author" onClick={() => { refilter(); setLastAuthor(""); }}>
-          {lastAuthor} <X size={14}/>
-        </Button>}
-      </div>}
-  </>;
-  return (
-    <section className="lens-threads-tab pc-discussions" data-reading={!!selected} aria-label="Comment threads">
-      <header className="lens-threads-head">
-        <div><h2>Threads</h2><p>{ready
-          ? open.toLocaleString() + (decisions?.more ? "+" : "") + (deco && open === 1 && !decisions?.more ? " open discussion" : " open discussions")
-          : "Project discussions"}{deco && projectName && " · " + projectName}</p></div>
-        {onTasks && <Button onClick={onTasks} title="Choose a ticket to discuss"><Plus size={16} /> New thread</Button>}
-      </header>
-      <ThreadCollections compact={deco} groups={groups} source={source} moreDecisions={decisions?.more} onSource={value => {
-        refilter(); setSource(value); setFilter(value ? "all" : "open");
-      }} />
-      {!deco && controls}
-      <div className="pc-thread-grid" ref={gridRef}>
-      <div className="pc-thread-list">
-      {deco && controls}
+  const count = ready
+    ? open.toLocaleString() + (decisions?.more ? "+" : "") + (deco && open === 1 && !decisions?.more ? " open discussion" : " open discussions")
+    : "Project discussions";
+  const parts: ThreadsParts = {
+    New: onTasks && <Button onClick={onTasks} title="Choose a ticket to discuss"><Plus size={16} /> New thread</Button>,
+    Sources: <ThreadCollections compact={deco} groups={groups} source={source} moreDecisions={decisions?.more} onSource={value => {
+    refilter(); setSource(value); setFilter(value ? "all" : "open");
+  }} />,
+    Status: <div className="pc-thread-status" role="group" aria-label="Filter comment threads">
+    {FILTERS.map(value => {
+      const label = value[0].toUpperCase() + value.slice(1);
+      return <button key={value} type="button" aria-label={label} aria-pressed={filter === value}
+        onClick={() => { refilter(); setFilter(value); }}>
+        {label}<small>{matching.filter(row => value === "all" || row.state === value).length.toLocaleString()}</small>
+      </button>;
+    })}
+  </div>,
+    Find: <label className="pc-find-thread"><Search size={16} aria-hidden="true" />
+      <Input type="search" aria-label="Find threads" placeholder="Search threads"
+        value={query} onChange={event => { refilter(); setQuery(event.target.value); }} />
+    </label>,
+    Narrow: <button type="button" aria-label="Filters" className="pc-thread-filter-toggle" aria-expanded={filters}
+      onClick={() => setFilters(!filters)}><SlidersHorizontal size={16}/>{!deco && " Filters"}</button>,
+    Authors: (filters || agent || lastAuthor) && <div className="pc-thread-authors">
+    {agent && <Button size="xs" variant="quiet" aria-label="Clear agent filter" onClick={() => { refilter(); setAgent(""); }}>
+      {agent} <X size={14}/>
+    </Button>}
+    {filters && <select aria-label="Latest author" value={lastAuthor} onChange={e => { refilter(); setLastAuthor(e.target.value); }}>
+      <option value="">Latest author</option>
+      {names.map(name => <option key={name}>{name}</option>)}
+    </select>}
+    {lastAuthor && <Button size="xs" variant="quiet" aria-label="Clear latest author" onClick={() => { refilter(); setLastAuthor(""); }}>
+      {lastAuthor} <X size={14}/>
+    </Button>}
+  </div>,
+    Problems: <>
       {surfaces?.failed ? <ReadProblem text="File and review threads could not be read."
         retryLabel="Retry file and review threads" onRetry={surfaces.retry} /> : surfaceRows === null ?
         <p role="status">Reading file and review threads…</p> : null}
@@ -310,7 +304,42 @@ export function ProjectCommentThreads({ projectId, rows, unavailable, onRetry, d
         <p className="lens-projects-home-empty" role="status">Reading decision threads…</p>
       ) : null}
       {participants?.incomplete && <p role="status">Some discussions could not be checked.</p>}
-      {participants === undefined ? <p role="status">Checking authors and mentions…</p> : visible.length ? (
+    </>,
+    Nothing: participants === undefined ? <p role="status">Checking authors and mentions…</p> : visible.length || !ready ? null : <div className="lens-projects-home-empty" role="status">{needle ? "No matching threads." : emptyText}
+      {needle ? <Button size="xs" variant="quiet" onClick={() => setQuery("")}>Clear search</Button>
+        : onTasks && <Button size="xs" variant="quiet" onClick={onTasks}>Choose a ticket to discuss</Button>}
+    </div>,
+    More: <>
+      {visible.length > displayLimit && <button type="button" className="pc-more-threads"
+        onClick={() => setLimit(displayLimit + 30)}>Show more · {visible.length - displayLimit} remaining</button>}
+      {decisions?.more ? (
+        <p className="lens-projects-home-empty">Only the most recently discussed decisions are listed.</p>
+      ) : null}
+    </>,
+    Reading: selected && <SelectedThread onOpenDecision={onOpenDecision} operator={operator} key={selected.key} entry={selected} projectId={projectId}
+    baseId={`${baseId}-${visible.indexOf(selected)}`} onLaunch={onLaunch}
+    onClose={() => select(null)} onOpenPage={onOpenPage} onOpen={onOpen} entries={visible} onSelect={select} />,
+  };
+  const controls = <>
+      <div className="pc-thread-filters">
+        {(!deco || filters || filter !== (source ? "all" : "open")) && parts.Status}
+        {parts.Find}
+        {parts.Narrow}
+      </div>
+      {parts.Authors}
+  </>;
+  const lens = <section className="lens-threads-tab pc-discussions" data-reading={!!selected} aria-label="Comment threads">
+      <header className="lens-threads-head">
+        <div><h2>Threads</h2><p>{count}{deco && projectName && " · " + projectName}</p></div>
+        {parts.New}
+      </header>
+      {parts.Sources}
+      {!deco && controls}
+      <div className="pc-thread-grid" ref={gridRef}>
+      <div className="pc-thread-list">
+      {deco && controls}
+      {parts.Problems}
+      {participants === undefined || !visible.length ? parts.Nothing : (
         <>
         <div className="pc-discussion-columns" aria-hidden="true">
           <span>Source</span><span>Discussion</span><span>Last reply</span><span>Comments</span><span>Updated</span>
@@ -331,22 +360,26 @@ export function ProjectCommentThreads({ projectId, rows, unavailable, onRetry, d
         {visible.length > displayLimit && <button type="button" className="pc-more-threads"
           onClick={() => setLimit(displayLimit + 30)}>Show more · {visible.length - displayLimit} remaining</button>}
         </>
-      ) : ready ? (
-        <div className="lens-projects-home-empty" role="status">{needle ? "No matching threads." : emptyText}
-          {needle ? <Button size="xs" variant="quiet" onClick={() => setQuery("")}>Clear search</Button>
-            : onTasks && <Button size="xs" variant="quiet" onClick={onTasks}>Choose a ticket to discuss</Button>}
-        </div>
-      ) : null}
+      )}
       {decisions?.more ? (
         <p className="lens-projects-home-empty">Only the most recently discussed decisions are listed.</p>
       ) : null}
       </div>
-      {selected && <SelectedThread onOpenDecision={onOpenDecision} operator={operator} key={selected.key} entry={selected} projectId={projectId}
-        baseId={`${baseId}-${visible.indexOf(selected)}`} onLaunch={onLaunch}
-        onClose={() => select(null)} onOpenPage={onOpenPage} onOpen={onOpen} entries={visible} onSelect={select} />}
+      {parts.Reading}
       </div>
-    </section>
-  );
+    </section>;
+  if (!themed) return lens;
+  const shown = (entry: Entry, index: number): ShownThread => {
+    const latest = entry.row.latest;
+    return {
+      key: entry.key, id: `${baseId}-${index}-toggle`, kind: entry.kind, title: entry.title, ref: entry.ref, says: latest?.preview ?? "", source: sources[entry.kind].name,
+      by: displayedAuthor(entry) ?? null, count: entry.row.count, closed: entry.state === "closed", age: entry.activityAt > 0 ? formatRelativeTime(entry.activityAt) : "",
+    };
+  };
+  return <ThreadsPlace parts={parts} reading={selected ? { ...shown(selected, visible.indexOf(selected)), close: () => select(null) } : null} given={{
+    count, project: projectName ?? null, open: select,
+    threads: participants === undefined ? [] : visible.slice(0, displayLimit).map(shown),
+  }}>{lens}</ThreadsPlace>;
 }
 
 function SelectedThread({ onOpenDecision, operator, entry, entries, projectId, baseId, onLaunch, onClose, onOpenPage, onOpen, onSelect }: {

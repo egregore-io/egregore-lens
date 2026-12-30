@@ -121,14 +121,14 @@ describe("an @mention in a thread sends that comment to the agent, plus the owne
     await waitFor(() => expect(host.send).toHaveBeenCalledTimes(2));
     expect(host.send.mock.calls.map(([target]) => target.linkId).sort()).toEqual([RAY.linkId, COORDINATOR.linkId]);
     await flush();
-    // The next comment with no mention goes only to the owner: ray did not stick.
+    // Rule 3 (human-only thread): the next comment without a mention continues addressing triage and ray.
     host.send.mockClear();
     const next = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: /^Comment on/ });
     type(next, "and one more thing");
     await flush();
-    fireEvent.click(screen.getByRole("button", { name: /^Send[^#]* to triage$/ }));
-    await waitFor(() => expect(host.send).toHaveBeenCalledTimes(1));
-    expect(host.send.mock.calls[0]![0].linkId).toBe(COORDINATOR.linkId);
+    fireEvent.click(screen.getByRole("button", { name: /Send.*(triage and ray|ray and triage)/ }));
+    await waitFor(() => expect(host.send).toHaveBeenCalledTimes(2));
+    expect(host.send.mock.calls.map(([target]) => target.linkId).sort()).toEqual([RAY.linkId, COORDINATOR.linkId]);
     // A send adds nobody to the thread: only manager's own row is there.
     expect(await members(thread.id)).toEqual(["a_triage"]);
   });

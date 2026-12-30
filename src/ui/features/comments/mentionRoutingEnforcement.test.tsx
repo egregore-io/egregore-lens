@@ -27,7 +27,9 @@ import {
 import type { CommentDelivery, CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
 import { directAgentRecipient, fileOwnerRecipient } from "@/ports/comments/CommentsPort";
 import { useGlobalAguiBridge } from "@/stores/session/sessions/runtime/useGlobalAguiBridge";
+import { createRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
 import { CommentThreads } from "./CommentThreads";
+import { notSentComment, withReplyParents } from "./sendFileComments";
 
 const backend = createFakeActionItemsBackend();
 const SOURCE = "http://127.0.0.1:4100";
@@ -281,7 +283,7 @@ describe("Operator's rule (12-10) on threads: the owner leads; no sticky members
     expect(document.body.textContent ?? "").not.toMatch(/joins this thread|will receive later comments/i);
   });
 
-  it("a mention does not make anyone sticky: the next comment with no mention goes only to the owner, and no recipient row is joined by the mention", async () => {
+  it("keeps addressing the previous human comment's recipients when no agent has written yet", async () => {
     const send = sender();
     const thread = await openCommentThread({ kind: "task", v: 1, taskId: "t-proj" });
     await appendComment(thread.id, { kind: "note", body: "Is this gate right?" });
@@ -295,11 +297,147 @@ describe("Operator's rule (12-10) on threads: the owner leads; no sticky members
     expect(send.mock.calls.map(([target]) => target.label)).toEqual(["triage", "ray"]);
     send.mockClear();
     await typeKeys(input, "and one more thing");
-    expect(chips(input)).toEqual(["triage (owner)"]);
+    expect(input.placeholder).toBe("Reply to triage and ray");
     fireEvent.click(screen.getByRole("button", { name: /^Send( to [^#]*)?$/ }));
-    await waitFor(() => expect(send).toHaveBeenCalled());
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(2));
     await flush();
-    expect(send.mock.calls.map(([target]) => target.label)).toEqual(["triage"]);
+    expect(send.mock.calls.map(([target]) => target.label)).toEqual(["triage", "ray"]);
+  });
+
+  it("ticket owned by A, thread answered by B: reply without mention goes only to B and the box says so", async () => {
+    const send = sender();
+    const thread = await openCommentThread({ kind: "task", v: 1, taskId: "t-proj" });
+    await appendComment(thread.id, { kind: "note", body: "Question for the thread" });
+    const rayReply = backend.comments.relayEntry(thread.id, {
+      body: "I checked this.",
+      author: { type: "agent", id: "a_ray", label: "ray" },
+    });
+    const storedRay = backend.comments.threads.get(thread.id)!.entries.find((item) => item.id === rayReply.id)!;
+    storedRay.address = "TH-1:002";
+    const { rerender } = render(
+      <Bridge><CommentThreads subject={PROJECT} delivery={deliveryOf(send)} presentation="card" /></Bridge>,
+    );
+    const input = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: /Comment on/i });
+    await flush();
+
+    // Empty box names ray (B), not triage (owner A).
+    expect(input.placeholder).toBe("Reply to ray");
+
+    // Plain reply without a mention goes ONLY to ray (B), not triage (owner A).
+    await typeKeys(input, "sounds good");
+    expect(chips(input)).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: /^Send to ray$/ }));
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    await flush();
+    expect(send.mock.calls.map(([target]) => target.label)).toEqual(["ray"]);
+    send.mockClear();
+
+    // Leading mention replaces ray (B) with navigator.
+    await typeKeys(input, "@navigator check this");
+    fireEvent.click(screen.getByRole("button", { name: /^Send to navigator$/ }));
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    await flush();
+    expect(send.mock.calls.map(([target]) => target.label)).toEqual(["navigator"]);
+    send.mockClear();
+
+    // If ray (B) is away/unavailable, say so before sending and never quietly fall back to owner A.
+    const gone = { ...linked("ray"), state: "unavailable" as const };
+    rerender(
+      <Bridge>
+        <CommentThreads
+          subject={PROJECT}
+          delivery={{ ...deliveryOf(send), targets: [linked("triage"), gone, linked("navigator")] }}
+          presentation="card"
+        />
+      </Bridge>,
+    );
+    await flush();
+    expect(document.querySelector(".lens-comments-hint")?.textContent ?? "").toMatch(/Cannot reach ray for this reply/i);
+    expect(screen.queryByRole("button", { name: /Send to triage/i })).toBeNull();
+  });
+
+  it("persists the intended reply parent so retry/reload after refusal stays addressed to B, not owner A", async () => {
+    const send = vi.fn<CommentDelivery["send"]>(async () => ({
+      status: "refused" as const,
+      reason: "temporary refusal",
+    }));
+    const thread = await openCommentThread({ kind: "task", v: 1, taskId: "t-proj" });
+    await appendComment(thread.id, { kind: "note", body: "Question for the thread" });
+    const rayReply = backend.comments.relayEntry(thread.id, {
+      body: "I checked this.",
+      author: { type: "agent", id: "a_ray", label: "ray" },
+    });
+    const storedRay = backend.comments.threads.get(thread.id)!.entries.find((item) => item.id === rayReply.id)!;
+    storedRay.address = "TH-1:002";
+    const host = deliveryOf(send);
+    render(<Bridge><CommentThreads subject={PROJECT} delivery={host} presentation="card" /></Bridge>);
+    const input = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: /Comment on/i });
+    await flush();
+    expect(input.placeholder).toBe("Reply to ray");
+
+    await typeKeys(input, "sounds good");
+    fireEvent.click(screen.getByRole("button", { name: /^Send to ray$/ }));
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    await flush();
+
+    // Reload saved entries via the real runtime port and verify withReplyParents + notSentComment
+    // keep the reply aimed at ray (B), never falling back to triage (owner A).
+    const port = createRuntimeCommentsPort(domainCommentsRuntime());
+    const page = await port.listEntries(thread.id, { limit: 50 });
+    const saved = page.entries.find((item) => item.body === "sounds good")!;
+    expect(saved).toBeTruthy();
+    const [enriched] = await withReplyParents(port, [{ thread: { ...thread, state: "open", entryCount: page.entries.length, closedAt: null, closedReason: null, createdAt: 1, updatedAt: 1, subject: { kind: "task", taskId: "t-proj", alias: "T-1", title: "Project task" } } as never, entry: saved }]);
+    expect(notSentComment(enriched!, host, ["triage"])?.to).toEqual(["ray"]);
+  });
+
+  it("defers human fallback while older unread entries exist so an unread agent reply is never bypassed", async () => {
+    const send = sender();
+    const thread = await openCommentThread({ kind: "task", v: 1, taskId: "t-proj" });
+    const rayReply = backend.comments.relayEntry(thread.id, {
+      body: "Earlier agent reply",
+      author: { type: "agent", id: "a_ray", label: "ray" },
+    });
+    backend.comments.threads.get(thread.id)!.entries.find((item) => item.id === rayReply.id)!.address = "TH-1:001";
+    // Add 20 human entries addressed to navigator so ray falls off the initial 20-entry page.
+    for (let i = 0; i < 20; i += 1) {
+      const note = await appendComment(thread.id, { kind: "note", body: `Human note ${i + 1}` });
+      backend.comments.admit(note.id, [{ target: "a_navigator", state: "accepted_by_bus" }]);
+      const storedNote = backend.comments.threads.get(thread.id)!.entries.find((item) => item.id === note.id)!;
+      storedNote.recipients[0]!.recipient.source = SOURCE;
+    }
+    render(<Bridge><CommentThreads subject={PROJECT} delivery={deliveryOf(send)} presentation="card" /></Bridge>);
+    const input = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: /Comment on/i });
+    await flush();
+    expect(input.placeholder).not.toBe("Reply to navigator");
+    expect(document.querySelector(".lens-comments-hint")?.textContent ?? "").toMatch(/Load earlier comments/i);
+  });
+
+  it("preserves reply parent on a leading-mention override in a required-owner decision across reload", async () => {
+    const send = vi.fn<CommentDelivery["send"]>(async () => ({
+      status: "refused" as const,
+      reason: "temporary refusal",
+    }));
+    const thread = await openCommentThread({ kind: "task", v: 1, taskId: "t-proj" });
+    const rayReply = backend.comments.relayEntry(thread.id, {
+      body: "Agent note",
+      author: { type: "agent", id: "a_ray", label: "ray" },
+    });
+    backend.comments.threads.get(thread.id)!.entries.find((item) => item.id === rayReply.id)!.address = "TH-1:001";
+    const host = deliveryOf(send);
+    render(<Bridge><CommentThreads subject={PROJECT} delivery={host} presentation="card" /></Bridge>);
+    const input = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: /Comment on/i });
+    await flush();
+    await typeKeys(input, "@navigator check");
+    fireEvent.click(screen.getByRole("button", { name: /^Send to navigator$/ }));
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    await flush();
+
+    const port = createRuntimeCommentsPort(domainCommentsRuntime());
+    const page = await port.listEntries(thread.id, { limit: 50 });
+    const saved = page.entries.find((item) => item.body === "@navigator check")!;
+    expect(saved.address).toBe("TH-1:001:001");
+    const [enriched] = await withReplyParents(port, [{ thread: { ...thread, state: "open", entryCount: page.entries.length, closedAt: null, closedReason: null, createdAt: 1, updatedAt: 1, subject: { kind: "task", taskId: "t-proj", alias: "T-1", title: "Project task" } } as never, entry: saved }]);
+    expect(notSentComment(enriched!, host, ["triage"], "required")?.to).toEqual(["navigator"]);
   });
 
   it("a reply that mentions @builder goes to builder plus the owner; the thread's earlier @ray does not route it", async () => {

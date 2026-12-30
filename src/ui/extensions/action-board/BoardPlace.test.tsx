@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import { wearShipped } from "@/ui/theme-views/wearForTests";
 import { loadThemeViews } from "@/ui/theme-views/themeViews";
 import asLensDrawsIt from "@/ui/theme-views/as-lens-draws-it/board.tsx?raw";
 import { EMPTY_DRAFT, type ActionItem } from "./actionBoardModel";
@@ -61,4 +62,13 @@ it("shows why Lens refused a move", async () => {
   board();
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "On" })); });
   expect(screen.getByRole("alert").textContent).toBeTruthy();
+});
+
+it("stands under its name in a theme that draws it, with every part of Lens", async () => {
+  await wearShipped("obsidian-starlight");
+  board();
+  expect(screen.getByRole("heading", { level: 1, name: "Board" })).toBeTruthy();
+  expect(screen.getByRole("navigation").textContent).toBe("Bar");
+  expect(screen.getByText("All of it").closest(".lens-board-scroll")).not.toBeNull();
+  expect(document.querySelector("form")).not.toBeNull();
 });

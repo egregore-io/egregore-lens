@@ -1,0 +1,85 @@
+.sl-view.sl-agents {
+  position: relative; isolation: isolate; flex: 1; display: flex; flex-direction: column; min-block-size: 0; color: var(--lens-text-secondary); font-size: var(--lens-text-sm); container: sl-agents / size;
+  & > .lens-picture { z-index: -1; }
+  & > header {
+    display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; padding: 1.25rem max(1.5rem, calc(var(--lens-corner-room, 0px) + .75rem)) .75rem 1.5rem;
+    & > h1 { color: var(--lens-text-primary); font-size: 2.125rem; font-weight: 560; letter-spacing: -.045em; line-height: 1.1; }
+    & > span { flex: 1; }
+    & > .nx-ag-btn.is-key { background: var(--lens-key-face); color: var(--lens-key-ink); }
+  }
+  /* Over the sky the count has a ground of its own. */
+  &[data-sky] > header .nx-ag-subtitle { padding: .1875rem .625rem; border-radius: var(--lens-radius-full); background: color-mix(in srgb, var(--lens-surface-raised) 84%, transparent); color: var(--lens-text-secondary); }
+  &[data-sky] > header :is(.nx-ag-vw, .nx-ag-find) { background: color-mix(in srgb, var(--lens-surface-inset) 82%, transparent); }
+
+  & .sl-agents-sky { --rx: 27.5cqi; --ry: 19cqb; --moon: clamp(8.5rem, 30cqb, 15rem); position: relative; flex: 1; min-block-size: 0; }
+  & .sl-agents-orbits > i {
+    position: absolute; inset: 46% auto auto 50%; inline-size: calc(2 * var(--rx)); block-size: calc(2 * var(--ry)); translate: -50% -50%; border: 1.4px solid color-mix(in srgb, var(--sl-line) 34%, transparent); border-radius: 50%;
+    &:last-child { inline-size: calc(2.78 * var(--rx)); block-size: calc(3.14 * var(--ry)); border-color: color-mix(in srgb, var(--sl-line) 20%, transparent); }
+  }
+  --sl-line: var(--lens-text-primary);
+
+  & .sl-agent {
+    z-index: 1;    --x: calc(cos(var(--turn)) * var(--rx)); --y: calc(sin(var(--turn)) * var(--ry));
+    position: absolute; inset: calc(46% + var(--y)) auto auto calc(50% + var(--x)); translate: -50% -50%;
+    display: grid; justify-items: center; gap: .125rem; max-inline-size: 13rem; min-inline-size: 6.5rem; padding: .875rem 1rem .6875rem; border: 0; border-radius: var(--lens-radius-tile, var(--lens-radius-xl)); text-align: center; cursor: pointer;
+    background: var(--lens-plate-top-light), color-mix(in srgb, var(--lens-surface-raised) 86%, transparent); box-shadow: var(--sl-rim); color: inherit; font: inherit;
+    &[data-outer] { --x: calc(cos(var(--turn)) * 1.39 * var(--rx)); --y: calc(sin(var(--turn)) * 1.57 * var(--ry)); }
+    & svg { inline-size: 2.875rem; block-size: 2.875rem; margin-block-end: .375rem; }
+    & b { max-inline-size: 100%; overflow: hidden; color: var(--lens-text-primary); font-weight: 560; text-overflow: ellipsis; white-space: nowrap; }
+    & small { display: block; max-inline-size: 100%; overflow: hidden; color: var(--lens-text-muted); font-size: var(--lens-text-note); text-overflow: ellipsis; white-space: nowrap; }
+    &:is(:hover, :focus-visible) { z-index: 3; background: var(--lens-plate-top-light), var(--lens-surface-raised); }
+    &:focus-visible { outline: 2px solid var(--lens-accent); outline-offset: 2px; }
+    &[data-small] { min-inline-size: 0; max-inline-size: 7rem; padding: .375rem .5rem .3125rem; & svg { inline-size: 1.875rem; block-size: 1.875rem; margin-block-end: .125rem; } & b { max-inline-size: 100%; overflow: hidden; font-size: var(--lens-text-note); text-overflow: ellipsis; white-space: nowrap; } & small { font-size: 0; & > i { margin: 0; } } }
+  }
+  /* Everybody else is one body. */
+  & .sl-agents-rest { align-content: center; min-inline-size: 0; inline-size: 4.25rem; aspect-ratio: 1; padding: 0; border-radius: 50%; & b { font-size: var(--lens-text-heading); } & span { color: var(--lens-text-muted); font-size: var(--lens-text-note); } }
+  & :is(.sl-agent, .sl-moon) i { display: inline-block; flex: none; inline-size: .5rem; block-size: .5rem; margin-inline-end: .4375rem; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--lens-text-muted); }
+  & [data-state="working"] i { background: var(--lens-good); box-shadow: none; }
+  & [data-state="waiting"] i { background: var(--lens-warning); box-shadow: none; }
+
+  & .sl-moon {
+    position: absolute; inset: 46% auto auto 50%; display: grid; place-items: center; inline-size: var(--moon); aspect-ratio: 1; translate: -50% -50%; text-align: center;
+    /* lens-style-allow: the moon is as bright by day as by night, so the words on it stay dark */
+    --sl-on-moon: #1a1e33;
+    &:not([data-far])::before { content: ""; position: absolute; inset: -95%; border-radius: 50%; background: radial-gradient(closest-side, color-mix(in srgb, var(--lens-picture-ink) 42%, transparent), transparent); pointer-events: none; }
+    & > .lens-picture { inset: -8%; inline-size: 116%; block-size: 116%; }
+    & > div { position: relative; display: grid; justify-items: center; max-inline-size: 78%; color: var(--sl-on-moon); }
+    & b { max-inline-size: 100%; overflow: hidden; font-weight: 560; text-overflow: ellipsis; white-space: nowrap; }
+    & small { color: color-mix(in srgb, var(--sl-on-moon) 82%, transparent); font-size: var(--lens-text-note); }
+    & > div > button { margin-block-start: .25rem; padding: .0625rem .5rem; border: 0; border-radius: var(--lens-radius-full); background: color-mix(in srgb, var(--sl-on-moon) 12%, transparent); color: inherit; font: inherit; font-size: var(--lens-text-note); cursor: pointer; &:hover { background: color-mix(in srgb, var(--sl-on-moon) 22%, transparent); } }
+    & > span:not(.lens-picture) { position: absolute; inset: calc(100% + .25rem) auto auto 50%; display: flex; gap: .375rem; translate: -50%; & > button { position: relative; padding: 0; border: 0; background: none; cursor: pointer; & svg { display: block; inline-size: 1.625rem; block-size: 1.625rem; } & i { position: absolute; inset: auto -2px -2px auto; margin: 0; } } }
+    &[data-far] { --moon: clamp(5.5rem, 15cqb, 7.5rem); inset: 14% auto auto 90%; font-size: var(--lens-text-xs); & small { font-size: var(--lens-text-micro); } }
+    &[data-far] ~ .sl-moon[data-far] { inset: 78% auto auto 91%; }
+  }
+
+  & > footer {
+    display: flex; flex: none; flex-wrap: wrap; justify-content: space-between; gap: .5rem 1.5rem; padding: .5rem max(1.5rem, var(--sl-corner)) 1rem 1.5rem;
+    & > nav { min-inline-size: 0; --lens-view-list: 9rem; }
+    & .lens-view-few { display: flex; flex-wrap: wrap; align-items: center; gap: .375rem; }
+    & .sl-keys { display: flex; flex-wrap: wrap; gap: .375rem; padding: 1px; }
+    & .sl-keys > button > span { max-inline-size: 14rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    & .lens-view-more { background: color-mix(in srgb, var(--lens-surface-raised) 84%, transparent); color: var(--lens-text-primary); }
+    & .sl-keys > button { display: inline-flex; align-items: center; gap: .4375rem; min-block-size: 2rem; padding: 0 .75rem; border: 0; border-radius: var(--lens-radius-full); background: color-mix(in srgb, var(--lens-surface-raised) 84%, transparent); box-shadow: inset 0 0 0 1px var(--lens-border-default); color: var(--lens-text-primary); font: inherit; font-size: var(--lens-text-note); cursor: pointer; & small { color: var(--lens-text-muted); font-size: inherit; } &:hover { background: var(--lens-surface-raised); } }
+  }
+}
+
+/* With little width nobody can go round it: the moon stands above them. */
+@container sl-agents (max-width: 899px) {
+  .sl-view.sl-agents {
+    & .sl-agents-sky { flex: 1; display: flex; flex-wrap: wrap; justify-content: center; align-content: flex-start; gap: .625rem; padding: .5rem 1rem 1rem; overflow: auto; scrollbar-width: thin; }
+    & .sl-agents-orbits { display: none; }
+    & .sl-moon:not([data-far])::before { content: none; }
+    & .sl-moon, & .sl-moon[data-far], & .sl-moon[data-far] ~ .sl-moon[data-far] { position: relative; inset: auto; translate: none; }
+    & .sl-moon:not([data-far]) { --moon: 11rem; margin: .5rem calc(50% - 5.5rem) 1.25rem; }
+    & .sl-moon[data-far] { margin: 1rem 1rem 2.25rem; }
+    & .sl-agent { position: static; translate: none; flex: 1 1 9rem; }
+    & .sl-agent[data-small] { flex: 0 1 6rem; }
+    & .sl-agents-rest { flex: none; }
+  }
+}
+@container sl-agents (max-width: 520px) {
+  .sl-view.sl-agents {
+    & > header { padding: 1rem 1rem .5rem; & > h1 { font-size: 1.75rem; } & > span { flex-basis: 100%; block-size: 0; } & > .nx-ag-find { flex: 1; min-inline-size: 0; } }
+    & > footer { padding-inline: 1rem max(1rem, var(--sl-corner)); }
+  }
+}

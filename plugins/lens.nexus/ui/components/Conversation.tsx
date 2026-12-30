@@ -69,10 +69,11 @@ import {
 import { agentAttentionEndpoint } from "../laneAttention";
 import { projectNexusInteractive } from "../interactiveElements";
 import { AuxNoticeStrip } from "@/ui/features/chat/composer/AuxNoticeStrip";
-import { ChatReadingPeers, type ReadingPeers } from "@/ui/features/chat/lens-copilot/components/chatReadingPosition";
+import { ChatReadingPeers, ChatReadingScope, forgetReadingPosition, readingKey, readingPosition, storeReadingPosition, type ReadingPeers, type ReadingPosition } from "@/ui/features/chat/lens-copilot/components/chatReadingPosition";
 import { ComposerDraft, composerDraftRegistry } from "@/ui/features/chat/composer/ComposerDraft";
 import { registerTabStateCarrier } from "@/stores/workbench/windows/tabStateCarriers";
 import { Composer } from "@/ui/features/chat/composer/Composer";
+import { isComposerElementDisplayed } from "@/ui/features/chat/composer/composerRouting";
 import type { ComposerImageAttachment } from "@/ui/features/chat/attachments/useImageAttachment";
 import { getMobileConnectionStatus, hasMobileBridge, subscribeMobileConnection, tracePhoneBoot } from "@/runtime/mobile";
 import { VoiceInput } from "./VoiceInput";
@@ -416,6 +417,7 @@ function filterActiveCompactionTranscriptRows<
 }
 
 type RetainedSurfaceDraft = {
+  sharedKey?: string | null;
   text: string;
   transferKey: string;
   viewer: string | null;
@@ -436,6 +438,7 @@ function recoveryKey(surface: string, viewer: string, transfer: string): string 
 }
 
 type NexusDraftSeat = {
+  sharedKey?: string | null;
   draft: HeldDraft;
   transferKey: string | null;
   viewer: string | null;
@@ -511,11 +514,18 @@ export function registerNexusDraftCarrier(ui: NexusUi): () => void {
       const registry = nexusDrafts(ui);
       const seat = registry.seats.get(key);
       const retained = registry.retained.get(key);
-      const text = seat ? seat.draft.store.getSnapshot().text : retained?.text ?? "";
+      const snapshot = seat?.draft.store.getSnapshot();
+      const text = snapshot?.text ?? retained?.text ?? "";
+      // Desktop attachments already live on disk. A blob preview belongs to
+      // the source renderer only and cannot travel to another OS window.
+      const attachments = (snapshot?.attachments ?? retained?.attachments ?? []).map(
+        ({ previewUrl: _preview, ...file }) => file,
+      );
       const transferKey = seat ? seat.transferKey : retained?.transferKey ?? null;
-      if (!text || !transferKey) return undefined;
+      if ((!text && !attachments.length) || !transferKey) return undefined;
       return {
         text,
+        ...(attachments.length ? { attachments } : {}),
         transferKey,
         viewer: seat ? seat.viewer : retained?.viewer ?? null,
         gateway: seat ? seat.gateway : retained?.gateway ?? null,
@@ -523,13 +533,20 @@ export function registerNexusDraftCarrier(ui: NexusUi): () => void {
     },
     import(surface, value) {
       if (!value || typeof value !== "object") return;
-      const entry = value as { text?: unknown; transferKey?: unknown; viewer?: unknown; gateway?: unknown };
-      if (typeof entry.text !== "string" || !entry.text || typeof entry.transferKey !== "string") return;
+      const entry = value as { text?: unknown; transferKey?: unknown; viewer?: unknown; gateway?: unknown; attachments?: unknown };
+      const attachments = Array.isArray(entry.attachments)
+        ? entry.attachments.filter((file): file is ComposerImageAttachment =>
+            typeof file?.id === "string" && typeof file.path === "string" && file.path.length > 0 &&
+            typeof file.label === "string" && !file.previewUrl &&
+            (file.media_kind === "file" || file.media_kind === "image"))
+        : [];
+      if (typeof entry.text !== "string" || (!entry.text && !attachments.length) || typeof entry.transferKey !== "string") return;
       const key = `surface:${surface.id}`;
       const registry = nexusDrafts(ui);
       if (registry.seats.has(key)) return;
       registry.retain(key, {
         text: entry.text,
+        attachments,
         transferKey: entry.transferKey,
         // a new window resolves its viewer after its chat first mounts; the
         // draft stays bound by its transfer key (gateway, agent, session) and gateway.
@@ -543,28 +560,35 @@ export function registerNexusDraftCarrier(ui: NexusUi): () => void {
     release(surface) {
       const key = `surface:${surface.id}`;
       const registry = nexusDrafts(ui);
-      const transferKey = registry.seats.get(key)?.transferKey ?? registry.retained.get(key)?.transferKey ?? null;
-      const viewer = registry.seats.get(key)?.viewer ?? registry.retained.get(key)?.viewer;
+      const entry = registry.seats.get(key) ?? registry.retained.get(key);
+      const { viewer, transferKey, sharedKey } = entry ?? {};
       if (viewer && transferKey) {
-        const sessionKey = `session:${transferKey}`;
-        const shared = registry.seats.get(sessionKey);
-        if (shared || registry.retained.has(sessionKey)) {
-          if (!shared || shared.draft.mounts <= 1) forgetDraft(recoveryKey(sessionKey, viewer, transferKey));
-        } else {
-          forgetDraft(recoveryKey(key, viewer, transferKey));
+        // Use the writer's exact key for both session and remote DM drafts.
+        const shared = sharedKey && registry.seats.get(sharedKey);
+        if (!shared || shared.draft.mounts <= 1) {
+          forgetDraft(recoveryKey(sharedKey ?? key, viewer, transferKey));
         }
       }
       registry.seats.delete(key);
       registry.retained.delete(key);
       // the copy a closing composer also kept under the chat's identity
       // goes too, so the draft lives only in the window that has the tab.
-      if (transferKey) {
+      if (transferKey && sharedKey !== null) {
         for (const [held, entry] of [...registry.retained]) {
           if (!held.startsWith("surface:") && entry.transferKey === transferKey) registry.retained.delete(held);
         }
       }
     },
   });
+}
+
+type EditorCaret = NonNullable<ChatStill["caret"]>;
+const carets = new Map<string, EditorCaret>();
+
+function rememberCaret(key: string, caret: EditorCaret) {
+  carets.delete(key);
+  if (carets.size >= 64) carets.delete(carets.keys().next().value!);
+  carets.set(key, caret);
 }
 
 /**
@@ -585,7 +609,51 @@ export function registerNexusQueueTextCarrier(ui: NexusUi): () => void {
     const authority = agentId && sessionId ? { agentId, sessionId, ...(gatewayUrl ? { gatewayUrl } : {}), ...(node ? { node } : {}) } : undefined;
     return { target, authority };
   };
-  return registerTabStateCarrier({
+  const positionFor = (surface: Parameters<typeof laneOf>[0]) => {
+    const params = surface.params;
+    if (params?.mode === "dm" && !params.me && typeof params.node === "string" && params.node.trim() &&
+        typeof params.agentId === "string" && params.agentId.trim() && typeof params.gatewayUrl === "string" &&
+        typeof params.target === "string") {
+      const key = dmDraftTransferKey({
+        gatewayUrl: params.gatewayUrl, target: params.target, node: params.node,
+        agentId: params.agentId, operator: ui.identityName(),
+      });
+      return key ? `dm:${key}` : null;
+    }
+    const lane = laneOf(surface);
+    if (!lane?.authority?.gatewayUrl) return null;
+    const chat = ui.resolveConversationIdentity?.("session", lane.target, lane.authority);
+    return chat ? readingKey(chat) : null;
+  };
+  const unregisterPlace = registerTabStateCarrier({
+    id: "nexus-chat-place",
+    export(surface) {
+      const key = positionFor(surface);
+      if (!key) return;
+      const reading = readingPosition(key);
+      const caret = carets.get(key);
+      return reading || caret ? { key, reading, caret } : undefined;
+    },
+    import(surface, value) {
+      if (!value || typeof value !== "object") return;
+      const { key, reading, caret } = value as { key?: string; reading?: ReadingPosition; caret?: EditorCaret };
+      if (!key || key !== positionFor(surface)) return;
+      if (reading && typeof reading.rowId === "string" && Number.isFinite(reading.offset) &&
+          (!reading.message || (typeof reading.message.id === "string" && Number.isFinite(reading.message.offset)))) {
+        storeReadingPosition(key, reading);
+      } else forgetReadingPosition(key);
+      if (caret && Number.isInteger(caret.start) && Number.isInteger(caret.end) && Number.isFinite(caret.scrollTop)) {
+        rememberCaret(key, caret);
+      } else carets.delete(key);
+    },
+    release(surface) {
+      const key = positionFor(surface);
+      if (!key) return;
+      forgetReadingPosition(key);
+      carets.delete(key);
+    },
+  });
+  const unregisterQueue = registerTabStateCarrier({
     id: "nexus-queue-text",
     export(surface) {
       const lane = laneOf(surface);
@@ -604,6 +672,7 @@ export function registerNexusQueueTextCarrier(ui: NexusUi): () => void {
     },
     release: () => undefined,
   });
+  return () => { unregisterPlace(); unregisterQueue(); };
 }
 
 function settleDmDraft(
@@ -764,9 +833,13 @@ function FirstTranscriptRows() {
 /** Optional "what the person is looking at" context when Conversation is docked beside a whole-screen window. */
 export const DockedChatLookedAtContext = createContext<DockedChatContext | null>(null);
 
+function isAccessFrame(key: string) {
+  return key.startsWith("corner-chat:") || key.startsWith("docked-chat:");
+}
+
 export function makeConversation(ui: NexusUi) {
   const LiveConversation = makeLiveConversation(ui);
-  return function Conversation(props: SurfaceRenderProps & { renderDraft?: (store: ComposerDraft) => ReactNode }) {
+  return function Conversation(props: SurfaceRenderProps) {
     const snapshot = useNexusSnapshot(ui.store);
     const frameUnderAppHeader = useSurfaceFrameUnderAppHeader();
     // story 2: a chat tab owns its chat wherever it sits. Nothing here
@@ -775,7 +848,8 @@ export function makeConversation(ui: NexusUi) {
     // route and lane as in the main pane.
     const needsAppHeaderInset = frameUnderAppHeader ?? true;
     const viewer = ui.store.cacheAuthority;
-    const frameSurfaceId = useContext(SurfaceFrameContext)?.key ?? null;
+    const frame = useContext(SurfaceFrameContext);
+    const frameSurfaceId = frame?.key ?? null;
     const local = snapshot.status?.recordingMode === "bridge"
       ? snapshot.status.localGatewayUrl ?? snapshot.status.gatewayUrl : null;
     const params = useMemo(() => {
@@ -874,14 +948,29 @@ export function makeConversation(ui: NexusUi) {
       : transferKey
         ? `${mode}:${transferKey}`
         : null;
-    /** The chat's own identity key in the draft registry. */
-    const identityDraftKey = transferKey ? `${mode}:${transferKey}` : null;
-    const sharedKey = mode === "session" && !mismatched && frameSurfaceId ? identityDraftKey : null;
     const [seatRevision, rejoin] = useState(0);
     const requestedSourceKey =
       typeof sourceSurfaceId === "string" && sourceSurfaceId.trim()
         ? `surface:${sourceSurfaceId.trim()}`
         : null;
+    // A split owns its own text, checkpoint and retry token. Only the access
+    // frames mirror a mounted pane without an explicit move from that pane.
+    const identityDraftKey = useMemo(() => {
+      if (!transferKey || frame?.placement === "split") return null;
+      const identity = `${mode}:${transferKey}`;
+      if (!draftKey || !frameSurfaceId || isAccessFrame(frameSurfaceId)) return identity;
+      const seats = nexusDrafts(ui).seats;
+      const shared = seats.get(identity);
+      if (shared) {
+        for (const [key, seat] of seats) {
+          if (key.startsWith("surface:") && seat.draft === shared.draft &&
+              key !== draftKey && key !== requestedSourceKey && !isAccessFrame(key.slice("surface:".length))) return null;
+        }
+      }
+      return identity;
+    }, [mode, transferKey, frame?.placement, frameSurfaceId, draftKey, requestedSourceKey, seatRevision]);
+    const sharedKey = (mode === "session" || (mode === "dm" && resolvedNode && resolvedAgentId)) &&
+      !mismatched && frameSurfaceId ? identityDraftKey : null;
     const capturedDmGatewayMismatch = Boolean(
       mode === "dm" &&
         typeof gatewayUrl === "string" &&
@@ -1060,7 +1149,7 @@ export function makeConversation(ui: NexusUi) {
         return;
       }
       draft.mounts++;
-      const seatEntry = { draft, transferKey, viewer: drafts.viewer, gateway: drafts.gateway };
+      const seatEntry = { draft, transferKey, sharedKey, viewer: drafts.viewer, gateway: drafts.gateway };
       if (drafts.consumedRetainedKey) {
         const retained = nexusDrafts(ui).retained;
         const taken = retained.get(drafts.consumedRetainedKey);
@@ -1128,6 +1217,7 @@ export function makeConversation(ui: NexusUi) {
                       attachments: draft.store.takeAttachments(snap.attachments.map(file => file.id)),
                       text,
                       transferKey,
+                      sharedKey,
                       viewer: drafts.viewer,
                       gateway: drafts.gateway,
                       dmAttempt:
@@ -1179,9 +1269,6 @@ export function makeConversation(ui: NexusUi) {
         </div>
       );
     }
-    // The floating chat has its own compact presentation but leases the
-    // same session editor, including its attachments and recovery checkpoint.
-    if (props.renderDraft) return props.renderDraft(draft.store);
     // A pane reused for another agent with the same name starts empty: no rows,
     // pending reads or retained view carry over from the first agent.
     const dmRecipientKey = params.mode === "dm" && typeof params.agentId === "string" && params.agentId.trim()
@@ -1206,11 +1293,13 @@ export function makeConversation(ui: NexusUi) {
           : {}),
       });
     return <MessageVoice ui={ui} active={props.active} epoch={snapshot.sourceEpoch}>
+      <ChatReadingScope.Provider value={mode === "dm" && !me ? sharedKey : null}>
       <ChatReadingPeers.Provider value={sharedKey ? draft.readers : null}>
       {snapshot.gatewayOffline && !offlineBridgeSessionReady
         ? <OfflineConversation traceChat={traceChat} ui={ui} params={params} snapshot={snapshot} draft={draft} />
         : <LiveConversation key={dmRecipientKey} {...props} params={params} traceChat={traceChat} snapshot={snapshot} draft={draft} />}
       </ChatReadingPeers.Provider>
+      </ChatReadingScope.Provider>
     </MessageVoice>;
   };
 }
@@ -3623,6 +3712,28 @@ function makeLiveConversation(ui: NexusUi) {
     // agent's chat) is recorded as seen, for the Gateway it was read from.
     // Nothing is recorded when that is not known.
     const mainRef = useRef<HTMLDivElement | null>(null);
+    const editorKey = useContext(ChatReadingScope) ??
+      (mode === "session" && conversationIdentity?.agentId ? readingKey(conversationIdentity) : null);
+    const frameKey = useSurfaceFrameKey();
+    const accessChat = frameKey && isAccessFrame(frameKey);
+    const saveCaret = (event: { target: EventTarget }) => {
+      const box = event.target;
+      if (!editorKey || !(box instanceof HTMLTextAreaElement) || !box.matches(".lens-composer-input")) return;
+      rememberCaret(editorKey, { start: box.selectionStart, end: box.selectionEnd, scrollTop: box.scrollTop });
+    };
+    // Frame actions can blur the editor before its surface unmounts. Carry
+    // the selection, never a reference to the previous window's textarea.
+    useLayoutEffect(() => {
+      if (!active || !editorKey || !mainRef.current || (!accessChat && !carets.has(editorKey))) return;
+      const frame = requestAnimationFrame(() => {
+        const root = mainRef.current;
+        const box = root?.querySelector<HTMLTextAreaElement>("textarea.lens-composer-input:not([disabled])");
+        if (!root || !box || !isComposerElementDisplayed(box)) return;
+        const caret = carets.get(editorKey) ?? { start: box.value.length, end: box.value.length, scrollTop: 0 };
+        putCaretBack(root, { caret, messages: null, scrollTop: 0 });
+      });
+      return () => cancelAnimationFrame(frame);
+    }, [active, editorKey, frameKey, accessChat]);
     const phone = typeof document !== "undefined" && document.documentElement.hasAttribute("data-lens-mobile");
     const [phonePane, setPhonePane] = useState<HTMLDivElement | null>(null);
     const [paneVisible, setPaneVisible] = useState(false);
@@ -6397,6 +6508,7 @@ function makeLiveConversation(ui: NexusUi) {
     // overlay, so it scrolls away with history exactly like the wire.
     return (
       <div className="nx-main" data-testid="nexus-conversation" ref={attachMain}
+        onBlurCapture={saveCaret} onSelectCapture={saveCaret} onInputCapture={saveCaret}
         data-lens-opening-starting={waitingForHistory ? "" : undefined}
         data-lens-opening-pending={!snapshot.gatewayOffline && loadError?.laneKey !== bannerLaneKey &&
           (!status || awaitingGenerationProof || waitingForHistory) ? "" : undefined}>

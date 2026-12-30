@@ -9,6 +9,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CommentDelivery, CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
 import { ThemeScope } from "@/ui/design/ThemeScope";
+import { wearShipped } from "@/ui/theme-views/wearForTests";
 import { installLensRuntime } from "@/runtime/LensRuntimeProvider";
 import { createTestRuntime } from "@/runtime/implementations/testRuntime";
 import {
@@ -423,4 +424,51 @@ it("searches beyond the first page and keeps the selected conversation when load
   fireEvent.change(screen.getByRole("searchbox",{name:"Find threads"}), {target:{value:"Item 0"}});
   expect(screen.getAllByRole("listitem")).toHaveLength(1);
   expect(toggle("T-113 Item 0")).toBeTruthy();
+});
+
+describe("in a theme that draws the page", () => {
+  afterEach(() => wearShipped(null));
+  const wall = async (layout?: string) => {
+    await wearShipped("obsidian-starlight");
+    const rows = [await threadOn(RELEASE, "Name the harbour in it", 2), await threadOn(SHIP, "After the storm", 1)], open = vi.fn();
+    render(<ThemeScope value={{ "data-pc-design": "deco", ...(layout ? { "data-pc-layout": layout } : {}) }}>
+      <ProjectCommentThreads projectId="p1" rows={rows} unavailable={false} decisions={noDecisions()} onOpen={open} onTasks={vi.fn()} />
+    </ThemeScope>);
+    return { rows, open };
+  };
+
+  it("shows a card for each thread and opens none by itself, reads the chosen one beside them, and closes it", async () => {
+    const { rows, open } = await wall();
+    expect(document.querySelector(".pc-thread-grid")).toBeNull();
+    const cards = within(screen.getByRole("list", { name: "Project comment threads" })).getAllByRole("button");
+    expect(cards.map(card => card.getAttribute("aria-expanded"))).toEqual(["false", "false"]);
+    expect(cards[0].textContent).toContain("Name the harbour in it");
+    fireEvent.click(cards[0]);
+    const reading = await screen.findByRole("region", { name: "T-2 Release notes" });
+    expect(await within(reading).findByText("Name the harbour in it")).toBeTruthy();
+    fireEvent.click(within(reading).getByRole("button", { name: "View source" }));
+    expect(open).toHaveBeenCalledWith("a1", rows[0].threadId);
+    fireEvent.click(within(reading).getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("region", { name: "T-2 Release notes" })).toBeNull();
+    fireEvent.change(screen.getByRole("searchbox", { name: "Find threads" }), { target: { value: "storm" } });
+    expect(within(screen.getByRole("list", { name: "Project comment threads" })).getAllByRole("button")).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Closed" }));
+    expect(screen.getByRole("status").textContent).toContain("No matching threads.");
+  });
+
+  it("shows the newest of 200 threads and brings the others by a key", async () => {
+    await wearShipped("obsidian-starlight");
+    const first = await threadOn(RELEASE, "Name the harbour in it", 1);
+    const rows = Array.from({ length: 200 }, (_, n) => ({ ...first, threadId: `t${n}`, activityAt: n + 1 }));
+    render(<ThemeScope value={{ "data-pc-design": "deco" }}><ProjectCommentThreads projectId="p1" rows={rows} unavailable={false} decisions={noDecisions()} onOpen={vi.fn()} /></ThemeScope>);
+    const cards = () => within(screen.getByRole("list", { name: "Project comment threads" })).getAllByRole("button");
+    expect(cards()).toHaveLength(30);
+    fireEvent.click(screen.getByRole("button", { name: /^Show more/ }));
+    expect(cards()).toHaveLength(60);
+  });
+
+  it("keeps another layout that the person chose", async () => {
+    await wall("compact");
+    expect(document.querySelector(".pc-thread-grid")).not.toBeNull();
+  });
 });

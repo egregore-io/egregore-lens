@@ -4256,19 +4256,24 @@ class NexusBackend:
         )
 
     def _sdk_roster(self, app_handle: Any, selector: str | None = None) -> bool:
-        if self._uses_bridge(selector):
+        selected = selector or self._configured_gateway()
+        if self._uses_bridge(selector) and not selector:
             return True
-        return callable(getattr(app_handle, "agent_list", None)) and is_local_gateway_url(
-            selector or self._configured_gateway()
-        )
+        if not callable(getattr(app_handle, "agent_list", None)):
+            return self._uses_bridge(selector)
+        if not is_local_gateway_url(selected):
+            return False
+        if selected and not _same_nexus(selected, _LOCAL_BRIDGE):
+            raise PluginCommandError("Cannot verify local roster source", kind="unavailable")
+        return True
 
     async def _local_members(self, app_handle: Any) -> NexusMembersResult:
-        generation = self._session_source_generation
+        source = (self._session_source_generation, self._configured_gateway(), self._local_bridge_mode)
         try:
             payload = await app_handle.agent_list()
         except (AttributeError, RuntimeError, TimeoutError) as err:
             raise PluginCommandError("Local agent list unavailable", kind="unavailable") from err
-        if generation != self._session_source_generation:
+        if source != (self._session_source_generation, self._configured_gateway(), self._local_bridge_mode):
             raise PluginCommandError("Agent source changed", kind="unavailable")
         raw_agents = payload.get("agents")
         if not isinstance(raw_agents, list):
@@ -5204,12 +5209,7 @@ class NexusBackend:
         """Read-only list of active (non-offline) agents for a harness provider."""
         harness = "opencode" if body.provider in ("glm", "opencode-go") else body.provider
         try:
-            gateway, _ = await self._resolve_gateway()
-            if self._sdk_roster(app_handle, gateway):
-                roster = await self._local_members(app_handle)
-            else:
-                client, _, _ = await self._captured_source(gateway)
-                roster = await client.members.list()
+            roster = await self.members(NexusMembersArgs(), app_handle)
             if not isinstance(getattr(roster, "members", None), list):
                 raise NexusProtocolError("Nexus Gateway returned an invalid members roster")
         except Exception:  # noqa: BLE001 — preserve explicit unavailable state when gateway unreachable

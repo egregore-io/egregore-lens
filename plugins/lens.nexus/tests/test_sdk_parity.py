@@ -540,11 +540,7 @@ async def test_session_command_matrix_preserves_exact_target_and_correlation(
         bindings.append((name, expected_session_id, expected_agent_id))
         return reader
 
-    async def member(_name: str) -> Any:
-        return type("Member", (), {"agent_id": "a_clerk"})()
-
     monkeypatch.setattr(backend, "_session_reader", session_reader)
-    monkeypatch.setattr(backend, "_member_for_agent", member, raising=False)
     monkeypatch.setattr(backend, "_bind_session_stream_emitter", lambda *_args: None)
 
     async def portable() -> _FakePortable:

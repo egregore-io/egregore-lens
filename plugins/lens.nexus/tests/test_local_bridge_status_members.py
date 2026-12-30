@@ -37,9 +37,8 @@ class _DummyHost:
         self.data = None
 
 
-def test_switches_off_never_uses_local_daemon_ipc_for_status_or_members() -> None:
+def test_switches_off_never_uses_local_daemon_ipc_for_status() -> None:
     backend = NexusBackend(_DummyHost())
-    app = SimpleNamespace(agent_list=None)
 
     async def _run() -> None:
         with (
@@ -248,3 +247,30 @@ def test_daemon_ipc_query_whoami_round_trip(tmp_path: Path) -> None:
             await server.wait_closed()
 
     asyncio.run(_run())
+
+def test_local_roster_discards_late_replies_and_refusals_without_gateway(monkeypatch):
+    from lens import electron_bridge
+    from lens_nexus_plugin.backend import PluginCommandError
+
+    async def run():
+        backend = NexusBackend(_DummyHost())
+        app = electron_bridge.ElectronAppHandle()
+        loop = asyncio.get_running_loop()
+        requests = asyncio.Queue()
+        monkeypatch.setattr(electron_bridge, "_dispatch_write_line",
+                            lambda msg: loop.call_soon_threadsafe(requests.put_nowait, msg))
+        monkeypatch.setattr(backend, "_nexus", lambda: pytest.fail("unexpected Gateway read"))
+        body = NexusMembersArgs(expectedGatewayUrl="bridge://local")
+        first = asyncio.create_task(backend.members(body, app))
+        request = await asyncio.wait_for(requests.get(), 2)
+        second = asyncio.create_task(backend.members(body, app))
+        other = await asyncio.wait_for(requests.get(), 2)
+        app.agent_list_result({"id": other["id"], "ok": False})
+        with pytest.raises(PluginCommandError, match="unavailable"):
+            await second
+        backend._session_source_generation += 1
+        app.agent_list_result({"id": request["id"], "ok": True, "result": {"agents": []}})
+        with pytest.raises(PluginCommandError, match="source changed"):
+            await first
+
+    asyncio.run(run())

@@ -7,9 +7,10 @@ import type { NexusStatus } from "./model";
 
 type SdkHandler = (call: Record<string, unknown>) => Promise<Record<string, unknown>> | Record<string, unknown>;
 
-function makeBinding(handler: SdkHandler): ObjectBinding {
+function makeBinding(handler: SdkHandler, nodeId: string | null = "node-local"): ObjectBinding {
   return {
     daemonBootId: "boot-local-1",
+    ...(nodeId !== undefined ? { nodeId } : {}),
     capabilities: ["send", "operator_proof"],
     signal: new AbortController().signal,
     current: () => true,
@@ -21,7 +22,7 @@ function makeBinding(handler: SdkHandler): ObjectBinding {
         return new TextEncoder().encode(JSON.stringify(response));
       },
     },
-  };
+  } as ObjectBinding;
 }
 
 function makeUiHarness(options: {
@@ -376,6 +377,88 @@ describe("proven local bridge authority fencing", () => {
       });
     } finally {
       h.ui.dispose();
+    }
+  });
+
+  it("rejects SDK Message reads and Question pending/answer when binding nodeId is missing or differs from status/bridge node", async () => {
+    for (const badBindingNodeId of [null, "node-B"] as const) {
+      let bindingForTest: ObjectBinding | null = null;
+      const sdkCalls: Array<Record<string, unknown>> = [];
+      const h = makeUiHarness({
+        status: {
+          configured: true,
+          connected: true,
+          writeAuthenticated: true,
+          gatewayUrl: "http://127.0.0.1:4100",
+          nodeId: "node-A",
+          sourceGeneration: "gen-A",
+          recordingMode: "gateway",
+        },
+        sourceEpoch: 1,
+        bridgeNodeId: "node-A",
+        connectLocal: async () => bindingForTest!,
+      });
+      try {
+        // Hydrate an open permission while binding legitimately matches node-A.
+        bindingForTest = makeBinding(async (call) => {
+          sdkCalls.push(call);
+          if (call.method === "questions.pending") {
+            return {
+              ok: true,
+              items: [
+                {
+                  requestId: "req_pin_1",
+                  method: "session/request_permission",
+                  agentId: "a_1",
+                  sessionId: "s_1",
+                  runtimeId: "rt_1",
+                  harness: "claude",
+                  createdAtMs: 1_700_000_000_000,
+                  params: {
+                    sessionId: "s_1",
+                    toolCall: { toolCallId: "tc_1", title: "Run check" },
+                    options: [{ optionId: "allow_once", name: "Allow once", kind: "allow_once" }],
+                  },
+                },
+              ],
+            };
+          }
+          return { ok: true };
+        }, "node-A");
+
+        h.ui.hookRequests.reconcile({
+          status: h.ui.store.getSnapshot().status,
+          sourceEpoch: 1,
+          rosterEpoch: 1,
+          gatewayOffline: false,
+          hydratedFromCache: false,
+          members: [],
+          runtimes: [],
+        } as never);
+        await h.ui.hookRequests.refreshPermissions();
+        const lane = { gatewayUrl: "http://127.0.0.1:4100", agentId: "a_1", sessionId: "s_1" };
+        const row = h.ui.hookRequests.forLane(lane)[0]!;
+        expect(row.requestId).toBe("req_pin_1");
+
+        // Now status + bridge still say node-A (same epoch!), but SDK connect returns missing/foreign nodeId.
+        const callsBefore = sdkCalls.length;
+        bindingForTest = makeBinding(async (call) => {
+          sdkCalls.push(call);
+          throw new Error(`SDK transport.write must not run on mismatched binding: ${JSON.stringify(call)}`);
+        }, badBindingNodeId);
+
+        await expect(h.ui.readDmHistoryPreview({ name: "keeper", limit: 10 })).rejects.toThrow(/nodeId/i);
+        await expect(h.ui.readDmRecency({ names: ["keeper"] })).rejects.toThrow(/nodeId/i);
+        await expect(h.ui.readMessageById("m_1", "http://127.0.0.1:4100", "gen-A")).resolves.toBeNull();
+        await expect(
+          h.ui.hookRequests.reply(row, { outcome: { outcome: "selected", optionId: "allow_once" } }),
+        ).rejects.toThrow();
+
+        // Zero SDK RPCs may have touched the wrong/unpinned binding.
+        expect(sdkCalls.length).toBe(callsBefore);
+      } finally {
+        h.ui.dispose();
+      }
     }
   });
 });

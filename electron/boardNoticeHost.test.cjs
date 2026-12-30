@@ -135,7 +135,7 @@ test("boardNoticeHost requires proven local source, resolves/delivers/reconciles
     result: { status: "accepted", messageId: "m_board_1" },
   });
 
-  // Authoritative command_intents receipt confirms delivery without touching dmHistory.
+  // Authoritative command_intents receipt WITH actual delivery messageId confirms delivery without touching dmHistory.
   const reconciled = await answerBoardNotice(
     {
       type: "boardNotice",
@@ -149,8 +149,35 @@ test("boardNoticeHost requires proven local source, resolves/delivers/reconciles
     type: "boardNoticeResult",
     id: "req-rec",
     ok: true,
-    result: { status: "delivered", commandId: "intent-lost-ack", messageId: "m_already_1" },
+    result: { status: "delivered", messageId: "m_already_1" },
   });
+
+  // Real Nexus 0.3.9 `live.command.status` `done` shape (omits result_json/messageId, also used for muted_for_agent)
+  // MUST retain uncertain (`inconclusive`) and NEVER invent messageId from commandId/idempotencyKey!
+  statusReply = {
+    ok: true,
+    result: {
+      ok: true,
+      callId: "intent-lost-ack",
+      found: true,
+      outcome: {
+        ok: true,
+        callId: "intent-lost-ack",
+        status: "done",
+        result: {
+          commandId: "intent-lost-ack",
+          status: "done",
+          createdAt: 1700000000000,
+          revision: 1,
+          sessionId: null,
+          seq: 0,
+        },
+      },
+    },
+  };
+  const doneNoMessageId = await host.reconcileNotice({ agentId: "a_keeper", idempotencyKey: "intent-lost-ack" });
+  assert.equal(doneNoMessageId.status, "inconclusive");
+  assert.equal("messageId" in doneNoMessageId, false);
 
   // Unrelated operator DM with matching key (`result: { messageId }` without `commandId`) MUST NOT falsely settle!
   statusReply = {
@@ -175,10 +202,10 @@ test("boardNoticeHost requires proven local source, resolves/delivers/reconciles
   const unavailableRec = await host.reconcileNotice({ agentId: "a_keeper", idempotencyKey: "intent-lost-ack" });
   assert.equal(unavailableRec.status, "inconclusive");
 
-  // Authoritative `found: false` returns `not_sent`.
+  // Nexus 0.3.9 swallows receipt DB errors into `found: false` -> MUST retain uncertain (NO automatic resend!).
   statusReply = { ok: true, result: { ok: true, callId: "intent-never-sent", found: false, outcome: null } };
-  const notSentRec = await host.reconcileNotice({ agentId: "a_keeper", idempotencyKey: "intent-never-sent" });
-  assert.deepEqual(notSentRec, { status: "not_sent" });
+  const notFoundRec = await host.reconcileNotice({ agentId: "a_keeper", idempotencyKey: "intent-never-sent" });
+  assert.equal(notFoundRec.status, "inconclusive");
 
   // Mid-await source switch INSIDE hostBinding() (bridge A -> remote B): notifyBoard must NOT be called!
   const callsBeforeSwitch = calls.length;

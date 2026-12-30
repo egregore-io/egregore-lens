@@ -1910,7 +1910,32 @@ export class NexusUi {
         kind: "not_sent",
       });
     }
-    return this.ctx.nexus.connect();
+    const binding = await this.ctx.nexus.connect();
+    const bindingNodeId =
+      typeof (binding as { nodeId?: unknown }).nodeId === "string"
+        ? (binding as { nodeId: string }).nodeId.trim()
+        : "";
+    if (!bindingNodeId) {
+      throw Object.assign(new Error("Local Nexus SDK binding has no pinned nodeId"), {
+        kind: "not_sent",
+      });
+    }
+    const status = this.store.getSnapshot().status;
+    const statusNodeId = status?.nodeId?.trim() || "";
+    const bridgeNodeId = this.bridgeAgents.nodeId()?.trim() || "";
+    const expectedNodeId = bridgeNodeId || statusNodeId;
+    if (
+      !expectedNodeId ||
+      bindingNodeId !== expectedNodeId ||
+      (statusNodeId && bindingNodeId !== statusNodeId) ||
+      (bridgeNodeId && bindingNodeId !== bridgeNodeId)
+    ) {
+      throw Object.assign(
+        new Error("Local Nexus SDK binding nodeId does not match the active local node"),
+        { kind: "not_sent" },
+      );
+    }
+    return binding;
   }
 
   async readDmRecency(input: {

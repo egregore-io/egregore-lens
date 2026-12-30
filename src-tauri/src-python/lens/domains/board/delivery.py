@@ -47,7 +47,7 @@ def get_host_async_loop() -> asyncio.AbstractEventLoop | None:
     return loop
 
 
-def _run_coro(coro: Any, *, timeout: float = 15.0) -> Any:
+def _run_coro(coro: Any, *, timeout: float = 25.0) -> Any:
     """Run an async coroutine from synchronous code, reusing the host event loop when available.
 
     Routing worker-thread calls onto the host's long-lived asyncio loop via
@@ -173,7 +173,7 @@ async def reconcile_board_notice_async(
         return {"status": "inconclusive", "reason": "invalid reconcile response"}
     status = str(data.get("status") or "")
     if status == "delivered":
-        mid = str(data.get("messageId") or data.get("commandId") or "").strip()
+        mid = str(data.get("messageId") or "").strip()
         if mid:
             return {"status": "delivered", "messageId": mid}
         return {"status": "inconclusive", "reason": "delivered receipt missing messageId"}
@@ -252,18 +252,29 @@ async def deliver_via_lens_nexus_async(
 def make_nexus_sender(app_handle: Any, *, gateway_url: str | None = None):
     """Build a synchronous sender callback compatible with hooks.flush_due_intents / evaluate_reminders."""
     def _send(recipient_id: str, body: str, *, priority: str, idempotency_key: str) -> str:
-        return str(
-            _run_coro(
-                deliver_via_lens_nexus_async(
-                    app_handle,
-                    recipient_id,
-                    body,
-                    priority=priority,
-                    idempotency_key=idempotency_key,
-                    gateway_url=gateway_url,
+        try:
+            # Exceed electron_bridge's 20s stdio wait so late ACKs are not truncated into plain TimeoutError.
+            return str(
+                _run_coro(
+                    deliver_via_lens_nexus_async(
+                        app_handle,
+                        recipient_id,
+                        body,
+                        priority=priority,
+                        idempotency_key=idempotency_key,
+                        gateway_url=gateway_url,
+                    ),
+                    timeout=25.0,
                 )
             )
-        )
+        except (BoardDeliveryRefusedError, BoardDeliveryUncertainError):
+            raise
+        except Exception as exc:  # noqa: BLE001
+            pinned_aid = recipient_id.strip() if recipient_id.strip().startswith("a_") else None
+            raise BoardDeliveryUncertainError(
+                f"board notice outcome unknown ({type(exc).__name__}): {exc}",
+                agent_id=pinned_aid,
+            ) from exc
 
     def _reconcile(recipient_id: str, idempotency_key: str) -> dict[str, Any]:
         return _run_coro(

@@ -548,9 +548,11 @@ def test_unlinked_idea_isolation_missing_links_coalescing_mention_and_retry(tmp_
     fail_once = {"flag": True}
 
     def flaky_sender(recipient_id: str, body: str, *, priority: str, idempotency_key: str) -> str:
+        from lens.domains.board.delivery import BoardDeliveryRefusedError
+
         if fail_once["flag"] and recipient_id == "builder_1":
             fail_once["flag"] = False
-            raise RuntimeError("nexus offline")
+            raise BoardDeliveryRefusedError("nexus offline")
         delivered.append({"to": recipient_id, "body": body, "priority": priority, "key": idempotency_key})
         return f"m_{len(delivered)}"
 
@@ -1391,6 +1393,124 @@ def test_uncertain_board_delivery_pins_durable_agent_id_retains_inconclusive_and
     assert sent_calls[-1]["agentId"] == "a_engineer_1"
     assert sent_calls[-1]["idempotencyKey"] == "lens-board-hook:k_crash_pin"
     assert board_hooks.list_hook_intents(item_id="item_2", state="sent")[0]["deliveryKey"] == "k_crash_pin"
+
+    # 7. Plain TimeoutError (late ACK) AND post-dispatch sent-state persistence failure MUST both
+    #    retain state='uncertain' with the exact durable pin (never mark failed or clear pin!).
+    conn = sc._connect_ui_cache_db()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            """
+            INSERT INTO board_hook_intents
+              (delivery_key, event_id, item_id, recipient_id, rule, priority, payload_json, state, send_after_ms, attempts, created_at_ms, updated_at_ms)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, 0, ?, ?)
+            """,
+            (
+                "k_timeout_1",
+                "ev_4",
+                "item_3",
+                "a_engineer_1",
+                "urgent",
+                "urgent",
+                json.dumps({"body": "Late ACK timeout"}),
+                now_ms + 3500,
+                now_ms + 3500,
+                now_ms + 3500,
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    def timeout_sender(recipient_id: str, body: str, *, priority: str, idempotency_key: str) -> str:
+        raise TimeoutError("15s timeout before 20s stdio wait")
+
+    board_hooks.flush_due_intents(sender=timeout_sender, now_ms=now_ms + 4000)
+    assert board_hooks.list_hook_intents(item_id="item_3", state="failed") == []
+    timeout_uncertain = board_hooks.list_hook_intents(item_id="item_3", state="uncertain")
+    assert len(timeout_uncertain) == 1
+    assert timeout_uncertain[0]["payload"]["_uncertainAttempt"]["recipientId"] == "a_engineer_1"
+    assert timeout_uncertain[0]["payload"]["_uncertainAttempt"]["idempotencyKey"] == "lens-board-hook:k_timeout_1"
+
+    # Post-dispatch sent-state persistence failure retains write-ahead uncertain pin (never clears/fails).
+    conn = sc._connect_ui_cache_db()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            """
+            INSERT INTO board_hook_intents
+              (delivery_key, event_id, item_id, recipient_id, rule, priority, payload_json, state, send_after_ms, attempts, created_at_ms, updated_at_ms)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, 0, ?, ?)
+            """,
+            (
+                "k_persist_fail",
+                "ev_5",
+                "item_4",
+                "a_engineer_1",
+                "urgent",
+                "urgent",
+                json.dumps({"body": "DB write fails after send"}),
+                now_ms + 4500,
+                now_ms + 4500,
+                now_ms + 4500,
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    orig_connect = board_hooks._connect_ui_cache_db
+    fail_sent_update = {"armed": False}
+
+    class FailingSentWriteConn:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+        def execute(self, sql, params=()):
+            if fail_sent_update["armed"] and "SET state = ?" in sql and params and params[0] == "sent":
+                raise RuntimeError("disk I/O error persisting sent state")
+            return self._inner.execute(sql, params)
+
+        def commit(self):
+            return self._inner.commit()
+
+        def close(self):
+            return self._inner.close()
+
+    def ok_sender_then_fail_persist(recipient_id: str, body: str, *, priority: str, idempotency_key: str) -> str:
+        fail_sent_update["armed"] = True
+        return "m_delivered_but_db_failed"
+
+    board_hooks._connect_ui_cache_db = lambda: FailingSentWriteConn(orig_connect())  # type: ignore[assignment]
+    try:
+        board_hooks.flush_due_intents(sender=ok_sender_then_fail_persist, now_ms=now_ms + 5000)
+    finally:
+        board_hooks._connect_ui_cache_db = orig_connect
+
+    assert board_hooks.list_hook_intents(item_id="item_4", state="failed") == []
+    persist_uncertain = board_hooks.list_hook_intents(item_id="item_4", state="uncertain")
+    assert len(persist_uncertain) == 1
+    assert persist_uncertain[0]["payload"]["_uncertainAttempt"]["recipientId"] == "a_engineer_1"
+    assert persist_uncertain[0]["payload"]["_uncertainAttempt"]["idempotencyKey"] == "lens-board-hook:k_persist_fail"
+
+    # 8. Reconcile response with `done` and NO messageId (real 0.3.9 command_intents receipt) must stay uncertain.
+    class DoneWithoutMessageIdHandle:
+        async def board_notice(self, action: str, args: dict[str, Any]) -> dict[str, Any]:
+            if action == "reconcileNotice":
+                return {"status": "delivered", "commandId": str(args.get("idempotencyKey"))}
+            raise AssertionError(f"must not deliver on missing messageId: {action}")
+
+    rec_missing_mid = asyncio.run(
+        board_delivery.reconcile_board_notice_async(
+            DoneWithoutMessageIdHandle(),
+            recipient_id="a_engineer_1",
+            idempotency_key="lens-board-hook:k_persist_fail",
+        )
+    )
+    assert rec_missing_mid["status"] == "inconclusive"
 
 
 def test_blocked_reminder_fires_once_then_pauses_daily_and_owner_note_acknowledges(tmp_path: Path):

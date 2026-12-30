@@ -193,8 +193,10 @@ function createBoardNoticeHost({ hostBinding, objects, activeSource, commandStat
     if (!resp || resp.ok !== true || !resp.result || typeof resp.result !== "object" || resp.result.ok !== true) {
       return { status: "inconclusive", reason: "daemon receipt lookup unavailable" };
     }
+    // Nexus 0.3.9 `live.command.status` collapses receipt DB errors into `found: false`.
+    // Never treat `found: false` as authoritative proof of non-delivery; retain uncertain state.
     if (resp.result.found === false) {
-      return { status: "not_sent" };
+      return { status: "inconclusive", reason: "command receipt not confirmed; retaining uncertain state" };
     }
     if (resp.result.found !== true) {
       return { status: "inconclusive", reason: "unexpected receipt status response" };
@@ -216,16 +218,21 @@ function createBoardNoticeHost({ hostBinding, objects, activeSource, commandStat
       };
     }
     const cmdStatus = asNonEmptyString(result.status);
-    if (cmdStatus === "done") {
+    // Require an actual delivery messageId (never invent one from commandId/idempotencyKey):
+    // Nexus 0.3.9 stores muted_for_agent as `done` and `live.command.status` omits result_json/messageId.
+    const messageId = asNonEmptyString(result.messageId);
+    if (cmdStatus === "done" && messageId) {
       return {
         status: "delivered",
-        commandId: idempotencyKey,
-        messageId: asNonEmptyString(result.messageId) ?? idempotencyKey,
+        messageId,
       };
     }
     return {
       status: "inconclusive",
-      reason: `notification command status is ${cmdStatus || "unknown"}`,
+      reason:
+        cmdStatus === "done"
+          ? "notification command done without delivery messageId"
+          : `notification command status is ${cmdStatus || "unknown"}`,
     };
   }
 

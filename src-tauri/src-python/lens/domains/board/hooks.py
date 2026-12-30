@@ -1154,7 +1154,7 @@ def flush_due_intents(
     - Non-urgent intents go into the recipient's pseudo-mailbox inbox (``board_inbox_messages``)
       with a topic when ``route_non_urgent_to_inbox=True`` (Operator's settled D5 + Inbox rules).
     Retains every actionable change, strongest priority (urgent > normal), and any HOLD repro."""
-    from lens.domains.board.delivery import BoardDeliveryUncertainError
+    from lens.domains.board.delivery import BoardDeliveryRefusedError, BoardDeliveryUncertainError
     from lens.domains.board.inbox import enqueue_inbox_message_conn
 
     ts_ms = now_ms if now_ms is not None else int(time.time() * 1000)
@@ -1398,9 +1398,7 @@ def flush_due_intents(
                 continue
             rec_status = str(reconcile_outcome.get("status") or "")
             if rec_status == "delivered":
-                reconciled_id = str(
-                    reconcile_outcome.get("messageId") or reconcile_outcome.get("commandId") or ""
-                ).strip()
+                reconciled_id = str(reconcile_outcome.get("messageId") or "").strip()
                 if reconciled_id:
                     _update_group_payload_attempt(
                         keys,
@@ -1468,26 +1466,10 @@ def flush_due_intents(
                 priority=send_priority,
                 idempotency_key=send_idem_key,
             )
-            _update_group_payload_attempt(
-                keys,
-                new_state="sent",
-                attempt=None,
-                message_id=str(msg_id or ""),
-                last_error=None,
-                increment_attempts=True,
-            )
-            delivered.append(
-                {
-                    "recipientId": send_recipient,
-                    "itemId": item_id,
-                    "priority": send_priority,
-                    "channel": "immediate",
-                    "messageId": msg_id,
-                    "keys": keys,
-                }
-            )
         except Exception as exc:  # noqa: BLE001
-            keep_uncertain = is_uncertain_group or isinstance(exc, BoardDeliveryUncertainError)
+            # Fail closed: every post-dispatch exception except an explicit BoardDeliveryRefusedError
+            # on a fresh attempt MUST retain state='uncertain' and the exact durable pin.
+            keep_uncertain = is_uncertain_group or not isinstance(exc, BoardDeliveryRefusedError)
             if isinstance(exc, BoardDeliveryUncertainError) and exc.agent_id:
                 pinned_record = {**pinned_record, "recipientId": exc.agent_id}
             logger.error(
@@ -1516,6 +1498,38 @@ def flush_due_intents(
                 last_error=str(exc),
                 increment_attempts=True,
             )
+            continue
+
+        try:
+            _update_group_payload_attempt(
+                keys,
+                new_state="sent",
+                attempt=None,
+                message_id=str(msg_id or ""),
+                last_error=None,
+                increment_attempts=True,
+            )
+        except Exception as persist_exc:  # noqa: BLE001
+            # Delivery already completed; NEVER clear the write-ahead uncertain pin or revert to failed.
+            logger.error(
+                "[board.hooks.sent_persist_failed] recipient=%s item=%s keys=%d msg_id=%s error=%s",
+                send_recipient,
+                item_id,
+                len(keys),
+                msg_id,
+                persist_exc,
+            )
+            continue
+        delivered.append(
+            {
+                "recipientId": send_recipient,
+                "itemId": item_id,
+                "priority": send_priority,
+                "channel": "immediate",
+                "messageId": msg_id,
+                "keys": keys,
+            }
+        )
     return delivered
 
 

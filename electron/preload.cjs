@@ -66,6 +66,17 @@ ipcRenderer.on("lens:discussions-capabilities", (_event, caps) => {
 });
 
 contextBridge.exposeInMainWorld("lensElectron", {
+  observeNexus(generation, callId, receive) {
+    const listener = (_, source, result) => {
+      if (generation === source && result.callId === callId) receive(result);
+    };
+    ipcRenderer.on("lens:nexus-result", listener);
+    return () => {
+      ipcRenderer.off("lens:nexus-result", listener);
+      ipcRenderer.send("lens:nexus-forget", generation, callId);
+    };
+  },
+  openNexus: (generation, bytes) => ipcRenderer.invoke("lens:nexus", generation, bytes),
   // Only there when the shared discussions are on (electron/sharedDiscussions.cjs).
   discussions: Array.isArray(discussionOperations) ? {
     localAgentRepliesOnly: process.platform === "win32",

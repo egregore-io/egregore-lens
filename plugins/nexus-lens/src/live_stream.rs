@@ -2097,13 +2097,21 @@ fn read_live_frames<S: Read>(
     Ok(RunOutcome::Disconnected { received_any_frame })
 }
 
+fn subscription_events(ep: &DaemonEndpoint) -> Vec<&'static str> {
+    let mut events = LIVE_EVENTS.to_vec();
+    if ep.command_events {
+        events.extend(["command.done", "command.refused"]);
+    }
+    events
+}
+
 fn run_once(home: &Path, live: &LiveBridge, stop: &AtomicBool) -> std::io::Result<RunOutcome> {
     #[cfg(unix)]
     {
         use std::os::unix::net::UnixStream;
         let ep = read_daemon_endpoint(home)
             .map_err(|_| std::io::Error::new(std::io::ErrorKind::NotConnected, "no endpoint"))?;
-        let mut next_events: Option<Vec<&'static str>> = Some(LIVE_EVENTS.to_vec());
+        let mut next_events: Option<Vec<&'static str>> = Some(subscription_events(&ep));
         while let Some(events) = next_events.take() {
             let mut stream = UnixStream::connect(&ep.path)?;
             let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
@@ -2139,7 +2147,7 @@ fn run_once(home: &Path, live: &LiveBridge, stop: &AtomicBool) -> std::io::Resul
     {
         let ep = read_daemon_endpoint(home)
             .map_err(|_| std::io::Error::new(std::io::ErrorKind::NotConnected, "no endpoint"))?;
-        let mut next_events: Option<Vec<&'static str>> = Some(LIVE_EVENTS.to_vec());
+        let mut next_events: Option<Vec<&'static str>> = Some(subscription_events(&ep));
         while let Some(events) = next_events.take() {
             let mut stream = crate::windows_pipe::connect_pipe(&ep.path)?;
             stream.set_read_timeout(Some(Duration::from_secs(5)));
@@ -2363,6 +2371,7 @@ mod tests {
             path: "/tmp/unused.sock".into(),
             token: "tok".into(),
             daemon_boot_id: "boot-old".into(),
+            command_events: false,
         };
         let ack_err = encode_frame(&json!({ "error": err })).unwrap();
         struct StubIo {
@@ -2580,6 +2589,28 @@ mod tests {
             "code": -32602,
             "message": "unsupported live event kind: live.accounts"
         })));
+    }
+
+    #[test]
+    fn command_results_cross_the_bridge_once_without_chat_replay() {
+        let ep: DaemonEndpoint = serde_json::from_value(json!({"path":"unused"})).unwrap();
+        assert!(!subscription_events(&ep).contains(&"command.done"));
+        let ep: DaemonEndpoint = serde_json::from_value(json!({"path":"unused","commandEvents":true})).unwrap();
+        let home = tempdir().unwrap();
+        let bridge = LiveBridge::new(home.path(), EventHub::new());
+        let queue = ClientQueue::new_for_test();
+        let _subscription = bridge.subscribe_client(queue.clone(), &HashMap::new()).unwrap();
+        for event in ["command.done", "command.refused"] {
+            assert!(subscription_events(&ep).contains(&event));
+            let data = json!({"callId":"order","generation":"boot","target":"thread","result":null});
+            bridge.ingest_core_frame(json!({"event":event,"bootId":"boot","data":data}));
+            let frames = queue.drain_live_for_test();
+            assert_eq!(frames.len(), 1);
+            let envelope: Value = serde_json::from_slice(&frames[0][4..]).unwrap();
+            assert_eq!(envelope["event"], event);
+            assert_eq!(envelope["data"]["data"], data);
+        }
+        assert!(bridge.wal.read_all_open(&HashMap::new()).is_empty());
     }
 
     #[test]

@@ -2723,11 +2723,6 @@ class NexusCreateThreadArgs(_GatewaySelectorArgs):
     members: list[str] | None = None
 
 
-class NexusRenameThreadArgs(_GatewaySelectorArgs):
-    name: str
-    new_name: str = Field(alias="newName")
-
-
 class NexusRenameAgentArgs(_Camel):
     """Admin-owned identity rename. ``source`` is a stable agent/session id."""
 

@@ -60,6 +60,7 @@ function makeUi(overrides: Partial<NexusUi> = {}) {
     onArchiveChange: () => () => {},
     archivedThreadNames: () => new Set<string>(),
     openConversation: vi.fn(),
+    captureThread: vi.fn(() => ({ isCurrent: () => true })),
     openAgentSession,
     ...overrides,
   } as unknown as NexusUi & {

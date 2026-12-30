@@ -139,7 +139,6 @@
     "src-tauri/src-python/lens/plugin/tests/test_mcp_hub_provider.py::test_concurrent_polled_invocations_both_complete",
     "src-tauri/src-python/lens/plugin/tests/test_mcp_hub_provider.py::test_execute_hub_invocation_real_action_board_and_security_controls",
     "src-tauri/src-python/lens/plugin/tests/test_mcp_hub_provider.py::test_pull_provider_full_lifecycle_against_mock_hub",
-    "src-tauri/src-python/lens/plugin/tests/test_plugin_host.py::test_nexus_loads_through_the_real_loader",
     "src-tauri/src-python/lens/plugin/tests/test_plugin_tools.py::test_plugin_tools_ipc_commands_and_mcp_server_dispatch",
     "src-tauri/src-python/lens/runtime/tests/test_no_fallback.py::test_adapter_never_imports_domains",
     "src-tauri/src-python/lens/stores/tests/test_comment_threads_migration.py::test_a_temp_object_holding_or_shadowing_the_name_is_never_absent_or_exact[comment_reply_capabilities-exact-temp_index_named]",

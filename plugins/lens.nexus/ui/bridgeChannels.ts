@@ -222,13 +222,20 @@ export function parseBridgeMessageFrame(frame: Record<string, unknown>): BridgeT
 export class BridgeChannelsController {
   private unsubscribe: (() => void) | null = null;
   private active = false;
+  private grant?: Parameters<NonNullable<import("./plugin-api").PluginContext["nexus"]>["thread"]>[0];
   private inFlight: Promise<void> | null = null;
   private pendingRefresh = false;
+  get binding() { return this.grant; }
+  private set binding(next: typeof this.grant) {
+    if (this.grant && this.grant.generation !== next?.generation) this.callbacks.retire?.();
+    this.grant = next;
+  }
   private readonly cursorByMessageId = new Map<string, string>();
 
   constructor(
     private readonly hub: BridgeLiveHub,
     private readonly callbacks: {
+      retire?: () => void;
       onThreadsUpdate: (threads: readonly NexusThread[]) => void;
       onThreadMessage?: (event: BridgeThreadMessageEvent) => void;
       onUnreadEvent?: (event: BridgeUnreadPushEvent) => void;
@@ -247,6 +254,7 @@ export class BridgeChannelsController {
   stop(): void {
     this.unsubscribe?.();
     this.unsubscribe = null;
+    this.binding = undefined;
     this.active = false;
     this.pendingRefresh = false;
     this.cursorByMessageId.clear();
@@ -281,18 +289,18 @@ export class BridgeChannelsController {
       this.pendingRefresh = true;
       return this.inFlight;
     }
-    const run = this.fetchChannelsOnce();
-    this.inFlight = run;
-    void run.finally(() => {
-      if (this.inFlight === run) {
-        this.inFlight = null;
-        if (this.pendingRefresh && this.unsubscribe && this.active) {
-          this.pendingRefresh = false;
-          void this.refresh();
-        }
-      }
-    });
-    return run;
+    return this.inFlight = this.drainRefreshes();
+  }
+
+  private async drainRefreshes(): Promise<void> {
+    try {
+      do {
+        this.pendingRefresh = false;
+        await this.fetchChannelsOnce();
+      } while (this.pendingRefresh && this.isActive());
+    } finally {
+      this.inFlight = null;
+    }
   }
 
   private async fetchChannelsOnce(): Promise<void> {
@@ -303,32 +311,25 @@ export class BridgeChannelsController {
       });
       if (!this.unsubscribe || !this.active) return;
       const threads = parseBridgeChannelsList(raw);
+      this.binding = asRecord(raw)?.binding as typeof this.binding;
       this.callbacks.onThreadsUpdate(threads);
     } catch {
+      this.binding = undefined;
       // Transient bridge read errors recover on the next subscribed/live.thread frame.
     }
   }
 
   private handleBridgeEvent(event: BridgeLiveHubEvent): void {
-    if (event.type === "status") {
-      const canServe =
-        Boolean(event.status.available) && this.hub.hasCapability("messaging");
-      this.active = canServe;
-      if (canServe) {
-        void this.refresh();
-      }
-      return;
-    }
-
-    if (event.type === "subscribed") {
-      const canServe = this.hub.hasCapability("messaging");
-      this.active = canServe;
-      if (!canServe) return;
-      void this.refresh();
+    if (event.type === "status" || event.type === "subscribed") {
+      this.active = (event.type === "subscribed" || Boolean(event.status.available)) &&
+        this.hub.hasCapability("messaging");
+      if (this.active) void this.refresh();
+      else this.binding = undefined;
       return;
     }
 
     if (event.type === "gap") {
+      this.binding = undefined;
       if (this.active) {
         void this.refresh();
       }
@@ -658,18 +659,6 @@ export class BridgeChannelsController {
     const members = (input.members ?? []).map((m) => m.trim()).filter(Boolean);
     if (members.length > 0) params.members = members;
     return this.runSignedCommand(callId, "thread.new", params);
-  }
-
-  renameThread(input: {
-    callId: string;
-    name: string;
-    newName: string;
-  }): Promise<BridgeCommandOutcome> {
-    const callId = input.callId.trim();
-    return this.runSignedCommand(callId, "thread.rename", {
-      name: input.name.trim(),
-      newName: input.newName.trim(),
-    });
   }
 
   deleteThread(input: {

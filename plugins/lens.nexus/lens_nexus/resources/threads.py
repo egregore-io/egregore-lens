@@ -49,13 +49,6 @@ class ThreadsResource(Resource):
         await transport.post("/api/v1/threads", payload)
         return Ok()
 
-    async def rename(self, name: str, new_name: str) -> Ok:
-        transport = await self._transport()
-        await transport.patch(
-            f"/api/v1/threads/{quote(name, safe='')}", {"name": new_name}
-        )
-        return Ok()
-
     async def delete(self, name: str, *, expected_thread_id: str | None = None) -> Ok:
         transport = await self._transport()
         params = {"expectedThreadId": expected_thread_id} if expected_thread_id else None

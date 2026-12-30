@@ -397,21 +397,6 @@ describe("BridgeChannelsController and bridge unread badges", () => {
       },
     });
 
-    const renamed = await controller.renameThread({
-      callId: "c-ren",
-      name: "ops",
-      newName: "ops-v2",
-    });
-    expect(renamed.status).toBe("done");
-    expect(mock.requests).toContainEqual({
-      method: "live.command",
-      params: {
-        callId: "c-ren",
-        method: "thread.rename",
-        params: { name: "ops", newName: "ops-v2" },
-      },
-    });
-
     const added = await controller.addThreadMember({
       callId: "c-add",
       name: "ops-v2",
@@ -666,4 +651,24 @@ describe("BridgeChannelsController and bridge unread badges", () => {
       }
     }
   });
+});
+
+it("waits for the queued channel refresh and retires the previous grant when it disappears", async () => {
+  const bridge = createMockBridgeHub();
+  bridge.setAvailable(["messaging"]);
+  const retire = vi.fn(), onThreadsUpdate = vi.fn();
+  const channels = new BridgeChannelsController(bridge.hub, { retire, onThreadsUpdate });
+  const releases: Array<(value: unknown) => void> = [];
+  bridge.setHandler(() => new Promise(resolve => releases.push(resolve)));
+  channels.start();
+  const returned = vi.fn();
+  const refreshed = channels.refresh().then(returned);
+  releases[0]({ binding: { generation: "first" }, threads: [] });
+  await vi.waitFor(() => expect(releases).toHaveLength(2));
+  expect(returned).not.toHaveBeenCalled();
+  releases[1]({ threads: [{ threadId: "id", name: "new" }] });
+  await refreshed;
+  expect(retire).toHaveBeenCalledOnce();
+  expect(onThreadsUpdate.mock.lastCall?.[0][0].name).toBe("new");
+  channels.stop();
 });

@@ -87,7 +87,6 @@ const ALLOWED_LIVE_COMMANDS = new Set([
   "message.post",
   "message.dm",
   "thread.new",
-  "thread.rename",
   "thread.delete",
   "thread.archive",
   "thread.addMember",
@@ -308,7 +307,7 @@ function computeStateEventKey(eventName, data) {
   return null;
 }
 
-function createBridgeLiveHost({ load, nexusHome, warn = () => {} }) {
+function createBridgeLiveHost({ load, nexusHome, windows, warn = () => {} }) {
   let client = null;
   let lastStatus = { available: false, reason: "not_started" };
   let baseSubscribed = null;
@@ -320,7 +319,7 @@ function createBridgeLiveHost({ load, nexusHome, warn = () => {} }) {
   const completedTurnKeys = new Set();
   const recentRecordedTurns = [];
   const latestStateEvents = new Map();
-  const subscribers = new Set();
+  const subscribers = new Map();
   const statusListeners = new Set();
 
   function notifyStatus() {
@@ -736,7 +735,7 @@ function createBridgeLiveHost({ load, nexusHome, warn = () => {} }) {
   }
 
   function broadcast(payload) {
-    for (const wc of [...subscribers]) {
+    for (const wc of subscribers.keys()) {
       if (wc.isDestroyed()) {
         subscribers.delete(wc);
         continue;
@@ -763,13 +762,18 @@ function createBridgeLiveHost({ load, nexusHome, warn = () => {} }) {
         nexusHome: home,
         onEvent(event) {
           if (event.type === "status") {
+            if (!event.status.available || event.status.daemonBootId !== lastStatus.daemonBootId) windows?.reset();
             lastStatus = event.status;
             if (!event.status.available) resetCatchupState();
             notifyStatus();
           } else if (event.type === "subscribed") {
             seedFromSubscribed(event);
           } else if (event.type === "event") {
+            if (windows?.completion(event)) return;
             recordLiveEvent(event);
+          } else if (event.type === "gap") {
+            for (const wc of subscribers.keys()) subscribers.set(wc, Symbol());
+            windows?.reset();
           }
           broadcast(event);
         },
@@ -790,7 +794,7 @@ function createBridgeLiveHost({ load, nexusHome, warn = () => {} }) {
       if (assertMainFrame) assertMainFrame(event, "subscribe bridge live");
       const wc = event.sender;
       const alreadySubscribed = subscribers.has(wc);
-      subscribers.add(wc);
+      subscribers.set(wc, Symbol());
       if (!alreadySubscribed) {
         wc.once("destroyed", () => {
           subscribers.delete(wc);
@@ -852,9 +856,18 @@ function createBridgeLiveHost({ load, nexusHome, warn = () => {} }) {
         return { ok: false, error: lastStatus?.reason || "bridge_unavailable", kind: "unavailable" };
       }
       try {
+        const status = lastStatus, subscription = subscribers.get(event.sender);
+        const current = () => subscription && subscribers.get(event.sender) === subscription && status === lastStatus;
         const result = requestOptions
           ? await client.request(method, params, requestOptions)
           : await client.request(method, params);
+        if (windows && method === "core.query" && params.method === "channels.list") {
+          const binding = status.available && current()
+            ? await windows.grant(event, status.daemonBootId, result?.threads, current) : undefined;
+          if (!current()) return { ok: false, kind: "unavailable", error: "Channel subscription changed" };
+          if (!binding) windows.retire(event.sender);
+          return { ok: true, result: { ...result, binding } };
+        }
         return { ok: true, result };
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
@@ -877,6 +890,7 @@ function createBridgeLiveHost({ load, nexusHome, warn = () => {} }) {
       }
     });
     ipcMain.on(UNSUBSCRIBE_CHANNEL, (event) => {
+      windows?.retire(event.sender);
       subscribers.delete(event.sender);
       if (subscribers.size === 0) {
         client?.resetOffsets?.();
@@ -890,6 +904,7 @@ function createBridgeLiveHost({ load, nexusHome, warn = () => {} }) {
   }
 
   function stop() {
+    windows?.reset();
     subscribers.clear();
     resetCatchupState();
     client?.stop?.();

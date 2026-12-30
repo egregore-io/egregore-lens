@@ -2,7 +2,7 @@
 // not save, and the related connection pages.
 import { AccessLead, NodeDiagram, InsetBox } from "./access/AccessKit";
 import { FormField } from "@/ui/design/patterns/forms";
-import { useEffect, useState } from "react";
+import { useEffect, useReducer, useState } from "react";
 import { LogIn, Monitor, Network, RadioTower, Server, Smartphone } from "lucide-react";
 import { Button, Input, Select } from "@/ui/design/primitives/controls";
 import type { NexusUi } from "../runtime";
@@ -13,7 +13,7 @@ import {
   Panel,
   StatusPill,
 } from "./kit";
-import { OneOf, RowButton, RowGroup, SaveLine, SettingLine, StateWord, TextField, useSettingsLook } from "@/ui/design/patterns/settingRows";
+import { OnOff, OneOf, RowButton, RowGroup, SaveLine, SettingLine, StateWord, TextField, useSettingsLook } from "@/ui/design/patterns/settingRows";
 import "./nexusManager.css";
 
 type Probe = {
@@ -119,6 +119,18 @@ export function GatewaySettings({
     : "Lens keeps trying. Check the address below.";
   const openLinks = () => ui.ctx.nav.openSurface("nexus", { view: "links" }, { title: "Nexus" });
   const signIn = () => ui.ctx.nav.openSurface("nexus", { view: "dashboard", signin: "1" }, { title: "Nexus" });
+  const [, refresh] = useReducer((n: number) => n + 1, 0);
+  const direct = local && ui.ctx.nexus && (
+    <RowGroup title="Use Nexus directly on this computer">
+      {(["agents", "send"] as const).map(kind => {
+        const label = kind === "agents" ? "Agents and accounts" : "Messages and commands";
+        return <SettingLine key={kind} label={label} hint={kind === "send" ? "Turn both on to rename channels locally." : undefined}>
+          <OnOff label={label} value={ui.isBridgeFeatureEnabled(kind)}
+            onChange={value => { ui.setBridgeFeatureEnabled(kind, value); refresh(); }} />
+        </SettingLine>;
+      })}
+    </RowGroup>
+  );
   if (useSettingsLook()) {
     const said = test.kind === "done"
       ? !test.probe.reachable ? `No answer.${test.probe.error ? ` ${test.probe.error.trim()}` : ""}`
@@ -149,6 +161,7 @@ export function GatewaySettings({
         <SaveLine changed={touched} saving={saving} canSave={mode === "auto" || Boolean(address.trim())}
           error={notice?.tone === "error" ? notice.text : null} note={notice?.tone === "good" ? "Saved" : null}
           onUndo={() => { setMode("auto"); setTouched(false); setNotice(null); setTest({ kind: "idle" }); }} onSave={() => void save()} />
+        {direct}
         <RowGroup title="Also here" rowId="options">
           <SettingLine label="Remote access" hint="Phones and browsers." lead={<Smartphone />} onOpen={onDevices} />
           <SettingLine label="Linked computers" hint="Other computers that run Nexus." lead={<Network />} onOpen={openLinks} />
@@ -174,6 +187,7 @@ export function GatewaySettings({
           />
         }
       />
+      {direct}
       <div className="nx-split">
         <Panel data-settings-row="connection" title="Connection">
           <div className="nx-mgr-form">

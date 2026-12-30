@@ -6719,8 +6719,6 @@ _THREAD_WRITES = {
              "POST", "/api/v1/messages", {"to": {"verb": "post", "thread": "core-leads"}, "body": "hi"}),
     "create_thread": ("NexusCreateThreadArgs", {"name": "core-leads", "members": ["integrator"]},
                       "POST", "/api/v1/threads", {"name": "core-leads", "members": ["integrator"]}),
-    "rename_thread": ("NexusRenameThreadArgs", {"name": "core-leads", "newName": "core"},
-                      "PATCH", "/api/v1/threads/core-leads", {"name": "core"}),
     "delete_thread": ("NexusDeleteThreadArgs", {"name": "core-leads"},
                       "DELETE", "/api/v1/threads/core-leads", None),
     "add_thread_member": ("NexusThreadMemberArgs", {"name": "core-leads", "member": "lookout"},
@@ -7208,13 +7206,9 @@ def test_member_for_agent_finds_offline_session_after_restart(monkeypatch):
             "create_thread",
             lambda: bridge_models_module.NexusCreateThreadArgs(name="test", members=[]),
         ),
-        (
-            "rename_thread",
-            lambda: bridge_models_module.NexusRenameThreadArgs(name="old", newName="test"),
-        ),
     ],
 )
-def test_thread_create_and_rename_propagate_409_name_taken_and_conflict_cleanly(
+def test_thread_create_propagates_409_name_taken_and_conflict_cleanly(
     monkeypatch, route, args_fn
 ):
     backend = _backend(monkeypatch)

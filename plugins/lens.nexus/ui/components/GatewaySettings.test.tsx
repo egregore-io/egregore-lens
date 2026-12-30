@@ -89,3 +89,20 @@ it("shows the probe's status and error when the Gateway is degraded or unreachab
   expect(await screen.findByText("Gateway unreachable")).toBeTruthy();
   expect(screen.getByText("Connection refused")).toBeTruthy();
 });
+
+it("lets a desktop user select local commands and agents separately without enabling history", () => {
+  const { ui } = makeUi(async () => ({ node: null, links: [] }));
+  const switches = new Map<string, boolean>();
+  Object.assign(ui.ctx, { nexus: {} });
+  Object.assign(ui, {
+    isBridgeFeatureEnabled: (key: string) => switches.get(key) ?? false,
+    setBridgeFeatureEnabled: (key: string, value: boolean) => switches.set(key, value),
+  });
+  render(<GatewaySettings ui={ui} onSetGateway={vi.fn()} onDevices={vi.fn()} />);
+  const commands = screen.getByRole("switch", { name: "Messages and commands" });
+  fireEvent.click(commands);
+  expect(commands.getAttribute("aria-checked")).toBe("true");
+  fireEvent.click(screen.getByRole("switch", { name: "Agents and accounts" }));
+  fireEvent.click(commands);
+  expect(Object.fromEntries(switches)).toEqual({ send: false, agents: true });
+});

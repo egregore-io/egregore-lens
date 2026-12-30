@@ -539,7 +539,16 @@ const coreSettings = createCoreSettingsHost({
   },
 });
 
+let objectMethods;
+const nexusWindows = require("./nexusPort.cjs").nexusWindows(async () => {
+  const { Nexus } = await import("@egregore/nexus-sdk");
+  objectMethods = await import("@egregore/nexus-sdk/objects");
+  return Nexus.connect({ nexusHome: nexusSupervisor.getStatus().nexusHome });
+}, (call, scope) => objectMethods.permits(call, scope));
+ipcMain.handle("lens:nexus", nexusWindows.dispatch);
+ipcMain.on("lens:nexus-forget", nexusWindows.forget);
 const bridgeLiveHost = createBridgeLiveHost({
+  windows: nexusWindows,
   load: loadDiscussionsHost,
   nexusHome: () => nexusSupervisor.getStatus().nexusHome,
   warn(event) {

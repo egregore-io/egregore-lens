@@ -84,6 +84,7 @@ await copyAppEntry("dist");
 await bundleDiscussionsHost();
 await copyAppEntry("electron");
 await copyAppEntry(path.join("node_modules", "ws"));
+await copyAppEntry(path.join("node_modules", "@egregore", "nexus-sdk"));
 await copyNodePty();
 await copyAppEntry(path.join("src-tauri", "src-python"));
 await copyAppEntry("plugins");

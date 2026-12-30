@@ -116,8 +116,7 @@ function fakeCtx(
       verb === "add_thread_member" ||
       verb === "remove_thread_member" ||
       verb === "delete_thread" ||
-      verb === "set_thread_description" ||
-      verb === "rename_thread"
+      verb === "set_thread_description"
     ) {
       return { ok: true };
     }
@@ -769,9 +768,14 @@ describe("rail", () => {
     expect(screen.getByText("archive review")).toBeTruthy();
   });
 
-  it("renames a channel from the context menu inline input", async () => {
+  it("keeps the original channel when renaming from the context menu", async (test) => {
+    const rename = vi.fn(async () => ({ state: "refused", reason: "Channel replaced" }));
+    const capture = vi.spyOn(NexusUi.prototype, "captureThread").mockReturnValue(
+      { id: "original", name: "core-leads", rename } as unknown as ReturnType<NexusUi["captureThread"]>,
+    );
+    test.onTestFinished(() => capture.mockRestore());
     const { ctx, bound, invoke } = fakeCtx({
-      responses: CONNECTED,
+      responses: { ...CONNECTED, threads: { threads: [{ ...CONNECTED.threads.threads[0], threadId: "original" }] } },
       identity: { name: "Principal One" },
     });
     plugin.activate(ctx);
@@ -785,34 +789,167 @@ describe("rail", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: "Rename channel" }));
     const input = screen.getByLabelText("Rename core-leads");
     fireEvent.change(input, { target: { value: "ops-room" } });
+    expect(capture).toHaveBeenCalledWith("core-leads", "original");
     fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(rename).toHaveBeenCalledWith("ops-room"));
+    expect(capture).toHaveBeenCalledTimes(1);
+    expect(invoke).not.toHaveBeenCalledWith("rename_thread", expect.anything());
+    expect(ctx.nav.openSurface).not.toHaveBeenCalled();
+  });
 
-    await waitFor(() =>
-      expect(invoke).toHaveBeenCalledWith("rename_thread", {
-        name: "core-leads",
-        newName: "ops-room",
-      }),
-    );
-    expect(ctx.nav.openSurface).toHaveBeenCalledWith(
-      "nexus-conversation",
-      { mode: "thread", target: "ops-room", gatewayUrl: "http://g" },
-      expect.objectContaining({
-        title: "# ops-room",
-        chatBinding: expect.objectContaining({
-          resolverId: "lens.nexus.conversation",
-          target: { mode: "thread", gatewayUrl: "http://g", target: "ops-room" },
-        }),
-      }),
-      // C16: openConversation now self-declares its own context (4th arg).
-      {
-        subject: {
-          kind: "lens.plugins.nexus.thread",
-          id: "ops-room",
-          label: "ops-room",
-        },
-        purpose: "lens.auxiliary",
+  it("keeps remote create and post on the Gateway without independent local identity", async () => {
+    const { ctx, invoke } = fakeCtx({ responses: { ...CONNECTED, status: { ...CONNECTED.status, nodeId: "remote" },
+      create_thread: {}, post: {} } });
+    const ui = new NexusUi(ctx);
+    const { BRIDGE_SWITCH_KEYS: keys } = await import("./bridgeSwitches");
+    const previous = localStorage.getItem(keys.send);
+    try {
+      await ui.store.refresh();
+      localStorage.setItem(keys.send, "1");
+      vi.spyOn(ui.bridgeChannels, "isActive").mockReturnValue(true);
+      vi.spyOn(ui.bridgeChannels, "canSend").mockReturnValue(true);
+      vi.spyOn(ui.bridgeCommands, "isAvailable").mockReturnValue(true);
+      const create = vi.spyOn(ui.bridgeChannels, "createThread");
+      const post = vi.spyOn(ui.bridgeChannels, "postMessage");
+      const send = vi.spyOn(ui.bridgeCommands, "sendChat");
+      await ui.createThread("team", [], { open: false });
+      await ui.send("thread", "team", "hello");
+      expect(create).not.toHaveBeenCalled();
+      expect(post).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
+      expect(invoke).toHaveBeenCalledWith("create_thread", expect.objectContaining({ name: "team" }));
+      expect(invoke).toHaveBeenCalledWith("post", expect.objectContaining({ thread: "team" }));
+    } finally {
+      if (previous === null) localStorage.removeItem(keys.send); else localStorage.setItem(keys.send, previous);
+      ui.dispose();
+    }
+  });
+
+  it("times an early rename completion independently and retires the other window's grant", async () => {
+    const { nexusObjects } = await import("@/plugin/lensTransport");
+    const { Thread } = await import("@egregore/nexus-sdk/objects");
+    const { BRIDGE_SWITCH_KEYS: keys } = await import("./bridgeSwitches");
+    const { ctx } = fakeCtx({ responses: CONNECTED });
+    let receive!: (value: unknown) => void;
+    let time = 0;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => time);
+    vi.stubGlobal("lensElectron", {
+      bridgeLive: { onEvent: () => () => {} },
+      observeNexus: (_: string, __: string, callback: typeof receive) => { receive = callback; return () => {}; },
+      openNexus: async (_: string, bytes: Uint8Array) => {
+        const { callId } = JSON.parse(new TextDecoder().decode(bytes)).params;
+        const receipt = { callId, generation: "boot", target: "original" };
+        time = 2;
+        receive({ ...receipt, event: "command.done", result: null });
+        time = 123;
+        return new TextEncoder().encode(JSON.stringify({ ...receipt, accepted: true }));
       },
-    );
+    });
+    const nexus = nexusObjects()!;
+    vi.unstubAllGlobals();
+    const renamed = vi.spyOn(nexus, "renamed").mockImplementation(() => {});
+    Object.assign(ctx, { nexus });
+    const ui = new NexusUi(ctx);
+    const saved = [keys.agents, keys.send].map(k => [k, localStorage.getItem(k)] as const);
+    try {
+      await ui.store.refresh();
+      const snap = ui.store.getSnapshot();
+      const row = { ...CONNECTED.threads.threads[0], threadId: "original" };
+      vi.spyOn(ui.store, "getSnapshot").mockImplementation(() => ({
+        ...snap, status: { ...snap.status!, recordingMode: "bridge" }, threads: [row],
+      }));
+      vi.spyOn(ui.bridgeChannels, "binding", "get").mockReturnValue({
+        generation: "grant", daemonBootId: "boot", nodeId: "local", capabilities: [Thread.renameCapability],
+      });
+      vi.spyOn(ui.bridgeChannels, "isActive").mockReturnValue(true);
+      vi.spyOn(ui.bridgeChannels, "canSend").mockReturnValue(true);
+      vi.spyOn(ui.bridgeCommands, "isAvailable").mockReturnValue(true);
+      vi.spyOn(ui.bridgeAgents, "nodeId").mockReturnValue("local");
+      vi.spyOn(ui.bridgeChannels, "refresh").mockImplementation(async () => { time = 500; row.name = "ops"; });
+      for (const [key] of saved) localStorage.setItem(key, "1");
+      const thread = ui.captureThread(row.name, row.threadId)!;
+      await ui.renameThread(thread, "ops");
+      expect(renamed).toHaveBeenCalledWith("ops", 123, 2);
+      for (const [key] of saved) {
+        const captured = ui.captureThread(row.name, row.threadId)!;
+        localStorage.removeItem(key);
+        expect(captured.isCurrent()).toBe(false);
+        expect(ui.captureThread(row.name, row.threadId)).toBeUndefined();
+        window.dispatchEvent(new StorageEvent("storage", { key, oldValue: "1", newValue: null }));
+        localStorage.setItem(key, "1");
+        expect(captured.isCurrent()).toBe(false);
+      }
+    } finally {
+      clock.mockRestore();
+      for (const [k, v] of saved) if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v);
+      ui.dispose();
+    }
+  });
+
+  it.each(["stable", "epoch", "node", "grant"])("checks the channel source after completion (%s)", async change => {
+    const { ctx } = fakeCtx({ responses: CONNECTED });
+    const { BRIDGE_SWITCH_KEYS } = await import("./bridgeSwitches");
+    const key = BRIDGE_SWITCH_KEYS.send, previous = localStorage.getItem(key);
+    const agents = BRIDGE_SWITCH_KEYS.agents, before = localStorage.getItem(agents);
+    let finish!: () => void;
+    const completion = new Promise(resolve => { finish = () => resolve({ state: "done" }); });
+    const renamed = vi.fn();
+    const rename = vi.fn(async () => ({ state: "accepted", completion }));
+    Object.assign(ctx, { nexus: {
+      renamed, completedAt: () => performance.now(), retire: vi.fn(),
+      thread: (_: unknown, row: { threadId: string }, current: () => boolean) =>
+        ({ id: row.threadId, rename, isCurrent: current }),
+    } });
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh();
+      let node = "node", generation = "grant", epoch = 1;
+      vi.spyOn(ui.bridgeChannels, "binding", "get").mockImplementation(() => ({
+        generation, daemonBootId: "boot", nodeId: "node", capabilities: [],
+      }));
+      vi.spyOn(ui.bridgeChannels, "isActive").mockReturnValue(true);
+      vi.spyOn(ui.bridgeChannels, "canSend").mockReturnValue(true);
+      vi.spyOn(ui.bridgeCommands, "isAvailable").mockReturnValue(true);
+      vi.spyOn(ui.bridgeAgents, "nodeId").mockImplementation(() => node);
+      const snapshot = ui.store.getSnapshot();
+      const row = { ...CONNECTED.threads.threads[0], threadId: "original" };
+      vi.spyOn(ui.store, "getSnapshot").mockImplementation(() => ({
+        ...snapshot, sourceEpoch: epoch, status: { ...snapshot.status!, recordingMode: "bridge" }, threads: [row],
+      }));
+      localStorage.setItem(agents, "1");
+      localStorage.setItem(key, "0");
+      expect(ui.captureThread(row.name, row.threadId)).toBeUndefined();
+      localStorage.setItem(key, "1");
+      const thread = ui.captureThread(row.name, row.threadId);
+      expect(thread).toBeDefined();
+      vi.spyOn(ui.bridgeChannels, "refresh").mockImplementation(async () => {
+        row.name = "ops-room";
+        if (change === "epoch") epoch++;
+        if (change === "node") node = "replacement";
+        if (change === "grant") generation = "replacement";
+      });
+      const result = ui.renameThread(thread, "ops-room");
+      await Promise.resolve();
+      expect(ctx.nav.openSurface).not.toHaveBeenCalled();
+      expect(renamed).not.toHaveBeenCalled();
+      finish();
+      if (change !== "stable") {
+        await expect(result).rejects.toThrow("channel changed");
+        expect(renamed).not.toHaveBeenCalled();
+        expect(ctx.nav.openSurface).not.toHaveBeenCalled();
+        return;
+      }
+      await expect(result).resolves.toBe("ops-room");
+      expect(renamed).toHaveBeenCalledWith("ops-room", expect.any(Number), expect.any(Number));
+      expect(renamed.mock.calls[0][2]).toBeGreaterThanOrEqual(renamed.mock.calls[0][1]);
+      expect(ctx.nav.openSurface).toHaveBeenCalledWith("nexus-conversation",
+        expect.objectContaining({ mode: "thread", target: "ops-room" }), expect.anything(), expect.anything());
+    } finally {
+      if (before === null) localStorage.removeItem(agents); else localStorage.setItem(agents, before);
+      if (previous === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, previous);
+      ui.dispose();
+    }
   });
 
   it("deletes a channel from the context menu after confirmation and refreshes the registry", async () => {

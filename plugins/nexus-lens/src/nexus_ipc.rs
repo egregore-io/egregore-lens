@@ -82,6 +82,8 @@ pub struct DaemonEndpoint {
     pub token: String,
     #[serde(default)]
     pub daemon_boot_id: String,
+    #[serde(default)]
+    pub command_events: bool,
 }
 
 pub fn read_daemon_endpoint(home: &Path) -> Result<DaemonEndpoint> {

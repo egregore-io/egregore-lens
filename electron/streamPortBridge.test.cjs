@@ -180,6 +180,26 @@ function makeFakeWindowEvent() {
   return { sender, senderFrame: sender.mainFrame };
 }
 
+function makeWindowBinding(windows, event, grant) {
+  return {
+    ...grant,
+    current: () => true,
+    signal: new AbortController().signal,
+    transport: {
+      async write(bytes) {
+        const res = await windows.dispatch(event, grant.generation, bytes);
+        if (res === "not_reached" || res === "unknown") {
+          throw Object.assign(new Error(res), { state: res });
+        }
+        if (res && typeof res === "object" && !(res instanceof Uint8Array) && typeof res.reason === "string") {
+          throw Object.assign(new Error(res.reason), { state: "refused" });
+        }
+        return res;
+      },
+    },
+  };
+}
+
 test("nexusWindows enforces per-window Account bindings, stale-signing checks, and cross-window isolation", async () => {
   const sdk = await loadSdkObjects();
   const { Agent, Account } = sdk;
@@ -314,14 +334,8 @@ test("nexusWindows enforces per-window Account bindings, stale-signing checks, a
 
   const grantA = await windows.grant(winA, "boot-acct", () => true);
   const grantB = await windows.grant(winB, "boot-acct", () => true);
-  const bindingA = {
-    ...grantA, current: () => true, signal: new AbortController().signal,
-    transport: { write: bytes => windows.dispatch(winA, grantA.generation, bytes) },
-  };
-  const bindingB = {
-    ...grantB, current: () => true, signal: new AbortController().signal,
-    transport: { write: bytes => windows.dispatch(winB, grantB.generation, bytes) },
-  };
+  const bindingA = makeWindowBinding(windows, winA, grantA);
+  const bindingB = makeWindowBinding(windows, winB, grantB);
 
   // Unbound mutations and loginStart are refused before loading rows.
   const unboundAcct = new Account(bindingA, { id: "acct_1" });
@@ -380,6 +394,15 @@ test("nexusWindows enforces per-window Account bindings, stale-signing checks, a
     committedWrites.map(w => w.inner),
     ["accounts.rename", "accounts.attach", "accounts.login.start", "accounts.login.cancel", "accounts.remove"],
   );
+  windows.reset();
+
+  // Fresh local daemon without nodeId keeps Account reads read-only and blocks writes.
+  nodeId = null;
+  const grantRo = await windows.grant(winA, "boot-acct", () => true);
+  const bindingRo = makeWindowBinding(windows, winA, grantRo);
+  assert.equal((await Account.list(bindingRo)).state, "done");
+  assert.equal((await new Account(bindingRo, { id: "acct_1" }).rename("ReadOnly")).state, "not_reached");
+  assert.equal(committedWrites.length, 5);
   windows.reset();
 });
 
@@ -511,14 +534,8 @@ test("nexusWindows enforces per-window ScheduledJob bindings, disables create, a
 
   const grantA = await windows.grant(winA, "boot-jobs", () => true);
   const grantB = await windows.grant(winB, "boot-jobs", () => true);
-  const bindingA = {
-    ...grantA, current: () => true, signal: new AbortController().signal,
-    transport: { write: bytes => windows.dispatch(winA, grantA.generation, bytes) },
-  };
-  const bindingB = {
-    ...grantB, current: () => true, signal: new AbortController().signal,
-    transport: { write: bytes => windows.dispatch(winB, grantB.generation, bytes) },
-  };
+  const bindingA = makeWindowBinding(windows, winA, grantA);
+  const bindingB = makeWindowBinding(windows, winB, grantB);
 
   // Load ScheduledJob, Agent, and JobSource in Window A.
   assert.equal((await Agent.list(bindingA)).state, "done");

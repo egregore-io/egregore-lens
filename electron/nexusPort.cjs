@@ -108,7 +108,7 @@ function nexusWindows(connect, objects) {
         if (scope.rows.get(kind) !== rows) return "unknown";
         const value = decode(reply);
         const agents = kind === "Agent";
-        if (agents && (!scope.nexus.nodeId || value.nodeId !== scope.nexus.nodeId)) return "unknown";
+        if (agents && value.nodeId !== scope.nexus.nodeId) return "unknown";
         const list = agents ? sdk.Agent.decodeRoster(value).agents : sdk.Question.decodePending(value).items;
         const verified = new Map();
         for (const row of list) {
@@ -117,7 +117,8 @@ function nexusWindows(connect, objects) {
             return "unknown";
           verified.set(id, row);
         }
-        scope.rows.set(kind, verified);
+        // A fresh local daemon can have no node ID. Its roster is read-only.
+        if (scope.nexus.nodeId) scope.rows.set(kind, verified);
       }
       return reply;
     } catch (error) {

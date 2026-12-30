@@ -94,16 +94,17 @@ test("retiring the window or replacing a session during signing blocks the old c
   sender.mainFrame = {};
   sender.isDestroyed = () => false;
   const event = { sender, senderFrame: sender.mainFrame };
-  let connections = 0, writes = 0, sessionId = "first", signing, release;
+  let nodeId = "local", connections = 0, writes = 0, sessionId = "first", signing, release;
   const windows = nexusWindows(async () => {
     connections++;
-    return { daemonBootId: "boot", nodeId: "local", capabilities: [], transport: {
+    return { daemonBootId: "boot", nodeId, capabilities: [], transport: {
       async write(bytes, options) {
         const call = JSON.parse(new TextDecoder().decode(bytes));
         if (options.operator) return Buffer.from(JSON.stringify({
-          nodeId: "local", daemonBootId: "stream", livePosition: { bootId: "stream", liveSeq: 1 },
+          nodeId, daemonBootId: "stream", livePosition: { bootId: "stream", liveSeq: 1 },
           agents: [{ agentId: "id", name: "worker", sessionId }],
         }));
+        if (!options.authorize(call)) throw Object.assign(new Error(), { state: "not_reached" });
         signing();
         await new Promise(resolve => { release = resolve; });
         if (!options.current() || !options.authorize(call)) throw Object.assign(new Error(), { state: "not_reached" });
@@ -136,6 +137,15 @@ test("retiring the window or replacing a session during signing blocks the old c
   assert.equal(host.current(), true);
   windows.reset();
   assert.equal(host.current(), false);
+  nodeId = null;
+  const grant = await windows.grant(event, "boot", () => true);
+  const binding = { ...grant, current: () => true, signal: new AbortController().signal,
+    transport: { write: bytes => windows.dispatch(event, grant.generation, bytes) } };
+  const roster = await Agent.list(binding);
+  assert.equal(roster.state, "done");
+  assert.equal((await new Agent(binding, roster.value.agents[0]).stop()).state, "not_reached");
+  assert.equal(writes, 1);
+  windows.reset();
 });
 
 test("retiring a main-frame scope rejects a profile read still awaiting connection", async () => {

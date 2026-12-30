@@ -298,7 +298,7 @@ function NerveCenterTab({
     return (
       <div className="lens-nerve-tab lens-nerve-knowledge">
         <Suspense fallback={null}>
-          {guides.length > 0 && <KnowledgeBase guides={guides} place={knowledge} onPlace={(place) => onTarget({ section: place })} onRecords={() => openSection(null)} />}
+          {guides.length > 0 && <KnowledgeBase guides={guides} projectId={projectId} place={knowledge} onPlace={(place) => onTarget({ section: place })} onRecords={() => openSection(null)} />}
         </Suspense>
       </div>
     );

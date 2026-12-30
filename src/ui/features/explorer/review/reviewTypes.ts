@@ -79,6 +79,8 @@ export interface ReviewCanvasRenderProps {
   onOpenNote: (id: string) => void;
   /** Guest measurements for the displayed version only; never persisted. */
   onMissingNotes?: (ids: string[]) => void;
+  /** True when the active draft's anchor element is absent on the displayed version. */
+  onDraftMissing?: (missing: boolean) => void;
   jumpTo: { id: string; serial: number } | null;
   onPageCount: (count: number) => void;
   pendingEdits: ReviewTextEdit[];

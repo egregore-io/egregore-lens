@@ -372,8 +372,11 @@ function MockupReviewVisit({
     }
   };
   const latestRef = useRef<number | undefined>(undefined);
+  const autoPinnedRef = useRef(false);
+  const editingVersionRef = useRef<number | null>(editingVersion);
+  editingVersionRef.current = editingVersion;
   const working = useRef(false);
-  working.current = canvasMode === "note" || Boolean(elementEdit?.edit);
+  working.current = canvasMode === "note" || Boolean(elementEdit?.edit) || editingVersionRef.current !== null;
   const operator = useOperatorIdentity({ projectId: file?.project_id ?? null });
   const snapshotItems = useMemo(() => (file ? reviewSnapshotItems(file.marks) : []), [file]);
   const owner = useMockupOwner({ path, file, sourceAgent, hasDrafts: snapshotItems.length > 0 });
@@ -417,7 +420,11 @@ function MockupReviewVisit({
     // A version made elsewhere is in the list at once; the page someone works on stays the one shown.
     const before = latestRef.current;
     if (before !== undefined && answer.value.versions.at(-1)?.number !== before && working.current) {
-      setChosenVersion((chosen) => chosen ?? before);
+      setChosenVersion((chosen) => {
+        if (chosen !== null) return chosen;
+        autoPinnedRef.current = true;
+        return before;
+      });
     }
     publish(answer.value);
   }, [publish]);
@@ -436,16 +443,22 @@ function MockupReviewVisit({
 
   const latest = file?.versions.at(-1)?.number;
   latestRef.current = latest;
-  const editingVersionRef = useRef<number | null>(editingVersion);
-  editingVersionRef.current = editingVersion;
   const handleEditingVersion = useCallback(
     (next: number | null) => {
       setEditingVersion(next);
-      if (next === null) setChosenVersion((prev) => (prev === latest ? null : prev));
+      if (next === null) {
+        if (autoPinnedRef.current) {
+          autoPinnedRef.current = false;
+          setChosenVersion(null);
+        } else {
+          setChosenVersion((prev) => (prev === latest ? null : prev));
+        }
+      }
     },
     [latest],
   );
   const selectVersion = useCallback((number: number) => {
+    autoPinnedRef.current = false;
     setReviewTool((current) => (current === "edit" ? "note" : current));
     setCompareLeftId(null);
     setCompareRightId(null);
@@ -725,6 +738,11 @@ function MockupReviewVisit({
       {readError && (
         <div className="review-error" role="alert">
           {readError} {retry}
+        </div>
+      )}
+      {latest !== undefined && shown.number < latest && canvasMode === "note" && (
+        <div className="review-bar" role="status">
+          <span>v{latest} is ready — you&apos;re still on v{shown.number} until this note is saved.</span>
         </div>
       )}
       <ReviewCopyNotice file={file} retry={retry} onReplace={api.replaceCopy && ((former) =>

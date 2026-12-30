@@ -1007,15 +1007,20 @@ it("keeps a begun note that is left until the person goes on with it or discards
   fireEvent.keyDown(place()!, { key: "Escape" });
   expect(place()).toBeNull();
   expect(waiting()!.textContent).toContain("Narrow the rail");
-  // Another version of the page comes while a second one is written: both wait, also after a restart.
+  // A new version arriving leaves the started draft open in place; only the explicitly left note waits.
   begin("Lift the bar");
   layer.rerender(<ReviewNoteDraftContext.Provider value={store}><ReviewLayer {...props} versions={[...props.versions, { ...props.versions.at(-1)!, number: props.version + 1 }]} version={props.version + 1} /></ReviewNoteDraftContext.Provider>);
-  expect(within(waiting()!).getAllByRole("listitem")).toHaveLength(2);
+  expect(place()!.value).toBe("Lift the bar");
+  expect(within(waiting()!).getAllByRole("listitem")).toHaveLength(1);
+  expect(waiting()!.textContent).toContain("Narrow the rail");
   layer.unmount();
   layer = show();
-  expect(within(waiting()!).getAllByRole("listitem")).toHaveLength(2);
+  expect(place()!.value).toBe("Lift the bar");
+  expect(within(waiting()!).getAllByRole("listitem")).toHaveLength(1);
   fireEvent.click(within(waiting()!).getAllByRole("button", { name: "Go on writing" })[0]!);
   expect(place()!.value).toBe("Narrow the rail");
+  expect(within(waiting()!).getAllByRole("listitem")).toHaveLength(1);
+  expect(waiting()!.textContent).toContain("Lift the bar");
   fireEvent.click(within(waiting()!).getByRole("button", { name: "Discard" }));
   expect(waiting()).toBeNull();
   // Nothing written, nothing to keep; thrown away on purpose, nothing left either.
@@ -1025,6 +1030,78 @@ it("keeps a begun note that is left until the person goes on with it or discards
   begin("Not this one");
   fireEvent.click(button("Delete"));
   expect(waiting()).toBeNull();
+});
+
+it("keeps Note active and saves every note while ten new versions arrive", async () => {
+  const saved: string[] = [];
+  const onToolChange = vi.fn();
+  const base = setup({
+    mockupDock: "desktop",
+    onToolChange,
+    onCreateNote: async (_anchor, body) => {
+      saved.push(body);
+      return `note-${saved.length}`;
+    },
+  });
+  let versions = [...base.props.versions];
+  let version = base.props.version;
+  const rerenderLayer = () =>
+    base.view.rerender(
+      <ReviewLayer
+        {...base.props}
+        tool="note"
+        versions={versions}
+        version={version}
+        onToolChange={onToolChange}
+      />,
+    );
+  const box = () => screen.getByRole("textbox", { name: /what should change/i }) as HTMLTextAreaElement;
+  for (let i = 1; i <= 10; i += 1) {
+    fireEvent.click(button("Select region"));
+    fireEvent.change(box(), { target: { value: `Note ${i}` } });
+    // A new version arrives while the note is being typed.
+    version += 1;
+    versions = [...versions, { number: version, author: "Agent" }];
+    rerenderLayer();
+    expect(box().value).toBe(`Note ${i}`);
+    fireEvent.keyDown(box(), { key: "Enter", ctrlKey: true });
+    await waitFor(() => expect(saved).toHaveLength(i));
+  }
+  expect(saved).toEqual(Array.from({ length: 10 }, (_, i) => `Note ${i + 1}`));
+  expect(onToolChange).not.toHaveBeenCalledWith("edit");
+});
+
+it("restores Note mode when resuming a waiting draft and warns when its place disappears", () => {
+  const onToolChange = vi.fn();
+  let triggerDraftMissing: ((missing: boolean) => void) | undefined;
+  const box: { saved: ReviewNoteDraft | null } = { saved: null };
+  const store = { get: () => box.saved, set: (next: ReviewNoteDraft | null) => { box.saved = next; } };
+  const props = setup().props;
+  cleanup();
+  render(
+    <ReviewNoteDraftContext.Provider value={store}>
+      <ReviewLayer
+        {...props}
+        mockupDock="desktop"
+        tool="note"
+        toolInactive
+        onToolChange={onToolChange}
+        renderCanvas={(canvasProps) => {
+          triggerDraftMissing = canvasProps.onDraftMissing;
+          return <button type="button" onClick={() => canvasProps.onAnchor(anchor)}>Place</button>;
+        }}
+      />
+    </ReviewNoteDraftContext.Provider>,
+  );
+  fireEvent.click(button("Place"));
+  fireEvent.change(screen.getByRole("textbox", { name: /what should change/i }), { target: { value: "Keep this" } });
+  act(() => triggerDraftMissing?.(true));
+  expect(screen.getByRole("status").textContent).toContain("isn't on v1");
+  expect((screen.getByRole("textbox", { name: /what should change/i }) as HTMLTextAreaElement).value).toBe("Keep this");
+  fireEvent.keyDown(screen.getByRole("textbox", { name: /what should change/i }), { key: "Escape" });
+  onToolChange.mockClear();
+  fireEvent.click(button("Go on writing"));
+  expect(onToolChange).toHaveBeenCalledWith("note");
 });
 
 it.each([true, false])("a note that is saved (%s) after the file was left: kept and said when it failed, forgotten when it did not", async (works) => {

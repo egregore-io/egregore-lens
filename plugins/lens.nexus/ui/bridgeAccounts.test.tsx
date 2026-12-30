@@ -14,6 +14,7 @@ import { makeNexusUsageStrip } from "./components/NexusUsageStrip";
 import { ProviderManagementDeco } from "./ProviderManagementDeco";
 import { NexusUi } from "./runtime";
 import { NexusStore } from "./store";
+import type { NexusStatus } from "./model";
 import type { PluginContext } from "./plugin-api";
 
 type EmitFn = Parameters<BridgeLiveTransport["onEvent"]>[0];
@@ -25,7 +26,6 @@ function makeSdkBinding(handler: (call: Record<string, unknown>) => unknown | Pr
   const controller = new AbortController();
   const seen: Array<Record<string, unknown>> = [];
   const binding: ObjectBinding = {
-    generation: "boot_accounts_test",
     daemonBootId: "boot_accounts_test",
     capabilities: [],
     signal: controller.signal,
@@ -545,9 +545,7 @@ describe("bridgeAccounts", () => {
     mock.connect();
     const connectNexus = vi.fn();
 
-    let status: Parameters<ConstructorParameters<typeof BridgeAccountsClient>[1]>[0] extends never
-      ? ReturnType<ConstructorParameters<typeof BridgeAccountsClient>[1]>
-      : never = null;
+    let status: NexusStatus | null = null;
     const client = new BridgeAccountsClient(hub, () => status, () => "node_local_live", {
       connectNexus,
     });

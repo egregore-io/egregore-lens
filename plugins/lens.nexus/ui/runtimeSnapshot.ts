@@ -1,3 +1,4 @@
+import { Agent, type AgentHealth } from "@egregore/nexus-sdk/objects";
 import { parseRuntimeModelReport, type RuntimeModelReport } from "./runtimeTelemetry";
 import { normalizeNexusSubagents, type NexusSubagent } from "@/ui/features/subagents";
 
@@ -23,6 +24,7 @@ export type RuntimeSnapshotRow = {
   accountLoginHandle?: string | null;
   accountLoginName?: string | null;
   supervisionReport?: RuntimeSupervisionReport;
+  health?: AgentHealth;
   subagents?: NexusSubagent[];
 };
 export type RuntimeUnavailableReason = "unauthorized" | "notFound" | "unavailable" | "invalidSnapshot";
@@ -99,6 +101,9 @@ function row(value: unknown): RuntimeSnapshotRow {
       if (sup[key] != null) parsedSup[key] = text(sup[key], `supervisionReport.${key}`);
     }
     parsed.supervisionReport = parsedSup;
+  }
+  if (wire.health != null) {
+    parsed.health = Agent.decodeHealth(wire.health);
   }
   if (wire.subagents != null) {
     const subagents = normalizeNexusSubagents(wire.subagents);

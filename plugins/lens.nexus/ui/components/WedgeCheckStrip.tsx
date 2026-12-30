@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Agent, type AgentHealth } from "@egregore/nexus-sdk/objects";
 import { isBridgeOnlyAuthority } from "../bridgeAgents";
 import {
   isNexusDeliveryConfirmed,
@@ -15,8 +16,10 @@ import {
 import {
   DEFAULT_BUSY_SILENCE_THRESHOLD_SECS,
   DEFAULT_IDLE_PENDING_THRESHOLD_SECS,
+  PREVIOUS_BUILD_NOTE,
   evaluateHarnessWedgeCheck,
   liveDeliveryState,
+  resolveWedgeHarnessKind,
   type AgentDoctorSnapshot,
   type WedgeActionId,
   type WedgeCheckVerdict,
@@ -198,9 +201,211 @@ export type SessionWedgeRuntimeInput = Pick<
   | "lastHeartbeat"
   | "modelReport"
   | "supervisionReport"
+  | "health"
   | "incarnationRevision"
   | "remote"
 >;
+
+/**
+ * Evaluate local session health strictly from validated `Agent.health`
+ * (`Agent.decodeHealth`), prioritizing `delivery_stalled` first and keeping
+ * `previousBuild` as a quiet info note when `state === "healthy"`.
+ * Returns `null` when `state === "unknown"` (e.g. 0.3.9 daemons without
+ * `Agent.health`) so the caller falls back to quiet `Agent` presence/supervision
+ * checks without calling `agent.doctor`.
+ */
+export function evaluateLocalAgentHealth(
+  evidence: WedgeEvidence,
+  rawHealth: AgentHealth | unknown,
+): WedgeCheckVerdict | null {
+  const health = Agent.decodeHealth(rawHealth);
+  if (health.state === "unknown") return null;
+
+  const harnessKind = resolveWedgeHarnessKind(evidence.harness, evidence.transport);
+  const harnessLabel = (evidence.harness || harnessKind).trim();
+
+  if (health.state === "healthy") {
+    if (health.previousBuild === true) {
+      return {
+        kind: "plain_fact",
+        tone: "info",
+        harnessKind,
+        elapsedSecs: 0,
+        headline: PREVIOUS_BUILD_NOTE,
+        facts: [],
+        actions: [],
+      };
+    }
+    return { kind: "active" };
+  }
+
+  const reasons = health.reasons;
+  const facts: string[] = [];
+  if (evidence.runtimeActive === false) {
+    facts.push("process not active");
+  } else if (evidence.runtimeActive === true) {
+    facts.push("process alive");
+  }
+  const presence = (evidence.presence ?? "").trim().toLowerCase();
+  if (presence) facts.push(`status: ${presence.replace(/_/g, " ")}`);
+  if (
+    reasons.includes("delivery_stalled") &&
+    typeof health.pendingDeliveries === "number" &&
+    health.pendingDeliveries > 0
+  ) {
+    facts.push(`queued: ${health.pendingDeliveries}`);
+  }
+  if (health.previousBuild === true) {
+    facts.push("previous Nexus build (restart to update)");
+  }
+
+  const isPty = (evidence.transport ?? "").trim().toLowerCase() !== "acp";
+  const buildHealthActions = (primaryReason: string): WedgeOfferedAction[] => {
+    const actions: WedgeOfferedAction[] = [];
+    if (primaryReason === "delivery_stalled") {
+      actions.push({
+        id: "reconcile_queue",
+        label: "Reconcile queue",
+        description: "Refresh the queued message projection for this session.",
+      });
+      if (isPty) {
+        actions.push({
+          id: "open_terminal",
+          label: "Open terminal",
+          description: "Inspect the agent's live terminal.",
+        });
+      }
+      actions.push({
+        id: "interrupt",
+        label: "Interrupt",
+        description: "Interrupt the active turn if the session is stuck.",
+        tone: "warn",
+      });
+      return actions;
+    }
+    if (primaryReason === "process_dead" || primaryReason === "backend_unavailable") {
+      actions.push({
+        id: "resume",
+        label: "Resume",
+        description: "Restart the agent session.",
+        tone: "warn",
+      });
+      return actions;
+    }
+    if (isPty && (primaryReason === "input_unresponsive" || primaryReason === "prompt_not_ready")) {
+      actions.push(
+        {
+          id: "open_terminal",
+          label: "Open terminal",
+          description: "Inspect the agent's live terminal.",
+        },
+        {
+          id: "redraw",
+          label: "Redraw",
+          description: "Redraw the attached terminal.",
+        },
+      );
+      return actions;
+    }
+    if (primaryReason === "inconsistent_state") {
+      actions.push({
+        id: "interrupt",
+        label: "Interrupt",
+        description: "Clear a stuck turn state.",
+      });
+    }
+    return actions;
+  };
+
+  // Prioritize the stuck message (`delivery_stalled`) first.
+  if (reasons.includes("delivery_stalled")) {
+    const pending =
+      typeof health.pendingDeliveries === "number" && health.pendingDeliveries > 0
+        ? health.pendingDeliveries
+        : 0;
+    const reason =
+      pending > 0
+        ? `Message delivery stalled (${pending} queued)`
+        : "Message delivery stalled";
+    return {
+      kind: "confirmed_wedged",
+      harnessKind,
+      elapsedSecs: 0,
+      headline: `Wedged — ${reason}`,
+      reason,
+      facts,
+      actions: buildHealthActions("delivery_stalled"),
+    };
+  }
+  if (reasons.includes("process_dead") || reasons.includes("backend_unavailable")) {
+    const reason = `${harnessLabel} process or backend is not alive`;
+    return {
+      kind: "confirmed_wedged",
+      harnessKind,
+      elapsedSecs: 0,
+      headline: `Wedged — ${reason}`,
+      reason,
+      facts,
+      actions: buildHealthActions("process_dead"),
+    };
+  }
+  if (reasons.includes("quota_exhausted")) {
+    const reason = `${harnessLabel} quota exhausted`;
+    return {
+      kind: "confirmed_wedged",
+      harnessKind,
+      elapsedSecs: 0,
+      headline: `Wedged — ${reason}`,
+      reason,
+      facts,
+      actions: buildHealthActions("quota_exhausted"),
+    };
+  }
+  if (reasons.includes("external_holder")) {
+    const reason = "Conversation is held by another process";
+    return {
+      kind: "confirmed_wedged",
+      harnessKind,
+      elapsedSecs: 0,
+      headline: `Wedged — ${reason}`,
+      reason,
+      facts,
+      actions: buildHealthActions("external_holder"),
+    };
+  }
+  if (reasons.includes("input_unresponsive")) {
+    const reason = `${harnessLabel} input is unresponsive`;
+    return {
+      kind: "confirmed_wedged",
+      harnessKind,
+      elapsedSecs: 0,
+      headline: `Wedged — ${reason}`,
+      reason,
+      facts,
+      actions: buildHealthActions("input_unresponsive"),
+    };
+  }
+  if (reasons.includes("prompt_not_ready")) {
+    const reason = `${harnessLabel} prompt is not ready`;
+    return {
+      kind: "confirmed_wedged",
+      harnessKind,
+      elapsedSecs: 0,
+      headline: `Wedged — ${reason}`,
+      reason,
+      facts,
+      actions: buildHealthActions("prompt_not_ready"),
+    };
+  }
+  return {
+    kind: "plain_fact",
+    harnessKind,
+    elapsedSecs: 0,
+    headline: `${harnessLabel} health check flagged (${(reasons[0] ?? "inconsistent_state").replace(/_/g, " ")})`,
+    facts,
+    actions: buildHealthActions("inconsistent_state"),
+  };
+}
 
 /**
  * Pure live-evidence projector used by `SessionWedgeCheckBand`.
@@ -623,6 +828,10 @@ export function SessionWedgeCheckBand({
       if (evidence.runtimeStopped || presence === "offline" || evidence.pendingHitlCount > 0) {
         return { kind: "active" };
       }
+      const sdkHealthVerdict = evaluateLocalAgentHealth(evidence, runtime?.health);
+      if (sdkHealthVerdict !== null) {
+        return sdkHealthVerdict;
+      }
       const supervisionState = runtime?.supervisionReport?.state?.trim().toLowerCase() ?? "";
       const supervisionFault =
         supervisionState === "failed" ||
@@ -686,6 +895,7 @@ export function SessionWedgeCheckBand({
     awaitingTransientConfirmation,
     doctorUnavailableReason,
     evidence,
+    runtime?.health,
     runtime?.supervisionReport?.detail,
     runtime?.supervisionReport?.reason,
     runtime?.supervisionReport?.state,

@@ -1154,6 +1154,24 @@ describe("AgentLifecycleTracker", () => {
       authorized = true;
       await ui.store.refresh();
       vi.mocked(ctx.fail).mockClear();
+      if (reason === "in_context") {
+        ui.sessionStream.apply({
+          session: "reviewer",
+          runtimeSessionId: "s_reviewer",
+          agentId: "a_reviewer",
+          op: "delivery_status",
+          delivery: {
+            stage: "recorded",
+            state: "in_context",
+            tier: "pact",
+            kind: "pact_recorded",
+            clientMessageId: "msg_pre",
+            deliveryEpoch: "ep_1",
+            deliveredSeq: 5,
+            ts: 1_000,
+          },
+        });
+      }
       const op = await ui.runAgentLifecycleAction(MEMBER_LIVE, action);
       await vi.advanceTimersByTimeAsync(0);
 
@@ -1195,12 +1213,64 @@ describe("AgentLifecycleTracker", () => {
         if (reason === "ready") ui.agentLifecycle.reconcileCanonicalRuntimes(GATEWAY, [RUNTIME_LIVE], fresh);
         if (reason === "new_turn") ui.agentLifecycle.reconcileCanonicalRuntimes(GATEWAY, [{ ...RUNTIME_LIVE, presence: "busy", turnActive: true }], fresh);
         if (reason === "in_context") {
-          for (const delta of [-1, 1]) {
-            receive({ op: "delivery_status", session: "reviewer", gateway: GATEWAY, agentId: "a_reviewer", runtimeSessionId: "s_reviewer",
-              delivery: { state: "in_context", tier: "pact", kind: "pact_recorded", clientMessageId: "msg", ts: failure.updatedAt + delta } });
-            await vi.advanceTimersByTimeAsync(20);
-            if (delta < 0) expect(ui.agentLifecycle.getOperation(GATEWAY, "a_reviewer", "s_reviewer")).toBe(failure);
-          }
+          // A pre-failure recorded message (seq <= 5) replayed with a NEWER wall-clock ts must NOT
+          // clear the failure, even with a brand-new message ID at stale seq 4.
+          receive({
+            op: "delivery_status",
+            session: "reviewer",
+            gateway: GATEWAY,
+            agentId: "a_reviewer",
+            runtimeSessionId: "s_reviewer",
+            delivery: {
+              stage: "recorded",
+              state: "in_context",
+              tier: "pact",
+              kind: "pact_recorded",
+              clientMessageId: "msg_pre",
+              deliveryEpoch: "ep_1",
+              deliveredSeq: 5,
+              ts: failure.updatedAt + 500,
+            },
+          });
+          receive({
+            op: "delivery_status",
+            session: "reviewer",
+            gateway: GATEWAY,
+            agentId: "a_reviewer",
+            runtimeSessionId: "s_reviewer",
+            delivery: {
+              stage: "recorded",
+              state: "in_context",
+              tier: "pact",
+              kind: "pact_recorded",
+              clientMessageId: "msg_stale_seq",
+              deliveryEpoch: "ep_1",
+              deliveredSeq: 4,
+              ts: failure.updatedAt + 900,
+            },
+          });
+          await vi.advanceTimersByTimeAsync(20);
+          expect(ui.agentLifecycle.getOperation(GATEWAY, "a_reviewer", "s_reviewer")).toBe(failure);
+
+          // New post-failure ID at higher deliveredSeq clears even with a REVERSED wall-clock ts.
+          receive({
+            op: "delivery_status",
+            session: "reviewer",
+            gateway: GATEWAY,
+            agentId: "a_reviewer",
+            runtimeSessionId: "s_reviewer",
+            delivery: {
+              stage: "recorded",
+              state: "in_context",
+              tier: "pact",
+              kind: "pact_recorded",
+              clientMessageId: "msg_post",
+              deliveryEpoch: "ep_1",
+              deliveredSeq: 6,
+              ts: failure.updatedAt - 500,
+            },
+          });
+          await vi.advanceTimersByTimeAsync(20);
         }
         expect(log).toHaveBeenCalledWith(expect.objectContaining({
           event: "agent.lifecycle.failure_cleared", data: expect.objectContaining({ reason }),
@@ -1306,6 +1376,78 @@ describe("AgentLifecycleTracker", () => {
       }
     } finally {
       ui.dispose();
+    }
+  });
+
+  it("clears failed lifecycle on new post-failure recorded ID with equal timestamp without wall-clock comparison", async () => {
+    vi.useFakeTimers();
+    let receive!: (mutation: unknown) => void;
+    const ctx = {
+      backend: {
+        invoke: vi.fn(async (verb: string) => {
+          if (verb === "status") return { ...OPERATOR_STATUS, agentLifecycleAuthorized: true };
+          if (verb === "members") return { members: [MEMBER_LIVE] };
+          if (verb === "threads") return { threads: [] };
+          if (verb === "runtimes") return { runtimes: [RUNTIME_LIVE] };
+          if (verb === "agent_lifecycle_submit") {
+            return { commandId: "cmd_eq_1", status: "pending", createdAt: 100, revision: 1, seq: 1 };
+          }
+          if (verb === "agent_lifecycle_status") {
+            return {
+              commandId: "cmd_eq_1",
+              agentId: "a_reviewer",
+              sessionId: "s_reviewer",
+              action: "restart",
+              phase: "failed",
+              reason: "busy",
+              detail: null,
+              revision: 2,
+            };
+          }
+          return {};
+        }),
+      },
+      storage: { get: (_k: string, d: unknown) => d, set: vi.fn() },
+      events: {
+        on: (name: string, cb: typeof receive) => {
+          if (name === "session-stream") receive = cb;
+          return () => {};
+        },
+      },
+      nav: { openSurface: vi.fn(), focusSurface: vi.fn(), closeSurface: vi.fn() },
+      fail: vi.fn(),
+    } as unknown as PluginContext;
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh();
+      await ui.runAgentLifecycleAction(MEMBER_LIVE, "restart");
+      await vi.advanceTimersByTimeAsync(0);
+      const failure = ui.agentLifecycle.getOperation(GATEWAY, "a_reviewer", "s_reviewer");
+      expect(failure?.phase).toBe("failed");
+
+      // New post-failure recorded ID with EQUAL timestamp (ts === failure.updatedAt) clears the failure.
+      receive({
+        op: "delivery_status",
+        session: "reviewer",
+        gateway: GATEWAY,
+        agentId: "a_reviewer",
+        runtimeSessionId: "s_reviewer",
+        delivery: {
+          stage: "recorded",
+          state: "in_context",
+          tier: "pact",
+          kind: "pact_recorded",
+          clientMessageId: "msg_equal_ts",
+          deliveryEpoch: "ep_eq",
+          deliveredSeq: 1,
+          ts: failure!.updatedAt,
+        },
+      });
+      await vi.advanceTimersByTimeAsync(20);
+      expect(ui.agentLifecycle.getOperation(GATEWAY, "a_reviewer", "s_reviewer")).toBeNull();
+    } finally {
+      ui.dispose();
+      vi.useRealTimers();
     }
   });
 });

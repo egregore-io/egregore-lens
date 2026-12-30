@@ -109,6 +109,7 @@ import {
   extractNormalizedOrderKey,
   isNexusDeliveryConfirmed,
   isNexusDeliveryQueuedInHarness,
+  isNexusDeliveryRecorded,
   nexusConfirmationTier,
   pactOrderFromStreamRow,
 } from "./deliveryStatus";
@@ -232,6 +233,7 @@ import {
   type NexusStreamCursor,
   type NexusStreamRow,
   type NexusTranscriptPageMeta,
+  restartDeliveryIdentityKey,
 } from "./sessionStreamStore";
 import { LiveTextPreviews } from "./liveTextPreview";
 import {
@@ -1135,6 +1137,10 @@ export class NexusUi {
   readonly hookRequests: HookRequestStore;
   /** B2: lens.nexus/asks, so settled asks survive a reload. */
   readonly asks: AsksLedger | undefined;
+  private readonly lifecycleFailureDeliveryBaselines = new WeakMap<
+    object,
+    { epoch: string | null; seq: number | null; recordedIds: ReadonlySet<string> }
+  >();
   readonly agentLifecycle: AgentLifecycleTracker;
   readonly sessionStream: NexusSessionStreamStore;
   readonly liveTextPreviews = new LiveTextPreviews();
@@ -2672,6 +2678,9 @@ export class NexusUi {
       {
         onTerminal: (op) => {
           if (this.disposed) return;
+          if (op.phase === "failed") {
+            this.recordLifecycleFailureDeliveryBaseline(op);
+          }
           void this.store.refresh();
           // A successful status read can carry a failed command. Only report
           // settled receipts here; submission errors have their own UI.
@@ -3781,22 +3790,50 @@ export class NexusUi {
                   : typeof payload?.complete === "boolean"
                     ? payload.complete
                     : true;
-          const occurredAt =
-            typeof frame.occurredAt === "number" && Number.isFinite(frame.occurredAt)
-              ? frame.occurredAt
-              : Date.now();
+          const extractRecordedClientIds = (): string[] => {
+            const out: string[] = [];
+            const add = (value: unknown) => {
+              if (typeof value !== "string") return;
+              const trimmed = value.trim();
+              if (trimmed && !out.includes(trimmed)) out.push(trimmed);
+            };
+            for (const source of [payload, inner, frame]) {
+              if (!source || typeof source !== "object") continue;
+              const rec = source as Record<string, unknown>;
+              if (Array.isArray(rec.clientMessageIds)) {
+                for (const id of rec.clientMessageIds) add(id);
+              }
+              add(rec.clientMessageId);
+            }
+            return out;
+          };
+          const recordedExchangeId =
+            (typeof payload?.exchangeId === "string" && payload.exchangeId.trim()) ||
+            (typeof inner?.exchangeId === "string" && inner.exchangeId.trim()) ||
+            (typeof frame.exchangeId === "string" && frame.exchangeId.trim()) ||
+            null;
+          const explicitRecordedIds = isTurnRecorded ? extractRecordedClientIds() : [];
           for (const [laneKey, ref] of this.sessionObserverRefs) {
             const boundSid = this.sessionForAgent(ref.target, ref.authority);
             if (boundSid !== sid) continue;
             const snap = this.sessionStream.getSnapshot(laneKey);
             const member = this.memberForAgent(ref.target, ref.authority);
             const agentId = ref.authority?.agentId ?? member?.agentId;
-            if (isAssistantOrToolPiece) {
-              this.sessionOutgoing.observeBridgeReply(laneKey, occurredAt);
-            }
             if (isTurnRecorded) {
               if (receiptComplete) {
-                this.sessionOutgoing.observeBridgeTurnRecorded(laneKey);
+                const resolvedIds =
+                  explicitRecordedIds.length > 0
+                    ? explicitRecordedIds
+                    : recordedExchangeId
+                      ? [...this.sessionStream.clientIdsForExchange(laneKey, sid, recordedExchangeId)]
+                      : [];
+                if (resolvedIds.length > 0) {
+                  this.sessionOutgoing.observeBridgeTurnRecorded(laneKey, {
+                    sessionId: sid,
+                    clientMessageIds: resolvedIds,
+                    ...(recordedExchangeId ? { exchangeId: recordedExchangeId } : {}),
+                  });
+                }
               }
               continue;
             }
@@ -4217,11 +4254,79 @@ export class NexusUi {
     this.pendingInterruptByLane.clear();
   }
 
+  private snapshotRecordedDeliveryIds(laneKey: string): Set<string> {
+    const ids = new Set<string>();
+    const snap = this.sessionStream.getSnapshot(laneKey);
+    for (const [id, ev] of snap.deliveryEvents) {
+      if (id !== "__turn_latest__" && isNexusDeliveryRecorded(ev)) {
+        ids.add(id);
+      }
+    }
+    return ids;
+  }
+
+  private recordLifecycleFailureDeliveryBaseline(op: AgentLifecycleOperation): void {
+    const member = this.store.getSnapshot().members.find(
+      (row) =>
+        row.agentId === op.agentId &&
+        row.sessionId === op.sessionId &&
+        (remoteNodeOf(row) ?? "") === (op.node ?? ""),
+    );
+    const candidateKeys = new Set<string>();
+    if (member) {
+      candidateKeys.add(
+        this.sessionLaneKey(member.name, {
+          agentId: op.agentId,
+          sessionId: op.sessionId,
+          gatewayUrl: op.gatewayUrl,
+          ...(op.node ? { node: op.node } : {}),
+        }),
+      );
+      candidateKeys.add(member.name);
+    }
+    for (const [laneKey, ref] of this.sessionObserverRefs) {
+      const boundSid = this.sessionForAgent(ref.target, ref.authority);
+      if (boundSid === op.sessionId) candidateKeys.add(laneKey);
+    }
+    let bestEpoch: string | null = null;
+    let bestSeq: number | null = null;
+    const recordedIds = new Set<string>();
+    for (const laneKey of candidateKeys) {
+      const snap = this.sessionStream.getSnapshot(laneKey);
+      if (snap.runtimeSessionId && snap.runtimeSessionId !== op.sessionId) continue;
+      if (snap.deliveryEpoch && !bestEpoch) bestEpoch = snap.deliveryEpoch;
+      if (
+        typeof snap.lastDeliveredSeq === "number" &&
+        Number.isSafeInteger(snap.lastDeliveredSeq) &&
+        (bestSeq === null || snap.lastDeliveredSeq > bestSeq)
+      ) {
+        bestSeq = snap.lastDeliveredSeq;
+      }
+      for (const [id, ev] of snap.deliveryEvents) {
+        if (id !== "__turn_latest__" && isNexusDeliveryRecorded(ev)) {
+          recordedIds.add(id);
+        }
+      }
+    }
+    this.lifecycleFailureDeliveryBaselines.set(op, {
+      epoch: bestEpoch,
+      seq: bestSeq,
+      recordedIds,
+    });
+  }
+
   /** Shared side effects for live and catch-up `delivery_status` mutations. */
   private applyDeliveryStatusSideEffects(
     laneKey: string,
     mutation: NexusSessionStreamMutation,
-    preCursor?: { epoch: string | null; seq: number | null; runtimeSessionId: string | null },
+    preCursor?: {
+      epoch: string | null;
+      seq: number | null;
+      appliedRestartCursors?: ReadonlySet<string>;
+      appliedRestartsInBatch?: Set<string>;
+      runtimeSessionId: string | null;
+      recordedIds?: ReadonlySet<string>;
+    },
   ): void {
     const ev = mutation.delivery;
     if (!ev || typeof ev !== "object") return;
@@ -4232,26 +4337,40 @@ export class NexusUi {
       (Boolean(ev.agentId) && Boolean(mutation.agentId) && ev.agentId !== mutation.agentId);
     if (wrongLane) return;
 
+    const incomingEpoch =
+      typeof ev.deliveryEpoch === "string" && ev.deliveryEpoch.trim()
+        ? ev.deliveryEpoch.trim()
+        : null;
+    const samePreEpoch =
+      !incomingEpoch || !preCursor?.epoch || incomingEpoch === preCursor.epoch;
+    const incomingSeq =
+      typeof ev.deliveredSeq === "number" && Number.isSafeInteger(ev.deliveredSeq)
+        ? ev.deliveredSeq
+        : null;
+    const alreadyReplayed = Boolean(
+      samePreEpoch &&
+        incomingSeq !== null &&
+        typeof preCursor?.seq === "number" &&
+        incomingSeq <= preCursor.seq,
+    );
+    if (alreadyReplayed) return;
+
     if (ev.kind === "runtime_restarted") {
-      const incomingEpoch =
-        typeof ev.deliveryEpoch === "string" && ev.deliveryEpoch.trim()
-          ? ev.deliveryEpoch.trim()
-          : null;
-      const sameEpoch =
-        !incomingEpoch || !preCursor?.epoch || incomingEpoch === preCursor.epoch;
-      const alreadyReplayed = Boolean(
-        sameEpoch &&
-          typeof ev.deliveredSeq === "number" &&
-          Number.isSafeInteger(ev.deliveredSeq) &&
-          typeof preCursor?.seq === "number" &&
-          ev.deliveredSeq <= preCursor.seq,
-      );
-      if (alreadyReplayed) return;
+      const restartKey = restartDeliveryIdentityKey(ev.sessionId ?? sid, ev.cursor);
+      if (
+        restartKey &&
+        (preCursor?.appliedRestartCursors?.has(restartKey) ||
+          preCursor?.appliedRestartsInBatch?.has(restartKey))
+      ) {
+        return;
+      }
+      if (restartKey) {
+        preCursor?.appliedRestartsInBatch?.add(restartKey);
+      }
       const ids = deliveryStatusClientIds(ev);
       this.sessionOutgoing.markRuntimeRestarted(laneKey, {
         previousSessionId: ev.sessionId ?? sid,
         agentId: ev.agentId ?? mutation.agentId ?? null,
-        restartedAtMs: typeof ev.ts === "number" && Number.isFinite(ev.ts) ? ev.ts : undefined,
         ...(ids.length > 0 ? { clientMessageIds: ids } : {}),
         reason: ev.reason,
       });
@@ -4259,12 +4378,19 @@ export class NexusUi {
     }
 
     if (
-      deliveryStatusStage(ev) === "in_context" &&
+      isNexusDeliveryRecorded(ev) &&
       mutation.gateway &&
       mutation.agentId &&
       mutation.runtimeSessionId
     ) {
-      const ids = deliveryStatusClientIds(ev);
+      const explicitIds = deliveryStatusClientIds(ev);
+      const exchangeId = typeof ev.exchangeId === "string" ? ev.exchangeId.trim() : "";
+      const ids =
+        explicitIds.length > 0
+          ? explicitIds
+          : exchangeId && sid
+            ? [...this.sessionStream.clientIdsForExchange(laneKey, sid, exchangeId)]
+            : [];
       const op = this.agentLifecycle.getOperation(
         mutation.gateway,
         mutation.agentId,
@@ -4272,16 +4398,30 @@ export class NexusUi {
         mutation.node,
       );
       if (op?.phase !== "failed" || ids.length === 0) return;
-      const deliveryMap = snap.deliveryEvents;
-      const matchedStored = ids.some((id) => {
-        const stored = deliveryMap.get(id);
-        return stored && deliveryStatusStage(stored) === "in_context" && stored.ts === ev.ts;
-      });
       if (
-        ev.ts > op.updatedAt &&
-        matchedStored &&
-        (!ev.agentId || ev.agentId === op.agentId) &&
-        (!ev.sessionId || ev.sessionId === op.sessionId)
+        (ev.agentId && ev.agentId !== op.agentId) ||
+        (ev.sessionId && ev.sessionId !== op.sessionId)
+      ) {
+        return;
+      }
+      const deliveryMap = snap.deliveryEvents;
+      const matchedStored = ids.some((id) => isNexusDeliveryRecorded(deliveryMap.get(id)));
+      if (!matchedStored) return;
+      const baseline = this.lifecycleFailureDeliveryBaselines.get(op);
+      const hasNewRecordedId = ids.some(
+        (id) => !baseline?.recordedIds.has(id) && !preCursor?.recordedIds?.has(id),
+      );
+      const sameBaselineEpoch =
+        !incomingEpoch || !baseline?.epoch || incomingEpoch === baseline.epoch;
+      const seqAfterFailure =
+        incomingSeq !== null
+          ? baseline && sameBaselineEpoch && typeof baseline.seq === "number"
+            ? incomingSeq > baseline.seq
+            : true
+          : false;
+      if (
+        (incomingSeq !== null && seqAfterFailure && hasNewRecordedId) ||
+        (incomingSeq === null && hasNewRecordedId)
       ) {
         this.agentLifecycle.clearFailure(op, "in_context");
       }
@@ -4369,7 +4509,14 @@ export class NexusUi {
     );
     const preDeliveryCursors = new Map<
       string,
-      { epoch: string | null; seq: number | null; runtimeSessionId: string | null }
+      {
+        epoch: string | null;
+        seq: number | null;
+        appliedRestartCursors?: ReadonlySet<string>;
+        appliedRestartsInBatch: Set<string>;
+        runtimeSessionId: string | null;
+        recordedIds: ReadonlySet<string>;
+      }
     >();
     for (const mutation of streamMutations) {
       if (mutation.op !== "delivery_status") continue;
@@ -4379,7 +4526,10 @@ export class NexusUi {
       preDeliveryCursors.set(laneKey, {
         epoch: snap.deliveryEpoch ?? null,
         seq: snap.lastDeliveredSeq ?? null,
+        appliedRestartCursors: snap.appliedRestartCursors,
+        appliedRestartsInBatch: new Set(),
         runtimeSessionId: snap.runtimeSessionId ?? null,
+        recordedIds: this.snapshotRecordedDeliveryIds(laneKey),
       });
     }
     // Only an answer actually accepted by this lane retires a fallback.
@@ -9258,7 +9408,10 @@ export class NexusUi {
         const preCursor = {
           epoch: preSnap.deliveryEpoch ?? null,
           seq: preSnap.lastDeliveredSeq ?? null,
+          appliedRestartCursors: preSnap.appliedRestartCursors,
+          appliedRestartsInBatch: new Set<string>(),
           runtimeSessionId: preSnap.runtimeSessionId ?? null,
+          recordedIds: this.snapshotRecordedDeliveryIds(key),
         };
         // A catch-up that does not move past the cursor is a no-op: skip
         // events this epoch already delivered instead of re-applying them.

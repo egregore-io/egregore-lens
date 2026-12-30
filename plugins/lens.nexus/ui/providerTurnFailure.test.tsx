@@ -60,8 +60,10 @@ describe("Mid-stream and exhausted provider errors surface failed turn with Retr
       ts: 2_000,
     });
 
-    // Next turn starting clears the failure banner automatically
+    // Generic turn_active does NOT clear a keyed failure; explicit recovery or user dismissal does
     store.apply({ session: LANE, runtimeSessionId: "s_drafter", op: "turn_active", turnActive: true });
+    expect(store.getSnapshot(LANE).providerTurnFailure?.clientMessageId).toBe("cmsg_drafter_1");
+    store.dismissProviderTurnFailure(LANE);
     expect(store.getSnapshot(LANE).providerTurnFailure).toBeNull();
     store.dispose();
   });
@@ -238,6 +240,311 @@ describe("Mid-stream and exhausted provider errors surface failed turn with Retr
       runtimeSessionId: "s_drafter",
       op: "settle",
       rowId: "tool:call_1",
+    });
+    expect(store.getSnapshot(LANE).providerTurnFailure).toBeNull();
+
+    store.dispose();
+  });
+
+  it("clears providerTurnFailure strictly by matching ID/exchange and sequence, never by unrelated message or wall-clock ts (including reversed and equal ts)", () => {
+    const store = new NexusSessionStreamStore();
+    store.bindRuntimeSession(LANE, "s_drafter");
+
+    // Failure recorded for cm_A at seq 10, ts 5000.
+    store.apply({
+      session: LANE,
+      runtimeSessionId: "s_drafter",
+      op: "delivery_status",
+      delivery: {
+        kind: "proxy_error",
+        stage: "failed",
+        tier: "proxy",
+        state: "failed",
+        sessionId: "s_drafter",
+        clientMessageId: "cm_A",
+        exchangeId: "ex_A",
+        deliveryEpoch: "ep_1",
+        deliveredSeq: 10,
+        provider: "openai",
+        errorKind: "network",
+        midStream: true,
+        reason: "openai connection error (mid-stream)",
+        ts: 5_000,
+      },
+    });
+    expect(store.getSnapshot(LANE).providerTurnFailure?.clientMessageId).toBe("cm_A");
+
+    // Unrelated message cm_B with newer ts (9000) and higher seq (11) must NOT clear failure A.
+    store.apply({
+      session: LANE,
+      runtimeSessionId: "s_drafter",
+      op: "delivery_status",
+      delivery: {
+        stage: "in_request",
+        sessionId: "s_drafter",
+        clientMessageIds: ["cm_B"],
+        exchangeId: "ex_B",
+        deliveryEpoch: "ep_1",
+        deliveredSeq: 11,
+        confirmed: true,
+        confirmedBy: "proxy",
+        ts: 9_000,
+      },
+    });
+    expect(store.getSnapshot(LANE).providerTurnFailure?.clientMessageId).toBe("cm_A");
+
+    // Same message cm_A recovering at higher seq (12) with REVERSED ts (1000 < 5000) clears failure A.
+    store.apply({
+      session: LANE,
+      runtimeSessionId: "s_drafter",
+      op: "delivery_status",
+      delivery: {
+        stage: "answered",
+        sessionId: "s_drafter",
+        clientMessageIds: ["cm_A"],
+        exchangeId: "ex_A",
+        deliveryEpoch: "ep_1",
+        deliveredSeq: 12,
+        ts: 1_000,
+      },
+    });
+    expect(store.getSnapshot(LANE).providerTurnFailure).toBeNull();
+
+    // Repeat with EQUAL ts (5000 === 5000): failure for cm_C at seq 20 clears on cm_C at seq 21 with equal ts.
+    store.apply({
+      session: LANE,
+      runtimeSessionId: "s_drafter",
+      op: "delivery_status",
+      delivery: {
+        kind: "proxy_error",
+        stage: "failed",
+        tier: "proxy",
+        state: "failed",
+        sessionId: "s_drafter",
+        clientMessageId: "cm_C",
+        deliveryEpoch: "ep_1",
+        deliveredSeq: 20,
+        provider: "openai",
+        errorKind: "network",
+        retriesExhausted: true,
+        reason: "openai upstream error",
+        ts: 5_000,
+      },
+    });
+    expect(store.getSnapshot(LANE).providerTurnFailure?.clientMessageId).toBe("cm_C");
+
+    store.apply({
+      session: LANE,
+      runtimeSessionId: "s_drafter",
+      op: "delivery_status",
+      delivery: {
+        stage: "recorded",
+        kind: "pact_recorded",
+        sessionId: "s_drafter",
+        clientMessageIds: ["cm_C"],
+        deliveryEpoch: "ep_1",
+        deliveredSeq: 21,
+        ts: 5_000,
+      },
+    });
+    expect(store.getSnapshot(LANE).providerTurnFailure).toBeNull();
+
+    store.dispose();
+  });
+
+  it("gives explicit IDs precedence over shared exchange when clearing providerTurnFailure and retains full multi-ID failed sets", () => {
+    const store = new NexusSessionStreamStore();
+    store.bindRuntimeSession(LANE, "s_drafter");
+
+    // Shared exchange ex_X carries both cm_A and cm_B.
+    store.apply({
+      session: LANE,
+      runtimeSessionId: "s_drafter",
+      op: "delivery_status",
+      delivery: {
+        stage: "in_request",
+        sessionId: "s_drafter",
+        clientMessageIds: ["cm_A", "cm_B"],
+        exchangeId: "ex_X",
+        deliveryEpoch: "ep_1",
+        deliveredSeq: 10,
+        confirmed: true,
+        confirmedBy: "proxy",
+        ts: 1_000,
+      },
+    });
+
+    // Provider failure explicitly names cm_A on ex_X.
+    store.apply({
+      session: LANE,
+      runtimeSessionId: "s_drafter",
+      op: "delivery_status",
+      delivery: {
+        kind: "proxy_error",
+        stage: "failed",
+        tier: "proxy",
+        state: "failed",
+        sessionId: "s_drafter",
+        clientMessageIds: ["cm_A"],
+        exchangeId: "ex_X",
+        deliveryEpoch: "ep_1",
+        deliveredSeq: 11,
+        provider: "openai",
+        errorKind: "network",
+        midStream: true,
+        reason: "openai connection error (mid-stream)",
+        ts: 2_000,
+      },
+    });
+    expect(store.getSnapshot(LANE).providerTurnFailure?.clientMessageId).toBe("cm_A");
+
+    // Explicit answered for cm_B on the SAME exchange ex_X must NOT clear cm_A's failure.
+    store.apply({
+      session: LANE,
+      runtimeSessionId: "s_drafter",
+      op: "delivery_status",
+      delivery: {
+        stage: "answered",
+        sessionId: "s_drafter",
+        clientMessageIds: ["cm_B"],
+        exchangeId: "ex_X",
+        deliveryEpoch: "ep_1",
+        deliveredSeq: 12,
+        ts: 3_000,
+      },
+    });
+    expect(store.getSnapshot(LANE).providerTurnFailure?.clientMessageId).toBe("cm_A");
+
+    // Exchange-only answered (no explicit IDs) on ex_X falls back to the bound exchange and clears cm_A.
+    store.apply({
+      session: LANE,
+      runtimeSessionId: "s_drafter",
+      op: "delivery_status",
+      delivery: {
+        stage: "answered",
+        sessionId: "s_drafter",
+        exchangeId: "ex_X",
+        deliveryEpoch: "ep_1",
+        deliveredSeq: 13,
+        ts: 4_000,
+      },
+    });
+    expect(store.getSnapshot(LANE).providerTurnFailure).toBeNull();
+
+    // Multi-ID failure retains all failed IDs; recovering only cm_B keeps cm_A failed until cm_A also recovers.
+    store.apply({
+      session: LANE,
+      runtimeSessionId: "s_drafter",
+      op: "delivery_status",
+      delivery: {
+        kind: "proxy_error",
+        stage: "failed",
+        tier: "proxy",
+        state: "failed",
+        sessionId: "s_drafter",
+        clientMessageIds: ["cm_A", "cm_B"],
+        exchangeId: "ex_X",
+        deliveryEpoch: "ep_1",
+        deliveredSeq: 20,
+        provider: "openai",
+        errorKind: "network",
+        retriesExhausted: true,
+        reason: "openai upstream error",
+        ts: 5_000,
+      },
+    });
+    expect(store.getSnapshot(LANE).providerTurnFailure?.clientMessageId).toBeUndefined();
+    expect(store.getSnapshot(LANE).providerTurnFailure?.clientMessageIds).toEqual(["cm_A", "cm_B"]);
+
+    store.apply({
+      session: LANE,
+      runtimeSessionId: "s_drafter",
+      op: "delivery_status",
+      delivery: {
+        stage: "answered",
+        sessionId: "s_drafter",
+        clientMessageIds: ["cm_B"],
+        exchangeId: "ex_X",
+        deliveryEpoch: "ep_1",
+        deliveredSeq: 21,
+        ts: 6_000,
+      },
+    });
+    expect(store.getSnapshot(LANE).providerTurnFailure?.clientMessageId).toBe("cm_A");
+    expect(store.getSnapshot(LANE).providerTurnFailure?.clientMessageIds).toBeUndefined();
+
+    // Intervening unrelated progress (append_text, turn_active, assistant upsert, tool args, settle) must NOT clear keyed failure cm_A.
+    store.apply({
+      session: LANE,
+      runtimeSessionId: "s_drafter",
+      op: "append_text",
+      rowId: "msg:assistant_B",
+      delta: "Answer for B",
+    });
+    expect(store.getSnapshot(LANE).providerTurnFailure?.clientMessageId).toBe("cm_A");
+
+    store.apply({
+      session: LANE,
+      runtimeSessionId: "s_drafter",
+      op: "turn_active",
+      turnActive: true,
+    });
+    expect(store.getSnapshot(LANE).providerTurnFailure?.clientMessageId).toBe("cm_A");
+
+    store.apply({
+      session: LANE,
+      runtimeSessionId: "s_drafter",
+      op: "upsert",
+      row: {
+        id: "msg:assistant_unrelated",
+        role: "assistant",
+        text: "Unrelated reply",
+        when: 5_000,
+        settled: true,
+      },
+    });
+    expect(store.getSnapshot(LANE).providerTurnFailure?.clientMessageId).toBe("cm_A");
+
+    store.apply({
+      session: LANE,
+      runtimeSessionId: "s_drafter",
+      op: "upsert",
+      row: {
+        id: "tool:call_B",
+        role: "assistant",
+        text: "",
+        when: 6_000,
+        tool: { id: "call_B", name: "read_file", args: "", result: "", status: "running" },
+      },
+    });
+    store.apply({
+      session: LANE,
+      runtimeSessionId: "s_drafter",
+      op: "append_tool_args",
+      rowId: "tool:call_B",
+      delta: '{"path":"b.ts"}',
+    });
+    store.apply({
+      session: LANE,
+      runtimeSessionId: "s_drafter",
+      op: "settle",
+      rowId: "tool:call_B",
+    });
+    expect(store.getSnapshot(LANE).providerTurnFailure?.clientMessageId).toBe("cm_A");
+
+    store.apply({
+      session: LANE,
+      runtimeSessionId: "s_drafter",
+      op: "delivery_status",
+      delivery: {
+        stage: "answered",
+        sessionId: "s_drafter",
+        clientMessageIds: ["cm_A"],
+        exchangeId: "ex_X",
+        deliveryEpoch: "ep_1",
+        deliveredSeq: 22,
+        ts: 7_000,
+      },
     });
     expect(store.getSnapshot(LANE).providerTurnFailure).toBeNull();
 

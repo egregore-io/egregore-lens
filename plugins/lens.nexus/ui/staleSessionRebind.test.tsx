@@ -501,7 +501,7 @@ describe("lifecycle banner & outgoing waiting clear on live runtime activity", (
     vi.advanceTimersByTime(30_000);
     expect(outgoing.project(lane, [], "Supervisor")[0]?.outgoingWaiting).toBe("busy");
 
-    // Drafter delivers a live assistant reply in the stream while PACT recording is still delayed/frozen.
+    // An unkeyed live assistant row without message ID proof must NOT clear waiting by clock alone.
     stream.applyBatch([
       {
         session: lane,
@@ -511,6 +511,26 @@ describe("lifecycle banner & outgoing waiting clear on live runtime activity", (
           role: "assistant",
           text: "I'm here, Supervisor — ready to pick up.",
           when: baseTime + 35_000,
+        },
+      },
+    ]);
+    outgoing.observe(stream);
+    expect(outgoing.project(lane, [], "Supervisor")[0]?.outgoingWaiting).toBe("busy");
+
+    // Once Nexus proves cmsg_hello was answered by exact ID (even while PACT recording is frozen),
+    // waiting clears and the row does not time out.
+    stream.applyBatch([
+      {
+        session: lane,
+        runtimeSessionId: LIVE_ACP_SID,
+        op: "delivery_status",
+        delivery: {
+          stage: "answered",
+          sessionId: LIVE_ACP_SID,
+          agentId: CODEX_AGENT_ID,
+          exchangeId: "ex_drafter_1",
+          clientMessageIds: ["cmsg_hello"],
+          ts: baseTime + 35_000,
         },
       },
     ]);

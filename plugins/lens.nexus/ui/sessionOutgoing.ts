@@ -5,6 +5,7 @@ import {
   hasPactOrder,
   isNexusDeliveryConfirmed,
   isNexusDeliveryQueuedInHarness,
+  isNexusDeliveryRecorded,
   nexusConfirmationTier,
   pactOrderOf,
   sameRowOrder,
@@ -15,7 +16,6 @@ import {
 } from "./conversationOrder";
 import {
   operatorInput,
-  type NexusDeliveryStatusEvent,
   type NexusQueueCommand,
   type NexusSessionStreamStore,
 } from "./sessionStreamStore";
@@ -58,8 +58,12 @@ type Submission = {
   harnessQueued?: boolean;
   /** Set when a runtime restart discarded an unsettled/harness-queued item. */
   restartedFromSessionId?: string;
-  /** True once a newer live assistant/agent output arrived in this lane after send. */
-  liveReplyObserved?: boolean;
+  /** Exact upstream request exchangeId proved for this message by Nexus. */
+  exchangeId?: string;
+  /** Exact per-message proof stage (`queued` -> `in_request` -> `answered` -> `recorded`). */
+  deliveryStage?: "queued" | "in_request" | "answered" | "recorded";
+  /** True only once Nexus explicitly proved THIS message (by clientMessageId or exchangeId) was answered. */
+  answered?: boolean;
   tier?: OutgoingDeliveryTier;
   reason?: string;
   retryAfterMs?: number;
@@ -212,6 +216,7 @@ export interface SessionOutgoingOptions {
  * is kept, exported, or written back to the canonical session stream. */
 export class SessionOutgoingRows {
   private readonly rows = new Map<string, Pointer>();
+  private readonly exchangeClients = new Map<string, Set<string>>();
   private readonly listeners = new Set<() => void>();
   private readonly settleTimeoutMs: number;
   private readonly now: () => number;
@@ -241,10 +246,10 @@ export class SessionOutgoingRows {
   }
 
   private armSettleTimer(row: Submission) {
-    if (row.settleTimer !== undefined || this.settleTimeoutMs <= 0 || row.harnessQueued) return;
+    if (row.settleTimer !== undefined || this.settleTimeoutMs <= 0 || row.harnessQueued || row.answered) return;
     row.settleTimer = setTimeout(() => {
       row.settleTimer = undefined;
-      if (row.status !== "sent" || row.liveReplyObserved || row.harnessQueued) return;
+      if (row.status !== "sent" || row.answered || row.harnessQueued) return;
       if (row.unheard?.()) {
         this.armSettleTimer(row);
         return;
@@ -279,10 +284,35 @@ export class SessionOutgoingRows {
   }
 
   clear() {
-    if (!this.rows.size) return;
+    if (!this.rows.size && !this.exchangeClients.size) return;
     for (const { row } of this.rows.values()) this.clearTimer(row);
     this.rows.clear();
+    this.exchangeClients.clear();
     this.change();
+  }
+
+  private rememberExchangeClient(
+    lane: string,
+    sessionId: string,
+    exchangeId: string,
+    clientMessageId: string,
+  ): void {
+    const cleanSid = sessionId.trim();
+    const cleanEx = exchangeId.trim();
+    const cleanId = clientMessageId.trim();
+    if (!cleanSid || !cleanEx || !cleanId) return;
+    const key = `${lane}\u0000${cleanSid}\u0000${cleanEx}`;
+    let ids = this.exchangeClients.get(key);
+    if (!ids) {
+      ids = new Set();
+      this.exchangeClients.set(key, ids);
+    }
+    ids.add(cleanId);
+    while (this.exchangeClients.size > 256) {
+      const oldest = this.exchangeClients.keys().next().value;
+      if (oldest === undefined) break;
+      this.exchangeClients.delete(oldest);
+    }
   }
 
   begin(lane: string, options: {
@@ -578,15 +608,14 @@ export class SessionOutgoingRows {
     return true;
   }
 
-  /** Section 11 #5: items admitted into a harness's own queue are lost when
-   * the runtime restarts. Mark matching pre-restart rows failed with one-click Resend
-   * and never auto-redeliver or touch newer sends created after the restart. */
+  /** Items admitted into a harness's own queue are lost when the runtime restarts.
+   * Match strictly by explicit `clientMessageIds` or exact `previousSessionId`
+   * (never by comparing wall-clock timestamps). */
   markRuntimeRestarted(
     lane: string,
     options?: {
       previousSessionId?: string | null;
       agentId?: string | null;
-      restartedAtMs?: number;
       clientMessageIds?: readonly string[];
       reason?: string;
       onlyHarnessQueued?: boolean;
@@ -594,10 +623,6 @@ export class SessionOutgoingRows {
   ): number {
     const previousSessionId = options?.previousSessionId?.trim() || null;
     const agentId = options?.agentId?.trim() || null;
-    const restartedAtMs =
-      typeof options?.restartedAtMs === "number" && Number.isFinite(options.restartedAtMs)
-        ? options.restartedAtMs
-        : undefined;
     const explicitIds =
       Array.isArray(options?.clientMessageIds) && options.clientMessageIds.length > 0
         ? new Set(
@@ -606,6 +631,7 @@ export class SessionOutgoingRows {
               .filter(Boolean),
           )
         : null;
+    if (!explicitIds && !previousSessionId) return 0;
     const reason = options?.reason?.trim() || "not delivered, the agent restarted";
     const onlyHarnessQueued = options?.onlyHarnessQueued === true;
     let marked = 0;
@@ -615,11 +641,7 @@ export class SessionOutgoingRows {
       if (isSettled(row.status) || row.status === "failed") continue;
       if (previousSessionId && row.sessionId !== previousSessionId) continue;
       if (agentId && row.agentId && row.agentId !== agentId) continue;
-      if (explicitIds) {
-        if (!explicitIds.has(row.clientMessageId)) continue;
-      } else if (restartedAtMs !== undefined && row.when > restartedAtMs) {
-        continue;
-      }
+      if (explicitIds && !explicitIds.has(row.clientMessageId)) continue;
       if (onlyHarnessQueued && !row.harnessQueued && row.status !== "sending") continue;
       const from = row.status;
       this.clearTimer(row);
@@ -698,6 +720,9 @@ export class SessionOutgoingRows {
       row.status = "sending";
       row.harnessQueued = false;
       row.restartedFromSessionId = undefined;
+      row.exchangeId = undefined;
+      row.deliveryStage = undefined;
+      row.answered = undefined;
       row.waitingState = undefined;
       row.tier = undefined;
       row.sentAt = undefined;
@@ -736,24 +761,7 @@ export class SessionOutgoingRows {
       const commands = new Map([...snapshot.queueCommands.values()].flatMap((cmd) =>
         cmd.clientMessageId && owned(cmd) ? [[cmd.clientMessageId, cmd] as const] : []));
       const received = new Map<string, { gateway: string; agentId: string; sessionId: string; text: string }>();
-      const agentDeliveries: Array<{ when: number; markers: readonly string[] }> = [];
-      for (const [rowKey, row] of snapshot.rows.entries()) {
-        const markers: string[] = [];
-        for (const candidate of [rowKey, row.id, row.messageId, row.occurrenceId, row.tool?.id]) {
-          const trimmed = typeof candidate === "string" ? candidate.trim() : "";
-          if (trimmed && !markers.includes(trimmed)) markers.push(trimmed);
-        }
-        const role = (row.role ?? "").trim().toLowerCase();
-        // Track live assistant/agent/tool outputs so a sent message does not stay
-        // stuck on "Waiting for agent…" after the live runtime has already replied.
-        if (
-          (role === "assistant" || role === "agent" || role === "tool") &&
-          ((typeof row.text === "string" && row.text.trim().length > 0) || Boolean(row.tool)) &&
-          typeof row.when === "number" &&
-          Number.isFinite(row.when)
-        ) {
-          agentDeliveries.push({ when: row.when, markers });
-        }
+      for (const row of snapshot.rows.values()) {
         // A live operator echo (including one from queue acceptance) is not
         // the harness's committed record and cannot prove delivery.
         if (!row.evidence) continue;
@@ -764,7 +772,6 @@ export class SessionOutgoingRows {
         });
       }
       const deliveryEvents = snapshot.deliveryEvents;
-      const latestTurnEvent: NexusDeliveryStatusEvent | undefined = deliveryEvents?.get("__turn_latest__");
       for (const row of waiting) {
         const command = commands.get(row.clientMessageId);
         const exact = command?.sessionId === row.sessionId ? command : null;
@@ -773,18 +780,30 @@ export class SessionOutgoingRows {
         const recorded = observed?.sessionId === row.sessionId && observed.agentId === row.agentId &&
           observed.gateway.replace(/\/+$/u, "") === row.gateway.replace(/\/+$/u, "") && observed.text === text;
 
+        // Strict per-message proof: match ONLY events bound to this row's own
+        // clientMessageId (or previously resolved by its bound exchangeId).
+        // Never apply unkeyed `__turn_latest__` or clock-compared events.
         const exactEvent = deliveryEvents?.get(row.clientMessageId);
         const exactStage = deliveryStatusStage(exactEvent);
-        // PACT / normalized `in_context` settles the row immediately; ordering is owned by PACT.
-        const pactEventRecorded = Boolean(
-          exactEvent && (exactStage === "in_context" || exactEvent.kind === "pact_recorded"),
-        );
+        const exactExchangeId =
+          typeof exactEvent?.exchangeId === "string" && exactEvent.exchangeId.trim()
+            ? exactEvent.exchangeId.trim()
+            : undefined;
+        if (exactStage === "in_request" && exactExchangeId) {
+          this.rememberExchangeClient(lane, row.sessionId, exactExchangeId, row.clientMessageId);
+        }
+
+        // PACT / normalized `recorded` / `in_context` settles ONLY this exact row.
+        const pactEventRecorded = isNexusDeliveryRecorded(exactEvent);
 
         if (recorded || pactEventRecorded) {
           const from = row.status;
           this.clearTimer(row);
           row.harnessQueued = false;
           row.waitingState = undefined;
+          row.answered = true;
+          row.deliveryStage = "recorded";
+          if (exactExchangeId) row.exchangeId = exactExchangeId;
           row.status = "in_context";
           row.tier = "pact";
           row.reason = undefined;
@@ -796,30 +815,15 @@ export class SessionOutgoingRows {
           continue;
         }
 
-        // One unified Nexus delivery-confirmation rule across all adapters.
-        // Exact clientMessageId confirmations always settle immediately; unkeyed session-wide
-        // `__turn_latest__` failures only apply when the command is not still queued/dispatching.
-        const isPendingDispatch =
-          exact?.state === "queued" ||
-          exact?.state === "saving" ||
-          exact?.state === "claimed" ||
-          exact?.state === "started" ||
-          (exact?.state === "completed" && exact?.nativeQueued === true);
-        const latestStage = deliveryStatusStage(latestTurnEvent);
-        const applicableEvent = exactEvent ?? (
-          !isPendingDispatch &&
-          (latestStage === "failed" || latestStage === "deferred") &&
-          latestTurnEvent &&
-          latestTurnEvent.ts >= row.when
-            ? latestTurnEvent
-            : undefined
-        );
-        if (applicableEvent) {
-          const eventStage = deliveryStatusStage(applicableEvent);
-          if (isNexusDeliveryQueuedInHarness(applicableEvent)) {
+        if (exactEvent) {
+          if (isNexusDeliveryQueuedInHarness(exactEvent)) {
             this.clearTimer(row);
             if (!row.harnessQueued) {
               row.harnessQueued = true;
+              changed = true;
+            }
+            if (!row.deliveryStage) {
+              row.deliveryStage = "queued";
               changed = true;
             }
             if (row.status === UNKNOWN) {
@@ -827,7 +831,7 @@ export class SessionOutgoingRows {
               row.status = "sent";
               row.reason = undefined;
               row.retryable = false;
-              logDeliveryTransition(row, from, "sent", row.tier, { reason: "queued_in_tui" });
+              logDeliveryTransition(row, from, "sent", row.tier, { reason: exactStage ?? "queued_in_tui" });
               changed = true;
             }
             if (row.status === "sent" && row.waitingState !== "harness_queued") {
@@ -836,36 +840,60 @@ export class SessionOutgoingRows {
             }
             continue;
           }
-          if ((eventStage === "failed" || eventStage === "deferred") && row.status !== "failed") {
+          if ((exactStage === "failed" || exactStage === "deferred") && row.status !== "failed") {
             const from = row.status;
             this.clearTimer(row);
             row.harnessQueued = false;
             row.waitingState = undefined;
             row.status = "failed";
-            row.tier = applicableEvent.tier;
-            row.reason = applicableEvent.reason || (
-              eventStage === "deferred" ? "Delivery deferred" : "Upstream delivery failed"
+            row.tier = exactEvent.tier;
+            row.reason = exactEvent.reason || (
+              exactStage === "deferred" ? "Delivery deferred" : "Upstream delivery failed"
             );
-            row.retryAfterMs = applicableEvent.retryAfterMs;
+            row.retryAfterMs = exactEvent.retryAfterMs;
             row.retryable = row.retry !== undefined || row.retryAfterRestart !== undefined;
-            logDeliveryTransition(row, from, "failed", applicableEvent.tier, {
-              provider: applicableEvent.provider,
-              status: applicableEvent.status,
-              errorKind: applicableEvent.errorKind,
-              retryAfterMs: applicableEvent.retryAfterMs,
+            logDeliveryTransition(row, from, "failed", exactEvent.tier, {
+              provider: exactEvent.provider,
+              status: exactEvent.status,
+              errorKind: exactEvent.errorKind,
+              retryAfterMs: exactEvent.retryAfterMs,
               reason: row.reason,
             });
             changed = true;
             continue;
           }
-          if (isNexusDeliveryConfirmed(applicableEvent)) {
+          if (isNexusDeliveryConfirmed(exactEvent)) {
             const from = row.status;
-            const confirmedTier = nexusConfirmationTier(applicableEvent);
+            const confirmedTier = nexusConfirmationTier(exactEvent);
+            if (exactExchangeId && row.exchangeId !== exactExchangeId) {
+              row.exchangeId = exactExchangeId;
+              changed = true;
+            }
+            if (exactStage === "answered") {
+              if (!row.answered) {
+                row.answered = true;
+                this.clearTimer(row);
+                changed = true;
+              }
+              if (row.deliveryStage !== "recorded" && row.deliveryStage !== "answered") {
+                row.deliveryStage = "answered";
+                changed = true;
+              }
+            } else if (exactStage === "in_request") {
+              if (
+                row.deliveryStage !== "recorded" &&
+                row.deliveryStage !== "answered" &&
+                row.deliveryStage !== "in_request"
+              ) {
+                row.deliveryStage = "in_request";
+                changed = true;
+              }
+            }
             if (row.harnessQueued) {
               row.harnessQueued = false;
               changed = true;
             }
-            if (row.waitingState === "harness_queued") {
+            if (row.waitingState === "harness_queued" || (exactStage === "answered" && row.waitingState !== undefined)) {
               row.waitingState = undefined;
               changed = true;
             }
@@ -873,7 +901,7 @@ export class SessionOutgoingRows {
               row.tier = confirmedTier;
               changed = true;
             }
-            const nextOrderKey = extractNormalizedOrderKey(applicableEvent);
+            const nextOrderKey = extractNormalizedOrderKey(exactEvent);
             if (
               nextOrderKey &&
               (row.orderKey?.kind !== "proxy" || nextOrderKey.kind === "proxy") &&
@@ -890,8 +918,8 @@ export class SessionOutgoingRows {
               row.reason = undefined;
               row.retryAfterMs = undefined;
               row.retryable = false;
-              this.armSettleTimer(row);
-              logDeliveryTransition(row, from, "sent", row.tier, { provider: applicableEvent.provider });
+              if (!row.answered) this.armSettleTimer(row);
+              logDeliveryTransition(row, from, "sent", row.tier, { provider: exactEvent.provider });
               changed = true;
             }
           }
@@ -901,10 +929,13 @@ export class SessionOutgoingRows {
         // advances. PACT recording is the final authority; the 30s settle watchdog
         // (with busy/compacting deferral) remains the bounded fallback.
 
-        const confirmed = isNexusDeliveryConfirmed(exactEvent);
+        const confirmed = isNexusDeliveryConfirmed(exactEvent) || row.answered === true;
         const hasUncertainEvidence = Boolean(exact?.deliveryEvidence);
-        const uncertain = !confirmed && !row.undecided && !row.harnessQueued && !row.liveReplyObserved && hasUncertainEvidence;
-        const failed = !confirmed && !row.undecided && !(row.liveReplyObserved && hasUncertainEvidence) &&
+        const uncertain = !confirmed && !row.undecided && !row.harnessQueued && hasUncertainEvidence;
+        const failed =
+          (!confirmed || (row.answered === true && !hasUncertainEvidence)) &&
+          !row.undecided &&
+          !(row.answered === true && hasUncertainEvidence) &&
           (exact?.state === "failed" || exact?.state === "cancelled");
         const delivered = Boolean(exact && exact.state === "completed");
         const next = uncertain ? UNKNOWN : failed ? "failed"
@@ -921,7 +952,7 @@ export class SessionOutgoingRows {
             if (!row.tier) row.tier = "hook";
             row.sentAt = row.sentAt ?? this.now();
             row.turnEndRevisionAtSent = row.turnEndRevisionAtSent ?? snapshot.turnEndRevision;
-            if (!row.liveReplyObserved && !row.harnessQueued) this.armSettleTimer(row);
+            if (!row.answered && !row.harnessQueued) this.armSettleTimer(row);
           } else if (next === "failed" || next === UNKNOWN) {
             this.clearTimer(row);
             row.harnessQueued = false;
@@ -931,95 +962,69 @@ export class SessionOutgoingRows {
           logDeliveryTransition(row, from, next, row.tier, { reason });
           changed = true;
         }
-
-        // if the live runtime has already delivered a post-send assistant/agent
-        // reply in this lane (not one of the pre-send anchor rows), clear any stale
-        // "Waiting for agent…" indicator and suppress the 30s failure timeout while
-        // still letting PACT promote the row to `in_context` once recording catches up.
-        if (row.status === "sent" && !row.liveReplyObserved && agentDeliveries.length > 0) {
-          const hasSubsequentReply = agentDeliveries.some(
-            (entry) =>
-              entry.when >= row.when &&
-              !entry.markers.some((m) => row.anchors.includes(m)),
-          );
-          if (hasSubsequentReply) {
-            row.liveReplyObserved = true;
-            this.clearTimer(row);
-            if (row.waitingState !== undefined) {
-              row.waitingState = undefined;
-              changed = true;
-            }
-          }
-        }
       }
     }
     if (changed) this.change();
   }
 
-  /** Record a live assistant/tool piece received over the local bridge for `lane`
-   * so already-answered prompts never flip to "Waiting for agent…" or fail after 30s
-   * while `sessionStream.rows` is empty in bridge mode. */
-  observeBridgeReply(lane: string, when: number): void {
-    let changed = false;
-    const replyAt = Number.isFinite(when) ? when : this.now();
-    for (const item of this.rows.values()) {
-      if (item.lane !== lane) continue;
-      const row = item.row;
-      if (isSettled(row.status) || row.status === "failed") continue;
-      if (replyAt < row.when - 5_000) continue;
-      if (row.status === "sending" || row.status === UNKNOWN) {
-        const from = row.status;
-        row.status = "sent";
-        row.sentAt = row.sentAt ?? this.now();
-        if (!row.tier) row.tier = "hook";
-        row.reason = undefined;
-        row.retryable = false;
-        logDeliveryTransition(row, from, "sent", row.tier, { reason: "bridge_live_reply" });
-        changed = true;
+  /** Settle outgoing rows on `lane` ONLY for the exact `clientMessageIds`
+   * (or IDs previously bound to `(sessionId, exchangeId)` on `in_request`)
+   * carried by `live.turn_recorded`. When Nexus omits IDs (e.g. 0.3.9), leaves
+   * every open row untouched so Lens never claims more than Nexus proved. */
+  observeBridgeTurnRecorded(
+    lane: string,
+    proof?: {
+      sessionId?: string | null;
+      clientMessageIds?: readonly string[];
+      exchangeId?: string | null;
+    },
+  ): number {
+    const cleanSid = proof?.sessionId?.trim() || null;
+    const cleanEx = proof?.exchangeId?.trim() || null;
+    const matchedIds = new Set<string>();
+    const hasExplicitIds =
+      Array.isArray(proof?.clientMessageIds) &&
+      proof.clientMessageIds.some((raw) => typeof raw === "string" && raw.trim().length > 0);
+    if (hasExplicitIds) {
+      for (const raw of proof!.clientMessageIds!) {
+        const clean = typeof raw === "string" ? raw.trim() : "";
+        if (clean) matchedIds.add(clean);
       }
-      if (!row.liveReplyObserved) {
-        row.liveReplyObserved = true;
-        this.clearTimer(row);
-        changed = true;
-      }
-      if (row.harnessQueued) {
-        row.harnessQueued = false;
-        changed = true;
-      }
-      if (row.waitingState !== undefined) {
-        row.waitingState = undefined;
-        changed = true;
+    } else if (cleanSid && cleanEx) {
+      const bound = this.exchangeClients.get(`${lane}\u0000${cleanSid}\u0000${cleanEx}`);
+      if (bound) {
+        for (const id of bound) matchedIds.add(id);
       }
     }
-    if (changed) this.change();
-  }
+    if (matchedIds.size === 0) return 0;
 
-  /** Settle confirmed outgoing rows on `lane` when Core reports `live.turn_recorded`
-   * (durable write to `agent_session_turns` / `agent_session_messages`), retiring the
-   * 30s settle watchdog permanently without relying on Gateway PACT projection.
-   * Only settles rows that already observed a live reply after send, so a trailing
-   * `turn_recorded` from a prior turn never retires a newly sent prompt. */
-  observeBridgeTurnRecorded(lane: string): void {
-    let changed = false;
+    let settled = 0;
     for (const item of this.rows.values()) {
       if (item.lane !== lane) continue;
       const row = item.row;
       if (isSettled(row.status) || row.status === "failed") continue;
-      if (!row.liveReplyObserved) continue;
+      if (cleanSid && row.sessionId !== cleanSid) continue;
+      const matchesRow =
+        matchedIds.has(row.clientMessageId) ||
+        [...row.retiredClients].some((retired) => matchedIds.has(retired));
+      if (!matchesRow) continue;
       const from = row.status;
       this.clearTimer(row);
       row.harnessQueued = false;
       row.waitingState = undefined;
-      row.liveReplyObserved = true;
+      row.answered = true;
+      row.deliveryStage = "recorded";
+      if (cleanEx) row.exchangeId = cleanEx;
       row.status = "in_context";
       row.tier = "pact";
       row.reason = undefined;
       row.retryAfterMs = undefined;
       row.retryable = false;
       logDeliveryTransition(row, from, "in_context", "pact", { reason: "bridge_turn_recorded" });
-      changed = true;
+      settled += 1;
     }
-    if (changed) this.change();
+    if (settled > 0) this.change();
+    return settled;
   }
 
   /** True while this lane currently projects a local outgoing bubble for `id`. */
@@ -1140,6 +1145,8 @@ export class SessionOutgoingRows {
         outgoingRetryable: local.retryable,
         outgoingTier: local.tier,
         outgoingRetryAfterMs: local.retryAfterMs,
+        ...(local.exchangeId ? { outgoingExchangeId: local.exchangeId } : {}),
+        ...(local.deliveryStage ? { outgoingDeliveryStage: local.deliveryStage } : {}),
       };
     };
     const placed = new Set<Submission>();
@@ -1172,6 +1179,8 @@ export class SessionOutgoingRows {
               outgoingRetryable: localRecorded.retryable,
               outgoingTier: localRecorded.tier,
               outgoingRetryAfterMs: localRecorded.retryAfterMs,
+              ...(localRecorded.exchangeId ? { outgoingExchangeId: localRecorded.exchangeId } : {}),
+              ...(localRecorded.deliveryStage ? { outgoingDeliveryStage: localRecorded.deliveryStage } : {}),
             });
             continue;
           }

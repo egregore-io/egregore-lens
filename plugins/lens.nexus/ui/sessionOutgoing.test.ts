@@ -31,12 +31,291 @@ function seedUncertainCommand(
   });
 }
 
-describe("SessionOutgoingRows reply preservation over stale uncertainty", () => {
+function emitDeliveryStage(
+  stream: NexusSessionStreamStore,
+  delivery: Partial<NonNullable<Parameters<NexusSessionStreamStore["apply"]>[0]["delivery"]>>,
+  sessionId = "s_worker",
+) {
+  stream.apply({
+    session: LANE,
+    runtimeSessionId: sessionId,
+    agentId: "a_worker",
+    op: "delivery_status",
+    delivery: {
+      sessionId,
+      agentId: "a_worker",
+      ts: Date.now(),
+      ...delivery,
+    },
+  });
+}
+
+describe("SessionOutgoingRows exact-ID and exchangeId delivery settlement", () => {
   afterEach(() => {
     vi.useRealTimers();
   });
 
-  it("does not revert a row back to unconfirmed on subsequent observe() after observeBridgeReply()", () => {
+  it("tracks queued -> in_request(exchangeId) -> answered -> recorded strictly per clientMessageId without settling siblings", () => {
+    vi.useFakeTimers();
+    const now = 1_700_000_000_000;
+    vi.setSystemTime(now);
+
+    const stream = new NexusSessionStreamStore();
+    stream.bindRuntimeSession(LANE, "s_worker");
+    const outgoing = new SessionOutgoingRows({ settleTimeoutMs: 30_000, now: () => Date.now() });
+
+    outgoing.begin(LANE, {
+      clientMessageId: "cm_first",
+      gateway: GATEWAY,
+      agentId: "a_worker",
+      sessionId: "s_worker",
+      text: "first prompt",
+      canonical: [],
+      isCurrent: () => true,
+      retry: async () => {},
+    });
+    outgoing.begin(LANE, {
+      clientMessageId: "cm_second",
+      gateway: GATEWAY,
+      agentId: "a_worker",
+      sessionId: "s_worker",
+      text: "second prompt still queued",
+      canonical: [],
+      isCurrent: () => true,
+      retry: async () => {},
+    });
+
+    // Both enter queued stage; neither is settled.
+    emitDeliveryStage(stream, {
+      stage: "queued",
+      clientMessageIds: ["cm_first", "cm_second"],
+      sentAtMs: now,
+    });
+    outgoing.observe(stream);
+    expect(outgoing.hasProjected(LANE, "cm_first")).toBe(true);
+    expect(outgoing.hasProjected(LANE, "cm_second")).toBe(true);
+
+    // Only cm_first enters upstream request ex_1; cm_second stays open/queued.
+    emitDeliveryStage(stream, {
+      stage: "in_request",
+      exchangeId: "ex_1",
+      clientMessageIds: ["cm_first"],
+      confirmed: true,
+      confirmedBy: "proxy",
+      seenByProxyAtMs: now + 50,
+    });
+    outgoing.observe(stream);
+    let rows = outgoing.project(LANE, [], "operator");
+    const firstInReq = rows.find((r) => r.clientMessageId === "cm_first");
+    expect(firstInReq?.outgoingStatus).toBe("sent");
+    expect(firstInReq?.outgoingExchangeId).toBe("ex_1");
+    expect(firstInReq?.outgoingDeliveryStage).toBe("in_request");
+    expect(rows.find((r) => r.clientMessageId === "cm_second")).toBeUndefined();
+
+    // Answer event keyed ONLY by exchangeId resolves to cm_first and leaves cm_second untouched.
+    emitDeliveryStage(stream, {
+      stage: "answered",
+      exchangeId: "ex_1",
+      answerBegunAtMs: now + 100,
+      answerEndedAtMs: now + 400,
+    });
+    outgoing.observe(stream);
+    rows = outgoing.project(LANE, [], "operator");
+    const firstAnswered = rows.find((r) => r.clientMessageId === "cm_first");
+    expect(firstAnswered?.outgoingStatus).toBe("sent");
+    expect(firstAnswered?.outgoingDeliveryStage).toBe("answered");
+    expect(firstAnswered?.outgoingExchangeId).toBe("ex_1");
+
+    // Advancing past 30s does NOT fail the answered row.
+    vi.advanceTimersByTime(35_000);
+    outgoing.observe(stream);
+    expect(
+      outgoing.project(LANE, [], "operator").find((r) => r.clientMessageId === "cm_first")?.outgoingStatus,
+    ).toBe("sent");
+
+    // Recorded via live.turn_recorded with explicit clientMessageIds settles ONLY cm_first.
+    const settledCount = outgoing.observeBridgeTurnRecorded(LANE, {
+      sessionId: "s_worker",
+      clientMessageIds: ["cm_first"],
+      exchangeId: "ex_1",
+    });
+    expect(settledCount).toBe(1);
+
+    const projectedWithEchoes = outgoing.project(
+      LANE,
+      [
+        {
+          key: "echo:cm_first",
+          author: "operator",
+          authorKind: "human",
+          sessionId: "s_worker",
+          mine: true,
+          body: "first prompt",
+          when: now,
+          clientMessageId: "cm_first",
+        },
+      ],
+      "operator",
+    );
+    expect(projectedWithEchoes[0]?.outgoingStatus).toBe("in_context");
+    expect(projectedWithEchoes[0]?.outgoingDeliveryStage).toBe("recorded");
+
+    // cm_second is still open in outgoing pending aux messages (never settled by cm_first's reply/record).
+    expect(outgoing.pendingAuxMessages(LANE).map((m) => m.clientMessageId)).toEqual(["cm_second"]);
+
+    outgoing.clear();
+  });
+
+  it("never settles, replies, or fails open rows from unkeyed replies, unkeyed turn_recorded, or unkeyed __turn_latest__ errors (0.3.9 fallback)", () => {
+    vi.useFakeTimers();
+    const now = 1_700_000_000_000;
+    vi.setSystemTime(now);
+
+    const stream = new NexusSessionStreamStore();
+    stream.bindRuntimeSession(LANE, "s_worker");
+    const outgoing = new SessionOutgoingRows({ settleTimeoutMs: 30_000, now: () => Date.now() });
+
+    outgoing.begin(LANE, {
+      clientMessageId: "cm_open_1",
+      gateway: GATEWAY,
+      agentId: "a_worker",
+      sessionId: "s_worker",
+      text: "sent on 0.3.9 without ids",
+      canonical: [],
+      isCurrent: () => true,
+      retry: async () => {},
+    });
+    seedUncertainCommand(stream, "cm_open_1", "sent on 0.3.9 without ids", now);
+    outgoing.observe(stream);
+    expect(outgoing.project(LANE, [], "operator")[0]?.outgoingStatus).toBe("unconfirmed");
+
+    // Unkeyed assistant row arriving after send (newer wall-clock timestamp) must NOT settle or confirm cm_open_1.
+    stream.apply({
+      session: LANE,
+      runtimeSessionId: "s_worker",
+      op: "upsert",
+      row: {
+        id: "asst_unkeyed_1",
+        role: "assistant",
+        text: "Some reply in the lane",
+        when: now + 500,
+      },
+    });
+    outgoing.observe(stream);
+    expect(outgoing.project(LANE, [], "operator")[0]?.outgoingStatus).toBe("unconfirmed");
+
+    // Unkeyed live.turn_recorded (no clientMessageIds, no exchangeId) must settle 0 rows.
+    expect(outgoing.observeBridgeTurnRecorded(LANE, { sessionId: "s_worker" })).toBe(0);
+    expect(outgoing.project(LANE, [], "operator")[0]?.outgoingStatus).toBe("unconfirmed");
+
+    // Unkeyed session-wide failure without clientMessageId or exchangeId must NOT fail cm_open_1.
+    emitDeliveryStage(stream, {
+      kind: "turn_error",
+      stage: "failed",
+      reason: "some other turn failed",
+      ts: now + 1000,
+    });
+    outgoing.observe(stream);
+    expect(outgoing.project(LANE, [], "operator")[0]?.outgoingStatus).toBe("unconfirmed");
+
+    outgoing.clear();
+  });
+
+  it("scopes exchangeId-bound failures strictly to IDs proven in that exchange and leaves siblings open", () => {
+    vi.useFakeTimers();
+    const now = 1_700_000_000_000;
+    vi.setSystemTime(now);
+
+    const stream = new NexusSessionStreamStore();
+    stream.bindRuntimeSession(LANE, "s_worker");
+    const outgoing = new SessionOutgoingRows({ settleTimeoutMs: 30_000, now: () => Date.now() });
+
+    outgoing.begin(LANE, {
+      clientMessageId: "cm_in_ex",
+      gateway: GATEWAY,
+      agentId: "a_worker",
+      sessionId: "s_worker",
+      text: "in failing request",
+      canonical: [],
+      isCurrent: () => true,
+      retry: async () => {},
+    });
+    outgoing.begin(LANE, {
+      clientMessageId: "cm_sibling",
+      gateway: GATEWAY,
+      agentId: "a_worker",
+      sessionId: "s_worker",
+      text: "untouched sibling",
+      canonical: [],
+      isCurrent: () => true,
+      retry: async () => {},
+    });
+
+    emitDeliveryStage(stream, {
+      stage: "in_request",
+      exchangeId: "ex_fail",
+      clientMessageIds: ["cm_in_ex"],
+      confirmed: true,
+      confirmedBy: "proxy",
+    });
+    outgoing.observe(stream);
+
+    emitDeliveryStage(stream, {
+      stage: "failed",
+      exchangeId: "ex_fail",
+      reason: "provider returned 500",
+    });
+    outgoing.observe(stream);
+
+    const rows = outgoing.project(LANE, [], "operator");
+    const failed = rows.find((r) => r.clientMessageId === "cm_in_ex");
+    expect(failed?.outgoingStatus).toBe("failed");
+    expect(failed?.outgoingReason).toBe("provider returned 500");
+    expect(outgoing.pendingAuxMessages(LANE).map((m) => m.clientMessageId)).toEqual(["cm_sibling"]);
+
+    outgoing.clear();
+  });
+
+  it("matches markRuntimeRestarted strictly by explicit clientMessageIds or exact previousSessionId with no clock comparison", () => {
+    vi.useFakeTimers();
+    const now = 1_700_000_000_000;
+    vi.setSystemTime(now);
+
+    const outgoing = new SessionOutgoingRows({ settleTimeoutMs: 30_000, now: () => Date.now() });
+    outgoing.begin(LANE, {
+      clientMessageId: "cm_old_sess",
+      gateway: GATEWAY,
+      agentId: "a_worker",
+      sessionId: "s_old",
+      text: "old session prompt",
+      canonical: [],
+      isCurrent: () => true,
+      retryAfterRestart: async () => {},
+    });
+    outgoing.begin(LANE, {
+      clientMessageId: "cm_new_sess",
+      gateway: GATEWAY,
+      agentId: "a_worker",
+      sessionId: "s_new",
+      text: "new session prompt",
+      canonical: [],
+      isCurrent: () => true,
+      retry: async () => {},
+    });
+
+    // Neither explicit IDs nor previousSessionId -> refuses to sweep the lane.
+    expect(outgoing.markRuntimeRestarted(LANE, {})).toBe(0);
+
+    // Exact previousSessionId marks ONLY s_old and never touches s_new.
+    expect(outgoing.markRuntimeRestarted(LANE, { previousSessionId: "s_old" })).toBe(1);
+    const rows = outgoing.project(LANE, [], "operator");
+    expect(rows.find((r) => r.clientMessageId === "cm_old_sess")?.outgoingStatus).toBe("failed");
+    expect(outgoing.pendingAuxMessages(LANE).map((m) => m.clientMessageId)).toEqual(["cm_new_sess"]);
+
+    outgoing.clear();
+  });
+
+  it("does not revert an exact-ID answered row back to unconfirmed on stale ack_pending_uncertain or -32011 terminal_uncertain, but still fails on definitive failure", () => {
     vi.useFakeTimers();
     const now = 1_700_000_000_000;
     vi.setSystemTime(now);
@@ -56,152 +335,21 @@ describe("SessionOutgoingRows reply preservation over stale uncertainty", () => 
       retry: async () => {},
     });
 
-    // Queue uncertainty marks the prompt unconfirmed before any reply arrives.
     seedUncertainCommand(stream, "cm_reply_1", "status check", now);
     outgoing.observe(stream);
-    let rows = outgoing.project(LANE, [], "operator");
-    expect(rows[0]?.outgoingStatus).toBe("unconfirmed");
+    expect(outgoing.project(LANE, [], "operator")[0]?.outgoingStatus).toBe("unconfirmed");
 
-    // A live bridge reply arrives for this prompt, promoting it to sent.
-    vi.advanceTimersByTime(500);
-    outgoing.observeBridgeReply(LANE, Date.now());
-    rows = outgoing.project(LANE, [], "operator");
-    expect(rows[0]?.outgoingStatus).toBe("sent");
-    expect(rows[0]?.outgoingReason).toBeUndefined();
-    expect(rows[0]?.outgoingWaiting).toBeUndefined();
-
-    // A subsequent stream update carrying the same stale ack_pending_uncertain
-    // command must NOT flip the answered row back to unconfirmed.
-    outgoing.observe(stream);
-    rows = outgoing.project(LANE, [], "operator");
-    expect(rows[0]?.outgoingStatus).toBe("sent");
-    expect(rows[0]?.outgoingReason).toBeUndefined();
-    expect(rows[0]?.outgoingWaiting).toBeUndefined();
-
-    // Even after the settle timeout elapses, the answered row remains sent.
-    vi.advanceTimersByTime(35_000);
-    outgoing.observe(stream);
-    rows = outgoing.project(LANE, [], "operator");
-    expect(rows[0]?.outgoingStatus).toBe("sent");
-
-    outgoing.clear();
-  });
-
-  it("keeps a replied row at sent when ack_pending_uncertain arrives after observeBridgeReply()", () => {
-    vi.useFakeTimers();
-    const now = 1_700_000_000_000;
-    vi.setSystemTime(now);
-
-    const stream = new NexusSessionStreamStore();
-    stream.bindRuntimeSession(LANE, "s_worker");
-    const outgoing = new SessionOutgoingRows({ settleTimeoutMs: 30_000, now: () => Date.now() });
-
-    outgoing.begin(LANE, {
-      clientMessageId: "cm_reply_2",
-      gateway: GATEWAY,
-      agentId: "a_worker",
-      sessionId: "s_worker",
-      text: "follow up",
-      canonical: [],
-      isCurrent: () => true,
-      retry: async () => {},
+    // Exact-ID answered event proves cm_reply_1 was answered.
+    emitDeliveryStage(stream, {
+      stage: "answered",
+      exchangeId: "ex_ans_1",
+      clientMessageIds: ["cm_reply_1"],
     });
-
-    outgoing.observeBridgeReply(LANE, now + 200);
-    expect(outgoing.project(LANE, [], "operator")[0]?.outgoingStatus).toBe("sent");
-
-    seedUncertainCommand(stream, "cm_reply_2", "follow up", now, "ack timed out");
-    outgoing.observe(stream);
-    const row = outgoing.project(LANE, [], "operator")[0];
-    expect(row?.outgoingStatus).toBe("sent");
-    expect(row?.outgoingReason).toBeUndefined();
-
-    outgoing.clear();
-  });
-
-  it("still promotes a replied row to in_context when a confirmed in_context event arrives", () => {
-    vi.useFakeTimers();
-    const now = 1_700_000_000_000;
-    vi.setSystemTime(now);
-
-    const stream = new NexusSessionStreamStore();
-    stream.bindRuntimeSession(LANE, "s_worker");
-    const outgoing = new SessionOutgoingRows({ settleTimeoutMs: 30_000, now: () => Date.now() });
-
-    outgoing.begin(LANE, {
-      clientMessageId: "cm_reply_3",
-      gateway: GATEWAY,
-      agentId: "a_worker",
-      sessionId: "s_worker",
-      text: "wrap up",
-      canonical: [],
-      isCurrent: () => true,
-      retry: async () => {},
-    });
-
-    seedUncertainCommand(stream, "cm_reply_3", "wrap up", now);
-    outgoing.observe(stream);
-    outgoing.observeBridgeReply(LANE, now + 300);
     outgoing.observe(stream);
     expect(outgoing.project(LANE, [], "operator")[0]?.outgoingStatus).toBe("sent");
+    expect(outgoing.project(LANE, [], "operator")[0]?.outgoingReason).toBeUndefined();
 
-    stream.apply({
-      session: LANE,
-      runtimeSessionId: "s_worker",
-      agentId: "a_worker",
-      op: "delivery_status",
-      delivery: {
-        stage: "in_context",
-        transport: "pty",
-        sessionId: "s_worker",
-        agentId: "a_worker",
-        clientMessageIds: ["cm_reply_3"],
-        confirmedBy: "pact",
-        deliveredSeq: 1,
-        ts: now + 1000,
-      },
-    });
-    outgoing.observe(stream);
-    const projected = outgoing.project(
-      LANE,
-      [{
-        key: "echo:cm_reply_3",
-        author: "operator",
-        authorKind: "human",
-        sessionId: "s_worker",
-        mine: true,
-        body: "wrap up",
-        when: now,
-        clientMessageId: "cm_reply_3",
-      }],
-      "operator",
-    );
-    expect(projected[0]?.outgoingStatus).toBe("in_context");
-
-    outgoing.clear();
-  });
-
-  it("does not demote a replied row to failed on -32011 terminal_uncertain before or after observeBridgeReply()", () => {
-    vi.useFakeTimers();
-    const now = 1_700_000_000_000;
-    vi.setSystemTime(now);
-
-    const stream = new NexusSessionStreamStore();
-    stream.bindRuntimeSession(LANE, "s_worker");
-    const outgoing = new SessionOutgoingRows({ settleTimeoutMs: 30_000, now: () => Date.now() });
-
-    outgoing.begin(LANE, {
-      clientMessageId: "cm_term_unc_1",
-      gateway: GATEWAY,
-      agentId: "a_worker",
-      sessionId: "s_worker",
-      text: "run check",
-      canonical: [],
-      isCurrent: () => true,
-      retry: async () => {},
-    });
-
-    // -32011 terminal_uncertain arrives as state "failed" before any reply.
+    // Re-observing stale ack_pending_uncertain or -32011 terminal_uncertain keeps it sent.
     stream.apply({
       session: LANE,
       runtimeSessionId: "s_worker",
@@ -210,10 +358,10 @@ describe("SessionOutgoingRows reply preservation over stale uncertainty", () => 
       queueRevision: 1,
       queueSequence: 1,
       commands: [{
-        commandId: "cmd_term_unc_1",
-        clientMessageId: "cm_term_unc_1",
+        commandId: "cmd_cm_reply_1",
+        clientMessageId: "cm_reply_1",
         sessionId: "s_worker",
-        text: "run check",
+        text: "status check",
         state: "failed",
         errorCode: -32011,
         error: "delivery outcome unknown",
@@ -224,73 +372,10 @@ describe("SessionOutgoingRows reply preservation over stale uncertainty", () => 
         correlationOwned: true,
       }],
     });
-    expect(stream.getSnapshot(LANE).queueCommands.get("cmd_term_unc_1")?.deliveryEvidence).toBe("terminal_uncertain");
-
     outgoing.observe(stream);
-    expect(outgoing.project(LANE, [], "operator")[0]?.outgoingStatus).toBe("unconfirmed");
-
-    // Live reply arrives, promoting the row to sent.
-    outgoing.observeBridgeReply(LANE, now + 500);
     expect(outgoing.project(LANE, [], "operator")[0]?.outgoingStatus).toBe("sent");
 
-    // Subsequent observe() must NOT fall through to the failed branch.
-    outgoing.observe(stream);
-    const row = outgoing.project(LANE, [], "operator")[0];
-    expect(row?.outgoingStatus).toBe("sent");
-    expect(row?.outgoingReason).toBeUndefined();
-
-    // Also verify -32011 arriving AFTER observeBridgeReply() stays sent.
-    outgoing.begin(LANE, {
-      clientMessageId: "cm_term_unc_2",
-      gateway: GATEWAY,
-      agentId: "a_worker",
-      sessionId: "s_worker",
-      text: "second check",
-      canonical: [],
-      isCurrent: () => true,
-      retry: async () => {},
-    });
-    outgoing.observeBridgeReply(LANE, now + 600);
-    stream.apply({
-      session: LANE,
-      runtimeSessionId: "s_worker",
-      op: "queue_snapshot",
-      correlationCurrent: true,
-      queueRevision: 2,
-      queueSequence: 2,
-      commands: [{
-        commandId: "cmd_term_unc_2",
-        clientMessageId: "cm_term_unc_2",
-        sessionId: "s_worker",
-        text: "second check",
-        state: "failed",
-        errorCode: -32011,
-        error: "delivery outcome unknown",
-        sequence: 2,
-        revision: 2,
-        createdAt: now + 50,
-        correlationOwned: true,
-      }],
-    });
-    expect(stream.getSnapshot(LANE).queueCommands.get("cmd_term_unc_2")?.deliveryEvidence).toBe("terminal_uncertain");
-
-    outgoing.observe(stream);
-    const second = outgoing.project(LANE, [], "operator").find((r) => r.clientMessageId === "cm_term_unc_2");
-    expect(second?.outgoingStatus).toBe("sent");
-    expect(second?.outgoingReason).toBeUndefined();
-
-    outgoing.clear();
-  });
-
-  it("still marks a replied row failed on a definitive failure without uncertain deliveryEvidence", () => {
-    vi.useFakeTimers();
-    const now = 1_700_000_000_000;
-    vi.setSystemTime(now);
-
-    const stream = new NexusSessionStreamStore();
-    stream.bindRuntimeSession(LANE, "s_worker");
-    const outgoing = new SessionOutgoingRows({ settleTimeoutMs: 30_000, now: () => Date.now() });
-
+    // Definitive failure without uncertain deliveryEvidence still fails this exact row.
     outgoing.begin(LANE, {
       clientMessageId: "cm_def_fail_1",
       gateway: GATEWAY,
@@ -301,17 +386,19 @@ describe("SessionOutgoingRows reply preservation over stale uncertainty", () => 
       isCurrent: () => true,
       retry: async () => {},
     });
-
-    outgoing.observeBridgeReply(LANE, now + 200);
-    expect(outgoing.project(LANE, [], "operator")[0]?.outgoingStatus).toBe("sent");
-
+    emitDeliveryStage(stream, {
+      stage: "answered",
+      exchangeId: "ex_ans_2",
+      clientMessageIds: ["cm_def_fail_1"],
+    });
+    outgoing.observe(stream);
     stream.apply({
       session: LANE,
       runtimeSessionId: "s_worker",
       op: "queue_snapshot",
       correlationCurrent: true,
-      queueRevision: 1,
-      queueSequence: 1,
+      queueRevision: 2,
+      queueSequence: 2,
       commands: [{
         commandId: "cmd_def_fail_1",
         clientMessageId: "cm_def_fail_1",
@@ -320,23 +407,21 @@ describe("SessionOutgoingRows reply preservation over stale uncertainty", () => 
         state: "failed",
         errorCode: -32001,
         error: "session rejected prompt",
-        sequence: 1,
-        revision: 1,
+        sequence: 2,
+        revision: 2,
         createdAt: now,
         correlationOwned: true,
       }],
     });
-    expect(stream.getSnapshot(LANE).queueCommands.get("cmd_def_fail_1")?.deliveryEvidence).toBeUndefined();
-
     outgoing.observe(stream);
-    const row = outgoing.project(LANE, [], "operator")[0];
-    expect(row?.outgoingStatus).toBe("failed");
-    expect(row?.outgoingReason).toBe("session rejected prompt");
+    const failed = outgoing.project(LANE, [], "operator").find((r) => r.clientMessageId === "cm_def_fail_1");
+    expect(failed?.outgoingStatus).toBe("failed");
+    expect(failed?.outgoingReason).toBe("session rejected prompt");
 
     outgoing.clear();
   });
 
-  it("does not demote a replied row when a sparse failed transition inherits ack_pending_uncertain", () => {
+  it("rejects wrong-lane and stale/replayed in_request packets before binding exchangeId and never unions explicit turn_recorded IDs with prior exchange bindings", () => {
     vi.useFakeTimers();
     const now = 1_700_000_000_000;
     vi.setSystemTime(now);
@@ -346,42 +431,140 @@ describe("SessionOutgoingRows reply preservation over stale uncertainty", () => 
     const outgoing = new SessionOutgoingRows({ settleTimeoutMs: 30_000, now: () => Date.now() });
 
     outgoing.begin(LANE, {
-      clientMessageId: "cm_sparse_unc_1",
+      clientMessageId: "cm_local",
       gateway: GATEWAY,
       agentId: "a_worker",
       sessionId: "s_worker",
-      text: "uncertain sparse fail",
+      text: "local prompt",
       canonical: [],
       isCurrent: () => true,
       retry: async () => {},
     });
 
-    seedUncertainCommand(stream, "cm_sparse_unc_1", "uncertain sparse fail", now);
+    // Advance stream cursor to deliveredSeq 10 in epoch ep_1.
+    emitDeliveryStage(stream, {
+      stage: "queued",
+      clientMessageIds: ["cm_local"],
+      deliveryEpoch: "ep_1",
+      deliveredSeq: 10,
+      ts: now,
+    });
     outgoing.observe(stream);
-    outgoing.observeBridgeReply(LANE, now + 300);
 
+    // 1. Wrong-session and wrong-agent in_request packets must NOT seed exchangeClientIds.
     stream.apply({
       session: LANE,
       runtimeSessionId: "s_worker",
-      op: "queue_transition",
-      correlationCurrent: true,
-      command: {
-        commandId: "cmd_cm_sparse_unc_1",
-        clientMessageId: "cm_sparse_unc_1",
-        sessionId: "s_worker",
-        text: "uncertain sparse fail",
-        state: "failed",
-        error: "ack lost",
-        createdAt: now + 100,
-        correlationOwned: true,
+      agentId: "a_worker",
+      op: "delivery_status",
+      delivery: {
+        stage: "in_request",
+        sessionId: "s_other",
+        agentId: "a_worker",
+        exchangeId: "ex_poison_sess",
+        clientMessageIds: ["cm_local"],
+        deliveryEpoch: "ep_1",
+        deliveredSeq: 11,
+        ts: now + 10,
       },
     });
-    expect(stream.getSnapshot(LANE).queueCommands.get("cmd_cm_sparse_unc_1")?.deliveryEvidence).toBe("ack_pending_uncertain");
+    stream.apply({
+      session: LANE,
+      runtimeSessionId: "s_worker",
+      agentId: "a_worker",
+      op: "delivery_status",
+      delivery: {
+        stage: "in_request",
+        sessionId: "s_worker",
+        agentId: "a_other",
+        exchangeId: "ex_poison_agent",
+        clientMessageIds: ["cm_local"],
+        deliveryEpoch: "ep_1",
+        deliveredSeq: 12,
+        ts: now + 20,
+      },
+    });
+    // Stale/replayed in_request (deliveredSeq <= 10) must also NOT seed exchangeClientIds.
+    emitDeliveryStage(stream, {
+      stage: "in_request",
+      exchangeId: "ex_poison_stale",
+      clientMessageIds: ["cm_local"],
+      deliveryEpoch: "ep_1",
+      deliveredSeq: 10,
+      ts: now + 30,
+    });
 
+    expect(stream.clientIdsForExchange(LANE, "s_worker", "ex_poison_sess")).toEqual([]);
+    expect(stream.clientIdsForExchange(LANE, "s_worker", "ex_poison_agent")).toEqual([]);
+    expect(stream.clientIdsForExchange(LANE, "s_worker", "ex_poison_stale")).toEqual([]);
+
+    // Later local exchange-only answered events for those poisoned exchanges must settle nothing.
+    for (const [idx, exId] of ["ex_poison_sess", "ex_poison_agent", "ex_poison_stale"].entries()) {
+      emitDeliveryStage(stream, {
+        stage: "answered",
+        exchangeId: exId,
+        deliveryEpoch: "ep_1",
+        deliveredSeq: 13 + idx,
+        ts: now + 40 + idx,
+      });
+    }
     outgoing.observe(stream);
-    const row = outgoing.project(LANE, [], "operator")[0];
-    expect(row?.outgoingStatus).toBe("sent");
-    expect(row?.outgoingReason).toBeUndefined();
+    expect(outgoing.pendingAuxMessages(LANE).map((m) => m.clientMessageId)).toEqual(["cm_local"]);
+
+    // 2. When [cm_a, cm_b] are bound to ex_pair, explicit clientMessageIds: ["cm_a"] on
+    //    live.turn_recorded settles ONLY cm_a (explicit IDs win; never unioned with ex_pair).
+    outgoing.begin(LANE, {
+      clientMessageId: "cm_a",
+      gateway: GATEWAY,
+      agentId: "a_worker",
+      sessionId: "s_worker",
+      text: "prompt A",
+      canonical: [],
+      isCurrent: () => true,
+      retry: async () => {},
+    });
+    outgoing.begin(LANE, {
+      clientMessageId: "cm_b",
+      gateway: GATEWAY,
+      agentId: "a_worker",
+      sessionId: "s_worker",
+      text: "prompt B",
+      canonical: [],
+      isCurrent: () => true,
+      retry: async () => {},
+    });
+    emitDeliveryStage(stream, {
+      stage: "in_request",
+      exchangeId: "ex_pair",
+      clientMessageIds: ["cm_a", "cm_b"],
+      confirmed: true,
+      confirmedBy: "proxy",
+      deliveryEpoch: "ep_1",
+      deliveredSeq: 20,
+      ts: now + 100,
+    });
+    outgoing.observe(stream);
+
+    // Explicit receipt lists ONLY cm_a alongside exchangeId: "ex_pair" -> cm_b must NOT be settled!
+    expect(
+      outgoing.observeBridgeTurnRecorded(LANE, {
+        sessionId: "s_worker",
+        clientMessageIds: ["cm_a"],
+        exchangeId: "ex_pair",
+      }),
+    ).toBe(1);
+    const remaining = outgoing.project(LANE, [], "operator");
+    expect(remaining.some((r) => r.clientMessageId === "cm_a")).toBe(false);
+    expect(remaining.find((r) => r.clientMessageId === "cm_b")?.outgoingStatus).toBe("sent");
+
+    // Exchange-only fallback (no explicit clientMessageIds) settles remaining bound cm_b.
+    expect(
+      outgoing.observeBridgeTurnRecorded(LANE, {
+        sessionId: "s_worker",
+        exchangeId: "ex_pair",
+      }),
+    ).toBe(1);
+    expect(outgoing.project(LANE, [], "operator").some((r) => r.clientMessageId === "cm_b")).toBe(false);
 
     outgoing.clear();
   });

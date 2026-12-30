@@ -426,22 +426,20 @@ describe("BridgeCommandsClient (local bridge sending without Gateway)", () => {
       });
       outgoing.confirmTier(lane, "cm_bridge_1", "hook");
 
-      // Live assistant/tool reply arrives over the bridge at +500ms while sessionStream.rows is empty.
-      vi.advanceTimersByTime(500);
-      outgoing.observeBridgeReply(lane, Date.now());
+      // An unkeyed live.turn_recorded (0.3.9 without clientMessageIds) must NOT settle cm_bridge_1.
+      expect(outgoing.observeBridgeTurnRecorded(lane, { sessionId: "s_1" })).toBe(0);
+      expect(outgoing.project(lane, [], "operator")[0]?.outgoingStatus).toBe("sent");
 
-      // Even after 35s (>30s watchdog), the row must never flip to failed/Not delivered or Waiting.
-      vi.advanceTimersByTime(35_000);
-      const projectedBeforeRecord = outgoing.project(lane, [], "operator");
-      expect(projectedBeforeRecord[0]?.outgoingStatus).toBe("sent");
-      expect(projectedBeforeRecord[0]?.outgoingWaiting).toBeUndefined();
-      expect(projectedBeforeRecord[0]?.outgoingReason).toBeUndefined();
-
-      // Core turn_recorded promotes replied outgoing rows to in_context permanently:
-      // without a canonical sessionStream echo (bridge mode), the local optimistic row
-      // retires cleanly so bridgeHistory owns the durable turn without duplicates;
-      // with a canonical echo, it projects outgoingStatus === "in_context".
-      outgoing.observeBridgeTurnRecorded(lane);
+      // Core turn_recorded carrying explicit clientMessageIds promotes ONLY the named row to
+      // in_context permanently: without a canonical echo (bridge mode), the local optimistic row
+      // retires cleanly so bridgeHistory owns the durable turn without duplicates; with a
+      // canonical echo, it projects outgoingStatus === "in_context".
+      expect(
+        outgoing.observeBridgeTurnRecorded(lane, {
+          sessionId: "s_1",
+          clientMessageIds: ["cm_bridge_1"],
+        }),
+      ).toBe(1);
       expect(outgoing.project(lane, [], "operator")).toEqual([]);
       const projectedWithEcho = outgoing.project(
         lane,
@@ -460,8 +458,8 @@ describe("BridgeCommandsClient (local bridge sending without Gateway)", () => {
       expect(projectedWithEcho[0]?.outgoingStatus).toBe("in_context");
       expect(projectedWithEcho[0]?.outgoingWaiting).toBeUndefined();
 
-      // A genuinely unanswered prompt is NOT retired by a trailing turn_recorded from
-      // an earlier turn and still hits the 30s watchdog honestly.
+      // A genuinely unanswered prompt is NOT retired by an unkeyed turn_recorded or a
+      // turn_recorded naming another message ID, and still hits the 30s watchdog honestly.
       outgoing.begin(lane, {
         clientMessageId: "cm_bridge_lost",
         gateway: "bridge://local",
@@ -474,7 +472,12 @@ describe("BridgeCommandsClient (local bridge sending without Gateway)", () => {
         retry: async () => {},
       });
       outgoing.confirmTier(lane, "cm_bridge_lost", "hook");
-      outgoing.observeBridgeTurnRecorded(lane);
+      expect(
+        outgoing.observeBridgeTurnRecorded(lane, {
+          sessionId: "s_1",
+          clientMessageIds: ["cm_bridge_other"],
+        }),
+      ).toBe(0);
       vi.advanceTimersByTime(31_000);
       const lostRow = outgoing.project(lane, [], "operator").find((r) => r.clientMessageId === "cm_bridge_lost");
       expect(lostRow?.outgoingStatus).toBe("failed");

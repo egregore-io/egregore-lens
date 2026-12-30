@@ -378,7 +378,7 @@ describe("a sent bubble shows delivered only once the harness accepts it", () =>
         screen.getByText("Prompt accepted then retroactively cancelled"),
       ).toBeTruthy();
     });
-    expect(screen.queryByText("Interrupted before reply")).toBeNull();
+    expect(screen.queryByText("Cancelled before reply")).toBeNull();
 
     // Gateway emits retroactive queue_transition: completed -> cancelled (-32004)
     const laneKey = ui.sessionLaneKey("planner", AUTHORITY);
@@ -410,7 +410,7 @@ describe("a sent bubble shows delivered only once the harness accepts it", () =>
       expect(
         screen.getByText("Prompt accepted then retroactively cancelled"),
       ).toBeTruthy();
-      expect(screen.getByText("Interrupted before reply")).toBeTruthy();
+      expect(screen.getByText("Cancelled before reply")).toBeTruthy();
       expect(screen.getByRole("button", { name: /Resend/i })).toBeTruthy();
     });
   });
@@ -589,7 +589,7 @@ describe("a sent bubble shows delivered only once the harness accepts it", () =>
 
     await waitFor(() => {
       expect(screen.getByText("Live prompt later cancelled")).toBeTruthy();
-      expect(screen.getByText("Interrupted before reply")).toBeTruthy();
+      expect(screen.getByText("Cancelled before reply")).toBeTruthy();
       expect(screen.getByRole("button", { name: /Resend/i })).toBeTruthy();
     });
   });

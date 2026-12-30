@@ -110,6 +110,8 @@ export type NexusSnapshot = {
   conversationRevisions: Readonly<Record<string, number>>;
   /** Load/refresh failures, keyed by read — surfaces render these LOUDLY. */
   errors: Readonly<Record<string, string>>;
+  /** Local daemon discovery alone cannot authorize a roster or any write. */
+  awaitingLocalRoster?: boolean;
   loading: boolean;
   /**
    * Advanced by this store in the very commit that publishes a different
@@ -964,6 +966,7 @@ export class NexusStore {
   ): void {
     if (this.disposed) return;
     let next = { ...this.snapshot, ...patch };
+    if ("status" in patch) next.awaitingLocalRoster = false;
     const nextGateway = normalizeGatewayUrl(next.status?.gatewayUrl ?? "");
     if (!next.gatewayOffline && next.status?.connected === true && nextGateway) {
       if (patch.status?.gatewayPushUnsupported === true) {
@@ -2757,6 +2760,9 @@ export class NexusStore {
       return;
     }
     if (status.recordingMode === "bridge") {
+      if (status.gatewayUrl === LOCAL_BRIDGE_AUTHORITY && !this.snapshot.status) {
+        this.commitChanged({ awaitingLocalRoster: true });
+      }
       if (this.bridgeAgentsSource?.isActive()) {
         await this.bridgeAgentsSource.refresh();
       }

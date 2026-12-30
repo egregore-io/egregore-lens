@@ -1376,6 +1376,50 @@ ipcMain.handle("lens:window-command", (event, command) => {
   }
 });
 
+const inspectLensPart = require("./bundledPlugins.cjs").lensPluginControl({
+  runtime: verifyChecksum => {
+    if (!app.isPackaged) return null;
+    const runtime = require("./nexusSupervisor.cjs").resolveBundledNexusRuntime({
+      rootDir: app.getAppPath(), env: {}, verifyChecksum,
+    });
+    return runtime.ok && runtime.bundleDir === path.join(process.resourcesPath, "nexus") &&
+      runtime.manifest.binarySha256 ? runtime : null;
+  },
+  home: () => nexusSupervisor.getStatus().nexusHome,
+  host: loadDiscussionsHost,
+  async confirm(reason) {
+    const action = reason === "disabled" ? "Switch on" : reason === "old" ? "Update" : "Install";
+    const result = await dialog.showMessageBox({
+      type: "question", message: action + " the Lens part in Nexus on this computer?",
+      buttons: [action, "Cancel"], defaultId: 1, cancelId: 1,
+    });
+    return result.response === 0;
+  },
+});
+ipcMain.on("lens:local-plugin", (event, requested) => {
+  const port = event.ports[0];
+  if (!port) return;
+  const frame = event.senderFrame;
+  const current = () => !event.sender.isDestroyed() && frame && frame === event.sender.mainFrame;
+  if (!workbenchWindows.has(event.sender) || !current() ||
+      (requested !== undefined && !["missing", "disabled", "old"].includes(requested))) {
+    port.postMessage({ state: "refused" });
+    port.close();
+    return;
+  }
+  port.postMessage({ state: "accepted" });
+  void inspectLensPart(requested).then(issue => {
+    if (current()) port.postMessage({ state: "done", issue });
+  }, error => {
+    // Only send a bounded diagnostic, never CLI stderr, local paths or tokens.
+    const reason = typeof error?.kind === "string" ? error.kind :
+      error?.code !== undefined ? "CLI " + String(error.code) :
+      error?.message === "Nexus changed" ? "daemon changed" :
+      error?.message === "Unknown Nexus boot" ? "missing boot identity" : "invalid plugin response";
+    if (current()) port.postMessage({ state: "failed", reason });
+  }).finally(() => port.close());
+});
+
 ipcMain.handle("lens:get-user-home-path", () => app.getPath("home"));
 installStorageFlush({ ipcMain, app, session });
 

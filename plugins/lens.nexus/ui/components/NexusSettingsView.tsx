@@ -386,11 +386,12 @@ export function NexusSettingsView({
   const look = useSettingsLook();
   const gb = (raw: string) => Number.parseFloat(toGbField(raw)) || 0;
   const canSave = !mem.saving && !mem.loading && !offline && draftMatchesAuthority;
+  const needsGateway = !usage && (offline || snapshot.status?.recordingMode === "bridge");
   const memoryRows = (
     <div data-testid="nexus-settings-memory">
       <section className="lens-rows nx-memory-now" aria-label="Agent memory today">
         <div>
-          <p className="nx-memory-sum">{inUse ? <>{inUse} <span>in use</span></> : <span>No reading yet</span>}</p>
+          <p className="nx-memory-sum">{inUse ? <>{inUse} <span>in use</span></> : <span>{needsGateway ? "RAM readings are not available without the Gateway." : "No reading yet"}</span>}</p>
           <p>
             {live === 0 ? "No agents running." : `${live} ${live === 1 ? "agent" : "agents"}, ${running} at work.`}
             {recentRestarts === null ? null : recentRestarts === 0 ? " No restarts since yesterday."
@@ -474,7 +475,7 @@ export function NexusSettingsView({
               <section className="nx-panel nx-mem-hero" aria-label="Agent memory today">
                 <div>
                   <div className="nx-page-eyebrow">Agent memory · Today</div>
-                  <h2>{inUse ? `${inUse} in use` : "Memory in use is not available yet"}</h2>
+                  <h2>{inUse ? `${inUse} in use` : needsGateway ? "RAM readings are not available without the Gateway." : "Memory in use is not available yet"}</h2>
                   <p>
                     {live === 0
                       ? "No agents running."

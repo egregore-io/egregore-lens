@@ -5,6 +5,7 @@ import { lazy, Suspense, type ComponentType } from "react";
 import type { SurfaceRenderProps } from "./plugin-api";
 import { inspectGestureDetail, mainInspectLane } from "./inspectGesture";
 import "./nexus.css";
+import { lensPartGate } from "./components/LensPart";
 import "./nexusOverview.css";
 import "./compactionStrip.css";
 import { describeCompaction, describeHarnessNotice, describeSlashCommand, describeSystemNotice, makeDescribeSignal } from "./chatRowEvents";
@@ -471,13 +472,14 @@ const plugin: LensPlugin = {
       },
     );
 
-    ctx.surfaces.bind("nexus", deferredSurface(
+    const guard = lensPartGate(ui);
+    ctx.surfaces.bind("nexus", guard(deferredSurface(
       async () => (await import("./components/Dashboard")).makeDashboard(ui),
-    ));
-    ctx.surfaces.bind("nexus-agents", deferredSurface(async () => {
+    )));
+    ctx.surfaces.bind("nexus-agents", guard(deferredSurface(async () => {
       const { AgentsView } = await import("./components/AgentDirectory");
       return () => <AgentsView ui={ui} />;
-    }));
+    })));
     ctx.surfaces.bind("nexus-jobs", deferredSurface(async () => {
       const { JobsSurfaceView } = await import("./JobsPageDeco");
       return ({ params }) => (
@@ -556,7 +558,7 @@ const plugin: LensPlugin = {
     // The surface frame draws the lane's/channel's own header items in every
     // placement (laneHeader.tsx); the lane flips in place to its terminal.
     const channelMembers = makeConversationHeaderRightControls(ui);
-    ctx.surfaces.bind("nexus-conversation", makeFramedConversation(ui, makeConversation(ui)), {
+    ctx.surfaces.bind("nexus-conversation", guard(makeFramedConversation(ui, makeConversation(ui))), {
       HeaderRightControls: channelMembers,
       // C36: the agent's name, avatar, harness and presence in the H0 title.
       header: makeConversationHeader(ui),
@@ -569,7 +571,7 @@ const plugin: LensPlugin = {
     ctx.surfaces.bind("nexus-context", deferredSurface(
       async () => (await import("./components/NexusContextPane")).makeNexusContextPane(ui),
     ));
-    ctx.rail.bind("nexus-section", makeRailSection(ui));
+    ctx.rail.bind("nexus-section", guard(makeRailSection(ui)));
     ctx.rail.bind("nexus-usage-strip", makeNexusUsageStrip(ui));
     ctx.commands.bind("open-dashboard", () => ctx.nav.openSurface("nexus"));
     ctx.commands.bind("open-links", () => ctx.nav.openSurface("nexus", { view: "links" }));

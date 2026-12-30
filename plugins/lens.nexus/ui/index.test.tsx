@@ -12,6 +12,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import plugin from "./index";
+import { lensPartGate } from "./components/LensPart";
 import { ChannelMessageTurn } from "./channelMessage";
 import { makeConversation } from "./components/Conversation";
 import { makeDashboard } from "./components/Dashboard";
@@ -318,6 +319,76 @@ function exactIntegratorStreamMutation<T extends Record<string, unknown>>(
 }
 
 describe("activate", () => {
+  it("offers local repair for a saved chat and the agent list without installing on open", async () => {
+    const localPlugin = vi.fn(async (reason?: string) => ({
+      reason: reason ? "disabled" : "missing", bundled: true,
+    }));
+    vi.stubGlobal("lensElectron", { localPlugin });
+    try {
+      const { ctx, bound } = fakeCtx({ responses: { ...CONNECTED,
+        status: { ...CONNECTED.status, gatewayUrl: "bridge://local", recordingMode: "bridge" },
+      } });
+      plugin.activate(ctx);
+      const Chat = bound.surfaces.get("nexus-conversation")!;
+      const Agents = bound.surfaces.get("nexus-agents")!;
+      render(<><Chat active params={{ mode: "thread", target: "saved", gatewayUrl: "http://127.0.0.1:4100" }}
+        updateParams={vi.fn()} /><Agents active params={{}} updateParams={vi.fn()} /></>);
+      const install = await screen.findAllByRole("button", { name: "Install" });
+      expect(install).toHaveLength(2);
+      expect(localPlugin.mock.calls).toEqual([[undefined, expect.any(Function)]]);
+      expect(screen.queryByTestId("nexus-linked-source-unavailable")).toBeNull();
+      fireEvent.click(install[0]!);
+      await waitFor(() => expect(screen.getAllByRole("button", { name: "Switch on" })).toHaveLength(2));
+      expect(localPlugin).toHaveBeenLastCalledWith("missing", expect.any(Function));
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it("leaves a loopback tunnel visible when the node changes at the same address", async () => {
+    let nodeId = "local";
+    const { ctx } = fakeCtx({ responses: { ...CONNECTED,
+      status: () => ({ ...CONNECTED.status, gatewayUrl: "http://127.0.0.1:4100", nodeId }),
+    } });
+    const ui = new NexusUi(ctx);
+    vi.stubGlobal("lensElectron", { localPlugin: async () => ({ nodeId: "local", reason: "missing", bundled: true }) });
+    try {
+      await ui.store.refresh();
+      const View = lensPartGate(ui)(() => <main />);
+      render(<View />);
+      await screen.findByRole("button", { name: "Install" });
+      nodeId = "peer";
+      await act(async () => { await ui.store.refresh(); });
+      expect(screen.getByRole("main")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Install" })).toBeNull();
+    } finally { ui.dispose(); vi.unstubAllGlobals(); }
+  });
+
+  it("keeps a remote view usable during inspection and only checks again on request", async () => {
+    const { ctx } = fakeCtx({ responses: { ...CONNECTED,
+      status: { ...CONNECTED.status, nodeId: "peer", gatewayUrl: "http://127.0.0.1:4100" },
+    } });
+    const ui = new NexusUi(ctx);
+    let interrupt!: () => void;
+    const localPlugin = vi.fn(() => new Promise((_, reject) => {
+      interrupt = () => reject(new Error("Plugin check interrupted"));
+    }));
+    vi.stubGlobal("lensElectron", { localPlugin });
+    try {
+      await ui.store.refresh();
+      const View = lensPartGate(ui)(() => <main />);
+      render(<><View /><View /></>);
+      expect(screen.getAllByRole("main")).toHaveLength(2);
+      await act(async () => interrupt());
+      fireEvent.focus(window);
+      expect(localPlugin).toHaveBeenCalledTimes(1);
+      const errors = vi.mocked(ctx.fail).mock.calls.filter(([name]) => name === "nexus.local_plugin");
+      expect(errors).toHaveLength(1);
+      const error = errors[0]![1] as Record<symbol, { onAction(): void }>;
+      act(() => error[Symbol.for("lens.plainActionError")]!.onAction());
+      expect(localPlugin).toHaveBeenLastCalledWith(undefined, expect.any(Function));
+      expect(localPlugin).toHaveBeenCalledTimes(2);
+    } finally { ui.dispose(); vi.unstubAllGlobals(); }
+  });
+
   it("disposes fleet, session and request subscriptions on deactivate", async () => {
     const { ctx, eventUnsubscribers, eventStreams } = fakeCtx();
     plugin.activate(ctx);

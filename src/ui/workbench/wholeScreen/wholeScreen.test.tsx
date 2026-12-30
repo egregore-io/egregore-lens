@@ -2947,7 +2947,7 @@ describe("PDF whole-screen left tab (Find, Contents, Pages) and right tabs (Comm
             <WholeScreenLeftTab id={tabId} label={tabId} Icon={LayoutGrid}>
               <div data-testid="rail-list">{tabId} list</div>
             </WholeScreenLeftTab>
-            <WholeScreenRightTab id={rightTabId} label="Notes" Icon={LayoutGrid}>
+            <WholeScreenRightTab id={rightTabId} label="Notes">
               <div data-testid="right-rail-list">notes list</div>
             </WholeScreenRightTab>
             {leftHosted ? null : <div data-testid="inline-fallback">{tabId} inline</div>}

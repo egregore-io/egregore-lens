@@ -93,6 +93,7 @@ export type BridgeRosterAgent = Readonly<{
 export type BridgeAgentsRosterResponse = Readonly<{
   livePosition: BridgeLivePosition;
   agents: readonly BridgeRosterAgent[];
+  explicitHealthKeys?: ReadonlySet<string>;
 }>;
 
 export type BridgeFleetUpdate = Readonly<{
@@ -356,13 +357,20 @@ export function parseBridgeAgentsRoster(raw: unknown): BridgeAgentsRosterRespons
   const bootId = asString(livePos?.bootId).trim();
   const liveSeq = Math.max(0, asNumber(livePos?.liveSeq, 0));
   const agents: BridgeRosterAgent[] = [];
+  const explicitHealthKeys = new Set<string>();
   for (const item of obj.agents) {
     const parsed = parseRosterAgent(item);
-    if (parsed) agents.push(parsed);
+    if (parsed) {
+      agents.push(parsed);
+      if (asRecord(item)?.health !== undefined) {
+        explicitHealthKeys.add(targetIdentityKey(parsed.agentId, parsed.sessionId ?? ""));
+      }
+    }
   }
   return {
     livePosition: { bootId, liveSeq },
     agents,
+    explicitHealthKeys,
   };
 }
 
@@ -778,7 +786,11 @@ export class BridgeAgentsController {
   private pendingRefresh = false;
   private bufferOverflowed = false;
   private readonly bufferedEvents: BufferedAgentEvent[] = [];
-  private snapshotHealthEntries: Record<string, unknown>[] = [];
+  private snapshotHealth: {
+    bootId: string;
+    liveSeq: number;
+    entries: Record<string, unknown>[];
+  } | null = null;
   private readonly unknownTargets = new Set<string>();
   private readonly pendingUnknownTargets = new Set<string>();
 
@@ -817,7 +829,7 @@ export class BridgeAgentsController {
     this.viewerBootId = "";
     this.agents = [];
     this.bufferedEvents.length = 0;
-    this.snapshotHealthEntries = [];
+    this.snapshotHealth = null;
     this.bufferOverflowed = false;
     this.pendingRefresh = false;
     this.unknownTargets.clear();
@@ -879,13 +891,22 @@ export class BridgeAgentsController {
       this.active = true;
       // The live epoch can differ from the IPC connection boot.
       if (event.type === "subscribed") {
-        this.bootId = asString(event.snapshot?.bootId).trim();
+        const snapshotBootId = asString(event.snapshot?.bootId).trim();
+        this.bootId = snapshotBootId;
         const snapshotData = asRecord(event.snapshot?.data) ?? asRecord(event.snapshot);
+        const snapshotLiveSeq = Math.max(
+          0,
+          asNumber(event.snapshot?.liveSeq ?? snapshotData?.liveSeq, 0),
+        );
         const rawHealthList = snapshotData?.agentHealth;
         if (Array.isArray(rawHealthList)) {
-          this.snapshotHealthEntries = rawHealthList.filter(
-            (item): item is Record<string, unknown> => asRecord(item) !== null,
-          );
+          this.snapshotHealth = {
+            bootId: snapshotBootId,
+            liveSeq: snapshotLiveSeq,
+            entries: rawHealthList.filter(
+              (item): item is Record<string, unknown> => asRecord(item) !== null,
+            ),
+          };
         }
       }
       void this.refresh();
@@ -1014,16 +1035,31 @@ export class BridgeAgentsController {
       this.bootId = resolvedBootId;
       this.liveSeq = parsedRoster.livePosition.liveSeq;
       this.agents = [...parsedRoster.agents];
-      // Fill any agent whose roster row omitted health from `live.snapshot` `data.agentHealth[]`
-      // for this exact boot before replaying newer `live.agent_health` frames.
-      const snapshotHealth = this.snapshotHealthEntries.splice(0, this.snapshotHealthEntries.length);
-      for (const entry of snapshotHealth) {
-        const aid = asString(entry.agentId).trim();
-        const sid = asString(entry.sessionId).trim();
-        if (!aid || !sid) continue;
-        const existing = this.agents.find((a) => a.agentId === aid && a.sessionId === sid);
-        if (existing && existing.health.state === "unknown") {
-          this.agents = applyBridgeAgentHealthFrame(this.agents, entry).agents;
+      // Apply `live.snapshot` `data.agentHealth[]` only for the same daemon boot when
+      // the snapshot is not older than the roster, and never let a snapshot at or behind
+      // the roster overwrite an explicit roster `health` field (including explicit `unknown`).
+      const snapshotHealth = this.snapshotHealth;
+      this.snapshotHealth = null;
+      if (snapshotHealth && snapshotHealth.entries.length > 0) {
+        const sameBoot =
+          !this.bootId ||
+          (Boolean(snapshotHealth.bootId) && snapshotHealth.bootId === this.bootId);
+        const snapshotNotBehindRoster =
+          this.liveSeq === 0 || snapshotHealth.liveSeq >= this.liveSeq;
+        const snapshotStrictlyNewer =
+          snapshotHealth.liveSeq > 0 && snapshotHealth.liveSeq > this.liveSeq;
+        if (sameBoot && snapshotNotBehindRoster) {
+          for (const entry of snapshotHealth.entries) {
+            const entryBootId = asString(entry.bootId).trim();
+            if (this.bootId && entryBootId && entryBootId !== this.bootId) continue;
+            const aid = asString(entry.agentId).trim();
+            const sid = asString(entry.sessionId).trim();
+            if (!aid || !sid) continue;
+            const key = targetIdentityKey(aid, sid);
+            const explicitInRoster = parsedRoster.explicitHealthKeys?.has(key) === true;
+            if (!snapshotStrictlyNewer && explicitInRoster) continue;
+            this.agents = applyBridgeAgentHealthFrame(this.agents, entry).agents;
+          }
         }
       }
       this.rosterLoaded = true;

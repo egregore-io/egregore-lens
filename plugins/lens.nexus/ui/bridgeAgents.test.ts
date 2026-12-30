@@ -1478,4 +1478,208 @@ describe("bridgeAgents", () => {
       else window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.agents);
     }
   });
+
+  it("never lets stale snapshot health override a newer or explicit-unknown roster health or cross daemon boots", async () => {
+    const runScenario = async (opts: {
+      snapshotBootId: string;
+      snapshotLiveSeq: number;
+      rosterBootId: string;
+      rosterLiveSeq: number;
+      rosterHealth?: Record<string, unknown>;
+      bufferedEvent?: { bootId: string; liveSeq: number; data: Record<string, unknown> };
+    }) => {
+      let releaseRoster: ((value: unknown) => void) | null = null;
+      const updates: Array<{ runtimes: readonly { health?: unknown }[] }> = [];
+      const mock = createMockTransport({
+        onRequest: async () => ({ name: "person", project: "main-project", nodeId: "node_local" }),
+      });
+      const hub = new BridgeLiveHub(mock.transport);
+      const controller = new BridgeAgentsController(
+        hub,
+        () =>
+          new Promise((resolve) => {
+            releaseRoster = resolve;
+          }),
+        (u) => updates.push(u),
+      );
+      controller.start();
+      hub.start();
+      mock.emitRef.current?.({
+        type: "status",
+        status: {
+          available: true,
+          daemonBootId: opts.rosterBootId,
+          capabilities: ["agents"],
+        },
+      });
+      mock.emitRef.current?.({
+        type: "subscribed",
+        daemonBootId: opts.rosterBootId,
+        replay: [],
+        snapshot: {
+          bootId: opts.snapshotBootId,
+          liveSeq: opts.snapshotLiveSeq,
+          data: {
+            agentHealth: [
+              {
+                agentId: "a_worker",
+                sessionId: "s_worker",
+                health: { state: "unhealthy", reasons: ["delivery_stalled"], pendingDeliveries: 2 },
+              },
+            ],
+          },
+        },
+      });
+      await vi.waitFor(() => expect(releaseRoster).toBeTypeOf("function"));
+      if (opts.bufferedEvent) {
+        mock.emitRef.current?.({
+          type: "event",
+          event: "live.agent_health",
+          data: {
+            bootId: opts.bufferedEvent.bootId,
+            liveSeq: opts.bufferedEvent.liveSeq,
+            ...opts.bufferedEvent.data,
+          },
+        });
+      }
+      const agentRow: Record<string, unknown> = makeAgent();
+      if (opts.rosterHealth !== undefined) {
+        agentRow.health = opts.rosterHealth;
+      } else {
+        delete agentRow.health;
+      }
+      releaseRoster!({
+        livePosition: { bootId: opts.rosterBootId, liveSeq: opts.rosterLiveSeq },
+        agents: [agentRow],
+      });
+      await vi.waitFor(() => expect(updates.length).toBeGreaterThan(0));
+      const finalHealth = updates.at(-1)?.runtimes[0]?.health;
+      controller.stop();
+      hub.stop();
+      return finalHealth;
+    };
+
+    // 1. Snapshot seq 10 unhealthy -> buffered live.agent_health removed seq 11 -> roster seq 11 explicit unknown:
+    // stale seq 10 snapshot must NOT restore unhealthy over seq 11 explicit unknown.
+    const afterRemoval = await runScenario({
+      snapshotBootId: "boot_1",
+      snapshotLiveSeq: 10,
+      rosterBootId: "boot_1",
+      rosterLiveSeq: 11,
+      rosterHealth: { state: "unknown", reasons: [] },
+      bufferedEvent: {
+        bootId: "boot_1",
+        liveSeq: 11,
+        data: { agentId: "a_worker", sessionId: "s_worker", removed: true },
+      },
+    });
+    expect(afterRemoval).toEqual({ state: "unknown", reasons: [] });
+
+    // 2. Same seq 10 explicit unknown in roster beats snapshot seq 10 unhealthy.
+    const explicitSameSeq = await runScenario({
+      snapshotBootId: "boot_1",
+      snapshotLiveSeq: 10,
+      rosterBootId: "boot_1",
+      rosterLiveSeq: 10,
+      rosterHealth: { state: "unknown", reasons: [] },
+    });
+    expect(explicitSameSeq).toEqual({ state: "unknown", reasons: [] });
+
+    // 3a. Snapshot without a matching bootId never overrides a sequenced roster on a known boot.
+    const missingSnapshotBoot = await runScenario({
+      snapshotBootId: "",
+      snapshotLiveSeq: 99,
+      rosterBootId: "boot_new",
+      rosterLiveSeq: 5,
+    });
+    expect(missingSnapshotBoot).toEqual({ state: "unknown", reasons: [] });
+
+    // 3b. Cross-boot resubscribe clears prior boot_old unhealthy snapshot before boot_new roster loads.
+    {
+      const reads: Array<(value: unknown) => void> = [];
+      const updates: Array<{ runtimes: readonly { health?: unknown }[] }> = [];
+      const mock = createMockTransport({
+        onRequest: async () => ({ name: "person", project: "main-project", nodeId: "node_local" }),
+      });
+      const hub = new BridgeLiveHub(mock.transport);
+      const controller = new BridgeAgentsController(
+        hub,
+        () => new Promise((resolve) => { reads.push(resolve); }),
+        (u) => updates.push(u),
+      );
+      controller.start();
+      hub.start();
+      mock.emitRef.current?.({
+        type: "status",
+        status: { available: true, daemonBootId: "boot_old", capabilities: ["agents"] },
+      });
+      mock.emitRef.current?.({
+        type: "subscribed",
+        daemonBootId: "boot_old",
+        replay: [],
+        snapshot: {
+          bootId: "boot_old",
+          liveSeq: 99,
+          data: {
+            agentHealth: [
+              {
+                agentId: "a_worker",
+                sessionId: "s_worker",
+                health: { state: "unhealthy", reasons: ["delivery_stalled"], pendingDeliveries: 2 },
+              },
+            ],
+          },
+        },
+      });
+      await vi.waitFor(() => expect(reads).toHaveLength(1));
+      mock.emitRef.current?.({
+        type: "status",
+        status: { available: true, daemonBootId: "boot_new", capabilities: ["agents"] },
+      });
+      mock.emitRef.current?.({
+        type: "subscribed",
+        daemonBootId: "boot_new",
+        replay: [],
+        snapshot: null,
+      });
+      await vi.waitFor(() => expect(reads).toHaveLength(2));
+      const newBootRow: Record<string, unknown> = makeAgent();
+      delete newBootRow.health;
+      reads[1]!({
+        livePosition: { bootId: "boot_new", liveSeq: 5 },
+        agents: [newBootRow],
+      });
+      await vi.waitFor(() => expect(updates.length).toBeGreaterThan(0));
+      expect(updates.at(-1)?.runtimes[0]?.health).toEqual({ state: "unknown", reasons: [] });
+      controller.stop();
+      hub.stop();
+    }
+
+    // 4. Same boot + same seq + roster omits health: snapshot fills unhealthy, and buffered seq 11 removal clears it.
+    const omittedThenCleared = await runScenario({
+      snapshotBootId: "boot_1",
+      snapshotLiveSeq: 10,
+      rosterBootId: "boot_1",
+      rosterLiveSeq: 10,
+      bufferedEvent: {
+        bootId: "boot_1",
+        liveSeq: 11,
+        data: { agentId: "a_worker", sessionId: "s_worker", removed: true },
+      },
+    });
+    expect(omittedThenCleared).toEqual({ state: "unknown", reasons: [] });
+
+    // 5. Same boot + same seq + roster omits health without subsequent removal: snapshot unhealthy applies.
+    const omittedApplies = await runScenario({
+      snapshotBootId: "boot_1",
+      snapshotLiveSeq: 10,
+      rosterBootId: "boot_1",
+      rosterLiveSeq: 10,
+    });
+    expect(omittedApplies).toEqual({
+      state: "unhealthy",
+      reasons: ["delivery_stalled"],
+      pendingDeliveries: 2,
+    });
+  });
 });

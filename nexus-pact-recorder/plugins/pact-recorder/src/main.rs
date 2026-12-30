@@ -3,6 +3,7 @@
 //! Links `pactree` directly with zero Python and zero `egregore` dependencies.
 
 mod codec;
+mod compaction;
 mod delivery_notify;
 mod gap;
 mod history;
@@ -15,7 +16,10 @@ use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
 #[derive(Parser)]
-#[command(name = "nexus-pact-recorder", version)]
+#[command(
+    name = "nexus-pact-recorder",
+    version = concat!(env!("CARGO_PKG_VERSION"), " (pactree ", env!("PACTREE_COMMIT"), ")")
+)]
 struct Cli {
     #[command(subcommand)]
     command: Commands,

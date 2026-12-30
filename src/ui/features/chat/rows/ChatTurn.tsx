@@ -576,6 +576,9 @@ function UserBubble({
     : status === "delivered" ? "Delivered"
     : status === "in_context" ? <DeliveryDoubleCheck />
     : "✓";
+  const isUndeliveredStatus =
+    status === "not_delivered" || status === "failed" || status === "unconfirmed";
+  const undeliveredDate = isUndeliveredStatus ? formatPriorDayDateTime(timestamp) : null;
   const statusTooltip = deliveryReason
     ? humanErrorMessage(deliveryReason, "")
     : status === "in_context"
@@ -641,6 +644,7 @@ function UserBubble({
           >
             <span className={statusIsCheckmark ? "lens-chat-user-delivery-check" : "lens-chat-user-delivery-label"}>
               {statusLabel}
+              {undeliveredDate ? ` · ${undeliveredDate}` : ""}
               {!statusIsCheckmark && !peerWaiting && !stoppedAfterSend && deliveryReason ? ` · ${humanErrorMessage(deliveryReason, "")}` : ""}
             </span>
             {handleResend && resendKey ? (
@@ -893,6 +897,43 @@ const messageTimestampFormatter = new Intl.DateTimeFormat(undefined, {
   minute: "2-digit",
 });
 
+const priorDayTimestampFormatter = new Intl.DateTimeFormat(undefined, {
+  month: "short",
+  day: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+});
+
+const priorYearTimestampFormatter = new Intl.DateTimeFormat(undefined, {
+  year: "numeric",
+  month: "short",
+  day: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+});
+
+function formatPriorDayDateTime(timestamp?: number | null): string | null {
+  if (
+    typeof timestamp !== "number" ||
+    !Number.isFinite(timestamp) ||
+    timestamp <= 1e12
+  ) {
+    return null;
+  }
+  const date = new Date(timestamp);
+  const now = new Date();
+  if (
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate()
+  ) {
+    return null;
+  }
+  return date.getFullYear() !== now.getFullYear()
+    ? priorYearTimestampFormatter.format(date)
+    : priorDayTimestampFormatter.format(date);
+}
+
 function formatMessageTimestamp(timestamp?: number | null): string | null {
   if (
     typeof timestamp !== "number" ||
@@ -901,7 +942,7 @@ function formatMessageTimestamp(timestamp?: number | null): string | null {
   ) {
     return null;
   }
-  return messageTimestampFormatter.format(new Date(timestamp));
+  return formatPriorDayDateTime(timestamp) ?? messageTimestampFormatter.format(new Date(timestamp));
 }
 
 function TurnActionButton({

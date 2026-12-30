@@ -37,6 +37,7 @@ import {
   X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { humanErrorMessage } from "@/lib/humanErrors";
 import { isImeComposing } from "@/ui/design/utils/composerKeys";
 import { formatDuration } from "@/ui/design/utils/duration";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
@@ -1270,6 +1271,7 @@ function DurableQueueRow({
   const phone = usePhoneLayout();
   const [draft, setDraft] = useState(() => withoutLookedAt(message.content));
   const [pendingAction, setPendingAction] = useState<string | null>(null);
+  const [localActionError, setLocalActionError] = useState<string | null>(null);
   const [dismissing, setDismissing] = useState(false);
   const pendingActionRef = useRef(false);
   const editInputRef = useRef<HTMLInputElement>(null);
@@ -1302,6 +1304,18 @@ function DurableQueueRow({
     message.deliveryEvidence === "reconciling" ||
     message.deliveryEvidence === "ack_pending_uncertain" ||
     message.deliveryEvidence === "terminal_uncertain";
+  const undeliveredDate =
+    state === "failed" || uncertain
+      ? formatUndeliveredDate(message.timestamp)
+      : null;
+  const plainFailureReason =
+    state === "failed" && !uncertain && !message.failureReason && message.error
+      ? humanErrorMessage(message.error, "")
+      : "";
+  const visibleActionError = message.actionError ?? localActionError;
+  useEffect(() => {
+    setLocalActionError(null);
+  }, [message.id, state, message.actionError]);
   const displayLabel =
     message.deliveryEvidence === "reconciling"
       ? document.documentElement.hasAttribute("data-lens-mobile") ? "Checking whether it arrived" : "Reconnecting"
@@ -1390,15 +1404,30 @@ function DurableQueueRow({
     if (pendingActionRef.current) return;
     pendingActionRef.current = true;
     setPendingAction(name);
-    void runUserAction(action, {
-      area: "composer.queue",
-      action: name,
-      details: { commandId: message.commandId ?? message.id },
-      message:
-        name === "reorder"
-          ? "Queue reorder needs attention."
-          : `Could not ${name.replaceAll("_", " ")} queued message.`,
-    }).finally(() => {
+    setLocalActionError(null);
+    void runUserAction(
+      async () => {
+        try {
+          await action();
+        } catch (error) {
+          if (name === "retry") {
+            setLocalActionError(
+              humanErrorMessage(error, "Could not resend this message."),
+            );
+          }
+          throw error;
+        }
+      },
+      {
+        area: "composer.queue",
+        action: name,
+        details: { commandId: message.commandId ?? message.id },
+        message:
+          name === "reorder"
+            ? "Queue reorder needs attention."
+            : `Could not ${name.replaceAll("_", " ")} queued message.`,
+      },
+    ).finally(() => {
       pendingActionRef.current = false;
       setPendingAction(null);
     });
@@ -1470,17 +1499,36 @@ function DurableQueueRow({
         <span
           aria-label={`Queue state: ${displayLabel}`}
           className="lens-composer-auxbar-meta lens-composer-queue-state"
-          title={message.error ?? (readOnlyTerminalNote ? "Edits happen in the terminal" : displayLabel)}
+          title={
+            (message.error ? humanErrorMessage(message.error, message.error) : undefined) ??
+            (readOnlyTerminalNote ? "Edits happen in the terminal" : displayLabel)
+          }
         >
           {displayLabel}
         </span>
-        {message.actionError ? (
+        {plainFailureReason ? (
+          <span
+            className="lens-composer-auxbar-meta lens-composer-queue-state"
+            title={plainFailureReason}
+          >
+            {plainFailureReason}
+          </span>
+        ) : null}
+        {undeliveredDate ? (
+          <span
+            className="lens-composer-auxbar-meta lens-composer-queue-state"
+            title={`Written ${undeliveredDate}`}
+          >
+            {undeliveredDate}
+          </span>
+        ) : null}
+        {visibleActionError ? (
           <span
             role="alert"
             className="lens-composer-auxbar-meta lens-composer-queue-state lens-composer-queue-action-error"
-            title={message.actionError}
+            title={visibleActionError}
           >
-            {message.actionError}
+            {visibleActionError}
           </span>
         ) : null}
       </span>
@@ -1680,6 +1728,27 @@ function DurableQueueRow({
       ) : null}
     </div>
   );
+}
+
+/** Date and time for an undelivered row written on an earlier calendar day. */
+function formatUndeliveredDate(timestamp: number): string | null {
+  if (!Number.isFinite(timestamp) || timestamp <= 1e12) return null;
+  const date = new Date(timestamp);
+  const now = new Date();
+  if (
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate()
+  ) {
+    return null;
+  }
+  return new Intl.DateTimeFormat(undefined, {
+    ...(date.getFullYear() !== now.getFullYear() ? { year: "numeric" } : {}),
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  }).format(date);
 }
 
 /** How long a natively queued message has waited, ticking once a second. */

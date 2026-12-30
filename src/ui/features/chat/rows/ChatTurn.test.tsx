@@ -497,4 +497,54 @@ describe("ChatTurn", () => {
     });
     expect(resendMessage).toHaveBeenCalledTimes(2);
   });
+
+  it("shows the date and plain refusal wording on an undelivered user bubble from an earlier day", async () => {
+    const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    const today = new Date();
+    const expectedDate = new Intl.DateTimeFormat(undefined, {
+      ...(yesterday.getFullYear() !== today.getFullYear() ? { year: "numeric" } : {}),
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+    }).format(yesterday);
+    const resendMessage = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("idempotency key already belongs to a different command request"));
+
+    render(
+      <ChatRowActionsContext.Provider
+        value={{
+          messageAction: "quote",
+          quoteRow: vi.fn(),
+          replyToRow: vi.fn(),
+          resendMessage,
+          activeReply: null,
+          clearReply: vi.fn(),
+        }}
+      >
+        <ChatTurn
+          role="user"
+          content="Older failed prompt"
+          timestamp={yesterday.getTime()}
+          metadata={{
+            deliveryStatus: "not_delivered",
+            deliveryReason:
+              "expectedSessionId/expectedRuntimeId did not become active before the agent startup wait expired",
+          }}
+        />
+      </ChatRowActionsContext.Provider>,
+    );
+
+    const status = screen.getByRole("status");
+    expect(status.textContent).toContain(expectedDate);
+    expect(status.textContent).toContain("The agent did not finish starting up in time.");
+
+    fireEvent.click(screen.getByRole("button", { name: "Resend" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send again" }));
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toMatch(/agent's session changed/i);
+    });
+    expect(screen.getByRole("alert").textContent).not.toContain("idempotency key");
+  });
 });

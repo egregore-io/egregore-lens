@@ -66,6 +66,24 @@ describe("humanErrorMessage", () => {
       '[lens:storage_busy] The database is busy. PAYLOAD:{"detail":"raw internal"}';
     expect(humanErrorMessage(otherPayload)).toBe("The database is busy.");
   });
+
+  it("translates Nexus idempotency-mismatch, startup-wait, and uncertain-retry refusals into plain words", () => {
+    const idempotency = humanErrorMessage(
+      new Error("idempotency key already belongs to a different command request"),
+    );
+    expect(idempotency).toMatch(/agent's session changed/i);
+    expect(idempotency).not.toContain("idempotency key");
+
+    expect(
+      humanErrorMessage(
+        "expectedSessionId/expectedRuntimeId did not become active before the agent startup wait expired",
+      ),
+    ).toBe("The agent did not finish starting up in time.");
+
+    expect(
+      humanErrorMessage("cannot retry a prompt whose delivery outcome is uncertain"),
+    ).toMatch(/couldn't confirm whether this message arrived/i);
+  });
 });
 
 describe("RegionErrorBoundary", () => {

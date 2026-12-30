@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import type { ObjectBinding } from "@egregore/nexus-sdk/objects";
 import type { PluginContext } from "./plugin-api";
 import { deadLetteredQueueRow, NexusUi } from "./runtime";
 
@@ -356,6 +357,285 @@ describe("dead-letter UI against a Nexus without DLQ routes", () => {
     );
     expect(rowFor(ui, "cmd_expired")).toBeUndefined();
     expect(rowFor(ui, "cmd_stopped")?.discardable).toBeUndefined();
+    ui.dispose();
+  });
+});
+
+describe("resending failed messages after an agent session change", () => {
+  function makeSdkBinding(
+    onChatPrompt: (callId: string, params: Record<string, unknown>) => Record<string, unknown>,
+  ): ObjectBinding {
+    return {
+      daemonBootId: "boot-resend-1",
+      capabilities: [],
+      signal: new AbortController().signal,
+      current: () => true,
+      observe: () => () => {},
+      transport: {
+        async write(bytes: Uint8Array) {
+          const call = JSON.parse(new TextDecoder().decode(bytes)) as Record<string, unknown>;
+          if (call.method === "live.command") {
+            const inner = call.params as Record<string, unknown>;
+            if (inner.method === "chat.prompt") {
+              const reply = onChatPrompt(
+                String(inner.callId ?? ""),
+                (inner.params ?? {}) as Record<string, unknown>,
+              );
+              return new TextEncoder().encode(JSON.stringify(reply));
+            }
+          }
+          if (call.method === "agents.roster") {
+            return new TextEncoder().encode(
+              JSON.stringify({
+                ok: true,
+                daemonBootId: "boot-resend-1",
+                livePosition: { bootId: "boot-resend-1", seq: 1 },
+                agents: [
+                  { agentId: "a_integrator", name: "integrator", sessionId: "s_after_restart" },
+                ],
+              }),
+            );
+          }
+          throw new Error(`unexpected SDK call: ${JSON.stringify(call)}`);
+        },
+      },
+    };
+  }
+
+  it("resends a confirmed-failed message once via Agent.send with a fresh clientMessageId and replaces the old row", async () => {
+    const seenByCallId = new Map<string, string>([
+      ["client-before-restart", JSON.stringify({ expectedSessionId: "s_before_restart", text: "please check" })],
+    ]);
+    const dispatched: Array<{ callId: string; expectedSessionId: string; text: string }> = [];
+    const binding = makeSdkBinding((callId, params) => {
+      const expectedSessionId = String(params.expectedSessionId ?? "");
+      const text = String(params.text ?? "");
+      const fingerprint = JSON.stringify({ expectedSessionId, text });
+      const prior = seenByCallId.get(callId);
+      if (prior !== undefined && prior !== fingerprint) {
+        return {
+          ok: false,
+          callId,
+          status: "rejected",
+          code: -32602,
+          message: "idempotency key already belongs to a different command request",
+        };
+      }
+      seenByCallId.set(callId, fingerprint);
+      dispatched.push({ callId, expectedSessionId, text });
+      return {
+        ok: true,
+        callId,
+        status: "done",
+        result: {
+          commandId: `cmd_new_${dispatched.length}`,
+          status: "pending",
+          createdAt: Date.now(),
+          revision: 3,
+          sessionId: expectedSessionId,
+          seq: 10,
+        },
+      };
+    });
+
+    let activeSession = "s_before_restart";
+    const { ctx } = fakeCtx({
+      status: {
+        configured: true,
+        connected: false,
+        gatewayUrl: "bridge://local",
+        recordingMode: "bridge",
+        sourceGeneration: "gen-local",
+      },
+      threads: { threads: [] },
+      members: () => ({
+        members: [
+          {
+            agentId: "a_integrator",
+            name: "integrator",
+            sessionId: activeSession,
+            agent: "claude",
+            role: null,
+            presence: "online",
+            currentWork: null,
+          },
+        ],
+      }),
+    });
+    (ctx as unknown as { nexus: { connect: () => Promise<ObjectBinding> } }).nexus = {
+      connect: async () => binding,
+    };
+
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    // Mark bridge agent/send readiness active on this local node.
+    (ui as unknown as {
+      bridgeAgents: { isActive: () => boolean; nodeId: () => string | null; refresh: () => Promise<void> };
+      bridgeCommands: { isAvailable: () => boolean };
+    }).bridgeAgents = { isActive: () => true, nodeId: () => "node-local", refresh: async () => {} };
+    (ui as unknown as { bridgeCommands: { isAvailable: () => boolean } }).bridgeCommands.isAvailable = () => true;
+
+    const yesterday = Date.now() - 24 * 60 * 60 * 1000;
+    ui.sessionStream.bindRuntimeSession("integrator", "s_before_restart");
+    ui.sessionStream.apply({
+      session: "integrator",
+      runtimeSessionId: "s_before_restart",
+      op: "queue_transition",
+      queueSequence: 2,
+      queueRevision: 2,
+      command: {
+        commandId: "cmd_before_restart",
+        clientMessageId: "client-before-restart",
+        sessionId: "s_before_restart",
+        text: "please check",
+        state: "failed",
+        mode: "queue",
+        createdAt: yesterday,
+        errorCode: -32602,
+        error:
+          "expectedSessionId/expectedRuntimeId did not become active before the agent startup wait expired",
+        correlationOwned: true,
+      },
+      correlationCurrent: true,
+    });
+
+    activeSession = "s_after_restart";
+    await ui.store.refresh();
+
+    const before = rowFor(ui, "cmd_before_restart");
+    expect(before?.error).toBe("The agent did not finish starting up in time.");
+
+    // Rapid double-invocation sends only once and replaces the old row cleanly.
+    await Promise.all([
+      ui.retryQueuedMessage("integrator", "cmd_before_restart"),
+      ui.retryQueuedMessage("integrator", "cmd_before_restart"),
+    ]);
+
+    expect(dispatched).toHaveLength(1);
+    expect(dispatched[0]!.expectedSessionId).toBe("s_after_restart");
+    expect(dispatched[0]!.callId).not.toBe("client-before-restart");
+    expect(dispatched[0]!.text).toBe("please check");
+
+    const rows = ui.queueProjection("integrator").messages;
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.commandId).toBe("cmd_new_1");
+    expect(rows[0]!.clientMessageId).toBe(dispatched[0]!.callId);
+    expect(rows[0]!.sessionId).toBe("s_after_restart");
+    expect(rows[0]!.state).toBe("queued");
+    expect(rows[0]!.deliveryEvidence).toBeUndefined();
+    ui.dispose();
+  });
+
+  it("refuses uncertain rows without sending and translates idempotency refusals into plain actionError text", async () => {
+    const promptCalls: Array<Record<string, unknown>> = [];
+    let activeSession = "s_before_restart";
+    const { ctx } = fakeCtx({
+      ...CONNECTED,
+      members: () => ({
+        members: [
+          {
+            agentId: "a_integrator",
+            name: "integrator",
+            sessionId: activeSession,
+            agent: "claude",
+            role: null,
+            presence: "online",
+            currentWork: null,
+          },
+        ],
+      }),
+      queue_snapshot: {
+        ...snapshotWith([
+          failedRow("cmd_uncertain_old", {
+            sessionId: "s_before_restart",
+            errorCode: -32011,
+            deliveryEvidence: "ack_pending_uncertain",
+          }),
+          failedRow("cmd_refused_old", {
+            sessionId: "s_before_restart",
+            errorCode: -32602,
+            error: "boot failed",
+          }),
+        ]),
+        sessionId: "s_before_restart",
+      },
+      submission_recovery: () => ({
+        ...snapshotWith([]),
+        sessionId: activeSession,
+        entries: [],
+        dismissed: [],
+      }),
+      prompt: (args: unknown) => {
+        const a = args as Record<string, unknown>;
+        promptCalls.push(a);
+        return {
+          disposition: "rejected_before_submission",
+          sessionId: a.sessionId,
+          clientMessageId: a.clientMessageId,
+          error: "idempotency key already belongs to a different command request",
+        };
+      },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    ui.sessionStream.bindRuntimeSession("integrator", "s_before_restart");
+    await ui.refreshQueueProjection("integrator");
+    activeSession = "s_after_restart";
+    await ui.store.refresh();
+
+    await expect(ui.retryQueuedMessage("integrator", "cmd_uncertain_old")).rejects.toThrow(
+      "unconfirmed",
+    );
+    expect(promptCalls).toHaveLength(0);
+
+    await expect(ui.retryQueuedMessage("integrator", "cmd_refused_old")).rejects.toThrow(
+      /agent's session changed/i,
+    );
+    expect(promptCalls).toHaveLength(1);
+    expect(promptCalls[0]!.clientMessageId).not.toBe("client-cmd_refused_old");
+    expect(rowFor(ui, "cmd_refused_old")?.actionError).toMatch(/agent's session changed/i);
+    expect(rowFor(ui, "cmd_refused_old")?.actionError).not.toContain("idempotency key");
+    ui.dispose();
+  });
+
+  it("refuses an unrecorded outgoing row after restart in plain words instead of duplicating or reusing across sessions", async () => {
+    const promptCalls: Array<Record<string, unknown>> = [];
+    let activeSession = "s_before_restart";
+    const { ctx } = fakeCtx({
+      status: { configured: true, connected: true, gatewayUrl: "http://g", recordingMode: "gateway" },
+      threads: { threads: [] },
+      members: () => ({
+        members: [
+          {
+            agentId: "a_integrator",
+            name: "integrator",
+            sessionId: activeSession,
+            agent: "claude",
+            role: null,
+            presence: "online",
+            currentWork: null,
+          },
+        ],
+      }),
+      prompt: (args: unknown) => {
+        promptCalls.push((args ?? {}) as Record<string, unknown>);
+        return { disposition: "acknowledged", sessionId: activeSession };
+      },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    ui.sessionStream.bindRuntimeSession("integrator", "s_before_restart");
+    ui.beginSessionOutgoing("integrator", "did it arrive", "cid-unrecorded");
+    ui.sessionOutgoing.neverArrived("integrator", "cid-unrecorded", () => true);
+
+    activeSession = "s_after_restart";
+    await ui.store.refresh();
+    ui.sessionStream.bindRuntimeSession("integrator", "s_after_restart");
+
+    await expect(
+      ui.retrySessionOutgoing("integrator", "outgoing:cid-unrecorded"),
+    ).rejects.toThrow(/couldn't confirm whether this message arrived before the agent restarted/i);
+    expect(promptCalls).toHaveLength(0);
     ui.dispose();
   });
 });

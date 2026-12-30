@@ -469,7 +469,7 @@ export class SessionOutgoingRows {
     this.change();
   }
 
-  rowOf(lane: string, rowId: string): Readonly<Pick<Submission, "clientMessageId" | "text" | "unrecorded" | "restartedFromSessionId">> | undefined {
+  rowOf(lane: string, rowId: string): Readonly<Pick<Submission, "clientMessageId" | "sessionId" | "text" | "unrecorded" | "restartedFromSessionId">> | undefined {
     const item = this.rows.get(rowId);
     return item?.lane === lane ? item.row : undefined;
   }
@@ -638,7 +638,24 @@ export class SessionOutgoingRows {
     for (const item of this.rows.values()) {
       if (item.lane !== lane) continue;
       const row = item.row;
-      if (isSettled(row.status) || row.status === "failed") continue;
+      if (isSettled(row.status)) continue;
+      if (row.status === "failed") {
+        // A message confirmed failed before the restart can be resent onto the
+        // agent's new session with a fresh clientMessageId; an unrecorded
+        // timeout remains uncertain and must not be duplicated across restarts.
+        if (row.unrecorded) continue;
+        if (previousSessionId && row.sessionId !== previousSessionId) continue;
+        if (agentId && row.agentId && row.agentId !== agentId) continue;
+        if (explicitIds) {
+          if (!explicitIds.has(row.clientMessageId)) continue;
+        } else if (restartedAtMs !== undefined && row.when > restartedAtMs) {
+          continue;
+        }
+        row.restartedFromSessionId = previousSessionId ?? row.sessionId;
+        row.retryable = row.retryAfterRestart !== undefined || row.retry !== undefined;
+        marked += 1;
+        continue;
+      }
       if (previousSessionId && row.sessionId !== previousSessionId) continue;
       if (agentId && row.agentId && row.agentId !== agentId) continue;
       if (explicitIds && !explicitIds.has(row.clientMessageId)) continue;

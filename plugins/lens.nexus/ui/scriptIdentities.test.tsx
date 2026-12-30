@@ -34,6 +34,68 @@ const identity = (name: string, extra: Partial<SystemIdentity> = {}): SystemIden
   activity: [{ event: "created", at: NOW - 20 * 86_400_000 }], ...extra,
 });
 
+function makeSdkIdentitiesUi(
+  getIdentities: () => readonly SystemIdentity[],
+  invoke: LoopsBackend["invoke"],
+  options: { unavailable?: boolean; omitShow?: boolean } = {},
+): NexusUi {
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder();
+  const connect = vi.fn(async () => {
+    const controller = new AbortController();
+    return {
+      nodeId: "node-local",
+      generation: "grant-scripts",
+      daemonBootId: "boot-scripts",
+      capabilities: [],
+      signal: controller.signal,
+      current: () => !controller.signal.aborted,
+      transport: {
+        async write(bytes: Uint8Array) {
+          const call = JSON.parse(decoder.decode(bytes)) as {
+            method: string;
+            params: Record<string, unknown>;
+          };
+          if (call.method === "local.system.list") {
+            if (options.unavailable) {
+              throw Object.assign(new Error("refused"), { state: "refused" });
+            }
+            return encoder.encode(
+              JSON.stringify(getIdentities().map(({ activity: _, ...row }) => row)),
+            );
+          }
+          if (call.method === "local.system.show") {
+            if (options.omitShow) {
+              throw Object.assign(new Error("refused"), { state: "refused" });
+            }
+            const row = getIdentities().find((i) => i.name === call.params.name);
+            if (!row) {
+              throw Object.assign(new Error("refused"), { state: "refused" });
+            }
+            return encoder.encode(JSON.stringify(row));
+          }
+          throw new Error(`unexpected local query ${call.method}`);
+        },
+      },
+    };
+  });
+  return {
+    store: {
+      getSnapshot: () => ({
+        status: {
+          connected: true,
+          gatewayUrl: "http://127.0.0.1:4100",
+          sourceGeneration: "gen-local",
+        },
+        sourceEpoch: 1,
+        gatewayOffline: false,
+      }),
+      subscribe: () => () => undefined,
+    },
+    ctx: { backend: { invoke }, nexus: { connect } },
+  } as unknown as NexusUi;
+}
+
 function setup(options: { unavailable?: boolean } = {}) {
   let identities: SystemIdentity[] = [
     identity("pm-notice", { activity: [{ event: "created", at: NOW - 20 * 86_400_000 },
@@ -45,11 +107,6 @@ function setup(options: { unavailable?: boolean } = {}) {
   const invoke = vi.fn(async (verb: string, args?: Record<string, unknown>) => {
     if (verb === "loops_list") return { loops: [digest], candidates: [found("pm-notice"), found("nexus-stuck-watch")], scheduler: "systemd", companion_ready: true };
     if (verb === "loops_history") return { entries: [] };
-    if (verb === "system_identities_list") return options.unavailable ? { available: false } : { available: true, identities: identities.map(({ activity: _, ...row }) => row) };
-    if (verb === "system_identity_show") {
-      const row = identities.find(i => i.name === args?.name);
-      return row ? { available: true, identity: row } : { available: false };
-    }
     if (verb === "system_identity_revoke" || verb === "system_identity_restore") {
       const state = verb === "system_identity_revoke" ? "revoked" : "active";
       identities = identities.map(i => i.name === args?.name ? { ...i, state } : i);
@@ -57,7 +114,8 @@ function setup(options: { unavailable?: boolean } = {}) {
     }
     throw new Error(`unexpected ${verb}`);
   });
-  render(<LoopsPage backend={{ invoke } as LoopsBackend} />);
+  const ui = makeSdkIdentitiesUi(() => identities, invoke as LoopsBackend["invoke"], options);
+  render(<LoopsPage backend={{ invoke } as LoopsBackend} ui={ui} />);
   return { invoke };
 }
 
@@ -107,14 +165,26 @@ describe("script identities: Jobs page", () => {
     expect(page.getByText("nexus admin scripts revoke pm-notice")).toBeTruthy();
     expect(page.getByText(/The timer keeps firing/)).toBeTruthy();
     fireEvent.click(page.getByRole("button", { name: "Revoke" }));
-    await waitFor(() => expect(invoke).toHaveBeenCalledWith("system_identity_revoke", { name: "pm-notice" }));
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("system_identity_revoke", {
+        name: "pm-notice",
+        expectedGatewayUrl: "http://127.0.0.1:4100",
+        expectedSourceGeneration: "gen-local",
+      }),
+    );
     expect(await screen.findByRole("button", { name: "Restore pm-notice" })).toBeTruthy();
     expect(screen.getByText("Revoked pm-notice.")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Restore pm-notice" }));
     const restore = within(await screen.findByRole("dialog", { name: "Restore pm-notice?" }));
     expect(restore.getByText("nexus admin scripts restore pm-notice")).toBeTruthy();
     fireEvent.click(restore.getByRole("button", { name: "Restore" }));
-    await waitFor(() => expect(invoke).toHaveBeenCalledWith("system_identity_restore", { name: "pm-notice" }));
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("system_identity_restore", {
+        name: "pm-notice",
+        expectedGatewayUrl: "http://127.0.0.1:4100",
+        expectedSourceGeneration: "gen-local",
+      }),
+    );
     expect(await screen.findByRole("button", { name: "Revoke pm-notice" })).toBeTruthy();
   });
 
@@ -200,12 +270,15 @@ describe("script identities: Jobs page", () => {
     const invoke = vi.fn(async (verb: string) => {
       if (verb === "loops_list") return { loops: [{ ...digest, attention: null }], candidates: [], scheduler: "systemd", companion_ready: true };
       if (verb === "loops_history") return { entries: [] };
-      if (verb === "system_identities_list") return { available: true, identities: [identity("orphan", { state: "revoked" })] };
-      if (verb === "system_identity_show") return { available: false };
       calls += 1;
       return {};
     });
-    render(<LoopsPage backend={{ invoke } as LoopsBackend} />);
+    const ui = makeSdkIdentitiesUi(
+      () => [identity("orphan", { state: "revoked" })],
+      invoke as LoopsBackend["invoke"],
+      { omitShow: true },
+    );
+    render(<LoopsPage backend={{ invoke } as LoopsBackend} ui={ui} />);
     await screen.findByText("orphan");
     fireEvent.click(screen.getByRole("button", { name: /Needs attention/ }));
     fireEvent.change(screen.getByRole("searchbox", { name: "Search jobs" }), { target: { value: "digest" } });

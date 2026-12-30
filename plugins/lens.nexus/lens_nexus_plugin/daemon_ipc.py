@@ -615,20 +615,6 @@ async def fetch_operator_token(
     return result
 
 
-async def query_agents_roster(
-    *,
-    nexus_home: Path | None = None,
-    timeout: float = DEFAULT_IPC_TIMEOUT_S,
-) -> dict:
-    """Query `agents.roster` directly from the local Nexus daemon IPC."""
-    return await _call_daemon(
-        {"mode": "query", "method": "agents.roster", "params": {}},
-        label="agents.roster",
-        nexus_home=nexus_home,
-        timeout=timeout,
-    )
-
-
 async def rename_agent(
     source: str,
     target: str,

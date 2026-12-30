@@ -225,6 +225,7 @@ describe("bridgeAgents", () => {
     const failingHub = new BridgeLiveHub(failingMock.transport);
     const failingController = new BridgeAgentsController(
       failingHub,
+      () => failingHub.request("core.query", { method: "agents.roster", params: {} }),
       (u) => failingStore.applyBridgeRoster(u),
       (err) => failingStore.applyBridgeRosterError(err),
     );
@@ -270,6 +271,7 @@ describe("bridgeAgents", () => {
     const okHub = new BridgeLiveHub(okMock.transport);
     const okController = new BridgeAgentsController(
       okHub,
+      () => okHub.request("core.query", { method: "agents.roster", params: {} }),
       (u) => okStore.applyBridgeRoster(u),
       (err) => okStore.applyBridgeRosterError(err),
     );
@@ -381,6 +383,7 @@ describe("bridgeAgents", () => {
     const hub = new BridgeLiveHub(mock.transport);
     const controller = new BridgeAgentsController(
       hub,
+      () => hub.request("core.query", { method: "agents.roster", params: {} }),
       (u) => ui.store.applyBridgeRoster(u),
       (err) => ui.store.applyBridgeRosterError(err),
     );
@@ -476,6 +479,7 @@ describe("bridgeAgents", () => {
     const hub = new BridgeLiveHub(mock.transport);
     const controller = new BridgeAgentsController(
       hub,
+      () => hub.request("core.query", { method: "agents.roster", params: {} }),
       (u) => store.applyBridgeRoster(u),
       (err) => store.applyBridgeRosterError(err),
     );
@@ -552,6 +556,7 @@ describe("bridgeAgents", () => {
     const hub = new BridgeLiveHub(mock.transport);
     const controller = new BridgeAgentsController(
       hub,
+      () => hub.request("core.query", { method: "agents.roster", params: {} }),
       (u) => store.applyBridgeRoster(u),
       (err) => store.applyBridgeRosterError(err),
     );
@@ -601,6 +606,7 @@ describe("bridgeAgents", () => {
     const hub = new BridgeLiveHub(mock.transport);
     const controller = new BridgeAgentsController(
       hub,
+      () => hub.request("core.query", { method: "agents.roster", params: {} }),
       (u) => store.applyBridgeRoster(u),
       (err) => store.applyBridgeRosterError(err),
     );
@@ -657,6 +663,7 @@ describe("bridgeAgents", () => {
     const hub = new BridgeLiveHub(mock.transport);
     const controller = new BridgeAgentsController(
       hub,
+      () => hub.request("core.query", { method: "agents.roster", params: {} }),
       (u) => store.applyBridgeRoster(u),
       (err) => store.applyBridgeRosterError(err),
     );
@@ -925,7 +932,8 @@ describe("bridgeAgents", () => {
     });
     const oldHub = new BridgeLiveHub(oldMock.transport);
     const oldUpdates: unknown[] = [];
-    const oldController = new BridgeAgentsController(oldHub, (u) => oldUpdates.push(u));
+    const oldController = new BridgeAgentsController(oldHub,
+      () => oldHub.request("core.query", { method: "agents.roster", params: {} }), (u) => oldUpdates.push(u));
     oldController.start();
     oldHub.start();
     oldMock.connect("boot_old");
@@ -1025,6 +1033,7 @@ describe("bridgeAgents", () => {
     const hub = new BridgeLiveHub(mock.transport);
     const controller = new BridgeAgentsController(
       hub,
+      () => hub.request("core.query", { method: "agents.roster", params: {} }),
       (u) => ui.store.applyBridgeRoster(u),
       (err) => ui.store.applyBridgeRosterError(err),
     );
@@ -1139,6 +1148,7 @@ describe("bridgeAgents", () => {
     const hub = new BridgeLiveHub(mock.transport);
     const controller = new BridgeAgentsController(
       hub,
+      () => hub.request("core.query", { method: "agents.roster", params: {} }),
       (u) => store.applyBridgeRoster(u),
       (err) => store.applyBridgeRosterError(err),
     );
@@ -1211,6 +1221,7 @@ describe("bridgeAgents", () => {
     const hub = new BridgeLiveHub(mock.transport);
     const controller = new BridgeAgentsController(
       hub,
+      () => hub.request("core.query", { method: "agents.roster", params: {} }),
       (u) => store.applyBridgeRoster(u),
       (err) => store.applyBridgeRosterError(err),
     );

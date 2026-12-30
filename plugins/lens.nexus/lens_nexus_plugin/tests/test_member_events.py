@@ -185,7 +185,7 @@ def test_the_topic_reader_runs_the_member_stream_beside_its_socket(monkeypatch):
     async def emit(event):
         pass
 
-    reader = _reader(monkeypatch, "http://127.0.0.1:1", emit)
+    reader = _reader(monkeypatch, "https://remote.example.test", emit)
 
     async def members():
         started.set()
@@ -204,6 +204,14 @@ def test_the_topic_reader_runs_the_member_stream_beside_its_socket(monkeypatch):
     with pytest.raises(RuntimeError, match="websocket ended"):
         asyncio.run(reader._run_ws_once())
     assert cancelled == [True]
+
+    reader.base_url = "http://127.0.0.1:4100"
+    async def local_socket():
+        await asyncio.sleep(0)
+    started.clear()
+    monkeypatch.setattr(reader, "_connect_and_consume", local_socket)
+    asyncio.run(reader._run_ws_once())
+    assert not started.is_set()
 
 
 @pytest.mark.loopback

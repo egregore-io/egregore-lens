@@ -1,5 +1,5 @@
 // Local bridge agent roster reader & event-driven controller.
-// Reads `core.query "whoami"` and `core.query "agents.roster"` on
+// Reads `core.query "whoami"` and `Agent.list()` on
 // subscribe/boot/gap and applies live `live.agent_status`, `live.question`,
 // and `live.settled` events into the single fleet store (`NexusStore`) with
 // zero Gateway calls and zero polling.
@@ -726,7 +726,7 @@ export const MAX_BUFFERED_AGENT_EVENTS = 500;
 
 /**
  * Single event-driven controller bridging `BridgeLiveHub` (`live.subscribe` +
- * `core.query "whoami"` + `core.query "agents.roster"`) into `NexusStore`.
+ * `core.query "whoami"` + `Agent.list()`) into `NexusStore`.
  *
  * Subscribe FIRST -> read `whoami` + `agents.roster` -> apply buffered events
  * strictly after `livePosition.liveSeq` for the same `bootId` -> update
@@ -750,6 +750,7 @@ export class BridgeAgentsController {
 
   constructor(
     private readonly hub: BridgeLiveHub,
+    private readonly listAgents: () => Promise<unknown>,
     private readonly onFleetUpdate: (update: BridgeFleetUpdate) => void,
     private readonly onFleetError: (errorMessage: string) => void = () => {},
   ) {}
@@ -950,7 +951,7 @@ export class BridgeAgentsController {
       const currentBootId = this.hub.daemonBootId() || this.bootId;
       const needsWhoami = !this.viewer || (currentBootId && this.viewerBootId !== currentBootId);
       const [rawRoster, rawWhoami] = await Promise.all([
-        this.hub.request("core.query", { method: "agents.roster", params: {} }),
+        this.listAgents(),
         needsWhoami
           ? this.hub.request("core.query", { method: "whoami", params: {} })
           : Promise.resolve(null),

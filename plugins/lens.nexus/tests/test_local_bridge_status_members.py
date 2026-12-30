@@ -4,6 +4,7 @@ import asyncio
 import json
 from pathlib import Path
 import struct
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -38,11 +39,11 @@ class _DummyHost:
 
 def test_switches_off_never_uses_local_daemon_ipc_for_status_or_members() -> None:
     backend = NexusBackend(_DummyHost())
+    app = SimpleNamespace(agent_list=None)
 
     async def _run() -> None:
         with (
             patch.object(daemon_ipc, "query_whoami", new_callable=AsyncMock) as mock_whoami,
-            patch.object(daemon_ipc, "query_agents_roster", new_callable=AsyncMock) as mock_roster,
             patch.object(
                 backend,
                 "_resolve_gateway",
@@ -53,13 +54,13 @@ def test_switches_off_never_uses_local_daemon_ipc_for_status_or_members() -> Non
             with pytest.raises(RuntimeError, match="no gateway"):
                 await backend.status(NexusEmptyArgs(), None)  # type: ignore[arg-type]
             mock_whoami.assert_not_called()
-            mock_roster.assert_not_called()
 
     asyncio.run(_run())
 
 
 def test_local_bridge_mode_serves_status_and_members_over_daemon_ipc() -> None:
     backend = NexusBackend(_DummyHost())
+    app = SimpleNamespace(agent_list=None)
 
     async def _run() -> None:
         res_toggle = await backend.set_local_bridge_mode(
@@ -75,8 +76,8 @@ def test_local_bridge_mode_serves_status_and_members_over_daemon_ipc() -> None:
                 return_value={"name": "operator", "project": "default"},
             ) as mock_whoami,
             patch.object(
-                daemon_ipc,
-                "query_agents_roster",
+                app,
+                "agent_list",
                 new_callable=AsyncMock,
                 return_value={
                     "agents": [
@@ -117,7 +118,7 @@ def test_local_bridge_mode_serves_status_and_members_over_daemon_ipc() -> None:
             assert status.local_operator_project == "default"
             mock_whoami.assert_awaited_once()
 
-            members = await backend.members(NexusMembersArgs(), None)  # type: ignore[arg-type]
+            members = await backend.members(NexusMembersArgs(), app)  # type: ignore[arg-type]
             assert len(members.members) == 1
             row = members.members[0]
             assert row.agent_id == "agt_worker"
@@ -135,11 +136,12 @@ def test_local_bridge_mode_serves_status_and_members_over_daemon_ipc() -> None:
 
 def test_explicit_bridge_authority_selector_reads_roster_even_when_mode_flag_off() -> None:
     backend = NexusBackend(_DummyHost())
+    app = SimpleNamespace(agent_list=None)
 
     async def _run() -> None:
         with patch.object(
-            daemon_ipc,
-            "query_agents_roster",
+            app,
+            "agent_list",
             new_callable=AsyncMock,
             return_value={
                 "agents": [
@@ -158,7 +160,7 @@ def test_explicit_bridge_authority_selector_reads_roster_even_when_mode_flag_off
                 "lens_nexus_plugin.backend._pid_alive", return_value=True
             ):
                 members = await backend.members(
-                    NexusMembersArgs(expectedGatewayUrl="bridge://local"), None  # type: ignore[arg-type]
+                    NexusMembersArgs(expectedGatewayUrl="bridge://local"), app  # type: ignore[arg-type]
                 )
             assert members.local_gateway_origin == "http://127.0.0.1:4200"
             assert [m.agent_id for m in members.members] == ["agt_scout"]
@@ -192,7 +194,7 @@ def test_manual_remote_gateway_override_is_not_hijacked_by_local_bridge_mode() -
     asyncio.run(_run())
 
 
-def test_daemon_ipc_query_whoami_and_agents_roster_round_trip(tmp_path: Path) -> None:
+def test_daemon_ipc_query_whoami_round_trip(tmp_path: Path) -> None:
     async def _run() -> None:
         sock_path = tmp_path / "daemon-ipc.sock"
         seen_methods: list[str] = []
@@ -239,12 +241,8 @@ def test_daemon_ipc_query_whoami_and_agents_roster_round_trip(tmp_path: Path) ->
         )
         try:
             whoami = await daemon_ipc.query_whoami(nexus_home=tmp_path)
-            roster = await daemon_ipc.query_agents_roster(nexus_home=tmp_path)
             assert whoami == {"name": "operator", "project": "default"}
-            assert roster == {
-                "agents": [{"agentId": "agt_1", "name": "worker", "presence": "online"}]
-            }
-            assert seen_methods == ["whoami", "agents.roster"]
+            assert seen_methods == ["whoami"]
         finally:
             server.close()
             await server.wait_closed()

@@ -4255,14 +4255,24 @@ class NexusBackend:
             localOperatorProject=op_project.strip() if op_project and op_project.strip() else None,
         )
 
-    async def _members_from_local_bridge(self) -> NexusMembersResult:
+    def _sdk_roster(self, app_handle: Any, selector: str | None = None) -> bool:
+        if self._uses_bridge(selector):
+            return True
+        return callable(getattr(app_handle, "agent_list", None)) and is_local_gateway_url(
+            selector or self._configured_gateway()
+        )
+
+    async def _local_members(self, app_handle: Any) -> NexusMembersResult:
+        generation = self._session_source_generation
         try:
-            payload = await _daemon_ipc.query_agents_roster()
-        except _daemon_ipc.DaemonIpcUnavailable as err:
-            raise PluginCommandError(str(err), kind="unavailable") from None
+            payload = await app_handle.agent_list()
+        except (AttributeError, RuntimeError, TimeoutError) as err:
+            raise PluginCommandError("Local agent list unavailable", kind="unavailable") from err
+        if generation != self._session_source_generation:
+            raise PluginCommandError("Agent source changed", kind="unavailable")
         raw_agents = payload.get("agents")
         if not isinstance(raw_agents, list):
-            return NexusMembersResult(members=[])
+            raise PluginCommandError("Invalid agent list", kind="unavailable")
         members: list[NexusMember] = []
         for row in raw_agents:
             if not isinstance(row, dict):
@@ -5162,8 +5172,11 @@ class NexusBackend:
         harness = "opencode" if body.provider in ("glm", "opencode-go") else body.provider
         try:
             gateway, _ = await self._resolve_gateway()
-            client, _, _ = await self._captured_source(gateway)
-            roster = await client.members.list()
+            if self._sdk_roster(app_handle, gateway):
+                roster = await self._local_members(app_handle)
+            else:
+                client, _, _ = await self._captured_source(gateway)
+                roster = await client.members.list()
         except (PluginCommandError, NexusError, ValueError):
             return NexusQuotaNotificationResult(delivered=False)
         targets = sorted({
@@ -5192,8 +5205,11 @@ class NexusBackend:
         harness = "opencode" if body.provider in ("glm", "opencode-go") else body.provider
         try:
             gateway, _ = await self._resolve_gateway()
-            client, _, _ = await self._captured_source(gateway)
-            roster = await client.members.list()
+            if self._sdk_roster(app_handle, gateway):
+                roster = await self._local_members(app_handle)
+            else:
+                client, _, _ = await self._captured_source(gateway)
+                roster = await client.members.list()
             if not isinstance(getattr(roster, "members", None), list):
                 raise NexusProtocolError("Nexus Gateway returned an invalid members roster")
         except Exception:  # noqa: BLE001 — preserve explicit unavailable state when gateway unreachable
@@ -5645,8 +5661,11 @@ class NexusBackend:
         self, body: NexusMembersArgs, app_handle: "AppHandle"
     ) -> NexusMembersResult:
         expected_gw = getattr(body, "expected_gateway_url", None)
-        if self._uses_bridge(expected_gw):
-            return await self._members_from_local_bridge()
+        if self._sdk_roster(app_handle, expected_gw):
+            if getattr(body, "expected_viewer", None) is not None:
+                async with self._roster_source(body):
+                    return await self._local_members(app_handle)
+            return await self._local_members(app_handle)
         async with self._roster_source(body) as (client, captured):
             scope_key = self._roster_cache_scope_key(
                 captured, fallback_url=getattr(client, "configured_gateway", None)
@@ -5791,6 +5810,10 @@ class NexusBackend:
             body.expected_gateway_url,
             mismatch="roster gateway no longer matches the captured gateway",
         )
+        if self._sdk_roster(app_handle, body.expected_gateway_url):
+            if not _same_nexus(body.expected_gateway_url, _LOCAL_BRIDGE):
+                raise PluginCommandError("Cannot verify local roster source", kind="unavailable")
+            return await self._local_members(app_handle)
         page = await client.members.list()
         return NexusMembersResult.model_validate(page.model_dump(by_alias=True))
 
@@ -14763,25 +14786,6 @@ class NexusBackend:
 
     # -- terminal (local daemon UDS bridge) -----------------------------------
 
-    async def _member_for_agent(self, name: str) -> NexusMember:
-        clean = name.strip()
-        if not clean:
-            raise PluginCommandError("terminal attach requires an agent name")
-        payload = await self._get("/api/v1/members", params={"includeOffline": "true"})
-        rows = (
-            payload.get("members", payload) if isinstance(payload, dict) else payload
-        )
-        for row in rows or []:
-            member = NexusMember.model_validate(row)
-            if member.name == clean:
-                return member
-        raise PluginCommandError(
-            f"{clean} is not a known agent (no session).", kind="not_found"
-        )
-
-    async def _session_id_for_agent(self, name: str) -> str:
-        return (await self._member_for_agent(name)).session_id
-
     def _remember_local_terminal_gateway(self, discovered: dict) -> None:
         url = discovered.get("url")
         if isinstance(url, str) and url:
@@ -15594,10 +15598,13 @@ def _gateway_error_words(text: str) -> str:
     return " ".join(str(text or "").split())[:160]
 
 
-async def _fetch_known_loop_agent_ids(backend: Any) -> set[str] | None:
+async def _fetch_known_loop_agent_ids(backend: Any, app_handle: Any = None) -> set[str] | None:
     try:
-        client = await backend._nexus()
-        portable = await client.members.list()
+        if app_handle is not None and backend._sdk_roster(app_handle):
+            portable = await backend._local_members(app_handle)
+        else:
+            client = await backend._nexus()
+            portable = await client.members.list()
         payload = portable.model_dump(by_alias=True) if hasattr(portable, "model_dump") else {}
         members = payload.get("members") if isinstance(payload, dict) else None
         if not isinstance(members, list):
@@ -15662,7 +15669,7 @@ def register(host: BackendHost) -> None:
         lambda: _gateway_discovery().get("url"),
         on_changed=lambda loop_id: route_fleet_event(
             getattr(host, "lanes", None), "", {"kind": "loops_changed", "loopId": loop_id}),
-        known_agent_ids=lambda: _fetch_known_loop_agent_ids(backend),
+        known_agent_ids=lambda app: _fetch_known_loop_agent_ids(backend, app),
         recent_notifications=lambda: read_recent_notifications(backend._nexus),
         seed_builtin_jobs=True,
     )

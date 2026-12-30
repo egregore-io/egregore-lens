@@ -393,6 +393,17 @@ class PythonBridge {
       else this.pending.reject(message.id, errorFromBridgeResponse(message));
       return;
     }
+    if (message.type === "agentList") {
+      const child = this.child;
+      void nexusWindows.hostBinding().then(binding => objectMethods.Agent.list(binding))
+        .then(answer => answer.state === "done" ? answer.value : null, () => null)
+        .then(result => {
+          if (this.child !== child || !child?.stdin.writable) return;
+          const reply = { type: "agentListResult", id: message.id, ok: !!result, result };
+          child.stdin.write(JSON.stringify(reply) + "\n", "utf8", () => {});
+        });
+      return;
+    }
     if (message.type === "threadCli") {
       // Only the process that asked hears the answer, and nobody when it is gone.
       const child = this.child;

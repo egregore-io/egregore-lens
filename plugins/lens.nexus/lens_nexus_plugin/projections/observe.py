@@ -10033,8 +10033,10 @@ class TopicEventReader:
                 stop_async.set()
         runner = asyncio.create_task(self._connect_and_consume())
         stopper = asyncio.create_task(stop_async.wait())
-        # audit B7: the roster change stream lives and dies with this socket.
-        members = asyncio.create_task(self._consume_member_events())
+        # Local changes already arrive on the daemon live subscription.
+        tasks = [runner, stopper]
+        if urlsplit(self.base_url).hostname not in ("127.0.0.1", "localhost", "::1"):
+            tasks.append(asyncio.create_task(self._consume_member_events()))
         try:
             done, _pending = await asyncio.wait(
                 {runner, stopper}, return_when=asyncio.FIRST_COMPLETED
@@ -10050,10 +10052,10 @@ class TopicEventReader:
                 runner.cancel()
                 await asyncio.gather(runner, return_exceptions=True)
         finally:
-            for task in (runner, stopper, members):
+            for task in tasks:
                 if not task.done():
                     task.cancel()
-            await asyncio.gather(runner, stopper, members, return_exceptions=True)
+            await asyncio.gather(*tasks, return_exceptions=True)
             with self._loop_lock:
                 if self._loop is loop:
                     self._loop = None

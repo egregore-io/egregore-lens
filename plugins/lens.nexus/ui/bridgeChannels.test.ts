@@ -635,7 +635,7 @@ describe("BridgeChannelsController and bridge unread badges", () => {
           fail: vi.fn(),
         } as unknown as import("./plugin-api").PluginContext;
         const store = new NexusStore(ctx);
-        const agentsController = new BridgeAgentsController(hub, () => {});
+        const agentsController = new BridgeAgentsController(hub, async () => { throw new Error("No local roster on mobile"); }, () => {});
         const channelsController = new BridgeChannelsController(hub, {
           onThreadsUpdate: (threads) => store.applyBridgeThreads(threads),
         });

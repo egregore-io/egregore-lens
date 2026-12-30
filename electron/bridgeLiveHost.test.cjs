@@ -59,7 +59,6 @@ describe("bridgeLiveHost IPC request allowlist", () => {
 
     for (const queryMethod of [
       "whoami",
-      "agents.roster",
       "session.history",
       "session.history.block",
       "local.sessionQueue.read",

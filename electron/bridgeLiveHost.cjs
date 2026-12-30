@@ -27,7 +27,6 @@ const ALLOWED_REQUEST_METHODS = new Set([
 
 const ALLOWED_CORE_QUERIES = new Set([
   "whoami",
-  "agents.roster",
   "session.history",
   "session.history.block",
   "local.sessionQueue.read",

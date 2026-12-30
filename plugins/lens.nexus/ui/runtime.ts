@@ -2958,6 +2958,13 @@ export class NexusUi {
     );
     this.bridgeAgents = new BridgeAgentsController(
       this.bridgeLive,
+      async () => {
+        if (!ctx.nexus) throw new Error("Local Nexus is unavailable.");
+        const { Agent } = await import("@egregore/nexus-sdk/objects");
+        const answer = await Agent.list(await ctx.nexus.connect());
+        if (answer.state !== "done") throw new Error("Could not read the agent list from Nexus.");
+        return answer.value;
+      },
       (update) => {
         this.store.applyBridgeRoster(update);
       },

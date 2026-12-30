@@ -212,6 +212,9 @@ describe("bridgeLifecycle (spawn, stop, resume, restart, and harness queries ove
       },
     });
 
+    mock.setHandler(async () => ({
+      ok: true, callId: "lc-resume-1", status: "done", result: { sessionId: "s_worker" },
+    }));
     await tracker.submit(target, "resume", context);
     await vi.waitFor(() => {
       const op = tracker.getOperation("bridge://local", "a_worker", "s_worker");

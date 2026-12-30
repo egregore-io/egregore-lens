@@ -321,7 +321,7 @@ describe("the ticket panel", () => {
     expect([...panel().querySelectorAll("li[data-entry-id]")].map(node => texts.find(text => node.textContent!.includes(text)))).toEqual(texts);
     expect(row("To the agent").textContent).toContain("answers Peer");
     expect(row("To the first").textContent).toContain("answers you");
-    expect(row("By itself").textContent).not.toContain("answers");
+    expect(row("By itself").textContent).toContain("answers Peer");
     expect(panel().outerHTML).not.toMatch(/TH-1:0|TH-1#/);
     expect(row("To the agent").getAttribute("aria-label")).toMatch(/^Comment by you, .*\d/);
     expect(row("From an agent").getAttribute("aria-label")).toMatch(/^Comment by Peer, .*\d/);

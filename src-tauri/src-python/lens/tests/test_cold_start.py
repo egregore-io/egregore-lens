@@ -488,7 +488,7 @@ def test_transient_import_deadlock_does_not_mark_plugin_failed_and_retries(
         nonlocal remaining_failures
         if name == "retry_plugin_mod.backend" and remaining_failures > 0:
             remaining_failures -= 1
-            raise deadlock_cls("deadlock detected by _ModuleLock('lens.schemas.themes')")
+            raise deadlock_cls("deadlock detected by _ModuleLock('lens.schemas.usage')")
         return real_import(name, package)
 
     monkeypatch.setattr(importlib, "import_module", flaky_import)
@@ -552,14 +552,13 @@ from lens.runtime.command import dispatch
 warmup_domains, lazy_plugins = construct_services_fast()
 schemas_eager = all(
     m in sys.modules
-    for m in ("lens.schemas", "lens.schemas.themes", "lens.schemas.usage")
+    for m in ("lens.schemas", "lens.schemas.usage")
 )
 
 async def burst() -> list[object]:
     return await asyncio.gather(
         dispatch("plugins.interop_bootstrap", {}, None),
         dispatch("plugins.tools_list", {}, None),
-        dispatch("themes.discover", {}, None),
         dispatch("usage.dashboard", {}, None),
         dispatch("scaffolds.providers", {}, None),
         dispatch("projects.list_projects", {}, None),
@@ -593,7 +592,7 @@ print(json.dumps({
     )
     payload = json.loads(proc.stdout.strip().splitlines()[-1])
     assert payload["schemas_eager"] is True, f"lens.schemas not eager: {payload}"
-    assert payload["count"] == 7
+    assert payload["count"] == 6
     assert payload["failed_plugins"] == [], f"failed plugins: {payload}"
     assert payload["has_action_board"] is True, f"lens.action-board missing/failed: {payload}"
 

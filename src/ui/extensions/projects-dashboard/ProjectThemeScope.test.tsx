@@ -98,24 +98,24 @@ it("follows a loaded Lens design live without overriding an explicit project tab
   });
   const runtime = createTestRuntime({ projects: { get } } as never);
   const root = document.documentElement;
-  const prior = root.dataset.lensTheme;
+  const prior = root.dataset.lensLayout;
   try {
-    root.dataset.lensTheme = "obsidian-prism";
+    root.dataset.lensLayout = "classic";
     render(<LensRuntimeProvider runtime={runtime}>
       <ProjectThemeScope projectId="one" tab="board"><Target name="locked" /></ProjectThemeScope>
       <ProjectThemeScope projectId="one">{createPortal(<Target name="portal" />, document.body)}</ProjectThemeScope>
     </LensRuntimeProvider>);
     const design = (id: string) => screen.getByTestId(id).dataset.pcDesign;
     await waitFor(() => expect(design("portal")).toBe("starlight"));
-    root.dataset.lensTheme = "obsidian-deco";
+    root.dataset.lensLayout = "quiet";
     await waitFor(() => expect(design("portal")).toBe("deco"));
     expect(design("locked")).toBe("starlight");
-    delete root.dataset.lensTheme;
+    delete root.dataset.lensLayout;
     await waitFor(() => expect(design("portal")).toBe("starlight"));
     expect(get).toHaveBeenCalledTimes(1);
   } finally {
     cleanup();
-    if (prior === undefined) delete root.dataset.lensTheme;
-    else root.dataset.lensTheme = prior;
+    if (prior === undefined) delete root.dataset.lensLayout;
+    else root.dataset.lensLayout = prior;
   }
 });

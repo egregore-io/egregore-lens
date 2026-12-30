@@ -19,6 +19,7 @@ import { requestPaneActivation } from "@/ui/workbench/routing";
 import { visibleScaffoldNames } from "./scaffoldNames";
 import "./chat-shell-chrome.css";
 import "./chat-shell.css";
+import { Picture } from "@/ui/theme-views/Picture";
 import {
   DEFAULT_CHAT_WATERMARK_PLACEMENT,
   placementToCssVars,
@@ -138,7 +139,9 @@ export function ChatSurface({
             />
           ) : null}
           {showWatermark ? (
-            <div aria-hidden="true" className="lens-chat-shell-watermark" />
+            <Picture kind="backdrop" name="start" className="lens-chat-shell-place">
+              <div aria-hidden="true" className="lens-chat-shell-watermark" />
+            </Picture>
           ) : null}
           {chatHydrationStatus === "pact" && !isEmptyDraft ? (
             <div className="lens-chat-shell-hydration-layer">

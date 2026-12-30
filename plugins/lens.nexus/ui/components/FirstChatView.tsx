@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Picture } from "@/ui/theme-views/Picture";
 import { ArrowUp, Folder, Pencil, Plus, RefreshCw, Settings2 } from "lucide-react";
 import { Input, Textarea } from "@/ui/design/primitives/controls";
 import { takeFirstChatIntro } from "@/ui/workbench/surfaces/firstChatIntro";
@@ -266,8 +267,8 @@ export function FirstChatView({
       if (event.key === "Tab" || event.key.startsWith("Arrow")) delete event.currentTarget.dataset.pointer;
     }}
     onPointerDownCapture={event => { setInteracted(true); event.currentTarget.dataset.pointer = "true"; }}>
-    <Rosette kind={installation?.job?.kind ?? shown} progress={installation ? installProgress(installation.job) : undefined} duration={duration} typing={!!text && !busy}
-      flow={available && !busy && !sent && !text && !reduced && (!preview || finished)} />
+    <Picture kind="backdrop" name="start" className="nx-first-place"><Rosette kind={installation?.job?.kind ?? shown} progress={installation ? installProgress(installation.job) : undefined} duration={duration} typing={!!text && !busy}
+      flow={available && !busy && !sent && !text && !reduced && (!preview || finished)} /></Picture>
     <button type="button" className="nx-first-settings" title={settingsChanged ? "New agent settings, changed" : "New agent settings"} aria-label="New agent settings"
       data-changed={settingsChanged || undefined}
       disabled={disabled || !available || !!checkAgents || !!connect} onClick={() => onAdvanced()}><Settings2 size={18} /></button>

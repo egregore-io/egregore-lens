@@ -8,7 +8,7 @@
  * - the chat's Brief button, on the tab the Brief follows today (main's
  *   active chat). The Brief itself is unchanged (story 5).
  */
-import { useDecoTheme } from "@/lib/lensTheme";
+import { useQuietLayout } from "@/lib/lensTheme";
 import { useCallback, useMemo, type ReactNode } from "react";
 import { Info } from "lucide-react";
 import { IconButton } from "@/ui/design/primitives";
@@ -118,7 +118,7 @@ function AppPageControls({ page }: { page: AppPage }) {
 }
 
 export function WorkbenchTileRowExtras({ children }: { children: ReactNode }) {
-  const quiet = useDecoTheme();
+  const quiet = useQuietLayout();
   const extras = useMemo<TileRowExtras>(
     () => ({
       identityFallback: (surface) => {

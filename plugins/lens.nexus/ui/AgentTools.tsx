@@ -41,7 +41,7 @@ import type { NexusUi } from "./runtime";
 import { useAgentTickets } from "@/ui/features/projects/useAgentTickets";
 import { openTicketAnywhere } from "@/plugin/ticketOpenDoor";
 import { localShellsAvailable } from "@/ui/terminal/localShell";
-import { useDecoTheme } from "@/lib/lensTheme";
+import { useQuietLayout } from "@/lib/lensTheme";
 import type { AgentChatTarget } from "./agentSessionFacts";
 import { ChatHeaderCard } from "./ChatHeaderCard";
 import "./agentTools.css";
@@ -272,7 +272,7 @@ function contextLabel(runtime: NexusRuntime | null) {
   }
 }
 export function AgentTools(props: Props) {
-  const deco = useDecoTheme();
+  const deco = useQuietLayout();
   if (deco) {
     const target: AgentChatTarget = props.source.target ?? {
       laneKey: props.source.laneKey,

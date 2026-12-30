@@ -289,7 +289,7 @@ function makeUi(options?: {
 const cleanupUis = new Set<NexusUi>();
 
 beforeEach(() => {
-  document.documentElement.dataset.lensTheme = "obsidian-deco";
+  document.documentElement.dataset.lensLayout = "quiet";
   window.localStorage.clear();
 });
 
@@ -300,7 +300,7 @@ afterEach(() => {
     setAgentAccountStoreForTest(ui, null);
   }
   cleanupUis.clear();
-  delete document.documentElement.dataset.lensTheme;
+  delete document.documentElement.dataset.lensLayout;
   window.localStorage.clear();
   vi.mocked(requestExplorerFileOpen).mockReset();
   vi.mocked(requestPaneActivation).mockReset();

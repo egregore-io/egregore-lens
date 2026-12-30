@@ -5,7 +5,7 @@ import { SettingsProvider, useSettings } from "./settingsStore";
 import { readThemingRecord } from "@/lib/themingStore";
 
 const runtime = vi.hoisted(() => ({
-  themes: { readThemeCss: async (id: string) => `/* ${id} */`, readSnippetCss: async () => "" },
+  themes: { readThemeLook: async (id: string | null) => ({ themes: id ? [{ id, said: null, css: `/* ${id} */` }] : [], palette: null }), readSnippetCss: async () => "" },
 }));
 vi.mock("@/runtime", () => ({ useLensRuntime: () => runtime }));
 

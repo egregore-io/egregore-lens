@@ -73,7 +73,6 @@ def construct_services() -> None:
     from lens.domains.scaffolds import ScaffoldsService
     from lens.domains.sessions import SessionsService
     from lens.domains.display_shape import DisplayShapeService
-    from lens.domains.themes import ThemesService
     from lens.domains.usage import UsageService
     from lens.domains.workspace import WorkspaceService
     from lens.health import Health
@@ -91,7 +90,6 @@ def construct_services() -> None:
 
     LanesService()
     default_bus().start()
-    ThemesService()
     DisplayShapeService()
     ContextExplorerService()
     ScaffoldsService()  # P3 + P6a backfill: list/providers + scaffold-profile CRUD/reads
@@ -201,7 +199,6 @@ def construct_services_fast() -> tuple[list[str], Any]:
         return _load
 
     kernel_loaders: list[tuple[str, Any]] = [
-        ("themes", _lazy_ctor("lens.domains.themes", "ThemesService")),
         ("profile", _load_profile_service),
         ("projects", _load_projects_service),
         ("board", _lazy_ctor("lens.domains.board.service", "BoardService")),

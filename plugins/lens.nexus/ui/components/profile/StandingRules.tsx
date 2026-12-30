@@ -1,6 +1,6 @@
 // What an agent keeps in mind in every chat: written when it was made, changed here.
 import { useState } from "react";
-import { useDecoTheme } from "@/lib/lensTheme";
+import { useQuietLayout } from "@/lib/lensTheme";
 import { Button, Textarea } from "@/ui/design/primitives/controls";
 import type { AgentGrants } from "../agentShared";
 import { Heading, LinkButton, Note, ProfileDialog } from "./ProfileParts";
@@ -10,7 +10,7 @@ export function StandingRules({ agentId, name, grants }: { agentId: string; name
   const rules = grants.config?.scopes?.[scope]?.instructions?.trim() ?? "";
   const [draft, setDraft] = useState<string | null>(null);
   // The setup that writes them belongs to one design; what was written is shown in all.
-  const offered = useDecoTheme();
+  const offered = useQuietLayout();
   if (!grants.config || (!rules && !offered)) return null;
   const text = draft?.trim() ?? "";
   return <section data-testid="nexus-profile-rules">

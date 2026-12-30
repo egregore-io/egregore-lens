@@ -48,8 +48,8 @@ function view(rows: ChatStreamRow[], inFlight = false) {
   );
 }
 const root = document.documentElement;
-function wear(theme: "obsidian-deco" | "obsidian-void", detail: "sleek" | "detailed") {
-  root.dataset.lensTheme = theme;
+function wear(theme: "quiet" | "classic", detail: "sleek" | "detailed") {
+  root.dataset.lensLayout = theme;
   root.dataset.chatDetail = detail;
 }
 const line = () => document.querySelector<HTMLButtonElement>("[data-chat-fold]")!;
@@ -69,7 +69,7 @@ afterEach(() => {
 describe("which chat is drawn", () => {
   it("is today's in every other theme and on the phone", () => {
     for (const phone of [false, true]) {
-      wear(phone ? "obsidian-deco" : "obsidian-void", "sleek");
+      wear(phone ? "quiet" : "classic", "sleek");
       if (phone) for (const name of ["data-lens-mobile", "data-lens-phone"]) root.setAttribute(name, "");
       const { container } = render(view(WORK));
       expect(container.querySelector(".lens-chat-version")).toBeNull();
@@ -78,7 +78,7 @@ describe("which chat is drawn", () => {
     }
   });
   it("changes at once with the setting", async () => {
-    wear("obsidian-deco", "sleek");
+    wear("quiet", "sleek");
     const { container } = render(view(WORK));
     expect(container.querySelector("[data-chat-version=sleek]")).toBeTruthy();
     root.dataset.chatDetail = "detailed";
@@ -88,7 +88,7 @@ describe("which chat is drawn", () => {
 });
 
 describe("Sleek", () => {
-  beforeEach(() => wear("obsidian-deco", "sleek"));
+  beforeEach(() => wear("quiet", "sleek"));
 
   it("tells the work in one line that opens into plain rows", async () => {
     render(view(WORK));
@@ -152,7 +152,7 @@ describe("Sleek", () => {
 });
 
 describe("Detailed", () => {
-  beforeEach(() => wear("obsidian-deco", "detailed"));
+  beforeEach(() => wear("quiet", "detailed"));
 
   it("tells the course as it happened, and each step opens to what came back", async () => {
     render(view(WORK));
@@ -189,7 +189,7 @@ describe("Detailed", () => {
 });
 
 describe.each(["sleek", "detailed"] as const)("tags in %s", (detail) => {
-  beforeEach(() => wear("obsidian-deco", detail));
+  beforeEach(() => wear("quiet", detail));
 
   it("are drawn, and the text they came from can be opened", async () => {
     render(view([me("q"), say("a", 'Before.\n\n<plan step="2">\nMove the rail.\n</plan>\n\nAfter.')]));
@@ -216,7 +216,7 @@ describe.each(["sleek", "detailed"] as const)("tags in %s", (detail) => {
   });
 });
 
-describe.each([["obsidian-void", "sleek"], ["obsidian-deco", "sleek"], ["obsidian-deco", "detailed"]] as const)("the order on the screen in %s, %s", (theme, detail) => {
+describe.each([["classic", "sleek"], ["quiet", "sleek"], ["quiet", "detailed"]] as const)("the order on the screen in %s, %s", (theme, detail) => {
   const now = (row: ChatStreamRow) => ({ ...row, timestamp: Date.now() + 5 }) as ChatStreamRow;
   const growing = (rows: ChatStreamRow[], text: string | null, id = "words") =>
     <AssistantTextPreview.Provider value={text ? { chatId: "chat", id, text } : null}>{view(rows, true)}</AssistantTextPreview.Provider>;

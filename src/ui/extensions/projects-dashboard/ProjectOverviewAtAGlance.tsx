@@ -27,6 +27,8 @@ type Props = Pick<ProjectOverviewProps,
   "onBrowseFolder" | "onDetachFolder" | "onLinkFolder"
 > & {
   widgets?: GlanceWidget[];
+  /** Which of the covers is the project's. */
+  cover: number;
   layout: Appearance["control"]["layout"];
   renderHeader(content: GlanceHeaderContent): ReactNode;
   navigate?(tab: ProjectDashboardTab): void;
@@ -103,7 +105,7 @@ export function ProjectOverviewAtAGlance(props: Props) {
     integrations={props.integrations} />;
   if (deco && !phone && props.layout === "horizon" && !props.widgets) {
     return <div className="lens-glance pc-workspace">
-      <OverviewDial projectId={projectId} tickets={tickets} current={current} closed={closed}
+      <OverviewDial projectId={projectId} cover={props.cover} tickets={tickets} current={current} closed={closed}
         total={partial || actionsUnavailable ? null : included.length} unavailable={actionsUnavailable}
         fleet={fleet} needs={needs} threads={props.threads ?? null} tracks={tracks} folders={content.folders}
         onOpen={props.onOpenTicket} onActivity={openActivity} onQueue={queue} onStatistics={props.onStatistics} onTeam={props.showAgents}

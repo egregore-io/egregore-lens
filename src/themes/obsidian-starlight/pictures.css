@@ -1,0 +1,170 @@
+/* The pictures of Obsidian Starlight. Night and morning each have colours of their own, so changing the side needs no new drawing. */
+@layer lens-features {
+  .starlight {
+    container-type: size; overflow: hidden;
+    & > svg { display: block; inline-size: 100%; block-size: 100%; }
+    & .sl-day { display: none; }
+    /* lens-style-allow: light of the night, the same in many places */
+    --sl-star: #f1f4fb; --sl-cloud: var(--sl-lit); --sl-halo: var(--sl-lit); --sl-fly: #ffe2a4; --sl-window: #ffc78b;
+    /* lens-style-allow: covers mix their night from two colours */
+    &[data-scene^="cover-"] { --sl-ink: #000000; --sl-ice: #ffffff; --sl-star: #ffffff; --sl-light: color-mix(in srgb, var(--sl-second) 52%, #ffffff); --sl-low: color-mix(in srgb, var(--sl-second) 77%, var(--sl-tint));
+      --sl-moon: var(--sl-light); --sl-dusk: var(--sl-second); --sl-window: var(--sl-light); --sl-bird: var(--sl-ink); --sl-orb: 0.4; --sl-glow: 0.66; --sl-shade: 0.86; }
+    /* lens-style-allow: colours of this place, picked by hand */
+    &[data-scene="cover-observatory"] { --sl-tint: #a855f7; --sl-second: #6366f1; }
+    /* lens-style-allow: colours of this place, picked by hand */
+    &[data-scene="cover-relay"] { --sl-tint: #3b82f6; --sl-second: #6366f1; }
+    /* lens-style-allow: colours of this place, picked by hand */
+    &[data-scene="cover-forest"] { --sl-tint: #22c55e; --sl-second: #3b82f6; }
+    /* lens-style-allow: colours of this place, picked by hand */
+    &[data-scene="cover-skyline"] { --sl-tint: #f97316; --sl-second: #a855f7; }
+    /* lens-style-allow: colours of this place, picked by hand */
+    &[data-scene="cover-sail"] { --sl-tint: #6366f1; --sl-second: #a855f7; }
+    /* lens-style-allow: colours of this place, picked by hand */
+    &[data-scene="cover-peaks"] { --sl-tint: #3b82f6; --sl-second: #22c55e; }
+    /* lens-style-allow: colours of this place, picked by hand */
+    &[data-scene="bridge"] { --sl-top: #112328; --sl-sky: #256e81; --sl-low: #f3cc8d; --sl-deep: #12292f; --sl-lit: #f2e3cb; --sl-far: #628a85; --sl-near: #1b4955; --sl-ink: #12292f; --sl-mid: #256e81; }
+    /* lens-style-allow: colours of this place, picked by hand */
+    &[data-scene="observatory"] { --sl-top: #281628; --sl-sky: #803c82; --sl-low: #f69c5f; --sl-deep: #2f192f; --sl-lit: #f2d8ae; --sl-far: #a45978; --sl-near: #552a56; --sl-ink: #2f192f; }
+    /* lens-style-allow: colours of this place, picked by hand */
+    &[data-scene="tower"] { --sl-top: #191a31; --sl-sky: #4749a7; --sl-low: #ee9bc8; --sl-deep: #1d1d3b; --sl-lit: #f2e3cb; --sl-far: #7961b1; --sl-near: #30326d; --sl-ink: #1d1d3b; }
+    /* lens-style-allow: colours of this place, picked by hand */
+    &[data-scene="lighthouse"] { --sl-top: #0f2720; --sl-sky: #1f7c60; --sl-low: #f3c77e; --sl-deep: #112d25; --sl-lit: #f2e3cb; --sl-far: #5f9369; --sl-near: #175240; --sl-ink: #112d25; --sl-mid: #1f7c60; }
+    /* lens-style-allow: colours of this place, picked by hand */
+    &[data-scene="summits"] { --sl-top: #141d32; --sl-sky: #3356a9; --sl-low: #b7d0f9; --sl-deep: #17213b; --sl-lit: #f2e3cb; --sl-far: #5b7ac1; --sl-near: #243a6f; --sl-ink: #17213b; --sl-mid: #3356a9; }
+    /* lens-style-allow: colours of this place, picked by hand */
+    &[data-scene="balloon"] { --sl-top: #311818; --sl-sky: #a84242; --sl-low: #f4bd61; --sl-deep: #3b1b1b; --sl-lit: #f2e3cb; --sl-far: #be674c; --sl-near: #6e2d2e; --sl-ink: #3b1b1b; }
+    /* lens-style-allow: colours of this place, picked by hand */
+    &[data-scene="blocks"] { --sl-top: #142027; --sl-sky: #34647d; --sl-low: #f5b68d; --sl-deep: #17262e; --sl-lit: #f2e3cb; --sl-far: #6e7c82; --sl-near: #254353; --sl-ink: #17262e; }
+    /* lens-style-allow: colours of this place, picked by hand */
+    &[data-scene="road"] { --sl-top: #131e2c; --sl-sky: #2f5992; --sl-low: #f3ce91; --sl-deep: #162234; --sl-lit: #f2e3cb; --sl-far: #6a7c92; --sl-near: #223c60; --sl-ink: #162234; }
+    /* lens-style-allow: colours of this place, picked by hand */
+    &[data-scene="site"] { --sl-top: #20162a; --sl-sky: #623989; --sl-low: #efa1cc; --sl-deep: #251931; --sl-lit: #f2e3cb; --sl-far: #8c589d; --sl-near: #42285a; --sl-ink: #251931; }
+    /* lens-style-allow: colours of this place, picked by hand */
+    &[data-scene="camp"] { --sl-top: #281911; --sl-sky: #844525; --sl-low: #f3bf66; --sl-deep: #301c12; --sl-lit: #f2e3cb; --sl-far: #a56939; --sl-near: #572f1b; --sl-ink: #301c12; }
+    /* lens-style-allow: colours of this place, picked by hand */
+    &[data-scene="weather"] { --sl-top: #112119; --sl-sky: #256545; --sl-low: #f3cb88; --sl-deep: #12261c; --sl-lit: #f2e3cb; --sl-far: #638359; --sl-near: #1b432f; --sl-ink: #12261c; }
+    /* lens-style-allow: colours of this place, picked by hand */
+    &[data-scene="library"] { --sl-top: #18182a; --sl-sky: #41428b; --sl-low: #f5bb96; --sl-deep: #1b1b32; --sl-lit: #f2e3cb; --sl-far: #77668f; --sl-near: #2d2d5c; --sl-ink: #1b1b32; }
+    /* lens-style-allow: colours of this place, picked by hand */
+    &[data-scene="crossroads"] { --sl-top: #281318; --sl-sky: #832e43; --sl-low: #f6a976; --sl-deep: #2f151c; --sl-lit: #f2e3cb; --sl-far: #a55352; --sl-near: #56212e; --sl-ink: #2f151c; }
+    /* lens-style-allow: colours of this place, picked by hand */
+    &[data-scene="storm"] { --sl-top: #231d12; --sl-sky: #6e552b; --sl-low: #f3c270; --sl-deep: #292114; --sl-lit: #f2e3cb; --sl-far: #96763f; --sl-near: #49391f; --sl-ink: #292114; --sl-storm: #3c2f1a; }
+    /* lens-style-allow: colours of this place, picked by hand */
+    &[data-scene="snow"] { --sl-top: #171c48; --sl-sky: #536ba6; --sl-low: #f7bed9; --sl-deep: #353969; --sl-lit: #fff8da; --sl-far: #55518c; --sl-near: #353969; --sl-mid: #222642; --sl-snow: #dfd8fd; --sl-ink: #0d1429; }
+    /* lens-style-allow: colours of this place, picked by hand */
+    &[data-scene="boats"] { --sl-top: #13385b; --sl-sky: #2f94a1; --sl-low: #f9e5a7; --sl-deep: #22677a; --sl-lit: #fff3d3; --sl-far: #5198a2; --sl-near: #22677a; --sl-ink: #0c2034; --sl-mid: #2f94a1; --sl-bank: #104759; }
+    /* lens-style-allow: colours of this place, picked by hand */
+    &[data-scene="mills"] { --sl-top: #492f57; --sl-sky: #d16964; --sl-low: #ffcb75; --sl-deep: #934c52; --sl-lit: #fff7c4; --sl-far: #c16d57; --sl-near: #934c52; --sl-ink: #28172d; --sl-mid: #532e49; }
+    /* lens-style-allow: colours of this place, picked by hand */
+    &[data-scene="headland"] { --sl-top: #301b51; --sl-sky: #8b548b; --sl-low: #ffa984; --sl-deep: #733a64; --sl-lit: #ffdfaf; --sl-far: #984e72; --sl-near: #733a64; --sl-ink: #19142f; --sl-mid: #8b548b; --sl-bank: #392849; }
+    /* lens-style-allow: colours of this place, picked by hand */
+    &[data-scene="horizon"] { --sl-low: #f5b78f; --sl-mid: #bc82f8; --sl-sky: #42449c; --sl-top: #12121f; --sl-moon: #f1f4fb; --sl-dusk: #f5b78f; --sl-hill0: #917796; --sl-hill1: #665b99; --sl-hill2: #2b2c5e; --sl-hill3: #212247; --sl-hill4: #17172b; --sl-ink: #12121f; }
+    /* lens-style-allow: colours of this place, picked by hand */
+    &[data-scene="open-sky"] { --sl-top: #05070f; --sl-sky: #141a3c; --sl-low: #3a2d66; --sl-hill0: #2a2b5a; --sl-hill1: #1a1c3e; --sl-hill2: #0c0d1c; }
+    /* lens-style-allow: colours of this place, picked by hand */
+    &[data-scene="moon"] { --sl-moon: #f6f7fc; --sl-dusk: #d9c7dc; }
+  }
+  :root[data-theme="light"] .starlight {
+    & .sl-day { display: inline; }
+    & .sl-night { display: none; }
+    /* lens-style-allow: light of the morning, the same in many places */
+    --sl-lit: #fffaea; --sl-star: #fffaea; --sl-halo: #fff8e0; --sl-cloud: #ffffff; --sl-fly: #fff6c9; --sl-window: #fffaea;
+    /* lens-style-allow: light of the morning on every cover */
+    &[data-scene^="cover-"] { --sl-ice: #ffffff; --sl-light: #fff6dc; --sl-moon: #fffdf5; --sl-dusk: #ffe3a6; --sl-window: #fff0bd; --sl-orb: 1; --sl-glow: 0.95; --sl-shade: 0.473; }
+    /* lens-style-allow: colours of this place, picked by hand */
+    &[data-scene="cover-observatory"] { --sl-tint: #af97e7; --sl-second: #ffe6d2; --sl-top: #9f8df0; --sl-sky: #d5c2fa; --sl-ink: #4b3796; }
+    /* lens-style-allow: colours of this place, picked by hand */
+    &[data-scene="cover-relay"] { --sl-tint: #7fb0eb; --sl-second: #fff0cf; --sl-top: #5aa3f2; --sl-sky: #aed5fc; --sl-ink: #234f9c; }
+    /* lens-style-allow: colours of this place, picked by hand */
+    &[data-scene="cover-forest"] { --sl-tint: #78c4a0; --sl-second: #fff4c8; --sl-top: #62c3bd; --sl-sky: #bfeadb; --sl-ink: #145a4a; }
+    /* lens-style-allow: colours of this place, picked by hand */
+    &[data-scene="cover-skyline"] { --sl-tint: #ed976f; --sl-second: #fff0c8; --sl-top: #ff9f63; --sl-sky: #ffcb98; --sl-ink: #8a3640; }
+    /* lens-style-allow: colours of this place, picked by hand */
+    &[data-scene="cover-sail"] { --sl-tint: #c580b9; --sl-second: #fff0d0; --sl-top: #f08fae; --sl-sky: #ffc3bd; --sl-ink: #4c367f; }
+    /* lens-style-allow: colours of this place, picked by hand */
+    &[data-scene="cover-peaks"] { --sl-tint: #6ab4c6; --sl-second: #fff3cb; --sl-top: #5cb4e6; --sl-sky: #b2e2ec; --sl-ink: #15526f; }
+    /* lens-style-allow: colours of this place, picked by hand */
+    &[data-scene="bridge"] { --sl-top: #4ab3c6; --sl-sky: #a9e2e1; --sl-low: #fff1c8; --sl-far: #86d0d2; --sl-near: #2a8090; --sl-ink: #125163; --sl-mid: #59aeb8; }
+    /* lens-style-allow: colours of this place, picked by hand */
+    &[data-scene="observatory"] { --sl-top: #f0859f; --sl-sky: #ffc6c8; --sl-low: #fff0d0; --sl-far: #ea93ae; --sl-near: #9c4479; --sl-ink: #62265b; }
+    /* lens-style-allow: colours of this place, picked by hand */
+    &[data-scene="tower"] { --sl-top: #9488f0; --sl-sky: #cdc2fa; --sl-low: #ffe9d8; --sl-far: #b0a1ee; --sl-near: #6050b6; --sl-ink: #392c84; }
+    /* lens-style-allow: colours of this place, picked by hand */
+    &[data-scene="lighthouse"] { --sl-top: #63c594; --sl-sky: #bdebc7; --sl-low: #fff6c8; --sl-far: #8dd4a5; --sl-near: #2e8668; --sl-ink: #0f5647; --sl-mid: #64b68c; }
+    /* lens-style-allow: colours of this place, picked by hand */
+    &[data-scene="summits"] { --sl-top: #4c90ee; --sl-sky: #a7cefb; --sl-low: #fff1cf; --sl-far: #8bb7f2; --sl-near: #3665b9; --sl-ink: #1c418e; --sl-mid: #5b8ddc; }
+    /* lens-style-allow: colours of this place, picked by hand */
+    &[data-scene="balloon"] { --sl-top: #ff8a66; --sl-sky: #ffc3a2; --sl-low: #fff1c8; --sl-far: #f99f80; --sl-near: #bb4b42; --sl-ink: #7d2833; }
+    /* lens-style-allow: colours of this place, picked by hand */
+    &[data-scene="blocks"] { --sl-top: #6aa8d2; --sl-sky: #b9dcee; --sl-low: #fff3d0; --sl-far: #90bfdb; --sl-near: #396c91; --sl-ink: #1c4664; }
+    /* lens-style-allow: colours of this place, picked by hand */
+    &[data-scene="road"] { --sl-top: #5aa0f0; --sl-sky: #b0d6fb; --sl-low: #fff0cb; --sl-far: #92bcf0; --sl-near: #3c6ebe; --sl-ink: #214a96; }
+    /* lens-style-allow: colours of this place, picked by hand */
+    &[data-scene="site"] { --sl-top: #ab8bf0; --sl-sky: #dcc6fb; --sl-low: #ffe9d6; --sl-far: #c3a5ee; --sl-near: #6b4ab0; --sl-ink: #43297f; }
+    /* lens-style-allow: colours of this place, picked by hand */
+    &[data-scene="camp"] { --sl-top: #ffa05c; --sl-sky: #ffd09c; --sl-low: #fff4cc; --sl-far: #f8ac78; --sl-near: #b75940; --sl-ink: #81332f; }
+    /* lens-style-allow: colours of this place, picked by hand */
+    &[data-scene="weather"] { --sl-top: #5cc4a4; --sl-sky: #b8ead0; --sl-low: #fff6cb; --sl-far: #8ad4ac; --sl-near: #287e66; --sl-ink: #0f5548; }
+    /* lens-style-allow: colours of this place, picked by hand */
+    &[data-scene="library"] { --sl-top: #8390f2; --sl-sky: #c2cbfb; --sl-low: #ffecd2; --sl-far: #a5aff0; --sl-near: #4854b3; --sl-ink: #2b3488; }
+    /* lens-style-allow: colours of this place, picked by hand */
+    &[data-scene="crossroads"] { --sl-top: #f58aa2; --sl-sky: #ffc9c9; --sl-low: #fff0d2; --sl-far: #ec98ac; --sl-near: #9f4267; --sl-ink: #6a264c; }
+    /* lens-style-allow: colours of this place, picked by hand */
+    &[data-scene="storm"] { --sl-top: #86a9cf; --sl-sky: #c9dbea; --sl-low: #fff0c4; --sl-far: #e3c78c; --sl-near: #957136; --sl-ink: #5e4320; --sl-storm: #7f93ab; }
+    /* lens-style-allow: colours of this place, picked by hand */
+    &[data-scene="snow"] { --sl-top: #5b9bec; --sl-sky: #abd3fb; --sl-low: #fff0cb; --sl-far: #9dbcf0; --sl-near: #7194dd; --sl-mid: #4a6eba; --sl-snow: #fffaea; --sl-ink: #274890; }
+    /* lens-style-allow: colours of this place, picked by hand */
+    &[data-scene="boats"] { --sl-top: #3fb4d0; --sl-sky: #9fe0e4; --sl-low: #fff1c0; --sl-far: #82d2d8; --sl-near: #41aabc; --sl-ink: #0b4d68; --sl-mid: #7accd4; --sl-bank: #1f839a; }
+    /* lens-style-allow: colours of this place, picked by hand */
+    &[data-scene="mills"] { --sl-top: #ffa552; --sl-sky: #ffd190; --sl-low: #fff4c8; --sl-far: #f8b177; --sl-near: #ea905e; --sl-ink: #8a3839; --sl-mid: #bf6147; }
+    /* lens-style-allow: colours of this place, picked by hand */
+    &[data-scene="headland"] { --sl-top: #b886ee; --sl-sky: #ecbdee; --sl-low: #ffe7cb; --sl-far: #dc9eda; --sl-near: #b67dcf; --sl-ink: #4d2c7a; --sl-mid: #dd9fda; --sl-bank: #7d4fa9; }
+    /* lens-style-allow: colours of this place, picked by hand */
+    &[data-scene="horizon"] { --sl-low: #ffe2b2; --sl-mid: #d7dedc; --sl-sky: #b4d8fb; --sl-top: #67a6f0; --sl-moon: #fffdf5; --sl-dusk: #ffe2a8; --sl-hill0: #eebcae; --sl-hill1: #c1aec8; --sl-hill2: #6b7ec6; --sl-hill3: #576bb6; --sl-hill4: #4156a3; --sl-ink: #374c9a; }
+    /* lens-style-allow: colours of this place, picked by hand */
+    &[data-scene="open-sky"] { --sl-top: #6eaaf1; --sl-sky: #bcdcfb; --sl-low: #ffe9c4; --sl-hill0: #a9c0ec; --sl-hill1: #7f98dc; --sl-hill2: #4a62b0; }
+    /* lens-style-allow: colours of this place, picked by hand */
+    &[data-scene="moon"] { --sl-moon: #fffef8; --sl-dusk: #ffe3a6; }
+  }
+
+  /* In a room that is nearly square, what stands on the right moves towards the middle. */
+  @container (max-aspect-ratio: 3 / 2) {
+    .starlight[data-scene^="cover-"] > svg { inline-size: 140%; margin-inline-start: -40%; }
+  }
+  /* The watchtower stands far to the right: it would be cut through earlier. */
+  @container (max-aspect-ratio: 9 / 5) {
+    .starlight[data-scene="horizon"] > svg { inline-size: 140%; margin-inline-start: -40%; }
+  }
+
+  @container (max-aspect-ratio: 5 / 4) {
+    .starlight:is([data-scene="bridge"], [data-scene="observatory"], [data-scene="tower"], [data-scene="lighthouse"], [data-scene="summits"], [data-scene="balloon"], [data-scene="blocks"]) > svg { inline-size: 150%; margin-inline-start: -50%; }
+    .starlight:is([data-scene="site"], [data-scene="library"], [data-scene="weather"], [data-scene="storm"]) > svg { inline-size: 125%; margin-inline-start: -25%; }
+  }
+
+  /* data-life: "on" while a picture moves, "held" while it waits where it is (Picture.tsx). */
+  .starlight[data-life] {
+    & :is(.sl-twinkle, .sl-glint, .sl-drift, .sl-water, .sl-sway, .sl-breathe, .sl-turn, .sl-fly, .sl-flicker) { animation: var(--sl-kind) var(--sl-t) ease-in-out var(--sl-d) infinite; }
+    & .sl-twinkle { --sl-kind: sl-twinkle; }
+    & .sl-glint { --sl-kind: sl-glint; transform-box: fill-box; transform-origin: center; }
+    & .sl-drift { --sl-kind: sl-drift; }
+    & .sl-water { --sl-kind: sl-water; }
+    & .sl-sway { --sl-kind: sl-sway; }
+    & .sl-breathe { --sl-kind: sl-breathe; }
+    & .sl-turn { --sl-kind: sl-turn; animation-timing-function: linear; }
+    & .sl-fly { --sl-kind: sl-fly; }
+    & .sl-flicker { --sl-kind: sl-flicker; }
+  }
+  .starlight[data-life="held"] * { animation-play-state: paused !important; }
+  :root[data-moving-backgrounds="false"] .starlight * { animation: none !important; }
+  @media (prefers-reduced-motion: reduce) { .starlight * { animation: none !important; } }
+
+  @keyframes sl-twinkle { 50% { opacity: 0.2; } }
+  @keyframes sl-glint { 50% { opacity: 0.35; transform: scale(0.55); } }
+  @keyframes sl-drift { 25% { transform: translateX(var(--sl-x)); } 75% { transform: translateX(calc(var(--sl-x) * -1)); } }
+  @keyframes sl-water { 50% { opacity: 0.3; transform: translateX(4px); } }
+  @keyframes sl-sway { 25% { transform: translate(calc(var(--sl-x) * 0.5), var(--sl-y)) rotate(var(--sl-r)); } 50% { transform: translate(var(--sl-x), 0) rotate(0deg); } 75% { transform: translate(calc(var(--sl-x) * 0.5), calc(var(--sl-y) * -0.5)) rotate(calc(var(--sl-r) * -1)); } }
+  @keyframes sl-breathe { 50% { opacity: 0.4; transform: scale(1.25); } }
+  @keyframes sl-turn { to { transform: rotate(360deg); } }
+  @keyframes sl-fly { 25% { transform: translate(10px, -14px); opacity: 0.4; } 50% { transform: translate(20px, -6px); opacity: 1; } 75% { transform: translate(8px, 5px); opacity: 0.3; } }
+  @keyframes sl-flicker { 30% { opacity: 0.72; } 55% { opacity: 0.94; } 80% { opacity: 0.68; } }
+}

@@ -106,6 +106,8 @@ vi.mock("@/stores/workbench/appChrome", async () => {
       enabledSnippets: [],
       error: "",
       openFolder: vi.fn(),
+      palettes: [],
+      fonts: [],
       presets: [],
       reload: vi.fn(),
       root: "",
@@ -681,7 +683,7 @@ describe("Ctrl/⌘K", () => {
 
 describe("the quiet look", () => {
   beforeEach(() => {
-    document.documentElement.dataset.lensTheme = "obsidian-deco";
+    document.documentElement.dataset.lensLayout = "quiet";
     clearSettingsContributionsForTest();
     resetSettingsShellStoreForTest();
     registerNativeSettingsContributions();
@@ -689,7 +691,7 @@ describe("the quiet look", () => {
   });
   afterEach(() => {
     cleanup();
-    delete document.documentElement.dataset.lensTheme;
+    delete document.documentElement.dataset.lensLayout;
   });
 
   it("finds a setting by its old name, and lands on the row that took its place", async () => {
@@ -700,7 +702,8 @@ describe("the quiet look", () => {
     fireEvent.change(find, { target: { value: "UI font size" } });
     fireEvent.keyDown(find, { key: "Enter" });
     await waitFor(() => expect(document.querySelector('[data-settings-row="font-size"]')?.getAttribute("data-settings-highlight")).toBe("true"));
-    expect(screen.getByTestId("settings-section-typography").getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByRole("dialog", { name: "Text and chat" })).toBeTruthy();
+    expect(screen.queryByTestId("settings-section-typography")).toBeNull();
   });
 
   it("opens a row that a link names", async () => {
@@ -711,8 +714,21 @@ describe("the quiet look", () => {
     await waitFor(() => expect(document.querySelector('[data-settings-row="moving-backgrounds"]')?.getAttribute("data-settings-highlight")).toBe("true"));
   });
 
+  it.each(["quiet", "classic"])("leads the names of before to their place on the one page, %s", async (layout) => {
+    document.documentElement.dataset.lensLayout = layout;
+    render(<><SettingsLinkBridge /><SettingsPage /></>);
+    const panels = [["layout/density", "Text and chat"], ["layout/contrast", "Your own colours"], ["layout/play-the-opening-again", "Movement"], ["themes/import-theme", "More"], ["typography/ui-font-size", "Text and chat"], ["colors/accent", "Your own colours"]] as const;
+    for (const [link, name] of panels) {
+      act(() => { expect(openSettingsLink(`lens://settings/appearance/${link}`)).toBe(true); });
+      expect(await screen.findByRole("dialog", { name }), link).toBeTruthy();
+    }
+    act(() => { openSettingsLink("lens://settings/appearance/layout/mode"); });
+    await waitFor(() => expect(document.querySelector(".lens-look-panel")).toBeNull());
+    await waitFor(() => expect(document.querySelector('[data-settings-row="mode"]')?.getAttribute("data-settings-highlight")).toBe("true"));
+  });
+
   it("leaves the other themes their own pages", () => {
-    document.documentElement.dataset.lensTheme = "obsidian-void";
+    document.documentElement.dataset.lensLayout = "classic";
     render(<SettingsPage />);
     expect(screen.getAllByTestId("settings-finder").length).toBe(1);
     expect(screen.queryByRole("combobox", { name: "Find a setting" })).toBeNull();

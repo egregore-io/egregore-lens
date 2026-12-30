@@ -1,0 +1,19 @@
+/* The parts that every view of a theme can use (viewParts.tsx). */
+@layer lens-features {
+  .lens-view-title { margin: 0; padding: .9rem 1rem .35rem; color: var(--lens-text-primary); font-size: var(--lens-text-xl); font-weight: 600; letter-spacing: -.02em; line-height: 1.2; }
+  .lens-view-text { margin: 0; padding: .35rem 1rem; color: var(--lens-text-secondary); font-size: var(--lens-text-sm); line-height: 1.55; }
+  .lens-view-row {
+    display: flex; align-items: center; gap: .7rem; inline-size: 100%; padding: .6rem 1rem; color: var(--lens-text-primary);
+    font-size: var(--lens-text-sm); text-align: start; cursor: pointer;
+    &:hover { background: var(--lens-bg-hover); }
+  }
+  .lens-view-button {
+    padding: .4rem .9rem; border-radius: var(--lens-radius-md); background: var(--lens-surface-raised); color: var(--lens-text-primary);
+    font-size: var(--lens-text-sm); cursor: pointer; box-shadow: inset 0 0 0 1px var(--lens-border-strong);
+    &:hover { background: var(--lens-bg-hover); }
+  }
+  .lens-view-stage { color: var(--lens-text-muted); font-size: var(--lens-text-xs); }
+  .lens-view-grid { display: grid; min-block-size: 0; }
+  .lens-view-stack { display: flex; flex-direction: column; }
+  .lens-view-refused { margin: .6rem 1rem; color: var(--lens-danger-ink); font-size: var(--lens-text-sm); }
+}

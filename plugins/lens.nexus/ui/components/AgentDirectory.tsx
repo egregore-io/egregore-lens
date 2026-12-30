@@ -1,7 +1,7 @@
 // Agents directory, Harnesses and Harness status (agents, harnesses,
 // harness-status). Real roster, runtimes and per-harness control support.
 import { ArrowLeft, ArrowUpRight, Plus } from "lucide-react";
-import { useDecoTheme } from "@/lib/lensTheme";
+import { useQuietLayout } from "@/lib/lensTheme";
 import { Button } from "@/ui/design/primitives/controls";
 import { AgentsPageDeco } from "../AgentsPageDeco";
 import { HarnessPageDeco } from "../HarnessPageDeco";
@@ -74,7 +74,7 @@ function NewAgentButton({ ui, disabled }: { ui: NexusUi; disabled: boolean }) {
 }
 
 export function AgentsView({ ui }: { ui: NexusUi }) {
-  const deco = useDecoTheme();
+  const deco = useQuietLayout();
   if (deco) {
     return <AgentsPageDeco ui={ui} />;
   }
@@ -225,7 +225,7 @@ export function HarnessStatusView({
   harness: string;
   initialSection?: HarnessSectionId;
 }) {
-  const deco = useDecoTheme();
+  const deco = useQuietLayout();
   const descriptor =
     HARNESS_DESCRIPTORS.find((item) => item.id === harnessKind(harness)) ??
     (HARNESS_DESCRIPTORS[0] as HarnessDescriptor);

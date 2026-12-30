@@ -4,6 +4,7 @@ import { BoardBar } from "./BoardBar";
 import { FlowingBoard } from "./FlowingBoard";
 import { TicketComing } from "./TicketComing";
 import { useDecoTicket } from "./useDecoTicket";
+import { BoardPlace, type BoardParts } from "./BoardPlace";
 import { ProjectThemeScope, useProjectTheme } from "@/ui/extensions/host";
 import { useActionBoardProjects } from "./actionBoardProjectsSource";
 import { checkMove } from "./manualMove";
@@ -648,24 +649,9 @@ function ActionBoard({ historyOwner, active = true, params, setParams, selection
   useTicketOpenCue();
   const chooseStage = (next: LibraryStage) => setStageChoice({ scope: stageScope, stage: next });
   const word = wordOf(boardScope);
-  const board = (
-    <div
-      {...(theme && { ...theme, "data-lens-theme-scope": "" })}
-      data-lens-opening-pending={
-        itemsPending || projectsPending || columnsPending || tracksApi.initialPending ? "" : undefined
-      }
-      className={cn(
-        "lens-board-surface", deco ? "board-deco lens-set" : "ab-library",
-        !lockedProject && !deco && "ab-standalone",
-        "u-row u-min-h-0",
-      )}
-      style={lockedProject ? undefined : { height: "100%" }}
-    >
-      <main className="u-stack u-min-w-0 u-flex-1">
-        <div className="u-min-h-0 u-flex-1">
-          <section className="u-relative u-stack u-min-h-0" style={lockedProject ? undefined : { height: "100%" }}>
-            <TaskDiscussionSummaries tasks={summaryTasks}>
-            <div className={cn("lens-board-scroll", !lockedProject && !deco && "u-min-h-0 u-flex-1 u-scroll-y")}>
+  const scroll = cn("lens-board-scroll", !lockedProject && !deco && "u-min-h-0 u-flex-1 u-scroll-y");
+  const parts: BoardParts = {
+    Toolbar: <>
             {deco ? <DecoBoardBar key={stageScope} project={lockedProject} projects={projects} params={params} writeParams={setParams} view={view}
               items={lockedProject ? trackItems : filteredItems} matching={filteredItems} whole={listItems} grouping={grouping}
               stage={stage} chooseStage={chooseStage} sort={sort} setSort={setSort} filter={listFilter} setFilter={setListFilter}
@@ -680,6 +666,8 @@ function ActionBoard({ historyOwner, active = true, params, setParams, selection
               <p className="lens-board-phone-lean">Texts and linked files load when you open a ticket.</p>}
             {!deco && (view === "list" || view === "kanban") && listFilterActive(listFilter) &&
               <FilterChips filter={listFilter} change={setListFilter} />}
+    </>,
+    Tracks: <>
             {routeProjectId && (!deco || tracksOfProject.length > 0) ? (
               <ActionBoardTrackBar
                 allTasksFirst={Boolean(lockedProject)}
@@ -722,6 +710,8 @@ function ActionBoard({ historyOwner, active = true, params, setParams, selection
                   }}
                 />
               ) : null}
+    </>,
+    Tickets: (
               <div className={deco ? "board-deco-page" : cn(view === "kanban" && "ab-library-board",
                 (view === "list" || phoneKanbanList) && "ab-library-list")}>
               <ProjectBoardFilters scope={boardScope} items={filteredItems} filter={listFilter} stage={stage}>
@@ -870,8 +860,9 @@ function ActionBoard({ historyOwner, active = true, params, setParams, selection
               </>}
               </ProjectBoardFilters>
               </div>
-            </div>
-            {/* In Ideas the only way in is the jot box (gate 2, fix 5): no New action there. */}
+    ),
+    // In Ideas the only way in is the jot box (gate 2, fix 5): no New action there.
+    NewTicket: <>
             {view === "ideas" || view === "archived" || (deco && captureMode === "idle") ? null : <ActionBoardAssistantBar
               projectId={boardScope}
               assistantMessages={assistantMessages}
@@ -884,6 +875,30 @@ function ActionBoard({ historyOwner, active = true, params, setParams, selection
               onSubmit={createActionsFromAssistant}
               running={assistantRunning}
             />}
+    </>,
+  };
+  const board = (
+    <div
+      {...(theme && { ...theme, "data-lens-theme-scope": "" })}
+      data-lens-opening-pending={
+        itemsPending || projectsPending || columnsPending || tracksApi.initialPending ? "" : undefined
+      }
+      className={cn(
+        "lens-board-surface", deco ? "board-deco lens-set" : "ab-library",
+        !lockedProject && !deco && "ab-standalone",
+        "u-row u-min-h-0",
+      )}
+      style={lockedProject ? undefined : { height: "100%" }}
+    >
+      <main className="u-stack u-min-w-0 u-flex-1">
+        <div className="u-min-h-0 u-flex-1">
+          <section className="u-relative u-stack u-min-h-0" style={lockedProject ? undefined : { height: "100%" }}>
+            <TaskDiscussionSummaries tasks={summaryTasks}>
+              <BoardPlace shown={{ scroll, items: filteredItems, scope: boardScope, filter: listFilter, stage, project: lockedProject?.name ?? (routeProject || null), projectNames,
+                open: openTicket, move: moveAction, create: () => createAction() }} parts={parts}>
+                <div className={scroll}>{parts.Toolbar}{parts.Tracks}{parts.Tickets}</div>
+                {parts.NewTicket}
+              </BoardPlace>
             </TaskDiscussionSummaries>
           </section>
         </div>

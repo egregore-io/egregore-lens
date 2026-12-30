@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { useDecoTheme } from "@/lib/lensTheme";
+import { useQuietLayout } from "@/lib/lensTheme";
 import { humanErrorMessage } from "@/lib/humanErrors";
 import { missingHarnessHint } from "../harnesses";
 import { useNexusSnapshot } from "../hooks";
@@ -150,7 +150,7 @@ export function FirstChat({ ui, landing = false, install, onInstall }: {
   const [refusal, setRefusal] = useState<{ kind: LaunchableHarness; why: SignInRefusal } | null>(null);
   const [advanced, setAdvanced] = useState<string | null>(null);
   /** Obsidian Deco has a card for the setup; the other designs have today's window. */
-  const deco = useDecoTheme();
+  const deco = useQuietLayout();
   const [card, setCard] = useState<{ openAt?: "project" } | null>(null);
   const [setup, setSetup] = useState<AgentSetup>(NO_SETUP);
   const changeSetup = useCallback((change: Partial<AgentSetup>) => setSetup(old => ({ ...old, ...change })), []);

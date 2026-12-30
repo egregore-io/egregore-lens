@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { ArrowLeft, Search } from "lucide-react";
 import { ClothBackdrop } from "@/ui/design/patterns/layout/ClothBackdrop";
+import { Picture } from "@/ui/theme-views/Picture";
 import { NerveDecoArt } from "../NerveDecoArt";
 import { knowledgePlace, knowledgeSection, pageOfChapter, type Chapter, type Guide, type Question } from "./guides";
 import { FIGURES } from "./figures";
@@ -199,7 +200,9 @@ export function KnowledgeBase({ guides, place, onPlace, onRecords }: { guides: r
         <Finder guides={guides} onFound={(book, found, id) => onPlace(knowledgeSection(book.id, found?.id, id))} />
       </header>
       <div className="kb-stage">
-        {guide && (page || Way === Chapters) && <div className="kb-cloth" aria-hidden="true"><ClothBackdrop calm tinted={themed} fold={`${guide.id} ${here?.id}`} /></div>}
+        {guide && (page || Way === Chapters) && <div className="kb-cloth" aria-hidden="true"><Picture kind="backdrop" name="guides" calm of={`${guide.id} ${here?.id}`}>
+          <ClothBackdrop calm tinted={themed} fold={`${guide.id} ${here?.id}`} />
+        </Picture></div>}
         {guide && <div className="kb-crumbs">
           {(page || guide.within || !alone) && <button type="button" onClick={() => onPlace(page && here ? knowledgeSection(guide.id, here.id) : guide.within ? knowledgeSection(guide.within.guide, guide.within.chapter) : knowledgeSection())}>
             <ArrowLeft aria-hidden="true" size={16} />{page && here ? `${guide.name}, ${here.name}` : guide.within ? inHand?.name : "All guides"}</button>}

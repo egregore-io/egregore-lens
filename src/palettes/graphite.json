@@ -1,0 +1,47 @@
+{
+  "format": 1,
+  "name": "Graphite",
+  "swatches": [
+    "#1b1e24",
+    "#565e6d",
+    "#b9c2cf"
+  ],
+  "dark": {
+    "whole": {
+      "accent": "#c5cdd9"
+    },
+    "basic": {
+      "text-on-accent": "#101317",
+      "md-link": "accent",
+      "surface-selected": "#30343c",
+      "surface-raised": "#17191d",
+      "bg-secondary": "#0b0c0e",
+      "plate-center": "#0b0c0e"
+    },
+    "components": {
+      "text": {
+        "codeInWords": "#c3cad6"
+      }
+    }
+  },
+  "light": {
+    "whole": {
+      "accent": "#3f4d60"
+    },
+    "basic": {
+      "text-on-accent": "#ffffff",
+      "md-link": "accent",
+      "surface-selected": "#d9dde3",
+      "key-face": "linear-gradient(#4a5462, #262c35)",
+      "key-ink": "#ffffff"
+    },
+    "components": {
+      "text": {
+        "codeInWords": "#3f4d60"
+      },
+      "controls": {
+        "brightKey": "linear-gradient(#4a5462, #262c35)"
+      }
+    }
+  }
+}

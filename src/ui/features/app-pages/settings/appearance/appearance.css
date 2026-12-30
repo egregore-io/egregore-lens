@@ -1,0 +1,257 @@
+/* The page Appearance: the chosen look fills it, and its layers lie on top. */
+@layer lens-features {
+  .lens-look { container: lens-look / inline-size; height: 100%; & h1, & h2, & h3 { color: var(--lens-text-primary); } }
+  .lens-look-around { display: flex; height: 100%; min-height: 0; }
+  .lens-look-main { position: relative; display: flex; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
+  .lens-look-page { container: look-page / inline-size; flex: 1; min-width: 0; overflow-y: auto; }
+  .lens-look-room {
+    position: relative;
+    isolation: isolate;
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    gap: 2.125rem;
+    min-height: max(40rem, 100%);
+    padding: clamp(1.75rem, 7vh, 4.625rem) 2.875rem 1.625rem;
+    & > header {
+      & > small { display: block; font-size: 0.9375rem; color: var(--lens-text-secondary); }
+      & > h1 {
+        margin-block-start: 0.4375rem;
+        font: 540 clamp(2.375rem, 6.5cqi, 5.125rem)/1 var(--lens-font-ui);
+        letter-spacing: -0.055em;
+        overflow-wrap: anywhere;
+        transition: font-size 0.3s cubic-bezier(0.2, 0, 0, 1);
+      }
+      & > p { margin-block-start: 0.625rem; font-size: 1.0625rem; color: var(--lens-text-secondary); }
+      & > .lens-row-button[data-kind="key"] { height: 2.625rem; margin-block-start: 1.25rem; padding-inline: 1.375rem; background: var(--lens-key-light, var(--lens-key-face)); color: var(--lens-key-ink); font-size: 1rem; font-weight: 400; &:hover { background: var(--lens-key-light, var(--lens-key-face)); filter: brightness(1.08); } }
+    }
+  }
+
+  /* The picture, and what keeps the words on it readable. */
+  .lens-look-ground {
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    overflow: hidden;
+    & > .lens-picture { position: absolute; inset: 0; opacity: 1; }
+    &::after { content: ""; position: absolute; inset: 0; background: linear-gradient(0deg, color-mix(in srgb, var(--lens-stage-base) 80%, transparent) 3%, color-mix(in srgb, var(--lens-stage-base) 47%, transparent) 24%, transparent 40%), linear-gradient(90deg, color-mix(in srgb, var(--lens-stage-base) 47%, transparent), transparent 46%); }
+  }
+  .lens-look[data-side="light"] .lens-look-ground::after { background: linear-gradient(0deg, color-mix(in srgb, var(--lens-surface-raised) 82%, transparent) 4%, color-mix(in srgb, var(--lens-surface-raised) 47%, transparent) 34%, transparent 60%); }
+  .lens-look-figure { position: absolute; right: 1%; top: -9%; width: 68%; height: 100%; }
+  .lens-look[data-look="obsidian-void"] .lens-look-figure { opacity: 0.35; }
+
+  .lens-look-dock { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.875rem clamp(1.625rem, 2.4cqi, 2.25rem); align-items: end; margin-block-start: auto; }
+  .lens-look-layer { min-width: 0; & > b { display: block; margin-block-end: 0.5rem; font-size: 0.875rem; font-weight: 500; color: var(--lens-text-secondary); } }
+  .lens-look-set { display: contents; }
+
+  .lens-look-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1.64fr)) repeat(2, minmax(0, 1fr)); gap: 0.625rem; max-width: 44.875rem; }
+  .lens-look-tile {
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--lens-text-secondary);
+    font: inherit;
+    font-size: 0.90625rem;
+    text-align: center;
+    cursor: pointer;
+    & > i {
+      position: relative;
+      display: block;
+      height: 4.875rem;
+      margin-block-end: 0.4375rem;
+      overflow: hidden;
+      border-radius: 0.8125rem; /* lens-style-allow: tile corner between two token steps */
+      background: #0a0a0a; /* lens-style-allow: the night of the figure, whatever is chosen */
+      box-shadow: 0 0 0 1px var(--lens-border-default), 0 12px 24px -14px var(--lens-stage-base);
+      font-style: normal;
+    }
+    & .lens-line-drawing, & .lens-theme-screen-picture { position: absolute; inset: 0; display: block; width: 100%; height: 100%; border-radius: 0; }
+    &:hover, &:is([aria-checked="true"], [data-chosen]) { color: var(--lens-text-primary); }
+    &:is([aria-checked="true"], [data-chosen]) > i { box-shadow: 0 0 0 3px var(--lens-accent); }
+  }
+  .lens-look-letters { position: absolute; inset: 0; display: grid; place-items: center; background: #000000; color: #ffffff; font-size: 1.625rem; font-weight: 540; letter-spacing: -0.05em; } /* lens-style-allow: Void is black and white */
+  .lens-look-plus { position: absolute; inset: 0; display: grid; place-items: center; background: var(--lens-surface-raised); color: var(--lens-text-muted); & svg { width: 1rem; height: 1rem; } }
+  .lens-look[data-side="light"] {
+    & .lens-look-tile > i { background: #ececed; } /* lens-style-allow: the day of the figure */
+    & .lens-look-letters { background: #ffffff; color: #000000; } /* lens-style-allow: Void is black and white */
+  }
+
+  .lens-look-rest { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0.875rem 1.625rem; min-width: 0; & > [data-layer="colours"] { flex: 1 1 100%; } }
+  .lens-look-bar {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: 1fr;
+    padding: 3px;
+    border-radius: var(--lens-radius-pill);
+    background: var(--lens-surface-inset);
+    box-shadow: var(--set-well);
+    & > button {
+      height: 2.0625rem;
+      padding: 0 0.9375rem;
+      border: 0;
+      border-radius: var(--lens-radius-pill);
+      background: none;
+      color: var(--lens-text-muted);
+      font: inherit;
+      font-size: 0.90625rem;
+      white-space: nowrap;
+      cursor: pointer;
+      &:hover { color: var(--lens-text-primary); }
+      &[aria-checked="true"] { background: var(--lens-surface-selected); color: var(--lens-text-primary); }
+    }
+  }
+  .lens-look-colours, .lens-look-others { display: flex; flex-wrap: wrap; gap: 0.375rem; }
+  .lens-look-colour {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    height: 2.375rem;
+    padding: 0 0.8125rem 0 0.3125rem;
+    border: 0;
+    border-radius: var(--lens-radius-pill);
+    background: color-mix(in srgb, var(--lens-surface-raised) 82%, transparent);
+    box-shadow: inset 0 0 0 1px var(--lens-border-default);
+    color: var(--lens-text-secondary);
+    font: inherit;
+    font-size: 0.875rem;
+    white-space: nowrap;
+    cursor: pointer;
+    & > span:first-child { margin-inline-start: 0.5rem; }
+    &:hover { color: var(--lens-text-primary); }
+    &:is([aria-checked="true"], [data-chosen]) { background: var(--lens-surface-selected); box-shadow: inset 0 0 0 2px var(--lens-accent); color: var(--lens-text-primary); }
+  }
+  .lens-look-swatch { flex: none; width: 1.75rem; height: 1.75rem; border-radius: 50%; background: conic-gradient(from 210deg, var(--a) 0 33.4%, var(--b) 0 66.7%, var(--c) 0); box-shadow: 0 0 0 1px var(--lens-border-default); }
+  .lens-look-tools { display: flex; flex-wrap: wrap; gap: 0.4375rem; }
+
+  /* Over a picture the choices lie on a plate of their own, unless the page is wide enough to leave the picture free. */
+  :root[data-lens-pictures] .lens-look-dock {
+    justify-self: start;
+    align-self: start;
+    box-sizing: border-box;
+    max-width: 46rem;
+    padding: 1rem 1.125rem;
+    border-radius: 1.125rem; /* lens-style-allow: plate corner between two token steps */
+    background: color-mix(in srgb, var(--lens-plate-center) 84%, transparent);
+    box-shadow: inset 0 0 0 1px var(--lens-border-default), var(--lens-plate-lift);
+  }
+  @container look-page (min-width: 65rem) {
+    .lens-look-dock, :root[data-lens-pictures] .lens-look-dock { grid-template-columns: auto minmax(0, 1fr); align-self: stretch; max-width: none; padding: 0; background: none; box-shadow: none; }
+    .lens-look-dock .lens-look-tiles { --tile: clamp(6.125rem, 6.125rem + (100cqi - 72rem) * 0.147, 9.375rem); grid-template-columns: repeat(4, var(--tile)) repeat(2, calc(var(--tile) * 0.52 + 0.2rem)); max-width: none; }
+    .lens-look-dock .lens-look-tile > i { height: clamp(4.625rem, 4.625rem + (100cqi - 72rem) * 0.08, 6.25rem); }
+    .lens-look-dock .lens-look-bar > button { padding-inline: clamp(0.6875rem, 1.1cqi, 0.9375rem); }
+    .lens-look-rest { column-gap: clamp(0.75rem, 1.6cqi, 1.625rem); }
+    .lens-look-tools { position: absolute; right: 0; bottom: calc(100% + 1.625rem); }
+    :root[data-lens-pictures] .lens-look[data-side="light"] {
+      & .lens-look-ground::after { background: var(--lens-picture-foot), linear-gradient(90deg, color-mix(in srgb, var(--lens-surface-raised) 40%, transparent), transparent 44%); }
+      & :is(.lens-look-layer > b, .lens-look-tile) { color: var(--lens-picture-ink); }
+    }
+  }
+  /* The preview takes room beside the page or over it: the name makes some. */
+  @container lens-look (min-width: 62.5rem) {
+    .lens-look-around:not([data-preview="closed"]) .lens-look-room > header > h1 { font-size: clamp(2.125rem, 3.15vw, 3.125rem); }
+    .lens-look-around[data-preview="pinned"] .lens-look-room { padding-inline: 1.5rem; }
+  }
+  .lens-look-around[data-preview="pinned"] .lens-look-room > header > .lens-row-button { visibility: hidden; }
+  @container lens-look (max-width: 46.625rem) {
+    .lens-look-room { gap: 1.5rem; padding: 1.875rem 1.375rem 1.375rem; & > header > h1 { font-size: 2.375rem; } }
+    .lens-look-figure { right: -22%; top: -2%; width: 100%; height: 56%; }
+    .lens-look-ground > .lens-picture { height: 70%; }
+    .lens-look .lens-look-ground::after, :root[data-lens-pictures] .lens-look .lens-look-ground::after { background: linear-gradient(0deg, var(--lens-plate-center) 34%, transparent 74%); }
+    :root[data-lens-pictures] .lens-look-dock { max-width: none; align-self: stretch; padding: 0; background: none; box-shadow: none; }
+    .lens-look-tiles { max-width: none; }
+  }
+  @container lens-look (max-width: 32rem) {
+    .lens-look-tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    /* The choices are longer than the window here, so the picture keeps to the top. */
+    .lens-look-dock, :root[data-lens-pictures] .lens-look-dock { margin-block-start: 3.5rem; }
+    .lens-look-ground > .lens-picture { height: 27rem; }
+    .lens-look-figure { height: 27rem; }
+    .lens-look .lens-look-ground::after, :root[data-lens-pictures] .lens-look .lens-look-ground::after { background: linear-gradient(transparent 10rem, var(--lens-plate-center) 24rem); }
+  }
+
+  /* What opens at the side */
+  .lens-look-panel {
+    position: absolute;
+    inset: 0.875rem 0.875rem 0.875rem auto;
+    z-index: 2;
+    box-sizing: border-box;
+    width: min(24.375rem, calc(100% - 1.75rem));
+    padding: 1.25rem 1.375rem;
+    overflow: auto;
+    border-radius: var(--lens-plate-radius);
+    background: var(--lens-plate-light, var(--lens-plate-top-light)), var(--lens-surface-raised);
+    box-shadow: var(--lens-plate-rim), inset 0 0 0 1px var(--lens-border-default), 0 20px 50px -20px var(--lens-stage-base);
+    &:focus { outline: 0; }
+    & > header { display: flex; align-items: center; justify-content: space-between; margin-block-end: 0.5rem; }
+    & h2 { font: 540 1.3125rem/1.4 var(--lens-font-ui); letter-spacing: -0.03em; }
+    & :is(h3, .lens-rows-head h2) { margin: 1.375rem 0 0.25rem; font: 540 1.03125rem/1.4 var(--lens-font-ui); letter-spacing: -0.02em; }
+    & > header + h3, & > header + section > h3 { margin-block-start: 0.375rem; }
+    & .lens-rows { margin-block-start: 0; }
+    & .lens-rows-head { min-height: 0; margin: 0; }
+    & .lens-row { min-height: 2.875rem; padding: 0.3125rem 0; column-gap: 0.625rem; }
+    & .lens-row-text > b { font-size: 0.96875rem; font-weight: 500; }
+    & .lens-row-actions { gap: 0 0.125rem; margin: 0.375rem 0 0 -0.5625rem; & > .lens-row-button { min-height: 2rem; padding-inline: 0.5625rem; font-size: 0.875rem; } }
+    & .lens-row-colour[data-unset] > input { width: 7.6em; }
+  }
+  .lens-look-close { display: grid; place-items: center; width: 2rem; height: 2rem; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--lens-text-muted); cursor: pointer; & svg { width: 0.9375rem; height: 0.9375rem; } &:hover { background: var(--lens-bg-hover); color: var(--lens-text-primary); } }
+  .lens-look-ask { padding-block: 0.625rem; & > p { margin-block-end: 0.4375rem; font-size: 0.8625rem; color: var(--lens-text-muted); } }
+  .lens-look-none { padding-block: 0.375rem; }
+  .lens-look-switch {
+    position: relative;
+    flex: none;
+    width: 2.625rem;
+    height: 1.5rem;
+    padding: 0;
+    border: 0;
+    border-radius: var(--lens-radius-pill);
+    background: var(--lens-surface-inset);
+    box-shadow: inset 0 0 0 1px var(--lens-border-default);
+    cursor: pointer;
+    transition: background 0.18s;
+    &::after { content: ""; position: absolute; left: 0.25rem; top: 0.25rem; width: 1rem; height: 1rem; border-radius: 50%; background: var(--lens-text-muted); transition: transform 0.18s; }
+    &[aria-checked="true"] { background: var(--lens-switch-on); box-shadow: none; &::after { transform: translateX(1.125rem); background: var(--lens-switch-knob-on); } }
+    &:disabled { opacity: 0.42; cursor: default; }
+  }
+
+  /* The list of fonts */
+  .lens-look-fonts.lens-popover-content {
+    box-sizing: border-box;
+    width: min(20.625rem, calc(100vw - 1.5rem));
+    padding: 1rem 1.125rem;
+    border: 0;
+    border-radius: 1rem; /* lens-style-allow: menu corner between two token steps */
+    background: var(--lens-plate-light, var(--lens-plate-top-light)), var(--lens-surface-raised);
+    box-shadow: var(--lens-plate-rim), inset 0 0 0 1px var(--lens-border-default), 0 22px 46px -16px var(--lens-stage-base);
+    & > h3 { margin-block-end: 0.5rem; font: 540 1.0625rem/1.4 var(--lens-font-ui); color: var(--lens-text-primary); }
+    & > .lens-row-field { width: 100%; border-radius: var(--lens-radius-pill); padding-inline: 1rem; &:focus-visible { box-shadow: 0 0 0 2px var(--lens-accent); } }
+    & p { padding: 0.625rem 0.5rem; }
+  }
+  .lens-look-font-list {
+    max-height: min(16.875rem, 40vh);
+    margin: 0.25rem -0.5rem 0.625rem;
+    padding: 2px;
+    overflow: auto;
+    scrollbar-width: thin;
+    & small { display: block; margin: 0.75rem 0.5rem 0.1875rem; font-size: 0.8625rem; color: var(--lens-text-muted); }
+    & button {
+      display: block;
+      width: 100%;
+      height: 2.25rem;
+      padding: 0 0.75rem;
+      overflow: hidden;
+      border: 0;
+      border-radius: 0.5625rem; /* lens-style-allow: line corner between two token steps */
+      background: none;
+      color: var(--lens-text-primary);
+      font-size: 1rem;
+      text-align: start;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      cursor: pointer;
+      &:hover { background: var(--lens-bg-hover); }
+      &[aria-checked="true"] { background: var(--lens-surface-selected); box-shadow: inset 0 0 0 1.5px var(--lens-accent); }
+    }
+  }
+  @media (prefers-reduced-motion: reduce) { .lens-look-room > header > h1, .lens-look-switch, .lens-look-switch::after { transition: none; } }
+}

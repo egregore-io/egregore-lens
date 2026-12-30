@@ -1,5 +1,7 @@
 import { uiDebug } from "./uiLog";
 import { injectCascadeLayerCss } from "./cascadeCss";
+import type { OwnLook } from "./theme/resolveLook";
+import { wearOwn, wornValue } from "./theme/wornLook";
 
 export type ThemeMode = "light" | "dark" | "system";
 
@@ -58,42 +60,6 @@ export type AppearanceKnobs = Partial<
   >
 >;
 
-type AppearancePalette = {
-  bgPrimary: string;
-  bgSecondary: string;
-  bgTertiary: string;
-  bgHover: string;
-  bgActive: string;
-  surfaceRaised: string;
-  surfaceInset: string;
-  surfacePanel: string;
-  surfacePanelAlt: string;
-  surfaceControl: string;
-  surfaceControlHover: string;
-  surfaceSubtle: string;
-  surfaceMuted: string;
-  surfaceSelected: string;
-  surfaceHoverStrong: string;
-  textPrimary: string;
-  textSecondary: string;
-  textMuted: string;
-  textFaint: string;
-  borderSubtle: string;
-  borderDefault: string;
-  borderStrong: string;
-  borderFocus: string;
-};
-
-type AppearanceTheme = {
-  id: string;
-  name: string;
-  accent: string;
-  background: string;
-  foreground: string;
-  contrast: number;
-  palette: AppearancePalette;
-};
-
 const BUNDLED_UI_FONT =
   '"Google Sans Flex", "Google Sans Text", "Google Sans", Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif';
 const PRE_PARALLAX_UI_FONT =
@@ -104,55 +70,19 @@ const PARALLAX_CODE_FONT =
   '"SFMono-Medium", "JetBrains Mono", Menlo, Monaco, Consolas, monospace';
 const PRE_PARALLAX_CODE_FONT =
   '"SFMono-Medium", "JetBrains Mono", Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace';
-const DEFAULT_DARK_THEME: AppearanceTheme = {
-  id: "default",
-  name: "Default",
-  accent: "#2563eb",
-  background: "#000000",
-  foreground: "#ffffff",
-  contrast: 60,
-  palette: {
-    bgPrimary: "#000000",
-    bgSecondary: "#0a0a0a",
-    bgTertiary: "#121212",
-    bgHover: "#1c1c1c",
-    bgActive: "rgba(255, 255, 255, 0.06)",
-    surfaceRaised: "#161616",
-    surfaceInset: "#040404",
-    surfacePanel: "#0a0a0a",
-    surfacePanelAlt: "#121212",
-    surfaceControl: "#0a0a0a",
-    surfaceControlHover: "#1c1c1c",
-    // Ladder values (Operator 4c2ed49d) — kept in sync with foundations
-    // tokens.css, which is what actually renders at default settings.
-    // The drifted looks these used to carry live in their own variables
-    // now (--lens-row-selected / --lens-control-hover / --lens-panel-quiet).
-    surfaceSubtle: "#0a0a0a",
-    surfaceMuted: "#1c1c1c",
-    surfaceSelected: "#2c2c2c",
-    surfaceHoverStrong: "#2c2c2c",
-    textPrimary: "#ffffff",
-    textSecondary: "#eaeaea",
-    textMuted: "#8f8f8f",
-    textFaint: "rgba(255, 255, 255, 0.45)",
-    borderSubtle: "rgba(255, 255, 255, 0.04)",
-    borderDefault: "rgba(255, 255, 255, 0.08)",
-    borderStrong: "#2c2c2c",
-    borderFocus: "rgba(255, 255, 255, 0.16)",
-  },
-};
+const DARK_START = { accent: "#2563eb", background: "#000000", foreground: "#ffffff", contrast: 60 };
 
 export const DEFAULT_APPEARANCE: AppearanceSettings = {
   themeMode: "dark",
-  accent: DEFAULT_DARK_THEME.accent,
-  background: DEFAULT_DARK_THEME.background,
-  foreground: DEFAULT_DARK_THEME.foreground,
+  accent: DARK_START.accent,
+  background: DARK_START.background,
+  foreground: DARK_START.foreground,
   uiFont: BUNDLED_UI_FONT,
   codeFont: PARALLAX_CODE_FONT,
   translucentSidebar: false,
   surface: "glass",
   density: "comfortable",
-  contrast: DEFAULT_DARK_THEME.contrast,
+  contrast: DARK_START.contrast,
   uiFontSize: 17,
   codeFontSize: 13,
   chatWidth: 56,
@@ -246,91 +176,30 @@ function touched<K extends keyof AppearanceSettings>(
 }
 
 /**
- * Compile the user's appearance DELTAS to CSS for the `lens-appearance`
- * cascade layer. Returns "" when nothing is touched (default look = pure
- * foundations + theme). Palette knobs (background/foreground/contrast) are
- * a unit: touching any of them emits the full derived palette, because
- * every surface/border/text channel is a function of the three.
+ * The colours and the contrast that the person changed, for the one function that works out the look
+ * (theme/resolveLook.ts). What stands at the start of either side counts as not changed, so the theme decides.
  */
-export function compileAppearanceCss(settings: AppearanceSettings): string {
-  const resolved = resolveThemeSettings(settings);
-  const isLight = resolved.themeMode === "light";
-  const vars: Array<[string, string]> = [];
-
-  // Color knobs are judged against the RESOLVED MODE's defaults: knobs left
-  // at the storage baseline map to the mode defaults first (resolveTheme-
-  // Settings does bg/fg; contrast/accent mapped here), then anything equal
-  // to the mode default is untouched. This makes the paper preset compile
-  // to ZERO deltas in light mode and the default preset to zero in dark —
-  // presets are starter delta-sets, not a third mechanism.
-  const modeBaseline = isLight ? LIGHT_APPEARANCE : DEFAULT_APPEARANCE;
-  const paletteInputs: AppearanceSettings = {
-    ...resolved,
-    contrast: touched(settings, "contrast")
-      ? settings.contrast
-      : modeBaseline.contrast,
+export function ownLook(settings: AppearanceSettings): OwnLook {
+  const start = resolveThemeSettings(settings).themeMode === "light" ? LIGHT_APPEARANCE : DEFAULT_APPEARANCE;
+  const mine = (knob: "accent" | "background" | "foreground") =>
+    settings[knob] === DEFAULT_APPEARANCE[knob] || settings[knob] === start[knob] ? null : settings[knob];
+  const contrast = touched(settings, "contrast") ? settings.contrast - start.contrast : 0;
+  return {
+    accent: mine("accent"), ground: mine("background"), ink: mine("foreground"),
+    contrast: Math.round((contrast * 100) / (contrast > 0 ? 100 - start.contrast : start.contrast)),
   };
-  const paletteTouched =
-    paletteInputs.background !== modeBaseline.background ||
-    paletteInputs.foreground !== modeBaseline.foreground ||
-    paletteInputs.contrast !== modeBaseline.contrast;
+}
 
-  if (paletteTouched) {
-    const palette = resolveAppearancePalette(paletteInputs);
-    vars.push(
-      ["--lens-bg-primary", palette.bgPrimary],
-      ["--lens-bg-secondary", palette.bgSecondary],
-      ["--lens-bg-tertiary", palette.bgTertiary],
-      ["--lens-bg-hover", palette.bgHover],
-      ["--lens-bg-active", palette.bgActive],
-      ["--lens-surface-raised", palette.surfaceRaised],
-      ["--lens-surface-inset", palette.surfaceInset],
-      ["--lens-surface-panel", palette.surfacePanel],
-      ["--lens-surface-panel-alt", palette.surfacePanelAlt],
-      ["--lens-surface-control", palette.surfaceControl],
-      ["--lens-surface-control-hover", palette.surfaceControlHover],
-      ["--lens-surface-subtle", palette.surfaceSubtle],
-      ["--lens-surface-muted", palette.surfaceMuted],
-      ["--lens-surface-selected", palette.surfaceSelected],
-      ["--lens-surface-hover-strong", palette.surfaceHoverStrong],
-      ["--lens-text-primary", palette.textPrimary],
-      ["--lens-text-secondary", palette.textSecondary],
-      ["--lens-text-muted", palette.textMuted],
-      ["--lens-text-faint", palette.textFaint],
-      ["--lens-text-on-accent", palette.textPrimary],
-      ["--lens-border-subtle", palette.borderSubtle],
-      ["--lens-border-default", palette.borderDefault],
-      ["--lens-border-strong", palette.borderStrong],
-      ["--lens-border-focus", palette.borderFocus],
-    );
-  }
-
-  const accent = touched(settings, "accent") ? settings.accent : modeBaseline.accent;
-  if (accent !== modeBaseline.accent) {
-    vars.push(
-      ["--lens-accent", accent],
-      ["--lens-accent-hover", mix(accent, paletteInputs.foreground, 18)],
-      ["--lens-accent-faint", fade(accent, 13)],
-    );
-  }
-
+/** The sizes and fonts that the person changed, for the `lens-appearance` layer. Empty when there are none. */
+export function compileAppearanceCss(settings: AppearanceSettings): string {
+  const vars: Array<[string, string]> = [];
   if (touched(settings, "uiFont")) vars.push(["--lens-font-ui", settings.uiFont]);
   if (touched(settings, "codeFont")) vars.push(["--lens-font-code", settings.codeFont]);
-  if (touched(settings, "uiFontSize")) {
-    // The ONE zoom source: foundations scale the document root from this
-    // var and the rem ramp follows — no derived px scale to emit
-    // (type-scaling-root-fix.md).
-    vars.push(["--lens-font-ui-size", `${settings.uiFontSize}px`]);
-  }
-  if (touched(settings, "codeFontSize")) {
-    vars.push(["--lens-font-code-size", `${settings.codeFontSize}px`]);
-  }
-  if (touched(settings, "chatWidth")) {
-    vars.push(["--lens-chat-max-width", `${settings.chatWidth}rem`]);
-  }
-
-  if (vars.length === 0) return "";
-  return `:root {\n${vars.map(([name, value]) => `  ${name}: ${value};`).join("\n")}\n}`;
+  // The ONE zoom source: foundations scale the document root from this var and the rem ramp follows.
+  if (touched(settings, "uiFontSize")) vars.push(["--lens-font-ui-size", `${settings.uiFontSize}px`]);
+  if (touched(settings, "codeFontSize")) vars.push(["--lens-font-code-size", `${settings.codeFontSize}px`]);
+  if (touched(settings, "chatWidth")) vars.push(["--lens-chat-max-width", `${settings.chatWidth}rem`]);
+  return vars.length ? `:root {\n${vars.map(([name, value]) => `  ${name}: ${value};`).join("\n")}\n}` : "";
 }
 
 /**
@@ -380,10 +249,11 @@ export function applyAppearanceSettings(settings: AppearanceSettings): void {
     `apply mode=${settings.themeMode} resolved=${resolved.themeMode} ` +
       `deltas=${css ? css.split("\n").length - 2 : 0}`,
   );
-  // The ONLY writer for appearance styling; inline setProperty theming is
-  // banned (it beats every cascade layer and silently defeats themes).
+  // Inline setProperty theming is banned: it beats every cascade layer and silently defeats themes.
   injectCascadeLayerCss(APPEARANCE_STYLE_ID, "lens-appearance", css || null);
-  syncShellAppearance(resolved.themeMode === "light" ? "light" : "dark", resolved.background);
+  wearOwn(ownLook(settings));
+  const side = resolved.themeMode === "light" ? "light" : "dark", ground = wornValue("bg-primary", side, settings.surface);
+  syncShellAppearance(side, ground && /^#[0-9a-f]{6}$/i.test(ground) ? ground : resolved.background);
 
   if (typeof window !== "undefined") {
     window.dispatchEvent(
@@ -485,83 +355,6 @@ function resolveThemeSettings(settings: AppearanceSettings): AppearanceSettings 
     };
   }
   return { ...settings, themeMode: "dark" };
-}
-
-/**
- * The hand-tuned dark palette is used verbatim when the COLOR inputs the
- * derivation consumes are unchanged (see usesCuratedDarkPalette). Otherwise the
- * palette is derived from background/foreground/contrast — calibrated so that
- * the default dark inputs reproduce the curated hexes, making the boundary
- * continuous instead of a visible grey cliff: nudging one setting shifts the
- * surfaces slightly, it does not jump to a different-looking grey set.
- */
-export function resolveAppearancePalette(
-  settings: AppearanceSettings,
-): AppearancePalette {
-  if (usesCuratedDarkPalette(settings)) return DEFAULT_DARK_THEME.palette;
-
-  const contrast = clamp(settings.contrast, 0, 100);
-  const bg = settings.background;
-  const fg = settings.foreground;
-  // Mix knobs anchored so that at the default dark contrast (60) each channel
-  // equals its curated hex: base #0a0a0a, soft #121212, raised #161616,
-  // lift #1c1c1c, and border #2c2c2c / 0.04 / 0.08 / 0.16.
-  const baseMix = Math.round(1 + contrast * 0.05); // 60 -> 4
-  const softMix = Math.round(2 + contrast * 0.085); // 60 -> 7
-  const raisedMix = Math.round(3 + contrast * 0.095); // 60 -> 9
-  const liftMix = Math.round(3 + contrast * 0.13); // 60 -> 11
-  const borderMix = Math.round(3 + contrast * 0.1); // 60 -> 9
-
-  return {
-    bgPrimary: bg,
-    bgSecondary: mix(bg, fg, baseMix),
-    bgTertiary: mix(bg, fg, softMix),
-    bgHover: mix(bg, fg, liftMix),
-    bgActive: fade(fg, Math.max(6, liftMix - 5)),
-    surfaceRaised: mix(bg, fg, raisedMix),
-    surfaceInset: mix(bg, fg, Math.max(1, baseMix - 2)),
-    surfacePanel: mix(bg, fg, baseMix),
-    surfacePanelAlt: mix(bg, fg, softMix),
-    surfaceControl: mix(bg, fg, baseMix),
-    surfaceControlHover: mix(bg, fg, liftMix),
-    surfaceSubtle: mix(bg, fg, softMix),
-    surfaceMuted: mix(bg, fg, liftMix),
-    surfaceSelected: fade(fg, Math.max(6, liftMix - 5)),
-    surfaceHoverStrong: mix(bg, fg, liftMix),
-    textPrimary: fg,
-    textSecondary: mix(bg, fg, 92),
-    textMuted: mix(bg, fg, 56),
-    textFaint: fade(fg, 45),
-    borderSubtle: fade(fg, Math.max(4, borderMix - 5)),
-    borderDefault: fade(fg, Math.max(8, borderMix - 1)),
-    borderStrong: mix(bg, fg, borderMix + 8),
-    borderFocus: fade(fg, Math.max(16, borderMix + 7)),
-  };
-}
-
-/**
- * True when the palette derivation's COLOR inputs match the default dark theme.
- * Gates on dark mode + background/foreground/contrast ONLY — the exact set the
- * derivation reads. Accent, fonts, sidebar translucency, and chat width are
- * excluded on purpose: none feed a surface/border/text channel, so customizing
- * them (a custom accent is the most common case) keeps the curated palette
- * instead of flipping the whole UI into the derived greys.
- */
-export function usesCuratedDarkPalette(settings: AppearanceSettings): boolean {
-  return (
-    settings.themeMode === "dark" &&
-    settings.background === DEFAULT_DARK_THEME.background &&
-    settings.foreground === DEFAULT_DARK_THEME.foreground &&
-    settings.contrast === DEFAULT_DARK_THEME.contrast
-  );
-}
-
-function mix(base: string, foreground: string, amount: number): string {
-  return `color-mix(in srgb, ${base} ${100 - clamp(amount, 0, 100)}%, ${foreground})`;
-}
-
-function fade(color: string, amount: number): string {
-  return `color-mix(in srgb, ${color} ${clamp(amount, 0, 100)}%, transparent)`;
 }
 
 function readThemeMode(value: unknown): ThemeMode {

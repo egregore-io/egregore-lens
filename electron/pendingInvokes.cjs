@@ -61,12 +61,7 @@ const EXPLICIT_READ_COMMANDS = new Set([
   "projects.resolve_commits",
   "projects.resolve_symbols",
   "projects.search_content",
-  "read_snippet_css",
-  "read_theme_css",
   "record_layout_measurements",
-  "themes.discover",
-  "themes.read_css",
-  "themes.read_snippet",
 ]);
 
 const READ_METHODS = new Set([

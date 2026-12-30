@@ -46,15 +46,15 @@ const page = (more: Partial<Parameters<typeof ProjectsHome>[0]> = {}) => <Projec
   projectsLoaded homePaneId="home" homeActive onOpenProject={open} onOpenItem={vi.fn()} {...more} />;
 const home = (more: Parameters<typeof page>[0] = {}) => <>{rail}{page(more)}</>;
 
-beforeEach(() => { document.documentElement.dataset.lensTheme = "obsidian-deco"; });
-afterEach(() => { cleanup(); delete document.documentElement.dataset.lensTheme; localStorage.clear(); vi.clearAllMocks(); });
+beforeEach(() => { document.documentElement.dataset.lensLayout = "quiet"; });
+afterEach(() => { cleanup(); delete document.documentElement.dataset.lensLayout; localStorage.clear(); vi.clearAllMocks(); });
 const list = () => within(screen.getByRole("navigation", { name: "Projects" }));
 const entry = (name: RegExp) => list().getByRole("button", { name });
 
 it("draws the list and its page for Obsidian Deco only, and follows the theme while open", async () => {
   render(home());
   expect(screen.getByRole("heading", { level: 1, name: "Nothing needs you" })).toBeTruthy();
-  await act(async () => { document.documentElement.dataset.lensTheme = "obsidian-void"; });
+  await act(async () => { document.documentElement.dataset.lensLayout = "classic"; });
   expect(screen.getByRole("heading", { name: "Projects Center" })).toBeTruthy();
   expect(screen.queryByRole("navigation", { name: "Projects" })).toBeNull();
 });
@@ -138,7 +138,7 @@ it("counts agents that take no messages as one matter on the page, in its list a
     expect(screen.getByRole("heading", { level: 1, name: "One thing needs you" })).toBeTruthy();
     const numbers = () => ["Rail", "Badge"].map(name => screen.getByRole("status", { name }).textContent);
     expect(numbers()).toEqual(["1", "1"]);
-    await act(async () => { document.documentElement.dataset.lensTheme = "obsidian-void"; });
+    await act(async () => { document.documentElement.dataset.lensLayout = "classic"; });
     expect(numbers()).toEqual(["2", "2"]);
   } finally { stop(); }
 });

@@ -131,7 +131,7 @@ function makeUi(
 const cleanupUis = new Set<NexusUi>();
 
 beforeEach(() => {
-  document.documentElement.dataset.lensTheme = "obsidian-deco";
+  document.documentElement.dataset.lensLayout = "quiet";
 });
 
 afterEach(() => {
@@ -142,7 +142,7 @@ afterEach(() => {
     setAgentAccountStoreForTest(ui, null);
   }
   cleanupUis.clear();
-  delete document.documentElement.dataset.lensTheme;
+  delete document.documentElement.dataset.lensLayout;
   vi.mocked(openProfile).mockReset();
   vi.mocked(openAgentPage).mockReset();
   vi.restoreAllMocks();
@@ -423,7 +423,7 @@ describe("AgentsPageDeco in Obsidian Deco", () => {
   });
 
   it("keeps the classic Agents view untouched on non-Deco themes", () => {
-    delete document.documentElement.dataset.lensTheme;
+    delete document.documentElement.dataset.lensLayout;
     const { ui } = makeUi([makeMember()], [makeRuntime()]);
     render(<AgentsView ui={ui} />);
     expect(screen.queryByTestId("nexus-agents-places")).toBeNull();

@@ -9,6 +9,7 @@
  * `--lens-agent-*` tokens.
  */
 
+import { Picture } from "@/ui/theme-views/Picture";
 import { formatSupportDetails, humanRoleName } from "@/lib/humanLabels";
 import {
   useCallback,
@@ -1841,7 +1842,7 @@ export function AgentPageDeco({
 
       {/* Left tinted portrait */}
       <section className="nx-ap-portrait" aria-label={displayName}>
-        <PortraitWaves offline={vm.offline} probeRef={portraitWaveProbeRef} />
+        <Picture kind="backdrop" name="agents" className="nx-ap-portrait-canvas"><PortraitWaves offline={vm.offline} probeRef={portraitWaveProbeRef} /></Picture>
         <button
           type="button"
           className="nx-ap-back"

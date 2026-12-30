@@ -1,0 +1,101 @@
+{
+  "format": 1,
+  "name": "Deep Sea",
+  "version": "1.0.0",
+  "author": "Egregore",
+  "layout": "quiet",
+  "basic": {
+    "md-link": "accent",
+    "border-focus": "accent",
+    "rim": "inset 0 0 0 1px var(--lens-border-subtle)",
+    "ring": "border-default",
+    "sink": "inset 0 0 0 1px var(--lens-border-default)"
+  },
+  "components": {
+    "surfaces": { "panel": "bg-secondary", "panelOnPanel": "bg-tertiary", "quiet": "bg-secondary", "muted": "bg-hover", "strong": { "hover": { "ground": "surface-selected" } } },
+    "controls": { "ground": "bg-tertiary", "hover": { "ground": "bg-hover" } },
+    "rail": { "row": { "chosen": { "groundLeft": "surface-selected", "groundRight": "surface-selected" } } },
+    "ticket": { "stage": { "doing": "good", "review": "warning", "blocked": "danger" } }
+  },
+  "dark": {
+    "whole": { "ground": "#01040a", "ink": "#eff7ff", "accent": "#86cdf6" },
+    "basic": {
+      "bg-secondary": "#060c16",
+      "bg-tertiary": "#0a1320",
+      "bg-hover": "#102037",
+      "plate-center": "#060c16",
+      "surface-raised": "#0d1a2c",
+      "surface-selected": "#13294a",
+      "surface-inset": "#02060d",
+      "text-secondary": "#ccd9e8",
+      "text-muted": "#98a9bd",
+      "text-faint": "#8797ac",
+      "text-on-accent": "#04182c",
+      "border-subtle": "#a9d4ff17",
+      "border-default": "#a9d4ff30",
+      "border-strong": "#a9d4ff4a",
+      "key-face": "linear-gradient(#e4f4ff 0 0)",
+      "key-ink": "#04182c",
+      "key-rest-face": "linear-gradient(#0d1a2c 0 0)",
+      "stage-bg": "radial-gradient(ellipse 60% 460px at 50% -60px, #1d63b42e, transparent 70%), var(--lens-bg-primary)",
+      "cover": "radial-gradient(ellipse 62% 90% at 52% 46%, #0a2a55, #04101f 58%, #01050b)",
+      "good": "#65ca9e",
+      "warning": "#edb45b",
+      "danger": "#ef7274",
+      "syntax-keyword": "#bcb6f6",
+      "syntax-function": "#8fd3f4",
+      "syntax-string": "#8fdcc0",
+      "syntax-number": "#f2b99b",
+      "syntax-property": "#a8c8ee",
+      "syntax-escape": "#cdbcff"
+    },
+    "components": { "text": { "codeInWords": "#f1cf98" } },
+    "glass": {
+      "basic": { "plate-rim": "inset 0 1px 0 #cfeaff33, inset 0 0 0 1px var(--lens-border-subtle)" },
+      "components": { "plate": { "light": "linear-gradient(160deg, #a9d4ff30, transparent 34%)" } }
+    },
+    "matte": { "basic": { "plate-rim": "inset 0 0 0 1px var(--lens-border-default)" } }
+  },
+  "light": {
+    "whole": { "ground": "#d5e0ea", "ink": "#0a1c33", "accent": "#0f4c8a" },
+    "basic": {
+      "bg-secondary": "#f7fafd",
+      "bg-tertiary": "#e8eff6",
+      "bg-hover": "#dde8f2",
+      "plate-center": "#f7fafd",
+      "surface-raised": "#ffffff",
+      "surface-selected": "#d3e2f0",
+      "surface-inset": "#e8eff6",
+      "text-secondary": "#263b54",
+      "text-muted": "#475d77",
+      "text-faint": "#4d627b",
+      "text-on-accent": "#ffffff",
+      "border-subtle": "#0c386419",
+      "border-default": "#0c386433",
+      "border-strong": "#0c38644d",
+      "key-face": "linear-gradient(#0c3a6b 0 0)",
+      "key-ink": "#ffffff",
+      "key-rest-face": "linear-gradient(#ffffff 0 0)",
+      "stage-bg": "radial-gradient(ellipse 60% 460px at 50% -60px, #ffffff, transparent 70%), var(--lens-bg-primary)",
+      "cover": "radial-gradient(ellipse 62% 90% at 46% 34%, #ffffff, #e6eff7 62%, #cfdeeb)",
+      "good": "#036c4a",
+      "warning": "#906100",
+      "danger": "#ad2e38",
+      "syntax-keyword": "#5a3f9a",
+      "syntax-function": "#0f4c8a",
+      "syntax-string": "#0b5f4a",
+      "syntax-number": "#94401f",
+      "syntax-property": "#1f5681",
+      "syntax-escape": "#5d3c96"
+    },
+    "components": { "text": { "codeInWords": "#7d4a08" }, "drawings": { "picture": { "ink": "text-primary", "foot": "none" } } },
+    "glass": {
+      "basic": {
+        "plate-rim": "inset 0 1px 0 #ffffff, inset 0 0 0 1px var(--lens-border-subtle)",
+        "plate-lift": "0 12px 26px -20px #475d77"
+      },
+      "components": { "plate": { "light": "linear-gradient(160deg, #ffffff, transparent 40%)" } }
+    },
+    "matte": { "basic": { "plate-rim": "inset 0 0 0 1px var(--lens-border-default)" } }
+  }
+}

@@ -32,7 +32,7 @@ import {
   Textarea,
 } from "@/ui/design/primitives";
 import { StatusBadge } from "@/ui/design/patterns";
-import { portfolioCovers } from "@/ui/design/ProjectLandscape";
+import { coverIndex, portfolioCovers } from "@/ui/design/ProjectLandscape";
 import {
   ensureProjectConciergeSession,
   enterProjectCodingMode,
@@ -295,6 +295,9 @@ function DashboardSurface({
   const inventoryMatchesSource = projectsInventoryState.source === projectsSource;
   const visibleProjects = inventoryMatchesSource ? projectsInventoryState.projects : [];
   const visibleProjectsLoaded = inventoryMatchesSource && projectsInventoryState.loaded;
+  /** The cover that a project has in the list of all projects while it has chosen none itself. */
+  const defaultCoverOf = (id: string) => portfolioScenes.current.get(id) ??
+    portfolioCovers(visibleProjects.filter(p => p.status !== "archived")).get(id);
   const projectsInventoryWitness = useMemo<InventoryWitness>(() => {
     const capturedSequence = projectsInventoryState.sequence;
     const capturedSource = projectsInventoryState.source;
@@ -1555,6 +1558,7 @@ function DashboardSurface({
                 onBack={() => chooseDashboardTab("overview")} />
             ) : atAGlance ? (
               <ProjectOverviewAtAGlance key={scope.projectId} widgets={theme.control.widgets}
+                cover={coverIndex(scope.projectId, projectDetail?.project.metadata?.cover ?? defaultCoverOf(scope.projectId))}
                 layout={theme.control.layout}
                 navigate={chooseDashboardTab}
                 editing={Boolean(editAsked || editRequested)}
@@ -1663,8 +1667,7 @@ function DashboardSurface({
               </ProjectCodingFiles>
             ) : effectiveDashboardTab === "roles" ? (
               projectDetail?.project.id === scope.projectId ?
-              <ProjectSettings defaultCover={portfolioScenes.current.get(scope.projectId) ??
-                portfolioCovers(visibleProjects.filter(p => p.status !== "archived")).get(scope.projectId)}
+              <ProjectSettings defaultCover={defaultCoverOf(scope.projectId)}
                 onThemes={showThemes} key={scope.projectId} detail={projectDetail} entries={integrationTabs}
                 onBrowseFolder={browseFolder}
                 onDetachFolder={resourceId => void detachFolder(resourceId)}

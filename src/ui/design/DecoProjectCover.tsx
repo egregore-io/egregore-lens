@@ -1,5 +1,6 @@
 import { memo } from "react";
 import { cn } from "@/lib/utils";
+import { Picture } from "@/ui/theme-views/Picture";
 
 const pt = (x: number, y: number) => `${x.toFixed(1)} ${y.toFixed(1)}`;
 
@@ -50,15 +51,12 @@ const COVER_PATHS: readonly ((k: number) => string)[] = [
  * cover names (Observatory, Relay, Sail, Forest, Skyline, Peaks). Draws using
  * `currentColor` so every cover follows the project's colour token cleanly.
  */
-export const DecoProjectCover = memo(function DecoProjectCover({
-  index,
-  small = false,
-  className,
-}: {
-  index: number;
-  small?: boolean;
-  className?: string;
-}) {
+export function DecoProjectCover({ className, ...cover }: { index: number; small?: boolean; className?: string }) {
+  const name = cn("lens-deco-cover-art", className);
+  return <Picture kind="project" index={cover.index} className={name}><Lines {...cover} className={name} /></Picture>;
+}
+
+const Lines = memo(function Lines({ index, small = false, className }: { index: number; small?: boolean; className: string }) {
   const safeIndex = ((index % COVER_PATHS.length) + COVER_PATHS.length) % COVER_PATHS.length;
   const builder = COVER_PATHS[safeIndex];
   const step = small && (safeIndex === 0 || safeIndex === 3) ? 2 : 1;
@@ -74,7 +72,7 @@ export const DecoProjectCover = memo(function DecoProjectCover({
 
   return (
     <svg
-      className={cn("lens-deco-cover-art", className)}
+      className={className}
       viewBox="0 0 400 250"
       preserveAspectRatio="xMidYMid slice"
       aria-hidden="true"

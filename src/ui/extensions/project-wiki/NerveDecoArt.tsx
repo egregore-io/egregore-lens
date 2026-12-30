@@ -1,4 +1,5 @@
 import { useId, type CSSProperties } from "react";
+import { Picture } from "@/ui/theme-views/Picture";
 import sheet from "@/ui/design/projectDeco.svg?raw";
 import "./nerveDecoArt.css";
 
@@ -82,15 +83,11 @@ export function sectionArtId(section: string): string {
  * Vector section drawing from `projectDeco.svg`, coloured directly through CSS
  * theme tokens (`--deco-line-*`, `--deco-body-*`) with zero CSS filters.
  */
-export function NerveDecoArt({
-  section,
-  className,
-  style,
-}: {
-  section: string;
-  className?: string;
-  style?: CSSProperties;
-}) {
+export function NerveDecoArt(art: { section: string; className?: string; style?: CSSProperties }) {
+  return <Picture kind="section" name={art.section} className={art.className}><Sculpture {...art} /></Picture>;
+}
+
+function Sculpture({ section, className, style }: { section: string; className?: string; style?: CSSProperties }) {
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const artId = sectionArtId(section);
   const group = SHEET.groups[artId] ?? SHEET.groups.page;

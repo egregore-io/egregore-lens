@@ -55,22 +55,22 @@ beforeEach(() => {
   backend.install();
   backend.table.set(crane.id, crane);
   links = [];
-  document.documentElement.dataset.lensTheme = "obsidian-deco";
+  document.documentElement.dataset.lensLayout = "quiet";
 });
 
 afterEach(async () => {
   cleanup();
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   delete window.lensElectron;
-  delete document.documentElement.dataset.lensTheme;
+  delete document.documentElement.dataset.lensLayout;
 });
 
 it("only Obsidian Deco has it", async () => {
-  delete document.documentElement.dataset.lensTheme;
+  delete document.documentElement.dataset.lensLayout;
   await show();
   expect(document.querySelector("[data-ticket-halves]")).toBeNull();
   expect(screen.getByRole("button", { name: "Brief" })).toBeTruthy();
-  await act(async () => { document.documentElement.dataset.lensTheme = "obsidian-deco"; });
+  await act(async () => { document.documentElement.dataset.lensLayout = "quiet"; });
   await waitFor(() => expect(document.querySelector("[data-ticket-halves]")).not.toBeNull());
   expect(screen.queryByRole("button", { name: "Brief" })).toBeNull();
 });

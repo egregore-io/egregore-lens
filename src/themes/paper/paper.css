@@ -1,0 +1,80 @@
+/* The colours of the cut paper by lamplight and by day, and how its layers move. */
+@layer lens-features {
+  /* lens-style-allow: the papers of the pictures, picked by hand */
+  .paper-art {
+    --paper-sky: linear-gradient(#231d2a, #6d4648); --paper-disc: #fff0d3; --paper-glow: #ffe3b0bf; --paper-halo: #f0a87838;
+    --paper-hill-0: #7d5049; --paper-hill-1: #553a43; --paper-hill-2: #372b38; --paper-hill-3: #1e1a24;
+    --paper-sea-0: #7f5a5c; --paper-sea-1: #5a4553; --paper-sea-2: #3b3345; --paper-sea-3: #211e2b;
+    --paper-frame-0: #43323a; --paper-frame-1: #2a222b; --paper-frame-2: #151218;
+    --paper-coral: #e0765c; --paper-amber: #f3c27a; --paper-blue: #6f7fa0; --paper-cream: #f6e3c2;
+    --paper-cloud: #8d6660; --paper-window: #ffdf9c; --paper-basket: #8a5d48; --paper-sail: #f6e3c2; --paper-sail-far: #cfa886;
+    --paper-thread: #f6e3c2; --paper-edge: rgb(255 255 255 / 0.17); --paper-edge-faint: rgb(255 255 255 / 0.1);
+    --paper-shade: rgb(0 0 0 / 0.7); --paper-fall: -3px; --paper-grain: 0.24;
+    position: relative; background: var(--paper-sky);
+    & > svg { position: absolute; inset: 0; inline-size: 100%; block-size: 100%; }
+    /* One small tile of grain over the whole sheet. */
+    &::after {
+      content: ""; position: absolute; inset: 0; opacity: var(--paper-grain);
+      background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='g' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.8' numOctaves='2' seed='4' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .5 0 0 0 0 .45 0 0 0 0 .4 0 0 0 .55 -.18'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23g)'/%3E%3C/svg%3E");
+    }
+  }
+  /* lens-style-allow: the same papers by day */
+  :root[data-theme="light"] .paper-art {
+    --paper-sky: linear-gradient(#fdf1dc, #f8d9c0); --paper-disc: #f0896b; --paper-glow: #ffe3b0b3; --paper-halo: #f0a87800;
+    --paper-hill-0: #f3c9a9; --paper-hill-1: #a9c4b4; --paper-hill-2: #7fa79b; --paper-hill-3: #4f8080;
+    --paper-sea-0: #a8cbd0; --paper-sea-1: #79acb8; --paper-sea-2: #4c879a; --paper-sea-3: #33677d;
+    --paper-frame-0: #f0e3cf; --paper-frame-1: #f8eedf; --paper-frame-2: #fffaf2;
+    --paper-coral: #f0896b; --paper-amber: #f4b860; --paper-blue: #5f8fa8; --paper-cream: #fffaf2;
+    --paper-cloud: #ffffff; --paper-window: #fbe3a6; --paper-basket: #a9714d; --paper-sail: #ffffff; --paper-sail-far: #e6ded2;
+    --paper-thread: #3d4a63; --paper-edge: rgb(255 255 255 / 0.7); --paper-edge-faint: rgb(255 255 255 / 0.42);
+    --paper-shade: rgb(91 58 42 / 0.32); --paper-fall: 6px; --paper-grain: 0.5;
+  }
+
+  /* A body stands alone: a lantern by lamplight, a sun by day. */
+  .paper-art[data-round] { background: none; border-radius: 50%; overflow: hidden; }
+  .paper-ray { display: none; }
+  :root[data-theme="light"] .paper-art { & .paper-ray { display: inline; } & .paper-rib { display: none; } }
+
+  .paper-cut { stroke: var(--paper-edge); stroke-width: 1.3; }
+  .paper-shadow { fill: none; stroke: var(--paper-shade); stroke-linejoin: round; transform: translateY(4px); }
+  .paper-shadow-sheet { transform: translateY(var(--paper-fall)); }
+  .paper-line { fill: none; stroke: var(--paper-thread); stroke-width: 1; opacity: 0.4; }
+  .paper-move { transform-origin: 0 0; }
+
+  @media (prefers-reduced-motion: no-preference) {
+    /* Large ones move while they are seen. Small ones wait for the pointer, and then stop where they are. */
+    :root:not([data-moving-backgrounds="false"]) {
+      & .paper-art:is([data-seen], [data-woken]) .paper-move,
+      & :hover > .lens-picture > .paper-art[data-small] .paper-move,
+      & :is(a, button, article, [role="button"], [role="link"]):hover .paper-art[data-small] .paper-move {
+        animation: var(--paper-way) var(--t) ease-in-out var(--d) infinite;
+      }
+      & .paper-art[data-woken] .paper-move { animation-play-state: paused; }
+      & :hover > .lens-picture > .paper-art[data-woken] .paper-move,
+      & :is(a, button, article, [role="button"], [role="link"]):hover .paper-art[data-woken] .paper-move { animation-play-state: running; }
+      & .paper-art[data-small] .paper-move { animation-delay: 0s; }
+      & .paper-art .paper-turn { animation-timing-function: linear; }
+    }
+  }
+  .paper-slide { --paper-way: paper-slide; }
+  .paper-hang { --paper-way: paper-hang; }
+  .paper-lean { --paper-way: paper-lean; }
+  .paper-rock { --paper-way: paper-rock; }
+  .paper-drift { --paper-way: paper-drift; }
+  .paper-flap { --paper-way: paper-flap; }
+  .paper-lit { --paper-way: paper-lit; }
+  .paper-turn { --paper-way: paper-turn; }
+  .paper-veer { --paper-way: paper-veer; }
+  .paper-beam { --paper-way: paper-beam; }
+  /* Each begins at rest, so that a small picture sets off without a jump. */
+  @keyframes paper-slide { 25% { transform: translateX(calc(var(--by) * -1)); } 75% { transform: translateX(var(--by)); } }
+  @keyframes paper-hang { 25% { transform: rotate(-0.75deg); } 75% { transform: rotate(0.75deg); } }
+  @keyframes paper-lean { 25% { transform: skewX(-0.8deg); } 75% { transform: skewX(0.8deg); } }
+  @keyframes paper-rock { 25% { transform: rotate(-3deg) translateY(3px); } 75% { transform: rotate(3deg) translateY(-3px); } }
+  @keyframes paper-drift { 25% { transform: translate(-5px, 9px); } 75% { transform: translate(6px, -11px); } }
+  @keyframes paper-flap { 50% { transform: scaleY(0.86) skewX(3deg); } }
+  @keyframes paper-lit { 0%, 60%, 100% { opacity: 1; } 75%, 85% { opacity: 0.25; } }
+  @keyframes paper-turn { to { transform: rotate(360deg); } }
+  @keyframes paper-veer { 25% { transform: scaleX(0.72); } 60% { transform: scaleX(1.04); } }
+  @keyframes paper-beam { 25% { transform: rotate(-5deg); opacity: 0.75; } 75% { transform: rotate(5deg); opacity: 1; } }
+}

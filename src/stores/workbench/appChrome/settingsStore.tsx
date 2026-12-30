@@ -126,6 +126,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
             lastCoreThemeIdRef.current = nextThemeId;
             void applyThemeAssets(runtime.themes, {
               themeId: nextThemeId,
+              palette: readThemingRecord().palette,
               snippets: readThemingRecord().snippets,
             }).catch(() => {});
           }

@@ -11,7 +11,7 @@ vi.mock("@/ui/workbench/frame/SurfaceFrame", () => ({
 
 import { TileFrame } from "./TileFrame";
 
-afterEach(() => { cleanup(); delete document.documentElement.dataset.lensTheme; });
+afterEach(() => { cleanup(); delete document.documentElement.dataset.lensLayout; });
 
 const page = {
   surface: { id: "page", kind: "extension", title: "Projects Center" },
@@ -21,7 +21,7 @@ const page = {
 it("keeps a page open when the theme arrives after it, and drops its bar then", async () => {
   render(<TileFrame {...page} />);
   expect(screen.getByTestId("frame").dataset.quiet).toBe("false");
-  await act(async () => { document.documentElement.dataset.lensTheme = "obsidian-deco"; await Promise.resolve(); });
+  await act(async () => { document.documentElement.dataset.lensLayout = "quiet"; await Promise.resolve(); });
   expect(screen.getByTestId("frame").dataset.quiet).toBe("true");
   expect(screen.getByText("the page")).toBeTruthy();
 });

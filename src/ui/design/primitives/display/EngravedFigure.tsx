@@ -54,7 +54,7 @@ export function EngravedFigure({ seed, className }: { seed: string; className?: 
     const size = new ResizeObserver(redraw);
     const theme = new MutationObserver(redraw);
     size.observe(canvas);
-    theme.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "data-lens-theme"] });
+    theme.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "data-lens-look"] });
     return () => { size.disconnect(); theme.disconnect(); };
   }, [seed]);
   return <canvas ref={ref} className={cn("lens-engraved", className)} aria-hidden="true" />;

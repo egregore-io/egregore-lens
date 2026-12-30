@@ -94,8 +94,12 @@ export interface LensSessionsRuntime {
 
 export interface LensThemesRuntime {
   list: typeof Domain.listThemes;
-  readThemeCss: typeof Domain.readThemeCss;
+  readThemeLook: typeof Domain.readThemeLook;
   readSnippetCss: typeof Domain.readSnippetCss;
+  readThemeView: typeof Domain.readThemeView;
+  allowViews: typeof Domain.allowThemeViews;
+  readFont: typeof Domain.readFontFile;
+  addFont: typeof Domain.addFontFile;
   openFolder: typeof Domain.openThemesFolder;
 }
 

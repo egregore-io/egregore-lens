@@ -13,7 +13,7 @@ import { surfaceFramePolicyFor } from "@/ui/workbench/frame/surfaceFrameLayout";
 import type { SurfacePlacement } from "@/ui/workbench/frame/surfaceHeader";
 import { cn } from "@/lib/utils";
 import { egregoreChatEnabled } from "@/lib/buildFeatures";
-import { useDecoTheme } from "@/lib/lensTheme";
+import { useQuietLayout } from "@/lib/lensTheme";
 import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import { useRailShell } from "@/stores/workbench/railShell";
 import { useCanTakeWholeScreen } from "@/ui/workbench/wholeScreen";
@@ -66,7 +66,7 @@ export function TileFrame({
   const paneRow = seat === "tile" && dropLeafId !== undefined;
   // Without a chat of its own, Lens shows its first page in the chat's place.
   const chat = surface.presentation === "chat" || (surface.kind === "chat" && egregoreChatEnabled);
-  const deco = useDecoTheme();
+  const deco = useQuietLayout();
   const phone = usePhoneLayout();
   const railShell = useRailShell();
   const wholeScreenEligible = useCanTakeWholeScreen(surface);

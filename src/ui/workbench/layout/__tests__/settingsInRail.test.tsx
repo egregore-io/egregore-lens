@@ -10,7 +10,7 @@ import { CompanionContent, CompanionTarget, MainRailOwner, RailCompanions, useCo
 import { TiledLayout } from "../TiledLayout";
 
 beforeEach(() => vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} }));
-afterEach(() => { cleanup(); delete document.documentElement.dataset.lensTheme; vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); delete document.documentElement.dataset.lensLayout; vi.unstubAllGlobals(); });
 
 function railInSettings() {
   const base = createDefaultLayout(createIdFactory());
@@ -31,7 +31,7 @@ function railInSettings() {
 }
 
 it("keeps the rail of every other window in the settings, in Obsidian Deco", () => {
-  document.documentElement.dataset.lensTheme = "obsidian-deco";
+  document.documentElement.dataset.lensLayout = "quiet";
   expect(railInSettings()).toBe("projects");
 });
 

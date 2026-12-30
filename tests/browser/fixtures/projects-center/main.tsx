@@ -25,14 +25,14 @@ import { ProjectOverviewAtAGlance } from "@/ui/extensions/projects-dashboard/Pro
 import { DEFAULT_APPEARANCE, projectThemeScope } from "@/ui/extensions/projects-dashboard/projectAppearance";
 import { useProjectOpenDecisions } from "@/ui/extensions/projects-dashboard/useProjectOpenDecisions";
 import { ThemeScope, useThemeScopeProps } from "@/ui/design/ThemeScope";
-import decoTheme from "../../../../src-tauri/src-python/lens/domains/themes/bundled/obsidian-deco/theme.css?raw";
+import { decoSheet } from "../decoSheet";
 
 const query = new URLSearchParams(location.search);
 const see = query.get("see");
 document.documentElement.dataset.theme = query.get("mode") ?? "dark";
 if (query.get("theme") !== "void") {
-  document.documentElement.dataset.lensTheme = "obsidian-deco";
-  document.head.append(Object.assign(document.createElement("style"), { textContent: decoTheme }));
+  document.documentElement.dataset.lensLayout = "quiet";
+  document.head.append(Object.assign(document.createElement("style"), { textContent: decoSheet() }));
 }
 
 if (query.has("phone")) document.documentElement.setAttribute("data-lens-mobile", "");

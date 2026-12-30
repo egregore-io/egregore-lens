@@ -31,5 +31,6 @@
     }
   },
   "include": ["src/**/*.ts", "src/**/*.d.ts", "src/**/*.tsx", "plugins/**/*.ts", "plugins/**/*.tsx"],
+  "exclude": ["src/ui/theme-views/as-lens-draws-it"],
   "references": [{ "path": "./tsconfig.node.json" }]
 }

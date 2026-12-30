@@ -304,6 +304,8 @@
     --lens-agents-popover-ground: color-mix(in srgb, var(--lens-surface-selected) 55%, var(--lens-surface-raised)); /* Tooltips and overflow popovers on the Agents page. */
     --lens-agents-label-ground: color-mix(in srgb, var(--lens-agents-ground) 85%, transparent); /* The pill behind an agent or program name on the Places canvas. */
     --lens-agents-ring: color-mix(in srgb, var(--lens-text-primary) 92%, var(--lens-agents-ground)); /* The hexagonal place rings and hover wires on the Agents page. */
+    --lens-picture-ink: #ffffff; /* A name that stands on a picture of the theme. */
+    --lens-picture-foot: linear-gradient(transparent 38%, rgb(6 8 20 / 0.62)); /* Lies over the lower part of a picture, so that a name on it can be read. */
     --lens-agents-cluster: color-mix(in srgb, var(--lens-text-faint) 70%, var(--lens-agents-ground)); /* A folded project cluster dot on the Places canvas. */
     --lens-agents-orb-top: color-mix(in srgb, var(--lens-text-primary) 12%, var(--lens-surface-raised)); /* The lit top of a floating program medallion. */
     --lens-agents-orb-bottom: color-mix(in srgb, var(--lens-surface-raised) 55%, var(--lens-surface-panel)); /* The shaded base of a floating program medallion. */

@@ -1,7 +1,7 @@
-import { useEffect, useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { ChevronDown } from "lucide-react";
 import { Button, Input, Select } from "@/ui/design/primitives";
-import { NumberField, OneOf, OnOff, RowButton, RowGroup, SettingLine, useSettingsLook, type RowWords } from "@/ui/design/patterns/settingRows";
+import { OneOf, OnOff, RowButton, RowGroup, SettingLine, useSettingsLook, type RowWords } from "@/ui/design/patterns/settingRows";
 import "./settings.css";
 
 /** The words of one row in the quiet look; null where the pages keep their own form. */
@@ -12,46 +12,6 @@ export function useRowWords(rowId: string): RowWords | null {
 
 function named<T extends string>(options: readonly { value: T; label: string; disabled?: boolean }[], words: RowWords) {
   return options.map((option) => ({ ...option, label: words.options?.[option.value] ?? option.label }));
-}
-
-/** One choice of a few that are all in sight; in the quiet look one button. */
-export function ChoiceRow<T extends string>({ label, rowId = settingsRowId(label), ariaLabel = label, options, value, testidPrefix, onChange }: {
-  label: string;
-  rowId?: string;
-  ariaLabel?: string;
-  options: readonly { value: T; label: string; icon?: ReactNode }[];
-  value: T;
-  testidPrefix: string;
-  onChange: (value: T) => void;
-}) {
-  const words = useRowWords(rowId);
-  if (words) return (
-    <SettingLine label={label} rowId={rowId}>
-      <OneOf label={words.label ?? label} value={value} options={named(options, words)} onChange={onChange} testid={testidPrefix} />
-    </SettingLine>
-  );
-  return (
-    <div className="lens-settings-surface-row" data-settings-row={rowId}>
-      <span className="lens-settings-surface-label">{label}</span>
-      <div className="lens-settings-theme-button-group" role="group" aria-label={ariaLabel}>
-        {options.map((option) => (
-          <Button
-            key={option.value}
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={() => onChange(option.value)}
-            aria-pressed={value === option.value}
-            className="lens-settings-theme-button"
-            data-testid={`${testidPrefix}-${option.label.toLowerCase()}`}
-          >
-            {option.icon}
-            <span>{option.label}</span>
-          </Button>
-        ))}
-      </div>
-    </div>
-  );
 }
 
 export function SelectRow({
@@ -223,115 +183,6 @@ export function TextInputRow({
         onChange={(event) => onChange(event.target.value)}
         className="lens-settings-input-wide"
       />
-    </SettingRow>
-  );
-}
-
-export function SliderRow({
-  label,
-  hint,
-  value,
-  min,
-  max,
-  step,
-  suffix,
-  onChange,
-}: {
-  label: string;
-  hint?: string;
-  value: number;
-  min: number;
-  max: number;
-  /** How far one press goes in the quiet look. */
-  step?: number;
-  suffix?: string;
-  onChange: (value: number) => void;
-}) {
-  const words = useRowWords(settingsRowId(label));
-  if (words) return (
-    <SettingRow label={label} hint={hint}>
-      <NumberField label={words.label ?? label} value={value} min={min} max={max} step={step} onChange={onChange} />
-    </SettingRow>
-  );
-  return (
-    <SettingRow label={label} hint={hint}>
-      <div className="lens-settings-slider-row">
-        <Input
-          type="range"
-          min={min}
-          max={max}
-          value={value}
-          onChange={(event) => onChange(Number(event.target.value))}
-          className="lens-settings-slider u-flex-1"
-        />
-        <span className="lens-settings-slider-value">
-          {value}
-          {suffix}
-        </span>
-      </div>
-    </SettingRow>
-  );
-}
-
-export function FontSizeRow({
-  label,
-  hint,
-  value,
-  min,
-  max,
-  suffix,
-  onChange,
-}: {
-  label: string;
-  hint?: string;
-  value: number;
-  min: number;
-  max: number;
-  suffix: string;
-  onChange: (value: number) => void;
-}) {
-  const words = useRowWords(settingsRowId(label));
-  const [draft, setDraft] = useState(String(value));
-
-  useEffect(() => {
-    setDraft(String(value));
-  }, [value]);
-
-  const commit = (raw: string) => {
-    const next = Number(raw);
-    if (!Number.isFinite(next)) return;
-    onChange(Math.min(max, Math.max(min, next)));
-  };
-
-  if (words) return (
-    <SettingRow label={label} hint={hint}>
-      <NumberField label={words.label ?? label} value={value} min={min} max={max} unit={suffix} onChange={onChange} />
-    </SettingRow>
-  );
-  return (
-    <SettingRow label={label} hint={hint}>
-      <div className="lens-settings-font-size-row">
-        <Input
-          type="number"
-          value={draft}
-          min={min}
-          max={max}
-          onChange={(event) => {
-            const raw = event.target.value;
-            setDraft(raw);
-            if (raw !== "") commit(raw);
-          }}
-          onBlur={() => {
-            if (draft === "") {
-              setDraft(String(value));
-              return;
-            }
-            commit(draft);
-          }}
-          className="lens-settings-input-font-size"
-        />
-        <span className="lens-settings-font-size-suffix">{suffix}</span>
-      </div>
     </SettingRow>
   );
 }

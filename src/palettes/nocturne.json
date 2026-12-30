@@ -1,0 +1,70 @@
+{
+  "format": 1,
+  "name": "Nocturne",
+  "swatches": [
+    "#12234a",
+    "#82a6e8",
+    "#4fd2be"
+  ],
+  "dark": {
+    "basic": {
+      "accent": "#82a6e8",
+      "accent-hover": "color-mix(in srgb, #82a6e8 82%, var(--lens-text-primary))",
+      "accent-faint": "color-mix(in srgb, #82a6e8 13%, transparent)",
+      "syntax-keyword": "#8b8cf2",
+      "syntax-function": "#4fc8e6",
+      "syntax-string": "#6fd6a6",
+      "syntax-number": "#64a8ff",
+      "syntax-property": "#63d3d8",
+      "syntax-escape": "#b3a4f5",
+      "md-link": "#8fbcd4"
+    },
+    "components": {
+      "rail": {
+        "running": {
+          "ground": "#82a6e8",
+          "text": "#82a6e8"
+        },
+        "newChat": {
+          "ground": "#ffffff",
+          "text": "#0a0a0a"
+        },
+        "dot": {
+          "edge": "color-mix(in srgb, #82a6e8 55%, transparent)"
+        }
+      },
+      "row": {
+        "chosen": {
+          "ground": "color-mix(in srgb, #82a6e8 10%, transparent)"
+        }
+      },
+      "text": {
+        "code": {
+          "type": "#4fd2be",
+          "constant": "#b3a4f5",
+          "comment": "#59637a",
+          "bracket": "#7a8698",
+          "rest": "#ccd6e4"
+        },
+        "codeInWords": "#8fbcd4"
+      },
+      "messageBox": {
+        "caret": {
+          "colour": "#82a6e8"
+        }
+      },
+      "chip": {
+        "chat": {
+          "colour": "#86c5c0"
+        },
+        "file": {
+          "colour": "#86c5c0",
+          "ground": "rgba(134, 197, 192, 0.15)"
+        }
+      },
+      "drawings": {
+        "toolColour": "#4fc8e6"
+      }
+    }
+  }
+}

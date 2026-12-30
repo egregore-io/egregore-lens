@@ -1,4 +1,5 @@
 import { memo, useId, type ReactNode } from "react";
+import { Picture } from "@/ui/theme-views/Picture";
 
 export const COVERS = ["Observatory", "Relay", "Sail", "Forest", "Skyline", "Peaks"] as const;
 export function coverIndex(id: string, choice: unknown) {
@@ -42,8 +43,13 @@ export function projectTone(index: number): string {
   return colors[scenes[index] ?? 0][0];
 }
 
+/** The cover of a project: the picture of the theme, or the landscape of Lens. */
+export function ProjectLandscape({ index }: { index: number }) {
+  return <Picture kind="project" index={index} className="pc-scene"><Landscape index={index} /></Picture>;
+}
+
 /** Seeded vector art from the Project workspace. Each instance owns its paint IDs. */
-export const ProjectLandscape = memo(function ProjectLandscape({ index }: { index: number }) {
+const Landscape = memo(function Landscape({ index }: { index: number }) {
   const id = useId().replaceAll(":", "");
   const i = scenes[index] ?? 0;
   const tint = projectTone(index);

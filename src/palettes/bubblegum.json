@@ -1,0 +1,105 @@
+{
+  "format": 1,
+  "name": "Bubblegum",
+  "swatches": [
+    "#ff5fb0",
+    "#ffa9d6",
+    "#fff0f7"
+  ],
+  "dark": {
+    "whole": {
+      "ground": "#0c060a",
+      "ink": "#fbf5f8",
+      "accent": "#ff9ad0"
+    },
+    "basic": {
+      "text-on-accent": "#3a0626",
+      "md-link": "accent",
+      "surface-selected": "#4d2340",
+      "bg-secondary": "#130c10",
+      "bg-tertiary": "#130c10",
+      "bg-hover": "#2d202a",
+      "surface-raised": "#221820",
+      "surface-inset": "#080406",
+      "plate-center": "#130c10",
+      "stage-bg": "radial-gradient(ellipse 60% 420px at 50% -40px, #ff8cc83d, transparent 70%), var(--lens-bg-primary)",
+      "text-secondary": "#e6dce1",
+      "text-muted": "#b8a6af",
+      "text-faint": "color-mix(in srgb, #b8a6af 88%, #130c10)",
+      "border-subtle": "#ffd3ea1a",
+      "border-default": "#ffc4e33b",
+      "border-strong": "#ffc4e35c",
+      "key-face": "linear-gradient(#ffc6e4, #ff86c2)",
+      "key-ink": "#3a0626",
+      "key-rest-face": "linear-gradient(#35242e, #241920)",
+      "key-rest-ink": "#fbf5f8"
+    },
+    "components": {
+      "text": {
+        "codeInWords": "#ffc2a3"
+      },
+      "controls": {
+        "brightKey": "linear-gradient(#ffc6e4, #ff86c2)",
+        "darkKey": "linear-gradient(#35242e, #241920)"
+      },
+      "rail": {
+        "plate": {
+          "ground": "plate-center"
+        }
+      },
+      "window": {
+        "side": {
+          "ground": "plate-center"
+        }
+      }
+    }
+  },
+  "light": {
+    "whole": {
+      "ground": "#ffd9ea",
+      "ink": "#22161c",
+      "accent": "#c22274"
+    },
+    "basic": {
+      "text-on-accent": "#ffffff",
+      "md-link": "accent",
+      "surface-selected": "#ffd3e7",
+      "bg-secondary": "#fffbfd",
+      "bg-tertiary": "#fffbfd",
+      "bg-hover": "#fdf0f6",
+      "surface-raised": "#ffffff",
+      "surface-inset": "#f8eef3",
+      "plate-center": "#fffbfd",
+      "stage-bg": "var(--lens-bg-primary)",
+      "text-secondary": "#3d2d35",
+      "text-muted": "#6d5762",
+      "text-faint": "color-mix(in srgb, #6d5762 88%, #fffbfd)",
+      "border-subtle": "#7a14501a",
+      "border-default": "#a3236b33",
+      "border-strong": "#a3236b52",
+      "key-face": "linear-gradient(#d8327f, #b81c66)",
+      "key-ink": "#ffffff",
+      "key-rest-face": "linear-gradient(#ffffff, #fdeaf3)",
+      "key-rest-ink": "#22161c"
+    },
+    "components": {
+      "text": {
+        "codeInWords": "#96350c"
+      },
+      "controls": {
+        "brightKey": "linear-gradient(#d8327f, #b81c66)",
+        "darkKey": "linear-gradient(#ffffff, #fdeaf3)"
+      },
+      "rail": {
+        "plate": {
+          "ground": "plate-center"
+        }
+      },
+      "window": {
+        "side": {
+          "ground": "plate-center"
+        }
+      }
+    }
+  }
+}

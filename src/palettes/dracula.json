@@ -1,0 +1,115 @@
+{
+  "format": 1,
+  "name": "Dracula",
+  "swatches": [
+    "#282a36",
+    "#bd93f9",
+    "#50fa7b"
+  ],
+  "dark": {
+    "basic": {
+      "bg-primary": "#282a36",
+      "bg-secondary": "#21222c",
+      "bg-tertiary": "#2b2d3a",
+      "bg-hover": "#343746",
+      "bg-active": "rgba(68, 71, 90, 0.55)",
+      "surface-raised": "#343746",
+      "surface-inset": "#1e1f29",
+      "surface-selected": "#44475a",
+      "text-primary": "#f8f8f2",
+      "text-secondary": "#e6e6df",
+      "text-muted": "#8b93b8",
+      "text-faint": "rgba(248, 248, 242, 0.45)",
+      "border-subtle": "rgba(248, 248, 242, 0.06)",
+      "border-default": "rgba(248, 248, 242, 0.1)",
+      "border-strong": "#44475a",
+      "border-focus": "rgba(189, 147, 249, 0.45)",
+      "accent": "#bd93f9",
+      "accent-hover": "color-mix(in srgb, #bd93f9 82%, #f8f8f2)",
+      "accent-faint": "color-mix(in srgb, #bd93f9 14%, transparent)",
+      "good": "#50fa7b",
+      "danger": "#ff5555",
+      "warning": "#ffb86c",
+      "syntax-keyword": "#ff79c6",
+      "syntax-function": "#50fa7b",
+      "syntax-string": "#f1fa8c",
+      "syntax-number": "#bd93f9",
+      "syntax-property": "#66d9ef",
+      "syntax-escape": "#ff79c6",
+      "md-link": "#8be9fd"
+    },
+    "components": {
+      "surfaces": {
+        "panel": "#21222c",
+        "panelOnPanel": "#2b2d3a",
+        "quiet": "#21222c",
+        "muted": "#343746",
+        "strong": {
+          "hover": {
+            "ground": "#44475a"
+          }
+        },
+        "warningWash": "color-mix(in srgb, #ffb86c 15%, transparent)"
+      },
+      "controls": {
+        "ground": "#21222c",
+        "hover": {
+          "ground": "#343746"
+        }
+      },
+      "rail": {
+        "running": {
+          "ground": "#bd93f9",
+          "text": "#bd93f9"
+        },
+        "newChat": {
+          "ground": "#f8f8f2",
+          "text": "#282a36"
+        },
+        "dot": {
+          "edge": "color-mix(in srgb, #bd93f9 55%, transparent)"
+        },
+        "handle": {
+          "line": "#44475a"
+        }
+      },
+      "window": {
+        "side": {
+          "edge": "#44475a",
+          "bars": "#21222c"
+        },
+        "gap": {
+          "line": "transparent"
+        }
+      },
+      "row": {
+        "chosen": {
+          "ground": "color-mix(in srgb, #bd93f9 12%, transparent)"
+        }
+      },
+      "chat": {
+        "step": {
+          "shell": "#50fa7b",
+          "write": "#ffb86c",
+          "read": "#8be9fd",
+          "search": "#bd93f9",
+          "web": "#ff79c6",
+          "note": "#f1fa8c"
+        }
+      },
+      "text": {
+        "code": {
+          "type": "#8be9fd",
+          "constant": "#bd93f9",
+          "comment": "#6272a4",
+          "bracket": "#f8f8f2",
+          "rest": "#f8f8f2"
+        },
+        "codeInWords": "#f1fa8c"
+      },
+      "drawings": {
+        "toolColour": "#50fa7b"
+      }
+    }
+  }
+}

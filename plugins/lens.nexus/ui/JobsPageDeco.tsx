@@ -36,7 +36,7 @@ import {
   ShieldOff,
   Trash2,
 } from "lucide-react";
-import { useDecoTheme } from "@/lib/lensTheme";
+import { useQuietLayout } from "@/lib/lensTheme";
 import {
   Identicon,
   LineFigure,
@@ -2267,7 +2267,7 @@ export function JobsSurfaceView({
   ui: NexusUi;
   initialQuery?: string;
 }) {
-  const deco = useDecoTheme();
+  const deco = useQuietLayout();
   const snapshot = useNexusSnapshot(ui.store);
   const members = snapshot.members;
   const gateway = loopTargetGateway(snapshot);

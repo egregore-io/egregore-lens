@@ -106,7 +106,7 @@ import { AgentsDomainPanel, ExtensionsDomainPanel } from "./RailDomainPanels";
 import { PluginRailList, useOnPluginOpened } from "@/ui/features/app-pages/plugin-access/PluginPageList";
 import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
 import type { LayoutPort } from "@/ports";
-import { useDecoTheme } from "@/lib/lensTheme";
+import { useQuietLayout } from "@/lib/lensTheme";
 import { ProjectsRoomFigures } from "@/ui/extensions/projects-dashboard/ProjectsRoomList";
 import { ProjectsCenterList } from "./rail/ProjectHomeIndex";
 import "./projects-rail.css";
@@ -186,7 +186,7 @@ export function ProjectsRail({
   railContract,
 }: Pick<PaneContributionRenderProps, "railContract"> = {}) {
   const rail = useProjectsRailModel();
-  const deco = useDecoTheme();
+  const deco = useQuietLayout();
   const layout = useLayoutPort();
   const navigation = useNavigationOptional();
   const [editorPinned, setEditorPinned] = useState(readEditorRailPin);

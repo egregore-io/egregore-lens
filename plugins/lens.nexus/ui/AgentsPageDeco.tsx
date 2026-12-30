@@ -6,6 +6,7 @@
  * invokes separated commands from `agentsPageCommands`.
  */
 
+import { Picture, usePictures } from "@/ui/theme-views/Picture";
 import { PageComing } from "@/ui/design/patterns/layout";
 import { BarFill } from "@/ui/design/motion/Rolls";
 import { PageMotion } from "@/ui/design/motion/PageMotion";
@@ -137,7 +138,7 @@ function readTokenColor(el: HTMLElement | null, token: string): string {
   if (!el || typeof window === "undefined") return "currentColor";
   // Asked once for each look: every question lays the page out anew.
   const { className, dataset, style } = document.documentElement;
-  const look = [className, dataset.theme, dataset.lensTheme, style.cssText].join("|");
+  const look = [className, dataset.theme, dataset.lensLook, style.cssText].join("|");
   if (look !== readFor) {
     readFor = look;
     readColors.clear();
@@ -324,6 +325,7 @@ function PlacesCanvasView({
 
   const localPlace = layouts.find((l) => l.place.isLocal) ?? layouts[0] ?? null;
   const isCalm = Boolean(localPlace?.calm);
+  const pictures = usePictures();
 
   // Resolve active faces and overflow dots per place (respecting expanded project cluster on local machine)
   const renderedPlaces = useMemo(() => {
@@ -508,7 +510,7 @@ function PlacesCanvasView({
       alive = false;
       if (rafId) window.cancelAnimationFrame(rafId);
     };
-  }, [layouts, box.width, box.height, pageRef]);
+  }, [layouts, box.width, box.height, pageRef, pictures]);
 
   // Animate floating program medallions + hover/focus highlight wires
   useEffect(() => {
@@ -691,7 +693,10 @@ function PlacesCanvasView({
         if (hit) onSelectAgent(hit.agent.key);
       }}
     >
-      <canvas ref={bgCanvasRef} className="nx-ag-canvas" aria-hidden="true" />
+      {pictures ? <>
+        <Picture kind="backdrop" name="agents" className="nx-ag-ground" />
+        {layouts.map(({ place, x, y, r }) => <Picture key={place.machine} kind="computer" name={place.machine} className="nx-ag-body" style={{ left: x, top: y, inlineSize: r * 1.16 }} />)}
+      </> : <canvas ref={bgCanvasRef} className="nx-ag-canvas" aria-hidden="true" />}
       <canvas ref={ovCanvasRef} className="nx-ag-canvas is-overlay" aria-hidden="true" />
 
       <div className="nx-ag-spots">

@@ -112,7 +112,7 @@ export const themePages = (open: OpenPage): readonly GuidePage[] => {
       lead: "A theme changes how Lens looks: its colours, corners, type and motion. It is a folder with two text files. Lens reads them as they are, so there is nothing to build and nothing to install.",
       parts: [
         { id: "folder", title: "Make the folder", body: <>
-          <p>Give your theme a folder of its own inside the themes folder of Lens. The quickest way there: open <b>Settings, Appearance</b>, and under <b>Your own themes</b> press <b>Open</b>. The folder <code>themes</code> is inside.</p>
+          <p>Give your theme a folder of its own inside the themes folder of Lens. The quickest way there: open <b>Settings, Appearance</b>, press <b>More</b> and then <b>My folder</b>. The folder <code>themes</code> is inside.</p>
           <Table head={["System", "Themes folder"]} rows={[["Linux, macOS", <code>~/.config/egregore-lens/themes/</code>], ["Windows", <code>{"%USERPROFILE%\\.config\\egregore-lens\\themes\\"}</code>]]} />
           <CodeBlock name="What it looks like">{"themes/\n  harbour/\n    manifest.json\n    theme.css"}</CodeBlock>
           <p>A folder name starts with a letter or a digit. After that, letters, digits, spaces, dots, dashes and underscores work, up to 128 characters.</p>
@@ -134,8 +134,8 @@ export const themePages = (open: OpenPage): readonly GuidePage[] => {
           <p>You will notice that the message, the menu and the box stay grey. Many steps of the ground have values of their own. {colours} shows how to take them along with a few lines.</p>
         </> },
         { id: "choose", title: "Choose it in Lens", body: <ol>
-          <li>Go to <b>Settings, Appearance</b> and press <b>Look again</b> under <b>Your own themes</b>.</li>
-          <li>Press <b>More themes</b> and choose yours.</li>
+          <li>Go to <b>Settings, Appearance</b>, press <b>More</b> and then <b>Look again</b>.</li>
+          <li>Choose yours under <b>Other themes and looks</b>.</li>
           <li>Changed a line? Press <b>Look again</b>, or run <b>Reload themes</b> from the command palette.</li>
         </ol> },
       ] },
@@ -201,7 +201,7 @@ export const themePages = (open: OpenPage): readonly GuidePage[] => {
         <CodeBlock name="theme.css">{OWN_FONT}</CodeBlock>
         <p>The whole file may be up to 1 MB.</p>
       </> },
-      { id: "snippets", title: "Snippets", body: <p>A small change that should work with every theme is a snippet: one <code>.css</code> file in the folder <code>snippets</code>, beside <code>themes</code>. Each has its own switch under <b>Your own themes</b>.</p> },
+      { id: "snippets", title: "Snippets", body: <p>A small change that should work with every theme is a snippet: one <code>.css</code> file in the folder <code>snippets</code>, beside <code>themes</code>. Each has its own switch in <b>Settings, Appearance</b>, <b>More</b>, under <b>Styles from your folder</b>.</p> },
       { id: "presets", title: "Presets", body: <>
         <p><code>presets.json</code> in the themes folder gives a theme a description and three swatches, or offers a variation without any CSS.</p>
         <CodeBlock name="presets.json">{PRESETS}</CodeBlock>

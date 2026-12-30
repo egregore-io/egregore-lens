@@ -1,0 +1,16 @@
+{
+  "format": 1,
+  "name": "Ember",
+  "swatches": [
+    "#3a1c0c",
+    "#c8703a",
+    "#f3b06a"
+  ],
+  "dark": {
+    "whole": {
+      "ground": "#15140f",
+      "ink": "#faf9f6",
+      "accent": "#d97706"
+    }
+  }
+}

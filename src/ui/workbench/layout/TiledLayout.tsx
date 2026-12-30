@@ -24,7 +24,7 @@ import {
   WORKBENCH_SURFACE_REVEALED,
   type SurfaceOpenRequest,
 } from "@/stores/workbench/layout/surfaceReveal";
-import { useDecoTheme } from "@/lib/lensTheme";
+import { useQuietLayout } from "@/lib/lensTheme";
 import { bindRailEscapeDismissal } from "@/ui/workbench/overlays/escapeCoordinator";
 import { workbenchShortcutOwner } from "@/ui/workbench/overlays/workbenchShortcutOwner";
 import { NARROW_RIGHT_RAIL_HIDE_REQUESTED, setNarrowRightRailStashed } from "@/stores/workbench/layout/narrowRightRail";
@@ -279,7 +279,7 @@ export function TiledLayout({
   const phone = usePhoneLayout();
   // In the theme whose rail has a half for the open window, the settings stand in that half:
   // the rail itself stays where it is. On a phone the page brings its list along.
-  const deco = useDecoTheme();
+  const deco = useQuietLayout();
   const settingsAsked = givenRail != null && railShowsSettingsNav(givenRail);
   const railContract = useMemo(
     () => (deco && !phone && settingsAsked && givenRail ? withProjectsRail(givenRail) : givenRail),

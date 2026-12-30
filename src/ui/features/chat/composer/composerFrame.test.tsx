@@ -28,8 +28,8 @@ const chat = (composer: Partial<Input["composer"]> = {}, more: Partial<Input> = 
   ...more,
 });
 const theme = (id: string | null) => {
-  if (id) document.documentElement.dataset.lensTheme = id;
-  else delete document.documentElement.dataset.lensTheme;
+  if (id) document.documentElement.dataset.lensLayout = id;
+  else delete document.documentElement.dataset.lensLayout;
 };
 const view = (contract: ChatContract) => <ChatContractProvider contract={contract}><Composer /></ChatContractProvider>;
 const frame = () => document.querySelector(".lens-composer-frame");
@@ -45,7 +45,7 @@ beforeEach(() => {
   visit++;
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   registerBundledExtension(CHAT_EXTENSION_META, registerComposerItems);
-  theme("obsidian-deco");
+  theme("quiet");
 });
 afterEach(async () => {
   cleanup();

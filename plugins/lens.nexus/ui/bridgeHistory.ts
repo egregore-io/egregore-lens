@@ -68,6 +68,8 @@ export type BridgeHistoryMessage = Readonly<{
 }>;
 
 export type BridgeHistoryTurn = Readonly<{
+  continuesBefore?: boolean;
+  continuesAfter?: boolean;
   turnId: string;
   helperId?: string | null;
   status: string;
@@ -322,6 +324,8 @@ function parseHistoryTurn(raw: unknown): BridgeHistoryTurn | null {
     rawExpectedPieces !== null && rawExpectedPieces >= 1 ? Math.floor(rawExpectedPieces) : null;
   return {
     turnId,
+    ...(obj.continuesBefore === true ? { continuesBefore: true } : {}),
+    ...(obj.continuesAfter === true ? { continuesAfter: true } : {}),
     ...(helperId ? { helperId } : {}),
     status: asString(obj.status).trim() || "finalized",
     ...(complete !== undefined ? { complete } : {}),
@@ -760,7 +764,7 @@ function isForegroundHistoryTurn(turn: BridgeHistoryTurn): boolean {
 
 function isExplicitCompleteForegroundTurn(turn: BridgeHistoryTurn): boolean {
   if (!isForegroundHistoryTurn(turn)) return false;
-  if (turn.complete !== true || turn.dropped === true) return false;
+  if (turn.continuesBefore || turn.continuesAfter || turn.complete !== true || turn.dropped === true) return false;
   for (const msg of turn.messages) {
     for (const blk of msg.blocks) {
       if (blk.helperId) continue;
@@ -804,6 +808,30 @@ function buildSavedTurnsWatermark(
   };
 }
 
+const SLOW_HISTORY = "The history is loading slowly, trying again.";
+
+function isReadTimeout(error: unknown): boolean {
+  return asRecord(error)?.kind === "timeout" ||
+    (error instanceof Error ? error.message : error) === "bridge_request_timeout";
+}
+
+type ReadRetry = { timer?: ReturnType<typeof setTimeout>; attempts: number };
+
+function cancelRetry(retry: ReadRetry, reset = true): void {
+  clearTimeout(retry.timer);
+  retry.timer = undefined;
+  if (reset) retry.attempts = 0;
+}
+
+function scheduleRetry(retry: ReadRetry, read: () => void): void {
+  cancelRetry(retry, false);
+  const delay = Math.min(30_000, 1000 * 2 ** Math.min(5, retry.attempts++));
+  retry.timer = setTimeout(() => {
+    retry.timer = undefined;
+    read();
+  }, delay);
+}
+
 type OpenHistorySession = {
   agentId: string;
   sessionId: string;
@@ -834,6 +862,8 @@ type OpenHistorySession = {
   walError: string | null;
   loadingOlder: boolean;
   olderLoadSeq: number;
+  headRetry: ReadRetry;
+  olderRetry: ReadRetry;
   inFlightLoad: Promise<void> | null;
   inFlightTurnRecordedId: string | null;
   pendingHeadRefresh: boolean;
@@ -846,15 +876,39 @@ function historyKey(agentId: string, sessionId: string): string {
   return `${agentId}::${sessionId}`;
 }
 
+// A continuation owns the prefix only. The newer page owns the turn's
+// outcome and any overlapping messages. Ordinals may restart on each page.
+function prependTurnMessages(
+  newer: BridgeHistoryTurn,
+  older: BridgeHistoryTurn,
+): BridgeHistoryTurn {
+  const ids = new Set(newer.messages.map((message) => message.id));
+  const prefix = older.messages.filter((message) => !ids.has(message.id));
+  return {
+    ...newer,
+    continuesBefore: older.continuesBefore === true,
+    firstStep: older.firstStep ?? newer.firstStep,
+    startedAt: older.startedAt || newer.startedAt,
+    dropped: older.dropped === true || newer.dropped === true,
+    messages: [...prefix, ...newer.messages].map((message, ordinal) => ({ ...message, ordinal })),
+  };
+}
+
 function appendOlderTurnsDeduped(
   existingNewestFirst: readonly BridgeHistoryTurn[],
   olderNewestFirst: readonly BridgeHistoryTurn[],
 ): BridgeHistoryTurn[] {
-  const seen = new Set(existingNewestFirst.map((t) => t.turnId));
+  const index = new Map(existingNewestFirst.map((t, i) => [t.turnId, i]));
   const out = [...existingNewestFirst];
   for (const turn of olderNewestFirst) {
-    if (seen.has(turn.turnId)) continue;
-    seen.add(turn.turnId);
+    const at = index.get(turn.turnId);
+    if (at !== undefined) {
+      if (turn.continuesAfter && out[at]!.continuesBefore) {
+        out[at] = prependTurnMessages(out[at]!, turn);
+      }
+      continue;
+    }
+    index.set(turn.turnId, out.length);
     out.push(turn);
   }
   return out;
@@ -902,6 +956,18 @@ function mergeHeadTurnsPreservingOlder(
     }
   }
   let keptOlder = false;
+  const tail = out.at(-1)!;
+  if (tail.continuesBefore) {
+    // Only reuse a cursor when there is a real message overlap. A shared
+    // turn ID alone can span thousands of records between two refreshes.
+    const old = existingNewestFirst.find((turn) => turn.turnId === tail.turnId);
+    const overlap = old?.messages.findIndex((message) => message.id === tail.messages[0]?.id) ?? -1;
+    if (!old || overlap < 0) return { turns: out, keptOlder: false, rewoundTurnIds };
+    if (overlap > 0) {
+      out[out.length - 1] = prependTurnMessages(tail, { ...old, messages: old.messages.slice(0, overlap) });
+      keptOlder = true;
+    }
+  }
   for (let i = anchorIdx + 1; i < existingNewestFirst.length; i += 1) {
     const turn = existingNewestFirst[i]!;
     if (seen.has(turn.turnId)) continue;
@@ -1009,6 +1075,8 @@ export class BridgeHistoryController {
     this.rejectedSessions.clear();
     this.hub.setSkipClosedSessionBuffering(false);
     for (const session of this.sessions.values()) {
+      cancelRetry(session.headRetry);
+      cancelRetry(session.olderRetry);
       session.generation = this.nextGeneration++;
       this.hub.releaseSessionReader(session.agentId, session.sessionId);
     }
@@ -1040,6 +1108,8 @@ export class BridgeHistoryController {
     options?: { preserveTurns?: boolean },
   ): void {
     const key = historyKey(session.agentId, session.sessionId);
+    cancelRetry(session.headRetry);
+    cancelRetry(session.olderRetry);
     this.rejectedSessions.add(key);
     // Without `recordingSource: "pact"`, the bridge is not used for this chat at all.
     this.hub.releaseSessionReader(session.agentId, session.sessionId);
@@ -1167,6 +1237,8 @@ export class BridgeHistoryController {
         walError: formatWalErrorsNotice(this.lastSubscribeWalErrors, cleanSession),
         loadingOlder: false,
         olderLoadSeq: 0,
+        headRetry: { attempts: 0 },
+        olderRetry: { attempts: 0 },
         inFlightLoad: null,
         inFlightTurnRecordedId: null,
         pendingHeadRefresh: false,
@@ -1193,6 +1265,8 @@ export class BridgeHistoryController {
       if (!current) return;
       current.refCount -= 1;
       if (current.refCount <= 0) {
+        cancelRetry(current.headRetry);
+        cancelRetry(current.olderRetry);
         current.generation = this.nextGeneration++;
         this.sessions.delete(key);
         this.hub.releaseSessionReader(cleanAgent, cleanSession);
@@ -1206,7 +1280,7 @@ export class BridgeHistoryController {
     const session = this.sessions.get(key);
     if (!session) return;
     if (session.inFlightLoad) return session.inFlightLoad;
-    if (session.status === "ready") return;
+    if (session.headRetry.timer !== undefined || session.status === "ready") return;
     return this.loadFirstPage(session, { preserveOlderPages: false });
   }
 
@@ -1216,6 +1290,11 @@ export class BridgeHistoryController {
     if (!session) return;
     if (session.error === null && session.olderError !== null) {
       return this.retryEarlier(agentId, sessionId);
+    }
+    if (session.inFlightLoad) return session.inFlightLoad;
+    cancelRetry(session.headRetry);
+    if (!session.pactSourceUnavailable) {
+      return this.loadFirstPage(session, { preserveOlderPages: true });
     }
     session.error = null;
     session.olderError = null;
@@ -1245,7 +1324,7 @@ export class BridgeHistoryController {
     const key = historyKey(agentId.trim(), sessionId.trim());
     const session = this.sessions.get(key);
     if (!session || session.loadingOlder) return;
-    // Never auto-fill again after an earlier-page read failed until explicitly retried.
+    // Only explicit retries or our bounded timeout wake can reissue a failed read.
     if (session.olderError && !options?.retry) return;
     const retryingBoundary = Boolean(options?.retry && session.boundaryRetryCursor);
     const capturedCursor = retryingBoundary
@@ -1257,6 +1336,7 @@ export class BridgeHistoryController {
 
     const capturedGen = session.generation;
     const capturedBootId = session.bootId;
+    cancelRetry(session.olderRetry, false);
     const capturedOlderSeq = ++session.olderLoadSeq;
     session.olderError = null;
     session.olderErrorReason = null;
@@ -1319,7 +1399,9 @@ export class BridgeHistoryController {
         // Rebase against live.turns on every hop so concurrent head refreshes during await are never lost.
         const currentBase = appendOlderTurnsDeduped(live.turns, fetchedOlderTurns);
         const nextCombined = appendOlderTurnsDeduped(currentBase, foregroundOlderTurns);
-        addedCount = nextCombined.length - currentBase.length;
+        // A page of the same long turn is progress. Return it now instead of
+        // treating it as a duplicate and reading through to the beginning.
+        addedCount = nextCombined.filter((turn, i) => turn !== currentBase[i]).length;
         fetchedOlderTurns = appendOlderTurnsDeduped(fetchedOlderTurns, foregroundOlderTurns);
         hasMore = parsed.hasMore;
         const nextCursor = parsed.nextBefore;
@@ -1342,7 +1424,12 @@ export class BridgeHistoryController {
             ? rebasedTurns.slice(rebasedTurns.length - BRIDGE_TURN_TABLE_LARGE_LIMIT)
             : rebasedTurns;
         this.hub.setTurnWindowLimit(currentAfter.agentId, currentAfter.sessionId, BRIDGE_TURN_TABLE_LARGE_LIMIT);
-        this.syncHistoryTurnsIntoTable(currentAfter, fetchedOlderTurns, { evict: false });
+        const fetchedIds = new Set(fetchedOlderTurns.map((turn) => turn.turnId));
+        this.syncHistoryTurnsIntoTable(
+          currentAfter,
+          rebasedTurns.filter((turn) => fetchedIds.has(turn.turnId)),
+          { evict: false },
+        );
         this.hub.pruneStaleLiveTurns(
           currentAfter.agentId,
           currentAfter.sessionId,
@@ -1390,6 +1477,7 @@ export class BridgeHistoryController {
           currentAfter.nextBefore = cursor;
         }
       }
+      cancelRetry(currentAfter.olderRetry);
       currentAfter.boundaryRetryCursor = null;
       currentAfter.olderError = null;
       currentAfter.olderErrorReason = null;
@@ -1408,7 +1496,10 @@ export class BridgeHistoryController {
       }
       current.loadingOlder = false;
       if (this.isActive()) {
-        if (isRecordingSegmentUnavailableError(error)) {
+        if (isReadTimeout(error)) {
+          current.olderError = SLOW_HISTORY;
+          this.retryOlderAfterTimeout(current, capturedCursor);
+        } else if (isRecordingSegmentUnavailableError(error)) {
           current.olderError = formatRecordingSegmentUnavailableError(error);
           current.olderErrorReason = "recording_segment_unavailable";
         } else {
@@ -1419,6 +1510,24 @@ export class BridgeHistoryController {
       }
       this.hub.notifySessionExternal(current.agentId, current.sessionId);
     }
+  }
+
+  private retryOlderAfterTimeout(session: OpenHistorySession, cursor: string): void {
+    scheduleRetry(session.olderRetry, () => {
+      if (this.isActive() && (session.boundaryRetryCursor ?? session.nextBefore) === cursor) {
+        void this.retryEarlier(session.agentId, session.sessionId);
+      }
+    });
+  }
+
+  private omittedCount(session: OpenHistorySession): number {
+    const ids = this.hub.omittedTurnIds(session.agentId, session.sessionId);
+    if (!ids?.size) return 0;
+    let count = ids.size;
+    for (const turn of session.turns) {
+      if (ids.has(turn.turnId) && isExplicitCompleteForegroundTurn(turn)) count--;
+    }
+    return count;
   }
 
   async loadFullBlock(agentId: string, sessionId: string, blockId: string): Promise<boolean> {
@@ -1462,6 +1571,7 @@ export class BridgeHistoryController {
   }
 
   sessionState(agentId: string | null | undefined, sessionId: string | null | undefined): Readonly<{
+    retrying: boolean;
     status: BridgeHistorySessionStatus;
     error: string | null;
     olderError: string | null;
@@ -1481,6 +1591,7 @@ export class BridgeHistoryController {
     const session = this.sessions.get(historyKey(agentId.trim(), sessionId.trim()));
     if (!session) return null;
     return {
+      retrying: session.headRetry.attempts > 0,
       status: session.status,
       error: session.error ?? session.olderError ?? session.walError,
       olderError: session.olderError,
@@ -1556,14 +1667,11 @@ export class BridgeHistoryController {
     const savedRows = authoritativeSource ? this.savedRowsFor(session, names) : [];
     const liveRows = this.hub.liveRowsForOpenSession(session.agentId, session.sessionId, names);
     const joined = joinHistoryWithBridgeRows(savedRows, liveRows);
-    const openTrunc = this.hub.snapshotOpenTurnsTruncation();
-    if (openTrunc.truncated) {
+    const omitted = this.omittedCount(session);
+    if (omitted > 0) {
       const alreadyHasTruncRow = joined.some((r) => r.key.endsWith(":truncated"));
       if (!alreadyHasTruncRow) {
-        const omittedLabel =
-          openTrunc.omitted > 0
-            ? `${openTrunc.omitted} omitted open turn${openTrunc.omitted === 1 ? "" : "s"}`
-            : "truncated open turns";
+        const omittedLabel = `${omitted} omitted open turn${omitted === 1 ? "" : "s"}`;
         joined.push({
           key: `bridge:snapshot:open-turns-truncated:${session.sessionId}`,
           rowSource: "live",
@@ -1610,6 +1718,8 @@ export class BridgeHistoryController {
 
   /** On a new daemon boot, keep existing saved & unsaved live rows visible while fetching the new page 1. */
   private reloadAfterBootChange(session: OpenHistorySession, nextBootId: string): void {
+    cancelRetry(session.headRetry);
+    cancelRetry(session.olderRetry);
     session.generation = this.nextGeneration++;
     session.reloadingBootId = nextBootId;
     session.liveSeq = 0;
@@ -1638,6 +1748,11 @@ export class BridgeHistoryController {
     },
   ): Promise<void> {
     if (!this.isActive()) return Promise.resolve();
+    if (session.inFlightLoad) {
+      session.pendingHeadRefresh = true;
+      return session.inFlightLoad;
+    }
+    cancelRetry(session.headRetry, false);
     const key = historyKey(session.agentId, session.sessionId);
     const capturedGen = session.generation;
     if (session.turns.length === 0 && session.status !== "ready") {
@@ -1661,6 +1776,7 @@ export class BridgeHistoryController {
         const current = this.sessions.get(key);
         if (!current || current.generation !== capturedGen || !this.isActive()) return;
 
+        cancelRetry(current.headRetry);
         const parsed = parseBridgeSessionHistory(raw);
         if (!parsed) {
           current.status = current.turns.length > 0 ? "ready" : "error";
@@ -1696,7 +1812,7 @@ export class BridgeHistoryController {
         ) {
           const maxTopUpHops = 4;
           for (let hop = 0; hop < maxTopUpHops; hop += 1) {
-            if (!effectiveHasMore || !effectiveNextBefore) break;
+            if (!effectiveHasMore || !effectiveNextBefore || foregroundTurns.at(-1)?.continuesBefore) break;
             const remaining = DEFAULT_BRIDGE_HISTORY_LIMIT - foregroundTurns.length;
             if (remaining <= 0) break;
             const hopCursor: string = effectiveNextBefore;
@@ -1744,7 +1860,10 @@ export class BridgeHistoryController {
             } catch (hopError) {
               const liveHop = this.sessions.get(key);
               if (!liveHop || liveHop.generation !== capturedGen || !this.isActive()) return;
-              if (isRecordingSegmentUnavailableError(hopError)) {
+              if (isReadTimeout(hopError)) {
+                boundaryOlderError = SLOW_HISTORY;
+                this.retryOlderAfterTimeout(liveHop, hopCursor);
+              } else if (isRecordingSegmentUnavailableError(hopError)) {
                 boundaryOlderError = formatRecordingSegmentUnavailableError(hopError);
                 boundaryOlderErrorReason = "recording_segment_unavailable";
               } else {
@@ -1815,6 +1934,7 @@ export class BridgeHistoryController {
           currentAfterHops.boundaryRetryCursor !== null ||
           currentAfterHops.nextBefore !== previousNextBefore
         ) {
+          cancelRetry(currentAfterHops.olderRetry);
           currentAfterHops.boundaryRetryCursor = null;
           currentAfterHops.olderLoadSeq += 1;
           currentAfterHops.loadingOlder = false;
@@ -1859,11 +1979,10 @@ export class BridgeHistoryController {
           knownIds,
           { complete: !current.hasMore, minHistoryStep },
         );
-        const openTrunc = this.hub.snapshotOpenTurnsTruncation();
         if (
           reconciled.needsWalReplay ||
           this.hub.hasOutstandingWalGap(current.agentId, current.sessionId) ||
-          openTrunc.truncated
+          this.omittedCount(current) > 0
         ) {
           current.walError =
             "Some live messages exceeded the local replay buffer — incomplete history until Nexus records them.";
@@ -1896,7 +2015,15 @@ export class BridgeHistoryController {
         }
         const detail = error instanceof Error && error.message ? error.message : String(error);
         current.status = current.turns.length > 0 ? "ready" : "error";
-        current.error = `Could not read chat history (${detail}).`;
+        if (isReadTimeout(error)) {
+          current.error = SLOW_HISTORY;
+          scheduleRetry(current.headRetry, () => {
+            void this.loadFirstPage(current, { preserveOlderPages: true });
+          });
+        } else {
+          cancelRetry(current.headRetry);
+          current.error = `Could not read chat history (${detail}).`;
+        }
         this.hub.notifySessionExternal(current.agentId, current.sessionId);
       } finally {
         const current = this.sessions.get(key);
@@ -1923,6 +2050,8 @@ export class BridgeHistoryController {
       if (!canServe) {
         // Cancel in-flight reads while disconnected without erasing visible turns.
         for (const session of this.sessions.values()) {
+          cancelRetry(session.headRetry);
+          cancelRetry(session.olderRetry);
           session.generation = this.nextGeneration++;
           session.inFlightLoad = null;
           session.inFlightTurnRecordedId = null;
@@ -1974,11 +2103,10 @@ export class BridgeHistoryController {
     }
 
     if (event.type === "event" && event.event === "live.snapshot") {
-      const openTrunc = this.hub.snapshotOpenTurnsTruncation();
       for (const session of this.sessions.values()) {
         if (
           this.hub.hasOutstandingWalGap(session.agentId, session.sessionId) ||
-          openTrunc.truncated
+          this.omittedCount(session) > 0
         ) {
           session.walError =
             "Some live messages exceeded the local replay buffer — incomplete history until Nexus records them.";

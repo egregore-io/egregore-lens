@@ -7941,6 +7941,7 @@ export class NexusUi {
               );
             }
           }
+          if (st?.retrying) return;
           if (st?.error) {
             this.publishSessionHistory(key, st.error);
             throw new Error(st.error);
@@ -11225,6 +11226,7 @@ export class NexusUi {
         return;
       }
     }
+    if (st?.retrying) return;
     if (st?.error) {
       this.publishSessionHistory(laneKey, st.error);
       return;
@@ -11524,6 +11526,7 @@ export class NexusUi {
     agentId: string | null | undefined,
     sessionId: string | null | undefined,
   ): Readonly<{
+    retrying?: boolean;
     status: BridgeHistorySessionStatus;
     error: string | null;
     olderError: string | null;

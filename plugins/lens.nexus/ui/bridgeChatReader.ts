@@ -2308,22 +2308,29 @@ type SnapshotTurnEntry = {
 
 type SnapshotOpenTurnsState = {
   entries: SnapshotTurnEntry[];
-  openTurnsTruncated: boolean;
-  openTurnsOmitted: number;
+  omitted: Map<string, Set<string>>;
 };
 
 function extractSnapshotOpenTurnsState(
   snapshot: Record<string, unknown> | null | undefined,
 ): SnapshotOpenTurnsState {
   const entries: SnapshotTurnEntry[] = [];
-  if (!snapshot) return { entries, openTurnsTruncated: false, openTurnsOmitted: 0 };
+  const omitted = new Map<string, Set<string>>();
+  if (!snapshot) return { entries, omitted };
   const dataObj = rec(snapshot.data) ?? snapshot;
-  const openTurnsOmitted = Math.max(0, Math.floor(num(dataObj.openTurnsOmitted, 0)));
-  const truncatedSections = Array.isArray(dataObj.truncatedSections) ? dataObj.truncatedSections : [];
-  const openTurnsTruncated =
-    dataObj.openTurnsTruncated === true ||
-    openTurnsOmitted > 0 ||
-    truncatedSections.includes("openTurns");
+  // The global openTurnsOmitted count cannot identify an affected chat.
+  for (const raw of Array.isArray(dataObj.omittedTurns) ? dataObj.omittedTurns : []) {
+    const item = rec(raw);
+    if (!item || item.helperId) continue;
+    const agent = str(item.agentId);
+    const session = str(item.sessionId);
+    const turn = str(item.turnId);
+    if (!agent || !session || !turn) continue;
+    const key = sessionKey(agent, session);
+    const ids = omitted.get(key) ?? new Set<string>();
+    ids.add(turn);
+    omitted.set(key, ids);
+  }
   const openTurns = Array.isArray(dataObj.openTurns) ? dataObj.openTurns : [];
   for (const turn of openTurns) {
     const turnObj = rec(turn);
@@ -2374,7 +2381,7 @@ function extractSnapshotOpenTurnsState(
       frames,
     });
   }
-  return { entries, openTurnsTruncated, openTurnsOmitted };
+  return { entries, omitted };
 }
 
 function snapshotEntryMatchesSession(
@@ -2437,8 +2444,7 @@ export class BridgeLiveHub {
   private readonly bridgeEventListeners = new Set<(event: BridgeLiveHubEvent) => void>();
   private readonly bufferedReplay: Array<{ walKey: string; frames: BridgeFrame[] }> = [];
   private latestSnapshotOpenTurns: SnapshotTurnEntry[] = [];
-  private latestSnapshotOpenTurnsTruncated = false;
-  private latestSnapshotOpenTurnsOmitted = 0;
+  private omittedTurns = new Map<string, Set<string>>();
   private readonly pactConfirmedSessions = new Set<string>();
   private readonly bufferedLiveBySession = new Map<string, BridgeFrame[]>();
   private skipClosedSessionBuffering = false;
@@ -2516,8 +2522,7 @@ export class BridgeLiveHub {
         // (plus in-memory aggregate entries if a bridge emits them in `msg.replay`).
         const snapState = extractSnapshotOpenTurnsState(msg.snapshot);
         const snapshotOpenTurns = snapState.entries;
-        this.latestSnapshotOpenTurnsTruncated = snapState.openTurnsTruncated;
-        this.latestSnapshotOpenTurnsOmitted = snapState.openTurnsOmitted;
+        this.omittedTurns = snapState.omitted;
         for (const entry of msg.replay) {
           if (!entry || !Array.isArray(entry.frames) || entry.frames.length === 0) continue;
           const allAggregate = entry.frames.every((f) => rec(f?.data)?.aggregate === true);
@@ -2604,12 +2609,9 @@ export class BridgeLiveHub {
         if (eventName === "live.snapshot") {
           const snapState = extractSnapshotOpenTurnsState(msg.data);
           const snapshotOpenTurns = snapState.entries;
-          const truncChanged =
-            this.latestSnapshotOpenTurnsTruncated !== snapState.openTurnsTruncated ||
-            this.latestSnapshotOpenTurnsOmitted !== snapState.openTurnsOmitted;
+          const previousOmissions = this.omittedTurns;
           this.latestSnapshotOpenTurns = snapshotOpenTurns;
-          this.latestSnapshotOpenTurnsTruncated = snapState.openTurnsTruncated;
-          this.latestSnapshotOpenTurnsOmitted = snapState.openTurnsOmitted;
+          this.omittedTurns = snapState.omitted;
           if (!this.skipClosedSessionBuffering) {
             this.bufferedReplay.length = 0;
             this.bufferedReplay.push(...snapshotOpenTurns.filter((e) => !e.ended));
@@ -2632,7 +2634,7 @@ export class BridgeLiveHub {
                 applied += reader.ingestReplay(matching, "snapshot");
               }
             }
-            if (applied > 0 || truncChanged) {
+            if (applied > 0 || previousOmissions.has(key) || this.omittedTurns.has(key)) {
               notifiedReaders.push(reader);
             }
           }
@@ -2917,11 +2919,8 @@ export class BridgeLiveHub {
     return this.readers.get(sessionKey(agentId, sessionId))?.hasOutstandingWalGap() ?? false;
   }
 
-  snapshotOpenTurnsTruncation(): Readonly<{ truncated: boolean; omitted: number }> {
-    return {
-      truncated: this.latestSnapshotOpenTurnsTruncated,
-      omitted: this.latestSnapshotOpenTurnsOmitted,
-    };
+  omittedTurnIds(agentId: string, sessionId: string): ReadonlySet<string> | undefined {
+    return this.omittedTurns.get(sessionKey(agentId, sessionId));
   }
 
   reconcilePendingWal(

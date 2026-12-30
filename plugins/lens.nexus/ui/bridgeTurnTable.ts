@@ -150,6 +150,8 @@ export type TurnTableHistoryMessage = Readonly<{
 }>;
 
 export type TurnTableHistoryTurn = Readonly<{
+  continuesBefore?: boolean;
+  continuesAfter?: boolean;
   turnId: string;
   helperId?: string | null;
   status: string;
@@ -261,6 +263,7 @@ export type SavedTurnsWatermark = Readonly<{
 }>;
 
 type InternalTurn = {
+  continuesBefore: boolean;
   turnId: string;
   orderIndex: number;
   startedAt: number;
@@ -1257,6 +1260,7 @@ export class BridgeTurnTable {
         ended: false,
         stopped: false,
         failed: false,
+        continuesBefore: false,
         saved: this.earlyCompleteTurnIds.delete(turnId),
         expectedPieces: null,
         turnEndPieceSeq: null,
@@ -2709,7 +2713,9 @@ export class BridgeTurnTable {
       typeof historyTurn.finalizedAt === "number" && Number.isFinite(historyTurn.finalizedAt)
         ? historyTurn.finalizedAt
         : null;
-    const effectiveComplete = historyTurn.dropped === true ? false : historyTurn.complete;
+    const effectiveComplete = historyTurn.dropped || historyTurn.continuesBefore || historyTurn.continuesAfter
+      ? false
+      : historyTurn.complete;
     const isAuthoritativeComplete = effectiveComplete === true && finalizedAt !== null;
     if (isAuthoritativeComplete) {
       // Authoritative finalized history fully covers any outstanding WAL gap for this turn.
@@ -2735,7 +2741,8 @@ export class BridgeTurnTable {
     }
 
     const turn = this.getOrCreateTurn(turnId, startedAt, firstStep);
-    let changed = false;
+    let changed = turn.continuesBefore !== Boolean(historyTurn.continuesBefore);
+    turn.continuesBefore = Boolean(historyTurn.continuesBefore);
 
     if (lastStep !== null && lastStep > 0) {
       if (turn.lastStep === null || lastStep > turn.lastStep) {
@@ -3164,7 +3171,13 @@ export class BridgeTurnTable {
         }
       };
 
-      for (let seq = 1; seq <= upper; seq += 1) {
+      // The cursor, not a missing-piece warning, represents the unread prefix.
+      let first = 1;
+      if (turn.continuesBefore) {
+        first = upper + 1;
+        for (const seq of turn.pieces.keys()) first = Math.min(first, seq);
+      }
+      for (let seq = first; seq <= upper; seq += 1) {
         const piece = turn.pieces.get(seq);
         if (piece) {
           flushMissing();

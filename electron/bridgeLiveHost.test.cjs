@@ -245,7 +245,10 @@ describe("bridgeLiveHost IPC request allowlist", () => {
       );
     }
 
-    assert.equal(forwarded.length, 93);
+    assert.equal(forwarded.length, 92);
+    assert.equal((await ipcMain.invoke(REQUEST_CHANNEL, event, {
+      method: "core.query", params: { method: "agents.roster", params: {} },
+    })).ok, false);
     host.stop();
   });
 

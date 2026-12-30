@@ -420,26 +420,19 @@ describe("useNavigation", () => {
         result.current.layout.state.surfaces[
           result.current.layout.state.regions.main.activeSurfaceId ?? ""
         ];
-      const rightSurface =
-        result.current.layout.state.surfaces[
-          result.current.layout.state.regions.right.activeSurfaceId ?? ""
-        ];
 
       expect(mainSurface).toMatchObject({
         kind: "extension",
         extensionId: "lens.test.nav-companion",
         extensionSurfaceId: "nexus",
       });
-      expect(result.current.layout.state.regions.right.mode).toBe("open");
-      expect(rightSurface).toMatchObject({
-        kind: "extension",
-        extensionId: "lens.test.nav-companion",
-        extensionSurfaceId: "nexus-pane",
-        companionOf: {
-          extensionId: "lens.test.nav-companion",
-          extensionSurfaceId: "nexus",
-        },
-      });
+      // Opening a main extension surface must not auto-open its companion or claim the right rail.
+      expect(result.current.layout.state.regions.right.mode).toBe("closed");
+      expect(
+        Object.values(result.current.layout.state.surfaces).some(
+          (surface) => surface.extensionSurfaceId === "nexus-pane",
+        ),
+      ).toBe(false);
       expect(result.current.layout.state.activeSurfaceId).toBe(mainSurface?.id);
     } finally {
       await extension.dispose();

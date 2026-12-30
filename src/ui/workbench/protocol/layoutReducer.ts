@@ -1877,11 +1877,22 @@ function replaceWholeRegionSurface(
     }
     const targetRegion = cloneRegion(next.regions[regionId]);
     const leaf: TileLeaf = { id: ids("leaf"), type: "leaf", surfaceId: existingId };
+    const parkTargetTabs =
+      isOptionalRegion(regionId) &&
+      input.regionClaim === "exclusive" &&
+      targetRegion.tree !== null &&
+      !regionHoldsExclusiveSurface(next.surfaces, targetRegion.tree);
     next = withRegion(next, regionId, {
       ...targetRegion,
       mode: "open",
       tree: leaf,
       activeSurfaceId: existingId,
+      ...(parkTargetTabs
+        ? {
+            previousTree: targetRegion.tree,
+            previousActiveSurfaceId: targetRegion.activeSurfaceId,
+          }
+        : {}),
     });
     next = {
       ...next,
@@ -1928,11 +1939,22 @@ function replaceWholeRegionSurface(
     resolvedReplace.remappedFromSurfaceId,
   );
   const leaf: TileLeaf = { id: ids("leaf"), type: "leaf", surfaceId: surface.id };
+  const parkExistingTabs =
+    isOptionalRegion(regionId) &&
+    input.regionClaim === "exclusive" &&
+    region.tree !== null &&
+    !regionHoldsExclusiveSurface(state.surfaces, region.tree);
   let next = withRegion(state, regionId, {
     ...region,
     mode: "open",
     tree: leaf,
     activeSurfaceId: surface.id,
+    ...(parkExistingTabs
+      ? {
+          previousTree: region.tree,
+          previousActiveSurfaceId: region.activeSurfaceId,
+        }
+      : {}),
   });
   next = {
     ...next,
@@ -2449,11 +2471,17 @@ export function closeSurface(
   let next: WorkbenchLayoutState;
   if (vacancy.action === "collapse") {
     // Optional region with nothing left: close the rail, preserve for restore.
+    // If closing an exclusive surface that parked non-exclusive tabs, keep
+    // those parked tabs instead of overwriting previousTree with the exclusive surface.
+    const keepParkedTabs =
+      surface.regionClaim === "exclusive" &&
+      region.previousTree != null &&
+      !regionHoldsExclusiveSurface(state.surfaces, region.previousTree);
     next = withRegion(state, regionId, {
       ...region,
       mode: "closed",
       tree: null,
-      previousTree: prevTree,
+      previousTree: keepParkedTabs ? region.previousTree : prevTree,
       activeSurfaceId: null,
     });
   } else {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
 import type { WorkspaceFileReadResult } from "@/lib/types";
 import type { LayoutPort } from "@/ports";
 import { useLayoutPortOptional } from "@/stores/workbench/layout/layoutStore";
@@ -979,7 +979,6 @@ export function usePreviewPlacement(surfaceId?: string | null) {
     layout && targetSurfaceId
       ? currentFilesPlacement(layout.state, targetSurfaceId)
       : null;
-  const lastAutoChatSideRef = useRef<ChatSide | null>(null);
 
   const selectPlacement = useCallback(
     (nextMode: PreviewPlacementMode) => {
@@ -991,40 +990,6 @@ export function usePreviewPlacement(surfaceId?: string | null) {
     },
     [layout, surfaceId],
   );
-
-  // Reactively re-dock opposite the active chat whenever `mode === "auto"`
-  // and the active chat switches sides (left <-> right), ONLY when docked —
-  // never yanking a floating window back into a rail behind the user's back.
-  useEffect(() => {
-    if (mode !== "auto" || !layout) {
-      lastAutoChatSideRef.current = null;
-      return;
-    }
-    const targetId = findFilesSurfaceId(layout.state, surfaceId);
-    if (!targetId) return;
-    const placement = currentFilesPlacement(layout.state, targetId);
-    if (
-      !placement ||
-      placement === "floating" ||
-      placement === "bottom" ||
-      placement === "center"
-    ) {
-      lastAutoChatSideRef.current = activeChatSide;
-      return;
-    }
-    const prevChatSide = lastAutoChatSideRef.current;
-    lastAutoChatSideRef.current = activeChatSide;
-    // Never yank Files out of its opened/moved region on mount; only re-dock
-    // when the active chat actually switches sides while mounted.
-    if (prevChatSide === null || prevChatSide === activeChatSide) return;
-    const desiredSide = resolvePreviewSide("auto", activeChatSide);
-    const alreadyAligned =
-      desiredSide === "right"
-        ? isFilesDockedRight(layout.state, targetId)
-        : currentFilesPlacement(layout.state, targetId) === "center";
-    if (alreadyAligned) return;
-    applyPreviewPlacementToLayout(layout, targetId, "auto");
-  }, [activeChatSide, layout, mode, surfaceId]);
 
   return useMemo(
     () => ({

@@ -747,4 +747,204 @@ describe("Action Board rail ticket open regression", () => {
       await extension.dispose();
     }
   });
+
+  it("keeps right-rail tabs when opening a Nexus page (row 2) and opens Files in right rail beside a fresh Action Board (row 5)", async () => {
+    const boardExt = registerBoardFixture();
+    const nexusExt = registerBundledExtension(
+      {
+        id: "lens.nexus",
+        name: "Nexus",
+        description: "Nexus companion regression fixture",
+        status: "installed",
+        Icon: () => null,
+      },
+      (host) => {
+        host.surfaces.register({
+          id: "nexus",
+          label: "Nexus",
+          description: "Nexus main page",
+          preferredChrome: "main",
+          preferredSlot: "main",
+          headerInset: "offset",
+          Render: () => null,
+        });
+        host.surfaces.register({
+          id: "nexus-pane",
+          label: "Agents on the bus",
+          description: "Exclusive companion",
+          preferredChrome: "inspector",
+          preferredSlot: "right",
+          regionClaim: "exclusive",
+          companionOf: "nexus",
+          Render: () => null,
+        });
+      },
+      { source: "manifest" },
+    );
+    try {
+      const { result } = renderHook(
+        () => ({ layout: useLayoutPort(), navigation: useNavigation() }),
+        { wrapper: FullProviderWrapper },
+      );
+
+      let rightFilesId = "";
+      let rightChatId = "";
+      act(() => {
+        rightFilesId = result.current.layout.openSurface({
+          kind: "files",
+          regionAffinity: "right",
+          placement: "tab",
+          title: "Files",
+        });
+        rightChatId = result.current.layout.openSurface({
+          kind: "chat",
+          regionAffinity: "right",
+          placement: "tab",
+          title: "Side Chat",
+          params: { sessionId: "side-session-row2" },
+        });
+      });
+
+      // Row 2: opening a Nexus page leaves right-rail tabs intact and never opens nexus-pane.
+      act(() => {
+        result.current.navigation.to({
+          kind: "extension-surface",
+          extensionId: "lens.nexus",
+          extensionSurfaceId: "nexus",
+          params: { view: "dashboard" },
+          title: "Nexus",
+        });
+      });
+      expect(result.current.layout.state.regions.right.mode).toBe("open");
+      expect(surfaceIdsInTree(result.current.layout.state.regions.right.tree)).toEqual([
+        rightFilesId,
+        rightChatId,
+      ]);
+      expect(
+        Object.values(result.current.layout.state.surfaces).some(
+          (surface) => surface.extensionSurfaceId === "nexus-pane",
+        ),
+      ).toBe(false);
+
+      // Row 5: close right rail, open Action Board fresh (no ticket clicked), then open Files in right rail -> docked in right, never floating.
+      act(() => {
+        result.current.layout.closeRegion("right");
+        result.current.navigation.to({
+          kind: "extension-surface",
+          extensionId: "lens.action-board",
+          extensionSurfaceId: "action-board",
+          params: {},
+          title: "Action Board",
+        });
+      });
+      expect(result.current.layout.state.regions.right.mode).toBe("closed");
+      act(() => {
+        result.current.layout.openSurface({
+          kind: "files",
+          regionAffinity: "right",
+          placement: "tab",
+          title: "Files",
+        });
+      });
+      expect(result.current.layout.state.floating).toEqual([]);
+      expect(result.current.layout.state.regions.right.mode).toBe("open");
+      expect(surfaceIdsInTree(result.current.layout.state.regions.right.tree)).toContain(rightFilesId);
+    } finally {
+      await nexusExt.dispose();
+      await boardExt.dispose();
+    }
+  });
+
+  it("parks existing right-rail tabs when an exclusive surface claims the right rail and restores them on close", async () => {
+    const exclusiveExt = registerBundledExtension(
+      {
+        id: "lens.test.park-exclusive",
+        name: "Park Exclusive Test",
+        description: "Verifies exclusive opens park shared tabs instead of dropping them",
+        status: "installed",
+        Icon: () => null,
+      },
+      (host) => {
+        host.surfaces.register({
+          id: "exclusive-takeover",
+          label: "Exclusive Takeover",
+          description: "Claims the right rail",
+          listed: false,
+          preferredChrome: "inspector",
+          preferredSlot: "right",
+          regionClaim: "exclusive",
+          Render: () => null,
+        });
+      },
+      { source: "manifest" },
+    );
+    try {
+      const { result } = renderHook(
+        () => ({ layout: useLayoutPort() }),
+        { wrapper: FullProviderWrapper },
+      );
+
+      let rightFilesId = "";
+      let rightChatId = "";
+      let exclusiveId = "";
+      act(() => {
+        rightFilesId = result.current.layout.openSurface({
+          kind: "files",
+          regionAffinity: "right",
+          placement: "tab",
+          title: "Files",
+        });
+        rightChatId = result.current.layout.openSurface({
+          kind: "chat",
+          regionAffinity: "right",
+          placement: "tab",
+          title: "Side Chat",
+          params: { sessionId: "side-session-park" },
+        });
+        result.current.layout.focusSurface(rightFilesId);
+      });
+
+      act(() => {
+        exclusiveId = result.current.layout.openSurface({
+          kind: "extension",
+          surfaceId: "exclusive-park-test",
+          extensionId: "lens.test.park-exclusive",
+          extensionSurfaceId: "exclusive-takeover",
+          regionAffinity: "right",
+          regionClaim: "exclusive",
+          exit: { kind: "close-surface", surfaceId: "exclusive-park-test" },
+          title: "Exclusive Takeover",
+        });
+      });
+      const afterExclusive = result.current.layout.state;
+      expect(afterExclusive.regions.right.activeSurfaceId).toBe(exclusiveId);
+      expect(surfaceIdsInTree(afterExclusive.regions.right.previousTree ?? null)).toEqual([
+        rightFilesId,
+        rightChatId,
+      ]);
+      expect(afterExclusive.surfaces[rightFilesId]).toBeDefined();
+      expect(afterExclusive.surfaces[rightChatId]).toBeDefined();
+
+      // Closing the exclusive surface keeps the parked tabs and restores them on reopen.
+      act(() => {
+        result.current.layout.closeSurface(exclusiveId);
+      });
+      expect(result.current.layout.state.regions.right.mode).toBe("closed");
+      expect(surfaceIdsInTree(result.current.layout.state.regions.right.previousTree ?? null)).toEqual([
+        rightFilesId,
+        rightChatId,
+      ]);
+      act(() => {
+        result.current.layout.restoreRegion("right");
+      });
+      expect(result.current.layout.state.regions.right.mode).toBe("open");
+      expect(surfaceIdsInTree(result.current.layout.state.regions.right.tree)).toEqual([
+        rightFilesId,
+        rightChatId,
+      ]);
+      expect(result.current.layout.state.regions.right.activeSurfaceId).toBe(rightFilesId);
+    } finally {
+      await exclusiveExt.dispose();
+    }
+  });
 });

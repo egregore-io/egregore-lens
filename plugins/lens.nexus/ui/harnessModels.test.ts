@@ -414,8 +414,8 @@ it("refuses local SDK failure without falling back to backend and routes remote 
 });
 
 it("clears immediately on two-stage NexusStore switch, waits while roster is held, and refreshes on publication", async () => {
-  let gatewayUrl = "bridge://local";
-  let recordingMode: "bridge" | "gateway" = "bridge";
+  let gatewayUrl = "http://127.0.0.1:4100";
+  let localGatewayUrl: string | null = "http://127.0.0.1:4100";
   let holdMembers = false;
   const pendingMembers: { release?: () => void } = {};
 
@@ -443,7 +443,8 @@ it("clears immediately on two-stage NexusStore switch, waits while roster is hel
         configured: true,
         connected: true,
         gatewayUrl,
-        recordingMode,
+        localGatewayUrl,
+        recordingMode: "gateway",
         writeAuthenticated: true,
         localOperatorName: "Operator",
         localOperatorProject: "main",
@@ -496,10 +497,10 @@ it("clears immediately on two-stage NexusStore switch, waits while roster is hel
     expect(inventory.getAvailabilitySnapshot().harnesses.map((h) => h.kind)).toEqual(["claude"]);
     expect(seen).toHaveLength(1);
 
-    // Stage 1: switch local bridge -> remote Gateway while remote roster is held.
+    // Stage 1: switch confirmed local -> remote Gateway while remote roster is held.
     // announceAuthority bumps sourceEpoch and sets replacingPublishedAuthority=true while old local status still stands.
     gatewayUrl = "https://remote.example:4100";
-    recordingMode = "gateway";
+    localGatewayUrl = null;
     holdMembers = true;
     const switching = nexusStore.refresh();
     await waitFor(() => expect(nexusStore.replacingPublishedAuthority).toBe(true));

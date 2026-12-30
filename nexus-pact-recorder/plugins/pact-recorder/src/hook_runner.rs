@@ -181,7 +181,7 @@ impl LanePool {
                 if err.code != "idempotency_conflict" {
                     self.release(&key);
                 }
-                let code = match err.code {
+                let code = match err.code.as_str() {
                     "recording_locked" => "backpressure",
                     "idempotency_conflict" => "idempotency_conflict",
                     _ => "unavailable",
@@ -286,7 +286,7 @@ impl LanePool {
                 if err.code != "idempotency_conflict" {
                     self.release(&key);
                 }
-                let code = match err.code {
+                let code = match err.code.as_str() {
                     "recording_locked" => "backpressure",
                     "idempotency_conflict" => "idempotency_conflict",
                     _ => "unavailable",

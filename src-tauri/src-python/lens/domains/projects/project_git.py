@@ -595,9 +595,11 @@ def _is_file_open_by_any_process(lock_path: Path, lock_id: tuple[int, int]) -> b
 
     proc_dir = Path("/proc")
     if proc_dir.is_dir():
+        my_uid = os.getuid() if hasattr(os, "getuid") else None
+        if my_uid is None:
+            return None
         try:
-            self_fd_dir = proc_dir / "self" / "fd"
-            os.listdir(self_fd_dir)
+            os.listdir(proc_dir / "self" / "fd")
         except OSError:
             return None
         try:
@@ -605,17 +607,32 @@ def _is_file_open_by_any_process(lock_path: Path, lock_id: tuple[int, int]) -> b
         except OSError:
             return None
         for pid in pids:
-            fd_dir = proc_dir / pid / "fd"
+            pdir = proc_dir / pid
             try:
-                fds = os.listdir(fd_dir)
-            except (FileNotFoundError, ProcessLookupError, NotADirectoryError, PermissionError):
+                pstat = os.stat(pdir)
+            except (FileNotFoundError, ProcessLookupError, NotADirectoryError):
                 continue
             except OSError:
+                # Cannot determine whether this PID is a potential holder; fail closed.
+                return None
+            potential_holder = pstat.st_uid == my_uid
+            fd_dir = pdir / "fd"
+            try:
+                fds = os.listdir(fd_dir)
+            except (FileNotFoundError, ProcessLookupError, NotADirectoryError):
+                continue
+            except OSError:
+                if potential_holder:
+                    return None
                 continue
             for fd_name in fds:
                 try:
                     st = os.stat(fd_dir / fd_name)
+                except (FileNotFoundError, ProcessLookupError, NotADirectoryError):
+                    continue
                 except OSError:
+                    if potential_holder:
+                        return None
                     continue
                 if (st.st_dev, st.st_ino) == lock_id:
                     return True
@@ -793,8 +810,47 @@ def _inspect_index_lock(
     )
 
 
+@contextmanager
+def _index_lock_recovery_mutex(git_dir: Path) -> Iterator[bool]:
+    """Serialize competing stale-lock recoverers across threads and processes.
+
+    Yields True when this caller owns the exclusive recovery lock, or False if
+    another recoverer currently holds it (so this caller must defer rather than
+    racing to unlink a lock file).
+    """
+    mutex_path = git_dir / ".lens-index-recovery.lock"
+    flags = os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(mutex_path, flags, 0o600)
+    except OSError:
+        yield False
+        return
+    mutex_id: tuple[int, int] | None = None
+    try:
+        st = os.fstat(fd)
+        mutex_id = (st.st_dev, st.st_ino)
+        os.close(fd)
+        fd = -1
+        yield True
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        if mutex_id is not None and _same_file_identity(mutex_path, mutex_id):
+            try:
+                mutex_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
 def _move_aside_stale_lock(git_dir: Path, lock_id: tuple[int, int]) -> str | None:
-    """Atomically move aside a confirmed stale `index.lock` without overwriting any file."""
+    """Atomically move aside a confirmed stale `index.lock` without overwriting any file.
+
+    Callers must hold `_index_lock_recovery_mutex(git_dir)` so competing recoverers
+    cannot both validate the stale lock and have the second unlink a new writer's lock.
+    """
     lock_path = git_dir / "index.lock"
     if not _same_file_identity(lock_path, lock_id):
         return None
@@ -842,14 +898,27 @@ def _maybe_recover_stale_index_lock(
     stale_seconds: float | None = None,
 ) -> tuple[bool, str | None, _IndexLockInspection]:
     """If `index.lock` is confirmed orphaned, move it aside and return `(cleared, backup_name, info)`."""
-    info = _inspect_index_lock(project_dir, git_dir, stale_seconds=stale_seconds)
-    if not info.present:
-        return False, None, info
-    if not info.stale or info.lock_id is None:
-        return False, None, info
-    backup_name = _move_aside_stale_lock(git_dir, info.lock_id)
-    if backup_name is None:
-        return False, None, _inspect_index_lock(project_dir, git_dir, stale_seconds=stale_seconds)
+    pre_info = _inspect_index_lock(project_dir, git_dir, stale_seconds=stale_seconds)
+    if not pre_info.present or not pre_info.stale or pre_info.lock_id is None:
+        return False, None, pre_info
+    with _index_lock_recovery_mutex(git_dir) as acquired:
+        if not acquired:
+            return False, None, _IndexLockInspection(
+                present=True,
+                stale=False,
+                lock_id=pre_info.lock_id,
+                age_seconds=pre_info.age_seconds,
+                size_bytes=pre_info.size_bytes,
+                reason="another recoverer is checking index.lock",
+            )
+        # Re-inspect inside the recovery mutex so a fresh lock created by a new
+        # writer after the first recoverer finished is never touched.
+        info = _inspect_index_lock(project_dir, git_dir, stale_seconds=stale_seconds)
+        if not info.present or not info.stale or info.lock_id is None:
+            return False, None, info
+        backup_name = _move_aside_stale_lock(git_dir, info.lock_id)
+        if backup_name is None:
+            return False, None, _inspect_index_lock(project_dir, git_dir, stale_seconds=stale_seconds)
     logger.warning(
         "[project_git] moved stale index.lock in %s aside to %s (age=%.0fs, size=%d bytes)",
         project_dir,

@@ -1872,3 +1872,124 @@ def test_release_active_index_locks_only_unlinks_matching_identity(tmp_path: Pat
     project_git._release_active_index_locks()
     assert not lock_own.exists()
     assert lock_other.exists()
+
+
+def test_unreadable_same_user_proc_fd_fails_closed_and_keeps_live_lock(tmp_path: Path, monkeypatch):
+    home = tmp_path / "unreadable-proc-fd"
+    (home / "docs").mkdir(parents=True)
+    (home / "docs" / "base.md").write_text("# Base\n", encoding="utf-8")
+    assert project_git.ensure_project_git_repo(home).status == "initialized"
+
+    lock_path = _make_aged_empty_lock(home / ".git", age_seconds=900.0)
+    my_pid = str(os.getpid())
+    real_listdir = os.listdir
+
+    def fake_listdir(path):
+        text = os.fspath(path)
+        if text == f"/proc/{my_pid}/fd":
+            raise PermissionError("simulated unreadable same-user fd directory")
+        return real_listdir(path)
+
+    # First verify self/fd check itself fails closed.
+    monkeypatch.setattr(project_git.os, "listdir", fake_listdir)
+    res_self = project_git.ensure_project_git_repo(home)
+    assert res_self.status == "deferred_git_operation"
+    assert lock_path.exists()
+    assert list((home / ".git").glob("index.lock.stale-*")) == []
+
+    # Now simulate a DIFFERENT same-user PID whose /proc/<pid>/fd raises PermissionError.
+    other_pid = "999999"
+    real_scandir = os.scandir
+    real_stat = os.stat
+    my_uid = os.getuid()
+
+    class _FakeEntry:
+        def __init__(self, name: str):
+            self.name = name
+
+    def fake_scandir(path):
+        if os.fspath(path) == "/proc":
+            return [_FakeEntry(other_pid)]
+        return real_scandir(path)
+
+    def fake_stat(path, *args, **kwargs):
+        if os.fspath(path) == f"/proc/{other_pid}":
+            return type("Stat", (), {"st_uid": my_uid})()
+        return real_stat(path, *args, **kwargs)
+
+    def fake_listdir_other(path):
+        if os.fspath(path) == f"/proc/{other_pid}/fd":
+            raise PermissionError("simulated unreadable same-user holder")
+        return real_listdir(path)
+
+    monkeypatch.setattr(project_git.os, "scandir", fake_scandir)
+    monkeypatch.setattr(project_git.os, "stat", fake_stat)
+    monkeypatch.setattr(project_git.os, "listdir", fake_listdir_other)
+    res_other = project_git.ensure_project_git_repo(home)
+    assert res_other.status == "deferred_git_operation"
+    assert lock_path.exists()
+    assert list((home / ".git").glob("index.lock.stale-*")) == []
+
+
+def test_competing_recoverers_never_delete_new_writers_lock_at_handoff(tmp_path: Path, monkeypatch):
+    import threading
+
+    home = tmp_path / "competing-recoverers"
+    (home / "docs").mkdir(parents=True)
+    (home / "docs" / "base.md").write_text("# Base\n", encoding="utf-8")
+    assert project_git.ensure_project_git_repo(home).status == "initialized"
+
+    git_dir = home / ".git"
+    lock_path = _make_aged_empty_lock(git_dir, age_seconds=900.0)
+    stale_id = (os.lstat(lock_path).st_dev, os.lstat(lock_path).st_ino)
+
+    first_in_mutex = threading.Event()
+    second_tried = threading.Event()
+    new_writer_ready = threading.Event()
+    real_move = project_git._move_aside_stale_lock
+
+    def slow_move(target_git_dir: Path, lock_id: tuple[int, int]) -> str | None:
+        first_in_mutex.set()
+        assert second_tried.wait(timeout=5.0)
+        return real_move(target_git_dir, lock_id)
+
+    monkeypatch.setattr(project_git, "_move_aside_stale_lock", slow_move)
+
+    results: dict[str, tuple[bool, str | None]] = {}
+
+    def recover_one():
+        cleared, backup, _ = project_git._maybe_recover_stale_index_lock(home, git_dir)
+        results["one"] = (cleared, backup)
+
+    def recover_two():
+        assert first_in_mutex.wait(timeout=5.0)
+        # Try to recover while recoverer one holds the mutex -> must defer.
+        cleared, backup, _ = project_git._maybe_recover_stale_index_lock(home, git_dir)
+        results["two_during"] = (cleared, backup)
+        second_tried.set()
+        # Wait until recoverer one finishes and a new git writer acquires a fresh lock.
+        assert new_writer_ready.wait(timeout=5.0)
+        cleared_after, backup_after, _ = project_git._maybe_recover_stale_index_lock(home, git_dir)
+        results["two_after"] = (cleared_after, backup_after)
+
+    t1 = threading.Thread(target=recover_one)
+    t2 = threading.Thread(target=recover_two)
+    t1.start()
+    t2.start()
+    t1.join(timeout=5.0)
+
+    # New writer acquires a fresh index.lock immediately after recoverer one finishes.
+    assert results["one"][0] is True
+    assert results["two_during"] == (False, None)
+    assert not lock_path.exists()
+    lock_path.write_bytes(b"live-writer-lock")
+    new_writer_id = (os.lstat(lock_path).st_dev, os.lstat(lock_path).st_ino)
+    assert new_writer_id != stale_id
+    new_writer_ready.set()
+    t2.join(timeout=5.0)
+
+    assert results["two_after"] == (False, None)
+    assert lock_path.exists()
+    assert (os.lstat(lock_path).st_dev, os.lstat(lock_path).st_ino) == new_writer_id
+    assert lock_path.read_bytes() == b"live-writer-lock"
+    assert not (git_dir / ".lens-index-recovery.lock").exists()

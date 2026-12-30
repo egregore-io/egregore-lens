@@ -1,6 +1,7 @@
 import type { SessionBriefTelemetry } from "@/ui/features/sessionBrief/telemetryContract";
 import type { ChatTelemetryAddOnCapability } from "@/ui/workbench/contracts";
-import { isLivePresence } from "./model";
+import { newestProxyQuota } from "./usageRuntimeQuota";
+import { isLivePresence, type NexusRuntime } from "./model";
 import type { RuntimeSnapshotState } from "./runtimeSnapshotState";
 import type { RuntimeTelemetry, TokenUsageObservation, ContextObservation, AccountQuotaObservation } from "./runtimeTelemetry";
 
@@ -167,6 +168,7 @@ function composerUsageVendor(harness: string): ChatTelemetryAddOnCapability["usa
 export function buildComposerTelemetry(
   snapshot: RuntimeSnapshotState | undefined,
   connected: boolean,
+  localRuntimes?: readonly NexusRuntime[],
 ): ChatTelemetryAddOnCapability {
   const unavailable = (state: string): ChatTelemetryAddOnCapability => ({
     context: { state }, usage: { state, windows: [] },
@@ -218,7 +220,7 @@ export function buildComposerTelemetry(
     };
   } else if (context?.status === "invalid") result.context.state = "Unavailable";
   else if (context?.capability === "unsupported") result.context.state = "Not supported";
-  const quota = telemetry?.quota;
+  const quota = newestProxyQuota(telemetry?.quota, localRuntimes);
   if (quota?.status === "observed" && quota.observation != null) {
     const value = quota.observation;
     result.usage = {

@@ -41,7 +41,12 @@ display data; only the Nexus plugin understands the Nexus wire schema.
 8. Reuse composer controls: the ring shows context remaining; its popover shows
    usage-limit windows and reset times. Here “usage” means native allowance,
    not cumulative token totals. Account limits remain account-scoped even when
-   inspected from an agent. When canonical `runtime.snapshot` `telemetry.quota`
+   inspected from an agent. For a local session, the composer uses the latest
+   proxy reading for its explicit account reference from the local fleet. It
+   retains the reading's provenance and the selected session's own context.
+   After a window resets, hide its number until a new reading arrives. Show
+   whole percentages, reported model groups and the age of readings older
+   than fifteen minutes. When canonical `runtime.snapshot` `telemetry.quota`
    has no observed windows for an exact live bound Nexus session whose harness/provider
    is known (`claude`, `codex`, `agy`, `opencode-go`, `glm`), the composer popover
    may fall back to Lens's already-mounted `UsagePort` (`useUsage()`) store for

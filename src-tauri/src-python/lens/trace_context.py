@@ -5,7 +5,6 @@ from __future__ import annotations
 from contextvars import ContextVar, Token
 from datetime import datetime, timezone
 import json
-import logging
 import os
 from pathlib import Path
 import queue
@@ -14,37 +13,24 @@ import socket
 import threading
 import time
 from typing import Any
-from urllib import error as urllib_error
-from urllib import parse as urllib_parse
-from urllib import request as urllib_request
 import uuid
 
 from lens.appspace import LOGS_ROOT
-from lens.program_identity import ProgramIdentityError, gateway_token
 
 NEXUS_TRACE_HEADER = "X-Nexus-Trace-Id"
-NEXUS_PROGRAM_TOKEN_HEADER = "X-Nexus-Program-Token"
 LENS_NEXUS_LOG_FILE = "lens-nexus.jsonl"
 LENS_NEXUS_CHAT_LOG_FILE = "lens-nexus-chat.jsonl"
 LENS_NEXUS_CHAT_COMPONENT = "lens.nexus.chat"
 LOG_SCHEMA_VERSION = 1
 MAX_ROTATE_BYTES = 10 * 1024 * 1024
 MAX_ROTATE_BACKUPS = 3
-MAX_INGEST_HTTP_BATCH = 200
-MAX_INGEST_HTTP_BYTES = 512 * 1024
-_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+MAX_SPOOL_BYTES = MAX_ROTATE_BYTES
 
 _CURRENT_TRACE_ID: ContextVar[str | None] = ContextVar("lens_nexus_trace_id", default=None)
 _WRITE_LOCK = threading.Lock()
 _SPOOL_LOCK = threading.Lock()
+_SPOOL_SEQ = 0
 _HOSTNAME = socket.gethostname()
-_TRACE_IDENTITY_WARNING = threading.Event()
-
-
-def _note_trace_identity_failure() -> None:
-    if not _TRACE_IDENTITY_WARNING.is_set():
-        _TRACE_IDENTITY_WARNING.set()
-        logging.getLogger(__name__).warning("Nexus refused Lens log delivery. Traces are queued locally.")
 
 
 def resolve_nexus_home() -> Path | None:
@@ -60,160 +46,141 @@ def resolve_nexus_home() -> Path | None:
     return None
 
 
-def _is_loopback_http_url(raw: str) -> bool:
-    try:
-        parsed = urllib_parse.urlparse(raw)
-    except ValueError:
-        return False
-    if parsed.scheme != "http":
-        return False
-    host = (parsed.hostname or "").lower()
-    return host in _LOOPBACK_HOSTS
+_LENS_SPOOL_FILE_RE = re.compile(
+    r"^spool-lens-(\d{16,})-(\d+)-(\d{6,})-[0-9a-f]{8}\.jsonl$"
+)
 
 
-def _resolve_local_gateway_url(nexus_home: Path, explicit_url: str | None = None) -> str | None:
-    candidates: list[str] = []
-    if explicit_url and explicit_url.strip():
-        candidates.append(explicit_url.strip())
-    env_url = os.environ.get("LENS_NEXUS_GATEWAY_URL", "").strip()
-    if env_url:
-        candidates.append(env_url)
-    discovery_path = nexus_home / "gateway.json"
+def _is_lens_spool_name(name: str) -> bool:
+    return name == "spool-lens.jsonl" or bool(_LENS_SPOOL_FILE_RE.match(name))
+
+
+def _spool_sort_key(name: str, mtime_ns: int) -> tuple[int, int, int, str]:
+    match = _LENS_SPOOL_FILE_RE.match(name)
+    if match:
+        return (mtime_ns, int(match.group(1)), int(match.group(3)), name)
+    return (mtime_ns, 0, 0, name)
+
+
+def _prune_spool_retention(logs_dir: Path, incoming_bytes: int, max_bytes: int) -> None:
+    """Prune oldest `spool-lens*.jsonl` batches so total pending bytes stay within `max_bytes`."""
+    candidates: list[tuple[tuple[int, int, int, str], Path, int]] = []
+    total = 0
     try:
-        if discovery_path.is_file():
-            doc = json.loads(discovery_path.read_text(encoding="utf-8"))
-            if isinstance(doc, dict):
-                url = doc.get("url")
-                if isinstance(url, str) and url.strip():
-                    candidates.append(url.strip())
-                else:
-                    port = doc.get("port")
-                    if isinstance(port, int) and 0 < port < 65536:
-                        candidates.append(f"http://127.0.0.1:{port}")
-    except (OSError, ValueError):
-        pass
-    for candidate in candidates:
-        if _is_loopback_http_url(candidate):
-            return candidate.rstrip("/")
-    return None
+        with os.scandir(logs_dir) as entries:
+            for entry in entries:
+                if not _is_lens_spool_name(entry.name):
+                    continue
+                try:
+                    if entry.is_symlink() or not entry.is_file(follow_symlinks=False):
+                        continue
+                    st = entry.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                total += st.st_size
+                candidates.append((_spool_sort_key(entry.name, st.st_mtime_ns), Path(entry.path), st.st_size))
+    except OSError:
+        return
+
+    if total + incoming_bytes <= max_bytes:
+        return
+
+    candidates.sort(key=lambda item: item[0])
+    for _order_key, path, size in candidates:
+        if total + incoming_bytes <= max_bytes:
+            break
+        try:
+            if not path.is_symlink():
+                path.unlink()
+        except FileNotFoundError:
+            pass
+        except OSError:
+            continue
+        total = max(0, total - size)
 
 
 def _append_records_to_spool(nexus_home: Path, records: list[dict[str, Any]]) -> None:
-    """Append unsent Lens records to `$NEXUS_HOME/logs/spool-lens.jsonl` for Nexus owner drain."""
+    """Atomically publish a closed scrubbed Lens batch to `$NEXUS_HOME/logs/spool-lens-*.jsonl`."""
+    global _SPOOL_SEQ
     if not records:
         return
     try:
-        spool = nexus_home / "logs" / "spool-lens.jsonl"
-        lines = "".join(
-            json.dumps(rec, ensure_ascii=False, separators=(",", ":"), default=str) + "\n"
+        if nexus_home.is_symlink():
+            return
+        max_bytes = max(1, int(MAX_SPOOL_BYTES))
+        encoded_lines = [
+            (json.dumps(rec, ensure_ascii=False, separators=(",", ":"), default=str) + "\n").encode("utf-8")
             for rec in records
-        )
+        ]
+        # Keep the newest records within the retention ceiling if a single batch exceeds max_bytes.
+        kept: list[bytes] = []
+        kept_bytes = 0
+        for line_bytes in reversed(encoded_lines):
+            if kept and (kept_bytes + len(line_bytes)) > max_bytes:
+                break
+            if not kept and len(line_bytes) > max_bytes:
+                continue
+            kept.append(line_bytes)
+            kept_bytes += len(line_bytes)
+        if not kept:
+            return
+        kept.reverse()
+        payload = b"".join(kept)
+
+        logs_dir = nexus_home / "logs"
         with _SPOOL_LOCK:
-            spool.parent.mkdir(parents=True, exist_ok=True)
-            with spool.open("a", encoding="utf-8") as handle:
-                handle.write(lines)
+            if logs_dir.is_symlink():
+                return
+            logs_dir.mkdir(parents=True, exist_ok=True)
+            if logs_dir.is_symlink():
+                return
+            _prune_spool_retention(logs_dir, len(payload), max_bytes)
+            _SPOOL_SEQ += 1
+            seq = _SPOOL_SEQ
+            ts_ms = int(time.time() * 1000)
+            pid = os.getpid()
+            nonce = uuid.uuid4().hex[:8]
+            tmp_path = logs_dir / f".spool-lens.{ts_ms}.{pid}.{seq}.{nonce}.tmp"
+            target_path = logs_dir / f"spool-lens-{ts_ms:016d}-{pid}-{seq:06d}-{nonce}.jsonl"
+
+            open_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+            if hasattr(os, "O_NOFOLLOW"):
+                open_flags |= os.O_NOFOLLOW
+            if hasattr(os, "O_BINARY"):
+                open_flags |= os.O_BINARY
+            fd = os.open(str(tmp_path), open_flags, 0o600)
+            try:
+                with os.fdopen(fd, "wb") as handle:
+                    handle.write(payload)
+                    handle.flush()
+                if target_path.is_symlink():
+                    tmp_path.unlink(missing_ok=True)
+                    return
+                os.replace(tmp_path, target_path)
+            except BaseException:
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                raise
     except OSError:
         pass
-
-
-class _NoRedirect(urllib_request.HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):
-        return None
-
-
-_NO_PROXY_OPENER = urllib_request.build_opener(urllib_request.ProxyHandler({}), _NoRedirect())
-
-
-def _post_batch_once(
-    endpoint_url: str,
-    payload_bytes: bytes,
-    *,
-    program_token: str,
-    timeout: float = 1.5,
-) -> int:
-    headers = {"Content-Type": "application/json"}
-    headers[NEXUS_PROGRAM_TOKEN_HEADER] = program_token
-    req = urllib_request.Request(
-        endpoint_url,
-        data=payload_bytes,
-        headers=headers,
-        method="POST",
-    )
-    try:
-        with _NO_PROXY_OPENER.open(req, timeout=timeout) as resp:
-            return int(getattr(resp, "status", 200))
-    except urllib_error.HTTPError as err:
-        return int(err.code)
-    except (OSError, urllib_error.URLError, ValueError):
-        return 0
 
 
 def _deliver_records_to_nexus(
     nexus_home: Path,
     records: list[dict[str, Any]],
     *,
-    gateway_url: str | None = None,
+    gateway_url: str | None = None,  # noqa: ARG001 - kept for signature compatibility; never uses HTTP
 ) -> None:
-    """Forward batched Lens logs to Nexus owner via loopback `POST /api/v1/logs`; spool on failure."""
+    """Write batched Lens logs directly to Nexus's local spool (never calls HTTP Gateway)."""
     if not records:
         return
-    resolved_url = _resolve_local_gateway_url(nexus_home, explicit_url=gateway_url)
-    if not resolved_url:
-        _append_records_to_spool(nexus_home, records)
-        return
-
-    endpoint = f"{resolved_url}/api/v1/logs"
-    try:
-        token = gateway_token(resolved_url, nexus_home=nexus_home)
-    except ProgramIdentityError:
-        _note_trace_identity_failure()
-        _append_records_to_spool(nexus_home, records)
-        return
-
-    # Split into chunks bounded by both record count and payload byte size.
-    idx = 0
-    while idx < len(records):
-        chunk: list[dict[str, Any]] = []
-        chunk_bytes = 20  # {"records":[]}
-        while idx < len(records) and len(chunk) < MAX_INGEST_HTTP_BATCH:
-            item = records[idx]
-            encoded_len = len(json.dumps(item, ensure_ascii=False, separators=(",", ":"), default=str).encode("utf-8")) + 1
-            if chunk and (chunk_bytes + encoded_len) > MAX_INGEST_HTTP_BYTES:
-                break
-            chunk.append(item)
-            chunk_bytes += encoded_len
-            idx += 1
-
-        payload_bytes = json.dumps(
-            {"records": chunk},
-            ensure_ascii=False,
-            separators=(",", ":"),
-            default=str,
-        ).encode("utf-8")
-
-        status = _post_batch_once(endpoint, payload_bytes, program_token=token)
-        if status == 401:
-            try:
-                refreshed = gateway_token(
-                    resolved_url, nexus_home=nexus_home, force_refresh=True, denied_token=token
-                )
-            except ProgramIdentityError:
-                refreshed = None
-            if refreshed and refreshed != token:
-                token = refreshed
-                status = _post_batch_once(endpoint, payload_bytes, program_token=token)
-
-        if status in (401, 403):
-            _note_trace_identity_failure()
-        if not (200 <= status < 300):
-            # Gateway unavailable or rejected: fall back to owner-drained spool for remaining records.
-            _append_records_to_spool(nexus_home, chunk + records[idx:])
-            return
-        _TRACE_IDENTITY_WARNING.clear()
+    _append_records_to_spool(nexus_home, records)
 
 
 class _NexusLogsForwarder:
-    """Non-blocking batched background forwarder posting Lens logs to Nexus `POST /api/v1/logs` ."""
+    """Non-blocking batched background writer appending Lens logs to `$NEXUS_HOME/logs/spool-lens.jsonl`."""
 
     def __init__(self) -> None:
         self._queue: queue.Queue[tuple[Path, str | None, dict[str, Any]] | None] = queue.Queue(maxsize=8192)
@@ -227,7 +194,7 @@ class _NexusLogsForwarder:
         with self._lock:
             if self._thread is not None and self._thread.is_alive():
                 return
-            t = threading.Thread(target=self._run, name="lens-nexus-logs-http", daemon=True)
+            t = threading.Thread(target=self._run, name="lens-nexus-logs-spool", daemon=True)
             t.start()
             self._thread = t
 
@@ -293,7 +260,7 @@ _NEXUS_LOGS_FORWARDER = _NexusLogsForwarder()
 
 
 def flush_nexus_logs_db_forwarder(timeout: float = 2.0) -> None:
-    """Wait until all queued Lens records have been posted to Nexus Gateway or spooled."""
+    """Wait until all queued Lens records have been appended to the local Nexus spool."""
     _NEXUS_LOGS_FORWARDER.flush(timeout=timeout)
 
 _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
@@ -433,7 +400,7 @@ def emit_lens_nexus_event(
     nexus_gateway_url: str | None = None,
 ) -> dict[str, Any]:
     """Append one always-on canonical revision 1 structured log record to <LOGS_ROOT>/lens-nexus.jsonl
-    and forward asynchronously to Nexus via loopback `POST /api/v1/logs` with `spool-lens.jsonl` fallback."""
+    and queue it for local `$NEXUS_HOME/logs/spool-lens.jsonl` drain (never calls HTTP Gateway)."""
     ts_ms = int(time.time() * 1000)
     ts = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).isoformat().replace("+00:00", "Z")
     norm_level = level.lower()

@@ -13,6 +13,7 @@ function fixture() {
   // Include static imports so each entry point reaches its own refusal check.
   for (const name of [
     "build-electron-prealpha.mjs",
+    "verify-nexus-package.mjs",
     "bundle-officecli.mjs",
     "build-electron-appimage.mjs",
     "build-electron-deb.mjs",

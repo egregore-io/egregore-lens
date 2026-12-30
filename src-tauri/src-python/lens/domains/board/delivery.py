@@ -307,7 +307,8 @@ async def collect_nexus_runtime_facts_async(app_handle: Any) -> dict[str, dict[s
 
     facts: dict[str, dict[str, Any]] = {}
     try:
-        res = await dispatch("nexus.members", {}, app_handle)
+        handle = app_handle if app_handle is not None else get_host_app_handle()
+        res = await dispatch("nexus.members", {}, handle)
         data = res.model_dump(by_alias=True) if hasattr(res, "model_dump") else (res if isinstance(res, dict) else {})
         members = data.get("members") if isinstance(data, dict) else []
         if not isinstance(members, list):

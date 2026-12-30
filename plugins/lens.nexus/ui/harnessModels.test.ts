@@ -9,6 +9,7 @@ import {
 import { refusedModel, resolveModel, useFirstModel } from "./harnessModels";
 import type { HarnessModel, HarnessModels } from "./model";
 import type { PluginContext } from "./plugin-api";
+import { createLegacyNexusSystemAdapter } from "./nexusSystemStore";
 import { NexusUi } from "./runtime";
 import { NexusStore } from "./store";
 
@@ -317,6 +318,23 @@ it("reads local program availability and models via SDK Program without calling 
   expect(seen.map((entry) => entry.method)).toEqual(["harness.availability", "harness.models"]);
   expect(seen[1]!.params).toEqual({ kind: "opencode", refresh: true });
   expect(invoke).not.toHaveBeenCalled();
+});
+
+it("checks installed programs through the local SDK without a Gateway", async () => {
+  const program = { installed: true, signedInState: "signed_in", launchable: { headed: false, headless: true } };
+  const { binding, seen } = makeProgramBinding(() => ({
+    checkedAtMs: 12345,
+    harnesses: [
+      { ...program, kind: "codex", signedInState: "signed_out" },
+      { ...program, kind: "opencode" },
+      { ...program, kind: "claude", installed: false, signedInState: "signed_out" },
+    ],
+  }));
+  const invoke = vi.fn().mockResolvedValue({ findings: [] });
+  const { ui } = makeProgramRuntimeStub({ gatewayUrl: null, connect: async () => binding, invoke });
+  await createLegacyNexusSystemAdapter(ui).runCheckup!();
+  expect(seen.map((entry) => entry.method)).toEqual(["harness.availability"]);
+  expect(invoke.mock.calls).toEqual([["system_checkup", { programIssues: { codex: expect.any(String) } }]]);
 });
 
 it("refuses local SDK failure without falling back to backend and routes remote Gateway reads to backend", async () => {

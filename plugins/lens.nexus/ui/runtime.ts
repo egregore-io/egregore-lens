@@ -1916,7 +1916,7 @@ export class NexusUi {
     ].join("\0");
   }
 
-  async readHarnessAvailability<T = unknown>(): Promise<T | null> {
+  async readHarnessAvailability<T = unknown>(options?: { localOnly?: boolean }): Promise<T | null> {
     if (this.store.replacingPublishedAuthority) {
       throw new Error("Nexus source is switching while reading program availability.");
     }
@@ -1940,6 +1940,7 @@ export class NexusUi {
       }
       return projectProgramAvailability(answer.value) as unknown as T;
     }
+    if (options?.localOnly) return null;
     const result = await this.ctx.backend.invoke<T | null>("harness_availability", {});
     if (this.store.replacingPublishedAuthority || this.programSourceSignature() !== startSource) {
       throw new Error("Nexus source changed while reading program availability.");

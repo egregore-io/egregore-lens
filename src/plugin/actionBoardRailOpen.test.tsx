@@ -632,15 +632,15 @@ describe("Action Board rail ticket open regression", () => {
       let rightChatId = "";
       let rightFilesId = "";
       let bottomTerminalId = "";
-      let mainChatId = "";
+      const activeMainSurface = () => {
+        const mainId = result.current.layout.state.regions.main.activeSurfaceId ?? "";
+        return result.current.layout.state.surfaces[mainId];
+      };
       act(() => {
-        mainChatId = result.current.layout.openSurface({
-          kind: "chat",
-          regionAffinity: "main",
-          placement: "tab",
-          title: "Main Chat",
-          params: { sessionId: "main-session" },
-        });
+        result.current.navigation.to({ kind: "session", sessionId: "main-session" });
+      });
+      expect(activeMainSurface()?.kind).toBe("chat");
+      act(() => {
         rightChatId = result.current.layout.openSurface({
           kind: "chat",
           regionAffinity: "right",
@@ -688,6 +688,7 @@ describe("Action Board rail ticket open regression", () => {
           title: "Action Board",
         });
       });
+      expect(activeMainSurface()?.extensionSurfaceId).toBe("action-board");
       assertUnchanged();
       expect(
         Object.values(result.current.layout.state.surfaces).some(
@@ -701,10 +702,11 @@ describe("Action Board rail ticket open regression", () => {
       });
       assertUnchanged();
 
-      // Return to chat in main: right rail & bottom drawer stay untouched.
+      // Return to chat in main: confirm chat is actually active and side regions stay untouched.
       act(() => {
-        result.current.layout.focusSurface(mainChatId);
+        result.current.navigation.to({ kind: "session", sessionId: "main-session" });
       });
+      expect(activeMainSurface()?.kind).toBe("chat");
       assertUnchanged();
 
       // Re-open Action Board and explicitly open shared detail: added next to existing tabs.

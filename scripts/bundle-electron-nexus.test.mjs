@@ -8,6 +8,7 @@ import {
   assertKnownBundledDigestsBundled,
   gatewayLibsqlPackageFor,
   matchesLinuxSourceCommit,
+  parseSha256Sums,
   stageOptionalTrayBinary,
 } from "./bundle-electron-nexus.mjs";
 
@@ -87,9 +88,30 @@ test("stageOptionalTrayBinary stages executable nexus-tray on linux and nexus-tr
 test("matchesLinuxSourceCommit accepts exact SHA and matching gateway-annotated SHA and rejects mismatches", () => {
   const sha = "16e56040416a7cd2c0ec71d37b3835a74fa16fa3";
   const other = "bc9749c6a293c8235bdf847180486a0aa95f6611";
+  const gw = "e3e7bfebda7b40c81e3015854c7959159a8eebed";
   assert.equal(matchesLinuxSourceCommit(sha, sha), true);
   assert.equal(matchesLinuxSourceCommit(`${sha} (gateway: ${sha})`, sha), true);
   assert.equal(matchesLinuxSourceCommit(`${sha} (gateway: ${other})`, sha), false);
+  assert.equal(matchesLinuxSourceCommit(`${sha} (gateway: ${gw})`, sha, gw), true);
+  assert.equal(matchesLinuxSourceCommit(`${sha} (gateway: ${other})`, sha, gw), false);
+  assert.equal(matchesLinuxSourceCommit(sha, sha, gw), false);
+  assert.equal(matchesLinuxSourceCommit(`${sha} (gateway: ${gw})`, sha, "bad"), false);
   assert.equal(matchesLinuxSourceCommit(other, sha), false);
   assert.equal(matchesLinuxSourceCommit("", sha), false);
+});
+
+test("parseSha256Sums strips one leading ./ and rejects duplicate or malformed entries", () => {
+  const d1 = "a".repeat(64);
+  const d2 = "b".repeat(64);
+  const d3 = "c".repeat(64);
+  const parsed = parseSha256Sums(`${d1}  ./SOURCE-COMMIT\n${d2}  NEXUS-VERSION\n${d3}  ././nested\n`);
+  assert.equal(parsed.get("SOURCE-COMMIT"), d1);
+  assert.equal(parsed.get("NEXUS-VERSION"), d2);
+  assert.equal(parsed.get("./nested"), d3);
+  assert.equal(parsed.size, 3);
+
+  assert.throws(() => parseSha256Sums(`${d1}  ./SOURCE-COMMIT\n${d2}  SOURCE-COMMIT\n`), /Duplicate SHA256SUMS entry: SOURCE-COMMIT/);
+  assert.throws(() => parseSha256Sums(`${d1}  ./SOURCE-COMMIT\n${d1}  ./SOURCE-COMMIT\n`), /Duplicate SHA256SUMS entry: SOURCE-COMMIT/);
+  assert.throws(() => parseSha256Sums(`${d1}  ./\n`), /Malformed SHA256SUMS entry name/);
+  assert.throws(() => parseSha256Sums(`bad  ./SOURCE-COMMIT\n`), /Malformed SHA256SUMS line/);
 });

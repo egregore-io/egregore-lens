@@ -388,29 +388,60 @@ export async function auditRelocatableNexus({ destDir, hostRoot, versionLock }) 
 
 // Nexus embeds the ACP manifest but no git revision. Bind the revision and
 // binary together through the release inventory pinned outside the stage.
-export function matchesLinuxSourceCommit(rawSourceCommit, expectedCommit) {
+export function matchesLinuxSourceCommit(
+  rawSourceCommit,
+  expectedCommit,
+  expectedGatewayCommit = expectedCommit,
+) {
   const actual = typeof rawSourceCommit === "string" ? rawSourceCommit.trim() : "";
   const expected = typeof expectedCommit === "string" ? expectedCommit.trim() : "";
-  if (!actual || !expected || !/^[0-9a-f]{40}$/i.test(expected)) return false;
-  return (
-    actual === expected ||
-    actual === `${expected} (gateway: ${expected})`
-  );
+  const expectedGw =
+    typeof expectedGatewayCommit === "string" ? expectedGatewayCommit.trim() : "";
+  if (
+    !actual ||
+    !expected ||
+    !/^[0-9a-f]{40}$/i.test(expected) ||
+    !expectedGw ||
+    !/^[0-9a-f]{40}$/i.test(expectedGw)
+  ) {
+    return false;
+  }
+  if (actual === `${expected} (gateway: ${expectedGw})`) return true;
+  return expectedGw === expected && actual === expected;
+}
+
+export function parseSha256Sums(text) {
+  const expected = new Map();
+  const content = typeof text === "string" ? text.replace(/\r?\n$/, "") : "";
+  if (!content) return expected;
+  for (const line of content.split(/\r?\n/)) {
+    const match = /^([0-9a-f]{64})  (.+)$/.exec(line);
+    if (!match) {
+      throw new Error(`Malformed SHA256SUMS line: ${line}`);
+    }
+    const [, digest, rawName] = match;
+    const name = rawName.startsWith("./") ? rawName.slice(2) : rawName;
+    if (!name) {
+      throw new Error(`Malformed SHA256SUMS entry name: ${rawName}`);
+    }
+    if (expected.has(name)) {
+      throw new Error(`Duplicate SHA256SUMS entry: ${name}`);
+    }
+    expected.set(name, digest);
+  }
+  return expected;
 }
 
 export async function verifyLinuxRelease(stage, dest, sourceCommit, release) {
-  if (!matchesLinuxSourceCommit(sourceCommit, release?.sourceCommit)) {
+  const expectedGateway = release?.gatewaySourceCommit ?? release?.sourceCommit;
+  if (!matchesLinuxSourceCommit(sourceCommit, release?.sourceCommit, expectedGateway)) {
     throw new Error("SOURCE-COMMIT does not match the locked Linux x64 release");
   }
   const sums = await fs.readFile(path.join(stage, "SHA256SUMS"));
   if (crypto.createHash("sha256").update(sums).digest("hex") !== release.checksumsSha256) {
     throw new Error("Unrecognized Linux x64 SHA256SUMS");
   }
-  const expected = new Map();
-  for (const line of sums.toString().trimEnd().split("\n")) {
-    const [digest, name] = line.split("  ");
-    expected.set(name, digest);
-  }
+  const expected = parseSha256Sums(sums.toString("utf8"));
   for (const name of ["SOURCE-COMMIT", "NEXUS-VERSION"]) {
     if (await sha256File(path.join(stage, name)) !== expected.get(name)) {
       throw new Error("Release mismatch: " + name);

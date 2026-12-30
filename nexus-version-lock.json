@@ -5,12 +5,13 @@
   "minNexusVersion": "0.3.7",
   "maxNexusVersion": "0.3.x",
   "pythonSdk": {
-    "sourceCommit": "9ea7152c0e5425a7bb5d5217acac06984f47f669",
-    "contentsSha256": "754fd6fff384d7a2e97e9d51967cc894b74cb92de7ca33a1d8b41380e0b5f1a6"
+    "sourceCommit": "44c9f1ff173b8d2799c4a4db4e9432f278c3334a",
+    "contentsSha256": "a97bbf3e1f3b9f3a52f81bc907d1c3d5c48799f3264686364797cefa6da8ef8e"
   },
   "linuxX64Release": {
-    "sourceCommit": "9ea7152c0e5425a7bb5d5217acac06984f47f669",
-    "checksumsSha256": "ed41f5fb666402c3bcc32a19342e8e578f88430c8aa2ecb12e8e3215aec7aa69",
+    "sourceCommit": "44c9f1ff173b8d2799c4a4db4e9432f278c3334a",
+    "gatewaySourceCommit": "e3e7bfebda7b40c81e3015854c7959159a8eebed",
+    "checksumsSha256": "1374a2ba624329faeb8635036f2de836e8020d109e32027d035900ed8276df3b",
     "acpChecksumsSha256": "53595d10bc6cc004917b316a87f2d20f589fa4d228c206edbd52cae25e87c850"
   },
   "win32X64Release": {

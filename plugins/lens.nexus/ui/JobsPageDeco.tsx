@@ -1863,7 +1863,7 @@ export function JobsPageDeco({
                 <IdentityActionPopover
                   identity={job.identity}
                   pending={isPending("identity", job.identity.name)}
-                  disabled={state.busy}
+                  disabled={state.busy || !state.canMutateIdentities}
                   onConfirm={() =>
                     void commands.changeIdentity(
                       job.identity!.name,
@@ -2015,7 +2015,7 @@ export function JobsPageDeco({
                 <IdentityActionPopover
                   identity={identity}
                   pending={isPending("identity", identity.name)}
-                  disabled={state.busy}
+                  disabled={state.busy || !state.canMutateIdentities}
                   onConfirm={() =>
                     void commands.changeIdentity(
                       identity.name,

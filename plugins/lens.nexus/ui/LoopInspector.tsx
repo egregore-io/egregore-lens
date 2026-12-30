@@ -223,7 +223,7 @@ export function LoopInspector({ item, projectLabel, targetLabels, backend, busy,
     {notice && <Panel role="status" className="nxj-notice">{notice}</Panel>}
     <div className="nx-split">
       <div className="nx-stack">
-        {identity && <IdentityCard identity={identity} busy={busy} change={() => changeIdentity?.(identity)} />}
+        {identity && <IdentityCard identity={identity} busy={busy || !changeIdentity} change={() => changeIdentity?.(identity)} />}
         <Panel title="Schedule">
           <div className="nxj-clock-row"><strong className="nxj-clock">{parts.clock || "—"}</strong><JobPill job={item} /></div>
           <p className="nxj-cadence">{[parts.cadence, item.schedule === null ? "" : zone.label].filter(Boolean).join(" · ")}</p>

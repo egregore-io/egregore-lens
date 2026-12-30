@@ -3,6 +3,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LoopsPage } from "./LoopsPage";
+import { setScriptIdentityState } from "./jobsPageCommands";
 import { resetLoopsCacheForTest, type LoopCandidate, type LoopRow, type LoopsBackend } from "./loopsApi";
 import type { NexusUi } from "./runtime";
 import { createLegacyScriptIdentitiesAdapter, ScriptIdentitiesStore } from "./scriptIdentitiesStore";
@@ -335,29 +336,87 @@ describe("script identities: Jobs page", () => {
       expect(invoke).not.toHaveBeenCalledWith("system_identities_list", expect.anything());
       expect(invoke).not.toHaveBeenCalledWith("system_identity_show", expect.anything());
 
-      // Switching to a remote machine hides local script identities instead of reading this computer.
+      // Switching to a remote machine while an in-flight local refresh is pending clears rows immediately.
+      let releaseStaleLocal!: () => void;
+      const stalledConnect = vi.fn(async () => {
+        await new Promise<void>((resolve) => {
+          releaseStaleLocal = resolve;
+        });
+        return connect();
+      });
+      (ui.ctx as { nexus: { connect: typeof connect } }).nexus.connect = stalledConnect;
+      store.invalidate();
+      await waitFor(() => expect(releaseStaleLocal).toBeDefined());
+      expect(store.getSnapshot().identities).toHaveLength(1);
+
       snap = {
         status: { connected: true, gatewayUrl: "https://remote.example.com" },
         sourceEpoch: 2,
         gatewayOffline: false,
       };
       for (const fn of listeners) fn();
+      // Previous local script rows must vanish immediately on source switch, before old inFlight resolves.
+      expect(store.getSnapshot().identities).toEqual([]);
+      releaseStaleLocal();
       await waitFor(() => expect(store.getSnapshot().status).toBe("unsupported"));
       expect(store.getSnapshot().identities).toEqual([]);
+      (ui.ctx as { nexus: { connect: typeof connect } }).nexus.connect = connect;
     } finally {
       unsub();
       store.dispose();
     }
 
-    // Classic LoopsPage also uses ctx.nexus.connect() when ui is supplied.
+    // Revoke/restore commands reject with zero Gateway invokes when Gateway is off or remote,
+    // and send expectedGatewayUrl + expectedSourceGeneration when local Gateway is connected.
     snap = {
       status: { connected: false, gatewayUrl: "" },
       sourceEpoch: 3,
       gatewayOffline: true,
     };
+    const offlineMutation = await setScriptIdentityState(
+      { invoke } as LoopsBackend,
+      "pm-notice",
+      "revoke",
+      ui,
+    );
+    expect(offlineMutation.ok).toBe(false);
+    expect(invoke).not.toHaveBeenCalledWith("system_identity_revoke", expect.anything());
+
+    // Classic LoopsPage reads identities via ctx.nexus.connect() when Gateway is off and hides/disables Revoke.
     render(<LoopsPage backend={{ invoke } as LoopsBackend} ui={ui} />);
     await waitFor(() => expect(foundPanel().getByText("Changed")).toBeTruthy());
+    expect(foundPanel().queryByRole("button", { name: "Revoke pm-notice" })).toBeNull();
     expect(invoke).not.toHaveBeenCalledWith("system_identities_list");
     expect(invoke).not.toHaveBeenCalledWith("system_identity_show", expect.anything());
+
+    // When local HTTP Gateway is online, revoke forwards expectedGatewayUrl and expectedSourceGeneration.
+    const mutateInvoke = vi.fn(async () => ({ name: "pm-notice", state: "revoked" }));
+    const localGatewayUi = {
+      store: {
+        getSnapshot: () => ({
+          status: {
+            connected: true,
+            gatewayUrl: "http://127.0.0.1:4100",
+            sourceGeneration: "gen-local-1",
+          },
+          sourceEpoch: 4,
+          gatewayOffline: false,
+        }),
+        subscribe: () => () => undefined,
+      },
+      ctx: { backend: { invoke: mutateInvoke }, nexus: { connect } },
+    } as unknown as NexusUi;
+    const onlineMutation = await setScriptIdentityState(
+      { invoke: mutateInvoke } as LoopsBackend,
+      "pm-notice",
+      "revoke",
+      localGatewayUi,
+    );
+    expect(onlineMutation.ok).toBe(true);
+    expect(mutateInvoke).toHaveBeenCalledWith("system_identity_revoke", {
+      name: "pm-notice",
+      expectedGatewayUrl: "http://127.0.0.1:4100",
+      expectedSourceGeneration: "gen-local-1",
+    });
   });
 });

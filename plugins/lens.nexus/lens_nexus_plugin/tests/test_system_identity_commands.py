@@ -42,3 +42,44 @@ async def test_revoke_and_restore_post_to_the_gateway_and_report_the_new_state()
         await _commands(_Transport(status=403)).system_identity_revoke(SystemIdentityArgs(name="pm-notice"))
     with pytest.raises(NexusUpstreamError):
         await _commands(_Transport({})).system_identity_restore(SystemIdentityArgs(name="pm-notice"))
+
+
+@pytest.mark.asyncio
+async def test_revoke_and_restore_fence_mutations_through_source_client():
+    transport = _Transport({"agentId": "a_pm", "name": "pm-notice", "state": "revoked"})
+    scoped_calls: list[tuple[str | None, str | None]] = []
+
+    class _Nexus:
+        async def _transport(self):
+            return transport
+
+    async def get_nexus():
+        raise AssertionError("ambient nexus client must not be used when scope is pinned")
+
+    async def get_source_client(expected_gateway_url, *, expected_source_generation=None):
+        scoped_calls.append((expected_gateway_url, expected_source_generation))
+        if expected_gateway_url != "http://127.0.0.1:4100":
+            raise RuntimeError("Gateway link scope changed before dispatch")
+        return _Nexus()
+
+    commands = SystemIdentityCommands(get_nexus, get_source_client=get_source_client)
+    got = await commands.system_identity_revoke(
+        SystemIdentityArgs(
+            name="pm-notice",
+            expectedGatewayUrl="http://127.0.0.1:4100",
+            expectedSourceGeneration="gen-1",
+        )
+    )
+    assert got == {"name": "pm-notice", "state": "revoked"}
+    assert scoped_calls == [("http://127.0.0.1:4100", "gen-1")]
+    assert len(transport.calls) == 1
+
+    with pytest.raises(RuntimeError, match="scope changed"):
+        await commands.system_identity_restore(
+            SystemIdentityArgs(
+                name="pm-notice",
+                expectedGatewayUrl="http://127.0.0.1:4200",
+                expectedSourceGeneration="gen-2",
+            )
+        )
+    assert len(transport.calls) == 1

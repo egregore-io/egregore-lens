@@ -30,6 +30,7 @@ import { useJobsFact, type JobsScope } from "./jobsStore";
 import type { LoopDraft, LoopEntry, LoopsBackend } from "./loopsApi";
 import type { NexusUi } from "./runtime";
 import { useScriptIdentitiesFact } from "./scriptIdentitiesStore";
+import { canMutateScriptIdentities } from "./systemIdentities";
 
 export type UseJobsPageOptions = Readonly<{
   backend: LoopsBackend;
@@ -69,6 +70,7 @@ export type JobsPageState = Readonly<{
   historyEntries: readonly LoopEntry[];
   historyObservedAt: number | null;
   identitiesStatus: "idle" | "loading" | "ready" | "unsupported" | "unavailable";
+  canMutateIdentities: boolean;
   busy: boolean;
   pendingAction: JobsPendingAction | null;
   feedback: JobsPageFeedback;
@@ -150,6 +152,16 @@ export function useJobsPage(options: UseJobsPageOptions): Readonly<{
     () => new Set(),
   );
   const [busy, setBusy] = useState(false);
+  const [canMutateIdentities, setCanMutateIdentities] = useState(() =>
+    canMutateScriptIdentities(ui, gatewayUrl),
+  );
+  useEffect(() => {
+    setCanMutateIdentities(canMutateScriptIdentities(ui, gatewayUrl));
+    if (typeof ui?.store?.subscribe !== "function") return;
+    return ui.store.subscribe(() => {
+      setCanMutateIdentities(canMutateScriptIdentities(ui, gatewayUrl));
+    });
+  }, [ui, gatewayUrl]);
   const [pendingAction, setPendingAction] = useState<JobsPendingAction | null>(null);
   const [feedback, setFeedback] = useState<JobsPageFeedback>(EMPTY_FEEDBACK);
   const writingRef = useRef(false);
@@ -356,6 +368,7 @@ export function useJobsPage(options: UseJobsPageOptions): Readonly<{
       historyEntries: historyFact.entries,
       historyObservedAt: historyFact.observedAt,
       identitiesStatus: identitiesFact.status,
+      canMutateIdentities,
       busy,
       pendingAction,
       feedback,
@@ -374,6 +387,7 @@ export function useJobsPage(options: UseJobsPageOptions): Readonly<{
       historyFact.entries,
       historyFact.observedAt,
       identitiesFact.status,
+      canMutateIdentities,
       busy,
       pendingAction,
       feedback,

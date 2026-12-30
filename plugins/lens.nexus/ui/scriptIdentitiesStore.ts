@@ -28,6 +28,7 @@ export type ScriptIdentitiesReadResult = Readonly<
 export type ScriptIdentitiesAdapter = Readonly<{
   readIdentities: () => Promise<ScriptIdentitiesReadResult>;
   subscribeInvalidation: (listener: () => void) => () => void;
+  getSourceKey?: () => string;
 }>;
 
 export type ScriptIdentitiesSnapshot = Readonly<{
@@ -49,6 +50,7 @@ const IDLE_SNAPSHOT: ScriptIdentitiesSnapshot = {
 function scriptIdentitySourceKey(ui?: NexusUi): string {
   const snap = ui?.store?.getSnapshot?.();
   return [
+    snap?.status?.connected ? "1" : "0",
     snap?.sourceEpoch ?? 0,
     snap?.status?.gatewayUrl?.trim() ?? "",
     snap?.gatewayOffline ? "1" : "0",
@@ -65,6 +67,7 @@ export function createLegacyScriptIdentitiesAdapter(
   ui?: NexusUi,
 ): ScriptIdentitiesAdapter {
   return {
+    getSourceKey: ui ? () => scriptIdentitySourceKey(ui) : undefined,
     async readIdentities(): Promise<ScriptIdentitiesReadResult> {
       if (typeof ui?.ctx?.nexus?.connect === "function") {
         const startKey = scriptIdentitySourceKey(ui);
@@ -132,11 +135,35 @@ export class ScriptIdentitiesStore {
   private inFlight: Promise<void> | null = null;
   private pendingRescan = false;
   private generation = 0;
+  private lastSourceKey: string;
   private readonly listeners = new Set<() => void>();
   private unsubscribeInvalidation: (() => void) | null = null;
 
   constructor(adapter: ScriptIdentitiesAdapter) {
     this.adapter = adapter;
+    this.lastSourceKey = adapter.getSourceKey?.() ?? "";
+  }
+
+  private syncSourceState(notify: boolean): boolean {
+    const nextKey = this.adapter.getSourceKey?.() ?? "";
+    if (nextKey === this.lastSourceKey) return false;
+    this.lastSourceKey = nextKey;
+    this.generation += 1;
+    this.inFlight = null;
+    this.pendingRescan = false;
+    this.failed = false;
+    this.needsOpenRefresh = this.listeners.size === 0;
+    const nextSnapshot: ScriptIdentitiesSnapshot = {
+      status: this.listeners.size > 0 ? "loading" : "idle",
+      identities: EMPTY_IDENTITIES,
+      observedAt: null,
+      revision: this.snapshot.revision + 1,
+    };
+    this.snapshot = nextSnapshot;
+    if (notify) {
+      for (const listener of [...this.listeners]) listener();
+    }
+    return true;
   }
 
   private attachInvalidation(): void {
@@ -155,11 +182,13 @@ export class ScriptIdentitiesStore {
   }
 
   getSnapshot(): ScriptIdentitiesSnapshot {
+    this.syncSourceState(false);
     return this.snapshot;
   }
 
   subscribe(listener: () => void): () => void {
     this.listeners.add(listener);
+    this.syncSourceState(false);
     this.attachInvalidation();
     return () => {
       this.listeners.delete(listener);
@@ -171,8 +200,10 @@ export class ScriptIdentitiesStore {
 
   ensureLoaded(): void {
     this.attachInvalidation();
+    const sourceChanged = this.syncSourceState(true);
     if (this.inFlight) return;
     if (
+      !sourceChanged &&
       this.snapshot.status !== "idle" &&
       !this.failed &&
       !this.needsOpenRefresh
@@ -185,6 +216,7 @@ export class ScriptIdentitiesStore {
   }
 
   invalidate(): void {
+    const sourceChanged = this.syncSourceState(true);
     this.failed = false;
     if (this.listeners.size === 0) {
       this.generation += 1;
@@ -194,7 +226,7 @@ export class ScriptIdentitiesStore {
       return;
     }
     this.needsOpenRefresh = false;
-    if (this.inFlight) {
+    if (!sourceChanged && this.inFlight) {
       this.pendingRescan = true;
       return;
     }

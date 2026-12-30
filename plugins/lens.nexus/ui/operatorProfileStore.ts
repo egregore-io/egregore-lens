@@ -231,7 +231,10 @@ export class OperatorProfileStore implements OperatorProfileProvider {
     this.snapshot = this.buildSnapshot();
   }
 
-  getSnapshot = (): OperatorProfileSnapshot => this.snapshot;
+  getSnapshot = (): OperatorProfileSnapshot => {
+    this.syncAuthorityState();
+    return this.snapshot;
+  };
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -245,9 +248,23 @@ export class OperatorProfileStore implements OperatorProfileProvider {
     };
   };
 
+  private syncAuthorityState(): boolean {
+    const nextKey = authorityKeyOf(this.ui);
+    if (nextKey === this.lastAuthorityKey) return false;
+    this.lastAuthorityKey = nextKey;
+    this.generation += 1;
+    this.inFlight = null;
+    this.profile = null;
+    this.profileError = null;
+    this.profileStatus = this.isConnected() ? "idle" : "unavailable";
+    this.snapshot = this.buildSnapshot();
+    return true;
+  }
+
   private attach(): void {
     if (this.attached) return;
     this.attached = true;
+    this.syncAuthorityState();
     const devicesStore = getDevicesStore(this.ui);
     const unsubDevices = devicesStore.subscribe(() => {
       this.publish();
@@ -256,13 +273,7 @@ export class OperatorProfileStore implements OperatorProfileProvider {
 
     if (typeof this.ui.store?.subscribe === "function") {
       const unsubStore = this.ui.store.subscribe(() => {
-        const nextKey = authorityKeyOf(this.ui);
-        if (nextKey !== this.lastAuthorityKey) {
-          this.lastAuthorityKey = nextKey;
-          this.generation += 1;
-          this.inFlight = null;
-          this.profile = null;
-          this.profileError = null;
+        if (this.syncAuthorityState()) {
           if (!this.isConnected()) {
             this.profileStatus = "unavailable";
             this.publish();
@@ -322,10 +333,12 @@ export class OperatorProfileStore implements OperatorProfileProvider {
 
   private isGatewayConnected(): boolean {
     const snap = this.ui.store?.getSnapshot?.();
+    const url = normalizeGatewayUrl(snap?.status?.gatewayUrl);
     return Boolean(
       snap?.status?.connected &&
       !snap.gatewayOffline &&
-      normalizeGatewayUrl(snap.status.gatewayUrl),
+      url &&
+      url !== "bridge://local",
     );
   }
 
@@ -336,7 +349,8 @@ export class OperatorProfileStore implements OperatorProfileProvider {
   private currentGatewayUrl(): string | null {
     const snap = this.ui.store?.getSnapshot?.();
     if (!snap?.status?.connected || snap.gatewayOffline) return null;
-    return normalizeGatewayUrl(snap.status.gatewayUrl);
+    const url = normalizeGatewayUrl(snap.status.gatewayUrl);
+    return url && url !== "bridge://local" ? url : null;
   }
 
   private currentSourceUrl(): string | null {
@@ -370,6 +384,7 @@ export class OperatorProfileStore implements OperatorProfileProvider {
     return Object.freeze({
       status: connected ? this.profileStatus : "unavailable",
       connected,
+      canEdit: devicesConnected,
       profile: connected ? this.profile : null,
       fallbackName,
       devicesStatus: devicesConnected ? dev.devicesStatus : "unavailable",
@@ -392,16 +407,23 @@ export class OperatorProfileStore implements OperatorProfileProvider {
   }
 
   ensureLoaded(): void {
-    if (!this.isConnected()) return;
+    const changed = this.syncAuthorityState();
+    if (!this.isConnected()) {
+      if (changed) this.publish();
+      return;
+    }
     if (this.isGatewayConnected()) {
       getDevicesStore(this.ui).ensureLoaded();
     }
     if (this.profileStatus === "idle" || this.profileStatus === "unavailable") {
       void this.refreshProfileRecord();
+    } else if (changed) {
+      this.publish();
     }
   }
 
   refresh = async (): Promise<void> => {
+    this.syncAuthorityState();
     if (!this.isConnected()) {
       this.profileStatus = "unavailable";
       this.publish();
@@ -487,7 +509,9 @@ export class OperatorProfileStore implements OperatorProfileProvider {
   };
 
   updateProfile = async (patch: OperatorProfilePatch): Promise<OperatorProfileRecord> => {
+    this.syncAuthorityState();
     const gen = this.generation;
+    const startAuthorityKey = authorityKeyOf(this.ui);
     const prev = this.writeChain;
     let release!: () => void;
     this.writeChain = new Promise<void>((resolve) => {
@@ -496,13 +520,13 @@ export class OperatorProfileStore implements OperatorProfileProvider {
     this.activeWrites += 1;
     try {
       await prev;
-      if (gen !== this.generation) {
+      if (gen !== this.generation || authorityKeyOf(this.ui) !== startAuthorityKey) {
         logSanitizedError("profile save cancelled by source change", "source changed");
         throw new Error(PROFILE_SAVE_ERROR);
       }
       const backend = this.ui.ctx?.backend;
       const gatewayUrl = this.currentGatewayUrl();
-      if (!backend || !gatewayUrl) {
+      if (!backend || !gatewayUrl || !this.isGatewayConnected()) {
         logSanitizedError("profile save unavailable", "not connected");
         throw new Error(PROFILE_SAVE_ERROR);
       }

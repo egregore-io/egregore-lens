@@ -124,9 +124,30 @@ export function attachIdentities(jobs: readonly Job[], identities: readonly Syst
 export type IdentitiesState = {
   /** null while reading; false when this Nexus can't list script identities. */
   identities: SystemIdentity[] | null | false;
+  /** False when the local Gateway mutation path is offline or pointing at a remote machine. */
+  canMutate: boolean;
   refresh(): Promise<void>;
   setState(name: string, action: "revoke" | "restore"): Promise<void>;
 };
+
+export function scriptIdentitySourceKey(ui?: NexusUi, gatewayUrl?: string): string {
+  const snap = ui?.store?.getSnapshot?.();
+  const activeUrl = (gatewayUrl ?? snap?.status?.gatewayUrl ?? "").trim();
+  return [
+    snap?.status?.connected ? "1" : "0",
+    snap?.sourceEpoch ?? 0,
+    activeUrl,
+    snap?.gatewayOffline ? "1" : "0",
+  ].join("\0");
+}
+
+export function canMutateScriptIdentities(ui?: NexusUi, gatewayUrl?: string): boolean {
+  if (!ui) return true;
+  const snap = ui.store?.getSnapshot?.();
+  if (!snap?.status?.connected || snap.gatewayOffline) return false;
+  const activeUrl = (gatewayUrl ?? snap.status.gatewayUrl ?? "").trim();
+  return Boolean(activeUrl && activeUrl !== "bridge://local" && isLocalOrBridgeGatewayUrl(activeUrl));
+}
 
 export function systemIdentityFromSdk(row: ScriptIdentitySnapshot): SystemIdentity {
   const out: SystemIdentity = {
@@ -181,9 +202,14 @@ export function useSystemIdentities(
   gatewayUrl?: string,
 ): IdentitiesState {
   const [identities, setIdentities] = useState<SystemIdentity[] | null | false>(null);
+  const [canMutate, setCanMutate] = useState<boolean>(() => canMutateScriptIdentities(ui, gatewayUrl));
   const generation = useRef(0);
+  const sourceKeyRef = useRef(scriptIdentitySourceKey(ui, gatewayUrl));
   const refresh = useCallback(async () => {
     const request = ++generation.current;
+    const startKey = scriptIdentitySourceKey(ui, gatewayUrl);
+    sourceKeyRef.current = startKey;
+    setCanMutate(canMutateScriptIdentities(ui, gatewayUrl));
     if (!enabled) return;
     if (typeof ui?.ctx?.nexus?.connect === "function") {
       const activeGateway = gatewayUrl ?? ui.store?.getSnapshot?.().status?.gatewayUrl;
@@ -193,10 +219,12 @@ export function useSystemIdentities(
       }
       try {
         const result = await readScriptIdentitiesOverSdk(ui);
-        if (request !== generation.current) return;
+        if (request !== generation.current || scriptIdentitySourceKey(ui, gatewayUrl) !== startKey) return;
         setIdentities(result.supported ? [...result.identities] : false);
       } catch {
-        if (request === generation.current) setIdentities(false);
+        if (request === generation.current && scriptIdentitySourceKey(ui, gatewayUrl) === startKey) {
+          setIdentities(false);
+        }
       }
       return;
     }
@@ -221,25 +249,52 @@ export function useSystemIdentities(
     }));
     if (request === generation.current) setIdentities(detailed);
   }, [backend, enabled, ui, gatewayUrl]);
-  useEffect(() => { void refresh(); }, [refresh]);
+  useEffect(() => {
+    const nextKey = scriptIdentitySourceKey(ui, gatewayUrl);
+    if (nextKey !== sourceKeyRef.current) {
+      generation.current += 1;
+      sourceKeyRef.current = nextKey;
+      setIdentities(null);
+    }
+    setCanMutate(canMutateScriptIdentities(ui, gatewayUrl));
+    void refresh();
+  }, [refresh, ui, gatewayUrl]);
   useEffect(() => {
     if (!enabled || typeof ui?.store?.subscribe !== "function") return;
-    const keyOf = () => {
-      const snap = ui.store?.getSnapshot?.();
-      return `${snap?.sourceEpoch ?? 0}\0${snap?.status?.gatewayUrl?.trim() ?? ""}\0${snap?.gatewayOffline ? "1" : "0"}`;
-    };
-    let lastKey = keyOf();
     return ui.store.subscribe(() => {
-      const nextKey = keyOf();
-      if (nextKey !== lastKey) {
-        lastKey = nextKey;
+      const nextKey = scriptIdentitySourceKey(ui, gatewayUrl);
+      if (nextKey !== sourceKeyRef.current) {
+        generation.current += 1;
+        sourceKeyRef.current = nextKey;
+        setIdentities(null);
+        setCanMutate(canMutateScriptIdentities(ui, gatewayUrl));
         void refresh();
       }
     });
-  }, [enabled, ui, refresh]);
+  }, [enabled, ui, gatewayUrl, refresh]);
   const setState = useCallback(async (name: string, action: "revoke" | "restore") => {
-    await backend.invoke(action === "revoke" ? "system_identity_revoke" : "system_identity_restore", { name });
-    await refresh();
-  }, [backend, refresh]);
-  return { identities, refresh, setState };
+    const startGen = generation.current;
+    const startKey = scriptIdentitySourceKey(ui, gatewayUrl);
+    if (startKey !== sourceKeyRef.current || !canMutateScriptIdentities(ui, gatewayUrl)) {
+      throw new Error("Script identity changes require the local Nexus Gateway.");
+    }
+    const payload: Record<string, unknown> = { name };
+    if (ui) {
+      const snap = ui.store?.getSnapshot?.();
+      const expectedGatewayUrl = (gatewayUrl ?? snap?.status?.gatewayUrl ?? "").trim();
+      if (!expectedGatewayUrl || !isLocalOrBridgeGatewayUrl(expectedGatewayUrl)) {
+        throw new Error("Script identity changes require the local Nexus Gateway.");
+      }
+      payload.expectedGatewayUrl = expectedGatewayUrl;
+      const expectedSourceGeneration = snap?.status?.sourceGeneration?.trim();
+      if (expectedSourceGeneration) {
+        payload.expectedSourceGeneration = expectedSourceGeneration;
+      }
+    }
+    await backend.invoke(action === "revoke" ? "system_identity_revoke" : "system_identity_restore", payload);
+    if (generation.current === startGen && scriptIdentitySourceKey(ui, gatewayUrl) === startKey) {
+      await refresh();
+    }
+  }, [backend, refresh, ui, gatewayUrl]);
+  return { identities, canMutate, refresh, setState };
 }

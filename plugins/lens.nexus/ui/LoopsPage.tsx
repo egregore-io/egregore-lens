@@ -190,8 +190,8 @@ function FoundRow({ row, targetLabels, inspect, selected }: {
 }
 
 /** A scheduled job's row switch and ⋯ menu on the machine-wide list (scripts design). */
-function RowControls({ row, identity, busy, runUnavailable, actions, openLog, changeIdentity }: {
-  row: LoopRow; identity?: SystemIdentity; busy: boolean; runUnavailable: boolean; actions: ManagedActions;
+function RowControls({ row, identity, busy, identityDisabled = false, runUnavailable, actions, openLog, changeIdentity }: {
+  row: LoopRow; identity?: SystemIdentity; busy: boolean; identityDisabled?: boolean; runUnavailable: boolean; actions: ManagedActions;
   openLog(): void; changeIdentity(identity: SystemIdentity): void;
 }) {
   const canManage = row.can_manage !== false;
@@ -208,7 +208,7 @@ function RowControls({ row, identity, busy, runUnavailable, actions, openLog, ch
       {row.authority === "plain" && <DropdownMenu.Item onSelect={actions.register}><ShieldCheck />Register</DropdownMenu.Item>}
       <DropdownMenu.Separator className="nxl-menu-sep" />
       <DropdownMenu.Item className="nxj-menu-danger" disabled={!canManage} onSelect={actions.remove}><Trash2 />Delete</DropdownMenu.Item>
-      {identity && <DropdownMenu.Item className={identity.state === "revoked" ? undefined : "nxj-menu-danger"} onSelect={() => changeIdentity(identity)}>
+      {identity && <DropdownMenu.Item disabled={busy || identityDisabled} className={identity.state === "revoked" ? undefined : "nxj-menu-danger"} onSelect={() => changeIdentity(identity)}>
         {identity.state === "revoked" ? <RotateCcw /> : <ShieldOff />}{identity.state === "revoked" ? "Restore" : "Revoke"}
       </DropdownMenu.Item>}
     </DropdownMenu.Content></DropdownMenu.Portal></DropdownMenu.Root>
@@ -437,9 +437,13 @@ function LoopsView({ backend, ui, projectId, projectName, targets = [], targetLa
   const pausedCount = loops.filter(r => r.enabled === false).length;
   const scopeLabel = (id: string) => /^[0-9a-f]{32}$/i.test(id) ? "Project " + (projects.indexOf(id) + 1) : id;
   const openEditor = (row: LoopRow | "new", schedule = false) => { setEditorSchedule(schedule); setEditor(row); };
-  const askIdentityChange = (identity: SystemIdentity) => { setFeedback({ text: "", failed: false }); setIdentityChange(identity); };
+  const askIdentityChange = (identity: SystemIdentity) => {
+    if (!scripts.canMutate) return;
+    setFeedback({ text: "", failed: false });
+    setIdentityChange(identity);
+  };
   const changeIdentity = async (identity: SystemIdentity) => {
-    if (writing.current) return;
+    if (writing.current || !scripts.canMutate) return;
     writing.current = true;
     setBusy(true);
     const action = identity.state === "revoked" ? "restore" : "revoke";
@@ -454,7 +458,10 @@ function LoopsView({ backend, ui, projectId, projectName, targets = [], targetLa
       setBusy(false);
     }
   };
-  const pendingIdentity = identityChange && scripts.identities ? scripts.identities.find(row => row.name === identityChange.name) ?? null : null;
+  const pendingIdentity =
+    scripts.canMutate && identityChange && scripts.identities
+      ? scripts.identities.find(row => row.name === identityChange.name) ?? null
+      : null;
   // The machine-wide page confirms over the list (scripts design); a project's list keeps its Delete page.
   if (activeDeletion && projectId) return <DeleteJobPage row={activeDeletion} projectName={projectName} busy={busy}
     error={feedback.failed ? feedback.text : null} keep={() => setDeletion(null)} remove={() => void mutate("delete", activeDeletion)} />;
@@ -484,7 +491,7 @@ function LoopsView({ backend, ui, projectId, projectName, targets = [], targetLa
       projectLabel={managed ? (inspected.project ? (inspected.project === projectId ? projectName || "This project" : scopeLabel(inspected.project)) : undefined) : undefined}
       runUnavailable={offline && managed && inspected.scheduler === "in-process"}
       close={() => (projectId ? closeInspector() : setInspector({ id: inspected.id, logFocus: 0 }))}
-      identity={identityFor(inspected)} changeIdentity={askIdentityChange}
+      identity={identityFor(inspected)} changeIdentity={scripts.canMutate ? askIdentityChange : undefined}
       logFocus={inspector?.logFocus ?? 0} version={version} openAgent={onOpenAgent}
       notice={feedback.text && !activeDeletion ? feedback.text : undefined}
       adopt={!projectId && !managed ? () => { setFeedback({ text: "", failed: false }); setAdoption(inspected.id); } : undefined}
@@ -525,9 +532,9 @@ function LoopsView({ backend, ui, projectId, projectName, targets = [], targetLa
         remove={() => inspected.origin === "managed" && actions(inspected).remove()}
         register={() => inspected.origin === "managed" && actions(inspected).register()}
         adopt={inspected.origin === "managed" ? undefined : () => { setFeedback({ text: "", failed: false }); setAdoption(inspected.id); }}
-        changeIdentity={askIdentityChange} /> : null;
+        changeIdentity={scripts.canMutate ? askIdentityChange : undefined} /> : null;
       const rowControls = (job: Job) => job.origin === "managed"
-        ? <RowControls row={job} identity={identityFor(job)} busy={busy} runUnavailable={offline && job.scheduler === "in-process"}
+        ? <RowControls row={job} identity={identityFor(job)} busy={busy} identityDisabled={!scripts.canMutate} runUnavailable={offline && job.scheduler === "in-process"}
           actions={actions(job)} openLog={() => inspect(job.id, true)} changeIdentity={askIdentityChange} />
         : null;
       page = <DetailPage className="nxj-page" role="main" aria-label="Jobs" data-inspecting={!!inspected}>
@@ -549,7 +556,7 @@ function LoopsView({ backend, ui, projectId, projectName, targets = [], targetLa
                   {tableShown.length > 0 && <JobTable label="Scheduled jobs" jobs={tableShown} labels={targetLabels} identities={attached.byJob}
                     open={job => inspect(job.id)} empty={null} controls={rowControls} selected={inspected?.id} />}
                   <MachinePanels found={foundShownAll} global={globalShownAll} busy={busy} open={(job, log) => inspect(job.id, log)}
-                    identities={attached.byJob} unattached={unattachedShown} changeIdentity={askIdentityChange} selected={inspected?.id} controls={rowControls}
+                    identities={attached.byJob} unattached={unattachedShown} changeIdentity={scripts.canMutate ? askIdentityChange : undefined} selected={inspected?.id} controls={rowControls}
                     adopt={job => { setFeedback({ text: "", failed: false }); setAdoption(job.id); }} />
                 </>}
             </div>

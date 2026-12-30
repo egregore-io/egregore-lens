@@ -16,7 +16,9 @@ import {
   type LoopsBackend,
 } from "./loopsApi";
 import type { NexusUi } from "./runtime";
+import { isLocalOrBridgeGatewayUrl } from "./bridgeMcpGrants";
 import { getScriptIdentitiesStore } from "./scriptIdentitiesStore";
+import { canMutateScriptIdentities, scriptIdentitySourceKey } from "./systemIdentities";
 
 export type JobCommandResult<T = void> = Readonly<
   | { ok: true; value: T }
@@ -139,14 +141,39 @@ export async function setScriptIdentityState(
   action: "revoke" | "restore",
   ui?: NexusUi,
 ): Promise<JobCommandResult> {
+  const startKey = scriptIdentitySourceKey(ui);
+  if (!canMutateScriptIdentities(ui)) {
+    return {
+      ok: false,
+      error: "Script identity changes require the local Nexus Gateway.",
+    };
+  }
+  const payload: Record<string, unknown> = { name };
+  if (ui) {
+    const snap = ui.store?.getSnapshot?.();
+    const expectedGatewayUrl = (snap?.status?.gatewayUrl ?? "").trim();
+    if (!expectedGatewayUrl || !isLocalOrBridgeGatewayUrl(expectedGatewayUrl)) {
+      return {
+        ok: false,
+        error: "Script identity changes require the local Nexus Gateway.",
+      };
+    }
+    payload.expectedGatewayUrl = expectedGatewayUrl;
+    const expectedSourceGeneration = snap?.status?.sourceGeneration?.trim();
+    if (expectedSourceGeneration) {
+      payload.expectedSourceGeneration = expectedSourceGeneration;
+    }
+  }
   try {
     await backend.invoke(
       action === "revoke"
         ? "system_identity_revoke"
         : "system_identity_restore",
-      { name },
+      payload,
     );
-    getScriptIdentitiesStore(backend, ui).invalidate();
+    if (scriptIdentitySourceKey(ui) === startKey) {
+      getScriptIdentitiesStore(backend, ui).invalidate();
+    }
     return { ok: true, value: undefined };
   } catch {
     return {

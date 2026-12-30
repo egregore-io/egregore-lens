@@ -1681,7 +1681,7 @@ def test_stale_empty_index_lock_is_moved_aside_and_missed_saves_recovered_with_k
     versions_dir.mkdir(parents=True)
     (skill_dir / "SKILL.md").write_text("# Reviewer Skill\n", encoding="utf-8")
     (versions_dir / "log.jsonl").write_text(
-        '{"seq":1,"id":"v1","time":1,"by":"Bob","size":17}\n',
+        '{"seq":1,"id":"v1","at":1,"by":"Bob","size":17}\n',
         encoding="utf-8",
     )
 

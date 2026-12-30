@@ -794,12 +794,28 @@ export type NexusDeliveryStatusEvent = {
     | "runtime_restarted";
   /** Normalized stage (single contract across headed and headless adapters). */
   stage?:
+    | "queued"
+    | "queued_in_tui"
+    | "in_request"
+    | "answered"
+    | "recorded"
     | "accepted"
     | "accepted_by_harness"
-    | "queued_in_tui"
     | "in_context"
     | "failed"
     | "deferred";
+  exchangeId?: string;
+  attempt?: number;
+  turnId?: string;
+  stepNumber?: number;
+  stepId?: string;
+  stopReason?: string;
+  /** Display/measurement timestamps (never used for matching or ordering). */
+  sentAtMs?: number;
+  seenByProxyAtMs?: number;
+  answerBegunAtMs?: number;
+  answerEndedAtMs?: number;
+  recordedAtMs?: number;
   tier?: "proxy" | "transcript" | "hook" | "pact" | "acp";
   state?: "sent" | "in_context" | "failed" | "queued_in_tui" | "deferred" | "waiting";
   transport?: string;
@@ -1205,6 +1221,7 @@ export class NexusSessionStreamStore {
   // the 128-entry `deliveryEvents` window so rotating past the delivery cap
   // never lets a late duplicate downgrade or re-open an already-settled send.
   private seenInContextClientIds = new Map<string, Set<string>>();
+  private exchangeClientIds = new Map<string, Map<string, readonly string[]>>();
   private artifactRevisions = new Map<string, number>();
   private inboxRevisions = new Map<string, number>();
   private timelineRevisions = new Map<string, number>();
@@ -1662,6 +1679,7 @@ export class NexusSessionStreamStore {
     this.retiredRightAnchors.clear();
     this.retiredLiveRows.clear();
     this.seenInContextClientIds.clear();
+    this.exchangeClientIds.clear();
     this.canonicalRows.clear();
     this.canonicalContent.clear();
     this.pageBoundaries.clear();
@@ -1761,6 +1779,7 @@ export class NexusSessionStreamStore {
       this.clearCompactionTimer(key);
     }
     this.seenInContextClientIds.clear();
+    this.exchangeClientIds.clear();
   }
 
   getCompaction = (session: string): NexusLaneCompactionState =>
@@ -1780,6 +1799,7 @@ export class NexusSessionStreamStore {
     this.retiredRightAnchors.delete(session);
     this.retiredLiveRows.delete(session);
     this.seenInContextClientIds.delete(session);
+    this.exchangeClientIds.delete(session);
     this.canonicalRows.delete(session);
     this.canonicalContent.delete(session);
     this.pageBoundaries.delete(session);
@@ -2021,6 +2041,7 @@ export class NexusSessionStreamStore {
       this.dismissedQueueCommands.delete(session);
       this.queueActionErrors.delete(session);
       this.seenInContextClientIds.delete(session);
+    this.exchangeClientIds.delete(session);
       const artifactRemoved = this.artifactRevisions.delete(session);
       const inboxRemoved = this.inboxRevisions.delete(session);
       const timelineRemoved = this.timelineRevisions.delete(session);
@@ -3902,15 +3923,24 @@ export class NexusSessionStreamStore {
         nextCursor !== (current.deliveryCursor ?? null);
       if (!wrongLane && delivery.kind === "runtime_restarted") {
         // Section 11 #5: discard pre-restart harness-queued items idempotently
+        // strictly by explicit clientMessageIds or exact sessionId (never by clock),
         // AND always advance the delivery cursor/epoch so reconnect never replays it.
         if (alreadyReplayedInEpoch) {
           return;
         }
-        const restartTs =
-          typeof delivery.ts === "number" && Number.isFinite(delivery.ts)
-            ? delivery.ts
-            : undefined;
         const explicitIdSet = clientIds.length > 0 ? new Set(clientIds) : null;
+        if (explicitIdSet === null && !sid) {
+          if (cursorAdvanced) {
+            this.commit(mutation.session, {
+              ...current,
+              deliveryEpoch: nextDeliveryEpoch,
+              deliveryCursor: nextCursor,
+              lastDeliveredSeq: nextDeliveredSeq,
+              seenSourceEvents: commitSeen(),
+            });
+          }
+          return;
+        }
         let nextCommands: Map<string, NexusQueueCommand> | undefined;
         let hasRemainingHarnessQueued = false;
         for (const [id, cmd] of current.queueCommands) {
@@ -3921,14 +3951,10 @@ export class NexusSessionStreamStore {
           const inHarnessQueue =
             matchesExplicitId || cmd.nativeQueued === true || isNexusDeliveryQueuedInHarness(ev);
           if (!inHarnessQueue) continue;
-          // Match sessionOutgoing.markRuntimeRestarted: when explicit clientMessageIds are
-          // named, discard ONLY those named IDs; otherwise discard pre-restart harness-queued rows.
           const shouldDiscard =
             explicitIdSet !== null
               ? matchesExplicitId
-              : restartTs === undefined ||
-                !Number.isFinite(cmd.createdAt) ||
-                cmd.createdAt <= restartTs;
+              : Boolean(sid && cmd.sessionId === sid);
           if (!shouldDiscard) {
             hasRemainingHarnessQueued = true;
             continue;
@@ -3959,9 +3985,27 @@ export class NexusSessionStreamStore {
         }
         return;
       }
-      // Only Nexus can prove FIFO and compare the actual provider payload. A
-      // session-level non-failure event with empty clientMessageId(s) must never lock on a guess.
-      const unbound = clientIds.length === 0 && stage !== "failed" && stage !== "deferred";
+      const exchangeId = typeof delivery.exchangeId === "string" ? delivery.exchangeId.trim() : "";
+      const effectiveSid = sid ?? delivery.sessionId?.trim() ?? current.runtimeSessionId ?? null;
+      let resolvedClientIds = clientIds;
+      if (stage === "in_request" && exchangeId && resolvedClientIds.length > 0 && effectiveSid) {
+        this.rememberExchangeClientIds(mutation.session, effectiveSid, exchangeId, resolvedClientIds);
+      } else if (
+        resolvedClientIds.length === 0 &&
+        exchangeId &&
+        effectiveSid &&
+        (stage === "answered" ||
+          stage === "failed" ||
+          stage === "deferred" ||
+          stage === "recorded" ||
+          stage === "in_context")
+      ) {
+        resolvedClientIds = [...this.clientIdsForExchange(mutation.session, effectiveSid, exchangeId)];
+      }
+      // Only Nexus can prove which messages entered a request or settled. A
+      // session-level non-failure event without clientMessageIds or a bound exchangeId
+      // must never lock on a guess.
+      const unbound = resolvedClientIds.length === 0 && stage !== "failed" && stage !== "deferred";
       if (wrongLane || unbound) {
         // Already consumed in this epoch: a catch-up replay is a no-op.
         if (unbound && !wrongLane && alreadyReplayedInEpoch) return;
@@ -3971,6 +4015,7 @@ export class NexusSessionStreamStore {
           sessionId: sid ?? delivery.sessionId,
           data: { kind: delivery.kind, stage: delivery.stage ?? stage ?? null, tier: delivery.tier,
             clientMessageId: delivery.clientMessageId,
+            exchangeId: exchangeId || null,
             traceId: delivery.traceId ?? mutation.sourceEventId ?? null },
         });
         // This lane's event is consumed even when it cannot bind: advance the
@@ -3986,14 +4031,16 @@ export class NexusSessionStreamStore {
         }
         return;
       }
-      const keys = clientIds.length > 0 ? clientIds : ["__turn_latest__"];
+      const keys = resolvedClientIds.length > 0 ? resolvedClientIds : ["__turn_latest__"];
       const nextDelivery = new Map(current.deliveryEvents);
+      const isRecordedStage =
+        stage === "recorded" || stage === "in_context" || delivery.kind === "pact_recorded";
       const normalizedState: NexusDeliveryStatusEvent["state"] =
-        stage === "in_context"
+        isRecordedStage
           ? "in_context"
           : stage === "failed" || stage === "deferred"
             ? "failed"
-            : stage === "queued_in_tui"
+            : stage === "queued" || stage === "queued_in_tui"
               ? "queued_in_tui"
               : delivery.state ?? "sent";
       const normalizedTier = nexusConfirmationTier(delivery) ?? delivery.tier;
@@ -4022,14 +4069,16 @@ export class NexusSessionStreamStore {
           ...(delivery.requeuedCommandId
             ? { requeuedCommandId: delivery.requeuedCommandId }
             : {}),
-          ...(clientIds[0] ? { clientMessageId: clientIds[0] } : {}),
+          ...(resolvedClientIds[0] ? { clientMessageId: resolvedClientIds[0] } : {}),
           ts: normalizedTs,
         };
       } else if (
         current.providerTurnFailure &&
         (delivery.kind === "input_seen" ||
           delivery.kind === "pact_recorded" ||
-          stage === "in_context") &&
+          stage === "in_request" ||
+          stage === "answered" ||
+          isRecordedStage) &&
         normalizedTs > current.providerTurnFailure.ts
       ) {
         nextProviderTurnFailure = null;
@@ -4037,7 +4086,7 @@ export class NexusSessionStreamStore {
       let anyUpdated = false;
       const logIds: string[] = [];
       for (const key of keys) {
-        // PACT `in_context` is final authority and cannot be overwritten by
+        // PACT `recorded` / `in_context` is final authority and cannot be overwritten by
         // a late proxy/hook error or earlier stage for the same clientMessageId.
         // Check both the active deliveryEvents LRU and the wider rotating clientMessageId
         // in_context dedupe window so rotating past the 128 cap never allows a late
@@ -4047,8 +4096,21 @@ export class NexusSessionStreamStore {
         const alreadyInContext =
           key !== "__turn_latest__" &&
           (existingStage === "in_context" ||
+            existingStage === "recorded" ||
             this.seenInContextClientIds.get(mutation.session)?.has(key) === true);
-        if (alreadyInContext && stage !== "in_context") {
+        if (alreadyInContext && !isRecordedStage) {
+          continue;
+        }
+        // Never downgrade an already-answered message to an earlier queued/in_request/sent stage.
+        if (
+          key !== "__turn_latest__" &&
+          existingStage === "answered" &&
+          (stage === "queued" ||
+            stage === "queued_in_tui" ||
+            stage === "in_request" ||
+            stage === "accepted" ||
+            stage === "sent")
+        ) {
           continue;
         }
         // Keep the authoritative proxy position when a lower-tier echo arrives later.
@@ -4063,6 +4125,7 @@ export class NexusSessionStreamStore {
         const entry: NexusDeliveryStatusEvent = {
           ...delivery,
           ...(key !== "__turn_latest__" ? { clientMessageId: key } : {}),
+          ...(exchangeId ? { exchangeId } : existing?.exchangeId ? { exchangeId: existing.exchangeId } : {}),
           state: normalizedState,
           ...(normalizedTier ? { tier: normalizedTier } : {}),
           // An event that names no time gets none: the moment it was heard, perhaps after the
@@ -4072,7 +4135,7 @@ export class NexusSessionStreamStore {
         // Promote key to MRU so active deliveries rotate out least-recently-used entries.
         nextDelivery.delete(key);
         nextDelivery.set(key, entry);
-        if (key !== "__turn_latest__" && stage === "in_context") {
+        if (key !== "__turn_latest__" && isRecordedStage) {
           this.rememberInContextClientId(mutation.session, key);
         }
         anyUpdated = true;
@@ -4083,7 +4146,9 @@ export class NexusSessionStreamStore {
               existing?.kind !== entry.kind ||
               existingStage !== stage);
           const newlyQueuedInTui =
-            stage === "queued_in_tui" && existingStage !== "queued_in_tui";
+            (stage === "queued_in_tui" || stage === "queued") &&
+            existingStage !== "queued_in_tui" &&
+            existingStage !== "queued";
           if (newlyConfirmed || newlyQueuedInTui) {
             logIds.push(key);
           }
@@ -6363,6 +6428,46 @@ export class NexusSessionStreamStore {
       next.delete(oldest);
     }
     return next;
+  }
+
+  clientIdsForExchange(
+    session: string,
+    runtimeSessionId: string | null | undefined,
+    exchangeId: string | null | undefined,
+  ): readonly string[] {
+    const cleanSid = runtimeSessionId?.trim() ?? "";
+    const cleanEx = exchangeId?.trim() ?? "";
+    if (!cleanSid || !cleanEx) return [];
+    return this.exchangeClientIds.get(session)?.get(`${cleanSid}\u0000${cleanEx}`) ?? [];
+  }
+
+  private rememberExchangeClientIds(
+    session: string,
+    runtimeSessionId: string | null | undefined,
+    exchangeId: string | null | undefined,
+    ids: readonly string[],
+  ): void {
+    const cleanSid = runtimeSessionId?.trim() ?? "";
+    const cleanEx = exchangeId?.trim() ?? "";
+    if (!cleanSid || !cleanEx || ids.length === 0) return;
+    let perSession = this.exchangeClientIds.get(session);
+    if (!perSession) {
+      perSession = new Map();
+      this.exchangeClientIds.set(session, perSession);
+    }
+    const key = `${cleanSid}\u0000${cleanEx}`;
+    const existing = perSession.get(key) ?? [];
+    const merged = [...existing];
+    for (const id of ids) {
+      if (!merged.includes(id)) merged.push(id);
+    }
+    perSession.delete(key);
+    perSession.set(key, merged);
+    while (perSession.size > 128) {
+      const oldest = perSession.keys().next().value;
+      if (oldest === undefined) break;
+      perSession.delete(oldest);
+    }
   }
 
   private rememberInContextClientId(session: string, clientMessageId: string): void {

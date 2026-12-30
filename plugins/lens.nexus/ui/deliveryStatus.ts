@@ -10,8 +10,12 @@ import type { NexusDeliveryStatusEvent, NexusStreamRow } from "./sessionStreamSt
 export type NexusDeliveryConfirmationTier = "proxy" | "transcript" | "hook" | "pact" | "acp";
 
 export type NexusDeliveryNormalizedStage =
-  | "accepted"
+  | "queued"
   | "queued_in_tui"
+  | "in_request"
+  | "answered"
+  | "recorded"
+  | "accepted"
   | "in_context"
   | "failed"
   | "deferred"
@@ -48,41 +52,71 @@ export function deliveryStatusStage(
 ): NexusDeliveryNormalizedStage | undefined {
   if (!event || typeof event !== "object") return undefined;
   const rawStage = typeof event.stage === "string" ? event.stage.trim() : "";
+  if (rawStage === "queued") return "queued";
+  if (rawStage === "queued_in_tui") return "queued_in_tui";
+  if (rawStage === "in_request") return "in_request";
+  if (rawStage === "answered") return "answered";
+  if (rawStage === "recorded") return "recorded";
   if (rawStage === "in_context") return "in_context";
   if (rawStage === "accepted" || rawStage === "accepted_by_harness") return "accepted";
-  if (rawStage === "queued_in_tui") return "queued_in_tui";
   if (rawStage === "deferred") return "deferred";
   if (rawStage === "failed") return "failed";
   if (event.state === "in_context" || event.kind === "pact_recorded") return "in_context";
   if (event.state === "failed" || event.kind === "proxy_error" || event.kind === "turn_error") {
     return "failed";
   }
+  if (event.state === "queued_in_tui") return "queued_in_tui";
   if (event.state === "sent") return "sent";
   return undefined;
 }
 
-/** True when Nexus proved the message entered the harness's own TUI queue (suspends Unconfirmed timer). */
+/** True when Nexus proved the message is recorded durably in PACT / context. */
+export function isNexusDeliveryRecorded(
+  event: NexusDeliveryStatusEvent | undefined | null,
+): boolean {
+  if (!event) return false;
+  const stage = deliveryStatusStage(event);
+  return stage === "recorded" || stage === "in_context" || event.kind === "pact_recorded";
+}
+
+/** True when Nexus proved the message is queued (not yet forwarded in an upstream request). */
 export function isNexusDeliveryQueuedInHarness(
   event: NexusDeliveryStatusEvent | undefined | null,
 ): boolean {
-  return deliveryStatusStage(event) === "queued_in_tui";
+  const stage = deliveryStatusStage(event);
+  return stage === "queued_in_tui" || stage === "queued";
 }
 
 /**
  * Single Lens helper interpreting Nexus's unified delivery-confirmation signal.
  *
  * Nexus owns delivery confirmation via its single normalized DeliveryStatus contract.
- * `queued_in_tui` proves terminal admission (holding the queue row without timing out)
- * but is NOT final delivery; `accepted` / `accepted_by_harness` / `in_context` / proxy /
- * transcript confirmations leave the queue immediately.
+ * `queued` / `queued_in_tui` hold the row open without claiming delivery;
+ * `in_request` / `answered` / `recorded` / `in_context` / `accepted` confirm
+ * delivery strictly for the exact clientMessageIds carried by the event.
  */
 export function isNexusDeliveryConfirmed(
   event: NexusDeliveryStatusEvent | undefined | null,
 ): boolean {
   if (!event) return false;
   const stage = deliveryStatusStage(event);
-  if (stage === "failed" || stage === "deferred" || stage === "queued_in_tui") return false;
-  if (stage === "in_context" || stage === "accepted") return true;
+  if (
+    stage === "failed" ||
+    stage === "deferred" ||
+    stage === "queued" ||
+    stage === "queued_in_tui"
+  ) {
+    return false;
+  }
+  if (
+    stage === "in_request" ||
+    stage === "answered" ||
+    stage === "recorded" ||
+    stage === "in_context" ||
+    stage === "accepted"
+  ) {
+    return true;
+  }
   if (event.confirmed === true) return true;
   if (
     event.confirmedBy === "proxy" ||
@@ -99,14 +133,16 @@ export function isNexusDeliveryConfirmed(
   );
 }
 
-/** Edit lock: non-editable at `in_context`, and at `accepted` unless adapter sets `locksEdit: false`. */
+/** Edit lock: non-editable at `recorded`/`in_context`, and at `in_request`/`answered`/`accepted` unless adapter sets `locksEdit: false`. */
 export function isNexusDeliveryEditLocked(
   event: NexusDeliveryStatusEvent | undefined | null,
 ): boolean {
   if (!event) return false;
   const stage = deliveryStatusStage(event);
-  if (stage === "in_context") return true;
-  if (stage === "accepted") return event.locksEdit !== false;
+  if (stage === "recorded" || stage === "in_context") return true;
+  if (stage === "in_request" || stage === "answered" || stage === "accepted") {
+    return event.locksEdit !== false;
+  }
   return isNexusDeliveryConfirmed(event) && event.locksEdit !== false;
 }
 
@@ -116,11 +152,25 @@ export function nexusConfirmationTier(
 ): NexusDeliveryConfirmationTier | undefined {
   if (!event) return undefined;
   const stage = deliveryStatusStage(event);
-  if (stage === "failed" || stage === "deferred" || stage === "queued_in_tui") return undefined;
-  if (stage === "in_context" || event.kind === "pact_recorded" || event.tier === "pact") {
+  if (
+    stage === "failed" ||
+    stage === "deferred" ||
+    stage === "queued" ||
+    stage === "queued_in_tui"
+  ) {
+    return undefined;
+  }
+  if (
+    stage === "recorded" ||
+    stage === "in_context" ||
+    event.kind === "pact_recorded" ||
+    event.tier === "pact"
+  ) {
     return "pact";
   }
   if (
+    stage === "in_request" ||
+    stage === "answered" ||
     event.orderKey?.source === "proxy" ||
     event.confirmedBy === "proxy" ||
     event.tier === "proxy" ||

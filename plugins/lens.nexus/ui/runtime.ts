@@ -88,6 +88,7 @@ import {
   extractNormalizedOrderKey,
   isNexusDeliveryConfirmed,
   isNexusDeliveryQueuedInHarness,
+  isNexusDeliveryRecorded,
   nexusConfirmationTier,
   pactOrderFromStreamRow,
 } from "./deliveryStatus";
@@ -3136,22 +3137,51 @@ export class NexusUi {
                   : typeof payload?.complete === "boolean"
                     ? payload.complete
                     : true;
-          const occurredAt =
-            typeof frame.occurredAt === "number" && Number.isFinite(frame.occurredAt)
-              ? frame.occurredAt
-              : Date.now();
+          const extractRecordedClientIds = (): string[] => {
+            const out: string[] = [];
+            const add = (value: unknown) => {
+              if (typeof value !== "string") return;
+              const trimmed = value.trim();
+              if (trimmed && !out.includes(trimmed)) out.push(trimmed);
+            };
+            for (const source of [payload, inner, frame]) {
+              if (!source || typeof source !== "object") continue;
+              const rec = source as Record<string, unknown>;
+              if (Array.isArray(rec.clientMessageIds)) {
+                for (const id of rec.clientMessageIds) add(id);
+              }
+              add(rec.clientMessageId);
+            }
+            return out;
+          };
+          const recordedExchangeId =
+            (typeof payload?.exchangeId === "string" && payload.exchangeId.trim()) ||
+            (typeof inner?.exchangeId === "string" && inner.exchangeId.trim()) ||
+            (typeof frame.exchangeId === "string" && frame.exchangeId.trim()) ||
+            null;
+          const explicitRecordedIds = isTurnRecorded ? extractRecordedClientIds() : [];
           for (const [laneKey, ref] of this.sessionObserverRefs) {
             const boundSid = this.sessionForAgent(ref.target, ref.authority);
             if (boundSid !== sid) continue;
             const snap = this.sessionStream.getSnapshot(laneKey);
             const member = this.memberForAgent(ref.target, ref.authority);
             const agentId = ref.authority?.agentId ?? member?.agentId;
-            if (isAssistantOrToolPiece) {
-              this.sessionOutgoing.observeBridgeReply(laneKey, occurredAt);
-            }
             if (isTurnRecorded) {
               if (receiptComplete) {
-                this.sessionOutgoing.observeBridgeTurnRecorded(laneKey);
+                const exchangeIds = recordedExchangeId
+                  ? this.sessionStream.clientIdsForExchange(laneKey, sid, recordedExchangeId)
+                  : [];
+                const mergedIds = [...explicitRecordedIds];
+                for (const id of exchangeIds) {
+                  if (!mergedIds.includes(id)) mergedIds.push(id);
+                }
+                if (mergedIds.length > 0 || recordedExchangeId) {
+                  this.sessionOutgoing.observeBridgeTurnRecorded(laneKey, {
+                    sessionId: sid,
+                    clientMessageIds: mergedIds,
+                    ...(recordedExchangeId ? { exchangeId: recordedExchangeId } : {}),
+                  });
+                }
               }
               continue;
             }
@@ -3499,7 +3529,6 @@ export class NexusUi {
       this.sessionOutgoing.markRuntimeRestarted(laneKey, {
         previousSessionId: ev.sessionId ?? sid,
         agentId: ev.agentId ?? mutation.agentId ?? null,
-        restartedAtMs: typeof ev.ts === "number" && Number.isFinite(ev.ts) ? ev.ts : undefined,
         ...(ids.length > 0 ? { clientMessageIds: ids } : {}),
         reason: ev.reason,
       });
@@ -3507,7 +3536,7 @@ export class NexusUi {
     }
 
     if (
-      deliveryStatusStage(ev) === "in_context" &&
+      isNexusDeliveryRecorded(ev) &&
       mutation.gateway &&
       mutation.agentId &&
       mutation.runtimeSessionId
@@ -3523,7 +3552,7 @@ export class NexusUi {
       const deliveryMap = snap.deliveryEvents;
       const matchedStored = ids.some((id) => {
         const stored = deliveryMap.get(id);
-        return stored && deliveryStatusStage(stored) === "in_context" && stored.ts === ev.ts;
+        return stored && isNexusDeliveryRecorded(stored) && stored.ts === ev.ts;
       });
       if (
         ev.ts > op.updatedAt &&

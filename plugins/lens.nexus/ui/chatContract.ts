@@ -190,6 +190,8 @@ export type NexusConversationRow = {
   outgoingRetryable?: boolean;
   outgoingTier?: "proxy" | "transcript" | "hook" | "pact" | "acp";
   outgoingRetryAfterMs?: number;
+  outgoingExchangeId?: string;
+  outgoingDeliveryStage?: "queued" | "in_request" | "answered" | "recorded";
   /** operator prompt proved interrupted by Stop via owned, current, accepted errorReason="interrupted". */
   interrupted?: boolean;
   author: string;
@@ -582,6 +584,8 @@ export function toChatMessage(
         ...(row.outgoingRetryable === true ? { outgoingRetryable: true } : {}),
         ...(row.outgoingTier ? { outgoingTier: row.outgoingTier } : {}),
         ...(typeof row.outgoingRetryAfterMs === "number" ? { outgoingRetryAfterMs: row.outgoingRetryAfterMs } : {}),
+        ...(row.outgoingExchangeId ? { outgoingExchangeId: row.outgoingExchangeId } : {}),
+        ...(row.outgoingDeliveryStage ? { outgoingDeliveryStage: row.outgoingDeliveryStage } : {}),
       }
     : {};
   return {

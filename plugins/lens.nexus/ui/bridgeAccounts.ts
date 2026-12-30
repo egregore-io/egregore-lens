@@ -1,13 +1,13 @@
-// Local bridge accounts & vendor sign-in client for Lens Nexus Manager.
-// Routes operator-only account reads (`core.query "accounts.*"`) and signed
-// mutations (`live.command "accounts.*"`) over the local `nexus-lens` bridge
-// when the bridge advertises `"accounts"` and the local bridge switch is on,
-// with zero Gateway calls and defensive secret scrubbing on every payload.
+// Local SDK accounts & vendor sign-in client for Lens Nexus Manager.
+// Routes operator-only account reads and signed mutations through `@egregore/nexus-sdk/objects`
+// `Account` over the shared main-process SDK transport when this window targets a confirmed
+// local Nexus, keeping the bridge hub strictly for live `live.accounts` change notifications
+// and applying defensive secret scrubbing on every payload.
 
+import { Account, type Answer, type ObjectBinding } from "@egregore/nexus-sdk/objects";
 import { signInUrl } from "@/lib/signInPage";
-import { canBridgeTakeOverLocalNode, LOCAL_BRIDGE_AUTHORITY } from "./bridgeAgents";
+import { LOCAL_BRIDGE_AUTHORITY } from "./bridgeAgents";
 import type { BridgeLiveHub, BridgeLiveHubEvent } from "./bridgeChatReader";
-import { isBridgeFeatureEnabled } from "./bridgeSwitches";
 import type { NexusStatus } from "./model";
 import type {
   AccountDetailView,
@@ -25,14 +25,6 @@ import type {
 } from "./nexusManagerApi";
 
 const ACCOUNTS_CHANGED_EVENT = "lens:nexus-accounts-changed";
-
-const REMOVAL_REFUSAL_CODES = new Set([
-  "agents_attached",
-  "agents_running",
-  "own_account",
-  "only_copy_in_folder",
-  "changed",
-] as const);
 
 const SENSITIVE_KEY_SUBSTRINGS: readonly string[] = [
   "envoverride",
@@ -129,16 +121,6 @@ export function scrubAccountSecrets<T>(value: T): T {
   return value;
 }
 
-let callCounter = 0;
-function nextCallId(prefix: string): string {
-  callCounter += 1;
-  const randomPart =
-    typeof globalThis.crypto?.randomUUID === "function"
-      ? globalThis.crypto.randomUUID()
-      : `${Date.now().toString(36)}-${callCounter}`;
-  return `${prefix}-${randomPart}`;
-}
-
 function dispatchAccountsChanged(): void {
   if (typeof window !== "undefined") {
     window.dispatchEvent(new Event(ACCOUNTS_CHANGED_EVENT));
@@ -150,29 +132,11 @@ function sanitizeLoginUrlField(raw: Record<string, unknown>): string | null {
   return signInUrl(raw.url) ?? null;
 }
 
-function unwrapCommandResult(raw: unknown): unknown {
-  const obj = asRecord(raw);
-  if (!obj) return raw;
-  if (obj.ok === false) {
-    const message =
-      typeof obj.message === "string" && obj.message.trim()
-        ? redactAccountString(obj.message)
-        : "Account command failed.";
-    const err = new Error(message) as Error & { code?: number; data?: unknown; kind?: string };
-    if (typeof obj.code === "number") err.code = obj.code;
-    if (obj.data !== undefined) err.data = scrubAccountSecrets(obj.data);
-    if (typeof obj.status === "string") err.kind = obj.status;
-    throw err;
-  }
-  if ("result" in obj) return obj.result;
-  return raw;
-}
-
 function unwrapAccountObject(raw: unknown): AccountView {
   const obj = asRecord(raw);
   const inner = obj && asRecord(obj.account) ? obj.account : obj;
   if (!inner) {
-    throw new Error("Unexpected response from local Nexus accounts bridge.");
+    throw new Error("Unexpected response from local Nexus accounts.");
   }
   return scrubAccountSecrets(inner) as unknown as AccountView;
 }
@@ -193,17 +157,76 @@ function unwrapAttachmentsObject(raw: unknown, fallbackAgentId: string): Identit
   };
 }
 
+function normalizeUrl(raw: string | null | undefined): string {
+  return (raw ?? "").trim().replace(/\/+$/, "").toLowerCase();
+}
+
+function classifyRemovalRefusal(reason: string): AccountRemoved | null {
+  const lowered = reason.toLowerCase();
+  if (lowered.includes("agents_running") || lowered.includes("still running") || lowered.includes("running on this account")) {
+    return { outcome: "agents_running", agents: [] };
+  }
+  if (lowered.includes("agents_attached") || lowered.includes("still attached") || lowered.includes("uses this account")) {
+    return { outcome: "agents_attached" };
+  }
+  if (lowered.includes("own_account") || lowered.includes("own account")) {
+    return { outcome: "own_account" };
+  }
+  if (lowered.includes("only_copy_in_folder") || lowered.includes("only copy")) {
+    return { outcome: "only_copy_in_folder" };
+  }
+  if (
+    lowered.includes("changed") ||
+    lowered.includes("in progress") ||
+    lowered.includes("revision") ||
+    lowered.includes("conflict")
+  ) {
+    return { outcome: "changed" };
+  }
+  return null;
+}
+
+export interface BridgeAccountsAuthorityOptions {
+  readonly connectNexus?: () => Promise<ObjectBinding>;
+  readonly isReplacingAuthority?: () => boolean;
+  readonly getSourceSignature?: () => string;
+}
+
 export class BridgeAccountsClient {
   private unsubscribe: (() => void) | null = null;
   private readonly listeners = new Set<() => void>();
   private lastCapReady = false;
+  private readonly connectNexus?: () => Promise<ObjectBinding>;
+  private readonly isReplacingAuthority: () => boolean;
+  private readonly getSourceSignature: () => string;
 
   constructor(
     private readonly hub: BridgeLiveHub,
     private readonly getGatewayStatus: () => NexusStatus | null,
     private readonly getBridgeNodeId: () => string | null,
-    private readonly storage?: Storage | null,
-  ) {}
+    optionsOrStorage?: BridgeAccountsAuthorityOptions | Storage | null,
+  ) {
+    const opts =
+      optionsOrStorage && typeof optionsOrStorage === "object" && !("getItem" in optionsOrStorage)
+        ? (optionsOrStorage as BridgeAccountsAuthorityOptions)
+        : undefined;
+    this.connectNexus = opts?.connectNexus;
+    this.isReplacingAuthority = opts?.isReplacingAuthority ?? (() => false);
+    this.getSourceSignature = opts?.getSourceSignature ?? (() => this.defaultSourceSignature());
+  }
+
+  private defaultSourceSignature(): string {
+    const status = this.getGatewayStatus();
+    return [
+      this.isReplacingAuthority() ? "1" : "0",
+      status?.connected ? "1" : "0",
+      status?.recordingMode ?? "",
+      status?.gatewayUrl?.trim() ?? "",
+      status?.localGatewayUrl?.trim() ?? "",
+      status?.nodeId?.trim() ?? "",
+      status?.sourceGeneration?.trim() ?? "",
+    ].join("\0");
+  }
 
   start(): void {
     if (this.unsubscribe) return;
@@ -256,122 +279,149 @@ export class BridgeAccountsClient {
     }
   }
 
-  private isLocalBridgeAuthority(): boolean {
+  private isConfirmedLocalAuthority(): boolean {
+    if (this.isReplacingAuthority()) return false;
     const status = this.getGatewayStatus();
-    if (
-      !status ||
-      status.connected !== true ||
-      status.recordingMode === "bridge" ||
-      status.gatewayUrl === LOCAL_BRIDGE_AUTHORITY
-    ) {
+    if (!status) return false;
+    const gatewayUrl = status.gatewayUrl?.trim() ?? "";
+    if (status.recordingMode === "bridge" || gatewayUrl === LOCAL_BRIDGE_AUTHORITY) {
       return true;
     }
-    return canBridgeTakeOverLocalNode({
-      bridgeNodeId: this.getBridgeNodeId(),
-      gatewayStatus: status,
-    });
+    const localGatewayUrl = status.localGatewayUrl?.trim() ?? "";
+    if (gatewayUrl && localGatewayUrl && normalizeUrl(gatewayUrl) === normalizeUrl(localGatewayUrl)) {
+      return true;
+    }
+    const bridgeNodeId = this.getBridgeNodeId()?.trim() ?? "";
+    const statusNodeId = status.nodeId?.trim() ?? "";
+    if (bridgeNodeId && statusNodeId && bridgeNodeId === statusNodeId) {
+      return true;
+    }
+    return false;
   }
 
   /**
-   * True when local bridge accounts reads are active (switch on, bridge live
-   * and advertising `"accounts"`, targeting this computer rather than a remote Gateway).
+   * True when local SDK account reads are active (SDK connector present and
+   * this window targets confirmed local Nexus authority).
    */
   isReadActive(): boolean {
-    return (
-      isBridgeFeatureEnabled("agents", this.storage) &&
-      this.hub.isAvailable() &&
-      this.hub.hasCapability("accounts") &&
-      this.isLocalBridgeAuthority()
-    );
+    return typeof this.connectNexus === "function" && this.isConfirmedLocalAuthority();
   }
 
   /**
-   * True when local bridge signed accounts mutations and vendor sign-in are active.
+   * True when local SDK signed account mutations and vendor sign-in are active.
    */
   isWriteActive(): boolean {
-    return (
-      this.isReadActive() &&
-      isBridgeFeatureEnabled("send", this.storage) &&
-      this.hub.hasCapability("operator_proof")
-    );
+    return this.isReadActive();
   }
 
   /**
-   * Whenever the local bridge offers `"accounts"` under the active bridge switch,
-   * NO account UI component may fall back to the Gateway HTTP API.
+   * Whenever local SDK accounts are active for this computer, no account UI
+   * component may fall back to the Gateway HTTP API.
    */
   shouldBlockGatewayFallback(): boolean {
     return this.isReadActive();
   }
 
-  private async query(method: string, params: Record<string, unknown> = {}): Promise<unknown> {
-    if (!this.isReadActive()) {
-      throw new Error("Local Nexus accounts bridge is unavailable.");
+  private async runSdk<T>(
+    label: string,
+    op: (binding: ObjectBinding) => Promise<Answer<T>>,
+  ): Promise<Answer<T>> {
+    if (!this.isReadActive() || !this.connectNexus) {
+      throw new Error(`Local Nexus accounts are unavailable for ${label}.`);
     }
-    return await this.hub.request("core.query", { method, params });
+    const startSource = this.getSourceSignature();
+    const binding = await this.connectNexus();
+    if (
+      this.isReplacingAuthority() ||
+      this.getSourceSignature() !== startSource ||
+      !this.isConfirmedLocalAuthority()
+    ) {
+      throw new Error("Nexus source changed while accessing accounts.");
+    }
+    const answer = await op(binding);
+    if (
+      this.isReplacingAuthority() ||
+      this.getSourceSignature() !== startSource ||
+      !this.isConfirmedLocalAuthority()
+    ) {
+      throw new Error("Nexus source changed while accessing accounts.");
+    }
+    return answer;
   }
 
-  private async command(
-    method: string,
-    params: Record<string, unknown>,
-    callIdPrefix: string,
-  ): Promise<unknown> {
-    if (!this.isWriteActive()) {
-      throw new Error(
-        "Enable bridge sending and wait for local operator signing to change accounts without the Gateway.",
-      );
+  private requireDone<T>(answer: Answer<T>, fallbackMessage: string): T {
+    if (answer.state === "done") return answer.value;
+    if (answer.state === "refused" && answer.reason) {
+      throw new Error(redactAccountString(answer.reason));
     }
-    const raw = await this.hub.request("live.command", {
-      callId: nextCallId(callIdPrefix),
-      method,
-      params,
-    });
-    return unwrapCommandResult(raw);
+    throw new Error(fallbackMessage);
   }
 
   async listAccounts(): Promise<AccountsListResponse> {
-    const raw = asRecord(await this.query("accounts.list", {}));
-    const clean = scrubAccountSecrets(raw ?? {});
-    const accounts = Array.isArray(clean.accounts) ? (clean.accounts as AccountView[]) : [];
+    const answer = await this.runSdk("list", (binding) => Account.list(binding));
+    const value = this.requireDone(answer, "Local Nexus could not list accounts.");
+    const clean = scrubAccountSecrets(value);
     return {
-      accounts,
+      accounts: Array.isArray(clean.accounts) ? (clean.accounts as unknown as AccountView[]) : [],
       providerAvailable: clean.providerAvailable === true,
       canRemove: clean.canRemove === true,
     };
   }
 
   async getAccount(id: string): Promise<AccountDetailView> {
-    const raw = await this.query("accounts.get", { id: id.trim() });
-    return unwrapAccountObject(raw) as AccountDetailView;
+    const cleanId = id.trim();
+    const answer = await this.runSdk("get", (binding) => Account.get(binding, cleanId));
+    const value = this.requireDone(answer, "Local Nexus could not read this account.");
+    return unwrapAccountObject(value) as AccountDetailView;
   }
 
   async renameAccount(id: string, label: string): Promise<AccountView> {
-    const raw = await this.command(
-      "accounts.rename",
-      { id: id.trim(), label: label.trim() },
-      "acc-rename",
+    const cleanId = id.trim();
+    const cleanLabel = label.trim();
+    const answer = await this.runSdk("rename", (binding) =>
+      new Account(binding, { id: cleanId }).rename(cleanLabel),
     );
-    return unwrapAccountObject(raw);
+    const value = this.requireDone(answer, "Local Nexus could not rename this account.");
+    return unwrapAccountObject(value);
   }
 
   async pauseAccount(id: string): Promise<AccountView> {
-    const raw = await this.command("accounts.pause", { id: id.trim() }, "acc-pause");
-    return unwrapAccountObject(raw);
+    const cleanId = id.trim();
+    const answer = await this.runSdk("pause", (binding) =>
+      new Account(binding, { id: cleanId }).pause(),
+    );
+    const value = this.requireDone(answer, "Local Nexus could not pause this account.");
+    return unwrapAccountObject(value);
   }
 
   async resumeAccount(id: string): Promise<AccountView> {
-    const raw = await this.command("accounts.resume", { id: id.trim() }, "acc-resume");
-    return unwrapAccountObject(raw);
+    const cleanId = id.trim();
+    const answer = await this.runSdk("resume", (binding) =>
+      new Account(binding, { id: cleanId }).resume(),
+    );
+    const value = this.requireDone(answer, "Local Nexus could not resume this account.");
+    return unwrapAccountObject(value);
   }
 
   async refreshUsage(id: string): Promise<AccountView> {
-    const raw = await this.command("accounts.usage.refresh", { id: id.trim() }, "acc-refresh");
-    return unwrapAccountObject(raw);
+    const cleanId = id.trim();
+    const answer = await this.runSdk("refreshUsage", (binding) =>
+      new Account(binding, { id: cleanId }).refreshUsage(),
+    );
+    const value = this.requireDone(answer, "Local Nexus could not refresh account usage.");
+    return unwrapAccountObject(value);
   }
 
   async removalOf(id: string): Promise<AccountRemoval> {
-    const raw = asRecord(await this.query("accounts.removal", { id: id.trim() }));
-    const clean = scrubAccountSecrets(raw ?? {});
+    const cleanId = id.trim();
+    const answer = await this.runSdk("removal", (binding) =>
+      new Account(binding, { id: cleanId }).removalPlan(),
+    );
+    const raw = this.requireDone(
+      answer,
+      "Nexus can’t say right now which agents use this account.",
+    );
+    const clean = scrubAccountSecrets(raw) as Record<string, unknown>;
     const agentsRaw = Array.isArray(clean.agents) ? clean.agents : null;
     const revision = typeof clean.revision === "string" && clean.revision ? clean.revision : null;
     if (!agentsRaw || !revision) {
@@ -410,66 +460,37 @@ export class BridgeAccountsClient {
   }
 
   async removeAccount(id: string, revision: string): Promise<AccountRemoved> {
-    try {
-      const raw = asRecord(
-        await this.command(
-          "accounts.remove",
-          { id: id.trim(), revision: revision.trim() },
-          "acc-remove",
-        ),
-      );
-      if (!raw || raw.removed !== true) {
-        return { outcome: "unknown" };
-      }
-      // Inspect keptAt strictly as a boolean before dropping it; never expose raw filesystem paths.
-      const kept = typeof raw.keptAt === "string" && raw.keptAt.trim().length > 0;
-      const folderRemoved = typeof raw.folderRemoved === "boolean" ? raw.folderRemoved : null;
-      return {
-        outcome: "removed",
-        folderRemoved,
-        kept,
-        canShow: false,
-        onThisComputer: true,
-      };
-    } catch (error) {
-      const errObj = error as Error & { kind?: string; code?: number; data?: unknown };
-      if (errObj?.kind === "unknown" || errObj?.kind === "timeout") {
-        return { outcome: "unknown" };
-      }
-      const data = asRecord(scrubAccountSecrets(errObj?.data));
-      const errorCode = typeof data?.errorCode === "string" ? data.errorCode : "";
-      if (errorCode === "agents_running") {
-        const rawAgents = Array.isArray(data?.agents) ? data.agents : [];
-        const agents = rawAgents
-          .map((one) => {
-            const rec = asRecord(one);
-            if (!rec) return null;
-            return {
-              agentId: typeof rec.agentId === "string" && rec.agentId ? rec.agentId : null,
-              name: typeof rec.name === "string" && rec.name ? rec.name : null,
-            };
-          })
-          .filter((item): item is { agentId: string | null; name: string | null } => item !== null);
-        return { outcome: "agents_running", agents };
-      }
-      if (
-        REMOVAL_REFUSAL_CODES.has(
-          errorCode as "agents_attached" | "agents_running" | "own_account" | "only_copy_in_folder" | "changed",
-        )
-      ) {
-        return {
-          outcome: errorCode as
-            | "agents_attached"
-            | "own_account"
-            | "only_copy_in_folder"
-            | "changed",
-        };
-      }
-      if (errObj?.code === -32009) {
-        return { outcome: "changed" };
-      }
-      throw error;
+    const cleanId = id.trim();
+    const cleanRev = revision.trim();
+    const answer = await this.runSdk("remove", (binding) =>
+      new Account(binding, { id: cleanId }).remove(cleanRev),
+    );
+    if (answer.state === "unknown") {
+      return { outcome: "unknown" };
     }
+    if (answer.state === "refused") {
+      const reason = answer.reason ? redactAccountString(answer.reason) : "";
+      const classified = classifyRemovalRefusal(reason);
+      if (classified) return classified;
+      throw new Error(reason || "Local Nexus refused removing this account.");
+    }
+    if (answer.state !== "done") {
+      throw new Error("Local Nexus could not be reached to remove this account.");
+    }
+    const raw = asRecord(answer.value);
+    if (!raw || raw.removed !== true) {
+      return { outcome: "unknown" };
+    }
+    // Inspect keptAt strictly as a boolean before dropping it; never expose raw filesystem paths.
+    const kept = typeof raw.keptAt === "string" && raw.keptAt.trim().length > 0;
+    const folderRemoved = typeof raw.folderRemoved === "boolean" ? raw.folderRemoved : null;
+    return {
+      outcome: "removed",
+      folderRemoved,
+      kept,
+      canShow: false,
+      onThisComputer: true,
+    };
   }
 
   async showKept(_id: string): Promise<unknown> {
@@ -481,51 +502,58 @@ export class BridgeAccountsClient {
     accountId: string,
     replace = false,
   ): Promise<IdentityAttachResponse> {
-    const raw = await this.command(
-      "accounts.attach",
-      { agentId: agentId.trim(), accountId: accountId.trim(), replace: Boolean(replace) },
-      "acc-attach",
+    const cleanAgentId = agentId.trim();
+    const cleanAccountId = accountId.trim();
+    const answer = await this.runSdk("attach", (binding) =>
+      new Account(binding, { id: cleanAccountId }).attachToAgent(cleanAgentId, {
+        replace: Boolean(replace),
+      }),
     );
-    return unwrapAttachmentsObject(raw, agentId.trim());
+    const value = this.requireDone(answer, "Local Nexus could not attach this account.");
+    return unwrapAttachmentsObject(value, cleanAgentId);
   }
 
   async detachIdentityAccount(
     agentId: string,
     harness: string,
   ): Promise<IdentityAttachResponse> {
-    const raw = await this.command(
-      "accounts.detach",
-      { agentId: agentId.trim(), harness: harness.trim() },
-      "acc-detach",
+    const cleanAgentId = agentId.trim();
+    const cleanHarness = harness.trim();
+    const answer = await this.runSdk("detach", (binding) =>
+      Account.detachFromAgent(binding, cleanAgentId, cleanHarness),
     );
-    return unwrapAttachmentsObject(raw, agentId.trim());
+    const value = this.requireDone(answer, "Local Nexus could not detach this account.");
+    return unwrapAttachmentsObject(value, cleanAgentId);
   }
 
   async loginHarnesses(): Promise<{ harnesses: LoginHarnessView[] }> {
-    const raw = asRecord(await this.query("accounts.login.harnesses", {}));
-    const clean = scrubAccountSecrets(raw ?? {});
+    const answer = await this.runSdk("loginHarnesses", (binding) =>
+      Account.loginHarnesses(binding),
+    );
+    const value = this.requireDone(answer, "Local Nexus could not list sign-in harnesses.");
+    const clean = scrubAccountSecrets(value);
     return {
-      harnesses: Array.isArray(clean.harnesses) ? (clean.harnesses as LoginHarnessView[]) : [],
+      harnesses: Array.isArray(clean) ? (clean as unknown as LoginHarnessView[]) : [],
     };
   }
 
   async loginStart(args: LoginStartArgs): Promise<LoginStartResponse> {
-    const params: Record<string, unknown> = {
+    const input = {
       harness: args.harness.trim(),
+      ...(args.label !== undefined && args.label.trim() ? { label: args.label.trim() } : {}),
+      ...(args.accountId !== undefined && args.accountId.trim()
+        ? { accountId: args.accountId.trim() }
+        : {}),
+      ...(args.proxyUrl !== undefined
+        ? { proxyUrl: args.proxyUrl.trim() ? args.proxyUrl.trim() : null }
+        : {}),
+      ...(args.preferDeviceCode !== undefined
+        ? { preferDeviceCode: Boolean(args.preferDeviceCode) }
+        : {}),
     };
-    if (args.label !== undefined && args.label.trim()) {
-      params.label = args.label.trim();
-    }
-    if (args.accountId !== undefined && args.accountId.trim()) {
-      params.accountId = args.accountId.trim();
-    }
-    if (args.proxyUrl !== undefined) {
-      params.proxyUrl = args.proxyUrl.trim() ? args.proxyUrl.trim() : null;
-    }
-    if (args.preferDeviceCode !== undefined) {
-      params.preferDeviceCode = Boolean(args.preferDeviceCode);
-    }
-    const raw = asRecord(await this.command("accounts.login.start", params, "acc-login-start"));
+    const answer = await this.runSdk("loginStart", (binding) => Account.startLogin(binding, input));
+    const value = this.requireDone(answer, "Nexus did not start the sign-in.");
+    const raw = asRecord(value);
     if (!raw) {
       throw new Error("Nexus did not start the sign-in.");
     }
@@ -539,9 +567,12 @@ export class BridgeAccountsClient {
   }
 
   async loginStatus(loginId: string): Promise<LoginStatusResponse> {
-    const raw = asRecord(
-      await this.query("accounts.login.status", { loginId: loginId.trim() }),
+    const cleanId = loginId.trim();
+    const answer = await this.runSdk("loginStatus", (binding) =>
+      Account.loginStatus(binding, cleanId),
     );
+    const value = this.requireDone(answer, "Could not read the sign-in status from Nexus.");
+    const raw = asRecord(value);
     if (!raw) {
       throw new Error("Could not read the sign-in status from Nexus.");
     }
@@ -554,36 +585,36 @@ export class BridgeAccountsClient {
   }
 
   async loginCancel(loginId: string): Promise<unknown> {
-    const raw = await this.command(
-      "accounts.login.cancel",
-      { loginId: loginId.trim() },
-      "acc-login-cancel",
+    const cleanId = loginId.trim();
+    const answer = await this.runSdk("loginCancel", (binding) =>
+      Account.cancelLogin(binding, cleanId),
     );
-    return scrubAccountSecrets(raw);
+    const value = this.requireDone(answer, "Local Nexus could not cancel the sign-in.");
+    return scrubAccountSecrets(value);
   }
 
   async setAccountProxy(id: string, proxyUrl: string | null): Promise<AccountView> {
-    const raw = await this.command(
-      "accounts.proxy.set",
-      { id: id.trim(), proxyUrl: proxyUrl && proxyUrl.trim() ? proxyUrl.trim() : null },
-      "acc-proxy-set",
+    const cleanId = id.trim();
+    const cleanProxy = proxyUrl && proxyUrl.trim() ? proxyUrl.trim() : null;
+    const answer = await this.runSdk("setProxy", (binding) =>
+      new Account(binding, { id: cleanId }).setProxy(cleanProxy),
     );
-    return unwrapAccountObject(raw);
+    const value = this.requireDone(answer, "Local Nexus could not update the account proxy.");
+    return unwrapAccountObject(value);
   }
 
   async getIdentityProxy(agentId: string): Promise<IdentityProxyView> {
-    const raw = asRecord(
-      await this.query("accounts.proxy.get", { agentId: agentId.trim() }),
+    const cleanAgentId = agentId.trim();
+    const answer = await this.runSdk("getIdentityProxy", (binding) =>
+      Account.agentProxy(binding, cleanAgentId),
     );
-    const clean = scrubAccountSecrets(raw ?? {});
+    const value = this.requireDone(answer, "Local Nexus could not read the agent proxy.");
+    const clean = scrubAccountSecrets(value);
     return {
-      agentId:
-        typeof clean.agentId === "string" && clean.agentId ? clean.agentId : agentId.trim(),
-      proxyUrl: typeof clean.proxyUrl === "string" ? clean.proxyUrl : null,
-      effectiveProxyUrl:
-        typeof clean.effectiveProxyUrl === "string" ? clean.effectiveProxyUrl : null,
-      inheritedFromAccountId:
-        typeof clean.inheritedFromAccountId === "string" ? clean.inheritedFromAccountId : null,
+      agentId: clean.agentId || cleanAgentId,
+      proxyUrl: clean.proxyUrl ?? null,
+      effectiveProxyUrl: clean.effectiveProxyUrl ?? null,
+      inheritedFromAccountId: clean.inheritedFromAccountId ?? null,
     };
   }
 

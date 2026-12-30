@@ -53,12 +53,6 @@ const ALLOWED_CORE_QUERIES = new Set([
   "mcp_hub.effective",
   "mcp_hub.audit",
   "mcp_hub.global",
-  "accounts.list",
-  "accounts.get",
-  "accounts.removal",
-  "accounts.login.harnesses",
-  "accounts.login.status",
-  "accounts.proxy.get",
 ]);
 
 const ALLOWED_LIVE_COMMANDS = new Set([
@@ -100,18 +94,6 @@ const ALLOWED_LIVE_COMMANDS = new Set([
   "mcp_hub.revoke",
   "mcp_hub.reset",
   "mcp_hub.set_global",
-  "accounts.rename",
-  "accounts.pause",
-  "accounts.resume",
-  "accounts.usage.refresh",
-  "accounts.refreshUsage",
-  "accounts.remove",
-  "accounts.proxy.set",
-  "accounts.setProxy",
-  "accounts.attach",
-  "accounts.detach",
-  "accounts.login.start",
-  "accounts.login.cancel",
 ]);
 
 const LONG_LIFECYCLE_COMMANDS = new Set([
@@ -123,14 +105,6 @@ const LONG_LIFECYCLE_COMMANDS = new Set([
   "session.rewind",
 ]);
 const LONG_LIFECYCLE_TIMEOUT_MS = 90_000;
-
-const EXTENDED_TIMEOUT_LIVE_COMMANDS = new Set([
-  "accounts.remove",
-  "accounts.usage.refresh",
-  "accounts.refreshUsage",
-  "accounts.login.start",
-]);
-const EXTENDED_ACCOUNT_COMMAND_TIMEOUT_MS = 35_000;
 
 const MAX_CACHED_OPEN_TURNS = 256;
 const MAX_CACHED_FRAMES = 20_000;
@@ -856,8 +830,6 @@ function createBridgeLiveHost({ load, nexusHome, windows, warn = () => {} }) {
         }
         if (LONG_LIFECYCLE_COMMANDS.has(innerMethod)) {
           requestOptions = { timeoutMs: LONG_LIFECYCLE_TIMEOUT_MS };
-        } else if (EXTENDED_TIMEOUT_LIVE_COMMANDS.has(innerMethod)) {
-          requestOptions = { timeoutMs: EXTENDED_ACCOUNT_COMMAND_TIMEOUT_MS };
         }
       }
       ensureStarted();

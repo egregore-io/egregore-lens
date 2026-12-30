@@ -3007,7 +3007,29 @@ export class NexusUi {
     this.bridgeAccounts = new BridgeAccountsClient(
       this.bridgeLive,
       () => this.store.getSnapshot().status,
-      () => this.bridgeAgents.nodeId() ?? this.store.getSnapshot().status?.nodeId ?? null,
+      () => this.bridgeAgents.nodeId() ?? null,
+      {
+        connectNexus:
+          typeof this.ctx?.nexus?.connect === "function"
+            ? () => this.ctx.nexus!.connect()
+            : undefined,
+        isReplacingAuthority: () => this.store.replacingPublishedAuthority,
+        getSourceSignature: () => {
+          const snap = this.store.getSnapshot();
+          const status = snap.status;
+          return [
+            this.store.replacingPublishedAuthority ? "1" : "0",
+            snap.sourceEpoch,
+            status?.connected ? "1" : "0",
+            status?.recordingMode ?? "",
+            status?.gatewayUrl?.trim() ?? "",
+            status?.localGatewayUrl?.trim() ?? "",
+            status?.nodeId?.trim() ?? "",
+            status?.sourceGeneration?.trim() ?? "",
+            snap.gatewayOffline ? "1" : "0",
+          ].join("\0");
+        },
+      },
     );
     registerBridgeAccountsForBackend(this.ctx?.backend, this.bridgeAccounts);
     this.store.attachBridgeAgents({

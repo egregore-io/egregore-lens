@@ -85,12 +85,6 @@ describe("bridgeLiveHost IPC request allowlist", () => {
       "mcp_hub.effective",
       "mcp_hub.audit",
       "mcp_hub.global",
-      "accounts.list",
-      "accounts.get",
-      "accounts.removal",
-      "accounts.login.harnesses",
-      "accounts.login.status",
-      "accounts.proxy.get",
     ]) {
       const res = await ipcMain.invoke(REQUEST_CHANNEL, event, {
         method: "core.query",
@@ -166,18 +160,6 @@ describe("bridgeLiveHost IPC request allowlist", () => {
       "mcp_hub.revoke",
       "mcp_hub.reset",
       "mcp_hub.set_global",
-      "accounts.rename",
-      "accounts.pause",
-      "accounts.resume",
-      "accounts.usage.refresh",
-      "accounts.refreshUsage",
-      "accounts.remove",
-      "accounts.proxy.set",
-      "accounts.setProxy",
-      "accounts.attach",
-      "accounts.detach",
-      "accounts.login.start",
-      "accounts.login.cancel",
     ]) {
       const res = await ipcMain.invoke(REQUEST_CHANNEL, event, {
         method: "live.command",
@@ -221,6 +203,9 @@ describe("bridgeLiveHost IPC request allowlist", () => {
       { method: "live.command", params: {} },
       { method: "core.query", params: { method: "local.operator.token", params: {} } },
       { method: "core.query", params: { method: "local.operator.proof.register", params: {} } },
+      { method: "core.query", params: { method: "accounts.list", params: {} } },
+      { method: "live.command", params: { callId: "c_acct", method: "accounts.rename", params: { id: "a", label: "b" } } },
+      { method: "live.command", params: { callId: "c_login", method: "accounts.login.start", params: { harness: "codex" } } },
       { method: "sql.exec", params: { sql: "SELECT 1" } },
       { method: "storage.write", params: {} },
     ]) {
@@ -229,24 +214,7 @@ describe("bridgeLiveHost IPC request allowlist", () => {
       assert.equal(res.kind, "forbidden");
     }
 
-    // Confirm long account mutations receive the extended 35s timeout.
-    for (const longCmd of [
-      "accounts.remove",
-      "accounts.usage.refresh",
-      "accounts.refreshUsage",
-      "accounts.login.start",
-    ]) {
-      const entry = forwarded.find(
-        (item) => item.method === "live.command" && item.params?.method === longCmd,
-      );
-      assert.equal(
-        entry?.options?.timeoutMs,
-        35_000,
-        `expected 35000ms timeout for ${longCmd}`,
-      );
-    }
-
-    assert.equal(forwarded.length, 93);
+    assert.equal(forwarded.length, 75);
     host.stop();
   });
 

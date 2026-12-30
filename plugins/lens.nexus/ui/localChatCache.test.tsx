@@ -313,12 +313,30 @@ describe("local chat cache and reconciliation", () => {
     cache.dispose();
   });
 
-  it("Desktop acceptance: open session chat stays visible during Gateway restart (with sourceGeneration rotation), marked cached, then reconciles with no duplicates", async () => {
+  it("Desktop session chat never reads or writes localChatCache and surfaces PACT read failure plainly instead of stale cached rows", async () => {
     const h = createHarness();
+    const sessionKey = conversationCacheKey({
+      mode: "session",
+      target: "checker",
+      agentId: authority.agentId,
+      sessionId: authority.sessionId,
+    });
+    h.diskCache.set(`${gateway}\0session\0${sessionKey}`, {
+      cached: true,
+      kind: "session",
+      conversationKey: sessionKey,
+      target: "checker",
+      agentId: authority.agentId,
+      sessionId: authority.sessionId,
+      updatedAt: Date.now() - 5000,
+      viewer: { gatewayUrl: gateway, localOperatorName: "principal", localOperatorProject: "default" },
+      messages: [row("stale-1", "stale desktop cache row", 1, "checker")],
+    });
     await h.ui.store.refresh();
 
+    // 1. Live desktop session loads directly from PACT without touching chat_cache_*.
     const Conversation = makeConversation(h.ui);
-    render(
+    const view = render(
       <Conversation
         params={{ mode: "session", target: "checker", ...authority }}
         active
@@ -332,51 +350,58 @@ describe("local chat cache and reconciliation", () => {
         "second message",
       ]);
     });
-    expect(screen.queryByTestId("nexus-cached-history-banner")).toBeNull();
+    expect(h.invoke.mock.calls.filter(([v]) => v === "chat_cache_read" || v === "chat_cache_write")).toHaveLength(0);
+    expect(
+      h.ui.peekLocalChatCache(
+        { mode: "session", target: "checker", agentId: authority.agentId, sessionId: authority.sessionId },
+        gateway,
+      ),
+    ).toBeNull();
+    view.unmount();
 
-    // Restart the Gateway (process goes offline, then returns with a NEW sourceGeneration).
-    h.setGatewayDown(true);
-    await act(async () => {
-      await h.ui.store.refresh();
+    // 2. When Gateway PACT fails on a cold desktop session, stale cache is NEVER drawn.
+    const hFail = createHarness();
+    hFail.diskCache.set(`${gateway}\0session\0${sessionKey}`, {
+      cached: true,
+      kind: "session",
+      conversationKey: sessionKey,
+      target: "checker",
+      agentId: authority.agentId,
+      sessionId: authority.sessionId,
+      updatedAt: Date.now() - 5000,
+      viewer: { gatewayUrl: gateway, localOperatorName: "principal", localOperatorProject: "default" },
+      messages: [row("stale-2", "stale cache must never appear", 1, "checker")],
     });
-
-    expect(h.ui.store.getSnapshot().gatewayOffline).toBe(true);
-    // Messages stay visible throughout the restart and are clearly marked as cached.
-    expect(screen.getAllByTestId("mock-chat-message").map((n) => n.textContent)).toEqual([
-      "hello from checker",
-      "second message",
-    ]);
-    expect(screen.getByTestId("nexus-cached-history-banner").textContent).toMatch(/Cached/i);
-    // desktop has no phone link to wait for: the cached chat stays read-only.
-    expect(screen.getByTestId("mock-chat-panel").dataset.hasComposer).toBe("false");
-
-    // Gateway comes back with a rotated sourceGeneration ("gen-2"), one edited message, and one new message.
-    h.setGatewayDown(false);
-    h.setStatus({ ...baseViewer, sourceGeneration: "gen-2" });
-    h.setSessionEvents([
-      streamEvent("m1", "hello from checker", 1),
-      streamEvent("m2", "second message (edited)", 2),
-      streamEvent("m3", "reply after restart", 3),
-    ]);
-    await act(async () => {
-      await h.ui.store.refresh();
+    const origInvoke = hFail.invoke.getMockImplementation()!;
+    hFail.invoke.mockImplementation(async (verb: string, args?: Record<string, unknown>) => {
+      if (verb === "session_transcript") throw new Error("PACT recording file unreadable");
+      return origInvoke(verb, args);
     });
+    await hFail.ui.store.refresh();
 
-    expect(h.ui.store.getSnapshot().gatewayOffline).toBe(false);
+    const FailConversation = makeConversation(hFail.ui);
+    render(
+      <FailConversation
+        params={{ mode: "session", target: "checker", ...authority }}
+        active
+        updateParams={() => {}}
+      />,
+    );
+
     await waitFor(() => {
-      expect(screen.getAllByTestId("mock-chat-message").map((n) => n.textContent)).toEqual([
-        "hello from checker",
-        "second message (edited)",
-        "reply after restart",
-      ]);
+      expect(screen.queryByText(/PACT recording file unreadable/i)).toBeTruthy();
     });
-    // Cached badge clears once reconciled with live history.
+    expect(screen.queryByText("stale cache must never appear")).toBeNull();
     expect(screen.queryByTestId("nexus-cached-history-banner")).toBeNull();
+    expect(
+      hFail.invoke.mock.calls.filter(
+        ([v]) => v === "chat_cache_read" || v === "chat_cache_write" || v === "session_transcript_cached",
+      ),
+    ).toHaveLength(0);
   });
 
-  it("Desktop DM acceptance: cached DM shows instantly on open (marked cached), stays visible during Gateway restart, and reconciles edits/deletes on recovery", async () => {
+  it("Desktop DM chat never reads or writes localChatCache even when stale disk cache entries exist", async () => {
     const h = createHarness();
-    // Pre-populate Lens's own disk cache (simulating a previously opened DM).
     const dmKey = conversationCacheKey({ mode: "dm", target: "checker", agentId: authority.agentId });
     h.diskCache.set(`${gateway}\0dm\0${dmKey}`, {
       cached: true,
@@ -386,10 +411,7 @@ describe("local chat cache and reconciliation", () => {
       agentId: authority.agentId,
       updatedAt: Date.now() - 5000,
       viewer: { gatewayUrl: gateway, localOperatorName: "principal", localOperatorProject: "default" },
-      messages: [
-        row("dm-1", "dm cached old", 1, "checker"),
-        row("dm-deleted", "deleted while offline", 2, "checker"),
-      ],
+      messages: [row("dm-1", "dm cached old", 1, "checker")],
     });
 
     await h.ui.store.refresh();
@@ -405,16 +427,14 @@ describe("local chat cache and reconciliation", () => {
       />,
     );
 
-    // Paints cached messages immediately while live dm_history is in flight, marked as cached.
-    await waitFor(() => {
-      expect(screen.getAllByTestId("mock-chat-message").map((n) => n.textContent)).toEqual([
-        "dm cached old",
-        "deleted while offline",
-      ]);
+    // While live dm_history is in flight on desktop, stale disk cache is NEVER rendered.
+    await act(async () => {
+      await Promise.resolve();
     });
-    expect(screen.getByTestId("nexus-cached-history-banner").textContent).toMatch(/Cached/i);
+    expect(screen.queryByText("dm cached old")).toBeNull();
+    expect(screen.queryByTestId("nexus-cached-history-banner")).toBeNull();
 
-    // Live DM history resolves: dm-1 edited, dm-deleted removed, dm-2 added.
+    // Live DM history resolves directly without writing desktop chat_cache_*.
     h.setDmEntries([
       { messageId: "dm-1", from: "checker", when: 1, body: "dm live corrected" },
       { messageId: "dm-2", from: "principal", when: 3, body: "dm reply" },
@@ -428,40 +448,7 @@ describe("local chat cache and reconciliation", () => {
         "dm reply",
       ]);
     });
-    expect(screen.queryByTestId("nexus-cached-history-banner")).toBeNull();
-
-    // Gateway restarts while DM is open -> DM stays visible (never blanks) & marked cached.
-    h.setDelayDm(null);
-    h.setGatewayDown(true);
-    await act(async () => {
-      await h.ui.store.refresh();
-    });
-    expect(h.ui.store.getSnapshot().gatewayOffline).toBe(true);
-    expect(screen.getAllByTestId("mock-chat-message").map((n) => n.textContent)).toEqual([
-      "dm live corrected",
-      "dm reply",
-    ]);
-    expect(screen.getByTestId("nexus-cached-history-banner").textContent).toMatch(/Cached/i);
-
-    // Gateway comes back -> DM automatically reconciles with new message, zero duplicates.
-    h.setGatewayDown(false);
-    h.setStatus({ ...baseViewer, sourceGeneration: "gen-2" });
-    h.setDmEntries([
-      { messageId: "dm-1", from: "checker", when: 1, body: "dm live corrected" },
-      { messageId: "dm-2", from: "principal", when: 3, body: "dm reply" },
-      { messageId: "dm-3", from: "checker", when: 4, body: "back online" },
-    ]);
-    await act(async () => {
-      await h.ui.store.refresh();
-    });
-    await waitFor(() => {
-      expect(screen.getAllByTestId("mock-chat-message").map((n) => n.textContent)).toEqual([
-        "dm live corrected",
-        "dm reply",
-        "back online",
-      ]);
-    });
-    expect(screen.queryByTestId("nexus-cached-history-banner")).toBeNull();
+    expect(h.invoke.mock.calls.filter(([v]) => v === "chat_cache_read" || v === "chat_cache_write")).toHaveLength(0);
   });
 
   it("Phone acceptance: open chat stays visible across Gateway restart / mobile WebSocket disconnect, marked cached, then reconciles with no duplicates", async () => {

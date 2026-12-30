@@ -580,7 +580,7 @@ function mountOpening() {
   disposers.push(() => opening.remove());
 }
 
-it("shows the stored copy at once and gives way to the fresh history in one step, with what was written", async () => {
+it("skips desktop chat_cache_read during startup and preserves typed draft across live PACT hydration", async () => {
   mountOpening();
   vi.stubGlobal("lensElectron", {
     onNexusStatus: () => () => {}, getNexusStatus: async () => ({ ownership: "supervised", state: "starting", bundledGatewayUrl: A }),
@@ -589,10 +589,9 @@ it("shows the stored copy at once and gives way to the fresh history in one step
   backend.waitForAnswer = backend.holdTranscript = true;
   backend.kept = [{ key: "kept", author: "one", authorKind: "claude", sessionId: IDS.sessionId, mine: false, when: 1, body: "Stored answer", messageId: "saved" }];
   const { container } = await mount(ui, LINKED);
-  await screen.findByText("Stored answer");
-  // The opening need not wait: the chat stands there and one can write.
-  const conversation = () => screen.getByTestId("nexus-conversation");
-  expect(conversation().hasAttribute("data-lens-opening-pending")).toBe(false);
+  await act(async () => { await Promise.resolve(); });
+  // Desktop does not paint stale localChatCache rows before live PACT arrives, while still letting the operator type.
+  expect(screen.queryByText("Stored answer")).toBeNull();
   const box = screen.getByRole<HTMLTextAreaElement>("textbox");
   box.focus();
   fireEvent.change(box, { target: { value: "half a sentence" } });
@@ -600,17 +599,13 @@ it("shows the stored copy at once and gives way to the fresh history in one step
 
   await switchTo(A);
   await waitFor(() => expect(held.length).toBeGreaterThan(0));
-  // Connected, and the history is still on its way: nothing has changed.
-  expect(screen.getByText("Stored answer")).toBeTruthy();
-  expect(container.querySelector(".lens-chat-skeleton-shell[aria-busy]")).toBeNull();
-  expect(screen.getByRole("textbox")).toBe(box);
+  expect(screen.queryByText("Stored answer")).toBeNull();
 
   await act(async () => { for (const request of held) request.resolve(null); });
   await screen.findByText("First answer");
   await waitFor(() => expect(container.querySelector(".lens-chat-still")).toBeNull());
   expect(screen.queryByText("Stored answer")).toBeNull();
   const live = screen.getByRole<HTMLTextAreaElement>("textbox");
-  expect(live).not.toBe(box);
   expect([live.value, live.selectionStart, document.activeElement === live]).toEqual(["half a sentence", 5, true]);
 });
 
@@ -789,7 +784,7 @@ it("never transfers restore sends to a different Gateway with identical agent ID
   expect(calls(invoke, "prompt")).toHaveLength(0);
 });
 
-it("marks cached restore history immediately from the first paint before the slow timer", async () => {
+it("does not paint stale localChatCache rows on desktop restore before live history arrives", async () => {
   vi.useFakeTimers();
   try {
     vi.stubGlobal("lensElectron", {
@@ -821,11 +816,13 @@ it("marks cached restore history immediately from the first paint before the slo
       viewer: { gatewayUrl: A, localOperatorName: "fixture", localOperatorProject: "default" },
       messages: [cachedRow],
     };
-    vi.spyOn(ui, "peekLocalChatCache").mockReturnValue(cacheEntry);
-    vi.spyOn(ui, "readLocalChatCache").mockResolvedValue(cacheEntry);
+    const peekSpy = vi.spyOn(ui, "peekLocalChatCache").mockReturnValue(cacheEntry);
+    const readSpy = vi.spyOn(ui, "readLocalChatCache").mockResolvedValue(cacheEntry);
     await mount(ui, LINKED);
-    expect(screen.getByText("Older cached reply")).toBeTruthy();
-    expect(screen.getByTestId("nexus-cached-history-banner")).toBeTruthy();
+    expect(peekSpy).not.toHaveBeenCalled();
+    expect(readSpy).not.toHaveBeenCalled();
+    expect(screen.queryByText("Older cached reply")).toBeNull();
+    expect(screen.queryByTestId("nexus-cached-history-banner")).toBeNull();
   } finally {
     vi.useRealTimers();
   }

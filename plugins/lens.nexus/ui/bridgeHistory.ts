@@ -120,6 +120,18 @@ function formatRecordingSegmentUnavailableError(error: unknown): string {
   return "PACT history unavailable: check the recorder and recording folder.";
 }
 
+const RECORDINGS_NOT_INITIALIZED_CODE = -32016;
+const RECORDINGS_NOT_INITIALIZED_REASON = "recordings_not_initialized";
+
+function isRecordingsNotInitializedError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const record = error as { kind?: unknown; code?: unknown; data?: unknown };
+  if (record.kind === RECORDINGS_NOT_INITIALIZED_REASON) return true;
+  if (record.code === RECORDINGS_NOT_INITIALIZED_CODE) return true;
+  const data = asRecord(record.data);
+  return data !== null && asString(data.reason).trim() === RECORDINGS_NOT_INITIALIZED_REASON;
+}
+
 export type BridgeSessionHistoryResponse = Readonly<{
   sessionId: string;
   agentId: string | null;
@@ -983,6 +995,7 @@ export class BridgeHistoryController {
   private lastSubscribeWalErrors: ParsedWalError[] = [];
   private nextGeneration = 1;
   private readonly rejectedSessions = new Set<string>();
+  private readonly confirmedHistorySessions = new Set<string>();
   private readonly pactRejectedListeners = new Set<(agentId: string, sessionId: string) => void>();
   private readonly sessions = new Map<string, OpenHistorySession>();
 
@@ -1007,6 +1020,7 @@ export class BridgeHistoryController {
     this.active = false;
     this.lastBootId = "";
     this.rejectedSessions.clear();
+    this.confirmedHistorySessions.clear();
     this.hub.setSkipClosedSessionBuffering(false);
     for (const session of this.sessions.values()) {
       session.generation = this.nextGeneration++;
@@ -1759,6 +1773,7 @@ export class BridgeHistoryController {
         currentAfterHops.recordingSourceVersion = parsed.recordingSourceVersion;
         currentAfterHops.recordingSegmentId = parsed.recordingSegmentId;
         currentAfterHops.pactConfirmedOnce = true;
+        this.confirmedHistorySessions.add(key);
         currentAfterHops.pactSourceUnavailable = false;
         currentAfterHops.preservedPactTurns = [];
         if (parsed.recordingSource) {
@@ -1879,6 +1894,24 @@ export class BridgeHistoryController {
         if (!this.isActive()) {
           // Bridge went away mid-read: never leave the session stranded in "loading".
           current.status = current.turns.length > 0 ? "ready" : "idle";
+          this.hub.notifySessionExternal(current.agentId, current.sessionId);
+          return;
+        }
+        if (
+          current.turns.length === 0 &&
+          !current.pactConfirmedOnce &&
+          !this.confirmedHistorySessions.has(key) &&
+          isRecordingsNotInitializedError(error)
+        ) {
+          // Unconfigured default recordings folder does not exist yet on a fresh install.
+          // Treat as an empty ready chat (never matching wording) while keeping the live
+          // reader open so running turns render and later PACT saves load cleanly.
+          current.status = "ready";
+          current.error = null;
+          current.hasMore = false;
+          current.nextBefore = null;
+          current.pactSourceUnavailable = false;
+          this.hub.openSessionReader(current.agentId, current.sessionId);
           this.hub.notifySessionExternal(current.agentId, current.sessionId);
           return;
         }

@@ -668,4 +668,49 @@ describe("YourProfilePage", () => {
       unregister();
     }
   });
+
+  it("keeps committed share-email state and shows a safe cleanup warning when legacy metadata scrub conflicts", async () => {
+    const fake = createFakeProfileProvider({
+      profile: {
+        id: "h_owner01",
+        internalName: "host-owner",
+        displayName: null,
+        name: "Studio Owner",
+        avatar: { kind: "identicon", seed: "seed-initial" },
+        email: "owner@example.com",
+        ownerProfileSupported: true,
+        shareEmailWithPeers: false,
+        revision: 1,
+        source: "http://127.0.0.1:4100",
+      },
+    });
+    fake.updateProfile.mockImplementation(async (patch) => {
+      const next = {
+        ...fake.provider.getSnapshot().profile!,
+        ...patch,
+        legacyMetadataCleanupFailed: true,
+      };
+      fake.setState({ profile: next });
+      return next;
+    });
+    const unregister = registerOperatorProfileProvider(fake.provider);
+    try {
+      render(<YourProfilePage />);
+      const shareSwitch = screen.getByRole("switch", {
+        name: "Show my email to people I am linked with",
+      });
+      expect(shareSwitch.getAttribute("aria-checked")).toBe("false");
+
+      fireEvent.click(shareSwitch);
+      await waitFor(() => expect(shareSwitch.getAttribute("aria-checked")).toBe("true"));
+      expect(
+        screen.getByText(
+          "Your change was saved, but an older copy in shared agent metadata could not be cleared. Try saving again.",
+        ),
+      ).toBeTruthy();
+      expect(screen.queryByText("That could not be saved. Try again.")).toBeNull();
+    } finally {
+      unregister();
+    }
+  });
 });

@@ -12361,11 +12361,12 @@ class NexusBackend:
         owner_id: str,
         meta_payload: Any,
         captured: tuple[str, NexusAuth] | None,
-    ) -> Any:
+    ) -> tuple[Any, bool]:
         """Remove stale legacy email and displayName from public agent metadata.
 
-        Retries once on a 409/412 revision conflict and raises explicitly if
-        cleanup still fails so residual agent-readable copies are never ignored.
+        Retries once on a 409/412 revision conflict. Returns `(meta_payload, cleanup_failed)`
+        so an already-committed owner profile update can still return the committed state
+        alongside a safe warning instead of dropping committed changes.
         """
         current_meta = meta_payload
         scope_kw = {"captured_scope": captured} if captured is not None else {}
@@ -12373,20 +12374,23 @@ class NexusBackend:
             if not isinstance(current_meta, dict) or not isinstance(
                 current_meta.get("metadata"), dict
             ):
-                current_meta = await self._get(
-                    f"/api/v1/agents/{quote(owner_id, safe='')}/metadata",
-                    **scope_kw,
-                )
+                try:
+                    current_meta = await self._get(
+                        f"/api/v1/agents/{quote(owner_id, safe='')}/metadata",
+                        **scope_kw,
+                    )
+                except PluginCommandError:
+                    return (meta_payload, True)
             raw_meta = current_meta.get("metadata") if isinstance(current_meta, dict) else None
             if not isinstance(raw_meta, dict):
-                return current_meta
+                return (current_meta, False)
             scrub: dict[str, Any] = {}
             if "email" in raw_meta:
                 scrub["email"] = None
             if "displayName" in raw_meta:
                 scrub["displayName"] = None
             if not scrub:
-                return current_meta
+                return (current_meta, False)
             scrub_req: dict[str, Any] = {"metadata": scrub}
             raw_rev = current_meta.get("revision") if isinstance(current_meta, dict) else None
             if isinstance(raw_rev, int) and not isinstance(raw_rev, bool):
@@ -12398,21 +12402,19 @@ class NexusBackend:
                     **scope_kw,
                 )
                 if isinstance(scrubbed, dict) and isinstance(scrubbed.get("metadata"), dict):
-                    return scrubbed
-                return await self._get(
+                    return (scrubbed, False)
+                refreshed = await self._get(
                     f"/api/v1/agents/{quote(owner_id, safe='')}/metadata",
                     **scope_kw,
                 )
+                return (refreshed, False)
             except PluginCommandError as err:
                 status = getattr(err, "status_code", None)
                 if attempt == 0 and status in (409, 412):
                     current_meta = None
                     continue
-                raise PluginCommandError(
-                    "Saved your owner profile, but could not clear old public profile metadata. Reload and try again.",
-                    kind="upstream",
-                ) from err
-        return current_meta
+                return (current_meta if isinstance(current_meta, dict) else meta_payload, True)
+        return (current_meta, True)
 
     def _build_operator_profile_result(
         self,
@@ -12422,6 +12424,7 @@ class NexusBackend:
         metadata_payload: Any,
         source: str | None,
         owner_profile: dict[str, Any] | None = None,
+        legacy_metadata_cleanup_failed: bool = False,
     ) -> NexusOperatorProfileResult:
         raw_meta = (
             metadata_payload.get("metadata")
@@ -12462,6 +12465,7 @@ class NexusBackend:
                 ownerProfileUpdatedAtMs=updated_at_ms,
                 revision=revision,
                 source=cleaned_source,
+                legacyMetadataCleanupFailed=legacy_metadata_cleanup_failed,
             )
         display_name = self._clean_operator_display_name(raw_meta.get("displayName"), strict=False)
         email = self._clean_operator_email(raw_meta.get("email"), strict=False) or ""
@@ -12561,6 +12565,11 @@ class NexusBackend:
             else None
         )
         owner_id, internal_name = await self._resolve_operator_identity(captured)
+        if body.expected_owner_id is not None and body.expected_owner_id.strip() != owner_id:
+            raise PluginCommandError(
+                "Active operator profile identity changed before saving. Reload and try again.",
+                kind="stale",
+            )
         current_owner_profile = await self._try_get_owner_profile(
             captured, expected_owner_id=owner_id
         )
@@ -12616,8 +12625,9 @@ class NexusBackend:
                 )
             # Scrub any stale legacy email or displayName left in agent-readable
             # metadata on every owner-profile update (including sharing-only changes).
+            cleanup_failed = False
             if owner_patch:
-                meta_payload = await self._scrub_legacy_public_profile_metadata(
+                meta_payload, cleanup_failed = await self._scrub_legacy_public_profile_metadata(
                     owner_id=owner_id,
                     meta_payload=meta_payload,
                     captured=captured,
@@ -12628,6 +12638,7 @@ class NexusBackend:
                 metadata_payload=meta_payload,
                 owner_profile=updated_owner_profile,
                 source=source_label,
+                legacy_metadata_cleanup_failed=cleanup_failed,
             )
 
         if "email" in fields:

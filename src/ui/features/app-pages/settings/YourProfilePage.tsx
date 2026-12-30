@@ -17,6 +17,7 @@ import {
 import { Input } from "@/ui/design/primitives/controls";
 import { OperatorFace, type OperatorAvatar } from "@/ui/design/primitives/display";
 import {
+  PROFILE_CLEANUP_WARNING,
   useOperatorProfile,
   type OperatorProfileDevice,
   type OperatorProfileRecord,
@@ -485,6 +486,9 @@ export function YourProfilePage(_props: NativeSettingsRenderProps) {
           setNameDraft(updated.name);
           setNameDirty(false);
         }
+        if (updated.legacyMetadataCleanupFailed) {
+          setNameError(PROFILE_CLEANUP_WARNING);
+        }
       } catch (error) {
         if (matchesActiveScope(startProfile, startProfileKey)) {
           setNameError(formatError(error, PROFILE_SAVE_ERROR, "name save failed"));
@@ -544,6 +548,9 @@ export function YourProfilePage(_props: NativeSettingsRenderProps) {
           setEmailDraft(updated.email);
           setEmailDirty(false);
         }
+        if (updated.legacyMetadataCleanupFailed) {
+          setEmailError(PROFILE_CLEANUP_WARNING);
+        }
       } catch (error) {
         if (matchesActiveScope(startProfile, startProfileKey)) {
           setEmailError(formatError(error, PROFILE_SAVE_ERROR, "email save failed"));
@@ -580,6 +587,9 @@ export function YourProfilePage(_props: NativeSettingsRenderProps) {
         return;
       }
       latestProfileRef.current = updated;
+      if (updated.legacyMetadataCleanupFailed) {
+        setShareEmailError(PROFILE_CLEANUP_WARNING);
+      }
     } catch (error) {
       if (matchesActiveScope(startProfile, startProfileKey) && shareEmailReqIdRef.current === reqId) {
         setShareEmailError(formatError(error, PROFILE_SAVE_ERROR, "email sharing update failed"));

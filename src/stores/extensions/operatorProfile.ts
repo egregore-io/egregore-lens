@@ -3,6 +3,9 @@ import type { OperatorAvatar } from "@/ui/design/primitives/display/OperatorFace
 
 export type { OperatorAvatar };
 
+export const PROFILE_CLEANUP_WARNING =
+  "Your change was saved, but an older copy in shared agent metadata could not be cleared. Try saving again.";
+
 export type OperatorProfileRecord = Readonly<{
   id: string;
   internalName: string;
@@ -13,6 +16,7 @@ export type OperatorProfileRecord = Readonly<{
   shareEmailWithPeers?: boolean;
   ownerProfileSupported?: boolean;
   ownerProfileUpdatedAtMs?: number | null;
+  legacyMetadataCleanupFailed?: boolean;
   revision: number;
   source: string | null;
 }>;

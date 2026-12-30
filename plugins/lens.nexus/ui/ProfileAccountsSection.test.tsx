@@ -663,6 +663,7 @@ describe("ProfileAccountsSection", () => {
       expect(saved.shareEmailWithPeers).toBe(true);
       expect(updateCalls[0]).toEqual({
         expectedGatewayUrl: "http://127.0.0.1:4100",
+        expectedOwnerId: "h_owner01",
         name: "Renamed Operator",
         shareEmailWithPeers: true,
       });

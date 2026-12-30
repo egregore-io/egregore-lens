@@ -631,6 +631,9 @@ class NexusOperatorProfileUpdateArgs(_Camel):
     expected_gateway_url: StrictStr | None = Field(
         default=None, alias="expectedGatewayUrl", max_length=4096
     )
+    expected_owner_id: StrictStr | None = Field(
+        default=None, alias="expectedOwnerId", min_length=1, max_length=256
+    )
 
 
 class NexusOperatorProfileResult(_Camel):
@@ -656,6 +659,9 @@ class NexusOperatorProfileResult(_Camel):
     )
     revision: StrictInt = 0
     source: StrictStr | None = None
+    legacy_metadata_cleanup_failed: StrictBool = Field(
+        default=False, alias="legacyMetadataCleanupFailed"
+    )
 
 
 class NexusSetAgentJobRoleArgs(_Camel):

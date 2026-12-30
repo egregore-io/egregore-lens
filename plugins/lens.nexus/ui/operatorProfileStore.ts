@@ -125,6 +125,7 @@ function parseProfileResult(raw: unknown, fallbackSource: string | null): Operat
     obj.ownerProfileUpdatedAtMs >= 0
       ? obj.ownerProfileUpdatedAtMs
       : null;
+  const legacyMetadataCleanupFailed = obj.legacyMetadataCleanupFailed === true;
   const revision =
     typeof obj.revision === "number" && Number.isInteger(obj.revision) && obj.revision >= 0
       ? obj.revision
@@ -140,6 +141,7 @@ function parseProfileResult(raw: unknown, fallbackSource: string | null): Operat
     shareEmailWithPeers,
     ownerProfileSupported,
     ownerProfileUpdatedAtMs,
+    legacyMetadataCleanupFailed,
     revision,
     source,
   });
@@ -474,6 +476,12 @@ export class OperatorProfileStore implements OperatorProfileProvider {
       const args: Record<string, unknown> = {
         expectedGatewayUrl: gatewayUrl,
       };
+      const expectedOwnerId =
+        scope?.ownerId?.trim() ||
+        (this.profile && this.profile.source === gatewayUrl ? this.profile.id.trim() : "");
+      if (expectedOwnerId) {
+        args.expectedOwnerId = expectedOwnerId;
+      }
       if ("name" in patch) args.name = patch.name;
       if ("displayName" in patch) args.displayName = patch.displayName ?? null;
       if ("avatar" in patch) args.avatar = patch.avatar ?? null;
@@ -493,7 +501,7 @@ export class OperatorProfileStore implements OperatorProfileProvider {
       } catch (error) {
         const rawMsg = rawErrorText(error);
         logSanitizedError("profile save failed", error);
-        if (/revision|precondition|412|mismatch/i.test(rawMsg) && gen === this.generation) {
+        if (/revision|precondition|412|mismatch|stale|identity changed/i.test(rawMsg) && gen === this.generation) {
           await this.refreshProfileRecord();
         }
         throw new Error(PROFILE_SAVE_ERROR);

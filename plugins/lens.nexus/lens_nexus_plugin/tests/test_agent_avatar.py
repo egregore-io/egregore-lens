@@ -473,20 +473,41 @@ def test_operator_profile_uses_private_owner_profile_route_and_scrubs_legacy_met
     assert "displayName" not in meta_state["metadata"]
     assert len(meta_patches) == 2
 
-    # Persistent cleanup failure on stale public metadata raises explicitly instead of being swallowed.
+    # Persistent cleanup failure on stale public metadata preserves the committed owner-profile change
+    # and reports legacyMetadataCleanupFailed=True instead of discarding committed state or leaking raw errors.
     meta_state["metadata"]["email"] = "still-stale@example.com"
     meta_patch_fail_statuses.extend([412, 412])
-    with pytest.raises(PluginCommandError, match="old public profile metadata"):
+    cleanup_partial = asyncio.run(
+        backend.operator_profile_update(
+            NexusOperatorProfileUpdateArgs(
+                shareEmailWithPeers=False,
+                expectedGatewayUrl="http://127.0.0.1:7777",
+                expectedOwnerId="h_owner01",
+            ),
+            None,  # type: ignore[arg-type]
+        )
+    )
+    assert cleanup_partial.share_email_with_peers is False
+    assert cleanup_partial.legacy_metadata_cleanup_failed is True
+    meta_state["metadata"].pop("email", None)
+
+    # Same-URL owner identity change (A -> B): expectedOwnerId rejects before ANY PATCH is sent.
+    before_owner = len(owner_patches)
+    before_meta = len(meta_patches)
+    with pytest.raises(PluginCommandError) as stale_owner_err:
         asyncio.run(
             backend.operator_profile_update(
                 NexusOperatorProfileUpdateArgs(
-                    shareEmailWithPeers=False,
+                    email="a-private@example.com",
                     expectedGatewayUrl="http://127.0.0.1:7777",
+                    expectedOwnerId="h_owner_a_previous",
                 ),
                 None,  # type: ignore[arg-type]
             )
         )
-    meta_state["metadata"].pop("email", None)
+    assert stale_owner_err.value.kind == "stale"
+    assert len(owner_patches) == before_owner
+    assert len(meta_patches) == before_meta
 
     # Updating name and email writes cleanly to /api/v1/owner/profile.
     updated = asyncio.run(

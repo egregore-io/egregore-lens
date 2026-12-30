@@ -63,6 +63,7 @@ function isWeeklyWindow(windowId: string, windowSeconds?: number): boolean {
 
 function windowDisplayLabel(windowId: string, weekly: boolean, windowSeconds?: number): string {
   const lower = windowId.trim().toLowerCase();
+  if (windowId.includes(" · ")) return windowId;
   if (weekly) return "Week";
   if (
     lower.includes("5h") ||

@@ -3642,6 +3642,12 @@ function formatObservedAge(observedAtSeconds: number | null | undefined, nowMs: 
   return `${Math.floor(hours / 24)}d ago`;
 }
 
+function quotaAge(observedAtMs: number | undefined, nowMs: number) {
+  return observedAtMs != null && nowMs - observedAtMs > 15 * 60_000
+    ? formatObservedAge(observedAtMs / 1000, nowMs)
+    : null;
+}
+
 function formatFallbackAccountFreshness(
   account: UsageAccount,
   quotaReadFailed: boolean,
@@ -3764,13 +3770,21 @@ function TelemetryUsageRing() {
     ? []
     : matchingVendorAccounts(usageStore.accounts, usageVendor);
   const fallbackActive = vendorAccounts.length > 0;
-  const hasObservedFallback =
-    fallbackActive &&
-    vendorAccounts.some((account) => account.observed_at != null);
+  const age = quotaAge(usage.observedAtMs, nowMs);
+  const trackAge = hasCanonicalWindows
+    ? usage.observedAtMs != null
+    : vendorAccounts.some((account) => account.observed_at != null);
   const quotaReadFailed = Boolean(usageStore.readFailed);
   const allFallbackStale =
     fallbackActive && vendorAccounts.every((account) => account.stale || quotaReadFailed);
   let nextResetMs: number | null = null;
+  for (const window of usage.windows) {
+    if (!window.resetsAt) continue;
+    const resetMs = Date.parse(window.resetsAt);
+    if (resetMs > nowMs && (nextResetMs === null || resetMs < nextResetMs)) {
+      nextResetMs = resetMs;
+    }
+  }
   if (fallbackActive) {
     for (const account of vendorAccounts) {
       for (const window of account.windows) {
@@ -3791,12 +3805,12 @@ function TelemetryUsageRing() {
   useEffect(() => {
     if (!open) return;
     setNowMs(Date.now());
-    if (!hasObservedFallback) return;
+    if (!trackAge) return;
     const interval = window.setInterval(() => {
       setNowMs(Date.now());
     }, 30_000);
     return () => window.clearInterval(interval);
-  }, [open, hasObservedFallback]);
+  }, [open, trackAge]);
   useEffect(() => {
     if (!open || nextResetMs === null) return;
     const delay = Math.min(Math.max(1, nextResetMs - Date.now()), 2_147_483_647);
@@ -3890,6 +3904,9 @@ function TelemetryUsageRing() {
                 </span>
               </UsageEvidenceTooltip>
             </div>
+            {hasCanonicalWindows && age && (
+              <div className="lens-composer-usage-note">Updated {age}</div>
+            )}
             {open && telemetry.subscribeAccountLabel && (
               <UsageAccountLabel subscribe={telemetry.subscribeAccountLabel} />
             )}
@@ -3899,28 +3916,30 @@ function TelemetryUsageRing() {
               </div>
             )}
             <div className="lens-composer-usage-buckets u-stack">
-              {usage.windows.map((window) => (
-                <UsageBar
-                  key={window.id}
-                  label={window.label}
-                  pct={window.remainingPercent ?? window.usedPercent ?? null}
-                  remaining={window.remainingPercent !== undefined}
-                  valueLabel={
-                    (window.remainingPercent !== undefined
-                      ? `${window.remainingPercent}%`
-                      : window.usedPercent !== undefined
-                        ? `${window.usedPercent}% used`
-                        : window.summary)
-                  }
-                  hideUnknownTrack
-                  compactReset
-                  resetsAt={window.resetsAt ?? null}
-                  title={window.summary}
-                />
-              ))}
+              {usage.windows.map((window) => {
+                const expired = window.resetsAt != null && Date.parse(window.resetsAt) <= nowMs;
+                const valueLabel = expired ? "Awaiting update"
+                  : window.remainingPercent !== undefined ? `${Math.round(window.remainingPercent)}%`
+                  : window.usedPercent !== undefined ? `${Math.round(window.usedPercent)}% used`
+                  : window.summary;
+                return (
+                  <UsageBar
+                    key={window.id}
+                    label={window.label}
+                    pct={expired ? null : window.remainingPercent ?? window.usedPercent ?? null}
+                    remaining={window.remainingPercent !== undefined}
+                    valueLabel={valueLabel}
+                    hideUnknownTrack
+                    compactReset
+                    resetsAt={expired ? null : window.resetsAt ?? null}
+                    title={expired ? undefined : window.summary}
+                  />
+                );
+              })}
               {fallbackActive &&
                 vendorAccounts.map((account) => {
                   const accountStale = account.stale || quotaReadFailed;
+                  const accountAge = quotaAge((account.observed_at ?? 0) * 1000, nowMs);
                   const accountFreshnessTitle = formatFallbackAccountFreshness(
                     account,
                     quotaReadFailed,
@@ -3941,6 +3960,9 @@ function TelemetryUsageRing() {
                             <span className="lens-composer-muted">Last known</span>
                           )}
                         </div>
+                        {accountAge && (
+                          <div className="lens-composer-usage-note">Updated {accountAge}</div>
+                        )}
                         {account.windows.map((window) => {
                           const resetIso = safeUnixSecondsIso(window.resets_at);
                           const windowExpired =

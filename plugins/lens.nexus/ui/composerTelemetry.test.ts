@@ -29,6 +29,14 @@ describe("composer context and usage-limit projection", () => {
     expect(display.usage.windows[1]?.summary).toBe("42 of 100 requests remaining");
     expect(JSON.stringify(display)).not.toContain("120 tokens");
   });
+  it("keeps the reported quota group alongside its period", () => {
+    const row = structuredClone(fixture);
+    const quota = row.modelReport.telemetry.quota.observation;
+    quota.windows[0]!.windowId = "Gemini Pro · 5-hour";
+    const { usage } = buildComposerTelemetry(ready(row), true);
+    expect(usage.observedAtMs).toBe(quota.metadata.nativeReportedAt);
+    expect(usage.windows[0]).toMatchObject({ label: "Gemini Pro · 5-hour", summary: "90% remaining" });
+  });
   it("derives remaining context from used+capacity when remainingPercent is omitted, and never invents % without capacity", () => {
     const withCap = ready();
     const slotWithCap = withCap.runtime!.modelReport!.telemetry!.context;

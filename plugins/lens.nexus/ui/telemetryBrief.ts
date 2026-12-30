@@ -224,6 +224,7 @@ export function buildComposerTelemetry(
     result.usage = {
       state: "Live",
       scopeLabel: "Account",
+      observedAtMs: value.metadata.nativeReportedAt ?? value.metadata.observedAt,
       scope: `Account limits · ${value.providerId} · ${value.accountId ?? "identity not reported"}`,
       note: `${value.metadata.source} · Reported ${telemetryTimestamp(value.metadata.observedAt)}`,
       windows: value.windows.map(window => {
@@ -231,15 +232,16 @@ export function buildComposerTelemetry(
         const duration = window.windowSeconds;
         const durationLabel = duration == null ? undefined : duration % 86400 === 0 ? `${duration / 86400}-day`
           : duration % 3600 === 0 ? `${duration / 3600}-hour` : duration % 60 === 0 ? `${duration / 60}-minute` : `${duration}-second`;
-        const summary = remainingPercent != null ? `${count(remainingPercent)}% remaining`
-          : window.usedPercent != null ? `${count(window.usedPercent)}% used`
+        const summary = remainingPercent != null ? `${Math.round(remainingPercent)}% remaining`
+          : window.usedPercent != null ? `${Math.round(window.usedPercent)}% used`
           : window.remaining != null ? `${count(window.remaining)}${window.limit != null ? ` of ${count(window.limit)}` : ""} ${window.units} remaining`
           : window.used != null ? `${count(window.used)}${window.limit != null ? ` of ${count(window.limit)}` : ""} ${window.units} used`
           : window.limit != null ? `${count(window.limit)} ${window.units} limit`
           : window.windowId;
         return {
           id: window.windowId,
-          label: duration === 604800 ? "Weekly" : duration === 86400 ? "Daily" : durationLabel ?? window.windowId,
+          label: window.windowId.includes(" · ") ? window.windowId
+            : duration === 604800 ? "Weekly" : duration === 86400 ? "Daily" : durationLabel ?? window.windowId,
           summary,
           ...(remainingPercent != null ? { remainingPercent } : {}),
           ...(window.usedPercent != null ? { usedPercent: window.usedPercent } : {}),

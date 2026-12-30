@@ -826,6 +826,7 @@ type OpenHistorySession = {
   loadedOlderPages: boolean;
   hasMore: boolean;
   nextBefore: string | null;
+  boundaryRetryCursor: string | null;
   status: BridgeHistorySessionStatus;
   error: string | null;
   olderError: string | null;
@@ -1057,6 +1058,7 @@ export class BridgeHistoryController {
     session.loadedOlderPages = false;
     session.hasMore = false;
     session.nextBefore = null;
+    session.boundaryRetryCursor = null;
     session.loadingOlder = false;
     session.olderError = null;
     session.olderErrorReason = null;
@@ -1145,6 +1147,7 @@ export class BridgeHistoryController {
         loadedOlderPages: false,
         hasMore: false,
         nextBefore: null,
+        boundaryRetryCursor: null,
         status: "idle",
         error: null,
         olderError: null,
@@ -1205,15 +1208,12 @@ export class BridgeHistoryController {
     session.error = null;
     session.olderError = null;
     session.olderErrorReason = null;
+    session.boundaryRetryCursor = null;
     session.walError = null;
     session.pactSourceUnavailable = false;
     session.recordingSource = null;
     session.recordingSourceVersion = null;
     session.recordingSegmentId = null;
-    session.lastConfirmedHeadSource = null;
-    session.sourceTransitionCount = 0;
-    session.sourceNotice = null;
-    session.sourceNoticeKey = null;
     this.rejectedSessions.delete(historyKey(session.agentId, session.sessionId));
     this.hub.openSessionReader(session.agentId, session.sessionId);
     session.status = "idle";
@@ -1232,12 +1232,18 @@ export class BridgeHistoryController {
     if (!this.isActive()) return;
     const key = historyKey(agentId.trim(), sessionId.trim());
     const session = this.sessions.get(key);
-    if (!session || !session.hasMore || !session.nextBefore || session.loadingOlder) return;
+    if (!session || session.loadingOlder) return;
     // Never auto-fill again after an earlier-page read failed until explicitly retried.
     if (session.olderError && !options?.retry) return;
+    const retryingBoundary = Boolean(options?.retry && session.boundaryRetryCursor);
+    const capturedCursor = retryingBoundary
+      ? session.boundaryRetryCursor
+      : session.hasMore
+        ? session.nextBefore
+        : null;
+    if (!capturedCursor) return;
 
     const capturedGen = session.generation;
-    const capturedCursor = session.nextBefore;
     const capturedBootId = session.bootId;
     const capturedOlderSeq = ++session.olderLoadSeq;
     session.olderError = null;
@@ -1266,7 +1272,8 @@ export class BridgeHistoryController {
         });
         const live = this.sessions.get(key);
         if (!live || live.generation !== capturedGen || !this.isActive()) return;
-        if (live.nextBefore !== capturedCursor || live.olderLoadSeq !== capturedOlderSeq) {
+        const liveCursor = retryingBoundary ? live.boundaryRetryCursor : live.nextBefore;
+        if (liveCursor !== capturedCursor || live.olderLoadSeq !== capturedOlderSeq) {
           if (live.olderLoadSeq === capturedOlderSeq) {
             live.loadingOlder = false;
             this.hub.notifySessionExternal(live.agentId, live.sessionId);
@@ -1363,10 +1370,13 @@ export class BridgeHistoryController {
           BRIDGE_TURN_TABLE_LARGE_LIMIT,
           latestPageIds,
         );
-        currentAfter.loadedOlderPages = true;
-        currentAfter.hasMore = hasMore;
-        currentAfter.nextBefore = cursor;
+        if (!retryingBoundary || addedCount > 0 || hasMore) {
+          currentAfter.loadedOlderPages = true;
+          currentAfter.hasMore = hasMore;
+          currentAfter.nextBefore = cursor;
+        }
       }
+      currentAfter.boundaryRetryCursor = null;
       currentAfter.olderError = null;
       currentAfter.olderErrorReason = null;
       currentAfter.loadingOlder = false;
@@ -1374,7 +1384,8 @@ export class BridgeHistoryController {
     } catch (error) {
       const current = this.sessions.get(key);
       if (!current || current.generation !== capturedGen) return;
-      if (current.nextBefore !== capturedCursor || current.olderLoadSeq !== capturedOlderSeq) {
+      const liveCursor = retryingBoundary ? current.boundaryRetryCursor : current.nextBefore;
+      if (liveCursor !== capturedCursor || current.olderLoadSeq !== capturedOlderSeq) {
         if (current.olderLoadSeq === capturedOlderSeq) {
           current.loadingOlder = false;
           this.hub.notifySessionExternal(current.agentId, current.sessionId);
@@ -1600,6 +1611,7 @@ export class BridgeHistoryController {
     session.error = null;
     session.olderError = null;
     session.olderErrorReason = null;
+    session.boundaryRetryCursor = null;
     session.loadingOlder = false;
     session.olderLoadSeq += 1;
     session.inFlightLoad = null;
@@ -1783,11 +1795,16 @@ export class BridgeHistoryController {
           currentAfterHops.nextBefore = effectiveNextBefore;
         }
         if (boundaryOlderError !== null) {
+          currentAfterHops.boundaryRetryCursor = effectiveNextBefore;
           currentAfterHops.olderError = boundaryOlderError;
           currentAfterHops.olderErrorReason = boundaryOlderErrorReason;
           currentAfterHops.loadingOlder = false;
           currentAfterHops.olderLoadSeq += 1;
-        } else if (currentAfterHops.nextBefore !== previousNextBefore) {
+        } else if (
+          currentAfterHops.boundaryRetryCursor !== null ||
+          currentAfterHops.nextBefore !== previousNextBefore
+        ) {
+          currentAfterHops.boundaryRetryCursor = null;
           currentAfterHops.olderLoadSeq += 1;
           currentAfterHops.loadingOlder = false;
           currentAfterHops.olderError = null;

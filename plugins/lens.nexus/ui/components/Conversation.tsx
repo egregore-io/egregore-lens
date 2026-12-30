@@ -4750,7 +4750,11 @@ function makeLiveConversation(ui: NexusUi) {
           ...(mode === "session"
             ? {
                 pagination: {
-                  hasBefore: Boolean(bridgeHistoryState?.hasMore || streamSnapshot.hasBefore),
+                  hasBefore: Boolean(
+                    bridgeHistoryState?.hasMore ||
+                      bridgeHistoryState?.olderError ||
+                      streamSnapshot.hasBefore,
+                  ),
                   hasAfter: streamSnapshot.hasAfter,
                   // A detached page's bottom is not the recording's tail.
                   returnToLatest: (byHand) => ui.returnToSessionEnd(target, sessionAuthority, byHand),

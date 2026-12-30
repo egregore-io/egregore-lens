@@ -9257,4 +9257,281 @@ describe("bridgeHistory", () => {
     history.stop();
     hub.stop();
   });
+
+  it("keeps a failed top-up boundary retryable after keptOlder exhaustion and clears olderError on revalidation even with unchanged cursor", async () => {
+    const makeSimpleTurn = (turnId: string, text: string, ts: number) => ({
+      turnId,
+      status: "finalized",
+      complete: true,
+      firstStep: null,
+      lastStep: null,
+      startedAt: ts,
+      finalizedAt: ts + 50,
+      messages: [
+        {
+          id: `m_${turnId}`,
+          ordinal: 0,
+          role: "assistant",
+          author: "worker",
+          createdAt: ts,
+          finalizedAt: ts + 50,
+          blocks: [
+            {
+              blockId: `b_${turnId}`,
+              type: "text",
+              stepNumber: null,
+              stepId: null,
+              helperId: null,
+              callId: null,
+              finished: true,
+              truncated: false,
+              text,
+              createdAt: ts,
+            },
+          ],
+        },
+      ],
+    });
+
+    const t1 = makeSimpleTurn("t_ko_1", "Old PACT 1", 1000);
+    const t2 = makeSimpleTurn("t_ko_2", "Plain 2", 2000);
+    const t3 = makeSimpleTurn("t_ko_3", "Plain 3", 3000);
+    const t4 = makeSimpleTurn("t_ko_4", "Plain 4", 4000);
+
+    let headTurns = [t2];
+    let pactUnavailable = false;
+    const boundaryCalls: string[] = [];
+
+    const mock = createMockTransport({
+      onRequest: async (_method, params) => {
+        const inner = params?.params as { before?: string } | undefined;
+        if (!inner?.before) {
+          return {
+            sessionId: "s_ko",
+            agentId: "a_ko",
+            recordingSourceVersion: 1,
+            recordingSource: "sqlite",
+            recordingSegmentId: "seg-ko-sql",
+            livePosition: { bootId: "boot_ko", liveSeq: headTurns.length },
+            turns: headTurns,
+            openTurn: null,
+            hasMore: true,
+            nextBefore: "chat:ko_pact",
+          };
+        }
+        boundaryCalls.push(inner.before);
+        if (pactUnavailable) {
+          const err = new Error("PACT history unavailable: recorder offline.") as Error & {
+            code?: number;
+            data?: unknown;
+          };
+          err.code = -32603;
+          err.data = {
+            reason: "recording_segment_unavailable",
+            recordingSource: "pact",
+            recordingSourceVersion: 1,
+          };
+          throw err;
+        }
+        return {
+          sessionId: "s_ko",
+          agentId: "a_ko",
+          recordingSourceVersion: 1,
+          recordingSource: "pact",
+          recordingSegmentId: "seg-ko-pact",
+          livePosition: { bootId: "boot_ko", liveSeq: headTurns.length },
+          turns: [t1],
+          openTurn: null,
+          hasMore: false,
+          nextBefore: null,
+        };
+      },
+    });
+
+    const hub = new BridgeLiveHub(mock.transport);
+    const history = new BridgeHistoryController(hub);
+    history.start();
+    hub.start();
+    mock.connect("boot_ko");
+
+    // 1. Initial load: short SQLite [t2] + PACT [t1] to exhaustion (hasMore=false, nextBefore=null).
+    const close = history.openSession("a_ko", "s_ko");
+    await vi.waitFor(() => expect(history.sessionState("a_ko", "s_ko")?.status).toBe("ready"));
+    expect(history.sessionState("a_ko", "s_ko")?.hasMore).toBe(false);
+    expect(history.sessionState("a_ko", "s_ko")?.olderError).toBeNull();
+    expect(
+      history.rowsForSession("a_ko", "s_ko", { author: "worker", me: "operator" })?.map((r) => r.body),
+    ).toEqual(["Old PACT 1", "Plain 2"]);
+
+    // 2. Refresh on same boot with overlapping head [t3, t2] while PACT boundary is unavailable.
+    //    keptOlder preserves hasMore=false/nextBefore=null, yet the failed boundary MUST stay retryable.
+    headTurns = [t3, t2];
+    pactUnavailable = true;
+    boundaryCalls.length = 0;
+    mock.emitRef.current?.({
+      type: "event",
+      event: "live.turn_recorded",
+      data: { bootId: "boot_ko", sessionId: "s_ko", agentId: "a_ko", turnId: "t_ko_3", complete: true },
+    });
+    await vi.waitFor(() =>
+      expect(history.sessionState("a_ko", "s_ko")?.olderErrorReason).toBe("recording_segment_unavailable"),
+    );
+    expect(history.sessionState("a_ko", "s_ko")?.hasMore).toBe(false);
+    expect(
+      history.rowsForSession("a_ko", "s_ko", { author: "worker", me: "operator" })?.map((r) => r.body),
+    ).toEqual(["Old PACT 1", "Plain 2", "Plain 3"]);
+
+    // 3a. retryEarlier MUST actually query the failed boundary cursor and clear olderError once restored.
+    pactUnavailable = false;
+    boundaryCalls.length = 0;
+    await history.retryEarlier("a_ko", "s_ko");
+    expect(boundaryCalls).toEqual(["chat:ko_pact"]);
+    expect(history.sessionState("a_ko", "s_ko")?.olderError).toBeNull();
+    expect(history.sessionState("a_ko", "s_ko")?.olderErrorReason).toBeNull();
+
+    // 3b. Fail boundary again on another refresh, then verify a subsequent successful head refresh
+    //     clears olderError even when nextBefore stays null (unchanged cursor).
+    pactUnavailable = true;
+    headTurns = [t4, t3, t2];
+    mock.emitRef.current?.({
+      type: "event",
+      event: "live.turn_recorded",
+      data: { bootId: "boot_ko", sessionId: "s_ko", agentId: "a_ko", turnId: "t_ko_4", complete: true },
+    });
+    await vi.waitFor(() =>
+      expect(history.sessionState("a_ko", "s_ko")?.olderErrorReason).toBe("recording_segment_unavailable"),
+    );
+    pactUnavailable = false;
+    mock.connect("boot_ko");
+    await vi.waitFor(() => expect(history.sessionState("a_ko", "s_ko")?.olderError).toBeNull());
+    expect(history.sessionState("a_ko", "s_ko")?.olderErrorReason).toBeNull();
+
+    close();
+    history.stop();
+    hub.stop();
+  });
+
+  it("preserves last confirmed source and notice state across retry so sqlite to PACT emits resumed and same-source retry does not repeat dismissed warnings", async () => {
+    const makeSimpleTurn = (turnId: string, text: string, ts: number) => ({
+      turnId,
+      status: "finalized",
+      complete: true,
+      firstStep: null,
+      lastStep: null,
+      startedAt: ts,
+      finalizedAt: ts + 50,
+      messages: [
+        {
+          id: `m_${turnId}`,
+          ordinal: 0,
+          role: "assistant",
+          author: "worker",
+          createdAt: ts,
+          finalizedAt: ts + 50,
+          blocks: [
+            {
+              blockId: `b_${turnId}`,
+              type: "text",
+              stepNumber: null,
+              stepId: null,
+              helperId: null,
+              callId: null,
+              finished: true,
+              truncated: false,
+              text,
+              createdAt: ts,
+            },
+          ],
+        },
+      ],
+    });
+
+    type Phase = "sql_1" | "fail_reboot" | "sql_2" | "fail_reboot_2" | "pact_resumed";
+    let phase: Phase = "sql_1";
+
+    const mock = createMockTransport({
+      onRequest: async () => {
+        if (phase === "sql_1") {
+          return {
+            sessionId: "s_retry_src",
+            agentId: "a_retry_src",
+            recordingSourceVersion: 1,
+            recordingSource: "sqlite",
+            recordingSegmentId: "seg-sql-a",
+            livePosition: { bootId: "boot_rs_1", liveSeq: 1 },
+            turns: [makeSimpleTurn("t_rs_1", "Plain 1", 1000)],
+            openTurn: null,
+            hasMore: false,
+            nextBefore: null,
+          };
+        }
+        if (phase === "fail_reboot" || phase === "fail_reboot_2") {
+          throw new Error("daemon restarting");
+        }
+        if (phase === "sql_2") {
+          return {
+            sessionId: "s_retry_src",
+            agentId: "a_retry_src",
+            recordingSourceVersion: 1,
+            recordingSource: "sqlite",
+            recordingSegmentId: "seg-sql-b",
+            livePosition: { bootId: "boot_rs_2", liveSeq: 2 },
+            turns: [makeSimpleTurn("t_rs_2", "Plain 2", 2000)],
+            openTurn: null,
+            hasMore: false,
+            nextBefore: null,
+          };
+        }
+        return {
+          sessionId: "s_retry_src",
+          agentId: "a_retry_src",
+          recordingSourceVersion: 1,
+          recordingSource: "pact",
+          recordingSegmentId: "seg-pact-c",
+          livePosition: { bootId: "boot_rs_3", liveSeq: 3 },
+          turns: [makeSimpleTurn("t_rs_3", "PACT resumed 3", 3000)],
+          openTurn: null,
+          hasMore: false,
+          nextBefore: null,
+        };
+      },
+    });
+
+    const hub = new BridgeLiveHub(mock.transport);
+    const history = new BridgeHistoryController(hub);
+    history.start();
+    hub.start();
+    mock.connect("boot_rs_1");
+
+    const close = history.openSession("a_retry_src", "s_retry_src");
+    await vi.waitFor(() => expect(history.sessionState("a_retry_src", "s_retry_src")?.status).toBe("ready"));
+    const firstSqlNoticeKey = history.sessionState("a_retry_src", "s_retry_src")?.sourceNoticeKey;
+    expect(firstSqlNoticeKey).toBe("sqlite:1:seg-sql-a");
+
+    // Failed reboot head read -> retry succeeds into sqlite with a NEW segment:
+    // MUST preserve the exact same sourceNoticeKey so a dismissed warning does NOT repeat.
+    phase = "fail_reboot";
+    mock.connect("boot_rs_2");
+    await vi.waitFor(() => expect(history.sessionState("a_retry_src", "s_retry_src")?.error).toContain("daemon restarting"));
+    phase = "sql_2";
+    await history.retry("a_retry_src", "s_retry_src");
+    expect(history.sessionState("a_retry_src", "s_retry_src")?.recordingSegmentId).toBe("seg-sql-b");
+    expect(history.sessionState("a_retry_src", "s_retry_src")?.sourceNoticeKey).toBe(firstSqlNoticeKey);
+
+    // Failed reboot head read -> retry succeeds into PACT:
+    // MUST emit the PACT resumed notice (sqlite -> pact transition preserved across retry).
+    phase = "fail_reboot_2";
+    mock.connect("boot_rs_3");
+    await vi.waitFor(() => expect(history.sessionState("a_retry_src", "s_retry_src")?.error).toContain("daemon restarting"));
+    phase = "pact_resumed";
+    await history.retry("a_retry_src", "s_retry_src");
+    const resumed = history.sessionState("a_retry_src", "s_retry_src");
+    expect(resumed?.recordingSource).toBe("pact");
+    expect(resumed?.sourceNotice).toContain("PACT recording resumed");
+    expect(resumed?.sourceNoticeKey).toBe("pact:2:seg-pact-c");
+
+    close();
+    history.stop();
+    hub.stop();
+  });
 });

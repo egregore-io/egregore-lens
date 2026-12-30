@@ -64,8 +64,6 @@ describe("bridgeLiveHost IPC request allowlist", () => {
       "session.history.block",
       "local.sessionQueue.read",
       "questions.pending",
-      "harness.availability",
-      "harness.models",
       "agent.acp.state",
       "agent.doctor",
       "agent.runtime.list",
@@ -221,6 +219,8 @@ describe("bridgeLiveHost IPC request allowlist", () => {
       { method: "live.command", params: {} },
       { method: "core.query", params: { method: "local.operator.token", params: {} } },
       { method: "core.query", params: { method: "local.operator.proof.register", params: {} } },
+      { method: "core.query", params: { method: "harness.availability", params: {} } },
+      { method: "core.query", params: { method: "harness.models", params: { kind: "claude" } } },
       { method: "sql.exec", params: { sql: "SELECT 1" } },
       { method: "storage.write", params: {} },
     ]) {
@@ -246,7 +246,7 @@ describe("bridgeLiveHost IPC request allowlist", () => {
       );
     }
 
-    assert.equal(forwarded.length, 93);
+    assert.equal(forwarded.length, 91);
     host.stop();
   });
 

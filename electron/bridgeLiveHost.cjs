@@ -32,8 +32,6 @@ const ALLOWED_CORE_QUERIES = new Set([
   "session.history.block",
   "local.sessionQueue.read",
   "questions.pending",
-  "harness.availability",
-  "harness.models",
   "agent.acp.state",
   "agent.doctor",
   "agent.runtime.list",

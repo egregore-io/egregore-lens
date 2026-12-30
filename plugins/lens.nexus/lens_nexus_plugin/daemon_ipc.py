@@ -1585,42 +1585,6 @@ async def query_agent_runtimes(
     )
 
 
-async def query_harness_availability(
-    *,
-    nexus_home: Path | None = None,
-    timeout: float = DEFAULT_IPC_TIMEOUT_S,
-) -> dict:
-    """Query `harness.availability` directly from the local Nexus daemon IPC."""
-    return await _call_daemon(
-        {"mode": "query", "method": "harness.availability", "params": {}},
-        label="harness.availability",
-        nexus_home=nexus_home,
-        timeout=timeout,
-    )
-
-
-async def query_harness_models(
-    kind: str,
-    *,
-    refresh: bool = False,
-    nexus_home: Path | None = None,
-    timeout: float = DEFAULT_IPC_TIMEOUT_S,
-) -> dict:
-    """Query `harness.models` directly from the local Nexus daemon IPC."""
-    clean_kind = _non_empty_text(kind, max_len=64)
-    if not clean_kind:
-        raise DaemonIpcUnavailable("Harness kind is required")
-    params: dict[str, object] = {"kind": clean_kind}
-    if refresh:
-        params["refresh"] = True
-    return await _call_daemon(
-        {"mode": "query", "method": "harness.models", "params": params},
-        label="harness.models",
-        nexus_home=nexus_home,
-        timeout=timeout,
-    )
-
-
 async def set_agent_memory_settings(
     settings: dict,
     *,

@@ -5405,16 +5405,10 @@ class NexusBackend:
             getattr(self, "_local_bridge_mode", False)
             and not self._is_remote_gateway_override()
         ):
-            start_gen = self._ensure_local_bridge_read_source()
-            try:
-                payload = await _daemon_ipc.query_harness_availability()
-            except _daemon_ipc.DaemonIpcUnavailable as err:
-                raise PluginCommandError(str(err), kind="unavailable") from None
-            self._ensure_local_bridge_read_source(start_gen=start_gen)
-            try:
-                return NexusHarnessAvailabilityResult.model_validate(payload)
-            except ValueError as error:
-                raise PluginCommandError("Invalid Nexus harness availability response", kind="upstream") from error
+            raise PluginCommandError(
+                "Local program availability reads use the Nexus SDK directly.",
+                kind="unavailable",
+            )
         # The Gateway owns the five-second probe cache. Never reuse it across sign-ins.
         path = "/api/v1/harnesses/availability"
         try:
@@ -5434,16 +5428,10 @@ class NexusBackend:
             getattr(self, "_local_bridge_mode", False)
             and not self._is_remote_gateway_override()
         ):
-            start_gen = self._ensure_local_bridge_read_source()
-            try:
-                payload = await _daemon_ipc.query_harness_models(body.kind, refresh=body.refresh)
-            except _daemon_ipc.DaemonIpcUnavailable as err:
-                raise PluginCommandError(str(err), kind="unavailable") from None
-            self._ensure_local_bridge_read_source(start_gen=start_gen)
-            try:
-                return NexusHarnessModelsResult.model_validate(payload)
-            except ValueError as error:
-                raise PluginCommandError("Invalid Nexus model list response", kind="upstream") from error
+            raise PluginCommandError(
+                "Local program model reads use the Nexus SDK directly.",
+                kind="unavailable",
+            )
         # Answered from the Gateway's cache; it reads the program in the background.
         path = f"/api/v1/harnesses/{body.kind}/models"
         try:

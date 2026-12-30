@@ -761,30 +761,6 @@ export class BridgeCommandsClient {
     return this.runLifecycleCommand(callId, "agent.delete", params);
   }
 
-  async readHarnessAvailability(): Promise<unknown> {
-    if (!this.isAgentsQueryAvailable()) {
-      throw Object.assign(new Error("The local Nexus bridge is not connected"), {
-        kind: "not_sent",
-      });
-    }
-    return this.hub.request("core.query", {
-      method: "harness.availability",
-      params: {},
-    });
-  }
-
-  async readHarnessModels(kind: string, refresh = false): Promise<unknown> {
-    if (!this.isAgentsQueryAvailable()) {
-      throw Object.assign(new Error("The local Nexus bridge is not connected"), {
-        kind: "not_sent",
-      });
-    }
-    return this.hub.request("core.query", {
-      method: "harness.models",
-      params: refresh ? { kind, refresh: true } : { kind },
-    });
-  }
-
   async readSessionAcpState(agentId: string, expectedSessionId: string): Promise<unknown> {
     if (!this.isAgentsQueryAvailable()) {
       throw Object.assign(new Error("The local Nexus bridge is not connected"), {

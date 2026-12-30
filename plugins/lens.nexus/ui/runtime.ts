@@ -1,6 +1,11 @@
 // NexusUi — the plugin's shared runtime: store + navigation + identity +
 // conversation data. Everything reaches the kernel exclusively through the
 // frozen ctx.
+import {
+  Program,
+  type ProgramAvailabilityResult,
+  type ProgramModelsResult,
+} from "@egregore/nexus-sdk/objects";
 import type { NexusConversationRow } from "./chatContract";
 import {
   LiveStreamClient,
@@ -948,6 +953,102 @@ type NexusObservedTail = {
   submissions?: unknown;
 };
 
+const KNOWN_PROGRAM_KINDS: ReadonlySet<string> = new Set<LaunchableHarness>([
+  "claude",
+  "codex",
+  "opencode",
+  "hermes",
+  "agy",
+]);
+
+const KNOWN_PROGRAM_MODEL_STATUSES: ReadonlySet<HarnessModels["status"]> = new Set([
+  "ok",
+  "not_installed",
+  "sign_in_required",
+  "unsupported",
+  "unavailable",
+]);
+
+function nullableTrimmedString(value: unknown): string | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+export function projectProgramAvailability(result: ProgramAvailabilityResult): {
+  checkedAtMs: number;
+  harnesses: Array<{
+    kind: LaunchableHarness;
+    installed: boolean;
+    version: string | null;
+    launchable: { headed: boolean; headless: boolean };
+    signedInState: "signed_in" | "signed_out" | "unknown";
+  }>;
+} {
+  return {
+    checkedAtMs: result.checkedAtMs,
+    harnesses: result.harnesses
+      .filter((row) => KNOWN_PROGRAM_KINDS.has(row.kind))
+      .map((row) => ({
+        kind: row.kind as LaunchableHarness,
+        installed: row.installed,
+        version: row.version,
+        launchable: {
+          headed: row.launchable.headed,
+          headless: row.launchable.headless,
+        },
+        signedInState: row.signedInState,
+      })),
+  };
+}
+
+export function projectProgramModels(result: ProgramModelsResult): HarnessModels {
+  if (!KNOWN_PROGRAM_KINDS.has(result.kind)) {
+    throw new Error("Invalid Nexus model list response");
+  }
+  if (!KNOWN_PROGRAM_MODEL_STATUSES.has(result.status as HarnessModels["status"])) {
+    throw new Error("Invalid Nexus model list response");
+  }
+  const raw = result.raw;
+  let suggestedByProvider: Record<string, string> | undefined;
+  if (
+    raw.suggestedByProvider &&
+    typeof raw.suggestedByProvider === "object" &&
+    !Array.isArray(raw.suggestedByProvider)
+  ) {
+    const cleanMap: Record<string, string> = {};
+    for (const [key, val] of Object.entries(raw.suggestedByProvider as Record<string, unknown>)) {
+      const k = key.trim();
+      const v = typeof val === "string" ? val.trim() : "";
+      if (k && v) cleanMap[k] = v;
+    }
+    if (Object.keys(cleanMap).length > 0) suggestedByProvider = cleanMap;
+  }
+  return {
+    kind: result.kind as LaunchableHarness,
+    status: result.status as HarnessModels["status"],
+    refreshing: raw.refreshing === true,
+    defaultModel: nullableTrimmedString(raw.defaultModel),
+    defaultEffort: nullableTrimmedString(raw.defaultEffort),
+    suggestedModel: nullableTrimmedString(raw.suggestedModel),
+    ...(suggestedByProvider ? { suggestedByProvider } : {}),
+    models: result.models.map((entry) => ({
+      id: entry.id,
+      name: entry.name,
+      provider: entry.provider ?? null,
+      free: entry.extra.free === true,
+      requiresSignIn: entry.extra.requiresSignIn === true,
+      efforts: Array.isArray(entry.extra.efforts)
+        ? entry.extra.efforts.filter(
+            (item): item is string => typeof item === "string" && item.trim().length > 0,
+          )
+        : [],
+      defaultEffort: nullableTrimmedString(entry.extra.defaultEffort),
+    })),
+  };
+}
+
 export class NexusUi {
   readonly store: NexusStore;
   /** Derived local cache of the last K messages per conversation. */
@@ -1668,9 +1769,40 @@ export class NexusUi {
     );
   }
 
+  private isLocalProgramAuthority(): boolean {
+    const status = this.store.getSnapshot().status;
+    if (!status || status.recordingMode === "bridge") return true;
+    return isLocalOrBridgeGatewayUrl(status.gatewayUrl);
+  }
+
+  private programSourceSignature(): string {
+    const snap = this.store.getSnapshot();
+    const status = snap.status;
+    return [
+      snap.sourceEpoch,
+      status?.connected ? "1" : "0",
+      status?.recordingMode ?? "",
+      status?.gatewayUrl?.trim() ?? "",
+      status?.sourceGeneration?.trim() ?? "",
+    ].join("\0");
+  }
+
   async readHarnessAvailability<T = unknown>(): Promise<T | null> {
-    if (this.isLocalBridgeAgentsReadReady()) {
-      return (await this.bridgeCommands.readHarnessAvailability()) as T;
+    if (this.isLocalProgramAuthority() && typeof this.ctx?.nexus?.connect === "function") {
+      const startSource = this.programSourceSignature();
+      const binding = await this.ctx.nexus.connect();
+      const answer = await Program.list(binding);
+      if (this.programSourceSignature() !== startSource || !this.isLocalProgramAuthority()) {
+        throw new Error("Nexus source changed while reading program availability.");
+      }
+      if (answer.state !== "done") {
+        throw new Error(
+          answer.state === "refused" && answer.reason
+            ? answer.reason
+            : "Local Nexus could not read program availability.",
+        );
+      }
+      return projectProgramAvailability(answer.value) as unknown as T;
     }
     return this.ctx.backend.invoke<T | null>("harness_availability", {});
   }
@@ -1679,8 +1811,24 @@ export class NexusUi {
     kind: LaunchableHarness | string,
     options?: { refresh?: boolean },
   ): Promise<T | null> {
-    if (this.isLocalBridgeAgentsReadReady()) {
-      return (await this.bridgeCommands.readHarnessModels(kind, options?.refresh === true)) as T;
+    if (this.isLocalProgramAuthority() && typeof this.ctx?.nexus?.connect === "function") {
+      const startSource = this.programSourceSignature();
+      const binding = await this.ctx.nexus.connect();
+      const program = new Program(binding, { kind: String(kind) });
+      const answer = await program.models(
+        options?.refresh === true ? { refresh: true } : undefined,
+      );
+      if (this.programSourceSignature() !== startSource || !this.isLocalProgramAuthority()) {
+        throw new Error("Nexus source changed while reading program models.");
+      }
+      if (answer.state !== "done") {
+        throw new Error(
+          answer.state === "refused" && answer.reason
+            ? answer.reason
+            : "Local Nexus could not read program models.",
+        );
+      }
+      return projectProgramModels(answer.value) as unknown as T;
     }
     return this.ctx.backend.invoke<T | null>(
       "harness_models",

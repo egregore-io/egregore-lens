@@ -1,9 +1,14 @@
 // @vitest-environment jsdom
+import type { ObjectBinding } from "@egregore/nexus-sdk/objects";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import {
+  createLegacyHarnessInventoryAdapter,
+  HarnessInventoryStore,
+} from "./harnessInventoryStore";
 import { refusedModel, resolveModel, useFirstModel } from "./harnessModels";
 import type { HarnessModel, HarnessModels } from "./model";
-import type { NexusUi } from "./runtime";
+import { NexusUi } from "./runtime";
 
 const model = (id: string, more: Partial<HarnessModel> = {}): HarnessModel =>
   ({ id, name: id, free: false, requiresSignIn: false, efforts: [], ...more });
@@ -114,4 +119,280 @@ it("reads which half Nexus refused", () => {
   expect(refusedModel(refusal("effort_unsupported"))).toBe("effort");
   expect(refusedModel(refusal("name_taken"))).toBeNull();
   expect(refusedModel(undefined)).toBeNull();
+});
+
+function makeProgramBinding(
+  handler: (call: { mode: string; method: string; params: Record<string, unknown> }) => unknown | Promise<unknown>,
+) {
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  const controller = new AbortController();
+  const seen: Array<{ mode: string; method: string; params: Record<string, unknown> }> = [];
+  const binding: ObjectBinding = {
+    nodeId: "node-local",
+    generation: "boot-programs",
+    daemonBootId: "boot-programs",
+    capabilities: new Set(),
+    signal: controller.signal,
+    current: () => !controller.signal.aborted,
+    transport: {
+      async write(bytes: Uint8Array) {
+        const call = JSON.parse(decoder.decode(bytes)) as {
+          mode: string;
+          method: string;
+          params: Record<string, unknown>;
+        };
+        seen.push(call);
+        const reply = await handler(call);
+        return encoder.encode(JSON.stringify(reply));
+      },
+    },
+  };
+  return { binding, seen };
+}
+
+function makeProgramRuntimeStub(options: {
+  sourceEpoch?: number;
+  connected?: boolean;
+  recordingMode?: string;
+  gatewayUrl?: string | null;
+  sourceGeneration?: string;
+  connect: () => Promise<ObjectBinding>;
+  invoke: ReturnType<typeof vi.fn>;
+}) {
+  let snap = {
+    sourceEpoch: options.sourceEpoch ?? 1,
+    status: {
+      connected: options.connected ?? false,
+      recordingMode: options.recordingMode ?? "bridge",
+      gatewayUrl: options.gatewayUrl ?? "bridge://local",
+      sourceGeneration: options.sourceGeneration ?? "gen-a",
+    },
+  };
+  const listeners = new Set<() => void>();
+  const stub = Object.create(NexusUi.prototype) as NexusUi;
+  Object.assign(stub, {
+    store: {
+      getSnapshot: () => snap,
+      subscribe: (listener: () => void) => {
+        listeners.add(listener);
+        return () => {
+          listeners.delete(listener);
+        };
+      },
+    },
+    ctx: {
+      nexus: { connect: options.connect },
+      backend: { invoke: options.invoke },
+    },
+  });
+  return {
+    ui: stub,
+    setSnapshot(next: typeof snap) {
+      snap = next;
+      for (const listener of [...listeners]) listener();
+    },
+  };
+}
+
+it("reads local program availability and models via SDK Program without calling backend HTTP", async () => {
+  const { binding, seen } = makeProgramBinding((call) => {
+    if (call.method === "harness.availability") {
+      return {
+        checkedAtMs: 12345,
+        harnesses: [
+          {
+            kind: "codex",
+            installed: true,
+            version: "0.42.0",
+            launchable: { headed: true, headless: true },
+            signedInState: "signed_in",
+          },
+          {
+            kind: "future",
+            installed: true,
+            version: "1.0.0",
+            launchable: { headed: true, headless: false },
+            signedInState: "unknown",
+          },
+        ],
+      };
+    }
+    if (call.method === "harness.models") {
+      return {
+        kind: "opencode",
+        status: "ok",
+        refreshing: false,
+        defaultModel: "opus",
+        defaultEffort: "high",
+        suggestedModel: "pickle",
+        suggestedByProvider: { openai: "openai/one" },
+        models: [
+          {
+            id: "pickle",
+            name: "Big Pickle",
+            provider: "opencode",
+            free: true,
+            requiresSignIn: false,
+            efforts: ["low", "high"],
+            defaultEffort: "low",
+          },
+        ],
+      };
+    }
+    throw new Error(`unexpected ${call.method}`);
+  });
+  const connect = vi.fn().mockResolvedValue(binding);
+  const invoke = vi.fn();
+  const { ui } = makeProgramRuntimeStub({ connected: false, gatewayUrl: null, connect, invoke });
+
+  const avail = await ui.readHarnessAvailability<{
+    checkedAtMs: number;
+    harnesses: Array<{ kind: string; launchable: { headed: boolean; headless: boolean }; signedInState: string }>;
+  }>();
+  expect(avail).toEqual({
+    checkedAtMs: 12345,
+    harnesses: [
+      {
+        kind: "codex",
+        installed: true,
+        version: "0.42.0",
+        launchable: { headed: true, headless: true },
+        signedInState: "signed_in",
+      },
+    ],
+  });
+
+  const models = await ui.readHarnessModels("opencode", { refresh: true });
+  expect(models).toEqual({
+    kind: "opencode",
+    status: "ok",
+    refreshing: false,
+    defaultModel: "opus",
+    defaultEffort: "high",
+    suggestedModel: "pickle",
+    suggestedByProvider: { openai: "openai/one" },
+    models: [
+      {
+        id: "pickle",
+        name: "Big Pickle",
+        provider: "opencode",
+        free: true,
+        requiresSignIn: false,
+        efforts: ["low", "high"],
+        defaultEffort: "low",
+      },
+    ],
+  });
+  expect(seen.map((entry) => entry.method)).toEqual(["harness.availability", "harness.models"]);
+  expect(seen[1]!.params).toEqual({ kind: "opencode", refresh: true });
+  expect(invoke).not.toHaveBeenCalled();
+});
+
+it("refuses local SDK failure without falling back to backend and routes remote Gateway reads to backend", async () => {
+  const { binding } = makeProgramBinding(() => {
+    throw new Error("daemon offline");
+  });
+  const connect = vi.fn().mockResolvedValue(binding);
+  const invoke = vi.fn().mockResolvedValue({ checkedAtMs: 9, harnesses: [] });
+  const { ui, setSnapshot } = makeProgramRuntimeStub({
+    connected: true,
+    recordingMode: "gateway",
+    gatewayUrl: "http://127.0.0.1:4100",
+    connect,
+    invoke,
+  });
+
+  await expect(ui.readHarnessAvailability()).rejects.toThrow();
+  await expect(ui.readHarnessModels("claude")).rejects.toThrow();
+  expect(invoke).not.toHaveBeenCalled();
+
+  setSnapshot({
+    sourceEpoch: 2,
+    status: {
+      connected: true,
+      recordingMode: "gateway",
+      gatewayUrl: "https://remote.example:4100",
+      sourceGeneration: "gen-remote",
+    },
+  });
+  connect.mockClear();
+  const remoteAvail = await ui.readHarnessAvailability();
+  expect(remoteAvail).toEqual({ checkedAtMs: 9, harnesses: [] });
+  expect(invoke).toHaveBeenCalledWith("harness_availability", {});
+  expect(connect).not.toHaveBeenCalled();
+
+  // An offline remote Gateway must also never leak this computer's local programs.
+  setSnapshot({
+    sourceEpoch: 3,
+    status: {
+      connected: false,
+      recordingMode: "gateway",
+      gatewayUrl: "https://remote.example:4100",
+      sourceGeneration: "gen-remote-offline",
+    },
+  });
+  invoke.mockRejectedValueOnce(new Error("remote offline"));
+  await expect(ui.readHarnessAvailability()).rejects.toThrow("remote offline");
+  expect(connect).not.toHaveBeenCalled();
+});
+
+it("rejects stale in-flight local Program reads on source switch and clears HarnessInventoryStore rows", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let firstCall = true;
+  const { binding } = makeProgramBinding(async (call) => {
+    if (call.method === "harness.availability") {
+      if (!firstCall) await gate;
+      firstCall = false;
+      return {
+        checkedAtMs: 77,
+        harnesses: [
+          {
+            kind: "claude",
+            installed: true,
+            version: "1.0.0",
+            launchable: { headed: true, headless: true },
+            signedInState: "signed_in",
+          },
+        ],
+      };
+    }
+    throw new Error(`unexpected ${call.method}`);
+  });
+  const connect = vi.fn().mockResolvedValue(binding);
+  const invoke = vi.fn().mockRejectedValue(new Error("remote unreachable"));
+  const { ui, setSnapshot } = makeProgramRuntimeStub({
+    sourceEpoch: 1,
+    connected: false,
+    gatewayUrl: "bridge://local",
+    connect,
+    invoke,
+  });
+
+  const store = new HarnessInventoryStore(createLegacyHarnessInventoryAdapter(ui));
+  const unsub = store.subscribeAvailability(() => {});
+  store.ensureAvailabilityLoaded();
+  await waitFor(() => expect(store.getAvailabilitySnapshot().status).toBe("ready"));
+  expect(store.getAvailabilitySnapshot().harnesses.map((h) => h.kind)).toEqual(["claude"]);
+
+  // Start a second local read and switch to an unreachable remote Gateway before it resolves.
+  const inflight = ui.readHarnessAvailability();
+  setSnapshot({
+    sourceEpoch: 2,
+    status: {
+      connected: true,
+      recordingMode: "gateway",
+      gatewayUrl: "https://remote.example:4100",
+      sourceGeneration: "gen-remote",
+    },
+  });
+  release();
+  await expect(inflight).rejects.toThrow(/source changed/i);
+  await waitFor(() => expect(store.getAvailabilitySnapshot().status).toBe("unavailable"));
+  expect(store.getAvailabilitySnapshot().harnesses).toEqual([]);
+  unsub();
+  store.dispose();
 });

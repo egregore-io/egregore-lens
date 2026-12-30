@@ -294,9 +294,44 @@ export class HarnessInventoryStore {
   }
 
   invalidateAll(): void {
-    this.invalidateAvailability();
-    for (const kind of this.modelsEntries.keys()) {
-      this.invalidateModels(kind, false);
+    this.availabilityFailed = false;
+    this.availabilityGeneration += 1;
+    this.availabilityInFlight = null;
+    if (this.availabilityListeners.size === 0) {
+      this.availabilityNeedsOpenRefresh = true;
+      this.availabilitySnapshot = {
+        ...IDLE_AVAILABILITY,
+        revision: this.availabilitySnapshot.revision + 1,
+      };
+    } else {
+      this.availabilityNeedsOpenRefresh = false;
+      this.commitAvailability({
+        status: "loading",
+        checkedAtMs: null,
+        harnesses: EMPTY_HARNESSES,
+        observedAt: null,
+      });
+      this.refreshAvailability();
+    }
+    for (const [kind, entry] of this.modelsEntries.entries()) {
+      entry.failed = false;
+      entry.generation += 1;
+      entry.inFlight = null;
+      if (entry.listeners.size === 0) {
+        entry.needsOpenRefresh = true;
+        entry.snapshot = {
+          ...IDLE_MODELS,
+          revision: entry.snapshot.revision + 1,
+        };
+      } else {
+        entry.needsOpenRefresh = false;
+        this.commitModels(entry, {
+          status: "loading",
+          catalog: null,
+          observedAt: null,
+        });
+        this.refreshModels(kind, entry, false);
+      }
     }
   }
 

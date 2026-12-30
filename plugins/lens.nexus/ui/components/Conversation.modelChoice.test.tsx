@@ -9,6 +9,7 @@ import { acquireRuntimeWatch, retireIdleRuntimeWatchesForTests } from "../runtim
 import type { RuntimeSnapshotState } from "../runtimeSnapshotState";
 import type { PluginContext } from "../plugin-api";
 import { NexusUi } from "../runtime";
+import { SmallChat } from "@/ui/extensions/projects-dashboard/access/SmallChat";
 import { createAgentReach } from "../agentReach";
 import { SurfaceFrameContext } from "@/ui/workbench/frame/surfaceHeader";
 import { ComposerDraft } from "@/ui/features/chat/composer/ComposerDraft";
@@ -324,9 +325,10 @@ describe("Conversation model choice with bridge switches off", () => {
       <SurfaceFrameContext.Provider value={{ key: "pane", placement: "main", underAppHeader: false }}>
         <Conversation params={{ mode: "session", target: "worker", ...AUTHORITY, gatewayUrl: GATEWAY, node }} active updateParams={() => {}} />
       </SurfaceFrameContext.Provider>
-      {docked ? reach.renderDockedChat?.(dock) : reach.renderCornerDraft?.(agent, draft => {
+      {docked ? reach.renderDockedChat?.(dock) : reach.renderCornerDraft?.(agent, (draft, restore) => {
         corner = draft;
-        return <output>{draft.getSnapshot().text}</output>;
+        return <SmallChat reach={reach} agent={agent} draft={draft} restore={restore} lookedAt={null}
+          open setOpen={() => {}} others={null} back={() => {}} somebodyElse={() => {}} openChat={() => {}} />;
       })}
     </>;
     const { container, rerender } = render(views(true));
@@ -336,11 +338,14 @@ describe("Conversation model choice with bridge switches off", () => {
     window.dispatchEvent(new Event("pagehide"));
     expect(Object.values(sessionStorage)).toContain("Unsent");
     rerender(views(false));
-    expect(corner.getSnapshot().text).toBe("Unsent");
+    const field = container.querySelector<HTMLTextAreaElement>(".lens-access-chat textarea")!;
+    expect(field.value).toBe("Unsent");
+    fireEvent.change(field, { target: { value: "Edited in corner" } });
+    expect(inputs()[0]!.value).toBe("Edited in corner");
     expect(corner.getSnapshot().attachments.map(file => file.id)).toEqual(["file"]);
     act(() => corner.removeAttachment("file"));
     fireEvent.change(inputs()[0]!, { target: { value: "" } });
-    expect(corner.getSnapshot().text).toBe("");
+    expect(field.value).toBe("");
     rerender(<></>);
     await act(async () => {});
     expect(Object.values(sessionStorage)).not.toContain("Unsent");

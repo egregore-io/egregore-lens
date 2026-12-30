@@ -211,16 +211,25 @@ export function createAgentReach(ui: NexusUi): AgentReach & { dispose(): void } 
       }
       return true;
     },
-    renderCornerDraft(agent, renderDraft) {
+    renderCornerDraft(agent, render) {
       const current = resolveDock(ui.store.getSnapshot(), agent.key, agent.gatewayUrl ?? null, agent.sourceEpoch ?? 0);
       if (!current || current.authority.sessionId !== agent.seat || current.authority.agentId !== agent.agentId) return null;
       const { name, authority } = current;
+      const viewer = ui.store.cacheAuthority;
       return createElement(SurfaceFrameContext.Provider, {
         value: { key: `corner-chat:${agent.key}`, placement: "rail", underAppHeader: false },
       }, createElement(Conversation, {
         key: authority.sessionId, params: { mode: "session", target: name, ...authority },
         chatBinding: exactAgentSideChatBinding(authority, name),
-        active: false, updateParams: () => {}, renderDraft,
+        active: false, updateParams: () => {},
+        renderDraft: draft => render(draft, (text, files) => {
+          // A rejected send can outlive the corner. Restore it to the exact
+          // original session, even when a different view owns the editor now.
+          if (viewer === ui.store.cacheAuthority && !ui.store.replacingPublishedAuthority) {
+            returnDraftToSession(ui, authority, text, "", files);
+          }
+          files.dispose();
+        }),
       }));
     },
     renderDockedChat(props) {

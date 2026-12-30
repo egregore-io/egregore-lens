@@ -35,6 +35,7 @@ export type AgentNotice = Readonly<{
   at: number;
 }>;
 
+export type ReturnUnsent = (text: string, files: ComposerDraft) => void;
 export type UnsentWords = Readonly<{ text: string; files: ComposerDraft; clear(): void }>;
 
 /** What the person is looking at alongside a docked chat. */
@@ -71,7 +72,7 @@ export type AgentReach = Readonly<{
   dockChat(key: string, unsent: UnsentWords): boolean;
   /** Render the real chat component docked beside a whole-screen window. */
   prepareDockedChat?(agent: ReachableAgent, unsent: UnsentWords): boolean;
-  renderCornerDraft?(agent: ReachableAgent, render: (draft: ComposerDraft) => ReactNode): ReactNode;
+  renderCornerDraft?(agent: ReachableAgent, render: (draft: ComposerDraft, restore: ReturnUnsent) => ReactNode): ReactNode;
   renderDockedChat?(props: DockedChatProps): ReactNode;
   notices: Readonly<{
     getSnapshot(): readonly AgentNotice[];

@@ -554,7 +554,7 @@ function useLookedAt(surface: SurfaceInstance | null, fallbackWords?: string): L
 /** The small chat, with what is in front of the person now. */
 function Talk({ cover, ...chat }: Omit<Parameters<typeof SmallChat>[0], "lookedAt"> & { cover: InFront | null }) {
   const lookedAt = useLookedAt(cover?.surface ?? null, cover?.words);
-  return chat.reach.renderCornerDraft?.(chat.agent, draft =>
-    <SmallChat {...chat} draft={draft} lookedAt={lookedAt} />
+  return chat.reach.renderCornerDraft?.(chat.agent, (draft, restore) =>
+    <SmallChat {...chat} draft={draft} restore={restore} lookedAt={lookedAt} />
   ) ?? <SmallChat {...chat} lookedAt={lookedAt} />;
 }

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent } from "react";
 import { ArrowRight, ChevronDown, ChevronRight, ChevronUp, PanelRight, Pin, Plus, Settings, X, type LucideIcon } from "lucide-react";
 import { withLookedAt } from "@/lib/lookedAt";
-import type { AgentReach, ReachableAgent, UnsentWords } from "@/stores/workbench/agentReach";
+import type { AgentReach, ReachableAgent, ReturnUnsent, UnsentWords } from "@/stores/workbench/agentReach";
 import { Button, IconButton, Identicon, Textarea } from "@/ui/design/primitives";
 import { AttachmentTray, ChatMessageItem, ComposerDraft, getAgentPeekDraft, PeekMessageBody, peekPreviewSnippet, revokeAttachmentPreview, setAgentPeekDraft, subscribeAgentPeekDraft, SUPPORTED_ATTACHMENT_TOOLTIP, useImageAttachment } from "@/ui/extensions/host";
 
@@ -26,8 +26,9 @@ const nothing = () => () => {};
  * line and the field; opened, the chat above it. The messages and the way to
  * send are the agent's live chat, the unsent words stay when it closes.
  */
-export function SmallChat({ reach, agent, draft, lookedAt, quiet = false, open, visible = true, setOpen, pin, others, back, somebodyElse, openChat, dock }: {
+export function SmallChat({ reach, agent, draft, restore, lookedAt, quiet = false, open, visible = true, setOpen, pin, others, back, somebodyElse, openChat, dock }: {
   draft?: ComposerDraft;
+  restore?: ReturnUnsent;
   reach: AgentReach; agent: ReachableAgent; lookedAt: LookedAt | null;
   /** It came by itself: the person goes on with what they do. */
   quiet?: boolean;
@@ -115,9 +116,15 @@ export function SmallChat({ reach, agent, draft, lookedAt, quiet = false, open, 
       sent.forEach(revokeAttachmentPreview);
     } catch (error) {
       // Restore only the original words, even if the chat closed during delivery.
-      files.restoreAttachments(sent);
-      const newer = draft?.getSnapshot().text ?? getAgentPeekDraft(draftKey);
-      writeWords(newer.trim() ? `${words}\n\n${newer}` : words);
+      if (restore) {
+        const rejected = new ComposerDraft();
+        rejected.restoreAttachments(sent);
+        restore(words, rejected);
+      } else {
+        files.restoreAttachments(sent);
+        const newer = getAgentPeekDraft(draftKey);
+        writeWords(newer.trim() ? `${words}\n\n${newer}` : words);
+      }
       setTrouble(`Not sent: ${error instanceof Error && error.message ? error.message : "the agent could not be reached."}`);
     } finally {
       setSending(false);

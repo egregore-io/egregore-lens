@@ -21,6 +21,11 @@ export function ChatContractProvider({
   );
 }
 
+// Failure strips and standalone transcript rows can also render outside a panel.
+export function useOptionalChatIdentity() {
+  return useContext(ChatContractContext)?.core.identity;
+}
+
 export function useChatContract(): ChatContract {
   const contract = useContext(ChatContractContext);
   if (!contract) {

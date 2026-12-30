@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // pressing Stop must preserve the order Operator typed messages in
 // (an interrupted prompt must never jump below a newer prompt), and resending
-// an interrupted prompt (manually or via auto-resend) must reuse/collapse
+// an interrupted prompt explicitly must reuse/collapse
 // into the same row, never rendering a duplicate.
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -142,6 +142,7 @@ function makeUi(options: {
 
   const invoke = vi.fn(async (verb: string, args?: Record<string, unknown>): Promise<unknown> => {
     if (verb === "status") return STATUS_CONNECTED;
+    if (verb === "interrupt") return { sessionId: AGENT_IDS.sessionId, interrupted: true };
     if (verb === "members") return { members: [AGENT_MEMBER] };
     if (verb === "threads") return { threads: [] };
     if (verb === "dm_history") return { messages: [] };
@@ -394,6 +395,9 @@ describe("Stop order preservation and single-row Resend deduplication", () => {
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: /Resend/i }));
     });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send again" }));
+    });
 
     await waitFor(() => {
       expect(sentPrompts).toHaveLength(1);
@@ -445,6 +449,9 @@ describe("Stop order preservation and single-row Resend deduplication", () => {
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: /Resend/i }));
     });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send again" }));
+    });
 
     await waitFor(() => {
       expect(sentPrompts).toHaveLength(1);
@@ -475,22 +482,8 @@ describe("Stop order preservation and single-row Resend deduplication", () => {
     expect(screen.getByRole("button", { name: /Resend/i })).toBeTruthy();
   });
 
-  it("auto-resend keeps one copy of the interrupted message in its original position before the new message", async () => {
-    const cidA = "lens:nexus:planner:stopped:auto-a";
-    const savedEvents = [
-      savedHookEvent(
-        59301,
-        { kind: "user_input", data: { text: "first prompt", clientMessageId: cidA } },
-        1765200060000,
-      ),
-      savedHookEvent(
-        59302,
-        { kind: "turn_end", data: { reason: "interrupted", clientMessageId: cidA } },
-        1765200061000,
-      ),
-    ];
-
-    const { ui, sentPrompts } = makeUi({ savedEvents, emitAcceptedLiveRow: true });
+  it("immediate Send after Stop sends only the new prompt and keeps Resend on the stopped one", async () => {
+    const { ui, lane, sentPrompts } = makeUi({ emitAcceptedLiveRow: true });
     await ui.store.refresh();
 
     const Conversation = makeConversation(ui);
@@ -503,6 +496,29 @@ describe("Stop order preservation and single-row Resend deduplication", () => {
       />,
     );
 
+    const input = await screen.findByRole("textbox");
+    fireEvent.change(input, { target: { value: "first prompt" } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    });
+    const clientMessageId = sentPrompts[0]?.clientMessageId;
+    expect(clientMessageId).toBeTruthy();
+    act(() => {
+      ui.sessionStream.apply({ session: lane, op: "turn_active", turnActive: true });
+    });
+    const stop = await screen.findByRole("button", { name: "Stop" });
+    await act(async () => { fireEvent.click(stop); });
+    act(() => {
+      ui.sessionStream.apply({
+        session: lane,
+        op: "upsert",
+        row: savedHookEvent(
+          59302,
+          { kind: "turn_end", data: { reason: "interrupted", clientMessageId } },
+          1765200201500,
+        ),
+      });
+    });
     await waitFor(() => {
       expect(screen.getAllByText("first prompt")).toHaveLength(1);
       expect(screen.getByRole("button", { name: /Resend/i })).toBeTruthy();
@@ -515,10 +531,12 @@ describe("Stop order preservation and single-row Resend deduplication", () => {
     });
 
     await waitFor(() => {
-      expect(sentPrompts).toHaveLength(2);
+      expect(sentPrompts.map(({ message }) => message)).toEqual([
+        "first prompt", "second prompt",
+      ]);
     });
     await waitFor(() => {
-      expect(screen.queryByRole("button", { name: /Resend/i })).toBeNull();
+      expect(screen.getByRole("button", { name: /Resend/i })).toBeTruthy();
     });
 
     const userRows = ui

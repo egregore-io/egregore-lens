@@ -14,7 +14,7 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChatTurn } from "./ChatTurn";
 import { DELIVERY_FIRST_CHECK, DELIVERY_SECOND_CHECK } from "./DeliveryDoubleCheck";
-import { ChatRowActionsContext } from "../quotes/chatReplies";
+import { ChatRowActionsContext, INERT_CHAT_ROW_ACTIONS } from "../quotes/chatReplies";
 import { __resetOverlaysForTest, peekTopModalOverlay } from "@/stores/workbench/overlays/overlayStore";
 
 const { requestExplorerFileOpen, requestPaneActivation } = vi.hoisted(() => ({
@@ -421,6 +421,31 @@ describe("ChatTurn", () => {
     expect(sCornerX!).toBeGreaterThan(cx!);
   });
 
+  it("binds confirmation of an old Retry to the failed bubble the operator chose", async () => {
+    const retryOutgoing = vi.fn();
+    const timestamp = Date.now() - 11 * 60_000;
+    const row = (outgoingRowId: string) => (
+      <ChatRowActionsContext.Provider value={{ ...INERT_CHAT_ROW_ACTIONS, retryOutgoing }}>
+        <ChatTurn
+          role="user"
+          content="Earlier instruction"
+          timestamp={timestamp}
+          metadata={{ outgoingStatus: "failed", outgoingRetryable: true, outgoingRowId }}
+        />
+      </ChatRowActionsContext.Provider>
+    );
+    const { rerender } = render(row("first"));
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(screen.getByRole("dialog").textContent).toContain(new Date(timestamp).toLocaleString());
+    expect(screen.getByRole("dialog").textContent).toContain("Earlier instruction");
+    rerender(row("second"));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(retryOutgoing).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Send again" }));
+    await waitFor(() => expect(retryOutgoing).toHaveBeenCalledExactlyOnceWith("second"));
+  });
+
   it("renders Not delivered status and working Resend button on user bubbles with deliveryStatus=not_delivered", async () => {
     const resendMessage = vi
       .fn()
@@ -456,6 +481,8 @@ describe("ChatTurn", () => {
 
     const resendBtn = screen.getByRole("button", { name: "Resend" });
     fireEvent.click(resendBtn);
+    expect(resendMessage).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Send again" }));
     await waitFor(() => {
       expect(screen.getByRole("alert").textContent).toBe("Gateway offline");
     });
@@ -463,6 +490,8 @@ describe("ChatTurn", () => {
     expect(resendMessage).toHaveBeenCalledWith("Interrupted prompt text");
 
     fireEvent.click(screen.getByRole("button", { name: "Resend" }));
+    expect(resendMessage).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "Send again" }));
     await waitFor(() => {
       expect(screen.queryByRole("alert")).toBeNull();
     });

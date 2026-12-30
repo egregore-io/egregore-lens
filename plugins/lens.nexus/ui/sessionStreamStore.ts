@@ -2430,7 +2430,8 @@ export class NexusSessionStreamStore {
     const direct = dismissed.get(commandId);
     // Final per viewer and command ("if I dismiss them...
     // they should be dead on the ui"): no later evidence brings it back.
-    if (direct) return true;
+    if (direct && (!direct.clientMessageId || !command?.clientMessageId ||
+        direct.clientMessageId === command.clientMessageId)) return true;
     const clientMessageId = command?.clientMessageId;
     if (!command || !clientMessageId || !hasCurrentQueueCorrelation(command))
       return false;
@@ -2441,7 +2442,8 @@ export class NexusSessionStreamStore {
         true
           ? this.queueOrdering.get(session)?.commands.get(id)?.clientMessageId
           : undefined);
-      if (knownClientId === clientMessageId) return true;
+      if (knownClientId === clientMessageId &&
+          (!marker.persisted || id === clientMessageId || commandId === clientMessageId)) return true;
     }
     return false;
   }
@@ -4022,7 +4024,7 @@ export class NexusSessionStreamStore {
           ...(delivery.requeuedCommandId
             ? { requeuedCommandId: delivery.requeuedCommandId }
             : {}),
-          ...(clientIds[0] ? { clientMessageId: clientIds[0] } : {}),
+          ...(clientIds.length === 1 ? { clientMessageId: clientIds[0] } : {}),
           ts: normalizedTs,
         };
       } else if (

@@ -1,10 +1,12 @@
 import { useState } from "react";
+import { RetryConfirmation } from "@/ui/features/chat/RetryConfirmation";
 import { AlertTriangle, RotateCcw, X } from "lucide-react";
 import { Button, IconButton } from "@/ui/design/primitives";
 import type { NexusProviderTurnFailure } from "../sessionStreamStore";
 
 export interface ProviderTurnErrorStripProps {
   failure: NexusProviderTurnFailure | null | undefined;
+  input: { attemptKey: string; timestamp: number | null; content: string } | null;
   onRetry: () => Promise<void> | void;
   onDismiss: () => void;
 }
@@ -16,6 +18,7 @@ export interface ProviderTurnErrorStripProps {
  */
 export function ProviderTurnErrorStrip({
   failure,
+  input,
   onRetry,
   onDismiss,
 }: ProviderTurnErrorStripProps) {
@@ -62,19 +65,34 @@ export function ProviderTurnErrorStrip({
         <strong>Turn failed:</strong> {detail}
         {retryError ? ` (Retry failed: ${retryError})` : ""}
       </span>
-      <Button
-        type="button"
-        variant="ghost"
-        size="xs"
-        disabled={retrying}
-        onClick={() => {
-          void handleRetry();
-        }}
-        aria-label="Retry failed turn"
-      >
-        <RotateCcw size={12} aria-hidden="true" />
-        {retrying ? "Retrying…" : "Retry"}
-      </Button>
+      {input ? (
+        <RetryConfirmation
+          attemptKey={input.attemptKey}
+          timestamp={input.timestamp}
+          content={input.content}
+          disabled={retrying}
+          onRetry={handleRetry}
+        >
+          {(requestRetry) => (
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              disabled={retrying}
+              onClick={requestRetry}
+              aria-label="Retry failed turn"
+            >
+              <RotateCcw size={12} aria-hidden="true" />
+              {retrying ? "Retrying…" : "Retry"}
+            </Button>
+          )}
+        </RetryConfirmation>
+      ) : (
+        <Button type="button" variant="ghost" size="xs" disabled aria-label="Retry failed turn"
+          title="The original message could not be identified.">
+          Retry
+        </Button>
+      )}
       <IconButton
         type="button"
         variant="ghost"

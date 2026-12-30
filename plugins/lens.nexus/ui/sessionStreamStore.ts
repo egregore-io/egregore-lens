@@ -1133,8 +1133,6 @@ export type NexusSessionStreamState = {
   activityRevision: number;
 };
 
-const MAX_APPLIED_RESTART_CURSORS = 64;
-
 /** Canonical per-session restart cursor key shared by stream store and outgoing dedupe. */
 export function restartDeliveryIdentityKey(
   sessionId: string | null | undefined,
@@ -4035,11 +4033,6 @@ export class NexusSessionStreamStore {
         if (restartKey && !current.appliedRestartCursors?.has(restartKey)) {
           const updated = new Set(current.appliedRestartCursors);
           updated.add(restartKey);
-          while (updated.size > MAX_APPLIED_RESTART_CURSORS) {
-            const oldest = updated.values().next().value;
-            if (oldest !== undefined) updated.delete(oldest);
-            else break;
-          }
           nextAppliedRestartCursors = updated;
         }
         if (

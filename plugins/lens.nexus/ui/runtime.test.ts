@@ -968,7 +968,30 @@ describe("NexusUi session runtime contract", () => {
             .find((r) => r.clientMessageId === postRestartCmd.clientMessageId)?.outgoingStatus,
         ).toBe("sent");
 
-        // A later non-restart delivery advances deliveryCursor past rev_5 to rev_7.
+        // Apply 64 further same-session restarts (rev_6..rev_69) before sending postRestartCmd's
+        // delivery confirmation (rev_70) to prove earlier applied restart rev_5 is never evicted
+        // during the session lifetime.
+        for (let seq = 6; seq <= 69; seq += 1) {
+          ui.sessionStream.apply({
+            session: target,
+            laneKey: lane,
+            runtimeSessionId: authority.sessionId,
+            agentId: authority.agentId,
+            op: "delivery_status",
+            delivery: {
+              kind: "runtime_restarted",
+              sessionId: authority.sessionId,
+              agentId: authority.agentId,
+              clientMessageIds: [`cmsg_other_restart_${seq}`],
+              deliveryEpoch: "de_reader_1",
+              deliveredSeq: seq,
+              cursor: `rev_${seq}`,
+              ts: 4_500 + seq,
+            },
+          });
+        }
+
+        // A later non-restart delivery advances deliveryCursor past rev_5..rev_69 to rev_70.
         ui.sessionStream.apply({
           session: target,
           laneKey: lane,
@@ -981,18 +1004,18 @@ describe("NexusUi session runtime contract", () => {
             agentId: authority.agentId,
             clientMessageIds: [postRestartCmd.clientMessageId!],
             deliveryEpoch: "de_reader_1",
-            deliveredSeq: 7,
-            cursor: "rev_7",
+            deliveredSeq: 70,
+            cursor: "rev_70",
             ts: 5_500,
           },
         });
-        expect(ui.sessionStream.getSnapshot(lane).deliveryCursor).toBe("rev_7");
+        expect(ui.sessionStream.getSnapshot(lane).deliveryCursor).toBe("rev_70");
         expect(ui.queueProjection(target, authority).messages.map((m) => m.commandId)).toEqual([
           postRestartCmd.commandId,
         ]);
 
         // Reconnect #3 (replacement reader epoch de_reader_2): cursor advances to de_reader_2/seq=1,
-        // and replaying historical restart rev_5 (even after deliveryCursor advanced to rev_7)
+        // and replaying historical restart rev_5 (even after 64+ later restarts and rev_70)
         // still leaves postRestartCmd intact in both queueProjection and sessionOutgoing!
         phase = "reconnect3_new_epoch";
         await ui.bootstrapSession(target, authority.sessionId, true, authority);

@@ -30,6 +30,11 @@ import { useJobsFact, type JobsScope } from "./jobsStore";
 import type { LoopDraft, LoopEntry, LoopsBackend } from "./loopsApi";
 import type { NexusUi } from "./runtime";
 import { useScriptIdentitiesFact } from "./scriptIdentitiesStore";
+import {
+  canMutateScriptIdentities,
+  scriptIdentitySourceKey,
+  type IdentityMutationExpected,
+} from "./systemIdentities";
 
 export type UseJobsPageOptions = Readonly<{
   backend: LoopsBackend;
@@ -56,6 +61,21 @@ export type JobsPendingAction = Readonly<{
   targetId: string;
 }>;
 
+export type JobsIdentityScope = Readonly<{
+  sourceKey: string;
+  expectedGatewayUrl?: string;
+  expectedSourceGeneration?: string;
+}>;
+
+function readJobsIdentityScope(ui?: NexusUi, gatewayUrl?: string): JobsIdentityScope {
+  const snap = ui?.store?.getSnapshot?.();
+  return Object.freeze({
+    sourceKey: scriptIdentitySourceKey(ui, gatewayUrl),
+    ...(ui ? { expectedGatewayUrl: (gatewayUrl ?? snap?.status?.gatewayUrl ?? "").trim() } : {}),
+    ...(ui ? { expectedSourceGeneration: snap?.status?.sourceGeneration?.trim() ?? "" } : {}),
+  });
+}
+
 export type JobsPageState = Readonly<{
   status: "idle" | "loading" | "ready" | "unavailable";
   error: string | null;
@@ -69,6 +89,9 @@ export type JobsPageState = Readonly<{
   historyEntries: readonly LoopEntry[];
   historyObservedAt: number | null;
   identitiesStatus: "idle" | "loading" | "ready" | "unsupported" | "unavailable";
+  canMutateIdentities: boolean;
+  identitySourceKey: string;
+  identityScope: JobsIdentityScope;
   busy: boolean;
   pendingAction: JobsPendingAction | null;
   feedback: JobsPageFeedback;
@@ -105,6 +128,7 @@ export type JobsPageCommands = Readonly<{
   changeIdentity: (
     name: string,
     action: "revoke" | "restore",
+    expected?: IdentityMutationExpected,
   ) => Promise<JobCommandResult>;
 }>;
 
@@ -150,6 +174,21 @@ export function useJobsPage(options: UseJobsPageOptions): Readonly<{
     () => new Set(),
   );
   const [busy, setBusy] = useState(false);
+  const [canMutateIdentities, setCanMutateIdentities] = useState(() =>
+    canMutateScriptIdentities(ui, gatewayUrl),
+  );
+  const [identityScope, setIdentityScope] = useState<JobsIdentityScope>(() =>
+    readJobsIdentityScope(ui, gatewayUrl),
+  );
+  useEffect(() => {
+    setCanMutateIdentities(canMutateScriptIdentities(ui, gatewayUrl));
+    setIdentityScope(readJobsIdentityScope(ui, gatewayUrl));
+    if (typeof ui?.store?.subscribe !== "function") return;
+    return ui.store.subscribe(() => {
+      setCanMutateIdentities(canMutateScriptIdentities(ui, gatewayUrl));
+      setIdentityScope(readJobsIdentityScope(ui, gatewayUrl));
+    });
+  }, [ui, gatewayUrl]);
   const [pendingAction, setPendingAction] = useState<JobsPendingAction | null>(null);
   const [feedback, setFeedback] = useState<JobsPageFeedback>(EMPTY_FEEDBACK);
   const writingRef = useRef(false);
@@ -333,10 +372,14 @@ export function useJobsPage(options: UseJobsPageOptions): Readonly<{
   );
 
   const changeIdentity = useCallback(
-    (name: string, action: "revoke" | "restore") =>
+    (
+      name: string,
+      action: "revoke" | "restore",
+      expected?: IdentityMutationExpected,
+    ) =>
       runMutation(
         { kind: "identity", targetId: name },
-        () => setScriptIdentityState(backend, name, action, ui),
+        () => setScriptIdentityState(backend, name, action, ui, expected),
         () => (action === "revoke" ? `Revoked ${name}.` : `Restored ${name}.`),
       ),
     [backend, ui, runMutation],
@@ -356,6 +399,9 @@ export function useJobsPage(options: UseJobsPageOptions): Readonly<{
       historyEntries: historyFact.entries,
       historyObservedAt: historyFact.observedAt,
       identitiesStatus: identitiesFact.status,
+      canMutateIdentities,
+      identitySourceKey: identityScope.sourceKey,
+      identityScope,
       busy,
       pendingAction,
       feedback,
@@ -374,6 +420,8 @@ export function useJobsPage(options: UseJobsPageOptions): Readonly<{
       historyFact.entries,
       historyFact.observedAt,
       identitiesFact.status,
+      canMutateIdentities,
+      identityScope,
       busy,
       pendingAction,
       feedback,

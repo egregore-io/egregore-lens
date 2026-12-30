@@ -527,7 +527,7 @@ def test_session_control_uses_captured_pair_without_first_match_roster_lookup(mo
     async def reader(name, session_id=None, agent_id=None):
         captured.append((name, session_id, agent_id))
         return Reader()
-    monkeypatch.setattr(backend, "_member_for_agent", forbidden_roster)
+    monkeypatch.setattr(backend, "_local_members", forbidden_roster)
     monkeypatch.setattr(backend, "_session_reader", reader)
     body = SimpleNamespace(name="duplicate", agent_id="a_captured", session_id="s_captured", expected_gateway_url=None, message="draft", command="compact", args=None, client_message_id="stable", client_command_id="stable")
     if operation == "steer":
@@ -1625,11 +1625,7 @@ def test_steer_uses_daemon_adapter_with_stable_client_message_id(monkeypatch):
         sent["expectedAgentId"] = expected_agent_id
         return _Reader()
 
-    async def member_for_agent(_name):
-        return type("Member", (), {"agent_id": "a_organizer"})()
-
     monkeypatch.setattr(backend, "_session_reader", session_reader)
-    monkeypatch.setattr(backend, "_member_for_agent", member_for_agent)
 
     result = _run(
         backend.steer(
@@ -1702,11 +1698,7 @@ def test_steer_timeout_defers_to_exact_completed_durable_receipt(
     ):
         return _Reader()
 
-    async def member_for_agent(_name):
-        return type("Member", (), {"agent_id": "a_organizer"})()
-
     monkeypatch.setattr(backend, "_session_reader", session_reader)
-    monkeypatch.setattr(backend, "_member_for_agent", member_for_agent)
 
     result = _run(
         backend.steer(
@@ -1754,11 +1746,7 @@ def test_steer_post_attempt_error_requires_durable_inspection(monkeypatch):
     ):
         return _Reader()
 
-    async def member_for_agent(_name):
-        return type("Member", (), {"agent_id": "a_organizer"})()
-
     monkeypatch.setattr(backend, "_session_reader", session_reader)
-    monkeypatch.setattr(backend, "_member_for_agent", member_for_agent)
 
     result = _run(
             backend.steer(
@@ -1808,11 +1796,7 @@ def test_interrupt_requires_ack_and_completed_receipt_with_one_frame(monkeypatch
         sent["sessionId"] = expected_session_id
         return _Reader()
 
-    async def member_for_agent(_name):
-        return type("Member", (), {"agent_id": "a_organizer"})()
-
     monkeypatch.setattr(backend, "_session_reader", session_reader)
-    monkeypatch.setattr(backend, "_member_for_agent", member_for_agent)
 
     result = _run(
         backend.interrupt(
@@ -1873,11 +1857,7 @@ def test_interrupt_waits_until_completed_receipt_is_available(monkeypatch):
         holder["reader"] = _Reader()
         return holder["reader"]
 
-    async def member_for_agent(_name):
-        return type("Member", (), {"agent_id": "a_organizer"})()
-
     monkeypatch.setattr(backend, "_session_reader", session_reader)
-    monkeypatch.setattr(backend, "_member_for_agent", member_for_agent)
 
     result = _run(
         backend.interrupt(NexusInterruptArgs(name="organizer", agentId="a_organizer", sessionId="s_organizer"), object())
@@ -1910,11 +1890,7 @@ def test_interrupt_err_raises_typed(monkeypatch):
     ):
         return _Reader()
 
-    async def member_for_agent(_name):
-        return type("Member", (), {"agent_id": "a_organizer"})()
-
     monkeypatch.setattr(backend, "_session_reader", session_reader)
-    monkeypatch.setattr(backend, "_member_for_agent", member_for_agent)
 
     with pytest.raises(backend_module.PluginCommandError) as excinfo:
         _run(backend.interrupt(NexusInterruptArgs(name="organizer", agentId="a_organizer", sessionId="s_organizer"), object()))
@@ -1955,11 +1931,7 @@ def test_interrupt_wakes_immediately_on_ack_and_receipt(monkeypatch):
     ):
         return reader
 
-    async def member_for_agent(_name):
-        return type("Member", (), {"agent_id": "a_organizer"})()
-
     monkeypatch.setattr(backend, "_session_reader", session_reader)
-    monkeypatch.setattr(backend, "_member_for_agent", member_for_agent)
 
     async def scenario():
         async def feed_when_registered():
@@ -2025,11 +1997,7 @@ def test_interrupt_local_session_still_rejects_ack_without_receipt(monkeypatch):
     ):
         return reader
 
-    async def member_for_agent(_name):
-        return type("Member", (), {"agent_id": "a_organizer"})()
-
     monkeypatch.setattr(backend, "_session_reader", session_reader)
-    monkeypatch.setattr(backend, "_member_for_agent", member_for_agent)
 
     async def scenario():
         async def feed_ack_only():
@@ -7185,20 +7153,14 @@ def test_configure_model_bridge_bounds_displayed_native_binding(binding):
         _configure_model_args(nativeBindingId=binding)
 
 
-def test_member_for_agent_finds_offline_session_after_restart(monkeypatch):
+def test_local_roster_finds_offline_session_after_restart(monkeypatch):
+    from types import SimpleNamespace
     backend = _backend(monkeypatch)
-    requests = []
-
-    def handler(request):
-        requests.append(request)
-        offline = {**_member_row("sleeping", "agent", presence="offline"), "agentId": "a_sleeping", "sessionId": "s_sleeping"}
-        return httpx.Response(200, json={"members": [offline] if request.url.params.get("includeOffline") == "true" else []})
-
-    _mock_async_client(monkeypatch, handler)
-    member = _run(backend._member_for_agent("sleeping"))
+    async def agent_list():
+        return {"agents": [{"name": "sleeping", "presence": "offline", "agentId": "a_sleeping", "sessionId": "s_sleeping"}]}
+    result = _run(backend.members(NexusEmptyArgs(), SimpleNamespace(agent_list=agent_list)))
+    member, = result.members
     assert (member.agent_id, member.session_id, member.presence) == ("a_sleeping", "s_sleeping", "offline")
-    assert len(requests) == 1
-    assert dict(requests[0].url.params) == {"includeOffline": "true"}
 
 
 @pytest.mark.parametrize(
@@ -7599,11 +7561,7 @@ def test_stop_diag_backend_emits_all_phases_and_ui_clear(monkeypatch, tmp_path, 
     async def session_reader(_name, expected_session_id=None, expected_agent_id=None):
         return reader
 
-    async def member_for_agent(_name):
-        return type("Member", (), {"agent_id": "a_organizer"})()
-
     monkeypatch.setattr(backend, "_session_reader", session_reader)
-    monkeypatch.setattr(backend, "_member_for_agent", member_for_agent)
 
     class _Socket:
         async def send_json(self, _payload):
@@ -7770,11 +7728,7 @@ def test_stop_diag_interrupt_err_never_leaks_error_text(monkeypatch, tmp_path):
     async def session_reader(_name, expected_session_id=None, expected_agent_id=None):
         return _Reader()
 
-    async def member_for_agent(_name):
-        return type("Member", (), {"agent_id": "a_organizer"})()
-
     monkeypatch.setattr(backend, "_session_reader", session_reader)
-    monkeypatch.setattr(backend, "_member_for_agent", member_for_agent)
 
     with pytest.raises(backend_module.PluginCommandError):
         _run(

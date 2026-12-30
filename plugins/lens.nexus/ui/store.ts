@@ -1369,7 +1369,7 @@ export class NexusStore {
             ...currentStatus,
             nodeId: bridgeNodeId,
             gatewayUrl: resolvedGatewayUrl,
-            ...(this.discoveredGateway ? { localGatewayUrl: this.discoveredGateway } : {}),
+            localGatewayUrl: this.discoveredGateway,
             localOperatorName,
             localOperatorProject,
             ...(currentStatus.writeAuthenticated === true || bridgeSendReady
@@ -1399,7 +1399,7 @@ export class NexusStore {
             nodeId: bridgeNodeId,
             recordingMode: currentStatus?.recordingMode ?? "bridge",
             gatewayUrl: resolvedGatewayUrl,
-            ...(this.discoveredGateway ? { localGatewayUrl: this.discoveredGateway } : {}),
+            localGatewayUrl: this.discoveredGateway,
             localOperatorName,
             localOperatorProject,
             ...(bridgeSendReady ? { writeAuthenticated: true } : {}),
@@ -2673,6 +2673,15 @@ export class NexusStore {
     );
   }
 
+  private retireStaleDiscovery(): void {
+    const status = this.snapshot.status;
+    if (status?.recordingMode === "bridge" && status.localGatewayUrl &&
+        status.localGatewayUrl !== this.discoveredGateway) {
+      // Drop write authority before an asynchronous roster refresh can stall.
+      this.commitChanged({ status: { ...status, localGatewayUrl: null } });
+    }
+  }
+
   private async refreshOnce(confirmedStatus?: NexusStatus): Promise<void> {
     if (this.disposed) return;
     const seq = ++this.refreshSeq;
@@ -2690,6 +2699,7 @@ export class NexusStore {
       this.lastGatewayProbeConnected = false;
       this.discoveredGateway = null;
       this.discoveredGatewayNodeId = null;
+      this.retireStaleDiscovery();
       if (this.bridgeAgentsSource?.isActive()) {
         await this.bridgeAgentsSource.refresh();
         return;
@@ -2723,6 +2733,7 @@ export class NexusStore {
       : null;
     this.discoveredGateway = discovered;
     this.discoveredGatewayNodeId = discoveredNodeId;
+    this.retireStaleDiscovery();
     const nextProbeConnected = Boolean(
       status.connected && (!bridge || discovered !== null),
     );

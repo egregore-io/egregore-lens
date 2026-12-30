@@ -681,8 +681,6 @@ async def test_unproven_local_port_never_receives_fallback_operator_token(monkey
 @pytest.mark.asyncio
 @pytest.mark.parametrize("identity", ["unregistered", "sdk_missing", "enforced", "refused"])
 async def test_local_notifications_follow_the_send_policy(tmp_path, monkeypatch, identity):
-    from lens_nexus_plugin.bridge_models import NexusBoardNotificationArgs
-
     monkeypatch.setenv("NEXUS_HOME", str(tmp_path))
     sock = tmp_path / "daemon.sock"
     _write_endpoint(tmp_path, sock, "boot")
@@ -735,17 +733,18 @@ async def test_local_notifications_follow_the_send_policy(tmp_path, monkeypatch,
         **{**kw, "transport": httpx.MockTransport(handler)}))
     server = await _start_ipc_server(sock, ipc)
     try:
-        result = await backend.notify_board_agent(NexusBoardNotificationArgs(
-            agentId="a_worker", message="Review", idempotencyKey="review", expectedGatewayUrl=GATEWAY,
-        ), None)
         if identity in ("enforced", "refused"):
-            assert result.status == "refused" and not notices
+            with pytest.raises(backend_module.PluginCommandError):
+                await backend._notify_as_program(
+                    GATEWAY, "a_worker", "Quota", source="lens.usage", idempotency_key="quota",
+                )
+            assert not notices
         else:
-            assert result.status == "accepted", result
-            await backend._notify_as_program(
+            sent = await backend._notify_as_program(
                 GATEWAY, "a_worker", "Quota", source="lens.usage", idempotency_key="quota",
             )
-            assert notices == [("lens.action-board", "review"), ("lens.usage", "quota")]
+            assert sent.message_id == "m_local"
+            assert notices == [("lens.usage", "quota")]
     finally:
         server.close()
         await server.wait_closed()

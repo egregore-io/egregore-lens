@@ -1,7 +1,9 @@
 import type { PluginContext, Unsubscribe } from "./plugin-api";
 import { isBridgeOnlyAuthority } from "./bridgeAgents";
 import { emitNexusPluginLog } from "./chatStreamLog";
+import type { NexusRuntime } from "./model";
 import type { RuntimeReportBinding } from "./runtimeReportState";
+import type { RuntimeSnapshotRow, RuntimeUnavailableReason } from "./runtimeSnapshot";
 import {
   createRuntimeSnapshotState,
   normalizeGatewayUrl,
@@ -9,6 +11,8 @@ import {
   restartRuntimeSnapshotState,
   type RuntimeSnapshotState,
 } from "./runtimeSnapshotState";
+import { normalizeFleetModelReport, parseRuntimeModelReport } from "./runtimeTelemetry";
+import { normalizeNexusSubagents } from "@/ui/features/subagents";
 
 /**
  * story 2 r2: ONE runtime watch per agent lane, shared by every consumer
@@ -34,6 +38,163 @@ import {
  */
 
 type HubCtx = Pick<PluginContext, "events" | "backend" | "fail">;
+
+export type LocalRuntimeWatchUpdate =
+  | { kind: "snapshot"; runtimes: readonly NexusRuntime[] }
+  | { kind: "unavailable"; reason: RuntimeUnavailableReason }
+  | { kind: "disconnected" }
+  | { kind: "reconnected" };
+
+export type LocalRuntimeWatchSource = {
+  /**
+   * True when `(gatewayUrl, agentId)` is proven to belong to a local agent on
+   * this computer (not a linked/remote computer or an unverified loopback tunnel).
+   */
+  isLocalTarget(gatewayUrl: string, agentId: string): boolean;
+  /**
+   * Subscribe to live `Agent` SDK snapshots and `live.agent_status` updates for
+   * `(gatewayUrl, agentId)` on this computer.
+   */
+  subscribe(
+    gatewayUrl: string,
+    agentId: string,
+    listener: (update: LocalRuntimeWatchUpdate) => void,
+  ): () => void;
+};
+
+const localWatchSources = new WeakMap<object, LocalRuntimeWatchSource>();
+
+/**
+ * Register the TypeScript `Agent` SDK runtime watch source for `ctx`.
+ * Returns an unregister callback (invoked on `NexusUi.dispose`).
+ */
+export function registerLocalRuntimeWatchSource(
+  ctx: object,
+  source: LocalRuntimeWatchSource,
+): () => void {
+  localWatchSources.set(ctx, source);
+  return () => {
+    if (localWatchSources.get(ctx) === source) {
+      localWatchSources.delete(ctx);
+    }
+  };
+}
+
+/** True when `(gatewayUrl, agentId)` is served by the local TypeScript `Agent` SDK watch. */
+export function hasLocalRuntimeWatch(
+  ctx: object | null | undefined,
+  gatewayUrl: string | null | undefined,
+  agentId: string | null | undefined,
+): boolean {
+  if (!ctx || !gatewayUrl || !agentId) return false;
+  const source = localWatchSources.get(ctx);
+  return Boolean(source?.isLocalTarget(normalizeGatewayUrl(gatewayUrl), agentId));
+}
+
+const CANONICAL_INCARNATION_ID_RE = /^ri_[0-9a-f]{64}$/;
+
+function toSnapshotPresence(
+  presence: string | null | undefined,
+  turnActive?: boolean,
+): RuntimeSnapshotRow["presence"] {
+  const raw = (presence ?? "").trim().toLowerCase();
+  if (raw === "busy") return "busy";
+  if (raw === "offline") return "offline";
+  if (raw === "needs_setup" || raw === "sign_in" || raw === "setup_required" || raw === "needs_login") {
+    return "needs_setup";
+  }
+  if (raw === "not_responding" || raw === "errored" || raw === "error" || raw === "failed") {
+    return "not_responding";
+  }
+  if (turnActive) return "busy";
+  return "online";
+}
+
+/**
+ * Convert a local `Agent` SDK runtime projection into a canonical
+ * `RuntimeSnapshotRow` accepted by `parseRuntimeSnapshotFrame`.
+ */
+export function toRuntimeSnapshotRow(runtime: NexusRuntime): RuntimeSnapshotRow | null {
+  const runtimeId = runtime.runtimeId?.trim();
+  const agentId = runtime.agentId?.trim();
+  const harness = runtime.harness?.trim() || "other";
+  if (!runtimeId || !agentId) return null;
+
+  const row: RuntimeSnapshotRow = {
+    runtimeId,
+    agentId,
+    harness,
+    active: Boolean(runtime.active),
+    presence: toSnapshotPresence(runtime.presence, runtime.turnActive),
+    startedAt:
+      typeof runtime.startedAt === "number" && Number.isFinite(runtime.startedAt)
+        ? runtime.startedAt
+        : 0,
+  };
+  if (typeof runtime.cwd === "string") row.cwd = runtime.cwd;
+  if (typeof runtime.transport === "string") row.transport = runtime.transport;
+  if (typeof runtime.accountLoginHandle === "string") {
+    row.accountLoginHandle = runtime.accountLoginHandle;
+  }
+  if ("accountLoginName" in runtime && runtime.accountLoginName !== undefined) {
+    row.accountLoginName =
+      runtime.accountLoginName === null ? null : String(runtime.accountLoginName);
+  }
+  if (typeof runtime.stoppedAt === "number" && Number.isFinite(runtime.stoppedAt)) {
+    row.stoppedAt = runtime.stoppedAt;
+  }
+  if (typeof runtime.lastHeartbeat === "number" && Number.isFinite(runtime.lastHeartbeat)) {
+    row.lastHeartbeat = runtime.lastHeartbeat;
+  }
+  if (
+    runtime.incarnation &&
+    typeof runtime.incarnation.id === "string" &&
+    CANONICAL_INCARNATION_ID_RE.test(runtime.incarnation.id) &&
+    typeof runtime.incarnation.startedAt === "number" &&
+    Number.isSafeInteger(runtime.incarnation.startedAt) &&
+    runtime.incarnation.startedAt >= 0
+  ) {
+    row.incarnation = {
+      id: runtime.incarnation.id,
+      startedAt: runtime.incarnation.startedAt,
+    };
+  }
+  if (
+    typeof runtime.incarnationRevision === "number" &&
+    Number.isSafeInteger(runtime.incarnationRevision) &&
+    runtime.incarnationRevision >= 0
+  ) {
+    row.incarnationRevision = runtime.incarnationRevision;
+  }
+  if (runtime.modelReport != null) {
+    const normalized = normalizeFleetModelReport(runtime.modelReport);
+    if (normalized) {
+      try {
+        row.modelReport = parseRuntimeModelReport(normalized);
+      } catch {
+        // Omit malformed report rather than rejecting the runtime row.
+      }
+    }
+  }
+  if (runtime.supervisionReport && typeof runtime.supervisionReport === "object") {
+    const sup: NonNullable<RuntimeSnapshotRow["supervisionReport"]> = {};
+    if (typeof runtime.supervisionReport.state === "string") {
+      sup.state = runtime.supervisionReport.state;
+    }
+    if (typeof runtime.supervisionReport.reason === "string") {
+      sup.reason = runtime.supervisionReport.reason;
+    }
+    if (typeof runtime.supervisionReport.detail === "string") {
+      sup.detail = runtime.supervisionReport.detail;
+    }
+    row.supervisionReport = sup;
+  }
+  if (runtime.subagents != null) {
+    const subagents = normalizeNexusSubagents(runtime.subagents);
+    if (subagents) row.subagents = subagents;
+  }
+  return row;
+}
 
 export type RuntimeWatchSubscriber = {
   /** The consumer's own binding (its runtime id selects its state). */
@@ -127,28 +288,46 @@ export function acquireRuntimeWatch(
   sourceEpoch: number | undefined,
   subscriber: RuntimeWatchSubscriber,
 ): (() => void) | null {
-  if (!ctx.events || isBridgeOnlyAuthority(target.gatewayUrl)) return null;
+  const normalizedTarget = {
+    gatewayUrl: normalizeGatewayUrl(target.gatewayUrl),
+    agentId: target.agentId,
+  };
+  const localSource = localWatchSources.get(ctx);
+  const useLocalSource = Boolean(
+    localSource?.isLocalTarget(normalizedTarget.gatewayUrl, normalizedTarget.agentId),
+  );
+  if (!useLocalSource && (!ctx.events || isBridgeOnlyAuthority(normalizedTarget.gatewayUrl))) {
+    return null;
+  }
   const map = entriesFor(ctx);
-  const key = JSON.stringify([target.gatewayUrl, target.agentId, sourceEpoch ?? null]);
+  const key = JSON.stringify([
+    normalizedTarget.gatewayUrl,
+    normalizedTarget.agentId,
+    sourceEpoch ?? null,
+    useLocalSource ? "local-sdk" : "gateway",
+  ]);
   let entry = map.get(key);
   if (!entry) {
     entry = {
       key,
       ctx,
-      gatewayUrl: target.gatewayUrl,
-      agentId: target.agentId,
+      gatewayUrl: normalizedTarget.gatewayUrl,
+      agentId: normalizedTarget.agentId,
       subscribers: new Set(),
       states: new Map(),
       evicted: new Map(),
       historyLost: false,
-      unseen: unseenState(target),
+      unseen: unseenState(normalizedTarget),
       failed: false,
       sent: false,
       stop: null,
       linger: undefined,
       restart: undefined,
     };
-    if (!startWatch(entry)) return null;
+    const started = useLocalSource
+      ? startLocalWatch(entry, localSource!)
+      : startWatch(entry);
+    if (!started) return null;
     // A newer source epoch retires the same lane's lingering older watch now.
     for (const other of [...map.values()]) {
       if (
@@ -302,6 +481,114 @@ function teardown(entry: Entry): void {
   entry.stop = null;
   const map = hubs.get(entry.ctx);
   if (map?.get(entry.key) === entry) map.delete(entry.key);
+}
+
+/** Start one local TypeScript `Agent` SDK watch for `entry`. Zero Gateway/Python IPC. */
+function startLocalWatch(entry: Entry, source: LocalRuntimeWatchSource): boolean {
+  const watchId = `local-${crypto.randomUUID()}`;
+  let cancelled = false;
+  let generation = 1;
+  let sequence = 0;
+  let subscriptionId = `${watchId}:g${generation}`;
+
+  const dispatch = (event: Record<string, unknown>) => {
+    if (cancelled) return;
+    foldIntoStates(entry, event);
+    for (const subscriber of [...entry.subscribers]) subscriber.onEvent(event);
+  };
+
+  const emitConnecting = () => {
+    sequence = 0;
+    subscriptionId = `${watchId}:g${generation}`;
+    dispatch({
+      watchId,
+      kind: "connecting",
+      gatewayUrl: entry.gatewayUrl,
+      agentId: entry.agentId,
+      connectionGeneration: generation,
+      subscriptionId,
+    });
+  };
+
+  streamHosts.add(entry.ctx);
+  entry.sent = true;
+  emitConnecting();
+
+  let unsubscribe: (() => void) | null = null;
+  try {
+    unsubscribe = source.subscribe(entry.gatewayUrl, entry.agentId, (update) => {
+      if (cancelled) return;
+      if (update.kind === "reconnected") {
+        generation += 1;
+        emitConnecting();
+        return;
+      }
+      if (update.kind === "disconnected") {
+        dispatch({
+          watchId,
+          kind: "disconnected",
+          gatewayUrl: entry.gatewayUrl,
+          agentId: entry.agentId,
+          connectionGeneration: generation,
+          subscriptionId,
+        });
+        return;
+      }
+      if (update.kind === "unavailable") {
+        sequence += 1;
+        dispatch({
+          watchId,
+          kind: "frame",
+          gatewayUrl: entry.gatewayUrl,
+          agentId: entry.agentId,
+          connectionGeneration: generation,
+          subscriptionId,
+          frame: {
+            t: "runtime.unavailable",
+            subscriptionId,
+            agentId: entry.agentId,
+            sequence,
+            reason: update.reason,
+          },
+        });
+        return;
+      }
+      const seen = new Set<string>();
+      const runtimes: RuntimeSnapshotRow[] = [];
+      for (const raw of update.runtimes) {
+        if (raw.agentId !== entry.agentId) continue;
+        const normalized = toRuntimeSnapshotRow(raw);
+        if (!normalized || seen.has(normalized.runtimeId)) continue;
+        seen.add(normalized.runtimeId);
+        runtimes.push(normalized);
+      }
+      sequence += 1;
+      dispatch({
+        watchId,
+        kind: "frame",
+        gatewayUrl: entry.gatewayUrl,
+        agentId: entry.agentId,
+        connectionGeneration: generation,
+        subscriptionId,
+        frame: {
+          t: "runtime.snapshot",
+          subscriptionId,
+          agentId: entry.agentId,
+          sequence,
+          runtimes,
+        },
+      });
+    });
+  } catch {
+    return false;
+  }
+
+  entry.stop = () => {
+    cancelled = true;
+    unsubscribe?.();
+    unsubscribe = null;
+  };
+  return true;
 }
 
 /** Start one backend watch for `entry`; false when the host has no stream. */

@@ -66,6 +66,9 @@ ipcRenderer.on("lens:discussions-capabilities", (_event, caps) => {
 });
 
 contextBridge.exposeInMainWorld("lensElectron", {
+  retireNexus: () => ipcRenderer.send("lens:nexus-retire"),
+  connectNexus: () => ipcRenderer.invoke("lens:nexus-connect"),
+  openNexus: (generation, bytes) => ipcRenderer.invoke("lens:nexus", generation, bytes),
   // Only there when the shared discussions are on (electron/sharedDiscussions.cjs).
   discussions: Array.isArray(discussionOperations) ? {
     localAgentRepliesOnly: process.platform === "win32",

@@ -1,3 +1,4 @@
+import { nexusObjects } from "./lensTransport";
 /**
  * P1-7 — the manifest-fed surface plane.
  *
@@ -1078,6 +1079,7 @@ function buildCtx(
   const ctx: PluginContext & { __bindErrors: string[] } = {
     manifest,
     plugins: interop.api,
+    nexus: manifest.id === "lens.nexus" ? nexusObjects() : undefined,
     surfaces: {
       bind: (id, render, rawOptions) => {
         assertDeclared("surfaces", declaredSurfaces, id);

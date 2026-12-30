@@ -408,7 +408,6 @@ from lens_nexus_plugin.bridge_models import (
     NexusOkResult,
     NexusDmAgentArgs,
     NexusMessageArrivedArgs,
-    NexusBoardNotificationArgs,
     NexusQuotaNotificationArgs,
     NexusQuotaNotificationResult,
     NexusActiveAgent,
@@ -1599,6 +1598,7 @@ class NexusBackend:
         # Local bridge mode is strictly opt-in from renderer feature switches so
         # switches-off boots preserve the existing Gateway-only contract.
         self._local_bridge_mode: bool = False
+        self._agents_subscribed = False
         # Gateway owns recording. Lens observes live state and reads history;
         # missing SDK/configuration never grants local storage authority.
         self._observers = ObserveRegistry()
@@ -2364,6 +2364,26 @@ class NexusBackend:
         same URL, topics and credentials.
         """
         desired_topics = topics or self._topics_for(url)
+        discovered_local = _local_gateway_address()
+        stored_override = (
+            self._usable_str(self._host.storage.get("gatewayUrl"))
+            if hasattr(self, "_host") and getattr(self._host, "storage", None) is not None
+            else None
+        )
+        is_discovered_local_gw = (
+            getattr(self, "_local_bridge_mode", False)
+            and not self._is_remote_gateway_override()
+            and isinstance(discovered_local, str)
+            and bool(discovered_local.strip())
+            and _same_nexus(url, discovered_local)
+            and (stored_override is None or _same_nexus(stored_override, discovered_local))
+        )
+        if self._uses_bridge(url) or is_discovered_local_gw:
+            if self._fleet is not None:
+                self._fleet.stop()
+                self._fleet = None
+                self._fleet_headers = None
+            return
         if self._env_bearer_error(url) is not None:
             if self._fleet is not None:
                 self._fleet.stop()
@@ -2527,6 +2547,7 @@ class NexusBackend:
             # B1: into the plugin's own lanes on the Lens bus.
             self._route_fleet(url, event)
 
+        coverage = {"members_covered": True} if self._covers_member_events(url) else {}
         if prev_after_seq or prev_stream_epoch:
             self._fleet = TopicEventReader(
                 url,
@@ -2535,9 +2556,10 @@ class NexusBackend:
                 emit,
                 initial_after_seq=prev_after_seq,
                 initial_stream_epoch=prev_stream_epoch,
+                **coverage,
             )
         else:
-            self._fleet = TopicEventReader(url, dict(headers), desired_topics, emit)
+            self._fleet = TopicEventReader(url, dict(headers), desired_topics, emit, **coverage)
         set_fleet_auth_error = getattr(self._fleet, "set_on_auth_error", None)
         if callable(set_fleet_auth_error):
             def on_fleet_auth_error(rejected_bearer: str | None) -> None:
@@ -4243,7 +4265,7 @@ class NexusBackend:
             return False
         if choice == "manual" and isinstance(url, str) and url.strip():
             clean = url.strip()
-            return clean != "bridge://local" and not is_local_gateway_url(clean)
+            return not _same_nexus(clean, _LOCAL_BRIDGE)
         return False
 
     async def set_local_bridge_mode(
@@ -4254,6 +4276,10 @@ class NexusBackend:
         if self._local_bridge_mode and _local_gateway_address() is None:
             self._cancel_proactive_control_auth_refresh()
             self._reset_control_auth_retry()
+        self._agents_subscribed = body.enabled and body.agents_subscribed
+        reader = self._fleet
+        if reader is not None and hasattr(reader, "set_member_coverage"):
+            reader.set_member_coverage(self._covers_member_events(reader.base_url))
         return NexusOkResult(ok=True)
 
     def _uses_bridge(self, selector: str | None) -> bool:
@@ -4292,14 +4318,34 @@ class NexusBackend:
             localOperatorProject=op_project.strip() if op_project and op_project.strip() else None,
         )
 
-    async def _members_from_local_bridge(self) -> NexusMembersResult:
+    def _sdk_roster(self, app_handle: Any, selector: str | None = None) -> bool:
+        if self._uses_bridge(selector):
+            return True
+        if not callable(getattr(app_handle, "agent_list", None)):
+            return False
+        selected = selector or self._configured_gateway()
+        if self._is_remote_gateway_override():
+            return False
+        if not selected or _same_nexus(selected, _LOCAL_BRIDGE):
+            return True
+        if is_local_gateway_url(selected):
+            raise PluginCommandError("Cannot verify local roster source", kind="unavailable")
+        return False
+
+    def _covers_member_events(self, url: str) -> bool:
+        return self._agents_subscribed and not self._is_remote_gateway_override() and _same_nexus(url, _LOCAL_BRIDGE)
+
+    async def _local_members(self, app_handle: Any) -> NexusMembersResult:
+        source = (self._session_source_generation, self._configured_gateway(), self._local_bridge_mode)
         try:
-            payload = await _daemon_ipc.query_agents_roster()
-        except _daemon_ipc.DaemonIpcUnavailable as err:
-            raise PluginCommandError(str(err), kind="unavailable") from None
+            payload = await app_handle.agent_list()
+        except (AttributeError, RuntimeError, TimeoutError) as err:
+            raise PluginCommandError("Local agent list unavailable", kind="unavailable") from err
+        if source != (self._session_source_generation, self._configured_gateway(), self._local_bridge_mode):
+            raise PluginCommandError("Agent source changed", kind="unavailable")
         raw_agents = payload.get("agents")
         if not isinstance(raw_agents, list):
-            return NexusMembersResult(members=[])
+            raise PluginCommandError("Invalid agent list", kind="unavailable")
         members: list[NexusMember] = []
         for row in raw_agents:
             if not isinstance(row, dict):
@@ -5010,6 +5056,12 @@ class NexusBackend:
         if body.expected_gateway_url is not None and body.keep:
             return await self._thread_history_sync(body, app_handle)
         topic = f"sys.message.thread.{body.name}"
+        expected_gw = (body.expected_gateway_url or "").strip()
+        if self._uses_bridge(expected_gw):
+            raise PluginCommandError(
+                "Local DM history uses the Nexus SDK, not the Gateway",
+                kind="user",
+            )
         if body.expected_gateway_url is None:
             try:
                 await self._ensure_conversation_topic(topic, app_handle)
@@ -5045,6 +5097,12 @@ class NexusBackend:
         recorded for that Gateway only, and the read goes through the captured
         client and is fenced, as a bound thread read is. Without it: the
         legacy ambient path, unchanged."""
+        expected_gw = (body.expected_gateway_url or "").strip()
+        if self._uses_bridge(expected_gw):
+            raise PluginCommandError(
+                "Local DM history uses the Nexus SDK, not the Gateway",
+                kind="user",
+            )
         if body.expected_gateway_url is None:
             topic = f"sys.dm.{body.me or _local_operator_display_name()}"
             try:
@@ -5123,6 +5181,12 @@ class NexusBackend:
                     app_handle, body.message, gateway="bridge://local", sent_at_ms=sent_at_ms, agent_name=body.name
                 )
             return NexusOkResult()
+        expected_gw = (body.expected_gateway_url or "").strip()
+        if self._uses_bridge(expected_gw):
+            raise PluginCommandError(
+                "Local DM history uses the Nexus SDK, not the Gateway",
+                kind="user",
+            )
         if body.expected_gateway_url is None:
             client = await self._nexus()
             gateway = client.configured_gateway
@@ -5199,8 +5263,11 @@ class NexusBackend:
         harness = "opencode" if body.provider in ("glm", "opencode-go") else body.provider
         try:
             gateway, _ = await self._resolve_gateway()
-            client, _, _ = await self._captured_source(gateway)
-            roster = await client.members.list()
+            if self._sdk_roster(app_handle, gateway):
+                roster = await self._local_members(app_handle)
+            else:
+                client, _, _ = await self._captured_source(gateway)
+                roster = await client.members.list()
         except (PluginCommandError, NexusError, ValueError):
             return NexusQuotaNotificationResult(delivered=False)
         targets = sorted({
@@ -5228,9 +5295,12 @@ class NexusBackend:
         """Read-only list of active (non-offline) agents for a harness provider."""
         harness = "opencode" if body.provider in ("glm", "opencode-go") else body.provider
         try:
-            gateway, _ = await self._resolve_gateway()
-            client, _, _ = await self._captured_source(gateway)
-            roster = await client.members.list()
+            if self._sdk_roster(app_handle):
+                roster = await self._local_members(app_handle)
+            else:
+                gateway, _ = await self._resolve_gateway()
+                client, _, _ = await self._captured_source(gateway)
+                roster = await client.members.list()
             if not isinstance(getattr(roster, "members", None), list):
                 raise NexusProtocolError("Nexus Gateway returned an invalid members roster")
         except Exception:  # noqa: BLE001 — preserve explicit unavailable state when gateway unreachable
@@ -5391,50 +5461,6 @@ class NexusBackend:
             waitingReason=sent.waiting_reason,
         )
 
-    async def notify_board_agent(
-        self, body: NexusBoardNotificationArgs, app_handle: "AppHandle"
-    ) -> NexusDmAgentResult:
-        """Send an Action Board automation notification to one agent under the fixed
-        ``lens.action-board`` source identity (never caller-supplied, never operator DM).
-
-        wire: nexus.notify_board_agent -> POST /api/v1/notifications
-        ``{target: {kind: "agent", agentId}, body, source: "lens.action-board", idempotencyKey}``."""
-        if getattr(self, "_login_in_progress", 0) > 0:
-            return _dm_refused("Sign-in is in progress; nothing was sent")
-        try:
-            gateway, _ = await self._resolve_gateway()
-            _assert_loopback(gateway)
-            if (body.expected_gateway_url is not None
-                    and not _same_nexus(body.expected_gateway_url, gateway)):
-                raise PluginCommandError("the agent is linked on another Gateway", kind="user")
-        except PluginCommandError as error:
-            return _dm_refused(f"{error}; nothing was sent")
-        except Exception:  # noqa: BLE001 - not connected: nothing was sent
-            return _dm_refused("Nexus is not connected; nothing was sent")
-        if getattr(self, "_login_in_progress", 0) > 0:
-            return _dm_refused("Sign-in is in progress; nothing was sent")
-        try:
-            sent = await self._notify_as_program(
-                gateway, body.agent_id, body.message,
-                source=BOARD_PROGRAM, child=BOARD_PROGRAM,
-                idempotency_key=body.idempotency_key,
-            )
-        except (PluginCommandError, NexusUpstreamError) as error:
-            return _dm_outcome_for_error(error)
-        except NexusAuthError as error:
-            return _dm_refused(f"{error}; nothing was sent")
-        except NexusProtocolError:
-            return NexusDmAgentResult(
-                status="unknown",
-                reason="Couldn't confirm notification delivery: Gateway returned no message id.",
-            )
-        except Exception:  # noqa: BLE001 - outcome unknown
-            return NexusDmAgentResult(
-                status="unknown",
-                reason="Couldn't confirm notification delivery: Gateway did not confirm.",
-            )
-        return NexusDmAgentResult(status="accepted", messageId=sent.message_id)
-
     async def harness_availability(
         self, body: NexusEmptyArgs, app_handle: "AppHandle"
     ) -> NexusHarnessAvailabilityResult | None:
@@ -5442,16 +5468,10 @@ class NexusBackend:
             getattr(self, "_local_bridge_mode", False)
             and not self._is_remote_gateway_override()
         ):
-            start_gen = self._ensure_local_bridge_read_source()
-            try:
-                payload = await _daemon_ipc.query_harness_availability()
-            except _daemon_ipc.DaemonIpcUnavailable as err:
-                raise PluginCommandError(str(err), kind="unavailable") from None
-            self._ensure_local_bridge_read_source(start_gen=start_gen)
-            try:
-                return NexusHarnessAvailabilityResult.model_validate(payload)
-            except ValueError as error:
-                raise PluginCommandError("Invalid Nexus harness availability response", kind="upstream") from error
+            raise PluginCommandError(
+                "Local program availability reads use the Nexus SDK directly.",
+                kind="unavailable",
+            )
         # The Gateway owns the five-second probe cache. Never reuse it across sign-ins.
         path = "/api/v1/harnesses/availability"
         try:
@@ -5471,16 +5491,10 @@ class NexusBackend:
             getattr(self, "_local_bridge_mode", False)
             and not self._is_remote_gateway_override()
         ):
-            start_gen = self._ensure_local_bridge_read_source()
-            try:
-                payload = await _daemon_ipc.query_harness_models(body.kind, refresh=body.refresh)
-            except _daemon_ipc.DaemonIpcUnavailable as err:
-                raise PluginCommandError(str(err), kind="unavailable") from None
-            self._ensure_local_bridge_read_source(start_gen=start_gen)
-            try:
-                return NexusHarnessModelsResult.model_validate(payload)
-            except ValueError as error:
-                raise PluginCommandError("Invalid Nexus model list response", kind="upstream") from error
+            raise PluginCommandError(
+                "Local program model reads use the Nexus SDK directly.",
+                kind="unavailable",
+            )
         # Answered from the Gateway's cache; it reads the program in the background.
         path = f"/api/v1/harnesses/{body.kind}/models"
         try:
@@ -5682,8 +5696,11 @@ class NexusBackend:
         self, body: NexusMembersArgs, app_handle: "AppHandle"
     ) -> NexusMembersResult:
         expected_gw = getattr(body, "expected_gateway_url", None)
-        if self._uses_bridge(expected_gw):
-            return await self._members_from_local_bridge()
+        if self._sdk_roster(app_handle, expected_gw):
+            if getattr(body, "expected_viewer", None) is not None:
+                async with self._roster_source(body):
+                    return await self._local_members(app_handle)
+            return await self._local_members(app_handle)
         async with self._roster_source(body) as (client, captured):
             scope_key = self._roster_cache_scope_key(
                 captured, fallback_url=getattr(client, "configured_gateway", None)
@@ -5828,6 +5845,10 @@ class NexusBackend:
             body.expected_gateway_url,
             mismatch="roster gateway no longer matches the captured gateway",
         )
+        if self._sdk_roster(app_handle, body.expected_gateway_url):
+            if not _same_nexus(body.expected_gateway_url, _LOCAL_BRIDGE):
+                raise PluginCommandError("Cannot verify local roster source", kind="unavailable")
+            return await self._local_members(app_handle)
         page = await client.members.list()
         return NexusMembersResult.model_validate(page.model_dump(by_alias=True))
 
@@ -6958,25 +6979,10 @@ class NexusBackend:
             raise PluginCommandError("Gateway source generation changed before read", kind="upstream")
         expected_gw = (body.expected_gateway_url or "").strip()
         if self._uses_bridge(expected_gw):
-            start_gen = self._ensure_local_bridge_read_source()
-            try:
-                payload = await _daemon_ipc.query_message_read(body.id)
-            except _daemon_ipc.DaemonIpcUnavailable as err:
-                raise PluginCommandError(str(err), kind="unavailable") from None
-            self._ensure_local_bridge_read_source(start_gen=start_gen)
-            if (
-                body.expected_source_generation is not None
-                and body.expected_source_generation != self._session_source_generation
-            ):
-                raise PluginCommandError("Gateway source generation changed during read", kind="upstream")
-            if payload is None:
-                return None
-            if not isinstance(payload, dict):
-                raise PluginCommandError("Invalid Nexus message response", kind="upstream")
-            try:
-                return NexusReadMessageResult.model_validate(payload)
-            except ValueError as error:
-                raise PluginCommandError("Invalid Nexus message response", kind="upstream") from error
+            raise PluginCommandError(
+                "Local message reads use the Nexus SDK, not the Gateway",
+                kind="user",
+            )
         if body.expected_gateway_url:
             client, _gateway, _auth = await self._captured_source(
                 body.expected_gateway_url,
@@ -7026,20 +7032,10 @@ class NexusBackend:
             getattr(self, "_local_bridge_mode", False)
             and not self._is_remote_gateway_override()
         ):
-            start_gen = self._ensure_local_bridge_read_source()
-            try:
-                payload = await _daemon_ipc.query_messages_search(
-                    body.query, limit=body.limit
-                )
-            except _daemon_ipc.DaemonIpcUnavailable as err:
-                raise PluginCommandError(str(err), kind="unavailable") from None
-            self._ensure_local_bridge_read_source(start_gen=start_gen)
-            if not isinstance(payload, dict) or not isinstance(payload.get("hits"), list):
-                raise PluginCommandError("Invalid Nexus search response", kind="upstream")
-            try:
-                return NexusSearchResult.model_validate({"hits": payload["hits"]})
-            except ValueError as error:
-                raise PluginCommandError("Invalid Nexus search response", kind="upstream") from error
+            raise PluginCommandError(
+                "Local message search uses the Nexus SDK, not the Gateway",
+                kind="user",
+            )
         page = await (await self._nexus()).messages.search(
             body.query, limit=body.limit
         )
@@ -9929,32 +9925,10 @@ class NexusBackend:
         """Read operator DM times once and return only requested roster members."""
         expected_gw = (body.expected_gateway_url or "").strip()
         if self._uses_bridge(expected_gw):
-            start_gen = self._ensure_local_bridge_read_source()
-            me = _local_operator_display_name()
-            try:
-                payload = await _daemon_ipc.query_dm_recency(me)
-            except _daemon_ipc.DaemonIpcUnavailable as err:
-                raise PluginCommandError(str(err), kind="unavailable") from None
-            self._ensure_local_bridge_read_source(start_gen=start_gen)
-            peers = payload.get("peers") if isinstance(payload, dict) else None
-            if not isinstance(peers, list):
-                raise PluginCommandError("Invalid Nexus dm recency response", kind="upstream")
-            times: dict[str, int] = {}
-            for peer in peers:
-                if not isinstance(peer, dict):
-                    raise PluginCommandError("Invalid Nexus dm recency response", kind="upstream")
-                name = peer.get("name")
-                when = peer.get("when")
-                if (
-                    not isinstance(name, str)
-                    or not name.strip()
-                    or not isinstance(when, int)
-                    or isinstance(when, bool)
-                ):
-                    raise PluginCommandError("Invalid Nexus dm recency response", kind="upstream")
-                if name in body.names and name not in times:
-                    times[name] = when
-            return NexusDmRecencyResult(gatewayUrl=expected_gw or _LOCAL_BRIDGE, times=times)
+            raise PluginCommandError(
+                "Local DM recency uses the Nexus SDK, not the Gateway",
+                kind="user",
+            )
         client, gateway, auth = await self._captured_source(
             body.expected_gateway_url, mismatch="dm gateway no longer matches the captured gateway")
         identity = self._channel_history_identity(gateway)
@@ -15071,25 +15045,6 @@ class NexusBackend:
 
     # -- terminal (local daemon UDS bridge) -----------------------------------
 
-    async def _member_for_agent(self, name: str) -> NexusMember:
-        clean = name.strip()
-        if not clean:
-            raise PluginCommandError("terminal attach requires an agent name")
-        payload = await self._get("/api/v1/members", params={"includeOffline": "true"})
-        rows = (
-            payload.get("members", payload) if isinstance(payload, dict) else payload
-        )
-        for row in rows or []:
-            member = NexusMember.model_validate(row)
-            if member.name == clean:
-                return member
-        raise PluginCommandError(
-            f"{clean} is not a known agent (no session).", kind="not_found"
-        )
-
-    async def _session_id_for_agent(self, name: str) -> str:
-        return (await self._member_for_agent(name)).session_id
-
     def _remember_local_terminal_gateway(self, discovered: dict) -> None:
         url = discovered.get("url")
         if isinstance(url, str) and url:
@@ -15902,10 +15857,13 @@ def _gateway_error_words(text: str) -> str:
     return " ".join(str(text or "").split())[:160]
 
 
-async def _fetch_known_loop_agent_ids(backend: Any) -> set[str] | None:
+async def _fetch_known_loop_agent_ids(backend: Any, app_handle: Any = None) -> set[str] | None:
     try:
-        client = await backend._nexus()
-        portable = await client.members.list()
+        if app_handle is not None and backend._sdk_roster(app_handle):
+            portable = await backend._local_members(app_handle)
+        else:
+            client = await backend._nexus()
+            portable = await client.members.list()
         payload = portable.model_dump(by_alias=True) if hasattr(portable, "model_dump") else {}
         members = payload.get("members") if isinstance(payload, dict) else None
         if not isinstance(members, list):
@@ -15970,7 +15928,7 @@ def register(host: BackendHost) -> None:
         lambda: _gateway_discovery().get("url"),
         on_changed=lambda loop_id: route_fleet_event(
             getattr(host, "lanes", None), "", {"kind": "loops_changed", "loopId": loop_id}),
-        known_agent_ids=lambda: _fetch_known_loop_agent_ids(backend),
+        known_agent_ids=lambda app: _fetch_known_loop_agent_ids(backend, app),
         recent_notifications=lambda: read_recent_notifications(backend._nexus),
         seed_builtin_jobs=True,
     )
@@ -16124,7 +16082,6 @@ def register(host: BackendHost) -> None:
     host.command(backend.dm_history)
     host.command(backend.dm)
     host.command(backend.dm_agent)
-    host.command(backend.notify_board_agent)
     host.command(backend.message_arrived)
     host.command(backend.notify_quota)
     host.command(backend.list_active_agents)
@@ -16275,9 +16232,10 @@ def register(host: BackendHost) -> None:
     host.command(notifications.notifications_list)
     host.command(notifications.notifications_mark_read)
     from lens_nexus_plugin.system_identity_commands import SystemIdentityCommands
-    system_identities = SystemIdentityCommands(backend._nexus)
-    host.command(system_identities.system_identities_list)
-    host.command(system_identities.system_identity_show)
+    system_identities = SystemIdentityCommands(
+        backend._nexus,
+        get_source_client=backend._source_client,
+    )
     host.command(system_identities.system_identity_revoke)
     host.command(system_identities.system_identity_restore)
     from lens_nexus_plugin.system_settings_commands import SystemSettingsCommands

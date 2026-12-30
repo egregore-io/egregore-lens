@@ -2990,7 +2990,10 @@ function makeLiveConversation(ui: NexusUi) {
       }
     };
     const isLocalBridgeModelAuthority =
-      expectedRuntimeGateway === LOCAL_BRIDGE_AUTHORITY && isBridgeFeatureEnabled("agents");
+      (expectedRuntimeGateway === LOCAL_BRIDGE_AUTHORITY ||
+        (typeof ui.usesLocalAgentSdk === "function" &&
+          ui.usesLocalAgentSdk(expectedRuntimeGateway, sessionAuthority?.agentId))) &&
+      isBridgeFeatureEnabled("agents");
     const resolvedModelSnapshot =
       effectiveRuntimeSnapshot?.phase === "ready" && effectiveRuntimeSnapshot.runtime
         ? effectiveRuntimeSnapshot

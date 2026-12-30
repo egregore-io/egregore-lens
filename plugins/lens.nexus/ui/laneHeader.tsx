@@ -74,6 +74,7 @@ import { agentModel, selectRuntime } from "./agentBrief";
 import { useNexusAgentSnapshot } from "./hooks";
 import { readCachedRuntimeSnapshot, viewerCacheKey } from "./nexusStatusCache";
 import { useRuntimeSnapshot } from "./useRuntimeSnapshot";
+import { hasLocalRuntimeWatch } from "./runtimeWatchHub";
 import { isBridgeOnlyAuthority } from "./bridgeAgents";
 import { avatarForMember } from "./store";
 import { useLaneAttention, type LaneAttention } from "./laneAttention";
@@ -714,7 +715,14 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
   const [restRead, setRestRead] = useState<{ owner: ExactAgentIdentity; runtime: NexusRuntime | null }>();
   const hasWatch = runtimeSnapshot !== undefined;
   useEffect(() => {
-    if (hasWatch || !liveAuthority || sessionUnretained || isRemoteLane || isBridgeOnlyAuthority(liveAuthority.gatewayUrl)) return;
+    if (
+      hasWatch ||
+      !liveAuthority ||
+      sessionUnretained ||
+      isRemoteLane ||
+      isBridgeOnlyAuthority(liveAuthority.gatewayUrl) ||
+      hasLocalRuntimeWatch(ui.ctx, liveAuthority.gatewayUrl, liveAuthority.agentId)
+    ) return;
     let cancelled = false;
     void ui.ctx.backend.invoke<{ runtimes: NexusRuntime[] }>("agent_runtimes", {
       agentId: liveAuthority.agentId, expectedGatewayUrl: liveAuthority.gatewayUrl,

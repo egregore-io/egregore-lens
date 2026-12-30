@@ -45,9 +45,13 @@ def test_board_scheduler_and_delivery_route_onto_host_loop(tmp_path: Path, monke
         seen_loops.append(asyncio.get_running_loop())
         if command == "nexus.members":
             return {"members": [{"agentId": "a_worker", "name": "worker", "presence": "online"}]}
-        if command == "nexus.notify_board_agent":
-            return {"status": "accepted", "messageId": "m_ok"}
         raise AssertionError(f"unexpected command: {command}")
+
+    class FakeAppHandle:
+        async def board_notice(self, action: str, args: dict):
+            seen_loops.append(asyncio.get_running_loop())
+            assert action == "deliverNotice"
+            return {"status": "accepted", "messageId": "m_ok"}
 
     monkeypatch.setattr("lens.runtime.command.dispatch", fake_dispatch)
     board_delivery.set_host_async_loop(host_loop)
@@ -55,7 +59,7 @@ def test_board_scheduler_and_delivery_route_onto_host_loop(tmp_path: Path, monke
         sched = board_scheduler.BoardScheduler(lock_path=tmp_path / "sched.lock")
         sched.run_once(now_ms=int(time.time() * 1000))
 
-        sender = board_delivery.make_nexus_sender(None)
+        sender = board_delivery.make_nexus_sender(FakeAppHandle())
         msg_id = sender("a_worker", "Hello", priority="normal", idempotency_key="k1")
         assert msg_id == "m_ok"
     finally:
@@ -74,12 +78,11 @@ def test_board_service_hook_flush_offloads_and_reuses_host_loop(tmp_path: Path, 
     sc.UI_CACHE_DB_PATH = tmp_path / "ui-cache.sqlite3"
     seen_loops: list[asyncio.AbstractEventLoop] = []
 
-    async def fake_dispatch(command: str, args: dict, app_handle):
-        seen_loops.append(asyncio.get_running_loop())
-        assert command == "nexus.notify_board_agent"
-        return {"status": "accepted", "messageId": "m_svc"}
-
-    monkeypatch.setattr("lens.runtime.command.dispatch", fake_dispatch)
+    class FakeAppHandle:
+        async def board_notice(self, action: str, args: dict):
+            seen_loops.append(asyncio.get_running_loop())
+            assert action == "deliverNotice"
+            return {"status": "accepted", "messageId": "m_svc"}
 
     def fake_flush(*, sender, now_ms=None):
         mid = sender("a_worker", "Ping", priority="normal", idempotency_key="k_svc")
@@ -93,7 +96,7 @@ def test_board_service_hook_flush_offloads_and_reuses_host_loop(tmp_path: Path, 
         try:
             svc = board_service.BoardService()
             body = SimpleNamespace(model_dump=lambda: {})
-            res = await svc.hook_flush(body, None)
+            res = await svc.hook_flush(body, FakeAppHandle())
             assert res == {"delivered": [{"messageId": "m_svc"}]}
             assert seen_loops == [loop]
         finally:

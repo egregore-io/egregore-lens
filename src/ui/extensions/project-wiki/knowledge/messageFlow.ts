@@ -173,9 +173,9 @@ const offset = lens({ id: "offset", place: "main", fn: "recordWalOffset", file: 
   code: `const prev = walOffsets.get(walKey) ?? 0;
 if (walOffset > prev) walOffsets.set(walKey, walOffset);`, carries: () => piece(stored) });
 const broadcast = lens({ id: "broadcast", place: "main", fn: "createBridgeLiveHost.broadcast", file: MAIN,
-  does: "Caches the open turn frame in main-process memory and forwards it over lens:bridge-live-event to every subscribed window.",
-  why: "All open Lens windows share one connection to the bridge rather than opening separate streams.",
-  code: `for (const wc of [...subscribers]) {
+  does: "Forwards the cached open turn frame over lens:bridge-live-event to every subscribed window.",
+  why: "All open Lens windows share one connection to the bridge.",
+  code: `for (const wc of subscribers.keys()) {
 …
     wc.send(EVENT_CHANNEL, payload);`, carries: () => ({ type: "event", event: "live.piece", data: piece(stored) }) });
 const hub = lens({ id: "hub", place: "window", fn: "BridgeLiveHub.start", file: `${UI}bridgeChatReader.ts`,

@@ -146,7 +146,11 @@ export class AwaitedAnswers {
         turnFailure !== sent.priorTurnFailure;
       const failed = failedById || unkeyedLastTurnFailed || unkeyedTurnFailure;
       const ended = turnEndRevision > sent.endRevision;
-      const hasOwnTurnEnd = ended && !sent.behindTurn && !stillQueued && (sawOwnTurn || sent.endRevision > 0);
+      // A running turn can take this exact input before it ends. Queue
+      // removal alone is not proof, so retain delivery by ID across snapshots.
+      const hasOwnTurnEnd = ended && !stillQueued && (
+        sent.behindTurn ? delivered : sawOwnTurn || sent.endRevision > 0
+      );
       if (failed || answeredById || hasOwnTurnEnd) {
         this.ended.set(lane, sent.id);
         this.retire(lane);

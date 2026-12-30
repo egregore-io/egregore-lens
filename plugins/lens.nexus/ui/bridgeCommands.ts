@@ -159,6 +159,7 @@ export type BridgeCompactSessionInput = {
 };
 
 export type BridgeSessionQueueReadInput = {
+  dismissalScope?: { nodeId: string; name: string; project: string; gateway: string };
   agentId?: string | null;
   name?: string | null;
   expectedSessionId?: string | null;
@@ -911,6 +912,7 @@ export class BridgeCommandsClient {
     if (input.expectedSessionId?.trim()) params.expectedSessionId = input.expectedSessionId.trim();
     if (input.clientMessageId?.trim()) params.clientMessageId = input.clientMessageId.trim();
     return this.hub.request("core.query", {
+      ...(input.dismissalScope ? { dismissalScope: input.dismissalScope } : {}),
       method: "local.sessionQueue.read",
       params,
     });

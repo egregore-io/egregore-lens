@@ -336,6 +336,9 @@ describe("a sent bubble shows delivered only once the harness accepts it", () =>
     await act(async () => {
       fireEvent.click(resendButton);
     });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send again" }));
+    });
 
     await waitFor(() => {
       expect(sentPrompts.length).toBeGreaterThan(0);
@@ -647,6 +650,48 @@ describe("a sent bubble shows delivered only once the harness accepts it", () =>
     });
   });
 
+  it("provider Retry requires a unique original input and never substitutes the latest prompt", async () => {
+    const { ui, sentPrompts } = makeUi({
+      savedEvents: [
+        savedHookEvent(58901, {
+          kind: "user_input", data: { text: "Original request", clientMessageId: "original" },
+        }, 1765200050000),
+        savedHookEvent(58902, {
+          kind: "user_input", data: { text: "Later request", clientMessageId: "later" },
+        }, 1765200051000),
+      ],
+    });
+    await ui.store.refresh();
+    const Conversation = makeConversation(ui);
+    render(<Conversation params={{ mode: "session", target: "planner", ...AUTHORITY }}
+      active close={() => {}} updateParams={() => {}} />);
+    await screen.findByText("Later request");
+    const fail = (clientMessageIds: string[], ts: number) => act(() => {
+      ui.sessionStream.apply({
+        session: ui.sessionLaneKey("planner", AUTHORITY),
+        runtimeSessionId: AGENT_IDS.sessionId,
+        op: "delivery_status",
+        delivery: {
+          kind: "proxy_error", stage: "failed", tier: "proxy", state: "failed",
+          sessionId: AGENT_IDS.sessionId, clientMessageIds, ts, midStream: true,
+          errorKind: "network", reason: "Connection dropped",
+        },
+      });
+    });
+    fail(["original", "later"], 1765200052000);
+    const retry = () => screen.getByRole("button", { name: "Retry failed turn" });
+    expect(retry().hasAttribute("disabled")).toBe(true);
+    fail(["missing"], 1765200053000);
+    expect(retry().hasAttribute("disabled")).toBe(true);
+    fail(["original"], 1765200054000);
+    fireEvent.click(retry());
+    expect(sentPrompts).toHaveLength(0);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send again" }));
+    });
+    expect(sentPrompts.map(({ message }) => message)).toEqual(["Original request"]);
+  });
+
   it("fresh Send leaves a restored interrupted prompt available for explicit Resend", async () => {
     const interruptedCid = "lens:nexus:planner:interrupted:stopped1";
     const savedEvents = [
@@ -759,6 +804,9 @@ describe("a sent bubble shows delivered only once the harness accepts it", () =>
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: /Resend/i }));
     });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send again" }));
+    });
     const textbox = screen.getByRole("textbox");
     fireEvent.change(textbox, { target: { value: "there?" } });
     await act(async () => {
@@ -832,6 +880,9 @@ describe("a sent bubble shows delivered only once the harness accepts it", () =>
 
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: /Resend/i }));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send again" }));
     });
     const textbox = screen.getByRole("textbox");
     fireEvent.change(textbox, { target: { value: "there?" } });

@@ -6,6 +6,7 @@ import {
 } from "./ChatMessageItem";
 import { memo, useContext, useState, type MouseEvent, type ReactNode } from "react";
 import { Check, Copy, Pencil, Quote, Undo2 } from "lucide-react";
+import { RetryConfirmation } from "../RetryConfirmation";
 import { DeliveryDoubleCheck } from "./DeliveryDoubleCheck";
 import { humanErrorMessage } from "@/lib/humanErrors";
 import { IconButton, Spinner } from "@/ui/design/primitives";
@@ -274,6 +275,9 @@ function ChatTurnImpl({
           onQuote={quoteAction}
           onCopy={() => copyTextToClipboard(withoutLookedAt(content))}
           onEdit={editAction}
+          resendKey={retryAction || resendAction
+            ? JSON.stringify([retryId, messageId, messageOrdinal, deliveryRecipient, deliveryStatus, outgoingStatus, content])
+            : undefined}
           onResend={retryAction ?? resendAction}
           onDismiss={dismissAction}
           retryInPlace={Boolean(retryAction) && outgoingStatus === "failed"}
@@ -507,6 +511,7 @@ function UserBubble({
   onQuote,
   onCopy,
   onEdit,
+  resendKey,
   onResend,
   onDismiss,
   retryInPlace = false,
@@ -535,6 +540,7 @@ function UserBubble({
   onQuote?: (event: MouseEvent<HTMLElement>) => void;
   onCopy?: () => Promise<void>;
   onEdit?: () => Promise<void>;
+  resendKey?: string;
   onResend?: () => Promise<void>;
   onDismiss?: () => Promise<void>;
   retryInPlace?: boolean;
@@ -637,15 +643,25 @@ function UserBubble({
               {statusLabel}
               {!statusIsCheckmark && !peerWaiting && !stoppedAfterSend && deliveryReason ? ` · ${humanErrorMessage(deliveryReason, "")}` : ""}
             </span>
-            {handleResend ? (
-              <button
-                type="button"
-                className="lens-chat-user-resend-btn"
+            {handleResend && resendKey ? (
+              <RetryConfirmation
+                attemptKey={resendKey}
+                timestamp={timestamp}
+                content={content}
                 disabled={resending}
-                onClick={() => void handleResend()}
+                onRetry={handleResend}
               >
-                {resending ? (retryInPlace ? "Retrying…" : "Resending…") : (retryInPlace ? "Retry" : "Resend")}
-              </button>
+                {(requestRetry) => (
+                  <button
+                    type="button"
+                    className="lens-chat-user-resend-btn"
+                    disabled={resending}
+                    onClick={requestRetry}
+                  >
+                    {resending ? (retryInPlace ? "Retrying…" : "Resending…") : (retryInPlace ? "Retry" : "Resend")}
+                  </button>
+                )}
+              </RetryConfirmation>
             ) : null}
             {onDismiss ? (
               <button

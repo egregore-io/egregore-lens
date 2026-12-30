@@ -33,6 +33,40 @@ function createFakeIpcMain() {
 }
 
 describe("bridgeLiveHost IPC request allowlist", () => {
+  it("recovers only this local viewer’s previously dismissed prompts without mutating the journal", () => {
+    const { DatabaseSync } = require("node:sqlite");
+    const fs = require("node:fs");
+    const path = require("node:path");
+    const { previousDismissals } = require("./queueDismissals.cjs");
+    const root = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "dismissals-"));
+    try {
+      const dir = path.join(root, "plugins", "lens.nexus", "data");
+      fs.mkdirSync(dir, { recursive: true });
+      const file = path.join(dir, "lens.plugins.lens.nexus.submission-inspection.db");
+      const db = new DatabaseSync(file);
+      db.exec("CREATE TABLE queue_dismissal_acks(viewer,agent,session,command,client,evidence)");
+      const viewer = { name: "operator", project: "default", nodeId: "n_local" };
+      const scope = { ...viewer, gateway: "http://127.0.0.1:4100" };
+      const owner = require("node:crypto").createHash("sha256")
+        .update('["nexus-queue-dismissal-viewer","http://127.0.0.1:4100",["local-operator","operator","default"]]')
+        .digest("hex");
+      db.prepare("INSERT INTO queue_dismissal_acks VALUES (?, 'a', 's', 'original', 'first', 'other')").run(owner);
+      db.close();
+      const before = fs.readFileSync(file);
+      const lane = { agentId: "a", expectedSessionId: "s" };
+      const queue = { sessionId: "s", commands: [
+        { commandId: "original", clientMessageId: "first", state: "failed" },
+        { commandId: "kept", clientMessageId: "second", state: "failed" },
+      ] };
+      assert.deepEqual(previousDismissals(root, scope, viewer, lane, queue).map(row => row.commandId), ["original"]);
+      assert.deepEqual(previousDismissals(root, scope, { ...viewer, name: "other" }, lane, queue), []);
+      assert.deepEqual(previousDismissals(root, scope, viewer, { ...lane, agentId: "other" }, queue), []);
+      assert.deepEqual(fs.readFileSync(file), before);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("allows exact allowlisted queries and inner live commands while refusing core.command, unlisted commands, and spoofing", async () => {
     const forwarded = [];
     const host = createBridgeLiveHost({

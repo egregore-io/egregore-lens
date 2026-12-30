@@ -266,7 +266,7 @@ function computeStateEventKey(eventName, data) {
   return null;
 }
 
-function createBridgeLiveHost({ load, nexusHome, windows, warn = () => {} }) {
+function createBridgeLiveHost({ load, nexusHome, windows, previousDismissals, warn = () => {} }) {
   let client = null;
   let lastStatus = { available: false, reason: "not_started" };
   let baseSubscribed = null;
@@ -793,13 +793,18 @@ function createBridgeLiveHost({ load, nexusHome, windows, warn = () => {} }) {
           ? payload.params
           : {};
       // Never accept an operatorProof from renderer IPC; only the main process signs commands.
-      const params = Object.prototype.hasOwnProperty.call(rawParams, "operatorProof")
+      let params = Object.prototype.hasOwnProperty.call(rawParams, "operatorProof")
         ? (() => {
             const copy = { ...rawParams };
             delete copy.operatorProof;
             return copy;
           })()
         : rawParams;
+      let dismissalScope;
+      if (method === "core.query" && params.method === "local.sessionQueue.read" && params.dismissalScope) {
+        dismissalScope = params.dismissalScope;
+        params = { method: params.method, params: params.params };
+      }
       if (method === "core.query") {
         const innerMethod = typeof params.method === "string" ? params.method : "";
         if (!ALLOWED_CORE_QUERIES.has(innerMethod)) {
@@ -824,6 +829,16 @@ function createBridgeLiveHost({ load, nexusHome, windows, warn = () => {} }) {
         const result = requestOptions
           ? await client.request(method, params, requestOptions)
           : await client.request(method, params);
+        if (previousDismissals && dismissalScope && Array.isArray(result?.commands) &&
+            result.commands.some(command => command.state === "failed")) {
+          try {
+            const viewer = await client.request("core.query", { method: "whoami", params: {} });
+            const dismissed = previousDismissals(dismissalScope, viewer, params.params, result);
+            return { ok: true, result: { ...result, dismissed } };
+          } catch {
+            warn("lens.queue.previous_dismissals_unavailable");
+          }
+        }
         return { ok: true, result };
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);

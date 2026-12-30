@@ -4008,6 +4008,18 @@ export class NexusUi {
     if (typeof window !== "undefined" && ctx.nexus) {
       const changed = ({ key }: StorageEvent) => {
         if (key === null || Object.values(BRIDGE_SWITCH_KEYS).includes(key)) ctx.nexus?.retire();
+        if (key?.includes("dismissedPrompt:")) {
+          for (const [laneKey, ref] of this.sessionObserverRefs) {
+            const member = this.memberForAgent(ref.target, ref.authority);
+            if (!member?.agentId || !member.sessionId || remoteNodeOf(member) ||
+                !this.canUseBridgeSend(member.agentId, member.sessionId, ref.authority)) continue;
+            const scope = this.localDismissalScope(member.agentId, member.sessionId);
+            if (!scope || !key.includes(scope)) continue;
+            const commands = this.sessionStream.getSnapshot(laneKey).queueCommands;
+            const markers = [...commands.values()].flatMap(row => this.localDismissal(scope, row) ?? []);
+            this.sessionStream.restoreQueueDismissals(laneKey, markers);
+          }
+        }
       };
       window.addEventListener("storage", changed);
       this.eventUnsubscribers.push(() => window.removeEventListener("storage", changed));
@@ -11274,7 +11286,14 @@ export class NexusUi {
     const fence = this.captureLocalSourceFence();
     const scope = this.localDismissalScope(agentId, sessionId);
     try {
+      const { status } = this.store.getSnapshot();
+      const gateway = status?.localGatewayUrl || status?.gatewayUrl;
+      const dismissalScope = scope && gateway && status?.nodeId &&
+        status.localOperatorName && status.localOperatorProject && /^https?:/.test(gateway)
+        ? { nodeId: status.nodeId, name: status.localOperatorName, project: status.localOperatorProject, gateway }
+        : undefined;
       const snapshot = await this.bridgeCommands.readSessionQueue({
+        ...(dismissalScope ? { dismissalScope } : {}),
         agentId,
         name: target,
         expectedSessionId: sessionId,
@@ -11284,6 +11303,18 @@ export class NexusUi {
       const queue = normalizeQueueSnapshot(target, snapshot);
       if (queue?.op === "queue_snapshot" && (!queue.runtimeSessionId || queue.runtimeSessionId === sessionId)) {
         const markers = (queue.commands ?? []).flatMap(command => this.localDismissal(scope, command) ?? []);
+        if (scope && dismissalScope) {
+          const previous = parseQueueDismissals((snapshot as { dismissed?: unknown }).dismissed) ?? [];
+          for (const command of queue.commands ?? []) {
+            const match = previous.find(row => row.commandId === command.commandId ||
+              (row.clientMessageId && command.correlationOwned !== false &&
+               row.clientMessageId === command.clientMessageId));
+            if (!match || this.localDismissal(scope, command)) continue;
+            const marker = { ...this.queueDismissalSelector(command), evidence: match.evidence };
+            markers.push(marker);
+            void this.ctx.storage.set(scope + command.commandId, marker).catch(() => {});
+          }
+        }
         this.sessionStream.restoreQueueDismissals(laneKey, markers);
         this.sessionStream.apply({
           ...queue,

@@ -598,6 +598,8 @@ const LOCAL_MESSAGE_READ_COMMANDS = new Set([
 ipcMain.handle("lens:nexus", nexusWindows.dispatch);
 ipcMain.on("lens:nexus-retire", nexusWindows.revoke);
 const bridgeLiveHost = createBridgeLiveHost({
+  previousDismissals: (...args) =>
+    require("./queueDismissals.cjs").previousDismissals(resolveLensDataHome(), ...args),
   windows: nexusWindows,
   load: loadDiscussionsHost,
   nexusHome: () => nexusSupervisor.getStatus().nexusHome,

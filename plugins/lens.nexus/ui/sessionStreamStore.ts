@@ -4022,7 +4022,7 @@ export class NexusSessionStreamStore {
           ...(delivery.requeuedCommandId
             ? { requeuedCommandId: delivery.requeuedCommandId }
             : {}),
-          ...(clientIds[0] ? { clientMessageId: clientIds[0] } : {}),
+          ...(clientIds.length === 1 ? { clientMessageId: clientIds[0] } : {}),
           ts: normalizedTs,
         };
       } else if (

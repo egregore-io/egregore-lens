@@ -148,7 +148,7 @@ describe("the bar on top", () => {
   });
 
   it("folds and opens the waiting messages in place, and by itself when one needs the person", async () => {
-    const message = (id: string, more: object = {}) => ({ id, content: `Message ${id}`, timestamp: 1, state: "queued" as const, ...more });
+    const message = (id: string, more: object = {}) => ({ id, content: `Message ${id}`, timestamp: Date.now(), state: "queued" as const, ...more });
     const retry = vi.fn();
     const queue = (pendingMessages: object[]) => ({ addOns: { queue: { available: true, authority: "runtime", pendingMessages, retryQueuedMessage: retry } } }) as unknown as Partial<Input>;
     const { rerender } = render(view(chat({}, queue([message("one"), message("two")]))));

@@ -2131,6 +2131,16 @@ function makeLiveConversation(ui: NexusUi) {
     }, [explicitSessionAuthority, mode, snapshot.status, ui.store]);
     const sessionLaneKey =
       mode === "session" ? ui.sessionLaneKey(target, sessionAuthority) : target;
+    // A transcript can contain interrupted prompts from days ago. Only this
+    // composer's own latest prompt can be continued by a Stop followed by Send.
+    const latestPrompt = useRef<{
+      id: string;
+      sentAt: number;
+      stoppedAt?: number;
+    } | null>(null);
+    useLayoutEffect(() => () => {
+      latestPrompt.current = null;
+    }, [active, mode, sessionLaneKey, snapshot.sourceEpoch, snapshot.status?.sourceGeneration]);
     const bannerLaneKey =
       mode === "session"
         ? sessionLaneKey
@@ -4825,12 +4835,14 @@ function makeLiveConversation(ui: NexusUi) {
                       ? [...queueProjection.messages, ...pendingLocal]
                       : queueProjection.messages;
                   })(),
-                  removeQueuedMessage: (commandId: string) => {
-                    void ui
-                      .dismissQueueMessage(target, commandId, sessionAuthority)
-                      .catch((error) =>
-                        ui.ctx.fail(`nexus.queue_dismiss(${target})`, error),
+                  removeQueuedMessage: async (commandId: string) => {
+                    try {
+                      await ui.dismissQueueMessage(target, commandId, sessionAuthority);
+                    } catch {
+                      ui.sessionStream.setQueueActionError(
+                        sessionLaneKey, commandId, "Couldn’t remove this message. It’s still here. Nothing was sent.",
                       );
+                    }
                   },
                   retryQueuedMessage: (commandId: string) =>
                     ui.retryQueuedMessage(target, commandId, sessionAuthority),
@@ -5021,6 +5033,7 @@ function makeLiveConversation(ui: NexusUi) {
                 // thread/DM never gain a wired stop.
                 onStop: async () => {
                   const clientClickedAtMs = Date.now();
+                  const prompt = latestPrompt.current;
                   requireSendReady();
                   const clientMessageId = ui.createSessionMessageId(target);
                   try {
@@ -5031,6 +5044,9 @@ function makeLiveConversation(ui: NexusUi) {
                       { clientClickedAtMs },
                     );
                     if (res?.reason === "idle") return { alreadyIdle: true };
+                    if (res?.interrupted && prompt && prompt === latestPrompt.current) {
+                      prompt.stoppedAt = clientClickedAtMs;
+                    }
                     return res?.interrupted ? { stopped: true } : undefined;
                   } catch (error) {
                     // Do not pop a red toast eagerly on interrupt errors — the turn may
@@ -5217,9 +5233,18 @@ function makeLiveConversation(ui: NexusUi) {
               ? (preparedClientMessageId ?? ui.createSessionMessageId(target))
               : null;
             const frozen = clientMessageId ? freezeChosenModel(clientMessageId, outboundText) : null;
-            // if the user types and sends again after Stop interrupted a trailing
-            // operator message (before any assistant reply), start its retry first.
-            // Its acknowledgement is independent of the fresh prompt.
+            // Consume the opportunity before dispatch. A late interrupt ack,
+            // another pane's send or a later visit cannot revive it.
+            const previous = latestPrompt.current;
+            const now = Date.now();
+            latestPrompt.current = clientMessageId && answersSource === undefined
+              ? { id: clientMessageId, sentAt: now }
+              : null;
+            const continuePromptId = previous?.stoppedAt !== undefined &&
+              previous.sentAt <= previous.stoppedAt && previous.stoppedAt <= now &&
+              now - previous.sentAt <= 30_000 &&
+              ui.stopPressed?.get(sessionLaneKey) === previous.stoppedAt
+              ? previous.id : null;
             const deferredSameTextResolvedIds: string[] = [];
             if (clientMessageId && answersSource === undefined) {
               const currentRows = ui.sessionConversationRows(
@@ -5227,21 +5252,14 @@ function makeLiveConversation(ui: NexusUi) {
                 ui.identityName(),
                 sessionAuthority,
               );
-              const trailingInterrupted: Array<(typeof currentRows)[number]> = [];
-              for (let i = currentRows.length - 1; i >= 0; i -= 1) {
-                const candidate = currentRows[i]!;
-                if (!candidate.mine || candidate.tool || candidate.channel || candidate.evidence) {
-                  break;
-                }
-                const isInterrupted =
-                  candidate.deliveryStatus === "not_delivered" &&
-                  (candidate.interrupted === true ||
-                    candidate.deliveryReason === "Interrupted before reply");
-                if (isInterrupted && candidate.body.trim()) {
-                  trailingInterrupted.push(candidate);
-                }
-              }
-              trailingInterrupted.reverse();
+              const last = currentRows.at(-1);
+              const interruptedRow = continuePromptId && last?.mine &&
+                !last.tool && !last.channel && !last.evidence &&
+                (last.clientMessageId === continuePromptId || last.messageId === continuePromptId) &&
+                last.deliveryStatus === "not_delivered" &&
+                (last.interrupted || last.deliveryReason === "Interrupted before reply") &&
+                last.body.trim() && last.body.trim() !== text.trim()
+                  ? last : undefined;
               // A same-text replacement still uses the original row.
               for (let i = currentRows.length - 1; i >= 0; i -= 1) {
                 const candidate = currentRows[i]!;
@@ -5256,19 +5274,12 @@ function makeLiveConversation(ui: NexusUi) {
                   break;
                 }
               }
-              const resendSourceEpoch = ui.store.getSnapshot().sourceEpoch;
-              const resendSessionId = ui.memberForAgent(target, sessionAuthority)?.sessionId;
-              for (const interruptedRow of trailingInterrupted) {
-                const rowIds = [
-                  interruptedRow.clientMessageId,
-                  interruptedRow.messageId,
-                ].filter((id): id is string => typeof id === "string" && Boolean(id.trim()));
-                if (ui.hasPendingInterruptedResend(target, rowIds, sessionAuthority)) {
-                  continue;
-                }
-                if (interruptedRow.body.trim() === text.trim()) {
-                  continue;
-                }
+              const rowIds = [interruptedRow?.clientMessageId, interruptedRow?.messageId]
+                .filter((id): id is string => typeof id === "string" && Boolean(id.trim()));
+              if (interruptedRow && deferredSameTextResolvedIds.length === 0 &&
+                  !ui.hasPendingInterruptedResend(target, rowIds, sessionAuthority)) {
+                const resendSourceEpoch = ui.store.getSnapshot().sourceEpoch;
+                const resendSessionId = ui.memberForAgent(target, sessionAuthority)?.sessionId;
                 const resendClientMessageId = ui.createSessionMessageId(target);
                 ui.registerInterruptedPromptReplacement(
                   target,

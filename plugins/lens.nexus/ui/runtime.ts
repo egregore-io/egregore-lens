@@ -11245,6 +11245,24 @@ export class NexusUi {
     };
   }
 
+  // This daemon has no Message dismissal command. Keep only visibility
+  // metadata, independent of the app build, transport URL and daemon boot.
+  private localDismissalScope(agentId: string, sessionId: string) {
+    const { status, statusRetryPending } = this.store.getSnapshot();
+    if (this.disposed || this.sessionLoginPending || statusRetryPending ||
+        this.store.replacingPublishedAuthority || !status?.nodeId?.trim() ||
+        !status.localOperatorProject?.trim() || !status.localOperatorName?.trim()) return null;
+    return "dismissedPrompt:" + JSON.stringify([status.nodeId, status.localOperatorProject,
+      status.localOperatorName, agentId, sessionId]) + ":";
+  }
+
+  private localDismissal(scope: string | null, command: NexusQueueCommand) {
+    if (!scope) return;
+    const marker = this.ctx.storage.get<NexusQueueDismissal>(scope + command.commandId);
+    if (marker?.commandId === command.commandId &&
+        (!marker.clientMessageId || marker.clientMessageId === command.clientMessageId)) return marker;
+  }
+
   private async refreshBridgeSessionQueue(
     target: string,
     laneKey: string,
@@ -11253,15 +11271,20 @@ export class NexusUi {
     authority?: NexusSessionLaneAuthority,
   ): Promise<void> {
     if (!agentId || !sessionId || !this.canUseBridgeSend(agentId, sessionId, authority)) return;
+    const fence = this.captureLocalSourceFence();
+    const scope = this.localDismissalScope(agentId, sessionId);
     try {
       const snapshot = await this.bridgeCommands.readSessionQueue({
         agentId,
         name: target,
         expectedSessionId: sessionId,
       });
-      if (this.disposed) return;
+      if (!fence.isStillCurrent() || scope !== this.localDismissalScope(agentId, sessionId) ||
+          !this.canUseBridgeSend(agentId, sessionId, authority)) return;
       const queue = normalizeQueueSnapshot(target, snapshot);
-      if (queue) {
+      if (queue?.op === "queue_snapshot" && (!queue.runtimeSessionId || queue.runtimeSessionId === sessionId)) {
+        const markers = (queue.commands ?? []).flatMap(command => this.localDismissal(scope, command) ?? []);
+        this.sessionStream.restoreQueueDismissals(laneKey, markers);
         this.sessionStream.apply({
           ...queue,
           correlationCurrent: true,
@@ -13012,8 +13035,13 @@ export class NexusUi {
       }
       return false;
     };
+    const member = commands.size ? this.memberForAgent(target, authority) : null;
+    const localScope = member?.agentId && member.sessionId && !remoteNodeOf(member) &&
+      this.canUseBridgeSend(member.agentId, member.sessionId, authority)
+      ? this.localDismissalScope(member.agentId, member.sessionId) : null;
     const isDismissedOrCompact = (command: NexusQueueCommand): boolean =>
       Boolean(
+        (command.state === "failed" && this.localDismissal(localScope, command)) ||
         (command.clientMessageId &&
           this.isCurrentQueueCorrelation(command, command.clientMessageId) &&
           compactPrompts?.get(command.clientMessageId)?.text === command.text) ||
@@ -14076,6 +14104,9 @@ export class NexusUi {
       await this.retrySessionOutgoing(target, commandId, authority);
       return;
     }
+    if (this.sessionStream.isQueueCommandDismissed(key, row.commandId) ||
+        (!lane.args.node && this.canUseBridgeSend(lane.args.agentId, lane.args.sessionId, authority) &&
+          this.localDismissal(this.localDismissalScope(lane.args.agentId, lane.args.sessionId), row))) return;
     if (row.state !== "failed") {
       return;
     }
@@ -14883,12 +14914,6 @@ export class NexusUi {
       return;
     }
     const lane = this.captureQueueLane(target, authority);
-    const sourceGeneration = this.sessionSourceGeneration;
-    const sourceEpoch = this.sessionSourceEpoch;
-    if (this.disposed || this.sessionLoginPending || !sourceGeneration)
-      throw new Error(
-        "Queue dismissal requires a current authenticated source",
-      );
     if (command.sessionId && command.sessionId !== lane.args.sessionId)
       throw new Error(
         "Queue dismissal does not match the captured runtime session",
@@ -14899,6 +14924,27 @@ export class NexusUi {
     const evidence = UNCONFIRMED_DELIVERY.has(command.deliveryEvidence ?? "")
       ? "unconfirmed"
       : "other";
+    const { agentId, sessionId, node } = lane.args;
+    if (!node && this.canUseBridgeSend(agentId, sessionId, authority)) {
+      const scope = this.localDismissalScope(agentId, sessionId);
+      const fence = this.captureLocalSourceFence();
+      if (!scope || !fence.valid) throw new Error("The chat is reconnecting.");
+      const message = new Message(await this.connectLocalNexus(), { messageId: selector.commandId });
+      const current = () => message.isCurrent() && fence.isStillCurrent() && lane.isCurrent() &&
+        scope === this.localDismissalScope(agentId, sessionId) &&
+        this.canUseBridgeSend(agentId, sessionId, authority);
+      if (!current()) throw new Error("The chat changed.");
+      const marker: NexusQueueDismissal = { ...selector, evidence };
+      await this.ctx.storage.set(scope + message.id, marker);
+      if (current()) this.sessionStream.restoreQueueDismissals(key, [marker]);
+      return;
+    }
+    const sourceGeneration = this.sessionSourceGeneration;
+    const sourceEpoch = this.sessionSourceEpoch;
+    if (this.disposed || this.sessionLoginPending || !sourceGeneration)
+      throw new Error(
+        "Queue dismissal requires a current authenticated source",
+      );
     const result = await this.ctx.backend.invoke<unknown>("queue_dismiss", {
       name: lane.args.name,
       agentId: lane.args.agentId,

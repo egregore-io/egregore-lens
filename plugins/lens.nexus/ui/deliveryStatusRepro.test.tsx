@@ -647,7 +647,7 @@ describe("a sent bubble shows delivered only once the harness accepts it", () =>
     });
   });
 
-  it("sending a new message after Stop auto-resends the interrupted message first and clears Not delivered + Resend", async () => {
+  it("fresh Send leaves a restored interrupted prompt available for explicit Resend", async () => {
     const interruptedCid = "lens:nexus:planner:interrupted:stopped1";
     const savedEvents = [
       savedHookEvent(
@@ -700,18 +700,9 @@ describe("a sent bubble shows delivered only once the harness accepts it", () =>
       fireEvent.click(screen.getByRole("button", { name: "Send" }));
     });
 
-    await waitFor(() => {
-      expect(sentPrompts).toHaveLength(2);
-    });
-    expect(sentPrompts[0]?.message).toBe("laright checking");
-    expect(sentPrompts[0]?.clientMessageId).not.toBe(interruptedCid);
-    expect(sentPrompts[1]?.message).toBe("there?");
-
-    // Interrupted bubble must no longer show any failure label or manual "Resend".
-    await waitFor(() => {
-      expect(screen.queryByText(/Not delivered|Interrupted before reply|Cancelled before reply/i)).toBeNull();
-      expect(screen.queryByRole("button", { name: /Resend/i })).toBeNull();
-    });
+    expect(sentPrompts.map(({ message }) => message)).toEqual(["there?"]);
+    expect(screen.getByText("Interrupted before reply")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Resend/i })).toBeTruthy();
   });
 
   it.each([false, true])("a fresh send does not wait for an interrupted prompt retry reply (refused: %s)", async (refused) => {
@@ -765,7 +756,9 @@ describe("a sent bubble shows delivered only once the harness accepts it", () =>
       expect(screen.getByRole("button", { name: /Resend/i })).toBeTruthy();
     });
 
-    // User types a follow-up message and sends instead of clicking manual Resend.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Resend/i }));
+    });
     const textbox = screen.getByRole("textbox");
     fireEvent.change(textbox, { target: { value: "there?" } });
     await act(async () => {
@@ -837,7 +830,9 @@ describe("a sent bubble shows delivered only once the harness accepts it", () =>
       expect(screen.getByRole("button", { name: /Resend/i })).toBeTruthy();
     });
 
-    // User types a follow-up message and sends instead of clicking manual Resend.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Resend/i }));
+    });
     const textbox = screen.getByRole("textbox");
     fireEvent.change(textbox, { target: { value: "there?" } });
     await act(async () => {

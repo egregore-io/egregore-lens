@@ -1395,6 +1395,40 @@
     color: var(--lens-danger);
   }
 
+  .lens-composer-queue-status {
+    display: contents;
+  }
+
+  /* A dismissal error must never wrap Retry into the trash button's
+     previous position, even in a narrow drawer. */
+  .lens-composer-failed-actions {
+    display: grid;
+    align-items: center;
+    flex: none;
+    grid-template-columns: auto minmax(24px, auto);
+    gap: var(--lens-space-1);
+    margin-inline-start: auto;
+    white-space: nowrap;
+  }
+
+  .lens-composer-failed-actions .lens-icon-button {
+    grid-column: 2;
+  }
+
+  .lens-composer-queue-row[data-state="failed"] .lens-composer-queue-status {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    max-width: 45%;
+  }
+
+  .lens-composer-queue-row[data-state="failed"] .lens-composer-queue-status .lens-composer-queue-state {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   /* A failed Retry/Discard explains itself in one truncated line (full text
      in the title) so the message and its actions keep their room. */
   .lens-composer-queue-action-error {

@@ -1,10 +1,15 @@
 import { useEffect, useSyncExternalStore } from "react";
 import {
+  deliveryStatusClientIds,
   deliveryStatusStage,
   isNexusDeliveryConfirmed,
 } from "./deliveryStatus";
 import type { NexusMember } from "./model";
-import type { NexusSessionStreamState, NexusSessionStreamStore } from "./sessionStreamStore";
+import {
+  operatorInput,
+  type NexusSessionStreamState,
+  type NexusSessionStreamStore,
+} from "./sessionStreamStore";
 
 /** True only while Nexus itself reports a turn of this exact session, so Stop
  * may rely on it. The roster fills in for a stream that can only say
@@ -35,6 +40,8 @@ type Awaited = {
   delivered: boolean;
   /** Nexus has it, queued or delivered. */
   taken?: boolean;
+  /** Failure from an earlier turn that was already active before this message's turn. */
+  priorTurnFailure?: NexusSessionStreamState["turnFailure"];
   busyUntil?: number;
 };
 
@@ -44,10 +51,10 @@ export class AwaitedAnswers {
   private readonly lanes = new Map<string, Awaited>();
   private readonly ended = new Map<string, string>();
   private readonly listeners = new Set<() => void>();
-  private readonly enders = new Set<(lane: string, outcome: "answered" | "failed") => void>();
+  private readonly enders = new Set<(lane: string, outcome: "answered" | "failed", messageId: string) => void>();
 
   /** Called when the answer to the newest message of a chat is complete, or will not come. */
-  onEnd(listener: (lane: string, outcome: "answered" | "failed") => void) {
+  onEnd(listener: (lane: string, outcome: "answered" | "failed", messageId: string) => void) {
     this.enders.add(listener);
     return () => { this.enders.delete(listener); };
   }
@@ -69,7 +76,7 @@ export class AwaitedAnswers {
   }
 
   begin(lane: string, id: string, endRevision: number, turnRunning: boolean) {
-    this.set(lane, { id, since: Date.now(), endRevision, behindTurn: turnRunning || this.lanes.has(lane), delivered: false });
+    this.set(lane, { id, since: Date.now(), endRevision, behindTurn: turnRunning, delivered: false });
   }
 
   noteBusy(lane: string) {
@@ -89,25 +96,58 @@ export class AwaitedAnswers {
       const { deliveryEvents, queueCommands, rows, turnEndRevision, turnFailure } = stream.getSnapshot(lane);
       const state = [...queueCommands.values()].find(item => item.clientMessageId === sent.id);
       const event = deliveryEvents.get(sent.id);
-      const lastTurn = deliveryEvents.get("__turn_latest__");
-      const failed = deliveryStatusStage(event) === "failed" || state?.state === "failed" || state?.state === "cancelled" ||
-        (lastTurn?.kind === "turn_error" && lastTurn.ts >= sent.since) || (!!turnFailure && turnFailure.ts >= sent.since);
-      const delivered = sent.delivered || isNexusDeliveryConfirmed(event) || state?.state === "started" ||
+      const rawStage = typeof event?.stage === "string" ? event.stage.trim() : "";
+      const answeredById = rawStage === "answered";
+      const recordedInput = [...rows.values()].some(row => operatorInput(row)?.clientMessageId === sent.id);
+      const delivered = sent.delivered || answeredById || rawStage === "in_request" || rawStage === "recorded" ||
+        isNexusDeliveryConfirmed(event) || recordedInput || state?.state === "started" ||
         (state?.state === "completed" && !state.nativeQueued);
+      const stillQueued = !delivered && (
+        state?.state === "saving" ||
+        state?.state === "queued" ||
+        state?.state === "claimed"
+      );
+      const ownTurn = delivered || !sent.behindTurn;
+      const lastTurn = deliveryEvents.get("__turn_latest__");
+      const lastTurnIds = deliveryStatusClientIds(lastTurn);
+      const lastTurnFailed = lastTurn?.kind === "turn_error" && (
+        lastTurnIds.length > 0 ? lastTurnIds.includes(sent.id) : ownTurn && lastTurn.ts >= sent.since
+      );
+      const turnFailureMatches = Boolean(turnFailure) && turnFailure !== sent.priorTurnFailure &&
+        ownTurn && turnFailure!.ts >= sent.since;
+      const failed = deliveryStatusStage(event) === "failed" || state?.state === "failed" || state?.state === "cancelled" ||
+        lastTurnFailed || turnFailureMatches;
       const ended = turnEndRevision > sent.endRevision;
-      if (failed || (ended && (delivered || !sent.behindTurn))) {
+      if (failed || answeredById || (ended && ownTurn && !stillQueued)) {
         this.ended.set(lane, sent.id);
         this.retire(lane);
-        for (const listener of this.enders) listener(lane, failed ? "failed" : "answered");
+        for (const listener of this.enders) listener(lane, failed ? "failed" : "answered", sent.id);
       }
-      else if (ended) this.set(lane, { ...sent, endRevision: turnEndRevision, behindTurn: false });
+      else if (ended) {
+        this.set(lane, {
+          ...sent,
+          endRevision: turnEndRevision,
+          behindTurn: false,
+          delivered,
+          ...(turnFailure ? { priorTurnFailure: turnFailure } : {}),
+        });
+      }
       else {
         const taken = sent.taken || delivered || state?.state === "queued" || state?.state === "claimed" || undefined;
         // An answer is work too, also from a program that reports no turn.
         const answered = delivered && !sent.busyUntil && [...rows.values()].some(row =>
           (row.role === "assistant" || row.role === "agent" || row.role === "tool") && typeof row.when === "number" && row.when >= sent.since);
-        if (delivered !== sent.delivered || taken !== sent.taken || answered) {
-          this.set(lane, { ...sent, delivered, taken, ...(answered && { busyUntil: Date.now() }) });
+        const priorTurnFailure = !ownTurn && turnFailure && turnFailure !== sent.priorTurnFailure
+          ? turnFailure
+          : sent.priorTurnFailure;
+        if (delivered !== sent.delivered || taken !== sent.taken || answered || priorTurnFailure !== sent.priorTurnFailure) {
+          this.set(lane, {
+            ...sent,
+            delivered,
+            taken,
+            ...(priorTurnFailure !== undefined && { priorTurnFailure }),
+            ...(answered && { busyUntil: Date.now() }),
+          });
         }
       }
     }

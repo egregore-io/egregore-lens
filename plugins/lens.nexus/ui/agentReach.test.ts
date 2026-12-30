@@ -5,6 +5,7 @@ import { createAgentReach, writtenToLast } from "./agentReach";
 import { AwaitedAnswers } from "./awaitedAnswers";
 import { questionRow } from "./questionPlace";
 import type { NexusUi, WrittenMessage } from "./runtime";
+import { NexusSessionStreamStore } from "./sessionStreamStore";
 import { forgetWrittenToForTest, readWrittenTo } from "./writtenTo";
 
 afterEach(forgetWrittenToForTest);
@@ -91,5 +92,132 @@ it("docks a chat in the right rail and hands over what was not sent, but not to 
   shown = { ...member, node: "elsewhere", remote: true };
   expect(reach.dockChat("a_mason@elsewhere", { text: "Higher", files, clear })).toBe(true);
   expect(clear).toHaveBeenCalledOnce();
+  reach.dispose();
+});
+
+it("notifies right when a message sent behind a running turn is answered, dismisses on next write, and never re-notifies the old answer", () => {
+  const member = { name: "mason", agentId: "a_mason", sessionId: "s_mason", presence: "online", agent: "claude", kind: "agent" };
+  const stream = new NexusSessionStreamStore();
+  stream.bindRuntimeSession("lane", "s_mason");
+  const answersElsewhere = new AwaitedAnswers();
+  stream.subscribe(() => answersElsewhere.observe(stream));
+  const release = vi.fn();
+  let written!: (message: WrittenMessage) => void;
+  let conversationRows: Array<{ key: string; mine: boolean; messageId?: string; clientMessageId?: string; body: string }> = [
+    { key: "r0", mine: false, body: "Working on earlier task." },
+  ];
+  const ui = {
+    answersElsewhere,
+    onWritten: (listener: typeof written) => { written = listener; return () => {}; },
+    store: { getSnapshot: () => ({ status: { connected: true, gatewayUrl: "http://here/" }, avatars: new Map(), members: [member] }) },
+    memberForAgent: () => member,
+    identityName: () => "host",
+    retainSessionObserver: vi.fn(() => release),
+    sessionConversationRows: () => conversationRows,
+  } as unknown as NexusUi;
+  const reach = createAgentReach(ui);
+  const write = (id: string, running: boolean) => {
+    answersElsewhere.begin("lane", id, stream.getSnapshot("lane").turnEndRevision, running);
+    written({ lane: "lane", target: "mason", clientMessageId: id });
+  };
+
+  // Earlier turn is running; operator writes message 1 behind it.
+  stream.apply({
+    session: "lane",
+    runtimeSessionId: "s_mason",
+    op: "queue_snapshot",
+    observation: { sessionId: "s_mason", state: "nativeOpen", owner: "boot", revision: 1, steerCapability: "none" },
+  });
+  write("msg-1", true);
+
+  // Earlier turn ends while message 1 is still queued.
+  stream.apply({
+    session: "lane",
+    runtimeSessionId: "s_mason",
+    op: "queue_snapshot",
+    observation: { sessionId: "s_mason", state: "verifiedIdle", owner: "boot", revision: 2, steerCapability: "none" },
+    commands: [{
+      commandId: "cmd-1",
+      clientMessageId: "msg-1",
+      sessionId: "s_mason",
+      text: "First",
+      state: "queued",
+      sequence: 1,
+      revision: 1,
+      createdAt: Date.now(),
+      correlationOwned: true,
+    }],
+  });
+  expect(reach.notices.getSnapshot()).toEqual([]);
+
+  // Message 1 runs and finishes.
+  stream.apply({
+    session: "lane",
+    runtimeSessionId: "s_mason",
+    op: "queue_snapshot",
+    observation: { sessionId: "s_mason", state: "nativeOpen", owner: "boot", revision: 3, steerCapability: "none" },
+    commands: [],
+  });
+  conversationRows = [
+    { key: "r0", mine: false, body: "Working on earlier task." },
+    { key: "op-1", mine: true, messageId: "msg-1", clientMessageId: "msg-1", body: "First" },
+    { key: "ans-1", mine: false, body: "First answer ready." },
+  ];
+  stream.apply({
+    session: "lane",
+    runtimeSessionId: "s_mason",
+    op: "upsert",
+    row: { id: "op-1", messageId: "msg-1", role: "operator", text: "First", when: Date.now() },
+  });
+  stream.apply({
+    session: "lane",
+    runtimeSessionId: "s_mason",
+    op: "queue_snapshot",
+    observation: { sessionId: "s_mason", state: "verifiedIdle", owner: "boot", revision: 4, steerCapability: "none" },
+  });
+  expect(reach.notices.getSnapshot()).toMatchObject([{ kind: "answer", name: "mason", text: "First answer ready." }]);
+  expect(release).toHaveBeenCalledTimes(1);
+
+  // Operator writes message 2: waiting notice is dismissed immediately.
+  conversationRows = [
+    ...conversationRows,
+    { key: "op-2", mine: true, messageId: "msg-2", clientMessageId: "msg-2", body: "Second" },
+  ];
+  write("msg-2", false);
+  expect(reach.notices.getSnapshot()).toEqual([]);
+
+  // Still-idle poll right after write with a newer observation revision must NOT notify the old answer.
+  stream.apply({
+    session: "lane",
+    runtimeSessionId: "s_mason",
+    op: "queue_snapshot",
+    observation: { sessionId: "s_mason", state: "verifiedIdle", owner: "boot", revision: 5, steerCapability: "none" },
+    commands: [{
+      commandId: "cmd-2",
+      clientMessageId: "msg-2",
+      sessionId: "s_mason",
+      text: "Second",
+      state: "started",
+      sequence: 2,
+      revision: 1,
+      createdAt: Date.now(),
+      correlationOwned: true,
+    }],
+  });
+  expect(reach.notices.getSnapshot()).toEqual([]);
+
+  // Message 2 gets answered by its own ID; before its reply row arrives, preview must NOT fall back to the old answer.
+  stream.apply({
+    session: "lane",
+    runtimeSessionId: "s_mason",
+    op: "delivery_status",
+    delivery: {
+      clientMessageId: "msg-2",
+      clientMessageIds: ["msg-2"],
+      stage: "answered" as never,
+      ts: Date.now(),
+    },
+  });
+  expect(reach.notices.getSnapshot()).toMatchObject([{ kind: "answer", name: "mason", text: "answered you" }]);
   reach.dispose();
 });

@@ -70,3 +70,179 @@ it("stops waiting once an answer came, also from a program that reports no turn"
   later(4_000);
   expect(waits()).toBe(false);
 });
+
+it("fires onEnd when a message sent behind a running turn finishes, and ignores still-idle polls after the next send", () => {
+  const stream = new NexusSessionStreamStore();
+  stream.bindRuntimeSession("lane", "session");
+  const answers = new AwaitedAnswers();
+  const ended: Array<{ lane: string; outcome: string; messageId: string }> = [];
+  answers.onEnd((lane, outcome, messageId) => ended.push({ lane, outcome, messageId }));
+  stream.subscribe(() => answers.observe(stream));
+
+  // Turn 1 is already running when the operator sends the first message behind it.
+  stream.apply({
+    session: "lane",
+    runtimeSessionId: "session",
+    op: "queue_snapshot",
+    observation: { sessionId: "session", state: "nativeOpen", owner: "boot", revision: 1, steerCapability: "none" },
+  });
+  answers.begin("lane", "msg-first", stream.getSnapshot("lane").turnEndRevision, true);
+
+  // Turn 1 ends while the first message is still queued: must NOT fire yet.
+  stream.apply({
+    session: "lane",
+    runtimeSessionId: "session",
+    op: "queue_snapshot",
+    observation: { sessionId: "session", state: "verifiedIdle", owner: "boot", revision: 2, steerCapability: "none" },
+    commands: [{
+      commandId: "cmd-first",
+      clientMessageId: "msg-first",
+      sessionId: "session",
+      text: "First question",
+      state: "queued",
+      sequence: 1,
+      revision: 1,
+      createdAt: Date.now(),
+      correlationOwned: true,
+    }],
+  });
+  expect(ended).toEqual([]);
+  expect(answers.get("lane")).toBeTruthy();
+
+  // First message enters its own turn (even after the queue row is retired) and finishes.
+  stream.apply({
+    session: "lane",
+    runtimeSessionId: "session",
+    op: "queue_snapshot",
+    observation: { sessionId: "session", state: "nativeOpen", owner: "boot", revision: 3, steerCapability: "none" },
+    commands: [],
+  });
+  stream.apply({
+    session: "lane",
+    runtimeSessionId: "session",
+    op: "upsert",
+    row: { id: "row-op-1", messageId: "msg-first", role: "operator", text: "First question", when: Date.now() },
+  });
+  stream.apply({
+    session: "lane",
+    runtimeSessionId: "session",
+    op: "upsert",
+    row: { id: "row-asst-1", role: "assistant", text: "First answer.", when: Date.now() },
+  });
+  stream.apply({
+    session: "lane",
+    runtimeSessionId: "session",
+    op: "queue_snapshot",
+    observation: { sessionId: "session", state: "verifiedIdle", owner: "boot", revision: 4, steerCapability: "none" },
+  });
+  expect(ended).toEqual([{ lane: "lane", outcome: "answered", messageId: "msg-first" }]);
+  expect(answers.get("lane")).toBeUndefined();
+
+  // Operator now writes a second message while the lane is idle.
+  // A still-idle queue snapshot 200ms later with a higher observation revision must NOT trigger a premature notice.
+  const idleEndRev = stream.getSnapshot("lane").turnEndRevision;
+  answers.begin("lane", "msg-second", idleEndRev, false);
+  stream.apply({
+    session: "lane",
+    runtimeSessionId: "session",
+    op: "queue_snapshot",
+    observation: { sessionId: "session", state: "verifiedIdle", owner: "boot", revision: 5, steerCapability: "none" },
+    commands: [{
+      commandId: "cmd-second",
+      clientMessageId: "msg-second",
+      sessionId: "session",
+      text: "Follow up",
+      state: "started",
+      sequence: 2,
+      revision: 1,
+      createdAt: Date.now(),
+      correlationOwned: true,
+    }],
+  });
+  expect(stream.getSnapshot("lane").turnEndRevision).toBe(idleEndRev);
+  expect(ended).toHaveLength(1);
+  expect(answers.get("lane")?.id).toBe("msg-second");
+});
+
+it("fires onEnd on the following turn end when a behind-turn message stayed nativeQueued / queued_in_tui", () => {
+  const stream = new NexusSessionStreamStore();
+  stream.bindRuntimeSession("lane", "session");
+  const answers = new AwaitedAnswers();
+  const ended: Array<{ lane: string; outcome: string; messageId: string }> = [];
+  answers.onEnd((lane, outcome, messageId) => ended.push({ lane, outcome, messageId }));
+  stream.subscribe(() => answers.observe(stream));
+
+  stream.apply({
+    session: "lane",
+    runtimeSessionId: "session",
+    op: "queue_snapshot",
+    observation: { sessionId: "session", state: "nativeOpen", owner: "boot", revision: 1, steerCapability: "none" },
+  });
+  answers.begin("lane", "msg-tui", stream.getSnapshot("lane").turnEndRevision, true);
+
+  stream.apply({
+    session: "lane",
+    runtimeSessionId: "session",
+    op: "delivery_status",
+    delivery: { clientMessageId: "msg-tui", stage: "queued_in_tui", ts: Date.now() },
+  });
+  stream.apply({
+    session: "lane",
+    runtimeSessionId: "session",
+    op: "queue_snapshot",
+    observation: { sessionId: "session", state: "verifiedIdle", owner: "boot", revision: 2, steerCapability: "none" },
+    commands: [{
+      commandId: "cmd-tui",
+      clientMessageId: "msg-tui",
+      sessionId: "session",
+      text: "Queued in TUI",
+      state: "completed",
+      nativeQueued: true,
+      sequence: 1,
+      revision: 2,
+      createdAt: Date.now(),
+      correlationOwned: true,
+    }],
+  });
+  expect(ended).toEqual([]);
+
+  // TUI drains the queued message into the next turn and finishes without another delivery_status event.
+  stream.apply({
+    session: "lane",
+    runtimeSessionId: "session",
+    op: "queue_snapshot",
+    observation: { sessionId: "session", state: "nativeOpen", owner: "boot", revision: 3, steerCapability: "none" },
+  });
+  stream.apply({
+    session: "lane",
+    runtimeSessionId: "session",
+    op: "queue_snapshot",
+    observation: { sessionId: "session", state: "verifiedIdle", owner: "boot", revision: 4, steerCapability: "none" },
+  });
+  expect(ended).toEqual([{ lane: "lane", outcome: "answered", messageId: "msg-tui" }]);
+  expect(answers.get("lane")).toBeUndefined();
+});
+
+it("settles immediately by message id when delivery_status reports stage answered, even while behind a running turn", () => {
+  const stream = new NexusSessionStreamStore();
+  stream.bindRuntimeSession("lane", "session");
+  const answers = new AwaitedAnswers();
+  const ended: Array<{ lane: string; outcome: string; messageId: string }> = [];
+  answers.onEnd((lane, outcome, messageId) => ended.push({ lane, outcome, messageId }));
+  stream.subscribe(() => answers.observe(stream));
+
+  answers.begin("lane", "msg-by-id", 0, true);
+  stream.apply({
+    session: "lane",
+    runtimeSessionId: "session",
+    op: "delivery_status",
+    delivery: {
+      clientMessageId: "msg-by-id",
+      clientMessageIds: ["msg-by-id"],
+      stage: "answered" as never,
+      ts: Date.now(),
+    },
+  });
+  expect(ended).toEqual([{ lane: "lane", outcome: "answered", messageId: "msg-by-id" }]);
+  expect(answers.get("lane")).toBeUndefined();
+});

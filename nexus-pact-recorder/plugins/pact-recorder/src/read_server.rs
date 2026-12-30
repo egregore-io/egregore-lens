@@ -630,7 +630,7 @@ mod tests {
         );
         assert_eq!(refreshed["ok"], true);
         assert_eq!(
-            refreshed["result"]["records"][0]["hook"]["document"]["data"]["text"],
+            refreshed["result"]["records"][0]["record"]["payload"]["event"]["document"]["data"]["text"],
             "just sent"
         );
 

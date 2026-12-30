@@ -317,6 +317,7 @@ Session brief telemetry is [IN BUILD](./session-brief-telemetry.md) (Operator/Re
 2026-09-10): canonical runtime observations only, scoped counters, per-value
 provenance, independent freshness and owner/revision-safe projection. Live
 collector-to-brief verification remains required before enforcement is claimed.
+Local sessions share the latest proxy allowance for their explicit account reference. Expired windows await a new reading.
 The usage popover distinguishes the observed login from the configured account and says when Nexus reports none.
 Its implemented consumer seat adds the generic capability-gated `runtime-snapshot`
 event stream and listener-readiness acknowledgement; plugin-owned watch

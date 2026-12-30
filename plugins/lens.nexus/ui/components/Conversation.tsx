@@ -2100,8 +2100,13 @@ function makeLiveConversation(ui: NexusUi) {
       telemetryFleetRuntime,
     ]);
     const telemetry = useMemo(() => mode === "session"
-      ? buildComposerTelemetry(telemetrySnapshot, status?.connected === true)
-      : undefined, [mode, telemetrySnapshot, status?.connected]);
+      ? buildComposerTelemetry(telemetrySnapshot, status?.connected === true,
+          runtimeAuthorityValid && !isRemoteSession && !sessionUnretained &&
+          telemetrySnapshot?.report.binding.gatewayUrl === expectedRuntimeGateway &&
+          telemetrySnapshot?.runtime?.agentId === sessionAuthority?.agentId &&
+          telemetrySnapshot?.runtime?.runtimeId === sessionAuthority?.sessionId ? snapshot.runtimes : undefined)
+      : undefined, [mode, telemetrySnapshot, status?.connected, runtimeAuthorityValid, isRemoteSession,
+        sessionUnretained, expectedRuntimeGateway, sessionAuthority, snapshot.runtimes]);
     const accountRuntime = runtimeAuthorityValid && !sessionUnretained && status?.connected === true
       && telemetrySnapshot?.phase === "ready" && !telemetrySnapshot.report.invalid
       && telemetrySnapshot.runtime?.active && telemetrySnapshot.runtime.stoppedAt == null

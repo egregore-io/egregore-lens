@@ -8,7 +8,8 @@ import {
   type AccountView,
   type PluginBackend,
 } from "./nexusManagerApi";
-import { mergeRuntimeQuotaByAccountRef } from "./usageRuntimeQuota";
+import { parseRuntimeModelReport } from "./runtimeTelemetry";
+import { mergeRuntimeQuotaByAccountRef, newestProxyQuota } from "./usageRuntimeQuota";
 
 afterEach(() => {
   cleanup();
@@ -41,6 +42,7 @@ function makeObservedRuntime(opts: {
   harness: string;
   accountRef?: string;
   accountId?: string;
+  source?: string;
   observedAtMs: number;
   windows: Array<{
     windowId: string;
@@ -58,7 +60,7 @@ function makeObservedRuntime(opts: {
     observation: {
       metadata: {
         nativeSessionId: `native_${opts.runtimeId}`,
-        source: "native-statusline",
+        source: opts.source ?? "native-statusline",
         observedAt: opts.observedAtMs,
       },
       providerId: opts.harness,
@@ -99,6 +101,26 @@ function makeObservedRuntime(opts: {
     },
   };
 }
+
+it("uses the latest local proxy reading for the bound account only, independent of roster order", () => {
+  const row = (runtimeId: string, accountRef: string | undefined, observedAtMs: number, percent: number) =>
+    makeObservedRuntime({ runtimeId, agentId: runtimeId, harness: "agy", accountRef,
+      accountId: accountRef ?? "personal", observedAtMs, source: "nexus.proxy.quota",
+      windows: [{ windowId: "weekly", remainingPercent: percent }] });
+  const old = row("first", "personal", 100, 40);
+  const fresh = row("second", "personal", 200, 13.8);
+  const work = row("third", "work", 300, 80);
+  const unbound = row("fourth", undefined, 400, 90);
+  const peer = row("peer", "personal", 500, 99);
+  const rows = [fresh, work, old, unbound, { ...peer, remote: true }, { ...peer, node: "other" }];
+  const read = (runtime: NexusRuntime) => parseRuntimeModelReport(runtime.modelReport).telemetry!.quota;
+  const newest = (runtime: NexusRuntime) => newestProxyQuota(read(runtime), rows)?.observation;
+  expect(newest(old)).toEqual(read(fresh).observation);
+  expect(newest(fresh)).toEqual(read(fresh).observation);
+  expect(newest(work)).toEqual(read(work).observation);
+  expect(newest(unbound)).toEqual(read(unbound).observation);
+  expect(read(old).observation?.windows[0].remainingPercent).toBe(40);
+});
 
 function makeFakeStore(initialRuntimes: readonly NexusRuntime[]) {
   let runtimes = initialRuntimes;

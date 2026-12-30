@@ -91,7 +91,13 @@ const slot = <T>(observation: Parser<T>): Parser<TelemetrySlot<T>> => (value, pa
   if (observed !== undefined) return fail(path, "unavailable slot cannot carry observation");
   return { status: parsed.status, capability: parsed.capability };
 };
-const telemetry = object({ usage: slot(usage), context: slot(context), quota: slot(quota) });
+const quotaSlot = (value: unknown, path: string) => {
+  const parsed = slot(quota)(value, path);
+  const raw = value as Record<string, unknown>;
+  const accountRef = optional(id)(raw.accountRef ?? raw.account_ref, path + ".accountRef");
+  return { ...parsed, ...(accountRef ? { accountRef } : {}) };
+};
+const telemetry = object({ usage: slot(usage), context: slot(context), quota: quotaSlot });
 export type RuntimeTelemetry = ReturnType<typeof telemetry>;
 export type TokenUsageObservation = ReturnType<typeof usage>;
 export type ContextObservation = ReturnType<typeof context>;

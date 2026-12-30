@@ -973,6 +973,7 @@ export type ChatTelemetryAddOnCapability = {
     scopeLabel?: string;
     scope?: string;
     note?: string;
+    observedAtMs?: number;
     windows: readonly {
       id: string;
       label: string;

@@ -60,6 +60,7 @@ function contract(
     };
     usage: {
       state: string;
+      observedAtMs?: number;
       scopeLabel?: string;
       scope?: string;
       note?: string;
@@ -335,7 +336,7 @@ describeDesigns("ComposerInput context and usage affordance", (design) => {
                   label: "Weekly",
                   remainingPercent: 57,
                   usedPercent: 43,
-                  resetsAt: "2026-09-20T12:00:00Z",
+                  resetsAt: new Date(Date.now() + 60_000).toISOString(),
                 },
               ],
             },
@@ -434,7 +435,7 @@ describeDesigns("ComposerInput context and usage affordance", (design) => {
       id: "fraction",
       label: "Hourly",
       remainingPercent: 89.5,
-      summary: "89.5% remaining",
+      summary: "90% remaining",
     },
   ])(
     "renders one accurate value for $id without invented quantity percentages",
@@ -821,6 +822,40 @@ describeDesigns("ComposerInput context and usage affordance", (design) => {
     await screen.findByText("Usage limits");
     expect(screen.getByText("Remaining")).toBeTruthy();
     expect(screen.queryByText("Last known")).toBeNull();
+  });
+
+  it("ages the open quota card and clears only the window that resets", async () => {
+    vi.useFakeTimers();
+    const now = Date.now();
+    render(
+      <ChatContractProvider
+        contract={contract({
+          context: { state: "Not reported" },
+          usage: {
+            state: "Live",
+            observedAtMs: now - 15 * 60_000 + 1000,
+            windows: [
+              { id: "short", label: "5-hour", remainingPercent: 43.6,
+                summary: "44% remaining", resetsAt: new Date(now + 60_000).toISOString() },
+              { id: "week", label: "Weekly", remainingPercent: 81 },
+            ],
+          },
+        })}
+      >
+        <ComposerInput />
+      </ChatContractProvider>,
+    );
+    await openLimits("Context remaining · Not reported");
+    expect(screen.getByText("44%")).toBeTruthy();
+    expect(screen.queryByText(/15m ago/)).toBeNull();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(90_000); });
+
+    expect(screen.getByText(/16m ago/)).toBeTruthy();
+    expect(screen.queryByText("44%")).toBeNull();
+    expect(screen.queryByTitle("44% remaining")).toBeNull();
+    expect(screen.getByText("81%")).toBeTruthy();
+    expect(screen.queryByText(/resets /i)).toBeNull();
   });
 
   it("review: an open fallback expires without a quota source update", async () => {

@@ -10,7 +10,7 @@
  */
 import type { NexusRuntime } from "./model";
 import type { AccountView, AllowanceWindowView } from "./nexusManagerApi";
-import { parseRuntimeModelReport } from "./runtimeTelemetry";
+import { parseRuntimeModelReport, type RuntimeTelemetry } from "./runtimeTelemetry";
 
 export function canonicalUsageProvider(raw: string | null | undefined): string {
   const clean = (raw ?? "").trim().toLowerCase();
@@ -63,6 +63,7 @@ function isWeeklyWindow(windowId: string, windowSeconds?: number): boolean {
 
 function windowDisplayLabel(windowId: string, weekly: boolean, windowSeconds?: number): string {
   const lower = windowId.trim().toLowerCase();
+  if (windowId.includes(" · ")) return windowId;
   if (weekly) return "Week";
   if (
     lower.includes("5h") ||
@@ -87,6 +88,39 @@ function extractExplicitAccountRef(modelReport: unknown): string | null {
   if (typeof raw !== "string") return null;
   const trimmed = raw.trim();
   return trimmed.length > 0 ? trimmed : null;
+}
+
+// Only the account allowance may be shared. Keep the observing session's
+// provenance, and never infer a binding from a login, a name or a provider.
+export function newestProxyQuota(
+  current: RuntimeTelemetry["quota"] | undefined,
+  runtimes?: readonly NexusRuntime[],
+) {
+  if (!current || current.status === "invalid") return current;
+  if (current.observation?.metadata.source === "nexus.proxy.quota" && current.accountRef &&
+      current.observation.accountId && current.observation.accountId !== current.accountRef) return undefined;
+  if (!runtimes) return current;
+  const ref = current.accountRef;
+  if (typeof ref !== "string" || !ref || ref !== ref.trim()) return current;
+  const own = current.observation;
+  if (own && (own.metadata.source !== "nexus.proxy.quota" || own.accountId !== ref)) return current;
+  let best = current;
+  for (const row of runtimes) {
+    if (row.remote || row.node || !row.active || row.stoppedAt != null ||
+        extractExplicitAccountRef(row.modelReport) !== ref) continue;
+    try {
+      const report = parseRuntimeModelReport(row.modelReport);
+      const candidate = report.telemetry?.quota;
+      if (!report.observerActive || candidate?.status !== "observed" || candidate.accountRef !== ref) continue;
+      const next = candidate.observation;
+      if (next.metadata.source !== "nexus.proxy.quota" || next.accountId !== ref ||
+          (own && canonicalUsageProvider(next.providerId) !== canonicalUsageProvider(own.providerId))) continue;
+      if (!best.observation || next.metadata.observedAt > best.observation.metadata.observedAt) best = candidate;
+    } catch {
+      // An invalid peer report cannot displace the selected session.
+    }
+  }
+  return best;
 }
 
 interface ObservedRuntimeQuota {
@@ -122,6 +156,7 @@ function extractObservedRuntimeQuotas(
     if (!quotaSlot || quotaSlot.status !== "observed") continue;
 
     const obs = quotaSlot.observation;
+    if (obs.metadata.source === "nexus.proxy.quota" && obs.accountId && obs.accountId !== accountRef) continue;
     const observedAtMs =
       toEpochMs(obs.metadata.nativeReportedAt) ?? toEpochMs(obs.metadata.observedAt);
     if (observedAtMs === null) continue;

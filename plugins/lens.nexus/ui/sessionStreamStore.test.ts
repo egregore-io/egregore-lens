@@ -2749,7 +2749,7 @@ describe("NexusSessionStreamStore", () => {
   it("does not let a persisted client alias hide another caller's reused ID", () => {
     const store = new NexusSessionStreamStore();
     store.bindRuntimeSession("organizer", "session-1");
-    store.restoreQueueDismissals("organizer", [{ commandId: "A", clientMessageId: "same" }]);
+    store.restoreQueueDismissals("organizer", [{ commandId: "same", clientMessageId: "same" }]);
     store.apply({ session: "organizer", op: "queue_transition", correlationCurrent: true, command: {
       ...queueCommand("foreign", "claimed", 1), clientMessageId: "same", correlationOwned: false,
     } });
@@ -2758,6 +2758,15 @@ describe("NexusSessionStreamStore", () => {
       ...queueCommand("owned", "claimed", 2), clientMessageId: "same", correlationOwned: true,
     } });
     expect(store.isQueueCommandDismissed("organizer", "owned")).toBe(true);
+
+    // Once a command has its own durable ID it is no longer an alias.
+    const distinct = new NexusSessionStreamStore();
+    distinct.bindRuntimeSession("organizer", "session-1");
+    distinct.restoreQueueDismissals("organizer", [{ commandId: "A", clientMessageId: "same" }]);
+    distinct.apply({ session: "organizer", op: "queue_transition", correlationCurrent: true, command: {
+      ...queueCommand("owned", "claimed", 2), clientMessageId: "same", correlationOwned: true,
+    } });
+    expect(distinct.isQueueCommandDismissed("organizer", "owned")).toBe(false);
   });
 
   //: "if I dismiss them... this means that they should be

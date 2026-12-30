@@ -837,7 +837,7 @@ it("shows History toggle in General settings, preserves metadata when toggled, a
   );
 
   const toggle = screen.getByRole("switch", { name: "History" });
-  expect(toggle).toHaveAttribute("aria-checked", "true");
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
   const alert = await screen.findByRole("alert");
   expect(alert.textContent).toContain("index.lock");
   expect(alert.textContent).toContain("Wait for Git to finish");
@@ -864,6 +864,6 @@ it("shows History toggle in General settings, preserves metadata when toggled, a
       {null}
     </ProjectSettings>,
   );
-  expect(screen.getByRole("switch", { name: "History" })).toHaveAttribute("aria-checked", "false");
+  expect(screen.getByRole("switch", { name: "History" }).getAttribute("aria-checked")).toBe("false");
   expect(screen.queryByRole("alert")).toBeNull();
 });

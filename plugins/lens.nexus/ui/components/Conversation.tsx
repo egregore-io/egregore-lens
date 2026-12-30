@@ -417,6 +417,7 @@ function filterActiveCompactionTranscriptRows<
 }
 
 type RetainedSurfaceDraft = {
+  sharedKey?: string | null;
   text: string;
   transferKey: string;
   viewer: string | null;
@@ -437,6 +438,7 @@ function recoveryKey(surface: string, viewer: string, transfer: string): string 
 }
 
 type NexusDraftSeat = {
+  sharedKey?: string | null;
   draft: HeldDraft;
   transferKey: string | null;
   viewer: string | null;
@@ -558,15 +560,13 @@ export function registerNexusDraftCarrier(ui: NexusUi): () => void {
     release(surface) {
       const key = `surface:${surface.id}`;
       const registry = nexusDrafts(ui);
-      const transferKey = registry.seats.get(key)?.transferKey ?? registry.retained.get(key)?.transferKey ?? null;
-      const viewer = registry.seats.get(key)?.viewer ?? registry.retained.get(key)?.viewer;
+      const entry = registry.seats.get(key) ?? registry.retained.get(key);
+      const { viewer, transferKey, sharedKey } = entry ?? {};
       if (viewer && transferKey) {
-        const sessionKey = `session:${transferKey}`;
-        const shared = registry.seats.get(sessionKey);
-        if (shared || registry.retained.has(sessionKey)) {
-          if (!shared || shared.draft.mounts <= 1) forgetDraft(recoveryKey(sessionKey, viewer, transferKey));
-        } else {
-          forgetDraft(recoveryKey(key, viewer, transferKey));
+        // Use the writer's exact key for both session and remote DM drafts.
+        const shared = sharedKey && registry.seats.get(sharedKey);
+        if (!shared || shared.draft.mounts <= 1) {
+          forgetDraft(recoveryKey(sharedKey ?? key, viewer, transferKey));
         }
       }
       registry.seats.delete(key);
@@ -1130,7 +1130,7 @@ export function makeConversation(ui: NexusUi) {
         return;
       }
       draft.mounts++;
-      const seatEntry = { draft, transferKey, viewer: drafts.viewer, gateway: drafts.gateway };
+      const seatEntry = { draft, transferKey, sharedKey, viewer: drafts.viewer, gateway: drafts.gateway };
       if (drafts.consumedRetainedKey) {
         const retained = nexusDrafts(ui).retained;
         const taken = retained.get(drafts.consumedRetainedKey);
@@ -1198,6 +1198,7 @@ export function makeConversation(ui: NexusUi) {
                       attachments: draft.store.takeAttachments(snap.attachments.map(file => file.id)),
                       text,
                       transferKey,
+                      sharedKey,
                       viewer: drafts.viewer,
                       gateway: drafts.gateway,
                       dmAttempt:

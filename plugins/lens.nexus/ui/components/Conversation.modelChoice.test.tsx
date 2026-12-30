@@ -12,7 +12,9 @@ import { NexusUi } from "../runtime";
 import { createAgentReach } from "../agentReach";
 import { SurfaceFrameContext } from "@/ui/workbench/frame/surfaceHeader";
 import { composerDraftRegistry, type ComposerDraft } from "@/ui/features/chat/composer/ComposerDraft";
-import { makeConversation } from "./Conversation";
+import { makeConversation, registerNexusDraftCarrier } from "./Conversation";
+import { exportTabState, releaseTabState } from "@/stores/workbench/windows/tabStateCarriers";
+import type { SurfaceInstance } from "@/ui/workbench/protocol";
 
 vi.mock("@/stores/ai/providers", () => ({
   useProviderPort: () => ({ listProviders: async () => ({ groups: [] }) }),
@@ -339,6 +341,40 @@ describe("Conversation model choice with bridge switches off", () => {
     expect(Object.values(sessionStorage)).not.toContain("Unsent");
     rerender(<>{reach.renderDockedChat?.(dock)}</>);
     await waitFor(() => expect(inputs().map(field => field.value)).toEqual([""]));
+  });
+
+  it.each([false, true])("keeps a transferred remote draft checkpoint only for a remaining view (%s)", async keepCorner => {
+    const previous = window.lensElectron;
+    window.lensElectron = { draftUnsafe: vi.fn() } as unknown as Window["lensElectron"];
+    disposers.push(() => { window.lensElectron = previous; sessionStorage.clear(); });
+    const node = "peer";
+    const { ui } = createHarness({ node });
+    await ui.store.refresh();
+    const reach = createAgentReach(ui);
+    disposers.push(() => reach.dispose(), registerNexusDraftCarrier(ui));
+    const Conversation = makeConversation(ui);
+    const params = { mode: "dm", target: "worker", ...AUTHORITY, gatewayUrl: GATEWAY, node };
+    const tab = { id: "pane", kind: "extension", title: "Chat", params } as SurfaceInstance;
+    const views = (corner: boolean) => <>
+      <SurfaceFrameContext.Provider value={{ key: tab.id, placement: "main", underAppHeader: false }}>
+        <Conversation params={params} active updateParams={() => {}} />
+      </SurfaceFrameContext.Provider>
+      {corner && reach.renderDockedChat?.({
+        agentKey: AUTHORITY.agentId + "@" + node, seat: AUTHORITY.sessionId, gatewayUrl: GATEWAY,
+        sourceEpoch: ui.store.getSnapshot().sourceEpoch ?? 0, active: true, lookedAt: null, corner,
+      })}
+    </>;
+    const view = render(views(true));
+    const inputs = () => view.container.querySelectorAll<HTMLTextAreaElement>(".lens-composer-input");
+    await waitFor(() => expect(inputs()).toHaveLength(2));
+    fireEvent.change(inputs()[1]!, { target: { value: "Unsent" } });
+    window.dispatchEvent(new Event("pagehide"));
+    expect(Object.values(sessionStorage)).toContain("Unsent");
+    view.rerender(views(keepCorner));
+    await act(async () => {});
+    expect(exportTabState(tab)["nexus-drafts"]).toMatchObject({ text: "Unsent" });
+    releaseTabState(tab);
+    expect(Object.values(sessionStorage).includes("Unsent")).toBe(keepCorner);
   });
 
   it.each([false, true])("moves a half-written message from corner through rail and center and sends once (omit context %s)", async omit => {

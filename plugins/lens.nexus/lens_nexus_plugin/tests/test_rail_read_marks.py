@@ -593,7 +593,7 @@ def test_an_agent_chat_mark_reads_its_exact_saved_history(monkeypatch, tmp_path)
     backend, _state, _requests = _backend(monkeypatch, tmp_path)
     reads = []
 
-    async def transcript(body):
+    async def transcript(body, *, with_status=None):
         reads.append((body.agent_id, body.session_id, body.expected_gateway_url, body.direction))
         return _page([_hook(3, 0, "text"), _hook(4, 0, "text")], 4)
 
@@ -614,7 +614,7 @@ def test_an_agent_chat_the_rail_first_learns_of_is_baselined_at_its_latest_outpu
     backend, _state, _requests = _backend(monkeypatch, tmp_path)
     pages = [_page([_hook(3, 0, "text")], 3), _page([_hook(3, 0, "text"), _hook(4, 0, "text")], 4)]
 
-    async def transcript(body):
+    async def transcript(body, *, with_status=None):
         return pages[0]
 
     backend._gateway_session_transcript = transcript
@@ -624,7 +624,7 @@ def test_an_agent_chat_the_rail_first_learns_of_is_baselined_at_its_latest_outpu
     # A chat with no saved history yet: everything the agent writes is new.
     empty = [{"events": [], "has_before": False, "has_after": False, "head": None}]
 
-    async def fresh(body):
+    async def fresh(body, *, with_status=None):
         return empty[0]
 
     backend._gateway_session_transcript = fresh
@@ -636,7 +636,7 @@ def test_an_agent_chat_the_rail_first_learns_of_is_baselined_at_its_latest_outpu
 def test_an_unreadable_agent_history_records_no_baseline(monkeypatch, tmp_path):
     backend, _state, _requests = _backend(monkeypatch, tmp_path)
 
-    async def broken(body):
+    async def broken(body, *, with_status=None):
         raise RuntimeError("Gateway saved history unavailable")
 
     backend._gateway_session_transcript = broken
@@ -651,7 +651,7 @@ def test_leaving_an_agent_chat_records_the_saved_history_head_it_was_watching(mo
     backend, _state, _requests = _backend(monkeypatch, tmp_path)
     reads = []
 
-    async def transcript(body):
+    async def transcript(body, *, with_status=None):
         reads.append((body.agent_id, body.session_id, body.expected_gateway_url, body.limit))
         return _page([_hook(3, 0, "text"), _hook(4, 0, "text")], 4)
 
@@ -809,7 +809,6 @@ def test_thread_unread_uses_incremental_after_cursor_when_last_at_advances(monke
 def test_rail_unread_runs_threads_and_agents_concurrently_and_coalesces_thread_list(
     monkeypatch, tmp_path
 ):
-    import time as _time
     from lens_nexus_plugin.bridge_models import NexusThreadsArgs
 
     names = [f"Chan{i}" for i in range(6)]
@@ -817,14 +816,40 @@ def test_rail_unread_runs_threads_and_agents_concurrently_and_coalesces_thread_l
     threads_payload = [{"name": n, "members": [_ME], "lastAt": 1_007} for n in names]
     list_calls = 0
 
+    # Hold the first group of reads until peers arrive. A serial implementation
+    # cannot release these barriers, regardless of how fast the machine is.
+    list_started = asyncio.Event()
+    agents_started = asyncio.Event()
+    histories_started = asyncio.Event()
+    transcripts = []
+    histories = []
+    active = peak = 0
+
+    async def enter_read(calls, key, ready):
+        nonlocal active, peak
+        calls.append(key)
+        active += 1
+        peak = max(peak, active)
+        try:
+            if len(calls) == 3:
+                ready.set()
+            await ready.wait()
+            if ready is agents_started:
+                await list_started.wait()
+            await asyncio.sleep(0)
+        finally:
+            active -= 1
+
     async def slow_handler(request: httpx.Request) -> httpx.Response:
         nonlocal list_calls
-        await asyncio.sleep(0.05)
         if request.url.path == "/api/v1/threads":
             list_calls += 1
+            list_started.set()
+            await agents_started.wait()
             return httpx.Response(200, json={"threads": threads_payload})
         for n in names:
             if request.url.path == f"/api/v1/threads/{n}/history":
+                await enter_read(histories, n, histories_started)
                 return httpx.Response(200, json={"entries": [_message(index) for index in range(1, 8)]})
         return httpx.Response(404)
 
@@ -837,8 +862,8 @@ def test_rail_unread_runs_threads_and_agents_concurrently_and_coalesces_thread_l
 
     monkeypatch.setattr(httpx, "AsyncClient", _patched_client)
 
-    async def slow_transcript(body):
-        await asyncio.sleep(0.05)
+    async def slow_transcript(body, *, with_status=None):
+        await enter_read(transcripts, (body.agent_id, body.session_id), agents_started)
         return _page([_hook(3, 0, "text"), _hook(4, 0, "text")], 4)
 
     backend._gateway_session_transcript = slow_transcript
@@ -846,8 +871,7 @@ def test_rail_unread_runs_threads_and_agents_concurrently_and_coalesces_thread_l
         _seen_thread(backend, n, 4)
 
     async def run_concurrent():
-        t0 = _time.perf_counter()
-        res_threads, res_unread = await asyncio.gather(
+        return await asyncio.gather(
             backend.threads(NexusThreadsArgs(expectedGatewayUrl=_A), None),
             backend.rail_unread(
                 NexusRailUnreadArgs(
@@ -858,12 +882,12 @@ def test_rail_unread_runs_threads_and_agents_concurrently_and_coalesces_thread_l
                 None,
             ),
         )
-        return (_time.perf_counter() - t0) * 1000.0, res_threads, res_unread
 
-    elapsed_ms, res_threads, res_unread = _run(run_concurrent())
+    res_threads, res_unread = _run(asyncio.wait_for(run_concurrent(), timeout=10))
     assert len(res_threads.threads) == 6
     assert len(res_unread.marks) == 12
     # Single-flight coalesced GET /api/v1/threads across concurrent threads() + rail_unread().
     assert list_calls == 1
-    # 12 slow (50ms) reads + 1 list (50ms) would take >= 650ms sequentially; concurrent is < 350ms.
-    assert elapsed_ms < 350.0, f"expected concurrent fan-out < 350ms, took {elapsed_ms:.1f}ms"
+    assert sorted(transcripts) == sorted(agents)
+    assert sorted(histories) == sorted(names)
+    assert peak == 3

@@ -134,7 +134,8 @@ function setup() {
     });
   };
   const flush = async () => {
-    await vi.advanceTimersByTimeAsync(20);
+    // Flowing-text updates coalesce at 80ms; advance past that window so each step flushes.
+    await vi.advanceTimersByTimeAsync(100);
     for (let i = 0; i < 8; i += 1) await Promise.resolve();
   };
   const historyReads = () =>

@@ -12,6 +12,7 @@ import { JobFilterBar, JobTable, MachinePanels, filterJobs, filtersActive, jobNe
 import { JobAside } from "./JobAside";
 import { CliLine, CliToggle, ConfirmOverlay, IdentityConfirm } from "./ScriptIdentity";
 import { attachIdentities, identityNeedsAttention, scriptsCli, useSystemIdentities, type SystemIdentity } from "./systemIdentities";
+import type { NexusUi } from "./runtime";
 
 /** Script identities with no job, under the same filters as the jobs (they are scripts with no agent). */
 function filterIdentities(identities: readonly SystemIdentity[], filters: JobFilters): SystemIdentity[] {
@@ -119,6 +120,7 @@ function LoopGroup({ id, title, count, meta, expanded, onSetFolded, children }: 
 
 export type LoopsPageProps = {
   backend: LoopsBackend;
+  ui?: NexusUi;
   projectId?: string;
   targets?: readonly string[];
   /** Project display name for human-readable previews. */
@@ -217,7 +219,7 @@ export function LoopsPage(props: LoopsPageProps) {
   return <LoopsView key={props.projectId ? JSON.stringify([props.projectId, props.gatewayUrl]) : "global"} {...props} />;
 }
 
-function LoopsView({ backend, projectId, projectName, targets = [], targetLabels, wakeTargets = targets, gatewayUrl, onOpenAllJobs, onOpenAgent, owners = [], initialQuery }: LoopsPageProps) {
+function LoopsView({ backend, ui, projectId, projectName, targets = [], targetLabels, wakeTargets = targets, gatewayUrl, onOpenAllJobs, onOpenAgent, owners = [], initialQuery }: LoopsPageProps) {
   const { data, globalData: listedGlobal, error, refresh } = useLoopsList(backend, projectId, targets, gatewayUrl, !onOpenAllJobs);
   // With an All jobs door, machine-wide jobs live behind it, not in this list.
   const globalData = projectId && onOpenAllJobs ? null : listedGlobal;
@@ -255,7 +257,7 @@ function LoopsView({ backend, projectId, projectName, targets = [], targetLabels
   const [feedback, setFeedback] = useState({ text: "", failed: false });
   const [version, setVersion] = useState(0);
   // Script identities belong to the machine-wide Jobs page, not a project's job list.
-  const scripts = useSystemIdentities(backend, !projectId);
+  const scripts = useSystemIdentities(backend, !projectId, ui, gatewayUrl);
   const [identityChange, setIdentityChange] = useState<SystemIdentity | null>(null);
   const [listCli, setListCli] = useState(false);
   const catalog = data?.loops ?? [];

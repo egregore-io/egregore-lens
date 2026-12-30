@@ -15968,8 +15968,6 @@ def register(host: BackendHost) -> None:
     host.command(notifications.notifications_mark_read)
     from lens_nexus_plugin.system_identity_commands import SystemIdentityCommands
     system_identities = SystemIdentityCommands(backend._nexus)
-    host.command(system_identities.system_identities_list)
-    host.command(system_identities.system_identity_show)
     host.command(system_identities.system_identity_revoke)
     host.command(system_identities.system_identity_restore)
     register_inventory = getattr(host, "register_active_agent_inventory", None)

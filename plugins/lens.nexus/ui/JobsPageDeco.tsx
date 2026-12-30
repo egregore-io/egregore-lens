@@ -2340,6 +2340,7 @@ export function JobsSurfaceView({
   return (
     <LoopsPage
       backend={ui.ctx.backend}
+      ui={ui}
       initialQuery={initialQuery}
       targets={targets}
       targetLabels={targetLabels}

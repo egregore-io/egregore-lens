@@ -4,6 +4,8 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LoopsPage } from "./LoopsPage";
 import { resetLoopsCacheForTest, type LoopCandidate, type LoopRow, type LoopsBackend } from "./loopsApi";
+import type { NexusUi } from "./runtime";
+import { createLegacyScriptIdentitiesAdapter, ScriptIdentitiesStore } from "./scriptIdentitiesStore";
 import { attachIdentities, scriptsCli, seenAgo, seenText, type SystemIdentity } from "./systemIdentities";
 
 afterEach(() => {
@@ -222,5 +224,140 @@ describe("script identities: Jobs page", () => {
     fireEvent.click(screen.getByRole("button", { name: "Close inspector" }));
     expect(screen.queryByRole("region", { name: "Inspect Nightly digest" })).toBeNull();
     expect(invoke).not.toHaveBeenCalledWith("system_identity_revoke", expect.anything());
+  });
+
+  it("reads script identities through ScriptIdentity over ctx.nexus.connect() without Gateway reads", async () => {
+    const encoder = new TextEncoder();
+    const decoder = new TextDecoder();
+    const sdkMethods: string[] = [];
+    const listeners = new Set<() => void>();
+    let snap = {
+      status: { connected: false, gatewayUrl: "" },
+      sourceEpoch: 1,
+      gatewayOffline: true,
+    };
+    const connect = vi.fn(async () => {
+      const controller = new AbortController();
+      return {
+        nodeId: "node-local",
+        generation: "grant-scripts",
+        daemonBootId: "boot-scripts",
+        capabilities: [],
+        signal: controller.signal,
+        current: () => !controller.signal.aborted,
+        transport: {
+          async write(bytes: Uint8Array) {
+            const call = JSON.parse(decoder.decode(bytes)) as {
+              method: string;
+              params: Record<string, unknown>;
+            };
+            sdkMethods.push(call.method);
+            if (call.method === "local.system.list") {
+              return encoder.encode(
+                JSON.stringify([
+                  {
+                    agentId: "a_pm_notice",
+                    name: "pm-notice",
+                    owner: "Supervisor",
+                    state: "active",
+                    fingerprint: { path: "/usr/local/bin/pm-notice.py", sha256: "9c2e41d7aa55" },
+                    lastSeenAt: NOW - 2 * MIN,
+                    createdAt: NOW - 20 * 86_400_000,
+                  },
+                ]),
+              );
+            }
+            if (call.method === "local.system.show" && call.params.name === "pm-notice") {
+              return encoder.encode(
+                JSON.stringify({
+                  agentId: "a_pm_notice",
+                  name: "pm-notice",
+                  owner: "Supervisor",
+                  state: "active",
+                  fingerprint: { path: "/usr/local/bin/pm-notice.py", sha256: "9c2e41d7aa55" },
+                  lastSeenAt: NOW - 2 * MIN,
+                  createdAt: NOW - 20 * 86_400_000,
+                  activity: [
+                    { event: "tier_set", at: NOW - 10 * 86_400_000, from: "agent" },
+                    {
+                      event: "fingerprint_changed",
+                      at: NOW - 3 * 3_600_000,
+                      from: { path: "/usr/local/bin/pm-notice.py", sha256: "a1f30b52ffee" },
+                    },
+                  ],
+                }),
+              );
+            }
+            throw new Error(`unexpected local query ${call.method}`);
+          },
+        },
+      };
+    });
+    const invoke = vi.fn(async (verb: string) => {
+      if (verb === "loops_list") {
+        return { loops: [digest], candidates: [found("pm-notice")], scheduler: "systemd", companion_ready: true };
+      }
+      if (verb === "loops_history") return { entries: [] };
+      throw new Error(`unexpected Gateway invoke ${verb}`);
+    });
+    const ui = {
+      store: {
+        getSnapshot: () => snap,
+        subscribe: (fn: () => void) => {
+          listeners.add(fn);
+          return () => void listeners.delete(fn);
+        },
+      },
+      ctx: {
+        backend: { invoke },
+        nexus: { connect },
+      },
+    } as unknown as NexusUi;
+
+    const store = new ScriptIdentitiesStore(
+      createLegacyScriptIdentitiesAdapter({ invoke } as LoopsBackend, ui),
+    );
+    const unsub = store.subscribe(() => undefined);
+    try {
+      store.ensureLoaded();
+      await waitFor(() => expect(store.getSnapshot().status).toBe("ready"));
+      expect(store.getSnapshot().identities).toHaveLength(1);
+      expect(store.getSnapshot().identities[0]?.name).toBe("pm-notice");
+      expect(store.getSnapshot().identities[0]?.activity).toEqual([
+        { event: "tier_set", at: NOW - 10 * 86_400_000 },
+        {
+          event: "fingerprint_changed",
+          at: NOW - 3 * 3_600_000,
+          from: { path: "/usr/local/bin/pm-notice.py", sha256: "a1f30b52ffee" },
+        },
+      ]);
+      expect(sdkMethods).toEqual(["local.system.list", "local.system.show"]);
+      expect(invoke).not.toHaveBeenCalledWith("system_identities_list", expect.anything());
+      expect(invoke).not.toHaveBeenCalledWith("system_identity_show", expect.anything());
+
+      // Switching to a remote machine hides local script identities instead of reading this computer.
+      snap = {
+        status: { connected: true, gatewayUrl: "https://remote.example.com" },
+        sourceEpoch: 2,
+        gatewayOffline: false,
+      };
+      for (const fn of listeners) fn();
+      await waitFor(() => expect(store.getSnapshot().status).toBe("unsupported"));
+      expect(store.getSnapshot().identities).toEqual([]);
+    } finally {
+      unsub();
+      store.dispose();
+    }
+
+    // Classic LoopsPage also uses ctx.nexus.connect() when ui is supplied.
+    snap = {
+      status: { connected: false, gatewayUrl: "" },
+      sourceEpoch: 3,
+      gatewayOffline: true,
+    };
+    render(<LoopsPage backend={{ invoke } as LoopsBackend} ui={ui} />);
+    await waitFor(() => expect(foundPanel().getByText("Changed")).toBeTruthy());
+    expect(invoke).not.toHaveBeenCalledWith("system_identities_list");
+    expect(invoke).not.toHaveBeenCalledWith("system_identity_show", expect.anything());
   });
 });

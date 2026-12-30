@@ -1,3 +1,4 @@
+import { Me, type OwnerProfileSnapshot } from "@egregore/nexus-sdk/objects";
 import { openSettingsLink } from "@/ui/features/app-pages/settings/settingsLinks";
 import type {
   OperatorAvatar,
@@ -8,6 +9,7 @@ import type {
   OperatorProfileRecord,
   OperatorProfileSnapshot,
 } from "@/stores/extensions/operatorProfile";
+import { isLocalOrBridgeGatewayUrl } from "./bridgeMcpGrants";
 import { getDevicesStore } from "./devicesStore";
 import {
   revokeDeviceCommand,
@@ -131,6 +133,22 @@ function parseProfileResult(raw: unknown, fallbackSource: string | null): Operat
   });
 }
 
+function operatorProfileFromSdk(
+  snap: OwnerProfileSnapshot,
+  source: string,
+): OperatorProfileRecord {
+  return Object.freeze({
+    id: snap.ownerId,
+    internalName: snap.name,
+    displayName: snap.displayName,
+    name: snap.displayName ?? snap.name,
+    avatar: parseAvatar(snap.avatar),
+    email: snap.email ?? "",
+    revision: snap.revision,
+    source,
+  });
+}
+
 function rawErrorText(error: unknown): string {
   if (error instanceof Error && error.message.trim()) return error.message.trim();
   if (typeof error === "string" && error.trim()) return error.trim();
@@ -140,7 +158,8 @@ function rawErrorText(error: unknown): string {
 function authorityKeyOf(ui: NexusUi): string {
   const snap = ui.store?.getSnapshot?.();
   return [
-    snap?.status?.connected ? (normalizeGatewayUrl(snap.status.gatewayUrl) ?? "") : "",
+    snap?.status?.connected ? "1" : "0",
+    normalizeGatewayUrl(snap?.status?.gatewayUrl) ?? "",
     snap?.sourceEpoch ?? 0,
     snap?.status?.sourceGeneration?.trim() ?? "",
     snap?.status?.writeAuthenticated === true ? "1" : "0",
@@ -287,7 +306,21 @@ export class OperatorProfileStore implements OperatorProfileProvider {
     this.unsubscribes = [];
   }
 
-  private isConnected(): boolean {
+  private hasLocalSdk(): boolean {
+    return typeof this.ui.ctx?.nexus?.connect === "function";
+  }
+
+  private isLocalTarget(): boolean {
+    const snap = this.ui.store?.getSnapshot?.();
+    const url = normalizeGatewayUrl(snap?.status?.gatewayUrl);
+    return !url || isLocalOrBridgeGatewayUrl(url);
+  }
+
+  private canUseLocalSdk(): boolean {
+    return this.hasLocalSdk() && this.isLocalTarget();
+  }
+
+  private isGatewayConnected(): boolean {
     const snap = this.ui.store?.getSnapshot?.();
     return Boolean(
       snap?.status?.connected &&
@@ -296,22 +329,35 @@ export class OperatorProfileStore implements OperatorProfileProvider {
     );
   }
 
+  private isConnected(): boolean {
+    return this.canUseLocalSdk() || this.isGatewayConnected();
+  }
+
   private currentGatewayUrl(): string | null {
     const snap = this.ui.store?.getSnapshot?.();
     if (!snap?.status?.connected || snap.gatewayOffline) return null;
     return normalizeGatewayUrl(snap.status.gatewayUrl);
   }
 
+  private currentSourceUrl(): string | null {
+    if (this.canUseLocalSdk()) {
+      const snap = this.ui.store?.getSnapshot?.();
+      return normalizeGatewayUrl(snap?.status?.gatewayUrl) ?? "bridge://local";
+    }
+    return this.currentGatewayUrl();
+  }
+
   private buildSnapshot(): OperatorProfileSnapshot {
     const uiSnap = this.ui.store?.getSnapshot?.();
     const connected = this.isConnected();
+    const devicesConnected = this.isGatewayConnected();
     const fallbackName =
       typeof uiSnap?.status?.localOperatorName === "string" &&
       uiSnap.status.localOperatorName.trim()
         ? uiSnap.status.localOperatorName.trim()
         : null;
     const dev = activeDevicesFromStore(this.ui);
-    if (connected && dev.rawDevicesError) {
+    if (devicesConnected && dev.rawDevicesError) {
       if (dev.rawDevicesError !== this.lastLoggedDevicesError) {
         this.lastLoggedDevicesError = dev.rawDevicesError;
         logSanitizedError("devices load failed", dev.rawDevicesError);
@@ -320,15 +366,15 @@ export class OperatorProfileStore implements OperatorProfileProvider {
       this.lastLoggedDevicesError = null;
     }
     const devicesFailed =
-      connected && (Boolean(dev.rawDevicesError) || dev.devicesStatus === "unavailable");
+      devicesConnected && (Boolean(dev.rawDevicesError) || dev.devicesStatus === "unavailable");
     return Object.freeze({
       status: connected ? this.profileStatus : "unavailable",
       connected,
       profile: connected ? this.profile : null,
       fallbackName,
-      devicesStatus: connected ? dev.devicesStatus : "unavailable",
-      passkeys: connected ? dev.passkeys : [],
-      devices: connected ? dev.devices : [],
+      devicesStatus: devicesConnected ? dev.devicesStatus : "unavailable",
+      passkeys: devicesConnected ? dev.passkeys : [],
+      devices: devicesConnected ? dev.devices : [],
       error: connected ? this.profileError : null,
       devicesError: devicesFailed ? DEVICES_LOAD_ERROR : null,
     });
@@ -347,7 +393,9 @@ export class OperatorProfileStore implements OperatorProfileProvider {
 
   ensureLoaded(): void {
     if (!this.isConnected()) return;
-    getDevicesStore(this.ui).ensureLoaded();
+    if (this.isGatewayConnected()) {
+      getDevicesStore(this.ui).ensureLoaded();
+    }
     if (this.profileStatus === "idle" || this.profileStatus === "unavailable") {
       void this.refreshProfileRecord();
     }
@@ -359,20 +407,24 @@ export class OperatorProfileStore implements OperatorProfileProvider {
       this.publish();
       return;
     }
-    getDevicesStore(this.ui).refreshNow();
+    if (this.isGatewayConnected()) {
+      getDevicesStore(this.ui).refreshNow();
+    }
     await this.refreshProfileRecord();
   };
 
   private refreshProfileRecord = async (): Promise<void> => {
     if (this.inFlight) return this.inFlight;
+    const useLocalSdk = this.canUseLocalSdk();
     const backend = this.ui.ctx?.backend;
-    const gatewayUrl = this.currentGatewayUrl();
-    if (!backend || !gatewayUrl) {
+    const sourceUrl = this.currentSourceUrl();
+    if (!sourceUrl || (!useLocalSdk && !backend)) {
       this.profileStatus = "unavailable";
       this.publish();
       return;
     }
     const gen = this.generation;
+    const startAuthorityKey = authorityKeyOf(this.ui);
     if (this.profileStatus !== "ready") {
       this.profileStatus = "loading";
       this.publish();
@@ -380,11 +432,27 @@ export class OperatorProfileStore implements OperatorProfileProvider {
     let run!: Promise<void>;
     run = (async () => {
       try {
-        const raw = await backend.invoke<unknown>("operator_profile_get", {
-          expectedGatewayUrl: gatewayUrl,
-        });
-        if (gen !== this.generation) return;
-        const parsed = parseProfileResult(raw, gatewayUrl);
+        let parsed: OperatorProfileRecord | null;
+        if (useLocalSdk) {
+          const binding = await this.ui.ctx!.nexus!.connect();
+          if (gen !== this.generation || authorityKeyOf(this.ui) !== startAuthorityKey) return;
+          const answer = await Me.read(binding);
+          if (gen !== this.generation || authorityKeyOf(this.ui) !== startAuthorityKey) return;
+          if (answer.state !== "done") {
+            throw new Error(
+              answer.state === "refused" && answer.reason
+                ? answer.reason
+                : "Local Nexus could not read operator profile.",
+            );
+          }
+          parsed = operatorProfileFromSdk(answer.value, sourceUrl);
+        } else {
+          const raw = await backend!.invoke<unknown>("operator_profile_get", {
+            expectedGatewayUrl: sourceUrl,
+          });
+          if (gen !== this.generation || authorityKeyOf(this.ui) !== startAuthorityKey) return;
+          parsed = parseProfileResult(raw, sourceUrl);
+        }
         if (!parsed) {
           throw new Error("Nexus returned an unreadable profile response.");
         }

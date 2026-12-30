@@ -1,9 +1,11 @@
-// Script system identities on Nexus > Jobs. The Gateway routes behind
-// `nexus admin scripts list|show|revoke|restore` are read through the plugin's
-// system_identit* commands; a Gateway that refuses or lacks them reads as
-// "not available yet" and never as invented identities.
+// Script system identities on Nexus > Jobs. Reads go straight through the local
+// Nexus SDK `ScriptIdentity` object over `ctx.nexus.connect()`; a daemon that
+// refuses them reads as "not available yet" and never as invented identities.
+import { ScriptIdentity, type ScriptIdentitySnapshot } from "@egregore/nexus-sdk/objects";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { isLocalOrBridgeGatewayUrl } from "./bridgeMcpGrants";
 import type { LoopCandidate, LoopRow, LoopsBackend } from "./loopsApi";
+import type { NexusUi } from "./runtime";
 
 export type Fingerprint = { path: string; sha256: string };
 export type IdentityActivity = { event: string; at: number; from?: Fingerprint };
@@ -126,13 +128,78 @@ export type IdentitiesState = {
   setState(name: string, action: "revoke" | "restore"): Promise<void>;
 };
 
+export function systemIdentityFromSdk(row: ScriptIdentitySnapshot): SystemIdentity {
+  const out: SystemIdentity = {
+    agentId: row.agentId,
+    name: row.name,
+    owner: row.owner,
+    state: row.state,
+    fingerprint: row.fingerprint ? { path: row.fingerprint.path, sha256: row.fingerprint.sha256 } : null,
+    lastSeenAt: row.lastSeenAt,
+    createdAt: row.createdAt,
+  };
+  if (row.activity) {
+    out.activity = row.activity.map((entry) => {
+      const from =
+        entry.event === "fingerprint_changed" &&
+        entry.from &&
+        typeof entry.from === "object"
+          ? { path: entry.from.path, sha256: entry.from.sha256 }
+          : undefined;
+      return from ? { event: entry.event, at: entry.at, from } : { event: entry.event, at: entry.at };
+    });
+  }
+  return out;
+}
+
+export async function readScriptIdentitiesOverSdk(
+  ui: NexusUi,
+): Promise<Readonly<{ supported: false } | { supported: true; identities: readonly SystemIdentity[] }>> {
+  const connect = ui.ctx?.nexus?.connect;
+  if (typeof connect !== "function") {
+    throw new Error("Local Nexus SDK connection is unavailable.");
+  }
+  const binding = await connect();
+  const answer = await ScriptIdentity.listDetailed(binding);
+  if (answer.state === "done") {
+    return {
+      supported: true,
+      identities: answer.value.map(systemIdentityFromSdk),
+    };
+  }
+  if (answer.state === "refused") {
+    return { supported: false };
+  }
+  throw new Error("Local Nexus could not read script identities.");
+}
+
 /** Reads identities and their activity; revoke and restore call the real commands, then re-read. */
-export function useSystemIdentities(backend: LoopsBackend, enabled = true): IdentitiesState {
+export function useSystemIdentities(
+  backend: LoopsBackend,
+  enabled = true,
+  ui?: NexusUi,
+  gatewayUrl?: string,
+): IdentitiesState {
   const [identities, setIdentities] = useState<SystemIdentity[] | null | false>(null);
   const generation = useRef(0);
   const refresh = useCallback(async () => {
     const request = ++generation.current;
     if (!enabled) return;
+    if (typeof ui?.ctx?.nexus?.connect === "function") {
+      const activeGateway = gatewayUrl ?? ui.store?.getSnapshot?.().status?.gatewayUrl;
+      if (activeGateway && !isLocalOrBridgeGatewayUrl(activeGateway)) {
+        if (request === generation.current) setIdentities(false);
+        return;
+      }
+      try {
+        const result = await readScriptIdentitiesOverSdk(ui);
+        if (request !== generation.current) return;
+        setIdentities(result.supported ? [...result.identities] : false);
+      } catch {
+        if (request === generation.current) setIdentities(false);
+      }
+      return;
+    }
     let list: ListReply | null = null;
     try {
       list = await backend.invoke<ListReply>("system_identities_list");
@@ -153,8 +220,23 @@ export function useSystemIdentities(backend: LoopsBackend, enabled = true): Iden
       }
     }));
     if (request === generation.current) setIdentities(detailed);
-  }, [backend, enabled]);
+  }, [backend, enabled, ui, gatewayUrl]);
   useEffect(() => { void refresh(); }, [refresh]);
+  useEffect(() => {
+    if (!enabled || typeof ui?.store?.subscribe !== "function") return;
+    const keyOf = () => {
+      const snap = ui.store?.getSnapshot?.();
+      return `${snap?.sourceEpoch ?? 0}\0${snap?.status?.gatewayUrl?.trim() ?? ""}\0${snap?.gatewayOffline ? "1" : "0"}`;
+    };
+    let lastKey = keyOf();
+    return ui.store.subscribe(() => {
+      const nextKey = keyOf();
+      if (nextKey !== lastKey) {
+        lastKey = nextKey;
+        void refresh();
+      }
+    });
+  }, [enabled, ui, refresh]);
   const setState = useCallback(async (name: string, action: "revoke" | "restore") => {
     await backend.invoke(action === "revoke" ? "system_identity_revoke" : "system_identity_restore", { name });
     await refresh();

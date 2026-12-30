@@ -168,3 +168,120 @@ test("retiring a main-frame scope rejects a profile read still awaiting connecti
   assert.equal(await read(), 1);
   assert.equal(sender.listenerCount("destroyed"), 0);
 });
+
+test("Me.read and ScriptIdentity run through both window grants and readLocal on one shared connection", async () => {
+  const { Agent, Me, ScriptIdentity, permits } = await import("@egregore/nexus-sdk/objects");
+  const { nexusWindows } = require("./nexusPort.cjs");
+  const sender = new (require("node:events").EventEmitter)();
+  sender.mainFrame = {};
+  sender.isDestroyed = () => false;
+  const event = { sender, senderFrame: sender.mainFrame };
+  let connections = 0;
+  const observed = [];
+  const windows = nexusWindows(async () => {
+    connections++;
+    return {
+      daemonBootId: "boot-me",
+      nodeId: "node-local",
+      capabilities: [],
+      transport: {
+        async write(bytes, options) {
+          const call = JSON.parse(new TextDecoder().decode(bytes));
+          if (options.authorize && !options.authorize(call, [])) {
+            throw Object.assign(new Error("not_reached"), { state: "not_reached" });
+          }
+          observed.push([call.method, options.operator]);
+          if (call.method === "owner.profile.get") {
+            return Buffer.from(JSON.stringify({
+              ownerId: "h_owner_1",
+              name: "operator",
+              email: "owner@example.com",
+              shareEmailWithPeers: false,
+              updatedAtMs: 1_797_000_000_000,
+            }));
+          }
+          if (call.method === "metadata.get" && call.params.entity === "agent" && call.params.id === "h_owner_1") {
+            return Buffer.from(JSON.stringify({
+              entity: "agent",
+              id: "h_owner_1",
+              metadata: { displayName: "Owner Name", email: "ignored-public@example.com" },
+              revision: 3,
+              etag: "rev-3",
+            }));
+          }
+          if (call.method === "local.system.list") {
+            return Buffer.from(JSON.stringify([
+              {
+                agentId: "a_script_1",
+                name: "nightly-watch",
+                owner: "Supervisor",
+                state: "active",
+                fingerprint: { path: "/usr/local/bin/nightly-watch.py", sha256: "abc12345" },
+                lastSeenAt: 1_797_000_100_000,
+                createdAt: 1_796_000_000_000,
+              },
+            ]));
+          }
+          if (call.method === "local.system.show" && call.params.name === "nightly-watch") {
+            return Buffer.from(JSON.stringify({
+              agentId: "a_script_1",
+              name: "nightly-watch",
+              owner: "Supervisor",
+              state: "active",
+              fingerprint: { path: "/usr/local/bin/nightly-watch.py", sha256: "abc12345" },
+              lastSeenAt: 1_797_000_100_000,
+              createdAt: 1_796_000_000_000,
+              activity: [{ event: "tier_set", at: 1_796_500_000_000, from: "agent" }],
+            }));
+          }
+          throw Object.assign(new Error("unexpected"), { state: "refused" });
+        },
+      },
+    };
+  }, () => ({ Agent, Me, ScriptIdentity, permits }));
+
+  const grant = await windows.grant(event, "boot-me", () => true);
+  const send = bytes => windows.dispatch(event, grant.generation, bytes);
+  const binding = { ...grant, current: () => true, signal: new AbortController().signal, transport: { write: send } };
+
+  const profile = await Me.read(binding);
+  assert.equal(profile.state, "done");
+  assert.equal(profile.value.ownerId, "h_owner_1");
+  assert.equal(profile.value.displayName, "Owner Name");
+  assert.equal(profile.value.email, "owner@example.com");
+  assert.equal(profile.value.revision, 3);
+
+  const scripts = await ScriptIdentity.listDetailed(binding);
+  assert.equal(scripts.state, "done");
+  assert.equal(scripts.value.length, 1);
+  assert.equal(scripts.value[0].name, "nightly-watch");
+  assert.deepEqual(scripts.value[0].activity, [{ event: "tier_set", at: 1_796_500_000_000, from: "agent" }]);
+
+  // Window metadata reads through permitsMe must stay strictly scoped to h_* owner IDs.
+  const disallowed = await send(Buffer.from(JSON.stringify({
+    mode: "query",
+    method: "metadata.get",
+    params: { entity: "agent", id: "a_other" },
+  })));
+  assert.equal(disallowed, "not_reached");
+
+  // Trusted main-process reads share the exact same Nexus connection.
+  const mainProfile = await windows.readLocal(event, localBinding => Me.read(localBinding));
+  assert.equal(mainProfile.state, "done");
+  assert.equal(mainProfile.value.email, "owner@example.com");
+
+  const mainScripts = await windows.readLocal(event, localBinding => ScriptIdentity.list(localBinding));
+  assert.equal(mainScripts.state, "done");
+  assert.equal(mainScripts.value[0].name, "nightly-watch");
+
+  assert.equal(connections, 1);
+  assert.deepEqual(observed, [
+    ["owner.profile.get", true],
+    ["metadata.get", true],
+    ["local.system.list", true],
+    ["local.system.show", true],
+    ["owner.profile.get", true],
+    ["metadata.get", true],
+    ["local.system.list", true],
+  ]);
+});

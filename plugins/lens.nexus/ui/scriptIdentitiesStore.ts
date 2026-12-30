@@ -12,9 +12,10 @@
  */
 
 import { useCallback, useEffect, useSyncExternalStore } from "react";
+import { isLocalOrBridgeGatewayUrl } from "./bridgeMcpGrants";
 import { subscribeLoopsChanged, type LoopsBackend } from "./loopsApi";
 import type { NexusUi } from "./runtime";
-import type { SystemIdentity } from "./systemIdentities";
+import { readScriptIdentitiesOverSdk, type SystemIdentity } from "./systemIdentities";
 
 type ListReply = { available: boolean; identities?: SystemIdentity[] };
 type ShowReply = { available: boolean; identity?: SystemIdentity };
@@ -45,9 +46,19 @@ const IDLE_SNAPSHOT: ScriptIdentitiesSnapshot = {
   revision: 0,
 };
 
+function scriptIdentitySourceKey(ui?: NexusUi): string {
+  const snap = ui?.store?.getSnapshot?.();
+  return [
+    snap?.sourceEpoch ?? 0,
+    snap?.status?.gatewayUrl?.trim() ?? "",
+    snap?.gatewayOffline ? "1" : "0",
+  ].join("\0");
+}
+
 /**
- * Named legacy adapter over today's `system_identities_list` and
- * `system_identity_show` commands. One instance per `LoopsBackend`.
+ * Adapter for script system identities. Uses the local Nexus SDK
+ * `ScriptIdentity` object via `ui.ctx.nexus.connect()` when available,
+ * without falling back to local Gateway HTTP.
  */
 export function createLegacyScriptIdentitiesAdapter(
   backend: LoopsBackend,
@@ -55,6 +66,21 @@ export function createLegacyScriptIdentitiesAdapter(
 ): ScriptIdentitiesAdapter {
   return {
     async readIdentities(): Promise<ScriptIdentitiesReadResult> {
+      if (typeof ui?.ctx?.nexus?.connect === "function") {
+        const startKey = scriptIdentitySourceKey(ui);
+        const gatewayUrl = ui.store?.getSnapshot?.().status?.gatewayUrl;
+        if (gatewayUrl && !isLocalOrBridgeGatewayUrl(gatewayUrl)) {
+          return { supported: false };
+        }
+        const result = await readScriptIdentitiesOverSdk(ui);
+        if (scriptIdentitySourceKey(ui) !== startKey) {
+          const currentUrl = ui.store?.getSnapshot?.().status?.gatewayUrl;
+          if (currentUrl && !isLocalOrBridgeGatewayUrl(currentUrl)) {
+            return { supported: false };
+          }
+        }
+        return result;
+      }
       const list = await backend.invoke<ListReply>("system_identities_list");
       if (!list?.available || !Array.isArray(list.identities)) {
         return { supported: false };
@@ -81,11 +107,11 @@ export function createLegacyScriptIdentitiesAdapter(
       });
       let unsubEpoch = () => {};
       if (typeof ui?.store?.subscribe === "function") {
-        let lastEpoch = ui.store.getSnapshot?.().sourceEpoch;
+        let lastKey = scriptIdentitySourceKey(ui);
         unsubEpoch = ui.store.subscribe(() => {
-          const nextEpoch = ui.store.getSnapshot?.().sourceEpoch;
-          if (nextEpoch !== lastEpoch) {
-            lastEpoch = nextEpoch;
+          const nextKey = scriptIdentitySourceKey(ui);
+          if (nextKey !== lastKey) {
+            lastKey = nextKey;
             listener();
           }
         });

@@ -6,6 +6,7 @@ import type { AgentNotice, AgentReach, DockedChatProps, ReachableAgent } from "@
 import { SurfaceFrameContext } from "@/ui/workbench/frame/surfaceHeader";
 import { resolveAgentActivity } from "./agentActivity";
 import { DockedChatLookedAtContext, makeConversation, returnDraftToSession } from "./components/Conversation";
+import { exactAgentSideChatBinding } from "./exactAgentSideChat";
 import { switcherOrder } from "./components/PhoneAgentSwitcher";
 import { useNexusSnapshot } from "./hooks";
 import { isLivePresence, isRemoteMember, isSignInRequiredPresence, isUnreachablePresence, remoteNodeOf, SIGN_IN_REQUIRED_LABEL, type NexusMember } from "./model";
@@ -87,18 +88,17 @@ export function createAgentReach(ui: NexusUi): AgentReach & { dispose(): void } 
     const chatBinding = useMemo(
       () =>
         gatewayUrl && agentId && sessionId
-          ? {
-              version: 1 as const,
-              kind: "agent" as const,
-              target: {
+          ? exactAgentSideChatBinding(
+              {
                 gatewayUrl,
                 agentId,
                 sessionId,
                 ...(node ? { node } : {}),
               },
-            }
+              target,
+            )
           : undefined,
-      [agentId, gatewayUrl, node, sessionId],
+      [agentId, gatewayUrl, node, sessionId, target],
     );
     const frameValue = useMemo(
       () => ({

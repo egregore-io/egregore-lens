@@ -1,7 +1,8 @@
 // The agents one can write to from anywhere in Lens. The plugin that knows
 // them registers here; Lens itself knows no agent program.
-import type { ComponentType, ReactNode } from "react";
+import type { ReactNode } from "react";
 import { useSyncExternalStore } from "react";
+import type { LucideIcon } from "lucide-react";
 import type { ComposerDraft } from "@/ui/features/chat/composer/ComposerDraft";
 import type { AgentPeekSession } from "@/ui/features/references/references";
 
@@ -36,7 +37,7 @@ export type UnsentWords = Readonly<{ text: string; files: ComposerDraft; clear()
 
 /** What the person is looking at alongside a docked chat. */
 export type DockedChatContext = Readonly<{
-  icon?: ComponentType<{ "aria-hidden"?: boolean }>;
+  icon?: LucideIcon;
   words: string;
   title: string;
   link: string;

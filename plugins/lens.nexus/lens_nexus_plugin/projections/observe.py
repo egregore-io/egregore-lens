@@ -9803,7 +9803,10 @@ class TopicEventReader:
         *,
         initial_after_seq: dict[str, int] | None = None,
         initial_stream_epoch: str | None = None,
+        members_covered: bool = False,
     ) -> None:
+        self._members_covered = members_covered
+        self._member_task: asyncio.Task | None = None
         self.base_url = base_url
         self.topics = topics
         self._headers = headers
@@ -10023,6 +10026,26 @@ class TopicEventReader:
                 cap = _LOCAL_UNAVAILABLE_BACKOFF_MAX_S if unavailable else _BACKOFF_MAX_S
                 backoff = min(backoff * 2, cap)
 
+    def set_member_coverage(self, covered: bool) -> None:
+        with self._loop_lock:
+            self._members_covered = covered
+            loop = self._loop
+        if loop is not None:
+            try:
+                loop.call_soon_threadsafe(self._sync_member_stream)
+            except RuntimeError:
+                pass  # The next socket starts with the current setting.
+
+    def _sync_member_stream(self) -> None:
+        if self._loop is not asyncio.get_running_loop():
+            return
+        if self._members_covered or self._stop.is_set():
+            if self._member_task is not None:
+                self._member_task.cancel()
+                self._member_task = None
+        elif self._member_task is None:
+            self._member_task = asyncio.create_task(self._consume_member_events())
+
     async def _run_ws_once(self) -> None:
         stop_async = asyncio.Event()
         loop = asyncio.get_running_loop()
@@ -10035,8 +10058,7 @@ class TopicEventReader:
         stopper = asyncio.create_task(stop_async.wait())
         # Local changes already arrive on the daemon live subscription.
         tasks = [runner, stopper]
-        if urlsplit(self.base_url).hostname not in ("127.0.0.1", "localhost", "::1"):
-            tasks.append(asyncio.create_task(self._consume_member_events()))
+        self._sync_member_stream()
         try:
             done, _pending = await asyncio.wait(
                 {runner, stopper}, return_when=asyncio.FIRST_COMPLETED
@@ -10052,14 +10074,16 @@ class TopicEventReader:
                 runner.cancel()
                 await asyncio.gather(runner, return_exceptions=True)
         finally:
+            with self._loop_lock:
+                self._loop = None
+                self._stop_async = None
+            if self._member_task is not None:
+                tasks.append(self._member_task)
+                self._member_task = None
             for task in tasks:
                 if not task.done():
                     task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
-            with self._loop_lock:
-                if self._loop is loop:
-                    self._loop = None
-                    self._stop_async = None
             self.live = False
             if not self._stop.is_set():
                 self._had_disconnect = True

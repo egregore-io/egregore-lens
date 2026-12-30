@@ -274,3 +274,19 @@ def test_local_roster_discards_late_replies_and_refusals_without_gateway(monkeyp
             await first
 
     asyncio.run(run())
+
+
+def test_loopback_tunnel_keeps_its_own_roster_and_member_stream():
+    url = "http://127.0.0.1:4200"
+    backend = NexusBackend(_DummyHost({"gatewayChoice": "manual", "gatewayUrl": url}))
+    app = SimpleNamespace(agent_list=AsyncMock())
+    backend._local_bridge_mode = True
+    with patch("lens_nexus_plugin.backend._local_gateway_address", return_value="http://127.0.0.1:4100"):
+        assert not backend._sdk_roster(app)
+        assert not backend._sdk_roster(app, url)
+        assert not backend._covers_member_events(url)
+    with patch("lens_nexus_plugin.backend._local_gateway_address", return_value=url):
+        assert backend._sdk_roster(app)
+        assert backend._covers_member_events(url)
+        backend._local_bridge_mode = False
+        assert not backend._covers_member_events(url)

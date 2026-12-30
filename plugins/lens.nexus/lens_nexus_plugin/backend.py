@@ -2527,6 +2527,7 @@ class NexusBackend:
             # B1: into the plugin's own lanes on the Lens bus.
             self._route_fleet(url, event)
 
+        coverage = {"members_covered": True} if self._covers_member_events(url) else {}
         if prev_after_seq or prev_stream_epoch:
             self._fleet = TopicEventReader(
                 url,
@@ -2535,9 +2536,10 @@ class NexusBackend:
                 emit,
                 initial_after_seq=prev_after_seq,
                 initial_stream_epoch=prev_stream_epoch,
+                **coverage,
             )
         else:
-            self._fleet = TopicEventReader(url, dict(headers), desired_topics, emit)
+            self._fleet = TopicEventReader(url, dict(headers), desired_topics, emit, **coverage)
         set_fleet_auth_error = getattr(self._fleet, "set_on_auth_error", None)
         if callable(set_fleet_auth_error):
             def on_fleet_auth_error(rejected_bearer: str | None) -> None:
@@ -4209,7 +4211,7 @@ class NexusBackend:
             return False
         if choice == "manual" and isinstance(url, str) and url.strip():
             clean = url.strip()
-            return clean != "bridge://local" and not is_local_gateway_url(clean)
+            return not _same_nexus(clean, _LOCAL_BRIDGE)
         return False
 
     async def set_local_bridge_mode(
@@ -4217,6 +4219,9 @@ class NexusBackend:
     ) -> NexusOkResult:
         """Toggle opt-in local daemon-IPC resolution for Python status/members callers."""
         self._local_bridge_mode = bool(body.enabled)
+        reader = self._fleet
+        if reader is not None and hasattr(reader, "set_member_coverage"):
+            reader.set_member_coverage(self._covers_member_events(reader.base_url))
         return NexusOkResult(ok=True)
 
     def _uses_bridge(self, selector: str | None) -> bool:
@@ -4256,16 +4261,21 @@ class NexusBackend:
         )
 
     def _sdk_roster(self, app_handle: Any, selector: str | None = None) -> bool:
-        selected = selector or self._configured_gateway()
-        if self._uses_bridge(selector) and not selector and self._host.storage.get("gatewayChoice") != "manual":
+        if self._uses_bridge(selector):
             return True
         if not callable(getattr(app_handle, "agent_list", None)):
-            return self._uses_bridge(selector)
-        if not is_local_gateway_url(selected):
             return False
-        if selected and not _same_nexus(selected, _LOCAL_BRIDGE):
+        selected = selector or self._configured_gateway()
+        if self._is_remote_gateway_override():
+            return False
+        if not selected or _same_nexus(selected, _LOCAL_BRIDGE):
+            return True
+        if is_local_gateway_url(selected):
             raise PluginCommandError("Cannot verify local roster source", kind="unavailable")
-        return True
+        return False
+
+    def _covers_member_events(self, url: str) -> bool:
+        return self._local_bridge_mode and not self._is_remote_gateway_override() and _same_nexus(url, _LOCAL_BRIDGE)
 
     async def _local_members(self, app_handle: Any) -> NexusMembersResult:
         source = (self._session_source_generation, self._configured_gateway(), self._local_bridge_mode)

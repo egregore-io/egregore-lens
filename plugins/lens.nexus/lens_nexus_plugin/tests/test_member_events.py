@@ -206,12 +206,17 @@ def test_the_topic_reader_runs_the_member_stream_beside_its_socket(monkeypatch):
     assert cancelled == [True]
 
     reader.base_url = "http://127.0.0.1:4100"
+    reader.set_member_coverage(True)
     async def local_socket():
         await asyncio.sleep(0)
     started.clear()
     monkeypatch.setattr(reader, "_connect_and_consume", local_socket)
     asyncio.run(reader._run_ws_once())
     assert not started.is_set()
+
+    reader.set_member_coverage(False)
+    asyncio.run(reader._run_ws_once())
+    assert started.is_set()
 
 
 @pytest.mark.loopback

@@ -174,6 +174,14 @@ impl SeqCoverage {
 }
 
 #[derive(Debug, Clone)]
+struct PendingTextPiece {
+    text: String,
+    live_seq: Option<u64>,
+    step: Option<u64>,
+    occurred_at: Option<i64>,
+}
+
+#[derive(Debug, Clone)]
 struct TextSlot {
     text: String,
     live_seq: Option<u64>,
@@ -181,7 +189,7 @@ struct TextSlot {
     occurred_at: Option<i64>,
     /// Out-of-order text pieces waiting for a missing turn-wide `pieceSeq` gap below them.
     /// Empty for in-order turns; flushed into `text` in strict ascending `pieceSeq` order.
-    pending_ooo: BTreeMap<u64, (String, Option<u64>, Option<u64>, Option<i64>)>,
+    pending_ooo: BTreeMap<u64, PendingTextPiece>,
 }
 
 impl TextSlot {
@@ -243,8 +251,8 @@ impl RunningTurn {
         let mut total = 0usize;
         for (k, v) in &self.text_by_kind {
             total = total.saturating_add(k.len()).saturating_add(v.text.len());
-            for (t, _, _, _) in v.pending_ooo.values() {
-                total = total.saturating_add(t.len());
+            for p in v.pending_ooo.values() {
+                total = total.saturating_add(p.text.len());
             }
         }
         for (k, v) in &self.tool_calls {
@@ -272,10 +280,10 @@ impl RunningTurn {
                 break;
             };
             if let Some(slot) = self.text_by_kind.get_mut(&kind)
-                && let Some((txt, lseq, step, ts)) = slot.pending_ooo.remove(&next)
+                && let Some(p) = slot.pending_ooo.remove(&next)
             {
-                slot.text.push_str(&txt);
-                slot.update_meta(lseq, step, ts);
+                slot.text.push_str(&p.text);
+                slot.update_meta(p.live_seq, p.step, p.occurred_at);
                 self.coverage.insert_prefix(next);
             }
         }
@@ -467,7 +475,12 @@ impl RunningTurn {
                             } else if slot.pending_ooo.len() < MAX_MAP_ITEMS {
                                 slot.pending_ooo.insert(
                                     s,
-                                    (text.to_string(), frame_seq, frame_step, frame_ts),
+                                    PendingTextPiece {
+                                        text: text.to_string(),
+                                        live_seq: frame_seq,
+                                        step: frame_step,
+                                        occurred_at: frame_ts,
+                                    },
                                 );
                             } else {
                                 self.truncated = true;
@@ -551,22 +564,22 @@ impl RunningTurn {
                 }
                 frames.push(frame);
             }
-            for (&pseq, (txt, lseq, step, ts)) in &slot.pending_ooo {
+            for (&pseq, p) in &slot.pending_ooo {
                 let mut pf = json!({
                     "event": "live.piece",
                     "sessionId": self.meta.session_id,
                     "agentId": self.meta.agent_id,
                     "helperId": self.meta.helper_id,
                     "bootId": self.meta.boot_id,
-                    "liveSeq": lseq,
-                    "step": step,
-                    "occurredAt": ts,
+                    "liveSeq": p.live_seq,
+                    "step": p.step,
+                    "occurredAt": p.occurred_at,
                     "walKey": self.meta.wal_key,
                     "data": {
                         "pieceKind": kind,
                         "turnId": self.meta.turn_id,
                         "pieceSeq": pseq,
-                        "payload": { "text": txt },
+                        "payload": { "text": p.text },
                     }
                 });
                 if self.ended

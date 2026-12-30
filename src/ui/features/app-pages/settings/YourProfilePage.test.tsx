@@ -507,4 +507,76 @@ describe("YourProfilePage", () => {
       unregister();
     }
   });
+
+  it("supports durable owner rename, linked-computer preview, and share-email switch when owner profile is available", async () => {
+    const fake = createFakeProfileProvider({
+      profile: {
+        id: "h_owner01",
+        internalName: "Studio Owner",
+        displayName: null,
+        name: "Studio Owner",
+        avatar: { kind: "identicon", seed: "seed-initial" },
+        email: "owner@example.com",
+        shareEmailWithPeers: false,
+        ownerProfileSupported: true,
+        ownerProfileUpdatedAtMs: 100,
+        revision: 1,
+        source: "http://127.0.0.1:4100",
+      },
+    });
+    fake.updateProfile.mockImplementation(async (patch: OperatorProfilePatch) => {
+      const cur = fake.provider.getSnapshot().profile!;
+      const nextName = "name" in patch && patch.name ? patch.name : cur.name;
+      const updated: OperatorProfileRecord = {
+        ...cur,
+        internalName: nextName,
+        displayName: null,
+        name: nextName,
+        email: "email" in patch ? (patch.email ?? "") : cur.email,
+        shareEmailWithPeers:
+          "shareEmailWithPeers" in patch
+            ? Boolean(patch.shareEmailWithPeers)
+            : cur.shareEmailWithPeers,
+        ownerProfileUpdatedAtMs: (cur.ownerProfileUpdatedAtMs ?? 100) + 1,
+      };
+      fake.setState({ profile: updated });
+      return updated;
+    });
+    const unregister = registerOperatorProfileProvider(fake.provider);
+    try {
+      render(<YourProfilePage />);
+
+      // Linked-computer preview row replaces the local-only disclaimer.
+      expect(screen.getByText(/on a linked computer/i)).toBeTruthy();
+      expect(screen.queryByText(/Shown across Lens on this computer\./i)).toBeNull();
+
+      // Blank name is rejected locally without sending an invalid rename to Nexus.
+      const nameInput = screen.getByLabelText("Your name") as HTMLInputElement;
+      fireEvent.change(nameInput, { target: { value: "   " } });
+      fireEvent.blur(nameInput);
+      expect(screen.getByText("Enter your name.")).toBeTruthy();
+      expect(fake.updateProfile).not.toHaveBeenCalled();
+
+      // Non-empty name sends durable `name` update and reflects across all 3 preview lines.
+      fireEvent.change(nameInput, { target: { value: "Primary Operator" } });
+      expect(screen.getAllByText("Primary Operator").length).toBe(3);
+      fireEvent.blur(nameInput);
+      await waitFor(() =>
+        expect(fake.updateProfile).toHaveBeenCalledWith({ name: "Primary Operator" }),
+      );
+
+      // Share email switch persists shareEmailWithPeers via Nexus owner profile.
+      const shareSwitch = screen.getByRole("switch", {
+        name: "Show my email to people I am linked with",
+      });
+      expect(shareSwitch.getAttribute("aria-checked")).toBe("false");
+      fireEvent.click(shareSwitch);
+      await waitFor(() =>
+        expect(fake.updateProfile).toHaveBeenCalledWith({ shareEmailWithPeers: true }),
+      );
+      await waitFor(() => expect(shareSwitch.getAttribute("aria-checked")).toBe("true"));
+    } finally {
+      unregister();
+    }
+  });
 });

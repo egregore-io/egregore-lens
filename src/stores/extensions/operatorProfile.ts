@@ -10,14 +10,19 @@ export type OperatorProfileRecord = Readonly<{
   name: string;
   avatar: OperatorAvatar | null;
   email: string;
+  shareEmailWithPeers?: boolean;
+  ownerProfileSupported?: boolean;
+  ownerProfileUpdatedAtMs?: number | null;
   revision: number;
   source: string | null;
 }>;
 
 export type OperatorProfilePatch = Readonly<{
+  name?: string;
   displayName?: string | null;
   avatar?: OperatorAvatar | null;
   email?: string | null;
+  shareEmailWithPeers?: boolean;
 }>;
 
 export type OperatorProfilePasskey = Readonly<{

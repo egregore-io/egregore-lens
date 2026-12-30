@@ -248,6 +248,10 @@ def test_operator_profile_read_and_update_on_human_identity_metadata(monkeypatch
                     "node": {"id": "n1", "name": "local", "local": True},
                 },
             }
+        if path == "/api/v1/owner/profile":
+            err = PluginCommandError("nexus gateway 404 on /api/v1/owner/profile", kind="upstream")
+            err.status_code = 404  # type: ignore[attr-defined]
+            raise err
         assert path == "/api/v1/agents/h_owner01/metadata"
         return {"metadata": dict(state["metadata"]), "revision": state["revision"]}
 
@@ -330,3 +334,164 @@ def test_operator_profile_read_and_update_on_human_identity_metadata(monkeypatch
             )
         )
     assert len(patched_calls) == before_len
+
+    # Peer email visibility requires owner profile support — rejected with zero writes on legacy Gateway
+    with pytest.raises(PluginCommandError):
+        asyncio.run(
+            backend.operator_profile_update(
+                NexusOperatorProfileUpdateArgs(shareEmailWithPeers=True),
+                None,  # type: ignore[arg-type]
+            )
+        )
+    assert len(patched_calls) == before_len
+
+
+def test_operator_profile_uses_private_owner_profile_route_and_scrubs_legacy_metadata(
+    monkeypatch,
+) -> None:
+    from lens_nexus_plugin.bridge_models import (
+        NexusOperatorProfileGetArgs,
+        NexusOperatorProfileUpdateArgs,
+    )
+
+    storage = _MemStorage({"gatewayUrl": "http://127.0.0.1:7777"})
+    host = _FakeHost(storage)
+    backend = backend_module.NexusBackend(host)
+
+    owner_state: dict[str, Any] = {
+        "ownerId": "h_owner01",
+        "name": "Initial Operator",
+        "email": "private@example.com",
+        "shareEmailWithPeers": False,
+        "updatedAtMs": 1000,
+    }
+    meta_state: dict[str, Any] = {
+        "metadata": {
+            "email": "stale-legacy@example.com",
+            "displayName": "Stale Metadata Label",
+        },
+        "revision": 4,
+    }
+    owner_patches: list[dict[str, Any]] = []
+    meta_patches: list[dict[str, Any]] = []
+    fail_owner_get_status: list[int] = []
+
+    class _FakeClient:
+        configured_gateway = "http://127.0.0.1:7777"
+        auth = None
+
+    async def _fake_source_client(_url):
+        return _FakeClient()
+
+    async def _fake_get(path: str, params: dict[str, Any] | None = None, **kwargs):
+        if path == "/api/v1/identities/resolve":
+            return {
+                "status": "found",
+                "route": {
+                    "id": "h_owner01",
+                    "kind": "person",
+                    "name": owner_state["name"],
+                    "node": {"id": "n1", "name": "local", "local": True},
+                },
+            }
+        if path == "/api/v1/owner/profile":
+            if fail_owner_get_status:
+                code = fail_owner_get_status[0]
+                err = PluginCommandError(
+                    f"nexus gateway {code} on /api/v1/owner/profile", kind="upstream"
+                )
+                err.status_code = code  # type: ignore[attr-defined]
+                raise err
+            return dict(owner_state)
+        assert path == "/api/v1/agents/h_owner01/metadata"
+        return {"metadata": dict(meta_state["metadata"]), "revision": meta_state["revision"]}
+
+    async def _fake_patch_json(path: str, payload: dict[str, Any], **kwargs):
+        if path == "/api/v1/owner/profile":
+            owner_patches.append(dict(payload))
+            if "name" in payload:
+                owner_state["name"] = payload["name"]
+            if "email" in payload:
+                owner_state["email"] = payload["email"]
+            if "shareEmailWithPeers" in payload:
+                owner_state["shareEmailWithPeers"] = bool(payload["shareEmailWithPeers"])
+            owner_state["updatedAtMs"] += 10
+            return dict(owner_state)
+        assert path == "/api/v1/agents/h_owner01/metadata"
+        meta_patches.append(dict(payload))
+        if "expectedRevision" in payload:
+            assert payload["expectedRevision"] == meta_state["revision"]
+        for key, value in payload["metadata"].items():
+            if value is None:
+                meta_state["metadata"].pop(key, None)
+            else:
+                meta_state["metadata"][key] = value
+        meta_state["revision"] += 1
+        return {"metadata": dict(meta_state["metadata"]), "revision": meta_state["revision"]}
+
+    monkeypatch.setattr(backend, "_source_client", _fake_source_client)
+    monkeypatch.setattr(backend, "_get", _fake_get)
+    monkeypatch.setattr(backend, "_patch_json", _fake_patch_json)
+
+    # Read uses private owner profile for name/email/share and ignores stale public metadata email/displayName.
+    loaded = asyncio.run(
+        backend.operator_profile_get(
+            NexusOperatorProfileGetArgs(expectedGatewayUrl="http://127.0.0.1:7777"),
+            None,  # type: ignore[arg-type]
+        )
+    )
+    assert loaded.owner_profile_supported is True
+    assert loaded.name == "Initial Operator"
+    assert loaded.internal_name == "Initial Operator"
+    assert loaded.display_name is None
+    assert loaded.email == "private@example.com"
+    assert loaded.share_email_with_peers is False
+    assert loaded.owner_profile_updated_at_ms == 1000
+
+    # Updating name, email, and shareEmailWithPeers writes to /api/v1/owner/profile and scrubs stale metadata copies.
+    updated = asyncio.run(
+        backend.operator_profile_update(
+            NexusOperatorProfileUpdateArgs(
+                name="  Updated Operator  ",
+                email="  shared@example.com  ",
+                shareEmailWithPeers=True,
+                expectedGatewayUrl="http://127.0.0.1:7777",
+            ),
+            None,  # type: ignore[arg-type]
+        )
+    )
+    assert owner_patches == [
+        {
+            "name": "Updated Operator",
+            "email": "shared@example.com",
+            "shareEmailWithPeers": True,
+        }
+    ]
+    assert updated.name == "Updated Operator"
+    assert updated.email == "shared@example.com"
+    assert updated.share_email_with_peers is True
+    assert "email" not in meta_state["metadata"]
+    assert "displayName" not in meta_state["metadata"]
+
+    # Blank name is rejected with zero writes when private owner profile is active.
+    before_owner = len(owner_patches)
+    before_meta = len(meta_patches)
+    with pytest.raises(PluginCommandError):
+        asyncio.run(
+            backend.operator_profile_update(
+                NexusOperatorProfileUpdateArgs(name="   "),
+                None,  # type: ignore[arg-type]
+            )
+        )
+    assert len(owner_patches) == before_owner
+    assert len(meta_patches) == before_meta
+
+    # Server errors on /api/v1/owner/profile fail closed instead of downgrading to public metadata.
+    fail_owner_get_status.append(503)
+    with pytest.raises(PluginCommandError):
+        asyncio.run(
+            backend.operator_profile_get(
+                NexusOperatorProfileGetArgs(expectedGatewayUrl="http://127.0.0.1:7777"),
+                None,  # type: ignore[arg-type]
+            )
+        )

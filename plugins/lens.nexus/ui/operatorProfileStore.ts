@@ -41,6 +41,8 @@ function buildDiagnosticSummary(error: unknown): string {
 
   if (/\/api\/v1\/identities\/resolve\b/i.test(raw)) {
     parts.push("path=/api/v1/identities/resolve");
+  } else if (/\/api\/v1\/owner\/profile\b/i.test(raw)) {
+    parts.push("path=/api/v1/owner/profile");
   } else if (/\/api\/v1\/agents\/[^/\s:?#]+\/metadata\b/i.test(raw)) {
     parts.push("path=/api/v1/agents/[id]/metadata");
   } else if (/\/api\/v1\/devices\b/i.test(raw)) {
@@ -114,6 +116,14 @@ function parseProfileResult(raw: unknown, fallbackSource: string | null): Operat
       ? obj.displayName.trim()
       : null;
   const email = typeof obj.email === "string" ? obj.email.trim() : "";
+  const shareEmailWithPeers = obj.shareEmailWithPeers === true;
+  const ownerProfileSupported = obj.ownerProfileSupported === true;
+  const ownerProfileUpdatedAtMs =
+    typeof obj.ownerProfileUpdatedAtMs === "number" &&
+    Number.isInteger(obj.ownerProfileUpdatedAtMs) &&
+    obj.ownerProfileUpdatedAtMs >= 0
+      ? obj.ownerProfileUpdatedAtMs
+      : null;
   const revision =
     typeof obj.revision === "number" && Number.isInteger(obj.revision) && obj.revision >= 0
       ? obj.revision
@@ -126,6 +136,9 @@ function parseProfileResult(raw: unknown, fallbackSource: string | null): Operat
     name: displayName ?? (name || internalName),
     avatar: parseAvatar(obj.avatar),
     email,
+    shareEmailWithPeers,
+    ownerProfileSupported,
+    ownerProfileUpdatedAtMs,
     revision,
     source,
   });
@@ -392,7 +405,10 @@ export class OperatorProfileStore implements OperatorProfileProvider {
           this.profile &&
           this.profile.source === parsed.source &&
           this.profile.id === parsed.id &&
-          this.profile.revision > parsed.revision
+          (this.profile.revision > parsed.revision ||
+            (typeof this.profile.ownerProfileUpdatedAtMs === "number" &&
+              typeof parsed.ownerProfileUpdatedAtMs === "number" &&
+              this.profile.ownerProfileUpdatedAtMs > parsed.ownerProfileUpdatedAtMs))
         ) {
           return;
         }
@@ -441,10 +457,16 @@ export class OperatorProfileStore implements OperatorProfileProvider {
       const args: Record<string, unknown> = {
         expectedGatewayUrl: gatewayUrl,
       };
+      if ("name" in patch) args.name = patch.name;
       if ("displayName" in patch) args.displayName = patch.displayName ?? null;
       if ("avatar" in patch) args.avatar = patch.avatar ?? null;
       if ("email" in patch) args.email = patch.email ?? null;
-      if (this.profile && this.profile.source === gatewayUrl) {
+      if ("shareEmailWithPeers" in patch) {
+        args.shareEmailWithPeers = Boolean(patch.shareEmailWithPeers);
+      }
+      const touchesMetadata =
+        "avatar" in patch || !this.profile?.ownerProfileSupported;
+      if (touchesMetadata && this.profile && this.profile.source === gatewayUrl) {
         args.expectedRevision = this.profile.revision;
       }
 

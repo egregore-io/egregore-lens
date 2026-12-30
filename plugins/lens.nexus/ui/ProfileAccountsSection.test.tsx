@@ -592,4 +592,84 @@ describe("ProfileAccountsSection", () => {
       warnSpy.mockRestore();
     }
   });
+
+  it("propagates owner profile capability and shareEmailWithPeers without coupling non-avatar saves to metadata revision", async () => {
+    const snap = {
+      status: {
+        connected: true,
+        gatewayUrl: "http://127.0.0.1:4100",
+        sourceGeneration: "gen-owner",
+        writeAuthenticated: true,
+      },
+      sourceEpoch: 1,
+      gatewayOffline: false,
+    };
+    const updateCalls: Array<Record<string, unknown>> = [];
+    const invoke = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "operator_profile_get") {
+        return {
+          id: "h_owner01",
+          internalName: "Operator",
+          displayName: null,
+          name: "Operator",
+          avatar: null,
+          email: "operator@example.com",
+          shareEmailWithPeers: false,
+          ownerProfileSupported: true,
+          ownerProfileUpdatedAtMs: 500,
+          revision: 3,
+          source: "http://127.0.0.1:4100",
+        };
+      }
+      if (cmd === "operator_profile_update") {
+        updateCalls.push({ ...(args ?? {}) });
+        return {
+          id: "h_owner01",
+          internalName: String(args?.name ?? "Operator"),
+          displayName: null,
+          name: String(args?.name ?? "Operator"),
+          avatar: null,
+          email: "operator@example.com",
+          shareEmailWithPeers: Boolean(args?.shareEmailWithPeers ?? false),
+          ownerProfileSupported: true,
+          ownerProfileUpdatedAtMs: 510,
+          revision: 3,
+          source: "http://127.0.0.1:4100",
+        };
+      }
+      return { devices: [] };
+    });
+    const ui = {
+      store: {
+        getSnapshot: () => snap,
+        subscribe: () => () => undefined,
+      },
+      ctx: { backend: { invoke } },
+    } as unknown as NexusUi;
+
+    const store = new OperatorProfileStore(ui);
+    const unsub = store.subscribe(() => undefined);
+    try {
+      await waitFor(() =>
+        expect(store.getSnapshot().profile?.ownerProfileSupported).toBe(true),
+      );
+      expect(store.getSnapshot().profile?.shareEmailWithPeers).toBe(false);
+
+      const saved = await store.updateProfile({
+        name: "Renamed Operator",
+        shareEmailWithPeers: true,
+      });
+      expect(saved.name).toBe("Renamed Operator");
+      expect(saved.shareEmailWithPeers).toBe(true);
+      expect(updateCalls[0]).toEqual({
+        expectedGatewayUrl: "http://127.0.0.1:4100",
+        name: "Renamed Operator",
+        shareEmailWithPeers: true,
+      });
+      expect("expectedRevision" in (updateCalls[0] ?? {})).toBe(false);
+    } finally {
+      unsub();
+      store.dispose();
+    }
+  });
 });

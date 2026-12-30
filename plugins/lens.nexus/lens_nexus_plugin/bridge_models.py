@@ -616,11 +616,15 @@ class NexusOperatorProfileUpdateArgs(_Camel):
         populate_by_name=True, serialize_by_alias=True, extra="forbid"
     )
 
+    name: StrictStr | None = Field(default=None, max_length=120)
     display_name: StrictStr | None = Field(
         default=None, alias="displayName", max_length=120
     )
     avatar: NexusAgentAvatar | None = None
     email: StrictStr | None = Field(default=None, max_length=320)
+    share_email_with_peers: StrictBool | None = Field(
+        default=None, alias="shareEmailWithPeers"
+    )
     expected_revision: StrictInt | None = Field(
         default=None, alias="expectedRevision", ge=0
     )
@@ -641,6 +645,15 @@ class NexusOperatorProfileResult(_Camel):
     name: StrictStr
     avatar: NexusAgentAvatar | None = None
     email: StrictStr = ""
+    share_email_with_peers: StrictBool = Field(
+        default=False, alias="shareEmailWithPeers"
+    )
+    owner_profile_supported: StrictBool = Field(
+        default=False, alias="ownerProfileSupported"
+    )
+    owner_profile_updated_at_ms: StrictInt | None = Field(
+        default=None, alias="ownerProfileUpdatedAtMs"
+    )
     revision: StrictInt = 0
     source: StrictStr | None = None
 

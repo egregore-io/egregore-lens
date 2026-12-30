@@ -202,6 +202,25 @@ def test_spool_atomic_publish_survives_concurrent_drain_and_bounds_offline_reten
     assert "lens.offline.5" in surviving_events
     assert "lens.offline.0" not in surviving_events
 
+    # 3. Sequence rollover past 6 digits (>= 1_000_000) remains matched and bounded chronologically.
+    rollover_home = tmp_path / "nexus-rollover"
+    with patch.object(trace_context, "MAX_SPOOL_BYTES", 260), patch.object(
+        trace_context, "_SPOOL_SEQ", 999_998
+    ):
+        for idx in range(6):
+            trace_context._append_records_to_spool(
+                rollover_home,
+                [{"event": f"lens.rollover.{idx}", "summary": "y" * 60}],
+            )
+    rollover_logs = rollover_home / "logs"
+    rollover_files = sorted(rollover_logs.iterdir())
+    assert rollover_files
+    assert all(trace_context._is_lens_spool_name(p.name) for p in rollover_files)
+    assert sum(p.stat().st_size for p in rollover_files) <= 260
+    rollover_events = [row["event"] for row in _read_spool_records(rollover_logs)]
+    assert "lens.rollover.5" in rollover_events
+    assert "lens.rollover.0" not in rollover_events
+
 
 def test_forwarding_drops_clicked_element_text_and_session_titles(tmp_path: Path) -> None:
     logs_root = tmp_path / "logs"

@@ -47,7 +47,7 @@ def resolve_nexus_home() -> Path | None:
 
 
 _LENS_SPOOL_FILE_RE = re.compile(
-    r"^spool-lens-\d{16}-\d+-\d{6}-[0-9a-f]{8}\.jsonl$"
+    r"^spool-lens-(\d{16,})-(\d+)-(\d{6,})-[0-9a-f]{8}\.jsonl$"
 )
 
 
@@ -55,9 +55,16 @@ def _is_lens_spool_name(name: str) -> bool:
     return name == "spool-lens.jsonl" or bool(_LENS_SPOOL_FILE_RE.match(name))
 
 
+def _spool_sort_key(name: str, mtime_ns: int) -> tuple[int, int, int, str]:
+    match = _LENS_SPOOL_FILE_RE.match(name)
+    if match:
+        return (mtime_ns, int(match.group(1)), int(match.group(3)), name)
+    return (mtime_ns, 0, 0, name)
+
+
 def _prune_spool_retention(logs_dir: Path, incoming_bytes: int, max_bytes: int) -> None:
     """Prune oldest `spool-lens*.jsonl` batches so total pending bytes stay within `max_bytes`."""
-    candidates: list[tuple[int, str, Path, int]] = []
+    candidates: list[tuple[tuple[int, int, int, str], Path, int]] = []
     total = 0
     try:
         with os.scandir(logs_dir) as entries:
@@ -71,15 +78,15 @@ def _prune_spool_retention(logs_dir: Path, incoming_bytes: int, max_bytes: int) 
                 except OSError:
                     continue
                 total += st.st_size
-                candidates.append((st.st_mtime_ns, entry.name, Path(entry.path), st.st_size))
+                candidates.append((_spool_sort_key(entry.name, st.st_mtime_ns), Path(entry.path), st.st_size))
     except OSError:
         return
 
     if total + incoming_bytes <= max_bytes:
         return
 
-    candidates.sort(key=lambda item: (item[0], item[1]))
-    for _mtime, _name, path, size in candidates:
+    candidates.sort(key=lambda item: item[0])
+    for _order_key, path, size in candidates:
         if total + incoming_bytes <= max_bytes:
             break
         try:

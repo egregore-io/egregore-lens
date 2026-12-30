@@ -140,6 +140,42 @@ function makeAgent(overrides: Record<string, unknown> = {}) {
 }
 
 describe("bridgeAgents", () => {
+  it.each(["resubscribe", "restart", "disconnect"])("retires pending reads on %s and replays the new live frames", async change => {
+    let viewer = "first";
+    const mock = createMockTransport({ onRequest: async () => ({ name: viewer, project: "default", nodeId: viewer }) });
+    const hub = new BridgeLiveHub(mock.transport);
+    const reads: Array<(value: unknown) => void> = [];
+    const update = vi.fn(), error = vi.fn();
+    const controller = new BridgeAgentsController(hub, () => new Promise(resolve => reads.push(resolve)), update, error);
+    controller.start();
+    hub.start();
+    mock.connect("first");
+    viewer = "second";
+    if (change === "restart") {
+      controller.stop();
+      controller.start();
+    } else {
+      if (change === "disconnect") mock.emitRef.current?.({ type: "status", status: { available: false } });
+      mock.connect("second");
+    }
+    expect(reads).toHaveLength(2);
+    const bootId = change === "restart" ? "first" : "second";
+    mock.emitRef.current?.({ type: "event", event: "live.agent_status",
+      data: { bootId, liveSeq: 2, agentId: "a_worker", sessionId: "s_worker", data: { presence: "busy" } } });
+    reads[0]!(change === "disconnect" ? null :
+      { livePosition: { bootId: "first", liveSeq: 1 }, agents: [makeAgent({ name: "old" })] });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(update).not.toHaveBeenCalled();
+    expect(error).not.toHaveBeenCalled();
+    expect(controller.nodeId()).toBeNull();
+    reads[1]!({ livePosition: { bootId, liveSeq: 1 }, agents: [makeAgent()] });
+    await vi.waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+    expect(update.mock.calls[0]![0]).toMatchObject({ viewer: { nodeId: "second" }, liveSeq: 2,
+      members: [{ name: "worker", presence: "busy" }] });
+    controller.stop();
+    hub.stop();
+  });
+
   it("defaults per-kind switches (agents, history, send) off and makes zero bridge connection until enabled", () => {
     const storage = memoryStorage();
     expect(BRIDGE_SWITCH_KEYS).toEqual({

@@ -61,6 +61,7 @@ import type {
 import type { NexusHistoryRpcResult } from "./sessionHistory";
 import {
   BridgeHistoryController,
+  type BridgeHistoryOlderErrorReason,
   type BridgeHistoryRecordingSource,
   type BridgeHistorySessionStatus,
 } from "./bridgeHistory";
@@ -10248,11 +10249,16 @@ export class NexusUi {
     status: BridgeHistorySessionStatus;
     error: string | null;
     olderError: string | null;
+    olderErrorReason: BridgeHistoryOlderErrorReason | null;
     walError: string | null;
     hasMore: boolean;
     loadingOlder: boolean;
     bootId: string;
     recordingSource: BridgeHistoryRecordingSource | null;
+    recordingSourceVersion: number | null;
+    recordingSegmentId: string | null;
+    sourceNotice: string | null;
+    sourceNoticeKey: string | null;
     pactSourceUnavailable: boolean;
   }> | null {
     if (!this.bridgeHistory.isActive()) return null;

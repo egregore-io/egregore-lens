@@ -4750,7 +4750,11 @@ function makeLiveConversation(ui: NexusUi) {
           ...(mode === "session"
             ? {
                 pagination: {
-                  hasBefore: Boolean(bridgeHistoryState?.hasMore || streamSnapshot.hasBefore),
+                  hasBefore: Boolean(
+                    bridgeHistoryState?.hasMore ||
+                      bridgeHistoryState?.olderError ||
+                      streamSnapshot.hasBefore,
+                  ),
                   hasAfter: streamSnapshot.hasAfter,
                   // A detached page's bottom is not the recording's tail.
                   returnToLatest: (byHand) => ui.returnToSessionEnd(target, sessionAuthority, byHand),
@@ -6237,6 +6241,20 @@ function makeLiveConversation(ui: NexusUi) {
         fullText: formatted.detail ? `${formatted.primary} ${formatted.detail}` : formatted.primary,
         errorDetail: recordingWarningErrorDetail(formatted),
         priority: 10,
+      });
+    } else if (mode === "session" && bridgeHistoryState?.sourceNotice && !recordingSilenced) {
+      const noticeText = bridgeHistoryState.sourceNotice;
+      const noticeKey = bridgeHistoryState.sourceNoticeKey ?? noticeText;
+      bannerCandidates.push({
+        id: "history-source-notice",
+        kind: "recording-warning",
+        dedupeGroup: "history-recording",
+        primary: noticeText,
+        detail: null,
+        dismissKey: bannerDismissKey(bannerLaneKey, "recording-warning", noticeKey),
+        fullText: noticeText,
+        errorDetail: noticeText,
+        priority: 12,
       });
     }
     const effectiveLoadError =

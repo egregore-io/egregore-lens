@@ -90,10 +90,42 @@ export type BridgeOpenTurn = Readonly<{
 
 export type BridgeHistoryRecordingSource = "pact" | "sqlite";
 
+export type BridgeHistoryOlderErrorReason = "recording_segment_unavailable";
+
+export const AUTHORITATIVE_RECORDING_SOURCE_VERSION = 1;
+
+export function isAuthoritativeHistorySource(
+  source: BridgeHistoryRecordingSource | null,
+  version: number | null,
+): boolean {
+  if (source === "pact") return true;
+  if (source === "sqlite" && version === AUTHORITATIVE_RECORDING_SOURCE_VERSION) return true;
+  return false;
+}
+
+export function isRecordingSegmentUnavailableError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const record = error as { data?: unknown; message?: unknown };
+  const data = asRecord(record.data);
+  if (data && asString(data.reason).trim() === "recording_segment_unavailable") {
+    return true;
+  }
+  const msg = asString(record.message).trim();
+  return msg.startsWith("PACT history unavailable:");
+}
+
+function formatRecordingSegmentUnavailableError(error: unknown): string {
+  const msg = error instanceof Error ? error.message.trim() : asString((error as { message?: unknown } | null)?.message).trim();
+  if (msg.startsWith("PACT history unavailable:")) return msg;
+  return "PACT history unavailable: check the recorder and recording folder.";
+}
+
 export type BridgeSessionHistoryResponse = Readonly<{
   sessionId: string;
   agentId: string | null;
   recordingSource: BridgeHistoryRecordingSource | null;
+  recordingSourceVersion: number | null;
+  recordingSegmentId: string | null;
   livePosition: Readonly<{ bootId: string; liveSeq: number }>;
   contiguousFinishedStep: number | null;
   turns: readonly BridgeHistoryTurn[];
@@ -328,6 +360,10 @@ export function parseBridgeSessionHistory(raw: unknown): BridgeSessionHistoryRes
       : rawRecordingSource === "sqlite"
         ? "sqlite"
         : null;
+  const rawVersion = asNullableNumber(obj.recordingSourceVersion ?? obj.recording_source_version);
+  const recordingSourceVersion =
+    rawVersion !== null && Number.isInteger(rawVersion) && rawVersion >= 1 ? rawVersion : null;
+  const recordingSegmentId = asNullableString(obj.recordingSegmentId ?? obj.recording_segment_id);
   const livePos = asRecord(obj.livePosition);
   const bootId = asString(livePos?.bootId).trim();
   const liveSeq = Math.max(0, asNumber(livePos?.liveSeq, 0));
@@ -340,12 +376,14 @@ export function parseBridgeSessionHistory(raw: unknown): BridgeSessionHistoryRes
     sessionId,
     agentId: asNullableString(obj.agentId),
     recordingSource,
+    recordingSourceVersion,
+    recordingSegmentId,
     livePosition: { bootId, liveSeq },
     contiguousFinishedStep: asNullableNumber(obj.contiguousFinishedStep),
     turns,
     openTurn: parseOpenTurn(obj.openTurn),
     hasMore: obj.hasMore === true,
-    nextBefore: asNullableString(obj.nextBefore),
+    nextBefore: asNullableString(obj.nextBefore ?? obj.nextCursor),
   };
 }
 
@@ -775,6 +813,12 @@ type OpenHistorySession = {
   reloadingBootId: string | null;
   liveSeq: number;
   recordingSource: BridgeHistoryRecordingSource | null;
+  recordingSourceVersion: number | null;
+  recordingSegmentId: string | null;
+  lastConfirmedHeadSource: BridgeHistoryRecordingSource | null;
+  sourceTransitionCount: number;
+  sourceNotice: string | null;
+  sourceNoticeKey: string | null;
   pactConfirmedOnce: boolean;
   pactSourceUnavailable: boolean;
   turns: BridgeHistoryTurn[];
@@ -782,9 +826,11 @@ type OpenHistorySession = {
   loadedOlderPages: boolean;
   hasMore: boolean;
   nextBefore: string | null;
+  boundaryRetryCursor: string | null;
   status: BridgeHistorySessionStatus;
   error: string | null;
   olderError: string | null;
+  olderErrorReason: BridgeHistoryOlderErrorReason | null;
   walError: string | null;
   loadingOlder: boolean;
   olderLoadSeq: number;
@@ -1000,6 +1046,10 @@ export class BridgeHistoryController {
     session.bootId = bootId || session.bootId;
     session.reloadingBootId = null;
     session.recordingSource = recordingSource;
+    session.recordingSourceVersion = null;
+    session.recordingSegmentId = null;
+    session.sourceNotice = null;
+    session.sourceNoticeKey = null;
     session.pactConfirmedOnce = false;
     session.pactSourceUnavailable = true;
     session.preservedPactTurns =
@@ -1008,8 +1058,10 @@ export class BridgeHistoryController {
     session.loadedOlderPages = false;
     session.hasMore = false;
     session.nextBefore = null;
+    session.boundaryRetryCursor = null;
     session.loadingOlder = false;
     session.olderError = null;
+    session.olderErrorReason = null;
     session.status = "error";
     session.error = NON_PACT_HISTORY_ERROR;
     session.cachedSavedTurns = null;
@@ -1022,6 +1074,29 @@ export class BridgeHistoryController {
       } catch {
         // Listener errors must never break non-PACT session rejection.
       }
+    }
+  }
+
+  private updateHeadSourceNotice(
+    session: OpenHistorySession,
+    nextSource: BridgeHistoryRecordingSource,
+    segmentId: string | null,
+  ): void {
+    const prevSource = session.lastConfirmedHeadSource;
+    session.lastConfirmedHeadSource = nextSource;
+    if (nextSource === "sqlite") {
+      if (prevSource !== "sqlite") {
+        session.sourceTransitionCount += 1;
+        session.sourceNotice =
+          "PACT is not recording — chat history is using Nexus plain backup until PACT resumes.";
+        session.sourceNoticeKey = `sqlite:${session.sourceTransitionCount}:${segmentId ?? "plain"}`;
+      }
+      return;
+    }
+    if (prevSource === "sqlite") {
+      session.sourceTransitionCount += 1;
+      session.sourceNotice = "PACT recording resumed — new turns are saved to PACT.";
+      session.sourceNoticeKey = `pact:${session.sourceTransitionCount}:${segmentId ?? "pact"}`;
     }
   }
 
@@ -1059,6 +1134,12 @@ export class BridgeHistoryController {
         reloadingBootId: null,
         liveSeq: 0,
         recordingSource: null,
+        recordingSourceVersion: null,
+        recordingSegmentId: null,
+        lastConfirmedHeadSource: null,
+        sourceTransitionCount: 0,
+        sourceNotice: null,
+        sourceNoticeKey: null,
         pactConfirmedOnce: false,
         pactSourceUnavailable: false,
         turns: [],
@@ -1066,9 +1147,11 @@ export class BridgeHistoryController {
         loadedOlderPages: false,
         hasMore: false,
         nextBefore: null,
+        boundaryRetryCursor: null,
         status: "idle",
         error: null,
         olderError: null,
+        olderErrorReason: null,
         walError: formatWalErrorsNotice(this.lastSubscribeWalErrors, cleanSession),
         loadingOlder: false,
         olderLoadSeq: 0,
@@ -1124,9 +1207,13 @@ export class BridgeHistoryController {
     }
     session.error = null;
     session.olderError = null;
+    session.olderErrorReason = null;
+    session.boundaryRetryCursor = null;
     session.walError = null;
     session.pactSourceUnavailable = false;
     session.recordingSource = null;
+    session.recordingSourceVersion = null;
+    session.recordingSegmentId = null;
     this.rejectedSessions.delete(historyKey(session.agentId, session.sessionId));
     this.hub.openSessionReader(session.agentId, session.sessionId);
     session.status = "idle";
@@ -1145,22 +1232,29 @@ export class BridgeHistoryController {
     if (!this.isActive()) return;
     const key = historyKey(agentId.trim(), sessionId.trim());
     const session = this.sessions.get(key);
-    if (!session || !session.hasMore || !session.nextBefore || session.loadingOlder) return;
+    if (!session || session.loadingOlder) return;
     // Never auto-fill again after an earlier-page read failed until explicitly retried.
     if (session.olderError && !options?.retry) return;
+    const retryingBoundary = Boolean(options?.retry && session.boundaryRetryCursor);
+    const capturedCursor = retryingBoundary
+      ? session.boundaryRetryCursor
+      : session.hasMore
+        ? session.nextBefore
+        : null;
+    if (!capturedCursor) return;
 
     const capturedGen = session.generation;
-    const capturedCursor = session.nextBefore;
     const capturedBootId = session.bootId;
     const capturedOlderSeq = ++session.olderLoadSeq;
     session.olderError = null;
+    session.olderErrorReason = null;
     session.loadingOlder = true;
     this.hub.notifySessionExternal(session.agentId, session.sessionId);
 
     try {
       let cursor: string | null = capturedCursor;
       let hasMore = true;
-      let mergedTurns = session.turns;
+      let fetchedOlderTurns: BridgeHistoryTurn[] = [];
       let addedCount = 0;
       let lastParsed: ReturnType<typeof parseBridgeSessionHistory> = null;
       const maxDuplicateSkips = 25;
@@ -1178,7 +1272,8 @@ export class BridgeHistoryController {
         });
         const live = this.sessions.get(key);
         if (!live || live.generation !== capturedGen || !this.isActive()) return;
-        if (live.nextBefore !== capturedCursor || live.olderLoadSeq !== capturedOlderSeq) {
+        const liveCursor = retryingBoundary ? live.boundaryRetryCursor : live.nextBefore;
+        if (liveCursor !== capturedCursor || live.olderLoadSeq !== capturedOlderSeq) {
           if (live.olderLoadSeq === capturedOlderSeq) {
             live.loadingOlder = false;
             this.hub.notifySessionExternal(live.agentId, live.sessionId);
@@ -1192,7 +1287,7 @@ export class BridgeHistoryController {
           this.hub.notifySessionExternal(live.agentId, live.sessionId);
           return;
         }
-        if (parsed.recordingSource !== "pact") {
+        if (!isAuthoritativeHistorySource(parsed.recordingSource, parsed.recordingSourceVersion)) {
           this.markNonPactSession(
             live,
             parsed.livePosition.bootId || live.bootId || this.hub.daemonBootId() || "",
@@ -1209,10 +1304,11 @@ export class BridgeHistoryController {
         }
         lastParsed = parsed;
         const foregroundOlderTurns = parsed.turns.filter(isForegroundHistoryTurn);
-        const prevLen = mergedTurns.length;
-        const nextCombined = appendOlderTurnsDeduped(mergedTurns, foregroundOlderTurns);
-        addedCount = nextCombined.length - prevLen;
-        mergedTurns = nextCombined;
+        // Rebase against live.turns on every hop so concurrent head refreshes during await are never lost.
+        const currentBase = appendOlderTurnsDeduped(live.turns, fetchedOlderTurns);
+        const nextCombined = appendOlderTurnsDeduped(currentBase, foregroundOlderTurns);
+        addedCount = nextCombined.length - currentBase.length;
+        fetchedOlderTurns = appendOlderTurnsDeduped(fetchedOlderTurns, foregroundOlderTurns);
         hasMore = parsed.hasMore;
         const nextCursor = parsed.nextBefore;
         if (addedCount > 0 || !hasMore || !nextCursor || nextCursor === cursor) {
@@ -1228,12 +1324,13 @@ export class BridgeHistoryController {
       if (!currentAfter || currentAfter.generation !== capturedGen || !this.isActive()) return;
       if (lastParsed) {
         const lastForegroundTurns = lastParsed.turns.filter(isForegroundHistoryTurn);
+        const rebasedTurns = appendOlderTurnsDeduped(currentAfter.turns, fetchedOlderTurns);
         currentAfter.turns =
-          mergedTurns.length > BRIDGE_TURN_TABLE_LARGE_LIMIT
-            ? mergedTurns.slice(mergedTurns.length - BRIDGE_TURN_TABLE_LARGE_LIMIT)
-            : mergedTurns;
+          rebasedTurns.length > BRIDGE_TURN_TABLE_LARGE_LIMIT
+            ? rebasedTurns.slice(rebasedTurns.length - BRIDGE_TURN_TABLE_LARGE_LIMIT)
+            : rebasedTurns;
         this.hub.setTurnWindowLimit(currentAfter.agentId, currentAfter.sessionId, BRIDGE_TURN_TABLE_LARGE_LIMIT);
-        this.syncHistoryTurnsIntoTable(currentAfter, lastForegroundTurns, { evict: false });
+        this.syncHistoryTurnsIntoTable(currentAfter, fetchedOlderTurns, { evict: false });
         this.hub.pruneStaleLiveTurns(
           currentAfter.agentId,
           currentAfter.sessionId,
@@ -1275,17 +1372,22 @@ export class BridgeHistoryController {
           BRIDGE_TURN_TABLE_LARGE_LIMIT,
           latestPageIds,
         );
-        currentAfter.loadedOlderPages = true;
-        currentAfter.hasMore = hasMore;
-        currentAfter.nextBefore = cursor;
+        if (!retryingBoundary || addedCount > 0 || hasMore) {
+          currentAfter.loadedOlderPages = true;
+          currentAfter.hasMore = hasMore;
+          currentAfter.nextBefore = cursor;
+        }
       }
+      currentAfter.boundaryRetryCursor = null;
       currentAfter.olderError = null;
+      currentAfter.olderErrorReason = null;
       currentAfter.loadingOlder = false;
       this.hub.notifySessionExternal(currentAfter.agentId, currentAfter.sessionId);
     } catch (error) {
       const current = this.sessions.get(key);
       if (!current || current.generation !== capturedGen) return;
-      if (current.nextBefore !== capturedCursor || current.olderLoadSeq !== capturedOlderSeq) {
+      const liveCursor = retryingBoundary ? current.boundaryRetryCursor : current.nextBefore;
+      if (liveCursor !== capturedCursor || current.olderLoadSeq !== capturedOlderSeq) {
         if (current.olderLoadSeq === capturedOlderSeq) {
           current.loadingOlder = false;
           this.hub.notifySessionExternal(current.agentId, current.sessionId);
@@ -1294,8 +1396,14 @@ export class BridgeHistoryController {
       }
       current.loadingOlder = false;
       if (this.isActive()) {
-        const detail = error instanceof Error && error.message ? error.message : String(error);
-        current.olderError = `Could not load earlier messages (${detail}).`;
+        if (isRecordingSegmentUnavailableError(error)) {
+          current.olderError = formatRecordingSegmentUnavailableError(error);
+          current.olderErrorReason = "recording_segment_unavailable";
+        } else {
+          const detail = error instanceof Error && error.message ? error.message : String(error);
+          current.olderError = `Could not load earlier messages (${detail}).`;
+          current.olderErrorReason = null;
+        }
       }
       this.hub.notifySessionExternal(current.agentId, current.sessionId);
     }
@@ -1345,11 +1453,16 @@ export class BridgeHistoryController {
     status: BridgeHistorySessionStatus;
     error: string | null;
     olderError: string | null;
+    olderErrorReason: BridgeHistoryOlderErrorReason | null;
     walError: string | null;
     hasMore: boolean;
     loadingOlder: boolean;
     bootId: string;
     recordingSource: BridgeHistoryRecordingSource | null;
+    recordingSourceVersion: number | null;
+    recordingSegmentId: string | null;
+    sourceNotice: string | null;
+    sourceNoticeKey: string | null;
     pactSourceUnavailable: boolean;
   }> | null {
     if (!agentId || !sessionId) return null;
@@ -1359,11 +1472,16 @@ export class BridgeHistoryController {
       status: session.status,
       error: session.error ?? session.olderError ?? session.walError,
       olderError: session.olderError,
+      olderErrorReason: session.olderErrorReason,
       walError: session.walError,
       hasMore: session.hasMore,
       loadingOlder: session.loadingOlder,
       bootId: session.bootId,
       recordingSource: session.recordingSource,
+      recordingSourceVersion: session.recordingSourceVersion,
+      recordingSegmentId: session.recordingSegmentId,
+      sourceNotice: session.sourceNotice,
+      sourceNoticeKey: session.sourceNoticeKey,
       pactSourceUnavailable: session.pactSourceUnavailable,
     };
   }
@@ -1417,10 +1535,11 @@ export class BridgeHistoryController {
     if (session.pactSourceUnavailable || this.isPactHistoryRejected(session.agentId, session.sessionId)) {
       return null;
     }
-    // Hide unconfirmed-source live rows on cold open (before PACT has ever been confirmed
-    // for this session). During a boot-change reload of an already-PACT-confirmed chat,
-    // keep existing saved turns and already-observed live prefix visible until the new boot answers.
-    if (session.recordingSource !== "pact") {
+    // Hide unconfirmed-source live rows on cold open (before an authoritative source
+    // has ever been confirmed for this session). During a boot-change reload of an
+    // already-confirmed chat, keep existing saved turns and already-observed live prefix
+    // visible until the new boot answers.
+    if (!isAuthoritativeHistorySource(session.recordingSource, session.recordingSourceVersion)) {
       if (!session.pactConfirmedOnce || session.reloadingBootId === null) {
         return [];
       }
@@ -1487,10 +1606,14 @@ export class BridgeHistoryController {
     session.liveSeq = 0;
     session.pactSourceUnavailable = false;
     session.recordingSource = null;
+    session.recordingSourceVersion = null;
+    session.recordingSegmentId = null;
     session.preservedPactTurns = [];
     this.rejectedSessions.delete(historyKey(session.agentId, session.sessionId));
     session.error = null;
     session.olderError = null;
+    session.olderErrorReason = null;
+    session.boundaryRetryCursor = null;
     session.loadingOlder = false;
     session.olderLoadSeq += 1;
     session.inFlightLoad = null;
@@ -1538,61 +1661,159 @@ export class BridgeHistoryController {
         }
 
         const nextBootId = parsed.livePosition.bootId || this.hub.daemonBootId() || "";
-        if (parsed.recordingSource !== "pact") {
+        if (!isAuthoritativeHistorySource(parsed.recordingSource, parsed.recordingSourceVersion)) {
           this.markNonPactSession(current, nextBootId, parsed.recordingSource, {
             preserveTurns: current.turns.length > 0,
           });
           return;
         }
 
+        // Versioned segment-per-page history: when the newest segment has fewer than
+        // DEFAULT_BRIDGE_HISTORY_LIMIT turns and points to an older segment via nextBefore,
+        // top up across segment boundaries (bounded) so source switches never shrink an open
+        // chat or drop earlier turns, while preserving readable head turns if an older PACT
+        // segment is unavailable at the boundary.
+        let foregroundTurns = parsed.turns.filter(isForegroundHistoryTurn);
+        let effectiveHasMore = parsed.hasMore;
+        let effectiveNextBefore = parsed.nextBefore;
+        let boundaryOlderError: string | null = null;
+        let boundaryOlderErrorReason: BridgeHistoryOlderErrorReason | null = null;
+        if (
+          parsed.recordingSourceVersion === AUTHORITATIVE_RECORDING_SOURCE_VERSION &&
+          parsed.recordingSegmentId !== null &&
+          foregroundTurns.length < DEFAULT_BRIDGE_HISTORY_LIMIT &&
+          effectiveHasMore &&
+          effectiveNextBefore
+        ) {
+          const maxTopUpHops = 4;
+          for (let hop = 0; hop < maxTopUpHops; hop += 1) {
+            if (!effectiveHasMore || !effectiveNextBefore) break;
+            const remaining = DEFAULT_BRIDGE_HISTORY_LIMIT - foregroundTurns.length;
+            if (remaining <= 0) break;
+            const hopCursor: string = effectiveNextBefore;
+            try {
+              const hopRaw = await this.hub.request("core.query", {
+                method: "session.history",
+                params: {
+                  agentId: current.agentId,
+                  sessionId: current.sessionId,
+                  limitTurns: remaining,
+                  before: hopCursor,
+                },
+              });
+              const liveHop = this.sessions.get(key);
+              if (!liveHop || liveHop.generation !== capturedGen || !this.isActive()) return;
+              const hopParsed = parseBridgeSessionHistory(hopRaw);
+              if (!hopParsed) {
+                boundaryOlderError = "Could not load earlier messages from Nexus.";
+                break;
+              }
+              if (!isAuthoritativeHistorySource(hopParsed.recordingSource, hopParsed.recordingSourceVersion)) {
+                this.markNonPactSession(
+                  liveHop,
+                  hopParsed.livePosition.bootId || nextBootId || this.hub.daemonBootId() || "",
+                  hopParsed.recordingSource,
+                  { preserveTurns: liveHop.turns.length > 0 || foregroundTurns.length > 0 },
+                );
+                return;
+              }
+              if (nextBootId && hopParsed.livePosition.bootId && hopParsed.livePosition.bootId !== nextBootId) {
+                this.reloadAfterBootChange(liveHop, hopParsed.livePosition.bootId);
+                return;
+              }
+              foregroundTurns = appendOlderTurnsDeduped(
+                foregroundTurns,
+                hopParsed.turns.filter(isForegroundHistoryTurn),
+              );
+              effectiveHasMore = hopParsed.hasMore;
+              const nextHopCursor = hopParsed.nextBefore;
+              if (!nextHopCursor || nextHopCursor === hopCursor) {
+                effectiveNextBefore = nextHopCursor;
+                break;
+              }
+              effectiveNextBefore = nextHopCursor;
+            } catch (hopError) {
+              const liveHop = this.sessions.get(key);
+              if (!liveHop || liveHop.generation !== capturedGen || !this.isActive()) return;
+              if (isRecordingSegmentUnavailableError(hopError)) {
+                boundaryOlderError = formatRecordingSegmentUnavailableError(hopError);
+                boundaryOlderErrorReason = "recording_segment_unavailable";
+              } else {
+                const detail = hopError instanceof Error && hopError.message ? hopError.message : String(hopError);
+                boundaryOlderError = `Could not load earlier messages (${detail}).`;
+                boundaryOlderErrorReason = null;
+              }
+              break;
+            }
+          }
+        }
+
+        const currentAfterHops = this.sessions.get(key);
+        if (!currentAfterHops || currentAfterHops.generation !== capturedGen || !this.isActive()) return;
+
         this.rejectedSessions.delete(key);
         const bootChanged = Boolean(
-          current.bootId && nextBootId && current.bootId !== nextBootId,
+          currentAfterHops.bootId && nextBootId && currentAfterHops.bootId !== nextBootId,
         );
-        current.bootId = nextBootId;
-        current.reloadingBootId = null;
-        current.liveSeq = parsed.livePosition.liveSeq;
-        current.recordingSource = "pact";
-        current.pactConfirmedOnce = true;
-        current.pactSourceUnavailable = false;
-        current.preservedPactTurns = [];
+        currentAfterHops.bootId = nextBootId;
+        currentAfterHops.reloadingBootId = null;
+        currentAfterHops.liveSeq = parsed.livePosition.liveSeq;
+        currentAfterHops.recordingSource = parsed.recordingSource;
+        currentAfterHops.recordingSourceVersion = parsed.recordingSourceVersion;
+        currentAfterHops.recordingSegmentId = parsed.recordingSegmentId;
+        currentAfterHops.pactConfirmedOnce = true;
+        currentAfterHops.pactSourceUnavailable = false;
+        currentAfterHops.preservedPactTurns = [];
+        if (parsed.recordingSource) {
+          this.updateHeadSourceNotice(currentAfterHops, parsed.recordingSource, parsed.recordingSegmentId);
+        }
 
-        const foregroundTurns = parsed.turns.filter(isForegroundHistoryTurn);
-        const previousNextBefore = current.nextBefore;
-        const maxWindow = current.loadedOlderPages
+        const previousNextBefore = currentAfterHops.nextBefore;
+        const maxWindow = currentAfterHops.loadedOlderPages
           ? BRIDGE_TURN_TABLE_LARGE_LIMIT
           : BRIDGE_TURN_TABLE_DEFAULT_LIMIT;
-        if (options.preserveOlderPages && !bootChanged && current.turns.length > 0) {
-          const merged = mergeHeadTurnsPreservingOlder(foregroundTurns, current.turns);
+        if (options.preserveOlderPages && !bootChanged && currentAfterHops.turns.length > 0) {
+          const merged = mergeHeadTurnsPreservingOlder(foregroundTurns, currentAfterHops.turns);
           for (const rewoundTid of merged.rewoundTurnIds) {
-            this.hub.removeTurnOnRewind(current.agentId, current.sessionId, rewoundTid);
+            this.hub.removeTurnOnRewind(currentAfterHops.agentId, currentAfterHops.sessionId, rewoundTid);
           }
           if (merged.turns.length > maxWindow) {
-            current.turns = merged.turns.slice(0, maxWindow);
-            current.loadedOlderPages = false;
-            current.hasMore = parsed.hasMore || true;
-            current.nextBefore = parsed.nextBefore;
+            currentAfterHops.turns = merged.turns.slice(0, maxWindow);
+            currentAfterHops.loadedOlderPages = false;
+            currentAfterHops.hasMore = effectiveHasMore || true;
+            currentAfterHops.nextBefore = effectiveNextBefore;
           } else {
-            current.turns = merged.turns;
+            currentAfterHops.turns = merged.turns;
             if (!merged.keptOlder) {
-              current.loadedOlderPages = false;
-              current.hasMore = parsed.hasMore;
-              current.nextBefore = parsed.nextBefore;
+              currentAfterHops.loadedOlderPages = false;
+              currentAfterHops.hasMore = effectiveHasMore;
+              currentAfterHops.nextBefore = effectiveNextBefore;
             }
           }
         } else {
-          current.turns = foregroundTurns.slice(0, maxWindow);
-          current.loadedOlderPages = false;
-          current.hasMore = parsed.hasMore;
-          current.nextBefore = parsed.nextBefore;
+          currentAfterHops.turns = foregroundTurns.slice(0, maxWindow);
+          currentAfterHops.loadedOlderPages = false;
+          currentAfterHops.hasMore = effectiveHasMore;
+          currentAfterHops.nextBefore = effectiveNextBefore;
         }
-        if (current.nextBefore !== previousNextBefore) {
-          current.olderLoadSeq += 1;
-          current.loadingOlder = false;
-          current.olderError = null;
+        if (boundaryOlderError !== null) {
+          currentAfterHops.boundaryRetryCursor = effectiveNextBefore;
+          currentAfterHops.olderError = boundaryOlderError;
+          currentAfterHops.olderErrorReason = boundaryOlderErrorReason;
+          currentAfterHops.loadingOlder = false;
+          currentAfterHops.olderLoadSeq += 1;
+        } else if (
+          currentAfterHops.boundaryRetryCursor !== null ||
+          currentAfterHops.nextBefore !== previousNextBefore
+        ) {
+          currentAfterHops.boundaryRetryCursor = null;
+          currentAfterHops.olderLoadSeq += 1;
+          currentAfterHops.loadingOlder = false;
+          currentAfterHops.olderError = null;
+          currentAfterHops.olderErrorReason = null;
         }
-        current.status = "ready";
-        current.error = null;
+        currentAfterHops.status = "ready";
+        currentAfterHops.error = null;
 
         // Nexus confirmed `recordingSource === "pact"`: accept both running and ended
         // unconfirmed snapshot turns (`live.snapshot.openTurns` and `session.history.openTurn`).

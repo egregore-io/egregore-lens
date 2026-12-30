@@ -34,9 +34,13 @@ function createMockTransport(options?: {
       const result = await options.onRequest(method, params);
       return { ok: true as const, result };
     } catch (error) {
+      const errObj = error as { code?: number; data?: unknown; kind?: string } | null;
       return {
         ok: false as const,
         error: error instanceof Error ? error.message : String(error),
+        ...(typeof errObj?.code === "number" ? { code: errObj.code } : {}),
+        ...(errObj?.data !== undefined ? { data: errObj.data } : {}),
+        ...(typeof errObj?.kind === "string" ? { kind: errObj.kind } : {}),
       };
     }
   });
@@ -8517,5 +8521,1204 @@ describe("bridgeHistory", () => {
     history1.stop();
     hub1.stop();
     host.stop();
+  });
+
+  it("accepts versioned authoritative sqlite history per session while rejecting unversioned or unsupported versions without poisoning sibling chats", async () => {
+    const makeSimpleTurn = (turnId: string, text: string, ts: number) => ({
+      turnId,
+      status: "finalized",
+      complete: true,
+      firstStep: null,
+      lastStep: null,
+      startedAt: ts,
+      finalizedAt: ts + 100,
+      messages: [
+        {
+          id: `m_${turnId}`,
+          ordinal: 0,
+          role: "assistant",
+          author: "worker",
+          createdAt: ts,
+          finalizedAt: ts + 100,
+          blocks: [
+            {
+              blockId: `b_${turnId}`,
+              type: "text",
+              stepNumber: null,
+              stepId: null,
+              helperId: null,
+              callId: null,
+              finished: true,
+              truncated: false,
+              text,
+              createdAt: ts,
+            },
+          ],
+        },
+      ],
+    });
+
+    const mock = createMockTransport({
+      onRequest: async (_method, params) => {
+        const inner = params?.params as { sessionId?: string } | undefined;
+        if (inner?.sessionId === "s_legacy_sql") {
+          return {
+            sessionId: "s_legacy_sql",
+            agentId: "a_legacy",
+            recordingSource: "sqlite",
+            livePosition: { bootId: "boot_mixed_1", liveSeq: 1 },
+            turns: [makeSimpleTurn("t_leg", "Legacy unversioned sqlite", 1000)],
+            openTurn: null,
+            hasMore: false,
+            nextBefore: null,
+          };
+        }
+        if (inner?.sessionId === "s_bad_ver") {
+          return {
+            sessionId: "s_bad_ver",
+            agentId: "a_bad_ver",
+            recordingSourceVersion: 2,
+            recordingSource: "sqlite",
+            recordingSegmentId: "seg-bad",
+            livePosition: { bootId: "boot_mixed_1", liveSeq: 1 },
+            turns: [makeSimpleTurn("t_bad", "Unsupported version", 1000)],
+            openTurn: null,
+            hasMore: false,
+            nextBefore: null,
+          };
+        }
+        return {
+          sessionId: "s_plain_ok",
+          agentId: "a_plain",
+          recordingSourceVersion: 1,
+          recordingSource: "sqlite",
+          recordingSegmentId: "seg-plain-1",
+          livePosition: { bootId: "boot_mixed_1", liveSeq: 2 },
+          turns: [makeSimpleTurn("t_plain", "Authoritative plain backup", 2000)],
+          openTurn: null,
+          hasMore: false,
+          nextBefore: null,
+        };
+      },
+    });
+
+    const hub = new BridgeLiveHub(mock.transport);
+    const history = new BridgeHistoryController(hub);
+    history.start();
+    hub.start();
+    mock.connect("boot_mixed_1");
+
+    const closeLegacy = history.openSession("a_legacy", "s_legacy_sql");
+    await vi.waitFor(() =>
+      expect(history.sessionState("a_legacy", "s_legacy_sql")?.pactSourceUnavailable).toBe(true),
+    );
+    expect(history.rowsForSession("a_legacy", "s_legacy_sql", { author: "worker", me: "operator" })).toBeNull();
+
+    // Sibling chat on the same boot with recordingSourceVersion: 1 + sqlite is NOT poisoned.
+    const closePlain = history.openSession("a_plain", "s_plain_ok");
+    await vi.waitFor(() => expect(history.sessionState("a_plain", "s_plain_ok")?.status).toBe("ready"));
+    const plainState = history.sessionState("a_plain", "s_plain_ok");
+    expect(plainState?.pactSourceUnavailable).toBe(false);
+    expect(plainState?.recordingSource).toBe("sqlite");
+    expect(plainState?.recordingSourceVersion).toBe(1);
+    expect(plainState?.recordingSegmentId).toBe("seg-plain-1");
+    expect(plainState?.sourceNotice).toContain("plain backup");
+    expect(plainState?.sourceNoticeKey).toBe("sqlite:1:seg-plain-1");
+    expect(
+      history.rowsForSession("a_plain", "s_plain_ok", { author: "worker", me: "operator" })?.map((r) => r.body),
+    ).toEqual(["Authoritative plain backup"]);
+
+    // Unsupported recordingSourceVersion: 2 is rejected.
+    const closeBadVer = history.openSession("a_bad_ver", "s_bad_ver");
+    await vi.waitFor(() =>
+      expect(history.sessionState("a_bad_ver", "s_bad_ver")?.pactSourceUnavailable).toBe(true),
+    );
+
+    closeBadVer();
+    closePlain();
+    closeLegacy();
+    history.stop();
+    hub.stop();
+  });
+
+  it("handles PACT to sqlite and sqlite back to PACT in one open chat across daemon restarts with one notice per source change", async () => {
+    const makeSimpleTurn = (turnId: string, text: string, ts: number) => ({
+      turnId,
+      status: "finalized",
+      complete: true,
+      firstStep: null,
+      lastStep: null,
+      startedAt: ts,
+      finalizedAt: ts + 50,
+      messages: [
+        {
+          id: `m_${turnId}`,
+          ordinal: 0,
+          role: "assistant",
+          author: "worker",
+          createdAt: ts,
+          finalizedAt: ts + 50,
+          blocks: [
+            {
+              blockId: `b_${turnId}`,
+              type: "text",
+              stepNumber: null,
+              stepId: null,
+              helperId: null,
+              callId: null,
+              finished: true,
+              truncated: false,
+              text,
+              createdAt: ts,
+            },
+          ],
+        },
+      ],
+    });
+
+    const t1 = makeSimpleTurn("t_1", "Turn 1 in PACT", 1000);
+    const t2 = makeSimpleTurn("t_2", "Turn 2 in PACT", 2000);
+    const t3 = makeSimpleTurn("t_3", "Turn 3 in plain backup", 3000);
+    const t4 = makeSimpleTurn("t_4", "Turn 4 after restart in plain backup", 4000);
+    const t5 = makeSimpleTurn("t_5", "Turn 5 back in PACT", 5000);
+    const t6 = makeSimpleTurn("t_6", "Turn 6 still in PACT", 6000);
+
+    let stage: "pact_initial" | "sqlite_after_restart" | "sqlite_second_restart" | "pact_resumed" | "pact_steady" =
+      "pact_initial";
+
+    const mock = createMockTransport({
+      onRequest: async (_method, params) => {
+        const inner = params?.params as { before?: string } | undefined;
+        const before = inner?.before ?? null;
+        if (stage === "pact_initial") {
+          return {
+            sessionId: "s_switch",
+            agentId: "a_switch",
+            recordingSourceVersion: 1,
+            recordingSource: "pact",
+            recordingSegmentId: "seg-pact-1",
+            livePosition: { bootId: "boot_sw_1", liveSeq: 2 },
+            turns: [t2, t1],
+            openTurn: null,
+            hasMore: false,
+            nextBefore: null,
+          };
+        }
+        if (stage === "sqlite_after_restart") {
+          if (before === "chat:to_pact_1") {
+            return {
+              sessionId: "s_switch",
+              agentId: "a_switch",
+              recordingSourceVersion: 1,
+              recordingSource: "pact",
+              recordingSegmentId: "seg-pact-1",
+              livePosition: { bootId: "boot_sw_2", liveSeq: 1 },
+              turns: [t2, t1],
+              openTurn: null,
+              hasMore: false,
+              nextBefore: null,
+            };
+          }
+          return {
+            sessionId: "s_switch",
+            agentId: "a_switch",
+            recordingSourceVersion: 1,
+            recordingSource: "sqlite",
+            recordingSegmentId: "seg-sql-2",
+            livePosition: { bootId: "boot_sw_2", liveSeq: 1 },
+            turns: [t3],
+            openTurn: null,
+            hasMore: true,
+            nextBefore: "chat:to_pact_1",
+          };
+        }
+        if (stage === "sqlite_second_restart") {
+          if (before === "chat:to_pact_1") {
+            return {
+              sessionId: "s_switch",
+              agentId: "a_switch",
+              recordingSourceVersion: 1,
+              recordingSource: "pact",
+              recordingSegmentId: "seg-pact-1",
+              livePosition: { bootId: "boot_sw_3", liveSeq: 1 },
+              turns: [t2, t1],
+              openTurn: null,
+              hasMore: false,
+              nextBefore: null,
+            };
+          }
+          return {
+            sessionId: "s_switch",
+            agentId: "a_switch",
+            recordingSourceVersion: 1,
+            recordingSource: "sqlite",
+            recordingSegmentId: "seg-sql-3",
+            livePosition: { bootId: "boot_sw_3", liveSeq: 1 },
+            turns: [t4, t3],
+            openTurn: null,
+            hasMore: true,
+            nextBefore: "chat:to_pact_1",
+          };
+        }
+        if (stage === "pact_resumed" || stage === "pact_steady") {
+          const bootId = "boot_sw_4";
+          if (before === "chat:to_sql_3") {
+            return {
+              sessionId: "s_switch",
+              agentId: "a_switch",
+              recordingSourceVersion: 1,
+              recordingSource: "sqlite",
+              recordingSegmentId: "seg-sql-3",
+              livePosition: { bootId, liveSeq: 2 },
+              turns: [t4, t3],
+              openTurn: null,
+              hasMore: true,
+              nextBefore: "chat:to_pact_1",
+            };
+          }
+          if (before === "chat:to_pact_1") {
+            return {
+              sessionId: "s_switch",
+              agentId: "a_switch",
+              recordingSourceVersion: 1,
+              recordingSource: "pact",
+              recordingSegmentId: "seg-pact-1",
+              livePosition: { bootId, liveSeq: 2 },
+              turns: [t2, t1],
+              openTurn: null,
+              hasMore: false,
+              nextBefore: null,
+            };
+          }
+          return {
+            sessionId: "s_switch",
+            agentId: "a_switch",
+            recordingSourceVersion: 1,
+            recordingSource: "pact",
+            recordingSegmentId: "seg-pact-4",
+            livePosition: { bootId, liveSeq: 2 },
+            turns: stage === "pact_steady" ? [t6, t5] : [t5],
+            openTurn: null,
+            hasMore: true,
+            nextBefore: "chat:to_sql_3",
+          };
+        }
+        return null;
+      },
+    });
+
+    const hub = new BridgeLiveHub(mock.transport);
+    const history = new BridgeHistoryController(hub);
+    history.start();
+    hub.start();
+    mock.connect("boot_sw_1");
+
+    const close = history.openSession("a_switch", "s_switch");
+    await vi.waitFor(() => expect(history.sessionState("a_switch", "s_switch")?.status).toBe("ready"));
+    expect(history.sessionState("a_switch", "s_switch")?.sourceNotice).toBeNull();
+    expect(
+      history.rowsForSession("a_switch", "s_switch", { author: "worker", me: "operator" })?.map((r) => r.body),
+    ).toEqual(["Turn 1 in PACT", "Turn 2 in PACT"]);
+
+    // Transition PACT -> sqlite across daemon restart (Gateway off): one notice, all 3 turns intact.
+    stage = "sqlite_after_restart";
+    mock.connect("boot_sw_2");
+    await vi.waitFor(() =>
+      expect(history.sessionState("a_switch", "s_switch")?.recordingSource).toBe("sqlite"),
+    );
+    const sqlNoticeKey = history.sessionState("a_switch", "s_switch")?.sourceNoticeKey;
+    expect(sqlNoticeKey).toBe("sqlite:1:seg-sql-2");
+    expect(history.sessionState("a_switch", "s_switch")?.sourceNotice).toContain("plain backup");
+    expect(
+      history.rowsForSession("a_switch", "s_switch", { author: "worker", me: "operator" })?.map((r) => r.body),
+    ).toEqual(["Turn 1 in PACT", "Turn 2 in PACT", "Turn 3 in plain backup"]);
+
+    // Second daemon restart staying in sqlite: NO duplicate notice (same sourceNoticeKey).
+    stage = "sqlite_second_restart";
+    mock.connect("boot_sw_3");
+    await vi.waitFor(() =>
+      expect(history.sessionState("a_switch", "s_switch")?.recordingSegmentId).toBe("seg-sql-3"),
+    );
+    expect(history.sessionState("a_switch", "s_switch")?.sourceNoticeKey).toBe(sqlNoticeKey);
+    expect(
+      history.rowsForSession("a_switch", "s_switch", { author: "worker", me: "operator" })?.map((r) => r.body),
+    ).toEqual([
+      "Turn 1 in PACT",
+      "Turn 2 in PACT",
+      "Turn 3 in plain backup",
+      "Turn 4 after restart in plain backup",
+    ]);
+
+    // Transition sqlite -> PACT: one resumed notice, all 5 turns across PACT + sqlite + PACT intact.
+    stage = "pact_resumed";
+    mock.connect("boot_sw_4");
+    await vi.waitFor(() =>
+      expect(history.sessionState("a_switch", "s_switch")?.recordingSource).toBe("pact"),
+    );
+    const resumedNoticeKey = history.sessionState("a_switch", "s_switch")?.sourceNoticeKey;
+    expect(resumedNoticeKey).toBe("pact:2:seg-pact-4");
+    expect(history.sessionState("a_switch", "s_switch")?.sourceNotice).toContain("PACT recording resumed");
+    expect(
+      history.rowsForSession("a_switch", "s_switch", { author: "worker", me: "operator" })?.map((r) => r.body),
+    ).toEqual([
+      "Turn 1 in PACT",
+      "Turn 2 in PACT",
+      "Turn 3 in plain backup",
+      "Turn 4 after restart in plain backup",
+      "Turn 5 back in PACT",
+    ]);
+
+    // Subsequent turn in PACT: NO duplicate notice.
+    stage = "pact_steady";
+    mock.emitRef.current?.({
+      type: "event",
+      event: "live.turn_recorded",
+      data: {
+        bootId: "boot_sw_4",
+        sessionId: "s_switch",
+        agentId: "a_switch",
+        turnId: "t_6",
+        complete: true,
+      },
+    });
+    await vi.waitFor(() =>
+      expect(
+        history.rowsForSession("a_switch", "s_switch", { author: "worker", me: "operator" })?.map((r) => r.body),
+      ).toContain("Turn 6 still in PACT"),
+    );
+    expect(history.sessionState("a_switch", "s_switch")?.sourceNoticeKey).toBe(resumedNoticeKey);
+
+    close();
+    history.stop();
+    hub.stop();
+  });
+
+  it("keeps readable plain backup page intact when older PACT boundary fails with recording_segment_unavailable and recovers on retry", async () => {
+    const makeSimpleTurn = (turnId: string, text: string, ts: number) => ({
+      turnId,
+      status: "finalized",
+      complete: true,
+      firstStep: null,
+      lastStep: null,
+      startedAt: ts,
+      finalizedAt: ts + 50,
+      messages: [
+        {
+          id: `m_${turnId}`,
+          ordinal: 0,
+          role: "assistant",
+          author: "worker",
+          createdAt: ts,
+          finalizedAt: ts + 50,
+          blocks: [
+            {
+              blockId: `b_${turnId}`,
+              type: "text",
+              stepNumber: null,
+              stepId: null,
+              helperId: null,
+              callId: null,
+              finished: true,
+              truncated: false,
+              text,
+              createdAt: ts,
+            },
+          ],
+        },
+      ],
+    });
+
+    const plainTurns = Array.from({ length: 20 }, (_, idx) =>
+      makeSimpleTurn(`t_plain_${20 - idx}`, `Plain turn ${20 - idx}`, 20_000 - idx * 100),
+    );
+    const olderPactTurn = makeSimpleTurn("t_pact_0", "Older PACT turn", 1000);
+    let pactRestored = false;
+
+    const mock = createMockTransport({
+      onRequest: async (_method, params) => {
+        const inner = params?.params as { before?: string } | undefined;
+        if (!inner?.before) {
+          return {
+            sessionId: "s_bound",
+            agentId: "a_bound",
+            recordingSourceVersion: 1,
+            recordingSource: "sqlite",
+            recordingSegmentId: "seg-plain-head",
+            livePosition: { bootId: "boot_bound_1", liveSeq: 20 },
+            turns: plainTurns,
+            openTurn: null,
+            hasMore: true,
+            nextBefore: "chat:older_pact_boundary",
+          };
+        }
+        if (inner.before === "chat:older_pact_boundary") {
+          if (!pactRestored) {
+            const err = new Error("PACT history unavailable: check the recorder and recording folder.") as Error & {
+              code?: number;
+              data?: unknown;
+            };
+            err.code = -32603;
+            err.data = {
+              reason: "recording_segment_unavailable",
+              recordingSource: "pact",
+              recordingSourceVersion: 1,
+            };
+            throw err;
+          }
+          return {
+            sessionId: "s_bound",
+            agentId: "a_bound",
+            recordingSourceVersion: 1,
+            recordingSource: "pact",
+            recordingSegmentId: "seg-pact-old",
+            livePosition: { bootId: "boot_bound_1", liveSeq: 20 },
+            turns: [olderPactTurn],
+            openTurn: null,
+            hasMore: false,
+            nextBefore: null,
+          };
+        }
+        return null;
+      },
+    });
+
+    const hub = new BridgeLiveHub(mock.transport);
+    const history = new BridgeHistoryController(hub);
+    history.start();
+    hub.start();
+    mock.connect("boot_bound_1");
+
+    const close = history.openSession("a_bound", "s_bound");
+    await vi.waitFor(() => expect(history.sessionState("a_bound", "s_bound")?.status).toBe("ready"));
+    expect(history.sessionState("a_bound", "s_bound")?.olderError).toBeNull();
+    expect(
+      history.rowsForSession("a_bound", "s_bound", { author: "worker", me: "operator" })?.length,
+    ).toBe(20);
+
+    // Scrolling up into unavailable PACT archive sets boundary olderError WITHOUT failing the plain page.
+    await history.loadEarlier("a_bound", "s_bound");
+    const boundaryState = history.sessionState("a_bound", "s_bound");
+    expect(boundaryState?.status).toBe("ready");
+    expect(boundaryState?.pactSourceUnavailable).toBe(false);
+    expect(boundaryState?.olderError).toBe("PACT history unavailable: check the recorder and recording folder.");
+    expect(boundaryState?.olderErrorReason).toBe("recording_segment_unavailable");
+    expect(boundaryState?.hasMore).toBe(true);
+    expect(
+      history.rowsForSession("a_bound", "s_bound", { author: "worker", me: "operator" })?.length,
+    ).toBe(20);
+
+    // Once PACT archive returns, explicit retry loads the older PACT page cleanly.
+    pactRestored = true;
+    await history.retry("a_bound", "s_bound");
+    const recoveredState = history.sessionState("a_bound", "s_bound");
+    expect(recoveredState?.olderError).toBeNull();
+    expect(recoveredState?.olderErrorReason).toBeNull();
+    expect(recoveredState?.hasMore).toBe(false);
+    const rows = history.rowsForSession("a_bound", "s_bound", { author: "worker", me: "operator" }) ?? [];
+    expect(rows[0]?.body).toBe("Older PACT turn");
+    expect(rows).toHaveLength(21);
+
+    close();
+    history.stop();
+    hub.stop();
+  });
+
+  it("pages backward from PACT into older versioned sqlite and older PACT without emitting a false plain-backup notice", async () => {
+    const makeSimpleTurn = (turnId: string, text: string, ts: number) => ({
+      turnId,
+      status: "finalized",
+      complete: true,
+      firstStep: null,
+      lastStep: null,
+      startedAt: ts,
+      finalizedAt: ts + 50,
+      messages: [
+        {
+          id: `m_${turnId}`,
+          ordinal: 0,
+          role: "assistant",
+          author: "worker",
+          createdAt: ts,
+          finalizedAt: ts + 50,
+          blocks: [
+            {
+              blockId: `b_${turnId}`,
+              type: "text",
+              stepNumber: null,
+              stepId: null,
+              helperId: null,
+              callId: null,
+              finished: true,
+              truncated: false,
+              text,
+              createdAt: ts,
+            },
+          ],
+        },
+      ],
+    });
+
+    const page1 = Array.from({ length: 20 }, (_, i) =>
+      makeSimpleTurn(`t_p1_${20 - i}`, `Newest PACT ${20 - i}`, 30_000 - i * 100),
+    );
+    const page2 = [makeSimpleTurn("t_sql_mid", "Older plain segment", 15_000)];
+    const page3 = [makeSimpleTurn("t_pact_old", "Oldest PACT segment", 5_000)];
+
+    const mock = createMockTransport({
+      onRequest: async (_method, params) => {
+        const inner = params?.params as { before?: string } | undefined;
+        if (!inner?.before) {
+          return {
+            sessionId: "s_hist_mix",
+            agentId: "a_hist_mix",
+            recordingSourceVersion: 1,
+            recordingSource: "pact",
+            recordingSegmentId: "seg-pact-newest",
+            livePosition: { bootId: "boot_hm_1", liveSeq: 30 },
+            turns: page1,
+            openTurn: null,
+            hasMore: true,
+            nextBefore: "chat:seg_sql_mid",
+          };
+        }
+        if (inner.before === "chat:seg_sql_mid") {
+          return {
+            sessionId: "s_hist_mix",
+            agentId: "a_hist_mix",
+            recordingSourceVersion: 1,
+            recordingSource: "sqlite",
+            recordingSegmentId: "seg-sql-mid",
+            livePosition: { bootId: "boot_hm_1", liveSeq: 30 },
+            turns: page2,
+            openTurn: null,
+            hasMore: true,
+            nextBefore: "chat:seg_pact_old",
+          };
+        }
+        return {
+          sessionId: "s_hist_mix",
+          agentId: "a_hist_mix",
+          recordingSourceVersion: 1,
+          recordingSource: "pact",
+          recordingSegmentId: "seg-pact-oldest",
+          livePosition: { bootId: "boot_hm_1", liveSeq: 30 },
+          turns: page3,
+          openTurn: null,
+          hasMore: false,
+          nextBefore: null,
+        };
+      },
+    });
+
+    const hub = new BridgeLiveHub(mock.transport);
+    const history = new BridgeHistoryController(hub);
+    history.start();
+    hub.start();
+    mock.connect("boot_hm_1");
+
+    const close = history.openSession("a_hist_mix", "s_hist_mix");
+    await vi.waitFor(() => expect(history.sessionState("a_hist_mix", "s_hist_mix")?.status).toBe("ready"));
+    expect(history.sessionState("a_hist_mix", "s_hist_mix")?.sourceNotice).toBeNull();
+
+    await history.loadEarlier("a_hist_mix", "s_hist_mix");
+    await history.loadEarlier("a_hist_mix", "s_hist_mix");
+
+    const st = history.sessionState("a_hist_mix", "s_hist_mix");
+    expect(st?.recordingSource).toBe("pact");
+    expect(st?.sourceNotice).toBeNull();
+    expect(st?.hasMore).toBe(false);
+    const rows = history.rowsForSession("a_hist_mix", "s_hist_mix", { author: "worker", me: "operator" }) ?? [];
+    expect(rows).toHaveLength(22);
+    expect(rows[0]?.body).toBe("Oldest PACT segment");
+    expect(rows[1]?.body).toBe("Older plain segment");
+    expect(rows[21]?.body).toBe("Newest PACT 20");
+
+    close();
+    history.stop();
+    hub.stop();
+  });
+
+  it("keeps a short plain head segment readable when top-up hits recording_segment_unavailable and recovers on retry", async () => {
+    const makeSimpleTurn = (turnId: string, text: string, ts: number) => ({
+      turnId,
+      status: "finalized",
+      complete: true,
+      firstStep: null,
+      lastStep: null,
+      startedAt: ts,
+      finalizedAt: ts + 50,
+      messages: [
+        {
+          id: `m_${turnId}`,
+          ordinal: 0,
+          role: "assistant",
+          author: "worker",
+          createdAt: ts,
+          finalizedAt: ts + 50,
+          blocks: [
+            {
+              blockId: `b_${turnId}`,
+              type: "text",
+              stepNumber: null,
+              stepId: null,
+              helperId: null,
+              callId: null,
+              finished: true,
+              truncated: false,
+              text,
+              createdAt: ts,
+            },
+          ],
+        },
+      ],
+    });
+
+    const plainHead = makeSimpleTurn("t_plain_only", "Fresh plain reply", 5000);
+    const olderPact = makeSimpleTurn("t_older_pact", "Older PACT reply", 1000);
+    let pactBack = false;
+
+    const mock = createMockTransport({
+      onRequest: async (_method, params) => {
+        const inner = params?.params as { before?: string } | undefined;
+        if (!inner?.before) {
+          return {
+            sessionId: "s_short_plain",
+            agentId: "a_short_plain",
+            recordingSourceVersion: 1,
+            recordingSource: "sqlite",
+            recordingSegmentId: "seg-short-plain",
+            livePosition: { bootId: "boot_sp_1", liveSeq: 1 },
+            turns: [plainHead],
+            openTurn: null,
+            hasMore: true,
+            nextBefore: "chat:pact_boundary",
+          };
+        }
+        if (!pactBack) {
+          const err = new Error("PACT history unavailable: archive root missing.") as Error & {
+            code?: number;
+            data?: unknown;
+          };
+          err.code = -32603;
+          err.data = {
+            reason: "recording_segment_unavailable",
+            recordingSource: "pact",
+            recordingSourceVersion: 1,
+          };
+          throw err;
+        }
+        return {
+          sessionId: "s_short_plain",
+          agentId: "a_short_plain",
+          recordingSourceVersion: 1,
+          recordingSource: "pact",
+          recordingSegmentId: "seg-older-pact",
+          livePosition: { bootId: "boot_sp_1", liveSeq: 1 },
+          turns: [olderPact],
+          openTurn: null,
+          hasMore: false,
+          nextBefore: null,
+        };
+      },
+    });
+
+    const hub = new BridgeLiveHub(mock.transport);
+    const history = new BridgeHistoryController(hub);
+    history.start();
+    hub.start();
+    mock.connect("boot_sp_1");
+
+    const close = history.openSession("a_short_plain", "s_short_plain");
+    await vi.waitFor(() =>
+      expect(history.sessionState("a_short_plain", "s_short_plain")?.status).toBe("ready"),
+    );
+
+    const st = history.sessionState("a_short_plain", "s_short_plain");
+    expect(st?.pactSourceUnavailable).toBe(false);
+    expect(st?.olderErrorReason).toBe("recording_segment_unavailable");
+    expect(st?.olderError).toBe("PACT history unavailable: archive root missing.");
+    expect(st?.hasMore).toBe(true);
+    expect(
+      history
+        .rowsForSession("a_short_plain", "s_short_plain", { author: "worker", me: "operator" })
+        ?.map((r) => r.body),
+    ).toEqual(["Fresh plain reply"]);
+
+    pactBack = true;
+    await history.retry("a_short_plain", "s_short_plain");
+    expect(history.sessionState("a_short_plain", "s_short_plain")?.olderError).toBeNull();
+    expect(
+      history
+        .rowsForSession("a_short_plain", "s_short_plain", { author: "worker", me: "operator" })
+        ?.map((r) => r.body),
+    ).toEqual(["Older PACT reply", "Fresh plain reply"]);
+
+    close();
+    history.stop();
+    hub.stop();
+  });
+
+  it("keeps a failed top-up boundary retryable after keptOlder exhaustion and clears olderError on revalidation even with unchanged cursor", async () => {
+    const makeSimpleTurn = (turnId: string, text: string, ts: number) => ({
+      turnId,
+      status: "finalized",
+      complete: true,
+      firstStep: null,
+      lastStep: null,
+      startedAt: ts,
+      finalizedAt: ts + 50,
+      messages: [
+        {
+          id: `m_${turnId}`,
+          ordinal: 0,
+          role: "assistant",
+          author: "worker",
+          createdAt: ts,
+          finalizedAt: ts + 50,
+          blocks: [
+            {
+              blockId: `b_${turnId}`,
+              type: "text",
+              stepNumber: null,
+              stepId: null,
+              helperId: null,
+              callId: null,
+              finished: true,
+              truncated: false,
+              text,
+              createdAt: ts,
+            },
+          ],
+        },
+      ],
+    });
+
+    const t1 = makeSimpleTurn("t_ko_1", "Old PACT 1", 1000);
+    const t2 = makeSimpleTurn("t_ko_2", "Plain 2", 2000);
+    const t3 = makeSimpleTurn("t_ko_3", "Plain 3", 3000);
+    const t4 = makeSimpleTurn("t_ko_4", "Plain 4", 4000);
+
+    let headTurns = [t2];
+    let pactUnavailable = false;
+    const boundaryCalls: string[] = [];
+
+    const mock = createMockTransport({
+      onRequest: async (_method, params) => {
+        const inner = params?.params as { before?: string } | undefined;
+        if (!inner?.before) {
+          return {
+            sessionId: "s_ko",
+            agentId: "a_ko",
+            recordingSourceVersion: 1,
+            recordingSource: "sqlite",
+            recordingSegmentId: "seg-ko-sql",
+            livePosition: { bootId: "boot_ko", liveSeq: headTurns.length },
+            turns: headTurns,
+            openTurn: null,
+            hasMore: true,
+            nextBefore: "chat:ko_pact",
+          };
+        }
+        boundaryCalls.push(inner.before);
+        if (pactUnavailable) {
+          const err = new Error("PACT history unavailable: recorder offline.") as Error & {
+            code?: number;
+            data?: unknown;
+          };
+          err.code = -32603;
+          err.data = {
+            reason: "recording_segment_unavailable",
+            recordingSource: "pact",
+            recordingSourceVersion: 1,
+          };
+          throw err;
+        }
+        return {
+          sessionId: "s_ko",
+          agentId: "a_ko",
+          recordingSourceVersion: 1,
+          recordingSource: "pact",
+          recordingSegmentId: "seg-ko-pact",
+          livePosition: { bootId: "boot_ko", liveSeq: headTurns.length },
+          turns: [t1],
+          openTurn: null,
+          hasMore: false,
+          nextBefore: null,
+        };
+      },
+    });
+
+    const hub = new BridgeLiveHub(mock.transport);
+    const history = new BridgeHistoryController(hub);
+    history.start();
+    hub.start();
+    mock.connect("boot_ko");
+
+    // 1. Initial load: short SQLite [t2] + PACT [t1] to exhaustion (hasMore=false, nextBefore=null).
+    const close = history.openSession("a_ko", "s_ko");
+    await vi.waitFor(() => expect(history.sessionState("a_ko", "s_ko")?.status).toBe("ready"));
+    expect(history.sessionState("a_ko", "s_ko")?.hasMore).toBe(false);
+    expect(history.sessionState("a_ko", "s_ko")?.olderError).toBeNull();
+    expect(
+      history.rowsForSession("a_ko", "s_ko", { author: "worker", me: "operator" })?.map((r) => r.body),
+    ).toEqual(["Old PACT 1", "Plain 2"]);
+
+    // 2. Refresh on same boot with overlapping head [t3, t2] while PACT boundary is unavailable.
+    //    keptOlder preserves hasMore=false/nextBefore=null, yet the failed boundary MUST stay retryable.
+    headTurns = [t3, t2];
+    pactUnavailable = true;
+    boundaryCalls.length = 0;
+    mock.emitRef.current?.({
+      type: "event",
+      event: "live.turn_recorded",
+      data: { bootId: "boot_ko", sessionId: "s_ko", agentId: "a_ko", turnId: "t_ko_3", complete: true },
+    });
+    await vi.waitFor(() =>
+      expect(history.sessionState("a_ko", "s_ko")?.olderErrorReason).toBe("recording_segment_unavailable"),
+    );
+    expect(history.sessionState("a_ko", "s_ko")?.hasMore).toBe(false);
+    expect(
+      history.rowsForSession("a_ko", "s_ko", { author: "worker", me: "operator" })?.map((r) => r.body),
+    ).toEqual(["Old PACT 1", "Plain 2", "Plain 3"]);
+
+    // 3a. retryEarlier MUST actually query the failed boundary cursor and clear olderError once restored.
+    pactUnavailable = false;
+    boundaryCalls.length = 0;
+    await history.retryEarlier("a_ko", "s_ko");
+    expect(boundaryCalls).toEqual(["chat:ko_pact"]);
+    expect(history.sessionState("a_ko", "s_ko")?.olderError).toBeNull();
+    expect(history.sessionState("a_ko", "s_ko")?.olderErrorReason).toBeNull();
+
+    // 3b. Fail boundary again on another refresh, then verify a subsequent successful head refresh
+    //     clears olderError even when nextBefore stays null (unchanged cursor).
+    pactUnavailable = true;
+    headTurns = [t4, t3, t2];
+    mock.emitRef.current?.({
+      type: "event",
+      event: "live.turn_recorded",
+      data: { bootId: "boot_ko", sessionId: "s_ko", agentId: "a_ko", turnId: "t_ko_4", complete: true },
+    });
+    await vi.waitFor(() =>
+      expect(history.sessionState("a_ko", "s_ko")?.olderErrorReason).toBe("recording_segment_unavailable"),
+    );
+    pactUnavailable = false;
+    mock.connect("boot_ko");
+    await vi.waitFor(() => expect(history.sessionState("a_ko", "s_ko")?.olderError).toBeNull());
+    expect(history.sessionState("a_ko", "s_ko")?.olderErrorReason).toBeNull();
+
+    close();
+    history.stop();
+    hub.stop();
+  });
+
+  it("preserves last confirmed source and notice state across retry so sqlite to PACT emits resumed and same-source retry does not repeat dismissed warnings", async () => {
+    const makeSimpleTurn = (turnId: string, text: string, ts: number) => ({
+      turnId,
+      status: "finalized",
+      complete: true,
+      firstStep: null,
+      lastStep: null,
+      startedAt: ts,
+      finalizedAt: ts + 50,
+      messages: [
+        {
+          id: `m_${turnId}`,
+          ordinal: 0,
+          role: "assistant",
+          author: "worker",
+          createdAt: ts,
+          finalizedAt: ts + 50,
+          blocks: [
+            {
+              blockId: `b_${turnId}`,
+              type: "text",
+              stepNumber: null,
+              stepId: null,
+              helperId: null,
+              callId: null,
+              finished: true,
+              truncated: false,
+              text,
+              createdAt: ts,
+            },
+          ],
+        },
+      ],
+    });
+
+    type Phase = "sql_1" | "fail_reboot" | "sql_2" | "fail_reboot_2" | "pact_resumed";
+    let phase: Phase = "sql_1";
+
+    const mock = createMockTransport({
+      onRequest: async () => {
+        if (phase === "sql_1") {
+          return {
+            sessionId: "s_retry_src",
+            agentId: "a_retry_src",
+            recordingSourceVersion: 1,
+            recordingSource: "sqlite",
+            recordingSegmentId: "seg-sql-a",
+            livePosition: { bootId: "boot_rs_1", liveSeq: 1 },
+            turns: [makeSimpleTurn("t_rs_1", "Plain 1", 1000)],
+            openTurn: null,
+            hasMore: false,
+            nextBefore: null,
+          };
+        }
+        if (phase === "fail_reboot" || phase === "fail_reboot_2") {
+          throw new Error("daemon restarting");
+        }
+        if (phase === "sql_2") {
+          return {
+            sessionId: "s_retry_src",
+            agentId: "a_retry_src",
+            recordingSourceVersion: 1,
+            recordingSource: "sqlite",
+            recordingSegmentId: "seg-sql-b",
+            livePosition: { bootId: "boot_rs_2", liveSeq: 2 },
+            turns: [makeSimpleTurn("t_rs_2", "Plain 2", 2000)],
+            openTurn: null,
+            hasMore: false,
+            nextBefore: null,
+          };
+        }
+        return {
+          sessionId: "s_retry_src",
+          agentId: "a_retry_src",
+          recordingSourceVersion: 1,
+          recordingSource: "pact",
+          recordingSegmentId: "seg-pact-c",
+          livePosition: { bootId: "boot_rs_3", liveSeq: 3 },
+          turns: [makeSimpleTurn("t_rs_3", "PACT resumed 3", 3000)],
+          openTurn: null,
+          hasMore: false,
+          nextBefore: null,
+        };
+      },
+    });
+
+    const hub = new BridgeLiveHub(mock.transport);
+    const history = new BridgeHistoryController(hub);
+    history.start();
+    hub.start();
+    mock.connect("boot_rs_1");
+
+    const close = history.openSession("a_retry_src", "s_retry_src");
+    await vi.waitFor(() => expect(history.sessionState("a_retry_src", "s_retry_src")?.status).toBe("ready"));
+    const firstSqlNoticeKey = history.sessionState("a_retry_src", "s_retry_src")?.sourceNoticeKey;
+    expect(firstSqlNoticeKey).toBe("sqlite:1:seg-sql-a");
+
+    // Failed reboot head read -> retry succeeds into sqlite with a NEW segment:
+    // MUST preserve the exact same sourceNoticeKey so a dismissed warning does NOT repeat.
+    phase = "fail_reboot";
+    mock.connect("boot_rs_2");
+    await vi.waitFor(() => expect(history.sessionState("a_retry_src", "s_retry_src")?.error).toContain("daemon restarting"));
+    phase = "sql_2";
+    await history.retry("a_retry_src", "s_retry_src");
+    expect(history.sessionState("a_retry_src", "s_retry_src")?.recordingSegmentId).toBe("seg-sql-b");
+    expect(history.sessionState("a_retry_src", "s_retry_src")?.sourceNoticeKey).toBe(firstSqlNoticeKey);
+
+    // Failed reboot head read -> retry succeeds into PACT:
+    // MUST emit the PACT resumed notice (sqlite -> pact transition preserved across retry).
+    phase = "fail_reboot_2";
+    mock.connect("boot_rs_3");
+    await vi.waitFor(() => expect(history.sessionState("a_retry_src", "s_retry_src")?.error).toContain("daemon restarting"));
+    phase = "pact_resumed";
+    await history.retry("a_retry_src", "s_retry_src");
+    const resumed = history.sessionState("a_retry_src", "s_retry_src");
+    expect(resumed?.recordingSource).toBe("pact");
+    expect(resumed?.sourceNotice).toContain("PACT recording resumed");
+    expect(resumed?.sourceNoticeKey).toBe("pact:2:seg-pact-c");
+
+    close();
+    history.stop();
+    hub.stop();
+  });
+
+  it("rebases deferred loadEarlier (including duplicate-skip hops) onto concurrent mixed-source head refresh without dropping new PACT turn", async () => {
+    const makeSimpleTurn = (turnId: string, text: string, ts: number) => ({
+      turnId,
+      status: "finalized",
+      complete: true,
+      firstStep: null,
+      lastStep: null,
+      startedAt: ts,
+      finalizedAt: ts + 50,
+      messages: [
+        {
+          id: `m_${turnId}`,
+          ordinal: 0,
+          role: "assistant",
+          author: "worker",
+          createdAt: ts,
+          finalizedAt: ts + 50,
+          blocks: [
+            {
+              blockId: `b_${turnId}`,
+              type: "text",
+              stepNumber: null,
+              stepId: null,
+              helperId: null,
+              callId: null,
+              finished: true,
+              truncated: false,
+              text,
+              createdAt: ts,
+            },
+          ],
+        },
+      ],
+    });
+
+    // 20 initial SQLite turns (#20 newest .. #1 oldest), 1 older turn (#0), and 1 new PACT turn (#21).
+    const sqlTurnsNewestFirst = Array.from({ length: 20 }, (_, idx) => {
+      const n = 20 - idx;
+      return makeSimpleTurn(`t_race_${n}`, `Turn ${n}`, 10_000 + n * 100);
+    });
+    const olderTurn0 = makeSimpleTurn("t_race_0", "Turn 0", 10_000);
+    const newPactTurn21 = makeSimpleTurn("t_race_21", "Turn 21", 10_000 + 21 * 100);
+
+    let pactArrived = false;
+    let releaseDeferredOlder!: () => void;
+    let deferredOlderStartedResolve!: () => void;
+    const deferredOlderStarted = new Promise<void>((resolve) => {
+      deferredOlderStartedResolve = resolve;
+    });
+    const deferredOlderGate = new Promise<void>((resolve) => {
+      releaseDeferredOlder = resolve;
+    });
+
+    const mock = createMockTransport({
+      onRequest: async (_method, params) => {
+        const inner = params?.params as { before?: string; limitTurns?: number } | undefined;
+        const before = inner?.before ?? null;
+        if (!before) {
+          if (!pactArrived) {
+            return {
+              sessionId: "s_race_mix",
+              agentId: "a_race_mix",
+              recordingSourceVersion: 1,
+              recordingSource: "sqlite",
+              recordingSegmentId: "seg-sql-initial",
+              livePosition: { bootId: "boot_rm_1", liveSeq: 20 },
+              turns: sqlTurnsNewestFirst,
+              openTurn: null,
+              hasMore: true,
+              nextBefore: "chat:cursor_c",
+            };
+          }
+          // Head refresh after PACT resumes: 1 PACT turn + nextBefore crossing into SQLite top-up.
+          return {
+            sessionId: "s_race_mix",
+            agentId: "a_race_mix",
+            recordingSourceVersion: 1,
+            recordingSource: "pact",
+            recordingSegmentId: "seg-pact-new",
+            livePosition: { bootId: "boot_rm_1", liveSeq: 21 },
+            turns: [newPactTurn21],
+            openTurn: null,
+            hasMore: true,
+            nextBefore: "chat:topup_sql",
+          };
+        }
+        if (before === "chat:topup_sql") {
+          return {
+            sessionId: "s_race_mix",
+            agentId: "a_race_mix",
+            recordingSourceVersion: 1,
+            recordingSource: "sqlite",
+            recordingSegmentId: "seg-sql-initial",
+            livePosition: { bootId: "boot_rm_1", liveSeq: 21 },
+            turns: sqlTurnsNewestFirst.slice(0, 19),
+            openTurn: null,
+            hasMore: true,
+            nextBefore: "chat:cursor_c",
+          };
+        }
+        if (before === "chat:cursor_c") {
+          deferredOlderStartedResolve();
+          await deferredOlderGate;
+          // First hop returns already-loaded #1 (duplicate skip) pointing to cursor_c_older.
+          return {
+            sessionId: "s_race_mix",
+            agentId: "a_race_mix",
+            recordingSourceVersion: 1,
+            recordingSource: "sqlite",
+            recordingSegmentId: "seg-sql-initial",
+            livePosition: { bootId: "boot_rm_1", liveSeq: 21 },
+            turns: [sqlTurnsNewestFirst[19]!],
+            openTurn: null,
+            hasMore: true,
+            nextBefore: "chat:cursor_c_older",
+          };
+        }
+        if (before === "chat:cursor_c_older") {
+          return {
+            sessionId: "s_race_mix",
+            agentId: "a_race_mix",
+            recordingSourceVersion: 1,
+            recordingSource: "pact",
+            recordingSegmentId: "seg-pact-oldest",
+            livePosition: { bootId: "boot_rm_1", liveSeq: 21 },
+            turns: [olderTurn0],
+            openTurn: null,
+            hasMore: false,
+            nextBefore: null,
+          };
+        }
+        return null;
+      },
+    });
+
+    const hub = new BridgeLiveHub(mock.transport);
+    const history = new BridgeHistoryController(hub);
+    history.start();
+    hub.start();
+    mock.connect("boot_rm_1");
+
+    const close = history.openSession("a_race_mix", "s_race_mix");
+    await vi.waitFor(() =>
+      expect(history.sessionState("a_race_mix", "s_race_mix")?.status).toBe("ready"),
+    );
+    expect(
+      history.rowsForSession("a_race_mix", "s_race_mix", { author: "worker", me: "operator" })?.map((r) => r.body),
+    ).toEqual(Array.from({ length: 20 }, (_, i) => `Turn ${i + 1}`));
+
+    // 1. Start loadEarlier(C) and hold it in flight.
+    const earlierPromise = history.loadEarlier("a_race_mix", "s_race_mix");
+    await deferredOlderStarted;
+
+    // 2. While loadEarlier(C) is deferred, live.turn_recorded refreshes head with 1 PACT turn + 19 SQLite via top-up.
+    //    keptOlder retains Turn 1 and cursor C.
+    pactArrived = true;
+    mock.emitRef.current?.({
+      type: "event",
+      event: "live.turn_recorded",
+      data: {
+        bootId: "boot_rm_1",
+        sessionId: "s_race_mix",
+        agentId: "a_race_mix",
+        turnId: "t_race_21",
+        complete: true,
+      },
+    });
+    await vi.waitFor(() =>
+      expect(
+        history.rowsForSession("a_race_mix", "s_race_mix", { author: "worker", me: "operator" })?.map((r) => r.body),
+      ).toEqual(Array.from({ length: 21 }, (_, i) => `Turn ${i + 1}`)),
+    );
+
+    // 3. Resolve deferred loadEarlier(C) -> duplicate-skip hop + older Turn 0 rebase onto live.turns:
+    //    ALL 22 rows (Turn 0 .. Turn 21) MUST remain present in exact order!
+    releaseDeferredOlder();
+    await earlierPromise;
+
+    const finalRows =
+      history.rowsForSession("a_race_mix", "s_race_mix", { author: "worker", me: "operator" }) ?? [];
+    expect(finalRows.map((r) => r.body)).toEqual(Array.from({ length: 22 }, (_, i) => `Turn ${i}`));
+
+    close();
+    history.stop();
+    hub.stop();
   });
 });

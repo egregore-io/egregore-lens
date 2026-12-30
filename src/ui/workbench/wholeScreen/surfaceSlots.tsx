@@ -493,18 +493,17 @@ export function useWholeScreenActive(): boolean {
   return useContext(WholeScreenOwnerContext)?.wholeScreen === true;
 }
 
-/** True when this surface's left-rail tab(s) are currently mounted in the workbench left rail. */
+/** True when a left-rail host owns this surface's left-rail tab(s), even while folded. */
 export function useWholeScreenLeftHosted(tabId?: string): boolean {
   const owner = useContext(WholeScreenOwnerContext);
   const store = useContext(WholeScreenSlotsContext);
   return useSyncExternalStore(
     store?.subscribe ?? noop,
     () => {
-      if (!store || !owner?.ownsLeftRail) return false;
-      if (tabId) {
-        return Boolean(store.leftTarget(owner.surfaceId, tabId));
-      }
-      return store.readLeftTabs(owner.surfaceId).length > 0;
+      if (!store || !owner?.ownsLeftRail || !store.hasLeftRailHost(owner.surfaceId)) return false;
+      const tabs = store.readLeftTabs(owner.surfaceId);
+      if (tabId) return tabs.some((t) => t.id === tabId);
+      return tabs.length > 0;
     },
     () => false,
   );

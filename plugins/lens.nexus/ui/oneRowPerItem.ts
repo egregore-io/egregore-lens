@@ -48,6 +48,21 @@ function hasDistinctTurn(rows: readonly NexusStreamRow[], last: readonly number[
   });
 }
 
+function explicitOccurrenceOf(row: NexusStreamRow): string {
+  const occ = words(row.occurrenceId);
+  return occ && !occ.startsWith("nexus-occurrence:") ? occ : "";
+}
+
+function explicitSavedOccurrence(data: Record<string, unknown> | undefined): string {
+  const occ = words(data?.occurrenceId) || words(data?.occurrence_id);
+  return occ && !occ.startsWith("nexus-occurrence:") ? occ : "";
+}
+
+function hasDistinctOccurrence(rows: readonly NexusStreamRow[], last: readonly number[], index: number): boolean {
+  const currOcc = explicitOccurrenceOf(rows[index]!);
+  return last.some((at) => explicitOccurrenceOf(rows[at]!) !== currOcc);
+}
+
 function isOperatorRow(row: NexusStreamRow, item: Item | null): boolean {
   if (item?.kind === "user_input") return true;
   if (row.evidence) return savedHookDocument(row)?.kind === "user_input";
@@ -72,10 +87,10 @@ function sameLiveCopy(
   last: readonly number[],
   index: number,
   kind: Kind,
-  incomplete: (row: NexusStreamRow) => boolean,
 ): boolean {
   if (kind === "tool_call") return false;
   if (hasDistinctTurn(rows, last, index)) return false;
+  if (hasDistinctOccurrence(rows, last, index)) return false;
   const prevText = last.reduce((best, at) => {
     const text = rows[at]!.text.trim();
     return text.length > best.length ? text : best;
@@ -83,10 +98,10 @@ function sameLiveCopy(
   const currText = rows[index]!.text.trim();
   if (prevText.length > 0 && prevText === currText) return true;
   if (hasOperatorBetween(rows, items, last[last.length - 1]!, index)) return false;
-  return currText.startsWith(prevText)
-    || prevText.startsWith(currText)
-    || last.some((at) => incomplete(rows[at]!))
-    || incomplete(rows[index]!);
+  return prevText.length === 0
+    || currText.length === 0
+    || currText.startsWith(prevText)
+    || prevText.startsWith(currText);
 }
 
 export function oneRowPerItem(rows: readonly NexusStreamRow[], incomplete: (row: NexusStreamRow) => boolean): readonly NexusStreamRow[] {
@@ -143,12 +158,14 @@ export function oneRowPerItem(rows: readonly NexusStreamRow[], incomplete: (row:
     liveItems.set(group, heard);
     const last = heard.at(-1);
     const lateBefore = last?.every((at) => items[at]!.aliases.length > 0 || items[at]!.id !== id);
-    const sameLiveId = last && !late && !lateBefore && sameLiveCopy(rows, items, last, index, item.kind, incomplete);
+    const sameLiveId = last && !late && !lateBefore && sameLiveCopy(rows, items, last, index, item.kind);
     if (last && (late || lateBefore || sameLiveId)) last.push(index);
     else heard.push([index]);
   });
 
   for (const [group, copies] of savedItems) {
+    // Only normalize/strip occurrenceId on saved rows when an alias copy participates.
+    if (copies.every((copy) => copy.sign === "")) continue;
     const kind = group.slice(0, group.indexOf("\u0000")) as Kind, id = group.slice(kind.length + 1);
     const named = (index: number, more: Record<string, unknown> = {}) => {
       // The id says which item it is. An occurrence names one passing on of it, and they differ.
@@ -200,10 +217,22 @@ export function oneRowPerItem(rows: readonly NexusStreamRow[], incomplete: (row:
       };
     }
     // The saved and the live copy are the same item. Where one knows more, the other says it too.
-    const saved = savedItems.get(group)?.[0];
+    const savedCopies = savedItems.get(group);
+    const saved = savedCopies?.[0];
     if (!saved || heard.length !== 1 || kind === "tool_call") continue;
-    const at = heard[0]![0]!, live = out[at]!;
-    const text = savedItems.get(group)!.reduce((one, copy) => copy.text.trim().length > one.length ? copy.text : one, "");
+    const liveIndices = heard[0]!;
+    const at = liveIndices[0]!, live = out[at]!;
+    const hasAliasCopy = savedCopies.some((copy) => copy.sign !== "")
+      || liveIndices.some((idx) => items[idx]!.aliases.length > 0 || items[idx]!.id !== id);
+    if (!hasAliasCopy) {
+      const liveOcc = explicitOccurrenceOf(live);
+      const incompatibleSaved = saved.at.some((place) => {
+        const savedOcc = explicitSavedOccurrence(items[place]?.data);
+        return savedOcc !== liveOcc;
+      });
+      if (incompatibleSaved) continue;
+    }
+    const text = savedCopies.reduce((one, copy) => copy.text.trim().length > one.length ? copy.text : one, "");
     if (incomplete(live) || live.text === text) continue;
     if (text.trim().length >= live.text.trim().length) out[at] = { ...live, text };
     else saved.at.forEach((place, piece) => {

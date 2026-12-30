@@ -207,7 +207,21 @@ describe("DesignRunView (3.1)", () => {
     rerender({ newer, onAdoptNewer });
     expect(onAdoptNewer).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Note" }));
+    expect(onAdoptNewer).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Look" }));
     expect(onAdoptNewer).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps Note mode active when toggling the Notes panel", () => {
+    setup();
+    const note = screen.getByRole("button", { name: "Note" });
+    const notesToggle = screen.getByRole("button", { name: "Notes" });
+    fireEvent.click(note);
+    expect(note.getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(notesToggle);
+    expect(note.getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(notesToggle);
+    expect(note.getAttribute("aria-pressed")).toBe("true");
   });
 
   it("branches from the selected revision and selects the new direction (4.1)", async () => {

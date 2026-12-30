@@ -101,7 +101,9 @@ def test_local_log_delivery_spools_without_program_token(program, tmp_path):
     program.delegation_scope = None
     logs._deliver_records_to_nexus(tmp_path, [{"event": "queued"}], gateway_url=ORIGIN)
     program.gateway_token_sync.assert_not_called()
-    assert "queued" in (tmp_path / "logs/spool-lens.jsonl").read_text()
+    spools = list((tmp_path / "logs").glob("spool-lens-*.jsonl"))
+    assert len(spools) == 1
+    assert "queued" in spools[0].read_text()
 
 
 def test_child_and_boot_cannot_cross(program):

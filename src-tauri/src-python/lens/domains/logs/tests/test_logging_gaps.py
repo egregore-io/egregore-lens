@@ -26,6 +26,15 @@ from lens.trace_context import (
 )
 
 
+def _read_spool_records(logs_dir: Path) -> list[dict]:
+    records: list[dict] = []
+    for path in sorted(logs_dir.glob("spool-lens*.jsonl")):
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                records.append(json.loads(line))
+    return records
+
+
 def test_emit_lens_nexus_event_spools_locally_without_gateway_http_or_logs_db(tmp_path: Path) -> None:
     logs_root = tmp_path / "lens-logs"
     nexus_home = tmp_path / "nexus"
@@ -52,13 +61,10 @@ def test_emit_lens_nexus_event_spools_locally_without_gateway_http_or_logs_db(tm
 
     # Lens must NEVER directly create or open Nexus's logs.db (owner-only) and never POST to Gateway.
     assert not (nexus_home / "logs" / "logs.db").exists()
-    spool_path = nexus_home / "logs" / "spool-lens.jsonl"
-    assert spool_path.is_file()
-    records = [
-        json.loads(line)
-        for line in spool_path.read_text(encoding="utf-8").splitlines()
-        if line.strip()
-    ]
+    spool_files = sorted((nexus_home / "logs").glob("spool-lens-*.jsonl"))
+    assert len(spool_files) == 1
+    assert list((nexus_home / "logs").glob(".spool-lens.*.tmp")) == []
+    records = _read_spool_records(nexus_home / "logs")
     assert len(records) == 1
     rec = records[0]
     assert rec["component"] == "lens.delivery"
@@ -77,13 +83,12 @@ def test_emit_lens_nexus_event_spools_locally_without_gateway_http_or_logs_db(tm
     assert own_log.is_file()
     assert "lens.delivery.transition" in own_log.read_text(encoding="utf-8")
 
-    # Symlinked spool file is rejected instead of writing through the symlink.
+    # Symlinked logs directory is rejected instead of writing through the symlink.
     sym_home = tmp_path / "sym-nexus"
-    sym_logs = sym_home / "logs"
-    sym_logs.mkdir(parents=True)
-    target = tmp_path / "outside.txt"
-    target.write_text("untouched", encoding="utf-8")
-    (sym_logs / "spool-lens.jsonl").symlink_to(target)
+    sym_home.mkdir(parents=True)
+    outside_dir = tmp_path / "outside-dir"
+    outside_dir.mkdir(parents=True)
+    (sym_home / "logs").symlink_to(outside_dir)
     emit_lens_nexus_event(
         event="lens.symlink.test",
         summary="should not follow symlink",
@@ -92,7 +97,7 @@ def test_emit_lens_nexus_event_spools_locally_without_gateway_http_or_logs_db(tm
         nexus_home=sym_home,
     )
     flush_nexus_logs_db_forwarder()
-    assert target.read_text(encoding="utf-8") == "untouched"
+    assert list(outside_dir.iterdir()) == []
 
 
 def test_forwarder_spools_when_gateway_unavailable_or_queue_full(tmp_path: Path) -> None:
@@ -100,7 +105,7 @@ def test_forwarder_spools_when_gateway_unavailable_or_queue_full(tmp_path: Path)
     nexus_home = tmp_path / "nexus-offline"
     nexus_home.mkdir(parents=True, exist_ok=True)
 
-    # 1. Gateway unavailable -> falls back to spool-lens.jsonl, never creates logs.db.
+    # 1. Gateway unavailable -> publishes closed spool-lens-*.jsonl, never creates logs.db.
     emit_lens_nexus_event(
         event="lens.offline.test",
         summary="gateway down",
@@ -112,13 +117,11 @@ def test_forwarder_spools_when_gateway_unavailable_or_queue_full(tmp_path: Path)
         nexus_gateway_url="http://127.0.0.1:1",
     )
     flush_nexus_logs_db_forwarder()
-    spool_path = nexus_home / "logs" / "spool-lens.jsonl"
     assert not (nexus_home / "logs" / "logs.db").exists()
-    assert spool_path.is_file()
-    lines = [json.loads(line) for line in spool_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    lines = _read_spool_records(nexus_home / "logs")
     assert any(row["event"] == "lens.offline.test" for row in lines)
 
-    # 2. Full queue + warn/error appends directly to spool without calling HTTP/SQLite synchronously.
+    # 2. Full queue + warn/error publishes directly to spool without calling HTTP/SQLite synchronously.
     full_home = tmp_path / "nexus-full"
     fwd = _NexusLogsForwarder()
     fwd._queue = queue.Queue(maxsize=1)
@@ -126,9 +129,68 @@ def test_forwarder_spools_when_gateway_unavailable_or_queue_full(tmp_path: Path)
     with patch.object(fwd, "_ensure_started"), patch("lens.trace_context._deliver_records_to_nexus") as deliver_mock:
         fwd.enqueue(full_home, {"event": "lens.full.warn", "level": "error", "summary": "ring full"})
     deliver_mock.assert_not_called()
-    full_spool = full_home / "logs" / "spool-lens.jsonl"
-    assert full_spool.is_file()
-    assert "lens.full.warn" in full_spool.read_text(encoding="utf-8")
+    full_records = _read_spool_records(full_home / "logs")
+    assert any(row["event"] == "lens.full.warn" for row in full_records)
+
+
+def test_spool_atomic_publish_survives_concurrent_drain_and_bounds_offline_retention(tmp_path: Path) -> None:
+    import os
+    from lens import trace_context
+
+    # 1. Concurrent drain_spools (rename/read/unlink spool-*.jsonl) running between open and replace
+    # must never observe a half-written file or lose a published record.
+    concurrent_home = tmp_path / "nexus-concurrent"
+    logs_dir = concurrent_home / "logs"
+    logs_dir.mkdir(parents=True)
+    drained: list[dict] = []
+
+    def simulate_nexus_drain() -> None:
+        for entry in list(logs_dir.iterdir()):
+            name = entry.name
+            if not (name.startswith("spool-") and name.endswith(".jsonl")) or not entry.is_file():
+                continue
+            draining = logs_dir / f".{name}.draining.test"
+            try:
+                entry.rename(draining)
+            except FileNotFoundError:
+                continue
+            for line in draining.read_text(encoding="utf-8").splitlines():
+                if line.strip():
+                    drained.append(json.loads(line))
+            draining.unlink(missing_ok=True)
+
+    real_replace = os.replace
+
+    def drain_before_publish(src, dst):
+        # Drain right after the temp file is written and closed, before atomic rename into spool-*.jsonl.
+        simulate_nexus_drain()
+        return real_replace(src, dst)
+
+    with patch.object(trace_context.os, "replace", side_effect=drain_before_publish):
+        trace_context._append_records_to_spool(concurrent_home, [{"event": "lens.batch.1"}])
+        trace_context._append_records_to_spool(concurrent_home, [{"event": "lens.batch.2"}])
+    # Final drain picks up the last published batch; both batches must be intact with zero loss.
+    simulate_nexus_drain()
+    assert [row["event"] for row in drained] == ["lens.batch.1", "lens.batch.2"]
+    assert list(logs_dir.iterdir()) == []
+
+    # 2. Offline retention bounds total size across spool-lens-*.jsonl files and every surviving file
+    # still matches Nexus's spool-*.jsonl pattern (never stranded as .jsonl.old).
+    offline_home = tmp_path / "nexus-retention"
+    with patch.object(trace_context, "MAX_SPOOL_BYTES", 260):
+        for idx in range(6):
+            trace_context._append_records_to_spool(
+                offline_home,
+                [{"event": f"lens.offline.{idx}", "summary": "x" * 60}],
+            )
+    offline_logs = offline_home / "logs"
+    surviving = sorted(offline_logs.iterdir())
+    assert surviving
+    assert all(p.name.startswith("spool-") and p.name.endswith(".jsonl") for p in surviving)
+    assert sum(p.stat().st_size for p in surviving) <= 260
+    surviving_events = [row["event"] for row in _read_spool_records(offline_logs)]
+    assert "lens.offline.5" in surviving_events
+    assert "lens.offline.0" not in surviving_events
 
 
 def test_forwarding_drops_clicked_element_text_and_session_titles(tmp_path: Path) -> None:

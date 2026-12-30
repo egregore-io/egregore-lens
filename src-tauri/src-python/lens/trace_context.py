@@ -24,10 +24,12 @@ LENS_NEXUS_CHAT_COMPONENT = "lens.nexus.chat"
 LOG_SCHEMA_VERSION = 1
 MAX_ROTATE_BYTES = 10 * 1024 * 1024
 MAX_ROTATE_BACKUPS = 3
+MAX_SPOOL_BYTES = MAX_ROTATE_BYTES
 
 _CURRENT_TRACE_ID: ContextVar[str | None] = ContextVar("lens_nexus_trace_id", default=None)
 _WRITE_LOCK = threading.Lock()
 _SPOOL_LOCK = threading.Lock()
+_SPOOL_SEQ = 0
 _HOSTNAME = socket.gethostname()
 
 
@@ -44,34 +46,113 @@ def resolve_nexus_home() -> Path | None:
     return None
 
 
+def _is_lens_spool_name(name: str) -> bool:
+    return (name == "spool-lens.jsonl") or (
+        name.startswith("spool-lens-") and name.endswith(".jsonl")
+    )
+
+
+def _prune_spool_retention(logs_dir: Path, incoming_bytes: int, max_bytes: int) -> None:
+    """Prune oldest `spool-lens*.jsonl` batches so total pending bytes stay within `max_bytes`."""
+    candidates: list[tuple[int, str, Path, int]] = []
+    total = 0
+    try:
+        with os.scandir(logs_dir) as entries:
+            for entry in entries:
+                if not _is_lens_spool_name(entry.name):
+                    continue
+                try:
+                    if entry.is_symlink() or not entry.is_file(follow_symlinks=False):
+                        continue
+                    st = entry.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                total += st.st_size
+                candidates.append((st.st_mtime_ns, entry.name, Path(entry.path), st.st_size))
+    except OSError:
+        return
+
+    if total + incoming_bytes <= max_bytes:
+        return
+
+    candidates.sort(key=lambda item: (item[0], item[1]))
+    for _mtime, _name, path, size in candidates:
+        if total + incoming_bytes <= max_bytes:
+            break
+        try:
+            if not path.is_symlink():
+                path.unlink()
+        except FileNotFoundError:
+            pass
+        except OSError:
+            continue
+        total = max(0, total - size)
+
+
 def _append_records_to_spool(nexus_home: Path, records: list[dict[str, Any]]) -> None:
-    """Append scrubbed Lens records to `$NEXUS_HOME/logs/spool-lens.jsonl` for Nexus daemon drain."""
+    """Atomically publish a closed scrubbed Lens batch to `$NEXUS_HOME/logs/spool-lens-*.jsonl`."""
+    global _SPOOL_SEQ
     if not records:
         return
     try:
         if nexus_home.is_symlink():
             return
-        logs_dir = nexus_home / "logs"
-        spool = logs_dir / "spool-lens.jsonl"
-        rotated = logs_dir / "spool-lens.jsonl.old"
-        lines = "".join(
-            json.dumps(rec, ensure_ascii=False, separators=(",", ":"), default=str) + "\n"
+        max_bytes = max(1, int(MAX_SPOOL_BYTES))
+        encoded_lines = [
+            (json.dumps(rec, ensure_ascii=False, separators=(",", ":"), default=str) + "\n").encode("utf-8")
             for rec in records
-        )
+        ]
+        # Keep the newest records within the retention ceiling if a single batch exceeds max_bytes.
+        kept: list[bytes] = []
+        kept_bytes = 0
+        for line_bytes in reversed(encoded_lines):
+            if kept and (kept_bytes + len(line_bytes)) > max_bytes:
+                break
+            if not kept and len(line_bytes) > max_bytes:
+                continue
+            kept.append(line_bytes)
+            kept_bytes += len(line_bytes)
+        if not kept:
+            return
+        kept.reverse()
+        payload = b"".join(kept)
+
+        logs_dir = nexus_home / "logs"
         with _SPOOL_LOCK:
             if logs_dir.is_symlink():
                 return
             logs_dir.mkdir(parents=True, exist_ok=True)
-            if spool.is_symlink() or rotated.is_symlink():
+            if logs_dir.is_symlink():
                 return
-            if spool.is_file() and spool.stat().st_size >= MAX_ROTATE_BYTES:
-                spool.replace(rotated)
-            open_flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
+            _prune_spool_retention(logs_dir, len(payload), max_bytes)
+            _SPOOL_SEQ += 1
+            seq = _SPOOL_SEQ
+            ts_ms = int(time.time() * 1000)
+            pid = os.getpid()
+            nonce = uuid.uuid4().hex[:8]
+            tmp_path = logs_dir / f".spool-lens.{ts_ms}.{pid}.{seq}.{nonce}.tmp"
+            target_path = logs_dir / f"spool-lens-{ts_ms:016d}-{pid}-{seq:06d}-{nonce}.jsonl"
+
+            open_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
             if hasattr(os, "O_NOFOLLOW"):
                 open_flags |= os.O_NOFOLLOW
-            fd = os.open(str(spool), open_flags, 0o600)
-            with os.fdopen(fd, "a", encoding="utf-8") as handle:
-                handle.write(lines)
+            if hasattr(os, "O_BINARY"):
+                open_flags |= os.O_BINARY
+            fd = os.open(str(tmp_path), open_flags, 0o600)
+            try:
+                with os.fdopen(fd, "wb") as handle:
+                    handle.write(payload)
+                    handle.flush()
+                if target_path.is_symlink():
+                    tmp_path.unlink(missing_ok=True)
+                    return
+                os.replace(tmp_path, target_path)
+            except BaseException:
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                raise
     except OSError:
         pass
 

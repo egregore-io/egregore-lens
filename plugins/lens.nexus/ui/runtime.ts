@@ -324,7 +324,12 @@ const LIFECYCLE_SETTLE_TIMEOUT_MS = 1000;
 /** "dm" is the SYNTHETIC DM THREAD: the full two-way DM lane with one peer,
  * rendered like a channel. */
 /** One message the person sent to an agent's session. */
-export type WrittenMessage = Readonly<{ lane: string; target: string; authority?: NexusSessionLaneAuthority }>;
+export type WrittenMessage = Readonly<{
+  lane: string;
+  target: string;
+  clientMessageId?: string;
+  authority?: NexusSessionLaneAuthority;
+}>;
 
 type ChannelRosterMember = Omit<NexusMember, "agent"> & { agent?: string | null };
 
@@ -3801,7 +3806,11 @@ export class NexusUi {
                 // Late `turn_end` for an earlier turn A while turn B is active: leave B untouched.
                 continue;
               }
-              if (snap.turnActive || this.awaitedAnswers.get(laneKey) !== undefined) {
+              if (
+                snap.turnActive ||
+                this.awaitedAnswers.get(laneKey) !== undefined ||
+                this.answersElsewhere.get(laneKey) !== undefined
+              ) {
                 this.sessionStream.apply({
                   session: ref.target,
                   laneKey,
@@ -3811,9 +3820,6 @@ export class NexusUi {
                   turnEndObserved: true,
                   forceClearIdle: true,
                 });
-              }
-              if (this.awaitedAnswers.get(laneKey) !== undefined) {
-                this.awaitedAnswers.retire(laneKey);
               }
               const hasNonTerminalQueue = [...snap.queueCommands.values()].some(
                 (cmd) => cmd.state === "saving" || cmd.state === "queued" || cmd.state === "claimed" || cmd.state === "started",
@@ -13491,9 +13497,9 @@ export class NexusUi {
     const lane = this.sessionLaneKey(target, authority);
     const stream = this.sessionStream.getSnapshot(lane);
     const running = nexusReportsTurn(stream, this.memberForAgent(target, authority));
-    this.awaitedAnswers.begin(lane, clientMessageId, stream.turnEndRevision, running);
-    this.answersElsewhere.begin(lane, clientMessageId, stream.turnEndRevision, running);
-    for (const listener of this.writeListeners) listener({ lane, target, authority });
+    this.awaitedAnswers.begin(lane, clientMessageId, stream.turnEndRevision, running, stream);
+    this.answersElsewhere.begin(lane, clientMessageId, stream.turnEndRevision, running, stream);
+    for (const listener of this.writeListeners) listener({ lane, target, clientMessageId, authority });
   }
 
   /** Admit a local presentation row before any awaited dispatch. It is never

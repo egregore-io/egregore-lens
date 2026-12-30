@@ -4990,7 +4990,7 @@ export class NexusSessionStreamStore {
       const nextTurnEndRevision =
         turnActive || lostObservation
           ? 0
-          : verifiedLiveIdle
+          : verifiedLiveIdle && current.turnEndRevision === 0
             ? current.revision + 1
             : current.turnEndRevision;
       const incomingNativeQueue = normalizeNativeQueueState(

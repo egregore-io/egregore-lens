@@ -114,13 +114,13 @@ def finish_files_save(
     saved_path: str,
     data: bytes,
     action_id: str | None,
+    *,
+    replayed: bool = False,
 ) -> str | None:
     """Capture a confirmed Files save as a local_user commit; never fails or undoes the save."""
     if pending is None:
         return None
     home, rel, base = pending
-    if base.repository is None:
-        return None
     try:
         from lens.domains.workspace.project_documents import project_document_target
 
@@ -130,6 +130,18 @@ def finish_files_save(
         project_id, kind, slug = target
         expected_home = _project_internal_workspace_dir(project_id)
         if os.path.abspath(expected_home) != os.path.abspath(home) or f"{kind}/{slug}.md" != rel:
+            return None
+        if base.repository is None:
+            if replayed:
+                return None
+            from lens.domains.projects.project_git import schedule_project_git_commit
+
+            schedule_project_git_commit(
+                home,
+                {rel: data},
+                author="Local user",
+                summary=f"Save {rel}",
+            )
             return None
         result = nh.capture_save(
             home, rel, data,

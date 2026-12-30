@@ -8,6 +8,7 @@ move to ``files.py`` / ``tree.py``, the schemas come from ``lens.schemas``.
 from __future__ import annotations
 
 import asyncio
+from contextlib import nullcontext
 import logging
 import os
 import time
@@ -196,39 +197,70 @@ class WorkspaceService(CommandService):
         durable. One action id keeps one receipt. Not a PACT edit, version,
         restore point or context sync.  wire: workspace.save_file_edit
         """
+        from lens.domains.projects.docs import _PAGE_WRITE_LOCK
         from lens.domains.projects.page_history import begin_files_save, finish_files_save
+        from lens.domains.projects.project_git import reserve_project_git_paths
+        from lens.domains.workspace.project_documents import project_document_target
 
-        history_pending = begin_files_save(body.path)
-        result = file_edit.save_file_edit(
-            grant_id=body.grant_id,
-            raw_path=body.path,
-            content=body.content,
-            action_id=body.action_id,
-            confirmed=body.confirmed,
-            visit_id=body.visit_id,
-            default_cwd=DEFAULT_STARTING_CWD,
-        )
-        if result.status == "saved" and result.written and result.path:
-            from lens.bridge_events import emit_change
-            from lens.domains.workspace.project_documents import project_document_target
+        def _is_project_doc_path(raw: str) -> bool:
+            if not isinstance(raw, str) or not raw.strip():
+                return False
+            try:
+                resolved = os.path.realpath(file_edit._absolute(raw, None, DEFAULT_STARTING_CWD))
+                return project_document_target(resolved) is not None
+            except Exception:
+                return False
 
-            target = project_document_target(result.path)
-            if target is not None:
-                commit = finish_files_save(
-                    history_pending,
-                    result.path,
-                    body.content.encode("utf-8"),
-                    body.action_id,
+        def _run_save(*, locked: bool) -> tuple[WorkspaceFileEditSaveResult, str | None, tuple[str, str, str] | None]:
+            lock_ctx = _PAGE_WRITE_LOCK if locked else nullcontext()
+            with lock_ctx:
+                history_pending = begin_files_save(body.path)
+                reserve_ctx = (
+                    reserve_project_git_paths(history_pending[0], (history_pending[1],))
+                    if history_pending is not None
+                    else nullcontext()
                 )
-                project_id, kind, slug = target
-                emit_change(app_handle, "projects_changed", {
-                    "id": project_id,
-                    "doc_kind": kind,
-                    "slug": slug,
-                    "page_saved": True,
-                    **({"commit": commit} if commit else {}),
-                    **({"sha256": result.sha256} if result.sha256 else {}),
-                })
+                with reserve_ctx:
+                    res = file_edit.save_file_edit(
+                        grant_id=body.grant_id,
+                        raw_path=body.path,
+                        content=body.content,
+                        action_id=body.action_id,
+                        confirmed=body.confirmed,
+                        visit_id=body.visit_id,
+                        default_cwd=DEFAULT_STARTING_CWD,
+                    )
+                    commit: str | None = None
+                    target: tuple[str, str, str] | None = None
+                    if res.status == "saved" and res.written and res.path:
+                        target = project_document_target(res.path)
+                        if target is not None:
+                            commit = finish_files_save(
+                                history_pending,
+                                res.path,
+                                body.content.encode("utf-8"),
+                                body.action_id,
+                                replayed=bool(res.replayed),
+                            )
+                    return res, commit, target
+
+        if _is_project_doc_path(body.path):
+            result, commit, target = await run_blocking(_run_save, locked=True)
+        else:
+            result, commit, target = _run_save(locked=False)
+
+        if result.status == "saved" and result.written and result.path and target is not None:
+            from lens.bridge_events import emit_change
+
+            project_id, kind, slug = target
+            emit_change(app_handle, "projects_changed", {
+                "id": project_id,
+                "doc_kind": kind,
+                "slug": slug,
+                "page_saved": True,
+                **({"commit": commit} if commit else {}),
+                **({"sha256": result.sha256} if result.sha256 else {}),
+            })
         return result
 
     @register_command

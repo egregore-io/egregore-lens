@@ -950,7 +950,29 @@ def save_project_roles(
             "jobs": norm_jobs,
             "changes": norm_changes,
         }
-        _write_json_atomic(path, stored)
+        from lens.domains.projects.project_git import reserve_project_git_paths, schedule_project_git_commit
+
+        with reserve_project_git_paths(path.parent, (PROJECT_ROLES_FILENAME,)):
+            _write_json_atomic(path, stored)
+            try:
+                commit_author: str | None = None
+                if not imported:
+                    prev_changes = existing.get("changes") if isinstance(existing, dict) and isinstance(existing.get("changes"), list) else []
+                    added_by = (
+                        str(norm_changes[-1].get("by") or "").strip()
+                        if len(norm_changes) > len(prev_changes) and isinstance(norm_changes[-1], dict)
+                        else ""
+                    )
+                    commit_author = added_by or "Local user"
+                encoded = json.dumps(stored, indent=2, ensure_ascii=False).encode("utf-8")
+                schedule_project_git_commit(
+                    path.parent,
+                    {PROJECT_ROLES_FILENAME: encoded},
+                    author=commit_author,
+                    summary=f"Save {PROJECT_ROLES_FILENAME}",
+                )
+            except Exception:  # noqa: BLE001 - git commit failure must never block saving project roles
+                pass
         global_doc = read_global_role_defaults()
         return ProjectRolesDocument(
             projectId=clean_pid,

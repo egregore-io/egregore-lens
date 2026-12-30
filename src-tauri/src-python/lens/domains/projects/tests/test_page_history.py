@@ -33,12 +33,19 @@ def _unenrolled_page(name):
 
 
 def test_default_project_git_repo_and_no_cross_project_stale_write():
+    from lens.domains.projects import project_git
+
     a, b = page("Bound one"), page("Bound two")
-    first = ok("project_doc_write", **a, content="# First\n")
-    second = ok("project_doc_write", **b, content="# Second\n")
-    assert (_project_internal_workspace_dir(a["project_id"]) / ".git").is_dir()
+    first = ok("project_doc_write", **a, content="# First\n", author="Steward")
+    second = ok("project_doc_write", **b, content="# Second\n", author="Steward")
+    home_a = _project_internal_workspace_dir(a["project_id"])
+    assert (home_a / ".git").is_dir()
+    assert project_git.flush_project_git_commits(home_a, timeout=5.0)
     history = ok("project_page_history", **a)
-    assert history["state"] == "ok" and history["entries"] == []
+    assert history["state"] == "ok" and len(history["entries"]) == 1
+    assert history["entries"][0]["source"] == "save"
+    assert history["entries"][0]["recorded_by_lens"] is True
+    assert history["entries"][0]["writer_label"] == "Steward"
     refused = invoke("project_doc_write", **b, expected_sha256=first["sha256"], content="# Bad\n")
     assert not refused["ok"] and "page_changed" in refused["error"]
     assert Path(second["path"]).read_text() == "# Second\n"

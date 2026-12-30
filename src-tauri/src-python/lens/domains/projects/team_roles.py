@@ -1135,6 +1135,41 @@ def _load_or_init_for_write(
     return _default_empty_payload()
 
 
+def _new_change_author(previous: dict[str, Any], updated: dict[str, Any]) -> str:
+    prev_changes = previous.get("changes") if isinstance(previous.get("changes"), list) else []
+    next_changes = updated.get("changes") if isinstance(updated.get("changes"), list) else []
+    if len(next_changes) > len(prev_changes):
+        last = next_changes[-1]
+        if isinstance(last, dict):
+            by = str(last.get("by") or "").strip()
+            if by:
+                return by
+    return "Local user"
+
+
+def _write_team_roles_and_schedule_commit(
+    team_path: Path,
+    payload: dict[str, Any],
+    *,
+    summary: str,
+    author: str | None = None,
+) -> None:
+    from lens.domains.projects.project_git import reserve_project_git_paths, schedule_project_git_commit
+
+    with reserve_project_git_paths(team_path.parent, (TEAM_ROLES_FILENAME,)):
+        _write_json_atomic(team_path, payload)
+        try:
+            encoded = json.dumps(payload, indent=2, ensure_ascii=False).encode("utf-8")
+            schedule_project_git_commit(
+                team_path.parent,
+                {TEAM_ROLES_FILENAME: encoded},
+                author=author if author is not None else "Local user",
+                summary=summary,
+            )
+        except Exception:  # noqa: BLE001 - git commit failure must never block saving team roles
+            pass
+
+
 def save_team_roles(
     args: TeamRolesSaveArgs,
     *,
@@ -1172,7 +1207,12 @@ def save_team_roles(
         next_payload = _normalize_team_payload(merged)
         next_payload["revision"] = current_rev + 1
         next_payload["updatedAt"] = int(time.time() * 1000)
-        _write_json_atomic(team_path, next_payload)
+        _write_team_roles_and_schedule_commit(
+            team_path,
+            next_payload,
+            summary="Save team-roles.json",
+            author=_new_change_author(current, next_payload),
+        )
         return _resolve_team_payload(
             clean_pid,
             team_path,
@@ -1212,7 +1252,11 @@ def reset_team_role_to_library(
         next_payload = _normalize_team_payload({**current, "roles": roles})
         next_payload["revision"] = current_rev + 1
         next_payload["updatedAt"] = int(time.time() * 1000)
-        _write_json_atomic(team_path, next_payload)
+        _write_team_roles_and_schedule_commit(
+            team_path,
+            next_payload,
+            summary=f"Reset role {role_id} in team-roles.json",
+        )
         return _resolve_team_payload(
             clean_pid,
             team_path,
@@ -1267,7 +1311,11 @@ def take_out_team_role(
         )
         next_payload["revision"] = current_rev + 1
         next_payload["updatedAt"] = int(time.time() * 1000)
-        _write_json_atomic(team_path, next_payload)
+        _write_team_roles_and_schedule_commit(
+            team_path,
+            next_payload,
+            summary=f"Take out role {role_id} in team-roles.json",
+        )
         return _resolve_team_payload(
             clean_pid,
             team_path,
@@ -1314,7 +1362,11 @@ def put_back_team_role(
         next_payload = _normalize_team_payload({**current, "uses": uses, "takenOut": taken_out, "roles": roles})
         next_payload["revision"] = current_rev + 1
         next_payload["updatedAt"] = int(time.time() * 1000)
-        _write_json_atomic(team_path, next_payload)
+        _write_team_roles_and_schedule_commit(
+            team_path,
+            next_payload,
+            summary=f"Put back role {role_id} in team-roles.json",
+        )
         return _resolve_team_payload(
             clean_pid,
             team_path,

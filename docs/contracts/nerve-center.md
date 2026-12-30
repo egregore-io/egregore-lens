@@ -1481,7 +1481,25 @@ ordinary `.git` repository on by default (`project_git.py`):
   restarts or workspace reopens never re-run baseline adoption against dirty
   working-tree edits. Detached `HEAD`, unmerged index entries, bare
   repositories, `index.lock`, and active git operations defer cleanly.
-- **Non-blocking failure**: a missing or failing `git` executable never
-  blocks project creation or opening. Plain-git history and diff readers
-  serve ordinary project `.git` repositories directly alongside legacy
-  enrolled repositories.
+- **Event-driven debounced save commits**: tracked saves capture exact UTF-8
+  bytes (or deletion), author, and checked-out repository/branch at save time
+  and enqueue into one sequential per-project queue (`schedule_project_git_commit`)
+  with a short quiet-window debounce (2 s default, flushed cleanly on shutdown).
+  Wired save hooks cover Nerve Center pages (create/write/auto-rename/rename/promote),
+  Files-tab project document saves (serialized with Nerve Center page writes
+  and skipping replayed receipts), and role definitions (`team-roles.json`,
+  `roles.json`, `skills/*/SKILL.md`). Onboarding paths (`onboarding.md` and
+  `onboarding/**/*.md`) are accepted by the allowlist and scheduler so a
+  dedicated onboarding save writer can call `schedule_project_git_commit` once
+  implemented. Git itself is the only durable state: there is no background
+  polling and no on-disk diary beside `.git`.
+- **Per-author attribution and coalescing**: rapid saves by the same author on
+  the same repository and branch coalesce into one commit after the quiet
+  window; a save by a different author or after a branch/repository change
+  seals the earlier captured batch immediately so edits are never conflated or
+  committed onto the wrong branch.
+- **Non-blocking failure**: a missing or failing `git` executable, held
+  `index.lock`, detached `HEAD`, branch/repository switch before flush, or
+  user-staged path conflict never blocks or reverts a save. Plain-git history
+  and diff readers serve ordinary project `.git` repositories directly
+  alongside legacy enrolled repositories.

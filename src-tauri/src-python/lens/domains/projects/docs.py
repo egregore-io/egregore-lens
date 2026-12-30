@@ -1596,32 +1596,51 @@ def _project_doc_write_locked(
             ),
         )
     from lens.domains.projects.page_history import saving
+    from lens.domains.projects.project_git import reserve_project_git_paths, schedule_project_git_commit
+
+    home_dir = _project_internal_workspace_dir(project_id)
     data = next_content.encode("utf-8")
-    with saving(target_path, data, body.author):
-        with tempfile.NamedTemporaryFile(mode="wb", dir=target_path.parent, delete=False) as tmp:
-            temporary = Path(tmp.name)
-            try:
-                tmp.write(data)
-                tmp.flush()
-                if path.exists():
-                    temporary.chmod(path.stat().st_mode & 0o777)
-                _check_expected_sha256(path, body.expected_sha256)
-                tmp.close()
-                if auto_rename_from is not None:
-                    try:
-                        os.link(temporary, target_path)
-                    except FileExistsError:
-                        raise ProjectPageRefused("page_changed", "A file with this name already exists.") from None
-                    path.unlink()
-                elif body.create_only:
-                    try:
-                        os.link(temporary, target_path)
-                    except FileExistsError:
-                        raise ProjectPageRefused("page_changed", "A file with this name already exists.") from None
-                else:
-                    os.replace(temporary, target_path)
-            finally:
-                temporary.unlink(missing_ok=True)
+    git_changes: dict[str, bytes | None] = {f"{kind}/{target_slug}.md": data}
+    if auto_rename_from is not None:
+        git_changes[f"{kind}/{auto_rename_from}.md"] = None
+        git_summary = f"Rename {kind}/{auto_rename_from}.md to {kind}/{target_slug}.md"
+    else:
+        git_summary = f"Save {kind}/{target_slug}.md"
+    with reserve_project_git_paths(home_dir, git_changes.keys()):
+        with saving(target_path, data, body.author):
+            with tempfile.NamedTemporaryFile(mode="wb", dir=target_path.parent, delete=False) as tmp:
+                temporary = Path(tmp.name)
+                try:
+                    tmp.write(data)
+                    tmp.flush()
+                    if path.exists():
+                        temporary.chmod(path.stat().st_mode & 0o777)
+                    _check_expected_sha256(path, body.expected_sha256)
+                    tmp.close()
+                    if auto_rename_from is not None:
+                        try:
+                            os.link(temporary, target_path)
+                        except FileExistsError:
+                            raise ProjectPageRefused("page_changed", "A file with this name already exists.") from None
+                        path.unlink()
+                    elif body.create_only:
+                        try:
+                            os.link(temporary, target_path)
+                        except FileExistsError:
+                            raise ProjectPageRefused("page_changed", "A file with this name already exists.") from None
+                    else:
+                        os.replace(temporary, target_path)
+                finally:
+                    temporary.unlink(missing_ok=True)
+        try:
+            schedule_project_git_commit(
+                home_dir,
+                git_changes,
+                author=body.author,
+                summary=git_summary,
+            )
+        except Exception:  # noqa: BLE001 - git commit failure must never block saving
+            pass
     if auto_rename_from is not None:
         _record_project_doc_redirect(project_id, kind, auto_rename_from, kind, target_slug)
         _move_project_plan_comments_file(project_id, kind, auto_rename_from, target_slug)
@@ -1758,26 +1777,45 @@ def _rename_document(body: ProjectDocRenameArgs, app_handle: "AppHandle") -> Pro
                 enforce_slug=bool(body.new_title is not None and kind in _PROJECT_DOC_INDEX_KINDS),
             )
         from lens.domains.projects.page_history import saving
+        from lens.domains.projects.project_git import reserve_project_git_paths, schedule_project_git_commit
+
+        home_dir = _project_internal_workspace_dir(project_id)
         data = next_content.encode("utf-8")
-        with saving(new_path, data, body.author):
-            with tempfile.NamedTemporaryFile(mode="wb", dir=new_path.parent, delete=False) as tmp:
-                temporary = Path(tmp.name)
-                try:
-                    tmp.write(data)
-                    tmp.flush()
-                    temporary.chmod(old_path.stat().st_mode & 0o777)
-                    _check_expected_sha256(old_path, body.expected_sha256)
-                    tmp.close()
-                    if new_slug != old_slug:
-                        try:
-                            os.link(temporary, new_path)
-                        except FileExistsError:
-                            raise ProjectPageRefused("page_changed", "A page with this name already exists.") from None
-                        old_path.unlink()
-                    else:
-                        os.replace(temporary, new_path)
-                finally:
-                    temporary.unlink(missing_ok=True)
+        git_changes: dict[str, bytes | None] = {f"{kind}/{new_slug}.md": data}
+        if new_slug != old_slug:
+            git_changes[f"{kind}/{old_slug}.md"] = None
+            git_summary = f"Rename {kind}/{old_slug}.md to {kind}/{new_slug}.md"
+        else:
+            git_summary = f"Save {kind}/{new_slug}.md"
+        with reserve_project_git_paths(home_dir, git_changes.keys()):
+            with saving(new_path, data, body.author):
+                with tempfile.NamedTemporaryFile(mode="wb", dir=new_path.parent, delete=False) as tmp:
+                    temporary = Path(tmp.name)
+                    try:
+                        tmp.write(data)
+                        tmp.flush()
+                        temporary.chmod(old_path.stat().st_mode & 0o777)
+                        _check_expected_sha256(old_path, body.expected_sha256)
+                        tmp.close()
+                        if new_slug != old_slug:
+                            try:
+                                os.link(temporary, new_path)
+                            except FileExistsError:
+                                raise ProjectPageRefused("page_changed", "A page with this name already exists.") from None
+                            old_path.unlink()
+                        else:
+                            os.replace(temporary, new_path)
+                    finally:
+                        temporary.unlink(missing_ok=True)
+            try:
+                schedule_project_git_commit(
+                    home_dir,
+                    git_changes,
+                    author=body.author,
+                    summary=git_summary,
+                )
+            except Exception:  # noqa: BLE001 - git commit failure must never block renaming
+                pass
         if new_slug != old_slug:
             _record_project_doc_redirect(project_id, kind, old_slug, kind, new_slug)
             _move_project_plan_comments_file(project_id, kind, old_slug, new_slug)
@@ -1987,12 +2025,28 @@ def _promote_document_locked(body: ProjectDocPromoteArgs, app_handle: "AppHandle
         raise RuntimeError(f"project inbox document not found: {source_slug}")
     target_slug, target_path = _available_project_doc_path(project_id, target_kind, source_slug)
     from lens.domains.projects.page_history import saving
+    from lens.domains.projects.project_git import reserve_project_git_paths, schedule_project_git_commit
+
+    home_dir = _project_internal_workspace_dir(project_id)
     data = source_path.read_bytes()
     if target_kind == "reports":
         _validate_page_text(project_id, data.decode("utf-8"))
-    with saving(target_path, data, None):
-        os.link(source_path, target_path)
-        source_path.unlink()
+    rel_target = f"reports/{target_slug}.md"
+    reserved = (rel_target,) if target_kind == "reports" else ()
+    with reserve_project_git_paths(home_dir, reserved):
+        with saving(target_path, data, None):
+            os.link(source_path, target_path)
+            source_path.unlink()
+        if target_kind == "reports":
+            try:
+                schedule_project_git_commit(
+                    home_dir,
+                    {rel_target: data},
+                    author=None,
+                    summary=f"Promote inbox/{source_slug}.md to {rel_target}",
+                )
+            except Exception:  # noqa: BLE001 - git commit failure must never block promotion
+                pass
     if target_kind in _PROJECT_DOC_INDEX_KINDS:
         _write_project_doc_indexes(project_id)
     _emit_project_doc_bus_fact(

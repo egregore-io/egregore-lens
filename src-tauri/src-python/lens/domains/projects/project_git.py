@@ -33,6 +33,9 @@ executable never blocks project creation or opening.
 """
 from __future__ import annotations
 
+import atexit
+from collections import Counter, deque
+from contextlib import contextmanager
 import logging
 import os
 import re
@@ -41,9 +44,10 @@ import stat
 import subprocess
 import tempfile
 import threading
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal
+from typing import Callable, Iterable, Iterator, Literal, Mapping
 
 logger = logging.getLogger(__name__)
 
@@ -109,6 +113,9 @@ _DENY_EXCLUDE_RULES: tuple[str, ...] = (
     "**/node_modules/",
     "**/__pycache__/",
     "/plans/index.md",
+    "/plans/.index.json",
+    "/.links.json",
+    "/.redirects.json",
     "*.tmp",
     "*.bak",
     "*.swp",
@@ -178,6 +185,15 @@ _REPO_LOCKS: dict[str, threading.Lock] = {}
 _INITIALIZED_REPOS_GUARD = threading.Lock()
 _INITIALIZED_REPOS: set[str] = set()
 _INITIALIZED_REPOS_MAX = 512
+
+DEFAULT_COMMIT_DEBOUNCE_SECONDS = 2.0
+_COMMIT_DEBOUNCE_LOCK = threading.Lock()
+_COMMIT_DEBOUNCE_SECONDS = DEFAULT_COMMIT_DEBOUNCE_SECONDS
+_MAX_QUEUED_BATCHES_PER_PROJECT = 64
+_MAX_QUEUED_BYTES_PER_PROJECT = 16 * 1024 * 1024
+_MAX_PROJECT_QUEUES = 256
+_AUTHOR_UNSAFE_RE = re.compile(r"[\x00-\x1f\x7f<>]+")
+_EMAIL_SLUG_RE = re.compile(r"[^a-z0-9._-]+")
 
 RepoInitStatus = Literal[
     "initialized",
@@ -756,23 +772,118 @@ class _PrivateCommitOutcome:
     reason: str | None = None
 
 
+_UNBORN_HEAD = ""
+
+
+def _read_external_changed_paths(
+    git_bin: str,
+    project_dir: Path,
+    git_dir: Path,
+    expected_head_oid: str | None,
+    cur_head: str | None,
+    queue_commits: frozenset[str],
+    *,
+    path_env: str | None = None,
+) -> frozenset[str] | None:
+    """Return paths touched by non-queue commits between `expected_head_oid` and `cur_head`.
+
+    `expected_head_oid` uses `_UNBORN_HEAD` (`""`) for a confirmed unborn branch and
+    `None` when the tip at save time was unavailable/unknown.
+    Returns `None` when history diverged, was reset/replaced, or could not be verified,
+    signaling that the whole batch must be deferred.
+    """
+    if expected_head_oid is None:
+        return None
+    if expected_head_oid == _UNBORN_HEAD:
+        if cur_head is None:
+            return frozenset()
+        rev_range = cur_head
+    else:
+        if cur_head == expected_head_oid:
+            return frozenset()
+        if cur_head is None:
+            return None
+        anc = _run_git(
+            git_bin,
+            project_dir,
+            ["merge-base", "--is-ancestor", expected_head_oid, cur_head],
+            git_dir=git_dir,
+            path_env=path_env,
+        )
+        if anc.returncode != 0:
+            return None
+        rev_range = f"{expected_head_oid}..{cur_head}"
+
+    rl = _run_git(
+        git_bin,
+        project_dir,
+        ["rev-list", "--first-parent", "--parents", "--max-count=257", rev_range],
+        git_dir=git_dir,
+        path_env=path_env,
+    )
+    if rl.returncode != 0:
+        return None
+    commit_rows: list[tuple[str, str | None]] = []
+    for line in rl.stdout.decode("utf-8", errors="replace").splitlines():
+        parts = line.strip().split()
+        if not parts:
+            continue
+        oid = parts[0]
+        first_parent = parts[1] if len(parts) >= 2 else None
+        commit_rows.append((oid, first_parent))
+    if len(commit_rows) > 256:
+        return None
+    external = [(oid, parent) for oid, parent in commit_rows if oid not in queue_commits]
+    if not external:
+        return frozenset()
+
+    changed: set[str] = set()
+    for ext_oid, first_parent in external:
+        # Compare explicitly against the first parent (so merge commits report every path
+        # changed relative to the checked-out branch) with --no-renames (reporting both sides).
+        if first_parent is not None:
+            dt_args = ["diff-tree", "--no-renames", "--no-commit-id", "--name-only", "-r", "-z", first_parent, ext_oid]
+        else:
+            dt_args = ["diff-tree", "--no-renames", "--no-commit-id", "--name-only", "-r", "-z", "--root", ext_oid]
+        dt = _run_git(
+            git_bin,
+            project_dir,
+            dt_args,
+            git_dir=git_dir,
+            path_env=path_env,
+        )
+        if dt.returncode != 0:
+            return None
+        for raw_path in dt.stdout.split(b"\x00"):
+            if not raw_path:
+                continue
+            rel = raw_path.decode("utf-8", errors="surrogateescape")
+            changed.add(rel)
+    return frozenset(changed)
+
+
 def _commit_paths_with_private_index(
     git_bin: str,
     project_dir: Path,
     git_dir: Path,
     branch_ref: str,
     head_oid: str | None,
-    file_bytes: dict[str, bytes],
+    file_bytes: Mapping[str, bytes | None],
     *,
     message: str,
     author_name: str = LENS_AUTHOR_NAME,
     author_email: str = LENS_AUTHOR_EMAIL,
     path_env: str | None = None,
+    exclude_paths_fn: Callable[[], frozenset[str]] | None = None,
+    external_conflicts_fn: Callable[[str | None], frozenset[str] | None] | None = None,
 ) -> _PrivateCommitOutcome:
     """Stage and commit ONLY `file_bytes` safely without clobbering concurrent user staging.
 
+    Each entry maps a tracked POSIX relative path to either UTF-8 `bytes` (add/update)
+    or `None` (remove path from HEAD/index on rename or delete).
+
     Protocol:
-    1. Hash candidate blobs and skip paths matching HEAD.
+    1. Hash candidate blobs and skip paths matching HEAD (or removals absent from HEAD).
     2. Acquire `.git/index.lock` exclusively (`O_CREAT | O_EXCL | O_NOFOLLOW`).
     3. Under `index.lock`: recheck active git operations, branch/HEAD, unmerged
        entries, and the real `.git/index` staged paths (deferring any path newly
@@ -787,16 +898,21 @@ def _commit_paths_with_private_index(
     if not file_bytes:
         return _PrivateCommitOutcome(status="noop")
 
-    # 1. Hash objects and skip files whose blob already matches HEAD.
+    # 1. Hash objects and skip files whose blob already matches HEAD, or removals absent from HEAD.
     head_blobs = _read_head_blob_oids(git_bin, project_dir, git_dir, head_oid, sorted(file_bytes), path_env=path_env)
-    to_commit: dict[str, str] = {}
+    to_commit: dict[str, str | None] = {}
     for rel in sorted(file_bytes):
+        content = file_bytes[rel]
+        if content is None:
+            if rel in head_blobs:
+                to_commit[rel] = None
+            continue
         hashed = _run_git(
             git_bin,
             project_dir,
             ["hash-object", "-w", "--stdin"],
             git_dir=git_dir,
-            stdin_bytes=file_bytes[rel],
+            stdin_bytes=content,
             path_env=path_env,
         )
         if hashed.returncode != 0:
@@ -863,6 +979,25 @@ def _commit_paths_with_private_index(
         newly_deferred = sorted(rel for rel in to_commit if rel in staged_now)
         for rel in newly_deferred:
             to_commit.pop(rel, None)
+        if external_conflicts_fn is not None:
+            ext_conflicts = external_conflicts_fn(cur_head)
+            if ext_conflicts is None:
+                return _PrivateCommitOutcome(
+                    status="deferred",
+                    newly_deferred=tuple(newly_deferred),
+                    reason="repository history changed since save",
+                )
+            if ext_conflicts:
+                ext_deferred = sorted(rel for rel in to_commit if rel in ext_conflicts)
+                for rel in ext_deferred:
+                    to_commit.pop(rel, None)
+                newly_deferred = sorted(set(newly_deferred) | set(ext_deferred))
+        if exclude_paths_fn is not None:
+            excluded_now = exclude_paths_fn()
+            if excluded_now:
+                for rel in list(to_commit):
+                    if rel in excluded_now:
+                        to_commit.pop(rel, None)
         if not to_commit:
             return _PrivateCommitOutcome(status="noop", newly_deferred=tuple(newly_deferred))
 
@@ -888,8 +1023,17 @@ def _commit_paths_with_private_index(
                     reason="read-tree failed on private index",
                 )
 
+        oid_len = len(head_oid) if head_oid is not None else len(
+            next((oid for oid in to_commit.values() if oid is not None), "0" * 40)
+        )
+        remove_zero_oid = "0" * oid_len
         index_info = b"".join(
-            f"100644 blob {oid}\t{rel}\0".encode("utf-8") for rel, oid in to_commit.items()
+            (
+                f"100644 blob {oid}\t{rel}\0".encode("utf-8")
+                if oid is not None
+                else f"0 {remove_zero_oid}\t{rel}\0".encode("utf-8")
+            )
+            for rel, oid in to_commit.items()
         )
         upd = _run_git(
             git_bin,
@@ -1067,6 +1211,7 @@ def ensure_project_git_repo(
     *,
     path_env: str | None = None,
     force: bool = False,
+    exclude_paths: frozenset[str] = frozenset(),
 ) -> ProjectGitInitResult:
     """Ensure `project_dir` has an initialized or taken-over `.git` repository.
 
@@ -1180,9 +1325,15 @@ def ensure_project_git_repo(
         candidates = _collect_candidate_paths(home)
         eligible = _filter_git_ignored(git_bin, home, git_dir, candidates, path_env=path_env)
 
+        def _current_excluded() -> frozenset[str]:
+            return frozenset(exclude_paths) | _pending_paths_for_project(home)
+
+        excluded_initial = _current_excluded()
         deferred: list[str] = []
         file_bytes: dict[str, bytes] = {}
         for rel in eligible:
+            if rel in excluded_initial:
+                continue
             if rel in user_staged:
                 deferred.append(rel)
                 continue
@@ -1207,6 +1358,7 @@ def ensure_project_git_repo(
                 file_bytes,
                 message=commit_msg,
                 path_env=path_env,
+                exclude_paths_fn=_current_excluded,
             )
             deferred.extend(outcome.newly_deferred)
             deferred_tuple = tuple(sorted(set(deferred)))
@@ -1259,6 +1411,781 @@ def ensure_project_git_repo(
             committed_paths=committed,
             deferred_paths=tuple(sorted(set(deferred))),
         )
+
+
+@dataclass(frozen=True)
+class CommitAuthor:
+    name: str
+    email: str
+    key: str
+
+
+def resolve_commit_author(author: str | None) -> CommitAuthor:
+    """Resolve a human or agent save author into safe Git author identity."""
+    raw = str(author or "").strip().removeprefix("@").strip()
+    cleaned = _AUTHOR_UNSAFE_RE.sub(" ", raw)
+    cleaned = " ".join(cleaned.split())[:64].strip()
+    if not cleaned:
+        return CommitAuthor(name=LENS_AUTHOR_NAME, email=LENS_AUTHOR_EMAIL, key="lens")
+    slug = _EMAIL_SLUG_RE.sub("-", cleaned.lower()).strip(".-") or "user"
+    return CommitAuthor(name=cleaned, email=f"{slug[:48]}@lens.invalid", key=cleaned.casefold())
+
+
+def set_project_git_debounce_seconds(seconds: float) -> float:
+    """Configure the post-save quiet window (seconds) before committing."""
+    val = max(0.0, float(seconds))
+    with _COMMIT_DEBOUNCE_LOCK:
+        global _COMMIT_DEBOUNCE_SECONDS
+        prev = _COMMIT_DEBOUNCE_SECONDS
+        _COMMIT_DEBOUNCE_SECONDS = val
+    return prev
+
+
+def get_project_git_debounce_seconds() -> float:
+    with _COMMIT_DEBOUNCE_LOCK:
+        return _COMMIT_DEBOUNCE_SECONDS
+
+
+def _is_legacy_enrolled_repo(git_dir: Path) -> bool:
+    return (git_dir / "lens" / "format").is_file()
+
+
+def _format_commit_message(changes: Mapping[str, bytes | None], hints: list[str]) -> str:
+    clean_hints: list[str] = []
+    seen: set[str] = set()
+    for hint in hints:
+        line = " ".join(str(hint or "").split())[:120].strip()
+        if line and line not in seen:
+            seen.add(line)
+            clean_hints.append(line)
+    if len(clean_hints) == 1:
+        return clean_hints[0]
+    paths = sorted(changes)
+    if len(paths) == 1:
+        rel = paths[0]
+        return f"Remove {rel}" if changes[rel] is None else f"Update {rel}"
+    if clean_hints:
+        head = f"Update {len(paths)} project files"
+        body = "\n".join(f"- {h}" for h in clean_hints[:20])
+        return f"{head}\n\n{body}"
+    return f"Update {len(paths)} project files"
+
+
+def _batch_bytes(changes: Mapping[str, bytes | None]) -> int:
+    return sum(len(v) for v in changes.values() if v is not None)
+
+
+def _resolve_fast_common_dir(git_dir: Path) -> Path | None:
+    """Resolve the git common directory (handles linked worktrees via `commondir`)."""
+    commondir_file = git_dir / "commondir"
+    try:
+        st_common = os.lstat(commondir_file)
+    except FileNotFoundError:
+        return git_dir
+    except OSError:
+        return None
+    if stat.S_ISLNK(st_common.st_mode) or not stat.S_ISREG(st_common.st_mode):
+        return None
+    try:
+        lines = commondir_file.read_bytes()[:4096].decode("utf-8", errors="strict").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return None
+    raw = next((line.strip() for line in lines if line.strip()), "")
+    if not raw:
+        return None
+    cand = Path(raw) if os.path.isabs(raw) else (git_dir / raw)
+    resolved = Path(os.path.realpath(cand))
+    try:
+        if not resolved.is_dir():
+            return None
+    except OSError:
+        return None
+    return resolved
+
+
+def _read_fast_ref_oid(git_dir: Path, branch_ref: str) -> str | None:
+    """Read a branch ref's current commit OID from loose or packed refs without spawning git.
+
+    Returns:
+      - Commit OID string when the branch ref exists.
+      - `_UNBORN_HEAD` (`""`) when files ref storage is confirmed and the branch is unborn.
+      - `None` when the tip cannot be reliably determined (e.g. reftable or unreadable refs).
+    """
+    common_dir = _resolve_fast_common_dir(git_dir)
+    if common_dir is None:
+        return None
+    if os.path.lexists(common_dir / "reftable") or not (common_dir / "refs").is_dir():
+        return None
+
+    search_dirs = (git_dir,) if common_dir == git_dir else (git_dir, common_dir)
+    for base_dir in search_dirs:
+        loose = base_dir / branch_ref
+        try:
+            st_loose = os.lstat(loose)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            return None
+        if stat.S_ISLNK(st_loose.st_mode) or not stat.S_ISREG(st_loose.st_mode):
+            return None
+        try:
+            val = loose.read_text(encoding="utf-8").strip()
+        except (OSError, UnicodeDecodeError):
+            return None
+        if _OID_RE.fullmatch(val):
+            return val
+        return None
+
+    packed = common_dir / "packed-refs"
+    try:
+        st_packed = os.lstat(packed)
+    except FileNotFoundError:
+        return _UNBORN_HEAD
+    except OSError:
+        return None
+    if stat.S_ISLNK(st_packed.st_mode) or not stat.S_ISREG(st_packed.st_mode):
+        return None
+    try:
+        packed_text = packed.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    for line in packed_text.splitlines():
+        if not line or line.startswith("#") or line.startswith("^"):
+            continue
+        parts = line.split(" ", 1)
+        if len(parts) == 2 and parts[1].strip() == branch_ref:
+            oid = parts[0].strip()
+            return oid if _OID_RE.fullmatch(oid) else None
+    return _UNBORN_HEAD
+
+
+def _capture_repo_branch(
+    home: Path,
+) -> tuple[str | None, tuple[int, int] | None, str | None, str | None]:
+    """Capture resolved git dir, inode identity, branch ref, and tip OID without spawning git."""
+    dot_git = home / GIT_DIR
+    try:
+        st_dot = os.lstat(dot_git)
+    except OSError:
+        return None, None, None, None
+    if stat.S_ISLNK(st_dot.st_mode):
+        return None, None, None, None
+    if stat.S_ISDIR(st_dot.st_mode):
+        git_dir = Path(os.path.realpath(dot_git))
+    elif stat.S_ISREG(st_dot.st_mode):
+        try:
+            raw = dot_git.read_bytes()[:4096].decode("utf-8", errors="strict").splitlines()
+        except (OSError, UnicodeDecodeError):
+            return None, None, None, None
+        first = raw[0].strip() if raw else ""
+        if not first.startswith("gitdir:"):
+            return None, None, None, None
+        target = first[len("gitdir:"):].strip()
+        if not target:
+            return None, None, None, None
+        cand = Path(target) if os.path.isabs(target) else (home / target)
+        git_dir = Path(os.path.realpath(cand))
+    else:
+        return None, None, None, None
+    try:
+        st_dir = os.stat(git_dir)
+    except OSError:
+        return None, None, None, None
+    if not stat.S_ISDIR(st_dir.st_mode):
+        return None, None, None, None
+    identity = (st_dir.st_dev, st_dir.st_ino)
+    head_path = git_dir / "HEAD"
+    try:
+        head_line = head_path.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        return str(git_dir), identity, None, None
+    if head_line.startswith("ref: "):
+        ref = head_line[5:].strip()
+        if ref.startswith("refs/heads/"):
+            return str(git_dir), identity, ref, _read_fast_ref_oid(git_dir, ref)
+    return str(git_dir), identity, None, None
+
+
+@dataclass
+class _PendingBatch:
+    author: CommitAuthor
+    changes: dict[str, bytes | None] = field(default_factory=dict)
+    summary_hints: list[str] = field(default_factory=list)
+    path_env: str | None = None
+    expected_git_dir: str | None = None
+    expected_git_dir_id: tuple[int, int] | None = None
+    expected_branch_ref: str | None = None
+    expected_head_oid: str | None = None
+
+
+class _ProjectCommitQueue:
+    """One sequential, event-driven commit queue per project (no polling, no disk diary).
+
+    - Rapid saves by the SAME author on the SAME repository and branch coalesce
+      into one pending batch and reset the short debounce timer.
+    - A save by a DIFFERENT author (or after a branch/repository change)
+      immediately seals the earlier batch (preserving its exact captured bytes
+      and captured branch/repository) and opens a new batch.
+    - One worker executes git commands strictly one after the other.
+    """
+
+    def __init__(self, project_dir: Path) -> None:
+        self.project_dir = project_dir
+        self._lock = threading.Lock()
+        self._ready: deque[_PendingBatch] = deque()
+        self._open: _PendingBatch | None = None
+        self._active_batch: _PendingBatch | None = None
+        self._reserved: Counter[str] = Counter()
+        self._queue_commit_order: deque[str] = deque()
+        self._queue_commits: set[str] = set()
+        self._timer: threading.Timer | None = None
+        self._timer_gen = 0
+        self._worker_running = False
+        self._flush_waiters = 0
+        self._idle = threading.Event()
+        self._idle.set()
+
+    def record_commit(self, commit_oid: str) -> None:
+        with self._lock:
+            if commit_oid in self._queue_commits:
+                return
+            self._queue_commits.add(commit_oid)
+            self._queue_commit_order.append(commit_oid)
+            while len(self._queue_commit_order) > 256:
+                old = self._queue_commit_order.popleft()
+                self._queue_commits.discard(old)
+
+    def snapshot_queue_commits(self) -> frozenset[str]:
+        with self._lock:
+            return frozenset(self._queue_commits)
+
+    def reserve_paths(self, paths: Iterable[str]) -> tuple[str, ...]:
+        tracked = tuple(
+            rel
+            for raw in paths
+            for rel in (str(raw or "").replace("\\", "/").strip("/"),)
+            if is_tracked_project_path(rel)
+        )
+        if not tracked:
+            return ()
+        with self._lock:
+            for rel in tracked:
+                self._reserved[rel] += 1
+        return tracked
+
+    def release_paths(self, paths: Iterable[str]) -> None:
+        with self._lock:
+            for rel in paths:
+                if self._reserved[rel] <= 1:
+                    self._reserved.pop(rel, None)
+                else:
+                    self._reserved[rel] -= 1
+
+    def pending_paths(self) -> frozenset[str]:
+        with self._lock:
+            paths: set[str] = {k for k, cnt in self._reserved.items() if cnt > 0}
+            if self._active_batch is not None:
+                paths.update(self._active_batch.changes.keys())
+            for batch in self._ready:
+                paths.update(batch.changes.keys())
+            if self._open is not None:
+                paths.update(self._open.changes.keys())
+            return frozenset(paths)
+
+    def _queued_bytes_locked(self) -> int:
+        total = sum(_batch_bytes(b.changes) for b in self._ready)
+        if self._open is not None:
+            total += _batch_bytes(self._open.changes)
+        return total
+
+    def _cancel_timer_locked(self) -> None:
+        if self._timer is not None:
+            self._timer.cancel()
+            self._timer = None
+        self._timer_gen += 1
+
+    def _arm_timer_locked(self, delay: float) -> None:
+        self._cancel_timer_locked()
+        gen = self._timer_gen
+        timer = threading.Timer(delay, self._on_timer, args=(gen,))
+        timer.daemon = True
+        self._timer = timer
+        timer.start()
+
+    def _start_worker_locked(self) -> None:
+        if self._worker_running:
+            return
+        self._worker_running = True
+        self._idle.clear()
+        worker = threading.Thread(
+            target=self._drain_loop,
+            name=f"lens-project-git-{self.project_dir.name[:16]}",
+            daemon=True,
+        )
+        worker.start()
+
+    def _seal_open_locked(self) -> bool:
+        if self._open is None:
+            return False
+        batch = self._open
+        self._open = None
+        self._cancel_timer_locked()
+        if not batch.changes:
+            return False
+        while (
+            len(self._ready) >= _MAX_QUEUED_BATCHES_PER_PROJECT
+            or (self._ready and self._queued_bytes_locked() + _batch_bytes(batch.changes) > _MAX_QUEUED_BYTES_PER_PROJECT)
+        ):
+            dropped = self._ready.popleft()
+            logger.warning(
+                "[project_git] commit queue saturated in %s; dropping oldest queued batch for %s",
+                self.project_dir,
+                dropped.author.name,
+            )
+        self._ready.append(batch)
+        return True
+
+    def _on_timer(self, gen: int) -> None:
+        with self._lock:
+            if gen != self._timer_gen:
+                return
+            self._timer = None
+            if self._seal_open_locked():
+                self._start_worker_locked()
+            elif not self._ready and not self._worker_running:
+                self._idle.set()
+
+    def enqueue(
+        self,
+        changes: Mapping[str, bytes | None],
+        author: CommitAuthor,
+        *,
+        summary: str | None = None,
+        debounce_seconds: float,
+        path_env: str | None = None,
+        expected_git_dir: str | None = None,
+        expected_git_dir_id: tuple[int, int] | None = None,
+        expected_branch_ref: str | None = None,
+        expected_head_oid: str | None = None,
+    ) -> None:
+        with self._lock:
+            self._idle.clear()
+            kick_worker = False
+            can_coalesce = (
+                self._open is not None
+                and self._open.author.key == author.key
+                and self._open.expected_git_dir == expected_git_dir
+                and self._open.expected_git_dir_id == expected_git_dir_id
+                and self._open.expected_branch_ref == expected_branch_ref
+                and self._open.expected_head_oid == expected_head_oid
+            )
+            if can_coalesce and self._open is not None:
+                self._open.changes.update(changes)
+                if summary:
+                    self._open.summary_hints.append(summary)
+                if path_env is not None:
+                    self._open.path_env = path_env
+            else:
+                if self._open is not None:
+                    if self._seal_open_locked():
+                        kick_worker = True
+                self._open = _PendingBatch(
+                    author=author,
+                    changes=dict(changes),
+                    summary_hints=[summary] if summary else [],
+                    path_env=path_env,
+                    expected_git_dir=expected_git_dir,
+                    expected_git_dir_id=expected_git_dir_id,
+                    expected_branch_ref=expected_branch_ref,
+                    expected_head_oid=expected_head_oid,
+                )
+            if debounce_seconds <= 0:
+                if self._seal_open_locked():
+                    kick_worker = True
+            else:
+                self._arm_timer_locked(debounce_seconds)
+            if kick_worker:
+                self._start_worker_locked()
+
+    def flush(self, *, timeout: float = 10.0) -> bool:
+        with self._lock:
+            self._flush_waiters += 1
+            if self._seal_open_locked() or self._ready:
+                self._start_worker_locked()
+            if self._open is None and not self._ready and not self._worker_running:
+                self._idle.set()
+                self._flush_waiters -= 1
+                return True
+        try:
+            return self._idle.wait(timeout=max(0.0, timeout))
+        finally:
+            with self._lock:
+                self._flush_waiters = max(0, self._flush_waiters - 1)
+
+    def is_idle(self) -> bool:
+        with self._lock:
+            return (
+                self._open is None
+                and not self._ready
+                and self._active_batch is None
+                and not self._worker_running
+                and not self._reserved
+            )
+
+    def _drain_loop(self) -> None:
+        while True:
+            with self._lock:
+                if not self._ready and self._flush_waiters > 0 and self._open is not None:
+                    self._seal_open_locked()
+                if not self._ready:
+                    self._active_batch = None
+                    self._worker_running = False
+                    if self._open is None:
+                        self._idle.set()
+                    return
+                batch = self._ready.popleft()
+                self._active_batch = batch
+            try:
+                outcome = _commit_queued_batch(
+                    self.project_dir,
+                    batch,
+                    queue_commits=self.snapshot_queue_commits(),
+                )
+                if outcome.commit is not None:
+                    self.record_commit(outcome.commit)
+            except Exception:
+                logger.exception("[project_git] unexpected error committing batch in %s", self.project_dir)
+            finally:
+                with self._lock:
+                    self._active_batch = None
+
+
+_PROJECT_QUEUES_LOCK = threading.Lock()
+_PROJECT_QUEUES: dict[str, _ProjectCommitQueue] = {}
+
+
+def _get_or_create_queue(project_dir: Path) -> _ProjectCommitQueue:
+    key = os.path.abspath(project_dir)
+    with _PROJECT_QUEUES_LOCK:
+        queue = _PROJECT_QUEUES.get(key)
+        if queue is not None:
+            return queue
+        if len(_PROJECT_QUEUES) >= _MAX_PROJECT_QUEUES:
+            idle_keys = [k for k, q in _PROJECT_QUEUES.items() if q.is_idle()]
+            for k in idle_keys[: max(1, len(_PROJECT_QUEUES) - _MAX_PROJECT_QUEUES + 1)]:
+                _PROJECT_QUEUES.pop(k, None)
+        queue = _ProjectCommitQueue(Path(key))
+        _PROJECT_QUEUES[key] = queue
+        return queue
+
+
+def _pending_paths_for_project(project_dir: Path) -> frozenset[str]:
+    key = os.path.abspath(project_dir)
+    with _PROJECT_QUEUES_LOCK:
+        queue = _PROJECT_QUEUES.get(key)
+    if queue is None:
+        return frozenset()
+    return queue.pending_paths()
+
+
+@contextmanager
+def reserve_project_git_paths(project_dir: Path | str, paths: Iterable[str]) -> Iterator[None]:
+    """Reserve tracked paths during disk publication so concurrent adoption never steals them."""
+    queue: _ProjectCommitQueue | None = None
+    reserved: tuple[str, ...] = ()
+    try:
+        home = Path(os.path.abspath(project_dir))
+        if not home.is_symlink() and home.is_dir():
+            queue = _get_or_create_queue(home)
+            reserved = queue.reserve_paths(paths)
+    except Exception:
+        queue = None
+        reserved = ()
+    try:
+        yield
+    finally:
+        if queue is not None and reserved:
+            try:
+                queue.release_paths(reserved)
+            except Exception:
+                pass
+
+
+def _commit_queued_batch(
+    project_dir: Path,
+    batch: _PendingBatch,
+    *,
+    queue_commits: frozenset[str] = frozenset(),
+) -> _PrivateCommitOutcome:
+    """Commit one sealed per-author batch using captured bytes (never reads live working tree)."""
+    home = Path(os.path.abspath(project_dir))
+    if not home.is_dir() or home.is_symlink():
+        return _PrivateCommitOutcome(status="noop")
+    if not os.path.lexists(home / GIT_DIR):
+        return _PrivateCommitOutcome(status="noop", reason="project git repository not initialized")
+    if (home / GIT_DIR / "lens" / "format").is_file():
+        return _PrivateCommitOutcome(status="noop", reason="legacy enrolled repository handles page commits")
+    if (
+        batch.expected_git_dir is None
+        or batch.expected_git_dir_id is None
+        or batch.expected_branch_ref is None
+        or batch.expected_head_oid is None
+    ):
+        return _PrivateCommitOutcome(status="deferred", reason="detached HEAD, missing repo, or unavailable tip at save time")
+
+    # Reject branch or repository switches before touching adoption or git state.
+    fast_git_dir, fast_git_dir_id, fast_branch_ref, fast_head_oid = _capture_repo_branch(home)
+    if fast_git_dir != batch.expected_git_dir or fast_git_dir_id != batch.expected_git_dir_id:
+        logger.warning(
+            "[project_git] commit deferred in %s for %s: repository changed since save",
+            home,
+            batch.author.name,
+        )
+        return _PrivateCommitOutcome(status="deferred", reason="repository changed since save")
+    if fast_branch_ref != batch.expected_branch_ref:
+        logger.warning(
+            "[project_git] commit deferred in %s for %s: branch switched from %s to %s since save",
+            home,
+            batch.author.name,
+            batch.expected_branch_ref,
+            fast_branch_ref,
+        )
+        return _PrivateCommitOutcome(
+            status="deferred",
+            reason=f"branch changed from {batch.expected_branch_ref} to {fast_branch_ref} since save",
+        )
+    if fast_head_oid is None:
+        return _PrivateCommitOutcome(status="deferred", reason="branch tip unavailable before commit")
+    if batch.expected_head_oid != _UNBORN_HEAD and fast_head_oid == _UNBORN_HEAD:
+        return _PrivateCommitOutcome(status="deferred", reason="repository reset or replaced since save")
+
+    # Verify ancestry before adoption if HEAD moved since save (catches repo replacement even when
+    # filesystem inode/ctime is reused, as well as hard resets/rebases).
+    if batch.expected_head_oid != _UNBORN_HEAD and fast_head_oid != batch.expected_head_oid:
+        pre_git_bin = _find_git(batch.path_env)
+        if pre_git_bin is None:
+            return _PrivateCommitOutcome(status="failed", reason="git executable not found")
+        anc_pre = _run_git(
+            pre_git_bin,
+            home,
+            ["merge-base", "--is-ancestor", batch.expected_head_oid, fast_head_oid],
+            git_dir=Path(fast_git_dir),
+            path_env=batch.path_env,
+        )
+        if anc_pre.returncode != 0:
+            logger.warning(
+                "[project_git] commit deferred in %s for %s: repository history diverged or was replaced since save",
+                home,
+                batch.author.name,
+            )
+            return _PrivateCommitOutcome(status="deferred", reason="repository history changed since save")
+
+    # Complete one-time safe takeover if an existing `.git` repo was not adopted yet,
+    # excluding every pending/active/in-flight path so adoption never steals queued saves.
+    init_res = ensure_project_git_repo(
+        home,
+        path_env=batch.path_env,
+        exclude_paths=frozenset(batch.changes) | _pending_paths_for_project(home),
+    )
+    if init_res.status in ("git_unavailable", "failed", "deferred_git_operation"):
+        return _PrivateCommitOutcome(status="deferred", reason=init_res.reason)
+
+    with _repo_lock(home):
+        git_bin = _find_git(batch.path_env)
+        if git_bin is None:
+            return _PrivateCommitOutcome(status="failed", reason="git executable not found")
+        git_dir = _resolve_git_dir(git_bin, home, path_env=batch.path_env)
+        if git_dir is None:
+            return _PrivateCommitOutcome(status="failed", reason="project git directory missing")
+        try:
+            resolved_git_dir = os.path.realpath(git_dir)
+            st_dir = os.stat(resolved_git_dir)
+            cur_git_dir_id = (st_dir.st_dev, st_dir.st_ino)
+        except OSError:
+            return _PrivateCommitOutcome(status="deferred", reason="project git directory unavailable")
+        if resolved_git_dir != batch.expected_git_dir or cur_git_dir_id != batch.expected_git_dir_id:
+            logger.warning(
+                "[project_git] commit deferred in %s for %s: repository changed since save",
+                home,
+                batch.author.name,
+            )
+            return _PrivateCommitOutcome(status="deferred", reason="repository changed since save")
+        if _is_legacy_enrolled_repo(git_dir):
+            return _PrivateCommitOutcome(status="noop", reason="legacy enrolled repository handles page commits")
+        if _is_bare_repo(git_bin, home, git_dir, path_env=batch.path_env):
+            return _PrivateCommitOutcome(status="deferred", reason="bare repository")
+        if _has_active_git_operation(git_dir):
+            return _PrivateCommitOutcome(status="deferred", reason="active git operation or index.lock present")
+
+        branch_ref = _read_head_branch_ref(git_bin, home, git_dir, path_env=batch.path_env)
+        if branch_ref is None:
+            return _PrivateCommitOutcome(status="deferred", reason="detached HEAD")
+        if branch_ref != batch.expected_branch_ref:
+            logger.warning(
+                "[project_git] commit deferred in %s for %s: branch switched from %s to %s since save",
+                home,
+                batch.author.name,
+                batch.expected_branch_ref,
+                branch_ref,
+            )
+            return _PrivateCommitOutcome(
+                status="deferred",
+                reason=f"branch changed from {batch.expected_branch_ref} to {branch_ref} since save",
+            )
+        if _has_unmerged_index_entries(git_bin, home, git_dir, path_env=batch.path_env):
+            return _PrivateCommitOutcome(status="deferred", reason="unmerged index entries present")
+
+        add_paths = sorted(rel for rel, val in batch.changes.items() if val is not None)
+        non_ignored_adds = set(_filter_git_ignored(git_bin, home, git_dir, add_paths, path_env=batch.path_env))
+        eligible: dict[str, bytes | None] = {}
+        for rel, val in batch.changes.items():
+            if val is None or rel in non_ignored_adds:
+                eligible[rel] = val
+        if not eligible:
+            return _PrivateCommitOutcome(status="noop")
+
+        message = _format_commit_message(eligible, batch.summary_hints)
+        # Retry once on transient concurrent branch move (CAS rejected).
+        outcome = _PrivateCommitOutcome(status="noop")
+        for attempt in range(2):
+            head_oid = _read_ref_oid(git_bin, home, git_dir, branch_ref, path_env=batch.path_env)
+            outcome = _commit_paths_with_private_index(
+                git_bin,
+                home,
+                git_dir,
+                branch_ref,
+                head_oid,
+                eligible,
+                message=message,
+                author_name=batch.author.name,
+                author_email=batch.author.email,
+                path_env=batch.path_env,
+                external_conflicts_fn=lambda cur_head: _read_external_changed_paths(
+                    git_bin,
+                    home,
+                    git_dir,
+                    batch.expected_head_oid,
+                    cur_head,
+                    queue_commits,
+                    path_env=batch.path_env,
+                ),
+            )
+            if outcome.status == "failed" and attempt == 0 and outcome.reason and "concurrent" in outcome.reason:
+                continue
+            break
+
+        if outcome.status in ("failed", "deferred", "partial_failure"):
+            logger.warning(
+                "[project_git] commit %s in %s for %s: %s",
+                outcome.status,
+                home,
+                batch.author.name,
+                outcome.reason or "",
+            )
+        return outcome
+
+
+def _validate_captured_changes(changes: Mapping[str, bytes | None]) -> dict[str, bytes | None]:
+    valid: dict[str, bytes | None] = {}
+    for raw_rel, raw_data in changes.items():
+        rel = str(raw_rel or "").replace("\\", "/").strip("/")
+        if not is_tracked_project_path(rel):
+            continue
+        if raw_data is None:
+            valid[rel] = None
+            continue
+        if not isinstance(raw_data, (bytes, bytearray)):
+            continue
+        data = bytes(raw_data)
+        if len(data) > MAX_TEXT_FILE_BYTES or b"\x00" in data:
+            continue
+        try:
+            data.decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+        valid[rel] = data
+    return valid
+
+
+def schedule_project_git_commit(
+    project_dir: Path | str,
+    changes: Mapping[str, bytes | None],
+    *,
+    author: str | None = None,
+    summary: str | None = None,
+    debounce_seconds: float | None = None,
+    path_env: str | None = None,
+) -> bool:
+    """Capture a save's exact bytes, author, repository, and branch and enqueue a debounced commit.
+
+    - Event-driven on save, zero polling, zero disk diary.
+    - Never raises and never blocks the caller on git I/O.
+    - Returns True if at least one tracked path was accepted into the queue.
+    """
+    try:
+        valid = _validate_captured_changes(changes)
+        if not valid:
+            return False
+        home = Path(os.path.abspath(project_dir))
+        if home.is_symlink() or not home.is_dir():
+            return False
+        expected_git_dir, expected_git_dir_id, expected_branch_ref, expected_head_oid = _capture_repo_branch(home)
+        resolved_author = resolve_commit_author(author)
+        delay = get_project_git_debounce_seconds() if debounce_seconds is None else max(0.0, float(debounce_seconds))
+        queue = _get_or_create_queue(home)
+        queue.enqueue(
+            valid,
+            resolved_author,
+            summary=summary,
+            debounce_seconds=delay,
+            path_env=path_env,
+            expected_git_dir=expected_git_dir,
+            expected_git_dir_id=expected_git_dir_id,
+            expected_branch_ref=expected_branch_ref,
+            expected_head_oid=expected_head_oid,
+        )
+        return True
+    except Exception:
+        logger.warning("[project_git] failed to schedule commit for %s", project_dir, exc_info=True)
+        return False
+
+
+def flush_project_git_commits(project_dir: Path | str, *, timeout: float = 10.0) -> bool:
+    """Seal and drain any pending debounced commits for one project."""
+    key = os.path.abspath(project_dir)
+    with _PROJECT_QUEUES_LOCK:
+        queue = _PROJECT_QUEUES.get(key)
+    if queue is None:
+        return True
+    return queue.flush(timeout=timeout)
+
+
+def flush_all_project_git_commits(*, timeout: float = 5.0) -> None:
+    """Best-effort flush of every active project commit queue (used on shutdown)."""
+    deadline = time.monotonic() + max(0.0, timeout)
+    with _PROJECT_QUEUES_LOCK:
+        queues = list(_PROJECT_QUEUES.values())
+    for queue in queues:
+        remaining = max(0.0, deadline - time.monotonic())
+        try:
+            queue.flush(timeout=remaining)
+        except Exception:
+            logger.debug("[project_git] shutdown flush error for %s", queue.project_dir, exc_info=True)
+
+
+def reset_commit_queues() -> None:
+    """Flush and clear in-process commit queues (for test isolation)."""
+    with _PROJECT_QUEUES_LOCK:
+        queues = list(_PROJECT_QUEUES.values())
+        _PROJECT_QUEUES.clear()
+    for queue in queues:
+        try:
+            queue.flush(timeout=5.0)
+        except Exception:
+            pass
+
+
+atexit.register(flush_all_project_git_commits)
 
 
 def ensure_existing_project_repos(
@@ -1388,7 +2315,7 @@ def read_page_history(
             "--first-parent",
             "--no-color",
             f"--max-count={limit + 1}",
-            "--format=%H%x00%P%x00%ct%x00%at%x00%an%x00%s",
+            "--format=%H%x00%P%x00%ct%x00%at%x00%an%x00%ae%x00%ce%x00%s",
             start_rev,
             "--",
             rel_posix,
@@ -1402,23 +2329,42 @@ def read_page_history(
     rows = [line for line in res.stdout.splitlines() if line]
     entries: list[PlainHistoryEntry] = []
     for raw in rows[:limit]:
-        parts = raw.decode("utf-8", errors="replace").split("\x00", 5)
-        if len(parts) != 6:
+        parts = raw.decode("utf-8", errors="replace").split("\x00", 7)
+        if len(parts) != 8:
             continue
-        commit, parents, recorded, claimed, author, title = parts
+        commit, parents, recorded, claimed, author, author_email, committer_email, title = parts
         parent = parents.partition(" ")[0] or None
+        by_lens = committer_email.strip().lower() == LENS_AUTHOR_EMAIL
+        is_lens_baseline = (
+            by_lens
+            and parent is None
+            and author_email.strip().lower() == LENS_AUTHOR_EMAIL
+            and title in ("Initial project snapshot", "Adopt existing project files into Lens history")
+        )
+        if is_lens_baseline:
+            entry_source: Literal["save", "observed", "baseline", "outside_commit"] = "baseline"
+        elif by_lens:
+            entry_source = "save"
+        else:
+            entry_source = "outside_commit"
+        if by_lens and author == "Local user":
+            writer_kind: Literal["local_user", "unknown", "claimed"] = "local_user"
+        elif author:
+            writer_kind = "claimed"
+        else:
+            writer_kind = "unknown"
         entries.append(
             PlainHistoryEntry(
                 commit=commit,
                 parent=parent,
                 recorded_at=int(recorded) * 1000,
                 claimed_at=int(claimed) * 1000,
-                saved_at=None,
-                source="baseline" if parent is None else "outside_commit",
-                writer_kind="claimed" if author else "unknown",
+                saved_at=int(claimed) * 1000 if by_lens else None,
+                source=entry_source,
+                writer_kind=writer_kind,
                 writer_label=author or "Unknown",
                 summary=title[:300],
-                recorded_by_lens=False,
+                recorded_by_lens=by_lens,
             )
         )
     has_more = len(rows) > limit

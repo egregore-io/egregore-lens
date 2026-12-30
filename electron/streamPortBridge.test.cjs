@@ -143,7 +143,10 @@ test("retiring the window or replacing a session during signing blocks the old c
     transport: { write: bytes => windows.dispatch(event, grant.generation, bytes) } };
   const roster = await Agent.list(binding);
   assert.equal(roster.state, "done");
-  assert.equal((await new Agent(binding, roster.value.agents[0]).stop()).state, "not_reached");
+  assert.equal(await windows.dispatch(event, grant.generation, Buffer.from(JSON.stringify({
+    mode: "query", method: "live.command", params: { callId: "stop", method: Agent.stopMethod,
+      params: { agentId: "id", sessionId } },
+  }))), "not_reached");
   assert.equal(writes, 1);
   windows.reset();
 });

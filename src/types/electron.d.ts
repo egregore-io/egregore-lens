@@ -248,6 +248,9 @@ declare global {
         watch(scope: { profileId?: string } | null, changed: (event: unknown) => void): () => void;
       };
       /** Local bridge live stream (available when Nexus exposes live.subscribe). */
+      readonly connectNexus?: () => Promise<import("@/plugin/lensTransport").Grant | undefined>;
+      readonly openNexus?: import("@/plugin/lensTransport").Open;
+      readonly retireNexus?: () => void;
       readonly bridgeLive?: {
         status(): Promise<import("@/host/bridgeLive").BridgeLiveStatus>;
         request?(

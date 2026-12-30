@@ -297,7 +297,7 @@ def _steer_backend(monkeypatch, tmp_path, *, authenticated=True):
         pytest.fail("steer must use its exact daemon adapter, without prompt/PTY/HTTP fallback")
 
     monkeypatch.setattr(backend, "_resolve_gateway", resolve_gateway)
-    for method in ("prompt", "terminal_input", "_member_for_agent", "_get", "_post_json"):
+    for method in ("prompt", "terminal_input", "_local_members", "_get", "_post_json"):
         monkeypatch.setattr(backend, method, forbidden_fallback)
     return backend
 

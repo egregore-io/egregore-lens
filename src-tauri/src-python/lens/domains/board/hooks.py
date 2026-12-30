@@ -1154,6 +1154,7 @@ def flush_due_intents(
     - Non-urgent intents go into the recipient's pseudo-mailbox inbox (``board_inbox_messages``)
       with a topic when ``route_non_urgent_to_inbox=True`` (Operator's settled D5 + Inbox rules).
     Retains every actionable change, strongest priority (urgent > normal), and any HOLD repro."""
+    from lens.domains.board.delivery import BoardDeliveryRefusedError, BoardDeliveryUncertainError
     from lens.domains.board.inbox import enqueue_inbox_message_conn
 
     ts_ms = now_ms if now_ms is not None else int(time.time() * 1000)
@@ -1163,9 +1164,9 @@ def flush_due_intents(
         ensure_board_schema(conn)
         rows = conn.execute(
             """
-            SELECT delivery_key, event_id, item_id, recipient_id, rule, priority, payload_json
+            SELECT delivery_key, event_id, item_id, recipient_id, rule, priority, payload_json, state
             FROM board_hook_intents
-            WHERE state IN ('pending', 'coalescing', 'failed') AND send_after_ms <= ?
+            WHERE state IN ('pending', 'coalescing', 'failed', 'uncertain') AND send_after_ms <= ?
             ORDER BY created_at_ms ASC, delivery_key ASC
             """,
             (ts_ms,),
@@ -1176,20 +1177,84 @@ def flush_due_intents(
     if not rows:
         return delivered
 
-    # Group by (recipient_id, item_id) for coalescing; immediate no-ticket assignments send individually.
-    groups: list[list[tuple[Any, ...]]] = []
+    # Uncertain attempts keep their exact pinned (recipientId, body, priority, idempotencyKey)
+    # across restarts and MUST NEVER be regrouped with newly arriving intents for the same item.
+    uncertain_buckets: dict[str, list[tuple[Any, ...]]] = {}
+    groups: list[tuple[bool, list[tuple[Any, ...]]]] = []
     coalesce_buckets: dict[tuple[str, str], list[tuple[Any, ...]]] = {}
     for row in rows:
-        _dkey, _ev, item_id, recipient_id, rule, _prio, pjson = row
+        _dkey, _ev, item_id, recipient_id, rule, _prio, pjson, state = row
         p = json.loads(pjson) if pjson else {}
-        if rule == "assigned" and p.get("skipInbox") is True:
-            groups.append([row])
+        if state == "uncertain":
+            pinned = p.get("_uncertainAttempt") if isinstance(p, dict) else None
+            pin_key = (
+                str(pinned.get("idempotencyKey") or "")
+                if isinstance(pinned, dict)
+                else ""
+            ) or f"lens-board-hook:{_dkey}"
+            uncertain_buckets.setdefault(pin_key, []).append(row)
+        elif rule == "assigned" and p.get("skipInbox") is True:
+            groups.append((False, [row]))
         else:
             bucket = coalesce_buckets.setdefault((str(recipient_id), str(item_id)), [])
             bucket.append(row)
-    groups.extend(coalesce_buckets.values())
+    for bucket in uncertain_buckets.values():
+        groups.append((True, bucket))
+    for bucket in coalesce_buckets.values():
+        groups.append((False, bucket))
 
-    for group in groups:
+    def _update_group_payload_attempt(
+        target_keys: list[str],
+        *,
+        new_state: str,
+        attempt: dict[str, Any] | None,
+        message_id: str | None = None,
+        last_error: str | None = None,
+        increment_attempts: bool = False,
+    ) -> None:
+        uconn = _connect_ui_cache_db()
+        try:
+            uconn.execute("BEGIN IMMEDIATE")
+            for k in target_keys:
+                existing_row = uconn.execute(
+                    "SELECT payload_json FROM board_hook_intents WHERE delivery_key = ?",
+                    (k,),
+                ).fetchone()
+                try:
+                    existing_payload = json.loads(existing_row[0]) if existing_row and existing_row[0] else {}
+                except Exception:  # noqa: BLE001
+                    existing_payload = {}
+                if not isinstance(existing_payload, dict):
+                    existing_payload = {}
+                if attempt is None:
+                    existing_payload.pop("_uncertainAttempt", None)
+                else:
+                    existing_payload["_uncertainAttempt"] = attempt
+                new_pjson = json.dumps(existing_payload, ensure_ascii=False)
+                if increment_attempts:
+                    uconn.execute(
+                        """
+                        UPDATE board_hook_intents
+                        SET state = ?, attempts = attempts + 1, message_id = COALESCE(?, message_id),
+                            last_error = ?, payload_json = ?, updated_at_ms = ?
+                        WHERE delivery_key = ?
+                        """,
+                        (new_state, message_id, last_error, new_pjson, ts_ms, k),
+                    )
+                else:
+                    uconn.execute(
+                        """
+                        UPDATE board_hook_intents
+                        SET state = ?, payload_json = ?, updated_at_ms = ?
+                        WHERE delivery_key = ?
+                        """,
+                        (new_state, new_pjson, ts_ms, k),
+                    )
+            uconn.commit()
+        finally:
+            uconn.close()
+
+    for is_uncertain_group, group in groups:
         recipient_id = str(group[0][3])
         item_id = str(group[0][2])
         keys = [str(r[0]) for r in group]
@@ -1197,8 +1262,15 @@ def flush_due_intents(
         priorities = [str(r[5]) for r in group]
         strongest_priority = "urgent" if "urgent" in priorities else "normal"
         payloads = [json.loads(r[6]) if r[6] else {} for r in group]
+        pinned_attempt = (
+            payloads[0].get("_uncertainAttempt")
+            if is_uncertain_group and isinstance(payloads[0], dict) and isinstance(payloads[0].get("_uncertainAttempt"), dict)
+            else None
+        )
+
         skip_inbox = (
-            strongest_priority == "urgent"
+            is_uncertain_group
+            or strongest_priority == "urgent"
             or (len(group) == 1 and rules[0] == "assigned" and payloads[0].get("skipInbox") is True)
             or not route_non_urgent_to_inbox
         )
@@ -1227,6 +1299,17 @@ def flush_due_intents(
         idem_key = f"lens-board-hook:{keys[0]}" if len(keys) == 1 else (
             "lens-board-hook:" + hashlib.sha256("|".join(sorted(keys)).encode("utf-8")).hexdigest()[:32]
         )
+
+        if pinned_attempt is not None:
+            send_recipient = str(pinned_attempt.get("recipientId") or recipient_id)
+            send_body = str(pinned_attempt.get("body") or rendered_body)
+            send_priority = str(pinned_attempt.get("priority") or strongest_priority)
+            send_idem_key = str(pinned_attempt.get("idempotencyKey") or idem_key)
+        else:
+            send_recipient = recipient_id
+            send_body = rendered_body
+            send_priority = strongest_priority
+            send_idem_key = idem_key
 
         if not skip_inbox:
             conn = _connect_ui_cache_db()
@@ -1285,44 +1368,116 @@ def flush_due_intents(
             )
             continue
 
+        # Reconcile uncertain deliveries authoritatively BEFORE retrying.
+        # - "delivered": settle as sent without re-calling sender.
+        # - "not_sent": authoritatively absent on daemon -> safe to deliver once with exact pinned attempt.
+        # - "inconclusive" (or missing/failing reconcile): retain state='uncertain' and NEVER resend.
+        if is_uncertain_group:
+            reconcile_fn = getattr(sender, "reconcile", None)
+            if not callable(reconcile_fn):
+                continue
+            try:
+                reconcile_res = reconcile_fn(send_recipient, send_idem_key)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "[board.hooks.reconcile_inconclusive] recipient=%s item=%s key=%s error=%s",
+                    send_recipient,
+                    item_id,
+                    send_idem_key,
+                    exc,
+                )
+                continue
+            if isinstance(reconcile_res, str) and reconcile_res.strip():
+                reconcile_outcome: dict[str, Any] = {
+                    "status": "delivered",
+                    "messageId": reconcile_res.strip(),
+                }
+            elif isinstance(reconcile_res, dict):
+                reconcile_outcome = reconcile_res
+            else:
+                continue
+            rec_status = str(reconcile_outcome.get("status") or "")
+            if rec_status == "delivered":
+                reconciled_id = str(reconcile_outcome.get("messageId") or "").strip()
+                if reconciled_id:
+                    _update_group_payload_attempt(
+                        keys,
+                        new_state="sent",
+                        attempt=None,
+                        message_id=reconciled_id,
+                        last_error=None,
+                        increment_attempts=True,
+                    )
+                    delivered.append(
+                        {
+                            "recipientId": send_recipient,
+                            "itemId": item_id,
+                            "priority": send_priority,
+                            "channel": "immediate",
+                            "messageId": reconciled_id,
+                            "reconciled": True,
+                            "keys": keys,
+                        }
+                    )
+                continue
+            if rec_status != "not_sent":
+                # Inconclusive/unavailable receipt check: keep pinned uncertain state, never resend.
+                continue
+        else:
+            # Resolve mutable recipient names to a durable agentId BEFORE writing the durable pin
+            # so a crash + name reuse can never retarget a pinned retry to a different agent.
+            resolve_fn = getattr(sender, "resolve_recipient", None)
+            if not send_recipient.startswith("a_") and callable(resolve_fn):
+                try:
+                    resolved_id = resolve_fn(send_recipient)
+                except Exception as exc:  # noqa: BLE001
+                    resolved_id = None
+                    resolve_err = f"cannot resolve durable agentId for {send_recipient!r}: {exc}"
+                else:
+                    resolve_err = f"cannot resolve durable agentId for {send_recipient!r}"
+                if not isinstance(resolved_id, str) or not resolved_id.strip():
+                    _update_group_payload_attempt(
+                        keys,
+                        new_state="failed",
+                        attempt=None,
+                        last_error=resolve_err,
+                        increment_attempts=True,
+                    )
+                    continue
+                send_recipient = resolved_id.strip()
+
+        pinned_record = {
+            "recipientId": send_recipient,
+            "body": send_body,
+            "priority": send_priority,
+            "idempotencyKey": send_idem_key,
+        }
+        # Write-ahead pin before sending so a crash/restart mid-dispatch preserves exact recipient/body/key.
+        _update_group_payload_attempt(
+            keys,
+            new_state="uncertain",
+            attempt=pinned_record,
+        )
+
         try:
             msg_id = sender(
-                recipient_id,
-                rendered_body,
-                priority=strongest_priority,
-                idempotency_key=idem_key,
-            )
-            conn = _connect_ui_cache_db()
-            try:
-                conn.execute("BEGIN IMMEDIATE")
-                for k in keys:
-                    conn.execute(
-                        """
-                        UPDATE board_hook_intents
-                        SET state = 'sent', attempts = attempts + 1, message_id = ?, last_error = NULL, updated_at_ms = ?
-                        WHERE delivery_key = ?
-                        """,
-                        (str(msg_id or ""), ts_ms, k),
-                    )
-                conn.commit()
-            finally:
-                conn.close()
-            delivered.append(
-                {
-                    "recipientId": recipient_id,
-                    "itemId": item_id,
-                    "priority": strongest_priority,
-                    "channel": "immediate",
-                    "messageId": msg_id,
-                    "keys": keys,
-                }
+                send_recipient,
+                send_body,
+                priority=send_priority,
+                idempotency_key=send_idem_key,
             )
         except Exception as exc:  # noqa: BLE001
+            # Fail closed: every post-dispatch exception except an explicit BoardDeliveryRefusedError
+            # on a fresh attempt MUST retain state='uncertain' and the exact durable pin.
+            keep_uncertain = is_uncertain_group or not isinstance(exc, BoardDeliveryRefusedError)
+            if isinstance(exc, BoardDeliveryUncertainError) and exc.agent_id:
+                pinned_record = {**pinned_record, "recipientId": exc.agent_id}
             logger.error(
-                "[board.hooks.delivery_failed] recipient=%s item=%s keys=%d error=%s",
-                recipient_id,
+                "[board.hooks.delivery_failed] recipient=%s item=%s keys=%d uncertain=%s error=%s",
+                send_recipient,
                 item_id,
                 len(keys),
+                keep_uncertain,
                 exc,
             )
             from lens.trace_context import emit_lens_nexus_event
@@ -1332,25 +1487,49 @@ def flush_due_intents(
                 level="error",
                 component="lens.board.hooks",
                 outcome="fail",
-                agent=str(recipient_id),
+                agent=str(send_recipient),
                 summary=f"board hook delivery failed for {item_id}: {exc}",
-                data={"item_id": item_id, "keys": len(keys)},
+                data={"item_id": item_id, "keys": len(keys), "uncertain": keep_uncertain},
             )
-            conn = _connect_ui_cache_db()
-            try:
-                conn.execute("BEGIN IMMEDIATE")
-                for k in keys:
-                    conn.execute(
-                        """
-                        UPDATE board_hook_intents
-                        SET state = 'failed', attempts = attempts + 1, last_error = ?, updated_at_ms = ?
-                        WHERE delivery_key = ?
-                        """,
-                        (str(exc), ts_ms, k),
-                    )
-                conn.commit()
-            finally:
-                conn.close()
+            _update_group_payload_attempt(
+                keys,
+                new_state="uncertain" if keep_uncertain else "failed",
+                attempt=pinned_record if keep_uncertain else None,
+                last_error=str(exc),
+                increment_attempts=True,
+            )
+            continue
+
+        try:
+            _update_group_payload_attempt(
+                keys,
+                new_state="sent",
+                attempt=None,
+                message_id=str(msg_id or ""),
+                last_error=None,
+                increment_attempts=True,
+            )
+        except Exception as persist_exc:  # noqa: BLE001
+            # Delivery already completed; NEVER clear the write-ahead uncertain pin or revert to failed.
+            logger.error(
+                "[board.hooks.sent_persist_failed] recipient=%s item=%s keys=%d msg_id=%s error=%s",
+                send_recipient,
+                item_id,
+                len(keys),
+                msg_id,
+                persist_exc,
+            )
+            continue
+        delivered.append(
+            {
+                "recipientId": send_recipient,
+                "itemId": item_id,
+                "priority": send_priority,
+                "channel": "immediate",
+                "messageId": msg_id,
+                "keys": keys,
+            }
+        )
     return delivered
 
 

@@ -1,3 +1,4 @@
+import { verifyNexusPackage } from "./verify-nexus-package.mjs";
 import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -109,6 +110,7 @@ async function main() {
   await assertDirectory(prealphaDir, "Electron prealpha bundle");
   requireSoakedPayload(prealphaDir, soak);
   await prepareAppDir({ prealphaDir, appDir, payloadDir, desktopPath });
+  await verifyNexusPackage(payloadDir);
   await ensureRuntime({ appImageWorkRoot, runtimePath, appImageArch });
   await buildAppImage({ appDir, squashfsPath, runtimePath, outputPath });
 

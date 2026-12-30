@@ -15,7 +15,7 @@ export function JobAside({ item, identity, backend, version, busy, logFocus, tar
   item: Job; identity?: SystemIdentity; backend: LoopsBackend; version: number; busy: boolean; logFocus: number;
   targetLabels?: ReadonlyMap<string, string>; runUnavailable: boolean;
   close(): void; run(): void; edit(): void; remove(): void; register(): void; adopt?(): void; history(): void;
-  changeIdentity(identity: SystemIdentity): void;
+  changeIdentity?: (identity: SystemIdentity) => void;
 }) {
   const { entries, error } = useRunHistory(backend, item.id, version);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -41,7 +41,7 @@ export function JobAside({ item, identity, backend, version, busy, logFocus, tar
     </div>
     <h2 ref={heading} tabIndex={-1}>{title}</h2>
     <p className="nxj-aside-sub">{[humanKind(item.kind), target.kind === "none" ? "No agent" : target.label].join(" · ")}</p>
-    {identity && <IdentityCard identity={identity} busy={busy} change={() => changeIdentity(identity)} />}
+    {identity && <IdentityCard identity={identity} busy={busy || !changeIdentity} change={() => changeIdentity?.(identity)} />}
     <div className="nxj-aside-actions">
       {managed ? <>
         <Button variant="outline" disabled={!canRun} onClick={run}>Run now</Button>

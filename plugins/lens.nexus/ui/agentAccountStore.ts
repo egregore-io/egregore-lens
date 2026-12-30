@@ -37,6 +37,8 @@ export type AgentAccountAdapter = Readonly<{
   readAccounts: () => Promise<AgentAccountsReadResult>;
   attachAccount?: (agentId: string, accountId: string) => Promise<void>;
   subscribeInvalidation: (listener: () => void) => () => void;
+  subscribeAuthorityTransition?: (listener: (replacing: boolean) => void) => () => void;
+  isReplacingAuthority?: () => boolean;
 }>;
 
 export type AgentAccountStoreSnapshot = Readonly<{
@@ -140,23 +142,29 @@ export function createLegacyAgentAccountAdapter(ui: NexusUi): AgentAccountAdapte
         window.addEventListener(ACCOUNTS_CHANGED, listener);
         cleanups.push(() => window.removeEventListener(ACCOUNTS_CHANGED, listener));
       }
-      if (typeof ui.store?.subscribe === "function") {
-        let lastEpoch = ui.store.getSnapshot?.().sourceEpoch;
-        const offStore = ui.store.subscribe(() => {
-          const nextEpoch = ui.store.getSnapshot?.().sourceEpoch;
-          if (nextEpoch !== lastEpoch) {
-            lastEpoch = nextEpoch;
-            listener();
-          }
-        });
-        cleanups.push(offStore);
-      }
       if (typeof ui.bridgeAccounts?.subscribe === "function") {
         cleanups.push(ui.bridgeAccounts.subscribe(listener));
       }
       return () => {
         for (const off of cleanups) off();
       };
+    },
+    isReplacingAuthority() {
+      return Boolean(ui.store?.replacingPublishedAuthority);
+    },
+    subscribeAuthorityTransition(listener: (replacing: boolean) => void) {
+      if (typeof ui.store?.subscribe !== "function") return () => {};
+      let lastEpoch = ui.store.getSnapshot?.().sourceEpoch;
+      let lastReplacing = Boolean(ui.store.replacingPublishedAuthority);
+      return ui.store.subscribe(() => {
+        const nextEpoch = ui.store.getSnapshot?.().sourceEpoch;
+        const nextReplacing = Boolean(ui.store.replacingPublishedAuthority);
+        if (nextEpoch !== lastEpoch || nextReplacing !== lastReplacing) {
+          lastEpoch = nextEpoch;
+          lastReplacing = nextReplacing;
+          listener(nextReplacing);
+        }
+      });
     },
   };
 }
@@ -170,6 +178,7 @@ export class AgentAccountStore {
   private needsOpenRefresh = false;
   private generation = 0;
   private unsubscribeInvalidation: (() => void) | null = null;
+  private unsubscribeAuthority: (() => void) | null = null;
 
   constructor(adapter: AgentAccountAdapter) {
     this.adapter = adapter;
@@ -197,16 +206,26 @@ export class AgentAccountStore {
   };
 
   private attachInvalidation(): void {
-    if (this.unsubscribeInvalidation) return;
-    this.unsubscribeInvalidation = this.adapter.subscribeInvalidation(() => {
-      this.handleInvalidation();
-    });
+    if (!this.unsubscribeInvalidation) {
+      this.unsubscribeInvalidation = this.adapter.subscribeInvalidation(() => {
+        this.handleInvalidation();
+      });
+    }
+    if (!this.unsubscribeAuthority && this.adapter.subscribeAuthorityTransition) {
+      this.unsubscribeAuthority = this.adapter.subscribeAuthorityTransition((replacing) => {
+        this.handleAuthorityTransition(replacing);
+      });
+    }
   }
 
   dispose(): void {
     if (this.unsubscribeInvalidation) {
       this.unsubscribeInvalidation();
       this.unsubscribeInvalidation = null;
+    }
+    if (this.unsubscribeAuthority) {
+      this.unsubscribeAuthority();
+      this.unsubscribeAuthority = null;
     }
     this.listeners.clear();
   }
@@ -219,6 +238,12 @@ export class AgentAccountStore {
    */
   ensureLoaded(): void {
     this.attachInvalidation();
+    if (this.adapter.isReplacingAuthority?.()) {
+      if (this.snapshot.accounts.length > 0 || this.snapshot.status !== "loading") {
+        this.commit({ status: "loading", accounts: EMPTY_ACCOUNTS, observedAt: null });
+      }
+      return;
+    }
     if (this.inFlight) return;
     if (
       this.snapshot.status !== "idle" &&
@@ -232,7 +257,34 @@ export class AgentAccountStore {
     this.refresh();
   }
 
+  private handleAuthorityTransition(replacing: boolean): void {
+    this.generation += 1;
+    this.inFlight = null;
+    this.failed = false;
+    if (replacing) {
+      this.needsOpenRefresh = this.listeners.size === 0;
+      this.commit({
+        status: this.listeners.size > 0 ? "loading" : "idle",
+        accounts: EMPTY_ACCOUNTS,
+        observedAt: null,
+      });
+      return;
+    }
+    if (this.listeners.size === 0) {
+      this.needsOpenRefresh = true;
+      this.commit({ status: "idle", accounts: EMPTY_ACCOUNTS, observedAt: null });
+      return;
+    }
+    this.needsOpenRefresh = false;
+    this.commit({ status: "loading", accounts: EMPTY_ACCOUNTS, observedAt: null });
+    this.refresh();
+  }
+
   private handleInvalidation(): void {
+    if (this.adapter.isReplacingAuthority?.()) {
+      this.handleAuthorityTransition(true);
+      return;
+    }
     this.failed = false;
     if (this.listeners.size === 0) {
       this.generation += 1;

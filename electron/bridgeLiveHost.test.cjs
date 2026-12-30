@@ -59,13 +59,10 @@ describe("bridgeLiveHost IPC request allowlist", () => {
 
     for (const queryMethod of [
       "whoami",
-      "agents.roster",
       "session.history",
       "session.history.block",
       "local.sessionQueue.read",
       "questions.pending",
-      "harness.availability",
-      "harness.models",
       "agent.acp.state",
       "agent.doctor",
       "agent.runtime.list",
@@ -81,16 +78,6 @@ describe("bridgeLiveHost IPC request allowlist", () => {
       "session.skills",
       "agent.access",
       "agent.activity",
-      "mcp_hub.list",
-      "mcp_hub.effective",
-      "mcp_hub.audit",
-      "mcp_hub.global",
-      "accounts.list",
-      "accounts.get",
-      "accounts.removal",
-      "accounts.login.harnesses",
-      "accounts.login.status",
-      "accounts.proxy.get",
     ]) {
       const res = await ipcMain.invoke(REQUEST_CHANNEL, event, {
         method: "core.query",
@@ -128,7 +115,6 @@ describe("bridgeLiveHost IPC request allowlist", () => {
 
     // Exact allowlisted inner live commands pass through, stripping any renderer-supplied operatorProof.
     for (const innerCmd of [
-      "chat.prompt",
       "chat.send",
       "chat.stop",
       "chat.steer",
@@ -136,11 +122,8 @@ describe("bridgeLiveHost IPC request allowlist", () => {
       "question.answer",
       "agent.model",
       "agent.effort",
-      "agent.spawn",
-      "agent.stop",
       "agent.evict",
       "agent.delete",
-      "agent.resume",
       "agent.restart",
       "agent.rename",
       "agent.kill",
@@ -162,22 +145,6 @@ describe("bridgeLiveHost IPC request allowlist", () => {
       "topic.subscribe",
       "topic.unsubscribe",
       "unread.seen",
-      "mcp_hub.grant",
-      "mcp_hub.revoke",
-      "mcp_hub.reset",
-      "mcp_hub.set_global",
-      "accounts.rename",
-      "accounts.pause",
-      "accounts.resume",
-      "accounts.usage.refresh",
-      "accounts.refreshUsage",
-      "accounts.remove",
-      "accounts.proxy.set",
-      "accounts.setProxy",
-      "accounts.attach",
-      "accounts.detach",
-      "accounts.login.start",
-      "accounts.login.cancel",
     ]) {
       const res = await ipcMain.invoke(REQUEST_CHANNEL, event, {
         method: "live.command",
@@ -221,6 +188,15 @@ describe("bridgeLiveHost IPC request allowlist", () => {
       { method: "live.command", params: {} },
       { method: "core.query", params: { method: "local.operator.token", params: {} } },
       { method: "core.query", params: { method: "local.operator.proof.register", params: {} } },
+      { method: "core.query", params: { method: "harness.availability", params: {} } },
+      { method: "core.query", params: { method: "harness.models", params: { kind: "claude" } } },
+      { method: "core.query", params: { method: "accounts.list", params: {} } },
+      { method: "core.query", params: { method: "mcp_hub.list", params: {} } },
+      { method: "core.query", params: { method: "mcp_hub.global", params: {} } },
+      { method: "live.command", params: { callId: "c_acct", method: "accounts.rename", params: { id: "a", label: "b" } } },
+      { method: "live.command", params: { callId: "c_login", method: "accounts.login.start", params: { harness: "codex" } } },
+      { method: "live.command", params: { callId: "c_mcp_grant", method: "mcp_hub.grant", params: { agent: "a_1", target: "playwright" } } },
+      { method: "live.command", params: { callId: "c_mcp_global", method: "mcp_hub.set_global", params: { target: "playwright", enabled: false } } },
       { method: "sql.exec", params: { sql: "SELECT 1" } },
       { method: "storage.write", params: {} },
     ]) {
@@ -229,24 +205,16 @@ describe("bridgeLiveHost IPC request allowlist", () => {
       assert.equal(res.kind, "forbidden");
     }
 
-    // Confirm long account mutations receive the extended 35s timeout.
-    for (const longCmd of [
-      "accounts.remove",
-      "accounts.usage.refresh",
-      "accounts.refreshUsage",
-      "accounts.login.start",
-    ]) {
-      const entry = forwarded.find(
-        (item) => item.method === "live.command" && item.params?.method === longCmd,
-      );
-      assert.equal(
-        entry?.options?.timeoutMs,
-        35_000,
-        `expected 35000ms timeout for ${longCmd}`,
-      );
-    }
 
-    assert.equal(forwarded.length, 93);
+    for (const method of ["agent.spawn", "agent.stop", "agent.resume", "chat.prompt"]) {
+      assert.equal((await ipcMain.invoke(REQUEST_CHANNEL, event, {
+        method: "live.command", params: { callId: "old-route", method, params: {} },
+      })).ok, false);
+    }
+    assert.equal(forwarded.length, 60);
+    assert.equal((await ipcMain.invoke(REQUEST_CHANNEL, event, {
+      method: "core.query", params: { method: "agents.roster", params: {} },
+    })).ok, false);
     host.stop();
   });
 
@@ -1041,4 +1009,30 @@ describe("bridgeLiveHost IPC request allowlist", () => {
 
     host.stop();
   });
+});
+
+it("retires a pending SDK connection on unsubscribe and recovers on the next subscription", async () => {
+  const { nexusWindows } = require("./nexusPort.cjs");
+  const { UNSUBSCRIBE_CHANNEL } = require("./bridgeLiveHost.cjs");
+  const { EventEmitter } = require("node:events");
+  const sender = Object.assign(new EventEmitter(), { mainFrame: {}, isDestroyed: () => false, send() {} });
+  const event = { sender, senderFrame: sender.mainFrame };
+  const ipc = createFakeIpcMain();
+  let ready;
+  const windows = nexusWindows(() => new Promise(resolve => { ready = resolve; }));
+  const host = createBridgeLiveHost({ windows, nexusHome: "/tmp/test-home",
+    load: () => ({ createBridgeLiveClient({ onEvent }) {
+      return { start: () => onEvent({ type: "status", status: { available: true, daemonBootId: "boot" } }), stop() {} };
+    } }) });
+  host.connect(ipc);
+  const connect = () => ipc.invoke("lens:nexus-connect", event);
+  assert.equal(await connect(), undefined);
+  ipc.send(SUBSCRIBE_CHANNEL, event);
+  const pending = connect();
+  ipc.send(UNSUBSCRIBE_CHANNEL, event);
+  ipc.send(SUBSCRIBE_CHANNEL, event);
+  ready({ daemonBootId: "boot", nodeId: "local", capabilities: [] });
+  assert.equal(await pending, undefined);
+  assert.equal((await connect()).daemonBootId, "boot");
+  host.stop();
 });

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { rosterFixture } from "./rosterFixture";
 import { describe, expect, it, vi } from "vitest";
 import {
   BridgeHistoryController,
@@ -962,7 +963,7 @@ describe("bridgeHistory", () => {
     hub.stop();
   });
 
-  it("gates bridge history behind lens.bridge.history (off by default) and serves full history through NexusUi without Gateway calls when enabled", async () => {
+  it("gates bridge history behind lens.bridge.history (on by default, opt-out with '0') and serves full history through NexusUi without Gateway calls when enabled", async () => {
     const mock = createMockTransport({
       onRequest: async (_method, params) => {
         if (params?.method === "whoami") {
@@ -1073,11 +1074,12 @@ describe("bridgeHistory", () => {
       configurable: true,
       value: { bridgeLive: mock.transport },
     });
-    window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.agents);
-    window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.history);
-    window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.send);
+    window.localStorage.setItem(BRIDGE_SWITCH_KEYS.agents, "0");
+    window.localStorage.setItem(BRIDGE_SWITCH_KEYS.history, "0");
+    window.localStorage.setItem(BRIDGE_SWITCH_KEYS.send, "0");
 
     const ctx = {
+      nexus: rosterFixture(),
       backend: { invoke },
       storage: { get: (_: string, v: unknown) => v, set: () => {} },
       events: { on: () => () => {} },
@@ -1085,7 +1087,7 @@ describe("bridgeHistory", () => {
     } as unknown as PluginContext;
     const ui = new NexusUi(ctx);
     try {
-      // With switches off: bridge history is inactive.
+      // With switches explicitly disabled: bridge history is inactive.
       expect(ui.isBridgeFeatureEnabled("history")).toBe(false);
       expect(ui.bridgeHistory.isActive()).toBe(false);
 
@@ -4830,6 +4832,7 @@ describe("bridgeHistory", () => {
       window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.send);
 
       const ctx = {
+        nexus: rosterFixture(),
         backend: { invoke },
         storage: { get: (_: string, v: unknown) => v, set: () => {} },
         events: { on: () => () => {} },
@@ -4839,6 +4842,7 @@ describe("bridgeHistory", () => {
       try {
         await ui.store.refresh();
         mock.connect(bootId);
+        await vi.waitFor(() => expect(ui.bridgeAgents.nodeId()).toBe("node_local_nr"));
         await vi.waitFor(() => expect(ui.store.getSnapshot().members).toHaveLength(1));
 
         const authority = {
@@ -5211,6 +5215,7 @@ describe("bridgeHistory", () => {
       window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.send);
 
       const ctx = {
+        nexus: rosterFixture(),
         backend: { invoke },
         storage: { get: (_: string, v: unknown) => v, set: () => {} },
         events: { on: () => () => {} },
@@ -5220,6 +5225,7 @@ describe("bridgeHistory", () => {
       try {
         await ui.store.refresh();
         mock.connect(bootId);
+        await vi.waitFor(() => expect(ui.bridgeAgents.nodeId()).toBe("node_local_mid"));
         await vi.waitFor(() => expect(ui.store.getSnapshot().members).toHaveLength(1));
 
         const authority = { agentId: "a_worker", sessionId: "s_worker", gatewayUrl };
@@ -5335,6 +5341,7 @@ describe("bridgeHistory", () => {
     window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.send);
 
     const ctx = {
+      nexus: rosterFixture(),
       backend: { invoke },
       storage: { get: (_: string, v: unknown) => v, set: () => {} },
       events: { on: () => () => {} },
@@ -5710,6 +5717,7 @@ describe("bridgeHistory", () => {
     resetBridgeChatEnabledCacheForTests();
 
     const ctx = {
+      nexus: rosterFixture(),
       backend: { invoke },
       storage: { get: (_: string, v: unknown) => v, set: () => {} },
       events: { on: () => () => {} },
@@ -5883,6 +5891,7 @@ describe("bridgeHistory", () => {
     window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.send);
 
     const ctx = {
+      nexus: rosterFixture(),
       backend: { invoke },
       storage: { get: (_: string, v: unknown) => v, set: () => {} },
       events: { on: () => () => {} },
@@ -5895,9 +5904,11 @@ describe("bridgeHistory", () => {
       await vi.waitFor(() => expect(ui.store.getSnapshot().members).toHaveLength(1));
       expect(ui.store.isGatewayHistoryAvailable()).toBe(true);
 
+      expect(ui.store.getSnapshot().status?.localGatewayUrl).toBe(localGatewayUrl);
       // Local Gateway stops: backend omits localGatewayUrl -> availability flips false.
       localGatewayUrl = null;
       await ui.store.refresh();
+      expect(ui.store.getSnapshot().status?.localGatewayUrl).toBeNull();
       expect(ui.store.gatewayHistoryUrl()).toBeNull();
       expect(ui.store.isGatewayHistoryAvailable()).toBe(false);
 
@@ -6015,6 +6026,7 @@ describe("bridgeHistory", () => {
     window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.send);
 
     const ctx = {
+      nexus: rosterFixture(),
       backend: { invoke },
       storage: { get: (_: string, v: unknown) => v, set: () => {} },
       events: { on: () => () => {} },
@@ -7035,6 +7047,7 @@ describe("bridgeHistory", () => {
     window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.send);
 
     const ctx = {
+      nexus: rosterFixture(),
       backend: { invoke },
       storage: { get: (_: string, v: unknown) => v, set: () => {} },
       events: { on: () => () => {} },
@@ -7178,6 +7191,7 @@ describe("bridgeHistory", () => {
     window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.send);
 
     const ctx = {
+      nexus: rosterFixture(),
       backend: { invoke },
       storage: { get: (_: string, v: unknown) => v, set: () => {} },
       events: { on: () => () => {} },

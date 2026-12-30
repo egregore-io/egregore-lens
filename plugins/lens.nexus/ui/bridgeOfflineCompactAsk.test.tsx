@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { rosterFixture } from "./rosterFixture";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
@@ -130,6 +131,7 @@ function makeBridgeTransport(opts?: { historyTurns?: readonly Record<string, unk
 function makeCtx(invoke: ReturnType<typeof vi.fn>): PluginContext {
   return {
     manifest: { id: "lens.nexus", version: "0.0.1" },
+    nexus: rosterFixture(),
     backend: { invoke },
     surfaces: { bind: vi.fn() },
     commands: { bind: vi.fn() },
@@ -268,7 +270,7 @@ describe("local bridge compact, ask-user, and signed-out banner without Gateway 
       ).toThrow(/Sign in to compact/);
 
       // Disabled bridge send still refuses without auth.
-      localStorage.removeItem("lens.bridge.send");
+      localStorage.setItem("lens.bridge.send", "0");
       expect(() =>
         ui.runComposerCompact(
           "worker",
@@ -410,7 +412,7 @@ describe("local bridge compact, ask-user, and signed-out banner without Gateway 
       localStorage.clear();
       localStorage.setItem("lens.bridge.agents", "1");
       localStorage.setItem("lens.bridge.history", "1");
-      if (tc.sendEnabled) localStorage.setItem("lens.bridge.send", "1");
+      localStorage.setItem("lens.bridge.send", tc.sendEnabled ? "1" : "0");
 
       const bridge = makeBridgeTransport();
       Object.defineProperty(window, "lensElectron", {

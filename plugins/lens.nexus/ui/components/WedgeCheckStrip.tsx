@@ -197,6 +197,7 @@ export type SessionWedgeRuntimeInput = Pick<
   | "startedAt"
   | "lastHeartbeat"
   | "modelReport"
+  | "supervisionReport"
   | "incarnationRevision"
   | "remote"
 >;
@@ -348,12 +349,23 @@ export function SessionWedgeCheckBand({
 }) {
   const sessionId = sessionAuthority?.sessionId ?? laneMember?.sessionId ?? null;
   const agentId = sessionAuthority?.agentId ?? laneMember?.agentId ?? null;
-  const gatewayUrl = sessionAuthority?.gatewayUrl ?? null;
+  const gatewayUrl =
+    sessionAuthority?.gatewayUrl ??
+    ui.store?.getSnapshot?.().status?.gatewayUrl ??
+    null;
   const isLocalSession = Boolean(
     sessionId &&
       !laneMember?.remote &&
       !runtime?.remote &&
       isLoopbackGatewayUrl(gatewayUrl),
+  );
+  // Agents on this computer read health from the TypeScript `Agent` object and
+  // its live events rather than calling `agent.doctor` on every chat open/turn.
+  const usesLocalAgentHealth = Boolean(
+    isLocalSession &&
+      (isBridgeOnlyAuthority(gatewayUrl) ||
+        (typeof ui.usesLocalAgentSdk === "function" &&
+          ui.usesLocalAgentSdk(gatewayUrl, agentId))),
   );
 
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -389,8 +401,13 @@ export function SessionWedgeCheckBand({
   // (visible but unfocused) pane too: a local band must never fall back to
   // stale client-side silence/queue facts just because its pane lost focus.
   useEffect(() => {
-    if (!isLocalSession || !sessionId) {
-      setDoctorState({ sessionId, status: "unavailable", doctor: null, reason: "not_local" });
+    if (!isLocalSession || !sessionId || usesLocalAgentHealth) {
+      setDoctorState({
+        sessionId,
+        status: "unavailable",
+        doctor: null,
+        reason: usesLocalAgentHealth ? "agent_object_health" : "not_local",
+      });
       return;
     }
     const invoke = ui.ctx?.backend?.invoke;
@@ -462,6 +479,7 @@ export function SessionWedgeCheckBand({
     sessionId,
     streamSnapshot.turnActive,
     ui.ctx?.backend,
+    usesLocalAgentHealth,
   ]);
 
   const terminalSnapshot = useSyncExternalStore(
@@ -471,11 +489,14 @@ export function SessionWedgeCheckBand({
   );
 
   const activeDoctor =
-    doctorState.sessionId === sessionId && doctorState.status === "ready"
+    !usesLocalAgentHealth &&
+    doctorState.sessionId === sessionId &&
+    doctorState.status === "ready"
       ? doctorState.doctor
       : null;
   const awaitingInitialDoctor =
     isLocalSession &&
+    !usesLocalAgentHealth &&
     (doctorState.sessionId !== sessionId || doctorState.status === "loading");
 
   const evidence = useMemo<WedgeEvidence | null>(() => {
@@ -539,7 +560,10 @@ export function SessionWedgeCheckBand({
   }, [active, activeDoctor, awaitingInitialDoctor, evidence, nowMs, sessionId]);
 
   const doctorUnavailableReason =
-    isLocalSession && doctorState.sessionId === sessionId && doctorState.status === "unavailable"
+    isLocalSession &&
+    !usesLocalAgentHealth &&
+    doctorState.sessionId === sessionId &&
+    doctorState.status === "unavailable"
       ? doctorState.reason ?? "doctor_unavailable"
       : null;
 
@@ -594,6 +618,48 @@ export function SessionWedgeCheckBand({
 
   const verdict = useMemo<WedgeCheckVerdict>(() => {
     if (!evidence || awaitingTransientConfirmation) return { kind: "active" };
+    if (usesLocalAgentHealth) {
+      const presence = (evidence.presence ?? "").trim().toLowerCase();
+      if (evidence.runtimeStopped || presence === "offline" || evidence.pendingHitlCount > 0) {
+        return { kind: "active" };
+      }
+      const supervisionState = runtime?.supervisionReport?.state?.trim().toLowerCase() ?? "";
+      const supervisionFault =
+        supervisionState === "failed" ||
+        supervisionState === "error" ||
+        supervisionState === "crashed" ||
+        supervisionState === "unhealthy" ||
+        supervisionState === "wedged" ||
+        supervisionState === "stalled";
+      if (supervisionFault) {
+        const detail =
+          runtime?.supervisionReport?.reason?.trim() ||
+          runtime?.supervisionReport?.detail?.trim() ||
+          `Agent supervision reported ${supervisionState}`;
+        const localEval = evaluateHarnessWedgeCheck(evidence);
+        return {
+          kind: "plain_fact",
+          harnessKind: localEval.kind === "active" ? "pi" : localEval.harnessKind,
+          elapsedSecs: 0,
+          headline: detail,
+          facts: runtime?.supervisionReport?.detail?.trim() && runtime.supervisionReport.detail.trim() !== detail
+            ? [runtime.supervisionReport.detail.trim()]
+            : [],
+          actions: [],
+        };
+      }
+      const affirmativeAgentFault =
+        presence === "not_responding" ||
+        presence === "unresponsive" ||
+        presence === "unreachable" ||
+        presence === "needs_setup" ||
+        evidence.runtimeActive === false ||
+        (evidence.terminal.attached && evidence.terminal.exited);
+      if (!affirmativeAgentFault) {
+        return { kind: "active" };
+      }
+      return evaluateHarnessWedgeCheck(evidence);
+    }
     const local = evaluateHarnessWedgeCheck(evidence);
     // A local session's silence, queue, and heuristic screen-dialog facts are
     // only trusted from the live doctor. Without it, say why instead of
@@ -616,7 +682,15 @@ export function SessionWedgeCheckBand({
       };
     }
     return local;
-  }, [awaitingTransientConfirmation, doctorUnavailableReason, evidence]);
+  }, [
+    awaitingTransientConfirmation,
+    doctorUnavailableReason,
+    evidence,
+    runtime?.supervisionReport?.detail,
+    runtime?.supervisionReport?.reason,
+    runtime?.supervisionReport?.state,
+    usesLocalAgentHealth,
+  ]);
 
   const verdictDismissKey =
     verdict.kind === "plain_fact" ? `${sessionId}:${verdict.harnessKind}:${verdict.headline}` : null;

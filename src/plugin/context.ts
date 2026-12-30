@@ -146,6 +146,7 @@ export interface PluginNav {
 /** Per-plane bind APIs. The id MUST be manifest-declared; binding an undeclared
  *  id is a gate error, as is leaving a declared surface/rail unbound. */
 export interface PluginContext {
+  readonly nexus?: ReturnType<typeof import("./lensTransport").nexusObjects>;
   /** The validated, readonly manifest for this plugin (resolve-from-source truth). */
   readonly manifest: Readonly<PluginManifest>;
 

@@ -247,13 +247,20 @@ export function createMcpGrantsClient(
   scope?: McpGrantsScope,
 ): McpGrantsClient {
   const base = scopePayload(scope);
-  const expectedGw = scope?.expectedGatewayUrl;
   const bridgeUi = () => getMcpGrantsBridgeUi(backend);
   return {
     list(args) {
       const ui = bridgeUi();
-      if (ui?.isLocalBridgeMcpGrantsReadReady?.(expectedGw)) {
-        return ui.bridgeMcpGrants.list(args);
+      if (ui?.isLocalBridgeMcpGrantsReadReady?.(scope)) {
+        return ui.bridgeMcpGrants.list(args, scope);
+      }
+      if (ui?.shouldBlockGatewayMcpGrantsFallback?.(scope)) {
+        return Promise.reject(
+          Object.assign(
+            new Error("Local Nexus MCP access is unavailable for this source."),
+            { kind: "not_sent" },
+          ),
+        );
       }
       return backend.invoke<McpGrantListResponse>("mcp_grants_list", {
         ...base,
@@ -263,10 +270,19 @@ export function createMcpGrantsClient(
     },
     grant(args) {
       const ui = bridgeUi();
-      if (ui?.isLocalBridgeMcpGrantsWriteReady?.(expectedGw)) {
+      if (ui?.isLocalBridgeMcpGrantsWriteReady?.(scope)) {
         return ui.bridgeMcpGrants.grant(
           generateMcpGrantCallId("mcp-grant"),
           args,
+          scope,
+        );
+      }
+      if (ui?.shouldBlockGatewayMcpGrantsFallback?.(scope)) {
+        return Promise.reject(
+          Object.assign(
+            new Error("Enable bridge sending to change MCP access without the Gateway."),
+            { kind: "not_sent" },
+          ),
         );
       }
       return backend.invoke<McpGrantMutationResponse>("mcp_grants_grant", {
@@ -279,10 +295,19 @@ export function createMcpGrantsClient(
     },
     revoke(args) {
       const ui = bridgeUi();
-      if (ui?.isLocalBridgeMcpGrantsWriteReady?.(expectedGw)) {
+      if (ui?.isLocalBridgeMcpGrantsWriteReady?.(scope)) {
         return ui.bridgeMcpGrants.revoke(
           generateMcpGrantCallId("mcp-revoke"),
           args,
+          scope,
+        );
+      }
+      if (ui?.shouldBlockGatewayMcpGrantsFallback?.(scope)) {
+        return Promise.reject(
+          Object.assign(
+            new Error("Enable bridge sending to change MCP access without the Gateway."),
+            { kind: "not_sent" },
+          ),
         );
       }
       return backend.invoke<McpGrantMutationResponse>("mcp_grants_revoke", {
@@ -295,10 +320,19 @@ export function createMcpGrantsClient(
     },
     reset(args) {
       const ui = bridgeUi();
-      if (ui?.isLocalBridgeMcpGrantsWriteReady?.(expectedGw)) {
+      if (ui?.isLocalBridgeMcpGrantsWriteReady?.(scope)) {
         return ui.bridgeMcpGrants.reset(
           generateMcpGrantCallId("mcp-reset"),
           args,
+          scope,
+        );
+      }
+      if (ui?.shouldBlockGatewayMcpGrantsFallback?.(scope)) {
+        return Promise.reject(
+          Object.assign(
+            new Error("Enable bridge sending to change MCP access without the Gateway."),
+            { kind: "not_sent" },
+          ),
         );
       }
       return backend.invoke<McpGrantResetResponse>("mcp_grants_reset", {
@@ -310,8 +344,16 @@ export function createMcpGrantsClient(
     },
     effective(agent) {
       const ui = bridgeUi();
-      if (ui?.isLocalBridgeMcpGrantsReadReady?.(expectedGw)) {
-        return ui.bridgeMcpGrants.effective(agent);
+      if (ui?.isLocalBridgeMcpGrantsReadReady?.(scope)) {
+        return ui.bridgeMcpGrants.effective(agent, scope);
+      }
+      if (ui?.shouldBlockGatewayMcpGrantsFallback?.(scope)) {
+        return Promise.reject(
+          Object.assign(
+            new Error("Local Nexus MCP access is unavailable for this source."),
+            { kind: "not_sent" },
+          ),
+        );
       }
       return backend.invoke<McpGrantEffectiveResponse>("mcp_grants_effective", {
         ...base,
@@ -320,8 +362,16 @@ export function createMcpGrantsClient(
     },
     audit(limit = 50) {
       const ui = bridgeUi();
-      if (ui?.isLocalBridgeMcpGrantsReadReady?.(expectedGw)) {
-        return ui.bridgeMcpGrants.audit(limit);
+      if (ui?.isLocalBridgeMcpGrantsReadReady?.(scope)) {
+        return ui.bridgeMcpGrants.audit(limit, scope);
+      }
+      if (ui?.shouldBlockGatewayMcpGrantsFallback?.(scope)) {
+        return Promise.reject(
+          Object.assign(
+            new Error("Local Nexus MCP access is unavailable for this source."),
+            { kind: "not_sent" },
+          ),
+        );
       }
       return backend.invoke<McpGrantAuditResponse>("mcp_grants_audit", {
         ...base,
@@ -330,8 +380,16 @@ export function createMcpGrantsClient(
     },
     global() {
       const ui = bridgeUi();
-      if (ui?.isLocalBridgeMcpGrantsReadReady?.(expectedGw)) {
-        return ui.bridgeMcpGrants.global();
+      if (ui?.isLocalBridgeMcpGrantsReadReady?.(scope)) {
+        return ui.bridgeMcpGrants.global(scope);
+      }
+      if (ui?.shouldBlockGatewayMcpGrantsFallback?.(scope)) {
+        return Promise.reject(
+          Object.assign(
+            new Error("Local Nexus MCP access is unavailable for this source."),
+            { kind: "not_sent" },
+          ),
+        );
       }
       return backend.invoke<McpGrantGlobalResponse>("mcp_grants_global", {
         ...base,
@@ -345,10 +403,19 @@ export function createMcpGrantsClient(
         );
       }
       const ui = bridgeUi();
-      if (ui?.isLocalBridgeMcpGrantsWriteReady?.(expectedGw)) {
+      if (ui?.isLocalBridgeMcpGrantsWriteReady?.(scope)) {
         return ui.bridgeMcpGrants.setGlobal(
           generateMcpGrantCallId("mcp-global"),
           { ...args, target },
+          scope,
+        );
+      }
+      if (ui?.shouldBlockGatewayMcpGrantsFallback?.(scope)) {
+        return Promise.reject(
+          Object.assign(
+            new Error("Enable bridge sending to change MCP access without the Gateway."),
+            { kind: "not_sent" },
+          ),
         );
       }
       return backend.invoke<McpGrantGlobalMutationResponse>("mcp_grants_set_global", {

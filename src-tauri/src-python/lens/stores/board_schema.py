@@ -304,7 +304,7 @@ _DDL_STATEMENTS: tuple[str, ...] = (
         rule TEXT NOT NULL,
         priority TEXT NOT NULL CHECK (priority IN ('normal', 'urgent')),
         payload_json TEXT NOT NULL DEFAULT '{}',
-        state TEXT NOT NULL CHECK (state IN ('pending', 'coalescing', 'sent', 'failed', 'missing_link')),
+        state TEXT NOT NULL CHECK (state IN ('pending', 'coalescing', 'sent', 'failed', 'missing_link', 'uncertain')),
         send_after_ms INTEGER NOT NULL,
         attempts INTEGER NOT NULL DEFAULT 0,
         message_id TEXT,
@@ -1223,6 +1223,7 @@ _BOARD_REQUIRED_META_KEYS = (
     "board_v2_perf_indexes_v2",
     "board_jira_inbound_sync",
     "board_jira_person_assignee",
+    "board_hook_intents_uncertain_state",
 )
 _BOARD_REQUIRED_META_SQL = (
     "SELECT COUNT(*) FROM board_meta WHERE value = '1' AND key IN ("
@@ -1299,6 +1300,53 @@ def ensure_board_schema(conn: Any) -> None:
     try:
         for ddl in _DDL_STATEMENTS:
             conn.execute(ddl)
+        hook_ddl_row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'board_hook_intents'"
+        ).fetchone()
+        if hook_ddl_row and isinstance(hook_ddl_row[0], str) and "'uncertain'" not in hook_ddl_row[0]:
+            conn.execute("DROP TABLE IF EXISTS board_hook_intents_migrated")
+            conn.execute(
+                """
+                CREATE TABLE board_hook_intents_migrated (
+                    delivery_key TEXT PRIMARY KEY,
+                    event_id TEXT NOT NULL,
+                    item_id TEXT NOT NULL,
+                    recipient_id TEXT NOT NULL,
+                    rule TEXT NOT NULL,
+                    priority TEXT NOT NULL CHECK (priority IN ('normal', 'urgent')),
+                    payload_json TEXT NOT NULL DEFAULT '{}',
+                    state TEXT NOT NULL CHECK (state IN ('pending', 'coalescing', 'sent', 'failed', 'missing_link', 'uncertain')),
+                    send_after_ms INTEGER NOT NULL,
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    message_id TEXT,
+                    last_error TEXT,
+                    created_at_ms INTEGER NOT NULL,
+                    updated_at_ms INTEGER NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO board_hook_intents_migrated (
+                    delivery_key, event_id, item_id, recipient_id, rule, priority,
+                    payload_json, state, send_after_ms, attempts, message_id,
+                    last_error, created_at_ms, updated_at_ms
+                )
+                SELECT
+                    delivery_key, event_id, item_id, recipient_id, rule, priority,
+                    payload_json, state, send_after_ms, attempts, message_id,
+                    last_error, created_at_ms, updated_at_ms
+                FROM board_hook_intents
+                """
+            )
+            conn.execute("DROP TABLE board_hook_intents")
+            conn.execute("ALTER TABLE board_hook_intents_migrated RENAME TO board_hook_intents")
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_board_hook_intents_due ON board_hook_intents (state, send_after_ms)"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_board_hook_intents_item ON board_hook_intents (item_id, recipient_id)"
+            )
         act_cols = {row[1] for row in conn.execute("PRAGMA table_info(board_activity_events)").fetchall()}
         if "metadata_json" not in act_cols:
             conn.execute(
@@ -1433,6 +1481,10 @@ def ensure_board_schema(conn: Any) -> None:
         )
         conn.execute(
             "INSERT OR REPLACE INTO board_meta (key, value, updated_at) VALUES ('board_jira_person_assignee', '1', ?)",
+            (now_ts,),
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO board_meta (key, value, updated_at) VALUES ('board_hook_intents_uncertain_state', '1', ?)",
             (now_ts,),
         )
         if not in_tx:

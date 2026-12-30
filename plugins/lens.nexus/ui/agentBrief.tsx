@@ -78,6 +78,7 @@ import { AgentBriefRail } from "./AgentBriefRail";
 import type { AgentChatTarget } from "./agentSessionFacts";
 import { useDmPreview } from "./dmPreview";
 import { useRuntimeSnapshot } from "./useRuntimeSnapshot";
+import { hasLocalRuntimeWatch } from "./runtimeWatchHub";
 import { isBridgeOnlyAuthority } from "./bridgeAgents";
 import type { ExactAgentIdentity } from "./exactAgentSideChat";
 import { agentTerminalEndpoint } from "./terminalEndpoint";
@@ -328,6 +329,9 @@ function ClassicAgentBrief({
     readonly NexusRuntime[]
   > => {
     if (!liveSource || isRemoteBrief) return [];
+    if (hasLocalRuntimeWatch(ui.ctx, briefGatewayUrl, authority?.agentId ?? briefAgentId)) {
+      return [];
+    }
     if (isBridgeOnlyAuthority(briefGatewayUrl)) {
       if (typeof ui.readAgentRuntimes !== "function") return [];
       try {

@@ -54,29 +54,8 @@ def test_threads_runtimes_and_harnesses_use_local_daemon_ipc(monkeypatch):
             ]
         }
 
-    async def fake_avail(**kwargs):
-        seen.append(("harness.availability", kwargs))
-        return {
-            "checkedAtMs": 123,
-            "harnesses": [
-                {
-                    "kind": "claude",
-                    "installed": True,
-                    "version": None,
-                    "launchable": {"headed": True, "headless": True},
-                    "signedInState": "unknown",
-                }
-            ],
-        }
-
-    async def fake_models(kind: str, *, refresh: bool = False, **kwargs):
-        seen.append(("harness.models", {"kind": kind, "refresh": refresh}))
-        return {"kind": kind, "status": "ok", "models": []}
-
     monkeypatch.setattr(daemon_ipc, "query_channels_list", fake_channels)
     monkeypatch.setattr(daemon_ipc, "query_agent_runtimes", fake_runtimes)
-    monkeypatch.setattr(daemon_ipc, "query_harness_availability", fake_avail)
-    monkeypatch.setattr(daemon_ipc, "query_harness_models", fake_models)
 
     backend = _make_backend()
     threads = _run(backend.threads(NexusThreadsArgs(expectedGatewayUrl="bridge://local"), None))
@@ -92,12 +71,11 @@ def test_threads_runtimes_and_harnesses_use_local_daemon_ipc(monkeypatch):
     assert len(ended.runtimes) == 1
     assert ("agent.runtime.list", {"agent_id": "a_1", "include_stopped": True}) in seen
 
-    avail = _run(backend.harness_availability(NexusEmptyArgs(), None))
-    assert avail is not None and avail.checked_at_ms == 123
-
-    models = _run(backend.harness_models(NexusHarnessModelsArgs(kind="claude", refresh=True), None))
-    assert models is not None and models.kind == "claude"
-    assert ("harness.models", {"kind": "claude", "refresh": True}) in seen
+    # Local program reads go through the TypeScript Nexus SDK, never local Python IPC or HTTP.
+    with pytest.raises(PluginCommandError, match="Nexus SDK"):
+        _run(backend.harness_availability(NexusEmptyArgs(), None))
+    with pytest.raises(PluginCommandError, match="Nexus SDK"):
+        _run(backend.harness_models(NexusHarnessModelsArgs(kind="claude", refresh=True), None))
 
 
 def test_bridge_local_threads_and_runtimes_refuse_when_disabled_or_remote_override(monkeypatch):

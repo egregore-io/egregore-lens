@@ -160,6 +160,9 @@ function operatorProfileFromSdk(
     name: snap.displayName ?? snap.name,
     avatar: parseAvatar(snap.avatar),
     email: snap.email ?? "",
+    shareEmailWithPeers: snap.shareEmailWithPeers,
+    ownerProfileSupported: true,
+    ownerProfileUpdatedAtMs: snap.updatedAtMs,
     revision: snap.revision,
     source,
   });

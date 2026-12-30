@@ -815,6 +815,9 @@ describe("ProfileAccountsSection", () => {
         name: "Local Owner",
         avatar: { kind: "identicon", seed: "owner-seed" },
         email: "private@example.com",
+        shareEmailWithPeers: false,
+        ownerProfileSupported: true,
+        ownerProfileUpdatedAtMs: 1_797_000_000_000,
         revision: 4,
         source: "bridge://local",
       });

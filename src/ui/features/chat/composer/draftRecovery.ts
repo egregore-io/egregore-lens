@@ -166,6 +166,29 @@ export function protectDraft(draft: ComposerDraft, identity: string | null) {
   };
 }
 
+// Multiple views share one writer. Otherwise a view that unmounts between
+// two edits can flush a checkpoint the surviving view thinks is still empty.
+const leases = new WeakMap<ComposerDraft, Map<string | null, {
+  count: number;
+  stop?: () => void;
+}>>();
+
 export function useDraftRecovery(draft: ComposerDraft | null, identity: string | null) {
-  useLayoutEffect(() => draft ? protectDraft(draft, identity) : undefined, [draft, identity]);
+  useLayoutEffect(() => {
+    if (!draft) return;
+    let views = leases.get(draft);
+    if (!views) {
+      views = new Map();
+      leases.set(draft, views);
+    }
+    const lease = views.get(identity) ?? { count: 0, stop: protectDraft(draft, identity) };
+    lease.count++;
+    views.set(identity, lease);
+    return () => {
+      if (--lease.count === 0) {
+        views.delete(identity);
+        lease.stop?.();
+      }
+    };
+  }, [draft, identity]);
 }

@@ -26,7 +26,8 @@ const nothing = () => () => {};
  * line and the field; opened, the chat above it. The messages and the way to
  * send are the agent's live chat, the unsent words stay when it closes.
  */
-export function SmallChat({ reach, agent, lookedAt, quiet = false, open, visible = true, setOpen, pin, others, back, somebodyElse, openChat, dock }: {
+export function SmallChat({ reach, agent, draft, lookedAt, quiet = false, open, visible = true, setOpen, pin, others, back, somebodyElse, openChat, dock }: {
+  draft?: ComposerDraft;
   reach: AgentReach; agent: ReachableAgent; lookedAt: LookedAt | null;
   /** It came by itself: the person goes on with what they do. */
   quiet?: boolean;
@@ -44,10 +45,12 @@ export function SmallChat({ reach, agent, lookedAt, quiet = false, open, visible
   const session = useMemo(() => reach.openSession(agent.key), [reach, agent.key, agent.seat]);
   const read = useCallback(() => session?.getSnapshot() ?? null, [session]);
   const chat = useSyncExternalStore(session?.subscribe ?? nothing, read, read);
-  const draftKey = `ease-of-access:${agent.key}`;
-  const words = useSyncExternalStore(useCallback((changed) => subscribeAgentPeekDraft(draftKey, changed), [draftKey]), () => getAgentPeekDraft(draftKey));
-  const files = filesFor(draftKey);
-  const { attachments, attachmentError } = useSyncExternalStore(files.subscribe, files.getSnapshot, files.getSnapshot);
+  const draftKey = JSON.stringify(["ease-of-access", agent.key, agent.seat, agent.gatewayUrl, agent.sourceEpoch]);
+  const files = draft ?? filesFor(draftKey);
+  const { attachments, attachmentError, text } = useSyncExternalStore(files.subscribe, files.getSnapshot, files.getSnapshot);
+  const peek = useSyncExternalStore(useCallback((changed) => draft ? nothing() : subscribeAgentPeekDraft(draftKey, changed), [draftKey, draft]), () => getAgentPeekDraft(draftKey));
+  const words = draft ? text : peek;
+  const writeWords = (value: string) => draft ? draft.setText(value) : setAgentPeekDraft(draftKey, value);
   const box = useImageAttachment({ canAttachImages: true, canAttachFiles: true, draftStore: files });
   const choose = useRef<HTMLInputElement>(null);
   // While files are being chosen in the window of the system, the chat does not step back.
@@ -105,7 +108,7 @@ export function SmallChat({ reach, agent, lookedAt, quiet = false, open, visible
     const sent = files.takeAttachments(attachments.map(({ id }) => id));
     setSending(true);
     setTrouble(null);
-    setAgentPeekDraft(draftKey, "");
+    writeWords("");
     atEnd.current = true;
     try {
       await (outgoing.length ? chat.send(withLookedAt(text, along), outgoing) : chat.send(withLookedAt(text, along)));
@@ -113,8 +116,8 @@ export function SmallChat({ reach, agent, lookedAt, quiet = false, open, visible
     } catch (error) {
       // Restore only the original words, even if the chat closed during delivery.
       files.restoreAttachments(sent);
-      const newer = getAgentPeekDraft(draftKey);
-      setAgentPeekDraft(draftKey, newer.trim() ? `${words}\n\n${newer}` : words);
+      const newer = draft?.getSnapshot().text ?? getAgentPeekDraft(draftKey);
+      writeWords(newer.trim() ? `${words}\n\n${newer}` : words);
       setTrouble(`Not sent: ${error instanceof Error && error.message ? error.message : "the agent could not be reached."}`);
     } finally {
       setSending(false);
@@ -138,7 +141,7 @@ export function SmallChat({ reach, agent, lookedAt, quiet = false, open, visible
         <Identicon seed={agent.seed} /><h2>{name}</h2>
         <Button variant="ghost" size="sm" className="lens-access-to-chat" onClick={openChat}><span>Open chat</span><ChevronRight aria-hidden="true" /></Button>
         {dock && <IconButton variant="ghost" size="icon-sm" aria-label="Dock to right rail" title="Dock to right rail"
-          onClick={() => { if (!dock({ text: words, files, clear: () => setAgentPeekDraft(draftKey, "") })) setTrouble(`The chat with ${name} cannot be opened there right now. Try again in a moment.`); }}><PanelRight aria-hidden="true" /></IconButton>}
+          onClick={() => { if (!dock({ text: words, files, clear: () => { if (!draft) writeWords(""); } })) setTrouble(`The chat with ${name} cannot be opened there right now. Try again in a moment.`); }}><PanelRight aria-hidden="true" /></IconButton>}
         {pinKey}
         <IconButton variant="ghost" size="icon-sm" aria-label="Hide the chat" title="Hide the chat" onClick={() => setOpen(false)}><ChevronDown aria-hidden="true" /></IconButton>
       </header>
@@ -175,7 +178,7 @@ export function SmallChat({ reach, agent, lookedAt, quiet = false, open, visible
       }} />
       <IconButton type="button" variant="ghost" size="icon-sm" aria-label="Attach a file" title={SUPPORTED_ATTACHMENT_TOOLTIP} disabled={!!refused} onClick={() => { setChoosing(true); choose.current?.click(); }}><Plus aria-hidden="true" /></IconButton>
       <Textarea bare ref={field} rows={1} aria-label={`Message ${name}`} placeholder={refused ?? `Message ${name}`} disabled={!!refused} value={words}
-        onChange={(event) => { setTrouble(null); setAgentPeekDraft(draftKey, event.target.value); }} onKeyDown={keyed} />
+        onChange={(event) => { setTrouble(null); writeWords(event.target.value); }} onKeyDown={keyed} />
       {along && Along && <button type="button" className="lens-access-along" title={`${name} is told what you are looking at: ${along.title}. Press to leave it out.`}
         aria-label={`Leave out ${along.words}`} onClick={() => { setWithout(along.link); field.current?.focus(); }}>
         <Along aria-hidden="true" />{along.words}<X aria-hidden="true" />

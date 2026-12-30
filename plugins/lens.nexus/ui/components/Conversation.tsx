@@ -478,6 +478,7 @@ export function returnDraftToSession(
   const { seats, retained } = nexusDrafts(ui);
   const open = [...seats.values()].filter(seat => seat.transferKey === transferKey);
   if (open.length) {
+    if (files && open.some(seat => seat.draft.store === files)) return;
     for (const draft of new Set(open.map(seat => seat.draft))) draft.store.setText(add(draft.store.getSnapshot().text));
     if (files) open[0]!.draft.store.restoreAttachments(files.takeAttachments(files.getSnapshot().attachments.map(item => item.id)));
     return;
@@ -544,7 +545,15 @@ export function registerNexusDraftCarrier(ui: NexusUi): () => void {
       const registry = nexusDrafts(ui);
       const transferKey = registry.seats.get(key)?.transferKey ?? registry.retained.get(key)?.transferKey ?? null;
       const viewer = registry.seats.get(key)?.viewer ?? registry.retained.get(key)?.viewer;
-      if (viewer && transferKey) forgetDraft(recoveryKey(key, viewer, transferKey));
+      if (viewer && transferKey) {
+        const sessionKey = `session:${transferKey}`;
+        const shared = registry.seats.get(sessionKey);
+        if (shared || registry.retained.has(sessionKey)) {
+          if (!shared || shared.draft.mounts <= 1) forgetDraft(recoveryKey(sessionKey, viewer, transferKey));
+        } else {
+          forgetDraft(recoveryKey(key, viewer, transferKey));
+        }
+      }
       registry.seats.delete(key);
       registry.retained.delete(key);
       // the copy a closing composer also kept under the chat's identity
@@ -757,7 +766,7 @@ export const DockedChatLookedAtContext = createContext<DockedChatContext | null>
 
 export function makeConversation(ui: NexusUi) {
   const LiveConversation = makeLiveConversation(ui);
-  return function Conversation(props: SurfaceRenderProps) {
+  return function Conversation(props: SurfaceRenderProps & { renderDraft?: (store: ComposerDraft) => ReactNode }) {
     const snapshot = useNexusSnapshot(ui.store);
     const frameUnderAppHeader = useSurfaceFrameUnderAppHeader();
     // story 2: a chat tab owns its chat wherever it sits. Nothing here
@@ -1018,7 +1027,7 @@ export function makeConversation(ui: NexusUi) {
     const draft = drafts.current;
     useDraftRecovery(draft.store, !mismatched && !capturedDmGatewayMismatch &&
       drafts.viewer && transferKey && draftKey
-      ? recoveryKey(draftKey, drafts.viewer, transferKey) : null);
+      ? recoveryKey(sharedKey ?? draftKey, drafts.viewer, transferKey) : null);
     const currentSourceGeneration = snapshot.status?.sourceGeneration?.trim() || "";
     const currentOperator = ui.identityName();
     if (draft.dmAttempt) {
@@ -1169,6 +1178,9 @@ export function makeConversation(ui: NexusUi) {
         </div>
       );
     }
+    // The floating chat has its own compact presentation but leases the
+    // same session editor, including its attachments and recovery checkpoint.
+    if (props.renderDraft) return props.renderDraft(draft.store);
     // A pane reused for another agent with the same name starts empty: no rows,
     // pending reads or retained view carry over from the first agent.
     const dmRecipientKey = params.mode === "dm" && typeof params.agentId === "string" && params.agentId.trim()

@@ -71,6 +71,7 @@ export type AgentReach = Readonly<{
   dockChat(key: string, unsent: UnsentWords): boolean;
   /** Render the real chat component docked beside a whole-screen window. */
   prepareDockedChat?(agent: ReachableAgent, unsent: UnsentWords): boolean;
+  renderCornerDraft?(agent: ReachableAgent, render: (draft: ComposerDraft) => ReactNode): ReactNode;
   renderDockedChat?(props: DockedChatProps): ReactNode;
   notices: Readonly<{
     getSnapshot(): readonly AgentNotice[];

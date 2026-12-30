@@ -120,6 +120,7 @@ function makeAcpCatalog(currentModelId = "model-alpha") {
 }
 
 function createHarness(options?: {
+  node?: string;
   fleetRuntime?: ReturnType<typeof makeRuntimeRow> | null;
   onConfigureModel?: (args: Record<string, unknown>) => unknown;
 }) {
@@ -137,6 +138,7 @@ function createHarness(options?: {
         configured: true,
         connected: true,
         writeAuthenticated: true,
+        localOperatorName: "operator", localOperatorProject: "default",
         gatewayUrl: GATEWAY,
         recordingMode: "gateway",
       };
@@ -147,6 +149,7 @@ function createHarness(options?: {
           {
             name: "worker",
             ...AUTHORITY,
+            ...(options?.node ? { node: options.node, remote: true } : {}),
             agent: "claude",
             presence: "online",
           },
@@ -294,6 +297,55 @@ describe("Conversation model choice with bridge switches off", () => {
     await act(async () => {});
     rerender(views());
     expect(inputs().map(input => input.value)).toEqual(["Still here", "Still here"]);
+  });
+
+  it.each([undefined, "peer"])("undocks the live draft and never recovers cleared words on reopening (%s)", async node => {
+    const previous = window.lensElectron;
+    window.lensElectron = { draftUnsafe: vi.fn() } as unknown as Window["lensElectron"];
+    disposers.push(() => { window.lensElectron = previous; sessionStorage.clear(); });
+    const { ui } = createHarness({ node });
+    await ui.store.refresh();
+    const reach = createAgentReach(ui);
+    disposers.push(() => reach.dispose());
+    const Conversation = makeConversation(ui);
+    const sourceEpoch = ui.store.getSnapshot().sourceEpoch ?? 0;
+    const key = AUTHORITY.agentId + (node ? "@" + node : "");
+    const agent = { key, seat: AUTHORITY.sessionId, agentId: AUTHORITY.agentId,
+      name: "worker", seed: "worker", working: false, offline: false, state: "Idle", gatewayUrl: GATEWAY, sourceEpoch };
+    const dock = { agentKey: key, gatewayUrl: GATEWAY, sourceEpoch, active: true, lookedAt: null };
+    const files = new ComposerDraft();
+    files.addAttachment({ id: "file", path: "/plan.txt", media_kind: "file", label: "plan.txt" });
+    const clear = vi.fn();
+    expect(reach.prepareDockedChat?.(agent, { text: "From corner", files, clear })).toBe(true);
+    expect(clear).toHaveBeenCalledOnce();
+    expect(files.getSnapshot().attachments).toHaveLength(0);
+    let corner!: ComposerDraft;
+    const views = (docked: boolean) => <>
+      <SurfaceFrameContext.Provider value={{ key: "pane", placement: "main", underAppHeader: false }}>
+        <Conversation params={{ mode: "session", target: "worker", ...AUTHORITY, gatewayUrl: GATEWAY, node }} active updateParams={() => {}} />
+      </SurfaceFrameContext.Provider>
+      {docked ? reach.renderDockedChat?.(dock) : reach.renderCornerDraft?.(agent, draft => {
+        corner = draft;
+        return <output>{draft.getSnapshot().text}</output>;
+      })}
+    </>;
+    const { container, rerender } = render(views(true));
+    const inputs = () => Array.from(container.querySelectorAll<HTMLTextAreaElement>(".lens-composer-input"));
+    await waitFor(() => expect(inputs().map(field => field.value)).toEqual(["From corner", "From corner"]));
+    fireEvent.change(inputs()[1]!, { target: { value: "Unsent" } });
+    window.dispatchEvent(new Event("pagehide"));
+    expect(Object.values(sessionStorage)).toContain("Unsent");
+    rerender(views(false));
+    expect(corner.getSnapshot().text).toBe("Unsent");
+    expect(corner.getSnapshot().attachments.map(file => file.id)).toEqual(["file"]);
+    act(() => corner.removeAttachment("file"));
+    fireEvent.change(inputs()[0]!, { target: { value: "" } });
+    expect(corner.getSnapshot().text).toBe("");
+    rerender(<></>);
+    await act(async () => {});
+    expect(Object.values(sessionStorage)).not.toContain("Unsent");
+    rerender(<>{reach.renderDockedChat?.(dock)}</>);
+    await waitFor(() => expect(inputs().map(field => field.value)).toEqual([""]));
   });
 
   it("falls back to fleet telemetry before runtime_watch arrives and lets the operator switch models over Gateway", async () => {

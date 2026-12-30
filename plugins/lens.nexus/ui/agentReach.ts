@@ -71,7 +71,7 @@ export function createAgentReach(ui: NexusUi): AgentReach & { dispose(): void } 
   const Conversation = makeConversation(ui);
   function resolveDock(snapshot: NexusSnapshot, agentKey: string, gatewayUrl: string | null, sourceEpoch: number) {
     const member = memberOf(snapshot, agentKey);
-    if (!member || ui.store.replacingPublishedAuthority || snapshot.statusRetryPending) return null;
+    if (!member || (isRemoteMember(member) && !remoteNodeOf(member)) || ui.store.replacingPublishedAuthority || snapshot.statusRetryPending) return null;
     return resolveCurrentAgentOpenAuthority({
       snapshot, member, capturedGatewayUrl: gatewayUrl, capturedSourceEpoch: sourceEpoch,
     });
@@ -205,11 +205,23 @@ export function createAgentReach(ui: NexusUi): AgentReach & { dispose(): void } 
     prepareDockedChat(agent, { text, files, clear }) {
       const current = resolveDock(ui.store.getSnapshot(), agent.key, agent.gatewayUrl ?? null, agent.sourceEpoch ?? 0);
       if (!current || current.authority.sessionId !== agent.seat || current.authority.agentId !== agent.agentId) return false;
-      if (!current.authority.node && (text.trim() || files.getSnapshot().attachments.length)) {
+      if (text.trim() || files.getSnapshot().attachments.length) {
         returnDraftToSession(ui, current.authority, text, "", files);
         clear();
       }
       return true;
+    },
+    renderCornerDraft(agent, renderDraft) {
+      const current = resolveDock(ui.store.getSnapshot(), agent.key, agent.gatewayUrl ?? null, agent.sourceEpoch ?? 0);
+      if (!current || current.authority.sessionId !== agent.seat || current.authority.agentId !== agent.agentId) return null;
+      const { name, authority } = current;
+      return createElement(SurfaceFrameContext.Provider, {
+        value: { key: `corner-chat:${agent.key}`, placement: "rail", underAppHeader: false },
+      }, createElement(Conversation, {
+        key: authority.sessionId, params: { mode: "session", target: name, ...authority },
+        chatBinding: exactAgentSideChatBinding(authority, name),
+        active: false, updateParams: () => {}, renderDraft,
+      }));
     },
     renderDockedChat(props) {
       return createElement(DockedChat, props);

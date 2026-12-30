@@ -557,9 +557,14 @@ const nexusWindows = require("./nexusPort.cjs").nexusWindows(async () => {
   await loadNexusObjects();
   return Nexus.connect({ nexusHome: nexusSupervisor.getStatus().nexusHome });
 }, () => objectMethods);
+const readActiveNexusSource = () =>
+  bridge.shuttingDown || signalQuitRequested
+    ? Promise.resolve(null)
+    : bridge.invoke("nexus.status", {}).catch(() => null);
 const boardNoticeHost = createBoardNoticeHost({
   hostBinding: () => nexusWindows.hostBinding(),
   objects: loadNexusObjects,
+  activeSource: readActiveNexusSource,
 });
 const LOCAL_MESSAGE_READ_COMMANDS = new Set([
   "nexus.dm_history",
@@ -1256,24 +1261,17 @@ function getNeedsYouHost() {
 }
 
 ipcMain.handle("lens:invoke", (event, command, args) => {
-  if (command === "nexus.notify_board_agent") {
-    const payload = args && typeof args === "object" && !Array.isArray(args) ? args : {};
-    return answerInvoke(
-      () => boardNoticeHost.deliverNotice(payload),
-      command,
-      payload,
-      bridge.pending.timeoutMs,
-    );
-  }
   if (typeof command === "string" && LOCAL_MESSAGE_READ_COMMANDS.has(command)) {
     const payload = args && typeof args === "object" && !Array.isArray(args) ? args : {};
     return answerInvoke(
       async () => {
+        assertWorkbenchMainFrame(event, "read local Nexus messages");
         const local = await readLocalMessageCommand(
           command,
           payload,
           (read) => nexusWindows.readLocal(event, read),
           loadNexusObjects,
+          readActiveNexusSource,
         );
         if (local.handled) return local.value;
         return bridge.invoke(command, args);

@@ -2363,11 +2363,21 @@ class NexusBackend:
         same URL, topics and credentials.
         """
         desired_topics = topics or self._topics_for(url)
-        if self._uses_bridge(url) or (
+        discovered_local = _gateway_discovery().get("url")
+        stored_override = (
+            self._usable_str(self._host.storage.get("gatewayUrl"))
+            if hasattr(self, "_host") and getattr(self._host, "storage", None) is not None
+            else None
+        )
+        is_discovered_local_gw = (
             getattr(self, "_local_bridge_mode", False)
             and not self._is_remote_gateway_override()
-            and is_local_gateway_url(url)
-        ):
+            and isinstance(discovered_local, str)
+            and bool(discovered_local.strip())
+            and _same_nexus(url, discovered_local)
+            and (stored_override is None or _same_nexus(stored_override, discovered_local))
+        )
+        if self._uses_bridge(url) or is_discovered_local_gw:
             if self._fleet is not None:
                 self._fleet.stop()
                 self._fleet = None
@@ -4218,7 +4228,10 @@ class NexusBackend:
             return False
         if choice == "manual" and isinstance(url, str) and url.strip():
             clean = url.strip()
-            return clean != "bridge://local" and not is_local_gateway_url(clean)
+            if clean == "bridge://local":
+                return False
+            discovered_url = self._usable_str(_gateway_discovery().get("url"))
+            return not (discovered_url and _same_nexus(clean, discovered_url))
         return False
 
     async def set_local_bridge_mode(

@@ -1190,7 +1190,7 @@ def test_board_delivery_uses_automation_notification_identity_never_operator_dm(
         board_delivery.set_host_app_handle(None)
 
     # 4. Missing board_notice host refuses explicitly instead of falling back to operator DM!
-    with pytest.raises(RuntimeError, match="board notice host is unavailable"):
+    with pytest.raises(board_delivery.BoardDeliveryRefusedError, match="board notice host is unavailable"):
         asyncio.run(
             board_delivery.deliver_via_lens_nexus_async(
                 None,
@@ -1200,6 +1200,121 @@ def test_board_delivery_uses_automation_notification_identity_never_operator_dm(
                 idempotency_key="board-1",
             )
         )
+
+
+def test_uncertain_board_delivery_pins_key_across_new_same_item_intent_and_reconciles(tmp_path: Path):
+    """Lost acknowledgement (unknown) persists state='uncertain' with pinned recipient/body/key,
+    does NOT regroup with a new same-item intent, and reconciles before retrying."""
+    from lens.domains.board import delivery as board_delivery
+    from lens.domains.board import hooks as board_hooks
+    from lens.stores import scaffold_cache as sc
+    from lens.stores.board_schema import ensure_board_schema
+
+    sc.UI_CACHE_DB_PATH = tmp_path / "ui-cache.sqlite3"
+    conn = sc._connect_ui_cache_db()
+    try:
+        ensure_board_schema(conn)
+        conn.commit()
+    finally:
+        conn.close()
+
+    now_ms = 1_700_000_000_000
+    conn = sc._connect_ui_cache_db()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            """
+            INSERT INTO board_hook_intents
+              (delivery_key, event_id, item_id, recipient_id, rule, priority, payload_json, state, send_after_ms, attempts, created_at_ms, updated_at_ms)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, 0, ?, ?)
+            """,
+            (
+                "k_urgent_1",
+                "ev_1",
+                "item_1",
+                "engineer",
+                "urgent",
+                "urgent",
+                json.dumps({"body": "First urgent update"}),
+                now_ms - 1000,
+                now_ms - 1000,
+                now_ms - 1000,
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    sent_calls: list[dict[str, Any]] = []
+    reconcile_calls: list[tuple[str, str]] = []
+    mode = {"deliver": "unknown", "reconciled": False}
+
+    class FakeHostHandle:
+        async def board_notice(self, action: str, args: dict[str, Any]) -> dict[str, Any]:
+            if action == "resolveRecipient":
+                return {"agentId": "a_engineer_1", "name": "engineer"}
+            if action == "reconcileNotice":
+                reconcile_calls.append((str(args.get("agentId")), str(args.get("idempotencyKey"))))
+                if mode["reconciled"]:
+                    return {"status": "delivered", "messageId": "m_reconciled_1"}
+                return {"status": "not_found"}
+            if action == "deliverNotice":
+                sent_calls.append(dict(args))
+                if mode["deliver"] == "unknown":
+                    return {"status": "unknown", "reason": "ack lost"}
+                return {"status": "accepted", "messageId": f"m_sent_{len(sent_calls)}"}
+            raise AssertionError(f"unexpected action: {action}")
+
+    sender = board_delivery.make_nexus_sender(FakeHostHandle())
+
+    # 1. First flush loses acknowledgement -> persisted as state='uncertain' with pinned agentId + key.
+    res1 = board_hooks.flush_due_intents(sender=sender, now_ms=now_ms)
+    assert res1 == []
+    assert len(sent_calls) == 1
+    first_key = sent_calls[0]["idempotencyKey"]
+    assert sent_calls[0]["agentId"] == "a_engineer_1"
+    uncertain_rows = board_hooks.list_hook_intents(item_id="item_1", state="uncertain")
+    assert [r["deliveryKey"] for r in uncertain_rows] == ["k_urgent_1"]
+
+    # 2. A second urgent update arrives for the SAME item while k_urgent_1 is uncertain.
+    conn = sc._connect_ui_cache_db()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            """
+            INSERT INTO board_hook_intents
+              (delivery_key, event_id, item_id, recipient_id, rule, priority, payload_json, state, send_after_ms, attempts, created_at_ms, updated_at_ms)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, 0, ?, ?)
+            """,
+            (
+                "k_urgent_2",
+                "ev_2",
+                "item_1",
+                "engineer",
+                "urgent",
+                "urgent",
+                json.dumps({"body": "Second urgent update"}),
+                now_ms + 1000,
+                now_ms + 1000,
+                now_ms + 1000,
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    # 3. After restart / next flush: k_urgent_1 reconciles by its EXACT pinned agentId + key
+    #    (NO duplicate deliverNotice for k_urgent_1!), while k_urgent_2 sends separately with its OWN key.
+    mode["reconciled"] = True
+    mode["deliver"] = "accepted"
+    res2 = board_hooks.flush_due_intents(sender=sender, now_ms=now_ms + 2000)
+    assert reconcile_calls == [("a_engineer_1", first_key)]
+    assert len(sent_calls) == 2
+    assert sent_calls[1]["idempotencyKey"] != first_key
+    assert sent_calls[1]["body"] == "[URGENT] Second urgent update"
+    assert any(r.get("reconciled") is True and r["messageId"] == "m_reconciled_1" for r in res2)
+    assert board_hooks.list_hook_intents(item_id="item_1", state="uncertain") == []
+    assert len(board_hooks.list_hook_intents(item_id="item_1", state="sent")) == 2
 
 
 def test_blocked_reminder_fires_once_then_pauses_daily_and_owner_note_acknowledges(tmp_path: Path):

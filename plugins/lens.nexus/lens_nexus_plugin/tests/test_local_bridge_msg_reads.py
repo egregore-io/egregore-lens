@@ -142,14 +142,23 @@ def test_thread_metadata_guards_inactive_bridge_and_malformed_payload(monkeypatc
     assert err.value.kind == "upstream"
 
 
-def test_local_bridge_skips_and_stops_gateway_fleet_websocket():
+def test_local_bridge_skips_discovered_local_fleet_ws_but_preserves_remote_loopback_tunnel(monkeypatch):
+    from types import SimpleNamespace
+    from lens_nexus_plugin import backend as backend_mod
+
     stopped = []
 
     class FakeFleet:
+        base_url = "http://127.0.0.1:4100"
+        topics = ("sys.fleet",)
+        push_unsupported = False
+
         def stop(self):
             stopped.append(True)
 
+    monkeypatch.setattr(backend_mod, "_gateway_discovery", lambda: {"url": "http://127.0.0.1:4100"})
     backend = _make_backend(local_bridge=True, remote_override=False)
+    backend._host = SimpleNamespace(storage=SimpleNamespace(get=lambda _k: None))
     backend._fleet = FakeFleet()
     backend._fleet_headers = {"Authorization": "Bearer test"}
     backend._topics_for = lambda _url: ("sys.fleet",)
@@ -157,3 +166,33 @@ def test_local_bridge_skips_and_stops_gateway_fleet_websocket():
     assert stopped == [True]
     assert backend._fleet is None
     assert backend._fleet_headers is None
+
+    # A loopback SSH tunnel URL (different port from discovered local gateway.json) MUST keep its fleet reader!
+    tunnel_fleet = FakeFleet()
+    tunnel_fleet.base_url = "http://127.0.0.1:19999"
+    backend._fleet = tunnel_fleet
+    backend._fleet_headers = {}
+    backend._fleet_reader_source_generation = _GEN_A
+    backend._env_bearer_error = lambda _url: None
+    backend._scoped_pair = lambda _url: (None, None)
+    backend._scoped_bearer = lambda _url: None
+    backend._ensure_fleet_reader("http://127.0.0.1:19999", None)
+    assert backend._fleet is tunnel_fleet
+    assert stopped == [True]
+
+    # Manual loopback SSH tunnel must also count as a remote override so local bridge mode never hijacks it.
+    manual_tunnel = object.__new__(NexusBackend)
+    manual_tunnel._host = SimpleNamespace(
+        storage=SimpleNamespace(
+            get=lambda k: {"gatewayChoice": "manual", "gatewayUrl": "http://127.0.0.1:19999"}.get(k)
+        )
+    )
+    assert manual_tunnel._is_remote_gateway_override() is True
+
+    manual_discovered_local = object.__new__(NexusBackend)
+    manual_discovered_local._host = SimpleNamespace(
+        storage=SimpleNamespace(
+            get=lambda k: {"gatewayChoice": "manual", "gatewayUrl": "http://127.0.0.1:4100"}.get(k)
+        )
+    )
+    assert manual_discovered_local._is_remote_gateway_override() is False

@@ -5,14 +5,43 @@ const assert = require("node:assert/strict");
 const {
   answerBoardNotice,
   createBoardNoticeHost,
-  isLocalGatewayUrl,
+  isProvenLocalSource,
   readLocalMessageCommand,
 } = require("./boardNoticeHost.cjs");
 
-test("boardNoticeHost resolves recipients via Agent.list and delivers board notices via Message.notifyBoard", async () => {
+test("isProvenLocalSource rejects remote sources, loopback SSH tunnels, missing node IDs, and mismatched selectors", () => {
+  // Local bridge mode without Gateway is proven local only with empty or bridge://local selector.
+  const bridgeStatus = { gatewayUrl: "bridge://local", recordingMode: "bridge", nodeId: null };
+  assert.equal(isProvenLocalSource(bridgeStatus, "node-local", undefined), true);
+  assert.equal(isProvenLocalSource(bridgeStatus, "node-local", "bridge://local"), true);
+  assert.equal(isProvenLocalSource(bridgeStatus, "node-local", "http://127.0.0.1:19999"), false);
+
+  // Local Gateway requires matching non-empty local daemon and status node IDs.
+  const localGwStatus = { gatewayUrl: "http://127.0.0.1:4100", nodeId: "node-local" };
+  assert.equal(isProvenLocalSource(localGwStatus, "node-local", undefined), true);
+  assert.equal(isProvenLocalSource(localGwStatus, "node-local", "http://127.0.0.1:4100"), true);
+  assert.equal(isProvenLocalSource(localGwStatus, "node-local", "http://127.0.0.1:19999"), false);
+
+  // Loopback SSH tunnel to a remote Gateway has a foreign status.nodeId -> NOT local even with absent selector!
+  const tunnelStatus = { gatewayUrl: "http://127.0.0.1:19999", nodeId: "node-remote" };
+  assert.equal(isProvenLocalSource(tunnelStatus, "node-local", undefined), false);
+  assert.equal(isProvenLocalSource(tunnelStatus, "node-local", "http://127.0.0.1:19999"), false);
+
+  // Remote HTTPS Gateway with absent selector -> NOT local.
+  const remoteStatus = { gatewayUrl: "https://remote.example.test", nodeId: "node-remote" };
+  assert.equal(isProvenLocalSource(remoteStatus, "node-local", undefined), false);
+
+  // Missing node ID on either side -> NOT proven local.
+  assert.equal(isProvenLocalSource({ gatewayUrl: "http://127.0.0.1:4100" }, "node-local", undefined), false);
+  assert.equal(isProvenLocalSource(localGwStatus, null, undefined), false);
+  assert.equal(isProvenLocalSource(null, "node-local", undefined), false);
+});
+
+test("boardNoticeHost requires proven local source, resolves/delivers/reconciles notices, and refuses remote/tunnel sources", async () => {
   const calls = [];
   let notifyReply = { state: "done", value: { messageId: "m_board_1" } };
-  const fakeBinding = { daemonBootId: "boot-1", current: () => true };
+  let active = { gatewayUrl: "bridge://local", recordingMode: "bridge", nodeId: "node-local" };
+  const fakeBinding = { daemonBootId: "boot-1", nodeId: "node-local", current: () => true };
   const fakeObjects = {
     Agent: {
       async list(binding) {
@@ -22,7 +51,6 @@ test("boardNoticeHost resolves recipients via Agent.list and delivers board noti
           value: {
             agents: [
               { agentId: "a_keeper", name: "keeper", sessionId: "s_keeper" },
-              { agentId: "a_other", name: "other", sessionId: "s_other" },
             ],
           },
         };
@@ -33,12 +61,25 @@ test("boardNoticeHost resolves recipients via Agent.list and delivers board noti
         calls.push(["Message.notifyBoard", binding, input]);
         return notifyReply;
       },
+      async dmHistory(_binding, peer, opts) {
+        calls.push(["Message.dmHistory", peer, opts]);
+        return {
+          state: "done",
+          value: {
+            items: [
+              { messageId: "m_already_1", clientMessageId: "intent-lost-ack", from: "lens.action-board", when: 100, body: "Lost ack" },
+            ],
+            hasMore: false,
+          },
+        };
+      },
     },
   };
 
   const host = createBoardNoticeHost({
     hostBinding: async () => fakeBinding,
     objects: async () => fakeObjects,
+    activeSource: async () => active,
   });
 
   const resolved = await answerBoardNotice(
@@ -67,42 +108,51 @@ test("boardNoticeHost resolves recipients via Agent.list and delivers board noti
     ok: true,
     result: { status: "accepted", messageId: "m_board_1" },
   });
-  assert.deepEqual(calls[1][2], {
-    agentId: "a_keeper",
-    body: "Paint the boat",
-    idempotencyKey: "intent-1",
+
+  const reconciled = await answerBoardNotice(
+    {
+      type: "boardNotice",
+      id: "req-rec",
+      action: "reconcileNotice",
+      args: { agentId: "a_keeper", idempotencyKey: "intent-lost-ack" },
+    },
+    host,
+  );
+  assert.deepEqual(reconciled, {
+    type: "boardNoticeResult",
+    id: "req-rec",
+    ok: true,
+    result: { status: "delivered", messageId: "m_already_1" },
   });
 
   notifyReply = { state: "refused", reason: "Notification is muted for this agent" };
-  const muted = await host.deliverNotice({
-    agentId: "a_keeper",
-    message: "Muted notice",
-    idempotencyKey: "intent-2",
-  });
-  assert.deepEqual(muted, {
-    status: "refused",
-    reason: "Notification is muted for this agent",
-  });
+  assert.deepEqual(
+    await host.deliverNotice({ agentId: "a_keeper", message: "Muted", idempotencyKey: "intent-2" }),
+    { status: "refused", reason: "Notification is muted for this agent" },
+  );
 
-  notifyReply = { state: "unknown", reason: "Missing notification messageId" };
-  const unconfirmed = await host.deliverNotice({
-    agentId: "a_keeper",
-    body: "Uncertain notice",
-    idempotencyKey: "intent-3",
-  });
-  assert.deepEqual(unconfirmed, {
-    status: "unknown",
-    reason: "Missing notification messageId",
-  });
+  notifyReply = { state: "unknown" };
+  assert.equal(
+    (await host.deliverNotice({ agentId: "a_keeper", body: "Uncertain", idempotencyKey: "intent-3" })).status,
+    "unknown",
+  );
 
-  const remoteRefused = await host.deliverNotice({
+  // Switch active source to a loopback SSH tunnel -> both lookup and delivery are refused with ZERO SDK calls!
+  const callsBeforeTunnel = calls.length;
+  active = { gatewayUrl: "http://127.0.0.1:19999", nodeId: "node-remote" };
+  const tunnelDeliver = await host.deliverNotice({
     agentId: "a_keeper",
-    body: "Remote notice",
+    body: "Tunnel notice",
     idempotencyKey: "intent-4",
-    expectedGatewayUrl: "https://remote.example.test",
   });
-  assert.equal(remoteRefused.status, "refused");
-  assert.match(remoteRefused.reason, /another Gateway/i);
+  assert.equal(tunnelDeliver.status, "refused");
+  assert.match(tunnelDeliver.reason, /not this local daemon/i);
+  const tunnelLookup = await answerBoardNotice(
+    { type: "boardNotice", id: "req-tunnel", action: "resolveRecipient", args: { recipient: "keeper" } },
+    host,
+  );
+  assert.equal(tunnelLookup.ok, false);
+  assert.equal(calls.length, callsBeforeTunnel);
 
   // Unknown actions from Python are always rejected without touching Nexus.
   const badAction = await answerBoardNotice(
@@ -113,14 +163,11 @@ test("boardNoticeHost resolves recipients via Agent.list and delivers board noti
   assert.equal(badAction.error.kind, "invalid_request");
 });
 
-test("readLocalMessageCommand routes local DM history, recency, message read, and search through readLocal", async () => {
-  assert.equal(isLocalGatewayUrl(undefined), true);
-  assert.equal(isLocalGatewayUrl("bridge://local"), true);
-  assert.equal(isLocalGatewayUrl("http://127.0.0.1:4100"), true);
-  assert.equal(isLocalGatewayUrl("https://peer.example.test"), false);
-
+test("readLocalMessageCommand enforces proven local source and rejects mid-await source switches", async () => {
   const seen = [];
-  const fakeBinding = { daemonBootId: "boot-local" };
+  let active = { gatewayUrl: "http://127.0.0.1:4100", nodeId: "node-local", sourceGeneration: "gen-1" };
+  let switchDuringRead = false;
+  const fakeBinding = { daemonBootId: "boot-local", nodeId: "node-local" };
   const readLocal = async (fn) => fn(fakeBinding);
   const objects = async () => ({
     Message: class FakeMessage {
@@ -130,6 +177,9 @@ test("readLocalMessageCommand routes local DM history, recency, message read, an
       }
       async read() {
         seen.push(["read", this.id]);
+        if (switchDuringRead) {
+          active = { gatewayUrl: "http://127.0.0.1:19999", nodeId: "node-remote", sourceGeneration: "gen-2" };
+        }
         return { state: "done", value: { messageId: this.id, from: "keeper", when: 100, body: "hi" } };
       }
       static async dmHistory(_binding, peer, opts) {
@@ -150,12 +200,7 @@ test("readLocalMessageCommand routes local DM history, recency, message read, an
         seen.push(["dmRecency", opts]);
         return {
           state: "done",
-          value: {
-            peers: [
-              { name: "keeper", when: 500 },
-              { name: "other", when: 200 },
-            ],
-          },
+          value: { peers: [{ name: "keeper", when: 500 }, { name: "other", when: 200 }] },
         };
       }
       static async search(_binding, query, opts) {
@@ -165,30 +210,79 @@ test("readLocalMessageCommand routes local DM history, recency, message read, an
     },
   });
 
-  const hist = await readLocalMessageCommand("nexus.dm_history", { name: "keeper", limit: 20 }, readLocal, objects);
-  assert.equal(hist.handled, true);
-  assert.equal(hist.value.entries[0].body, "From the person");
-  assert.equal(hist.value.peerAgentId, "a_keeper");
-
-  const rec = await readLocalMessageCommand("nexus.dm_recency", { names: ["keeper"] }, readLocal, objects);
-  assert.equal(rec.handled, true);
-  assert.deepEqual(rec.value, { gatewayUrl: "bridge://local", times: { keeper: 500 } });
-
-  const single = await readLocalMessageCommand("nexus.read_message", { id: "m_1" }, readLocal, objects);
-  assert.equal(single.handled, true);
-  assert.equal(single.value.body, "hi");
-
-  const search = await readLocalMessageCommand("nexus.search", { query: "person", limit: 10 }, readLocal, objects);
-  assert.equal(search.handled, true);
-  assert.equal(search.value.hits.length, 1);
-
-  // Remote Gateway selectors return handled:false so main forwards to the remote linked Gateway path.
-  const remote = await readLocalMessageCommand(
+  const hist = await readLocalMessageCommand(
     "nexus.dm_history",
-    { name: "keeper", expectedGatewayUrl: "https://remote.example.test" },
+    { name: "keeper", limit: 20 },
     readLocal,
     objects,
+    async () => active,
   );
-  assert.deepEqual(remote, { handled: false });
-  assert.deepEqual(seen.map(([op]) => op), ["dmHistory", "dmRecency", "read", "search"]);
+  assert.equal(hist.handled, true);
+  assert.equal(hist.value.entries[0].body, "From the person");
+
+  const rec = await readLocalMessageCommand(
+    "nexus.dm_recency",
+    { names: ["keeper"] },
+    readLocal,
+    objects,
+    async () => active,
+  );
+  assert.deepEqual(rec, { handled: true, value: { gatewayUrl: "http://127.0.0.1:4100", times: { keeper: 500 } } });
+
+  // Mid-await switch to remote tunnel rejects stale local read!
+  switchDuringRead = true;
+  await assert.rejects(
+    readLocalMessageCommand("nexus.read_message", { id: "m_1" }, readLocal, objects, async () => active),
+    /source changed during read/i,
+  );
+  switchDuringRead = false;
+
+  // Now active source IS a loopback SSH tunnel -> even with ABSENT selector, returns handled:false (zero SDK calls)!
+  const callsBefore = seen.length;
+  const tunnel = await readLocalMessageCommand(
+    "nexus.dm_history",
+    { name: "keeper" },
+    readLocal,
+    objects,
+    async () => active,
+  );
+  assert.deepEqual(tunnel, { handled: false });
+  assert.equal(seen.length, callsBefore);
+
+  // Missing nodeId on active Gateway -> handled:false (never assumed local).
+  const missingId = await readLocalMessageCommand(
+    "nexus.read_message",
+    { id: "m_1" },
+    readLocal,
+    objects,
+    async () => ({ gatewayUrl: "http://127.0.0.1:4100" }),
+  );
+  assert.deepEqual(missingId, { handled: false });
+  assert.equal(seen.length, callsBefore);
+
+  // Unconfigured Gateway (Gateway off before renderer sets bridge mode) -> handled locally for
+  // absent selector, rejected for explicit loopback tunnel or remote selector.
+  const noGateway = await readLocalMessageCommand(
+    "nexus.dm_history",
+    { name: "keeper" },
+    readLocal,
+    objects,
+    async () => ({ configured: false, connected: false, gatewayUrl: null, offlineGatewayUrl: null }),
+  );
+  assert.equal(noGateway.handled, true);
+  assert.equal(noGateway.value.entries[0].body, "From the person");
+
+  const offlineRemote = await readLocalMessageCommand(
+    "nexus.dm_history",
+    { name: "keeper" },
+    readLocal,
+    objects,
+    async () => ({
+      configured: false,
+      connected: false,
+      gatewayUrl: null,
+      offlineGatewayUrl: "https://remote.example.com",
+    }),
+  );
+  assert.deepEqual(offlineRemote, { handled: false });
 });

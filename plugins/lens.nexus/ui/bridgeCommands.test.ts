@@ -589,6 +589,7 @@ describe("messages that arrived over the direct way", () => {
             configured: true,
             connected: true,
             gatewayUrl: "bridge://local",
+            localGatewayUrl: "http://127.0.0.1:4100",
             recordingMode: "bridge",
           },
         }),
@@ -608,19 +609,20 @@ describe("messages that arrived over the direct way", () => {
       expect(canUseHistory.call(fakeUi, "a_1", "s_1")).toBe(true);
       expect(canUseHistory.call(fakeUi, "a_1", "s_1", { ...baseAuthority, gatewayUrl: "bridge://local" })).toBe(true);
       expect(canUseHistory.call(fakeUi, "a_1", "s_1", { ...baseAuthority, gatewayUrl: "http://127.0.0.1:4100" })).toBe(true);
-      expect(canUseHistory.call(fakeUi, "a_1", "s_1", { ...baseAuthority, gatewayUrl: "http://[::1]:4100" })).toBe(true);
+      // Unproven loopback address (e.g. SSH tunnel) must NOT be accepted as local.
+      expect(canUseHistory.call(fakeUi, "a_1", "s_1", { ...baseAuthority, gatewayUrl: "http://127.0.0.1:19999" })).toBe(false);
       expect(canUseHistory.call(fakeUi, "a_1", "s_1", { ...baseAuthority, gatewayUrl: "https://remote.example.com" })).toBe(false);
       expect(canUseHistory.call(fakeUi, "a_1", "s_1", { ...baseAuthority, node: "peer-node" })).toBe(false);
 
       expect(NexusUi.prototype.canUseBridgeSend.call(fakeUi, "a_1", "s_1")).toBe(true);
       expect(NexusUi.prototype.canUseBridgeSend.call(fakeUi, "a_1", "s_1", { ...baseAuthority, gatewayUrl: "bridge://local" })).toBe(true);
       expect(NexusUi.prototype.canUseBridgeSend.call(fakeUi, "a_1", "s_1", { ...baseAuthority, gatewayUrl: "http://127.0.0.1:4100" })).toBe(true);
-      expect(NexusUi.prototype.canUseBridgeSend.call(fakeUi, "a_1", "s_1", { ...baseAuthority, gatewayUrl: "http://[::1]:4100" })).toBe(true);
+      expect(NexusUi.prototype.canUseBridgeSend.call(fakeUi, "a_1", "s_1", { ...baseAuthority, gatewayUrl: "http://127.0.0.1:19999" })).toBe(false);
       expect(NexusUi.prototype.canUseBridgeSend.call(fakeUi, "a_1", "s_1", { ...baseAuthority, gatewayUrl: "https://remote.example.com" })).toBe(false);
       expect(NexusUi.prototype.canUseBridgeSend.call(fakeUi, "a_1", "s_1", { ...baseAuthority, node: "peer-node" })).toBe(false);
 
       // Known unequal node IDs must be rejected even when recordingMode is bridge;
-      // matching node IDs over IPv6 loopback must succeed.
+      // matching node IDs over proven local IPv6 loopback must succeed.
       const mismatchedUi = {
         ...fakeUi,
         bridgeAgents: { nodeId: () => "node_local" },
@@ -631,6 +633,7 @@ describe("messages that arrived over the direct way", () => {
               connected: true,
               nodeId: "node_other",
               gatewayUrl: "bridge://local",
+              localGatewayUrl: "http://[::1]:4100",
               recordingMode: "bridge",
             },
           }),
@@ -649,6 +652,7 @@ describe("messages that arrived over the direct way", () => {
               connected: true,
               nodeId: "node_local",
               gatewayUrl: "bridge://local",
+              localGatewayUrl: "http://[::1]:4100",
               recordingMode: "bridge",
             },
           }),
@@ -656,6 +660,25 @@ describe("messages that arrived over the direct way", () => {
       };
       expect(canUseHistory.call(matchedUi, "a_1", "s_1", { ...baseAuthority, gatewayUrl: "http://[::1]:4100" })).toBe(true);
       expect(NexusUi.prototype.canUseBridgeSend.call(matchedUi, "a_1", "s_1", { ...baseAuthority, gatewayUrl: "http://[::1]:4100" })).toBe(true);
+
+      // Missing bridgeAgents.nodeId() while Gateway-connected must NEVER substitute status.nodeId.
+      const missingBridgeIdUi = {
+        ...fakeUi,
+        bridgeAgents: { nodeId: () => null },
+        store: {
+          getSnapshot: () => ({
+            status: {
+              configured: true,
+              connected: true,
+              nodeId: "node_remote",
+              gatewayUrl: "http://127.0.0.1:19999",
+              recordingMode: "gateway",
+            },
+          }),
+        },
+      };
+      expect(canUseHistory.call(missingBridgeIdUi, "a_1", "s_1")).toBe(false);
+      expect(NexusUi.prototype.canUseBridgeSend.call(missingBridgeIdUi, "a_1", "s_1")).toBe(false);
     } finally {
       if (prevWindow === undefined) {
         delete (globalThis as { window?: unknown }).window;

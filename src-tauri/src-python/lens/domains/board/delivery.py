@@ -79,10 +79,27 @@ def _run_coro(coro: Any, *, timeout: float = 15.0) -> Any:
         return pool.submit(asyncio.run, coro).result(timeout=timeout)
 
 
+class BoardDeliveryRefusedError(RuntimeError):
+    """Notification was explicitly refused or never left Lens (safe to retry/regroup)."""
+
+
+class BoardDeliveryUncertainError(RuntimeError):
+    """Notification may already have been delivered (lost ack/timeout): must keep pinned key and reconcile."""
+
+    def __init__(self, message: str, *, agent_id: str | None = None) -> None:
+        super().__init__(message)
+        self.agent_id = agent_id
+
+
 run_async = _run_coro
 
 
-async def _resolve_agent_id_by_name(app_handle: Any, recipient: str) -> tuple[str | None, str | None]:
+async def _resolve_agent_id_by_name(
+    app_handle: Any,
+    recipient: str,
+    *,
+    gateway_url: str | None = None,
+) -> tuple[str | None, str | None]:
     """Look up a member's durable ``agentId`` and display ``name`` through Electron main's
     narrow board notice host (backed by ``Agent.list`` on the shared Nexus SDK connection)."""
     handle = app_handle if app_handle is not None else get_host_app_handle()
@@ -92,8 +109,11 @@ async def _resolve_agent_id_by_name(app_handle: Any, recipient: str) -> tuple[st
     target = recipient.strip()
     if not target:
         return None, None
+    req: dict[str, Any] = {"recipient": target}
+    if gateway_url:
+        req["expectedGatewayUrl"] = gateway_url
     try:
-        data = await board_notice("resolveRecipient", {"recipient": target})
+        data = await board_notice("resolveRecipient", req)
         if not isinstance(data, dict):
             return None, None
         aid = str(data.get("agentId") or "").strip()
@@ -103,6 +123,39 @@ async def _resolve_agent_id_by_name(app_handle: Any, recipient: str) -> tuple[st
     except Exception as exc:  # noqa: BLE001
         logger.debug("resolve_agent_id_by_name failed: %s", exc)
     return None, None
+
+
+async def reconcile_board_notice_async(
+    app_handle: Any,
+    *,
+    recipient_id: str,
+    idempotency_key: str,
+    gateway_url: str | None = None,
+) -> str | None:
+    """Check whether an uncertain board notice already landed on local Nexus before retrying."""
+    handle = app_handle if app_handle is not None else get_host_app_handle()
+    board_notice = getattr(handle, "board_notice", None)
+    if not callable(board_notice):
+        return None
+    target = recipient_id.strip()
+    agent_id: str | None = target if target.startswith("a_") else None
+    if agent_id is None:
+        resolved_id, _ = await _resolve_agent_id_by_name(handle, target, gateway_url=gateway_url)
+        agent_id = resolved_id
+    if not agent_id:
+        return None
+    req: dict[str, Any] = {"agentId": agent_id, "idempotencyKey": idempotency_key}
+    if gateway_url:
+        req["expectedGatewayUrl"] = gateway_url
+    try:
+        data = await board_notice("reconcileNotice", req)
+    except Exception:  # noqa: BLE001
+        return None
+    if isinstance(data, dict) and data.get("status") == "delivered":
+        mid = str(data.get("messageId") or "").strip()
+        if mid:
+            return mid
+    return None
 
 
 async def deliver_via_lens_nexus_async(
@@ -120,15 +173,19 @@ async def deliver_via_lens_nexus_async(
     handle = app_handle if app_handle is not None else get_host_app_handle()
     board_notice = getattr(handle, "board_notice", None)
     if not callable(board_notice):
-        raise RuntimeError("board notice host is unavailable; refusing to fall back to operator DM")
+        raise BoardDeliveryRefusedError(
+            "board notice host is unavailable; refusing to fall back to operator DM"
+        )
 
     target = recipient_id.strip()
     agent_id: str | None = target if target.startswith("a_") else None
     if agent_id is None:
-        resolved_id, _resolved_name = await _resolve_agent_id_by_name(handle, target)
+        resolved_id, _resolved_name = await _resolve_agent_id_by_name(
+            handle, target, gateway_url=gateway_url
+        )
         agent_id = resolved_id
     if not agent_id:
-        raise RuntimeError(
+        raise BoardDeliveryRefusedError(
             f"cannot resolve Nexus agentId for {target!r}; refusing to fall back to operator DM"
         )
 
@@ -140,13 +197,32 @@ async def deliver_via_lens_nexus_async(
     if gateway_url:
         payload["expectedGatewayUrl"] = gateway_url
 
-    data = await board_notice("deliverNotice", payload)
+    try:
+        data = await board_notice("deliverNotice", payload)
+    except Exception as exc:  # noqa: BLE001
+        raise BoardDeliveryUncertainError(
+            f"board notice outcome unknown: {exc}", agent_id=agent_id
+        ) from exc
     if not isinstance(data, dict):
-        raise RuntimeError("board notice delivery returned an invalid result")
+        raise BoardDeliveryUncertainError(
+            "board notice delivery returned an invalid result", agent_id=agent_id
+        )
     status = str(data.get("status") or "")
-    if status != "accepted":
-        raise RuntimeError(f"board notice refused ({status}): {data.get('reason') or 'unknown'}")
-    return str(data.get("messageId") or idempotency_key)
+    if status == "accepted":
+        msg_id = str(data.get("messageId") or "").strip()
+        if not msg_id:
+            raise BoardDeliveryUncertainError(
+                "board notice accepted without messageId", agent_id=agent_id
+            )
+        return msg_id
+    if status == "refused":
+        raise BoardDeliveryRefusedError(
+            f"board notice refused ({status}): {data.get('reason') or 'refused'}"
+        )
+    raise BoardDeliveryUncertainError(
+        f"board notice outcome unknown ({status or 'missing'}): {data.get('reason') or 'unknown'}",
+        agent_id=agent_id,
+    )
 
 
 def make_nexus_sender(app_handle: Any, *, gateway_url: str | None = None):
@@ -165,6 +241,17 @@ def make_nexus_sender(app_handle: Any, *, gateway_url: str | None = None):
             )
         )
 
+    def _reconcile(recipient_id: str, idempotency_key: str) -> str | None:
+        return _run_coro(
+            reconcile_board_notice_async(
+                app_handle,
+                recipient_id=recipient_id,
+                idempotency_key=idempotency_key,
+                gateway_url=gateway_url,
+            )
+        )
+
+    _send.reconcile = _reconcile  # type: ignore[attr-defined]
     return _send
 
 

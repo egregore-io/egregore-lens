@@ -58,6 +58,7 @@ import type {
   NexusAgentAvatarMetadata,
   NexusAgentLaunchArgs,
   NexusAgentLaunchResult,
+  NexusStatus,
 } from "./model";
 import type { NexusHistoryRpcResult } from "./sessionHistory";
 import {
@@ -953,6 +954,47 @@ type NexusObservedTail = {
   submissions?: unknown;
 };
 
+export function hasProvenLocalBridgeAuthority(
+  status: NexusStatus | null | undefined,
+  bridgeNodeId: string | null | undefined,
+  expectedGatewayUrl?: string | null,
+): boolean {
+  if (!status) return false;
+  const localNode = bridgeNodeId?.trim() ?? "";
+  const statusNode = status.nodeId?.trim() ?? "";
+  if (localNode && statusNode && localNode !== statusNode) {
+    return false;
+  }
+  const selected = status.gatewayUrl?.trim() || status.offlineGatewayUrl?.trim() || "";
+  const localGw = status.localGatewayUrl?.trim() || "";
+  const expected = typeof expectedGatewayUrl === "string" ? expectedGatewayUrl.trim() : "";
+  if (
+    expected &&
+    expected !== "bridge://local" &&
+    expected !== selected &&
+    expected !== localGw
+  ) {
+    return false;
+  }
+  if (status.recordingMode === "bridge" || selected === "bridge://local") {
+    return (
+      !expected ||
+      expected === "bridge://local" ||
+      (Boolean(localGw) && expected === localGw)
+    );
+  }
+  if (!localNode || !statusNode || localNode !== statusNode) {
+    return false;
+  }
+  if (expected && expected !== "bridge://local" && expected !== selected) {
+    return false;
+  }
+  return canBridgeTakeOverLocalNode({
+    bridgeNodeId: localNode,
+    gatewayStatus: status,
+  });
+}
+
 export class NexusUi {
   readonly store: NexusStore;
   /** Derived local cache of the last K messages per conversation. */
@@ -1449,37 +1491,54 @@ export class NexusUi {
     return next;
   }
 
-  private matchesLocalBridgeAuthority(expectedGatewayUrl?: string | null): boolean {
-    const trimmed = typeof expectedGatewayUrl === "string" ? expectedGatewayUrl.trim() : "";
-    if (!trimmed || isBridgeOnlyAuthority(trimmed)) return true;
-    const activeGateway = this.store.getSnapshot().status?.gatewayUrl?.trim() ?? "";
-    return activeGateway.length > 0 && trimmed === activeGateway;
+  private hasProvenLocalBridgeAuthority(expectedGatewayUrl?: string | null): boolean {
+    return hasProvenLocalBridgeAuthority(
+      this.store.getSnapshot().status,
+      this.bridgeAgents.nodeId(),
+      expectedGatewayUrl,
+    );
+  }
+
+  private captureLocalSourceFence(
+    expectedGatewayUrl?: string | null,
+    expectedSourceGeneration?: string | null,
+  ) {
+    const snapshot = this.store.getSnapshot();
+    const status = snapshot.status;
+    const gatewayUrl = status?.gatewayUrl?.trim() || status?.offlineGatewayUrl?.trim() || "";
+    const sourceGeneration = status?.sourceGeneration?.trim() || "";
+    const sourceEpoch = snapshot.sourceEpoch;
+    const expectedGen =
+      typeof expectedSourceGeneration === "string" ? expectedSourceGeneration.trim() : "";
+    const valid =
+      !this.disposed &&
+      this.hasProvenLocalBridgeAuthority(expectedGatewayUrl) &&
+      (!expectedGen || !sourceGeneration || expectedGen === sourceGeneration);
+    const isStillCurrent = (): boolean => {
+      if (!valid || this.disposed) return false;
+      const now = this.store.getSnapshot();
+      const nowGw = now.status?.gatewayUrl?.trim() || now.status?.offlineGatewayUrl?.trim() || "";
+      const nowGen = now.status?.sourceGeneration?.trim() || "";
+      return (
+        this.hasProvenLocalBridgeAuthority(expectedGatewayUrl) &&
+        now.sourceEpoch === sourceEpoch &&
+        nowGw === gatewayUrl &&
+        nowGen === sourceGeneration
+      );
+    };
+    return { valid, gatewayUrl, sourceGeneration, sourceEpoch, isStillCurrent };
   }
 
   private isLocalBridgeSendReady(): boolean {
     if (!isBridgeFeatureEnabled("send") || !this.bridgeCommands.isAvailable()) return false;
-    const status = this.store.getSnapshot().status;
-    if (status?.recordingMode === "bridge") return true;
-    const bridgeNodeId = this.bridgeAgents.nodeId() ?? status?.nodeId ?? null;
-    if (!bridgeNodeId) return false;
-    return canBridgeTakeOverLocalNode({
-      bridgeNodeId,
-      gatewayStatus: status,
-    });
+    return this.hasProvenLocalBridgeAuthority();
   }
 
   private isLocalBridgeAgentsReadReady(): boolean {
     if (!isBridgeFeatureEnabled("agents") || !this.bridgeCommands.isAgentsQueryAvailable()) {
       return false;
     }
-    const status = this.store.getSnapshot().status;
-    if (status?.recordingMode === "bridge") return true;
-    const bridgeNodeId = this.bridgeAgents.nodeId() ?? status?.nodeId ?? null;
-    if (!bridgeNodeId) return false;
-    return canBridgeTakeOverLocalNode({
-      bridgeNodeId,
-      gatewayStatus: status,
-    });
+    return this.hasProvenLocalBridgeAuthority();
   }
 
   private isLocalBridgeLifecycleReady(): boolean {
@@ -1626,18 +1685,11 @@ export class NexusUi {
     return this.ctx.backend.invoke<NexusHistoryRpcResult>("rewind_session", args);
   }
 
-  private isLocalBridgeMessagingReady(): boolean {
+  private isLocalBridgeMessagingReady(expectedGatewayUrl?: string | null): boolean {
     if (!anyBridgeKindEnabled() || !this.bridgeChannels.isActive()) {
       return false;
     }
-    const status = this.store.getSnapshot().status;
-    if (status?.recordingMode === "bridge") return true;
-    const bridgeNodeId = this.bridgeAgents.nodeId() ?? status?.nodeId ?? null;
-    if (!bridgeNodeId) return false;
-    return canBridgeTakeOverLocalNode({
-      bridgeNodeId,
-      gatewayStatus: status,
-    });
+    return this.hasProvenLocalBridgeAuthority(expectedGatewayUrl);
   }
 
   private isLocalBridgeMessagingWriteReady(): boolean {
@@ -1655,14 +1707,7 @@ export class NexusUi {
     if (!isLocalOrBridgeGatewayUrl(expectedGatewayUrl)) {
       return false;
     }
-    const status = this.store.getSnapshot().status;
-    if (status?.recordingMode === "bridge") return true;
-    const bridgeNodeId = this.bridgeAgents.nodeId() ?? status?.nodeId ?? null;
-    if (!bridgeNodeId) return false;
-    return canBridgeTakeOverLocalNode({
-      bridgeNodeId,
-      gatewayStatus: status,
-    });
+    return this.hasProvenLocalBridgeAuthority(expectedGatewayUrl);
   }
 
   isLocalBridgeMcpGrantsWriteReady(expectedGatewayUrl?: string | null): boolean {
@@ -1759,7 +1804,7 @@ export class NexusUi {
   }): Promise<BridgeAgentDoctorRpcResponse> {
     if (
       this.isLocalBridgeAgentsReadReady() &&
-      this.matchesLocalBridgeAuthority(input.expectedGatewayUrl)
+      this.hasProvenLocalBridgeAuthority(input.expectedGatewayUrl)
     ) {
       const selector =
         input.sessionId?.trim() || input.agentId?.trim() || input.name?.trim() || null;
@@ -1795,7 +1840,7 @@ export class NexusUi {
   }): Promise<{ runtimes: NexusRuntime[] }> {
     if (
       this.isLocalBridgeAgentsReadReady() &&
-      this.matchesLocalBridgeAuthority(input.expectedGatewayUrl)
+      this.hasProvenLocalBridgeAuthority(input.expectedGatewayUrl)
     ) {
       const raw = await this.bridgeCommands.readAgentRuntimes({
         agentId: input.agentId,
@@ -1870,15 +1915,21 @@ export class NexusUi {
     names?: readonly string[];
     expectedGatewayUrl?: string | null;
   }): Promise<{ times: Record<string, number> }> {
-    if (
-      this.isLocalBridgeMessagingReady() &&
-      this.matchesLocalBridgeAuthority(input.expectedGatewayUrl) &&
-      this.ctx.nexus
-    ) {
+    if (this.isLocalBridgeMessagingReady(input.expectedGatewayUrl) && this.ctx.nexus) {
+      const fence = this.captureLocalSourceFence(input.expectedGatewayUrl);
+      if (!fence.valid) {
+        throw Object.assign(new Error("Local Nexus source changed"), { kind: "not_sent" });
+      }
       const limit =
         input.names && input.names.length > 0 ? Math.max(50, input.names.length * 2) : undefined;
       const binding = await this.connectLocalNexus();
+      if (!fence.isStillCurrent()) {
+        throw Object.assign(new Error("Local Nexus source changed"), { kind: "not_sent" });
+      }
       const answer = await Message.dmRecency(binding, { ...(limit ? { limit } : {}) });
+      if (!fence.isStillCurrent()) {
+        throw Object.assign(new Error("Local Nexus source changed during read"), { kind: "unknown" });
+      }
       if (answer.state !== "done") {
         throw Object.assign(
           new Error(
@@ -1912,13 +1963,19 @@ export class NexusUi {
     limit: number;
     expectedGatewayUrl?: string | null;
   }): Promise<{ entries: readonly ChannelEntry[] }> {
-    if (
-      this.isLocalBridgeMessagingReady() &&
-      this.matchesLocalBridgeAuthority(input.expectedGatewayUrl) &&
-      this.ctx.nexus
-    ) {
+    if (this.isLocalBridgeMessagingReady(input.expectedGatewayUrl) && this.ctx.nexus) {
+      const fence = this.captureLocalSourceFence(input.expectedGatewayUrl);
+      if (!fence.valid) {
+        throw Object.assign(new Error("Local Nexus source changed"), { kind: "not_sent" });
+      }
       const binding = await this.connectLocalNexus();
+      if (!fence.isStillCurrent()) {
+        throw Object.assign(new Error("Local Nexus source changed"), { kind: "not_sent" });
+      }
       const answer = await Message.dmHistory(binding, input.name, { limit: input.limit });
+      if (!fence.isStillCurrent()) {
+        throw Object.assign(new Error("Local Nexus source changed during read"), { kind: "unknown" });
+      }
       if (answer.state !== "done") {
         throw Object.assign(
           new Error(
@@ -3279,8 +3336,18 @@ export class NexusUi {
     this.hookRequests.setBridgeQuestionSource({
       isActive: () => this.isLocalBridgeSendReady() && Boolean(this.ctx.nexus),
       readPending: async () => {
+        const fence = this.captureLocalSourceFence();
+        if (!fence.valid) {
+          throw Object.assign(new Error("Local Nexus source is unavailable"), { kind: "not_sent" });
+        }
         const binding = await this.connectLocalNexus();
+        if (!fence.isStillCurrent()) {
+          throw Object.assign(new Error("Local Nexus source changed"), { kind: "not_sent" });
+        }
         const answer = await Question.pending(binding);
+        if (!fence.isStillCurrent()) {
+          throw Object.assign(new Error("Local Nexus source changed during read"), { kind: "unknown" });
+        }
         if (answer.state !== "done") {
           throw Object.assign(
             new Error(
@@ -3294,7 +3361,19 @@ export class NexusUi {
       },
     });
     this.hookRequests.setBridgeQuestionReply((row, body) => {
-      if (!this.canUseBridgeSend(row.agentId, row.sessionId) || !this.ctx.nexus) return null;
+      if (
+        !this.canUseBridgeSend(row.agentId, row.sessionId, {
+          agentId: row.agentId,
+          sessionId: row.sessionId,
+          gatewayUrl: row.gatewayUrl,
+          ...(row.node ? { node: row.node } : {}),
+        }) ||
+        !this.ctx.nexus
+      ) {
+        return null;
+      }
+      const fence = this.captureLocalSourceFence(row.gatewayUrl);
+      if (!fence.valid) return null;
       const callId = `qa-${row.requestId}-${row.offerSeq}`;
       const wirePayload: QuestionAnswerPayload =
         "outcome" in body
@@ -3309,37 +3388,73 @@ export class NexusUi {
               action: body.action,
               ...(body.content !== undefined ? { content: body.content } : {}),
             };
+      const isCurrentOffer = () =>
+        this.hookRequests
+          .forLane({
+            gatewayUrl: row.gatewayUrl,
+            agentId: row.agentId,
+            sessionId: row.sessionId,
+            ...(row.node ? { node: row.node } : {}),
+          })
+          .some(
+            (candidate) =>
+              candidate.requestId === row.requestId &&
+              candidate.offerSeq === row.offerSeq &&
+              candidate.streamIncarnation === row.streamIncarnation &&
+              candidate.offerInstance === row.offerInstance,
+          );
       return (async () => {
         const binding = await this.connectLocalNexus();
-        // Refresh the main-process Question snapshot so pushed questions are verified before signing.
-        await Question.pending(binding);
+        if (!fence.isStillCurrent() || !isCurrentOffer()) {
+          throw Object.assign(new Error("Local Nexus source or request offer changed"), {
+            kind: "not_sent",
+          });
+        }
+        // Refresh and verify the main-process Question snapshot before dispatching an answer.
+        const pending = await Question.pending(binding);
+        if (!fence.isStillCurrent() || !isCurrentOffer()) {
+          throw Object.assign(new Error("Local Nexus source or request offer changed"), {
+            kind: "not_sent",
+          });
+        }
+        if (pending.state !== "done") {
+          throw Object.assign(
+            new Error(
+              (pending.state === "refused" && pending.reason) ||
+                `Could not verify pending question (${pending.state})`,
+            ),
+            { kind: pending.state === "not_reached" ? "not_sent" : pending.state },
+          );
+        }
+        const openMatch = pending.value.items.find(
+          (item) =>
+            item.requestId === row.requestId &&
+            item.sessionId === row.sessionId &&
+            item.method === row.method &&
+            item.runtimeId === row.runtimeId,
+        );
+        if (!openMatch) {
+          void this.hookRequests.refreshPermissions();
+          throw Object.assign(new Error("Request is no longer pending"), {
+            kind: "already_settled",
+          });
+        }
         const question = new Question(binding, {
           requestId: row.requestId,
           sessionId: row.sessionId,
         });
         const answer = await question.answer(wirePayload, { callId });
-        if (
-          answer.state === "done" ||
-          (answer.state === "refused" && answer.reason === "already_settled")
-        ) {
-          const raw =
-            answer.state === "done" && answer.value && typeof answer.value === "object"
-              ? (answer.value as Record<string, unknown>)
-              : null;
-          if (raw && typeof raw.requestId === "string" && typeof raw.settledAtMs === "number") {
-            return raw;
-          }
-          const selectedOptionId =
-            "outcome" in body && body.outcome.outcome === "selected"
-              ? body.outcome.optionId
-              : undefined;
-          return {
-            requestId: row.requestId,
-            state: "settled",
-            resolvedBy: "lens",
-            settledAtMs: Date.now(),
-            ...(selectedOptionId ? { selectedOptionId } : {}),
-          };
+        if (!fence.isStillCurrent()) {
+          throw Object.assign(new Error("Local Nexus source changed during question answer"), {
+            kind: "unknown",
+          });
+        }
+        if (answer.state === "done") {
+          return answer.value;
+        }
+        if (answer.state === "refused" && answer.reason === "already_settled") {
+          // Never invent resolvedBy/selectedOptionId/settledAtMs: refresh authoritative state.
+          void this.hookRequests.refreshPermissions();
         }
         const err = new Error(
           (answer.state === "refused" && answer.reason) ||
@@ -6945,17 +7060,29 @@ export class NexusUi {
       }
       const entries =
         mode === "thread"
-          ? this.isLocalBridgeMessagingReady()
+          ? this.isLocalBridgeMessagingReady(gatewayUrl)
             ? [...(await this.bridgeChannels.readThreadHistory({ thread: target, limit: 200 })).entries]
             : await this.store.threadHistory(target, 200, gatewayUrl)
-          : this.isLocalBridgeMessagingReady() && this.ctx.nexus
+          : this.isLocalBridgeMessagingReady(gatewayUrl) && this.ctx.nexus
             ? await (async () => {
+                const fence = this.captureLocalSourceFence(gatewayUrl);
+                if (!fence.valid) {
+                  throw Object.assign(new Error("Local Nexus source changed"), { kind: "not_sent" });
+                }
                 const binding = await this.connectLocalNexus();
+                if (!fence.isStillCurrent()) {
+                  throw Object.assign(new Error("Local Nexus source changed"), { kind: "not_sent" });
+                }
                 const answer = await Message.dmHistory(binding, target, {
                   ...(dmAgentId ? { agentId: dmAgentId } : {}),
                   ...(viewAs ? { me: viewAs } : {}),
                   limit: 200,
                 });
+                if (!fence.isStillCurrent()) {
+                  throw Object.assign(new Error("Local Nexus source changed during read"), {
+                    kind: "unknown",
+                  });
+                }
                 if (answer.state !== "done") {
                   throw Object.assign(
                     new Error(
@@ -10203,17 +10330,11 @@ export class NexusUi {
     ) {
       return false;
     }
-    const status = this.store.getSnapshot().status;
-    const bridgeNodeId = this.bridgeAgents.nodeId()?.trim() || null;
-    const statusNodeId = status?.nodeId?.trim() || null;
-    if (bridgeNodeId && statusNodeId && bridgeNodeId !== statusNodeId) return false;
-    if (status?.recordingMode === "bridge") return true;
-    const effectiveBridgeNodeId = bridgeNodeId ?? statusNodeId;
-    if (!effectiveBridgeNodeId) return false;
-    return canBridgeTakeOverLocalNode({
-      bridgeNodeId: effectiveBridgeNodeId,
-      gatewayStatus: status,
-    });
+    return hasProvenLocalBridgeAuthority(
+      this.store.getSnapshot().status,
+      this.bridgeAgents.nodeId(),
+      authority?.gatewayUrl,
+    );
   }
 
   canUseBridgeSend(
@@ -10224,17 +10345,11 @@ export class NexusUi {
     if (!agentId || !sessionId || authority?.node) return false;
     if (!isLocalOrBridgeGatewayUrl(authority?.gatewayUrl)) return false;
     if (!isBridgeFeatureEnabled("send") || !this.bridgeCommands.isAvailable()) return false;
-    const status = this.store.getSnapshot().status;
-    const bridgeNodeId = this.bridgeAgents.nodeId()?.trim() || null;
-    const statusNodeId = status?.nodeId?.trim() || null;
-    if (bridgeNodeId && statusNodeId && bridgeNodeId !== statusNodeId) return false;
-    if (status?.recordingMode === "bridge") return true;
-    const effectiveBridgeNodeId = bridgeNodeId ?? statusNodeId;
-    if (!effectiveBridgeNodeId) return false;
-    return canBridgeTakeOverLocalNode({
-      bridgeNodeId: effectiveBridgeNodeId,
-      gatewayStatus: status,
-    });
+    return hasProvenLocalBridgeAuthority(
+      this.store.getSnapshot().status,
+      this.bridgeAgents.nodeId(),
+      authority?.gatewayUrl,
+    );
   }
 
   bridgeCommandStatus(callId: string): Promise<BridgeCommandStatusResult> {
@@ -14660,13 +14775,26 @@ export class NexusUi {
       return hit;
     }
     if (!this.messageInFlight.has(id) && !this.messageFailed.has(id)) {
+      const snapshot = this.store.getSnapshot();
+      const expectedGatewayUrl =
+        snapshot.status?.gatewayUrl?.trim() || snapshot.status?.offlineGatewayUrl?.trim() || undefined;
+      const expectedSourceGeneration = snapshot.status?.sourceGeneration?.trim() || undefined;
+      const startEpoch = snapshot.sourceEpoch;
       this.messageInFlight.add(id);
-      void this.ctx.backend
-        .invoke<NexusResolvedMessage | null>("read_message", { id })
+      void this.readMessageById(id, expectedGatewayUrl, expectedSourceGeneration)
         .then((message) => {
+          if (this.store.getSnapshot().sourceEpoch !== startEpoch) return;
           if (message) {
+            const resolved: NexusResolvedMessage = {
+              id,
+              from: message.from ?? null,
+              scope: message.scope ?? null,
+              thread: message.thread ?? null,
+              body: typeof message.body === "string" ? readableMessage(message.body) : "",
+              createdAt: typeof message.createdAt === "number" ? message.createdAt : null,
+            };
             this.messageCache.delete(id);
-            this.messageCache.set(id, typeof message.body === "string" ? { ...message, body: readableMessage(message.body) } : message);
+            this.messageCache.set(id, resolved);
             while (this.messageCache.size > NexusUi.MESSAGE_CACHE_MAX) {
               const oldest = this.messageCache.keys().next().value;
               if (oldest === undefined) break;
@@ -14683,6 +14811,7 @@ export class NexusUi {
           }
         })
         .catch(() => {
+          if (this.store.getSnapshot().sourceEpoch !== startEpoch) return;
           // Routine, not an error: ids outside the operator's read scope
           // won't resolve — the chip keeps its raw payload. Remember the
           // failure so the 2s live-follow tick doesn't retry forever.
@@ -16062,25 +16191,25 @@ export class NexusUi {
     body?: string | null;
     createdAt?: number | null;
   } | null> {
-    if (this.isLocalBridgeMessagingReady() && this.ctx.nexus) {
-      const expected = expectedGatewayUrl?.trim() || null;
-      const current = this.store.getSnapshot().status?.gatewayUrl ?? null;
-      if (!expected || expected === current || isBridgeOnlyAuthority(expected)) {
-        try {
-          const binding = await this.connectLocalNexus();
-          const answer = await new Message(binding, { messageId: id }).read();
-          if (answer.state !== "done") return null;
-          const row = answer.value;
-          return {
-            from: typeof row.from === "string" ? row.from : null,
-            scope: typeof row.scope === "string" ? row.scope : null,
-            thread: typeof row.thread === "string" ? row.thread : null,
-            body: typeof row.body === "string" ? row.body : null,
-            createdAt: typeof row.when === "number" ? row.when : null,
-          };
-        } catch {
-          return null;
-        }
+    if (this.isLocalBridgeMessagingReady(expectedGatewayUrl) && this.ctx.nexus) {
+      const fence = this.captureLocalSourceFence(expectedGatewayUrl, expectedSourceGeneration);
+      if (!fence.valid) return null;
+      try {
+        const binding = await this.connectLocalNexus();
+        if (!fence.isStillCurrent()) return null;
+        const answer = await new Message(binding, { messageId: id }).read();
+        if (!fence.isStillCurrent()) return null;
+        if (answer.state !== "done") return null;
+        const row = answer.value;
+        return {
+          from: typeof row.from === "string" ? row.from : null,
+          scope: typeof row.scope === "string" ? row.scope : null,
+          thread: typeof row.thread === "string" ? row.thread : null,
+          body: typeof row.body === "string" ? row.body : null,
+          createdAt: typeof row.when === "number" ? row.when : null,
+        };
+      } catch {
+        return null;
       }
     }
     if (
@@ -17858,7 +17987,7 @@ export class NexusUi {
     if (
       !input.node &&
       this.isLocalBridgeSendReady() &&
-      this.matchesLocalBridgeAuthority(input.gatewayUrl)
+      this.hasProvenLocalBridgeAuthority(input.gatewayUrl)
     ) {
       const outcome = await this.bridgeCommands.sendChat({
         clientMessageId: input.idempotencyKey,

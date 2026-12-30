@@ -7243,7 +7243,7 @@ describe("bridgeHistory", () => {
     }
   });
 
-  it("scopes non-PACT rejection per session so sibling PACT chats stay visible, and hides unconfirmed-source live rows", async () => {
+  it("scopes non-PACT rejection per session so sibling PACT chats stay visible, and shows live rows while source confirmation is pending", async () => {
     const T = 1_798_560_000_000;
     const pendingC: { resolve: ((value: unknown) => void) | null } = { resolve: null };
     const mock = createMockTransport({
@@ -7342,7 +7342,7 @@ describe("bridgeHistory", () => {
       (history.rowsForSession("a_pact_A", "s_pact_A", { author: "workerA", me: "operator" }) ?? []).map((r) => r.body),
     ).toEqual(["Session A PACT turn"]);
 
-    // Session C has not yet confirmed recordingSource -> live pieces arriving while pending must stay hidden!
+    // Session C has not yet confirmed recordingSource -> live pieces arriving while pending must stay visible!
     const closeC = history.openSession("a_pending_C", "s_pending_C");
     mock.emitRef.current?.({
       type: "event",
@@ -7365,9 +7365,11 @@ describe("bridgeHistory", () => {
         },
       },
     });
-    expect(history.rowsForSession("a_pending_C", "s_pending_C", { author: "workerC", me: "operator" })).toEqual([]);
+    expect(
+      (history.rowsForSession("a_pending_C", "s_pending_C", { author: "workerC", me: "operator" }) ?? []).map((r) => r.body),
+    ).toEqual(["Live piece before PACT confirmed"]);
 
-    // Once session C confirms recordingSource === "pact", the captured live row appears immediately.
+    // Once session C confirms recordingSource === "pact", the captured live row stays visible without duplication.
     pendingC.resolve?.({
       sessionId: "s_pending_C",
       agentId: "a_pending_C",
@@ -9728,6 +9730,252 @@ describe("bridgeHistory", () => {
     const finalRows =
       history.rowsForSession("a_race_mix", "s_race_mix", { author: "worker", me: "operator" }) ?? [];
     expect(finalRows.map((r) => r.body)).toEqual(Array.from({ length: 22 }, (_, i) => `Turn ${i}`));
+
+    close();
+    history.stop();
+    hub.stop();
+  });
+
+  it("keeps a retryable error notice and live running turns on cold reopen when recordings folder is missing or unreadable, then recovers on retry", async () => {
+    let recordingsUnreadable = true;
+    const savedTurn = {
+      turnId: "t_saved_after_recovery",
+      status: "finalized",
+      complete: true,
+      firstStep: 1,
+      lastStep: 1,
+      startedAt: 1_798_600_000_000,
+      finalizedAt: 1_798_600_000_100,
+      messages: [
+        {
+          id: "m_saved_after_recovery",
+          ordinal: 0,
+          role: "assistant",
+          author: "worker",
+          createdAt: 1_798_600_000_000,
+          finalizedAt: 1_798_600_000_100,
+          blocks: [
+            {
+              blockId: "b_saved_after_recovery",
+              type: "text",
+              stepNumber: 1,
+              stepId: "s_saved_after_recovery",
+              helperId: null,
+              callId: null,
+              finished: true,
+              truncated: false,
+              text: "Existing saved history recovered",
+              createdAt: 1_798_600_000_000,
+            },
+          ],
+        },
+      ],
+    };
+    const mock = createMockTransport({
+      capabilities: ["history", "live_events"],
+      onRequest: async () => {
+        if (recordingsUnreadable) {
+          throw new Error(
+            "PACT history unavailable: the recordings folder or its hooks directory is missing or unreadable",
+          );
+        }
+        return {
+          sessionId: "s_reopen",
+          agentId: "a_reopen",
+          recordingSource: "pact",
+          livePosition: { bootId: "boot_reopen", liveSeq: 2 },
+          contiguousFinishedStep: 1,
+          turns: [savedTurn],
+          openTurn: null,
+          hasMore: false,
+          nextBefore: null,
+        };
+      },
+    });
+    const hub = new BridgeLiveHub(mock.transport);
+    const history = new BridgeHistoryController(hub);
+    history.start();
+    hub.start();
+    mock.connect("boot_reopen");
+
+    const close = history.openSession("a_reopen", "s_reopen");
+    await vi.waitFor(() => expect(history.sessionState("a_reopen", "s_reopen")?.status).toBe("error"));
+    expect(history.sessionState("a_reopen", "s_reopen")?.error).toContain("missing or unreadable");
+    expect(history.sessionState("a_reopen", "s_reopen")?.pactSourceUnavailable).toBe(false);
+    expect(history.rowsForSession("a_reopen", "s_reopen", { author: "worker", me: "operator" })).toEqual([]);
+
+    // Live running turn (including a post-permission reply) renders immediately despite the history notice.
+    mock.emitRef.current?.({
+      type: "event",
+      event: "live.piece",
+      data: {
+        event: "live.piece",
+        bootId: "boot_reopen",
+        liveSeq: 1,
+        bridgeSeq: 1,
+        sessionId: "s_reopen",
+        agentId: "a_reopen",
+        step: 1,
+        occurredAt: 1_798_600_000_010,
+        data: {
+          pieceKind: "text",
+          turnId: "t_live_reopen",
+          pieceSeq: 1,
+          stepId: "st_live_1",
+          payload: { text: "perm-resolved:perm_test:allow_once" },
+        },
+      },
+    });
+    expect(
+      history.rowsForSession("a_reopen", "s_reopen", { author: "worker", me: "operator" })?.map((r) => r.body),
+    ).toEqual(["perm-resolved:perm_test:allow_once"]);
+
+    // Once the recordings folder becomes readable again, explicit retry clears the error and loads saved history.
+    recordingsUnreadable = false;
+    await history.retry("a_reopen", "s_reopen");
+    await vi.waitFor(() => expect(history.sessionState("a_reopen", "s_reopen")?.status).toBe("ready"));
+    expect(history.sessionState("a_reopen", "s_reopen")?.error).toBeNull();
+    expect(
+      history.rowsForSession("a_reopen", "s_reopen", { author: "worker", me: "operator" })?.map((r) => r.body),
+    ).toContain("Existing saved history recovered");
+
+    close();
+    history.stop();
+    hub.stop();
+  });
+
+  it("keeps live running turns visible when session.history fails with another error", async () => {
+    const mock = createMockTransport({
+      capabilities: ["history", "live_events"],
+      onRequest: async () => {
+        throw new Error("PACT history unavailable: recorder offline.");
+      },
+    });
+    const hub = new BridgeLiveHub(mock.transport);
+    const history = new BridgeHistoryController(hub);
+    history.start();
+    hub.start();
+    mock.connect("boot_err_live");
+
+    const close = history.openSession("a_err", "s_err");
+    await vi.waitFor(() => expect(history.sessionState("a_err", "s_err")?.status).toBe("error"));
+    expect(history.sessionState("a_err", "s_err")?.error).toContain("recorder offline");
+
+    mock.emitRef.current?.({
+      type: "event",
+      event: "live.piece",
+      data: {
+        event: "live.piece",
+        bootId: "boot_err_live",
+        liveSeq: 1,
+        bridgeSeq: 1,
+        sessionId: "s_err",
+        agentId: "a_err",
+        step: 1,
+        occurredAt: 1_798_600_000_020,
+        data: {
+          pieceKind: "text",
+          turnId: "t_live_err",
+          pieceSeq: 1,
+          stepId: "st_err_1",
+          payload: { text: "Still answering live" },
+        },
+      },
+    });
+    expect(
+      history.rowsForSession("a_err", "s_err", { author: "worker", me: "operator" })?.map((r) => r.body),
+    ).toEqual(["Still answering live"]);
+
+    close();
+    history.stop();
+    hub.stop();
+  });
+
+  it("still surfaces an error when the recordings folder disappears after turns were already loaded", async () => {
+    let missing = false;
+    const mock = createMockTransport({
+      capabilities: ["history", "live_events"],
+      onRequest: async () => {
+        if (missing) {
+          throw new Error(
+            "PACT history unavailable: the recordings folder or its hooks directory is missing or unreadable",
+          );
+        }
+        return {
+          sessionId: "s_gone",
+          agentId: "a_gone",
+          recordingSource: "pact",
+          livePosition: { bootId: "boot_gone", liveSeq: 1 },
+          contiguousFinishedStep: 1,
+          turns: [
+            {
+              turnId: "t_gone_1",
+              status: "finalized",
+              complete: true,
+              firstStep: 1,
+              lastStep: 1,
+              startedAt: 1_798_600_000_000,
+              finalizedAt: 1_798_600_000_100,
+              messages: [
+                {
+                  id: "m_gone_1",
+                  ordinal: 0,
+                  role: "assistant",
+                  author: "worker",
+                  createdAt: 1_798_600_000_000,
+                  finalizedAt: 1_798_600_000_100,
+                  blocks: [
+                    {
+                      blockId: "b_gone_1",
+                      type: "text",
+                      stepNumber: 1,
+                      stepId: "s_gone_1",
+                      helperId: null,
+                      callId: null,
+                      finished: true,
+                      truncated: false,
+                      text: "Previously saved turn",
+                      createdAt: 1_798_600_000_000,
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+          openTurn: null,
+          hasMore: false,
+          nextBefore: null,
+        };
+      },
+    });
+    const hub = new BridgeLiveHub(mock.transport);
+    const history = new BridgeHistoryController(hub);
+    history.start();
+    hub.start();
+    mock.connect("boot_gone");
+
+    const close = history.openSession("a_gone", "s_gone");
+    await vi.waitFor(() => expect(history.sessionState("a_gone", "s_gone")?.status).toBe("ready"));
+    expect(history.sessionState("a_gone", "s_gone")?.error).toBeNull();
+
+    missing = true;
+    mock.emitRef.current?.({
+      type: "event",
+      event: "live.turn_recorded",
+      data: {
+        bootId: "boot_gone",
+        sessionId: "s_gone",
+        agentId: "a_gone",
+        turnId: "t_gone_2",
+        complete: true,
+      },
+    });
+    await vi.waitFor(() =>
+      expect(history.sessionState("a_gone", "s_gone")?.error).toContain("missing or unreadable"),
+    );
+    expect(
+      history.rowsForSession("a_gone", "s_gone", { author: "worker", me: "operator" })?.map((r) => r.body),
+    ).toEqual(["Previously saved turn"]);
 
     close();
     history.stop();

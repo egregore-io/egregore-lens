@@ -314,6 +314,51 @@
     box-shadow: var(--set-well), 0 0 0 1.5px var(--lens-border-strong);
   }
 
+  .lens-yp-sw {
+    position: relative;
+    width: 2.75rem;
+    height: 1.625rem;
+    padding: 0;
+    border: 0;
+    border-radius: 0.8125rem;
+    background: var(--lens-surface-raised);
+    box-shadow: inset 0 0 0 1px var(--lens-border-default);
+    flex: none;
+    cursor: pointer;
+  }
+
+  .lens-yp-sw::after {
+    content: "";
+    position: absolute;
+    left: 0.25rem;
+    top: 0.25rem;
+    width: 1.125rem;
+    height: 1.125rem;
+    border-radius: 50%;
+    background: var(--lens-text-muted);
+    transition: translate 0.16s cubic-bezier(0.2, 0, 0, 1);
+  }
+
+  .lens-yp-sw[aria-checked="true"] {
+    background: var(--lens-text-primary);
+    box-shadow: none;
+  }
+
+  .lens-yp-sw[aria-checked="true"]::after {
+    translate: 1.125rem 0;
+    background: var(--lens-surface-panel);
+  }
+
+  .lens-yp-sw:disabled {
+    opacity: 0.55;
+    cursor: default;
+  }
+
+  .lens-yp-sw:focus-visible {
+    outline: 2px solid var(--lens-focus-ring);
+    outline-offset: 2px;
+  }
+
   .lens-yp-dot {
     display: inline-block;
     width: 0.5rem;
@@ -598,7 +643,8 @@
 
   @media (prefers-reduced-motion: reduce) {
     .lens-yp-more svg,
-    .lens-yp-turn {
+    .lens-yp-turn,
+    .lens-yp-sw::after {
       transition: none;
     }
   }

@@ -131,12 +131,11 @@ function makeProgramBinding(
   const controller = new AbortController();
   const seen: Array<{ mode: string; method: string; params: Record<string, unknown> }> = [];
   const binding: ObjectBinding = {
-    nodeId: "node-local",
-    generation: "boot-programs",
     daemonBootId: "boot-programs",
     capabilities: new Set(),
     signal: controller.signal,
     current: () => !controller.signal.aborted,
+    observe: () => () => {},
     transport: {
       async write(bytes: Uint8Array) {
         const call = JSON.parse(decoder.decode(bytes)) as {
@@ -418,7 +417,7 @@ it("clears immediately on two-stage NexusStore switch, waits while roster is hel
   let gatewayUrl = "bridge://local";
   let recordingMode: "bridge" | "gateway" = "bridge";
   let holdMembers = false;
-  let releaseMembers: (() => void) | null = null;
+  const pendingMembers: { release?: () => void } = {};
 
   const { binding, seen } = makeProgramBinding((call) => {
     if (call.method === "harness.availability") {
@@ -455,7 +454,7 @@ it("clears immediately on two-stage NexusStore switch, waits while roster is hel
     if (verb === "members") {
       if (holdMembers) {
         await new Promise<void>((resolve) => {
-          releaseMembers = resolve;
+          pendingMembers.release = resolve;
         });
       }
       return { members: [] };
@@ -512,7 +511,7 @@ it("clears immediately on two-stage NexusStore switch, waits while roster is hel
     expect(invoke.mock.calls.filter(([v]) => v === "harness_availability")).toHaveLength(0);
 
     // Stage 2: release roster -> remote status is published without a second sourceEpoch bump.
-    releaseMembers?.();
+    pendingMembers.release?.();
     await switching;
     expect(nexusStore.replacingPublishedAuthority).toBe(false);
 

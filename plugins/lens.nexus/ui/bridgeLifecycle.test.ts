@@ -229,40 +229,21 @@ describe("bridgeLifecycle (spawn, stop, resume, restart, and harness queries ove
     commands.dispose();
   });
 
-  it("queries harness.availability, harness.models, and agent.acp.state via core.query", async () => {
+  it("queries agent.acp.state via core.query", async () => {
     const mock = createMockBridgeHub();
     mock.setAvailable(["agents"]);
     mock.setHandler(async (_method, params) => {
-      if (params.method === "harness.availability") {
-        return {
-          checkedAtMs: 123,
-          harnesses: [
-            {
-              kind: "claude",
-              installed: true,
-              launchable: { headed: true, headless: true },
-              signedInState: "unknown",
-            },
-          ],
-        };
-      }
       if (params.method === "agent.acp.state") {
         return { version: 1, backend: "acp", availability: "available" };
       }
-      return { kind: "claude", status: "ok", refreshing: false, models: [] };
+      throw new Error(`unexpected ${String(params.method)}`);
     });
     const commands = new BridgeCommandsClient(mock.hub);
 
-    const avail = await commands.readHarnessAvailability();
-    expect(avail).toMatchObject({ checkedAtMs: 123 });
-    const models = await commands.readHarnessModels("claude", true);
-    expect(models).toMatchObject({ kind: "claude", status: "ok" });
     const acp = await commands.readSessionAcpState("a_1", "s_1");
     expect(acp).toMatchObject({ version: 1, backend: "acp" });
 
     expect(mock.requests).toEqual([
-      { method: "core.query", params: { method: "harness.availability", params: {} } },
-      { method: "core.query", params: { method: "harness.models", params: { kind: "claude", refresh: true } } },
       { method: "core.query", params: { method: "agent.acp.state", params: { agentId: "a_1", expectedSessionId: "s_1" } } },
     ]);
     commands.dispose();

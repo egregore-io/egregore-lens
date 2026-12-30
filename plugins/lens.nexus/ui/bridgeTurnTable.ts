@@ -1975,7 +1975,9 @@ export class BridgeTurnTable {
     const pieceKind =
       eventName === "live.turn_recorded"
         ? "turn_recorded"
-        : asStr(inner.pieceKind) || asStr(inner.kind) || asStr(outer.pieceKind);
+        : eventName === "live.question"
+          ? "__live_question__"
+          : asStr(inner.pieceKind) || asStr(inner.kind) || asStr(outer.pieceKind);
     if (!pieceKind) return false;
     if (NON_TURN_PIECE_KINDS.has(pieceKind)) return false;
 
@@ -2471,21 +2473,50 @@ export class BridgeTurnTable {
       }
       const hasCoverageBounds =
         aggCoveredThrough !== null || aggPieceSeqs.length > 0 || aggCoveredRanges.length > 0;
-      const existingAgg = turn.aggregateByKind.get(piece.pieceKind);
-      const prevCovered = turn.aggregateCoveredThrough.get(piece.pieceKind) ?? 0;
-      // Reject regressing aggregate snapshots before retiring any pieces or changing state.
-      if (
-        existingAgg &&
-        prevCovered > 0 &&
-        (aggCoveredThrough === null ? !hasCoverageBounds : aggCoveredThrough < prevCovered)
-      ) {
-        return false;
-      }
       const aggPieceSeqSet = aggPieceSeqs.length > 0 ? new Set(aggPieceSeqs) : null;
       const isSeqCoveredByIncoming = (seq: number): boolean =>
         (aggCoveredThrough !== null && seq <= aggCoveredThrough) ||
         (aggPieceSeqSet !== null && aggPieceSeqSet.has(seq)) ||
         aggCoveredRanges.some(([s, e]) => seq >= s && seq <= e);
+
+      const existingAgg = turn.aggregateByKind.get(piece.pieceKind);
+      const prevCovered = turn.aggregateCoveredThrough.get(piece.pieceKind) ?? 0;
+      const prevSeqs = turn.aggregateCoveredSeqs.get(piece.pieceKind);
+      const prevRanges = turn.aggregateCoveredRanges;
+      // Reject regressing aggregate snapshots across all coverage representations
+      // (prefix, explicit pieceSeqs, and disjoint ranges) before retiring any pieces.
+      if (existingAgg) {
+        const regressesPrefix =
+          prevCovered > 0 &&
+          (aggCoveredThrough !== null
+            ? aggCoveredThrough < prevCovered
+            : prevCovered > 256
+              ? !aggCoveredRanges.some(([rs, re]) => rs <= 1 && re >= prevCovered)
+              : (() => {
+                  for (let seq = 1; seq <= prevCovered; seq += 1) {
+                    if (!isSeqCoveredByIncoming(seq)) return true;
+                  }
+                  return false;
+                })());
+        const regressesSeqs =
+          prevSeqs !== undefined &&
+          [...prevSeqs].some((seq) => !isSeqCoveredByIncoming(seq));
+        const regressesRanges =
+          prevRanges.length > 0 &&
+          prevRanges.some(([s, e]) => {
+            if (aggCoveredThrough !== null && e <= aggCoveredThrough) return false;
+            if (e - s <= 256) {
+              for (let seq = s; seq <= e; seq += 1) {
+                if (!isSeqCoveredByIncoming(seq)) return true;
+              }
+              return false;
+            }
+            return !aggCoveredRanges.some(([rs, re]) => rs <= s && re >= e);
+          });
+        if (regressesPrefix || regressesSeqs || regressesRanges) {
+          return false;
+        }
+      }
 
       for (const [seq, existing] of turn.pieces.entries()) {
         if (

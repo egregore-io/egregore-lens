@@ -2306,5 +2306,66 @@ describe("headless bridge chat reader", () => {
       data: { pieceKind: "text", turnId: "t_qo", pieceSeq: 2, payload: { text: "B" } },
     });
     expect(readerQuestionOnly.rows().map((r) => r.body)).toEqual(["B"]);
+
+    // 13. Cross-representation regression: AB through 2 then older A with pieceSeqs:[1]
+    //     must be rejected so live B2 + C3 yields ABC with no holes.
+    const readerCrossRegress = new BridgeChatReader("a_agg", "s_agg");
+    readerCrossRegress.ingestReplay([
+      {
+        walKey: "k_xreg1",
+        frames: [
+          {
+            event: "live.piece",
+            bootId: "boot-1",
+            liveSeq: 130,
+            agentId: "a_agg",
+            sessionId: "s_agg",
+            data: {
+              pieceKind: "text",
+              turnId: "t_xreg",
+              aggregate: true,
+              coveredThroughPieceSeq: 2,
+              payload: { text: "AB" },
+            },
+          },
+        ],
+      },
+      {
+        walKey: "k_xreg2",
+        frames: [
+          {
+            event: "live.piece",
+            bootId: "boot-1",
+            liveSeq: 129,
+            agentId: "a_agg",
+            sessionId: "s_agg",
+            data: {
+              pieceKind: "text",
+              turnId: "t_xreg",
+              aggregate: true,
+              pieceSeqs: [1],
+              payload: { text: "A" },
+            },
+          },
+        ],
+      },
+    ]);
+    readerCrossRegress.ingest({
+      event: "live.piece",
+      bootId: "boot-1",
+      liveSeq: 131,
+      agentId: "a_agg",
+      sessionId: "s_agg",
+      data: { pieceKind: "text", turnId: "t_xreg", pieceSeq: 2, payload: { text: "B" } },
+    });
+    readerCrossRegress.ingest({
+      event: "live.piece",
+      bootId: "boot-1",
+      liveSeq: 132,
+      agentId: "a_agg",
+      sessionId: "s_agg",
+      data: { pieceKind: "text", turnId: "t_xreg", pieceSeq: 3, payload: { text: "C" } },
+    });
+    expect(readerCrossRegress.rows().map((r) => r.body)).toEqual(["ABC"]);
   });
 });

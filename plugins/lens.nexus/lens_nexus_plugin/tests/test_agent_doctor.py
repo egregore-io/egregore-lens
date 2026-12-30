@@ -265,18 +265,31 @@ async def test_system_settings_commands_wire_plugins_dlq_checkup_and_recording_r
 
         scope = ["http://127.0.0.1:4788", "gen-1", True]
         remote_dlq_responses: dict[str, list[dict]] = {"retry": [], "discard": []}
+        remote_dlq_calls: list[tuple[str, str, str]] = []
+        switch_during_resolve: list[tuple[str, str, bool]] = []
 
         class _RemoteDlq:
+            def __init__(self, target_url: str) -> None:
+                self._target_url = target_url
+
             async def retry(self, in_flight_id: str) -> dict:
+                remote_dlq_calls.append(("retry", self._target_url, in_flight_id))
                 return remote_dlq_responses["retry"].pop(0)
 
             async def discard(self, in_flight_id: str) -> dict:
+                remote_dlq_calls.append(("discard", self._target_url, in_flight_id))
                 return remote_dlq_responses["discard"].pop(0)
 
-        async def _factory():
+        async def _factory(expected_gateway_url: str | None = None, *, expected_source_generation: str | None = None):
+            if switch_during_resolve:
+                next_url, next_gen, next_local = switch_during_resolve.pop(0)
+                scope[0], scope[1], scope[2] = next_url, next_gen, next_local
             if scope[2]:
                 raise AssertionError("local system settings must not require Gateway")
-            return SimpleNamespace(dlq=_RemoteDlq())
+            return SimpleNamespace(
+                configured_gateway=scope[0],
+                dlq=_RemoteDlq(scope[0]),
+            )
 
         cmds = SystemSettingsCommands(
             _factory,
@@ -477,6 +490,27 @@ async def test_system_settings_commands_wire_plugins_dlq_checkup_and_recording_r
         )
         assert ok_dismiss == {"inFlightId": "dlq_99", "count": 1}
 
+        # Switching A -> B while resolving the remote client must abort with stale and dispatch ZERO mutations on B.
+        before_calls = len(remote_dlq_calls)
+        switch_during_resolve.append(("https://remote-b.example", "gen-3", False))
+        with pytest.raises(PluginCommandError) as switch_retry_err:
+            await cmds.system_dlq_retry(
+                SystemDlqActionArgs(inFlightId="dlq_a", expectedGatewayUrl="https://remote.example", expectedSourceGeneration="gen-2"),
+                SimpleNamespace(),
+            )
+        assert switch_retry_err.value.kind == "stale"
+
+        scope[0], scope[1], scope[2] = "https://remote.example", "gen-2", False
+        switch_during_resolve.append(("https://remote-b.example", "gen-3", False))
+        with pytest.raises(PluginCommandError) as switch_dismiss_err:
+            await cmds.system_dlq_dismiss(
+                SystemDlqActionArgs(inFlightId="dlq_a", expectedGatewayUrl="https://remote.example", expectedSourceGeneration="gen-2"),
+                SimpleNamespace(),
+            )
+        assert switch_dismiss_err.value.kind == "stale"
+        assert len(remote_dlq_calls) == before_calls
+
+        scope[0], scope[1], scope[2] = "https://remote.example", "gen-2", False
         with pytest.raises(PluginCommandError) as remote_err:
             await cmds.recording_root_set(
                 RecordingRootSetArgs(root=None, expectedGatewayUrl="https://remote.example", expectedSourceGeneration="gen-2"),

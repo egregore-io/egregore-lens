@@ -198,14 +198,56 @@ def _normalize_gateway(url: str | None) -> str:
 class SystemSettingsCommands:
     def __init__(
         self,
-        nexus_factory: Callable[[], Awaitable[Any]],
+        source_client_fn: Callable[..., Awaitable[Any]],
         *,
         gateway_scope_fn: Callable[[], tuple[str | None, str | None, bool]],
         nexus_home_fn: Callable[[], Path] = _default_nexus_home,
     ) -> None:
-        self._nexus_factory = nexus_factory
+        self._source_client_fn = source_client_fn
         self._gateway_scope_fn = gateway_scope_fn
         self._nexus_home_fn = nexus_home_fn
+
+    async def _resolve_captured_remote_client(
+        self,
+        expected_gateway_url: str | None,
+        expected_source_generation: str | None,
+    ) -> Any:
+        if not expected_gateway_url or not expected_gateway_url.strip():
+            raise PluginCommandError(
+                "Active Nexus connection is unavailable. Reload Settings > Nexus and try again.",
+                kind="stale",
+            )
+        client = await self._source_client_fn(
+            expected_gateway_url,
+            expected_source_generation=expected_source_generation,
+        )
+        # Re-verify that the active scope and resolved client still match the captured target
+        # after awaiting client resolution so a concurrent A -> B switch dispatches zero calls on B.
+        live_gateway, live_generation, live_is_local = self._check_scope(
+            expected_gateway_url,
+            expected_source_generation,
+        )
+        if live_is_local:
+            raise PluginCommandError(
+                "Active Nexus connection switched to local before this remote action ran. Reload Settings > Nexus and try again.",
+                kind="stale",
+            )
+        client_gateway = getattr(client, "configured_gateway", None)
+        if (
+            expected_gateway_url
+            and isinstance(client_gateway, str)
+            and _normalize_gateway(client_gateway) != _normalize_gateway(expected_gateway_url)
+        ):
+            raise PluginCommandError(
+                "Active Nexus connection changed before this request ran. Reload Settings > Nexus and try again.",
+                kind="stale",
+            )
+        if expected_source_generation and expected_source_generation != (live_generation or ""):
+            raise PluginCommandError(
+                "Active Nexus connection changed before this request ran. Reload Settings > Nexus and try again.",
+                kind="stale",
+            )
+        return client
 
     def _check_scope(
         self,
@@ -232,7 +274,13 @@ class SystemSettingsCommands:
             )
         return gateway, generation, is_local
 
-    async def _read_plugins(self, is_local: bool) -> tuple[bool, list[dict[str, Any]]]:
+    async def _read_plugins(
+        self,
+        is_local: bool,
+        *,
+        expected_gateway_url: str | None = None,
+        expected_source_generation: str | None = None,
+    ) -> tuple[bool, list[dict[str, Any]]]:
         raw_payload: Any = None
         if is_local:
             try:
@@ -241,7 +289,9 @@ class SystemSettingsCommands:
                 raw_payload = None
         else:
             try:
-                client = await self._nexus_factory()
+                client = await self._resolve_captured_remote_client(
+                    expected_gateway_url, expected_source_generation
+                )
                 transport = getattr(client, "_transport", None) or getattr(client, "transport", None)
                 if transport is not None and hasattr(transport, "request"):
                     raw_payload = await transport.request("GET", "/api/v1/plugins")
@@ -256,7 +306,13 @@ class SystemSettingsCommands:
         ]
         return True, entries
 
-    async def _read_dlq(self, is_local: bool) -> tuple[bool, list[dict[str, Any]]]:
+    async def _read_dlq(
+        self,
+        is_local: bool,
+        *,
+        expected_gateway_url: str | None = None,
+        expected_source_generation: str | None = None,
+    ) -> tuple[bool, list[dict[str, Any]]]:
         raw_payload: Any = None
         if is_local:
             try:
@@ -265,7 +321,9 @@ class SystemSettingsCommands:
                 raw_payload = None
         else:
             try:
-                client = await self._nexus_factory()
+                client = await self._resolve_captured_remote_client(
+                    expected_gateway_url, expected_source_generation
+                )
                 transport = getattr(client, "_transport", None) or getattr(client, "transport", None)
                 if transport is not None and hasattr(transport, "request"):
                     raw_payload = await transport.request("GET", "/api/v1/dlq?limit=50")
@@ -293,8 +351,16 @@ class SystemSettingsCommands:
         )
         home = self._nexus_home_fn()
 
-        plugins_ok, plugins = await self._read_plugins(is_local)
-        dlq_ok, undelivered = await self._read_dlq(is_local)
+        plugins_ok, plugins = await self._read_plugins(
+            is_local,
+            expected_gateway_url=gateway,
+            expected_source_generation=generation,
+        )
+        dlq_ok, undelivered = await self._read_dlq(
+            is_local,
+            expected_gateway_url=gateway,
+            expected_source_generation=generation,
+        )
 
         recordings_info: dict[str, Any] | None = None
         logs_available = False
@@ -481,7 +547,7 @@ class SystemSettingsCommands:
         self, body: SystemDlqActionArgs, app_handle: Any
     ) -> dict[str, Any]:
         """Requeue one undelivered message from the Nexus dead-letter queue."""
-        _gateway, _generation, is_local = self._check_scope(
+        gateway, generation, is_local = self._check_scope(
             body.expected_gateway_url,
             body.expected_source_generation,
         )
@@ -491,7 +557,12 @@ class SystemSettingsCommands:
                 kind="unsupported",
             )
 
-        client = await self._nexus_factory()
+        captured_gateway = body.expected_gateway_url or gateway
+        captured_generation = body.expected_source_generation or generation
+        client = await self._resolve_captured_remote_client(
+            captured_gateway,
+            captured_generation,
+        )
         try:
             outcome = await client.dlq.retry(body.in_flight_id)
         except NexusError as err:
@@ -503,7 +574,7 @@ class SystemSettingsCommands:
         self, body: SystemDlqActionArgs, app_handle: Any
     ) -> dict[str, Any]:
         """Discard one undelivered message from the Nexus dead-letter queue."""
-        _gateway, _generation, is_local = self._check_scope(
+        gateway, generation, is_local = self._check_scope(
             body.expected_gateway_url,
             body.expected_source_generation,
         )
@@ -513,7 +584,12 @@ class SystemSettingsCommands:
                 kind="unsupported",
             )
 
-        client = await self._nexus_factory()
+        captured_gateway = body.expected_gateway_url or gateway
+        captured_generation = body.expected_source_generation or generation
+        client = await self._resolve_captured_remote_client(
+            captured_gateway,
+            captured_generation,
+        )
         try:
             outcome = await client.dlq.discard(body.in_flight_id)
         except NexusError as err:

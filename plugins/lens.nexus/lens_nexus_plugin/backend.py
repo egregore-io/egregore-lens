@@ -15974,7 +15974,7 @@ def register(host: BackendHost) -> None:
     host.command(system_identities.system_identity_restore)
     from lens_nexus_plugin.system_settings_commands import SystemSettingsCommands
     system_settings = SystemSettingsCommands(
-        backend._nexus,
+        backend._source_client,
         gateway_scope_fn=lambda: (
             backend._configured_gateway(),
             backend._session_source_generation,

@@ -67,6 +67,10 @@ describe("what was really said twice", () => {
       expect(answersOnce(rows)).toBe(rows);
     }
   });
+  it("stays: two live rows with distinct messageIds", () => {
+    const rows = [row("a", { rowSource: "live", messageId: "msg_1" }), row("b", { rowSource: "live", messageId: "msg_2" })];
+    expect(answersOnce(rows)).toBe(rows);
+  });
 });
 
 describe("words that grow", () => {

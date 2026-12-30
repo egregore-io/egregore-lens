@@ -19,6 +19,11 @@ export function answersOnce<Row extends NexusConversationRow>(rows: readonly Row
     const text = words(row);
     const at = text.length < LONG_ENOUGH ? -1 : out.findIndex((one, index) => {
       if (index < since || (saved(one) && saved(row))) return false;
+      if (!saved(one) && !saved(row)) {
+        const oneId = one.messageId?.trim() || "";
+        const rowId = row.messageId?.trim() || "";
+        if (oneId && rowId && oneId !== rowId) return false;
+      }
       const other = words(one);
       return other.length >= LONG_ENOUGH && (other.startsWith(text) || text.startsWith(other));
     });

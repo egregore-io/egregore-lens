@@ -195,4 +195,18 @@ describe("duplicate live rows without aliases", () => {
     expect(result[0]?.id).toBe(settledCopy.id);
     expect(result[0]?.when).toBe(openCopy.when);
   });
+
+  it("keeps live rows with distinct explicit occurrenceIds separate even with the same messageId and text", () => {
+    const firstCopy = heard(1, { occurrenceId: "occ-1", messageId: "msg_1", aliases: [], text: ANSWER });
+    const secondCopy = heard(2, { occurrenceId: "occ-2", messageId: "msg_1", aliases: [], text: ANSWER });
+    expect(oneRowPerItem([firstCopy, secondCopy], () => false)).toHaveLength(2);
+    const nullOcc = heard(3, { occurrenceId: null, messageId: "msg_1", aliases: [], text: ANSWER });
+    expect(oneRowPerItem([nullOcc, secondCopy], () => false)).toHaveLength(2);
+  });
+
+  it("keeps non-prefix divergent live text separate even when one copy is incomplete", () => {
+    const firstCopy = heard(1, { messageId: "msg_1", aliases: [], text: "first chunk", settled: true });
+    const secondCopy = heard(2, { messageId: "msg_1", aliases: [], text: "different", settled: false });
+    expect(oneRowPerItem([firstCopy, secondCopy], (row) => row.settled === false)).toHaveLength(2);
+  });
 });

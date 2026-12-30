@@ -48,6 +48,16 @@ function hasDistinctTurn(rows: readonly NexusStreamRow[], last: readonly number[
   });
 }
 
+function explicitOccurrenceOf(row: NexusStreamRow): string {
+  const occ = words(row.occurrenceId);
+  return occ && !occ.startsWith("nexus-occurrence:") ? occ : "";
+}
+
+function hasDistinctOccurrence(rows: readonly NexusStreamRow[], last: readonly number[], index: number): boolean {
+  const currOcc = explicitOccurrenceOf(rows[index]!);
+  return last.some((at) => explicitOccurrenceOf(rows[at]!) !== currOcc);
+}
+
 function isOperatorRow(row: NexusStreamRow, item: Item | null): boolean {
   if (item?.kind === "user_input") return true;
   if (row.evidence) return savedHookDocument(row)?.kind === "user_input";
@@ -72,10 +82,10 @@ function sameLiveCopy(
   last: readonly number[],
   index: number,
   kind: Kind,
-  incomplete: (row: NexusStreamRow) => boolean,
 ): boolean {
   if (kind === "tool_call") return false;
   if (hasDistinctTurn(rows, last, index)) return false;
+  if (hasDistinctOccurrence(rows, last, index)) return false;
   const prevText = last.reduce((best, at) => {
     const text = rows[at]!.text.trim();
     return text.length > best.length ? text : best;
@@ -83,10 +93,10 @@ function sameLiveCopy(
   const currText = rows[index]!.text.trim();
   if (prevText.length > 0 && prevText === currText) return true;
   if (hasOperatorBetween(rows, items, last[last.length - 1]!, index)) return false;
-  return currText.startsWith(prevText)
-    || prevText.startsWith(currText)
-    || last.some((at) => incomplete(rows[at]!))
-    || incomplete(rows[index]!);
+  return prevText.length === 0
+    || currText.length === 0
+    || currText.startsWith(prevText)
+    || prevText.startsWith(currText);
 }
 
 export function oneRowPerItem(rows: readonly NexusStreamRow[], incomplete: (row: NexusStreamRow) => boolean): readonly NexusStreamRow[] {
@@ -143,7 +153,7 @@ export function oneRowPerItem(rows: readonly NexusStreamRow[], incomplete: (row:
     liveItems.set(group, heard);
     const last = heard.at(-1);
     const lateBefore = last?.every((at) => items[at]!.aliases.length > 0 || items[at]!.id !== id);
-    const sameLiveId = last && !late && !lateBefore && sameLiveCopy(rows, items, last, index, item.kind, incomplete);
+    const sameLiveId = last && !late && !lateBefore && sameLiveCopy(rows, items, last, index, item.kind);
     if (last && (late || lateBefore || sameLiveId)) last.push(index);
     else heard.push([index]);
   });

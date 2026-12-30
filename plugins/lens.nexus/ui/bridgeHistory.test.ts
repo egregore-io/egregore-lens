@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { rosterFixture } from "./rosterFixture";
 import { describe, expect, it, vi } from "vitest";
 import {
   BridgeHistoryController,
@@ -1078,6 +1079,7 @@ describe("bridgeHistory", () => {
     window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.send);
 
     const ctx = {
+      nexus: rosterFixture(),
       backend: { invoke },
       storage: { get: (_: string, v: unknown) => v, set: () => {} },
       events: { on: () => () => {} },
@@ -4830,6 +4832,7 @@ describe("bridgeHistory", () => {
       window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.send);
 
       const ctx = {
+        nexus: rosterFixture(),
         backend: { invoke },
         storage: { get: (_: string, v: unknown) => v, set: () => {} },
         events: { on: () => () => {} },
@@ -5211,6 +5214,7 @@ describe("bridgeHistory", () => {
       window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.send);
 
       const ctx = {
+        nexus: rosterFixture(),
         backend: { invoke },
         storage: { get: (_: string, v: unknown) => v, set: () => {} },
         events: { on: () => () => {} },
@@ -5335,6 +5339,7 @@ describe("bridgeHistory", () => {
     window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.send);
 
     const ctx = {
+      nexus: rosterFixture(),
       backend: { invoke },
       storage: { get: (_: string, v: unknown) => v, set: () => {} },
       events: { on: () => () => {} },
@@ -5710,6 +5715,7 @@ describe("bridgeHistory", () => {
     resetBridgeChatEnabledCacheForTests();
 
     const ctx = {
+      nexus: rosterFixture(),
       backend: { invoke },
       storage: { get: (_: string, v: unknown) => v, set: () => {} },
       events: { on: () => () => {} },
@@ -5883,6 +5889,7 @@ describe("bridgeHistory", () => {
     window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.send);
 
     const ctx = {
+      nexus: rosterFixture(),
       backend: { invoke },
       storage: { get: (_: string, v: unknown) => v, set: () => {} },
       events: { on: () => () => {} },
@@ -6015,6 +6022,7 @@ describe("bridgeHistory", () => {
     window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.send);
 
     const ctx = {
+      nexus: rosterFixture(),
       backend: { invoke },
       storage: { get: (_: string, v: unknown) => v, set: () => {} },
       events: { on: () => () => {} },
@@ -7035,6 +7043,7 @@ describe("bridgeHistory", () => {
     window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.send);
 
     const ctx = {
+      nexus: rosterFixture(),
       backend: { invoke },
       storage: { get: (_: string, v: unknown) => v, set: () => {} },
       events: { on: () => () => {} },
@@ -7178,6 +7187,7 @@ describe("bridgeHistory", () => {
     window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.send);
 
     const ctx = {
+      nexus: rosterFixture(),
       backend: { invoke },
       storage: { get: (_: string, v: unknown) => v, set: () => {} },
       events: { on: () => () => {} },

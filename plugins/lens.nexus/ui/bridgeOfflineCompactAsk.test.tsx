@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { rosterFixture } from "./rosterFixture";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
@@ -130,6 +131,7 @@ function makeBridgeTransport(opts?: { historyTurns?: readonly Record<string, unk
 function makeCtx(invoke: ReturnType<typeof vi.fn>): PluginContext {
   return {
     manifest: { id: "lens.nexus", version: "0.0.1" },
+    nexus: rosterFixture(),
     backend: { invoke },
     surfaces: { bind: vi.fn() },
     commands: { bind: vi.fn() },

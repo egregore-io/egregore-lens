@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { rosterFixture } from "./rosterFixture";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BridgeAccountsClient, scrubAccountSecrets } from "./bridgeAccounts";
@@ -105,6 +106,7 @@ function makeAccount(overrides: Partial<AccountView> = {}): AccountView {
 
 function makeCtx(invoke: ReturnType<typeof vi.fn>): PluginContext {
   return {
+    nexus: rosterFixture(),
     backend: { invoke },
     storage: { get: (_: string, fallback: unknown) => fallback, set: () => {} },
     events: { on: () => () => {} },

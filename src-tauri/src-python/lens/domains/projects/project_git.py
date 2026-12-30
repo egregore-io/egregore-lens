@@ -772,6 +772,9 @@ class _PrivateCommitOutcome:
     reason: str | None = None
 
 
+_UNBORN_HEAD = ""
+
+
 def _read_external_changed_paths(
     git_bin: str,
     project_dir: Path,
@@ -784,12 +787,20 @@ def _read_external_changed_paths(
 ) -> frozenset[str] | None:
     """Return paths touched by non-queue commits between `expected_head_oid` and `cur_head`.
 
+    `expected_head_oid` uses `_UNBORN_HEAD` (`""`) for a confirmed unborn branch and
+    `None` when the tip at save time was unavailable/unknown.
     Returns `None` when history diverged, was reset/replaced, or could not be verified,
     signaling that the whole batch must be deferred.
     """
-    if cur_head == expected_head_oid:
-        return frozenset()
-    if expected_head_oid is not None:
+    if expected_head_oid is None:
+        return None
+    if expected_head_oid == _UNBORN_HEAD:
+        if cur_head is None:
+            return frozenset()
+        rev_range = cur_head
+    else:
+        if cur_head == expected_head_oid:
+            return frozenset()
         if cur_head is None:
             return None
         anc = _run_git(
@@ -802,33 +813,42 @@ def _read_external_changed_paths(
         if anc.returncode != 0:
             return None
         rev_range = f"{expected_head_oid}..{cur_head}"
-    else:
-        if cur_head is None:
-            return frozenset()
-        rev_range = cur_head
 
     rl = _run_git(
         git_bin,
         project_dir,
-        ["rev-list", "--first-parent", "--max-count=257", rev_range],
+        ["rev-list", "--first-parent", "--parents", "--max-count=257", rev_range],
         git_dir=git_dir,
         path_env=path_env,
     )
     if rl.returncode != 0:
         return None
-    commits = [line.strip() for line in rl.stdout.decode("utf-8", errors="replace").splitlines() if line.strip()]
-    if len(commits) > 256:
+    commit_rows: list[tuple[str, str | None]] = []
+    for line in rl.stdout.decode("utf-8", errors="replace").splitlines():
+        parts = line.strip().split()
+        if not parts:
+            continue
+        oid = parts[0]
+        first_parent = parts[1] if len(parts) >= 2 else None
+        commit_rows.append((oid, first_parent))
+    if len(commit_rows) > 256:
         return None
-    external = [oid for oid in commits if oid not in queue_commits]
+    external = [(oid, parent) for oid, parent in commit_rows if oid not in queue_commits]
     if not external:
         return frozenset()
 
     changed: set[str] = set()
-    for ext_oid in external:
+    for ext_oid, first_parent in external:
+        # Compare explicitly against the first parent (so merge commits report every path
+        # changed relative to the checked-out branch) with --no-renames (reporting both sides).
+        if first_parent is not None:
+            dt_args = ["diff-tree", "--no-renames", "--no-commit-id", "--name-only", "-r", "-z", first_parent, ext_oid]
+        else:
+            dt_args = ["diff-tree", "--no-renames", "--no-commit-id", "--name-only", "-r", "-z", "--root", ext_oid]
         dt = _run_git(
             git_bin,
             project_dir,
-            ["diff-tree", "--no-commit-id", "--name-only", "-r", "-z", "--root", ext_oid],
+            dt_args,
             git_dir=git_dir,
             path_env=path_env,
         )
@@ -1455,28 +1475,88 @@ def _batch_bytes(changes: Mapping[str, bytes | None]) -> int:
     return sum(len(v) for v in changes.values() if v is not None)
 
 
-def _read_fast_ref_oid(git_dir: Path, branch_ref: str) -> str | None:
-    """Read a branch ref's current commit OID from loose or packed refs without spawning git."""
-    loose = git_dir / branch_ref
+def _resolve_fast_common_dir(git_dir: Path) -> Path | None:
+    """Resolve the git common directory (handles linked worktrees via `commondir`)."""
+    commondir_file = git_dir / "commondir"
     try:
-        if loose.is_file() and not loose.is_symlink():
-            val = loose.read_text(encoding="utf-8").strip()
-            if _OID_RE.fullmatch(val):
-                return val
-    except (OSError, UnicodeDecodeError):
-        pass
-    packed = git_dir / "packed-refs"
-    try:
-        if packed.is_file() and not packed.is_symlink():
-            for line in packed.read_text(encoding="utf-8", errors="replace").splitlines():
-                if not line or line.startswith("#") or line.startswith("^"):
-                    continue
-                parts = line.split(" ", 1)
-                if len(parts) == 2 and parts[1].strip() == branch_ref and _OID_RE.fullmatch(parts[0].strip()):
-                    return parts[0].strip()
+        st_common = os.lstat(commondir_file)
+    except FileNotFoundError:
+        return git_dir
     except OSError:
-        pass
-    return None
+        return None
+    if stat.S_ISLNK(st_common.st_mode) or not stat.S_ISREG(st_common.st_mode):
+        return None
+    try:
+        lines = commondir_file.read_bytes()[:4096].decode("utf-8", errors="strict").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return None
+    raw = next((line.strip() for line in lines if line.strip()), "")
+    if not raw:
+        return None
+    cand = Path(raw) if os.path.isabs(raw) else (git_dir / raw)
+    resolved = Path(os.path.realpath(cand))
+    try:
+        if not resolved.is_dir():
+            return None
+    except OSError:
+        return None
+    return resolved
+
+
+def _read_fast_ref_oid(git_dir: Path, branch_ref: str) -> str | None:
+    """Read a branch ref's current commit OID from loose or packed refs without spawning git.
+
+    Returns:
+      - Commit OID string when the branch ref exists.
+      - `_UNBORN_HEAD` (`""`) when files ref storage is confirmed and the branch is unborn.
+      - `None` when the tip cannot be reliably determined (e.g. reftable or unreadable refs).
+    """
+    common_dir = _resolve_fast_common_dir(git_dir)
+    if common_dir is None:
+        return None
+    if os.path.lexists(common_dir / "reftable") or not (common_dir / "refs").is_dir():
+        return None
+
+    search_dirs = (git_dir,) if common_dir == git_dir else (git_dir, common_dir)
+    for base_dir in search_dirs:
+        loose = base_dir / branch_ref
+        try:
+            st_loose = os.lstat(loose)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            return None
+        if stat.S_ISLNK(st_loose.st_mode) or not stat.S_ISREG(st_loose.st_mode):
+            return None
+        try:
+            val = loose.read_text(encoding="utf-8").strip()
+        except (OSError, UnicodeDecodeError):
+            return None
+        if _OID_RE.fullmatch(val):
+            return val
+        return None
+
+    packed = common_dir / "packed-refs"
+    try:
+        st_packed = os.lstat(packed)
+    except FileNotFoundError:
+        return _UNBORN_HEAD
+    except OSError:
+        return None
+    if stat.S_ISLNK(st_packed.st_mode) or not stat.S_ISREG(st_packed.st_mode):
+        return None
+    try:
+        packed_text = packed.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    for line in packed_text.splitlines():
+        if not line or line.startswith("#") or line.startswith("^"):
+            continue
+        parts = line.split(" ", 1)
+        if len(parts) == 2 and parts[1].strip() == branch_ref:
+            oid = parts[0].strip()
+            return oid if _OID_RE.fullmatch(oid) else None
+    return _UNBORN_HEAD
 
 
 def _capture_repo_branch(
@@ -1849,8 +1929,9 @@ def _commit_queued_batch(
         batch.expected_git_dir is None
         or batch.expected_git_dir_id is None
         or batch.expected_branch_ref is None
+        or batch.expected_head_oid is None
     ):
-        return _PrivateCommitOutcome(status="deferred", reason="detached HEAD or missing repository at save time")
+        return _PrivateCommitOutcome(status="deferred", reason="detached HEAD, missing repo, or unavailable tip at save time")
 
     # Reject branch or repository switches before touching adoption or git state.
     fast_git_dir, fast_git_dir_id, fast_branch_ref, fast_head_oid = _capture_repo_branch(home)
@@ -1873,12 +1954,14 @@ def _commit_queued_batch(
             status="deferred",
             reason=f"branch changed from {batch.expected_branch_ref} to {fast_branch_ref} since save",
         )
-    if batch.expected_head_oid is not None and fast_head_oid is None:
+    if fast_head_oid is None:
+        return _PrivateCommitOutcome(status="deferred", reason="branch tip unavailable before commit")
+    if batch.expected_head_oid != _UNBORN_HEAD and fast_head_oid == _UNBORN_HEAD:
         return _PrivateCommitOutcome(status="deferred", reason="repository reset or replaced since save")
 
     # Verify ancestry before adoption if HEAD moved since save (catches repo replacement even when
     # filesystem inode/ctime is reused, as well as hard resets/rebases).
-    if batch.expected_head_oid is not None and fast_head_oid != batch.expected_head_oid:
+    if batch.expected_head_oid != _UNBORN_HEAD and fast_head_oid != batch.expected_head_oid:
         pre_git_bin = _find_git(batch.path_env)
         if pre_git_bin is None:
             return _PrivateCommitOutcome(status="failed", reason="git executable not found")

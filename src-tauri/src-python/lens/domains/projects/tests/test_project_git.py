@@ -1549,3 +1549,104 @@ def test_create_project_page_suffixed_slug_reserves_actual_candidate_before_publ
     assert _commit_files(home, entries[0][0]) == {"docs/foo.md"}
     assert _commit_files(home, entries[1][0]) == {"docs/foo.md", "docs/foo-2.md"}
     assert _git(home, "status", "--porcelain", "--untracked-files=no") == ""
+
+
+def test_external_merge_commit_before_flush_defers_conflicting_and_renamed_paths(tmp_path: Path):
+    home = tmp_path / "merge-conflict"
+    (home / "docs").mkdir(parents=True)
+    (home / "docs" / "a.md").write_text("# A base\n", encoding="utf-8")
+    (home / "docs" / "old.md").write_text("# Rename source\n", encoding="utf-8")
+    (home / "docs" / "keep.md").write_text("# Keep base\n", encoding="utf-8")
+    assert project_git.ensure_project_git_repo(home).status == "initialized"
+
+    # Build an incoming branch that modifies docs/a.md and renames docs/old.md -> docs/new.md.
+    _git(home, "checkout", "-b", "incoming")
+    (home / "docs" / "a.md").write_text("# Merged A\n", encoding="utf-8")
+    _git(home, "mv", "docs/old.md", "docs/new.md")
+    _git(home, "add", "docs/a.md")
+    _git(home, "commit", "-m", "Incoming edit and rename")
+    _git(home, "checkout", "main")
+    (home / "docs" / "main-only.md").write_text("# Main side\n", encoding="utf-8")
+    _git(home, "add", "docs/main-only.md")
+    _git(home, "commit", "-m", "Advance main so merge is non-ff")
+
+    # Queue author-one saving docs/a.md, docs/old.md (rename source), and unrelated docs/keep.md.
+    (home / "docs" / "keep.md").write_text("# Updated keep\n", encoding="utf-8")
+    assert project_git.schedule_project_git_commit(
+        home,
+        {
+            "docs/a.md": b"# Stale A\n",
+            "docs/old.md": b"# Stale old\n",
+            "docs/keep.md": b"# Updated keep\n",
+        },
+        author="author-one",
+        debounce_seconds=30.0,
+    )
+
+    # Restore working tree and perform a real --no-ff merge before flush.
+    _git(home, "checkout", "--", "docs/a.md", "docs/old.md")
+    _git(home, "merge", "--no-ff", "incoming", "-m", "Merge incoming")
+
+    assert project_git.flush_project_git_commits(home, timeout=10.0)
+    # Conflicting merged docs/a.md and renamed docs/old.md are deferred; non-conflicting docs/keep.md commits.
+    assert _git(home, "show", "HEAD:docs/a.md") == "# Merged A\n"
+    assert "docs/old.md" not in _commit_files(home)
+    assert "docs/new.md" in _commit_files(home)
+    assert _git(home, "show", "HEAD:docs/keep.md") == "# Updated keep\n"
+    assert _git(home, "status", "--porcelain") == ""
+
+
+def test_linked_worktree_commits_with_loose_and_packed_refs_and_defers_unavailable_tip(tmp_path: Path):
+    main_repo = tmp_path / "main-repo"
+    linked_repo = tmp_path / "linked-worktree"
+    (main_repo / "docs").mkdir(parents=True)
+    (main_repo / "docs" / "a.md").write_text("# Initial\n", encoding="utf-8")
+    assert project_git.ensure_project_git_repo(main_repo).status == "initialized"
+
+    # Create a linked worktree on branch side (refs live in main_repo/.git, not worktree gitdir).
+    _git(main_repo, "worktree", "add", "-b", "side", str(linked_repo))
+    assert project_git.ensure_project_git_repo(linked_repo).status in ("taken_over", "already_ready")
+
+    # 1. Loose ref in commondir: save and flush must commit cleanly on side.
+    (linked_repo / "docs" / "a.md").write_text("# Loose edit in linked\n", encoding="utf-8")
+    assert project_git.schedule_project_git_commit(
+        linked_repo,
+        {"docs/a.md": b"# Loose edit in linked\n"},
+        author="author-one",
+        debounce_seconds=30.0,
+    )
+    assert project_git.flush_project_git_commits(linked_repo, timeout=10.0)
+    assert _git(linked_repo, "show", "HEAD:docs/a.md") == "# Loose edit in linked\n"
+    assert _log_entries(linked_repo)[-1][1] == "author-one"
+    assert _git(linked_repo, "status", "--porcelain") == ""
+
+    # 2. Packed refs in commondir: pack all refs, save again, and verify clean commit.
+    _git(main_repo, "pack-refs", "--all")
+    (linked_repo / "docs" / "a.md").write_text("# Packed edit in linked\n", encoding="utf-8")
+    assert project_git.schedule_project_git_commit(
+        linked_repo,
+        {"docs/a.md": b"# Packed edit in linked\n"},
+        author="author-two",
+        debounce_seconds=30.0,
+    )
+    assert project_git.flush_project_git_commits(linked_repo, timeout=10.0)
+    assert _git(linked_repo, "show", "HEAD:docs/a.md") == "# Packed edit in linked\n"
+    assert _log_entries(linked_repo)[-1][1] == "author-two"
+    assert _git(linked_repo, "status", "--porcelain") == ""
+
+    # 3. Unavailable tip (e.g. reftable marker) is distinguished from unborn branch and defers cleanly.
+    head_before = _git(linked_repo, "rev-parse", "HEAD").strip()
+    reftable_marker = main_repo / ".git" / "reftable"
+    reftable_marker.mkdir()
+    try:
+        (linked_repo / "docs" / "a.md").write_text("# Should defer\n", encoding="utf-8")
+        assert project_git.schedule_project_git_commit(
+            linked_repo,
+            {"docs/a.md": b"# Should defer\n"},
+            author="author-one",
+            debounce_seconds=0.0,
+        )
+        assert project_git.flush_project_git_commits(linked_repo, timeout=10.0)
+    finally:
+        reftable_marker.rmdir()
+    assert _git(linked_repo, "rev-parse", "HEAD").strip() == head_before

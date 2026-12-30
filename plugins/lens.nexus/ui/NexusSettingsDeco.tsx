@@ -987,13 +987,25 @@ export function NexusSettingsDeco({
                         </span>
                       ) : null}
                       <div className="nx-ns-go">
-                        {records.recordingsPath ? (
+                        {records.recordingsPath && records.recordingsExists ? (
                           <button
                             type="button"
                             className="nx-ns-btn"
                             onClick={() => void actions.openRecordingsFolder()}
                           >
                             Open folder
+                          </button>
+                        ) : null}
+                        {records.recordingsConfigured &&
+                        !records.recordingsExists &&
+                        !state.recordingRootEditing ? (
+                          <button
+                            type="button"
+                            className="nx-ns-btn"
+                            disabled={state.savingRecordingRoot}
+                            onClick={() => void actions.resetRecordingRoot()}
+                          >
+                            Reset to default
                           </button>
                         ) : null}
                         {!state.recordingRootEditing ? (
@@ -1225,30 +1237,38 @@ export function NexusSettingsDeco({
                       <p className="nx-ns-sm" data-tone="warn">
                         {item.reason}
                       </p>
-                      <div className="nx-ns-go">
-                        <button
-                          type="button"
-                          className="nx-ns-btn"
-                          disabled={busy}
-                          onClick={() => void actions.retryUndelivered(item.id)}
-                        >
-                          {busy ? "Working…" : "Send again"}
-                        </button>
-                        <button
-                          type="button"
-                          className="nx-ns-btn"
-                          data-tone="quiet"
-                          disabled={busy}
-                          onClick={() =>
-                            void actions.dismissUndelivered(item.id)
-                          }
-                        >
-                          Let it go
-                        </button>
-                      </div>
+                      {general.undeliveredActionsSupported ? (
+                        <div className="nx-ns-go">
+                          <button
+                            type="button"
+                            className="nx-ns-btn"
+                            disabled={busy}
+                            onClick={() => void actions.retryUndelivered(item.id)}
+                          >
+                            {busy ? "Working…" : "Requeue"}
+                          </button>
+                          <button
+                            type="button"
+                            className="nx-ns-btn"
+                            data-tone="quiet"
+                            disabled={busy}
+                            onClick={() =>
+                              void actions.dismissUndelivered(item.id)
+                            }
+                          >
+                            Let it go
+                          </button>
+                        </div>
+                      ) : null}
                     </div>
                   );
                 })}
+                {!general.undeliveredActionsSupported ? (
+                  <p className="nx-ns-sm">
+                    Requeueing or clearing undelivered messages on this computer
+                    is not available on this Nexus version yet.
+                  </p>
+                ) : null}
               </>
             )}
           </section>

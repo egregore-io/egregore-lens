@@ -226,9 +226,11 @@ async def test_backend_agent_doctor_matches_exact_session_and_rejects_remote(mon
 
 @pytest.mark.asyncio
 async def test_system_settings_commands_wire_plugins_dlq_checkup_and_recording_root(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    monkeypatch: pytest.MonkeyPatch,
 ):
+    import os
     import sqlite3
+    import tempfile
     import time as _time
     from lens.plugin import PluginCommandError
     from lens_nexus_plugin.system_settings_commands import (
@@ -238,177 +240,246 @@ async def test_system_settings_commands_wire_plugins_dlq_checkup_and_recording_r
         SystemStatusArgs,
     )
 
-    home = tmp_path / "nexus-home"
-    home.mkdir(mode=0o700)
-    rec_dir = tmp_path / "custom-recordings"
-    rec_dir.mkdir(mode=0o700)
-    (rec_dir / "chat.pact").write_bytes(b"abcdef")
-    (home / "nexus.toml").write_text("[peer]\nallow_talk_links = false\n", encoding="utf-8")
+    with tempfile.TemporaryDirectory() as raw_base:
+        base = Path(raw_base)
+        os.chmod(base, 0o700)
+        home = base / "nexus-home"
+        home.mkdir(mode=0o700)
+        os.chmod(home, 0o700)
+        rec_dir = base / "custom-recordings"
+        rec_dir.mkdir(mode=0o700)
+        os.chmod(rec_dir, 0o700)
+        (rec_dir / "chat.pact").write_bytes(b"abcdef")
+        (home / "nexus.toml").write_text("[peer]\nallow_talk_links = false\n", encoding="utf-8")
 
-    logs_dir = home / "logs"
-    logs_dir.mkdir()
-    logs_db = logs_dir / "logs.db"
-    conn = sqlite3.connect(str(logs_db))
-    conn.execute("CREATE TABLE log_events (id INTEGER PRIMARY KEY, ts_ms INTEGER, level TEXT)")
-    now_ms = int(_time.time() * 1000)
-    conn.execute("INSERT INTO log_events (ts_ms, level) VALUES (?, 'warn')", (now_ms,))
-    conn.execute("INSERT INTO log_events (ts_ms, level) VALUES (?, 'info')", (now_ms,))
-    conn.commit()
-    conn.close()
+        logs_dir = home / "logs"
+        logs_dir.mkdir()
+        logs_db = logs_dir / "logs.db"
+        conn = sqlite3.connect(str(logs_db))
+        conn.execute("CREATE TABLE log_events (id INTEGER PRIMARY KEY, ts_ms INTEGER, level TEXT)")
+        now_ms = int(_time.time() * 1000)
+        conn.execute("INSERT INTO log_events (ts_ms, level) VALUES (?, 'warn')", (now_ms,))
+        conn.execute("INSERT INTO log_events (ts_ms, level) VALUES (?, 'info')", (now_ms,))
+        conn.commit()
+        conn.close()
 
-    scope = ["http://127.0.0.1:4788", "gen-1", True]
+        scope = ["http://127.0.0.1:4788", "gen-1", True]
+        remote_dlq_responses: dict[str, list[dict]] = {"retry": [], "discard": []}
 
-    async def _no_gateway():
-        raise AssertionError("local system settings must not require Gateway")
+        class _RemoteDlq:
+            async def retry(self, in_flight_id: str) -> dict:
+                return remote_dlq_responses["retry"].pop(0)
 
-    cmds = SystemSettingsCommands(
-        _no_gateway,
-        gateway_scope_fn=lambda: (scope[0], scope[1], scope[2]),
-        nexus_home_fn=lambda: home,
-    )
+            async def discard(self, in_flight_id: str) -> dict:
+                return remote_dlq_responses["discard"].pop(0)
 
-    async def _fake_plugins(**_kw):
-        return {
-            "plugins": [
-                {
-                    "record": {
-                        "id": "proxy",
-                        "state": "enabled",
-                        "manifest": {
-                            "name": "Proxy",
-                            "version": "0.3.9",
-                            "description": "Streams answers live",
-                            "capabilities": ["proxy.stream"],
+        async def _factory():
+            if scope[2]:
+                raise AssertionError("local system settings must not require Gateway")
+            return SimpleNamespace(dlq=_RemoteDlq())
+
+        cmds = SystemSettingsCommands(
+            _factory,
+            gateway_scope_fn=lambda: (scope[0], scope[1], scope[2]),
+            nexus_home_fn=lambda: home,
+        )
+
+        async def _fake_plugins(**_kw):
+            return {
+                "plugins": [
+                    {
+                        "record": {
+                            "id": "proxy",
+                            "state": "enabled",
+                            "manifest": {
+                                "name": "Proxy",
+                                "version": "0.3.9",
+                                "description": "Streams answers live",
+                                "capabilities": ["proxy.stream"],
+                            },
                         },
+                        "activeInDaemon": True,
+                        "desiredState": "enabled",
+                        "actualState": "active",
                     },
-                    "activeInDaemon": True,
-                    "desiredState": "enabled",
-                    "actualState": "active",
-                },
-                {
-                    "record": {
-                        "id": "weather",
-                        "state": "enabled",
-                        "manifest": {
-                            "name": "Weather",
-                            "version": "1.2.0",
-                            "description": "Weather checks",
-                            "capabilities": ["weather.read"],
+                    {
+                        "record": {
+                            "id": "weather",
+                            "state": "enabled",
+                            "manifest": {
+                                "name": "Weather",
+                                "version": "1.2.0",
+                                "description": "Weather checks",
+                                "capabilities": ["weather.read"],
+                            },
                         },
+                        "activeInDaemon": False,
+                        "desiredState": "enabled",
+                        "actualState": "failed",
+                        "failureReason": "Missing API key",
                     },
-                    "activeInDaemon": False,
-                    "desiredState": "enabled",
-                    "actualState": "failed",
-                    "failureReason": "Missing API key",
-                },
-            ]
-        }
+                ]
+            }
 
-    async def _fake_dlq(**_kw):
-        return {
-            "rows": [
-                {
-                    "inFlightId": "dlq_99",
-                    "sender": "operator",
-                    "recipientName": "helper",
-                    "bodyPreview": "Please summarize the build",
-                    "errorReason": "Harness not running",
-                    "deadLetteredAt": now_ms,
-                }
-            ],
-            "total": 1,
-        }
+        async def _fake_dlq(**_kw):
+            return {
+                "rows": [
+                    {
+                        "inFlightId": "dlq_99",
+                        "sender": "operator",
+                        "recipientName": "helper",
+                        "bodyPreview": "Please summarize the build",
+                        "errorReason": "Harness not running",
+                        "deadLetteredAt": now_ms,
+                    }
+                ],
+                "total": 1,
+            }
 
-    requeued: list[str] = []
-    purged: list[str] = []
+        async def _fake_doctor(**_kw):
+            return {
+                "healthy": False,
+                "agents": [
+                    {
+                        "agentId": "a_stuck",
+                        "name": "builder",
+                        "healthy": False,
+                        "diagnostics": [{"message": "Runtime not responding"}],
+                    }
+                ],
+            }
 
-    async def _fake_requeue(in_flight_id: str, **_kw):
-        requeued.append(in_flight_id)
-        return {"count": 1, "inFlightIds": [in_flight_id]}
+        async def _fake_harnesses(**_kw):
+            return {"harnesses": [{"kind": "codex", "installed": True, "error": "Sign-in expired"}]}
 
-    async def _fake_purge(in_flight_id: str, **_kw):
-        purged.append(in_flight_id)
-        return {"count": 1, "inFlightIds": [in_flight_id]}
+        monkeypatch.setattr(daemon_ipc, "query_plugins_list", _fake_plugins)
+        monkeypatch.setattr(daemon_ipc, "query_dlq_list", _fake_dlq)
+        monkeypatch.setattr(daemon_ipc, "query_agents_doctor", _fake_doctor)
+        monkeypatch.setattr(daemon_ipc, "query_harness_availability", _fake_harnesses)
 
-    async def _fake_doctor(**_kw):
-        return {
-            "healthy": False,
-            "agents": [
-                {
-                    "agentId": "a_stuck",
-                    "name": "builder",
-                    "healthy": False,
-                    "diagnostics": [{"message": "Runtime not responding"}],
-                }
-            ],
-        }
-
-    async def _fake_harnesses(**_kw):
-        return {"harnesses": [{"kind": "codex", "installed": True, "error": "Sign-in expired"}]}
-
-    monkeypatch.setattr(daemon_ipc, "query_plugins_list", _fake_plugins)
-    monkeypatch.setattr(daemon_ipc, "query_dlq_list", _fake_dlq)
-    monkeypatch.setattr(daemon_ipc, "requeue_dlq_entry", _fake_requeue)
-    monkeypatch.setattr(daemon_ipc, "purge_dlq_entry", _fake_purge)
-    monkeypatch.setattr(daemon_ipc, "query_agents_doctor", _fake_doctor)
-    monkeypatch.setattr(daemon_ipc, "query_harness_availability", _fake_harnesses)
-
-    status = await cmds.system_status(
-        SystemStatusArgs(expectedGatewayUrl="http://127.0.0.1:4788", expectedSourceGeneration="gen-1"),
-        SimpleNamespace(),
-    )
-    assert status["capabilities"]["pluginsList"] is True
-    assert status["capabilities"]["undelivered"] is True
-    assert status["capabilities"]["checkup"] is True
-    assert status["capabilities"]["logs"] is True
-    assert status["capabilities"]["recordingsFolder"] is True
-    assert status["logWarningsToday"] == 1
-    assert status["logRetentionDays"] == 3
-    assert [p["id"] for p in status["plugins"]] == ["proxy", "weather"]
-    assert status["plugins"][1]["running"] is False
-    assert status["plugins"][1]["error"] == "Missing API key"
-    assert len(status["undelivered"]) == 1
-    assert status["undelivered"][0]["id"] == "dlq_99"
-
-    checkup = await cmds.system_checkup(
-        SystemStatusArgs(expectedGatewayUrl="http://127.0.0.1:4788", expectedSourceGeneration="gen-1"),
-        SimpleNamespace(),
-    )
-    finding_ids = {item["id"] for item in checkup["findings"]}
-    assert "agent-doctor:a_stuck" in finding_ids
-    assert "plugin:weather" in finding_ids
-    assert "harness:codex" in finding_ids
-
-    await cmds.system_dlq_retry(
-        SystemDlqActionArgs(inFlightId="dlq_99", expectedGatewayUrl="http://127.0.0.1:4788", expectedSourceGeneration="gen-1"),
-        SimpleNamespace(),
-    )
-    await cmds.system_dlq_dismiss(
-        SystemDlqActionArgs(inFlightId="dlq_99", expectedGatewayUrl="http://127.0.0.1:4788", expectedSourceGeneration="gen-1"),
-        SimpleNamespace(),
-    )
-    assert requeued == ["dlq_99"]
-    assert purged == ["dlq_99"]
-
-    rec_updated = await cmds.recording_root_set(
-        RecordingRootSetArgs(root=str(rec_dir), expectedGatewayUrl="http://127.0.0.1:4788", expectedSourceGeneration="gen-1"),
-        SimpleNamespace(),
-    )
-    assert rec_updated["configured"] is True
-    assert rec_updated["path"] == str(rec_dir)
-    assert rec_updated["bytes"] == 6
-
-    with pytest.raises(PluginCommandError) as stale_err:
-        await cmds.recording_root_set(
-            RecordingRootSetArgs(root=None, expectedGatewayUrl="http://127.0.0.1:4788", expectedSourceGeneration="gen-old"),
+        status = await cmds.system_status(
+            SystemStatusArgs(expectedGatewayUrl="http://127.0.0.1:4788", expectedSourceGeneration="gen-1"),
             SimpleNamespace(),
         )
-    assert stale_err.value.kind == "stale"
+        assert status["capabilities"]["pluginsList"] is True
+        assert status["capabilities"]["undelivered"] is True
+        assert status["capabilities"]["undeliveredActions"] is False
+        assert status["capabilities"]["checkup"] is True
+        assert status["capabilities"]["logs"] is True
+        assert status["capabilities"]["recordingsFolder"] is True
+        assert status["recordingsExists"] is False
+        assert status["logWarningsToday"] == 1
+        assert status["logRetentionDays"] == 3
+        assert [p["id"] for p in status["plugins"]] == ["proxy", "weather"]
+        assert status["plugins"][1]["running"] is False
+        assert status["plugins"][1]["error"] == "Missing API key"
+        assert len(status["undelivered"]) == 1
+        assert status["undelivered"][0]["id"] == "dlq_99"
 
-    scope[0], scope[1], scope[2] = "https://remote.example", "gen-2", False
-    with pytest.raises(PluginCommandError) as remote_err:
-        await cmds.recording_root_set(
-            RecordingRootSetArgs(root=None, expectedGatewayUrl="https://remote.example", expectedSourceGeneration="gen-2"),
+        # Local daemon IPC unavailability never falls back to Gateway HTTP.
+        async def _ipc_down(**_kw):
+            raise daemon_ipc.DaemonIpcUnavailable("down")
+
+        monkeypatch.setattr(daemon_ipc, "query_plugins_list", _ipc_down)
+        monkeypatch.setattr(daemon_ipc, "query_dlq_list", _ipc_down)
+        offline_status = await cmds.system_status(
+            SystemStatusArgs(expectedGatewayUrl="http://127.0.0.1:4788", expectedSourceGeneration="gen-1"),
             SimpleNamespace(),
         )
-    assert remote_err.value.kind == "forbidden"
+        assert offline_status["capabilities"]["pluginsList"] is False
+        assert offline_status["capabilities"]["undelivered"] is False
+        assert offline_status["capabilities"]["undeliveredActions"] is False
+
+        monkeypatch.setattr(daemon_ipc, "query_plugins_list", _fake_plugins)
+        monkeypatch.setattr(daemon_ipc, "query_dlq_list", _fake_dlq)
+
+        checkup = await cmds.system_checkup(
+            SystemStatusArgs(expectedGatewayUrl="http://127.0.0.1:4788", expectedSourceGeneration="gen-1"),
+            SimpleNamespace(),
+        )
+        finding_ids = {item["id"] for item in checkup["findings"]}
+        assert "agent-doctor:a_stuck" in finding_ids
+        assert "plugin:weather" in finding_ids
+        assert "harness:codex" in finding_ids
+
+        # Local DLQ mutations are honestly unsupported until the local daemon exposes them.
+        with pytest.raises(PluginCommandError) as local_retry_err:
+            await cmds.system_dlq_retry(
+                SystemDlqActionArgs(inFlightId="dlq_99", expectedGatewayUrl="http://127.0.0.1:4788", expectedSourceGeneration="gen-1"),
+                SimpleNamespace(),
+            )
+        assert local_retry_err.value.kind == "unsupported"
+        with pytest.raises(PluginCommandError) as local_dismiss_err:
+            await cmds.system_dlq_dismiss(
+                SystemDlqActionArgs(inFlightId="dlq_99", expectedGatewayUrl="http://127.0.0.1:4788", expectedSourceGeneration="gen-1"),
+                SimpleNamespace(),
+            )
+        assert local_dismiss_err.value.kind == "unsupported"
+
+        rec_updated = await cmds.recording_root_set(
+            RecordingRootSetArgs(root=str(rec_dir), expectedGatewayUrl="http://127.0.0.1:4788", expectedSourceGeneration="gen-1"),
+            SimpleNamespace(),
+        )
+        assert rec_updated["configured"] is True
+        assert rec_updated["path"] == str(rec_dir)
+        assert rec_updated["exists"] is True
+        assert rec_updated["bytes"] == 6
+
+        with pytest.raises(PluginCommandError) as stale_err:
+            await cmds.recording_root_set(
+                RecordingRootSetArgs(root=None, expectedGatewayUrl="http://127.0.0.1:4788", expectedSourceGeneration="gen-old"),
+                SimpleNamespace(),
+            )
+        assert stale_err.value.kind == "stale"
+
+        # Remote scope: DLQ actions require a confirmed count == 1 (never default missing count to 1).
+        scope[0], scope[1], scope[2] = "https://remote.example", "gen-2", False
+        remote_dlq_responses["retry"] = [{}, {"count": 0}, {"count": 1}]
+        remote_dlq_responses["discard"] = [{}, {"count": 0}, {"count": 1}]
+
+        with pytest.raises(PluginCommandError) as missing_retry:
+            await cmds.system_dlq_retry(
+                SystemDlqActionArgs(inFlightId="dlq_99", expectedGatewayUrl="https://remote.example", expectedSourceGeneration="gen-2"),
+                SimpleNamespace(),
+            )
+        assert missing_retry.value.kind == "upstream"
+
+        with pytest.raises(PluginCommandError) as zero_retry:
+            await cmds.system_dlq_retry(
+                SystemDlqActionArgs(inFlightId="dlq_99", expectedGatewayUrl="https://remote.example", expectedSourceGeneration="gen-2"),
+                SimpleNamespace(),
+            )
+        assert zero_retry.value.kind == "not_found"
+
+        ok_retry = await cmds.system_dlq_retry(
+            SystemDlqActionArgs(inFlightId="dlq_99", expectedGatewayUrl="https://remote.example", expectedSourceGeneration="gen-2"),
+            SimpleNamespace(),
+        )
+        assert ok_retry == {"inFlightId": "dlq_99", "count": 1}
+
+        with pytest.raises(PluginCommandError) as missing_dismiss:
+            await cmds.system_dlq_dismiss(
+                SystemDlqActionArgs(inFlightId="dlq_99", expectedGatewayUrl="https://remote.example", expectedSourceGeneration="gen-2"),
+                SimpleNamespace(),
+            )
+        assert missing_dismiss.value.kind == "upstream"
+
+        with pytest.raises(PluginCommandError) as zero_dismiss:
+            await cmds.system_dlq_dismiss(
+                SystemDlqActionArgs(inFlightId="dlq_99", expectedGatewayUrl="https://remote.example", expectedSourceGeneration="gen-2"),
+                SimpleNamespace(),
+            )
+        assert zero_dismiss.value.kind == "not_found"
+
+        ok_dismiss = await cmds.system_dlq_dismiss(
+            SystemDlqActionArgs(inFlightId="dlq_99", expectedGatewayUrl="https://remote.example", expectedSourceGeneration="gen-2"),
+            SimpleNamespace(),
+        )
+        assert ok_dismiss == {"inFlightId": "dlq_99", "count": 1}
+
+        with pytest.raises(PluginCommandError) as remote_err:
+            await cmds.recording_root_set(
+                RecordingRootSetArgs(root=None, expectedGatewayUrl="https://remote.example", expectedSourceGeneration="gen-2"),
+                SimpleNamespace(),
+            )
+        assert remote_err.value.kind == "forbidden"

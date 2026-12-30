@@ -239,7 +239,7 @@ class SystemSettingsCommands:
                 raw_payload = await _daemon_ipc.query_plugins_list(nexus_home=self._nexus_home_fn())
             except _daemon_ipc.DaemonIpcUnavailable:
                 raw_payload = None
-        if raw_payload is None:
+        else:
             try:
                 client = await self._nexus_factory()
                 transport = getattr(client, "_transport", None) or getattr(client, "transport", None)
@@ -263,7 +263,7 @@ class SystemSettingsCommands:
                 raw_payload = await _daemon_ipc.query_dlq_list(limit=50, nexus_home=self._nexus_home_fn())
             except _daemon_ipc.DaemonIpcUnavailable:
                 raw_payload = None
-        if raw_payload is None:
+        else:
             try:
                 client = await self._nexus_factory()
                 transport = getattr(client, "_transport", None) or getattr(client, "transport", None)
@@ -321,6 +321,7 @@ class SystemSettingsCommands:
                 "updates": False,
                 "checkup": is_local,
                 "undelivered": dlq_ok,
+                "undeliveredActions": dlq_ok and (not is_local),
                 "pluginsList": plugins_ok,
                 "webConsole": False,
                 "logs": logs_available,
@@ -345,6 +346,7 @@ class SystemSettingsCommands:
             "recordingsPath": recordings_info["path"] if recordings_info else None,
             "recordingsConfigured": bool(recordings_info["configured"]) if recordings_info else False,
             "recordingsDefaultPath": recordings_info["defaultPath"] if recordings_info else None,
+            "recordingsExists": bool(recordings_info["exists"]) if recordings_info else False,
             "recordingsBytes": recordings_info["bytes"] if recordings_info else None,
             "recordingsError": recordings_info["error"] if recordings_info else None,
             "searchIndexBytes": None,
@@ -455,6 +457,26 @@ class SystemSettingsCommands:
 
         return {"checkedAt": checked_at, "findings": findings}
 
+    @staticmethod
+    def _require_confirmed_single_row(outcome: Any, *, action_label: str) -> int:
+        raw_count = outcome.get("count") if isinstance(outcome, dict) else None
+        if not isinstance(raw_count, int) or isinstance(raw_count, bool):
+            raise PluginCommandError(
+                f"Nexus did not confirm {action_label} this undelivered message.",
+                kind="upstream",
+            )
+        if raw_count == 0:
+            raise PluginCommandError(
+                "That message is no longer waiting in the undelivered queue.",
+                kind="not_found",
+            )
+        if raw_count != 1:
+            raise PluginCommandError(
+                f"Unexpected row count ({raw_count}) when {action_label} this undelivered message.",
+                kind="upstream",
+            )
+        return 1
+
     async def system_dlq_retry(
         self, body: SystemDlqActionArgs, app_handle: Any
     ) -> dict[str, Any]:
@@ -464,23 +486,18 @@ class SystemSettingsCommands:
             body.expected_source_generation,
         )
         if is_local:
-            try:
-                res = await _daemon_ipc.requeue_dlq_entry(
-                    body.in_flight_id, nexus_home=self._nexus_home_fn()
-                )
-            except (_daemon_ipc.DaemonIpcUnavailable, _daemon_ipc.DaemonIpcCommandRefused) as err:
-                raise PluginCommandError(str(err) or "Could not retry undelivered message", kind="upstream") from err
-            except _daemon_ipc.DaemonIpcCommandUncertain as err:
-                raise PluginCommandError(str(err) or "Retry status could not be confirmed", kind="upstream") from err
-            count = res.get("count") if isinstance(res, dict) and isinstance(res.get("count"), int) else 1
-            return {"inFlightId": body.in_flight_id, "count": count}
+            raise PluginCommandError(
+                "Requeueing undelivered messages on the local Nexus is not supported by this Nexus daemon yet.",
+                kind="unsupported",
+            )
 
         client = await self._nexus_factory()
         try:
             outcome = await client.dlq.retry(body.in_flight_id)
         except NexusError as err:
-            raise PluginCommandError(str(err) or "Could not retry undelivered message", kind=err.kind) from err
-        return {"inFlightId": body.in_flight_id, "count": int(outcome.get("count") or 0)}
+            raise PluginCommandError(str(err) or "Could not requeue undelivered message", kind=err.kind) from err
+        confirmed = self._require_confirmed_single_row(outcome, action_label="requeueing")
+        return {"inFlightId": body.in_flight_id, "count": confirmed}
 
     async def system_dlq_dismiss(
         self, body: SystemDlqActionArgs, app_handle: Any
@@ -491,23 +508,18 @@ class SystemSettingsCommands:
             body.expected_source_generation,
         )
         if is_local:
-            try:
-                res = await _daemon_ipc.purge_dlq_entry(
-                    body.in_flight_id, nexus_home=self._nexus_home_fn()
-                )
-            except (_daemon_ipc.DaemonIpcUnavailable, _daemon_ipc.DaemonIpcCommandRefused) as err:
-                raise PluginCommandError(str(err) or "Could not dismiss undelivered message", kind="upstream") from err
-            except _daemon_ipc.DaemonIpcCommandUncertain as err:
-                raise PluginCommandError(str(err) or "Dismiss status could not be confirmed", kind="upstream") from err
-            count = res.get("count") if isinstance(res, dict) and isinstance(res.get("count"), int) else 1
-            return {"inFlightId": body.in_flight_id, "count": count}
+            raise PluginCommandError(
+                "Dismissing undelivered messages on the local Nexus is not supported by this Nexus daemon yet.",
+                kind="unsupported",
+            )
 
         client = await self._nexus_factory()
         try:
             outcome = await client.dlq.discard(body.in_flight_id)
         except NexusError as err:
             raise PluginCommandError(str(err) or "Could not dismiss undelivered message", kind=err.kind) from err
-        return {"inFlightId": body.in_flight_id, "count": int(outcome.get("count") or 0)}
+        confirmed = self._require_confirmed_single_row(outcome, action_label="dismissing")
+        return {"inFlightId": body.in_flight_id, "count": confirmed}
 
     async def recording_root_set(
         self, body: RecordingRootSetArgs, app_handle: Any

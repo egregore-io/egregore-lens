@@ -411,7 +411,7 @@ export function useNexusSettings(
       setUndeliveredNotice(null);
       try {
         await retryUndeliveredMessageCommand(ui, id);
-        setUndeliveredNotice({ tone: "good", text: "Sent again." });
+        setUndeliveredNotice({ tone: "good", text: "Requeued for delivery." });
       } catch (error) {
         setUndeliveredNotice({
           tone: "error",

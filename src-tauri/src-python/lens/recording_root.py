@@ -15,6 +15,13 @@ _ROOT_ASSIGN_RE = re.compile(r"^(\s*)root(\s*=\s*.*)$")
 _MAX_SCAN_ENTRIES = 20_000
 
 
+def _is_reparse_point(info: os.stat_result) -> bool:
+    return bool(
+        getattr(info, "st_file_attributes", 0)
+        & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+    )
+
+
 def _is_private_dir(path: Path) -> bool:
     try:
         info = path.lstat()
@@ -22,11 +29,59 @@ def _is_private_dir(path: Path) -> bool:
         return False
     if not stat.S_ISDIR(info.st_mode):
         return False
-    if getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0):
+    if _is_reparse_point(info):
         return False
     if os.name == "nt":
         return True
     return hasattr(os, "getuid") and info.st_uid == os.getuid()
+
+
+def _validate_checked_dir(candidate: Path, *, private_leaf: bool) -> None:
+    """Validate directory and every ancestor to match Nexus recording path rules."""
+    posix = os.name != "nt"
+    current_uid = os.getuid() if posix and hasattr(os, "getuid") else None
+    current = candidate
+    while True:
+        try:
+            info = current.lstat()
+        except FileNotFoundError as exc:
+            if current == candidate:
+                raise ValueError("The configured recording folder does not exist.") from exc
+            raise ValueError("An ancestor directory of the recording folder does not exist.") from exc
+        except OSError as exc:
+            raise ValueError("Could not inspect the recording folder path.") from exc
+
+        if stat.S_ISLNK(info.st_mode) or _is_reparse_point(info):
+            raise ValueError("The recording folder path cannot contain symbolic links.")
+
+        if posix and current_uid is not None and info.st_uid not in (0, current_uid):
+            raise ValueError("The recording folder or an ancestor directory is owned by another user.")
+
+        mode = stat.S_IMODE(info.st_mode)
+        if current == candidate:
+            if not stat.S_ISDIR(info.st_mode):
+                raise ValueError("The recording folder path must be an existing directory.")
+            if posix and private_leaf and (
+                (current_uid is not None and info.st_uid != current_uid)
+                or (mode & 0o077) != 0
+            ):
+                raise ValueError(
+                    "The recording folder must be owned by you with private permissions (0700)."
+                )
+            if posix and not private_leaf and (mode & 0o022) != 0:
+                raise ValueError("The recording folder permissions are too open.")
+        else:
+            if not stat.S_ISDIR(info.st_mode) or (
+                posix and (mode & 0o022) != 0 and not (mode & 0o1000)
+            ):
+                raise ValueError(
+                    "An ancestor directory of the recording folder is writable by other users."
+                )
+
+        parent = current.parent
+        if parent == current:
+            break
+        current = parent
 
 
 def _validate_recording_path(raw: str) -> Path:
@@ -34,14 +89,17 @@ def _validate_recording_path(raw: str) -> Path:
         raise ValueError("Choose an absolute folder path for recordings.")
     cleaned = raw.strip()
     candidate = Path(cleaned)
-    if not candidate.is_absolute() or ".." in candidate.parts:
-        raise ValueError("Recording folder must be an absolute path without '..'.")
-    if candidate.is_symlink() or not _is_private_dir(candidate):
-        raise ValueError("The chosen recording folder must exist as a private directory (not a symlink).")
+    if (
+        not candidate.is_absolute()
+        or ".." in candidate.parts
+        or os.path.normpath(cleaned) != cleaned
+    ):
+        raise ValueError("Recording folder must be a normalized absolute path without '..'.")
+    _validate_checked_dir(candidate, private_leaf=True)
     return candidate
 
 
-def configured_recording_root(home: Path) -> Path | None:
+def _read_configured_root_raw(home: Path) -> str | None:
     try:
         config_path = home / "nexus.toml"
         if config_path.is_symlink():
@@ -55,12 +113,16 @@ def configured_recording_root(home: Path) -> Path | None:
     if "root" not in section:
         return None
     raw = section["root"]
-    if not isinstance(raw, str) or not Path(raw).is_absolute() or ".." in Path(raw).parts:
+    if not isinstance(raw, str) or not raw.strip():
         raise ValueError("Invalid recording folder in nexus.toml")
-    root = Path(raw)
-    if root.is_symlink() or not root.is_dir():
-        raise ValueError("The configured PACT recording folder is unavailable")
-    return root
+    return raw.strip()
+
+
+def configured_recording_root(home: Path) -> Path | None:
+    raw = _read_configured_root_raw(home)
+    if raw is None:
+        return None
+    return _validate_recording_path(raw)
 
 
 def _bounded_dir_bytes(root: Path) -> int | None:
@@ -95,24 +157,46 @@ def inspect_recording_root(home: Path) -> dict[str, Any]:
     """Inspect the active recording folder from $NEXUS_HOME/nexus.toml without creating it."""
     default_root = home / "recordings"
     try:
-        configured = configured_recording_root(home)
+        raw_configured = _read_configured_root_raw(home)
     except (ValueError, OSError, tomllib.TOMLDecodeError) as exc:
+        default_exists = default_root.is_dir() and not default_root.is_symlink()
         return {
             "path": str(default_root),
             "configured": False,
             "defaultPath": str(default_root),
-            "exists": default_root.is_dir() and not default_root.is_symlink(),
-            "bytes": _bounded_dir_bytes(default_root),
+            "exists": default_exists,
+            "bytes": _bounded_dir_bytes(default_root) if default_exists else None,
             "error": str(exc),
         }
-    active = configured if configured is not None else default_root
-    exists = active.is_dir() and not active.is_symlink()
+
+    if raw_configured is not None:
+        try:
+            validated = _validate_recording_path(raw_configured)
+        except ValueError as exc:
+            return {
+                "path": raw_configured,
+                "configured": True,
+                "defaultPath": str(default_root),
+                "exists": False,
+                "bytes": None,
+                "error": str(exc),
+            }
+        return {
+            "path": str(validated),
+            "configured": True,
+            "defaultPath": str(default_root),
+            "exists": True,
+            "bytes": _bounded_dir_bytes(validated),
+            "error": None,
+        }
+
+    exists = default_root.is_dir() and not default_root.is_symlink()
     return {
-        "path": str(active),
-        "configured": configured is not None,
+        "path": str(default_root),
+        "configured": False,
         "defaultPath": str(default_root),
         "exists": exists,
-        "bytes": _bounded_dir_bytes(active) if exists else None,
+        "bytes": _bounded_dir_bytes(default_root) if exists else None,
         "error": None,
     }
 

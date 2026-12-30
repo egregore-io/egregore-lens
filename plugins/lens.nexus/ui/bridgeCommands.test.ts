@@ -1,3 +1,4 @@
+import { rosterFixture } from "./rosterFixture";
 import { describe, expect, it, vi } from "vitest";
 import { BridgeLiveHub, type BridgeLiveHubEvent } from "./bridgeChatReader";
 import {
@@ -65,7 +66,7 @@ function createMockBridgeHub(): MockBridge {
 describe("BridgeCommandsClient (local bridge sending without Gateway)", () => {
   it("requires both send and operator_proof capabilities and refuses commands while offline without queueing", async () => {
     const mock = createMockBridgeHub();
-    const client = new BridgeCommandsClient(mock.hub);
+    const client = new BridgeCommandsClient(mock.hub, rosterFixture(mock.hub));
 
     expect(client.isAvailable()).toBe(false);
     mock.setAvailable(["live_wal", "send"]);
@@ -89,7 +90,7 @@ describe("BridgeCommandsClient (local bridge sending without Gateway)", () => {
   it("sends chat.prompt, chat.send, chat.stop (turnId guard), chat.steer, and question.answer with exact Nexus shapes", async () => {
     const mock = createMockBridgeHub();
     mock.setAvailable(["live_wal", "send", "operator_proof"]);
-    const client = new BridgeCommandsClient(mock.hub);
+    const client = new BridgeCommandsClient(mock.hub, rosterFixture(mock.hub));
 
     // 1. Direct session prompt -> chat.prompt
     mock.setHandler(async () => ({ ok: true, callId: "cm_p1", status: "done", result: { delivered: true } }));
@@ -223,7 +224,7 @@ describe("BridgeCommandsClient (local bridge sending without Gateway)", () => {
   it("drives HookRequestStore open + reply + settle for permissions and questions completely without Gateway", async () => {
     const mock = createMockBridgeHub();
     mock.setAvailable(["live_wal", "send", "operator_proof"]);
-    const client = new BridgeCommandsClient(mock.hub);
+    const client = new BridgeCommandsClient(mock.hub, rosterFixture(mock.hub));
 
     const backendInvoke = vi.fn().mockRejectedValue(new Error("Gateway is OFF — must not be called"));
     const store = new HookRequestStore({
@@ -497,7 +498,7 @@ describe("messages that arrived over the direct way", () => {
   it("are told with their own Gateway and time, but only when it is certain and to an agent", async () => {
     const mock = createMockBridgeHub();
     mock.setAvailable(["send", "operator_proof"]);
-    const client = new BridgeCommandsClient(mock.hub);
+    const client = new BridgeCommandsClient(mock.hub, rosterFixture(mock.hub));
     let gateway = "http://127.0.0.1:19999";
     client.gatewayNow = () => gateway;
     const told: unknown[] = [];
@@ -528,7 +529,7 @@ describe("messages that arrived over the direct way", () => {
   it("follows one that is being checked to its end, without sending it again", async () => {
     const mock = createMockBridgeHub();
     mock.setAvailable(["send", "operator_proof"]);
-    const client = new BridgeCommandsClient(mock.hub);
+    const client = new BridgeCommandsClient(mock.hub, rosterFixture(mock.hub));
     let gateway = "http://127.0.0.1:19999";
     client.gatewayNow = () => gateway;
     const told: { text: string; sentAtMs: number; gatewayUrl: string; agentId?: string }[] = [];

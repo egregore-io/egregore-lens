@@ -61,7 +61,6 @@ const ALLOWED_CORE_QUERIES = new Set([
 ]);
 
 const ALLOWED_LIVE_COMMANDS = new Set([
-  "chat.prompt",
   "chat.send",
   "chat.stop",
   "chat.steer",
@@ -69,11 +68,8 @@ const ALLOWED_LIVE_COMMANDS = new Set([
   "question.answer",
   "agent.model",
   "agent.effort",
-  "agent.spawn",
-  "agent.stop",
   "agent.evict",
   "agent.delete",
-  "agent.resume",
   "agent.restart",
   "agent.rename",
   "agent.kill",
@@ -114,8 +110,6 @@ const ALLOWED_LIVE_COMMANDS = new Set([
 ]);
 
 const LONG_LIFECYCLE_COMMANDS = new Set([
-  "agent.spawn",
-  "agent.resume",
   "agent.restart",
   "agent.switch_mode",
   "session.fork",

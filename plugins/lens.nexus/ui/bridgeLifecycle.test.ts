@@ -1,3 +1,4 @@
+import { rosterFixture } from "./rosterFixture";
 import { describe, expect, it, vi } from "vitest";
 import { AgentLifecycleTracker } from "./agentLifecycle";
 import type { BridgeLiveHub, BridgeLiveHubEvent } from "./bridgeChatReader";
@@ -65,7 +66,7 @@ function createMockBridgeHub(): MockBridge {
 describe("bridgeLifecycle (spawn, stop, resume, restart, and harness queries over local bridge)", () => {
   it("gates lifecycle commands behind agent_lifecycle + send + operator_proof", async () => {
     const mock = createMockBridgeHub();
-    const commands = new BridgeCommandsClient(mock.hub);
+    const commands = new BridgeCommandsClient(mock.hub, rosterFixture(mock.hub));
 
     mock.setAvailable(["live_wal", "agents", "send", "operator_proof"]);
     expect(commands.isAvailable()).toBe(true);
@@ -98,7 +99,7 @@ describe("bridgeLifecycle (spawn, stop, resume, restart, and harness queries ove
         state: "starting",
       },
     }));
-    const commands = new BridgeCommandsClient(mock.hub);
+    const commands = new BridgeCommandsClient(mock.hub, rosterFixture(mock.hub));
 
     const input = buildBridgeSpawnInput(
       {
@@ -170,7 +171,7 @@ describe("bridgeLifecycle (spawn, stop, resume, restart, and harness queries ove
   it("drives AgentLifecycleTracker stop and resume cleanly over signed live.command without Gateway", async () => {
     const mock = createMockBridgeHub();
     mock.setAvailable(["agents", "send", "operator_proof", "agent_lifecycle"]);
-    const commands = new BridgeCommandsClient(mock.hub);
+    const commands = new BridgeCommandsClient(mock.hub, rosterFixture(mock.hub));
     const settledCalls = vi.fn();
     const transport = createBridgeLifecycleTransport(commands, {
       now: () => 1_700_000_000_000,
@@ -251,7 +252,7 @@ describe("bridgeLifecycle (spawn, stop, resume, restart, and harness queries ove
       }
       return { kind: "claude", status: "ok", refreshing: false, models: [] };
     });
-    const commands = new BridgeCommandsClient(mock.hub);
+    const commands = new BridgeCommandsClient(mock.hub, rosterFixture(mock.hub));
 
     const avail = await commands.readHarnessAvailability();
     expect(avail).toMatchObject({ checkedAtMs: 123 });
@@ -433,7 +434,7 @@ describe("bridgeLifecycle (spawn, stop, resume, restart, and harness queries ove
       return { ok: true, status: "done", result: { status: "evicted" } };
     });
 
-    const commands = new BridgeCommandsClient(mock.hub);
+    const commands = new BridgeCommandsClient(mock.hub, rosterFixture(mock.hub));
 
     const rawDoctor = await commands.readAgentDoctor({ name: "s_worker_1", includeStopped: true });
     const projectedDoctor = projectBridgeAgentDoctor(rawDoctor, { sessionId: "s_worker_1" });

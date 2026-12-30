@@ -127,7 +127,6 @@ describe("bridgeLiveHost IPC request allowlist", () => {
 
     // Exact allowlisted inner live commands pass through, stripping any renderer-supplied operatorProof.
     for (const innerCmd of [
-      "chat.prompt",
       "chat.send",
       "chat.stop",
       "chat.steer",
@@ -135,11 +134,8 @@ describe("bridgeLiveHost IPC request allowlist", () => {
       "question.answer",
       "agent.model",
       "agent.effort",
-      "agent.spawn",
-      "agent.stop",
       "agent.evict",
       "agent.delete",
-      "agent.resume",
       "agent.restart",
       "agent.rename",
       "agent.kill",
@@ -245,7 +241,12 @@ describe("bridgeLiveHost IPC request allowlist", () => {
       );
     }
 
-    assert.equal(forwarded.length, 92);
+    for (const method of ["agent.spawn", "agent.stop", "agent.resume", "chat.prompt"]) {
+      assert.equal((await ipcMain.invoke(REQUEST_CHANNEL, event, {
+        method: "live.command", params: { callId: "old-route", method, params: {} },
+      })).ok, false);
+    }
+    assert.equal(forwarded.length, 88);
     assert.equal((await ipcMain.invoke(REQUEST_CHANNEL, event, {
       method: "core.query", params: { method: "agents.roster", params: {} },
     })).ok, false);

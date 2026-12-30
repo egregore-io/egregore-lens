@@ -1,5 +1,6 @@
+import type { BridgeLiveHub } from "./bridgeChatReader";
 // Feed the existing recorded roster responses to the real SDK decoder.
-export function rosterFixture() {
+export function rosterFixture(hub?: BridgeLiveHub) {
   return {
     retire() {},
     async connect() {
@@ -8,9 +9,15 @@ export function rosterFixture() {
         current: () => true,
         capabilities: [],
         daemonBootId: "ipc-boot",
+        observe(): never { throw new Error("Unexpected deferred call"); },
         transport: {
           async write(bytes: Uint8Array) {
             const call = JSON.parse(new TextDecoder().decode(bytes));
+            if (call.method === "live.command") {
+              const result = hub ? await hub.request(call.method, call.params)
+                : (await window.lensElectron?.bridgeLive?.request?.(call.method, call.params))?.result;
+              return new TextEncoder().encode(JSON.stringify({ callId: call.params.callId, ...(result as object) }));
+            }
             if (call.method !== "agents.roster") throw new Error("Unexpected fixture request");
             const reply = await window.lensElectron?.bridgeLive?.request?.("core.query", call);
             if (!reply?.ok) throw new Error("Roster unavailable");

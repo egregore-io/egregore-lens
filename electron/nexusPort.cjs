@@ -82,11 +82,12 @@ function nexusWindows(connect, objects) {
       scope.generation === generation && !sender.isDestroyed() && sender.mainFrame === frame;
     if (!current() || !(bytes instanceof Uint8Array) || bytes.length > 65536) return "not_reached";
     const sdk = objects();
+    let launch;
     const authorize = call => {
       if (!current() || call.mode !== "query") return false;
       let bound = false;
       const lookup = (kind, id) => {
-        const row = scope.rows.get(kind)?.get(id);
+        const row = kind === "Program" && launch?.kind === id && scope.hasRoster ? launch : scope.rows.get(kind)?.get(id);
         if (row) bound = true;
         return row;
       };
@@ -96,10 +97,24 @@ function nexusWindows(connect, objects) {
     try {
       const decode = data => JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(data));
       const call = decode(bytes);
+      if (call.method === "live.command" && call.params?.method === sdk.Agent.startMethod) {
+        // This launch has no existing agent. Check its program in the host and
+        // keep the resulting permission private to this single signed request.
+        if (!scope.nexus.nodeId || !scope.hasRoster) return "not_reached";
+        const programs = await sdk.Program.list({ ...scope.nexus, current, signal: scope.controller.signal });
+        if (programs.state !== "done" || !current()) return "not_reached";
+        const matches = programs.value.harnesses.filter(item => item.kind === call.params.params?.kind);
+        if (matches.length !== 1) return "not_reached";
+        launch = matches[0];
+      }
       if (!authorize(call)) return "not_reached";
       const kind = call.method === sdk.Agent.roster ? "Agent" :
         sdk.Question && call.method === sdk.Question.pendingMethod ? "Question" : undefined;
       const rows = new Map();
+      if (kind === "Agent") {
+        scope.hasRoster = false;
+        scope.rows.delete("AgentSession");
+      }
       if (kind) scope.rows.set(kind, rows);
       const reply = await scope.nexus.transport.write(bytes, { signal: scope.controller.signal,
         current, authorize, operator: call.method !== "live.command" });
@@ -110,15 +125,25 @@ function nexusWindows(connect, objects) {
         const agents = kind === "Agent";
         if (agents && value.nodeId !== scope.nexus.nodeId) return "unknown";
         const list = agents ? sdk.Agent.decodeRoster(value).agents : sdk.Question.decodePending(value).items;
-        const verified = new Map();
+        const verified = new Map(), sessions = new Map();
         for (const row of list) {
           const id = agents ? row.agentId : row.requestId;
           if (verified.has(id) || (!agents && call.params.sessionId && row.sessionId !== call.params.sessionId))
             return "unknown";
+          if (agents && row.sessionId) {
+            if (sessions.has(row.sessionId)) return "unknown";
+            sessions.set(row.sessionId, row);
+          }
           verified.set(id, row);
         }
         // A fresh local daemon can have no node ID. Its roster is read-only.
-        if (scope.nexus.nodeId) scope.rows.set(kind, verified);
+        if (scope.nexus.nodeId) {
+          scope.rows.set(kind, verified);
+          if (agents) {
+            scope.hasRoster = true;
+            scope.rows.set("AgentSession", sessions);
+          }
+        }
       }
       return reply;
     } catch (error) {

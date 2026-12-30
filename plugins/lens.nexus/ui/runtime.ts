@@ -2997,7 +2997,7 @@ export class NexusUi {
           ...input,
         }),
     });
-    this.bridgeCommands = new BridgeCommandsClient(this.bridgeLive);
+    this.bridgeCommands = new BridgeCommandsClient(this.bridgeLive, ctx.nexus);
     this.bridgeCommands.gatewayNow = () => this.store.getSnapshot().status?.gatewayUrl ?? null;
     this.bridgeMcpGrants = new BridgeMcpGrantsClient(this.bridgeLive);
     registerMcpGrantsBridgeUi(this.ctx.backend, this);

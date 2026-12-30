@@ -10,6 +10,7 @@
 //   `"failed"` and NEVER auto-retried.
 // - `chat.send` uses `clientMessageId` as `callId` / `idempotencyKey`.
 
+import { Agent, type Answer, type ObjectBinding } from "@egregore/nexus-sdk/objects";
 import { BridgeLiveHub, type BridgeLiveHubEvent } from "./bridgeChatReader";
 
 export type BridgeCommandOutcome<T = unknown> =
@@ -321,7 +322,7 @@ export class BridgeCommandsClient {
   private settleArrivalsAgain = false;
   private unsubscribeHub: (() => void) | null = null;
 
-  constructor(hub: BridgeLiveHub) {
+  constructor(hub: BridgeLiveHub, private readonly nexus?: { connect(): Promise<ObjectBinding> }) {
     this.hub = hub;
   }
 
@@ -569,16 +570,29 @@ export class BridgeCommandsClient {
     }
   }
 
+  private async agentCall(callId: string, lifecycle: boolean, run: (binding: ObjectBinding) => Promise<Answer<unknown>>): Promise<BridgeCommandOutcome> {
+    const unavailable = { status: "not_sent" as const, callId, message: "The local agent is unavailable." };
+    if (!this.nexus || !(lifecycle ? this.isLifecycleAvailable() : this.isAvailable())) return unavailable;
+    let binding: ObjectBinding;
+    try { binding = await this.nexus.connect(); } catch { return unavailable; }
+    if (!binding.current() || !(lifecycle ? this.isLifecycleAvailable() : this.isAvailable())) return unavailable;
+    try {
+      const answer = await run(binding);
+      const result = answer.state === "accepted" ? await answer.completion : answer;
+      if (result.state === "done") return { status: "done", callId, result: result.value };
+      if (result.state === "refused") return { status: "rejected", callId, message: result.reason };
+      if (result.state === "not_reached") return unavailable;
+    } catch { /* A thrown transport error cannot prove non-delivery. */ }
+    return { status: "unknown", callId, message: "Nexus couldn’t confirm delivery." };
+  }
+
   promptChat(input: BridgeChatPromptInput): Promise<BridgeCommandOutcome> {
     const callId = input.clientMessageId.trim();
-    const params: Record<string, unknown> = {
-      name: input.name,
-      text: input.text,
-      clientMessageId: callId,
-    };
-    if (input.agentId?.trim()) params.agentId = input.agentId.trim();
-    if (input.expectedSessionId?.trim()) params.expectedSessionId = input.expectedSessionId.trim();
-    return this.tellArrival(input, callId, () => this.runLiveCommand(callId, "chat.prompt", params));
+    const agentId = input.agentId?.trim(), sessionId = input.expectedSessionId?.trim();
+    const { name, text } = input;
+    if (!agentId || !sessionId) return Promise.resolve({ status: "not_sent", callId, message: "Select a current agent session." });
+    return this.tellArrival(input, callId, () => this.agentCall(callId, false, binding =>
+      new Agent(binding, { agentId, name, sessionId }).send(text, callId)));
   }
 
   sendChat(input: BridgeChatSendInput): Promise<BridgeCommandOutcome> {
@@ -698,7 +712,7 @@ export class BridgeCommandsClient {
 
   spawnAgent(input: BridgeAgentSpawnInput): Promise<BridgeCommandOutcome> {
     const callId = input.callId.trim();
-    const params: Record<string, unknown> = {
+    const params: import("@egregore/nexus-sdk/objects").AgentStart = {
       kind: input.kind,
     };
     if (input.name?.trim()) params.name = input.name.trim();
@@ -713,27 +727,23 @@ export class BridgeCommandsClient {
     if (input.model?.trim()) params.model = input.model.trim();
     if (input.effort?.trim()) params.effort = input.effort.trim();
     if (input.launchConfig && Object.keys(input.launchConfig).length > 0) {
-      params.launchConfig = input.launchConfig;
+      params.launchConfig = structuredClone(input.launchConfig);
     }
-    return this.runLifecycleCommand(callId, "agent.spawn", params);
+    return this.agentCall(callId, true, binding => Agent.start(binding, params, callId));
   }
 
-  stopAgent(input: BridgeAgentLifecycleInput): Promise<BridgeCommandOutcome> {
-    const callId = input.callId.trim();
-    const params: Record<string, unknown> = {
-      sessionId: input.sessionId.trim(),
-    };
-    if (input.agentId?.trim()) params.agentId = input.agentId.trim();
-    if (input.name?.trim()) params.name = input.name.trim();
-    return this.runLifecycleCommand(callId, "agent.stop", params);
-  }
-
-  resumeAgent(input: BridgeAgentLifecycleInput): Promise<BridgeCommandOutcome> {
-    const callId = input.callId.trim();
-    return this.runLifecycleCommand(callId, "agent.resume", {
-      sessionId: input.sessionId.trim(),
+  private changeAgent(input: BridgeAgentLifecycleInput, resume: boolean): Promise<BridgeCommandOutcome> {
+    const callId = input.callId.trim(), sessionId = input.sessionId.trim(), agentId = input.agentId?.trim();
+    const name = input.name?.trim() ?? "";
+    if (!agentId || !sessionId) return Promise.resolve({ status: "not_sent", callId, message: "Select a current agent session." });
+    return this.agentCall(callId, true, binding => {
+      const agent = new Agent(binding, { agentId, sessionId, name });
+      return resume ? agent.resume(callId) : agent.stop(callId);
     });
   }
+
+  stopAgent(input: BridgeAgentLifecycleInput) { return this.changeAgent(input, false); }
+  resumeAgent(input: BridgeAgentLifecycleInput) { return this.changeAgent(input, true); }
 
   restartAgent(input: BridgeAgentLifecycleInput): Promise<BridgeCommandOutcome> {
     const callId = input.callId.trim();

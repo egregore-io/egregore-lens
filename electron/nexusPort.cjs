@@ -59,9 +59,17 @@ function nexusWindows(connect, objects) {
       scope.generation === generation && !sender.isDestroyed() && sender.mainFrame === frame;
     if (!current() || !(bytes instanceof Uint8Array) || bytes.length > 65536) return "not_reached";
     const sdk = objects();
-    const lookup = (kind, id) => scope.rows.get(kind)?.get(id);
-    const authorize = call => current() && call.mode === "query" &&
-      sdk.permits(call, { capabilities: scope.nexus.capabilities, lookup });
+    const authorize = call => {
+      if (!current() || call.mode !== "query") return false;
+      let bound = false;
+      const lookup = (kind, id) => {
+        const row = scope.rows.get(kind)?.get(id);
+        if (row) bound = true;
+        return row;
+      };
+      return sdk.permits(call, { capabilities: scope.nexus.capabilities, lookup }) &&
+        (call.method !== "live.command" || bound);
+    };
     try {
       const decode = data => JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(data));
       const call = decode(bytes);

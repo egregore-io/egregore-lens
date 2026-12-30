@@ -8,7 +8,6 @@ import queue
 import sqlite3
 from pathlib import Path
 from unittest.mock import patch
-from urllib import error as urllib_error
 
 from lens import electron_bridge
 from lens.domains.board.attribution import ensure_board_schema, evaluate_branch_naming_conn
@@ -27,41 +26,12 @@ from lens.trace_context import (
 )
 
 
-def test_emit_lens_nexus_event_posts_to_gateway_without_touching_logs_db(tmp_path: Path) -> None:
+def test_emit_lens_nexus_event_spools_locally_without_gateway_http_or_logs_db(tmp_path: Path) -> None:
     logs_root = tmp_path / "lens-logs"
     nexus_home = tmp_path / "nexus"
     nexus_home.mkdir(parents=True, exist_ok=True)
-    received: list[tuple[str, dict[str, str], dict]] = []
-    tokens = ["nx_sys_stale_tok", "nx_sys_fresh_tok"]
 
-    class _FakeResp:
-        status = 200
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, exc_type, exc, tb):
-            return False
-
-    def fake_open(req, timeout=1.5):  # noqa: ARG001
-        hdrs = {k.lower(): v for k, v in req.header_items()}
-        body = json.loads(req.data.decode("utf-8"))
-        received.append((req.full_url, hdrs, body))
-        if hdrs.get("x-nexus-program-token") == "nx_sys_stale_tok":
-            raise urllib_error.HTTPError(req.full_url, 401, "Unauthorized", {}, None)
-        return _FakeResp()
-
-    def fake_token(
-        origin: str, *, nexus_home: Path, force_refresh: bool = False, denied_token: str | None = None
-    ) -> str:  # noqa: ARG001
-        assert origin == "http://127.0.0.1:4100"
-        assert denied_token == (tokens[0] if force_refresh else None)
-        return tokens[1] if force_refresh else tokens[0]
-
-    with (
-        patch("lens.trace_context.gateway_token", side_effect=fake_token),
-        patch("lens.trace_context._NO_PROXY_OPENER.open", side_effect=fake_open),
-    ):
+    with patch("urllib.request.urlopen", side_effect=AssertionError("must never open HTTP")):
         emit_lens_nexus_event(
             event="lens.delivery.transition",
             summary="delivery init -> sending Bearer secret_abc123456",
@@ -80,15 +50,15 @@ def test_emit_lens_nexus_event_posts_to_gateway_without_touching_logs_db(tmp_pat
         )
         flush_nexus_logs_db_forwarder()
 
-    # Lens must NEVER directly create or open Nexus's logs.db (owner-only).
+    # Lens must NEVER directly create or open Nexus's logs.db (owner-only) and never POST to Gateway.
     assert not (nexus_home / "logs" / "logs.db").exists()
-    # First POST hit 401 with stale token; forwarder refreshed token and succeeded on retry.
-    assert len(received) == 2
-    assert received[0][1].get("x-nexus-program-token") == "nx_sys_stale_tok"
-    url, headers, payload = received[1]
-    assert url == "http://127.0.0.1:4100/api/v1/logs"
-    assert headers.get("x-nexus-program-token") == "nx_sys_fresh_tok"
-    records = payload["records"]
+    spool_path = nexus_home / "logs" / "spool-lens.jsonl"
+    assert spool_path.is_file()
+    records = [
+        json.loads(line)
+        for line in spool_path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
     assert len(records) == 1
     rec = records[0]
     assert rec["component"] == "lens.delivery"
@@ -101,6 +71,28 @@ def test_emit_lens_nexus_event_posts_to_gateway_without_touching_logs_db(tmp_pat
     assert rec["client_message_id"] == "cmsg_42"
     assert rec["duration_ms"] == 17
     assert rec["data"]["api_key"] == "[REDACTED]"
+
+    # Lens's own lens-nexus.jsonl also holds the scrubbed record.
+    own_log = logs_root / "lens-nexus.jsonl"
+    assert own_log.is_file()
+    assert "lens.delivery.transition" in own_log.read_text(encoding="utf-8")
+
+    # Symlinked spool file is rejected instead of writing through the symlink.
+    sym_home = tmp_path / "sym-nexus"
+    sym_logs = sym_home / "logs"
+    sym_logs.mkdir(parents=True)
+    target = tmp_path / "outside.txt"
+    target.write_text("untouched", encoding="utf-8")
+    (sym_logs / "spool-lens.jsonl").symlink_to(target)
+    emit_lens_nexus_event(
+        event="lens.symlink.test",
+        summary="should not follow symlink",
+        level="warn",
+        logs_root=logs_root,
+        nexus_home=sym_home,
+    )
+    flush_nexus_logs_db_forwarder()
+    assert target.read_text(encoding="utf-8") == "untouched"
 
 
 def test_forwarder_spools_when_gateway_unavailable_or_queue_full(tmp_path: Path) -> None:

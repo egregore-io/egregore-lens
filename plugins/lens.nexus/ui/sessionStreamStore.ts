@@ -882,6 +882,18 @@ export type NexusProviderTurnFailure = Readonly<{
   ts: number;
 }>;
 
+/** True only when a provider turn failure carries neither message IDs nor an exchange ID. */
+function isUnkeyedProviderTurnFailure(
+  failure: NexusProviderTurnFailure | null | undefined,
+): boolean {
+  return Boolean(
+    failure &&
+    !failure.clientMessageId &&
+    !(failure.clientMessageIds && failure.clientMessageIds.length > 0) &&
+    !failure.exchangeId,
+  );
+}
+
 export type NexusSessionStreamMutation = {
   preview?: import("./liveTextPreview").PreviewFrame;
   sourceGeneration?: string;
@@ -4087,7 +4099,7 @@ export class NexusSessionStreamStore {
           ...(delivery.requeuedCommandId
             ? { requeuedCommandId: delivery.requeuedCommandId }
             : {}),
-          ...(resolvedClientIds[0] ? { clientMessageId: resolvedClientIds[0] } : {}),
+          ...(resolvedClientIds.length === 1 ? { clientMessageId: resolvedClientIds[0] } : {}),
           ...(resolvedClientIds.length > 1 ? { clientMessageIds: [...resolvedClientIds] } : {}),
           ...(exchangeId ? { exchangeId } : {}),
           ...(incomingSeq !== null ? { deliveredSeq: incomingSeq } : {}),
@@ -4126,11 +4138,10 @@ export class NexusSessionStreamStore {
               if (remaining.length === 0) {
                 nextProviderTurnFailure = null;
               } else if (remaining.length < failedIds.length) {
-                const { clientMessageIds: _drop, ...baseFailure } = failure;
+                const { clientMessageId: _dropId, clientMessageIds: _dropIds, ...baseFailure } = failure;
                 nextProviderTurnFailure = {
                   ...baseFailure,
-                  clientMessageId: remaining[0],
-                  ...(remaining.length > 1 ? { clientMessageIds: remaining } : {}),
+                  ...(remaining.length === 1 ? { clientMessageId: remaining[0] } : { clientMessageIds: remaining }),
                 };
               }
             } else if (clientIds.length === 0 && sameExchange) {
@@ -4315,7 +4326,9 @@ export class NexusSessionStreamStore {
           ? { ...evidence, liveIdleRevision: 0 }
           : evidence;
       const nextProviderTurnFailure =
-        turnActive && (!current.turnActive || liveActivityProof)
+        turnActive &&
+        (!current.turnActive || liveActivityProof) &&
+        isUnkeyedProviderTurnFailure(current.providerTurnFailure)
           ? null
           : current.providerTurnFailure ?? null;
       // Whoever owns the turn: that decides whether it runs, not whether it failed.
@@ -5692,7 +5705,7 @@ export class NexusSessionStreamStore {
         seenSourceEvents: commitSeen(),
         waitingMessages: cutTail.messages.size,
         ...(mutation.row?.role === "operator" ? { nativeSubmissions: this.observeNativeSubmissions(current, [mutation.row]) } : {}),
-        ...(answers && current.providerTurnFailure ? { providerTurnFailure: null } : {}),
+        ...(answers && isUnkeyedProviderTurnFailure(current.providerTurnFailure) ? { providerTurnFailure: null } : {}),
       });
       return;
     }
@@ -5709,7 +5722,7 @@ export class NexusSessionStreamStore {
       }
       const settledRow = mutation.rowId ? current.rows.get(mutation.rowId) : undefined;
       const clearFailureOnSettle = Boolean(
-        current.providerTurnFailure &&
+        isUnkeyedProviderTurnFailure(current.providerTurnFailure) &&
         mutation.rowId &&
         (current.openRowIds.has(mutation.rowId) ||
           (settledRow && settledRow.role !== "operator")),
@@ -5808,15 +5821,14 @@ export class NexusSessionStreamStore {
         nativeSubmissions = this.observeNativeSubmissions(current, [mutation.row]);
       }
       if (
-        current.providerTurnFailure &&
+        isUnkeyedProviderTurnFailure(current.providerTurnFailure) &&
         mutation.row.role !== "operator" &&
-        (mutation.row.when >= current.providerTurnFailure.ts ||
-          mutation.row.when === 0 ||
-          (previousRow != null &&
-            (mutation.row.text !== previousRow.text ||
-              mutation.row.tool?.status !== previousRow.tool?.status ||
-              mutation.row.tool?.args !== previousRow.tool?.args ||
-              mutation.row.tool?.result !== previousRow.tool?.result)))
+        (mutation.row.when === 0 ||
+          previousRow == null ||
+          mutation.row.text !== previousRow.text ||
+          mutation.row.tool?.status !== previousRow.tool?.status ||
+          mutation.row.tool?.args !== previousRow.tool?.args ||
+          mutation.row.tool?.result !== previousRow.tool?.result)
       ) {
         clearProviderTurnFailure = true;
       }
@@ -5850,7 +5862,7 @@ export class NexusSessionStreamStore {
       if (!rows.has(mutation.rowId)) returningId = mutation.rowId;
       const existing = rows.get(mutation.rowId) ?? fallbackRow(mutation.rowId);
       if (mutation.op === "append_text") {
-        if (current.providerTurnFailure) clearProviderTurnFailure = true;
+        if (isUnkeyedProviderTurnFailure(current.providerTurnFailure)) clearProviderTurnFailure = true;
         const updated = {
           ...existing,
           text: existing.text + mutation.delta,
@@ -5870,7 +5882,7 @@ export class NexusSessionStreamStore {
         openRowIds.add(mutation.rowId);
         clearSettled(mutation.rowId);
       } else if (mutation.op === "append_tool_args" && existing.tool) {
-        if (current.providerTurnFailure) clearProviderTurnFailure = true;
+        if (isUnkeyedProviderTurnFailure(current.providerTurnFailure)) clearProviderTurnFailure = true;
         const updated = {
           ...existing,
           sourceSeq: mutation.sourceSeq ?? existing.sourceSeq,

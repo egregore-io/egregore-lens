@@ -60,8 +60,10 @@ describe("Mid-stream and exhausted provider errors surface failed turn with Retr
       ts: 2_000,
     });
 
-    // Next turn starting clears the failure banner automatically
+    // Generic turn_active does NOT clear a keyed failure; explicit recovery or user dismissal does
     store.apply({ session: LANE, runtimeSessionId: "s_drafter", op: "turn_active", turnActive: true });
+    expect(store.getSnapshot(LANE).providerTurnFailure?.clientMessageId).toBe("cmsg_drafter_1");
+    store.dismissProviderTurnFailure(LANE);
     expect(store.getSnapshot(LANE).providerTurnFailure).toBeNull();
     store.dispose();
   });
@@ -447,6 +449,7 @@ describe("Mid-stream and exhausted provider errors surface failed turn with Retr
         ts: 5_000,
       },
     });
+    expect(store.getSnapshot(LANE).providerTurnFailure?.clientMessageId).toBeUndefined();
     expect(store.getSnapshot(LANE).providerTurnFailure?.clientMessageIds).toEqual(["cm_A", "cm_B"]);
 
     store.apply({
@@ -465,6 +468,65 @@ describe("Mid-stream and exhausted provider errors surface failed turn with Retr
     });
     expect(store.getSnapshot(LANE).providerTurnFailure?.clientMessageId).toBe("cm_A");
     expect(store.getSnapshot(LANE).providerTurnFailure?.clientMessageIds).toBeUndefined();
+
+    // Intervening unrelated progress (append_text, turn_active, assistant upsert, tool args, settle) must NOT clear keyed failure cm_A.
+    store.apply({
+      session: LANE,
+      runtimeSessionId: "s_drafter",
+      op: "append_text",
+      rowId: "msg:assistant_B",
+      delta: "Answer for B",
+    });
+    expect(store.getSnapshot(LANE).providerTurnFailure?.clientMessageId).toBe("cm_A");
+
+    store.apply({
+      session: LANE,
+      runtimeSessionId: "s_drafter",
+      op: "turn_active",
+      turnActive: true,
+    });
+    expect(store.getSnapshot(LANE).providerTurnFailure?.clientMessageId).toBe("cm_A");
+
+    store.apply({
+      session: LANE,
+      runtimeSessionId: "s_drafter",
+      op: "upsert",
+      row: {
+        id: "msg:assistant_unrelated",
+        role: "assistant",
+        text: "Unrelated reply",
+        when: 5_000,
+        settled: true,
+      },
+    });
+    expect(store.getSnapshot(LANE).providerTurnFailure?.clientMessageId).toBe("cm_A");
+
+    store.apply({
+      session: LANE,
+      runtimeSessionId: "s_drafter",
+      op: "upsert",
+      row: {
+        id: "tool:call_B",
+        role: "assistant",
+        text: "",
+        when: 6_000,
+        tool: { id: "call_B", name: "read_file", args: "", result: "", status: "running" },
+      },
+    });
+    store.apply({
+      session: LANE,
+      runtimeSessionId: "s_drafter",
+      op: "append_tool_args",
+      rowId: "tool:call_B",
+      delta: '{"path":"b.ts"}',
+    });
+    store.apply({
+      session: LANE,
+      runtimeSessionId: "s_drafter",
+      op: "settle",
+      rowId: "tool:call_B",
+    });
+    expect(store.getSnapshot(LANE).providerTurnFailure?.clientMessageId).toBe("cm_A");
 
     store.apply({
       session: LANE,

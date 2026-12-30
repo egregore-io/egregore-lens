@@ -174,21 +174,31 @@ def test_spool_atomic_publish_survives_concurrent_drain_and_bounds_offline_reten
     assert [row["event"] for row in drained] == ["lens.batch.1", "lens.batch.2"]
     assert list(logs_dir.iterdir()) == []
 
-    # 2. Offline retention bounds total size across spool-lens-*.jsonl files and every surviving file
-    # still matches Nexus's spool-*.jsonl pattern (never stranded as .jsonl.old).
+    # 2. Offline retention bounds total size across Lens's own spool files, leaves unrelated
+    # `spool-lens-<component>.jsonl` files untouched, and keeps every surviving file matching `spool-*.jsonl`.
     offline_home = tmp_path / "nexus-retention"
+    offline_logs = offline_home / "logs"
+    offline_logs.mkdir(parents=True)
+    unrelated = offline_logs / "spool-lens-other.jsonl"
+    unrelated.write_text('{"event":"other.component"}\n', encoding="utf-8")
     with patch.object(trace_context, "MAX_SPOOL_BYTES", 260):
         for idx in range(6):
             trace_context._append_records_to_spool(
                 offline_home,
                 [{"event": f"lens.offline.{idx}", "summary": "x" * 60}],
             )
-    offline_logs = offline_home / "logs"
-    surviving = sorted(offline_logs.iterdir())
+    assert unrelated.is_file()
+    assert unrelated.read_text(encoding="utf-8") == '{"event":"other.component"}\n'
+    surviving = sorted(p for p in offline_logs.iterdir() if p != unrelated)
     assert surviving
-    assert all(p.name.startswith("spool-") and p.name.endswith(".jsonl") for p in surviving)
+    assert all(trace_context._is_lens_spool_name(p.name) for p in surviving)
     assert sum(p.stat().st_size for p in surviving) <= 260
-    surviving_events = [row["event"] for row in _read_spool_records(offline_logs)]
+    surviving_events = [
+        json.loads(line)["event"]
+        for p in surviving
+        for line in p.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
     assert "lens.offline.5" in surviving_events
     assert "lens.offline.0" not in surviving_events
 

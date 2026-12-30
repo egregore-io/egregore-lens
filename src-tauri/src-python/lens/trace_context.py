@@ -46,10 +46,13 @@ def resolve_nexus_home() -> Path | None:
     return None
 
 
+_LENS_SPOOL_FILE_RE = re.compile(
+    r"^spool-lens-\d{16}-\d+-\d{6}-[0-9a-f]{8}\.jsonl$"
+)
+
+
 def _is_lens_spool_name(name: str) -> bool:
-    return (name == "spool-lens.jsonl") or (
-        name.startswith("spool-lens-") and name.endswith(".jsonl")
-    )
+    return name == "spool-lens.jsonl" or bool(_LENS_SPOOL_FILE_RE.match(name))
 
 
 def _prune_spool_retention(logs_dir: Path, incoming_bytes: int, max_bytes: int) -> None:

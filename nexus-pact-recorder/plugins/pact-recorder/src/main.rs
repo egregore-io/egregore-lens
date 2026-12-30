@@ -9,7 +9,6 @@ mod history;
 mod hook_runner;
 mod hook_service;
 mod protocol;
-mod read_server;
 mod storage;
 
 use clap::{Parser, Subcommand};

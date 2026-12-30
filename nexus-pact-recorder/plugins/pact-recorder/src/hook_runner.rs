@@ -411,7 +411,6 @@ pub fn run_hook_runner(
         generation.to_string(),
         max_open_lanes,
     );
-    let _read_server = crate::read_server::ReadServerGuard::start(root, generation);
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut reader = BufReader::new(stdin.lock());

@@ -117,9 +117,14 @@ export class AwaitedAnswers {
       const event = deliveryEvents.get(sent.id);
       const rawStage = typeof event?.stage === "string" ? event.stage.trim() : "";
       const answeredById = rawStage === "answered";
+      // Dispatch starts before the prompt reaches the harness. It keeps
+      // the wait alive but cannot attach a follow-up to the preceding turn.
+      const dispatching = state?.state === "started";
       const delivered = sent.delivered || answeredById || rawStage === "in_request" || rawStage === "recorded" ||
-        isNexusDeliveryConfirmed(event) || state?.state === "started" ||
+        isNexusDeliveryConfirmed(event) || (!sent.behindTurn && dispatching) ||
         (state?.state === "completed" && !state.nativeQueued);
+      const taken = sent.taken || delivered || dispatching ||
+        state?.state === "queued" || state?.state === "claimed" || undefined;
       const stillQueued = !delivered && (
         state?.state === "saving" ||
         state?.state === "queued" ||
@@ -161,6 +166,7 @@ export class AwaitedAnswers {
           ...sent,
           endRevision: turnEndRevision,
           behindTurn: false,
+          taken,
           sawOwnTurn,
           delivered,
           priorTurnFailure: turnFailure ?? sent.priorTurnFailure,
@@ -168,7 +174,6 @@ export class AwaitedAnswers {
         });
       }
       else {
-        const taken = sent.taken || delivered || state?.state === "queued" || state?.state === "claimed" || undefined;
         // An answer is work too, also from a program that reports no turn.
         const answered = !sent.behindTurn && delivered && !sent.busyUntil && [...rows.values()].some(row =>
           (row.role === "assistant" || row.role === "agent" || row.role === "tool") && typeof row.when === "number" && row.when >= sent.since);

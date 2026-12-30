@@ -176,6 +176,7 @@ class NexusEmptyArgs(_Camel):
 
 class NexusLocalBridgeModeArgs(_Camel):
     enabled: StrictBool
+    agents_subscribed: StrictBool = Field(default=False, alias="agentsSubscribed")
 
 
 class NexusHarnessLaunchable(_Camel):

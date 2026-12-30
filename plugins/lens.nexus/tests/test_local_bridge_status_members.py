@@ -287,6 +287,8 @@ def test_loopback_tunnel_keeps_its_own_roster_and_member_stream():
         assert not backend._covers_member_events(url)
     with patch("lens_nexus_plugin.backend._local_gateway_address", return_value=url):
         assert backend._sdk_roster(app)
+        assert not backend._covers_member_events(url)
+        asyncio.run(backend.set_local_bridge_mode(NexusLocalBridgeModeArgs(enabled=True, agentsSubscribed=True), app))
         assert backend._covers_member_events(url)
-        backend._local_bridge_mode = False
+        asyncio.run(backend.set_local_bridge_mode(NexusLocalBridgeModeArgs(enabled=False), app))
         assert not backend._covers_member_events(url)

@@ -1599,6 +1599,7 @@ class NexusBackend:
         # Local bridge mode is strictly opt-in from renderer feature switches so
         # switches-off boots preserve the existing Gateway-only contract.
         self._local_bridge_mode: bool = False
+        self._agents_subscribed = False
         # Gateway owns recording. Lens observes live state and reads history;
         # missing SDK/configuration never grants local storage authority.
         self._observers = ObserveRegistry()
@@ -4219,6 +4220,7 @@ class NexusBackend:
     ) -> NexusOkResult:
         """Toggle opt-in local daemon-IPC resolution for Python status/members callers."""
         self._local_bridge_mode = bool(body.enabled)
+        self._agents_subscribed = body.enabled and body.agents_subscribed
         reader = self._fleet
         if reader is not None and hasattr(reader, "set_member_coverage"):
             reader.set_member_coverage(self._covers_member_events(reader.base_url))
@@ -4275,7 +4277,7 @@ class NexusBackend:
         return False
 
     def _covers_member_events(self, url: str) -> bool:
-        return self._local_bridge_mode and not self._is_remote_gateway_override() and _same_nexus(url, _LOCAL_BRIDGE)
+        return self._agents_subscribed and not self._is_remote_gateway_override() and _same_nexus(url, _LOCAL_BRIDGE)
 
     async def _local_members(self, app_handle: Any) -> NexusMembersResult:
         source = (self._session_source_generation, self._configured_gateway(), self._local_bridge_mode)

@@ -1427,16 +1427,18 @@ export class NexusUi {
   >();
   private disposed = false;
   private readonly disposeMovementWaiters = new Set<() => void>();
+  private subscribedAgentsBoot: string | null = null;
   private backendLocalBridgeModeSynced = false;
   private backendLocalBridgeModeChain: Promise<void> = Promise.resolve();
 
   private syncBackendLocalBridgeMode(enabled: boolean): Promise<void> {
     if (!enabled && !this.backendLocalBridgeModeSynced) return Promise.resolve();
     this.backendLocalBridgeModeSynced = enabled;
+    const agentsSubscribed = enabled && this.subscribedAgentsBoot !== null;
     const invoke = this.ctx?.backend?.invoke;
     if (typeof invoke !== "function") return Promise.resolve();
     const next = this.backendLocalBridgeModeChain.then(() =>
-      Promise.resolve(invoke("set_local_bridge_mode", { enabled })).then(
+      Promise.resolve(invoke("set_local_bridge_mode", { enabled, agentsSubscribed })).then(
         () => undefined,
         () => undefined,
       ),
@@ -3035,6 +3037,18 @@ export class NexusUi {
     this.eventUnsubscribers.push(
       this.bridgeLive.onBridgeEvent((event) => {
         if (event.type === "status" || event.type === "subscribed") {
+          const previous = this.subscribedAgentsBoot;
+          const boot = this.bridgeLive.daemonBootId();
+          if (!this.bridgeLive.isAvailable() || !this.bridgeLive.hasCapability("agents") || !boot) {
+            this.subscribedAgentsBoot = null;
+          } else if (event.type === "subscribed") {
+            this.subscribedAgentsBoot = boot;
+          } else if (previous !== boot) {
+            this.subscribedAgentsBoot = null;
+          }
+          if (previous !== this.subscribedAgentsBoot && this.backendLocalBridgeModeSynced) {
+            void this.syncBackendLocalBridgeMode(true);
+          }
           this.store.syncBridgeSendAuth();
           if (event.type === "subscribed" && this.isLocalBridgeSendReady()) {
             void this.hookRequests.refreshPermissions();
@@ -10372,6 +10386,7 @@ export class NexusUi {
     if (anyBridgeKindEnabled() || anyBridgeChatEnabled()) {
       this.bridgeLive.start();
     } else {
+      this.subscribedAgentsBoot = null;
       this.bridgeLive.stop();
     }
   }

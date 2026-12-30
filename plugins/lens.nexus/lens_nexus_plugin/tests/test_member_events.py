@@ -205,18 +205,42 @@ def test_the_topic_reader_runs_the_member_stream_beside_its_socket(monkeypatch):
         asyncio.run(reader._run_ws_once())
     assert cancelled == [True]
 
-    reader.base_url = "http://127.0.0.1:4100"
-    reader.set_member_coverage(True)
+    # On one running socket, a switch alone does not cover live changes.
+    from lens_nexus_plugin.backend import NexusBackend
+    from lens_nexus_plugin.bridge_models import NexusLocalBridgeModeArgs
+    from types import SimpleNamespace
+
+    url = "http://127.0.0.1:4100"
+    backend = NexusBackend(SimpleNamespace(storage={}, lanes=None, storage_dir=None, data=None))
+    reader.base_url = url
+    backend._fleet = reader
+    monkeypatch.setattr("lens_nexus_plugin.backend._local_gateway_address", lambda: url)
+    started, stopped = asyncio.Event(), asyncio.Event()
+
+    async def fallback():
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+
+    async def change(subscribed):
+        await backend.set_local_bridge_mode(
+            NexusLocalBridgeModeArgs(enabled=True, agentsSubscribed=subscribed), None)
+
     async def local_socket():
-        await asyncio.sleep(0)
-    started.clear()
+        for _ in range(2):
+            await asyncio.wait_for(started.wait(), 2)
+            started.clear()
+            await change(True)
+            await asyncio.wait_for(stopped.wait(), 2)
+            stopped.clear()
+            assert not started.is_set()
+            await change(False)
+
+    monkeypatch.setattr(reader, "_consume_member_events", fallback)
     monkeypatch.setattr(reader, "_connect_and_consume", local_socket)
     asyncio.run(reader._run_ws_once())
-    assert not started.is_set()
-
-    reader.set_member_coverage(False)
-    asyncio.run(reader._run_ws_once())
-    assert started.is_set()
 
 
 @pytest.mark.loopback

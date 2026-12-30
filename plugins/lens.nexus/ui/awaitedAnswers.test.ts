@@ -361,3 +361,47 @@ it("does not let an earlier turn's end or unkeyed turn_error settle a waiting me
   });
   expect(ended).toEqual([{ lane: "lane", outcome: "answered", messageId: "msg-B" }]);
 });
+
+it("ignores a delayed turnFailed from an earlier turn before the waiting message starts, while failing immediately on exact message failure", () => {
+  const stream = new NexusSessionStreamStore();
+  stream.bindRuntimeSession("lane", "session");
+  const answers = new AwaitedAnswers();
+  const ended: Array<{ lane: string; outcome: string; messageId: string }> = [];
+  answers.onEnd((lane, outcome, messageId) => ended.push({ lane, outcome, messageId }));
+  stream.subscribe(() => answers.observe(stream));
+
+  // Turn A is active; operator sends B behind Turn A.
+  stream.apply({ session: "lane", runtimeSessionId: "session", op: "turn_active", turnActive: true });
+  answers.begin("lane", "msg-B", stream.getSnapshot("lane").turnEndRevision, true, stream.getSnapshot("lane"));
+
+  // Turn A ends (resets behindTurn), then a delayed turnFailed from Turn A arrives before any B activity.
+  stream.apply({ session: "lane", runtimeSessionId: "session", op: "turn_active", turnActive: false });
+  expect(ended).toEqual([]);
+  stream.apply({
+    session: "lane",
+    runtimeSessionId: "session",
+    op: "turn_active",
+    turnActive: false,
+    turnFailed: true,
+    turnError: "Delayed failure from Turn A",
+  });
+  expect(ended).toEqual([]);
+  expect(answers.get("lane")?.id).toBe("msg-B");
+
+  // Exact per-ID failure for B still settles immediately even before B's own turn opens.
+  stream.apply({
+    session: "lane",
+    runtimeSessionId: "session",
+    op: "delivery_status",
+    delivery: {
+      clientMessageId: "msg-B",
+      clientMessageIds: ["msg-B"],
+      stage: "failed",
+      state: "failed",
+      reason: "Rejected",
+      ts: Date.now(),
+    },
+  });
+  expect(ended).toEqual([{ lane: "lane", outcome: "failed", messageId: "msg-B" }]);
+  expect(answers.get("lane")).toBeUndefined();
+});

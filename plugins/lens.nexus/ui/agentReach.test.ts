@@ -49,7 +49,9 @@ it("tells of the answer to what was written, also with the chat closed, and stop
   expect(reach.notices.getSnapshot()).toMatchObject([{ kind: "answer", name: "mason", text: "Built. Have a look" }]);
   expect(release).toHaveBeenCalledOnce();
   write();
-  Object.assign(stream, { turnFailure: { reason: "gone", ts: Date.now() + 1 } });
+  Object.assign(stream, { turnActive: true });
+  look();
+  Object.assign(stream, { turnActive: false, turnFailure: { reason: "gone", ts: Date.now() + 1 } });
   look();
   expect(reach.notices.getSnapshot()).toMatchObject([{ kind: "failed", name: "mason" }]);
   reach.notices.dismiss(reach.notices.getSnapshot().map(({ key }) => key));

@@ -141,6 +141,7 @@ export class AwaitedAnswers {
         lastTurn !== sent.priorLastTurn;
       const unkeyedTurnFailure =
         !sent.behindTurn &&
+        sawOwnTurn &&
         Boolean(turnFailure) &&
         turnFailure !== sent.priorTurnFailure;
       const failed = failedById || unkeyedLastTurnFailed || unkeyedTurnFailure;
@@ -167,7 +168,7 @@ export class AwaitedAnswers {
         // An answer is work too, also from a program that reports no turn.
         const answered = !sent.behindTurn && delivered && !sent.busyUntil && [...rows.values()].some(row =>
           (row.role === "assistant" || row.role === "agent" || row.role === "tool") && typeof row.when === "number" && row.when >= sent.since);
-        const nextPriorTurnFailure = sent.behindTurn && turnFailure ? turnFailure : sent.priorTurnFailure;
+        const nextPriorTurnFailure = (sent.behindTurn || !sawOwnTurn) && turnFailure ? turnFailure : sent.priorTurnFailure;
         const nextPriorLastTurn = (sent.behindTurn || !sawOwnTurn) && lastTurn ? lastTurn : sent.priorLastTurn;
         if (
           delivered !== sent.delivered ||

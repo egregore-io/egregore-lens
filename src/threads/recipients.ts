@@ -144,14 +144,15 @@ export function threadRecipients<T>(text: string, options: {
   const primary = reply && !leading
     ? (reply.author === "self" ? reply.recipients : reply.author != null ? [reply.author] : [])
     : [];
+  const ownerFirst = includeOwner && (!reply || !leading);
   const selected = new Map<string, T>();
-  for (const target of [...primary, ...(includeOwner && owner !== null ? [owner] : [])]) {
+  for (const target of [...primary, ...(ownerFirst && owner !== null ? [owner] : [])]) {
     const key = identity(target);
     const current = live.find(item => identity(item) === key);
     if (current) selected.set(key, current);
   }
   const { targets, errors } = resolveNames(names, live, label, identity, {
-    skip: name => name === ownerName,
+    skip: name => ownerFirst && name === ownerName,
     taken: new Set(selected.keys()),
   });
   return { targets: [...selected.values(), ...targets], errors, includeOwner };

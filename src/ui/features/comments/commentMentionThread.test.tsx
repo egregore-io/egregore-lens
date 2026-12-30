@@ -451,13 +451,13 @@ describe("an @mention sends that comment to the linked agent, plus the owner (Op
     expect(host.send.mock.calls.map(([target]) => target.linkId).sort()).toEqual([RAY.linkId, COORDINATOR.linkId]);
     await waitFor(async () => expect(await recipientTargets(thread.id)).toEqual(["a_triage"]));
 
-    // A later comment that does not mention ray goes only to the owner: no sticky membership.
+    // Rule 3 (human-only thread): a follow-up without a mention continues addressing triage and ray.
     host.send.mockClear();
     type(field, "next step");
-    fireEvent.click(await screen.findByRole("button", { name: "Send to triage" }));
-    await waitFor(() => expect(host.send).toHaveBeenCalledTimes(1));
-    expect(host.send.mock.calls[0]![0].linkId).toBe(COORDINATOR.linkId);
-    // One that mentions him again reaches him, plus the owner.
+    fireEvent.click(await screen.findByRole("button", { name: /^Send to (triage and ray|ray and triage)$/ }));
+    await waitFor(() => expect(host.send).toHaveBeenCalledTimes(2));
+    expect(host.send.mock.calls.map(([target]) => target.linkId).sort()).toEqual([RAY.linkId, COORDINATOR.linkId]);
+    // One that mentions him again still reaches both once each.
     host.send.mockClear();
     type(field, "next step @ra");
     fireEvent.keyDown(field, { key: "Enter" });

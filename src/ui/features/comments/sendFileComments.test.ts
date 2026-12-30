@@ -116,9 +116,9 @@ describe("sendFileComments", () => {
     const waiting = [reply, alsoOwner];
     const preview = await withReplyParents(port, waiting);
     expect(port.listEntries).toHaveBeenCalledTimes(2);
-    expect(preview.map(item => notSentComment(item, delivery, ["nel"])?.to)).toEqual([["ray", "bot"], ["ray", "nel"]]);
+    expect(preview.map(item => notSentComment(item, delivery, ["nel"])?.to)).toEqual([["bot"], ["nel"]]);
     const results = await sendFileComments({ port, delivery, items: waiting, ownerLabels: ["nel"] });
-    expect(results.map(r => r.sent)).toEqual([["ray", "bot"], ["ray", "nel"]]);
+    expect(results.map(r => r.sent)).toEqual([["bot"], ["nel"]]);
   });
 
   it("a missing parent never redirects a saved reply to the file owner", async () => {

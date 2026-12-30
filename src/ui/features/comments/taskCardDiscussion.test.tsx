@@ -159,9 +159,10 @@ describe("the recipient is shown once (Operator: \"coordinator\" twice)", () => 
     await reply("TH-1", "Who has this?");
     const send = plainSend(await screen.findByRole("button", { name: "Send to triage" }), "triage");
     expect(screen.queryByRole("button", { name: /^Add triage to thread \(suggested/ })).toBeNull();
-    // who it goes to is named once, as the owner manager's chip leading the field.
+    // who it goes to is named once, in the reply placeholder and on Send — no owner chip inside a reply.
     expectNoPicker();
-    expect(inField(screen.getByRole("textbox", { name: "Comment on TH-1" }))).toEqual([["triage", "true"]]);
+    expect(inField(screen.getByRole("textbox", { name: "Comment on TH-1" }))).toEqual([]);
+    expect(screen.getByRole("textbox", { name: "Comment on TH-1" }).getAttribute("placeholder")).toBe("Reply to triage");
     fireEvent.click(send);
     await waitFor(() => expect(host.send).toHaveBeenCalledTimes(1));
     // A send adds nobody to the thread.
@@ -177,7 +178,9 @@ describe("the recipient is shown once (Operator: \"coordinator\" twice)", () => 
     const field = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Comment on TH-1" });
     expect(await screen.findByText("Seen")).toBeTruthy();
     expectNoPicker();
-    expect(inField(field)).toEqual([["triage", "true"]]);
+    // Rule 2: bot replied last, so the reply defaults to bot (not owner triage), with no owner chip.
+    expect(inField(field)).toEqual([]);
+    expect(field.placeholder).toBe("Reply to bot");
     fireEvent.change(field, { target: { value: "Draft @b" } });
     field.setSelectionRange(8, 8);
     fireEvent.change(field, { target: { value: "Draft @b" } });
@@ -227,7 +230,7 @@ describe("a task card's discussion", () => {
     await reply("TH-1", "Next step?");
     const row = within(replyRow());
     const field = row.getByRole("textbox", { name: "Comment on TH-1" });
-    expect(field.getAttribute("placeholder")).toBe("Comment or ask triage about this");
+    expect(field.getAttribute("placeholder")).toBe("Reply to triage");
     // who it goes to is the owner manager's chip leading inside the field, in the row.
     expectNoPicker();
     expect(inField(field)).toEqual([["triage", "true"]]);

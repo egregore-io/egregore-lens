@@ -27,7 +27,9 @@ import {
 import type { CommentDelivery, CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
 import { directAgentRecipient, fileOwnerRecipient } from "@/ports/comments/CommentsPort";
 import { useGlobalAguiBridge } from "@/stores/session/sessions/runtime/useGlobalAguiBridge";
+import { createRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
 import { CommentThreads } from "./CommentThreads";
+import { notSentComment, withReplyParents } from "./sendFileComments";
 
 const backend = createFakeActionItemsBackend();
 const SOURCE = "http://127.0.0.1:4100";
@@ -350,6 +352,38 @@ describe("Operator's rule (12-10) on threads: the owner leads; no sticky members
     await flush();
     expect(document.querySelector(".lens-comments-hint")?.textContent ?? "").toMatch(/Cannot reach ray for this reply/i);
     expect(screen.queryByRole("button", { name: /Send to triage/i })).toBeNull();
+  });
+
+  it("persists the intended reply parent so retry/reload after refusal stays addressed to B, not owner A", async () => {
+    const send = vi.fn<CommentDelivery["send"]>(async () => ({
+      status: "refused" as const,
+      reason: "temporary refusal",
+    }));
+    const thread = await openCommentThread({ kind: "task", v: 1, taskId: "t-proj" });
+    await appendComment(thread.id, { kind: "note", body: "Question for the thread" });
+    backend.comments.relayEntry(thread.id, {
+      body: "I checked this.",
+      author: { type: "agent", id: "a_ray", label: "ray" },
+    });
+    const host = deliveryOf(send);
+    render(<Bridge><CommentThreads subject={PROJECT} delivery={host} presentation="card" /></Bridge>);
+    const input = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: /Comment on/i });
+    await flush();
+    expect(input.placeholder).toBe("Reply to ray");
+
+    await typeKeys(input, "sounds good");
+    fireEvent.click(screen.getByRole("button", { name: /^Send to ray$/ }));
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    await flush();
+
+    // Reload saved entries via the real runtime port and verify withReplyParents + notSentComment
+    // keep the reply aimed at ray (B), never falling back to triage (owner A).
+    const port = createRuntimeCommentsPort(domainCommentsRuntime());
+    const page = await port.listEntries(thread.id, { limit: 50 });
+    const saved = page.entries.find((item) => item.body === "sounds good")!;
+    expect(saved).toBeTruthy();
+    const [enriched] = await withReplyParents(port, [{ thread: { ...thread, state: "open", entryCount: page.entries.length, closedAt: null, closedReason: null, createdAt: 1, updatedAt: 1, subject: { kind: "task", taskId: "t-proj", alias: "T-1", title: "Project task" } } as never, entry: saved }]);
+    expect(notSentComment(enriched!, host, ["triage"])?.to).toEqual(["ray"]);
   });
 
   it("a reply that mentions @builder goes to builder plus the owner; the thread's earlier @ray does not route it", async () => {

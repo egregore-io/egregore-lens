@@ -169,11 +169,11 @@ describe("a thread's rows never decide who a comment goes to", () => {
     expect(wire("comments.entry_address")).toHaveLength(1);
     expect(await members(th.id)).toEqual(["a_triage"]);
 
-    // The next comment, with no mention, goes to the owner alone: no mention is sticky.
+    // In a human-only thread, the next reply without a mention continues addressing the prior recipients.
     await reply("TH-1", "And this");
-    fireEvent.click(await sendButton("Send to ray"));
-    await waitFor(() => expect(host.send).toHaveBeenCalledTimes(3));
-    expect(host.send.mock.calls[2]![0].label).toBe("ray");
+    fireEvent.click(await sendButton("Send to ray and bot"));
+    await waitFor(() => expect(host.send).toHaveBeenCalledTimes(4));
+    expect(host.send.mock.calls.slice(2).map(([target]) => target.label)).toEqual(["ray", "bot"]);
   });
 
   it("no owner and no mention: the comment is only saved, even with rows on the thread", async () => {

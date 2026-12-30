@@ -69,13 +69,8 @@ import {
   useFocusRequest,
   type ExplainButtonHandle,
 } from "./CommentThreadParts";
-import {
-  MENTION_OWNER_THREAD,
-  MENTION_PENDING,
-  MENTION_SAVE_ONLY,
-  withOwnerLead,
-  type CommentMentionControl,
-} from "./CommentMentions";
+import { withOwnerLead, MENTION_OWNER_THREAD, MENTION_PENDING, MENTION_SAVE_ONLY, type CommentMentionControl } from "./CommentMentions";
+import { startsWithMention } from "@/threads/recipients";
 import { CommentThreadsBoundary } from "./commentThreadsBoundary";
 import { AnsweringLine, CommentAnswers, inAnswerOrder, shownNumber } from "./commentAnswers";
 import { endMessageFocus, useMessageFocus, type MessageFocus } from "./messageFocus";
@@ -626,7 +621,15 @@ function CommentThreadsPanel({
   const decide = (key: string, entry?: CommentThreadState): Decision => {
     if (!deliveryOn) return SAVE_ONLY;
     const text = readCommentDraft(drafts, key);
-    const decision = recipientsDecision(delivery, text, replyTargetFor(key, entry), newEntryOwnerPolicy(subject.kind));
+    const replyTarget = replyTargetFor(key, entry);
+    const ownerLabel = delivery?.ownerId ? delivery.ownerLabel : null;
+    const known = allTargets.map((target) => target.label);
+    const leading = startsWithMention(text, ownerLabel ? [...known, ownerLabel] : known);
+    // Avoid silently defaulting to the owner when older unread comments could contain an agent reply.
+    if (!replyTarget && entry && entry.olderEntries !== null && !leading) {
+      return { targets: undefined, note: "Load earlier comments to see who to reply to." };
+    }
+    const decision = recipientsDecision(delivery, text, replyTarget, newEntryOwnerPolicy(subject.kind));
     if (!decision.targets?.length || (!text.trim() && !answering[key] && !readDraftFiles(files, key).length)) return decision;
     const line = "to " + namesOf(decision.targets, true);
     return { ...decision, note: [line, decision.note].filter(Boolean).join(" · ") };
@@ -756,7 +759,12 @@ function CommentThreadsPanel({
     const intent = sendIntent.capture();
     const send = sendIntentFor(key, written, saveOnly, chosen, entry);
     const answered = answering[key];
-    const parent = answered?.address;
+    const ownerLabel = deliveryOn && delivery?.ownerId ? delivery.ownerLabel : null;
+    const known = deliveryOn ? allTargets.map((target) => target.label) : [];
+    const leading = Boolean(deliveryOn && startsWithMention(written, ownerLabel ? [...known, ownerLabel] : known));
+    // Persist the intended reply parent even when replying implicitly so retry/reload
+    // and resolve-with-unsent never fall back to the subject owner.
+    const parent = answered?.address ?? (!saveOnly && !leading ? replyTarget?.address : undefined);
     const kept = uiSeat.snapshot().saving[key];
     const requestId = kept?.body === body && kept.parent === parent && sameFiles(kept.files, sent) ? kept.requestId : crypto.randomUUID().replaceAll("-", "");
     if (port?.openWithEntry) {

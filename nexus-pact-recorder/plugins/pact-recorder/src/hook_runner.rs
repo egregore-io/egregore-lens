@@ -178,11 +178,13 @@ impl LanePool {
                 resp.insert("result".to_string(), json!({ "action": "continue" }));
             }
             Err(err) => {
-                self.release(&key);
-                let code = if err.code == "recording_locked" {
-                    "backpressure"
-                } else {
-                    "unavailable"
+                if err.code != "idempotency_conflict" {
+                    self.release(&key);
+                }
+                let code = match err.code.as_str() {
+                    "recording_locked" => "backpressure",
+                    "idempotency_conflict" => "idempotency_conflict",
+                    _ => "unavailable",
                 };
                 resp.insert("error".to_string(), json!({ "code": code }));
             }
@@ -281,11 +283,13 @@ impl LanePool {
                 );
             }
             Err(err) => {
-                self.release(&key);
-                let code = if err.code == "recording_locked" {
-                    "backpressure"
-                } else {
-                    "unavailable"
+                if err.code != "idempotency_conflict" {
+                    self.release(&key);
+                }
+                let code = match err.code.as_str() {
+                    "recording_locked" => "backpressure",
+                    "idempotency_conflict" => "idempotency_conflict",
+                    _ => "unavailable",
                 };
                 resp.insert("error".to_string(), json!({ "code": code }));
             }
@@ -377,7 +381,9 @@ impl LanePool {
                 );
             }
             Err(err) => {
-                self.release(&key);
+                if err.code != "idempotency_conflict" {
+                    self.release(&key);
+                }
                 resp.insert("error".to_string(), json!({ "code": err.code }));
             }
         }
@@ -436,5 +442,153 @@ pub fn run_hook_runner(
         if out.write_all(&wire).is_err() || out.flush().is_err() {
             return 1;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn single_req(req_id: &str, inv_id: &str, generation: &str, rt: &str, text: &str) -> Map<String, Value> {
+        json!({
+            "protocol": SINGLE_PROTOCOL,
+            "event": "agent.output",
+            "requestId": req_id,
+            "invocationId": inv_id,
+            "generation": generation,
+            "binding": {
+                "agentId": "agent-1",
+                "runtimeId": rt,
+                "sessionId": "session-1",
+            },
+            "document": {
+                "kind": "text",
+                "data": { "text": text },
+            },
+        })
+        .as_object()
+        .unwrap()
+        .clone()
+    }
+
+    #[test]
+    fn handle_single_and_batch_preserve_idempotent_continue_and_surface_conflict() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o700));
+        }
+        let gw = "http://127.0.0.1:4100";
+        let mut pool = LanePool::new(tmp.path().to_path_buf(), gw.to_string(), "gen-1".to_string(), 4);
+
+        // First single write succeeds.
+        let first_resp = pool.handle_single(&single_req("q1", "inv-1", "gen-1", "rt-1", "hi"));
+        assert_eq!(first_resp["result"]["action"], "continue");
+
+        // Same invocationId with different content surfaces idempotency_conflict (not unavailable).
+        let r_bad = pool.handle_single(&single_req("q2", "inv-1", "gen-1", "rt-1", "DIFFERENT"));
+        assert_eq!(r_bad["error"]["code"], "idempotency_conflict");
+
+        // Writer stays open and healthy after conflict: replay with different runtimeId succeeds.
+        let r_dup = pool.handle_single(&single_req("q3", "inv-1", "gen-1", "rt-2", "hi"));
+        assert_eq!(r_dup["result"]["action"], "continue");
+
+        // Batch with [existing, new] returns continue + count: 2.
+        let batch_mix = json!({
+            "protocol": BATCH_PROTOCOL,
+            "requestId": "qb1",
+            "generation": "gen-1",
+            "events": [
+                single_req("q4", "inv-1", "gen-1", "rt-3", "hi"),
+                single_req("q5", "inv-2", "gen-1", "rt-3", "second"),
+            ],
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        let rb_mix = pool.handle_batch(&batch_mix);
+        assert_eq!(rb_mix["result"]["action"], "continue");
+        assert_eq!(rb_mix["result"]["count"], 2);
+
+        // Batch conflict surfaces idempotency_conflict directly.
+        let batch_bad = json!({
+            "protocol": BATCH_PROTOCOL,
+            "requestId": "qb2",
+            "generation": "gen-1",
+            "events": [
+                single_req("q6", "inv-1", "gen-1", "rt-3", "CONFLICT"),
+                single_req("q7", "inv-3", "gen-1", "rt-3", "never written"),
+            ],
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        let rb_bad = pool.handle_batch(&batch_bad);
+        assert_eq!(rb_bad["error"]["code"], "idempotency_conflict");
+    }
+
+    fn gap_req(req_id: &str, generation: &str, gap_id: &str, missed: u64) -> Map<String, Value> {
+        json!({
+            "protocol": GAP_PROTOCOL,
+            "requestId": req_id,
+            "generation": generation,
+            "binding": {
+                "agentId": "agent-1",
+                "sessionId": "session-1",
+            },
+            "gap": {
+                "gapId": gap_id,
+                "fromSeq": 1,
+                "toSeq": 3,
+                "missedCount": missed,
+                "fromMs": 1000,
+                "toMs": 2000,
+                "reason": "rolled_off",
+            },
+        })
+        .as_object()
+        .unwrap()
+        .clone()
+    }
+
+    #[test]
+    fn handle_gap_replays_across_generations_and_retains_open_lane_on_conflict() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o700));
+        }
+        let gw = "http://127.0.0.1:4100";
+        let lane_key = agent_recording_identity(gw, "agent-1").unwrap();
+
+        let mut pool_first =
+            LanePool::new(tmp.path().to_path_buf(), gw.to_string(), "gen-1".to_string(), 4);
+        let initial_gap = pool_first.handle_gap(&gap_req("gq1", "gen-1", "gap-1", 3));
+        assert_eq!(initial_gap["result"]["action"], "continue");
+        assert_eq!(initial_gap["result"]["status"], "committed");
+        assert!(pool_first.lanes.contains_key(&lane_key));
+        drop(pool_first);
+
+        // Reopen with a new generation: identical gap replays without writing a new revision.
+        let mut pool_second =
+            LanePool::new(tmp.path().to_path_buf(), gw.to_string(), "gen-2".to_string(), 4);
+        let replay_gap = pool_second.handle_gap(&gap_req("gq2", "gen-2", "gap-1", 3));
+        assert_eq!(replay_gap["result"]["action"], "continue");
+        assert_eq!(replay_gap["result"]["status"], "already_committed");
+        assert!(pool_second.lanes.contains_key(&lane_key));
+        let lane_before = pool_second.lanes.get(&lane_key).unwrap() as *const AgentHookRecorder;
+
+        // Same gapId with changed content returns idempotency_conflict and retains the same open lane.
+        let conflict_gap = pool_second.handle_gap(&gap_req("gq3", "gen-2", "gap-1", 9));
+        assert_eq!(conflict_gap["error"]["code"], "idempotency_conflict");
+        assert!(pool_second.lanes.contains_key(&lane_key));
+        let lane_after = pool_second.lanes.get(&lane_key).unwrap() as *const AgentHookRecorder;
+        assert_eq!(lane_before, lane_after);
+
+        // Subsequent good append succeeds on the retained open lane.
+        let good_follow_up = pool_second.handle_single(&single_req("gq4", "inv-after-gap", "gen-2", "rt-2", "ok"));
+        assert_eq!(good_follow_up["result"]["action"], "continue");
     }
 }

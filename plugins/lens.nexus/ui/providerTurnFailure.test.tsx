@@ -345,4 +345,143 @@ describe("Mid-stream and exhausted provider errors surface failed turn with Retr
 
     store.dispose();
   });
+
+  it("gives explicit IDs precedence over shared exchange when clearing providerTurnFailure and retains full multi-ID failed sets", () => {
+    const store = new NexusSessionStreamStore();
+    store.bindRuntimeSession(LANE, "s_drafter");
+
+    // Shared exchange ex_X carries both cm_A and cm_B.
+    store.apply({
+      session: LANE,
+      runtimeSessionId: "s_drafter",
+      op: "delivery_status",
+      delivery: {
+        stage: "in_request",
+        sessionId: "s_drafter",
+        clientMessageIds: ["cm_A", "cm_B"],
+        exchangeId: "ex_X",
+        deliveryEpoch: "ep_1",
+        deliveredSeq: 10,
+        confirmed: true,
+        confirmedBy: "proxy",
+        ts: 1_000,
+      },
+    });
+
+    // Provider failure explicitly names cm_A on ex_X.
+    store.apply({
+      session: LANE,
+      runtimeSessionId: "s_drafter",
+      op: "delivery_status",
+      delivery: {
+        kind: "proxy_error",
+        stage: "failed",
+        tier: "proxy",
+        state: "failed",
+        sessionId: "s_drafter",
+        clientMessageIds: ["cm_A"],
+        exchangeId: "ex_X",
+        deliveryEpoch: "ep_1",
+        deliveredSeq: 11,
+        provider: "openai",
+        errorKind: "network",
+        midStream: true,
+        reason: "openai connection error (mid-stream)",
+        ts: 2_000,
+      },
+    });
+    expect(store.getSnapshot(LANE).providerTurnFailure?.clientMessageId).toBe("cm_A");
+
+    // Explicit answered for cm_B on the SAME exchange ex_X must NOT clear cm_A's failure.
+    store.apply({
+      session: LANE,
+      runtimeSessionId: "s_drafter",
+      op: "delivery_status",
+      delivery: {
+        stage: "answered",
+        sessionId: "s_drafter",
+        clientMessageIds: ["cm_B"],
+        exchangeId: "ex_X",
+        deliveryEpoch: "ep_1",
+        deliveredSeq: 12,
+        ts: 3_000,
+      },
+    });
+    expect(store.getSnapshot(LANE).providerTurnFailure?.clientMessageId).toBe("cm_A");
+
+    // Exchange-only answered (no explicit IDs) on ex_X falls back to the bound exchange and clears cm_A.
+    store.apply({
+      session: LANE,
+      runtimeSessionId: "s_drafter",
+      op: "delivery_status",
+      delivery: {
+        stage: "answered",
+        sessionId: "s_drafter",
+        exchangeId: "ex_X",
+        deliveryEpoch: "ep_1",
+        deliveredSeq: 13,
+        ts: 4_000,
+      },
+    });
+    expect(store.getSnapshot(LANE).providerTurnFailure).toBeNull();
+
+    // Multi-ID failure retains all failed IDs; recovering only cm_B keeps cm_A failed until cm_A also recovers.
+    store.apply({
+      session: LANE,
+      runtimeSessionId: "s_drafter",
+      op: "delivery_status",
+      delivery: {
+        kind: "proxy_error",
+        stage: "failed",
+        tier: "proxy",
+        state: "failed",
+        sessionId: "s_drafter",
+        clientMessageIds: ["cm_A", "cm_B"],
+        exchangeId: "ex_X",
+        deliveryEpoch: "ep_1",
+        deliveredSeq: 20,
+        provider: "openai",
+        errorKind: "network",
+        retriesExhausted: true,
+        reason: "openai upstream error",
+        ts: 5_000,
+      },
+    });
+    expect(store.getSnapshot(LANE).providerTurnFailure?.clientMessageIds).toEqual(["cm_A", "cm_B"]);
+
+    store.apply({
+      session: LANE,
+      runtimeSessionId: "s_drafter",
+      op: "delivery_status",
+      delivery: {
+        stage: "answered",
+        sessionId: "s_drafter",
+        clientMessageIds: ["cm_B"],
+        exchangeId: "ex_X",
+        deliveryEpoch: "ep_1",
+        deliveredSeq: 21,
+        ts: 6_000,
+      },
+    });
+    expect(store.getSnapshot(LANE).providerTurnFailure?.clientMessageId).toBe("cm_A");
+    expect(store.getSnapshot(LANE).providerTurnFailure?.clientMessageIds).toBeUndefined();
+
+    store.apply({
+      session: LANE,
+      runtimeSessionId: "s_drafter",
+      op: "delivery_status",
+      delivery: {
+        stage: "answered",
+        sessionId: "s_drafter",
+        clientMessageIds: ["cm_A"],
+        exchangeId: "ex_X",
+        deliveryEpoch: "ep_1",
+        deliveredSeq: 22,
+        ts: 7_000,
+      },
+    });
+    expect(store.getSnapshot(LANE).providerTurnFailure).toBeNull();
+
+    store.dispose();
+  });
 });

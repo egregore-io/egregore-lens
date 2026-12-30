@@ -875,6 +875,7 @@ export type NexusProviderTurnFailure = Readonly<{
   requeued: boolean;
   requeuedCommandId?: string;
   clientMessageId?: string;
+  clientMessageIds?: readonly string[];
   exchangeId?: string;
   deliveredSeq?: number;
   deliveryEpoch?: string;
@@ -4087,6 +4088,7 @@ export class NexusSessionStreamStore {
             ? { requeuedCommandId: delivery.requeuedCommandId }
             : {}),
           ...(resolvedClientIds[0] ? { clientMessageId: resolvedClientIds[0] } : {}),
+          ...(resolvedClientIds.length > 1 ? { clientMessageIds: [...resolvedClientIds] } : {}),
           ...(exchangeId ? { exchangeId } : {}),
           ...(incomingSeq !== null ? { deliveredSeq: incomingSeq } : {}),
           ...(nextDeliveryEpoch ? { deliveryEpoch: nextDeliveryEpoch } : {}),
@@ -4109,21 +4111,46 @@ export class NexusSessionStreamStore {
           sameFailureEpoch
             ? incomingSeq > failure.deliveredSeq
             : true;
-        const sameMessage = Boolean(
-          failure.clientMessageId && resolvedClientIds.includes(failure.clientMessageId),
-        );
+        const failedIds = failure.clientMessageIds?.length
+          ? failure.clientMessageIds
+          : failure.clientMessageId
+            ? [failure.clientMessageId]
+            : [];
         const sameExchange = Boolean(
           failure.exchangeId && exchangeId && failure.exchangeId === exchangeId,
         );
-        const unkeyedSeqAdvance =
-          !failure.clientMessageId &&
-          !failure.exchangeId &&
-          typeof failure.deliveredSeq === "number" &&
-          incomingSeq !== null &&
-          sameFailureEpoch &&
-          incomingSeq > failure.deliveredSeq;
-        if ((sameMessage || sameExchange) ? seqAdvances : unkeyedSeqAdvance) {
-          nextProviderTurnFailure = null;
+        if (failedIds.length > 0) {
+          if (seqAdvances) {
+            if (resolvedClientIds.length > 0) {
+              const remaining = failedIds.filter((id) => !resolvedClientIds.includes(id));
+              if (remaining.length === 0) {
+                nextProviderTurnFailure = null;
+              } else if (remaining.length < failedIds.length) {
+                const { clientMessageIds: _drop, ...baseFailure } = failure;
+                nextProviderTurnFailure = {
+                  ...baseFailure,
+                  clientMessageId: remaining[0],
+                  ...(remaining.length > 1 ? { clientMessageIds: remaining } : {}),
+                };
+              }
+            } else if (clientIds.length === 0 && sameExchange) {
+              nextProviderTurnFailure = null;
+            }
+          }
+        } else if (failure.exchangeId) {
+          if (sameExchange && seqAdvances) {
+            nextProviderTurnFailure = null;
+          }
+        } else {
+          // Session-level banner clear only when the failure carried neither ID nor exchange.
+          const unkeyedSeqAdvance =
+            typeof failure.deliveredSeq === "number" &&
+            incomingSeq !== null &&
+            sameFailureEpoch &&
+            incomingSeq > failure.deliveredSeq;
+          if (unkeyedSeqAdvance) {
+            nextProviderTurnFailure = null;
+          }
         }
       }
       let anyUpdated = false;

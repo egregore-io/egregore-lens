@@ -18,6 +18,7 @@ import {
   isStoppedToolOutput,
   joinHistoryWithBridgeRows,
 } from "./bridgeChatReader";
+import { Agent } from "@egregore/nexus-sdk/objects";
 import { BridgeAgentsController, canBridgeTakeOverLocalNode, isBridgeOnlyAuthority } from "./bridgeAgents";
 import { BridgeAccountsClient, registerBridgeAccountsForBackend } from "./bridgeAccounts";
 import {
@@ -2960,7 +2961,6 @@ export class NexusUi {
       this.bridgeLive,
       async () => {
         if (!ctx.nexus) throw new Error("Local Nexus is unavailable.");
-        const { Agent } = await import("@egregore/nexus-sdk/objects");
         const answer = await Agent.list(await ctx.nexus.connect());
         if (answer.state !== "done") throw new Error("Could not read the agent list from Nexus.");
         return answer.value;

@@ -4842,6 +4842,7 @@ describe("bridgeHistory", () => {
       try {
         await ui.store.refresh();
         mock.connect(bootId);
+        await vi.waitFor(() => expect(ui.bridgeAgents.nodeId()).toBe("node_local_nr"));
         await vi.waitFor(() => expect(ui.store.getSnapshot().members).toHaveLength(1));
 
         const authority = {
@@ -5224,6 +5225,7 @@ describe("bridgeHistory", () => {
       try {
         await ui.store.refresh();
         mock.connect(bootId);
+        await vi.waitFor(() => expect(ui.bridgeAgents.nodeId()).toBe("node_local_mid"));
         await vi.waitFor(() => expect(ui.store.getSnapshot().members).toHaveLength(1));
 
         const authority = { agentId: "a_worker", sessionId: "s_worker", gatewayUrl };

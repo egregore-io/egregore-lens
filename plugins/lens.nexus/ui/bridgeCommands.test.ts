@@ -580,12 +580,17 @@ describe("messages that arrived over the direct way", () => {
         },
       },
     });
+    const members = [
+      { agentId: "a_1", sessionId: "s_1", remote: false },
+      { agentId: "a_peer", sessionId: "s_peer", remote: true },
+    ];
     const fakeUi = {
       bridgeHistory: { isActive: () => true },
       bridgeCommands: { isAvailable: () => true },
       bridgeAgents: { nodeId: () => null },
       store: {
         getSnapshot: () => ({
+          members,
           status: {
             configured: true,
             connected: true,
@@ -608,6 +613,7 @@ describe("messages that arrived over the direct way", () => {
     try {
       const baseAuthority = { agentId: "a_1", sessionId: "s_1" };
       expect(canUseHistory.call(fakeUi, "a_1", "s_1")).toBe(true);
+      expect(canUseHistory.call(fakeUi, "a_peer", "s_peer")).toBe(false);
       expect(canUseHistory.call(fakeUi, "a_1", "s_1", { ...baseAuthority, gatewayUrl: "bridge://local" })).toBe(true);
       expect(canUseHistory.call(fakeUi, "a_1", "s_1", { ...baseAuthority, gatewayUrl: "http://127.0.0.1:4100" })).toBe(true);
       // Unproven loopback address (e.g. SSH tunnel) must NOT be accepted as local.
@@ -629,6 +635,7 @@ describe("messages that arrived over the direct way", () => {
         bridgeAgents: { nodeId: () => "node_local" },
         store: {
           getSnapshot: () => ({
+            members,
             status: {
               configured: true,
               connected: true,
@@ -648,6 +655,7 @@ describe("messages that arrived over the direct way", () => {
         bridgeAgents: { nodeId: () => "node_local" },
         store: {
           getSnapshot: () => ({
+            members,
             status: {
               configured: true,
               connected: true,
@@ -668,6 +676,7 @@ describe("messages that arrived over the direct way", () => {
         bridgeAgents: { nodeId: () => null },
         store: {
           getSnapshot: () => ({
+            members,
             status: {
               configured: true,
               connected: true,

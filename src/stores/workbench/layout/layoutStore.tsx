@@ -412,6 +412,7 @@ export function LayoutStoreProvider({
   // structural layout and the records used by its children on one snapshot.
   const state = useStore(surfaceStore, slice => slice.layout!);
   const persistTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingPersistRef = useRef<(() => void) | null>(null);
   // a pop-out that is closing stops saving: its tabs now live in another window.
   const persistenceSuspended = useRef(false);
   // Freshest state for command callbacks that must return a value synchronously
@@ -427,6 +428,8 @@ export function LayoutStoreProvider({
     if (typeof window === "undefined" || ephemeral) return;
     if (persistTimer.current) clearTimeout(persistTimer.current);
     const persist = () => {
+      persistTimer.current = null;
+      pendingPersistRef.current = null;
       if (persistenceSuspended.current) return;
       try {
         // each OS window saves under its own key; this session's copy wins
@@ -443,6 +446,7 @@ export function LayoutStoreProvider({
         // ignore quota / serialization failures
       }
     };
+    pendingPersistRef.current = persist;
     persistTimer.current = setTimeout(persist, PERSIST_DEBOUNCE_MS);
     window.addEventListener("lens:before-asset-reload", persist);
     window.addEventListener("beforeunload", persist);
@@ -454,6 +458,18 @@ export function LayoutStoreProvider({
       if (persistTimer.current) clearTimeout(persistTimer.current);
     };
   }, [state, ephemeral, engine, windowId, surfaceStateKey]);
+
+  // Flush any pending debounced layout write on unmount so closing, reloading,
+  // or updating Lens within 250ms of a tab change never drops tabs.
+  useEffect(() => {
+    return () => {
+      if (persistTimer.current) {
+        clearTimeout(persistTimer.current);
+        persistTimer.current = null;
+      }
+      pendingPersistRef.current?.();
+    };
+  }, []);
 
   // Persist right-drawer surface instance state (Browser tabs/URL/scroll,
   // Mock-ups set/page/Notes mode, Files open files/expanded folders/selection)
@@ -1035,6 +1051,11 @@ export function LayoutStoreProvider({
     ];
     for (const [slot, open] of slots) {
       if (typeof open !== "boolean" || !isSlotStateAllowed(slot, open)) {
+        continue;
+      }
+      // Never let a stale per-session sideOpen override a stashed right rail
+      // or exit whole-screen mode while a non-right surface holds whole-screen.
+      if (slot === "right" && next.maximized && next.maximized.regionId !== "right") {
         continue;
       }
       const isOpen = next.regions[slot]?.mode === "open";

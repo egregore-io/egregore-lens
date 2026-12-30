@@ -2844,10 +2844,15 @@ function applyWholeScreenRestore(
     }
   }
   const currentRight = next.regions.right;
+  const restoredFromPrevious =
+    preserveRegion !== "right" &&
+    snap.rightMode === "open" &&
+    currentRight.tree === null &&
+    currentRight.previousTree != null;
   const targetRightMode =
     preserveRegion === "right"
       ? currentRight.mode
-      : snap.rightMode === "open" && currentRight.tree === null
+      : snap.rightMode === "open" && currentRight.tree === null && !restoredFromPrevious
         ? "closed"
         : snap.rightMode;
   const restoredSize =
@@ -2873,8 +2878,10 @@ function applyWholeScreenRestore(
       activeSurfaceId: null,
     });
   } else {
-    let nextTree = currentRight.tree;
-    let nextActive = currentRight.activeSurfaceId;
+    let nextTree = restoredFromPrevious ? currentRight.previousTree ?? null : currentRight.tree;
+    let nextActive = restoredFromPrevious
+      ? survivingSelection(nextTree, snap.rightActiveSurfaceId ?? currentRight.previousActiveSurfaceId ?? null)
+      : currentRight.activeSurfaceId;
     if (
       preserveRegion !== "right" &&
       snap.rightActiveSurfaceId &&
@@ -2885,6 +2892,7 @@ function applyWholeScreenRestore(
       nextActive = snap.rightActiveSurfaceId;
     }
     if (
+      restoredFromPrevious ||
       (targetRightMode && currentRight.mode !== targetRightMode) ||
       currentRight.size !== restoredSize ||
       nextTree !== currentRight.tree ||
@@ -2895,6 +2903,7 @@ function applyWholeScreenRestore(
         ...(targetRightMode ? { mode: targetRightMode } : {}),
         size: restoredSize,
         tree: nextTree,
+        ...(restoredFromPrevious ? { previousTree: null, previousActiveSurfaceId: null } : {}),
         activeSurfaceId: nextActive,
       });
     }

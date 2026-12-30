@@ -179,6 +179,10 @@ function authorityKeyOf(ui: NexusUi): string {
   return [
     snap?.status?.connected ? "1" : "0",
     normalizeGatewayUrl(snap?.status?.gatewayUrl) ?? "",
+    normalizeGatewayUrl(snap?.status?.offlineGatewayUrl) ?? "",
+    normalizeGatewayUrl(snap?.bootGateway) ?? "",
+    snap?.status?.nodeId ?? "",
+    ui.bridgeAgents?.nodeId?.() ?? "",
     snap?.sourceEpoch ?? 0,
     snap?.status?.sourceGeneration?.trim() ?? "",
     snap?.status?.writeAuthenticated === true ? "1" : "0",
@@ -342,8 +346,17 @@ export class OperatorProfileStore implements OperatorProfileProvider {
 
   private isLocalTarget(): boolean {
     const snap = this.ui.store?.getSnapshot?.();
-    const url = normalizeGatewayUrl(snap?.status?.gatewayUrl);
-    return !url || isLocalOrBridgeGatewayUrl(url);
+    const status = snap?.status;
+    if (!status) return false;
+    const url = normalizeGatewayUrl(status.gatewayUrl)
+      ?? normalizeGatewayUrl(status.offlineGatewayUrl)
+      ?? normalizeGatewayUrl(snap.bootGateway);
+    if (url === "bridge://local") return true;
+    // No Gateway configured is a local-only session. A disconnected tunnel
+    // retains its offline URL and must never fall through to this case.
+    if (!url) return !status.connected && !status.nodeId && !status.configured;
+    const localNode = this.ui.bridgeAgents?.nodeId?.();
+    return isLocalOrBridgeGatewayUrl(url) && Boolean(localNode && localNode === status.nodeId);
   }
 
   private canUseLocalSdk(): boolean {
@@ -477,6 +490,10 @@ export class OperatorProfileStore implements OperatorProfileProvider {
         if (useLocalSdk) {
           const binding = await this.ui.ctx!.nexus!.connect();
           if (gen !== this.generation || authorityKeyOf(this.ui) !== startAuthorityKey) return;
+          const selectedNode = this.ui.store.getSnapshot().status?.nodeId;
+          if (selectedNode && selectedNode !== binding.nodeId) {
+            throw new Error("Profile source changed.");
+          }
           const answer = await Me.read(binding);
           if (gen !== this.generation || authorityKeyOf(this.ui) !== startAuthorityKey) return;
           if (answer.state !== "done") {

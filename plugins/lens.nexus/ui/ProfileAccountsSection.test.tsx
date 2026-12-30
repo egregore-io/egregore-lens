@@ -863,6 +863,45 @@ describe("ProfileAccountsSection", () => {
     }
   });
 
+  it("keeps a forwarded Gateway profile remote even while the tunnel is offline", async () => {
+    const tunnel = "http://127.0.0.1:14100";
+    const status = {
+      gatewayUrl: tunnel, offlineGatewayUrl: "", connected: true, configured: true,
+      localGatewayUrl: null, nodeId: "n_remote", writeAuthenticated: true,
+    };
+    const snap = { status, gatewayOffline: false, sourceEpoch: 1 };
+    const connect = vi.fn();
+    const invoke = vi.fn(async (cmd: string) => cmd === "operator_profile_get"
+      ? { id: "h_remote", internalName: "remote", name: "remote", source: tunnel,
+          email: "remote@example.com", ownerProfileSupported: true, shareEmailWithPeers: false }
+      : { devices: [] });
+    const ui = {
+      store: { getSnapshot: () => snap, subscribe: () => () => undefined },
+      bridgeAgents: { nodeId: () => "n_local" },
+      ctx: { backend: { invoke }, nexus: { connect } },
+    } as unknown as NexusUi;
+    const store = new OperatorProfileStore(ui);
+    const off = store.subscribe(() => undefined);
+    try {
+      await waitFor(() => expect(store.getSnapshot().profile?.id).toBe("h_remote"));
+      expect(invoke).toHaveBeenCalledWith("operator_profile_get", { expectedGatewayUrl: tunnel });
+      expect(store.getSnapshot().profile?.email).toBe("remote@example.com");
+      status.connected = false;
+      status.gatewayUrl = "";
+      status.offlineGatewayUrl = tunnel;
+      status.nodeId = "";
+      status.configured = false;
+      snap.gatewayOffline = true;
+      await store.refresh();
+      expect(store.getSnapshot().profile).toBeNull();
+      expect(store.getSnapshot().canEdit).toBe(false);
+      expect(connect).not.toHaveBeenCalled();
+    } finally {
+      off();
+      store.dispose();
+    }
+  });
+
   it("drops stale local private email when source switches to remote while unsubscribed", async () => {
     const encoder = new TextEncoder();
     const decoder = new TextDecoder();

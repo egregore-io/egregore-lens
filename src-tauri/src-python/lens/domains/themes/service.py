@@ -11,10 +11,13 @@ moved to module level, the schemas to ``lens.schemas.themes``.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
 import re
+import secrets
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -23,6 +26,7 @@ from typing import TYPE_CHECKING, Any
 from lens.runtime.command import CommandService, register_command
 from lens.schemas.themes import (
     SnippetMeta,
+    ThemeAllowArgs,
     ThemeAssetArgs,
     ThemeCssResult,
     ThemeListArgs,
@@ -30,6 +34,8 @@ from lens.schemas.themes import (
     ThemeMeta,
     ThemePresetMeta,
     ThemesFolderResult,
+    ThemeViewArgs,
+    ThemeViewResult,
 )
 
 if TYPE_CHECKING:
@@ -74,10 +80,104 @@ def _safe_child(parent: Path, name: str) -> Path:
 
 
 def _read_css(path: Path) -> str:
-    data = path.read_bytes()
+    return _read_text(path.resolve())
+
+
+def _read_text(path: Path) -> str:
+    """A plain file of a sensible size. No link, pipe or device, and never more than the limit in RAM."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    with open(os.open(path, flags), "rb") as file:
+        if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+            raise ValueError(f"not a plain file: {path.name}")
+        data = file.read(MAX_CSS_BYTES + 1)
     if len(data) > MAX_CSS_BYTES:
-        raise ValueError(f"css too large: {path.name} ({len(data)} bytes)")
+        raise ValueError(f"file too large: {path.name} (more than {MAX_CSS_BYTES} bytes)")
     return data.decode("utf-8", errors="replace")
+
+
+def _read_views(raw: Any, manifest: Path) -> dict[str, str]:
+    """The ``views`` of a manifest. An entry that is no text is left out and named in the log."""
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        logger.warning("[themes] views is not an object: %s", manifest)
+        return {}
+    views = {place: path for place, path in raw.items() if isinstance(path, str)}
+    if len(views) != len(raw):
+        logger.warning("[themes] a view without a file name was left out: %s", manifest)
+    return views
+
+
+def _points_elsewhere(folder: Path) -> bool:
+    """A link, or on Windows any kind of reparse point (a junction is no symlink there)."""
+    info = folder.lstat()
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def _own_folder(parent: Path, name: str) -> Path:
+    """The folder of one theme itself, never one that only points to another."""
+    folder = parent / name
+    if _points_elsewhere(folder):
+        raise ValueError(f"the folder of a theme cannot be a link: {name!r}")
+    return _safe_child(parent, name)
+
+
+def _theme_dir(theme_id: str) -> tuple[Path, bool]:
+    """The folder that is in use, and whether it came with Lens: a theme of the user hides the bundled one of the same name."""
+    themes_dir, _ = _ensure_dirs()
+    if (_safe_child(themes_dir, theme_id) / "theme.css").is_file():
+        return themes_dir / theme_id, False
+    return _safe_child(_bundled_themes_root(), theme_id), True
+
+
+_MARK = ".lens-allowed"
+
+
+def _permissions() -> dict[str, str]:
+    """Theme -> which folder the person agreed to, and the mark that Lens left in it."""
+    try:
+        kept = json.loads((_config_root() / "theme-views.json").read_text())
+    except (OSError, ValueError):
+        return {}
+    return {k: v for k, v in kept.items() if isinstance(v, str)} if isinstance(kept, dict) else {}
+
+
+def _installation(folder: Path, bundled: bool) -> tuple[str, bool]:
+    """Names this very installation, and says whether it may draw parts of Lens.
+
+    The permission is a mark that only this Lens knows, in the very folder it was given for. Neither another
+    theme in its place nor a copy of it has both, while a file that is saved in the same theme changes nothing.
+    """
+    if bundled:
+        return "bundled", True
+    info = folder.stat()
+    place = f"{info.st_dev} {info.st_ino}"
+    try:
+        mark = _read_text(folder / _MARK)
+    except (OSError, ValueError):
+        mark = ""
+    if mark and secrets.compare_digest(f"{place} {mark}".encode(), _permissions().get(folder.name, "").encode()):
+        return hashlib.sha256(f"allowed {mark}".encode()).hexdigest(), True
+    manifest = (folder / "manifest.json").stat()
+    return hashlib.sha256(f"asked {place} {manifest.st_ino} {manifest.st_mtime_ns}".encode()).hexdigest(), False
+
+
+def _replace_file(path: Path, text: str) -> None:
+    beside = path.with_name(f"{path.name}.{secrets.token_hex(4)}.new")
+    try:
+        beside.write_text(text)
+        beside.replace(path)
+    finally:
+        beside.unlink(missing_ok=True)
+
+
+def _view_file(folder: Path, name: str) -> Path:
+    """An MDX file inside the folder of a theme. Nothing outside of it, not over a link either."""
+    root = folder.resolve()
+    path = (root / name).resolve()
+    if path.suffix != ".mdx" or not path.is_relative_to(root):
+        raise ValueError(f"not an MDX file of this theme: {name!r}")
+    return path
 
 
 def _read_user_presets(path: Path) -> list[ThemePresetMeta]:
@@ -126,9 +226,15 @@ class ThemesService(CommandService):
                 manifest = entry / "manifest.json"
                 if manifest.is_file():
                     try:
-                        meta = json.loads(manifest.read_text())
+                        read = json.loads(manifest.read_text())
+                        meta = read if isinstance(read, dict) else {}
                     except Exception:
                         logger.warning("[themes] bad manifest: %s", manifest)
+                views = _read_views(meta.get("views"), manifest)
+                if views and _points_elsewhere(entry):
+                    logger.warning("[themes] a folder that is a link cannot draw parts of Lens: %s", entry)
+                    views = {}
+                installation, allowed = _installation(entry, root != themes_dir) if views else ("", False)
                 # Later root wins: a user theme shadows a bundled one.
                 by_id[entry.name] = ThemeMeta(
                     id=entry.name,
@@ -136,6 +242,11 @@ class ThemesService(CommandService):
                     version=meta.get("version"),
                     author=meta.get("author"),
                     min_lens_version=meta.get("minLensVersion"),
+                    builds_on=meta["buildsOn"] if isinstance(meta.get("buildsOn"), str) else None,
+                    views=views,
+                    allowed=allowed,
+                    installation=installation,
+                    folder=str(entry) if root == themes_dir else None,
                 )
         themes = sorted(by_id.values(), key=lambda t: t.name.lower())
         snippets = [
@@ -155,12 +266,39 @@ class ThemesService(CommandService):
     async def read_css(self, body: ThemeAssetArgs, app_handle: "AppHandle") -> ThemeCssResult:
         """Read one theme's stylesheet by directory id (user shadows bundled).
         wire: themes.read_css"""
-        themes_dir, _ = _ensure_dirs()
-        user_dir = _safe_child(themes_dir, body.asset_id)
-        if (user_dir / "theme.css").is_file():
-            return ThemeCssResult(css=_read_css(user_dir / "theme.css"))
-        bundled_dir = _safe_child(_bundled_themes_root(), body.asset_id)
-        return ThemeCssResult(css=_read_css(bundled_dir / "theme.css"))
+        return ThemeCssResult(css=_read_css(_theme_dir(body.asset_id)[0] / "theme.css"))
+
+    @register_command
+    async def allow_views(self, body: ThemeAllowArgs, app_handle: "AppHandle") -> None:
+        """The person agrees that the installation they were asked about draws parts of Lens.  wire: themes.allow_views"""
+        folder, bundled = _theme_dir(body.theme_id)
+        if bundled:
+            raise ValueError("a theme that comes with Lens needs no permission")
+        folder = _own_folder(folder.parent, folder.name)
+        installation, allowed = _installation(folder, False)
+        if installation != body.installation:
+            raise ValueError("this theme is not the one you were asked about any more")
+        if allowed:
+            return
+        mark = secrets.token_hex(16)
+        _replace_file(folder / _MARK, mark)
+        info = folder.stat()
+        granted = f"{info.st_dev} {info.st_ino} {mark}"
+        _replace_file(_config_root() / "theme-views.json", json.dumps({**_permissions(), folder.name: granted}, indent=2))
+
+    @register_command
+    async def read_view(self, body: ThemeViewArgs, app_handle: "AppHandle") -> ThemeViewResult:
+        """Read one MDX file of the installation that was listed.  wire: themes.read_view"""
+        folder, bundled = _theme_dir(body.theme_id)
+        if not bundled:
+            folder = _own_folder(folder.parent, folder.name)
+        installation, allowed = _installation(folder, bundled)
+        if not allowed or installation != body.installation:
+            raise ValueError("this theme has not been allowed to draw parts of Lens")
+        try:
+            return ThemeViewResult(source=_read_text(_view_file(folder, body.path)))
+        except FileNotFoundError:
+            return ThemeViewResult(source=None)
 
     @register_command
     async def read_snippet(self, body: ThemeAssetArgs, app_handle: "AppHandle") -> ThemeCssResult:

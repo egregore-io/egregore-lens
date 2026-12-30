@@ -54,6 +54,7 @@ import {
   settingsRowId,
   useRowWords,
 } from "./controls";
+import { ThemeViewsRow } from "./ThemeViewsRow";
 import type { NativeSettingsRenderProps } from "./nativeSettingsTypes";
 
 const THEME_OPTIONS: Array<{
@@ -1350,6 +1351,7 @@ function AdvancedThemes({
   }, [openRequest]);
   if (look) return (
     <RowGroup title="Your own themes" rowId="custom-themes" after={loader.error || undefined}>
+      <ThemeViewsRow onAllow={(asked) => void loader.allowViews(asked)} />
       <SettingRow label="Themes folder" stacked>
         <RowButton aria-label="Open the themes folder" onClick={loader.openFolder}>Open</RowButton>
         <RowButton kind="quiet" onClick={() => void loader.reload()}>Look again</RowButton>
@@ -1376,6 +1378,7 @@ function AdvancedThemes({
       </button>
       {advancedOpen ? (
         <div className="lens-settings-card-rows">
+          <ThemeViewsRow onAllow={(asked) => void loader.allowViews(asked)} />
           {loader.snippets.map((snippet) => (
             <ToggleRow
               key={snippet.id}

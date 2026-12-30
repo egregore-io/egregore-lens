@@ -74,6 +74,8 @@ function defaultThemes(): LensRuntimeContract["themes"] {
     list: async () => ({ themes: [], snippets: [], root: "" }),
     readThemeCss: async () => "",
     readSnippetCss: async () => "",
+    readThemeView: async () => null,
+    allowViews: async () => undefined,
     openFolder: async () => "",
   } as unknown) as LensRuntimeContract["themes"];
 }

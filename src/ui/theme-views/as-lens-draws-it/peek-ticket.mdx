@@ -1,0 +1,25 @@
+<PeekHead>
+  <div className="lens-peek-v2-header">
+    <Scene />
+    <div className="lens-peek-v2-bar"><Mark /> Ticket<CopyRef /><Tools /></div>
+    <div className={props.expanded ? "lens-peek-title" : "lens-peek-title lens-peek-title-clamp"}>{props.ticket.title}</div>
+    <div className="lens-peek-meta">
+      <StageLabel />
+      <Owner />
+      <Priority />
+      {props.ticket.project && <span>{props.ticket.project}</span>}
+      {props.ticket.due && <span className="lens-peek-due">due {props.ticket.due}</span>}
+    </div>
+  </div>
+</PeekHead>
+
+<PeekBody>
+  <Description />
+  <LatestUpdate />
+  <Closing />
+  <Comments />
+</PeekBody>
+
+<PeekFoot>
+  <Actions />
+</PeekFoot>

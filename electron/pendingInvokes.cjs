@@ -67,6 +67,7 @@ const EXPLICIT_READ_COMMANDS = new Set([
   "themes.discover",
   "themes.read_css",
   "themes.read_snippet",
+  "themes.read_view",
 ]);
 
 const READ_METHODS = new Set([

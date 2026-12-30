@@ -223,6 +223,7 @@ _EXPLICIT_READ_COMMANDS = frozenset({
     "themes.discover",
     "themes.read_css",
     "themes.read_snippet",
+    "themes.read_view",
 })
 
 _READ_METHODS = frozenset({

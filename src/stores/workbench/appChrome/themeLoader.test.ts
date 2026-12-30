@@ -11,6 +11,8 @@ const select = (themeId: string | null, snippets: string[] = []) =>
 const reader = {
   readThemeCss: async (id: string) => `/* ${id} */`,
   readSnippetCss: async (id: string) => `/* ${id} */`,
+  list: async () => ({ themes: [], snippets: [], root: "" }),
+  readThemeView: async () => null,
 };
 
 afterEach(async () => {

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useLensRuntime } from "@/runtime";
 import { injectCascadeLayerCss } from "@/lib/cascadeCss";
+import { loadThemeViews, wearTheme, type ThemeViews } from "@/ui/theme-views/themeViews";
 import {
   onThemingChangedElsewhere,
   readThemingRecord,
@@ -99,6 +100,18 @@ export function useThemeLoader() {
     [applySelection],
   );
 
+  const allowViews = useCallback(
+    async (asked: NonNullable<ThemeViews["asks"]>) => {
+      try {
+        await runtime.themes.allowViews(asked.id, asked.installation);
+        await reload();
+      } catch (e) {
+        setError(String(e));
+      }
+    },
+    [reload, runtime],
+  );
+
   const openFolder = useCallback(() => {
     void runtime.themes.openFolder().catch((e) => setError(String(e)));
   }, [runtime]);
@@ -114,6 +127,7 @@ export function useThemeLoader() {
     selectTheme,
     toggleSnippet,
     reload,
+    allowViews,
     openFolder,
   };
 }
@@ -126,7 +140,7 @@ export function reapplyPersistedTheme(themesRuntime: ThemeReader): Promise<void>
 
 type ThemeReader = Pick<
   ReturnType<typeof useLensRuntime>["themes"],
-  "readThemeCss" | "readSnippetCss"
+  "readThemeCss" | "readSnippetCss" | "list" | "readThemeView"
 >;
 
 // Boot, settings and palette reload all write to the same document. A slow
@@ -135,6 +149,7 @@ let revision = 0;
 export async function applyThemeAssets(reader: ThemeReader, selection: ThemeSelection) {
   const request = ++revision;
   const { themeId, snippets } = selection;
+  wearTheme(themeId);
   try {
     const css = themeId ? await reader.readThemeCss(themeId) : null;
     if (request !== revision) return;
@@ -144,6 +159,7 @@ export async function applyThemeAssets(reader: ThemeReader, selection: ThemeSele
       if (css && themeId) root.dataset.lensTheme = themeId;
       else delete root.dataset.lensTheme;
     }
+    void loadThemeViews(reader, css && themeId ? themeId : null, () => void reapplyPersistedTheme(reader).catch(() => {}));
     const chunks = await Promise.all(snippets.map(id => reader.readSnippetCss(id)));
     if (request === revision) {
       setInjectedCss(USER_STYLE_ID, "lens-user", chunks.join("\n\n") || null);

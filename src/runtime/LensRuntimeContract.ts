@@ -96,6 +96,8 @@ export interface LensThemesRuntime {
   list: typeof Domain.listThemes;
   readThemeCss: typeof Domain.readThemeCss;
   readSnippetCss: typeof Domain.readSnippetCss;
+  readThemeView: typeof Domain.readThemeView;
+  allowViews: typeof Domain.allowThemeViews;
   openFolder: typeof Domain.openThemesFolder;
 }
 

@@ -115,6 +115,8 @@ export function createTauriPythonRuntime(): LensRuntimeContract {
       list: domain.listThemes,
       readThemeCss: domain.readThemeCss,
       readSnippetCss: domain.readSnippetCss,
+      readThemeView: domain.readThemeView,
+      allowViews: domain.allowThemeViews,
       openFolder: domain.openThemesFolder,
     },
     projects: sharedProjects({

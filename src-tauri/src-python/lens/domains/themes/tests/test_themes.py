@@ -1,10 +1,16 @@
 """Phase 1: themes domain registers + works headless (no egregore)."""
 import asyncio
 import json
+import os
+import shutil
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
 
 from lens.domains.themes.service import ThemesService
 from lens.runtime.command import _REGISTRY
-from lens.schemas.themes import ThemeAssetArgs
+from lens.schemas.themes import ThemeAllowArgs, ThemeAssetArgs, ThemeViewArgs
 
 
 def _run(coro):
@@ -130,3 +136,149 @@ def test_every_dark_obsidian_theme_leaves_the_blacks_to_the_foundation():
             # What is raised or selected lies on the ground and may have the theme's own metal.
             own = re.findall(r"--lens-(?:bg|surface-(?!raised|selected)|stage|chrome-bg|plate-(?:rail|center|side))[\w-]*(?=\s*:)", body)
             assert own == [], f"{sheet.parent.name} sets blacks of its own: {own}"
+
+
+def _harbour(root, name="harbour", say="# Boats"):
+    theme = root / "themes" / name
+    (theme / "views").mkdir(parents=True)
+    (theme / "theme.css").write_text(":root {}")
+    (theme / "views" / "board.mdx").write_text(say)
+    (theme / "manifest.json").write_text(json.dumps(
+        {"name": "Harbour", "buildsOn": "obsidian-deco", "views": {"board": "views/board.mdx", "chat": 3}}))
+    return theme
+
+
+def _listed(theme_id="harbour"):
+    return next(t for t in _run(ThemesService().discover(body=None, app_handle=object())).themes if t.id == theme_id)
+
+
+def _read(path="views/board.mdx", installation=None, theme_id="harbour"):
+    args = ThemeViewArgs(theme_id=theme_id, path=path, installation=installation or _listed(theme_id).installation)
+    return _run(ThemesService().read_view(body=args, app_handle=object())).source
+
+
+def _allow(installation=None, theme_id="harbour"):
+    args = ThemeAllowArgs(theme_id=theme_id, installation=installation or _listed(theme_id).installation)
+    _run(ThemesService().allow_views(body=args, app_handle=object()))
+
+
+def test_a_theme_names_its_views_and_shows_none_before_the_person_agreed(tmp_path, monkeypatch):
+    monkeypatch.setenv("LENS_CONFIG_DIR", str(tmp_path))
+    theme = _harbour(tmp_path)
+    listed = _listed()
+    assert (listed.views, listed.builds_on, listed.allowed, listed.folder) == (
+        {"board": "views/board.mdx"}, "obsidian-deco", False, str(theme))
+    with pytest.raises(ValueError):
+        _read()
+    _allow()
+    assert _listed().allowed and _read() == "# Boats"
+    # Saving in the same theme goes on working, for the views and for the manifest.
+    known = _listed().installation
+    (theme / "views" / "board.mdx").write_text("# More boats")
+    (theme / "manifest.json").write_text(json.dumps({"views": {"board": "views/board.mdx"}}))
+    assert _read(installation=known) == "# More boats"
+
+
+def test_another_theme_in_the_same_place_does_not_inherit_the_permission(tmp_path, monkeypatch):
+    monkeypatch.setenv("LENS_CONFIG_DIR", str(tmp_path))
+    theme = _harbour(tmp_path)
+    asked = _listed().installation
+    _allow()
+    known = _listed().installation
+    mark = (theme / ".lens-allowed").read_text()
+    shutil.rmtree(theme)
+    _harbour(tmp_path, say="# Somebody else")
+    assert not _listed().allowed
+    for installation in (known, asked, _listed().installation):
+        with pytest.raises(ValueError):
+            _read(installation=installation)
+    # A whole copy with its mark, put in the place of the theme that was allowed, asks again as well.
+    _allow()
+    known = _listed().installation
+    shutil.copytree(theme, tmp_path / "copy-of-it")
+    theme.rename(tmp_path / "away")
+    (tmp_path / "copy-of-it").rename(theme)
+    assert (theme / ".lens-allowed").is_file() and not _listed().allowed
+    with pytest.raises(ValueError):
+        _read(installation=known)
+    # A mark of another theme does not help either.
+    (_harbour(tmp_path, "copy") / ".lens-allowed").write_text(mark)
+    assert not _listed("copy").allowed
+
+
+def test_the_yes_counts_only_for_the_theme_one_was_asked_about(tmp_path, monkeypatch):
+    monkeypatch.setenv("LENS_CONFIG_DIR", str(tmp_path))
+    theme = _harbour(tmp_path)
+    asked = _listed().installation
+    theme.rename(tmp_path / "old")
+    _harbour(tmp_path, say="# Somebody else")
+    with pytest.raises(ValueError):
+        _allow(installation=asked)
+    assert not _listed().allowed
+
+
+@pytest.mark.skipif(os.name == "nt", reason="links and pipes need rights there")
+def test_a_view_is_a_plain_file_of_its_own_theme(tmp_path, monkeypatch):
+    monkeypatch.setenv("LENS_CONFIG_DIR", str(tmp_path))
+    theme = _harbour(tmp_path)
+    _allow()
+    (tmp_path / "secret.mdx").write_text("secret")
+    (theme / "views" / "way-out.mdx").symlink_to(tmp_path / "secret.mdx")
+    (theme / "views" / "folder.mdx").mkdir()
+    (theme / "views" / "large.mdx").write_text("x" * 1_000_001)
+    os.mkfifo(theme / "views" / "pipe.mdx")
+    for path in ("../../secret.mdx", "views/way-out.mdx", "theme.css", str(tmp_path / "secret.mdx"),
+                 "views/large.mdx", "views/pipe.mdx", "views/folder.mdx"):
+        with pytest.raises((ValueError, OSError)):
+            _read(path)
+    assert _read("views/not-yet.mdx") is None
+
+
+@pytest.mark.skipif(os.name == "nt", reason="links and pipes need rights there")
+def test_a_folder_that_points_to_another_theme_draws_nothing(tmp_path, monkeypatch):
+    monkeypatch.setenv("LENS_CONFIG_DIR", str(tmp_path))
+    theme = _harbour(tmp_path)
+    _allow()
+    known = _listed().installation
+    (tmp_path / "themes" / "alias").symlink_to(theme, target_is_directory=True)
+    assert _listed("alias").views == {}
+    with pytest.raises(ValueError):
+        _read(installation=known, theme_id="alias")
+
+
+def test_a_theme_of_the_person_hides_the_bundled_one_and_its_permission(tmp_path, monkeypatch):
+    monkeypatch.setenv("LENS_CONFIG_DIR", str(tmp_path))
+    _harbour(tmp_path, "obsidian-deco")
+    assert not _listed("obsidian-deco").allowed
+    with pytest.raises(ValueError):
+        _read(installation="bundled", theme_id="obsidian-deco")
+
+
+def test_a_manifest_that_is_no_object_does_not_take_the_list_down(tmp_path, monkeypatch):
+    monkeypatch.setenv("LENS_CONFIG_DIR", str(tmp_path))
+    theme = tmp_path / "themes" / "odd"
+    theme.mkdir(parents=True)
+    (theme / "theme.css").write_text(":root {}")
+    (theme / "manifest.json").write_text("[]")
+    themes = _run(ThemesService().discover(body=None, app_handle=object())).themes
+    assert next(t for t in themes if t.id == "odd").name == "odd"
+
+
+def test_a_reparse_point_counts_as_a_link_also_where_python_has_no_word_for_it(tmp_path, monkeypatch):
+    """A Windows junction, on a Python without Path.is_junction (3.11)."""
+    monkeypatch.delattr(Path, "is_junction", raising=False)
+    monkeypatch.setenv("LENS_CONFIG_DIR", str(tmp_path))
+    _harbour(tmp_path)
+    _allow()
+    assert _read() == "# Boats"
+    known = _listed().installation
+    real = Path.lstat
+
+    def lstat(self):
+        info = real(self)
+        return SimpleNamespace(st_mode=info.st_mode, st_file_attributes=0x400) if self.name == "harbour" else info
+
+    monkeypatch.setattr(Path, "lstat", lstat)
+    assert _listed().views == {}
+    with pytest.raises(ValueError):
+        _read(installation=known)

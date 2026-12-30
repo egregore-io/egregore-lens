@@ -5308,6 +5308,15 @@ export type ThemeMeta = {
   version?: string | null;
   author?: string | null;
   min_lens_version?: string | null;
+  builds_on?: string | null;
+  /** Place in Lens, and the MDX file in the theme that draws it. */
+  views?: Record<string, string>;
+  /** Comes with Lens, or the person agreed that this installation draws parts of Lens. */
+  allowed?: boolean;
+  /** Names this very installation. Another theme in the same folder gets another one. */
+  installation?: string;
+  /** Where a theme of the person lies on this computer. */
+  folder?: string | null;
 };
 
 export type SnippetMeta = { id: string; name: string };
@@ -5340,6 +5349,15 @@ export async function readThemeCss(themeId: string): Promise<string> {
     asset_id: themeId,
   });
   return result.css;
+}
+
+/** Null when the theme has no such file. */
+export async function readThemeView(themeId: string, path: string, installation: string): Promise<string | null> {
+  return (await invokeBackend<{ source: string | null }>("themes.read_view", { theme_id: themeId, path, installation })).source;
+}
+
+export async function allowThemeViews(themeId: string, installation: string): Promise<void> {
+  await invokeBackend("themes.allow_views", { theme_id: themeId, installation });
 }
 
 export async function readSnippetCss(snippetId: string): Promise<string> {

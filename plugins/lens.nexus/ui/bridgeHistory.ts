@@ -862,6 +862,7 @@ type OpenHistorySession = {
   walError: string | null;
   loadingOlder: boolean;
   olderLoadSeq: number;
+  recoveryListeners?: Map<string, () => void>;
   headRetry: ReadRetry;
   olderRetry: ReadRetry;
   inFlightLoad: Promise<void> | null;
@@ -1282,6 +1283,14 @@ export class BridgeHistoryController {
     if (session.inFlightLoad) return session.inFlightLoad;
     if (session.headRetry.timer !== undefined || session.status === "ready") return;
     return this.loadFirstPage(session, { preserveOlderPages: false });
+  }
+
+  // Owned by the open session so closing the last viewer also releases
+  // any pending hydration callbacks, without keeping the reader alive.
+  onReadRecovery(agentId: string, sessionId: string, lane: string, ready: () => void): void {
+    const session = this.sessions.get(historyKey(agentId.trim(), sessionId.trim()));
+    if (!session) return;
+    (session.recoveryListeners ??= new Map()).set(lane, ready);
   }
 
   async retry(agentId: string, sessionId: string): Promise<void> {
@@ -1758,7 +1767,7 @@ export class BridgeHistoryController {
     if (session.turns.length === 0 && session.status !== "ready") {
       session.status = "loading";
     }
-    session.error = null;
+    session.error = session.headRetry.attempts ? SLOW_HISTORY : null;
     session.inFlightTurnRecordedId = options.turnRecordedId ?? null;
     this.hub.notifySessionExternal(session.agentId, session.sessionId);
 
@@ -2003,6 +2012,11 @@ export class BridgeHistoryController {
           },
         );
         this.hub.pruneFinishedSteps(current.agentId, current.sessionId, savedRows);
+        const recovered = current.recoveryListeners;
+        current.recoveryListeners = undefined;
+        if (recovered) {
+          for (const ready of recovered.values()) ready();
+        }
         this.hub.notifySessionExternal(current.agentId, current.sessionId);
       } catch (error) {
         const current = this.sessions.get(key);
@@ -2051,7 +2065,7 @@ export class BridgeHistoryController {
         // Cancel in-flight reads while disconnected without erasing visible turns.
         for (const session of this.sessions.values()) {
           cancelRetry(session.headRetry);
-          cancelRetry(session.olderRetry);
+          cancelRetry(session.olderRetry, false);
           session.generation = this.nextGeneration++;
           session.inFlightLoad = null;
           session.inFlightTurnRecordedId = null;
@@ -2088,7 +2102,15 @@ export class BridgeHistoryController {
         } else {
           // Re-read page 1 on every reconnect (preserving scrolled-up older pages)
           // so anything finished while the bridge was away appears immediately.
-          void this.loadFirstPage(session, { preserveOlderPages: true });
+          const resumeOlder = session.olderRetry.attempts > 0;
+          cancelRetry(session.olderRetry);
+          void this.loadFirstPage(session, { preserveOlderPages: true }).then(() => {
+            if (resumeOlder && session.olderError === SLOW_HISTORY &&
+                this.sessions.get(historyKey(session.agentId, session.sessionId)) === session &&
+                !session.olderRetry.attempts) {
+              void this.retryEarlier(session.agentId, session.sessionId);
+            }
+          });
         }
       }
       return;

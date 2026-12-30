@@ -10092,6 +10092,8 @@ it("retries slow reads with backoff, preserves rows, wakes on reconnect and stop
   try {
     await history.ensureLoaded(...ids);
     expect(state()?.retrying).toBe(true);
+    let hydrated = 0;
+    history.onReadRecovery(...ids, "lane", () => { hydrated++; });
     slow = false;
     await vi.advanceTimersByTimeAsync(1000);
     expect(bodies()).toEqual(["Here"]);
@@ -10112,6 +10114,7 @@ it("retries slow reads with backoff, preserves rows, wakes on reconnect and stop
     close();
     await vi.advanceTimersByTimeAsync(60_000);
     expect(mock.requestSpy).toHaveBeenCalledTimes(6);
+    expect(hydrated).toBe(1);
   } finally {
     close();
     history.stop();

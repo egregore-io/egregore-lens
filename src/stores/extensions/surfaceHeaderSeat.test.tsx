@@ -210,7 +210,7 @@ describe("C36 title seat precedence", () => {
     expect(renderToStaticMarkup(<Header target={{ ...target, title: "  " }} />)).toBe(FALLBACK_LABEL);
     // Mounted (effects run) it is the same element tree.
     const view = render(<Header target={target} />);
-    expect(view.container.querySelector(".lens-header-chip")?.outerHTML).toContain('title="# Team <Leaders> &amp; co"');
+    expect(view.container.querySelector(".lens-header-chip")?.getAttribute("title")).toBe("# Team <Leaders> & co");
   });
 
   it("keeps an explicit custom HeaderControls seat", () => {

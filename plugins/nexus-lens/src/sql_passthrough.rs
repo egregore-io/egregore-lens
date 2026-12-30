@@ -226,10 +226,10 @@ fn sql_to_json(v: Sql) -> Value {
 }
 
 fn install_authorizer(
-    conn: &Connection,
+    conn: &mut Connection,
     allow_txn_control: Arc<AtomicBool>,
     writable_tables: Option<Arc<RwLock<HashSet<String>>>>,
-) {
+) -> Result<()> {
     conn.authorizer(Some(move |ctx: AuthContext<'_>| match ctx.action {
         AuthAction::Attach { .. } | AuthAction::Detach { .. } => Authorization::Deny,
         AuthAction::Transaction { .. } | AuthAction::Savepoint { .. } => {
@@ -288,7 +288,8 @@ fn install_authorizer(
             Authorization::Deny
         }
         _ => Authorization::Allow,
-    }));
+    }))?;
+    Ok(())
 }
 
 fn open_plugin_sqlite(
@@ -318,7 +319,7 @@ fn open_plugin_sqlite(
             | OpenFlags::SQLITE_OPEN_CREATE
             | OpenFlags::SQLITE_OPEN_NOFOLLOW
     };
-    let conn = Connection::open_with_flags(path, flags)?;
+    let mut conn = Connection::open_with_flags(path, flags)?;
     chmod_private_file(path);
     conn.busy_timeout(Duration::from_secs(5))?;
     if !read_only {
@@ -328,7 +329,7 @@ fn open_plugin_sqlite(
         let _ = conn.pragma_update(None, "query_only", "ON");
     }
     let _ = conn.pragma_update(None, "trusted_schema", "OFF");
-    install_authorizer(&conn, allow_txn_control, writable_tables);
+    install_authorizer(&mut conn, allow_txn_control, writable_tables)?;
     Ok(conn)
 }
 
@@ -777,7 +778,7 @@ impl SqlRouter {
             let mut stmt = h.db.prepare(sql).map_err(map_sql_err)?;
             let col_count = stmt.column_count();
             if col_count > 0 {
-                columns = stmt.column_names().into_iter().map(String::from).collect();
+                columns = stmt.column_names().map(String::from).collect();
                 let mut rows = stmt.query(params_from_iter(bound)).map_err(map_sql_err)?;
                 while let Some(row) = rows.next().map_err(map_sql_err)? {
                     if rows_out.len() >= MAX_ROWS_PER_QUERY {

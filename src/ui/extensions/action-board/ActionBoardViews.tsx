@@ -80,8 +80,7 @@ export function EmptyActionBoard({
         </div>
         <h2 className="lens-board-empty-heading">{said(projectId, "No tickets yet")}</h2>
         <p className="lens-board-empty-body">
-          Start with a manual item or link a Linear issue. This board is local
-          and persisted, so it is ready for dogfooding now.
+          Make the first one here, or link an issue from Linear.
         </p>
         <div className="lens-board-empty-actions">
           <Button size="sm" onClick={onCreate}>

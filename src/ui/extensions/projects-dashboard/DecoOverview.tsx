@@ -8,6 +8,8 @@ import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import { decoActivityCaption, projectAuthor } from "./projectActivityDisplay";
 import { useProjectActivity } from "./useProjectActivity";
 import { HorizonPerson } from "./ProjectHorizon";
+import { HorizonSky } from "./HorizonSky";
+import { usePictureFamily } from "./projectDesign";
 import "./decoOverview.css";
 
 interface Props {
@@ -52,6 +54,7 @@ function ActivityBars({ items, now }: { items: readonly ProjectActivityEntry[]; 
 }
 
 export function DecoOverview(props: Props) {
+  const pictures = usePictureFamily();
   const { projectId, tickets, unavailable, current, closed, total, onStatistics, onQueue, onOpen } = props;
   const [more, setMore] = useState(false);
   const operator = useOperatorIdentity({ projectId });
@@ -76,7 +79,8 @@ export function DecoOverview(props: Props) {
 
   return <div className="deco-overview">
     <div className="deco-main">
-      <section className="deco-lead">
+      <section className="deco-lead" data-pictures={pictures}>
+        {pictures === "starlight" && <HorizonSky />}
         <div><Radio /> {props.name}</div>
         <h2>{unavailable ? "Board unavailable" : n ? <>{n}{counts.partial && "+"} ticket{n !== 1 && "s"}<br />
           {counts.review.length ? "in review" : active.length ? "in progress" : "open"}</> : counts.partial ? "Waiting for updates" : "No open tickets"}</h2>

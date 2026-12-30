@@ -44,7 +44,7 @@ async function open() {
     contract: { identity: { surfaceId: "ticket-test" }, params, title: task.ref, actions: { close() {}, focus() {}, updateParams() {} } },
   } as unknown as ExtensionSurfaceRenderProps;
   render(<surface.Render {...props} />);
-  await screen.findByRole("group", { name: "Task details" });
+  await screen.findByRole("group", { name: "How it stands" });
 }
 
 it("has an update that was being written, in sight and not posted", async () => {
@@ -52,9 +52,9 @@ it("has an update that was being written, in sight and not posted", async () => 
   start();
   await open();
   fireEvent.click(screen.getByRole("button", { name: "Updates" }));
-  const field = await screen.findByRole("textbox", { name: "Write an update" }) as HTMLInputElement;
+  const field = await screen.findByRole("textbox", { name: "Add progress" }) as HTMLInputElement;
   expect(field.value).toBe("Waiting for the planks");
-  expect(screen.getByRole("button", { name: "Update kind: Blocked" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Kind of progress: Blocked" })).toBeTruthy();
   expect((await backend.invoke("projects.action_item_updates_list", { item_id: task.id }) as { updates: unknown[] }).updates).toEqual([]);
   fireEvent.keyDown(field, { key: "Enter" });
   await waitFor(() => expect(Object.keys(window.localStorage).filter((key) => key.startsWith("lens.unsent:"))).toEqual([]));

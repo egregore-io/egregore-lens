@@ -1,6 +1,5 @@
-/* The existing illustration boxes keep their layout and responsive masks.
-   Sprite fragments share geometry without mounting hundreds of extra paths. */
-[data-pc-design="deco"] {
+/* The sizes and planes of a project's pages, whatever pictures it wears. */
+[data-pc-design] {
   --pc-form-card: color-mix(in srgb,var(--lens-bg-tertiary) 83%,var(--lens-bg-secondary));
   --pc-form-line: color-mix(in srgb,var(--lens-text-primary) 9%,transparent);
   --pc-form-cover: var(--lens-cover, linear-gradient(116deg,var(--lens-surface-raised),var(--lens-bg-secondary)));
@@ -10,9 +9,13 @@
   @container projects-dashboard (max-width:720px) { --pc-form-title: 1.95rem; }
   @container projects-dashboard (max-width:540px) { --pc-form-title: 1.72rem; }
 
+}
+
+/* Deco's own pictures. The illustration boxes keep their layout and responsive masks.
+   Sprite fragments share geometry without mounting hundreds of extra paths. */
+[data-pc-design="deco"] {
   & .pc-horizon .sky { --deco-art: url("../../design/projectDeco.svg#horizon"); }
-  & .lens-nerve-feature .sky { --deco-art: url("../../design/projectDeco.svg#nerve"); }
-  & :is(.pc-horizon, .lens-nerve-feature) .sky {
+  & .pc-horizon .sky {
     background: var(--deco-art) right center / contain no-repeat;
     width: 56%;
     right: 0;
@@ -42,6 +45,7 @@
       background: var(--deco-job) center / contain no-repeat;
     }
   }
+
   &[data-jobs-layout] .nxl-signals {
     & [data-kind=watcher] { --deco-art: url("../../design/projectDeco.svg#watcher"); }
     & [data-kind=script] { --deco-art: url("../../design/projectDeco.svg#script"); }
@@ -66,7 +70,7 @@
   }
 }
 
-.lens-projects-dashboard-inner[data-project]:has(> [data-pc-design=deco]) {
+.lens-projects-dashboard-inner[data-project]:has(> [data-pc-design]) {
   background: var(--lens-page, linear-gradient(var(--lens-surface-raised),transparent 13rem), color-mix(in srgb,var(--lens-bg-secondary) 70%,var(--lens-bg-tertiary)));
   & > .pc-dock.lens-projects-tab-row {
     --pc-blue: var(--lens-text-primary);
@@ -96,7 +100,7 @@
 }
 
 /* Fill existing heading space on secondary pages. Keep project covers intact. */
-.lens-projects-tab-panel[data-pc-design=deco] {
+.lens-projects-tab-panel[data-pc-design] {
   &[data-project-page=needs-you] .project-need-heading,
   & .pc-settings > header,
   & .project-statistics main > header,
@@ -124,6 +128,19 @@
     --deco-cover: url("../../design/projectDeco.svg#backlog");
     &::after { inset-inline-end: 18%; opacity: .45; }
   }
+  /* Where Starlight has a scene of its own for the page, that one is drawn. */
+  & .pc-reports-title:has(> .lens-nerve-art)::after, & .lens-projects-home-panel > header:has(> .pc-topic-scene)::after { content: none; }
+  & .pc-reports-title > .lens-nerve-art, & .pc-topic-scene {
+    position: absolute;
+    z-index: -1;
+    inset: 0 0 0 auto;
+    width: 42%;
+    height: 100%;
+    pointer-events: none;
+    mask-image: linear-gradient(90deg,transparent,currentColor 65%);
+    & > svg { display: block; width: 100%; height: 100%; }
+  }
+  & .pc-reports-title > .lens-nerve-art { color: var(--lens-section-reports); }
   & .pc-reports-title { font-size: var(--lens-text-xl); font-weight: 520; }
   & .lens-projects-project-decisions { --deco-cover: url("../../design/projectDeco.svg#decision"); }
   & .project-coding > header { background: url("../../design/projectDeco.svg#task") 75% center / auto 150% no-repeat; }

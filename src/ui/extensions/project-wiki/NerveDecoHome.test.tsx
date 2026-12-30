@@ -281,10 +281,11 @@ describe("Obsidian Deco Nerve Center first page", () => {
     expect(within(screen.getByRole("list", { name: "All pages" })).getAllByRole("button")).toHaveLength(2);
   });
 
-  it("keeps classic NerveShowcase and details fold untouched for other themes and layouts", () => {
+  it("wears the pictures of the project, and keeps the arrangement a project chose", () => {
     renderDecoHome({ design: "starlight", layout: "horizon" });
-    expect(document.querySelector("details.lens-nerve-index")).toBeTruthy();
-    expect(document.querySelector(".nerve-deco-home")).toBeNull();
+    expect(document.querySelector(".nerve-deco-home")).toBeTruthy();
+    expect(document.querySelector("[data-section-art]")).toBeTruthy();
+    expect(document.querySelector("[data-deco-art]")).toBeNull();
     cleanup();
 
     renderDecoHome({ design: "deco", layout: "spotlight" });

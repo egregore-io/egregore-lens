@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { ThemeScope } from "@lens/plugin";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LoopsPage } from "./LoopsPage";
@@ -128,7 +129,7 @@ describe("v23 C-007/C-008: a project's Nexus tab with an All jobs door", () => {
   it("drops the Global group (its jobs are behind All jobs) and keeps the project's own jobs", async () => {
     const { backend } = makeScopedBackend();
     const onOpenAllJobs = vi.fn();
-    render(<LoopsPage backend={backend} projectId="lens" targets={["agent:coordinator"]} gatewayUrl="http://127.0.0.1:7777" onOpenAllJobs={onOpenAllJobs} />);
+    render(<ThemeScope value={{ "data-pc-layout": "compact" }}><LoopsPage backend={backend} projectId="lens" targets={["agent:coordinator"]} gatewayUrl="http://127.0.0.1:7777" onOpenAllJobs={onOpenAllJobs} /></ThemeScope>);
     expect(await screen.findByText("Lens branch check")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /^Global\b/ })).toBeNull();
     expect(screen.queryByText("Global housekeeping")).toBeNull();

@@ -96,7 +96,7 @@ export function ChannelScopeFooter({ channel }: { channel: ChannelFooter }) {
 }
 
 /** The end of a path is what tells folders apart: a short one is shown whole, of a long one the last two parts. */
-function abbreviatedFolder(path: string): string {
+export function abbreviatedFolder(path: string): string {
   const folder = trimFolder(path);
   const parts = partsOf(folder);
   return parts.length <= 3 ? folder : ["\u2026", ...parts.slice(-2)].join(separatorOf(folder));

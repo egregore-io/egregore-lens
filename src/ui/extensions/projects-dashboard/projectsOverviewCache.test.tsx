@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   LENS_ACTION_ITEMS_REFRESH_EVENT,
@@ -33,7 +33,6 @@ import {
 import { useProjectRuntimeLinkState } from "./useProjectLinkedFleet";
 import { useProjectActivity } from "./useProjectActivity";
 import { portfolioMetrics } from "./ProjectsHomeCardsModel";
-import { ProjectsHomeCards, type ProjectsHomeCardRow } from "./ProjectsHomeCards";
 
 function makeProject(id: string, name: string): ProjectMeta {
   return {
@@ -278,7 +277,7 @@ describe("projects overview read cache and single compute", () => {
     expect(result.current.items).toBe(prevItemsRef);
   });
 
-  it("portfolioMetrics reuses cached aggregates in O(1) for unchanged ticket buckets and ProjectsHomeCards preserves untouched rows", () => {
+  it("portfolioMetrics reuses cached aggregates in O(1) for unchanged ticket buckets", () => {
     const now = Date.UTC(2026, 11, 18, 12, 0, 0);
     const tickets = Array.from({ length: 200 }, (_, i) => ({
       id: `t-${i}`,
@@ -293,51 +292,6 @@ describe("projects overview read cache and single compute", () => {
     const m1 = portfolioMetrics("p1", tickets, now, "[]");
     const m2 = portfolioMetrics("p1", tickets, now + 1000, "[]");
     expect(m2).toBe(m1);
-
-    // Expanding one project card in ProjectsHomeCards keeps sibling cards cleanly rendered.
-    const rowA: ProjectsHomeCardRow = {
-      project: makeProject("p1", "Alpha"),
-      working: 1,
-      needs: 0,
-      blocked: 0,
-      review: 0,
-      manager: null,
-    };
-    const rowB: ProjectsHomeCardRow = {
-      project: makeProject("p2", "Beta"),
-      working: 0,
-      needs: 0,
-      blocked: 0,
-      review: 0,
-      manager: null,
-    };
-    const onExpand = vi.fn();
-    const onGo = vi.fn();
-    const { rerender, getByRole } = render(
-      <ProjectsHomeCards
-        rows={[rowA, rowB]}
-        archived={[]}
-        expandedId={null}
-        onExpand={onExpand}
-        onGo={onGo}
-        onRestore={vi.fn()}
-        renderNeeds={() => <div>needs</div>}
-      />,
-    );
-    expect(getByRole("button", { name: "Preview Alpha" }).getAttribute("aria-expanded")).toBe("false");
-    rerender(
-      <ProjectsHomeCards
-        rows={[rowA, rowB]}
-        archived={[]}
-        expandedId="p1"
-        onExpand={onExpand}
-        onGo={onGo}
-        onRestore={vi.fn()}
-        renderNeeds={() => <div>needs</div>}
-      />,
-    );
-    expect(getByRole("button", { name: "Preview Alpha" }).getAttribute("aria-expanded")).toBe("true");
-    expect(getByRole("button", { name: "Preview Beta" }).getAttribute("aria-expanded")).toBe("false");
   });
 
   it("evicts stale pre-event in-flight reads once per event while coalescing fresh post-event listeners N->1", async () => {

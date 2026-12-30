@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { countedActionItems as storeCounted, countsInMetrics as storeCountsInMetrics } from "@/ui/extensions/host";
 import { __actionColumnsTest, builtInColumns, countsInMetrics } from "./actionBoardColumns";
 import { EMPTY_DRAFT, type ActionItem } from "./actionBoardModel";
-import { summaryCounts, filterListItems, EMPTY_LIST_FILTER, statusGroups, type ListContext } from "./actionBoardListModel";
+import { summaryCounts, filterListItems, filterOptions, EMPTY_LIST_FILTER, statusGroups, type ListContext } from "./actionBoardListModel";
 import { projectActionRows } from "./ActionBoardProjectIntegration";
 import { countActionBoardItems } from "./ActionBoardRail";
 import { KanbanBoard } from "./ActionBoardViews";
@@ -91,6 +91,18 @@ describe("the one counting rule", () => {
     expect(group.rows.map((row) => row.id)).toEqual([uncounted.id]);
     expect(group.uncounted).toBe(true);
     expect(groups.find((entry) => entry.status === "todo")?.uncounted).toBeUndefined();
+  });
+});
+
+describe("who works on a ticket", () => {
+  it("is offered as a filter, and finds what both work on under either", () => {
+    const [agent, person, both, nobody] = (["agent", "human", "mixed", "unassigned"] as const).map((owner) => ticket("todo", { owner }));
+    const all = [agent, person, both, nobody];
+    expect(filterOptions(all).facets.find((facet) => facet.label === "Worked on by")?.values).toEqual(["", "Agents", "People"]);
+    const found = (who: string) => filterListItems(all, { ...EMPTY_LIST_FILTER, facets: { "Worked on by": new Set([who]) } }, ctx).map((item) => item.id);
+    expect(found("Agents")).toEqual([agent.id, both.id]);
+    expect(found("People")).toEqual([person.id, both.id]);
+    expect(found("")).toEqual([nobody.id]);
   });
 });
 

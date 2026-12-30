@@ -27,10 +27,6 @@ const chat = (composer: Partial<Input["composer"]> = {}, more: Partial<Input> = 
   composer: { submit() {}, ...composer },
   ...more,
 });
-const theme = (id: string | null) => {
-  if (id) document.documentElement.dataset.lensTheme = id;
-  else delete document.documentElement.dataset.lensTheme;
-};
 const view = (contract: ChatContract) => <ChatContractProvider contract={contract}><Composer /></ChatContractProvider>;
 const frame = () => document.querySelector(".lens-composer-frame");
 const bar = () => document.querySelector<HTMLElement>(".lens-composer-strip")!;
@@ -45,12 +41,11 @@ beforeEach(() => {
   visit++;
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   registerBundledExtension(CHAT_EXTENSION_META, registerComposerItems);
-  theme("obsidian-deco");
 });
 afterEach(async () => {
   cleanup();
   await unregisterExtension("lens.chat");
-  theme(null);
+  for (const name of ["data-lens-mobile", "data-lens-phone"]) document.documentElement.removeAttribute(name);
   vi.unstubAllGlobals();
 });
 
@@ -93,14 +88,15 @@ describe("the places", () => {
     quiet.mockRestore();
   });
 
-  it.each([null, "obsidian-void"])("leave today's composer of another theme alone (%s)", async (id) => {
-    theme(id);
+  it("leave the composer of the phone alone", async () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+    for (const name of ["data-lens-mobile", "data-lens-phone"]) document.documentElement.setAttribute(name, "");
     const places = ["bar-left", "bar-right", "under-left", "under-right", "plus", "model-menu"] as const;
     const gone = plugin("test.everywhere", ...places.map((place) => ({ id: place, label: place, place, Render: () => <i data-mark={place} /> })));
     render(view(chat({ inFlight: true, steer() {} })));
     expect(frame()).toBeNull();
     expect(document.querySelector(".lens-composer-auxbar")?.hasAttribute("data-framed")).toBe(false);
-    expect(box().rows).toBe(2);
+    expect(box().rows).toBe(1);
     await openMenu("Add content");
     expect(document.querySelector("[data-mark]")).toBeNull();
     expect(screen.getByText("Working for 0s")).toBeTruthy();
@@ -292,6 +288,24 @@ describe("under the box and its menus", () => {
     expect(select).toHaveBeenCalledWith("plan");
     rerender(view(chat(composer, model("plan"))));
     expect(document.querySelector(".lens-composer-frame-above")?.textContent).toContain("Plan mode");
+  });
+
+  it.each([
+    ["with a project picker", { projectScope: { current: { id: "p1", name: "Lens" }, select: vi.fn() } }],
+    ["without one", {}],
+  ])("keeps the folder and the branch in the plus menu, %s", async (_name, scope) => {
+    const reported = { status: "reported" as const, path: "/srv/work/lens/plugins", project: "Lens", branch: "feat/pier" };
+    const { rerender } = render(view(chat({ ...scope, workingDirectory: reported })));
+    let menu = await openMenu("Add content");
+    expect(within(menu).getByTestId("composer-folder").textContent).toBe("…/lens/plugins");
+    expect(within(menu).getByTestId("composer-folder").title).toBe("Reported working folder: /srv/work/lens/plugins");
+    expect(within(menu).getByTestId("composer-branch").textContent).toBe("feat/pier");
+    fireEvent.keyDown(menu, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    rerender(view(chat({ ...scope, workingDirectory: { ...reported, status: "unavailable", path: null, branch: null } as never })));
+    menu = await openMenu("Add content");
+    expect(within(menu).getByTestId("composer-folder").textContent).toBe("Folder unavailable");
+    expect(within(menu).queryByTestId("composer-branch")).toBeNull();
   });
 
   it("says how much room is left only when it is little, and opens the limits from the plus menu", async () => {

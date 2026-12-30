@@ -9,11 +9,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useGlobalAguiBridge } from "@/stores/session/sessions/runtime/useGlobalAguiBridge";
 import { EMPTY_DRAFT } from "@/ui/extensions/action-board/actionBoardModel";
 import { writeSelectedActionId } from "@/ui/extensions/action-board/actionBoardStore";
-import { ActionBoardDetailSurface } from "@/ui/extensions/action-board/ActionBoardSurface";
 import { installLensRuntime } from "../LensRuntimeProvider";
 import { createTestRuntime } from "../implementations/testRuntime";
 import * as domain from "../implementations/tauriDomains";
 import type { PersistedActionItem } from "../implementations/tauriDomains";
+import { ActionBoardDetailSurface } from "@/ui/extensions/action-board/ActionBoardSurface";
 import {
   createFakeActionItemsBackend,
   domainActionItemsRuntime,
@@ -132,7 +132,7 @@ describe("Action Board task detail: comment threads", () => {
     const snippet = await preview("About the release");
     expect(snippet.closest("li")?.getAttribute("aria-label")).toBe("Comment TH-1#1");
     expect(screen.getByRole("heading", { name: "Plan release" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Copy task alias T-1" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Copy ticket alias T-1" })).toBeTruthy();
     expect(screen.queryByRole("textbox", { name: "Title" })).toBeNull();
     expect(
       backend.state.calls.find((call) => call.command === "comments.threads_list")?.args,
@@ -150,6 +150,7 @@ describe("Action Board task detail: comment threads", () => {
       body: "Only about B",
     });
     await renderDetailWithPanel();
+    fireEvent.click(await within(panel()).findByRole("button", { name: "Reply" }));
     const boxA = await within(panel()).findByRole("textbox", { name: "Comment on TH-1" });
     fireEvent.change(boxA, { target: { value: "Draft for A" } });
 
@@ -157,6 +158,7 @@ describe("Action Board task detail: comment threads", () => {
     await preview("Only about B");
     expect(within(panel()).queryByText("Only about A")).toBeNull();
     expect(screen.getByRole("heading", { name: "Write notes" })).toBeTruthy();
+    fireEvent.click(within(panel()).getByRole("button", { name: "Reply" }));
     expect(
       (within(panel()).getByRole("textbox", { name: "Comment on TH-2" }) as HTMLTextAreaElement).value,
     ).toBe("");
@@ -175,26 +177,23 @@ describe("Action Board task detail: comment threads", () => {
     const thread = await domain.openCommentThread({ kind: "task", v: 1, taskId: "a1" });
     renderDetail();
     fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
-    fireEvent.click(screen.getByRole("button", { name: "More fields" })); // Edit is in place; the full form is behind More fields
     await waitFor(() => expect(title().value).toBe("Plan release"));
     fireEvent.change(title(), { target: { value: "Plan the release well" } });
-    expect(screen.getByText("Unsaved")).toBeTruthy();
+    expect(screen.getByText(/^Not saved yet\./)).toBeTruthy();
 
     await act(async () => {
       await domain.appendComment(thread.id, { kind: "note", body: "From another window" });
     });
-    expect(screen.queryByRole("region", { name: /^(Task|Ticket) comments$/ })).toBeNull();
-    expect(title().value).toBe("Plan the release well");
-    expect(screen.getByText("Unsaved")).toBeTruthy();
-    expect(backend.table.get("a1")?.title).toBe("Plan release");
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     await preview("From another window");
+    expect(title().value).toBe("Plan the release well");
+    expect(screen.getByText(/^Not saved yet\./)).toBeTruthy();
+    expect(backend.table.get("a1")?.title).toBe("Plan release");
   });
 
   it("saves a comment here without sending it anywhere", async () => {
     install();
     await renderDetailWithPanel();
-    const box = await within(panel()).findByRole("textbox", { name: "Start a comment thread" });
+    const box = await within(panel()).findByRole("textbox", { name: "New comment" });
     const before = backend.state.calls.length;
     fireEvent.change(box, { target: { value: "Check the totals" } });
     fireEvent.keyDown(box, { key: "Enter", ctrlKey: true });
@@ -220,11 +219,10 @@ describe("Action Board task detail: comment threads", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
 
-    fireEvent.click(screen.getByRole("button", { name: "More fields" })); // Edit is in place; the full form is behind More fields
     await waitFor(() => expect(title().value).toBe("Plan release"));
     fireEvent.change(title(), { target: { value: "Still editable" } });
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      fireEvent.click(screen.getByRole("button", { name: "Done" }));
     });
     await waitFor(() => expect(backend.table.get("a1")?.title).toBe("Still editable"));
   });
@@ -325,7 +323,7 @@ describe("Action Board task detail: sending a comment to the task's agent", () =
     const invoke = await registerNexus(() => ({ status: "accepted", messageId: "m_pm", reason: "" }));
     installWithLinks({ hasManager: true });
     await renderDetailWithPanel();
-    const field = within(panel()).getByRole("textbox", { name: "Start a comment thread" });
+    const field = within(panel()).getByRole("textbox", { name: "New comment" });
     fireEvent.change(field, { target: { value: "Please coordinate the review." } });
     // No owner, no mention: Save only, never the project manager by default.
     expect(await within(panel()).findByRole("button", { name: "Save comment" })).toBeTruthy();
@@ -356,13 +354,12 @@ describe("Action Board task detail: sending a comment to the task's agent", () =
     );
     await screen.findByRole("region", { name: /^(Task|Ticket) comments$/ });
 
-    expect(await screen.findByTitle("Project: Project One")).toBeTruthy();
-    expect(screen.queryByTitle("Project: p1")).toBeNull();
+    await waitFor(() => expect(screen.getByRole("group", { name: "How it stands" }).textContent).toContain("Project One"));
 
     // The target is explicit and visible before sending: the assignee's agent.
-    await within(panel()).findByPlaceholderText("Comment or @mention…");
+    await within(panel()).findByPlaceholderText("Comment to triage, or @ someone");
 
-    fireEvent.change(within(panel()).getByRole("textbox", { name: "Start a comment thread" }), {
+    fireEvent.change(within(panel()).getByRole("textbox", { name: "New comment" }), {
       target: { value: "Can you check the query string?" },
     });
     fireEvent.click(plainSend(within(panel()).getByRole("button", { name: "Send to triage" }), "triage"));
@@ -418,14 +415,14 @@ describe("Action Board task detail: sending a comment to the task's agent", () =
     installWithLinks();
     await renderDetailWithPanel();
     await within(panel()).findByRole("button", { name: "Save comment" });
-    fireEvent.keyDown(await screen.findByRole("button", { name: "Change owner: none" }), { key: "Enter" });
+    fireEvent.keyDown(await screen.findByRole("button", { name: "Change owner: nobody" }), { key: "Enter" });
     fireEvent.click(await screen.findByRole("menuitem", { name: "triage" }));
     await waitFor(() => expect(backend.table.get("a1")?.assignee.id).toBeTruthy());
     // The owner shows by the agent's name.
     expect(await screen.findByRole("button", { name: "Change owner: triage" })).toBeTruthy();
     // The comment owner is manager: her chip leads and a plain comment is sent to her.
-    await within(panel()).findByPlaceholderText("Comment or @mention…");
-    fireEvent.change(within(panel()).getByRole("textbox", { name: "Start a comment thread" }), { target: { value: "Ping" } });
+    await within(panel()).findByPlaceholderText("Comment to triage, or @ someone");
+    fireEvent.change(within(panel()).getByRole("textbox", { name: "New comment" }), { target: { value: "Ping" } });
     fireEvent.click(plainSend(await within(panel()).findByRole("button", { name: "Send to triage" }), "triage"));
     await waitFor(() => expect(invoke.mock.calls.filter(([verb]) => verb === "dm_agent")).toHaveLength(1));
     expect(invoke.mock.calls.filter(([verb]) => verb === "dm_agent")[0]![1]).toMatchObject({ agentId: "a_triage" });
@@ -448,7 +445,7 @@ describe("Action Board task detail: sending a comment to the task's agent", () =
     await within(panel()).findByRole("button", { name: "Save comment" });
     // slice 3: no recipient picker; an @mention chooses who it goes to.
     expect(within(panel()).queryByRole("button", { name: /^Change recipient/ })).toBeNull();
-    const field = within(panel()).getByRole<HTMLTextAreaElement>("textbox", { name: "Start a comment thread" });
+    const field = within(panel()).getByRole<HTMLTextAreaElement>("textbox", { name: "New comment" });
     fireEvent.change(field, { target: { value: "Ping" } });
     // No owner (the assignee is not a target here): Save only, and no owner chip leads the field.
     expect(within(panel()).getByRole("button", { name: "Save comment" })).toBeTruthy();
@@ -483,7 +480,7 @@ describe("Action Board task detail: sending a comment to the task's agent", () =
       </Bridge>,
     );
     await screen.findByRole("region", { name: /^(Task|Ticket) comments$/ });
-    const field = await within(panel()).findByRole<HTMLTextAreaElement>("textbox", { name: "Start a comment thread" });
+    const field = await within(panel()).findByRole<HTMLTextAreaElement>("textbox", { name: "New comment" });
     fireEvent.change(field, { target: { value: "Ping by name" } });
     fireEvent.click(plainSend(await within(panel()).findByRole("button", { name: "Send to triage" }), "triage"));
     await waitFor(() => expect(invoke.mock.calls.filter(([verb]) => verb === "dm_agent")).toHaveLength(1));

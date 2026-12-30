@@ -4,7 +4,8 @@
 // begun in the small one is lost.
 import { useState } from "react";
 import { ArrowLeft, ArrowRight, Maximize2, Minimize2, X } from "lucide-react";
-import { EngravedFigure, Identicon } from "@/ui/design/primitives";
+import { Identicon } from "@/ui/design/primitives";
+import { ProjectFigure } from "../ProjectFigure";
 import { SubjectDiscussionProvider, useHeldControlPressGuard, waitingRequestLabel } from "@/ui/extensions/host";
 import { AgentRequestCard, NeedsYouCard, useNameOf } from "../NeedsYouCard";
 import { NeedDiscussions } from "../ProjectMatters";
@@ -58,7 +59,7 @@ export function NeedsPlate({ needs, open, turn, putAway }: { needs: Needs; open:
           <ul>{matters.map((matter, i) => {
             const who = matter.request ? matter.request.agent.name : nameOf(matter.row.askedBy, matter.row.project.id);
             return <li key={matter.key}><button type="button" className="od-matter" aria-current={i === at || undefined} onClick={() => choose(i)}>
-              {who ? <Identicon seed={(matter.request?.agent.seed) ?? who} /> : <EngravedFigure seed={matter.row!.project.id} />}
+              {who ? <Identicon seed={(matter.request?.agent.seed) ?? who} /> : <ProjectFigure id={matter.row!.project.id} />}
               <span><b>{matter.title}</b><small>{matter.kind}, {ageOf(matter.since, needs.now)}</small></span>
             </button></li>;
           })}</ul>

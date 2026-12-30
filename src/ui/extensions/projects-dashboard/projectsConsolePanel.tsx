@@ -13,6 +13,7 @@ export function HomeConsolePanel({
   tone = "default",
   headingId,
   adornment,
+  scene,
 }: {
   children: ReactNode;
   title: string;
@@ -20,6 +21,8 @@ export function HomeConsolePanel({
   tone?: "default" | "warning";
   headingId?: string;
   adornment?: ReactNode;
+  /** A picture behind the heading. */
+  scene?: ReactNode;
 }) {
   return (
     <section
@@ -28,6 +31,7 @@ export function HomeConsolePanel({
       aria-labelledby={headingId}
     >
       <header>
+        {scene}
         <h2 id={headingId}>{title}</h2>
         {adornment}
         {meta && <span>{meta}</span>}

@@ -1,7 +1,6 @@
-import { countedActionItems, countsInMetrics, isDone, isOpen, itemKind, useActionColumnScopes, useActionColumnsRevision } from "./actionBoardColumns";
+import { countsInMetrics, isDone, isOpen, itemKind, useActionColumnScopes, useActionColumnsRevision } from "./actionBoardColumns";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { projectIconForValue } from "@/ui/design/projectIcons";
-import { useDecoTheme } from "@/lib/lensTheme";
 import { egregoreChatEnabled } from "@/lib/buildFeatures";
 import {
   Archive,
@@ -83,8 +82,7 @@ export function ActionBoardRail({
   extension,
 }: ExtensionRailRenderProps) {
   useStandsInRail();
-  const deco = useDecoTheme();
-  const counts = useActionBoardCounts(deco);
+  const counts = useActionBoardCounts();
   const navigation = useNavigation();
   const activeParams =
     activeRailPaneParams(contract, activePane) ?? activePane?.params ?? {};
@@ -117,7 +115,7 @@ export function ActionBoardRail({
   const activeView = typeof activeParams.view === "string" ? activeParams.view : "";
   // A long list of projects waits behind "n more"; the one that is open always stands there.
   const [allProjects, setAllProjects] = useState(false);
-  const shownProjects = !deco || allProjects || railProjects.length <= PROJECTS_SHOWN + 1 ? railProjects
+  const shownProjects = allProjects || railProjects.length <= PROJECTS_SHOWN + 1 ? railProjects
     : railProjects.filter((project, at) => at < PROJECTS_SHOWN || (activeProjectId ? project.id === activeProjectId : project.name === activeProjectName));
   const openFilter = useCallback(
     (filter: ActionBoardFilter, view: string = filterView) => {
@@ -195,12 +193,10 @@ export function ActionBoardRail({
             label="No project"
             onClick={() => openFilter("noproject")}
           />
-          {deco ? <>
-            <ActionBoardRailItem active={activeView === "ideas"} count={counts.ideas} icon={<Lightbulb className="lens-board-rail-heading-glyph" />}
-              label="Ideas" onClick={() => openFilter("all", "ideas")} />
-            {prefs.showArchived ? <ActionBoardRailItem active={activeView === "archived"} icon={<Archive className="lens-board-rail-heading-glyph" />}
-              label="Archived" onClick={() => openFilter("all", "archived")} /> : null}
-          </> : null}
+          <ActionBoardRailItem active={activeView === "ideas"} count={counts.ideas} icon={<Lightbulb className="lens-board-rail-heading-glyph" />}
+            label="Ideas" onClick={() => openFilter("all", "ideas")} />
+          {prefs.showArchived ? <ActionBoardRailItem active={activeView === "archived"} icon={<Archive className="lens-board-rail-heading-glyph" />}
+            label="Archived" onClick={() => openFilter("all", "archived")} /> : null}
         </div>
 
         <ActionBoardRailSection
@@ -278,23 +274,6 @@ export function ActionBoardRail({
         </ActionBoardRailSection>
 
         <ActionBoardRailSection title="Tags">
-          {/* Tickets no longer say whether an agent or a person has them; the owner does. */}
-          {deco ? null : <>
-          <ActionBoardRailTag
-            active={activeFilter === "agent"}
-            color="sky"
-            count={counts.agent}
-            label="agent"
-            onClick={() => openFilter("agent")}
-          />
-          <ActionBoardRailTag
-            active={activeFilter === "human"}
-            color="emerald"
-            count={counts.human}
-            label="human"
-            onClick={() => openFilter("human")}
-          />
-          </>}
           <ActionBoardRailTag
             active={activeFilter === "linear"}
             color="violet"
@@ -411,36 +390,33 @@ function noopAction() {}
 function noopProjectAction(_project: ExtensionRailProject) {}
 function noopProjectChatAction(_project: ExtensionRailProject | null) {}
 
-function useActionBoardCounts(asListed: boolean): ActionBoardCounts {
+function useActionBoardCounts(): ActionBoardCounts {
   const [counts, setCounts] = useState<ActionBoardCounts>(() =>
-    readActionBoardCounts(asListed),
+    readActionBoardCounts(),
   );
 
   useEffect(() => {
-    const refresh = () => setCounts(readActionBoardCounts(asListed));
+    const refresh = () => setCounts(readActionBoardCounts());
     return subscribeActionBoardItems(refresh);
-  }, [asListed]);
+  }, []);
   // Review and done counts read each board's columns: read the boards the tickets are on, and recount when they land.
   const columnsRevision = useActionColumnsRevision();
-  useEffect(() => setCounts(readActionBoardCounts(asListed)), [columnsRevision, asListed]);
+  useEffect(() => setCounts(readActionBoardCounts()), [columnsRevision]);
   useActionColumnScopes(useMemo(() => ["", ...Object.keys(counts.projectIds)], [counts.projectIds]));
 
   return counts;
 }
 
-function readActionBoardCounts(asListed: boolean): ActionBoardCounts {
+function readActionBoardCounts(): ActionBoardCounts {
   try {
-    return countActionBoardItems(readActionBoardItems(), asListed);
+    return countActionBoardItems(readActionBoardItems());
   } catch {
     return countActionBoardItems([]);
   }
 }
 
-/**
- * The scope rail's counts, by the one counting rule (`countedActionItems`: subtasks, Ideas and uncounted columns out).
- * `asListed`: as many as the list each line opens shows, so subtasks too, and only open ones but for Done.
- */
-export function countActionBoardItems(parsed: readonly ActionItem[], asListed = false): ActionBoardCounts {
+/** The scope rail's counts: as many as the list each line opens shows, so subtasks too, and only open ones but for Done. */
+export function countActionBoardItems(parsed: readonly ActionItem[]): ActionBoardCounts {
   const empty: ActionBoardCounts = {
     all: 0,
     today: 0,
@@ -460,9 +436,8 @@ export function countActionBoardItems(parsed: readonly ActionItem[], asListed = 
   {
     const today = toDateKey(new Date());
     const weekEnd = toDateKey(addDays(new Date(), 7));
-    // Totals count stories and standalone tickets, never subtasks too.
-    for (const item of asListed ? decisionScope(parsed, EMPTY_LIST_FILTER).filter(countsInMetrics) : countedActionItems(parsed)) {
-      if (asListed && !isOpen(item)) {
+    for (const item of decisionScope(parsed, EMPTY_LIST_FILTER).filter(countsInMetrics)) {
+      if (!isOpen(item)) {
         if (isDone(item)) empty.done += 1;
         continue;
       }
@@ -483,7 +458,6 @@ export function countActionBoardItems(parsed: readonly ActionItem[], asListed = 
       if (owner === "agent" || owner === "mixed") empty.agent += 1;
       if (owner === "human" || owner === "mixed") empty.human += 1;
       if (source === "linear") empty.linear += 1;
-      if (isDone(item)) empty.done += 1;
       if (projectId)
         empty.projectIds[projectId] = (empty.projectIds[projectId] ?? 0) + 1;
       if (project)

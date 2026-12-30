@@ -42,13 +42,11 @@ beforeEach(() => {
   backend.reset();
   window.localStorage.clear();
   backend.install();
-  document.documentElement.dataset.lensTheme = "obsidian-deco";
 });
 afterEach(async () => {
   cleanup();
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   delete window.lensElectron;
-  delete document.documentElement.dataset.lensTheme;
 });
 
 it("keeps an open menu and a half written comment when the ticket changes, and shows the new values", async () => {

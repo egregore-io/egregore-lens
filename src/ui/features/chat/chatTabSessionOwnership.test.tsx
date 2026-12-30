@@ -5,6 +5,7 @@
 // (Before these ran against FloatingChatWindow, which tabs replaced.)
 // The transport speaks the real wire: projects.set_session_project answers
 // `true` and emits projects_changed; the session list carries project_id.
+import "@/testing/composerItems";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionMeta } from "@/ports";

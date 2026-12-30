@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { ThemeScope } from "@lens/plugin";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LoopsPage } from "./LoopsPage";
@@ -141,7 +142,7 @@ describe("SDK scheduled jobs, real Adopt, single owner identity, failures, and D
       unit: `job-${index}.timer`, schedule: "hourly", enabled: true, last_run: null, next_run: null, result: null, attention: null,
     }));
     const invoke = vi.fn(async () => ({ scheduler: "systemd", companion_ready: true, loops: [], candidates }));
-    render(<LoopsPage backend={{ invoke } as LoopsBackend} projectId="lens" onOpenAllJobs={vi.fn()} />);
+    render(<ThemeScope value={{ "data-pc-layout": "compact" }}><LoopsPage backend={{ invoke } as LoopsBackend} projectId="lens" onOpenAllJobs={vi.fn()} /></ThemeScope>);
     const select = await screen.findByRole("combobox", { name: "Target agent" });
     expect(within(select).getAllByRole("option", { name: /planner/i })).toHaveLength(1);
     fireEvent.change(select, { target: { value: (within(select).getByRole("option", { name: "planner" }) as HTMLOptionElement).value } });

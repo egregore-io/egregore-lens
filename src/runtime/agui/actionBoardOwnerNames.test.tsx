@@ -4,6 +4,7 @@
 // picker uses: the list's owner column and its grouping (label by name, key by id), the board
 // card's meta. An agent id no linked agent has reads "Unknown agent", the id only on hover;
 // a plain stored name keeps showing that name.
+import { standOnPhone } from "@/testing/phone";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestRuntime } from "@/runtime/implementations/testRuntime";
@@ -56,7 +57,7 @@ afterEach(async () => { cleanup(); await act(async () => undefined); delete wind
 
 /** What a row's owner shows inline, and its hover text. */
 function ownerOf(title: string) {
-  const row = screen.getByText(title).closest("li, [role=row], .lens-abl-row") as HTMLElement;
+  const row = screen.getByText(title).closest<HTMLElement>("[data-ticket]")!;
   const own = row.querySelector<HTMLElement>(".lens-abl-own")!;
   return { text: own.querySelector(".lens-abl-nm")!.textContent, title: own.getAttribute("title") };
 }
@@ -86,6 +87,7 @@ describe("a task's owner reads by name on every board view", () => {
   });
 
   it("the board card's meta names the owner", async () => {
+    standOnPhone();
     render(<ActionBoardProjectView projectId="p1" projectName="One" />);
     await screen.findByText("Picked owner");
     fireEvent.click(screen.getByRole("button", { name: "Board" }));

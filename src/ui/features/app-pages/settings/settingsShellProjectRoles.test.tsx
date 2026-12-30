@@ -144,12 +144,13 @@ describe("per-project Job roles in the Settings shell", () => {
   it("is project-scoped: the picker shows each project's own roles, loading only the picked one", async () => {
     render(<Shell />);
     fireEvent.click(screen.getByTestId(`settings-nav-${PAGE}`));
-    const picker = (await screen.findByTestId("settings-project-picker")) as HTMLSelectElement;
     await screen.findByTestId("job-role-row-cartographer");
-    expect(picker.value).toBe("a");
+    const picker = screen.getByTestId("settings-project-picker");
+    expect(picker.getAttribute("aria-label")).toBe("Project: Atlas");
     expect(screen.queryByTestId("job-role-row-producer")).toBeNull();
 
-    fireEvent.change(picker, { target: { value: "b" } });
+    fireEvent.keyDown(picker, { key: "Enter" });
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: "Bravo" }));
     await screen.findByTestId("job-role-row-producer");
     expect(screen.queryByTestId("job-role-row-cartographer")).toBeNull();
     // Sender was never opened, so it was never read.
@@ -166,8 +167,7 @@ describe("per-project Job roles in the Settings shell", () => {
     expect(hit).toMatchObject({ pageId: PAGE, section: "roles", row: "role-producer" });
 
     fixture.set("appearance");
-    fireEvent.click(screen.getByTestId("settings-finder"));
-    fireEvent.change(screen.getByRole("searchbox", { name: "Find a setting" }), { target: { value: "producer" } });
+    fireEvent.change(screen.getByRole("combobox", { name: "Find a setting" }), { target: { value: "producer" } });
     fireEvent.click(screen.getByTestId(`settings-finder-hit-core.project-job-roles/roles/role-producer`));
     expect(fixture.get()).toBe(PAGE);
     await waitFor(() => expect(highlighted("role-producer")).toBe("true"));
@@ -180,7 +180,7 @@ describe("per-project Job roles in the Settings shell", () => {
     });
     expect(fixture.get()).toBe(PAGE);
     await screen.findByTestId("job-role-row-editor");
-    expect((screen.getByTestId("settings-project-picker") as HTMLSelectElement).value).toBe("c");
+    expect(screen.getByTestId("settings-project-picker").getAttribute("aria-label")).toBe("Project: Charlie");
     await waitFor(() => expect(highlighted("role-editor")).toBe("true"));
   });
 
@@ -192,7 +192,7 @@ describe("per-project Job roles in the Settings shell", () => {
     });
     expect(fixture.get()).toBe(PAGE);
     await screen.findByTestId("job-role-row-producer");
-    expect((screen.getByTestId("settings-project-picker") as HTMLSelectElement).value).toBe("b");
+    expect(screen.getByTestId("settings-project-picker").getAttribute("aria-label")).toBe("Project: Bravo");
 
     // Old row ids map to their new ones.
     act(() => {

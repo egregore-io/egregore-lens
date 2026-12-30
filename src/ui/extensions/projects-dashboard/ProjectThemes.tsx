@@ -7,7 +7,8 @@ import {
   defaultWidgets, widgetLabels, accents, DEFAULT_APPEARANCE, finishes, tabLayouts, themeTabs, parseThemeBundle, readAppearance, resolveProjectTheme,
   type Appearance, type ThemeTab, type ThemeBundle,
 } from "./projectAppearance";
-import { designNames, resolveDesign, useLensDesign, type ProjectDesign } from "./projectDesign";
+import { useLookFamily } from "@/lib/lensTheme";
+import { designNames, resolveDesign, type ProjectDesign } from "./projectDesign";
 import "./projectThemes.css";
 
 type Props = {
@@ -59,7 +60,7 @@ export function ProjectThemes({ project, active, preview, change, navigate, onSa
       importId.current++;
     };
   }, [project.id]);
-  const lens = useLensDesign();
+  const lens = useLookFamily();
   const original = readAppearance(basis.metadata?.appearance);
   const layouts = tabLayouts[active];
   const current = preview[active];

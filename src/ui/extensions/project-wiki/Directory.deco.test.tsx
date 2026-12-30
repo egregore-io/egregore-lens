@@ -49,7 +49,7 @@ const NEWER_PLAN: ProjectDocSummary = {
   checklist_total: 5,
 };
 
-describe("Obsidian Deco section page", () => {
+describe("the section page", () => {
   it("renders Deco vector art, Newest first default, New plan action, reading time/progress, unread dot, and no placeholder columns", () => {
     publishTicketOwnerNames("__nexus_fleet__", [
       { id: "a_s_33333333333333333333333333333333", label: "Scout" },
@@ -99,11 +99,14 @@ describe("Obsidian Deco section page", () => {
     expect(rows[1].textContent).toContain("Scout");
     expect(rows[1].querySelector(".nd-deco-dot.is-on")).toBeNull();
 
+    fireEvent.change(screen.getByRole("combobox", { name: /author/i }), { target: { value: "Author unlisted" } });
+    expect(within(screen.getByRole("list", { name: "Plans pages" })).getAllByRole("button").map((row) => row.querySelector("b")?.textContent)).toEqual(["Newer plan"]);
+
     fireEvent.click(screen.getByRole("button", { name: "New plan" }));
     expect(onNew).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps the classic directory table, wave art, and Index order outside Deco", () => {
+  it("has the same page with the waves of Starlight where a project wears its pictures", () => {
     const { container } = render(
       <ThemeScope value={{ "data-pc-design": "starlight" }}>
         <Directory
@@ -125,10 +128,11 @@ describe("Obsidian Deco section page", () => {
       </ThemeScope>,
     );
 
-    expect(container.querySelector(".lens-nerve-art")).toBeTruthy();
-    expect(container.querySelector(".nd-deco-banner-art")).toBeNull();
-    expect(container.querySelector(".nd-columns")).toBeTruthy();
-    expect((screen.getByLabelText("Sort pages") as HTMLSelectElement).value).toBe("Index order");
-    expect(within(screen.getByRole("list", { name: "Plans pages" })).getByText("Author unlisted")).toBeTruthy();
+    expect(container.querySelector(".nd-banner .lens-nerve-art")).toBeTruthy();
+    expect(container.querySelectorAll(".nd-deco-row-art [data-section-art=plans]")).toHaveLength(2);
+    expect(container.querySelector("[data-deco-art]")).toBeNull();
+    expect((screen.getByLabelText("Sort pages") as HTMLSelectElement).value).toBe("Newest first");
+    expect(screen.getByRole("button", { name: "New plan" })).toBeTruthy();
+    expect(screen.queryByText("Author unlisted")).toBeNull();
   });
 });

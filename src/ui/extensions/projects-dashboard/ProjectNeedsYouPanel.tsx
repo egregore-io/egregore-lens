@@ -143,7 +143,10 @@ export function ProjectNeedsYouPanel({
   useNoteSender,
   onOpenPage,
   readDecisionBacklinks,
+  scene,
 }: {
+  /** A picture behind the headings. */
+  scene?: ReactNode;
   decisions: ProjectOpenDecisions;
   tickets?: readonly { id: string; ref?: string | null }[];
   projectId?: string;
@@ -182,6 +185,7 @@ export function ProjectNeedsYouPanel({
           title={waiting ? "Needs you" : tickets ? "Waiting on you" : "Open decisions"}
           meta={waiting || tickets ? undefined : "decisions · oldest first"}
           headingId={headingId}
+          scene={scene}
           adornment={<>
             {waiting && <StatusBadge role="img" aria-label={`${partial ? "At least " : ""}${total} need you`}>
               {total}{partial && "+"}
@@ -201,7 +205,7 @@ export function ProjectNeedsYouPanel({
           />
         </HomeConsolePanel>
       )}
-      <DecidedPanel decisions={decisions} baseId={baseId} originsFor={originsFor} onOpenOrigin={onOpenPage} />
+      <DecidedPanel decisions={decisions} baseId={baseId} originsFor={originsFor} onOpenOrigin={onOpenPage} scene={scene} />
       </DecisionTicketRefs.Provider>
     </TooltipProvider>
   );
@@ -266,7 +270,8 @@ function DecidedPanel({
   baseId,
   originsFor,
   onOpenOrigin,
-}: { decisions: ProjectOpenDecisions; baseId: string } & OriginProps) {
+  scene,
+}: { decisions: ProjectOpenDecisions; baseId: string; scene?: ReactNode } & OriginProps) {
   const { decided, reopen, retryDecided, view } = decisions;
   const headingId = `${baseId}-decided-heading`;
   // Folded by default: what is already decided is reference, not work.
@@ -286,6 +291,7 @@ function DecidedPanel({
         title="Decided"
         meta={open ? "newest first" : "folded"}
         headingId={headingId}
+        scene={scene}
         adornment={
           <>
             <StatusBadge role="img" aria-label={count.name}>

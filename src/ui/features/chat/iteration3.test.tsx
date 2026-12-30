@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { standOnPhone } from "@/testing/phone";
+import { press } from "@/testing/composerDesigns";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SurfaceFrame } from "@/ui/workbench/frame/SurfaceFrame";
@@ -243,7 +245,7 @@ describe("Iteration 3 header centered seat and floating Shell (A-020..A-031, B-1
 });
 
 describe("Iteration 3 composer controls and channel footer (A-032..A-054, A-171)", () => {
-  it("supports dedicated /, Context popover Compact (draft-preserving) + Open Brief, Monitor door, and project/folder/branch scope", () => {
+  it("offers commands, Compact (draft-preserving), the Brief, the terminal and the project under the box", async () => {
     const runCompact = vi.fn();
     const inspectBrief = vi.fn();
     const openTerminal = vi.fn();
@@ -295,15 +297,12 @@ describe("Iteration 3 composer controls and channel footer (A-032..A-054, A-171)
     );
 
     const textarea = screen.getByRole("textbox") as HTMLTextAreaElement;
-    // Dedicated / button opens the slash command palette when commands are wired.
-    fireEvent.click(screen.getByTestId("composer-slash-button"));
+    await press("framed", "commands");
     expect(screen.getByText("Compact session history")).toBeTruthy();
 
-    // Keep user draft text and invoke Compact from the Context popover -> draft preserved.
+    // What is written stays while the chat is compacted.
     fireEvent.change(textarea, { target: { value: "keep my unsent draft" } });
-    const ring = document.querySelector(".lens-composer-usage-ring") as HTMLElement;
-    expect(ring).not.toBeNull();
-    fireEvent.click(ring);
+    await press("framed", "limits");
     expect(screen.getByTestId("composer-context-summary").textContent).toContain(
       "64k / 200k tokens used",
     );
@@ -311,21 +310,13 @@ describe("Iteration 3 composer controls and channel footer (A-032..A-054, A-171)
     expect(runCompact).toHaveBeenCalledTimes(1);
     expect(textarea.value).toBe("keep my unsent draft");
 
-    // Open Brief from Context popover.
-    fireEvent.click(ring);
-    fireEvent.click(screen.getByTestId("composer-context-open-brief-btn"));
+    await press("framed", "brief");
     expect(inspectBrief).toHaveBeenCalledTimes(1);
-
-    // Monitor door invokes terminal door callback.
-    fireEvent.click(screen.getByTestId("composer-terminal-door"));
+    await press("framed", "terminal");
     expect(openTerminal).toHaveBeenCalledTimes(1);
 
-    // Scope footer shows project, folder, and branch.
-    const footer = document.querySelector(".lens-composer-scope-bar") as HTMLElement;
-    expect(footer).not.toBeNull();
-    expect(footer.textContent).toContain("Egregore");
-    expect(footer.textContent).toContain("egregore-lens");
-    expect(footer.textContent).toContain("feat/lens-redesign-i3");
+    // Under the box stands the project.
+    expect(screen.getByRole("note", { name: "Project: Egregore" })).toBeTruthy();
   });
 
   // Retired (story 2): the A-055 compact rail composer is gone;
@@ -333,6 +324,7 @@ describe("Iteration 3 composer controls and channel footer (A-032..A-054, A-171)
   // src/ui/features/chat/composer/sessionHostComposer.test.tsx.
 
   it("renders channel scope footer with member count (A-171)", () => {
+    standOnPhone();
     const contract = createChatPlaneContract().buildConversation({
       identity: { chatId: "ch-1", scope: "primary" },
       transcript: { rows: [], messages: [] },

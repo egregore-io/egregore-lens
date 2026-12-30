@@ -43,6 +43,7 @@ import {
   PopoverTrigger,
 } from "@/ui/design/primitives";
 import type { AnalyticsWindow } from "@/runtime";
+import { openAnalytics } from "@/ui/features/analytics/analyticsLink";
 import {
   useAgentAccountDetail,
 } from "./agentAccountStore";
@@ -65,6 +66,7 @@ import {
   type AgentBriefSubview,
   type AgentBriefTimelineFilter,
 } from "./agentBriefModel";
+import { AgentBriefDirect } from "./AgentBriefDirect";
 import {
   ago,
   BriefAccess,
@@ -678,7 +680,12 @@ export function AgentBriefRail({
       </div>
     ) : null;
   const partFoot =
-    subview === "skills" && agent.canOpenProfile ? (
+    subview === "use" && agent.agentId ? (
+      <button type="button" className="nx-brief-full-btn"
+        onClick={() => openAnalytics({ tab: "overview", agentId: agent.agentId!, agentName: member?.name ?? agent.name })}>
+        Everything it used
+      </button>
+    ) : subview === "skills" && agent.canOpenProfile ? (
       <button
         type="button"
         className="nx-brief-full-btn"
@@ -984,11 +991,15 @@ export function AgentBriefRail({
               />
             </>
           ) : subview === "msgs" ? (
-            <BriefMessages
-              messages={inboxItems}
-              faceOf={faceOf}
-              none={inbox.count > 0 && inbox.preview ? inbox.preview : "Nobody wrote to it."}
-            />
+            <>
+              <BriefMessages
+                messages={inboxItems}
+                faceOf={faceOf}
+                none={inbox.count > 0 && inbox.preview ? inbox.preview : "Nothing reached this session yet."}
+              />
+              <AgentBriefDirect ui={ui} name={member?.name ?? agent.name} faceOf={faceOf}
+                live={Boolean(member) && !offline && !agent.remote && snapshot?.status?.connected === true} gatewayUrl={snapshot?.status?.gatewayUrl ?? null} />
+            </>
           ) : subview === "help" ? (
             <>
               {helpers.length > 0 ? (

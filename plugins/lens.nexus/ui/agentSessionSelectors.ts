@@ -332,13 +332,21 @@ export function selectAgentSession(
   };
 }
 
+/** How far the agent's own report can be trusted; absent while nothing watches it. */
+export type AgentRuntimeWatch = Pick<
+  Parameters<typeof resolveAgentLiveSubagents>[0],
+  "runtimePhase" | "runtimeAwaitingRecovery"
+>;
+
 export function selectAgentHelpers(
   member: NexusMember | null,
   runtime: NexusRuntime | null,
   offline: boolean,
+  watch?: AgentRuntimeWatch,
 ): readonly AgentHelperFact[] {
   if (offline) return [];
-  return resolveAgentLiveSubagents({ runtime, member }).map((subagent) => ({
+  // The roster may still name helpers after the agent's own report has become unavailable.
+  return resolveAgentLiveSubagents({ runtime, ...watch, fleetRuntime: runtime, member }).map((subagent) => ({
     id: subagent.id,
     name: subagent.who,
     task: subagent.task,
@@ -421,6 +429,7 @@ export function useAgentMemberAndRuntime(
   runtime: NexusRuntime | null;
   offline: boolean;
   attention: LaneAttention | null;
+  watch: AgentRuntimeWatch | undefined;
 }> {
   const snapshot = useNexusSnapshot(ui);
   const offline = Boolean(snapshot?.gatewayOffline || snapshot?.status?.connected === false);
@@ -503,7 +512,14 @@ export function useAgentMemberAndRuntime(
     RETURN_NULL,
   );
 
-  return { snapshot, member, runtime, offline, attention };
+  const runtimePhase = watched?.phase;
+  const runtimeAwaitingRecovery = watched?.awaitingRecovery;
+  const watch = useMemo<AgentRuntimeWatch | undefined>(
+    () => (runtimePhase ? { runtimePhase, runtimeAwaitingRecovery } : undefined),
+    [runtimePhase, runtimeAwaitingRecovery],
+  );
+
+  return { snapshot, member, runtime, offline, attention, watch };
 }
 
 export function useAgentSessionFact(
@@ -538,10 +554,10 @@ export function useAgentHelpersFact(
   ui: NexusUi,
   target: AgentChatTarget,
 ): readonly AgentHelperFact[] {
-  const { member, runtime, offline } = useAgentMemberAndRuntime(ui, target);
+  const { member, runtime, offline, watch } = useAgentMemberAndRuntime(ui, target);
   return useMemo(
-    () => selectAgentHelpers(member, runtime, offline),
-    [member, runtime, offline],
+    () => selectAgentHelpers(member, runtime, offline, watch),
+    [member, runtime, offline, watch],
   );
 }
 
@@ -1061,8 +1077,10 @@ export function selectAgentSessionMetadata(input: {
   runtime: NexusRuntime | null;
   target: AgentChatTarget;
   isPinned?: boolean;
+  /** False for an agent on a linked computer that only lets this one talk to it. */
+  mayControl?: boolean;
 }): AgentSessionMetadataFact {
-  const { snapshot, member, runtime, target, isPinned = false } = input;
+  const { snapshot, member, runtime, target, isPinned = false, mayControl = true } = input;
   const offline = Boolean(snapshot?.gatewayOffline || snapshot?.status?.connected === false);
   const rawHarness = member?.agent?.trim() || runtime?.harness?.trim() || "nexus";
   const harness = harnessKind(rawHarness);
@@ -1078,7 +1096,8 @@ export function selectAgentSessionMetadata(input: {
         ).length
       : null;
   const canOpenTerminal = Boolean(
-    !offline &&
+    mayControl &&
+      !offline &&
       member &&
       offersAgentTerminal(runtime, isRemoteMember(member), snapshot?.status),
   );
@@ -1098,8 +1117,8 @@ export function selectAgentSessionMetadata(input: {
     runtimeStopped,
     connectionReason: offline ? "disconnected" : null,
     canOpenTerminal,
-    canStop: live,
-    canEnd: live && !isPinned,
+    canStop: live && mayControl,
+    canEnd: live && mayControl && !isPinned,
     canRestart: Boolean(!offline && member?.agentId && !isRemoteMember(member)),
   };
 }
@@ -1196,7 +1215,7 @@ export function selectAgentAccountSummary(input: {
   if (!current) {
     return { status: "unavailable", accountLabel: null, windows: [], stale };
   }
-  const windows: AgentAccountWindowFact[] = current.usage.windows
+  const windows: AgentAccountWindowFact[] = (current.usage?.windows ?? [])
     .filter((window) => typeof window.percentLeft === "number")
     .map((window) => ({
       label: window.label,
@@ -1208,7 +1227,7 @@ export function selectAgentAccountSummary(input: {
     status: "ready",
     accountLabel: current.label,
     windows,
-    stale: stale || Boolean(current.usage.stale),
+    stale: stale || Boolean(current.usage?.stale),
   };
 }
 

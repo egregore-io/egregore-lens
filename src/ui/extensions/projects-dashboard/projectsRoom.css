@@ -12,7 +12,7 @@
   .projects-room .lens-button { gap: 7px; height: 32px; padding-inline: 13px; border: 0; border-radius: var(--lens-radius-full); font-size: var(--lens-text-xs); font-weight: 400; }
   .projects-room .lens-button svg { width: 16px; height: 16px; }
   .projects-room .lens-button[data-lens-variant="primary"] {
-    color: var(--lens-text-on-accent); font-weight: 540;
+    color: var(--lens-bg-primary); font-weight: 540;
     background: var(--lens-key-light, linear-gradient(color-mix(in srgb, var(--lens-text-primary) 96%, white), color-mix(in srgb, var(--lens-text-primary) 89%, var(--lens-bg-primary))));
     box-shadow: var(--lens-top-edge, inset 0 1px color-mix(in srgb, white 50%, transparent)), 0 1px 2px color-mix(in srgb, black 40%, transparent);
   }

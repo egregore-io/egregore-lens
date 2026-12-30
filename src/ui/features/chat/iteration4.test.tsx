@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import "@/testing/composerItems";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
@@ -114,7 +115,7 @@ describe("Iteration 4: Queue band, Working strip, unified Needs You + health (A-
       </ChatContractProvider>,
     );
 
-    expect(screen.getByText("2 queued")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "2 waiting" })).toBeTruthy();
     expect(screen.getByText("Keep the cap at 16 for now.")).toBeTruthy();
     expect(screen.getByText(/↩ Tech/)).toBeTruthy();
     const sendNowBtn = screen.getByRole("button", { name: "Send queued now" });
@@ -122,7 +123,7 @@ describe("Iteration 4: Queue band, Working strip, unified Needs You + health (A-
     fireEvent.click(sendNowBtn);
     expect(sendQueuedNow).toHaveBeenCalledTimes(1);
 
-    // Working strip stays visible right underneath the queue band; the one
+    // Working strip stays visible beside the queue; the one
     // Stop sits beside Send.
     expect(screen.getByTestId("auxbar-working-strip")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Stop" }));

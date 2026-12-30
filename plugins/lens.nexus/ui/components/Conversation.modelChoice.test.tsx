@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import "@/testing/composerItems";
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createChatPlaneContract } from "@/plugin/chat-plane";

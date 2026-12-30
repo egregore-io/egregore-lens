@@ -20,7 +20,7 @@ import type { RailPage } from "./railPages";
 import type { ChatsEntry } from "./WorkspaceHalf";
 
 /** What the workbench knows of a page of Lens itself. Left out: it is not there now. */
-export type OwnPage = Readonly<{ count?: number | null; waiting?: boolean; current: boolean; open(): void }>;
+export type OwnPage = Readonly<{ count?: number | null; waiting?: boolean; current: boolean; open(): void; folded?: RailPage["folded"] }>;
 export type OwnPages = Readonly<Partial<Record<keyof typeof PAGE, OwnPage>>>;
 
 const BoardMark = () => <BundledMark id="lens.action-board" />;
@@ -83,12 +83,13 @@ export function LeftRailHost({
 
   const latest = useRef({ own, openSurface });
   latest.current = { own, openSurface };
-  const owned = JSON.stringify(Object.entries(own).map(([name, page]) => [name, page.count ?? null, !!page.waiting, page.current]));
+  const owned = JSON.stringify(Object.entries(own).map(([name, page]) => [name, page.count ?? null, !!page.waiting, page.current, page.folded?.kept ?? null]));
   const openKey = surface?.extensionId ? `extension:${surface.extensionId}:${surface.extensionSurfaceId}` : null;
   const pages = useMemo<RailPage[]>(() => {
-    const mine = (JSON.parse(owned) as [keyof typeof PAGE, number | null, boolean, boolean][]).map(([name, count, waiting, current]): RailPage => {
+    const mine = (JSON.parse(owned) as [keyof typeof PAGE, number | null, boolean, boolean, boolean | null][]).map(([name, count, waiting, current, kept]): RailPage => {
       const fact = facts.get(PAGE[name]) ?? noRailPageFacts;
-      return { id: PAGE[name], ...LOOK[name], count: count ?? fact.count, waiting: waiting || fact.waiting, current, open: () => latest.current.own[name]?.open() };
+      return { id: PAGE[name], ...LOOK[name], count: count ?? fact.count, waiting: waiting || fact.waiting, current, open: () => latest.current.own[name]?.open(),
+        ...(kept !== null && { folded: { kept, toggle: () => latest.current.own[name]?.folded?.toggle() } }) };
     });
     const taken = new Set<string>([...Object.values(PAGE), ...(chats ? [`extension:${chats.extension.id}:${chats.rail.surfaceId}`] : [])]);
     return [...mine, ...surfaces.filter((entry) => !taken.has(entry.id)).map((entry): RailPage => {

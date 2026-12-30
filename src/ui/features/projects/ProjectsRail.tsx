@@ -102,11 +102,10 @@ import {
   useProjectLinkIndex,
 } from "./rail/projectLinkIndex";
 
-import { AgentsDomainPanel, ExtensionsDomainPanel } from "./RailDomainPanels";
+import { AgentsDomainPanel } from "./RailDomainPanels";
 import { PluginRailList, useOnPluginOpened } from "@/ui/features/app-pages/plugin-access/PluginPageList";
 import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
 import type { LayoutPort } from "@/ports";
-import { useDecoTheme } from "@/lib/lensTheme";
 import { ProjectsRoomFigures } from "@/ui/extensions/projects-dashboard/ProjectsRoomList";
 import { ProjectsCenterList } from "./rail/ProjectHomeIndex";
 import "./projects-rail.css";
@@ -186,7 +185,6 @@ export function ProjectsRail({
   railContract,
 }: Pick<PaneContributionRenderProps, "railContract"> = {}) {
   const rail = useProjectsRailModel();
-  const deco = useDecoTheme();
   const layout = useLayoutPort();
   const navigation = useNavigationOptional();
   const [editorPinned, setEditorPinned] = useState(readEditorRailPin);
@@ -212,8 +210,8 @@ export function ProjectsRail({
     registeredExtensionsRevision,
   );
   const [manual, select] = useState("workspace");
-  // The rail with a half for the person and one for the open window. The phone and the other themes keep theirs.
-  const twoHalves = deco && !phone;
+  // The rail with a half for the person and one for the open window. The phone keeps its own.
+  const twoHalves = !phone;
   const inlineRailSections = listInlineRailSections();
   const footerRailSections = listFooterRailSections();
   const workspaceBlocks = useMemo(listWorkspaceRailBlocks, [registryRevision]);
@@ -257,7 +255,7 @@ export function ProjectsRail({
   const sections = useRef<ReadonlySet<string>>(new Set());
   useOnPluginOpened((id) => select(sections.current.has(id) ? id : "plugins"));
   // Its page brings its list, also on the way back to it.
-  useEffect(() => { if (deco && pluginsActive) select("plugins"); }, [deco, pluginsActive]);
+  useEffect(() => { if (pluginsActive) select("plugins"); }, [pluginsActive]);
   const chatActive =
     (egregoreChatEnabled && activeMainSurface?.kind === "chat") ||
     nexusConversationActive;
@@ -432,11 +430,11 @@ export function ProjectsRail({
 
   const openPluginsCatalog = () => {
     finishNarrowNav();
-    if (deco) select("plugins");
+    select("plugins");
     rail.openAppPane("extensions");
   };
 
-  const openCenter = deco && rail.projectsHomeActive ? activeMainSurfaceId : null;
+  const openCenter = rail.projectsHomeActive ? activeMainSurfaceId : null;
   const activeProject =
     rail.activeProjectRailScope?.project ??
     (projectsConsoleActive
@@ -535,7 +533,7 @@ export function ProjectsRail({
       );
     }
     if (domain === "extensions") {
-      if (deco) return (
+      return (
         <PluginRailList
           sees={pluginsActive ? "page" : activeMainSurface?.extensionId && !plugins.has(activeMainSurface.extensionId) ? "plugin" : null}
           stands={shell.mode === "expanded" && !shell.narrow}
@@ -543,20 +541,6 @@ export function ProjectsRail({
             finishNarrowNav();
             if (!pluginsActive) rail.openAppPane("extensions");
           }}
-        />
-      );
-      return (
-        <ExtensionsDomainPanel
-          phone={phone}
-          pinnedSurfaces={rail.pinnedSurfaces}
-          groupedSurfaces={rail.groupedSurfaces}
-          activeSurfaceKey={rail.activeSurfaceKey}
-          onOpenSurface={(ownerId, surfaceId) => {
-            if (phone) finishNarrowNav();
-            rail.openRailSurface(ownerId, surfaceId);
-          }}
-          onTogglePin={rail.toggleExtensionPin}
-          onOpenCatalog={openPluginsCatalog}
         />
       );
     }
@@ -819,7 +803,7 @@ export function ProjectsRail({
     label: "Plugins",
     content: renderPeekDomain("extensions"),
     // Laid over the page for a moment, the list comes first.
-    open: deco && !shell.narrow ? openPluginsCatalog : undefined,
+    open: !shell.narrow ? openPluginsCatalog : undefined,
   });
 
   const peek = (domain: Parameters<typeof renderPeekDomain>[0]) => (
@@ -1099,7 +1083,7 @@ export function ProjectsRail({
                     current: activeMainSurface?.extensionId === "lens.projects",
                     open: () => openProjectsCenter(null),
                   },
-                  files: { current: editorActive, open: openEditor },
+                  files: { current: editorActive, open: openEditor, folded: { kept: editorPinned, toggle: toggleEditorPin } },
                   browser: {
                     current: activeMainSurface?.kind === "browser",
                     open: () => {

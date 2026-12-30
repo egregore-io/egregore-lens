@@ -33,6 +33,7 @@ import {
   X,
 } from "lucide-react";
 import { useSettingsLook } from "@/ui/design/patterns/settingRows";
+import { DevicesRemoteAccessView } from "./components/DevicesRemoteAccessView";
 import { LineFigure, type LineSheet } from "@/ui/design/primitives/display/LineFigure";
 import type { DeviceKind, DeviceScope } from "./devicesApi";
 import {
@@ -886,7 +887,9 @@ function DetailPanel({
   state,
   actions,
   ui,
+  onCreatePasskey,
 }: {
+  onCreatePasskey(): void;
   selection: MachinesDevicesSelectionKey;
   state: MachinesDevicesHookState;
   actions: MachinesDevicesHookActions;
@@ -994,6 +997,12 @@ function DetailPanel({
         ) : (
           <p className="nx-md-empty-note">No passkeys enrolled yet.</p>
         )}
+        <div className="nx-md-actions">
+          <button type="button" className="nx-md-btn" onClick={onCreatePasskey}>
+            <KeyRound size={16} aria-hidden="true" />
+            Create a passkey
+          </button>
+        </div>
       </div>
     );
   }
@@ -1102,16 +1111,21 @@ function DetailPanel({
   return null;
 }
 
+const CREATE_PASSKEY = { kind: "signup" } as const;
+
 export interface MachinesDevicesDecoProps {
   ui: NexusUi;
   initialNode?: string | null;
   acceptSettingsIntent?: boolean;
+  /** Opens with setting up a passkey, and stands on the passkeys afterwards. */
+  createPasskey?: boolean;
 }
 
 export function MachinesDevicesDeco({
   ui,
   initialNode,
   acceptSettingsIntent = true,
+  createPasskey = false,
 }: MachinesDevicesDecoProps) {
   const look = useSettingsLook();
   const sideSheet = useSideSheet();
@@ -1121,6 +1135,8 @@ export function MachinesDevicesDeco({
     acceptSettingsIntent,
   });
   const { model } = state;
+  const [creatingPasskey, setCreatingPasskey] = useState(createPasskey);
+  useEffect(() => { if (createPasskey) setCreatingPasskey(true); }, [createPasskey]);
 
   useEffect(() => {
     look?.onInner?.(true);
@@ -1216,7 +1232,22 @@ export function MachinesDevicesDeco({
   }, [model.pendingRequests, model.filteredDevices, model.filteredMachines]);
 
   const firstPending = model.pendingRequests[0] ?? null;
+  const passkeyDone = () => {
+    setCreatingPasskey(false);
+    actions.openItem("you");
+  };
 
+  if (creatingPasskey) {
+    return (
+      <DevicesRemoteAccessView
+        ui={ui}
+        embedded
+        initialPage={CREATE_PASSKEY}
+        onBack={passkeyDone}
+        onPasskeyDone={passkeyDone}
+      />
+    );
+  }
   return (
     <div className="nx-md-shell" data-testid="machines-devices-deco">
       <PageMotion page={state.view} />
@@ -1921,6 +1952,7 @@ export function MachinesDevicesDeco({
                 state={state}
                 actions={actions}
                 ui={ui}
+                onCreatePasskey={() => setCreatingPasskey(true)}
               />
             </div>
           </div>
@@ -1955,6 +1987,7 @@ export function MachinesDevicesDeco({
                 state={state}
                 actions={actions}
                 ui={ui}
+                onCreatePasskey={() => setCreatingPasskey(true)}
               />
             ) : state.sheet.kind === "open_way" ? (
               <OpenTheWay

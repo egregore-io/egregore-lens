@@ -12,7 +12,7 @@ vi.mock("@/ui/extensions/host", async (load) => ({
 }));
 afterEach(cleanup);
 it("presents the seven knowledge sections without operational work or close briefs", async () => {
-  render(<ProjectNerveCenterTab projectId="p1" projectName="My project" nerveRoot="/private" target={{}} page={null}
+  render(<ProjectNerveCenterTab layout="spotlight" projectId="p1" projectName="My project" nerveRoot="/private" target={{}} page={null}
     onTarget={vi.fn()} onPage={vi.fn()} onOpenDocumentTab={vi.fn()} onOpenFolder={vi.fn()} />);
   await waitFor(() => expect(screen.getByRole("searchbox", {name:"Search pages"})).toBeTruthy());
   const library=screen.getByRole("region",{name:"Page collections"});

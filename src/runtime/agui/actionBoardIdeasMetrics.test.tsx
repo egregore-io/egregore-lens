@@ -4,6 +4,7 @@
 // chosen column, discard; Move to Ideas from a ticket's menu), and a column
 // switched out of metrics leaves the board header and the quick pills alike.
 // Store, columns, decoder and bridge are real; the backend is the fake.
+import { fromTicketMenu, openStages } from "@/testing/boardTickets";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -43,8 +44,14 @@ function item(id: string, patch: Partial<PersistedActionItem> = {}): PersistedAc
 }
 
 const tab = () => within(screen.getByTestId("project-tab"));
-const rowTitles = () => Array.from(screen.getByTestId("project-tab").querySelectorAll(".lens-abl-tt")).map((node) => node.textContent);
+const board = () => screen.getByTestId("project-tab");
 const updates = () => backend.state.calls.filter((call) => call.command === "board.item_update");
+
+/** Ideas stand in the menu that says what the board shows. */
+async function openIdeas() {
+  fireEvent.keyDown(await tab().findByRole("button", { name: "View" }), { key: "Enter" });
+  fireEvent.click(await screen.findByRole("menuitem", { name: /^Ideas/ }));
+}
 
 async function flush() {
   await act(async () => {
@@ -87,28 +94,22 @@ afterEach(async () => {
 });
 
 describe("the project board: one counting rule", () => {
-  it("leaves the uncounted column and Ideas out of the header and the quick pills, and keeps the ticket on the board", async () => {
+  it("marks the uncounted column, keeps its tickets on the board and leaves Ideas out", async () => {
     renderTab();
-    await waitFor(() => expect(rowTitles()).toContain("Parked review"));
-    expect(rowTitles()).not.toContain("Pin a hover card");
-    await waitFor(() => expect(tab().getByRole("button", { name: "All: 2 counted" })).toBeTruthy());
-    expect(tab().getByRole("button", { name: "All: 2 counted" }).getAttribute("title")).toBe("1 more in columns left out of metrics");
-    expect(tab().getByRole("button", { name: "0 in review" })).toBeTruthy();
-    const review = screen.getByTestId("project-tab").querySelector('[data-group="in_review"]') as HTMLElement;
-    expect(within(review).getByText("not counted")).toBeTruthy();
+    fireEvent.click(await tab().findByRole("button", { name: "Kanban" }));
+    await waitFor(() => { openStages(); expect(tab().getByText("Parked review")).toBeTruthy(); });
+    expect(within(board().querySelector<HTMLElement>('[data-stage="in_review"]')!).getByText("not counted")).toBeTruthy();
+    expect(tab().queryByText("Pin a hover card")).toBeNull();
   });
 });
 
 describe("Ideas", () => {
   it("opens from the Ideas door with its count, and jots a line into this project", async () => {
     renderTab();
-    const door = await waitFor(() => {
-      const button = tab().getByRole("button", { name: /Ideas/ });
-      expect(button.textContent).toContain("1");
-      return button;
-    });
+    fireEvent.keyDown(await tab().findByRole("button", { name: "View" }), { key: "Enter" });
+    const door = await screen.findByRole("menuitem", { name: /^Ideas/ });
+    expect(door.textContent).toContain("1");
     fireEvent.click(door);
-    expect(door.getAttribute("aria-pressed")).toBe("true");
     expect(tab().getByText("Pin a hover card")).toBeTruthy();
     expect(tab().getByText("never counted")).toBeTruthy();
     const input = tab().getByRole("textbox", { name: "New idea" });
@@ -123,7 +124,7 @@ describe("Ideas", () => {
   // newer typing in the field is kept apart from it.
   it("keeps a jot whose save failed, apart from newer typing, and retries it", async () => {
     renderTab();
-    fireEvent.click(await waitFor(() => tab().getByRole("button", { name: /Ideas/ })));
+    await openIdeas();
     const bridge = window.lensElectron!;
     const invoke = bridge.invoke.bind(bridge);
     let refuse = true;
@@ -150,7 +151,7 @@ describe("Ideas", () => {
 
   it("retains a refused jot when leaving Ideas and coming back", async () => {
     renderTab();
-    fireEvent.click(await waitFor(() => tab().getByRole("button", { name: /Ideas/ })));
+    await openIdeas();
     const bridge = window.lensElectron!;
     const invoke = bridge.invoke.bind(bridge);
     (bridge as { invoke: typeof invoke }).invoke = ((command: string, args?: Record<string, unknown>) =>
@@ -161,7 +162,7 @@ describe("Ideas", () => {
     await tab().findByRole("button", { name: "Retry Keep this unsaved idea" });
     fireEvent.click(tab().getByRole("button", { name: "List" }));
     expect(tab().queryByRole("textbox", { name: "New idea" })).toBeNull();
-    fireEvent.click(tab().getByRole("button", { name: /Ideas/ }));
+    await openIdeas();
     expect(tab().getByRole("button", { name: "Retry Keep this unsaved idea" })).toBeTruthy();
   });
 
@@ -172,7 +173,7 @@ describe("Ideas", () => {
     const overview = await waitFor(() => within(tab().getByRole("tablist", { name: "Project tracks" })).getByRole("tab", { name: "Overview" }));
     fireEvent.click(overview);
     await waitFor(() => expect(tab().getByRole("region", { name: "Tracks overview" })).toBeTruthy());
-    fireEvent.click(tab().getByRole("button", { name: /Ideas/ }));
+    await openIdeas();
     await waitFor(() => expect(tab().getByRole("heading", { name: "Ideas" })).toBeTruthy());
     expect(tab().queryByRole("region", { name: "Tracks overview" })).toBeNull();
     expect(tab().getByText("Pin a hover card")).toBeTruthy();
@@ -199,34 +200,29 @@ describe("Ideas", () => {
     }
     render(<Bridge><Global /></Bridge>);
     await waitFor(() => expect(tab().getByRole("region", { name: "Tracks overview" })).toBeTruthy());
-    const door = tab().getByRole("button", { name: /Ideas/ });
-    expect(door.getAttribute("aria-pressed")).toBe("false");
-    fireEvent.click(door);
+    await openIdeas();
     await waitFor(() => expect(tab().getByRole("heading", { name: "Ideas" })).toBeTruthy());
     expect(tab().queryByRole("region", { name: "Tracks overview" })).toBeNull();
     expect(tab().getByText("Pin a hover card")).toBeTruthy();
   });
 
   // Gate 2 (Visitor, fix 5): in Ideas the only way in is the jot box.
-  it("shows no New action and no New ticket in Ideas, only the jot box", async () => {
+  it("offers no new ticket in Ideas, only the jot box", async () => {
     renderTab();
-    await waitFor(() => expect(tab().getAllByRole("button", { name: "New ticket" })).toHaveLength(2));
-    fireEvent.click(tab().getByRole("button", { name: /Ideas/ }));
+    expect(await tab().findByRole("button", { name: "New ticket" })).toBeTruthy();
+    await openIdeas();
     expect(tab().getByRole("textbox", { name: "New idea" })).toBeTruthy();
-    expect(tab().queryByRole("button", { name: "New action" })).toBeNull();
     expect(tab().queryByRole("button", { name: "New ticket" })).toBeNull();
-    fireEvent.click(tab().getByRole("button", { name: "List" }));
-    expect(tab().getAllByRole("button", { name: "New ticket" })).toHaveLength(2);
-    for (const view of ["Board", "Calendar view"]) {
+    for (const view of ["List", "Kanban"]) {
       fireEvent.click(tab().getByRole("button", { name: view }));
-      expect(tab().getAllByRole("button", { name: "New ticket" })).toHaveLength(2);
+      expect(tab().getByRole("button", { name: "New ticket" })).toBeTruthy();
     }
   });
 
   it("promotes an idea to a ticket in a planning column, and discards another", async () => {
     backend.table.set("i2", item("i2", { ref: "T-5", title: "Drop me", idea: true, updatedAt: 0 }));
     renderTab();
-    fireEvent.click(await waitFor(() => tab().getByRole("button", { name: /Ideas/ })));
+    await openIdeas();
     await waitFor(() => expect(tab().getByText("Drop me")).toBeTruthy());
     const row = tab().getByText("Pin a hover card").closest("li")!;
     fireEvent.click(within(row).getByRole("button", { name: "Promote" }));
@@ -243,7 +239,7 @@ describe("Ideas", () => {
 
   it("keeps a note on an idea", async () => {
     renderTab();
-    fireEvent.click(await waitFor(() => tab().getByRole("button", { name: /Ideas/ })));
+    await openIdeas();
     fireEvent.click(await waitFor(() => tab().getByRole("button", { name: "Pin a hover card" })));
     const note = tab().getByRole("textbox", { name: "Note for Pin a hover card" });
     fireEvent.change(note, { target: { value: "Could reuse the report data." } });
@@ -253,11 +249,8 @@ describe("Ideas", () => {
 
   it("takes a ticket off the board from its row menu: Move to Ideas", async () => {
     renderTab();
-    await waitFor(() => expect(rowTitles()).toContain("Wire it"));
-    const row = screen.getByTestId("project-tab").querySelector('[data-ticket="a1"]') as HTMLElement;
-    fireEvent.keyDown(within(row).getByRole("button", { name: "More actions for Wire it" }), { key: "Enter" });
-    fireEvent.click(screen.getByRole("menuitem", { name: "Move to Ideas" }));
+    await fromTicketMenu("Wire it", /^Move to Ideas/);
     await waitFor(() => expect(updates().at(-1)?.args).toMatchObject({ id: "a1", patch: { idea: true } }));
-    await waitFor(() => expect(rowTitles()).not.toContain("Wire it"));
+    await waitFor(() => expect(tab().queryByText("Wire it")).toBeNull());
   });
 });

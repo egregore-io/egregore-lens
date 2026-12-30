@@ -43,7 +43,6 @@ import type { ActiveProjectRailScope } from "./projectRailScope";
 import { ProjectHomeIndex } from "./ProjectHomeIndex";
 import { ProjectPages } from "./ProjectPages";
 import { openMockupInPane } from "@/ui/workbench/routing/openMockup";
-import { useDecoTheme } from "@/lib/lensTheme";
 import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import {
   LENS_SESSION_LINK_KIND,
@@ -665,7 +664,7 @@ function ProjectScopedRail({
   sessionSourceById: ReadonlyMap<string, "N" | "E">;
 }) {
   // The rail names the project itself, so here stand only its pages, by name.
-  const pagesOnly = useDecoTheme() && !usePhoneLayout();
+  const pagesOnly = !usePhoneLayout();
   const { openProjectProfile } = useProjectProfileNavigation();
   const projectId = scope.project.id;
   const ProjectIcon = projectIconForValue(scope.project.icon);

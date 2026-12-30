@@ -2,7 +2,7 @@
 // Integration: phase 2, the Action Board settings page and each
 // project's Jira routing, registered by the real bundled lens.action-board
 // extension and driven through the Settings shell.
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_APPEARANCE } from "@/lib/appearance";
 import { fakeJiraDoor } from "@/ui/extensions/action-board/jira/jiraFakeDoor.testkit";
@@ -84,6 +84,12 @@ function Shell() {
   );
 }
 
+/** Chooses from the button that shows the present choice. */
+async function pick(name: RegExp, choice: string) {
+  fireEvent.keyDown(screen.getByRole("button", { name }), { key: "Enter" });
+  fireEvent.click(await screen.findByRole("menuitemradio", { name: choice }));
+}
+
 const highlighted = (row: string) =>
   document.querySelector(`[data-settings-row="${row}"]`)?.getAttribute("data-settings-highlight");
 
@@ -127,8 +133,7 @@ describe("Action Board settings and Jira routing in the Settings shell", () => {
 
   it("Find a setting jumps to Default view and highlights it", async () => {
     render(<Shell />);
-    fireEvent.click(screen.getByTestId("settings-finder"));
-    fireEvent.change(screen.getByRole("searchbox", { name: "Find a setting" }), { target: { value: "default view" } });
+    fireEvent.change(screen.getByRole("combobox", { name: "Find a setting" }), { target: { value: "default view" } });
     fireEvent.click(screen.getByTestId(`settings-finder-hit-${BOARD}/views/default-view`));
     expect(fixture.get()).toBe(BOARD);
     await waitFor(() => expect(highlighted("default-view")).toBe("true"));
@@ -136,12 +141,12 @@ describe("Action Board settings and Jira routing in the Settings shell", () => {
 
   it("Board sync lives in Action Board > Sync, global, with its note", async () => {
     render(<Shell />);
-    fireEvent.click(within(screen.getByTestId("settings-nav-group-plugins")).getByTestId(`settings-nav-${BOARD}`));
+    fireEvent.click(screen.getByTestId(`settings-nav-${BOARD}`));
     fireEvent.click(screen.getByTestId("settings-section-sync"));
-    expect(await screen.findByText("Never synced")).toBeTruthy();
-    expect(screen.getByText(/Board sync is global for now/)).toBeTruthy();
+    expect(await screen.findByText("Never")).toBeTruthy();
+    expect(screen.getByText("For all projects.")).toBeTruthy();
     expect(fixture.board.getSyncConfig).toHaveBeenCalledWith("lens.action-board");
-    fireEvent.change(screen.getByRole("combobox", { name: "Board sync mode" }), { target: { value: "self_hosted" } });
+    await pick(/^Keep the board on: /, "Your own server");
     await waitFor(() => expect(fixture.board.setSyncConfig).toHaveBeenCalledWith("lens.action-board", "self_hosted"));
   });
 
@@ -154,12 +159,13 @@ describe("Action Board settings and Jira routing in the Settings shell", () => {
       expect(row).toBeTruthy();
       return row!;
     });
-    fireEvent.click(within(healthy).getByRole("button", { name: "Bravo Jira routing" }));
+    fireEvent.click(healthy);
+    fireEvent.click(await screen.findByRole("button", { name: "Bravo" }));
     expect(fixture.get()).toBe(ROUTING);
-    await waitFor(() => expect((screen.getByTestId("settings-project-picker") as HTMLSelectElement).value).toBe("b"));
-    expect(screen.getByRole("heading", { level: 1, name: "Jira routing" })).toBeTruthy();
+    await waitFor(() => expect(screen.getByTestId("settings-project-picker").getAttribute("aria-label")).toBe("Project: Bravo"));
+    expect(await screen.findByRole("heading", { level: 1, name: "Bravo in Jira" })).toBeTruthy();
     await waitFor(() => expect(highlighted("jira-connection")).toBe("true"));
-    expect((screen.getByRole("combobox", { name: "Connection" }) as HTMLSelectElement).value).toBe("c1");
+    expect(screen.getByRole("button", { name: /^Connection: / }).textContent).not.toBe("Nowhere");
     // The rail marks the owner's page while the hidden routing page is open.
     expect(screen.getByTestId(`settings-nav-${BOARD}`).getAttribute("aria-current")).toBe("page");
   });
@@ -168,10 +174,8 @@ describe("Action Board settings and Jira routing in the Settings shell", () => {
     render(<Shell />);
     act(() => fixture.set(BOARD));
     fireEvent.click(screen.getByTestId("settings-section-views"));
-    const view = screen.getByRole("combobox", { name: "Default view" }) as HTMLSelectElement;
-    expect([...view.options].map((o) => o.textContent)).toEqual(["List", "Board", "Calendar"]);
-    fireEvent.change(view, { target: { value: "kanban" } });
-    expect(view.value).toBe("kanban");
+    await pick(/^Open a board as: /, "Board");
+    expect(screen.getByRole("button", { name: "Open a board as: Board" })).toBeTruthy();
     expect(JSON.parse(localStorage.getItem("lens:extension:action-board:ticket-view-prefs.v1") ?? "{}")).toMatchObject({ defaultView: "kanban" });
     fireEvent.click(screen.getByRole("switch", { name: "Show archived tasks" }));
     expect(JSON.parse(localStorage.getItem("lens:extension:action-board:ticket-view-prefs.v1") ?? "{}")).toMatchObject({ showArchived: false });

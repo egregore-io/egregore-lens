@@ -13,6 +13,8 @@ export type RailPage = Readonly<{
   /** The open window belongs to it. */
   current: boolean;
   open(): void;
+  /** Kept in the folded rail, also when it has no place in the open one. Left out: that cannot be chosen for it. */
+  folded?: Readonly<{ kept: boolean; toggle(): void }>;
 }>;
 
 export const MOST_PAGES = 8;

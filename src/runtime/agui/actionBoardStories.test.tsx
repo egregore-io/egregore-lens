@@ -54,8 +54,10 @@ async function openStories() {
       <div data-testid="project-tab"><ActionBoardProjectView projectId="p1" projectName="Project One" /></div>
     </Bridge>,
   );
-  await waitFor(() => expect(root().querySelectorAll(".lens-abl-row").length).toBeGreaterThan(0));
-  fireEvent.click(within(tab().getByRole("group", { name: "Group by" })).getByRole("button", { name: "Stories" }));
+  await waitFor(() => expect(root().querySelectorAll(".board-line").length).toBeGreaterThan(0));
+  fireEvent.keyDown(tab().getByRole("button", { name: "View" }), { key: "Enter" });
+  fireEvent.keyDown(await screen.findByRole("menuitem", { name: "Group by" }), { key: "ArrowRight" });
+  fireEvent.click(await screen.findByRole("menuitemradio", { name: "Stories" }));
   await waitFor(() => expect(tab().getByText("Not in a story")).toBeTruthy());
 }
 
@@ -89,9 +91,9 @@ describe("the project board's List by Stories", () => {
     const story = root().querySelector('[data-group="story:s1"]') as HTMLElement;
     expect(within(story).getByText("T-10")).toBeTruthy();
     expect(within(story).getByRole("img", { name: "1 of 2 subtasks in review or done" })).toBeTruthy();
-    expect(Array.from(story.querySelectorAll(".lens-abl-tt")).map((node) => node.textContent)).toEqual(["Snap", "Float"]);
+    expect(Array.from(story.querySelectorAll(".board-line-words > b")).map((node) => node.textContent)).toEqual(["Snap", "Float"]);
     const loose = root().querySelector('[data-group="loose"]') as HTMLElement;
-    expect(Array.from(loose.querySelectorAll(".lens-abl-tt")).map((node) => node.textContent).sort()).toEqual(["Loose one", "Loose two"]);
+    expect(Array.from(loose.querySelectorAll(".board-line-words > b")).map((node) => node.textContent).sort()).toEqual(["Loose one", "Loose two"]);
   });
 
   it("adds a subtask at the end of a story", async () => {
@@ -124,8 +126,8 @@ describe("the project board's List by Stories", () => {
     });
     await waitFor(() => expect(tab().getByText("Window polish")).toBeTruthy());
     const story = tab().getByText("Window polish").closest("section") as HTMLElement;
-    expect(Array.from(story.querySelectorAll(".lens-abl-tt")).map((node) => node.textContent).sort()).toEqual(["Loose one", "Loose two"]);
-    expect(root().querySelector('[data-group="loose"]')!.querySelectorAll(".lens-abl-row")).toHaveLength(0);
+    expect(Array.from(story.querySelectorAll(".board-line-words > b")).map((node) => node.textContent).sort()).toEqual(["Loose one", "Loose two"]);
+    expect(root().querySelector('[data-group="loose"]')!.querySelectorAll(".board-line")).toHaveLength(0);
   });
 
   // Reviewer's source hold (32dd21dd, P1): a repeat while a create is in flight

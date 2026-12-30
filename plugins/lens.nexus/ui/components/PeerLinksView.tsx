@@ -75,13 +75,6 @@ const EXPIRY_OPTIONS: ReadonlyArray<{ label: string; ms: number }> = [
 
 export type PeerLinksPage = "invite" | "accept";
 
-/** page=invite or page=accept from surface params. */
-export function peerLinksPageFromParams(
-  params: Record<string, unknown> | undefined,
-): PeerLinksPage | null {
-  return params?.page === "invite" || params?.page === "accept" ? params.page : null;
-}
-
 /** "12 minutes", "2 hours", "3 days". */
 function expiresInWords(expiresAt: number, now = Date.now()): string {
   const mins = Math.max(1, Math.ceil((expiresAt - now) / 60_000));

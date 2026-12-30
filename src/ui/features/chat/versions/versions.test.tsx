@@ -48,9 +48,9 @@ function view(rows: ChatStreamRow[], inFlight = false) {
   );
 }
 const root = document.documentElement;
-function wear(theme: "obsidian-deco" | "obsidian-void", detail: "sleek" | "detailed") {
-  root.dataset.lensTheme = theme;
+function wear(detail: "sleek" | "detailed" | "today") {
   root.dataset.chatDetail = detail;
+  if (detail === "today") for (const name of ["data-lens-mobile", "data-lens-phone"]) root.setAttribute(name, "");
 }
 const line = () => document.querySelector<HTMLButtonElement>("[data-chat-fold]")!;
 
@@ -67,18 +67,14 @@ afterEach(() => {
 });
 
 describe("which chat is drawn", () => {
-  it("is today's in every other theme and on the phone", () => {
-    for (const phone of [false, true]) {
-      wear(phone ? "obsidian-deco" : "obsidian-void", "sleek");
-      if (phone) for (const name of ["data-lens-mobile", "data-lens-phone"]) root.setAttribute(name, "");
-      const { container } = render(view(WORK));
-      expect(container.querySelector(".lens-chat-version")).toBeNull();
-      expect(container.querySelectorAll(".lens-tool-group")).toHaveLength(2);
-      cleanup();
-    }
+  it("is today's on the phone", () => {
+    wear("today");
+    const { container } = render(view(WORK));
+    expect(container.querySelector(".lens-chat-version")).toBeNull();
+    expect(container.querySelectorAll(".lens-tool-group")).toHaveLength(2);
   });
   it("changes at once with the setting", async () => {
-    wear("obsidian-deco", "sleek");
+    wear("sleek");
     const { container } = render(view(WORK));
     expect(container.querySelector("[data-chat-version=sleek]")).toBeTruthy();
     root.dataset.chatDetail = "detailed";
@@ -88,7 +84,7 @@ describe("which chat is drawn", () => {
 });
 
 describe("Sleek", () => {
-  beforeEach(() => wear("obsidian-deco", "sleek"));
+  beforeEach(() => wear("sleek"));
 
   it("tells the work in one line that opens into plain rows", async () => {
     render(view(WORK));
@@ -152,7 +148,7 @@ describe("Sleek", () => {
 });
 
 describe("Detailed", () => {
-  beforeEach(() => wear("obsidian-deco", "detailed"));
+  beforeEach(() => wear("detailed"));
 
   it("tells the course as it happened, and each step opens to what came back", async () => {
     render(view(WORK));
@@ -189,7 +185,7 @@ describe("Detailed", () => {
 });
 
 describe.each(["sleek", "detailed"] as const)("tags in %s", (detail) => {
-  beforeEach(() => wear("obsidian-deco", detail));
+  beforeEach(() => wear(detail));
 
   it("are drawn, and the text they came from can be opened", async () => {
     render(view([me("q"), say("a", 'Before.\n\n<plan step="2">\nMove the rail.\n</plan>\n\nAfter.')]));
@@ -216,7 +212,7 @@ describe.each(["sleek", "detailed"] as const)("tags in %s", (detail) => {
   });
 });
 
-describe.each([["obsidian-void", "sleek"], ["obsidian-deco", "sleek"], ["obsidian-deco", "detailed"]] as const)("the order on the screen in %s, %s", (theme, detail) => {
+describe.each(["today", "sleek", "detailed"] as const)("the order on the screen in %s", (detail) => {
   const now = (row: ChatStreamRow) => ({ ...row, timestamp: Date.now() + 5 }) as ChatStreamRow;
   const growing = (rows: ChatStreamRow[], text: string | null, id = "words") =>
     <AssistantTextPreview.Provider value={text ? { chatId: "chat", id, text } : null}>{view(rows, true)}</AssistantTextPreview.Provider>;
@@ -224,7 +220,7 @@ describe.each([["obsidian-void", "sleek"], ["obsidian-deco", "sleek"], ["obsidia
     .map((node) => node.dataset.chatRowId ?? "preview").filter((id, index, all) => all.indexOf(id) === index);
 
   it("keeps a message that comes while an answer grows under that answer, before and after it is saved", async () => {
-    wear(theme, detail);
+    wear(detail);
     const before = [me("question"), say("first")];
     const { rerender } = render(growing(before, "It grows"));
     await waitFor(() => expect(order()).toEqual(["question", "first", "preview"]));
@@ -243,7 +239,7 @@ describe.each([["obsidian-void", "sleek"], ["obsidian-deco", "sleek"], ["obsidia
     await waitFor(() => expect(order()).toEqual(["question", "first", "answer", "late", "preview"]));
   });
   it("does not take a message that only got another id for a new one", async () => {
-    wear(theme, detail);
+    wear(detail);
     const { rerender } = render(growing([me("sent")], "It grows"));
     await waitFor(() => expect(order()).toEqual(["sent", "preview"]));
     rerender(growing([me("saved")], "It grows on"));

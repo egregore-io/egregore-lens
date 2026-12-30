@@ -107,9 +107,9 @@ describe("Projects preferences in the shell", () => {
 
   it("sits in the Plugins group and drives the page with host section tabs", async () => {
     render(<Shell />);
-    const plugins = screen.getByTestId("settings-nav-group-plugins");
+    const plugins = screen.getByRole("heading", { name: "Plugins" }).parentElement!;
     fireEvent.click(within(plugins).getByTestId(`settings-nav-${PAGE}`));
-    expect(screen.getByTestId("settings-section-tabs")).toBeTruthy();
+    expect(screen.getByRole("group", { name: "Sections" })).toBeTruthy();
     // Host tabs replace the page's own fallback section nav.
     expect(screen.queryByRole("navigation", { name: "Projects preferences" })).toBeNull();
     fireEvent.click(screen.getByTestId("settings-section-appearance"));
@@ -117,14 +117,13 @@ describe("Projects preferences in the shell", () => {
       expect(document.querySelector('[data-settings-row="overview-width"]')).toBeTruthy();
     });
     fireEvent.click(screen.getByTestId("settings-section-sync"));
-    await screen.findByText("Never synced");
+    await screen.findByText("Never");
     expect(document.querySelector('[data-settings-row="projects-sync"]')).toBeTruthy();
   });
 
   it("rail search finds his row on another page and highlights it", async () => {
     render(<Shell />);
-    fireEvent.click(screen.getByTestId("settings-finder"));
-    fireEvent.change(screen.getByRole("searchbox", { name: "Find a setting" }), {
+    fireEvent.change(screen.getByRole("combobox", { name: "Find a setting" }), {
       target: { value: "overview column" },
     });
     fireEvent.click(screen.getByTestId(`settings-finder-hit-${PAGE}/appearance/overview-width`));

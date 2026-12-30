@@ -84,11 +84,6 @@ try {
             <div class="bg-panel" id="rail-bg-panel"></div>
             <button class="lens-rail-label" data-rail-active="true" id="rail-active">Active</button>
           </aside>
-          <section class="lens-settings-page">
-            <div class="lens-settings-drawer">
-              <button class="lens-settings-nav-item" data-active="true" id="settings-active">General</button>
-            </div>
-          </section>
           <div class="lens-dialog-frame lens-create-project-modal" id="create-modal">
             <button type="submit" class="lens-button" id="create-submit">Create</button>
           </div>
@@ -103,8 +98,6 @@ try {
         return {
           railPanelBg: cs("rail-bg-panel").backgroundColor,
           railActiveBg: cs("rail-active").backgroundColor,
-          settingsActiveBg: cs("settings-active").backgroundColor,
-          settingsActiveShadow: cs("settings-active").boxShadow,
           hdrBtnWidth: parseFloat(cs("hdr-btn").width),
           modelGroupDisplay: cs("model-group").display,
           createSubmitBg: cs("create-submit").backgroundColor,
@@ -116,8 +109,6 @@ try {
 
       assert.equal(metrics.railPanelBg, "rgba(0, 0, 0, 0)", "slot .bg-panel stays transparent without !important");
       assert.notEqual(metrics.railActiveBg, "rgba(0, 0, 0, 0)", "active rail item gets component-owned highlight");
-      assert.notEqual(metrics.settingsActiveBg, "rgba(0, 0, 0, 0)", "active settings nav item gets accent-faint fill");
-      assert.ok(metrics.settingsActiveShadow.includes("2px"), "active settings nav item keeps inset accent bar");
       assert.equal(metrics.hdrBtnWidth, 28, "pill group header button width wins by specificity without !important");
       assert.equal(metrics.modelGroupDisplay, "grid", "header model group uses component-owned grid layout");
       assert.notEqual(

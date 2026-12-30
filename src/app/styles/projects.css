@@ -105,21 +105,21 @@
     background: transparent;
   }
 
-  /* Deco: the slim bar above, without the system's arrows. The two properties
+  /* The slim bar above, without the system's arrows. The two properties
      hand a bar over to the system as soon as they have a value, so they have none.
      No weight of its own: a part that hides its bar keeps it hidden. */
-  :where(:root[data-lens-theme="obsidian-deco"]) * {
+  :where(:root) * {
     scrollbar-width: auto;
     scrollbar-color: auto;
   }
-  :where(:root[data-lens-theme="obsidian-deco"]) *:is(:hover, :focus-within, [data-lens-scrolling="true"]) {
+  :where(:root) *:is(:hover, :focus-within, [data-lens-scrolling="true"]) {
     scrollbar-color: auto;
   }
-  :where(:root[data-lens-theme="obsidian-deco"]) *::-webkit-scrollbar-thumb:is(*, :hover, :active) {
+  :where(:root) *::-webkit-scrollbar-thumb:is(*, :hover, :active) {
     border: 3px solid transparent;
     background-clip: padding-box;
   }
-  :where(:root[data-lens-theme="obsidian-deco"]) *::-webkit-scrollbar-track {
+  :where(:root) *::-webkit-scrollbar-track {
     margin: 6px;
   }
 

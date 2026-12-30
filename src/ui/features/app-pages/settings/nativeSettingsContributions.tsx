@@ -138,7 +138,7 @@ const nativeSettingsContributions: readonly SettingsContribution[] = [
       row("Mode", "layout", ["dark", "light", "system"]),
       row("Surface finish", "layout", ["matte", "glass"]),
       row("Density", "layout", ["compact", "comfortable"]),
-      row("Chat in Obsidian Deco", "layout", ["sleek", "detailed", "tool calls", "chat"], "chat-detail"),
+      row("Chat detail", "layout", ["sleek", "detailed", "tool calls", "chat"], "chat-detail"),
       row("Translucent sidebar", "layout", ["transparency"]),
       row("Contrast", "layout"),
       row("Sound when Lens opens", "layout", ["opening", "startup", "mute", "audio"]),

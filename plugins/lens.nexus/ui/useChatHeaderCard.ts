@@ -80,7 +80,7 @@ export function useChatHeaderCard(
   },
 ): ChatHeaderCardViewModel {
   const defaultOrder = options?.defaultOrder ?? CARD_SECTION_ORDER;
-  const { snapshot, member, runtime, offline, attention } = useAgentMemberAndRuntime(
+  const { snapshot, member, runtime, offline, attention, watch } = useAgentMemberAndRuntime(
     ui,
     target,
   );
@@ -103,8 +103,8 @@ export function useChatHeaderCard(
     [runtime, offline],
   );
   const helpers = useMemo(
-    () => selectAgentHelpers(member, runtime, offline),
-    [member, runtime, offline],
+    () => selectAgentHelpers(member, runtime, offline, watch),
+    [member, runtime, offline, watch],
   );
   const files = useChatFilesFact(ui, target.laneKey, agent.remote);
   const resolvedTarget = useMemo<AgentChatTarget>(

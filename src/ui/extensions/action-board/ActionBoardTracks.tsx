@@ -52,6 +52,8 @@ export function ActionBoardTrackBar({
   error,
   onNotice,
   onError,
+  startAdding = false,
+  onCancelAdding,
 }: {
   allTasksFirst?: boolean;
   api: TracksApi;
@@ -63,9 +65,12 @@ export function ActionBoardTrackBar({
   error: string | null;
   onNotice: (text: string | null) => void;
   onError: (text: string | null) => void;
+  /** Opens with the name field, where the first track is added. */
+  startAdding?: boolean;
+  onCancelAdding?: () => void;
 }) {
   const word = wordOf(projectId);
-  const [adding, setAdding] = useState(false);
+  const [adding, setAdding] = useState(startAdding);
   const [name, setName] = useState("");
   // Counts edits to the name; a write settles the form only if none came after it.
   const nameEdits = useRef(0);
@@ -171,7 +176,7 @@ export function ActionBoardTrackBar({
           <Button type="submit" size="xs" disabled={busy}>
             Add
           </Button>
-          <Button variant="ghost" size="xs" onClick={() => setAdding(false)}>
+          <Button variant="ghost" size="xs" onClick={() => { setAdding(false); onError(null); onCancelAdding?.(); }}>
             Cancel
           </Button>
         </form>

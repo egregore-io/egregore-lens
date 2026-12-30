@@ -100,8 +100,8 @@ function uniqueMatch<T>(items: readonly T[]): T | null {
 }
 
 function pickAllowancePercentLeft(account: AccountView | null): number | null {
-  if (!account || account.usage.stale) return null;
-  const percents = account.usage.windows
+  if (!account?.usage || account.usage.stale) return null;
+  const percents = (account.usage.windows ?? [])
     .map((w) => w.percentLeft)
     .filter((value): value is number => typeof value === "number" && Number.isFinite(value));
   if (percents.length === 0) return null;

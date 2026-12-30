@@ -41,7 +41,7 @@ describe("Directory reader cover", () => {
     expect(screen.queryByText("/")).toBeNull();
     expect(screen.getByText("Author unlisted").querySelector("svg")).toBeNull();
     expect(container.querySelector(".nd-cover-meta")?.textContent).toBe("Author unlisted");
-    expect(container.querySelector(".lens-nerve-art rect")).toBeTruthy();
+    expect(container.querySelector("[data-deco-art]")).toBeTruthy();
   });
 
   it("binds covers and every section tone to the theme's muted section tokens", () => {
@@ -66,5 +66,16 @@ describe("Directory reader cover", () => {
     );
     expect(container.querySelector(".nd-deco-cover-art")).toBeTruthy();
     expect(container.querySelector(".lens-nerve-art")).toBeNull();
+  });
+
+  it("wears the waves of Starlight on the same cover", () => {
+    const { container } = render(
+      <ThemeScope value={{ "data-pc-design": "starlight" }}>
+        <DirectoryCover doc={doc} section="specs" typeLabel="Spec" frontmatter={parsePage("").page.frontmatter} onOpenTicket={vi.fn()} />
+      </ThemeScope>,
+    );
+    expect(container.querySelector(".nd-cover.is-deco > .lens-nerve-art rect")).toBeTruthy();
+    expect(container.querySelector("[data-deco-art]")).toBeNull();
+    expect(screen.getByText("Spec")).toBeTruthy();
   });
 });

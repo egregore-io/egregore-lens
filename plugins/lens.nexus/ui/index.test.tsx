@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { showWaiting } from "@/testing/composerDesigns";
+import "@/testing/composerItems";
+import { press, showWaiting } from "@/testing/composerDesigns";
 import { fleetLanesFrom } from "./nexusLanes.testShim";
 import {
   act,
@@ -913,7 +914,7 @@ describe("dashboard", () => {
     fireEvent.click(await screen.findByRole("button", { name: /^Active jobs/ }));
     expect(ctx.nav.openSurface).toHaveBeenCalledWith("nexus", { view: "loops" }, { title: "Nexus" });
     rerender(<Dashboard params={{ view: "loops" }} updateParams={updateParams} active />);
-    expect(await screen.findByRole("button", { name: "New job" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { level: 1, name: "Jobs" })).toBeTruthy();
     const Rail = bound.rail.get("nexus-section") as RailRender;
     rerender(<Rail />);
     expect(await screen.findByText(/^Agents · \d+$/)).toBeTruthy();
@@ -1140,7 +1141,7 @@ describe("dashboard", () => {
     expect(ctx.nav.openSurface).toHaveBeenCalledWith(
       "nexus",
       { view: "new-agent" },
-      { title: "Nexus" },
+      { title: "New agent" },
     );
     view.rerender(
       <Dashboard params={{ view: "new-agent" }} updateParams={() => {}} active />,
@@ -1449,7 +1450,7 @@ describe("conversation", () => {
 
     await screen.findByTestId("nexus-signin");
     const input = screen.getByPlaceholderText(
-      "Message integrator… · / for commands",
+      "Message integrator…",
     ) as HTMLTextAreaElement;
     fireEvent.change(input, { target: { value: "hello candidate" } });
 
@@ -1462,7 +1463,7 @@ describe("conversation", () => {
     expect(
       (
         screen.getByPlaceholderText(
-          "Message integrator… · / for commands",
+          "Message integrator…",
         ) as HTMLTextAreaElement
       ).value,
     ).toBe("hello candidate");
@@ -1492,7 +1493,7 @@ describe("conversation", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(screen.queryByTestId("nexus-signin")).toBeNull();
     const after = screen.getByPlaceholderText(
-      "Message integrator… · / for commands",
+      "Message integrator…",
     ) as HTMLTextAreaElement;
     expect(after.value).toBe("hello candidate");
 
@@ -1545,7 +1546,7 @@ describe("conversation", () => {
     );
 
     const input = (await screen.findByPlaceholderText(
-      "Message integrator… · / for commands",
+      "Message integrator…",
     )) as HTMLTextAreaElement;
     fireEvent.change(input, { target: { value: "racing send" } });
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
@@ -1557,7 +1558,7 @@ describe("conversation", () => {
     expect(
       (
         screen.getByPlaceholderText(
-          "Message integrator… · / for commands",
+          "Message integrator…",
         ) as HTMLTextAreaElement
       ).value,
     ).toBe("racing send");
@@ -1598,7 +1599,7 @@ describe("conversation", () => {
     );
 
     const input = (await screen.findByPlaceholderText(
-      "Message integrator… · / for commands",
+      "Message integrator…",
     )) as HTMLTextAreaElement;
     fireEvent.change(input, { target: { value: "stale ready" } });
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
@@ -1612,7 +1613,7 @@ describe("conversation", () => {
     expect(
       (
         screen.getByPlaceholderText(
-          "Message integrator… · / for commands",
+          "Message integrator…",
         ) as HTMLTextAreaElement
       ).value,
     ).toBe("stale ready");
@@ -3092,7 +3093,7 @@ describe("conversation", () => {
       );
 
       const input = screen.getByPlaceholderText(
-        "Message integrator… · / for commands",
+        "Message integrator…",
       );
       emitEvent(
         "session-stream",
@@ -3545,14 +3546,12 @@ describe("conversation", () => {
     expect(initialChatId).toBe(restored?.chatId);
     fireEvent.change(
       screen.getByPlaceholderText(
-        "Message integrator… · / for commands",
+        "Message integrator…",
       ),
       { target: { value: "gateway-a draft" } },
     );
-    fireEvent.change(screen.getByLabelText("Discovery"), {
-      target: { value: "custom" },
-    });
-    fireEvent.change(screen.getByLabelText("Gateway address"), {
+    fireEvent.click(screen.getByRole("button", { name: "Own address" }));
+    fireEvent.change(screen.getByLabelText("Address"), {
       target: { value: "http://gateway-b" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
@@ -3578,7 +3577,7 @@ describe("conversation", () => {
     expect(
       (
         screen.getByPlaceholderText(
-          "Message integrator… · / for commands",
+          "Message integrator…",
         ) as HTMLTextAreaElement
       ).value,
     ).toBe("");
@@ -3596,7 +3595,7 @@ describe("conversation", () => {
     ).toEqual(["observe_tail", "observe_stop", "observe_tail"]);
   });
 
-  it("seats exact runtime status in the existing composer ring and clears disconnected values", async () => {
+  it("shows the exact runtime status behind Context and limits and clears disconnected values", async () => {
     const { ctx, bound, invoke, emitEvent } = fakeCtx({
       runtimeListenerReady: true,
       responses: { ...CONNECTED, observe_tail: { events: [], live: true }, observe_stop: { ok: true },
@@ -3617,7 +3616,8 @@ describe("conversation", () => {
       emitEvent("runtime-snapshot", { ...base, kind: "connecting" });
       emitEvent("runtime-snapshot", { ...base, kind: "frame", frame: { t: "runtime.snapshot", subscriptionId: "telemetry", agentId: "a1", sequence: 1, runtimes: [runtime] } });
     });
-    fireEvent.click(await screen.findByRole("button", { name: "Context remaining · 75% · Live" }));
+    await press("framed", "limits");
+    expect(await screen.findByText("75%")).toBeTruthy();
     const usageLimits = await screen.findByText("Usage limits");
     expect(document.getElementById(usageLimits.getAttribute("aria-describedby")!)?.textContent).toContain(
       "Account limits · opaque/provider · non-secret/account",
@@ -3644,12 +3644,12 @@ describe("conversation", () => {
       runtimes: [switched],
     } }));
     expect(await screen.findByText("Running as work · hello@example.org")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Context remaining · 65% · Live" })).toBeTruthy();
+    expect(screen.getByText("65%")).toBeTruthy();
     expect(screen.getByText("70%")).toBeTruthy();
     expect(screen.queryByText(/personal@example.org|89.5%/)).toBeNull();
     expect(invoke.mock.calls.filter(([verb]) => verb === "runtime_watch")).toHaveLength(1);
     act(() => emitEvent("runtime-snapshot", { ...base, kind: "disconnected" }));
-    expect(screen.getByRole("button", { name: "Context remaining · Disconnected" })).toBeTruthy();
+    expect(screen.queryByText("65%")).toBeNull();
     expect(screen.queryByText("89.5%")).toBeNull();
     expect(screen.queryByText(/hello@example.org|personal@example.org/)).toBeNull();
     expect(screen.queryByText("Running account not reported")).toBeNull();
@@ -3700,7 +3700,7 @@ describe("conversation", () => {
     expect(document.querySelector(".lens-composer-custom-chip")).toBeNull();
     fireEvent.change(
       screen.getByPlaceholderText(
-        "Message integrator… · / for commands",
+        "Message integrator…",
       ),
       { target: { value: "carry on" } },
     );
@@ -3969,7 +3969,7 @@ describe("conversation", () => {
       />,
     );
     const input = await screen.findByPlaceholderText(
-      "Message integrator… · / for commands",
+      "Message integrator…",
     );
     if (activity === "busy") {
       await act(async () => emitEvent("session-stream", exactIntegratorStreamMutation({
@@ -5052,26 +5052,6 @@ describe("harnesses", () => {
     expect(within(card()).getByRole("button", { name: "View status" })).toBeTruthy();
   });
 
-  it("renders harness status with agent identicons, not harness logos", async () => {
-    const { ctx, bound } = fakeCtx({
-      responses: CONNECTED,
-      identity: { name: "Principal One" },
-    });
-    plugin.activate(ctx);
-    const Dashboard = bound.surfaces.get("nexus")!;
-    render(
-      <Dashboard
-        params={{ view: "harness-status", harness: "claude" }}
-        updateParams={() => {}}
-        active
-      />,
-    );
-
-    await screen.findByText("Harness status · Local");
-    const row = (await screen.findByText("integrator")).closest(".nx-list-row")!;
-    expect(row.querySelector(".nx-list-lead .nx-agent-av .nx-identicon")).toBeTruthy();
-    expect(row.querySelector(".nx-logo")).toBeNull();
-  });
 });
 
 describe("session inspect claims (thread lane)", () => {

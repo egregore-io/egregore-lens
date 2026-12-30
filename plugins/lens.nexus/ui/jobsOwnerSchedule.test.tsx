@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 // adopt for a chosen owner, custom schedule time zone and days.
+import { ThemeScope } from "@lens/plugin";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LoopsPage } from "./LoopsPage";
@@ -56,7 +57,7 @@ describe("custom schedule", () => {
       }
       return { id: "new-id" };
     });
-    render(<LoopsPage backend={b} projectId="lens" projectName="Lens" onOpenAllJobs={vi.fn()} />);
+    render(<ThemeScope value={{ "data-pc-layout": "compact" }}><LoopsPage backend={b} projectId="lens" projectName="Lens" onOpenAllJobs={vi.fn()} /></ThemeScope>);
     fireEvent.click(await screen.findByRole("button", { name: "New job" }));
     let form = within(screen.getByRole("form", { name: "New job" }));
     fireEvent.change(form.getByLabelText("Name"), { target: { value: "Review" } });
@@ -116,7 +117,7 @@ describe("preset clears the saved zone and days", () => {
     return ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].filter(d => (schedule.getByLabelText(d) as HTMLInputElement).checked);
   };
   async function saveMonWedManila(s: ReturnType<typeof store>) {
-    render(<LoopsPage backend={s.backend} projectId="lens" projectName="Lens" onOpenAllJobs={vi.fn()} />);
+    render(<ThemeScope value={{ "data-pc-layout": "compact" }}><LoopsPage backend={s.backend} projectId="lens" projectName="Lens" onOpenAllJobs={vi.fn()} /></ThemeScope>);
     fireEvent.click(await screen.findByRole("button", { name: "New job" }));
     const form = within(screen.getByRole("form", { name: "New job" }));
     fireEvent.change(form.getByLabelText("Name"), { target: { value: "Standup" } });

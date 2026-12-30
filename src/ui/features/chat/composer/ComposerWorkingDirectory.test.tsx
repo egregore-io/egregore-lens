@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { standOnPhone } from "@/testing/phone";
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
@@ -12,6 +13,7 @@ vi.mock("@/stores/session/sessions", () => ({
 afterEach(cleanup);
 
 function mount(directory?: { path: string | null; status: "reported" | "unavailable" }) {
+  standOnPhone();
   const contract = createChatPlaneContract().buildConversation({
     identity: { chatId: "agent-session", scope: "primary" },
     transcript: { rows: [], messages: [] },

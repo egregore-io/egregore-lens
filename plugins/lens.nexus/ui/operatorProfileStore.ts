@@ -177,6 +177,8 @@ function rawErrorText(error: unknown): string {
 function authorityKeyOf(ui: NexusUi): string {
   const snap = ui.store?.getSnapshot?.();
   return [
+    ui.store?.replacingPublishedAuthority ? "1" : "0",
+    snap?.statusRetryPending ? "1" : "0",
     snap?.status?.connected ? "1" : "0",
     normalizeGatewayUrl(snap?.status?.gatewayUrl) ?? "",
     normalizeGatewayUrl(snap?.status?.offlineGatewayUrl) ?? "",
@@ -347,7 +349,7 @@ export class OperatorProfileStore implements OperatorProfileProvider {
   private isLocalTarget(): boolean {
     const snap = this.ui.store?.getSnapshot?.();
     const status = snap?.status;
-    if (!status) return false;
+    if (!status || snap.statusRetryPending || this.ui.store.replacingPublishedAuthority) return false;
     const url = normalizeGatewayUrl(status.gatewayUrl)
       ?? normalizeGatewayUrl(status.offlineGatewayUrl)
       ?? normalizeGatewayUrl(snap.bootGateway);
@@ -364,14 +366,7 @@ export class OperatorProfileStore implements OperatorProfileProvider {
   }
 
   private isGatewayConnected(): boolean {
-    const snap = this.ui.store?.getSnapshot?.();
-    const url = normalizeGatewayUrl(snap?.status?.gatewayUrl);
-    return Boolean(
-      snap?.status?.connected &&
-      !snap.gatewayOffline &&
-      url &&
-      url !== "bridge://local",
-    );
+    return this.currentGatewayUrl() !== null;
   }
 
   private isConnected(): boolean {
@@ -380,7 +375,8 @@ export class OperatorProfileStore implements OperatorProfileProvider {
 
   private currentGatewayUrl(): string | null {
     const snap = this.ui.store?.getSnapshot?.();
-    if (!snap?.status?.connected || snap.gatewayOffline) return null;
+    if (!snap?.status?.connected || snap.gatewayOffline ||
+        snap.statusRetryPending || this.ui.store.replacingPublishedAuthority) return null;
     const url = normalizeGatewayUrl(snap.status.gatewayUrl);
     return url && url !== "bridge://local" ? url : null;
   }
@@ -398,6 +394,7 @@ export class OperatorProfileStore implements OperatorProfileProvider {
     const connected = this.isConnected();
     const devicesConnected = this.isGatewayConnected();
     const fallbackName =
+      !this.ui.store?.replacingPublishedAuthority && !uiSnap?.statusRetryPending &&
       typeof uiSnap?.status?.localOperatorName === "string" &&
       uiSnap.status.localOperatorName.trim()
         ? uiSnap.status.localOperatorName.trim()
@@ -618,7 +615,7 @@ export class OperatorProfileStore implements OperatorProfileProvider {
         }
         throw new Error(PROFILE_SAVE_ERROR);
       }
-      if (gen !== this.generation) {
+      if (gen !== this.generation || authorityKeyOf(this.ui) !== startAuthorityKey) {
         logSanitizedError("profile save discarded after source change", "source changed");
         throw new Error(PROFILE_SAVE_ERROR);
       }

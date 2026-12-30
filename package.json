@@ -57,8 +57,8 @@
     "test:terminal-render": "node --test tests/browser/terminal-render.test.mjs"
   },
   "dependencies": {
-    "@ag-ui/client": "^0.0.57",
-    "@ag-ui/core": "^0.0.57",
+    "@ag-ui/client": "1.0.5",
+    "@ag-ui/core": "1.0.5",
     "@cantoo/pdf-lib": "^2.11.1",
     "@chenglou/pretext": "file:vendor/pretext",
     "@codemirror/commands": "^6.10.4",
@@ -78,17 +78,17 @@
     "@wterm/dom": "0.3.4",
     "@wterm/ghostty": "0.3.4",
     "clsx": "^2.1.1",
-    "dompurify": "^3.4.11",
+    "dompurify": "3.5.1",
     "katex": "^0.16.45",
     "lucide-react": "^1.14.0",
     "marked": "^18.0.3",
     "mdast-util-from-markdown": "^2.0.3",
     "mdast-util-gfm-table": "^2.0.0",
-    "mermaid": "^11.15.0",
+    "mermaid": "^11.17.2",
     "micromark-extension-gfm-table": "^2.1.1",
     "micromark-util-character": "^2.1.1",
     "node-pty": "^1.1.0",
-    "pdfjs-dist": "^6.1.200",
+    "pdfjs-dist": "^6.5.438",
     "playwright-core": "1.60.0",
     "radix-ui": "^1.4.3",
     "react": "^18.3.1",
@@ -96,11 +96,11 @@
     "rehype-katex": "^7.0.1",
     "rehype-raw": "^7.0.0",
     "remark-math": "^6.0.0",
-    "streamdown": "^2.5.0",
+    "streamdown": "2.6.0",
     "sucrase": "^3.35.1",
     "tauri-plugin-pytauri-api": "^0.8.0",
     "unist-util-visit": "^5.1.0",
-    "ws": "^8.21.1",
+    "ws": "8.23.2",
     "zustand": "^5.0.14"
   },
   "devDependencies": {
@@ -119,10 +119,12 @@
     "remark-parse": "^11.0.0",
     "typescript": "~5.6.2",
     "unified": "^11.0.5",
-    "vite": "^6.3.6",
-    "vitest": "^4.1.8"
+    "vite": "^6.4.6",
+    "vitest": "^4.1.12"
   },
   "overrides": {
-    "@replit/codemirror-vim-core": "file:vendor/codemirror-vim-core/replit-codemirror-vim-core-0.1.0-lens.tgz"
+    "@replit/codemirror-vim-core": "file:vendor/codemirror-vim-core/replit-codemirror-vim-core-0.1.0-lens.tgz",
+    "rehype-harden": "1.1.9",
+    "ws": "8.23.2"
   }
 }

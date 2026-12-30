@@ -8,16 +8,17 @@ const shell = '<!doctype html><meta http-equiv="Content-Security-Policy" content
   '<style>html,body{margin:0;padding:0}body{display:flow-root;color:var(--page-ink);overflow-wrap:anywhere}*{box-sizing:border-box}input,select{font:inherit;color:inherit;background:var(--page-ground)}[hidden]{display:none!important}</style><body></body>';
 
 export function blockContent(source: string) {
-  const fragment = DOMPurify.sanitize(source, {
-    RETURN_DOM_FRAGMENT: true,
-    FORCE_BODY: true,
-    ALLOWED_TAGS: ("style div span p b i em strong small br hr code pre section article header footer main aside h1 h2 h3 h4 h5 h6 " +
-      "details summary ul ol li dl dt dd table caption colgroup col thead tbody tfoot tr th td label input select option output " +
-      "figure figcaption svg title desc g path circle ellipse rect line polyline polygon").split(" "),
-    ALLOWED_ATTR: ("class id style role title open scope rowspan colspan type value placeholder selected " +
-      "width height viewbox d x y x1 x2 y1 y2 rx ry r cx cy points transform fill fill-rule stroke stroke-width " +
-      "stroke-linecap stroke-linejoin stroke-dasharray opacity").split(" "),
-  });
+  const fragment =
+    DOMPurify.sanitize(source, {
+      RETURN_DOM_FRAGMENT: true,
+      FORCE_BODY: true,
+      ALLOWED_TAGS: ("style div span p b i em strong small br hr code pre section article header footer main aside h1 h2 h3 h4 h5 h6 " +
+        "details summary ul ol li dl dt dd table caption colgroup col thead tbody tfoot tr th td label input select option output " +
+        "figure figcaption svg title desc g path circle ellipse rect line polyline polygon").split(" "),
+      ALLOWED_ATTR: ("class id style role title open scope rowspan colspan type value placeholder selected " +
+        "width height viewbox d x y x1 x2 y1 y2 rx ry r cx cy points transform fill fill-rule stroke stroke-width " +
+        "stroke-linecap stroke-linejoin stroke-dasharray opacity").split(" "),
+    }) ?? document.createDocumentFragment();
   for (const field of fragment.querySelectorAll("input")) {
     if (!field.hasAttribute("data-lens-search")) field.remove();
     else field.type = "search";

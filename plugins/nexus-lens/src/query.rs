@@ -186,7 +186,7 @@ pub fn read(db: &Connection, request: &Value, piece_offset: Option<usize>) -> Re
             .map_err(|_| Error::invalid("offset out of range"))?,
     ));
     let mut stmt = db.prepare(&sql)?;
-    let names: Vec<_> = stmt.column_names().into_iter().map(String::from).collect();
+    let names: Vec<_> = stmt.column_names().map(String::from).collect();
     let mut cursor = stmt.query(params_from_iter(args))?;
     let mut remaining = crate::PAGE_BYTES;
     let mut rows = Vec::new();

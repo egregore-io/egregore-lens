@@ -178,6 +178,9 @@ def test_local_onnx_provider_prefers_idle_worker_over_in_process_by_default(
 def test_git_reader_uses_only_the_selected_nexus_archive(tmp_path, monkeypatch):
     archive = tmp_path / "existing archive"
     (archive / "hooks").mkdir(parents=True)
+    if os.name != "nt":
+        os.chmod(archive, 0o700)
+        os.chmod(archive / "hooks", 0o700)
     (tmp_path / "nexus.toml").write_text(f"[recording]\nroot = {json.dumps(str(archive))}\n")
     monkeypatch.setenv("NEXUS_HOME", str(tmp_path))
     monkeypatch.setenv("LENS_PACT_RECORDINGS_DIRS", str(tmp_path / "obsolete"))

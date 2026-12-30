@@ -733,7 +733,8 @@ describe("bridgeAccounts", () => {
     window.localStorage.setItem(BRIDGE_SWITCH_KEYS.send, "1");
 
     const sdk = await import("@egregore/nexus-sdk/objects");
-    const { nexusWindows } = (await import("../../../electron/nexusPort.cjs")) as {
+    const { createRequire } = await import("node:module");
+    const { nexusWindows } = createRequire(import.meta.url)("../../../electron/nexusPort.cjs") as {
       nexusWindows: (connect: () => Promise<unknown>, objects: () => unknown) => {
         grant: (
           ev: { sender: unknown; senderFrame: unknown },
@@ -754,7 +755,7 @@ describe("bridgeAccounts", () => {
       };
     };
     const { EventEmitter } = await import("node:events");
-    const sender = new EventEmitter() as EventEmitter & {
+    const sender = new EventEmitter() as InstanceType<typeof EventEmitter> & {
       mainFrame: Record<string, unknown>;
       isDestroyed: () => boolean;
     };
@@ -774,13 +775,13 @@ describe("bridgeAccounts", () => {
       capabilities: [],
       transport: {
         async write(bytes: Uint8Array, options: { operator?: boolean; authorize: (c: unknown) => boolean; current: () => boolean }) {
-          const call = JSON.parse(decoder.decode(bytes)) as Record<string, unknown>;
+          const call = JSON.parse(Buffer.from(bytes).toString("utf8")) as Record<string, unknown>;
           if (!options.current() || !options.authorize(call)) {
             throw Object.assign(new Error("not_reached"), { state: "not_reached" });
           }
           if (options.operator) {
             if (call.method === "agents.roster") {
-              return encoder.encode(
+              return Buffer.from(
                 JSON.stringify({
                   nodeId: "node_local_port",
                   daemonBootId: "boot_port_test",
@@ -790,19 +791,19 @@ describe("bridgeAccounts", () => {
               );
             }
             if (call.method === "accounts.list") {
-              return encoder.encode(
+              return Buffer.from(
                 JSON.stringify({ providerAvailable: true, canRemove: true, accounts: accountsList }),
               );
             }
             if (call.method === "accounts.login.harnesses") {
-              return encoder.encode(
+              return Buffer.from(
                 JSON.stringify({
                   harnesses: [{ harness: "claude", label: "Claude", modes: ["browser"], defaultMode: "browser" }],
                 }),
               );
             }
             if (call.method === "accounts.login.status") {
-              return encoder.encode(
+              return Buffer.from(
                 JSON.stringify({
                   loginId: "login_fresh_1",
                   accountId: "acc_fresh_signed_in",
@@ -820,7 +821,7 @@ describe("bridgeAccounts", () => {
           const params = (outer.params ?? {}) as Record<string, unknown>;
           committed.push(inner);
           if (inner === "accounts.login.start") {
-            return encoder.encode(
+            return Buffer.from(
               JSON.stringify({
                 ok: true,
                 status: "done",
@@ -837,7 +838,7 @@ describe("bridgeAccounts", () => {
             );
           }
           if (inner === "accounts.attach") {
-            return encoder.encode(
+            return Buffer.from(
               JSON.stringify({
                 ok: true,
                 status: "done",
@@ -853,7 +854,7 @@ describe("bridgeAccounts", () => {
             );
           }
           if (inner === "accounts.detach") {
-            return encoder.encode(
+            return Buffer.from(
               JSON.stringify({
                 ok: true,
                 status: "done",
@@ -882,11 +883,11 @@ describe("bridgeAccounts", () => {
       observe: () => () => {},
       transport: {
         async write(bytes) {
-          const res = await windows.dispatch(winEvent, grant.generation, bytes);
+          const res = await windows.dispatch(winEvent, grant.generation, new Uint8Array(bytes));
           if (res === "not_reached" || res === "unknown") {
             throw Object.assign(new Error(res), { state: res });
           }
-          if (res && typeof res === "object" && !(res instanceof Uint8Array) && "reason" in res) {
+          if (res && typeof res === "object" && !ArrayBuffer.isView(res) && "reason" in res) {
             throw Object.assign(new Error(res.reason), { state: "refused" });
           }
           return res as Uint8Array;

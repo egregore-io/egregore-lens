@@ -340,7 +340,7 @@ export class BridgeAccountsClient {
 
   private async runSdk<T>(
     label: string,
-    op: (binding: ObjectBinding) => Promise<Answer<T>>,
+    op: (binding: ObjectBinding, assertStillValid: () => void) => Promise<Answer<T>>,
     options?: { mutation?: boolean },
   ): Promise<Answer<T>> {
     if (this.isReplacingAuthority()) {
@@ -355,14 +355,17 @@ export class BridgeAccountsClient {
       throw new Error(`Local Nexus accounts are unavailable for ${label}.`);
     }
     const startSource = this.getSourceSignature();
+    const assertStillValid = () => {
+      this.assertSourceUnchanged(startSource);
+      if (options?.mutation && !this.isWriteActive()) {
+        throw new Error(
+          "Enable bridge sending to change accounts without the Gateway.",
+        );
+      }
+    };
     const binding = await this.connectNexus();
-    this.assertSourceUnchanged(startSource);
-    if (options?.mutation && !this.isWriteActive()) {
-      throw new Error(
-        "Enable bridge sending to change accounts without the Gateway.",
-      );
-    }
-    const answer = await op(binding);
+    assertStillValid();
+    const answer = await op(binding, assertStillValid);
     this.assertSourceUnchanged(startSource);
     return answer;
   }
@@ -534,7 +537,7 @@ export class BridgeAccountsClient {
     const cleanAccountId = accountId.trim();
     const answer = await this.runSdk(
       "attach",
-      async (binding) => {
+      async (binding, assertStillValid) => {
         // Ensure both Agent and Account (including newly signed-in accounts) are bound in
         // this window's main-process scope before submitting the signed attach command.
         const [roster, accounts] = await Promise.all([
@@ -548,9 +551,7 @@ export class BridgeAccountsClient {
               ? accounts
               : { state: "not_reached" as const, callId: roster.callId };
         }
-        if (!this.isWriteActive()) {
-          throw new Error("Enable bridge sending to change accounts without the Gateway.");
-        }
+        assertStillValid();
         return new Account(binding, { id: cleanAccountId }).attachToAgent(cleanAgentId, {
           replace: Boolean(replace),
         });
@@ -569,16 +570,14 @@ export class BridgeAccountsClient {
     const cleanHarness = harness.trim();
     const answer = await this.runSdk(
       "detach",
-      async (binding) => {
+      async (binding, assertStillValid) => {
         const roster = await Agent.list(binding);
         if (roster.state !== "done") {
           return roster.state === "refused"
             ? roster
             : { state: "not_reached" as const, callId: roster.callId };
         }
-        if (!this.isWriteActive()) {
-          throw new Error("Enable bridge sending to change accounts without the Gateway.");
-        }
+        assertStillValid();
         return Account.detachFromAgent(binding, cleanAgentId, cleanHarness);
       },
       { mutation: true },

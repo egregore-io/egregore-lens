@@ -114,6 +114,8 @@ def finish_files_save(
     saved_path: str,
     data: bytes,
     action_id: str | None,
+    *,
+    replayed: bool = False,
 ) -> str | None:
     """Capture a confirmed Files save as a local_user commit; never fails or undoes the save."""
     if pending is None:
@@ -130,6 +132,8 @@ def finish_files_save(
         if os.path.abspath(expected_home) != os.path.abspath(home) or f"{kind}/{slug}.md" != rel:
             return None
         if base.repository is None:
+            if replayed:
+                return None
             from lens.domains.projects.project_git import schedule_project_git_commit
 
             schedule_project_git_commit(

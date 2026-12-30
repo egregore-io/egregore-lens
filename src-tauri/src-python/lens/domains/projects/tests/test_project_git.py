@@ -1084,3 +1084,331 @@ def test_legacy_enrolled_repo_is_skipped_by_debounced_project_git_queue(tmp_path
     assert project_git.flush_project_git_commits(home, timeout=10.0)
     assert _git(home, "rev-parse", "HEAD").strip() == head_before
     assert "# lens-nerve-center:begin" in exclude_path.read_text(encoding="utf-8")
+
+
+def test_branch_switch_or_repo_replacement_before_flush_defers_commit(tmp_path: Path):
+    import shutil
+
+    home = tmp_path / "branch-switch"
+    (home / "docs").mkdir(parents=True)
+    (home / "docs" / "a.md").write_text("# Base\n", encoding="utf-8")
+    assert project_git.ensure_project_git_repo(home).status == "initialized"
+    base_oid = _git(home, "rev-parse", "HEAD").strip()
+
+    # 1. Save on main, switch to other before flush -> deferred, never committed to other.
+    (home / "docs" / "a.md").write_text("# Saved on main\n", encoding="utf-8")
+    assert project_git.schedule_project_git_commit(
+        home,
+        {"docs/a.md": b"# Saved on main\n"},
+        author="author-one",
+        debounce_seconds=30.0,
+    )
+    _git(home, "checkout", "-b", "other")
+    assert project_git.flush_project_git_commits(home, timeout=10.0)
+    assert _git(home, "rev-parse", "HEAD").strip() == base_oid
+    assert _git(home, "rev-parse", "main").strip() == base_oid
+    assert _git(home, "show", "HEAD:docs/a.md") == "# Base\n"
+
+    # 2. Same author saves on main, switches to other, saves on other before flush ->
+    #    main batch is sealed & deferred; other batch commits cleanly on other.
+    _git(home, "checkout", "main")
+    (home / "docs" / "a.md").write_text("# Main draft\n", encoding="utf-8")
+    assert project_git.schedule_project_git_commit(
+        home,
+        {"docs/a.md": b"# Main draft\n"},
+        author="author-one",
+        debounce_seconds=30.0,
+    )
+    _git(home, "checkout", "other")
+    (home / "docs" / "b.md").write_text("# Other branch doc\n", encoding="utf-8")
+    assert project_git.schedule_project_git_commit(
+        home,
+        {"docs/b.md": b"# Other branch doc\n"},
+        author="author-one",
+        debounce_seconds=30.0,
+    )
+    assert project_git.flush_project_git_commits(home, timeout=10.0)
+    assert _git(home, "rev-parse", "main").strip() == base_oid
+    assert _commit_files(home, "other") == {"docs/a.md", "docs/b.md"}
+    assert _git(home, "show", "other:docs/a.md") == "# Base\n"
+    assert _git(home, "show", "other:docs/b.md") == "# Other branch doc\n"
+
+    # 3. Replacing .git at the same path with a fresh repo before flush defers the old batch.
+    (home / "docs" / "c.md").write_text("# Pre-replacement\n", encoding="utf-8")
+    assert project_git.schedule_project_git_commit(
+        home,
+        {"docs/c.md": b"# Pre-replacement\n"},
+        author="author-one",
+        debounce_seconds=30.0,
+    )
+    shutil.rmtree(home / ".git")
+    _git(home, "init", "-b", "other")
+    (home / "docs" / "seed.md").write_text("# Fresh repo\n", encoding="utf-8")
+    _git(home, "add", "docs/seed.md")
+    _git(home, "commit", "-m", "Fresh seed")
+    fresh_head = _git(home, "rev-parse", "HEAD").strip()
+    assert project_git.flush_project_git_commits(home, timeout=10.0)
+    assert _git(home, "rev-parse", "HEAD").strip() == fresh_head
+    assert _commit_files(home) == {"docs/seed.md"}
+
+
+def test_unadopted_repo_excludes_all_queued_and_concurrent_save_paths_from_adoption(tmp_path: Path, monkeypatch):
+    home = tmp_path / "unadopted-multi-author"
+    (home / "docs").mkdir(parents=True)
+    _git(home, "init", "-b", "main")
+    (home / "docs" / "existing.md").write_text("# Existing\n", encoding="utf-8")
+
+    # Queue author-one (docs/a.md) and author-two (docs/b.md) before first drain.
+    # Use a short gate on worker startup or long debounce + two authors on distinct files.
+    (home / "docs" / "a.md").write_text("# Author one\n", encoding="utf-8")
+    (home / "docs" / "b.md").write_text("# Author two\n", encoding="utf-8")
+    (home / "docs" / "concurrent.md").write_text("# Concurrent save\n", encoding="utf-8")
+
+    # Intercept adoption hashing so author-three queues docs/concurrent.md mid-adoption
+    # right before index.lock, proving locked re-exclusion protects concurrent saves too.
+    real_run_git = project_git._run_git
+    concurrent_queued = {"done": False}
+
+    def racing_run_git(git_bin, project_dir, args, **kwargs):
+        res = real_run_git(git_bin, project_dir, args, **kwargs)
+        if (
+            not concurrent_queued["done"]
+            and args
+            and args[0] == "hash-object"
+            and kwargs.get("stdin_bytes") == b"# Concurrent save\n"
+        ):
+            concurrent_queued["done"] = True
+            project_git.schedule_project_git_commit(
+                home,
+                {"docs/concurrent.md": b"# Concurrent save\n"},
+                author="author-three",
+                debounce_seconds=30.0,
+            )
+        return res
+
+    monkeypatch.setattr(project_git, "_run_git", racing_run_git)
+
+    # Queue author-one and author-two BEFORE the first drain runs.
+    queue = project_git._get_or_create_queue(home)
+    with queue._lock:
+        exp_dir, exp_id, exp_branch, exp_head = project_git._capture_repo_branch(home)
+        queue._ready.append(
+            project_git._PendingBatch(
+                author=project_git.resolve_commit_author("author-one"),
+                changes={"docs/a.md": b"# Author one\n"},
+                expected_git_dir=exp_dir,
+                expected_git_dir_id=exp_id,
+                expected_branch_ref=exp_branch,
+                expected_head_oid=exp_head,
+            )
+        )
+        queue._ready.append(
+            project_git._PendingBatch(
+                author=project_git.resolve_commit_author("author-two"),
+                changes={"docs/b.md": b"# Author two\n"},
+                expected_git_dir=exp_dir,
+                expected_git_dir_id=exp_id,
+                expected_branch_ref=exp_branch,
+                expected_head_oid=exp_head,
+            )
+        )
+
+    assert project_git.flush_project_git_commits(home, timeout=10.0)
+    assert concurrent_queued["done"]
+
+    entries = _log_entries(home)
+    assert [e[1] for e in entries] == [
+        project_git.LENS_AUTHOR_NAME,
+        "author-one",
+        "author-two",
+        "author-three",
+    ]
+    assert _commit_files(home, entries[0][0]) == {"docs/existing.md"}
+    assert _commit_files(home, entries[1][0]) == {"docs/existing.md", "docs/a.md"}
+    assert _commit_files(home, entries[2][0]) == {"docs/existing.md", "docs/a.md", "docs/b.md"}
+    assert _commit_files(home, entries[3][0]) == {"docs/existing.md", "docs/a.md", "docs/b.md", "docs/concurrent.md"}
+    assert _git(home, "status", "--porcelain") == ""
+
+
+def test_files_tab_replay_never_recommits_old_body_over_newer_save():
+    from lens.domains.workspace import file_edit
+    from lens.domains.workspace.service import WorkspaceService
+
+    file_edit.reset_for_tests()
+    ProjectsService()
+    WorkspaceService()
+    project_git.set_project_git_debounce_seconds(30.0)
+
+    created_proj = _bridge("projects.create_project", {"name": "Files Replay Guard"})
+    assert created_proj["ok"], created_proj
+    pid = created_proj["result"]["id"]
+    home = _project_internal_workspace_dir(pid)
+
+    seed = _bridge(
+        "projects.project_doc_write",
+        {"project_id": pid, "kind": "docs", "slug": "shared", "content": "# Shared\n\nBaseline\n", "author": "author-one"},
+    )
+    assert seed["ok"], seed
+    assert project_git.flush_project_git_commits(home, timeout=10.0)
+    doc_path = seed["result"]["path"]
+
+    # 1. Local user saves body A via Files with action_id="replay-action-a".
+    assert _bridge("workspace.read_workspace_file", {"path": doc_path, "visit_id": "visit-replay"})["ok"]
+    grant = _bridge("workspace.begin_file_edit", {"path": doc_path, "visit_id": "visit-replay"})
+    assert grant["ok"] and grant["result"]["editable"], grant
+    save_a_args = {
+        "grant_id": grant["result"]["grant_id"],
+        "path": doc_path,
+        "content": "# Shared\n\nBody A from files\n",
+        "action_id": "replay-action-a",
+        "confirmed": True,
+        "visit_id": "visit-replay",
+    }
+    first = _bridge("workspace.save_file_edit", save_a_args)
+    assert first["ok"] and first["result"]["status"] == "saved" and not first["result"]["replayed"], first
+
+    # 2. author-two saves body B via Nerve Center docs writer.
+    save_b = _bridge(
+        "projects.project_doc_write",
+        {"project_id": pid, "kind": "docs", "slug": "shared", "content": "# Shared\n\nBody B from docs\n", "author": "author-two"},
+    )
+    assert save_b["ok"], save_b
+
+    # 3. Client replays save A with the same action_id -> returns replayed receipt, disk stays B.
+    replayed = _bridge("workspace.save_file_edit", save_a_args)
+    assert replayed["ok"] and replayed["result"]["status"] == "saved" and replayed["result"]["replayed"] is True, replayed
+    assert Path(doc_path).read_text(encoding="utf-8") == "# Shared\n\nBody B from docs\n"
+
+    # 4. Flush commits -> Git HEAD must be B, never overwritten by replayed A.
+    assert project_git.flush_project_git_commits(home, timeout=10.0)
+    entries = _log_entries(home)
+    assert [e[1] for e in entries] == ["author-one", "Local user", "author-two"]
+    assert _git(home, "show", f"{entries[1][0]}:docs/shared.md") == "# Shared\n\nBody A from files\n"
+    assert _git(home, "show", f"{entries[2][0]}:docs/shared.md") == "# Shared\n\nBody B from docs\n"
+    assert _git(home, "show", "HEAD:docs/shared.md") == "# Shared\n\nBody B from docs\n"
+    assert _git(home, "status", "--porcelain") == ""
+
+
+def test_files_tab_save_serializes_publication_and_enqueue_with_doc_write(monkeypatch):
+    import threading
+    from lens.domains.projects import page_history
+    from lens.domains.workspace import file_edit
+    from lens.domains.workspace.service import WorkspaceService
+
+    file_edit.reset_for_tests()
+    ProjectsService()
+    WorkspaceService()
+    project_git.set_project_git_debounce_seconds(30.0)
+
+    created_proj = _bridge("projects.create_project", {"name": "Files Docs Serialize"})
+    assert created_proj["ok"], created_proj
+    pid = created_proj["result"]["id"]
+    home = _project_internal_workspace_dir(pid)
+
+    seed = _bridge(
+        "projects.project_doc_write",
+        {"project_id": pid, "kind": "docs", "slug": "raced", "content": "# Raced\n\nSeed\n", "author": "author-one"},
+    )
+    assert seed["ok"], seed
+    assert project_git.flush_project_git_commits(home, timeout=10.0)
+    doc_path = seed["result"]["path"]
+
+    assert _bridge("workspace.read_workspace_file", {"path": doc_path, "visit_id": "visit-race"})["ok"]
+    grant = _bridge("workspace.begin_file_edit", {"path": doc_path, "visit_id": "visit-race"})
+    assert grant["ok"] and grant["result"]["editable"], grant
+
+    # While Files is between disk publish and finish_files_save enqueue, start a concurrent
+    # project_doc_write on another thread; serialization via _PAGE_WRITE_LOCK must keep
+    # Files (A) ahead of docs (B) in both disk state and Git commit order.
+    real_finish = page_history.finish_files_save
+    doc_started = threading.Event()
+    doc_finished = threading.Event()
+    doc_result: list[dict] = []
+
+    def run_concurrent_doc_write() -> None:
+        import asyncio
+        from lens import electron_bridge
+
+        doc_started.set()
+        res = asyncio.run(
+            electron_bridge._invoke_response(
+                {
+                    "type": "invoke",
+                    "id": 1,
+                    "command": "projects.project_doc_write",
+                    "args": {
+                        "project_id": pid,
+                        "kind": "docs",
+                        "slug": "raced",
+                        "content": "# Raced\n\nBody B\n",
+                        "author": "author-two",
+                    },
+                },
+                object(),
+            )
+        )
+        doc_result.append(res)
+        doc_finished.set()
+
+    worker_thread = threading.Thread(target=run_concurrent_doc_write, daemon=True)
+
+    def paused_finish(*args, **kwargs):
+        worker_thread.start()
+        assert doc_started.wait(timeout=5.0)
+        # Give the docs thread time to block on _PAGE_WRITE_LOCK; it must NOT finish ahead of Files.
+        assert not doc_finished.wait(timeout=0.15)
+        return real_finish(*args, **kwargs)
+
+    monkeypatch.setattr(page_history, "finish_files_save", paused_finish)
+
+    saved_files = _bridge(
+        "workspace.save_file_edit",
+        {
+            "grant_id": grant["result"]["grant_id"],
+            "path": doc_path,
+            "content": "# Raced\n\nBody A\n",
+            "action_id": "race-files-a",
+            "confirmed": True,
+            "visit_id": "visit-race",
+        },
+    )
+    assert saved_files["ok"] and saved_files["result"]["status"] == "saved", saved_files
+    worker_thread.join(timeout=10.0)
+    assert doc_finished.is_set() and doc_result and doc_result[0]["ok"], doc_result
+
+    assert project_git.flush_project_git_commits(home, timeout=10.0)
+    assert Path(doc_path).read_text(encoding="utf-8") == "# Raced\n\nBody B\n"
+    entries = _log_entries(home)
+    assert [e[1] for e in entries] == ["author-one", "Local user", "author-two"]
+    assert _git(home, "show", f"{entries[1][0]}:docs/raced.md") == "# Raced\n\nBody A\n"
+    assert _git(home, "show", f"{entries[2][0]}:docs/raced.md") == "# Raced\n\nBody B\n"
+    assert _git(home, "status", "--porcelain") == ""
+
+
+def test_role_skill_save_without_explicit_by_uses_resolved_version_author():
+    from lens.domains.projects import role_skills
+
+    ProjectsService()
+    project_git.set_project_git_debounce_seconds(0.05)
+
+    created_proj = _bridge("projects.create_project", {"name": "Skill Default Author"})
+    assert created_proj["ok"], created_proj
+    pid = created_proj["result"]["id"]
+    home = _project_internal_workspace_dir(pid)
+
+    saved = role_skills.save_skill_file(
+        pid,
+        "role-reviewer",
+        "# Reviewer Skill\n\nDefault author check\n",
+        base_version=None,
+    )
+    assert saved.versions, saved
+    expected_author = project_git.resolve_commit_author(saved.versions[-1].by).name
+    assert expected_author != project_git.LENS_AUTHOR_NAME
+
+    assert project_git.flush_project_git_commits(home, timeout=10.0)
+    entries = _log_entries(home)
+    assert len(entries) == 1
+    assert entries[0][1] == expected_author
+    assert _git(home, "show", "HEAD:skills/role-reviewer/SKILL.md") == "# Reviewer Skill\n\nDefault author check\n"
+    assert _git(home, "status", "--porcelain") == ""

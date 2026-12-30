@@ -1154,19 +1154,20 @@ def _write_team_roles_and_schedule_commit(
     summary: str,
     author: str | None = None,
 ) -> None:
-    _write_json_atomic(team_path, payload)
-    try:
-        from lens.domains.projects.project_git import schedule_project_git_commit
+    from lens.domains.projects.project_git import reserve_project_git_paths, schedule_project_git_commit
 
-        encoded = json.dumps(payload, indent=2, ensure_ascii=False).encode("utf-8")
-        schedule_project_git_commit(
-            team_path.parent,
-            {TEAM_ROLES_FILENAME: encoded},
-            author=author if author is not None else "Local user",
-            summary=summary,
-        )
-    except Exception:  # noqa: BLE001 - git commit failure must never block saving team roles
-        pass
+    with reserve_project_git_paths(team_path.parent, (TEAM_ROLES_FILENAME,)):
+        _write_json_atomic(team_path, payload)
+        try:
+            encoded = json.dumps(payload, indent=2, ensure_ascii=False).encode("utf-8")
+            schedule_project_git_commit(
+                team_path.parent,
+                {TEAM_ROLES_FILENAME: encoded},
+                author=author if author is not None else "Local user",
+                summary=summary,
+            )
+        except Exception:  # noqa: BLE001 - git commit failure must never block saving team roles
+            pass
 
 
 def save_team_roles(

@@ -28,8 +28,7 @@ export function nexusObjects() {
   let pending: Promise<ObjectBinding> | undefined;
 
   function retire() {
-    if (!active) return;
-    active.abort();
+    active?.abort();
     active = undefined;
     pending = undefined;
     retireNexus();

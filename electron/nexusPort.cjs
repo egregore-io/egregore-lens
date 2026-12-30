@@ -1,7 +1,7 @@
 // One connection for the trusted host and subscribed windows. Only the host may
 // submit durable board commands. Windows receive revocable, frame-bound grants.
 function nexusWindows(connect, objects) {
-  const scopes = new Map();
+  const scopes = new Map(), reads = new Set();
   let connection;
   function session() {
     if (!connection) {
@@ -13,6 +13,7 @@ function nexusWindows(connect, objects) {
     return connection;
   }
   function retire(sender) {
+    for (const read of reads) if (read.sender === sender) read.controller.abort();
     const scope = scopes.get(sender);
     if (!scope) return;
     scopes.delete(sender);
@@ -20,9 +21,10 @@ function nexusWindows(connect, objects) {
     scope.controller.abort();
   }
   function revoke({ sender, senderFrame }) {
-    if (scopes.get(sender)?.frame === senderFrame) retire(sender);
+    if (senderFrame && sender.mainFrame === senderFrame) retire(sender);
   }
   function reset() {
+    for (const read of reads) read.controller.abort();
     for (const sender of scopes.keys()) retire(sender);
     connection?.controller.abort();
     connection = undefined;
@@ -35,9 +37,30 @@ function nexusWindows(connect, objects) {
     return { ...nexus, signal, current: () => !signal.aborted,
       observe() { throw new Error("Deferred commands are unavailable."); } };
   }
+  // Trusted main code supplies the typed read, never a method selected by the frame.
+  async function readLocal({ sender, senderFrame: frame }, read) {
+    const controller = new AbortController();
+    const request = { sender, controller };
+    const current = () => !controller.signal.aborted && !sender.isDestroyed() && !!frame && sender.mainFrame === frame;
+    if (!current()) throw new Error("Inactive window");
+    const close = () => controller.abort();
+    reads.add(request);
+    sender.once("destroyed", close);
+    try {
+      const binding = await hostBinding();
+      if (!current()) throw new Error("Inactive window");
+      const answer = await read({ ...binding, signal: controller.signal, current });
+      if (!current()) throw new Error("Local Nexus scope changed");
+      return answer;
+    } finally {
+      reads.delete(request);
+      sender.removeListener("destroyed", close);
+      controller.abort();
+    }
+  }
   async function grant({ sender, senderFrame: frame }, boot, current) {
     if (!boot || !frame || frame !== sender.mainFrame || !current()) return;
-    retire(sender);
+    if (scopes.has(sender)) retire(sender);
     const scope = { frame, controller: new AbortController(), close: () => retire(sender),
       generation: require("node:crypto").randomUUID(), rows: new Map() };
     scopes.set(sender, scope);
@@ -102,6 +125,6 @@ function nexusWindows(connect, objects) {
         error?.state === "refused" && current() ? { reason: error.message } : "unknown";
     }
   }
-  return { grant, hostBinding, retire, revoke, reset, dispatch };
+  return { grant, hostBinding, readLocal, retire, revoke, reset, dispatch };
 }
 module.exports = { nexusWindows };

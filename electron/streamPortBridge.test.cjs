@@ -137,3 +137,21 @@ test("retiring the window or replacing a session during signing blocks the old c
   windows.reset();
   assert.equal(host.current(), false);
 });
+
+test("retiring a main-frame scope rejects a profile read still awaiting connection", async () => {
+  const { nexusWindows } = require("./nexusPort.cjs");
+  const sender = new (require("node:events").EventEmitter)();
+  sender.mainFrame = {};
+  sender.isDestroyed = () => false;
+  const event = { sender, senderFrame: sender.mainFrame };
+  let ready;
+  const windows = nexusWindows(() => new Promise(resolve => { ready = resolve; }));
+  let reads = 0;
+  const read = () => windows.readLocal(event, () => ++reads);
+  const pending = read();
+  windows.revoke(event);
+  ready({ daemonBootId: "boot" });
+  await assert.rejects(pending, /Inactive window/);
+  assert.equal(await read(), 1);
+  assert.equal(sender.listenerCount("destroyed"), 0);
+});

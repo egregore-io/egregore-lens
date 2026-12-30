@@ -137,6 +137,30 @@ import { LAYOUT_SURFACE_CLOSED_EVENT } from "./surfaceReveal";
 
 const PERSIST_DEBOUNCE_MS = 250;
 const SESSION_LAYOUT_PERSIST_DEBOUNCE_MS = 140;
+
+function tileTreeStructureKey(node: TileNode | null | undefined): string {
+  if (!node) return "";
+  if (node.type === "leaf") {
+    return `L:${node.id}:${node.surfaceId}:${(node.tabSurfaceIds ?? []).join(",")}`;
+  }
+  return `S:${node.id}:${node.direction}:(${tileTreeStructureKey(node.children[0])}|${tileTreeStructureKey(node.children[1])})`;
+}
+
+/** Structural key ignoring pure drag-resize geometry so tab/whole-screen changes
+ * persist immediately at commit while drag-resizing stays debounced. */
+function layoutStructureKey(state: WorkbenchLayoutState): string {
+  const regions = (["left", "main", "right", "bottom"] as const)
+    .map((id) => {
+      const r = state.regions[id];
+      return `${id}:${r.mode}:${r.activeSurfaceId ?? ""}:${r.previousActiveSurfaceId ?? ""}:${tileTreeStructureKey(r.tree)}:${tileTreeStructureKey(r.previousTree)}`;
+    })
+    .join(";");
+  const max = state.maximized
+    ? `${state.maximized.regionId}:${state.maximized.surfaceId}:${(state.maximized.wholeScreenRestore?.dockedRightSurfaceIds ?? []).join(",")}:${(state.maximized.wholeScreenRestore?.stashedRightSurfaceIds ?? []).join(",")}`
+    : "";
+  const floating = state.floating.map((f) => `${f.id}:${f.ref.surfaceId}`).join(",");
+  return `${state.activeRegionId}:${state.activeSurfaceId}|${regions}|${max}|${floating}`;
+}
 export { LAYOUT_SURFACE_CLOSED_EVENT };
 export const LAYOUT_MAIN_SURFACE_FOCUSED_EVENT = "lens:main-surface-focused";
 
@@ -519,9 +543,35 @@ export function LayoutStoreProvider({
       engine.stores.surfaceState
         .getState()
         .reconcile(enforced, resolveSurfaceInstanceStateDefinition);
+      // Persist structural changes (tabs, active tab, whole-screen, docked right
+      // surfaces) immediately at commit so a hard crash inside the 250ms
+      // drag-resize debounce never loses right-rail tabs.
+      if (
+        !ephemeral &&
+        typeof window !== "undefined" &&
+        !persistenceSuspended.current &&
+        layoutStructureKey(enforced) !== layoutStructureKey(before)
+      ) {
+        if (persistTimer.current) {
+          clearTimeout(persistTimer.current);
+          persistTimer.current = null;
+        }
+        pendingPersistRef.current = null;
+        try {
+          if (!popout || windowTabIds(enforced).length > 0) {
+            writeWindowLayout(windowId, serializeLayout(enforced));
+          }
+          window.localStorage.setItem(
+            surfaceStateKey,
+            engine.stores.surfaceState.getState().serializePersistedSnapshots(),
+          );
+        } catch {
+          // ignore quota / serialization failures
+        }
+      }
       return enforced;
     },
-    [engine],
+    [engine, ephemeral, popout, surfaceStateKey, windowId],
   );
 
   // Every state change computes from stateRef and advances it synchronously:

@@ -1715,13 +1715,13 @@ test("deserialize prunes dangling optional-region surface IDs without discarding
   const files = openSurface(base, { kind: "files", title: "Files", regionAffinity: "right", placement: "tab", cardinality: 1 }, ids);
   const logs = openSurface(files.state, { kind: "logs", title: "Logs", regionAffinity: "right", placement: "tab" }, ids);
   const browser = openSurface(logs.state, { kind: "browser", title: "Browser", regionAffinity: "right", placement: "tab" }, ids);
-  const mainId = browser.state.regions.main.activeSurfaceId!;
-  const expanded = maximizeSurface(browser.state, mainId);
+  const logsShown = focusRightTab(browser.state, logs.surfaceId);
+  const mainId = logsShown.regions.main.activeSurfaceId!;
+  const expanded = maximizeSurface(logsShown, mainId);
 
   const raw = JSON.parse(serializeLayout(expanded));
-  // Drop only `logs` from the surfaces map and inject a stale docked id.
+  // Drop only the shown `logs` tab from the surfaces map and inject a stale docked id.
   delete raw.surfaces[logs.surfaceId];
-  raw.regions.right.activeSurfaceId = logs.surfaceId;
   raw.maximized.wholeScreenRestore.dockedRightSurfaceIds = [logs.surfaceId, browser.surfaceId];
 
   const restored = deserializeLayout(JSON.stringify(raw));
@@ -1730,6 +1730,26 @@ test("deserialize prunes dangling optional-region surface IDs without discarding
   assert.deepEqual(surfaceIdsInTree(restored.regions.right.tree), [files.surfaceId, browser.surfaceId]);
   assert.equal(restored.regions.right.activeSurfaceId, files.surfaceId);
   assert.deepEqual(restored.maximized?.wholeScreenRestore?.dockedRightSurfaceIds, [browser.surfaceId]);
+});
+
+test("deserialize keeps an unavailable extension tab when its surface record exists", () => {
+  const ids = createIdFactory();
+  const base = createDefaultLayout(ids);
+  const ext = openSurface(
+    base,
+    {
+      kind: "extension",
+      title: "Missing Ext",
+      extensionId: "lens.uninstalled",
+      extensionSurfaceId: "panel",
+      regionAffinity: "right",
+      placement: "tab",
+    },
+    ids,
+  );
+  const restored = deserializeLayout(serializeLayout(ext.state))!;
+  assert.deepEqual(surfaceIdsInTree(restored.regions.right.tree), [ext.surfaceId]);
+  assert.equal(restored.surfaces[ext.surfaceId]?.extensionId, "lens.uninstalled");
 });
 
 test("exiting whole-screen restores right previousTree when rightMode was open and tree is null", () => {

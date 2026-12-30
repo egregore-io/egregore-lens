@@ -233,6 +233,7 @@ import {
   type NexusStreamCursor,
   type NexusStreamRow,
   type NexusTranscriptPageMeta,
+  restartDeliveryIdentityKey,
 } from "./sessionStreamStore";
 import { LiveTextPreviews } from "./liveTextPreview";
 import {
@@ -4321,7 +4322,8 @@ export class NexusUi {
     preCursor?: {
       epoch: string | null;
       seq: number | null;
-      cursor?: string | null;
+      appliedRestartCursors?: ReadonlySet<string>;
+      appliedRestartsInBatch?: Set<string>;
       runtimeSessionId: string | null;
       recordedIds?: ReadonlySet<string>;
     },
@@ -4354,10 +4356,16 @@ export class NexusUi {
     if (alreadyReplayed) return;
 
     if (ev.kind === "runtime_restarted") {
-      const incomingCursor =
-        typeof ev.cursor === "string" && ev.cursor.trim() ? ev.cursor.trim() : null;
-      if (incomingCursor && preCursor?.cursor && incomingCursor === preCursor.cursor) {
+      const restartKey = restartDeliveryIdentityKey(ev.sessionId ?? sid, ev.cursor);
+      if (
+        restartKey &&
+        (preCursor?.appliedRestartCursors?.has(restartKey) ||
+          preCursor?.appliedRestartsInBatch?.has(restartKey))
+      ) {
         return;
+      }
+      if (restartKey) {
+        preCursor?.appliedRestartsInBatch?.add(restartKey);
       }
       const ids = deliveryStatusClientIds(ev);
       this.sessionOutgoing.markRuntimeRestarted(laneKey, {
@@ -4504,7 +4512,8 @@ export class NexusUi {
       {
         epoch: string | null;
         seq: number | null;
-        cursor: string | null;
+        appliedRestartCursors?: ReadonlySet<string>;
+        appliedRestartsInBatch: Set<string>;
         runtimeSessionId: string | null;
         recordedIds: ReadonlySet<string>;
       }
@@ -4517,7 +4526,8 @@ export class NexusUi {
       preDeliveryCursors.set(laneKey, {
         epoch: snap.deliveryEpoch ?? null,
         seq: snap.lastDeliveredSeq ?? null,
-        cursor: snap.deliveryCursor ?? null,
+        appliedRestartCursors: snap.appliedRestartCursors,
+        appliedRestartsInBatch: new Set(),
         runtimeSessionId: snap.runtimeSessionId ?? null,
         recordedIds: this.snapshotRecordedDeliveryIds(laneKey),
       });
@@ -9398,7 +9408,8 @@ export class NexusUi {
         const preCursor = {
           epoch: preSnap.deliveryEpoch ?? null,
           seq: preSnap.lastDeliveredSeq ?? null,
-          cursor: preSnap.deliveryCursor ?? null,
+          appliedRestartCursors: preSnap.appliedRestartCursors,
+          appliedRestartsInBatch: new Set<string>(),
           runtimeSessionId: preSnap.runtimeSessionId ?? null,
           recordedIds: this.snapshotRecordedDeliveryIds(key),
         };

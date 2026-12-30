@@ -1114,6 +1114,8 @@ export type NexusSessionStreamState = {
   deliveryCursor?: string | null;
   lastDeliveredSeq?: number | null;
   deliveryEpoch?: string | null;
+  /** Per-session applied runtime_restarted cursor identities, preserved across reader epochs. */
+  appliedRestartCursors?: ReadonlySet<string>;
   seenSourceEvents: ReadonlySet<string>;
   rowRevisions: ReadonlyMap<string, number>;
   /** Exact rowRevision affirmatively settled by an accepted attested final
@@ -1130,6 +1132,19 @@ export type NexusSessionStreamState = {
   /** Monotonic per-lane counter incremented ONLY by genuine turn-activity / native-observation updates. */
   activityRevision: number;
 };
+
+const MAX_APPLIED_RESTART_CURSORS = 64;
+
+/** Canonical per-session restart cursor key shared by stream store and outgoing dedupe. */
+export function restartDeliveryIdentityKey(
+  sessionId: string | null | undefined,
+  cursor: string | null | undefined,
+): string | null {
+  const cleanCursor = typeof cursor === "string" ? cursor.trim() : "";
+  if (!cleanCursor) return null;
+  const cleanSid = typeof sessionId === "string" ? sessionId.trim() : "";
+  return `${cleanSid}\0${cleanCursor}`;
+}
 
 const EMPTY: NexusSessionStreamState = {
   runtimeSessionId: null,
@@ -1162,6 +1177,7 @@ const EMPTY: NexusSessionStreamState = {
   deliveryCursor: null,
   lastDeliveredSeq: null,
   deliveryEpoch: null,
+  appliedRestartCursors: new Set(),
   seenSourceEvents: new Set(),
   rowRevisions: new Map(),
   settledRowRevisions: new Map(),
@@ -1654,6 +1670,7 @@ export class NexusSessionStreamStore {
         deliveryCursor: null,
         lastDeliveredSeq: null,
         deliveryEpoch: null,
+        appliedRestartCursors: new Set(),
       });
     }
   }
@@ -2238,6 +2255,7 @@ export class NexusSessionStreamStore {
       deliveryCursor: null,
       lastDeliveredSeq: null,
       deliveryEpoch: null,
+      appliedRestartCursors: new Set(),
     });
   }
 
@@ -3961,17 +3979,16 @@ export class NexusSessionStreamStore {
       if (delivery.kind === "runtime_restarted") {
         // Section 11 #5: discard pre-restart harness-queued items idempotently
         // strictly by explicit clientMessageIds or exact sessionId (never by clock),
-        // deduplicating historical replays by opaque delivery cursor across reader
-        // epoch changes, AND always advance the delivery cursor/epoch.
+        // deduplicating historical replays by per-session restart cursor identity
+        // across reader epoch changes and later non-restart cursors, AND always
+        // advance the delivery cursor/epoch.
         const explicitIdSet = clientIds.length > 0 ? new Set(clientIds) : null;
-        const incomingCursor =
-          typeof delivery.cursor === "string" && delivery.cursor.trim()
-            ? delivery.cursor.trim()
-            : null;
-        const alreadyAppliedCursor = Boolean(
-          incomingCursor && current.deliveryCursor === incomingCursor,
+        const restartSid = delivery.sessionId?.trim() || sid || null;
+        const restartKey = restartDeliveryIdentityKey(restartSid, delivery.cursor);
+        const alreadyAppliedRestart = Boolean(
+          restartKey && current.appliedRestartCursors?.has(restartKey),
         );
-        if (alreadyAppliedCursor || (explicitIdSet === null && !sid)) {
+        if (alreadyAppliedRestart || (explicitIdSet === null && !sid)) {
           if (cursorAdvanced) {
             this.commit(mutation.session, {
               ...current,
@@ -4014,7 +4031,23 @@ export class NexusSessionStreamStore {
           (explicitIdSet === null ||
             (discardedCount > 0 && current.nativeQueue.trayCount <= discardedCount));
         const clearedNativeQueue = clearNativeQueue ? null : current.nativeQueue;
-        if (nextCommands || clearedNativeQueue !== current.nativeQueue || cursorAdvanced) {
+        let nextAppliedRestartCursors = current.appliedRestartCursors;
+        if (restartKey && !current.appliedRestartCursors?.has(restartKey)) {
+          const updated = new Set(current.appliedRestartCursors);
+          updated.add(restartKey);
+          while (updated.size > MAX_APPLIED_RESTART_CURSORS) {
+            const oldest = updated.values().next().value;
+            if (oldest !== undefined) updated.delete(oldest);
+            else break;
+          }
+          nextAppliedRestartCursors = updated;
+        }
+        if (
+          nextCommands ||
+          clearedNativeQueue !== current.nativeQueue ||
+          nextAppliedRestartCursors !== current.appliedRestartCursors ||
+          cursorAdvanced
+        ) {
           this.commit(mutation.session, {
             ...current,
             queueCommands: nextCommands ?? current.queueCommands,
@@ -4022,6 +4055,7 @@ export class NexusSessionStreamStore {
             deliveryEpoch: nextDeliveryEpoch,
             lastDeliveredSeq: nextDeliveredSeq,
             deliveryCursor: nextCursor,
+            appliedRestartCursors: nextAppliedRestartCursors,
             seenSourceEvents: commitSeen(),
           });
         }

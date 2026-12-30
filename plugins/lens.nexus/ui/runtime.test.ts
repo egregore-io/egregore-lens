@@ -968,8 +968,32 @@ describe("NexusUi session runtime contract", () => {
             .find((r) => r.clientMessageId === postRestartCmd.clientMessageId)?.outgoingStatus,
         ).toBe("sent");
 
+        // A later non-restart delivery advances deliveryCursor past rev_5 to rev_7.
+        ui.sessionStream.apply({
+          session: target,
+          laneKey: lane,
+          runtimeSessionId: authority.sessionId,
+          agentId: authority.agentId,
+          op: "delivery_status",
+          delivery: {
+            stage: "queued_in_tui",
+            sessionId: authority.sessionId,
+            agentId: authority.agentId,
+            clientMessageIds: [postRestartCmd.clientMessageId!],
+            deliveryEpoch: "de_reader_1",
+            deliveredSeq: 7,
+            cursor: "rev_7",
+            ts: 5_500,
+          },
+        });
+        expect(ui.sessionStream.getSnapshot(lane).deliveryCursor).toBe("rev_7");
+        expect(ui.queueProjection(target, authority).messages.map((m) => m.commandId)).toEqual([
+          postRestartCmd.commandId,
+        ]);
+
         // Reconnect #3 (replacement reader epoch de_reader_2): cursor advances to de_reader_2/seq=1,
-        // and pre-restart ts=3000 still leaves postRestartCmd (t=5000) intact!
+        // and replaying historical restart rev_5 (even after deliveryCursor advanced to rev_7)
+        // still leaves postRestartCmd intact in both queueProjection and sessionOutgoing!
         phase = "reconnect3_new_epoch";
         await ui.bootstrapSession(target, authority.sessionId, true, authority);
         expect(ui.sessionStream.getSnapshot(lane).deliveryEpoch).toBe("de_reader_2");

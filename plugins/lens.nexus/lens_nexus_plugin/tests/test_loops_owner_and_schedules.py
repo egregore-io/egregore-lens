@@ -56,7 +56,7 @@ class _FakeSystemd:
 async def test_loops_adopt_sets_explicit_owner_and_validates(tmp_path: Path):
     svc = PlatformLoops(state_dir=tmp_path / "loops", systemd=_FakeSystemd(tmp_path), platform="linux")
     known = {"a_s_orig1111", "a_s_stylist2222"}
-    cmds = LoopCommands(lambda: None, service=svc, known_agent_ids=lambda: known)
+    cmds = LoopCommands(lambda: None, service=svc, known_agent_ids=lambda app: known)
 
     # Display name (not durable agentId) is rejected.
     with pytest.raises(PluginCommandError, match="Owner is not a known agent"):

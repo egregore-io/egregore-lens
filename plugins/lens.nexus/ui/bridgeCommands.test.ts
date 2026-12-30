@@ -1,4 +1,6 @@
+import { rosterFixture } from "./rosterFixture";
 import { describe, expect, it, vi } from "vitest";
+import { Question, type ObjectBinding, type QuestionAnswerPayload } from "@egregore/nexus-sdk/objects";
 import { BridgeLiveHub, type BridgeLiveHubEvent } from "./bridgeChatReader";
 import {
   BridgeCommandsClient,
@@ -65,7 +67,7 @@ function createMockBridgeHub(): MockBridge {
 describe("BridgeCommandsClient (local bridge sending without Gateway)", () => {
   it("requires both send and operator_proof capabilities and refuses commands while offline without queueing", async () => {
     const mock = createMockBridgeHub();
-    const client = new BridgeCommandsClient(mock.hub);
+    const client = new BridgeCommandsClient(mock.hub, rosterFixture(mock.hub));
 
     expect(client.isAvailable()).toBe(false);
     mock.setAvailable(["live_wal", "send"]);
@@ -89,7 +91,7 @@ describe("BridgeCommandsClient (local bridge sending without Gateway)", () => {
   it("sends chat.prompt, chat.send, chat.stop (turnId guard), chat.steer, and question.answer with exact Nexus shapes", async () => {
     const mock = createMockBridgeHub();
     mock.setAvailable(["live_wal", "send", "operator_proof"]);
-    const client = new BridgeCommandsClient(mock.hub);
+    const client = new BridgeCommandsClient(mock.hub, rosterFixture(mock.hub));
 
     // 1. Direct session prompt -> chat.prompt
     mock.setHandler(async () => ({ ok: true, callId: "cm_p1", status: "done", result: { delivered: true } }));
@@ -171,39 +173,6 @@ describe("BridgeCommandsClient (local bridge sending without Gateway)", () => {
     });
     expect(steerRes).toMatchObject({ status: "done", callId: "st_1" });
 
-    // 5. Question / permission answer -> exact Rust DecisionReplyPayload (`method` + `runtimeId` inside payload)
-    mock.setHandler(async () => ({
-      ok: true,
-      callId: "qa_perm_1",
-      status: "done",
-      result: { requestId: "req_p1", state: "answered", resolvedBy: "lens", selectedOptionId: "allow_once", settledAtMs: 1234 },
-    }));
-    const qaRes = await client.answerQuestion({
-      callId: "qa_perm_1",
-      sessionId: "s_1",
-      requestId: "req_p1",
-      method: "session/request_permission",
-      runtimeId: "rt_1",
-      payload: { outcome: { outcome: "selected", optionId: "allow_once" } },
-    });
-    expect(qaRes).toMatchObject({ status: "done", callId: "qa_perm_1" });
-    expect(mock.requests[mock.requests.length - 1]).toEqual({
-      method: "live.command",
-      params: {
-        callId: "qa_perm_1",
-        method: "question.answer",
-        params: {
-          sessionId: "s_1",
-          requestId: "req_p1",
-          payload: {
-            method: "session/request_permission",
-            runtimeId: "rt_1",
-            outcome: { outcome: "selected", optionId: "allow_once" },
-          },
-        },
-      },
-    });
-
     client.dispose();
   });
 
@@ -223,7 +192,7 @@ describe("BridgeCommandsClient (local bridge sending without Gateway)", () => {
   it("drives HookRequestStore open + reply + settle for permissions and questions completely without Gateway", async () => {
     const mock = createMockBridgeHub();
     mock.setAvailable(["live_wal", "send", "operator_proof"]);
-    const client = new BridgeCommandsClient(mock.hub);
+    const client = new BridgeCommandsClient(mock.hub, rosterFixture(mock.hub));
 
     const backendInvoke = vi.fn().mockRejectedValue(new Error("Gateway is OFF — must not be called"));
     const store = new HookRequestStore({
@@ -238,27 +207,6 @@ describe("BridgeCommandsClient (local bridge sending without Gateway)", () => {
     });
 
     const GW = "bridge://local";
-    store.setBridgeQuestionSource({
-      isActive: () => client.isAvailable(),
-      readPending: () => client.readPendingQuestions(),
-    });
-    store.setBridgeQuestionReply((row, body) =>
-      client
-        .answerQuestion({
-          callId: `qa-${row.requestId}-${row.offerSeq}`,
-          sessionId: row.sessionId,
-          requestId: row.requestId,
-          method: row.method,
-          runtimeId: row.runtimeId,
-          payload: body as unknown as Record<string, unknown>,
-        })
-        .then((outcome) => (outcome.status === "done" ? outcome.result : null)),
-    );
-    const offQ = client.onQuestionEvent((ev) => store.receiveBridgeOpen(GW, ev.item));
-    const offS = client.onSettledEvent((ev) =>
-      store.receiveBridgeSettled(GW, ev.sessionId, ev.agentId, ev.questionId, ev.payload),
-    );
-
     const pendingPermission = {
       requestId: "req_perm_1",
       method: "session/request_permission",
@@ -276,21 +224,67 @@ describe("BridgeCommandsClient (local bridge sending without Gateway)", () => {
         ],
       },
     };
-    mock.setHandler(async (method) => {
-      if (method === "core.query") return { ok: true, items: [pendingPermission] };
-      return {
-        ok: true,
-        callId: "qa-req_perm_1-0",
-        status: "done",
-        result: {
-          requestId: "req_perm_1",
-          state: "settled",
-          resolvedBy: "lens",
-          selectedOptionId: "allow_once",
-          settledAtMs: 1_700_000_001_000,
+    const sdkCalls: Array<Record<string, unknown>> = [];
+    const binding: ObjectBinding = {
+      daemonBootId: "boot-q-1",
+      capabilities: [],
+      signal: new AbortController().signal,
+      current: () => true,
+      observe: () => () => {},
+      transport: {
+        async write(bytes: Uint8Array) {
+          const call = JSON.parse(new TextDecoder().decode(bytes)) as Record<string, unknown>;
+          sdkCalls.push(call);
+          if (call.method === "questions.pending") {
+            return new TextEncoder().encode(JSON.stringify({ ok: true, items: [pendingPermission] }));
+          }
+          if (call.method === "live.command") {
+            const p = call.params as Record<string, unknown>;
+            return new TextEncoder().encode(
+              JSON.stringify({
+                ok: true,
+                callId: p.callId,
+                status: "done",
+                result: {
+                  requestId: "req_perm_1",
+                  state: "settled",
+                  resolvedBy: "lens",
+                  selectedOptionId: "allow_once",
+                  settledAtMs: 1_700_000_001_000,
+                },
+              }),
+            );
+          }
+          throw new Error(`unexpected SDK call: ${JSON.stringify(call)}`);
         },
-      };
+      },
+    };
+    store.setBridgeQuestionSource({
+      isActive: () => client.isAvailable(),
+      readPending: async () => {
+        const answer = await Question.pending(binding);
+        if (answer.state !== "done") throw new Error("pending failed");
+        return answer.value.items;
+      },
     });
+    store.setBridgeQuestionReply(async (row, body) => {
+      const q = new Question(binding, { requestId: row.requestId, sessionId: row.sessionId });
+      const payload: QuestionAnswerPayload =
+        "outcome" in body
+          ? { method: "session/request_permission", runtimeId: row.runtimeId, outcome: body.outcome }
+          : {
+              method: "elicitation/create",
+              runtimeId: row.runtimeId,
+              action: body.action,
+              ...(body.content !== undefined ? { content: body.content } : {}),
+            };
+      const answer = await q.answer(payload, { callId: `qa-${row.requestId}-${row.offerSeq}` });
+      return answer.state === "done" ? answer.value : null;
+    });
+    const offQ = client.onQuestionEvent((ev) => store.receiveBridgeOpen(GW, ev.item));
+    const offS = client.onSettledEvent((ev) =>
+      store.receiveBridgeSettled(GW, ev.sessionId, ev.agentId, ev.questionId, ev.payload),
+    );
 
     store.reconcile({
       status: {
@@ -500,7 +494,7 @@ describe("messages that arrived over the direct way", () => {
   it("are told with their own Gateway and time, but only when it is certain and to an agent", async () => {
     const mock = createMockBridgeHub();
     mock.setAvailable(["send", "operator_proof"]);
-    const client = new BridgeCommandsClient(mock.hub);
+    const client = new BridgeCommandsClient(mock.hub, rosterFixture(mock.hub));
     let gateway = "http://127.0.0.1:19999";
     client.gatewayNow = () => gateway;
     const told: unknown[] = [];
@@ -531,7 +525,7 @@ describe("messages that arrived over the direct way", () => {
   it("follows one that is being checked to its end, without sending it again", async () => {
     const mock = createMockBridgeHub();
     mock.setAvailable(["send", "operator_proof"]);
-    const client = new BridgeCommandsClient(mock.hub);
+    const client = new BridgeCommandsClient(mock.hub, rosterFixture(mock.hub));
     let gateway = "http://127.0.0.1:19999";
     client.gatewayNow = () => gateway;
     const told: { text: string; sentAtMs: number; gatewayUrl: string; agentId?: string }[] = [];
@@ -589,16 +583,22 @@ describe("messages that arrived over the direct way", () => {
         },
       },
     });
+    const members = [
+      { agentId: "a_1", sessionId: "s_1", remote: false },
+      { agentId: "a_peer", sessionId: "s_peer", remote: true },
+    ];
     const fakeUi = {
       bridgeHistory: { isActive: () => true },
       bridgeCommands: { isAvailable: () => true },
       bridgeAgents: { nodeId: () => null },
       store: {
         getSnapshot: () => ({
+          members,
           status: {
             configured: true,
             connected: true,
             gatewayUrl: "bridge://local",
+            localGatewayUrl: "http://127.0.0.1:4100",
             recordingMode: "bridge",
           },
         }),
@@ -616,31 +616,35 @@ describe("messages that arrived over the direct way", () => {
     try {
       const baseAuthority = { agentId: "a_1", sessionId: "s_1" };
       expect(canUseHistory.call(fakeUi, "a_1", "s_1")).toBe(true);
+      expect(canUseHistory.call(fakeUi, "a_peer", "s_peer")).toBe(false);
       expect(canUseHistory.call(fakeUi, "a_1", "s_1", { ...baseAuthority, gatewayUrl: "bridge://local" })).toBe(true);
       expect(canUseHistory.call(fakeUi, "a_1", "s_1", { ...baseAuthority, gatewayUrl: "http://127.0.0.1:4100" })).toBe(true);
-      expect(canUseHistory.call(fakeUi, "a_1", "s_1", { ...baseAuthority, gatewayUrl: "http://[::1]:4100" })).toBe(true);
+      // Unproven loopback address (e.g. SSH tunnel) must NOT be accepted as local.
+      expect(canUseHistory.call(fakeUi, "a_1", "s_1", { ...baseAuthority, gatewayUrl: "http://127.0.0.1:19999" })).toBe(false);
       expect(canUseHistory.call(fakeUi, "a_1", "s_1", { ...baseAuthority, gatewayUrl: "https://remote.example.com" })).toBe(false);
       expect(canUseHistory.call(fakeUi, "a_1", "s_1", { ...baseAuthority, node: "peer-node" })).toBe(false);
 
       expect(NexusUi.prototype.canUseBridgeSend.call(fakeUi, "a_1", "s_1")).toBe(true);
       expect(NexusUi.prototype.canUseBridgeSend.call(fakeUi, "a_1", "s_1", { ...baseAuthority, gatewayUrl: "bridge://local" })).toBe(true);
       expect(NexusUi.prototype.canUseBridgeSend.call(fakeUi, "a_1", "s_1", { ...baseAuthority, gatewayUrl: "http://127.0.0.1:4100" })).toBe(true);
-      expect(NexusUi.prototype.canUseBridgeSend.call(fakeUi, "a_1", "s_1", { ...baseAuthority, gatewayUrl: "http://[::1]:4100" })).toBe(true);
+      expect(NexusUi.prototype.canUseBridgeSend.call(fakeUi, "a_1", "s_1", { ...baseAuthority, gatewayUrl: "http://127.0.0.1:19999" })).toBe(false);
       expect(NexusUi.prototype.canUseBridgeSend.call(fakeUi, "a_1", "s_1", { ...baseAuthority, gatewayUrl: "https://remote.example.com" })).toBe(false);
       expect(NexusUi.prototype.canUseBridgeSend.call(fakeUi, "a_1", "s_1", { ...baseAuthority, node: "peer-node" })).toBe(false);
 
       // Known unequal node IDs must be rejected even when recordingMode is bridge;
-      // matching node IDs over IPv6 loopback must succeed.
+      // matching node IDs over proven local IPv6 loopback must succeed.
       const mismatchedUi = {
         ...fakeUi,
         bridgeAgents: { nodeId: () => "node_local" },
         store: {
           getSnapshot: () => ({
+            members,
             status: {
               configured: true,
               connected: true,
               nodeId: "node_other",
               gatewayUrl: "bridge://local",
+              localGatewayUrl: "http://[::1]:4100",
               recordingMode: "bridge",
             },
           }),
@@ -654,11 +658,13 @@ describe("messages that arrived over the direct way", () => {
         bridgeAgents: { nodeId: () => "node_local" },
         store: {
           getSnapshot: () => ({
+            members,
             status: {
               configured: true,
               connected: true,
               nodeId: "node_local",
               gatewayUrl: "bridge://local",
+              localGatewayUrl: "http://[::1]:4100",
               recordingMode: "bridge",
             },
           }),
@@ -666,6 +672,26 @@ describe("messages that arrived over the direct way", () => {
       };
       expect(canUseHistory.call(matchedUi, "a_1", "s_1", { ...baseAuthority, gatewayUrl: "http://[::1]:4100" })).toBe(true);
       expect(NexusUi.prototype.canUseBridgeSend.call(matchedUi, "a_1", "s_1", { ...baseAuthority, gatewayUrl: "http://[::1]:4100" })).toBe(true);
+
+      // Missing bridgeAgents.nodeId() while Gateway-connected must NEVER substitute status.nodeId.
+      const missingBridgeIdUi = {
+        ...fakeUi,
+        bridgeAgents: { nodeId: () => null },
+        store: {
+          getSnapshot: () => ({
+            members,
+            status: {
+              configured: true,
+              connected: true,
+              nodeId: "node_remote",
+              gatewayUrl: "http://127.0.0.1:19999",
+              recordingMode: "gateway",
+            },
+          }),
+        },
+      };
+      expect(canUseHistory.call(missingBridgeIdUi, "a_1", "s_1")).toBe(false);
+      expect(NexusUi.prototype.canUseBridgeSend.call(missingBridgeIdUi, "a_1", "s_1")).toBe(false);
     } finally {
       if (prevWindow === undefined) {
         delete (globalThis as { window?: unknown }).window;
@@ -760,4 +786,46 @@ describe("messages that arrived over the direct way", () => {
     expect(capturedIsCurrent?.()).toBe(false);
     expect(capturedActivityState?.()).toBe("idle");
   });
+});
+
+it("checks a lost SDK reply before offering a deliberate resend with the original key", async () => {
+  const { Agent } = await import("@egregore/nexus-sdk/objects");
+  const { nexusObjects } = await import("@/plugin/lensTransport");
+  const notices = await import("@/stores/toasts");
+  const toast = vi.spyOn(notices, "toast").mockReturnValue("notice");
+  const keys: string[] = [];
+  let found = true;
+  const done = (callId: string) => ({ ok: true, callId, status: "done", result: null });
+  const request = vi.fn(async (_: string, { callId }: { callId: string }) =>
+    ({ ok: true, result: { callId, found, outcome: found ? done(callId) : null } }));
+  vi.stubGlobal("window", { lensElectron: {
+    bridgeLive: { onEvent: () => () => {}, request },
+    retireNexus: vi.fn(),
+    connectNexus: async () => ({ generation: "grant", daemonBootId: "boot", capabilities: [] }),
+    openNexus: async (_: string, bytes: Uint8Array) => {
+      const { callId } = JSON.parse(new TextDecoder().decode(bytes)).params;
+      keys.push(callId);
+      return "unknown";
+    },
+  } });
+  try {
+    const nexus = nexusObjects()!;
+    const agent = new Agent(await nexus.connect(), { name: "worker", agentId: "id", sessionId: "session" });
+    expect((await agent.stop("first")).state).toBe("done");
+    expect(toast).not.toHaveBeenCalled();
+    found = false;
+    const pending = agent.stop("second");
+    await vi.waitFor(() => expect(toast).toHaveBeenCalledOnce());
+    expect(keys).toEqual(["first", "second"]);
+    expect(request).toHaveBeenLastCalledWith("live.command.status", { callId: "second" });
+    found = true;
+    toast.mock.calls[0][0].onAction?.();
+    expect((await pending).state).toBe("done");
+    expect(keys).toEqual(["first", "second", "second"]);
+    expect(request).toHaveBeenCalledTimes(3);
+    nexus.retire();
+  } finally {
+    toast.mockRestore();
+    vi.unstubAllGlobals();
+  }
 });

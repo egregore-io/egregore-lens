@@ -16,7 +16,11 @@ import type {
   RoleSkillEntry,
 } from "@/stores/roles";
 import { RoleChangedElsewhereError, bootLine, readProjectRoles } from "@/stores/roles";
-import { generateMcpGrantCallId, type BridgeMcpGrantsClient } from "./bridgeMcpGrants";
+import {
+  generateMcpGrantCallId,
+  type BridgeMcpGrantsClient,
+  type BridgeMcpGrantsTargetScope,
+} from "./bridgeMcpGrants";
 import type { SessionSkillsResult } from "./composerCommands";
 import { loopSchedule, type LoopsList } from "./loopsApi";
 import { subscribeMcpHubChanged } from "./mcpGrantsApi";
@@ -27,8 +31,9 @@ export type RoleDriverUi = {
   store: { getSnapshot(): NexusSnapshot; refresh(): Promise<unknown> };
   ctx: { backend: { invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> } };
   bridgeMcpGrants?: BridgeMcpGrantsClient;
-  isLocalBridgeMcpGrantsReadReady?(expectedGatewayUrl?: string | null): boolean;
-  isLocalBridgeMcpGrantsWriteReady?(expectedGatewayUrl?: string | null): boolean;
+  isLocalBridgeMcpGrantsReadReady?(scope?: BridgeMcpGrantsTargetScope): boolean;
+  isLocalBridgeMcpGrantsWriteReady?(scope?: BridgeMcpGrantsTargetScope): boolean;
+  shouldBlockGatewayMcpGrantsFallback?(scope?: BridgeMcpGrantsTargetScope): boolean;
   setAgentJobRole(agentRef: string, jobRole: string | null, expectedGatewayUrl?: string): Promise<void>;
   sendAgentDm(input: {
     agentId: string;
@@ -232,7 +237,10 @@ export function createNexusRoleDriver(ui: RoleDriverUi): RoleAgentDriver {
     },
     async readMcpGrantsEffective(agentId, opts): Promise<RoleMcpGrantEffectiveResult> {
       if (ui.bridgeMcpGrants && ui.isLocalBridgeMcpGrantsReadReady?.(opts?.expectedGatewayUrl)) {
-        return (await ui.bridgeMcpGrants.effective(agentId)) as unknown as RoleMcpGrantEffectiveResult;
+        return (await ui.bridgeMcpGrants.effective(agentId, opts?.expectedGatewayUrl)) as unknown as RoleMcpGrantEffectiveResult;
+      }
+      if (ui.shouldBlockGatewayMcpGrantsFallback?.(opts?.expectedGatewayUrl)) {
+        throw new Error("Local Nexus MCP access is unavailable while switching sources.");
       }
       return ui.ctx.backend.invoke<RoleMcpGrantEffectiveResult>("mcp_grants_effective", {
         agent: agentId,
@@ -243,12 +251,19 @@ export function createNexusRoleDriver(ui: RoleDriverUi): RoleAgentDriver {
     },
     async grantMcpAccess(args): Promise<unknown> {
       if (ui.bridgeMcpGrants && ui.isLocalBridgeMcpGrantsWriteReady?.(args.expectedGatewayUrl)) {
-        return ui.bridgeMcpGrants.grant(generateMcpGrantCallId("mcp-grant"), {
-          agent: args.agent,
-          target: args.target,
-          note: args.note,
-          expectedRevision: args.expectedRevision,
-        });
+        return ui.bridgeMcpGrants.grant(
+          generateMcpGrantCallId("mcp-grant"),
+          {
+            agent: args.agent,
+            target: args.target,
+            note: args.note,
+            expectedRevision: args.expectedRevision,
+          },
+          args.expectedGatewayUrl,
+        );
+      }
+      if (ui.shouldBlockGatewayMcpGrantsFallback?.(args.expectedGatewayUrl)) {
+        throw new Error("Enable bridge sending to change MCP access without the Gateway.");
       }
       return ui.ctx.backend.invoke("mcp_grants_grant", {
         agent: args.agent,
@@ -262,12 +277,19 @@ export function createNexusRoleDriver(ui: RoleDriverUi): RoleAgentDriver {
     },
     async revokeMcpAccess(args): Promise<unknown> {
       if (ui.bridgeMcpGrants && ui.isLocalBridgeMcpGrantsWriteReady?.(args.expectedGatewayUrl)) {
-        return ui.bridgeMcpGrants.revoke(generateMcpGrantCallId("mcp-revoke"), {
-          agent: args.agent,
-          target: args.target,
-          note: args.note,
-          expectedRevision: args.expectedRevision,
-        });
+        return ui.bridgeMcpGrants.revoke(
+          generateMcpGrantCallId("mcp-revoke"),
+          {
+            agent: args.agent,
+            target: args.target,
+            note: args.note,
+            expectedRevision: args.expectedRevision,
+          },
+          args.expectedGatewayUrl,
+        );
+      }
+      if (ui.shouldBlockGatewayMcpGrantsFallback?.(args.expectedGatewayUrl)) {
+        throw new Error("Enable bridge sending to change MCP access without the Gateway.");
       }
       return ui.ctx.backend.invoke("mcp_grants_revoke", {
         agent: args.agent,
@@ -281,11 +303,18 @@ export function createNexusRoleDriver(ui: RoleDriverUi): RoleAgentDriver {
     },
     async resetMcpAccess(args): Promise<unknown> {
       if (ui.bridgeMcpGrants && ui.isLocalBridgeMcpGrantsWriteReady?.(args.expectedGatewayUrl)) {
-        return ui.bridgeMcpGrants.reset(generateMcpGrantCallId("mcp-reset"), {
-          agent: args.agent,
-          target: args.target,
-          expectedRevision: args.expectedRevision,
-        });
+        return ui.bridgeMcpGrants.reset(
+          generateMcpGrantCallId("mcp-reset"),
+          {
+            agent: args.agent,
+            target: args.target,
+            expectedRevision: args.expectedRevision,
+          },
+          args.expectedGatewayUrl,
+        );
+      }
+      if (ui.shouldBlockGatewayMcpGrantsFallback?.(args.expectedGatewayUrl)) {
+        throw new Error("Enable bridge sending to change MCP access without the Gateway.");
       }
       return ui.ctx.backend.invoke("mcp_grants_reset", {
         agent: args.agent,

@@ -27,13 +27,10 @@ const ALLOWED_REQUEST_METHODS = new Set([
 
 const ALLOWED_CORE_QUERIES = new Set([
   "whoami",
-  "agents.roster",
   "session.history",
   "session.history.block",
   "local.sessionQueue.read",
   "questions.pending",
-  "harness.availability",
-  "harness.models",
   "agent.acp.state",
   "agent.doctor",
   "agent.runtime.list",
@@ -49,21 +46,10 @@ const ALLOWED_CORE_QUERIES = new Set([
   "session.skills",
   "agent.access",
   "agent.activity",
-  "mcp_hub.list",
-  "mcp_hub.effective",
-  "mcp_hub.audit",
-  "mcp_hub.global",
-  "accounts.list",
-  "accounts.get",
-  "accounts.removal",
-  "accounts.login.harnesses",
-  "accounts.login.status",
-  "accounts.proxy.get",
   "plugin.list",
 ]);
 
 const ALLOWED_LIVE_COMMANDS = new Set([
-  "chat.prompt",
   "chat.send",
   "chat.stop",
   "chat.steer",
@@ -71,11 +57,8 @@ const ALLOWED_LIVE_COMMANDS = new Set([
   "question.answer",
   "agent.model",
   "agent.effort",
-  "agent.spawn",
-  "agent.stop",
   "agent.evict",
   "agent.delete",
-  "agent.resume",
   "agent.restart",
   "agent.rename",
   "agent.kill",
@@ -97,41 +80,15 @@ const ALLOWED_LIVE_COMMANDS = new Set([
   "topic.subscribe",
   "topic.unsubscribe",
   "unread.seen",
-  "mcp_hub.grant",
-  "mcp_hub.revoke",
-  "mcp_hub.reset",
-  "mcp_hub.set_global",
-  "accounts.rename",
-  "accounts.pause",
-  "accounts.resume",
-  "accounts.usage.refresh",
-  "accounts.refreshUsage",
-  "accounts.remove",
-  "accounts.proxy.set",
-  "accounts.setProxy",
-  "accounts.attach",
-  "accounts.detach",
-  "accounts.login.start",
-  "accounts.login.cancel",
 ]);
 
 const LONG_LIFECYCLE_COMMANDS = new Set([
-  "agent.spawn",
-  "agent.resume",
   "agent.restart",
   "agent.switch_mode",
   "session.fork",
   "session.rewind",
 ]);
 const LONG_LIFECYCLE_TIMEOUT_MS = 90_000;
-
-const EXTENDED_TIMEOUT_LIVE_COMMANDS = new Set([
-  "accounts.remove",
-  "accounts.usage.refresh",
-  "accounts.refreshUsage",
-  "accounts.login.start",
-]);
-const EXTENDED_ACCOUNT_COMMAND_TIMEOUT_MS = 35_000;
 
 const MAX_CACHED_OPEN_TURNS = 256;
 const MAX_CACHED_FRAMES = 20_000;
@@ -309,7 +266,7 @@ function computeStateEventKey(eventName, data) {
   return null;
 }
 
-function createBridgeLiveHost({ load, nexusHome, warn = () => {} }) {
+function createBridgeLiveHost({ load, nexusHome, windows, previousDismissals, warn = () => {} }) {
   let client = null;
   let lastStatus = { available: false, reason: "not_started" };
   let baseSubscribed = null;
@@ -321,7 +278,7 @@ function createBridgeLiveHost({ load, nexusHome, warn = () => {} }) {
   const completedTurnKeys = new Set();
   const recentRecordedTurns = [];
   const latestStateEvents = new Map();
-  const subscribers = new Set();
+  const subscribers = new Map();
   const statusListeners = new Set();
 
   function notifyStatus() {
@@ -737,7 +694,7 @@ function createBridgeLiveHost({ load, nexusHome, warn = () => {} }) {
   }
 
   function broadcast(payload) {
-    for (const wc of [...subscribers]) {
+    for (const wc of subscribers.keys()) {
       if (wc.isDestroyed()) {
         subscribers.delete(wc);
         continue;
@@ -764,6 +721,7 @@ function createBridgeLiveHost({ load, nexusHome, warn = () => {} }) {
         nexusHome: home,
         onEvent(event) {
           if (event.type === "status") {
+            if (!event.status.available || event.status.daemonBootId !== lastStatus.daemonBootId) windows?.reset();
             lastStatus = event.status;
             if (!event.status.available) resetCatchupState();
             notifyStatus();
@@ -771,6 +729,9 @@ function createBridgeLiveHost({ load, nexusHome, warn = () => {} }) {
             seedFromSubscribed(event);
           } else if (event.type === "event") {
             recordLiveEvent(event);
+          } else if (event.type === "gap") {
+            for (const wc of subscribers.keys()) subscribers.set(wc, Symbol());
+            windows?.reset();
           }
           broadcast(event);
         },
@@ -791,7 +752,8 @@ function createBridgeLiveHost({ load, nexusHome, warn = () => {} }) {
       if (assertMainFrame) assertMainFrame(event, "subscribe bridge live");
       const wc = event.sender;
       const alreadySubscribed = subscribers.has(wc);
-      subscribers.add(wc);
+      if (alreadySubscribed) windows?.retire(wc);
+      subscribers.set(wc, Symbol());
       if (!alreadySubscribed) {
         wc.once("destroyed", () => {
           subscribers.delete(wc);
@@ -812,6 +774,14 @@ function createBridgeLiveHost({ load, nexusHome, warn = () => {} }) {
         }
       } catch {}
     });
+    if (windows) ipcMain.handle("lens:nexus-connect", async event => {
+      if (assertMainFrame) assertMainFrame(event, "connect to local Nexus");
+      const status = lastStatus, subscription = subscribers.get(event.sender);
+      const current = () => status.available && status === lastStatus && !!subscription &&
+        subscribers.get(event.sender) === subscription;
+      if (!current()) return;
+      return windows.grant(event, status.daemonBootId, current);
+    });
     ipcMain.handle(REQUEST_CHANNEL, async (event, payload) => {
       if (assertMainFrame) assertMainFrame(event, "request bridge live");
       const method = typeof payload?.method === "string" ? payload.method : "";
@@ -823,13 +793,18 @@ function createBridgeLiveHost({ load, nexusHome, warn = () => {} }) {
           ? payload.params
           : {};
       // Never accept an operatorProof from renderer IPC; only the main process signs commands.
-      const params = Object.prototype.hasOwnProperty.call(rawParams, "operatorProof")
+      let params = Object.prototype.hasOwnProperty.call(rawParams, "operatorProof")
         ? (() => {
             const copy = { ...rawParams };
             delete copy.operatorProof;
             return copy;
           })()
         : rawParams;
+      let dismissalScope;
+      if (method === "core.query" && params.method === "local.sessionQueue.read" && params.dismissalScope) {
+        dismissalScope = params.dismissalScope;
+        params = { method: params.method, params: params.params };
+      }
       if (method === "core.query") {
         const innerMethod = typeof params.method === "string" ? params.method : "";
         if (!ALLOWED_CORE_QUERIES.has(innerMethod)) {
@@ -844,8 +819,6 @@ function createBridgeLiveHost({ load, nexusHome, warn = () => {} }) {
         }
         if (LONG_LIFECYCLE_COMMANDS.has(innerMethod)) {
           requestOptions = { timeoutMs: LONG_LIFECYCLE_TIMEOUT_MS };
-        } else if (EXTENDED_TIMEOUT_LIVE_COMMANDS.has(innerMethod)) {
-          requestOptions = { timeoutMs: EXTENDED_ACCOUNT_COMMAND_TIMEOUT_MS };
         }
       }
       ensureStarted();
@@ -856,6 +829,16 @@ function createBridgeLiveHost({ load, nexusHome, warn = () => {} }) {
         const result = requestOptions
           ? await client.request(method, params, requestOptions)
           : await client.request(method, params);
+        if (previousDismissals && dismissalScope && Array.isArray(result?.commands) &&
+            result.commands.some(command => command.state === "failed")) {
+          try {
+            const viewer = await client.request("core.query", { method: "whoami", params: {} });
+            const dismissed = previousDismissals(dismissalScope, viewer, params.params, result);
+            return { ok: true, result: { ...result, dismissed } };
+          } catch {
+            warn("lens.queue.previous_dismissals_unavailable");
+          }
+        }
         return { ok: true, result };
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
@@ -878,6 +861,7 @@ function createBridgeLiveHost({ load, nexusHome, warn = () => {} }) {
       }
     });
     ipcMain.on(UNSUBSCRIBE_CHANNEL, (event) => {
+      windows?.retire(event.sender);
       subscribers.delete(event.sender);
       if (subscribers.size === 0) {
         client?.resetOffsets?.();
@@ -891,6 +875,7 @@ function createBridgeLiveHost({ load, nexusHome, warn = () => {} }) {
   }
 
   function stop() {
+    windows?.reset();
     subscribers.clear();
     resetCatchupState();
     client?.stop?.();
@@ -899,10 +884,29 @@ function createBridgeLiveHost({ load, nexusHome, warn = () => {} }) {
     notifyStatus();
   }
 
+  async function commandStatus(callId) {
+    const clean = typeof callId === "string" ? callId.trim() : "";
+    if (!clean) {
+      return { ok: false, error: "callId is required", kind: "invalid" };
+    }
+    ensureStarted();
+    if (!client || typeof client.request !== "function") {
+      return { ok: false, error: lastStatus?.reason || "bridge_unavailable", kind: "unavailable" };
+    }
+    try {
+      const result = await client.request("live.command.status", { callId: clean });
+      return { ok: true, result };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return { ok: false, error: message, kind: "unavailable" };
+    }
+  }
+
   return {
     connect,
     stop,
     onStatusChange,
+    commandStatus,
     getStatus: () => lastStatus,
   };
 }

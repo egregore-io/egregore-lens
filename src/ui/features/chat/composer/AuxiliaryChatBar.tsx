@@ -52,6 +52,7 @@ import type {
   ControlRequestFormField,
   ControlRequestSettledNotice,
 } from "@/ui/workbench/contracts";
+import { RetryConfirmation } from "../RetryConfirmation";
 import { useChatContract } from "../chatContractContext";
 import { useScaffoldPort } from "@/stores/ai/scaffolds";
 import { fireUserAction, runUserAction } from "@/stores/userActions";
@@ -1465,22 +1466,24 @@ function DurableQueueRow({
           {displayContent}
         </span>
       )}
-      <span
-        aria-label={`Queue state: ${displayLabel}`}
-        className="lens-composer-auxbar-meta lens-composer-queue-state"
-        title={message.error ?? (readOnlyTerminalNote ? "Edits happen in the terminal" : displayLabel)}
-      >
-        {displayLabel}
-      </span>
-      {message.actionError ? (
+      <span className="lens-composer-queue-status">
         <span
-          role="alert"
-          className="lens-composer-auxbar-meta lens-composer-queue-state lens-composer-queue-action-error"
-          title={message.actionError}
+          aria-label={`Queue state: ${displayLabel}`}
+          className="lens-composer-auxbar-meta lens-composer-queue-state"
+          title={message.error ?? (readOnlyTerminalNote ? "Edits happen in the terminal" : displayLabel)}
         >
-          {message.actionError}
+          {displayLabel}
         </span>
-      ) : null}
+        {message.actionError ? (
+          <span
+            role="alert"
+            className="lens-composer-auxbar-meta lens-composer-queue-state lens-composer-queue-action-error"
+            title={message.actionError}
+          >
+            {message.actionError}
+          </span>
+        ) : null}
+      </span>
       {readOnlyTerminalNote ? (
         <span
           className="lens-composer-auxbar-meta lens-composer-queue-state"
@@ -1604,52 +1607,39 @@ function DurableQueueRow({
             </IconButton>
           ) : null}
         </>
-      ) : isClientQueue && state === "claimed" ? null : isClientQueue &&
-        state === "failed" ? (
-        <>
-          {/* Retry only for a send proven not admitted. A delivery-unknown
-              row may already have run; it offers Remove only. */}
+      ) : isClientQueue && state === "claimed" ? null : state === "failed" ? (
+        <span className="lens-composer-failed-actions">
+          {/* Changing the source, session, or failed attempt closes any open
+              confirmation. An unconfirmed delivery never offers Retry. */}
           {onRetry && !uncertain ? (
-            <Button
-              type="button"
+            <RetryConfirmation
+              attemptKey={JSON.stringify([
+                isClientQueue, message.id, message.commandId, message.clientMessageId,
+                message.sessionId, message.revision, message.sequence, message.claimToken,
+                message.content, message.attachments, message.mode,
+              ])}
               disabled={pendingAction !== null}
-              onClick={() => invoke(onRetry, "retry")}
-              variant="ghost"
-              size="xs"
-              title="Queue this message again; it is sent in order once the agent is free"
+              timestamp={message.timestamp}
+              content={displayContent}
+              onRetry={() => invoke(onRetry, "retry")}
             >
-              Retry
-            </Button>
+              {(requestRetry) => (
+                <Button
+                  type="button"
+                  disabled={pendingAction !== null}
+                  onClick={requestRetry}
+                  variant="ghost"
+                  size="xs"
+                  title={isClientQueue
+                    ? "Queue this message again; it is sent in order once the agent is free"
+                    : "Retry sending this message with the same client message id"}
+                >
+                  Retry
+                </Button>
+              )}
+            </RetryConfirmation>
           ) : null}
-          {onDismiss ? (
-            <IconButton
-              type="button"
-              disabled={pendingAction !== null}
-              onClick={() => invoke(onDismiss, "remove")}
-              variant="ghost"
-              size="icon-xs"
-              aria-label="Remove failed message"
-              title="Remove this message from the queue"
-            >
-              <Trash2 className="lens-composer-icon-sm" />
-            </IconButton>
-          ) : null}
-        </>
-      ) : !isClientQueue && state === "failed" && ((onRetry && !uncertain) || onDismiss || onDiscard) ? (
-        <>
-          {onRetry && !uncertain ? (
-            <Button
-              type="button"
-              disabled={pendingAction !== null}
-              onClick={() => invoke(onRetry, "retry")}
-              variant="ghost"
-              size="xs"
-              title="Retry sending this message with the same client message id"
-            >
-              Retry
-            </Button>
-          ) : null}
-          {onDiscard ? (
+          {!isClientQueue && onDiscard ? (
             <IconButton
               type="button"
               disabled={pendingAction !== null}
@@ -1665,20 +1655,21 @@ function DurableQueueRow({
             <IconButton
               type="button"
               disabled={pendingAction !== null}
-              onClick={() => void onDismiss()}
+              onClick={() => invoke(onDismiss, isClientQueue ? "remove" : "dismiss")}
               variant="ghost"
               size="icon-xs"
-              aria-label="Dismiss queue message"
-              title="Dismiss this queue status from the composer"
+              aria-label={isClientQueue ? "Remove failed message" : "Dismiss queue message"}
+              title={isClientQueue ? "Remove this message from the queue" : "Dismiss this queue status from the composer"}
             >
               <Trash2 className="lens-composer-icon-sm" />
             </IconButton>
           ) : null}
-        </>
+        </span>
       ) : onDismiss ? (
         <IconButton
           type="button"
-          onClick={() => void onDismiss()}
+          disabled={pendingAction !== null}
+          onClick={() => invoke(onDismiss, "dismiss")}
           variant="ghost"
           size="icon-xs"
           aria-label="Dismiss queue message"

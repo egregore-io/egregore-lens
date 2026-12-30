@@ -406,7 +406,7 @@ export function YourProfilePage(_props: NativeSettingsRenderProps) {
   }, [savedEmail, emailDirty]);
 
   const liveName = nameDraft.trim() || savedName || "You";
-  const canEdit = Boolean(provider && snapshot.connected && profile);
+  const canEdit = Boolean(provider && snapshot.connected && profile && snapshot.canEdit !== false);
 
   const matchesActiveScope = (
     startProfile: OperatorProfileRecord,
@@ -427,7 +427,7 @@ export function YourProfilePage(_props: NativeSettingsRenderProps) {
   const commitName = () => {
     const startProfile = latestProfileRef.current;
     const startProfileKey = profileKeyRef.current;
-    if (!provider || !startProfile || !startProfileKey || !nameDirty) return;
+    if (!canEdit || !provider || !startProfile || !startProfileKey || !nameDirty) return;
     const rev = nameEditRevRef.current;
     const trimmed = nameDraft.trim();
     const validationError = validateDisplayName(trimmed, !startProfile.ownerProfileSupported);
@@ -503,6 +503,7 @@ export function YourProfilePage(_props: NativeSettingsRenderProps) {
     const startProfile = latestProfileRef.current;
     const startProfileKey = profileKeyRef.current;
     if (
+      !canEdit ||
       !provider ||
       !startProfile ||
       !startProfile.ownerProfileSupported ||
@@ -565,6 +566,7 @@ export function YourProfilePage(_props: NativeSettingsRenderProps) {
     const startProfile = latestProfileRef.current;
     const startProfileKey = profileKeyRef.current;
     if (
+      !canEdit ||
       !provider ||
       !startProfile ||
       !startProfile.ownerProfileSupported ||
@@ -605,7 +607,7 @@ export function YourProfilePage(_props: NativeSettingsRenderProps) {
   const handleDrawAnother = async () => {
     const startProfile = latestProfileRef.current;
     const startProfileKey = profileKeyRef.current;
-    if (!provider || !startProfile || !startProfileKey || avatarBusy) return;
+    if (!canEdit || !provider || !startProfile || !startProfileKey || avatarBusy) return;
     const reqId = avatarReqIdRef.current + 1;
     avatarReqIdRef.current = reqId;
     setAvatarBusy(true);
@@ -638,7 +640,7 @@ export function YourProfilePage(_props: NativeSettingsRenderProps) {
     event.target.value = "";
     const startProfile = latestProfileRef.current;
     const startProfileKey = profileKeyRef.current;
-    if (!file || !provider || !startProfile || !startProfileKey) return;
+    if (!canEdit || !file || !provider || !startProfile || !startProfileKey) return;
     const reqId = avatarReqIdRef.current + 1;
     avatarReqIdRef.current = reqId;
     setAvatarBusy(true);
@@ -730,8 +732,9 @@ export function YourProfilePage(_props: NativeSettingsRenderProps) {
   const profileLoadFailed =
     snapshot.connected &&
     (Boolean(snapshot.error) || (!profile && snapshot.status === "unavailable"));
+  const devicesConnected = snapshot.connected && snapshot.canEdit !== false;
   const devicesFailed =
-    snapshot.connected &&
+    devicesConnected &&
     (Boolean(snapshot.devicesError) || snapshot.devicesStatus === "unavailable");
 
   return (
@@ -754,6 +757,10 @@ export function YourProfilePage(_props: NativeSettingsRenderProps) {
             </button>
           ) : null}
         </div>
+      ) : snapshot.canEdit === false && profile ? (
+        <p className="lens-yp-name-note" role="status">
+          This profile is read-only right now.
+        </p>
       ) : null}
 
       <div className="lens-yp-top">
@@ -959,7 +966,7 @@ export function YourProfilePage(_props: NativeSettingsRenderProps) {
                 snapshot.passkeys,
                 snapshot.devicesStatus,
                 devicesFailed,
-                snapshot.connected,
+                devicesConnected,
               )}
             </small>
           </span>

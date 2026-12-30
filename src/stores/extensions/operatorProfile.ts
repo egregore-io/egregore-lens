@@ -55,6 +55,7 @@ export type OperatorProfileDevice = Readonly<{
 export type OperatorProfileSnapshot = Readonly<{
   status: "idle" | "loading" | "ready" | "unavailable";
   connected: boolean;
+  canEdit?: boolean;
   profile: OperatorProfileRecord | null;
   fallbackName: string | null;
   devicesStatus: "idle" | "loading" | "ready" | "unavailable";
@@ -81,6 +82,7 @@ export type OperatorProfileProvider = Readonly<{
 const EMPTY_SNAPSHOT: OperatorProfileSnapshot = Object.freeze({
   status: "unavailable",
   connected: false,
+  canEdit: false,
   profile: null,
   fallbackName: null,
   devicesStatus: "unavailable",

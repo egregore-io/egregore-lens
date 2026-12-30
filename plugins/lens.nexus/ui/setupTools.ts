@@ -82,7 +82,9 @@ function load(ui: NexusUi, shelf: Shelf, key: string, { source, kind, project, f
     backend.invoke<RoleAgentConfigReadResult>("agent_config_read", where).catch(() => null),
     ui.isLocalBridgeMcpGrantsReadReady?.()
       ? ui.bridgeMcpGrants.global().catch(() => null)
-      : backend.invoke<McpGrantGlobalResponse>("mcp_grants_global", {}).catch(() => null),
+      : ui.shouldBlockGatewayMcpGrantsFallback?.()
+        ? Promise.resolve(null)
+        : backend.invoke<McpGrantGlobalResponse>("mcp_grants_global", {}).catch(() => null),
   ]).then(([library, config, hub]) => library ? readSetupTools(library, config, hub) : null, () => null).then(tools => {
     if (shelf.read !== read) return;
     read.set(key, tools);

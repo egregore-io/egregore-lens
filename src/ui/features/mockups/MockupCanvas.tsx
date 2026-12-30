@@ -90,14 +90,17 @@ export function MockupCanvas(props: MockupCanvasProps) {
   const focus = notes.find(note => note.id === (reveal?.id ?? jumpTo?.id));
   const focusKey = focus?.anchor.key;
   // Only send element paths and their original quotes, never discussion text.
+  const draftKey = props.draftAnchor?.key;
+  const draftQuote = props.draftAnchor?.quote;
   const targetSpec = useMemo(() => {
     const unique = new Map<string, {key:string; quote?:string}>();
+    if (draftKey) unique.set(draftKey, { key: draftKey, quote: draftQuote });
     for (const {anchor: {key, quote}} of focus ? [focus, ...notes] : notes) {
       if (key && !unique.has(key)) unique.set(key, {key, quote});
       if (unique.size === 512) break;
     }
     return JSON.stringify([...unique.values()]);
-  }, [notes, focus]);
+  }, [notes, focus, draftKey, draftQuote]);
   // Thread edits and scrolling recreate note objects; don't re-arm the guest
   // or interrupt its own scroll unless actual targets changed.
   const targets = useMemo<{key:string;quote?:string}[]>(() => JSON.parse(targetSpec), [targetSpec]);
@@ -106,7 +109,9 @@ export function MockupCanvas(props: MockupCanvasProps) {
   const hidden = useMemo(() => new Set(geometry.filter(a => a.hidden).map(a => a.key)), [geometry]);
   const missing = useMemo(() => notes.filter(n => n.anchor.key && measured.get(n.anchor.key) === null && !hidden.has(n.anchor.key))
     .map(n => n.id), [notes, measured, hidden]);
+  const draftMissing = Boolean(draftKey && measured.get(draftKey) === null && !hidden.has(draftKey));
   useEffect(() => { props.onMissingNotes?.(missing); }, [missing, props.onMissingNotes]);
+  useEffect(() => { props.onDraftMissing?.(draftMissing); }, [draftMissing, props.onDraftMissing]);
   const positioned = notes.flatMap(note => {
     const rect = note.anchor.key ? measured.get(note.anchor.key) : undefined;
     if (rect === null) return [];

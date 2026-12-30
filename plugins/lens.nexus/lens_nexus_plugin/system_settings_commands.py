@@ -37,6 +37,12 @@ class SystemStatusArgs(BaseModel):
     )
 
 
+class SystemCheckupArgs(SystemStatusArgs):
+    program_issues: dict[StrictStr, StrictStr] = Field(
+        default_factory=dict, alias="programIssues", max_length=64
+    )
+
+
 class SystemDlqActionArgs(BaseModel):
     model_config = ConfigDict(extra="forbid", populate_by_name=True, hide_input_in_errors=True)
 
@@ -420,7 +426,7 @@ class SystemSettingsCommands:
         }
 
     async def system_checkup(
-        self, body: SystemStatusArgs, app_handle: Any
+        self, body: SystemCheckupArgs, app_handle: Any
     ) -> dict[str, Any]:
         """Run a real local Nexus check-up across daemon reachability, plugins, agents, and harnesses."""
         self._check_scope(
@@ -486,28 +492,16 @@ class SystemSettingsCommands:
                         }
                     )
 
-        try:
-            harnesses = await _daemon_ipc.query_harness_availability(nexus_home=home)
-        except _daemon_ipc.DaemonIpcUnavailable:
-            harnesses = None
-        raw_harnesses = harnesses.get("harnesses") if isinstance(harnesses, dict) else None
-        if isinstance(raw_harnesses, list):
-            for item in raw_harnesses:
-                if not isinstance(item, dict):
-                    continue
-                kind = _text(item.get("kind") or item.get("id"))
-                installed = item.get("installed") is True or item.get("available") is True
-                err = _text(item.get("error") or item.get("reason"))
-                if kind and installed and err:
-                    findings.append(
-                        {
-                            "id": f"harness:{kind}",
-                            "title": f"{kind} reported a setup issue",
-                            "detail": err,
-                            "actionLabel": "Open harness",
-                            "actionTarget": {"kind": "harness", "harness": kind},
-                        }
-                    )
+        for kind, err in body.program_issues.items():
+            findings.append(
+                {
+                    "id": f"harness:{kind}",
+                    "title": f"{kind} reported a setup issue",
+                    "detail": err,
+                    "actionLabel": "Open harness",
+                    "actionTarget": {"kind": "harness", "harness": kind},
+                }
+            )
 
         rec_info = await asyncio.to_thread(inspect_recording_root, home)
         if rec_info.get("error"):

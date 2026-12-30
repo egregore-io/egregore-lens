@@ -155,4 +155,44 @@ describe("LiveStreamClient", () => {
 
     client.dispose();
   });
+
+  it("reports a throwing worker.terminate() once while still spawning a replacement worker and requesting a fresh port", () => {
+    vi.useFakeTimers();
+    let nowMs = 0;
+    const workers: FakeWorker[] = [];
+    const errors: unknown[] = [];
+    const portNeeded: number[] = [];
+    const client = new LiveStreamClient({
+      createWorker: () => {
+        const w = new FakeWorker();
+        if (workers.length === 0) {
+          w.terminate = () => {
+            w.terminated = true;
+            throw new Error("terminate failed");
+          };
+        }
+        workers.push(w);
+        return w as unknown as Worker;
+      },
+      scheduleFrame: () => 1,
+      cancelFrame: () => {},
+      heartbeatIntervalMs: 1_000,
+      heartbeatTimeoutMs: 2_500,
+      now: () => nowMs,
+      onPortNeeded: (n) => portNeeded.push(n),
+      onListenerError: (err) => errors.push(err),
+    });
+
+    client.start();
+    nowMs = 4_000;
+    vi.advanceTimersByTime(1_000);
+
+    expect(workers[0]!.terminated).toBe(true);
+    expect(errors).toHaveLength(1);
+    expect((errors[0] as Error).message).toBe("terminate failed");
+    expect(workers).toHaveLength(2);
+    expect(portNeeded).toEqual([1]);
+
+    client.dispose();
+  });
 });

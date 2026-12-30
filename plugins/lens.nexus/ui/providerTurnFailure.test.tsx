@@ -85,6 +85,7 @@ describe("Mid-stream and exhausted provider errors surface failed turn with Retr
           clientMessageId: "cmsg_drafter_2",
           ts: 3_000,
         }}
+        input={{ attemptKey: "s_drafter:cmsg_drafter_2", timestamp: 2_000, content: "Original prompt" }}
         onRetry={onRetry}
         onDismiss={onDismiss}
       />,
@@ -95,6 +96,9 @@ describe("Mid-stream and exhausted provider errors surface failed turn with Retr
     expect(alert.textContent).toContain("queued to re-deliver automatically on recovery");
 
     fireEvent.click(screen.getByRole("button", { name: "Retry failed turn" }));
+    expect(onRetry).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog").textContent).toContain("Original prompt");
+    fireEvent.click(screen.getByRole("button", { name: "Send again" }));
     await waitFor(() => expect(onRetry).toHaveBeenCalledTimes(1));
 
     fireEvent.click(screen.getByRole("button", { name: "Dismiss turn failure" }));

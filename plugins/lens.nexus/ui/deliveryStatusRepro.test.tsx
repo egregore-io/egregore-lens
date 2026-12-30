@@ -328,13 +328,16 @@ describe("a sent bubble shows delivered only once the harness accepts it", () =>
       expect(screen.getByText("just now I noticed a redraw problem")).toBeTruthy();
     });
 
-    // Bubble must NOT vanish and must show "Not delivered" + "Resend"
-    expect(screen.getAllByText(/Not delivered/i)).toHaveLength(1);
+    // Bubble must NOT vanish and must show "Interrupted before reply" + "Resend"
+    expect(screen.getAllByText("Interrupted before reply")).toHaveLength(1);
     const resendButton = screen.getByRole("button", { name: /Resend/i });
     expect(resendButton).toBeTruthy();
 
     await act(async () => {
       fireEvent.click(resendButton);
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send again" }));
     });
 
     await waitFor(() => {
@@ -378,7 +381,7 @@ describe("a sent bubble shows delivered only once the harness accepts it", () =>
         screen.getByText("Prompt accepted then retroactively cancelled"),
       ).toBeTruthy();
     });
-    expect(screen.queryByText(/Not delivered/i)).toBeNull();
+    expect(screen.queryByText(/Not delivered|Interrupted before reply|Cancelled before reply/i)).toBeNull();
 
     // Gateway emits retroactive queue_transition: completed -> cancelled (-32004)
     const laneKey = ui.sessionLaneKey("planner", AUTHORITY);
@@ -410,7 +413,7 @@ describe("a sent bubble shows delivered only once the harness accepts it", () =>
       expect(
         screen.getByText("Prompt accepted then retroactively cancelled"),
       ).toBeTruthy();
-      expect(screen.getByText(/Not delivered/i)).toBeTruthy();
+      expect(screen.getByText("Cancelled before reply")).toBeTruthy();
       expect(screen.getByRole("button", { name: /Resend/i })).toBeTruthy();
     });
   });
@@ -589,7 +592,7 @@ describe("a sent bubble shows delivered only once the harness accepts it", () =>
 
     await waitFor(() => {
       expect(screen.getByText("Live prompt later cancelled")).toBeTruthy();
-      expect(screen.getByText(/Not delivered/i)).toBeTruthy();
+      expect(screen.getByText("Cancelled before reply")).toBeTruthy();
       expect(screen.getByRole("button", { name: /Resend/i })).toBeTruthy();
     });
   });
@@ -642,12 +645,54 @@ describe("a sent bubble shows delivered only once the harness accepts it", () =>
 
     await waitFor(() => {
       expect(screen.getByText("Mixed live+saved interrupted prompt")).toBeTruthy();
-      expect(screen.getByText(/Not delivered/i)).toBeTruthy();
+      expect(screen.getByText("Interrupted before reply")).toBeTruthy();
       expect(screen.getByRole("button", { name: /Resend/i })).toBeTruthy();
     });
   });
 
-  it("sending a new message after Stop auto-resends the interrupted message first and clears Not delivered + Resend", async () => {
+  it("provider Retry requires a unique original input and never substitutes the latest prompt", async () => {
+    const { ui, sentPrompts } = makeUi({
+      savedEvents: [
+        savedHookEvent(58901, {
+          kind: "user_input", data: { text: "Original request", clientMessageId: "original" },
+        }, 1765200050000),
+        savedHookEvent(58902, {
+          kind: "user_input", data: { text: "Later request", clientMessageId: "later" },
+        }, 1765200051000),
+      ],
+    });
+    await ui.store.refresh();
+    const Conversation = makeConversation(ui);
+    render(<Conversation params={{ mode: "session", target: "planner", ...AUTHORITY }}
+      active close={() => {}} updateParams={() => {}} />);
+    await screen.findByText("Later request");
+    const fail = (clientMessageIds: string[], ts: number) => act(() => {
+      ui.sessionStream.apply({
+        session: ui.sessionLaneKey("planner", AUTHORITY),
+        runtimeSessionId: AGENT_IDS.sessionId,
+        op: "delivery_status",
+        delivery: {
+          kind: "proxy_error", stage: "failed", tier: "proxy", state: "failed",
+          sessionId: AGENT_IDS.sessionId, clientMessageIds, ts, midStream: true,
+          errorKind: "network", reason: "Connection dropped",
+        },
+      });
+    });
+    fail(["original", "later"], 1765200052000);
+    const retry = () => screen.getByRole("button", { name: "Retry failed turn" });
+    expect(retry().hasAttribute("disabled")).toBe(true);
+    fail(["missing"], 1765200053000);
+    expect(retry().hasAttribute("disabled")).toBe(true);
+    fail(["original"], 1765200054000);
+    fireEvent.click(retry());
+    expect(sentPrompts).toHaveLength(0);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send again" }));
+    });
+    expect(sentPrompts.map(({ message }) => message)).toEqual(["Original request"]);
+  });
+
+  it("fresh Send leaves a restored interrupted prompt available for explicit Resend", async () => {
     const interruptedCid = "lens:nexus:planner:interrupted:stopped1";
     const savedEvents = [
       savedHookEvent(
@@ -689,7 +734,7 @@ describe("a sent bubble shows delivered only once the harness accepts it", () =>
 
     await waitFor(() => {
       expect(screen.getByText("laright checking")).toBeTruthy();
-      expect(screen.getByText(/Not delivered/i)).toBeTruthy();
+      expect(screen.getByText("Interrupted before reply")).toBeTruthy();
       expect(screen.getByRole("button", { name: /Resend/i })).toBeTruthy();
     });
 
@@ -700,18 +745,9 @@ describe("a sent bubble shows delivered only once the harness accepts it", () =>
       fireEvent.click(screen.getByRole("button", { name: "Send" }));
     });
 
-    await waitFor(() => {
-      expect(sentPrompts).toHaveLength(2);
-    });
-    expect(sentPrompts[0]?.message).toBe("laright checking");
-    expect(sentPrompts[0]?.clientMessageId).not.toBe(interruptedCid);
-    expect(sentPrompts[1]?.message).toBe("there?");
-
-    // Interrupted bubble must no longer show "Not delivered" / manual "Resend".
-    await waitFor(() => {
-      expect(screen.queryByText(/Not delivered/i)).toBeNull();
-      expect(screen.queryByRole("button", { name: /Resend/i })).toBeNull();
-    });
+    expect(sentPrompts.map(({ message }) => message)).toEqual(["there?"]);
+    expect(screen.getByText("Interrupted before reply")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Resend/i })).toBeTruthy();
   });
 
   it.each([false, true])("a fresh send does not wait for an interrupted prompt retry reply (refused: %s)", async (refused) => {
@@ -761,11 +797,16 @@ describe("a sent bubble shows delivered only once the harness accepts it", () =>
 
     await waitFor(() => {
       expect(screen.getByText("laright checking")).toBeTruthy();
-      expect(screen.getByText(/Not delivered/i)).toBeTruthy();
+      expect(screen.getByText("Interrupted before reply")).toBeTruthy();
       expect(screen.getByRole("button", { name: /Resend/i })).toBeTruthy();
     });
 
-    // User types a follow-up message and sends instead of clicking manual Resend.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Resend/i }));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send again" }));
+    });
     const textbox = screen.getByRole("textbox");
     fireEvent.change(textbox, { target: { value: "there?" } });
     await act(async () => {
@@ -833,11 +874,16 @@ describe("a sent bubble shows delivered only once the harness accepts it", () =>
 
     await waitFor(() => {
       expect(screen.getByText("laright checking")).toBeTruthy();
-      expect(screen.getByText(/Not delivered/i)).toBeTruthy();
+      expect(screen.getByText("Interrupted before reply")).toBeTruthy();
       expect(screen.getByRole("button", { name: /Resend/i })).toBeTruthy();
     });
 
-    // User types a follow-up message and sends instead of clicking manual Resend.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Resend/i }));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send again" }));
+    });
     const textbox = screen.getByRole("textbox");
     fireEvent.change(textbox, { target: { value: "there?" } });
     await act(async () => {

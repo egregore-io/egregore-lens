@@ -17,6 +17,7 @@ import {
   registerChatPaneBindingResolver,
   registerPaneContribution,
   replaceRegionSurface,
+  restoreMaximizedSurface,
   restoreRegion,
   setLeftRailChrome,
   splitSurface,
@@ -1706,6 +1707,75 @@ test("deserialize restores the right rail exactly as it was left: open, closed, 
   assert.equal(restoredClosed.regions.right.size, 0.37);
   const reopened = restoreRegion(restoredClosed, "right", ids);
   assert.equal(reopened.regions.right.activeSurfaceId, files.surfaceId);
+});
+
+test("deserialize prunes dangling optional-region surface IDs without discarding valid right tabs", () => {
+  const ids = createIdFactory();
+  const base = createDefaultLayout(ids);
+  const files = openSurface(base, { kind: "files", title: "Files", regionAffinity: "right", placement: "tab", cardinality: 1 }, ids);
+  const logs = openSurface(files.state, { kind: "logs", title: "Logs", regionAffinity: "right", placement: "tab" }, ids);
+  const browser = openSurface(logs.state, { kind: "browser", title: "Browser", regionAffinity: "right", placement: "tab" }, ids);
+  const logsShown = focusRightTab(browser.state, logs.surfaceId);
+  const mainId = logsShown.regions.main.activeSurfaceId!;
+  const expanded = maximizeSurface(logsShown, mainId);
+
+  const raw = JSON.parse(serializeLayout(expanded));
+  // Drop only the shown `logs` tab from the surfaces map and inject a stale docked id.
+  delete raw.surfaces[logs.surfaceId];
+  raw.maximized.wholeScreenRestore.dockedRightSurfaceIds = [logs.surfaceId, browser.surfaceId];
+
+  const restored = deserializeLayout(JSON.stringify(raw));
+  assert.ok(restored, "a dangling right-rail surface must not discard the entire layout");
+  assert.equal(restored.regions.right.mode, "open");
+  assert.deepEqual(surfaceIdsInTree(restored.regions.right.tree), [files.surfaceId, browser.surfaceId]);
+  assert.equal(restored.regions.right.activeSurfaceId, files.surfaceId);
+  assert.deepEqual(restored.maximized?.wholeScreenRestore?.dockedRightSurfaceIds, [browser.surfaceId]);
+});
+
+test("deserialize keeps an unavailable extension tab when its surface record exists", () => {
+  const ids = createIdFactory();
+  const base = createDefaultLayout(ids);
+  const ext = openSurface(
+    base,
+    {
+      kind: "extension",
+      title: "Missing Ext",
+      extensionId: "lens.uninstalled",
+      extensionSurfaceId: "panel",
+      regionAffinity: "right",
+      placement: "tab",
+    },
+    ids,
+  );
+  const restored = deserializeLayout(serializeLayout(ext.state))!;
+  assert.deepEqual(surfaceIdsInTree(restored.regions.right.tree), [ext.surfaceId]);
+  assert.equal(restored.surfaces[ext.surfaceId]?.extensionId, "lens.uninstalled");
+});
+
+test("exiting whole-screen restores right previousTree when rightMode was open and tree is null", () => {
+  const ids = createIdFactory();
+  const base = createDefaultLayout(ids);
+  const files = openSurface(base, { kind: "files", title: "Files", regionAffinity: "right", placement: "tab", cardinality: 1 }, ids);
+  const logs = openSurface(files.state, { kind: "logs", title: "Logs", regionAffinity: "right", placement: "tab" }, ids);
+  const browser = openSurface(logs.state, { kind: "browser", title: "Browser", regionAffinity: "right", placement: "tab" }, ids);
+  const focused = focusRightTab(browser.state, logs.surfaceId);
+  const mainId = focused.regions.main.activeSurfaceId!;
+  const expanded = maximizeSurface(focused, mainId);
+  const collapsedDuringWholeScreen = closeRegion(expanded, "right");
+  assert.equal(collapsedDuringWholeScreen.regions.right.tree, null);
+  assert.deepEqual(
+    surfaceIdsInTree(collapsedDuringWholeScreen.regions.right.previousTree ?? null),
+    [files.surfaceId, logs.surfaceId, browser.surfaceId],
+  );
+
+  const restored = deserializeLayout(serializeLayout(collapsedDuringWholeScreen))!;
+  const exited = restoreMaximizedSurface(restored);
+  assert.equal(exited.regions.right.mode, "open");
+  assert.deepEqual(
+    surfaceIdsInTree(exited.regions.right.tree),
+    [files.surfaceId, logs.surfaceId, browser.surfaceId],
+  );
+  assert.equal(exited.regions.right.activeSurfaceId, logs.surfaceId);
 });
 
 function focusRightTab(state: WorkbenchLayoutState, surfaceId: string): WorkbenchLayoutState {

@@ -53,6 +53,10 @@ export type HarnessInventoryAdapter = Readonly<{
     options?: { refresh?: boolean },
   ) => Promise<HarnessModels | null>;
   subscribeInvalidation: (listener: () => void) => () => void;
+  subscribeAuthorityTransition?: (
+    listener: (phase: "replacing" | "published") => void,
+  ) => () => void;
+  isAuthorityTransitioning?: () => boolean;
 }>;
 
 const EMPTY_HARNESSES: readonly HarnessAvailabilityRow[] = [];
@@ -91,15 +95,33 @@ function isValidHarnessModels(value: unknown): value is HarnessModels {
   );
 }
 
+function authoritySignatureOf(ui: NexusUi): string {
+  const snap = ui.store?.getSnapshot?.();
+  const status = snap?.status;
+  return [
+    snap?.sourceEpoch ?? 0,
+    status?.connected ? "1" : "0",
+    status?.recordingMode ?? "",
+    status?.gatewayUrl?.trim() ?? "",
+    status?.localGatewayUrl?.trim() ?? "",
+    status?.nodeId?.trim() ?? "",
+    status?.sourceGeneration?.trim() ?? "",
+    snap?.gatewayOffline ? "1" : "0",
+  ].join("\0");
+}
+
 /**
  * Named legacy adapter over today's `harness_availability` and
  * `harness_models` commands. One instance per `NexusUi`; renewed on
- * `NexusStore` `sourceEpoch` changes.
+ * `NexusStore` two-stage authority transitions and publication.
  */
 export function createLegacyHarnessInventoryAdapter(
   ui: NexusUi,
 ): HarnessInventoryAdapter {
   return {
+    isAuthorityTransitioning(): boolean {
+      return Boolean(ui.store?.replacingPublishedAuthority);
+    },
     async readAvailability(): Promise<HarnessAvailabilityPayload | null> {
       const readBridge = (ui as { readHarnessAvailability?: () => Promise<HarnessAvailabilityPayload | null> }).readHarnessAvailability;
       if (typeof readBridge === "function") {
@@ -155,14 +177,30 @@ export function createLegacyHarnessInventoryAdapter(
       }
       return result;
     },
-    subscribeInvalidation(listener: () => void) {
+    subscribeInvalidation(_listener: () => void) {
+      return () => {};
+    },
+    subscribeAuthorityTransition(
+      listener: (phase: "replacing" | "published") => void,
+    ) {
       if (typeof ui.store?.subscribe !== "function") return () => {};
-      let lastEpoch = ui.store.getSnapshot?.().sourceEpoch;
+      let lastReplacing = Boolean(ui.store.replacingPublishedAuthority);
+      let lastKey = authoritySignatureOf(ui);
       return ui.store.subscribe(() => {
-        const nextEpoch = ui.store.getSnapshot?.().sourceEpoch;
-        if (nextEpoch !== lastEpoch) {
-          lastEpoch = nextEpoch;
-          listener();
+        const nextReplacing = Boolean(ui.store.replacingPublishedAuthority);
+        const nextKey = authoritySignatureOf(ui);
+        if (nextReplacing) {
+          if (!lastReplacing || nextKey !== lastKey) {
+            lastReplacing = true;
+            lastKey = nextKey;
+            listener("replacing");
+          }
+          return;
+        }
+        if (lastReplacing || nextKey !== lastKey) {
+          lastReplacing = false;
+          lastKey = nextKey;
+          listener("published");
         }
       });
     },
@@ -196,9 +234,20 @@ export class HarnessInventoryStore {
 
   private attachInvalidation(): void {
     if (this.unsubscribeInvalidation) return;
-    this.unsubscribeInvalidation = this.adapter.subscribeInvalidation(() => {
+    const unsubInv = this.adapter.subscribeInvalidation(() => {
       this.invalidateAll();
     });
+    const unsubTransition = this.adapter.subscribeAuthorityTransition?.((phase) => {
+      if (phase === "replacing") {
+        this.clearForAuthorityTransition();
+      } else {
+        this.invalidateAll();
+      }
+    });
+    this.unsubscribeInvalidation = () => {
+      unsubInv();
+      unsubTransition?.();
+    };
   }
 
   private getOrCreateModels(kind: LaunchableHarness): InternalModelsEntry {
@@ -248,6 +297,17 @@ export class HarnessInventoryStore {
 
   ensureAvailabilityLoaded(): void {
     this.attachInvalidation();
+    if (this.adapter.isAuthorityTransitioning?.()) {
+      if (this.availabilitySnapshot.status === "idle") {
+        this.commitAvailability({
+          status: "loading",
+          checkedAtMs: null,
+          harnesses: EMPTY_HARNESSES,
+          observedAt: null,
+        });
+      }
+      return;
+    }
     if (this.availabilityInFlight) return;
     if (
       this.availabilitySnapshot.status !== "idle" &&
@@ -280,6 +340,16 @@ export class HarnessInventoryStore {
   ensureModelsLoaded(kind: LaunchableHarness): void {
     this.attachInvalidation();
     const entry = this.getOrCreateModels(kind);
+    if (this.adapter.isAuthorityTransitioning?.()) {
+      if (entry.snapshot.status === "idle") {
+        this.commitModels(entry, {
+          status: "loading",
+          catalog: null,
+          observedAt: null,
+        });
+      }
+      return;
+    }
     if (entry.inFlight) return;
     if (
       entry.snapshot.status !== "idle" &&
@@ -293,14 +363,97 @@ export class HarnessInventoryStore {
     this.refreshModels(kind, entry, false);
   }
 
+  private clearForAuthorityTransition(): void {
+    this.availabilityFailed = false;
+    this.availabilityGeneration += 1;
+    this.availabilityInFlight = null;
+    if (this.availabilityListeners.size === 0) {
+      this.availabilityNeedsOpenRefresh = true;
+      this.availabilitySnapshot = {
+        ...IDLE_AVAILABILITY,
+        revision: this.availabilitySnapshot.revision + 1,
+      };
+    } else {
+      this.availabilityNeedsOpenRefresh = false;
+      this.commitAvailability({
+        status: "loading",
+        checkedAtMs: null,
+        harnesses: EMPTY_HARNESSES,
+        observedAt: null,
+      });
+    }
+    for (const entry of this.modelsEntries.values()) {
+      entry.failed = false;
+      entry.generation += 1;
+      entry.inFlight = null;
+      if (entry.listeners.size === 0) {
+        entry.needsOpenRefresh = true;
+        entry.snapshot = {
+          ...IDLE_MODELS,
+          revision: entry.snapshot.revision + 1,
+        };
+      } else {
+        entry.needsOpenRefresh = false;
+        this.commitModels(entry, {
+          status: "loading",
+          catalog: null,
+          observedAt: null,
+        });
+      }
+    }
+  }
+
   invalidateAll(): void {
-    this.invalidateAvailability();
-    for (const kind of this.modelsEntries.keys()) {
-      this.invalidateModels(kind, false);
+    if (this.adapter.isAuthorityTransitioning?.()) {
+      this.clearForAuthorityTransition();
+      return;
+    }
+    this.availabilityFailed = false;
+    this.availabilityGeneration += 1;
+    this.availabilityInFlight = null;
+    if (this.availabilityListeners.size === 0) {
+      this.availabilityNeedsOpenRefresh = true;
+      this.availabilitySnapshot = {
+        ...IDLE_AVAILABILITY,
+        revision: this.availabilitySnapshot.revision + 1,
+      };
+    } else {
+      this.availabilityNeedsOpenRefresh = false;
+      this.commitAvailability({
+        status: "loading",
+        checkedAtMs: null,
+        harnesses: EMPTY_HARNESSES,
+        observedAt: null,
+      });
+      this.refreshAvailability();
+    }
+    for (const [kind, entry] of this.modelsEntries.entries()) {
+      entry.failed = false;
+      entry.generation += 1;
+      entry.inFlight = null;
+      if (entry.listeners.size === 0) {
+        entry.needsOpenRefresh = true;
+        entry.snapshot = {
+          ...IDLE_MODELS,
+          revision: entry.snapshot.revision + 1,
+        };
+      } else {
+        entry.needsOpenRefresh = false;
+        this.commitModels(entry, {
+          status: "loading",
+          catalog: null,
+          observedAt: null,
+        });
+        this.refreshModels(kind, entry, false);
+      }
     }
   }
 
   invalidateAvailability(): void {
+    if (this.adapter.isAuthorityTransitioning?.()) {
+      this.clearForAuthorityTransition();
+      return;
+    }
     this.availabilityFailed = false;
     if (this.availabilityListeners.size === 0) {
       this.availabilityGeneration += 1;
@@ -313,6 +466,10 @@ export class HarnessInventoryStore {
   }
 
   invalidateModels(kind: LaunchableHarness, forceRemoteRefresh = false): void {
+    if (this.adapter.isAuthorityTransitioning?.()) {
+      this.clearForAuthorityTransition();
+      return;
+    }
     const entry = this.modelsEntries.get(kind);
     if (!entry) return;
     entry.failed = false;

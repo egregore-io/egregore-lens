@@ -118,6 +118,7 @@ const {
 } = require("./openTarget.cjs");
 const { ensureLinuxTrayRunning } = require("./linuxTray.cjs");
 const { answerThreadCli, createSharedDiscussions } = require("./sharedDiscussions.cjs");
+const { answerBoardNotice, createBoardNoticeHost, readLocalMessageCommand } = require("./boardNoticeHost.cjs");
 const { createSharedProjects } = require("./sharedProjects.cjs");
 const { createCoreSettingsHost } = require("./coreSettings.cjs");
 const { resolveCoreFeatureSwitches } = require("./coreFeatureSwitches.cjs");
@@ -393,10 +394,28 @@ class PythonBridge {
       else this.pending.reject(message.id, errorFromBridgeResponse(message));
       return;
     }
+    if (message.type === "agentList") {
+      const child = this.child;
+      void nexusWindows.hostBinding().then(binding => objectMethods.Agent.list(binding))
+        .then(answer => answer.state === "done" ? answer.value : null, () => null)
+        .then(result => {
+          if (this.child !== child || !child?.stdin.writable) return;
+          const reply = { type: "agentListResult", id: message.id, ok: !!result, result };
+          child.stdin.write(JSON.stringify(reply) + "\n", "utf8", () => {});
+        });
+      return;
+    }
     if (message.type === "threadCli") {
       // Only the process that asked hears the answer, and nobody when it is gone.
       const child = this.child;
       void answerThreadCli(message, loadDiscussionsHost).then(answer => {
+        if (this.child === child && child?.stdin.writable) child.stdin.write(`${JSON.stringify(answer)}\n`, "utf8", () => {});
+      });
+      return;
+    }
+    if (message.type === "boardNotice") {
+      const child = this.child;
+      void answerBoardNotice(message, boardNoticeHost).then(answer => {
         if (this.child === child && child?.stdin.writable) child.stdin.write(`${JSON.stringify(answer)}\n`, "utf8", () => {});
       });
       return;
@@ -550,7 +569,38 @@ const coreSettings = createCoreSettingsHost({
   },
 });
 
+let objectMethods;
+async function loadNexusObjects() {
+  objectMethods ??= await import("@egregore/nexus-sdk/objects");
+  return objectMethods;
+}
+const nexusWindows = require("./nexusPort.cjs").nexusWindows(async () => {
+  const { Nexus } = await import("@egregore/nexus-sdk");
+  await loadNexusObjects();
+  return Nexus.connect({ nexusHome: nexusSupervisor.getStatus().nexusHome });
+}, () => objectMethods);
+const readActiveNexusSource = () =>
+  bridge.shuttingDown || signalQuitRequested
+    ? Promise.resolve(null)
+    : bridge.invoke("nexus.status", {}).catch(() => null);
+const boardNoticeHost = createBoardNoticeHost({
+  hostBinding: () => nexusWindows.hostBinding(),
+  objects: loadNexusObjects,
+  activeSource: readActiveNexusSource,
+  commandStatus: (callId) => bridgeLiveHost.commandStatus(callId),
+});
+const LOCAL_MESSAGE_READ_COMMANDS = new Set([
+  "nexus.dm_history",
+  "nexus.dm_recency",
+  "nexus.read_message",
+  "nexus.search",
+]);
+ipcMain.handle("lens:nexus", nexusWindows.dispatch);
+ipcMain.on("lens:nexus-retire", nexusWindows.revoke);
 const bridgeLiveHost = createBridgeLiveHost({
+  previousDismissals: (...args) =>
+    require("./queueDismissals.cjs").previousDismissals(resolveLensDataHome(), ...args),
+  windows: nexusWindows,
   load: loadDiscussionsHost,
   nexusHome: () => nexusSupervisor.getStatus().nexusHome,
   warn(event) {
@@ -1235,7 +1285,63 @@ function getNeedsYouHost() {
   return needsYouHostPromise;
 }
 
+function isLocalNexusGatewayUrl(rawUrl) {
+  if (typeof rawUrl !== "string") return true;
+  const clean = rawUrl.trim();
+  if (!clean || clean === "bridge://local") return true;
+  try {
+    const parsed = new URL(clean);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+    const host = parsed.hostname.toLowerCase();
+    return host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
+  } catch {
+    return false;
+  }
+}
+
+function normalizeScriptIdentityForUi(row) {
+  const out = {
+    agentId: row.agentId,
+    name: row.name,
+    owner: row.owner,
+    state: row.state,
+    fingerprint: row.fingerprint ? { path: row.fingerprint.path, sha256: row.fingerprint.sha256 } : null,
+    lastSeenAt: row.lastSeenAt,
+    createdAt: row.createdAt,
+  };
+  if (Array.isArray(row.activity)) {
+    out.activity = row.activity.map((entry) => {
+      const from =
+        entry.event === "fingerprint_changed" && entry.from && typeof entry.from === "object"
+          ? { path: entry.from.path, sha256: entry.from.sha256 }
+          : undefined;
+      return from ? { event: entry.event, at: entry.at, from } : { event: entry.event, at: entry.at };
+    });
+  }
+  return out;
+}
+
 ipcMain.handle("lens:invoke", (event, command, args) => {
+  if (typeof command === "string" && LOCAL_MESSAGE_READ_COMMANDS.has(command)) {
+    const payload = args && typeof args === "object" && !Array.isArray(args) ? args : {};
+    return answerInvoke(
+      async () => {
+        assertWorkbenchMainFrame(event, "read local Nexus messages");
+        const local = await readLocalMessageCommand(
+          command,
+          payload,
+          (read) => nexusWindows.readLocal(event, read),
+          loadNexusObjects,
+          readActiveNexusSource,
+        );
+        if (local.handled) return local.value;
+        return bridge.invoke(command, args);
+      },
+      command,
+      payload,
+      bridge.pending.timeoutMs,
+    );
+  }
   if (command === "nexus.observe_release_client") {
     return answerInvoke(
       () => Promise.reject(new Error("Observer client release is host-managed.")),
@@ -1247,6 +1353,121 @@ ipcMain.handle("lens:invoke", (event, command, args) => {
   if (isThemeCommand(command)) {
     const from = workbenchWindows.has(event.sender) && event.senderFrame === event.sender.mainFrame ? "window" : "elsewhere";
     return answerInvoke(async () => themes().invoke(command, args, from), command, args, bridge.pending.timeoutMs);
+  }
+  if (command === "nexus.operator_profile_get") {
+    const payload = args && typeof args === "object" && !Array.isArray(args) ? args : {};
+    const rawExpectedUrl =
+      typeof payload.expectedGatewayUrl === "string"
+        ? payload.expectedGatewayUrl
+        : typeof payload.expected_gateway_url === "string"
+          ? payload.expected_gateway_url
+          : "";
+    const expectedUrl = rawExpectedUrl.trim();
+    if (isLocalNexusGatewayUrl(expectedUrl)) {
+      return answerInvoke(
+        async () => {
+          assertWorkbenchMainFrame(event, "read local operator profile");
+          const answer = await nexusWindows.readLocal(event, (binding) =>
+            objectMethods.Me.read(binding),
+          );
+          if (answer.state !== "done") {
+            throw new Error(
+              answer.state === "refused" && answer.reason
+                ? answer.reason
+                : "Local Nexus could not read operator profile.",
+            );
+          }
+          const profile = answer.value;
+          return {
+            id: profile.ownerId,
+            internalName: profile.name,
+            displayName: profile.displayName,
+            name: profile.displayName ?? profile.name,
+            avatar: profile.avatar,
+            email: profile.email ?? "",
+            shareEmailWithPeers: profile.shareEmailWithPeers,
+            emailSupported: profile.emailSupported,
+            revision: profile.revision,
+            source: expectedUrl || "bridge://local",
+          };
+        },
+        command,
+        payload,
+        bridge.pending.timeoutMs,
+      );
+    }
+  }
+  if (command === "nexus.system_identities_list") {
+    const payload = args && typeof args === "object" && !Array.isArray(args) ? args : {};
+    const rawExpectedUrl =
+      typeof payload.expectedGatewayUrl === "string"
+        ? payload.expectedGatewayUrl
+        : typeof payload.expected_gateway_url === "string"
+          ? payload.expected_gateway_url
+          : "";
+    const expectedUrl = rawExpectedUrl.trim();
+    return answerInvoke(
+      async () => {
+        assertWorkbenchMainFrame(event, "list local script identities");
+        if (expectedUrl && !isLocalNexusGatewayUrl(expectedUrl)) {
+          return { available: false };
+        }
+        const answer = await nexusWindows.readLocal(event, (binding) =>
+          objectMethods.ScriptIdentity.list(binding),
+        );
+        if (answer.state === "done") {
+          return {
+            available: true,
+            identities: answer.value.map(normalizeScriptIdentityForUi),
+          };
+        }
+        if (answer.state === "refused") {
+          return { available: false };
+        }
+        throw new Error("Local Nexus could not read script identities.");
+      },
+      command,
+      payload,
+      bridge.pending.timeoutMs,
+    );
+  }
+  if (command === "nexus.system_identity_show") {
+    const payload = args && typeof args === "object" && !Array.isArray(args) ? args : {};
+    const rawExpectedUrl =
+      typeof payload.expectedGatewayUrl === "string"
+        ? payload.expectedGatewayUrl
+        : typeof payload.expected_gateway_url === "string"
+          ? payload.expected_gateway_url
+          : "";
+    const expectedUrl = rawExpectedUrl.trim();
+    return answerInvoke(
+      async () => {
+        assertWorkbenchMainFrame(event, "read local script identity");
+        if (expectedUrl && !isLocalNexusGatewayUrl(expectedUrl)) {
+          return { available: false };
+        }
+        const name = typeof payload.name === "string" ? payload.name.trim() : "";
+        if (!name) {
+          throw new Error("Missing script identity name.");
+        }
+        const answer = await nexusWindows.readLocal(event, (binding) =>
+          new objectMethods.ScriptIdentity(binding, { name, agentId: null }).show(),
+        );
+        if (answer.state === "done") {
+          return {
+            available: true,
+            identity: normalizeScriptIdentityForUi(answer.value),
+          };
+        }
+        if (answer.state === "refused") {
+          return { available: false };
+        }
+        throw new Error("Local Nexus could not read script identity.");
+      },
+      command,
+      payload,
+      bridge.pending.timeoutMs,
+    );
   }
   if (typeof command === "string" && (command.startsWith("workspace.") || command.startsWith("logs."))) {
     const core = getCoreFilesAndLogs();

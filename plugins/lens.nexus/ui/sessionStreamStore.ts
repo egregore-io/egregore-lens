@@ -2467,7 +2467,8 @@ export class NexusSessionStreamStore {
     const direct = dismissed.get(commandId);
     // Final per viewer and command ("if I dismiss them...
     // they should be dead on the ui"): no later evidence brings it back.
-    if (direct) return true;
+    if (direct && (!direct.clientMessageId || !command?.clientMessageId ||
+        direct.clientMessageId === command.clientMessageId)) return true;
     const clientMessageId = command?.clientMessageId;
     if (!command || !clientMessageId || !hasCurrentQueueCorrelation(command))
       return false;
@@ -2478,7 +2479,8 @@ export class NexusSessionStreamStore {
         true
           ? this.queueOrdering.get(session)?.commands.get(id)?.clientMessageId
           : undefined);
-      if (knownClientId === clientMessageId) return true;
+      if (knownClientId === clientMessageId &&
+          (!marker.persisted || id === clientMessageId || commandId === clientMessageId)) return true;
     }
     return false;
   }
@@ -3959,9 +3961,17 @@ export class NexusSessionStreamStore {
       if (delivery.kind === "runtime_restarted") {
         // Section 11 #5: discard pre-restart harness-queued items idempotently
         // strictly by explicit clientMessageIds or exact sessionId (never by clock),
-        // AND always advance the delivery cursor/epoch so reconnect never replays it.
+        // deduplicating historical replays by opaque delivery cursor across reader
+        // epoch changes, AND always advance the delivery cursor/epoch.
         const explicitIdSet = clientIds.length > 0 ? new Set(clientIds) : null;
-        if (explicitIdSet === null && !sid) {
+        const incomingCursor =
+          typeof delivery.cursor === "string" && delivery.cursor.trim()
+            ? delivery.cursor.trim()
+            : null;
+        const alreadyAppliedCursor = Boolean(
+          incomingCursor && current.deliveryCursor === incomingCursor,
+        );
+        if (alreadyAppliedCursor || (explicitIdSet === null && !sid)) {
           if (cursorAdvanced) {
             this.commit(mutation.session, {
               ...current,
@@ -5136,7 +5146,7 @@ export class NexusSessionStreamStore {
       const nextTurnEndRevision =
         turnActive || lostObservation
           ? 0
-          : verifiedLiveIdle
+          : verifiedLiveIdle && current.turnEndRevision === 0
             ? current.revision + 1
             : current.turnEndRevision;
       const incomingNativeQueue = normalizeNativeQueueState(

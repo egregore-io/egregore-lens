@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { rosterFixture } from "./rosterFixture";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
@@ -127,6 +128,7 @@ function makeBridgeTransport(opts?: { nodeId?: string }) {
 function makeCtx(invoke: ReturnType<typeof vi.fn>): PluginContext {
   return {
     manifest: { id: "lens.nexus", version: "0.0.1" },
+    nexus: rosterFixture(),
     backend: { invoke },
     surfaces: { bind: vi.fn() },
     commands: { bind: vi.fn() },
@@ -571,7 +573,7 @@ describe("offline local-bridge late answer through mounted Conversation", () => 
       localStorage.clear();
       localStorage.setItem("lens.bridge.agents", "1");
       localStorage.setItem("lens.bridge.history", "1");
-      if (tc.enableBridgeSend) localStorage.setItem("lens.bridge.send", "1");
+      localStorage.setItem("lens.bridge.send", tc.enableBridgeSend ? "1" : "0");
 
       const bridge = makeBridgeTransport();
       Object.defineProperty(window, "lensElectron", {

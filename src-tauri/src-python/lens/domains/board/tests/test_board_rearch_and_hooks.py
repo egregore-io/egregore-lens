@@ -4,6 +4,7 @@ D4 role-based PASS auto-assignment, D5 5s coalescing / 15m verified-idle reminde
 D6 reviewer as reviewed_by link, actor self-exclusion, replay idempotency)."""
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
 import time
@@ -548,9 +549,11 @@ def test_unlinked_idea_isolation_missing_links_coalescing_mention_and_retry(tmp_
     fail_once = {"flag": True}
 
     def flaky_sender(recipient_id: str, body: str, *, priority: str, idempotency_key: str) -> str:
+        from lens.domains.board.delivery import BoardDeliveryRefusedError
+
         if fail_once["flag"] and recipient_id == "builder_1":
             fail_once["flag"] = False
-            raise RuntimeError("nexus offline")
+            raise BoardDeliveryRefusedError("nexus offline")
         delivered.append({"to": recipient_id, "body": body, "priority": priority, "key": idempotency_key})
         return f"m_{len(delivered)}"
 
@@ -1108,40 +1111,61 @@ def test_migration_and_repair_handle_iso8601_and_numeric_timestamps(tmp_path: Pa
         conn.close()
 
 
-def test_board_delivery_uses_automation_notification_identity_never_operator_dm(monkeypatch):
-    """sender identity: Action Board notifications must be delivered via
-    nexus.notify_board_agent with server-fixed source='lens.action-board' (never
-    caller-supplied, never operator DM)."""
+def test_scheduler_reads_runtime_facts_through_registered_host(monkeypatch):
     import asyncio
-    import sys
-    from types import SimpleNamespace
-    from unittest.mock import AsyncMock
+    from lens.domains.board import delivery as board_delivery
+    from lens.runtime import command
 
-    from pydantic import ValidationError
+    class Host:
+        def __init__(self, presence: str):
+            self.presence = presence
 
-    import lens.runtime.command as rt_cmd
+        async def agent_list(self):
+            return {"agents": [{"agentId": "a_worker", "presence": self.presence}]}
+
+    async def dispatch(name, args, app_handle):
+        assert name == "nexus.members"
+        roster = await app_handle.agent_list()
+        return {"members": roster["agents"]}
+
+    monkeypatch.setattr(command, "dispatch", dispatch)
+    previous = board_delivery.get_host_app_handle()
+    board_delivery.set_host_app_handle(Host("busy"))
+    try:
+        background = asyncio.run(board_delivery.collect_nexus_runtime_facts_async(None))
+        assert background["a_worker"]["fresh"] is True
+        assert background["a_worker"]["turnActive"] is True
+        explicit = asyncio.run(board_delivery.collect_nexus_runtime_facts_async(Host("online")))
+        assert explicit["a_worker"]["turnActive"] is False
+    finally:
+        board_delivery.set_host_app_handle(previous)
+
+
+def test_board_delivery_uses_automation_notification_identity_never_operator_dm():
+    """sender identity: Action Board notifications must be delivered through Electron
+    main's narrow board notice host (never choosing a daemon op, never operator DM)."""
+    import asyncio
     from lens.domains.board import delivery as board_delivery
 
     calls: list[tuple[str, dict[str, Any]]] = []
 
-    async def fake_dispatch(cmd: str, payload: dict[str, Any], app_handle: Any = None):
-        calls.append((cmd, dict(payload)))
-        if cmd == "nexus.members":
-            return {
-                "members": [
-                    {"name": "engineer", "agentId": "a_engineer_1", "presence": "online"},
-                ]
-            }
-        if cmd == "nexus.notify_board_agent":
-            return {"status": "accepted", "messageId": "m_notif_1"}
-        raise AssertionError(f"Unexpected dispatch {cmd!r}: {payload!r}")
+    class FakeAppHandle:
+        async def board_notice(self, action: str, args: dict[str, Any]) -> dict[str, Any]:
+            calls.append((action, dict(args)))
+            if action == "resolveRecipient":
+                if args.get("recipient") == "engineer":
+                    return {"agentId": "a_engineer_1", "name": "engineer"}
+                return {"agentId": None, "name": None}
+            if action == "deliverNotice":
+                return {"status": "accepted", "messageId": "m_notif_1"}
+            raise AssertionError(f"Unexpected board_notice action {action!r}: {args!r}")
 
-    monkeypatch.setattr(rt_cmd, "dispatch", fake_dispatch)
+    app_handle = FakeAppHandle()
 
-    # 1. Name recipient resolves to durable agentId and dispatches nexus.notify_board_agent (no caller source!)
+    # 1. Name recipient resolves to durable agentId and delivers via board_notice (no caller source!)
     msg_id = asyncio.run(
         board_delivery.deliver_via_lens_nexus_async(
-            None,
+            app_handle,
             "engineer",
             "Reminder (active build): T-1248",
             priority="normal",
@@ -1150,65 +1174,374 @@ def test_board_delivery_uses_automation_notification_identity_never_operator_dm(
         )
     )
     assert msg_id == "m_notif_1"
-    notify_calls = [p for c, p in calls if c == "nexus.notify_board_agent"]
-    assert len(notify_calls) == 1
-    assert notify_calls[0]["agentId"] == "a_engineer_1"
-    assert "source" not in notify_calls[0]
-    assert notify_calls[0]["idempotencyKey"] == "reminder-key-1"
-    assert all(c not in ("nexus.dm", "nexus.dm_agent", "nexus.notify_agent") for c, _ in calls)
+    deliver_calls = [p for a, p in calls if a == "deliverNotice"]
+    assert len(deliver_calls) == 1
+    assert deliver_calls[0]["agentId"] == "a_engineer_1"
+    assert "source" not in deliver_calls[0]
+    assert deliver_calls[0]["idempotencyKey"] == "reminder-key-1"
 
-    # 2. Unresolvable recipient refuses instead of falling back to operator nexus.dm!
+    # 2. Unresolvable recipient refuses instead of falling back to operator DM!
     calls.clear()
     with pytest.raises(RuntimeError, match="agentId"):
         asyncio.run(
             board_delivery.deliver_via_lens_nexus_async(
-                None,
+                app_handle,
                 "ghost_agent",
                 "Reminder: T-9999",
                 priority="normal",
                 idempotency_key="reminder-key-2",
             )
         )
-    assert all(c not in ("nexus.dm", "nexus.dm_agent", "nexus.notify_agent") for c, _ in calls)
+    assert [a for a, _ in calls] == ["resolveRecipient"]
 
-    # 3. Maintainer HOLD regression: caller CANNOT spoof source (extra="forbid" rejects source='lens.usage',
-    #    and NexusBackend.notify_board_agent hardcodes source="lens.action-board").
-    repo_root = Path(__file__).resolve().parents[6]
-    nexus_plugin_dir = str(repo_root / "plugins" / "lens.nexus")
-    if nexus_plugin_dir not in sys.path:
-        sys.path.insert(0, nexus_plugin_dir)
-    from lens_nexus_plugin.backend import NexusBackend
-    from lens_nexus_plugin.bridge_models import NexusBoardNotificationArgs
+    # 3. Registered host app handle delivers background scheduler notices when app_handle=None
+    #    (preserving the durable idempotency key across restarts).
+    calls.clear()
+    board_delivery.set_host_app_handle(app_handle)
+    try:
+        bg_id = asyncio.run(
+            board_delivery.deliver_via_lens_nexus_async(
+                None,
+                "a_engineer_1",
+                "Queued before restart",
+                priority="normal",
+                idempotency_key="intent-restart-1",
+            )
+        )
+        assert bg_id == "m_notif_1"
+        assert calls == [
+            (
+                "deliverNotice",
+                {
+                    "agentId": "a_engineer_1",
+                    "body": "Queued before restart",
+                    "idempotencyKey": "intent-restart-1",
+                },
+            )
+        ]
+    finally:
+        board_delivery.set_host_app_handle(None)
 
-    with pytest.raises(ValidationError):
-        NexusBoardNotificationArgs.model_validate(
-            {
-                "agentId": "a_target",
-                "message": "forged alert",
-                "source": "lens.usage",
-                "idempotencyKey": "spoof-1",
-            }
+    # 4. Missing board_notice host refuses explicitly instead of falling back to operator DM!
+    with pytest.raises(board_delivery.BoardDeliveryRefusedError, match="board notice host is unavailable"):
+        asyncio.run(
+            board_delivery.deliver_via_lens_nexus_async(
+                None,
+                "a_engineer_1",
+                "Real board notice",
+                priority="normal",
+                idempotency_key="board-1",
+            )
         )
 
-    backend = NexusBackend.__new__(NexusBackend)
-    backend._login_in_progress = 0
-    fake_notify = AsyncMock(return_value=SimpleNamespace(message_id="m_board_1"))
-    backend._notify_as_program = fake_notify
 
-    async def _fake_resolve():
-        return ("http://127.0.0.1:4100", "test")
+def test_uncertain_board_delivery_pins_durable_agent_id_retains_inconclusive_and_reconciles(
+    tmp_path: Path,
+):
+    """Covers lost ACK + restart, crash + name reuse, unavailable receipt lookup,
+    and authoritative reconciliation without regrouping new same-item intents."""
+    from lens.domains.board import delivery as board_delivery
+    from lens.domains.board import hooks as board_hooks
+    from lens.stores import scaffold_cache as sc
+    from lens.stores.board_schema import ensure_board_schema
 
-    backend._resolve_gateway = _fake_resolve
+    sc.UI_CACHE_DB_PATH = tmp_path / "ui-cache.sqlite3"
+    conn = sc._connect_ui_cache_db()
+    try:
+        ensure_board_schema(conn)
+        conn.commit()
+    finally:
+        conn.close()
 
-    args = NexusBoardNotificationArgs.model_validate(
-        {"agentId": "a_target", "message": "Real board notice", "idempotencyKey": "board-1"}
+    now_ms = 1_700_000_000_000
+    conn = sc._connect_ui_cache_db()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            """
+            INSERT INTO board_hook_intents
+              (delivery_key, event_id, item_id, recipient_id, rule, priority, payload_json, state, send_after_ms, attempts, created_at_ms, updated_at_ms)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, 0, ?, ?)
+            """,
+            (
+                "k_urgent_1",
+                "ev_1",
+                "item_1",
+                "engineer",
+                "urgent",
+                "urgent",
+                json.dumps({"body": "First urgent update"}),
+                now_ms - 1000,
+                now_ms - 1000,
+                now_ms - 1000,
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    sent_calls: list[dict[str, Any]] = []
+    reconcile_calls: list[tuple[str, str]] = []
+    roster = {"engineer": "a_engineer_1"}
+    mode = {"deliver": "unknown", "reconcile": "inconclusive"}
+
+    class FakeHostHandle:
+        async def board_notice(self, action: str, args: dict[str, Any]) -> dict[str, Any]:
+            if action == "resolveRecipient":
+                rec = str(args.get("recipient") or "")
+                aid = roster.get(rec)
+                return {"agentId": aid, "name": rec if aid else None}
+            if action == "reconcileNotice":
+                reconcile_calls.append((str(args.get("agentId")), str(args.get("idempotencyKey"))))
+                if mode["reconcile"] == "delivered":
+                    return {"status": "delivered", "messageId": "m_reconciled_1"}
+                if mode["reconcile"] == "not_sent":
+                    return {"status": "not_sent"}
+                return {"status": "inconclusive", "reason": "daemon receipt unavailable"}
+            if action == "deliverNotice":
+                # Verify write-ahead durable pin ALREADY stores resolved agentId before IPC returns!
+                pre_rows = board_hooks.list_hook_intents(state="uncertain")
+                matching_pin = [
+                    r["payload"].get("_uncertainAttempt")
+                    for r in pre_rows
+                    if (r["payload"].get("_uncertainAttempt") or {}).get("idempotencyKey")
+                    == args.get("idempotencyKey")
+                ]
+                assert matching_pin and matching_pin[0]["recipientId"] == args.get("agentId")
+                assert str(matching_pin[0]["recipientId"]).startswith("a_")
+                sent_calls.append(dict(args))
+                if mode["deliver"] == "unknown":
+                    return {"status": "unknown", "reason": "ack lost"}
+                return {"status": "accepted", "messageId": f"m_sent_{len(sent_calls)}"}
+            raise AssertionError(f"unexpected action: {action}")
+
+    sender = board_delivery.make_nexus_sender(FakeHostHandle())
+
+    # 1. First flush resolves "engineer" -> durable "a_engineer_1" BEFORE write-ahead pin,
+    #    then loses acknowledgement -> persisted as state='uncertain' with pinned agentId + key.
+    res1 = board_hooks.flush_due_intents(sender=sender, now_ms=now_ms)
+    assert res1 == []
+    assert len(sent_calls) == 1
+    first_key = sent_calls[0]["idempotencyKey"]
+    assert sent_calls[0]["agentId"] == "a_engineer_1"
+    uncertain_rows = board_hooks.list_hook_intents(item_id="item_1", state="uncertain")
+    assert [r["deliveryKey"] for r in uncertain_rows] == ["k_urgent_1"]
+    assert uncertain_rows[0]["payload"]["_uncertainAttempt"]["recipientId"] == "a_engineer_1"
+
+    # 2. Simulate crash + name reuse: "engineer" now maps to a DIFFERENT agent ("a_engineer_2")!
+    roster["engineer"] = "a_engineer_2"
+
+    # 3. Unavailable/inconclusive receipt lookup MUST retain state='uncertain' and NEVER resend!
+    mode["reconcile"] = "inconclusive"
+    res_inc = board_hooks.flush_due_intents(sender=sender, now_ms=now_ms + 500)
+    assert res_inc == []
+    assert reconcile_calls == [("a_engineer_1", first_key)]
+    assert len(sent_calls) == 1
+    assert [r["deliveryKey"] for r in board_hooks.list_hook_intents(item_id="item_1", state="uncertain")] == ["k_urgent_1"]
+
+    # 4. A second urgent update arrives for the SAME item while k_urgent_1 is uncertain.
+    conn = sc._connect_ui_cache_db()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            """
+            INSERT INTO board_hook_intents
+              (delivery_key, event_id, item_id, recipient_id, rule, priority, payload_json, state, send_after_ms, attempts, created_at_ms, updated_at_ms)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, 0, ?, ?)
+            """,
+            (
+                "k_urgent_2",
+                "ev_2",
+                "item_1",
+                "engineer",
+                "urgent",
+                "urgent",
+                json.dumps({"body": "Second urgent update"}),
+                now_ms + 1000,
+                now_ms + 1000,
+                now_ms + 1000,
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    # 5. Authoritative reconciliation settles k_urgent_1 against pinned a_engineer_1 (NO resend!),
+    #    while k_urgent_2 sends separately to the new "engineer" (a_engineer_2) with its OWN key.
+    mode["reconcile"] = "delivered"
+    mode["deliver"] = "accepted"
+    res2 = board_hooks.flush_due_intents(sender=sender, now_ms=now_ms + 2000)
+    assert reconcile_calls[-1] == ("a_engineer_1", first_key)
+    assert len(sent_calls) == 2
+    assert sent_calls[1]["agentId"] == "a_engineer_2"
+    assert sent_calls[1]["idempotencyKey"] != first_key
+    assert sent_calls[1]["body"] == "[URGENT] Second urgent update"
+    assert any(r.get("reconciled") is True and r["messageId"] == "m_reconciled_1" for r in res2)
+    assert board_hooks.list_hook_intents(item_id="item_1", state="uncertain") == []
+    assert len(board_hooks.list_hook_intents(item_id="item_1", state="sent")) == 2
+
+    # 6. Crash after write-ahead pin before reaching daemon + name reuse: authoritative `not_sent`
+    #    retries ONCE strictly to the originally pinned durable agentId (a_engineer_1), NOT a_engineer_2!
+    conn = sc._connect_ui_cache_db()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            """
+            INSERT INTO board_hook_intents
+              (delivery_key, event_id, item_id, recipient_id, rule, priority, payload_json, state, send_after_ms, attempts, created_at_ms, updated_at_ms)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 'uncertain', ?, 0, ?, ?)
+            """,
+            (
+                "k_crash_pin",
+                "ev_3",
+                "item_2",
+                "engineer",
+                "urgent",
+                "urgent",
+                json.dumps(
+                    {
+                        "body": "Crash before IPC",
+                        "_uncertainAttempt": {
+                            "recipientId": "a_engineer_1",
+                            "body": "[URGENT] Crash before IPC",
+                            "priority": "urgent",
+                            "idempotencyKey": "lens-board-hook:k_crash_pin",
+                        },
+                    }
+                ),
+                now_ms + 2500,
+                now_ms + 2500,
+                now_ms + 2500,
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    mode["reconcile"] = "not_sent"
+    res3 = board_hooks.flush_due_intents(sender=sender, now_ms=now_ms + 3000)
+    assert len(res3) == 1
+    assert sent_calls[-1]["agentId"] == "a_engineer_1"
+    assert sent_calls[-1]["idempotencyKey"] == "lens-board-hook:k_crash_pin"
+    assert board_hooks.list_hook_intents(item_id="item_2", state="sent")[0]["deliveryKey"] == "k_crash_pin"
+
+    # 7. Plain TimeoutError (late ACK) AND post-dispatch sent-state persistence failure MUST both
+    #    retain state='uncertain' with the exact durable pin (never mark failed or clear pin!).
+    conn = sc._connect_ui_cache_db()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            """
+            INSERT INTO board_hook_intents
+              (delivery_key, event_id, item_id, recipient_id, rule, priority, payload_json, state, send_after_ms, attempts, created_at_ms, updated_at_ms)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, 0, ?, ?)
+            """,
+            (
+                "k_timeout_1",
+                "ev_4",
+                "item_3",
+                "a_engineer_1",
+                "urgent",
+                "urgent",
+                json.dumps({"body": "Late ACK timeout"}),
+                now_ms + 3500,
+                now_ms + 3500,
+                now_ms + 3500,
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    def timeout_sender(recipient_id: str, body: str, *, priority: str, idempotency_key: str) -> str:
+        raise TimeoutError("15s timeout before 20s stdio wait")
+
+    board_hooks.flush_due_intents(sender=timeout_sender, now_ms=now_ms + 4000)
+    assert board_hooks.list_hook_intents(item_id="item_3", state="failed") == []
+    timeout_uncertain = board_hooks.list_hook_intents(item_id="item_3", state="uncertain")
+    assert len(timeout_uncertain) == 1
+    assert timeout_uncertain[0]["payload"]["_uncertainAttempt"]["recipientId"] == "a_engineer_1"
+    assert timeout_uncertain[0]["payload"]["_uncertainAttempt"]["idempotencyKey"] == "lens-board-hook:k_timeout_1"
+
+    # Post-dispatch sent-state persistence failure retains write-ahead uncertain pin (never clears/fails).
+    conn = sc._connect_ui_cache_db()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            """
+            INSERT INTO board_hook_intents
+              (delivery_key, event_id, item_id, recipient_id, rule, priority, payload_json, state, send_after_ms, attempts, created_at_ms, updated_at_ms)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, 0, ?, ?)
+            """,
+            (
+                "k_persist_fail",
+                "ev_5",
+                "item_4",
+                "a_engineer_1",
+                "urgent",
+                "urgent",
+                json.dumps({"body": "DB write fails after send"}),
+                now_ms + 4500,
+                now_ms + 4500,
+                now_ms + 4500,
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    orig_connect = board_hooks._connect_ui_cache_db
+    fail_sent_update = {"armed": False}
+
+    class FailingSentWriteConn:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+        def execute(self, sql, params=()):
+            if fail_sent_update["armed"] and "SET state = ?" in sql and params and params[0] == "sent":
+                raise RuntimeError("disk I/O error persisting sent state")
+            return self._inner.execute(sql, params)
+
+        def commit(self):
+            return self._inner.commit()
+
+        def close(self):
+            return self._inner.close()
+
+    def ok_sender_then_fail_persist(recipient_id: str, body: str, *, priority: str, idempotency_key: str) -> str:
+        fail_sent_update["armed"] = True
+        return "m_delivered_but_db_failed"
+
+    board_hooks._connect_ui_cache_db = lambda: FailingSentWriteConn(orig_connect())  # type: ignore[assignment]
+    try:
+        board_hooks.flush_due_intents(sender=ok_sender_then_fail_persist, now_ms=now_ms + 5000)
+    finally:
+        board_hooks._connect_ui_cache_db = orig_connect
+
+    assert board_hooks.list_hook_intents(item_id="item_4", state="failed") == []
+    persist_uncertain = board_hooks.list_hook_intents(item_id="item_4", state="uncertain")
+    assert len(persist_uncertain) == 1
+    assert persist_uncertain[0]["payload"]["_uncertainAttempt"]["recipientId"] == "a_engineer_1"
+    assert persist_uncertain[0]["payload"]["_uncertainAttempt"]["idempotencyKey"] == "lens-board-hook:k_persist_fail"
+
+    # 8. Reconcile response with `done` and NO messageId (real 0.3.9 command_intents receipt) must stay uncertain.
+    class DoneWithoutMessageIdHandle:
+        async def board_notice(self, action: str, args: dict[str, Any]) -> dict[str, Any]:
+            if action == "reconcileNotice":
+                return {"status": "delivered", "commandId": str(args.get("idempotencyKey"))}
+            raise AssertionError(f"must not deliver on missing messageId: {action}")
+
+    rec_missing_mid = asyncio.run(
+        board_delivery.reconcile_board_notice_async(
+            DoneWithoutMessageIdHandle(),
+            recipient_id="a_engineer_1",
+            idempotency_key="lens-board-hook:k_persist_fail",
+        )
     )
-    res = asyncio.run(backend.notify_board_agent(args, app_handle=None))
-    assert res.status == "accepted" and res.message_id == "m_board_1"
-    fake_notify.assert_awaited_once_with(
-        "http://127.0.0.1:4100", "a_target", "Real board notice",
-        source="lens.action-board", child="lens.action-board", idempotency_key="board-1",
-    )
+    assert rec_missing_mid["status"] == "inconclusive"
 
 
 def test_blocked_reminder_fires_once_then_pauses_daily_and_owner_note_acknowledges(tmp_path: Path):

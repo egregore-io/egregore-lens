@@ -1752,6 +1752,53 @@ describe("NexusUi session runtime contract", () => {
 
     afterEach(() => vi.useRealTimers());
 
+    it("keeps failed local messages dismissed across restarts only for this viewer, without sending", async () => {
+      const status = { ...CONNECTED.status, gatewayUrl: "http://127.0.0.1:4100",
+        localGatewayUrl: "http://127.0.0.1:4100", nodeId: "n_local",
+        localOperatorName: "operator", localOperatorProject: "default", writeAuthenticated: true };
+      const { ctx, invoke } = fakeCtx({ ...CONNECTED, status });
+      const write = vi.fn();
+      Object.assign(ctx, { nexus: { retire: vi.fn(), connect: async () => ({ nodeId: status.nodeId,
+        signal: new AbortController().signal, current: () => true, capabilities: [], transport: { write } }) } });
+      const open = async (upgrade = false) => {
+        const ui = new NexusUi({ ...ctx });
+        await ui.store.refresh();
+        vi.spyOn(ui.bridgeAgents, "nodeId").mockReturnValue(status.nodeId);
+        vi.spyOn(ui.bridgeCommands, "isAvailable").mockReturnValue(true);
+        vi.spyOn(ui.bridgeCommands, "readSessionQueue").mockResolvedValue({
+          ...snapshot, dismissed: upgrade ? [
+            { commandId: "old", clientMessageId: "old", evidence: "other" },
+            { commandId: "original", clientMessageId: "unrelated" },
+            { commandId: "different", clientMessageId: "original" },
+          ] : [],
+          commands: [{ commandId: "old", clientMessageId: "old", sessionId: snapshot.sessionId,
+            state: "failed", createdAt: 1, text: "previously dismissed", seq: 1, revision: 1 },
+            { ...selector, sessionId: snapshot.sessionId,
+            state: "failed", createdAt: 1, text: "old prompt", seq: 1, revision: 1 }],
+        });
+        await ui.refreshQueueProjection("integrator");
+        return ui;
+      };
+      const first = await open(true);
+      expect(first.queueProjection("integrator").messages).toHaveLength(1);
+      vi.spyOn(ctx.storage, "set").mockRejectedValueOnce(new Error("disk full"));
+      await expect(first.dismissQueueMessage("integrator", "original")).rejects.toThrow("disk full");
+      expect(first.queueProjection("integrator").messages).toHaveLength(1);
+      await first.dismissQueueMessage("integrator", "original");
+      expect(first.queueProjection("integrator").messages).toHaveLength(0);
+      first.dispose();
+      const restarted = await open();
+      expect(restarted.queueProjection("integrator").messages).toHaveLength(0);
+      await restarted.retryQueuedMessage("integrator", "original");
+      restarted.dispose();
+      status.localOperatorName = "another";
+      const other = await open();
+      expect(other.queueProjection("integrator").messages).toHaveLength(2);
+      other.dispose();
+      expect(write).not.toHaveBeenCalled();
+      expect(invoke.mock.calls.filter(([verb]) => ["queue_dismiss", "queue_snapshot", "prompt"].includes(verb))).toEqual([]);
+    });
+
     it("waits for persistence, then restores dismissal in a fresh UI without resending", async () => {
       vi.useFakeTimers();
       const write = deferred<unknown>();

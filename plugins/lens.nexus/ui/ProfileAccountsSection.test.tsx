@@ -693,4 +693,367 @@ describe("ProfileAccountsSection", () => {
       store.dispose();
     }
   });
+
+  it("reads the local operator profile through Me.read over ctx.nexus.connect() when the Gateway is off", async () => {
+    const listeners = new Set<() => void>();
+    const encoder = new TextEncoder();
+    const decoder = new TextDecoder();
+    const methods: string[] = [];
+    let releaseSecondRead: (() => void) | null = null;
+    let readCount = 0;
+
+    let snap = {
+      status: {
+        connected: false,
+        gatewayUrl: "",
+        sourceGeneration: "gen-local-offline",
+        writeAuthenticated: false,
+      },
+      members: [],
+      runtimes: [],
+      threads: [],
+      sourceEpoch: 1,
+      gatewayOffline: true,
+    };
+
+    const invoke = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "operator_profile_get") {
+        return {
+          id: "h_remote",
+          internalName: "remote-owner",
+          displayName: "Remote Owner",
+          name: "Remote Owner",
+          avatar: null,
+          email: "remote@example.com",
+          revision: 9,
+          source: args?.expectedGatewayUrl ?? "https://remote.example.com",
+        };
+      }
+      return { devices: [] };
+    });
+
+    const connect = vi.fn(async () => {
+      const controller = new AbortController();
+      return {
+        nodeId: "node-local",
+        generation: "grant-1",
+        daemonBootId: "boot-local",
+        capabilities: [],
+        signal: controller.signal,
+        current: () => !controller.signal.aborted,
+        transport: {
+          async write(bytes: Uint8Array) {
+            const call = JSON.parse(decoder.decode(bytes)) as {
+              mode: string;
+              method: string;
+              params: Record<string, unknown>;
+            };
+            methods.push(call.method);
+            if (call.method === "owner.profile.get") {
+              readCount += 1;
+              if (readCount === 2) {
+                await new Promise<void>((resolve) => {
+                  releaseSecondRead = resolve;
+                });
+              }
+              return encoder.encode(
+                JSON.stringify({
+                  ownerId: "h_owner_local",
+                  name: "operator",
+                  email: "private@example.com",
+                  shareEmailWithPeers: false,
+                  updatedAtMs: 1_797_000_000_000,
+                }),
+              );
+            }
+            if (call.method === "metadata.get" && call.params.entity === "agent" && call.params.id === "h_owner_local") {
+              return encoder.encode(
+                JSON.stringify({
+                  entity: "agent",
+                  id: "h_owner_local",
+                  metadata: {
+                    displayName: "Local Owner",
+                    email: "stale-public@example.com",
+                    avatar: { kind: "identicon", seed: "owner-seed" },
+                  },
+                  revision: 4,
+                  etag: "rev-4",
+                }),
+              );
+            }
+            throw new Error(`unexpected local query ${call.method}`);
+          },
+        },
+      };
+    });
+
+    const ui = {
+      store: {
+        getSnapshot: () => snap,
+        subscribe: (fn: () => void) => {
+          listeners.add(fn);
+          return () => void listeners.delete(fn);
+        },
+      },
+      ctx: {
+        backend: { invoke },
+        nexus: { connect },
+      },
+    } as unknown as NexusUi;
+
+    const store = new OperatorProfileStore(ui);
+    const unsub = store.subscribe(() => undefined);
+    try {
+      await waitFor(() => expect(store.getSnapshot().status).toBe("ready"));
+      const ready = store.getSnapshot();
+      expect(ready.connected).toBe(true);
+      expect(ready.canEdit).toBe(false);
+      expect(ready.profile).toEqual({
+        id: "h_owner_local",
+        internalName: "operator",
+        displayName: "Local Owner",
+        name: "Local Owner",
+        avatar: { kind: "identicon", seed: "owner-seed" },
+        email: "private@example.com",
+        shareEmailWithPeers: false,
+        ownerProfileSupported: true,
+        ownerProfileUpdatedAtMs: 1_797_000_000_000,
+        revision: 4,
+        source: "bridge://local",
+      });
+      expect(ready.devicesStatus).toBe("unavailable");
+      expect(ready.devicesError).toBeNull();
+      expect(methods).toEqual(["owner.profile.get", "metadata.get"]);
+      expect(invoke).not.toHaveBeenCalled();
+
+      // Edits are rejected without invoking the Gateway when read-only (Gateway off).
+      await expect(store.updateProfile({ displayName: "Edited Offline" })).rejects.toThrow(
+        "That could not be saved. Try again.",
+      );
+      expect(invoke).not.toHaveBeenCalled();
+
+      // Start a second local read, then switch to a remote Gateway before it resolves.
+      const pendingLocal = store.refresh();
+      await waitFor(() => expect(releaseSecondRead).not.toBeNull());
+      snap = {
+        ...snap,
+        status: {
+          connected: true,
+          gatewayUrl: "https://remote.example.com",
+          sourceGeneration: "gen-remote",
+          writeAuthenticated: true,
+        },
+        sourceEpoch: 2,
+        gatewayOffline: false,
+      };
+      for (const fn of listeners) fn();
+      releaseSecondRead!();
+      await pendingLocal;
+
+      await waitFor(() => expect(store.getSnapshot().profile?.id).toBe("h_remote"));
+      expect(store.getSnapshot().canEdit).toBe(true);
+      expect(store.getSnapshot().profile?.name).toBe("Remote Owner");
+      expect(store.getSnapshot().profile?.source).toBe("https://remote.example.com");
+      expect(invoke).toHaveBeenCalledWith("operator_profile_get", {
+        expectedGatewayUrl: "https://remote.example.com",
+      });
+    } finally {
+      unsub();
+      store.dispose();
+    }
+  });
+
+  it("keeps a forwarded Gateway profile remote even while the tunnel is offline", async () => {
+    const tunnel = "http://127.0.0.1:14100";
+    const status = {
+      gatewayUrl: tunnel, offlineGatewayUrl: "", connected: true, configured: true,
+      localGatewayUrl: null, nodeId: "n_remote", writeAuthenticated: true,
+    };
+    const snap = { status, gatewayOffline: false, sourceEpoch: 1, statusRetryPending: false };
+    const connect = vi.fn();
+    const invoke = vi.fn(async (cmd: string) => cmd === "operator_profile_get"
+      ? { id: "h_remote", internalName: "remote", name: "remote", source: tunnel,
+          email: "remote@example.com", ownerProfileSupported: true, shareEmailWithPeers: false }
+      : { devices: [] });
+    const ui = {
+      store: { getSnapshot: () => snap, subscribe: () => () => undefined },
+      bridgeAgents: { nodeId: () => "n_local" },
+      ctx: { backend: { invoke }, nexus: { connect } },
+    } as unknown as NexusUi;
+    const store = new OperatorProfileStore(ui);
+    const off = store.subscribe(() => undefined);
+    try {
+      await waitFor(() => expect(store.getSnapshot().profile?.id).toBe("h_remote"));
+      expect(invoke).toHaveBeenCalledWith("operator_profile_get", { expectedGatewayUrl: tunnel });
+      expect(store.getSnapshot().profile?.email).toBe("remote@example.com");
+      snap.statusRetryPending = true;
+      expect(store.getSnapshot().profile).toBeNull();
+      invoke.mockClear();
+      await store.refresh();
+      expect(invoke).not.toHaveBeenCalledWith("operator_profile_get", expect.anything());
+      snap.statusRetryPending = false;
+      await store.refresh();
+      expect(store.getSnapshot().profile?.id).toBe("h_remote");
+      status.connected = false;
+      status.gatewayUrl = "";
+      status.offlineGatewayUrl = tunnel;
+      status.nodeId = "";
+      status.configured = false;
+      snap.gatewayOffline = true;
+      await store.refresh();
+      expect(store.getSnapshot().profile).toBeNull();
+      expect(store.getSnapshot().canEdit).toBe(false);
+      expect(connect).not.toHaveBeenCalled();
+    } finally {
+      off();
+      store.dispose();
+    }
+  });
+
+  it("drops stale local private email when source switches to remote while unsubscribed", async () => {
+    const encoder = new TextEncoder();
+    const decoder = new TextDecoder();
+    let snap = {
+      statusRetryPending: false,
+      status: {
+        connected: false,
+        gatewayUrl: "",
+        sourceGeneration: "gen-local-detach",
+        writeAuthenticated: false,
+      },
+      members: [],
+      runtimes: [],
+      threads: [],
+      sourceEpoch: 1,
+      gatewayOffline: true,
+    };
+    const invoke = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "operator_profile_get") {
+        return {
+          id: "h_remote_after_detach",
+          internalName: "remote-owner",
+          displayName: "Remote Owner",
+          name: "Remote Owner",
+          avatar: null,
+          email: "remote-only@example.com",
+          revision: 3,
+          source: args?.expectedGatewayUrl ?? "https://remote.example.com",
+        };
+      }
+      return { devices: [] };
+    });
+    const connect = vi.fn(async () => {
+      const controller = new AbortController();
+      return {
+        nodeId: "node-local",
+        generation: "grant-detach",
+        daemonBootId: "boot-detach",
+        capabilities: [],
+        signal: controller.signal,
+        current: () => !controller.signal.aborted,
+        transport: {
+          async write(bytes: Uint8Array) {
+            const call = JSON.parse(decoder.decode(bytes)) as { method: string };
+            if (call.method === "owner.profile.get") {
+              return encoder.encode(
+                JSON.stringify({
+                  ownerId: "h_local_detach",
+                  name: "operator",
+                  email: "local-secret@example.com",
+                  shareEmailWithPeers: false,
+                  updatedAtMs: 1_797_000_000_000,
+                }),
+              );
+            }
+            return encoder.encode(
+              JSON.stringify({
+                entity: "agent",
+                id: "h_local_detach",
+                metadata: { displayName: "Local Owner" },
+                revision: 2,
+                etag: "rev-2",
+              }),
+            );
+          },
+        },
+      };
+    });
+    const source = { replacingPublishedAuthority: false, getSnapshot: () => snap, subscribe: () => () => undefined };
+    const ui = {
+      store: source,
+      bridgeAgents: { nodeId: () => "node-local" },
+      ctx: { backend: { invoke }, nexus: { connect } },
+    } as unknown as NexusUi;
+
+    const store = new OperatorProfileStore(ui);
+    const unsubFirst = store.subscribe(() => undefined);
+    try {
+      await waitFor(() => expect(store.getSnapshot().profile?.email).toBe("local-secret@example.com"));
+      for (const pending of ["replacement", "retry"]) {
+        const calls = connect.mock.calls.length;
+        source.replacingPublishedAuthority = pending === "replacement";
+        snap.statusRetryPending = pending === "retry";
+        expect(store.getSnapshot().profile).toBeNull();
+        await store.refresh();
+        expect(connect).toHaveBeenCalledTimes(calls);
+        expect(store.getSnapshot().profile).toBeNull();
+        source.replacingPublishedAuthority = false;
+        snap.statusRetryPending = false;
+        await store.refresh();
+        expect(store.getSnapshot().profile?.id).toBe("h_local_detach");
+      }
+      const remembered = "http://127.0.0.1:14100";
+      const bridgeStatus = {
+        ...snap.status, connected: true, recordingMode: "bridge", nodeId: "node-local",
+        gatewayUrl: remembered, localGatewayUrl: remembered as string | null,
+        writeAuthenticated: true,
+      };
+      snap = { ...snap, status: bridgeStatus, gatewayOffline: false };
+      await store.refresh();
+      expect(store.getSnapshot().canEdit).toBe(true);
+      bridgeStatus.localGatewayUrl = null;
+      expect(store.getSnapshot().canEdit).toBe(false);
+      await store.refresh();
+      expect(store.getSnapshot().profile?.id).toBe("h_local_detach");
+      await expect(store.updateProfile({ name: "changed" }, {
+        ownerId: "h_local_detach", source: remembered,
+      })).rejects.toThrow();
+      expect(invoke).not.toHaveBeenCalledWith("operator_profile_update", expect.anything());
+      bridgeStatus.localGatewayUrl = remembered;
+      await store.refresh();
+      expect(store.getSnapshot().canEdit).toBe(true);
+      unsubFirst();
+
+      // Switch to a remote Gateway while detached (no active subscribers).
+      snap = {
+        ...snap,
+        status: {
+          connected: true,
+          gatewayUrl: "https://remote.example.com",
+          sourceGeneration: "gen-remote-after-detach",
+          writeAuthenticated: true,
+        },
+        sourceEpoch: 2,
+        gatewayOffline: false,
+      };
+
+      // Revalidates authority immediately before reusing the cached snapshot.
+      const beforeResub = store.getSnapshot();
+      expect(beforeResub.profile).toBeNull();
+
+      const unsubSecond = store.subscribe(() => undefined);
+      try {
+        await waitFor(() => expect(store.getSnapshot().profile?.id).toBe("h_remote_after_detach"));
+        expect(store.getSnapshot().profile?.email).toBe("remote-only@example.com");
+        expect(store.getSnapshot().profile?.source).toBe("https://remote.example.com");
+        expect(invoke).toHaveBeenCalledWith("operator_profile_get", {
+          expectedGatewayUrl: "https://remote.example.com",
+        });
+      } finally {
+        unsubSecond();
+      }
+    } finally {
+      store.dispose();
+    }
+  });
 });

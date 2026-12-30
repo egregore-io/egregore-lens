@@ -1,3 +1,4 @@
+import { rosterFixture } from "./rosterFixture";
 import { describe, expect, it, vi } from "vitest";
 import { AgentLifecycleTracker } from "./agentLifecycle";
 import type { BridgeLiveHub, BridgeLiveHubEvent } from "./bridgeChatReader";
@@ -12,6 +13,7 @@ import {
   spawnAgentOverBridge,
 } from "./bridgeLifecycle";
 import { parseAcpModelCatalog } from "./acpModelCatalog";
+import { NexusUi } from "./runtime";
 import { NexusStore } from "./store";
 
 type MockBridge = {
@@ -65,7 +67,7 @@ function createMockBridgeHub(): MockBridge {
 describe("bridgeLifecycle (spawn, stop, resume, restart, and harness queries over local bridge)", () => {
   it("gates lifecycle commands behind agent_lifecycle + send + operator_proof", async () => {
     const mock = createMockBridgeHub();
-    const commands = new BridgeCommandsClient(mock.hub);
+    const commands = new BridgeCommandsClient(mock.hub, rosterFixture(mock.hub));
 
     mock.setAvailable(["live_wal", "agents", "send", "operator_proof"]);
     expect(commands.isAvailable()).toBe(true);
@@ -98,7 +100,7 @@ describe("bridgeLifecycle (spawn, stop, resume, restart, and harness queries ove
         state: "starting",
       },
     }));
-    const commands = new BridgeCommandsClient(mock.hub);
+    const commands = new BridgeCommandsClient(mock.hub, rosterFixture(mock.hub));
 
     const input = buildBridgeSpawnInput(
       {
@@ -158,6 +160,7 @@ describe("bridgeLifecycle (spawn, stop, resume, restart, and harness queries ove
         params: {
           kind: "claude",
           name: "scout",
+          identityPolicy: "freshName",
           headless: true,
           returnWhenStarting: true,
         },
@@ -170,7 +173,7 @@ describe("bridgeLifecycle (spawn, stop, resume, restart, and harness queries ove
   it("drives AgentLifecycleTracker stop and resume cleanly over signed live.command without Gateway", async () => {
     const mock = createMockBridgeHub();
     mock.setAvailable(["agents", "send", "operator_proof", "agent_lifecycle"]);
-    const commands = new BridgeCommandsClient(mock.hub);
+    const commands = new BridgeCommandsClient(mock.hub, rosterFixture(mock.hub));
     const settledCalls = vi.fn();
     const transport = createBridgeLifecycleTransport(commands, {
       now: () => 1_700_000_000_000,
@@ -209,6 +212,9 @@ describe("bridgeLifecycle (spawn, stop, resume, restart, and harness queries ove
       },
     });
 
+    mock.setHandler(async () => ({
+      ok: true, callId: "lc-resume-1", status: "done", result: { sessionId: "s_worker" },
+    }));
     await tracker.submit(target, "resume", context);
     await vi.waitFor(() => {
       const op = tracker.getOperation("bridge://local", "a_worker", "s_worker");
@@ -229,40 +235,21 @@ describe("bridgeLifecycle (spawn, stop, resume, restart, and harness queries ove
     commands.dispose();
   });
 
-  it("queries harness.availability, harness.models, and agent.acp.state via core.query", async () => {
+  it("queries agent.acp.state via core.query", async () => {
     const mock = createMockBridgeHub();
     mock.setAvailable(["agents"]);
     mock.setHandler(async (_method, params) => {
-      if (params.method === "harness.availability") {
-        return {
-          checkedAtMs: 123,
-          harnesses: [
-            {
-              kind: "claude",
-              installed: true,
-              launchable: { headed: true, headless: true },
-              signedInState: "unknown",
-            },
-          ],
-        };
-      }
       if (params.method === "agent.acp.state") {
         return { version: 1, backend: "acp", availability: "available" };
       }
-      return { kind: "claude", status: "ok", refreshing: false, models: [] };
+      throw new Error(`unexpected ${String(params.method)}`);
     });
-    const commands = new BridgeCommandsClient(mock.hub);
+    const commands = new BridgeCommandsClient(mock.hub, rosterFixture(mock.hub));
 
-    const avail = await commands.readHarnessAvailability();
-    expect(avail).toMatchObject({ checkedAtMs: 123 });
-    const models = await commands.readHarnessModels("claude", true);
-    expect(models).toMatchObject({ kind: "claude", status: "ok" });
     const acp = await commands.readSessionAcpState("a_1", "s_1");
     expect(acp).toMatchObject({ version: 1, backend: "acp" });
 
     expect(mock.requests).toEqual([
-      { method: "core.query", params: { method: "harness.availability", params: {} } },
-      { method: "core.query", params: { method: "harness.models", params: { kind: "claude", refresh: true } } },
       { method: "core.query", params: { method: "agent.acp.state", params: { agentId: "a_1", expectedSessionId: "s_1" } } },
     ]);
     commands.dispose();
@@ -433,7 +420,7 @@ describe("bridgeLifecycle (spawn, stop, resume, restart, and harness queries ove
       return { ok: true, status: "done", result: { status: "evicted" } };
     });
 
-    const commands = new BridgeCommandsClient(mock.hub);
+    const commands = new BridgeCommandsClient(mock.hub, rosterFixture(mock.hub));
 
     const rawDoctor = await commands.readAgentDoctor({ name: "s_worker_1", includeStopped: true });
     const projectedDoctor = projectBridgeAgentDoctor(rawDoctor, { sessionId: "s_worker_1" });
@@ -525,4 +512,43 @@ describe("bridgeLifecycle (spawn, stop, resume, restart, and harness queries ove
 
     commands.dispose();
   });
+});
+
+it("does not launch on a replacement source, during publication or after a delayed connect", async () => {
+  const invoke = vi.fn(), write = vi.fn();
+  let generation = "current", replacing = false;
+  let gatewayUrl = "bridge://local";
+  const status = () => ({ gatewayUrl, sourceGeneration: generation, nodeId: "local" });
+  const hub = createMockBridgeHub();
+  hub.setAvailable(["agents", "send", "operator_proof", "agent_lifecycle"]);
+  let release!: () => void;
+  const connection = new Promise<void>(resolve => { release = resolve; });
+  const nexus = { async connect() {
+    await connection;
+    return { ...await rosterFixture(hub.hub).connect(), transport: { write } };
+  } };
+  const ui = Object.assign(Object.create(NexusUi.prototype), {
+    ctx: { nexus, backend: { invoke } },
+    store: { getSnapshot: () => ({ status: status(), sourceEpoch: 1 }), get replacingPublishedAuthority() { return replacing; } },
+    agentScopeReady: () => true,
+  });
+  ui.bridgeCommands = new BridgeCommandsClient(hub.hub, nexus, () => ui.captureAgentScope());
+  const args = { kind: "claude", name: "worker", expectedGatewayUrl: "bridge://local", expectedSourceGeneration: generation };
+  await expect(ui.launchAgent({ ...args, expectedGatewayUrl: "https://remote.example" })).rejects.toThrow();
+  await expect(ui.launchAgent({ ...args, expectedSourceGeneration: "old" })).rejects.toThrow();
+  replacing = true;
+  await expect(ui.launchAgent(args)).rejects.toThrow();
+  replacing = false;
+  gatewayUrl = "http://127.0.0.1:4100";
+  ui.bridgeAgents = { nodeId: () => "local", isActive: () => true };
+  ui.agentScopeReady = () => false;
+  await expect(ui.launchAgent({ ...args, expectedGatewayUrl: gatewayUrl })).rejects.toThrow();
+  gatewayUrl = "bridge://local";
+  ui.agentScopeReady = () => true;
+  const pending = ui.launchAgent(args);
+  generation = "next";
+  release();
+  await expect(pending).rejects.toThrow();
+  expect(write).not.toHaveBeenCalled();
+  expect(invoke).not.toHaveBeenCalled();
 });

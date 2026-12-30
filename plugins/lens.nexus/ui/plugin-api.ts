@@ -384,6 +384,7 @@ export interface PluginStorage {
 }
 
 export interface PluginContext {
+  readonly nexus?: import("@lens/plugin").PluginContext["nexus"];
   plugins: PluginInteropAPI;
   manifest: Readonly<{ id: string; name: string; version: string }>;
   surfaces: {

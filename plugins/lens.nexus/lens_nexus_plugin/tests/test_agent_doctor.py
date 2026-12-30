@@ -235,6 +235,7 @@ async def test_system_settings_commands_wire_plugins_dlq_checkup_and_recording_r
     from lens.plugin import PluginCommandError
     from lens_nexus_plugin.system_settings_commands import (
         RecordingRootSetArgs,
+        SystemCheckupArgs,
         SystemDlqActionArgs,
         SystemSettingsCommands,
         SystemStatusArgs,
@@ -362,13 +363,9 @@ async def test_system_settings_commands_wire_plugins_dlq_checkup_and_recording_r
                 ],
             }
 
-        async def _fake_harnesses(**_kw):
-            return {"harnesses": [{"kind": "codex", "installed": True, "error": "Sign-in expired"}]}
-
         monkeypatch.setattr(daemon_ipc, "query_plugins_list", _fake_plugins)
         monkeypatch.setattr(daemon_ipc, "query_dlq_list", _fake_dlq)
         monkeypatch.setattr(daemon_ipc, "query_agents_doctor", _fake_doctor)
-        monkeypatch.setattr(daemon_ipc, "query_harness_availability", _fake_harnesses)
 
         status = await cmds.system_status(
             SystemStatusArgs(expectedGatewayUrl="http://127.0.0.1:4788", expectedSourceGeneration="gen-1"),
@@ -407,13 +404,20 @@ async def test_system_settings_commands_wire_plugins_dlq_checkup_and_recording_r
         monkeypatch.setattr(daemon_ipc, "query_dlq_list", _fake_dlq)
 
         checkup = await cmds.system_checkup(
-            SystemStatusArgs(expectedGatewayUrl="http://127.0.0.1:4788", expectedSourceGeneration="gen-1"),
+            SystemCheckupArgs(
+                expectedGatewayUrl="http://127.0.0.1:4788",
+                expectedSourceGeneration="gen-1",
+                programIssues={"codex": "Sign-in expired"},
+            ),
             SimpleNamespace(),
         )
         finding_ids = {item["id"] for item in checkup["findings"]}
         assert "agent-doctor:a_stuck" in finding_ids
         assert "plugin:weather" in finding_ids
         assert "harness:codex" in finding_ids
+        issue = next(item for item in checkup["findings"] if item["id"] == "harness:codex")
+        assert issue["detail"] == "Sign-in expired"
+        assert issue["actionTarget"] == {"kind": "harness", "harness": "codex"}
 
         # Local DLQ mutations are honestly unsupported until the local daemon exposes them.
         with pytest.raises(PluginCommandError) as local_retry_err:

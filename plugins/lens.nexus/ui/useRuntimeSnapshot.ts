@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { PluginContext } from "./plugin-api";
-import { acquireRuntimeWatch, runtimeStreamKnown } from "./runtimeWatchHub";
+import { acquireRuntimeWatch, hasLocalRuntimeWatch, runtimeStreamKnown } from "./runtimeWatchHub";
 import { isBridgeOnlyAuthority } from "./bridgeAgents";
 import type { RuntimeReportBinding } from "./runtimeReportState";
 import { createRuntimeSnapshotState, normalizeGatewayUrl, reduceRuntimeSnapshotState, restartRuntimeSnapshotState, type RuntimeSnapshotState } from "./runtimeSnapshotState";
@@ -21,10 +21,11 @@ export function useRuntimeSnapshot(
   viewerKey?: string,
 ): RuntimeSnapshotState | undefined {
   const rawGatewayUrl = binding ? normalizeGatewayUrl(binding.gatewayUrl) : "";
-  const gatewayUrl = isBridgeOnlyAuthority(rawGatewayUrl) ? "" : rawGatewayUrl;
+  const localWatch = Boolean(binding && hasLocalRuntimeWatch(ctx, rawGatewayUrl, binding.agentId));
+  const gatewayUrl = !localWatch && isBridgeOnlyAuthority(rawGatewayUrl) ? "" : rawGatewayUrl;
   const owner = useMemo(
-    () => ({ binding: binding && gatewayUrl ? { ...binding, gatewayUrl } : undefined, sourceEpoch, viewerKey }),
-    [ctx, gatewayUrl, binding?.agentId, binding?.runtimeId, sourceEpoch, viewerKey],
+    () => ({ binding: binding && gatewayUrl ? { ...binding, gatewayUrl } : undefined, sourceEpoch, viewerKey, localWatch }),
+    [ctx, gatewayUrl, binding?.agentId, binding?.runtimeId, sourceEpoch, viewerKey, localWatch],
   );
   const [current, setCurrent] = useState<{ owner: object; state: RuntimeSnapshotState }>();
   const streamSupportedRef = useRef(false);
@@ -35,7 +36,7 @@ export function useRuntimeSnapshot(
   useEffect(() => {
     const target = owner.binding;
     const targetViewerKey = owner.viewerKey;
-    if (!target || !ctx.events) return;
+    if (!target || (!ctx.events && !owner.localWatch)) return;
     const initial = createRuntimeSnapshotState(target);
     let live = true;
     const remember = (next: RuntimeSnapshotState, value: Record<string, unknown>) => {

@@ -33,6 +33,49 @@ function createFakeIpcMain() {
 }
 
 describe("bridgeLiveHost IPC request allowlist", () => {
+  it("recovers only this local viewer’s previously dismissed prompts without mutating the journal", () => {
+    const { DatabaseSync } = require("node:sqlite");
+    const fs = require("node:fs");
+    const path = require("node:path");
+    const { previousDismissals } = require("./queueDismissals.cjs");
+    const root = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "dismissals-"));
+    try {
+      const dir = path.join(root, "plugins", "lens.nexus", "data");
+      fs.mkdirSync(dir, { recursive: true });
+      const file = path.join(dir, "lens.plugins.lens.nexus.submission-inspection.db");
+      const db = new DatabaseSync(file);
+      db.exec("CREATE TABLE queue_dismissal_acks(viewer,agent,session,command,client,evidence)");
+      const viewer = { name: "operator", project: "default", nodeId: "n_local" };
+      const scope = { ...viewer, gateway: "http://127.0.0.1:4100" };
+      const owner = require("node:crypto").createHash("sha256")
+        .update('["nexus-queue-dismissal-viewer","http://127.0.0.1:4100",["local-operator","operator","default"]]')
+        .digest("hex");
+      db.prepare("INSERT INTO queue_dismissal_acks VALUES (?, 'a', 's', 'original', 'first', 'other')").run(owner);
+      db.prepare("INSERT INTO queue_dismissal_acks VALUES (?, 'a', 's', 'alias', 'alias', 'other')").run(owner);
+      db.close();
+      const before = fs.readFileSync(file);
+      const lane = { agentId: "a", expectedSessionId: "s" };
+      const queue = { sessionId: "s", commands: [
+        { commandId: "original", clientMessageId: "first", state: "failed" },
+        { commandId: "kept", clientMessageId: "second", state: "failed" },
+      ] };
+      assert.deepEqual(previousDismissals(root, scope, viewer, lane, queue).map(row => row.commandId), ["original"]);
+      const mixed = { ...queue, commands: [
+        { commandId: "original", clientMessageId: "different", correlationOwned: true },
+        { commandId: "other", clientMessageId: "first", correlationOwned: true },
+        { commandId: "first", clientMessageId: "first", correlationOwned: true },
+        { commandId: "mapped", clientMessageId: "alias", correlationOwned: true },
+      ] };
+      assert.deepEqual(previousDismissals(root, scope, viewer, lane, mixed).map(row => row.commandId),
+        ["first", "mapped"]);
+      assert.deepEqual(previousDismissals(root, scope, { ...viewer, name: "other" }, lane, queue), []);
+      assert.deepEqual(previousDismissals(root, scope, viewer, { ...lane, agentId: "other" }, queue), []);
+      assert.deepEqual(fs.readFileSync(file), before);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("allows exact allowlisted queries and inner live commands while refusing core.command, unlisted commands, and spoofing", async () => {
     const forwarded = [];
     const host = createBridgeLiveHost({
@@ -59,13 +102,10 @@ describe("bridgeLiveHost IPC request allowlist", () => {
 
     for (const queryMethod of [
       "whoami",
-      "agents.roster",
       "session.history",
       "session.history.block",
       "local.sessionQueue.read",
       "questions.pending",
-      "harness.availability",
-      "harness.models",
       "agent.acp.state",
       "agent.doctor",
       "agent.runtime.list",
@@ -81,16 +121,6 @@ describe("bridgeLiveHost IPC request allowlist", () => {
       "session.skills",
       "agent.access",
       "agent.activity",
-      "mcp_hub.list",
-      "mcp_hub.effective",
-      "mcp_hub.audit",
-      "mcp_hub.global",
-      "accounts.list",
-      "accounts.get",
-      "accounts.removal",
-      "accounts.login.harnesses",
-      "accounts.login.status",
-      "accounts.proxy.get",
     ]) {
       const res = await ipcMain.invoke(REQUEST_CHANNEL, event, {
         method: "core.query",
@@ -128,7 +158,6 @@ describe("bridgeLiveHost IPC request allowlist", () => {
 
     // Exact allowlisted inner live commands pass through, stripping any renderer-supplied operatorProof.
     for (const innerCmd of [
-      "chat.prompt",
       "chat.send",
       "chat.stop",
       "chat.steer",
@@ -136,11 +165,8 @@ describe("bridgeLiveHost IPC request allowlist", () => {
       "question.answer",
       "agent.model",
       "agent.effort",
-      "agent.spawn",
-      "agent.stop",
       "agent.evict",
       "agent.delete",
-      "agent.resume",
       "agent.restart",
       "agent.rename",
       "agent.kill",
@@ -162,22 +188,6 @@ describe("bridgeLiveHost IPC request allowlist", () => {
       "topic.subscribe",
       "topic.unsubscribe",
       "unread.seen",
-      "mcp_hub.grant",
-      "mcp_hub.revoke",
-      "mcp_hub.reset",
-      "mcp_hub.set_global",
-      "accounts.rename",
-      "accounts.pause",
-      "accounts.resume",
-      "accounts.usage.refresh",
-      "accounts.refreshUsage",
-      "accounts.remove",
-      "accounts.proxy.set",
-      "accounts.setProxy",
-      "accounts.attach",
-      "accounts.detach",
-      "accounts.login.start",
-      "accounts.login.cancel",
     ]) {
       const res = await ipcMain.invoke(REQUEST_CHANNEL, event, {
         method: "live.command",
@@ -221,6 +231,15 @@ describe("bridgeLiveHost IPC request allowlist", () => {
       { method: "live.command", params: {} },
       { method: "core.query", params: { method: "local.operator.token", params: {} } },
       { method: "core.query", params: { method: "local.operator.proof.register", params: {} } },
+      { method: "core.query", params: { method: "harness.availability", params: {} } },
+      { method: "core.query", params: { method: "harness.models", params: { kind: "claude" } } },
+      { method: "core.query", params: { method: "accounts.list", params: {} } },
+      { method: "core.query", params: { method: "mcp_hub.list", params: {} } },
+      { method: "core.query", params: { method: "mcp_hub.global", params: {} } },
+      { method: "live.command", params: { callId: "c_acct", method: "accounts.rename", params: { id: "a", label: "b" } } },
+      { method: "live.command", params: { callId: "c_login", method: "accounts.login.start", params: { harness: "codex" } } },
+      { method: "live.command", params: { callId: "c_mcp_grant", method: "mcp_hub.grant", params: { agent: "a_1", target: "playwright" } } },
+      { method: "live.command", params: { callId: "c_mcp_global", method: "mcp_hub.set_global", params: { target: "playwright", enabled: false } } },
       { method: "sql.exec", params: { sql: "SELECT 1" } },
       { method: "storage.write", params: {} },
     ]) {
@@ -229,24 +248,16 @@ describe("bridgeLiveHost IPC request allowlist", () => {
       assert.equal(res.kind, "forbidden");
     }
 
-    // Confirm long account mutations receive the extended 35s timeout.
-    for (const longCmd of [
-      "accounts.remove",
-      "accounts.usage.refresh",
-      "accounts.refreshUsage",
-      "accounts.login.start",
-    ]) {
-      const entry = forwarded.find(
-        (item) => item.method === "live.command" && item.params?.method === longCmd,
-      );
-      assert.equal(
-        entry?.options?.timeoutMs,
-        35_000,
-        `expected 35000ms timeout for ${longCmd}`,
-      );
-    }
 
-    assert.equal(forwarded.length, 93);
+    for (const method of ["agent.spawn", "agent.stop", "agent.resume", "chat.prompt"]) {
+      assert.equal((await ipcMain.invoke(REQUEST_CHANNEL, event, {
+        method: "live.command", params: { callId: "old-route", method, params: {} },
+      })).ok, false);
+    }
+    assert.equal(forwarded.length, 60);
+    assert.equal((await ipcMain.invoke(REQUEST_CHANNEL, event, {
+      method: "core.query", params: { method: "agents.roster", params: {} },
+    })).ok, false);
     host.stop();
   });
 
@@ -1041,4 +1052,30 @@ describe("bridgeLiveHost IPC request allowlist", () => {
 
     host.stop();
   });
+});
+
+it("retires a pending SDK connection on unsubscribe and recovers on the next subscription", async () => {
+  const { nexusWindows } = require("./nexusPort.cjs");
+  const { UNSUBSCRIBE_CHANNEL } = require("./bridgeLiveHost.cjs");
+  const { EventEmitter } = require("node:events");
+  const sender = Object.assign(new EventEmitter(), { mainFrame: {}, isDestroyed: () => false, send() {} });
+  const event = { sender, senderFrame: sender.mainFrame };
+  const ipc = createFakeIpcMain();
+  let ready;
+  const windows = nexusWindows(() => new Promise(resolve => { ready = resolve; }));
+  const host = createBridgeLiveHost({ windows, nexusHome: "/tmp/test-home",
+    load: () => ({ createBridgeLiveClient({ onEvent }) {
+      return { start: () => onEvent({ type: "status", status: { available: true, daemonBootId: "boot" } }), stop() {} };
+    } }) });
+  host.connect(ipc);
+  const connect = () => ipc.invoke("lens:nexus-connect", event);
+  assert.equal(await connect(), undefined);
+  ipc.send(SUBSCRIBE_CHANNEL, event);
+  const pending = connect();
+  ipc.send(UNSUBSCRIBE_CHANNEL, event);
+  ipc.send(SUBSCRIBE_CHANNEL, event);
+  ready({ daemonBootId: "boot", nodeId: "local", capabilities: [] });
+  assert.equal(await pending, undefined);
+  assert.equal((await connect()).daemonBootId, "boot");
+  host.stop();
 });

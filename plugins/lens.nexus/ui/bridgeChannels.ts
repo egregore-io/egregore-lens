@@ -44,33 +44,6 @@ export type BridgeThreadHistoryPage = Readonly<{
   nextAfter: string | null;
 }>;
 
-export type BridgeReadMessageResult = Readonly<{
-  id: string;
-  from: string | null;
-  scope: string | null;
-  thread: string | null;
-  body: string | null;
-  createdAt: number | null;
-}>;
-
-export type BridgeSearchHit = Readonly<{
-  messageId: string;
-  scope: string | null;
-  threadId: string | null;
-  thread: string | null;
-  topic: string | null;
-  with: string | null;
-  from: string;
-  fromAgentId: string | null;
-  when: number;
-  snippet: string;
-  score: number | null;
-}>;
-
-export type BridgeSearchResult = Readonly<{
-  hits: readonly BridgeSearchHit[];
-}>;
-
 export function assertBridgeChannelCommandOk(
   outcome: BridgeCommandOutcome,
   fallbackMessage: string,
@@ -412,79 +385,6 @@ export class BridgeChannelsController {
     };
   }
 
-  async readDmHistory(input: {
-    peer: string;
-    agentId?: string | null;
-    me?: string | null;
-    limit?: number;
-    before?: string;
-  }): Promise<ChannelEntry[]> {
-    if (!this.isActive()) {
-      throw Object.assign(new Error("The local Nexus bridge messaging view is not connected"), {
-        kind: "not_sent",
-      });
-    }
-    const params: Record<string, unknown> = {
-      peer: input.peer,
-    };
-    if (input.agentId?.trim()) params.agentId = input.agentId.trim();
-    if (input.me?.trim()) params.me = input.me.trim();
-    if (typeof input.limit === "number" && input.limit > 0) params.limit = input.limit;
-    if (input.before?.trim()) params.before = input.before.trim();
-    const raw = await this.hub.request("core.query", {
-      method: "dm.history",
-      params,
-    });
-    const obj = asRecord(raw);
-    const items = Array.isArray(obj?.items) ? obj.items : [];
-    const entries: ChannelEntry[] = [];
-    for (const rawItem of items) {
-      const parsed = parseBridgeHistoryItem(rawItem);
-      if (!parsed) continue;
-      this.rememberCursor(parsed.entry.messageId, parsed.cursorOpaque);
-      entries.push(parsed.entry);
-    }
-    return entries;
-  }
-
-  async readDmRecency(input: {
-    me?: string | null;
-    project?: string | null;
-    limit?: number;
-  } = {}): Promise<Record<string, number>> {
-    if (!this.isActive()) {
-      throw Object.assign(new Error("The local Nexus bridge messaging view is not connected"), {
-        kind: "not_sent",
-      });
-    }
-    const params: Record<string, unknown> = {};
-    if (input.me?.trim()) params.me = input.me.trim();
-    if (input.project?.trim()) params.project = input.project.trim();
-    if (typeof input.limit === "number" && Number.isFinite(input.limit) && input.limit > 0) {
-      params.limit = Math.floor(input.limit);
-    }
-    const raw = await this.hub.request("core.query", {
-      method: "dm.recency",
-      params,
-    });
-    const obj = asRecord(raw);
-    const peers = Array.isArray(obj?.peers) ? obj.peers : [];
-    const times: Record<string, number> = {};
-    for (const item of peers) {
-      const row = asRecord(item);
-      if (!row) continue;
-      const name = asNonEmptyString(row.name);
-      const when = asNullableNumber(row.when);
-      if (name && when !== null && when > 0) {
-        const existing = times[name];
-        if (existing === undefined || when > existing) {
-          times[name] = when;
-        }
-      }
-    }
-    return times;
-  }
-
   async readThreadMetadata(name: string): Promise<Record<string, unknown>> {
     if (!this.isActive()) {
       throw Object.assign(new Error("The local Nexus bridge messaging view is not connected"), {
@@ -497,87 +397,6 @@ export class BridgeChannelsController {
     });
     const obj = asRecord(raw);
     return asRecord(obj?.metadata) ?? {};
-  }
-
-  async readMessage(id: string): Promise<BridgeReadMessageResult | null> {
-    const cleanId = id.trim();
-    if (!cleanId) return null;
-    if (!this.isActive()) {
-      throw Object.assign(new Error("The local Nexus bridge messaging view is not connected"), {
-        kind: "not_sent",
-      });
-    }
-    const raw = await this.hub.request("core.query", {
-      method: "messages.read",
-      params: { id: cleanId },
-    });
-    const obj = asRecord(raw);
-    const msg = asRecord(obj?.message) ?? obj;
-    if (!msg) return null;
-    const body = typeof msg.body === "string" ? msg.body : null;
-    if (body === null) return null;
-    return {
-      id: asNonEmptyString(msg.id) ?? asNonEmptyString(msg.messageId) ?? cleanId,
-      from: asNonEmptyString(msg.from),
-      scope: asNonEmptyString(msg.scope) ?? asNonEmptyString(msg.kind),
-      thread: asNonEmptyString(msg.thread) ?? asNonEmptyString(msg.target),
-      body,
-      createdAt: asNullableNumber(msg.createdAt) ?? asNullableNumber(msg.when),
-    };
-  }
-
-  async searchMessages(input: {
-    query: string;
-    thread?: string | null;
-    topic?: string | null;
-    with?: string | null;
-    since?: number | null;
-    limit?: number;
-  }): Promise<BridgeSearchResult> {
-    const cleanQuery = input.query.trim();
-    if (!cleanQuery) {
-      return { hits: [] };
-    }
-    if (!this.isActive()) {
-      throw Object.assign(new Error("The local Nexus bridge messaging view is not connected"), {
-        kind: "not_sent",
-      });
-    }
-    const params: Record<string, unknown> = {
-      query: cleanQuery,
-    };
-    if (input.thread?.trim()) params.thread = input.thread.trim();
-    if (input.topic?.trim()) params.topic = input.topic.trim();
-    if (input.with?.trim()) params.with = input.with.trim();
-    if (typeof input.since === "number" && Number.isFinite(input.since)) params.since = input.since;
-    if (typeof input.limit === "number" && input.limit > 0) params.limit = input.limit;
-    const raw = await this.hub.request("core.query", {
-      method: "messages.search",
-      params,
-    });
-    const obj = asRecord(raw);
-    const rawHits = Array.isArray(obj?.hits) ? obj.hits : [];
-    const hits: BridgeSearchHit[] = [];
-    for (const rawHit of rawHits) {
-      const row = asRecord(rawHit);
-      if (!row) continue;
-      const messageId = asNonEmptyString(row.messageId);
-      if (!messageId) continue;
-      hits.push({
-        messageId,
-        scope: asNonEmptyString(row.scope),
-        threadId: asNonEmptyString(row.threadId),
-        thread: asNonEmptyString(row.thread),
-        topic: asNonEmptyString(row.topic),
-        with: asNonEmptyString(row.with),
-        from: asNonEmptyString(row.from) ?? "unknown",
-        fromAgentId: asNonEmptyString(row.fromAgentId),
-        when: asNullableNumber(row.when) ?? 0,
-        snippet: typeof row.snippet === "string" ? row.snippet : "",
-        score: asNullableNumber(row.score),
-      });
-    }
-    return { hits };
   }
 
   private async runSignedCommand(

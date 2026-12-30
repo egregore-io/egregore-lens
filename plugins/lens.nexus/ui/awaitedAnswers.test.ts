@@ -93,6 +93,7 @@ it("fires onEnd when a message sent behind a running turn finishes, and ignores 
     session: "lane",
     runtimeSessionId: "session",
     op: "queue_snapshot",
+    queueSequence: 1,
     observation: { sessionId: "session", state: "verifiedIdle", owner: "boot", revision: 2, steerCapability: "none" },
     commands: [{
       commandId: "cmd-first",
@@ -109,11 +110,12 @@ it("fires onEnd when a message sent behind a running turn finishes, and ignores 
   expect(ended).toEqual([]);
   expect(answers.get("lane")).toBeTruthy();
 
-  // First message enters its own turn (even after the queue row is retired) and finishes.
+  // First message leaves the queue, enters its own turn, and finishes.
   stream.apply({
     session: "lane",
     runtimeSessionId: "session",
     op: "queue_snapshot",
+    queueSequence: 2,
     observation: { sessionId: "session", state: "nativeOpen", owner: "boot", revision: 3, steerCapability: "none" },
     commands: [],
   });
@@ -146,6 +148,7 @@ it("fires onEnd when a message sent behind a running turn finishes, and ignores 
     session: "lane",
     runtimeSessionId: "session",
     op: "queue_snapshot",
+    queueSequence: 3,
     observation: { sessionId: "session", state: "verifiedIdle", owner: "boot", revision: 5, steerCapability: "none" },
     commands: [{
       commandId: "cmd-second",
@@ -153,7 +156,7 @@ it("fires onEnd when a message sent behind a running turn finishes, and ignores 
       sessionId: "session",
       text: "Follow up",
       state: "started",
-      sequence: 2,
+      sequence: 3,
       revision: 1,
       createdAt: Date.now(),
       correlationOwned: true,
@@ -245,4 +248,116 @@ it("settles immediately by message id when delivery_status reports stage answere
   });
   expect(ended).toEqual([{ lane: "lane", outcome: "answered", messageId: "msg-by-id" }]);
   expect(answers.get("lane")).toBeUndefined();
+});
+
+it("does not emit answered on a fresh lane's first verifiedIdle snapshot without admission or a turn for the message", () => {
+  const stream = new NexusSessionStreamStore();
+  stream.bindRuntimeSession("lane", "session");
+  const answers = new AwaitedAnswers();
+  const ended: Array<{ lane: string; outcome: string; messageId: string }> = [];
+  answers.onEnd((lane, outcome, messageId) => ended.push({ lane, outcome, messageId }));
+  stream.subscribe(() => answers.observe(stream));
+
+  // Fresh lane has endRevision=0; operator sends B before any verifiedIdle baseline arrived.
+  expect(stream.getSnapshot("lane").turnEndRevision).toBe(0);
+  answers.begin("lane", "msg-fresh", 0, false, stream.getSnapshot("lane"));
+
+  // First verifiedIdle snapshot arrives with no admission or turn for B: must NOT emit answered.
+  stream.apply({
+    session: "lane",
+    runtimeSessionId: "session",
+    op: "queue_snapshot",
+    observation: { sessionId: "session", state: "verifiedIdle", owner: "boot", revision: 1, steerCapability: "none" },
+  });
+  expect(ended).toEqual([]);
+  expect(answers.get("lane")?.id).toBe("msg-fresh");
+
+  // Once B's own turn actually runs and ends, it emits answered.
+  stream.apply({
+    session: "lane",
+    runtimeSessionId: "session",
+    op: "queue_snapshot",
+    observation: { sessionId: "session", state: "nativeOpen", owner: "boot", revision: 2, steerCapability: "none" },
+  });
+  stream.apply({
+    session: "lane",
+    runtimeSessionId: "session",
+    op: "queue_snapshot",
+    observation: { sessionId: "session", state: "verifiedIdle", owner: "boot", revision: 3, steerCapability: "none" },
+  });
+  expect(ended).toEqual([{ lane: "lane", outcome: "answered", messageId: "msg-fresh" }]);
+});
+
+it("does not let an earlier turn's end or unkeyed turn_error settle a waiting message even if its operator row already appeared", () => {
+  const stream = new NexusSessionStreamStore();
+  stream.bindRuntimeSession("lane", "session");
+  const answers = new AwaitedAnswers();
+  const ended: Array<{ lane: string; outcome: string; messageId: string }> = [];
+  answers.onEnd((lane, outcome, messageId) => ended.push({ lane, outcome, messageId }));
+  stream.subscribe(() => answers.observe(stream));
+
+  // Turn A is running; operator writes B behind A.
+  stream.apply({
+    session: "lane",
+    runtimeSessionId: "session",
+    op: "queue_snapshot",
+    observation: { sessionId: "session", state: "nativeOpen", owner: "boot", revision: 1, steerCapability: "none" },
+  });
+  answers.begin("lane", "msg-B", stream.getSnapshot("lane").turnEndRevision, true, stream.getSnapshot("lane"));
+
+  // B's operator row appears while Turn A is still running, AND Turn A emits an unkeyed turn_error.
+  stream.apply({
+    session: "lane",
+    runtimeSessionId: "session",
+    op: "upsert",
+    row: { id: "row-op-B", messageId: "msg-B", role: "operator", text: "Message B", when: Date.now() },
+  });
+  stream.apply({
+    session: "lane",
+    runtimeSessionId: "session",
+    op: "delivery_status",
+    delivery: {
+      kind: "turn_error",
+      state: "failed",
+      sessionId: "session",
+      reason: "Turn A failed",
+      ts: Date.now() + 1,
+    },
+  });
+  expect(ended).toEqual([]);
+
+  // Turn A ends (verifiedIdle rev 2): must reset behindTurn, NOT answer or fail B.
+  stream.apply({
+    session: "lane",
+    runtimeSessionId: "session",
+    op: "queue_snapshot",
+    observation: { sessionId: "session", state: "verifiedIdle", owner: "boot", revision: 2, steerCapability: "none" },
+  });
+  expect(ended).toEqual([]);
+  expect(answers.get("lane")?.id).toBe("msg-B");
+
+  // Subsequent idle snapshot (rev 3) must NOT fail B from Turn A's surviving unkeyed turn_error.
+  stream.apply({
+    session: "lane",
+    runtimeSessionId: "session",
+    op: "queue_snapshot",
+    observation: { sessionId: "session", state: "verifiedIdle", owner: "boot", revision: 3, steerCapability: "none" },
+  });
+  expect(ended).toEqual([]);
+  expect(answers.get("lane")?.id).toBe("msg-B");
+
+  // Turn B finally runs and ends: now B is answered.
+  stream.apply({
+    session: "lane",
+    runtimeSessionId: "session",
+    op: "queue_snapshot",
+    observation: { sessionId: "session", state: "nativeOpen", owner: "boot", revision: 4, steerCapability: "none" },
+  });
+  stream.apply({
+    session: "lane",
+    runtimeSessionId: "session",
+    op: "queue_snapshot",
+    observation: { sessionId: "session", state: "verifiedIdle", owner: "boot", revision: 5, steerCapability: "none" },
+  });
+  expect(ended).toEqual([{ lane: "lane", outcome: "answered", messageId: "msg-B" }]);
 });

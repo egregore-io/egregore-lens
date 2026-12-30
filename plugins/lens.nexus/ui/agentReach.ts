@@ -89,15 +89,26 @@ export function createAgentReach(ui: NexusUi): AgentReach & { dispose(): void } 
     waiting.delete(lane);
     const member = ui.memberForAgent(sent.target, sent.authority);
     if (member) {
+      const anchorId = sent.messageId ?? messageId;
       const rows = outcome === "answered"
         ? ui.sessionConversationRows(sent.target, ui.identityName(), sent.authority)
         : [];
-      const promptIndex = messageId
-        ? rows.findLastIndex((row) => row.mine && (row.messageId === messageId || row.clientMessageId === messageId))
-        : -1;
-      const candidateRows = promptIndex >= 0 ? rows.slice(promptIndex + 1) : rows;
-      const last = outcome === "answered"
-        ? candidateRows.filter((row) => !row.mine && !row.tool && !row.evidence && !row.channel && row.body.trim()).at(-1) : undefined;
+      let last: (typeof rows)[number] | undefined;
+      if (outcome === "answered" && anchorId) {
+        const matches: number[] = [];
+        for (let i = 0; i < rows.length; i += 1) {
+          const row = rows[i];
+          if (row.mine && (row.messageId === anchorId || row.clientMessageId === anchorId)) {
+            matches.push(i);
+          }
+        }
+        if (matches.length === 1) {
+          const afterPrompt = rows.slice(matches[0] + 1);
+          const nextPromptIndex = afterPrompt.findIndex((row) => row.mine);
+          const turnRows = nextPromptIndex >= 0 ? afterPrompt.slice(0, nextPromptIndex) : afterPrompt;
+          last = turnRows.filter((row) => !row.mine && !row.tool && !row.evidence && !row.channel && row.body.trim()).at(-1);
+        }
+      }
       count += 1;
       const notice: AgentNotice = {
         key: `${outcome}:${lane}:${Date.now()}:${count}`, kind: outcome === "failed" ? "failed" : "answer", agentKey: keyOf(member), agentId: member.agentId ?? null,

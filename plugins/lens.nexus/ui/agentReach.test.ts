@@ -28,7 +28,11 @@ it("tells of the answer to what was written, also with the chat closed, and stop
     store: { getSnapshot: () => ({ status: { connected: true, gatewayUrl: "http://here/" }, avatars: new Map(), members: [member] }) },
     memberForAgent: () => member, identityName: () => "host",
     retainSessionObserver: vi.fn(() => release),
-    sessionConversationRows: () => [{ key: "1", mine: false, body: "**Built.** Have a look\nand more" }, { key: "2", mine: true, body: "Thanks" }],
+    sessionConversationRows: () => [
+      { key: "0", mine: true, messageId: "m", body: "Build it" },
+      { key: "1", mine: false, body: "**Built.** Have a look\nand more" },
+      { key: "2", mine: true, body: "Thanks" },
+    ],
   } as unknown as NexusUi;
   const reach = createAgentReach(ui);
   const write = () => {
@@ -135,6 +139,7 @@ it("notifies right when a message sent behind a running turn is answered, dismis
     session: "lane",
     runtimeSessionId: "s_mason",
     op: "queue_snapshot",
+    queueSequence: 1,
     observation: { sessionId: "s_mason", state: "verifiedIdle", owner: "boot", revision: 2, steerCapability: "none" },
     commands: [{
       commandId: "cmd-1",
@@ -150,11 +155,12 @@ it("notifies right when a message sent behind a running turn is answered, dismis
   });
   expect(reach.notices.getSnapshot()).toEqual([]);
 
-  // Message 1 runs and finishes.
+  // Message 1 leaves the queue, runs, and finishes.
   stream.apply({
     session: "lane",
     runtimeSessionId: "s_mason",
     op: "queue_snapshot",
+    queueSequence: 2,
     observation: { sessionId: "s_mason", state: "nativeOpen", owner: "boot", revision: 3, steerCapability: "none" },
     commands: [],
   });
@@ -191,6 +197,7 @@ it("notifies right when a message sent behind a running turn is answered, dismis
     session: "lane",
     runtimeSessionId: "s_mason",
     op: "queue_snapshot",
+    queueSequence: 3,
     observation: { sessionId: "s_mason", state: "verifiedIdle", owner: "boot", revision: 5, steerCapability: "none" },
     commands: [{
       commandId: "cmd-2",
@@ -198,7 +205,7 @@ it("notifies right when a message sent behind a running turn is answered, dismis
       sessionId: "s_mason",
       text: "Second",
       state: "started",
-      sequence: 2,
+      sequence: 3,
       revision: 1,
       createdAt: Date.now(),
       correlationOwned: true,
@@ -206,7 +213,12 @@ it("notifies right when a message sent behind a running turn is answered, dismis
   });
   expect(reach.notices.getSnapshot()).toEqual([]);
 
-  // Message 2 gets answered by its own ID; before its reply row arrives, preview must NOT fall back to the old answer.
+  // Message 2 gets answered by its own ID BEFORE msg-2's operator row appears: must NOT preview msg-1's answer.
+  conversationRows = [
+    { key: "r0", mine: false, body: "Working on earlier task." },
+    { key: "op-1", mine: true, messageId: "msg-1", clientMessageId: "msg-1", body: "First" },
+    { key: "ans-1", mine: false, body: "First answer ready." },
+  ];
   stream.apply({
     session: "lane",
     runtimeSessionId: "s_mason",
@@ -214,6 +226,48 @@ it("notifies right when a message sent behind a running turn is answered, dismis
     delivery: {
       clientMessageId: "msg-2",
       clientMessageIds: ["msg-2"],
+      stage: "answered" as never,
+      ts: Date.now(),
+    },
+  });
+  expect(reach.notices.getSnapshot()).toMatchObject([{ kind: "answer", name: "mason", text: "answered you" }]);
+
+  // Unique prompt anchor stops at the next prompt so a later turn's reply is never previewed for an earlier message.
+  write("msg-3", false);
+  conversationRows = [
+    { key: "op-3", mine: true, messageId: "msg-3", clientMessageId: "msg-3", body: "Third" },
+    { key: "ans-3", mine: false, body: "Third answer only." },
+    { key: "op-4", mine: true, messageId: "msg-4", clientMessageId: "msg-4", body: "Fourth" },
+    { key: "ans-4", mine: false, body: "Fourth answer must not leak." },
+  ];
+  stream.apply({
+    session: "lane",
+    runtimeSessionId: "s_mason",
+    op: "delivery_status",
+    delivery: {
+      clientMessageId: "msg-3",
+      clientMessageIds: ["msg-3"],
+      stage: "answered" as never,
+      ts: Date.now(),
+    },
+  });
+  expect(reach.notices.getSnapshot()).toMatchObject([{ kind: "answer", name: "mason", text: "Third answer only." }]);
+
+  // Non-unique prompt anchor falls back to generic wording rather than guessing.
+  write("msg-dup", false);
+  conversationRows = [
+    { key: "dup-1", mine: true, messageId: "msg-dup", body: "Dup" },
+    { key: "dup-ans-1", mine: false, body: "First dup reply" },
+    { key: "dup-2", mine: true, messageId: "msg-dup", body: "Dup" },
+    { key: "dup-ans-2", mine: false, body: "Second dup reply" },
+  ];
+  stream.apply({
+    session: "lane",
+    runtimeSessionId: "s_mason",
+    op: "delivery_status",
+    delivery: {
+      clientMessageId: "msg-dup",
+      clientMessageIds: ["msg-dup"],
       stage: "answered" as never,
       ts: Date.now(),
     },

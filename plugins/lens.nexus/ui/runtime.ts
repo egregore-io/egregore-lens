@@ -13425,8 +13425,8 @@ export class NexusUi {
     const lane = this.sessionLaneKey(target, authority);
     const stream = this.sessionStream.getSnapshot(lane);
     const running = nexusReportsTurn(stream, this.memberForAgent(target, authority));
-    this.awaitedAnswers.begin(lane, clientMessageId, stream.turnEndRevision, running);
-    this.answersElsewhere.begin(lane, clientMessageId, stream.turnEndRevision, running);
+    this.awaitedAnswers.begin(lane, clientMessageId, stream.turnEndRevision, running, stream);
+    this.answersElsewhere.begin(lane, clientMessageId, stream.turnEndRevision, running, stream);
     for (const listener of this.writeListeners) listener({ lane, target, clientMessageId, authority });
   }
 

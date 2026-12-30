@@ -18401,12 +18401,22 @@ export class NexusUi {
         }
       }
     }
+    // A remembered address cannot serve a model catalog while the local
+    // bridge reconnects. Keep the current selection and allow a later read.
+    const readLocal = !args.node && this.isLocalBridgeAgentsReadReady();
+    if (!readLocal && !args.node) {
+      const status = this.store.getSnapshot().status;
+      if (status?.recordingMode === "bridge" && !status.localGatewayUrl &&
+          this.usesLocalAgentSdk(binding.gateway, binding.agentId)) {
+        return this.sessionModels.getSnapshot(binding);
+      }
+    }
     const requestGeneration = this.beginSessionModelCatalogRequest(binding);
     let fetchPromise!: Promise<SessionModelSnapshot>;
     fetchPromise = (async () => {
       let catalog: unknown;
       try {
-        if (!args.node && this.isLocalBridgeAgentsReadReady()) {
+        if (readLocal) {
           const rawAcp = await this.bridgeCommands.readSessionAcpState(
             binding.agentId,
             binding.sessionId,

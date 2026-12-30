@@ -834,6 +834,7 @@ export class BridgeAgentsController {
       const canServeAgents =
         Boolean(event.status.available) && this.hub.hasCapability("agents");
       if (!canServeAgents) this.invalidate();
+      else this.active = true;
       return;
     }
 

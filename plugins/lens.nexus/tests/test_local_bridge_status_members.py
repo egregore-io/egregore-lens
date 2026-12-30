@@ -268,7 +268,7 @@ def test_local_roster_discards_late_replies_and_refusals_without_gateway(monkeyp
         app.agent_list_result({"id": other["id"], "ok": False})
         with pytest.raises(PluginCommandError, match="unavailable"):
             await second
-        backend._session_source_generation += 1
+        backend._session_source_generation = "new-source"
         app.agent_list_result({"id": request["id"], "ok": True, "result": {"agents": []}})
         with pytest.raises(PluginCommandError, match="source changed"):
             await first

@@ -4257,7 +4257,7 @@ class NexusBackend:
 
     def _sdk_roster(self, app_handle: Any, selector: str | None = None) -> bool:
         selected = selector or self._configured_gateway()
-        if self._uses_bridge(selector) and not selector:
+        if self._uses_bridge(selector) and not selector and self._host.storage.get("gatewayChoice") != "manual":
             return True
         if not callable(getattr(app_handle, "agent_list", None)):
             return self._uses_bridge(selector)
@@ -5209,7 +5209,12 @@ class NexusBackend:
         """Read-only list of active (non-offline) agents for a harness provider."""
         harness = "opencode" if body.provider in ("glm", "opencode-go") else body.provider
         try:
-            roster = await self.members(NexusMembersArgs(), app_handle)
+            if self._sdk_roster(app_handle):
+                roster = await self._local_members(app_handle)
+            else:
+                gateway, _ = await self._resolve_gateway()
+                client, _, _ = await self._captured_source(gateway)
+                roster = await client.members.list()
             if not isinstance(getattr(roster, "members", None), list):
                 raise NexusProtocolError("Nexus Gateway returned an invalid members roster")
         except Exception:  # noqa: BLE001 — preserve explicit unavailable state when gateway unreachable

@@ -6238,6 +6238,20 @@ function makeLiveConversation(ui: NexusUi) {
         errorDetail: recordingWarningErrorDetail(formatted),
         priority: 10,
       });
+    } else if (mode === "session" && bridgeHistoryState?.sourceNotice && !recordingSilenced) {
+      const noticeText = bridgeHistoryState.sourceNotice;
+      const noticeKey = bridgeHistoryState.sourceNoticeKey ?? noticeText;
+      bannerCandidates.push({
+        id: "history-source-notice",
+        kind: "recording-warning",
+        dedupeGroup: "history-recording",
+        primary: noticeText,
+        detail: null,
+        dismissKey: bannerDismissKey(bannerLaneKey, "recording-warning", noticeKey),
+        fullText: noticeText,
+        errorDetail: noticeText,
+        priority: 12,
+      });
     }
     const effectiveLoadError =
       loadError?.laneKey === bannerLaneKey

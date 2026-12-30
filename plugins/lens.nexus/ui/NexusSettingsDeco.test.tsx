@@ -531,13 +531,13 @@ describe("NexusSettingsDeco", () => {
     } as unknown as NexusUi;
 
     // Verify real Electron preload shape: window.lensElectron.bridgeLive.onEvent
-    let bridgeListener: ((event: { type?: string; event?: string }) => void) | null = null;
+    const bridgeListeners: Array<(event: { type?: string; event?: string }) => void> = [];
     const prevElectron = (window as { lensElectron?: unknown }).lensElectron;
     const unsubSpy = vi.fn();
     (window as { lensElectron?: unknown }).lensElectron = {
       bridgeLive: {
         onEvent: (cb: (event: { type?: string; event?: string }) => void) => {
-          bridgeListener = cb;
+          bridgeListeners.push(cb);
           return unsubSpy;
         },
       },
@@ -550,7 +550,7 @@ describe("NexusSettingsDeco", () => {
     try {
       store.ensureLoaded();
       expect(invokeCalls.length).toBe(1);
-      expect(bridgeListener).not.toBeNull();
+      expect(bridgeListeners.length).toBe(1);
 
       // Switch from A -> B while A's readSystemState is still in flight.
       gatewayUrl = "http://gateway-b.local";
@@ -603,7 +603,7 @@ describe("NexusSettingsDeco", () => {
 
       // bridgeLive.onEvent live.plugins triggers a refresh.
       const beforeCount = invokeCalls.filter((c) => c.cmd === "system_status").length;
-      bridgeListener?.({ type: "event", event: "live.plugins" });
+      bridgeListeners[0]({ type: "event", event: "live.plugins" });
       expect(invokeCalls.filter((c) => c.cmd === "system_status").length).toBe(beforeCount + 1);
     } finally {
       unsub();

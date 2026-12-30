@@ -10440,13 +10440,24 @@ export class NexusUi {
         continue;
       }
       if ((kind === "text" || kind === "thinking") && typeof data.text === "string") {
-        if (kind === "thinking" && !unresolved) {
-          // Channel switch: a thinking block closes an open unkeyed text block
-          // even when thinking rows themselves are omitted (followingHistory).
-          openUnkeyed = null;
-          continue;
-        }
         const rawItemId = savedHookItemId(data);
+        if (kind === "thinking") {
+          const isContinuingThinking =
+            rawItemId !== null
+              ? textItems.has(`thinking\u0000${rawItemId}`)
+              : openUnkeyed?.kind === "thinking";
+          if (!isContinuingThinking && data.text.trim().length === 0) {
+            // Empty or whitespace-only thinking blocks stay hidden while still
+            // closing an open unkeyed text block at the channel boundary.
+            if (openUnkeyed && openUnkeyed.kind !== "thinking") {
+              openUnkeyed = null;
+            }
+            continue;
+          }
+          if (openUnkeyed && openUnkeyed.kind !== "thinking") {
+            openUnkeyed = null;
+          }
+        }
         if (rawItemId !== null) {
           openUnkeyed = null;
           const itemKey = `${kind}\u0000${rawItemId}`;

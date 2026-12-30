@@ -68,7 +68,30 @@ it("refuses unknown, wrongly attributed and closed destinations", async () => {
   expect((await answer({ ...reply, agentId: null })).ok).toBe(false);
   expect((await answer({ ...reply, args: { ...reply.args, who: "a" } })).ok).toBe(false);
   owner.closedReason = "ticket done";
-  expect((await answer(reply)).ok).toBe(false);
+  expect(await answer(reply)).toMatchObject({
+    ok: false,
+    kind: "forbidden",
+    message: expect.stringContaining("This discussion is read-only"),
+  });
+  expect(batch).not.toHaveBeenCalled();
+});
+
+it("explains when a discussion is closed instead of reporting a missing right", async () => {
+  const { answer, batch, data } = setup();
+  const closedAtSec = Date.UTC(2025, 0, 15, 10, 15, 0) / 1000;
+  data.comment_threads[0] = {
+    ...data.comment_threads[0],
+    state: "closed",
+    closed_at: closedAtSec,
+  };
+  data.comment_thread_closures = [];
+  const res = await answer(reply);
+  expect(res).toEqual({
+    ok: false,
+    kind: "forbidden",
+    message:
+      "This discussion was closed by the operator at 2025-01-15T10:15:00.000Z. The reply was not sent. Ask the operator to reopen it in Lens.",
+  });
   expect(batch).not.toHaveBeenCalled();
 });
 

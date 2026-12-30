@@ -195,4 +195,48 @@ describe("duplicate live rows without aliases", () => {
     expect(result[0]?.id).toBe(settledCopy.id);
     expect(result[0]?.when).toBe(openCopy.when);
   });
+
+  it("keeps live rows with distinct explicit occurrenceIds separate even with the same messageId and text", () => {
+    const firstCopy = heard(1, { occurrenceId: "occ-1", messageId: "msg_1", aliases: [], text: ANSWER });
+    const secondCopy = heard(2, { occurrenceId: "occ-2", messageId: "msg_1", aliases: [], text: ANSWER });
+    expect(oneRowPerItem([firstCopy, secondCopy], () => false)).toHaveLength(2);
+    const nullOcc = heard(3, { occurrenceId: null, messageId: "msg_1", aliases: [], text: ANSWER });
+    expect(oneRowPerItem([nullOcc, secondCopy], () => false)).toHaveLength(2);
+  });
+
+  it("keeps non-prefix divergent live text separate even when one copy is incomplete", () => {
+    const firstCopy = heard(1, { messageId: "msg_1", aliases: [], text: "first chunk", settled: true });
+    const secondCopy = heard(2, { messageId: "msg_1", aliases: [], text: "different", settled: false });
+    expect(oneRowPerItem([firstCopy, secondCopy], (row) => row.settled === false)).toHaveLength(2);
+  });
+
+  it("preserves saved occurrenceId when only duplicate unaliased live rows share the messageId", () => {
+    const savedRow = record(1, "text", { itemId: "msg_1", occurrenceId: "occ-saved", text: ANSWER });
+    const liveA = heard(2, { occurrenceId: null, messageId: "msg_1", aliases: [], text: ANSWER });
+    const liveB = heard(3, { occurrenceId: "occ-live", messageId: "msg_1", aliases: [], text: ANSWER });
+    const result = oneRowPerItem([savedRow, liveA, liveB], () => false);
+    const savedOut = result.find((row) => row.evidence);
+    const data = (savedOut?.evidence?.entry.record.payload as { event: { document: { data: Record<string, unknown> } } }).event.document.data;
+    expect(data.occurrenceId).toBe("occ-saved");
+    expect(result).toHaveLength(3);
+  });
+
+  it("keeps distinct explicit live occurrences separate in final projection for long identical text", async () => {
+    const longText = "x".repeat(90);
+    const firstCopy = heard(1, { occurrenceId: "occ-1", messageId: "msg_1", aliases: [], text: longText });
+    const secondCopy = heard(2, { occurrenceId: "occ-2", messageId: "msg_1", aliases: [], text: longText });
+    expect(await drawn([firstCopy, secondCopy])).toEqual([longText, longText]);
+  });
+
+  it("does not overwrite an unaliased saved occurrence with duplicate live rows of a different occurrence", () => {
+    const savedRow = record(1, "text", { itemId: "msg_1", occurrenceId: "occ-saved", text: "short" });
+    const liveText = "y".repeat(90);
+    const liveA = heard(2, { occurrenceId: "occ-live", messageId: "msg_1", aliases: [], text: liveText });
+    const liveB = heard(3, { occurrenceId: "occ-live", messageId: "msg_1", aliases: [], text: liveText });
+    const result = oneRowPerItem([savedRow, liveA, liveB], () => false);
+    const savedOut = result.find((row) => row.evidence);
+    const data = (savedOut?.evidence?.entry.record.payload as { event: { document: { data: Record<string, unknown> } } }).event.document.data;
+    expect(data.occurrenceId).toBe("occ-saved");
+    expect(data.text).toBe("short");
+  });
 });

@@ -19,6 +19,7 @@ import { ticketDue } from "./ticketDue";
 
 export type AnswerHandlers = {
   say(answer: TicketAnswerState["answer"], item: ActionItem): void;
+  edit(id: string, note: string): void;
   send(id: string, note: string): void;
   drop(id: string): void;
 };
@@ -39,7 +40,7 @@ export function AnswerButtons({ item, answer, on }: { item: ActionItem; answer?:
 
 /** What is missing, in the person's words; it goes into the ticket and to its owner. */
 export function AnswerNote({ item, answer, on }: { item: ActionItem; answer: TicketAnswerState; on: AnswerHandlers }) {
-  const [note, setNote] = useState("");
+  const { note } = answer;
   const field = useRef<HTMLInputElement>(null);
   useEffect(() => { field.current?.focus({ preventScroll: true }); }, []);
   const submit = (event: FormEvent) => {
@@ -50,7 +51,7 @@ export function AnswerNote({ item, answer, on }: { item: ActionItem; answer: Tic
     <form className="board-answer-note" aria-label={`What is missing in ${item.ref || actionDisplayTitle(item)}`} onSubmit={submit}
       onKeyDown={event => { if (event.key === "Escape" && !answer.busy) { event.preventDefault(); event.stopPropagation(); on.drop(item.id); } }}>
       <Input ref={field} aria-label="What is missing" placeholder="What is missing?" autoComplete="off" maxLength={MAX_TICKET_CLOSE_NOTE_CHARS}
-        value={note} disabled={answer.busy} onChange={event => setNote(event.target.value)} />
+        value={note} disabled={answer.busy} onChange={event => on.edit(item.id, event.target.value)} />
       <RowButton type="submit" disabled={!note.trim() || answer.busy}>Send back</RowButton>
       <RowButton kind="quiet" disabled={answer.busy} onClick={() => on.drop(item.id)}>Cancel</RowButton>
     </form>

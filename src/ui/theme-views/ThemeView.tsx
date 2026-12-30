@@ -1,5 +1,5 @@
 import { Component, createContext, useContext, useMemo, type FunctionComponent, type ReactNode } from "react";
-import { ViewComponents, type View, type ViewPart } from "./compileView";
+import { ViewComponents, type View, type ViewPart } from "./lens";
 import { VIEW_PARTS } from "./viewParts";
 import { useThemeViews, viewBroke, type Place } from "./themeViews";
 
@@ -26,15 +26,18 @@ class Watch extends Component<Watched, { broke: boolean; view: View | null }> {
   render() { return this.state.broke ? this.props.instead : this.props.children; }
 }
 
+/** Whether the theme draws this place: what Lens lays behind it is then the matter of the view. */
+export const useDrawnByTheme = (place: Place) => Boolean(useThemeViews().views[place]);
+
 /** A place that the theme may draw. Without a view, or when it breaks, Lens draws it as always. */
-export function ThemeView({ place, given, components, parts, frame, children }: {
+export function ThemeView({ place, given, components, parts, frame = (drawn) => drawn, children }: {
   place: Place;
   /** What the place knows and what one can do there: the props of its component. */
   given: Record<string, unknown>;
   components: Readonly<Record<string, ViewPart>>;
   parts: Readonly<Record<string, ReactNode>>;
   /** What stays around the view whoever draws it. */
-  frame: (drawn: ReactNode) => ReactNode;
+  frame?: (drawn: ReactNode) => ReactNode;
   children: ReactNode;
 }) {
   const Drawn = useThemeViews().views[place];

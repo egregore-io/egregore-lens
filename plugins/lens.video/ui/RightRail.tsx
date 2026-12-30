@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef } from "react";
 import { Check, X } from "lucide-react";
-import { WholeScreenRightTab, type PluginInteropAPI } from "@lens/plugin";
+import { Textarea, WholeScreenRightTab, type PluginInteropAPI } from "@lens/plugin";
 import { AudioTools } from "./AudioTools";
 import { ChannelMixer, WholeFilmDial } from "./ChannelMixer";
 import { shortClock, timecode, type Note, type Span } from "./cut";
@@ -593,7 +593,7 @@ export function RightRail(props: Props) {
                   {shortClock(range.start + (activeExtraTextLayer ? 0 : e.captionStart))} to{" "}
                   {shortClock(range.start + (activeExtraTextLayer ? duration : captionEnd))}
                 </p>
-                <textarea
+                <Textarea bare
                   className="lv-write"
                   rows={3}
                   aria-label={activeExtraTextLayer ? `${activeExtraTextLayer.name} text` : "Caption text"}
@@ -803,7 +803,7 @@ export function RightRail(props: Props) {
             </span>
           )}
           {empty ? (
-            <textarea
+            <Textarea bare
               aria-label="Range comment"
               rows={2}
               disabled
@@ -814,7 +814,7 @@ export function RightRail(props: Props) {
           ) : (
             <>
               {mentions.list(
-                <textarea
+                <Textarea bare
                   ref={rangeFieldRef}
                   aria-label="Range comment"
                   rows={2}

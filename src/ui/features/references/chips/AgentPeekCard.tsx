@@ -56,7 +56,7 @@ import "./agentPeek.css";
 import { PeekMessageBody } from "./PeekMessageBody";
 import { decodePeekMessageText, peekPreviewSnippet } from "./peekMessageContent";
 import { usePeekPin, type PeekActions, type PeekTarget } from "./ReferencePeek";
-import { PeekShell } from "./PeekShell";
+import { PeekPlace, type PeekParts } from "./PeekPlace";
 
 function clock(when: number | null | undefined): string {
   if (!when) return "";
@@ -267,65 +267,74 @@ export function AgentPeekCard({
   };
 
   if (!data) {
+    const parts: PeekParts = {
+      Mark: headerPrimaryAction ? (
+        <button
+          type="button"
+          className="lens-peek-lead lens-agent-lane-trigger"
+          data-lead="avatar"
+          aria-label={`Open ${name}’s lane`}
+          onClick={triggerPrimaryHeader}
+        >
+          <AgentMark name={name} />
+        </button>
+      ) : (
+        <span className="lens-peek-lead" data-lead="avatar">
+          <AgentMark name={name} />
+        </span>
+      ),
+      Label: "Agent",
+      Title: <>
+        {headerPrimaryAction ? (
+          <button type="button" className="lens-peek-who lens-agent-lane-trigger" title={name} onClick={triggerPrimaryHeader}>
+            {displayName}
+          </button>
+        ) : (
+          <span className="lens-peek-who" title={name}>{displayName}</span>
+        )}
+        {peerNode ? (
+          <span className="lens-peek-scope lens-agent-peek-node" data-peer-colour={peerColour(peerNode)} title={`Remote node: ${peerNode}`}>
+            @{peerNode}
+          </span>
+        ) : null}
+      </>,
+      Facts: null,
+      Tools: <div className="lens-agent-peek-ctl">
+        {onOpenMain ? (
+          <button
+            type="button"
+            className="lens-agent-peek-icb"
+            aria-label="Open in main area"
+            title="Open in main area"
+            onClick={triggerOpenMain}
+          >
+            <SquareArrowOutUpRight aria-hidden="true" />
+          </button>
+        ) : null}
+        {onOpenRail ? (
+          <button
+            type="button"
+            className="lens-agent-peek-icb"
+            aria-label="Open in right rail"
+            title="Open in right rail"
+            onClick={triggerOpenRail}
+          >
+            <PanelRight aria-hidden="true" />
+          </button>
+        ) : null}
+      </div>,
+    };
     return (
-      <PeekShell className="lens-agent-peek" data-expanded={expanded ? "true" : "false"} head={
+      <PeekPlace place="peek.agent" title={displayName} parts={parts} className="lens-agent-peek" data-expanded={expanded ? "true" : "false"} nothing="What it says and does cannot be read right now." head={
         <div className="lens-peek-row lens-agent-peek-head">
           <Picture kind="peek" name="agent" className="lens-peek-wave"><WaveLines className="lens-peek-wave" /></Picture>
-          {headerPrimaryAction ? (
-            <button
-              type="button"
-              className="lens-peek-lead lens-agent-lane-trigger"
-              data-lead="avatar"
-              aria-label={`Open ${name}’s lane`}
-              onClick={triggerPrimaryHeader}
-            >
-              <AgentMark name={name} />
-            </button>
-          ) : (
-            <span className="lens-peek-lead" data-lead="avatar">
-              <AgentMark name={name} />
-            </span>
-          )}
+          {parts.Mark}
           <div className="lens-peek-main">
             <div className="lens-peek-l1">
-              {headerPrimaryAction ? (
-                <button type="button" className="lens-peek-who lens-agent-lane-trigger" title={name} onClick={triggerPrimaryHeader}>
-                  {displayName}
-                </button>
-              ) : (
-                <span className="lens-peek-who" title={name}>{displayName}</span>
-              )}
-              {peerNode ? (
-                <span className="lens-peek-scope lens-agent-peek-node" data-peer-colour={peerColour(peerNode)} title={`Remote node: ${peerNode}`}>
-                  @{peerNode}
-                </span>
-              ) : null}
+              {parts.Title}
             </div>
           </div>
-          <div className="lens-agent-peek-ctl">
-            {onOpenMain ? (
-              <button
-                type="button"
-                className="lens-agent-peek-icb"
-                aria-label="Open in main area"
-                title="Open in main area"
-                onClick={triggerOpenMain}
-              >
-                <SquareArrowOutUpRight aria-hidden="true" />
-              </button>
-            ) : null}
-            {onOpenRail ? (
-              <button
-                type="button"
-                className="lens-agent-peek-icb"
-                aria-label="Open in right rail"
-                title="Open in right rail"
-                onClick={triggerOpenRail}
-              >
-                <PanelRight aria-hidden="true" />
-              </button>
-            ) : null}
-          </div>
+          {parts.Tools}
         </div>
       } />
     );
@@ -411,100 +420,111 @@ export function AgentPeekCard({
       ? data.cannotSendReason
       : phone ? `Reply to ${displayName}…` : `Message ${name}`;
 
+  const parts: PeekParts = {
+    Mark: headerPrimaryAction ? (
+      <button
+        type="button"
+        className="lens-peek-lead lens-agent-lane-trigger"
+        data-lead="avatar"
+        aria-label={`Open ${name}’s lane`}
+        title={onOpenMain ? `Open ${name} in main area` : `Open ${name}’s lane`}
+        onClick={triggerPrimaryHeader}
+      >
+        <Identicon seed={name} />
+      </button>
+    ) : (
+      <span className="lens-peek-lead" data-lead="avatar">
+        <Identicon seed={name} />
+      </span>
+    ),
+    Label: "Agent",
+    Title: <>
+      {headerPrimaryAction ? (
+        <button
+          type="button"
+          className="lens-peek-who lens-agent-lane-trigger"
+          title={name}
+          onClick={triggerPrimaryHeader}
+        >
+          {displayName}
+        </button>
+      ) : (
+        <span className="lens-peek-who" title={name}>{displayName}</span>
+      )}
+      {peerNode ? (
+        <span className="lens-peek-scope lens-agent-peek-node" data-peer-colour={peerColour(peerNode)} title={`Remote node: ${peerNode}`}>
+          @{peerNode}
+        </span>
+      ) : null}
+    </>,
+    Facts: <>
+      <div className="lens-agent-peek-subline">
+        {visualState ? <StateBadge state={visualState} /> : null}
+        {!phone && data.harness ? <HarnessIcon harness={data.harness} /> : null}
+      </div>
+      {phone ? null : visualState?.kind === "working" && data.liveTool ? (
+        <div className="lens-agent-peek-live" title={`Running now: ${data.liveTool.title}`}>
+          <span className="lens-agent-peek-spin" aria-hidden="true" />
+          <Terminal className="lens-agent-peek-live-icon" aria-hidden="true" />
+          <span>{data.liveTool.title}</span>
+        </div>
+      ) : data.work ? (
+        <div className="lens-peek-snip" title={data.work}>
+          {data.work}
+        </div>
+      ) : (
+        <div className="lens-peek-snip">Idle</div>
+      )}
+    </>,
+    Tools: <div className="lens-agent-peek-ctl">
+      {!phone && peekPin ? (
+        <button
+          type="button"
+          className="lens-agent-peek-icb"
+          aria-label={peekPin.pinned ? "Unpin peek" : "Pin peek"}
+          aria-pressed={peekPin.pinned}
+          title={peekPin.pinned ? "Unpin peek" : "Pin peek in place"}
+          data-pinned={peekPin.pinned ? "true" : undefined}
+          onClick={peekPin.togglePin}
+        >
+          {peekPin.pinned ? <PinOff aria-hidden="true" /> : <Pin aria-hidden="true" />}
+        </button>
+      ) : null}
+      {onOpenMain ? (
+        <button
+          type="button"
+          className="lens-agent-peek-icb"
+          aria-label={phone ? "Open chat" : "Open in main area"}
+          title={phone ? "Open chat" : "Open in main area"}
+          onClick={triggerOpenMain}
+        >
+          {phone ? <ArrowUpRight aria-hidden="true" /> : <SquareArrowOutUpRight aria-hidden="true" />}
+        </button>
+      ) : null}
+      {onOpenRail ? (
+        <button
+          type="button"
+          className="lens-agent-peek-icb"
+          aria-label="Open in right rail"
+          title="Open in right rail"
+          onClick={triggerOpenRail}
+        >
+          <PanelRight aria-hidden="true" />
+        </button>
+      ) : null}
+    </div>,
+  };
   const head = (
       <div className="lens-peek-row lens-agent-peek-head">
         <Picture kind="peek" name="agent" className="lens-peek-wave"><WaveLines className="lens-peek-wave" /></Picture>
-        {headerPrimaryAction ? (
-          <button
-            type="button"
-            className="lens-peek-lead lens-agent-lane-trigger"
-            data-lead="avatar"
-            aria-label={`Open ${name}’s lane`}
-            title={onOpenMain ? `Open ${name} in main area` : `Open ${name}’s lane`}
-            onClick={triggerPrimaryHeader}
-          >
-            <Identicon seed={name} />
-          </button>
-        ) : (
-          <span className="lens-peek-lead" data-lead="avatar">
-            <Identicon seed={name} />
-          </span>
-        )}
+        {parts.Mark}
         <div className="lens-peek-main">
           <div className="lens-peek-l1">
-            {headerPrimaryAction ? (
-              <button
-                type="button"
-                className="lens-peek-who lens-agent-lane-trigger"
-                title={name}
-                onClick={triggerPrimaryHeader}
-              >
-                {displayName}
-              </button>
-            ) : (
-              <span className="lens-peek-who" title={name}>{displayName}</span>
-            )}
-            {peerNode ? (
-              <span className="lens-peek-scope lens-agent-peek-node" data-peer-colour={peerColour(peerNode)} title={`Remote node: ${peerNode}`}>
-                @{peerNode}
-              </span>
-            ) : null}
+            {parts.Title}
           </div>
-          <div className="lens-agent-peek-subline">
-            {visualState ? <StateBadge state={visualState} /> : null}
-            {!phone && data.harness ? <HarnessIcon harness={data.harness} /> : null}
-          </div>
-          {phone ? null : visualState?.kind === "working" && data.liveTool ? (
-            <div className="lens-agent-peek-live" title={`Running now: ${data.liveTool.title}`}>
-              <span className="lens-agent-peek-spin" aria-hidden="true" />
-              <Terminal className="lens-agent-peek-live-icon" aria-hidden="true" />
-              <span>{data.liveTool.title}</span>
-            </div>
-          ) : data.work ? (
-            <div className="lens-peek-snip" title={data.work}>
-              {data.work}
-            </div>
-          ) : (
-            <div className="lens-peek-snip">Idle</div>
-          )}
+          {parts.Facts}
         </div>
-        <div className="lens-agent-peek-ctl">
-          {!phone && peekPin ? (
-            <button
-              type="button"
-              className="lens-agent-peek-icb"
-              aria-label={peekPin.pinned ? "Unpin peek" : "Pin peek"}
-              aria-pressed={peekPin.pinned}
-              title={peekPin.pinned ? "Unpin peek" : "Pin peek in place"}
-              data-pinned={peekPin.pinned ? "true" : undefined}
-              onClick={peekPin.togglePin}
-            >
-              {peekPin.pinned ? <PinOff aria-hidden="true" /> : <Pin aria-hidden="true" />}
-            </button>
-          ) : null}
-          {onOpenMain ? (
-            <button
-              type="button"
-              className="lens-agent-peek-icb"
-              aria-label={phone ? "Open chat" : "Open in main area"}
-              title={phone ? "Open chat" : "Open in main area"}
-              onClick={triggerOpenMain}
-            >
-              {phone ? <ArrowUpRight aria-hidden="true" /> : <SquareArrowOutUpRight aria-hidden="true" />}
-            </button>
-          ) : null}
-          {onOpenRail ? (
-            <button
-              type="button"
-              className="lens-agent-peek-icb"
-              aria-label="Open in right rail"
-              title="Open in right rail"
-              onClick={triggerOpenRail}
-            >
-              <PanelRight aria-hidden="true" />
-            </button>
-          ) : null}
-        </div>
+        {parts.Tools}
       </div>
   );
 
@@ -819,14 +839,18 @@ export function AgentPeekCard({
   );
 
   return (
-    <PeekShell
+    <PeekPlace
+      place="peek.agent"
+      title={displayName}
+      parts={parts}
       className="lens-agent-peek"
       data-expanded={expanded ? "true" : "false"}
       data-has-req={expanded && waitingRequest ? "true" : undefined}
+      nothing={!expanded && !lastMessage && !settledNotice && !waitingRequest && "No messages yet."}
       head={head}
       foot={foot}
     >
       {body}
-    </PeekShell>
+    </PeekPlace>
   );
 }

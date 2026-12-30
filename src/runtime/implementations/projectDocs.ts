@@ -592,6 +592,25 @@ export type ProjectPageState = Readonly<{
   signing_configured: boolean | null;
   identity_configured: boolean | null;
 }>;
+export type ProjectGitStatus = Readonly<{
+  enabled: boolean;
+  working: boolean;
+  code:
+    | "ok"
+    | "disabled"
+    | "git_unavailable"
+    | "index_locked"
+    | "git_operation"
+    | "detached_head"
+    | "unmerged_index"
+    | "bare_repo"
+    | "missing_repo"
+    | "error";
+  has_commits: boolean;
+  reason: string | null;
+  action: string | null;
+  recovered_lock: string | null;
+}>;
 
 export function readProjectPageHistory(input: ProjectPageKey & { before?: string; limit?: number }) {
   return withProjectPageRefusals(() => invokeBackend<ProjectPageHistory>("projects.project_page_history", { ...input }));
@@ -607,6 +626,9 @@ export function enrollProjectPages(project_id: string, digest: string) {
 }
 export function readProjectPageState(project_id: string) {
   return withProjectPageRefusals(() => invokeBackend<ProjectPageState>("projects.project_page_state", { project_id }));
+}
+export function readProjectGitStatus(project_id: string) {
+  return withProjectPageRefusals(() => invokeBackend<ProjectGitStatus>("projects.project_git_status", { project_id }));
 }
 export function capturePendingProjectPages(project_id: string) {
   return withProjectPageRefusals(() => invokeBackend<ProjectPageCapturePending>("projects.project_page_capture_pending", { project_id }));

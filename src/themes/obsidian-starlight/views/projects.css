@@ -1,0 +1,96 @@
+@layer lens-features {
+  .sl-view.sl-projects {
+    block-size: 100%; container: sl-projects / size;
+    /* The landscape reaches to the edge; that there is more says the soft edge below. */
+    & > .lens-soft-scroll { block-size: 100%; scrollbar-width: none; & > div { padding-block-end: max(1.75rem, var(--sl-corner)); } }
+    & h2 { margin-block-end: .75rem; }
+
+    & .sl-vista { min-block-size: clamp(17rem, 50cqb, 30rem); padding: 2.75rem 2.25rem 9.5rem; }
+    & .sl-vista > .lens-picture { mask-image: linear-gradient(black 62%, transparent); }
+    & .sl-vista-words {
+      max-inline-size: min(36rem, 100%);
+      & h1 { margin-block: .625rem .875rem; font-size: clamp(2.75rem, 5cqi, 5rem); }
+      & .projects-facts { margin-block-start: .875rem; }
+    }
+    & .projects-title { color: inherit; }
+    & h1 .projects-title > svg { inline-size: .4em; color: var(--lens-text-muted); }
+
+    /* What needs the person stands on the foot of the landscape. */
+    & .sl-projects-needs {
+      position: relative; margin: -8.5rem 1.75rem 0;
+      /* However many wait: the first ones are seen, and the page below them stays within reach. */
+      & .needs-you-cards { max-block-size: max(24rem, 74cqb); overflow: hidden auto; overscroll-behavior: contain; scrollbar-width: thin; border-radius: var(--lens-radius-xl); }
+      & .needs-you-cards { grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr)); gap: .75rem; align-items: start; }
+      & .needs-you-cards > .lens-button { grid-column: 1 / -1; }
+    }
+    /* With nothing to answer the landscape has the room. */
+    &[data-calm] .sl-vista { min-block-size: clamp(17rem, 56cqb, 36rem); padding-block-end: 6.5rem; }
+
+    & .sl-projects-covers {
+      position: relative; margin: 1.5rem 1.75rem 0;
+      & .lens-view-more { position: absolute; inset: -.375rem 0 auto auto; border-radius: var(--lens-radius-full); background: color-mix(in srgb, var(--lens-bg-primary) 72%, transparent); color: var(--lens-text-primary); }
+      & .lens-view-find { margin-block-start: 0; }
+      --lens-view-list: 62cqb;
+      & .sl-covers { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1.125rem .75rem; padding-block-start: 3px; }
+      & .sl-covers > button {
+        position: relative; display: grid; align-content: start; min-inline-size: 0; border-radius: var(--lens-radius-xl); text-align: start; cursor: pointer;
+        & > .lens-picture { position: relative; inset: auto; block-size: 9.25rem; margin-block-end: .5625rem; border-radius: var(--lens-radius-xl); overflow: hidden; box-shadow: 0 0 0 1px var(--lens-border-default); transition: transform .25s ease; }
+        &:hover > .lens-picture { transform: translateY(-3px); }
+        & > b { overflow: hidden; color: var(--lens-text-primary); font-size: var(--lens-text-sm); font-weight: 560; text-overflow: ellipsis; white-space: nowrap; }
+        & > small { overflow: hidden; color: var(--lens-text-muted); font-size: var(--lens-text-note); text-overflow: ellipsis; white-space: nowrap; }
+        & > small > em { color: var(--lens-warning-ink); font-style: normal; }
+        & > span[role] { position: absolute; inset: auto 2px .5rem auto; display: flex; gap: .3125rem; & svg { inline-size: 1.25rem; block-size: 1.25rem; } }
+        &:has(> span[role]) > :is(b, small) { padding-inline-end: 5rem; }
+      }
+    }
+    &[data-calm] .sl-projects-covers { margin-block-start: -5.5rem; }
+
+    & .sl-projects-rest {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr)); gap: .75rem; margin: 1.5rem 1.75rem 0;
+      & > section { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; min-inline-size: 0; padding: 1rem 1.125rem .625rem; border-radius: var(--lens-radius-xl); background: var(--sl-plate); box-shadow: var(--sl-rim); }
+      & h2 { display: flex; justify-content: space-between; align-items: baseline; font-size: var(--lens-text-base); letter-spacing: -.02em; }
+      & .sl-rows > button {
+        inline-size: 100%;
+        display: flex; align-items: center; gap: .625rem; min-block-size: 2.5rem; border-block-start: 1px solid var(--lens-border-subtle); color: var(--lens-text-secondary); font-size: var(--lens-text-sm); text-align: start;
+        &:hover:not(:disabled) { color: var(--lens-text-primary); }
+        & > svg { flex: none; inline-size: 1.25rem; block-size: 1.25rem; }
+        & > i { flex: none; inline-size: .5rem; block-size: .5rem; border-radius: 50%; background: var(--lens-danger); }
+        & > b { flex: 0 1 auto; max-inline-size: 45%; overflow: hidden; color: var(--lens-text-primary); font-weight: 520; text-overflow: ellipsis; white-space: nowrap; }
+        & > span { flex: 1; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        & > small { flex: 0 1 auto; max-inline-size: 38%; overflow: hidden; color: var(--lens-text-muted); font-size: var(--lens-text-note); text-overflow: ellipsis; white-space: nowrap; }
+      }
+    }
+  }
+
+  .sl-view.sl-projects .sl-vista[data-long] h1 { font-size: clamp(1.75rem, 3.2cqi, 3rem); }
+  .sl-view.sl-project {
+    & .sl-vista { min-block-size: clamp(19rem, 52cqb, 30rem); padding-block-end: 4rem; }
+    & .sl-projects-needs { margin-block-start: -2rem; }
+    & .projects-now { margin-block-start: 0; }
+    & .sl-project-plates {
+      position: relative; display: grid; grid-template-columns: minmax(0, 1.5fr) repeat(2, minmax(0, 1fr)); gap: .75rem; margin: -2.5rem 1.75rem 0;
+      & > section { min-inline-size: 0; padding: 1rem 1.125rem; border-radius: var(--lens-radius-xl); background: var(--sl-plate); box-shadow: var(--sl-rim); }
+      & h2 { font-size: var(--lens-text-base); letter-spacing: -.02em; }
+      & p { margin-block-start: .375rem; }
+      & .projects-purpose { color: var(--lens-text-secondary); }
+    }
+    & .sl-projects-needs + .sl-project-plates { margin-block-start: .75rem; }
+  }
+
+  @container sl-projects (max-width: 920px) {
+    /* The words reach over the whole picture: so does the veil. */
+    .sl-view.sl-projects .sl-vista > .lens-picture::after { background: linear-gradient(90deg, color-mix(in srgb, var(--sl-veil) 72%, transparent), color-mix(in srgb, var(--sl-veil) 42%, transparent)); }
+    .sl-view.sl-projects .sl-covers { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .sl-view.sl-project .sl-project-plates { grid-template-columns: repeat(2, minmax(0, 1fr)); & > :first-child { grid-column: 1 / -1; } }
+  }
+  @container sl-projects (max-width: 560px) {
+    .sl-view.sl-projects .sl-vista { padding-block-start: 1.75rem; padding-inline: 1rem; }
+    .sl-view.sl-projects .sl-vista-words h1 { font-size: 2.375rem; }
+    .sl-view.sl-projects :is(.sl-projects-needs, .sl-projects-covers, .sl-projects-rest, .sl-project-plates) { margin-inline: .75rem; }
+    .sl-view.sl-projects .sl-covers > button > .lens-picture { block-size: 6rem; }
+    .sl-view.sl-projects .sl-covers > button:has(> span[role]) > small { padding-inline-end: 0; }
+    .sl-view.sl-projects .sl-covers > button > span[role] { inset-block-end: 1.5rem; }
+    .sl-view.sl-project .sl-project-plates { grid-template-columns: minmax(0, 1fr); }
+  }
+  @media (prefers-reduced-motion: reduce) { .sl-view.sl-projects .lens-picture { transition: none !important; } }
+}

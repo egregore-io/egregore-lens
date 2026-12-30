@@ -508,6 +508,7 @@ export function createFakeCommentsStore({
           fail(command, `comment thread is closed: ${thread.id}`);
         }
         const author = (args.author ?? {}) as { id?: string; label?: string };
+        const parentAddress = typeof args.parent_address === "string" && args.parent_address ? args.parent_address : undefined;
         const entry = appendEntry(thread, {
           kind: args.kind as CommentEntry["kind"],
           author: { type: "user", id: author.id ?? "user", label: author.label ?? "User" },
@@ -515,6 +516,11 @@ export function createFakeCommentsStore({
           relay: null,
           body,
         });
+        if (parentAddress) {
+          const prefix = `${parentAddress}:`;
+          const siblingCount = thread.entries.filter((item) => item.address?.startsWith(prefix)).length;
+          entry.address = `${prefix}${String(siblingCount + 1).padStart(3, "0")}`;
+        }
         changed(thread, "appended", { entryId: entry.id });
         return clone(entry);
       }

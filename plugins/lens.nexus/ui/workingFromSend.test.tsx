@@ -75,7 +75,7 @@ async function openChat(harness: "opencode" | "claude") {
   };
   await observe("verifiedIdle");
   return {
-    ui, state, emit, observe,
+    ui, state, emit, observe, sentId: () => sent,
     presence: async (presence: string, turnActive: boolean, more = {}) => {
       act(() => ui.store.applyBusEvent({ kind: "agent_lifecycle", lifecycle: "status", sessionId: IDS.sessionId, data: { presence, turnActive, ...more } }));
       await wait(400);
@@ -150,9 +150,16 @@ describe.each(["opencode", "claude"] as const)("a %s agent answering in an open 
     await chat.command("completed");
     await chat.opened();
     await chat.presence("busy", true);
+    const answers: string[] = [];
+    const unsubscribe = chat.ui.awaitedAnswers.onEnd((_lane, outcome, id) => {
+      if (outcome === "answered") answers.push(id);
+    });
     await chat.send("Second");
     await chat.command("completed");
+    expect(answers).toEqual([]);
     await chat.observe("verifiedIdle");
+    expect(answers).toEqual([chat.sentId()]);
+    unsubscribe();
     expect(line()).toBeNull();
   });
 

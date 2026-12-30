@@ -5,6 +5,10 @@
     --lens-shadow-popover: 0 18px 48px rgba(0, 0, 0, 0.72); /* The shadow of what pops up. */
     --lens-shadow-elevated: 0 16px 48px rgba(0, 0, 0, 0.85); /* A large thing over the page. */
     --lens-shadow-floating: 0 22px 70px rgba(0, 0, 0, 0.86); /* A floating window. */
+    --lens-access-line: 0.62; /* How thick the lines of the drawing on the button in the corner are. The drawing is 48 wide. */
+    --lens-access-strength: 0.82; /* How strong that drawing is. */
+    --lens-access-faint: 0.34; /* How strong the button is while nobody looks at it. */
+    --lens-access-shadow: initial; /* The shadow under that button and what it opens. Unset: the one of a part that lies in the page. */
     --lens-brief-bubble-shadow: 0 14px 34px -14px rgba(0, 0, 0, 0.8); /* The shadow under the open part of the brief. */
     --lens-dialog-shadow: var(--lens-shadow-popover); /* The shadow under a dialog window. */
     --lens-card-shadow: var(--lens-shadow-popover); /* The shadow under a floating card. */

@@ -1,0 +1,21 @@
+/* Without a layer, as the plates themselves (plates.css, sharedBar.css): what lies in a layer could not reach over them. */
+.sl-window { position: absolute; inset: 0; z-index: -1; background: var(--lens-stage-bg); pointer-events: none; }
+.lens-app-shell[data-window-by-theme] { position: relative; isolation: isolate; background: none; }
+/* Everything that stands in the window comes after the sky in the document. */
+.lens-app-shell > .sl-window ~ * {
+  &.lens-shell-titlebar, & .lens-shell-titlebar { background: none; }
+  &.lens-tiled-root, & .lens-tiled-root { --lens-plate-radius: 13px; padding-inline-end: 7px; background: none; box-shadow: none; }
+
+  /* The rail: signs on the sky, the chosen one lit. */
+  &.lens-tiled-root > .lens-tiled-rail:not([data-narrow-overlay]), & .lens-tiled-root > .lens-tiled-rail:not([data-narrow-overlay]) {
+    border-radius: 0; background: none; box-shadow: none;
+    &::after { content: none; }
+  }
+
+  /* The bar has no ground either: the tabs stand on the sky, and the open one belongs to its pane. */
+  & .lens-shared-bar-ground { fill: transparent; }
+  & .lens-shared-bar-edge { stroke: transparent; }
+  & .lens-shared-bar-out { stop-color: transparent; }
+  & .lens-shared-bar-pane { filter: drop-shadow(0 14px 18px color-mix(in srgb, var(--lens-bg-primary) 46%, transparent)); }
+}
+:root[data-surface="matte"] .lens-app-shell > .sl-window ~ * .lens-shared-bar-pane { filter: none; }

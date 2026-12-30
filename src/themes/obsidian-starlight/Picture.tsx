@@ -10,6 +10,8 @@ const COVER_ORDER: readonly Scene[] = ["cover-observatory", "cover-relay", "cove
 const SECTION: Record<string, Scene> = { plans: "road", specs: "site", briefs: "camp", reports: "weather", documents: "library", decisions: "crossroads", rcas: "storm" };
 const STAGE: Record<string, Scene> = { backlog: "snow", todo: "boats", in_progress: "mills", in_review: "headland", done: "balloon", blocked: "storm" };
 const PEEK: Record<string, Scene> = { ticket: "bridge", decision: "observatory", agent: "blocks", channel: "tower", file: "lighthouse" };
+/** A thread shows what it is about; one that is named otherwise gets one of them. */
+const ABOUT: Record<string, Scene> = { decision: "observatory", task: "bridge", file: "lighthouse", page: "tower", file_mark: "balloon", element: "blocks", range: "summits", file_range: "summits" };
 const THREAD: readonly Scene[] = ["observatory", "bridge", "lighthouse", "tower", "balloon", "blocks", "summits"];
 /** Behind a page. The first one stands there until something is chosen; what is chosen picks one of them. */
 const BACKDROP: Record<string, readonly Scene[]> = {
@@ -25,7 +27,7 @@ function sceneOf(of: PictureOf): Scene {
     case "stage": return STAGE[of.name] ?? "snow";
     case "peek": return PEEK[of.name] ?? "bridge";
     case "computer": return "moon";
-    case "thread": return chosen(THREAD, of.name);
+    case "thread": return ABOUT[of.name] ?? chosen(THREAD, of.name);
     case "backdrop": { const from = BACKDROP[of.name] ?? ["horizon"]; return of.of ? chosen(from, of.of) : from[0]!; }
   }
 }

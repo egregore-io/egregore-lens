@@ -193,7 +193,10 @@ describe("CommentThreads: choosing who a comment goes to", () => {
 
     rerender(renderOwner(next, "a_next"));
     const input = await screen.findByRole("textbox", { name: "Comment on TH-1" });
-    fireEvent.change(input, { target: { value: "New note" } });
+    // Rule 3 + 5: replying to the thread addressed to old owner box@peer warns instead of
+    // silently redirecting to the new owner; a leading @mention explicitly sends to box.
+    expect(screen.queryByRole("button", { name: "Send comment on TH-1 to box" })).toBeNull();
+    fireEvent.change(input, { target: { value: "@box New note" } });
     fireEvent.click(screen.getByRole("button", { name: "Send comment on TH-1 to box" }));
     await waitFor(() => expect(host.send).toHaveBeenCalledTimes(2));
     expect(host.send.mock.calls[1][0]).toEqual(next);
@@ -475,18 +478,36 @@ describe("CommentThreads: the recipient control in the compact panel (file and d
     expect(wire("comments.entry_admit")).toEqual([]);
   });
 
-  it("scratch: stops further recipients after a store refusal", async () => {
-    const host = delivery({targets:[COORDINATOR, WORKER], projectManagerLinkId:COORDINATOR.linkId, send:async () => {
-      backend.comments.refuse("unknown comment schema"); return {status:"accepted",providerId:"fake",messageId:"m1"};
-    }});
-    render(<Bridge>{compact(host)}</Bridge>);
-    const draft = await newDraft();
-    await mentionIn(draft, "fixture ", "tri");
-    await mentionIn(draft, "fixture @triage ", "bo");
-    fireEvent.click(plainSend("Send to triage and bot"));
-    await waitFor(() => expect(wire("comments.receipt_record").length).toBeGreaterThan(0));
-    await flush(); await flush();
-    expect(host.send.mock.calls.map(([target]) => target.label)).toEqual(["triage"]);
+  it("stops after a store refusal and retries only the receipt when the store reopens", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const host = delivery({
+        targets: [COORDINATOR, WORKER],
+        projectManagerLinkId: COORDINATOR.linkId,
+        send: async () => {
+          backend.comments.refuse("unknown comment schema");
+          return { status: "accepted", providerId: "fake", messageId: "m1" };
+        },
+      });
+      render(<Bridge>{compact(host)}</Bridge>);
+      const draft = await newDraft();
+      await mentionIn(draft, "fixture ", "tri");
+      await mentionIn(draft, "fixture @triage ", "bo");
+      fireEvent.click(plainSend("Send to triage and bot"));
+      await waitFor(() => expect(wire("comments.receipt_record")).toHaveLength(1));
+      await flush();
+      expect(host.send.mock.calls.map(([target]) => target.label)).toEqual(["triage"]);
+
+      backend.comments.restore();
+      await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+      const [original, retry] = wire("comments.receipt_record");
+      expect(original).toMatchObject({ state: "accepted_by_bus" });
+      expect(retry).toEqual(original);
+      expect(wire("comments.receipt_record")).toHaveLength(2);
+      expect(host.send).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("scratch: a fresh thread does not inherit the previous draft override", async () => {

@@ -1,0 +1,77 @@
+/* Without a layer, as the look of the ticket itself (ticketHalves.css): what lies in a layer could not reach over it. */
+.sl-view.sl-ticket {
+  --ticket-side: 2.5rem;
+  flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) clamp(19rem, 25cqi, 24rem); min-block-size: 0;
+  & > * { min-block-size: 0; overflow: auto; scrollbar-width: thin; }
+
+  & .sl-ticket-main > header {
+    position: relative; isolation: isolate; display: flex; align-items: flex-end; min-block-size: 14.75rem; padding-block-start: 1.5rem; color: var(--lens-picture-ink);
+    overflow: hidden;
+    /* Cut below, not above: what stands there reaches up into the sky. */
+    & > .lens-picture { z-index: -2; block-size: 142%; }
+    & > div { display: grid; justify-items: start; gap: .4375rem; box-sizing: border-box; inline-size: 100%; min-inline-size: 0; padding: 2.5rem var(--ticket-side) 1.375rem; background: var(--sl-name-ground); & > .lens-comments-mention-field { inline-size: 100%; } }
+    & small { max-inline-size: 100%; overflow: hidden; font-size: var(--lens-text-xs); text-overflow: ellipsis; white-space: nowrap; }
+    & h2 { max-inline-size: 24ch; color: inherit; font-size: clamp(1.75rem, 3.6cqi, 2.75rem); font-weight: 560; letter-spacing: -.05em; line-height: 1.06; overflow-wrap: anywhere; text-wrap: balance; }
+    &[data-long] h2 { max-inline-size: 42ch; font-size: clamp(1.25rem, 2.2cqi, 1.75rem); letter-spacing: -.035em; line-height: 1.14; }
+    & .ticket-part { margin: 0 0 0 -.5rem; color: inherit; }
+    & .lens-task-title-field { inline-size: 100%; padding: .5rem .75rem; border: 0; border-radius: var(--lens-radius-xl); outline: 0; background: color-mix(in srgb, var(--lens-surface-inset) 88%, transparent); color: var(--lens-text-primary); font-size: 1.75rem; font-weight: 560; letter-spacing: -.03em; line-height: 1.2; field-sizing: content; resize: none; }
+  }
+  & .ticket-what { overflow: visible; padding-block: 0 .5rem; margin: 0; }
+  & .ticket-what > .ticket-standing { margin: 0 calc(-1 * var(--ticket-side)); padding: .875rem calc(var(--ticket-side) - .56rem); border-block-end: 1px solid var(--lens-border-subtle); }
+  & .ticket-what .lens-task-text { max-inline-size: 46em; font-size: 1.03125rem; line-height: 1.65; }
+
+  /* The talk goes on where the text ends, in the scroll of the page. */
+  & .sl-ticket-talk {
+    padding-block-end: 1rem;
+    & > h3 { display: flex; align-items: baseline; gap: .5rem; padding: 1.25rem var(--ticket-side) .25rem; color: var(--lens-text-primary); font-size: var(--lens-text-heading); font-weight: 560; letter-spacing: -.03em; & small { color: var(--lens-text-muted); font-size: var(--lens-text-note); letter-spacing: 0; } }
+    & > .lens-comments { display: block; block-size: auto; }
+    & .lens-comments-plates { overflow: visible; padding-inline: calc(var(--ticket-side) - .75rem); }
+    & .lens-comments-foot { position: sticky; inset-block-end: 0; z-index: 1; padding-inline: calc(var(--ticket-side) - .75rem); background: linear-gradient(transparent, var(--sl-ground, var(--lens-plate-center)) .875rem); }
+  }
+
+  & > aside { display: grid; grid-auto-rows: max-content; align-content: start; gap: .625rem; margin-block-end: var(--sl-corner); padding: .875rem; border-inline-start: 1px solid var(--lens-border-subtle); }
+  & .sl-ticket-plate { min-inline-size: 0; padding: .25rem 1.125rem .75rem; border-radius: var(--lens-radius-xl); background: var(--sl-plate); box-shadow: var(--sl-rim); }
+  & .sl-ticket-plate.sl-ticket-happened {
+    display: flex; flex-direction: column; max-block-size: 30rem; padding: 0; overflow: hidden;
+    & > nav { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 2px; padding: .75rem .625rem .25rem .625rem; & > span { flex: 1; } }
+    & > nav > button[aria-pressed] { padding: .25rem .5rem; border-radius: var(--lens-radius-row); color: var(--lens-text-muted); font-size: var(--lens-text-sm); &:hover { color: var(--lens-text-primary); } }
+    & > nav > button[aria-pressed="true"] { color: var(--lens-text-primary); font-weight: 560; letter-spacing: -.02em; }
+    & .ticket-happened { padding-inline: 1.125rem; }
+  }
+  /* What happened hangs on one thread. */
+  & .ticket-happened article { position: relative; }
+  & .ticket-happened article:not(:last-of-type)::before { content: ""; position: absolute; inset: 1.875rem auto -.5rem .5938rem; inline-size: 1px; background: var(--lens-border-strong); }
+  & .sl-ticket-done {
+    & h3 { padding-block: .75rem .25rem; color: var(--lens-text-primary); font-size: var(--lens-text-base); font-weight: 560; letter-spacing: -.02em; }
+    & .ticket-criteria { max-block-size: 16rem; overflow: hidden auto; scrollbar-width: thin; }
+    & .ticket-criteria > li { padding-inline-start: 1.625rem; }
+    & .ticket-criteria > li::before { inset-block-start: .28em; inset-inline-start: 0; inline-size: .9375rem; block-size: .9375rem; background: none; box-shadow: inset 0 0 0 1.5px var(--lens-border-strong); }
+    & .ticket-criteria > li[data-done]::before { box-shadow: none; background: var(--lens-success); }
+  }
+  & .sl-ticket-belongs { max-block-size: 26rem; overflow: hidden auto; scrollbar-width: thin; }
+  & .sl-ticket-belongs > .ticket-belongings {
+    & > dl { margin: 0; border: 0; padding-block-start: .25rem; }
+    & > dl > div { grid-template-columns: minmax(0, 1fr); }
+  }
+}
+
+/* In its own window a ticket stands on another ground. */
+.lens-ticket-popup .sl-ticket { --sl-ground: var(--lens-bg-secondary); }
+
+/* With less room the side stands below, and all of it is one scroll. */
+@container ticket-halves (max-width: 819px) {
+  .sl-view.sl-ticket {
+    --ticket-side: 1.5rem; display: block; overflow: auto;
+    & > * { overflow: visible; }
+    & > aside { border: 0; border-block-start: 1px solid var(--lens-border-subtle); }
+    & .lens-comments-foot { padding-inline-end: max(calc(var(--ticket-side) - .75rem), var(--sl-corner)); }
+    & .ticket-say { padding-inline-end: max(.75rem, var(--sl-corner)); }
+  }
+}
+@container ticket-halves (max-width: 560px) {
+  .sl-view.sl-ticket {
+    --ticket-side: 1rem;
+    & .sl-ticket-main > header { min-block-size: 11rem; }
+    & > aside { padding: .625rem; }
+  }
+}

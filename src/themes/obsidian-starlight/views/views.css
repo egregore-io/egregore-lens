@@ -1,0 +1,28 @@
+/* What the views of Obsidian Starlight have in common: a landscape with words on it, and plates. */
+@layer lens-features {
+  /* What a name on a picture stands on. It is as high as the name, and goes over into the picture above it. */
+  :root { --sl-shade: color-mix(in srgb, color-mix(in srgb, var(--lens-shade) 80%, var(--lens-accent)) 68%, transparent); --sl-name-ground: linear-gradient(to top, var(--sl-shade) calc(100% - 2.5rem), color-mix(in srgb, var(--sl-shade) 84%, transparent) calc(100% - 1.875rem), color-mix(in srgb, var(--sl-shade) 40%, transparent) calc(100% - 1rem), transparent); }
+  /* The room of the button in the lower right corner, while it stands there: no message box and no key of a view lies under it. */
+  :root { --sl-corner: 0px; }
+  :root[data-lens-access] { --sl-corner: 4.5rem; }
+  .sl-view { --sl-plate: var(--lens-plate-top-light), var(--lens-surface-raised); --sl-rim: var(--lens-plate-rim), var(--lens-plate-lift); --sl-veil: var(--lens-bg-primary); }
+  /* On matte ground a plate casts no shadow. */
+  :root[data-surface="matte"] .sl-view { --sl-rim: var(--lens-plate-rim); }
+  .sl-view :is(h1, h2, h3, p, figure) { margin: 0; }
+  .sl-view .lens-picture { position: absolute; inset: 0; inline-size: 100%; block-size: 100%; }
+
+  /* A landscape with words at its left. It fades into the page below. */
+  .sl-vista {
+    position: relative; isolation: isolate; display: flex; align-items: flex-start;
+    & > .lens-picture { z-index: -1; }
+    & > .lens-picture::after { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, color-mix(in srgb, var(--sl-veil) 76%, transparent), transparent 58%); }
+  }
+  /* Words that reach far take the veil along. */
+  .sl-vista[data-long] > .lens-picture::after { background: linear-gradient(90deg, color-mix(in srgb, var(--sl-veil) 78%, transparent), color-mix(in srgb, var(--sl-veil) 62%, transparent) 55%, transparent 88%); }
+  .sl-vista-words {
+    display: flex; flex-direction: column; align-items: flex-start; min-inline-size: 0; color: var(--lens-text-secondary);
+    & h1 { color: var(--lens-text-primary); font-weight: 560; line-height: .98; letter-spacing: -.055em; text-wrap: balance; overflow-wrap: anywhere; }
+    & p { font-size: var(--lens-text-base); }
+  }
+  .sl-view h2 { color: var(--lens-text-primary); font-size: 1.375rem; font-weight: 560; letter-spacing: -.03em; line-height: 1.1; & small { color: var(--lens-text-muted); font-size: var(--lens-text-note); font-weight: 400; letter-spacing: 0; } }
+}

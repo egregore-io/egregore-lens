@@ -4,7 +4,7 @@ import { commentEntryView } from "@/ports/comments/commentEntries";
 import type { CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
 import type { ReviewMark } from "@/runtime/types/reviews";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
-import { withMentionOwner, withOwnerLead } from "@/ui/features/comments/CommentMentions";
+import { withMentionOwner } from "@/ui/features/comments/CommentMentions";
 import { ReviewFloatingCardSlot } from "../review/ReviewFloatingCardSlot";
 import { ReviewNoteCard } from "../review/ReviewNoteCard";
 import { unsentReviewIds } from "../review/sendReviewSnapshot";
@@ -333,9 +333,8 @@ export function PdfMarkFloatingCard({
             onSendAndResolve={activeMark && onSendAndResolve ? () => void onSendAndResolve(activeMark) : undefined}
             onSubmit={async (body, _options, files) => {
               try {
-                // The owner leads a note or a reply that names nobody.
-                if (draftAnchor) await onCreateMark(draftAnchor, withOwnerLead(body, owner), files);
-                else if (activeMark) await onReplyMark(activeMark, withOwnerLead(body, owner), files);
+                if (draftAnchor) await onCreateMark(draftAnchor, body, files);
+                else if (activeMark) await onReplyMark(activeMark, body, files);
                 return true;
               } catch {
                 // The words and the files stay in the box.

@@ -1,0 +1,30 @@
+/* Without a layer, as the look of the peeks themselves (chips.css): what lies in a layer could not reach over it. */
+.lens-peek-shell .sl-peek-place {
+  position: relative; isolation: isolate; display: flex; flex-direction: column; justify-content: space-between; min-block-size: 8.75rem; padding: .5rem .625rem 0 .9375rem; overflow: hidden; color: var(--lens-picture-ink);
+  & > .lens-picture { position: absolute; inset: 0; z-index: -2; inline-size: 100%; block-size: 100%; }
+}
+.lens-peek-shell .sl-peek-bar {
+  display: flex; align-items: center; gap: .375rem; min-block-size: 1.875rem;
+  /* What stands in the sky has a ground of its own: a sky is dark or light. */
+  & > span:first-child { display: inline-flex; align-items: center; gap: .3125rem; min-inline-size: 0; margin-inline-end: auto; padding: .1875rem .5rem; border-radius: var(--lens-radius-full); background: color-mix(in srgb, var(--lens-bg-primary) 84%, transparent); color: var(--lens-text-primary); font-size: var(--lens-text-micro); font-weight: 560; }
+  & > span:first-child > svg { flex: none; inline-size: .9375rem; block-size: .9375rem; }
+  & .lens-peek-lead { inline-size: auto; block-size: auto; margin: 0; padding: 0; background: none; & svg { inline-size: 1.125rem; block-size: 1.125rem; } }
+  & .lens-peek-scope { color: inherit; font-size: inherit; }
+  & > :not(span:first-child) { margin: 0; padding: .0625rem .25rem; border-radius: var(--lens-radius-full); background: color-mix(in srgb, var(--lens-bg-primary) 84%, transparent); color: var(--lens-text-primary); }
+}
+.lens-peek-shell .sl-peek-name {
+  min-inline-size: 0; margin-inline: -.9375rem -.625rem; padding: 2.5rem .625rem .75rem .9375rem; background: var(--sl-name-ground);
+  & :is(.lens-peek-title, .lens-peek-who) { display: -webkit-box; overflow: hidden; max-inline-size: none; padding: 0; color: inherit; font-size: 1.375rem; font-weight: 560; letter-spacing: -.035em; line-height: 1.12; text-align: start; white-space: normal; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
+  & .lens-peek-scope { color: inherit; }
+}
+.lens-peek-shell .sl-peek-facts {
+  padding: .625rem .9375rem; border-block-end: 1px solid var(--lens-border-subtle); color: var(--lens-text-secondary); font-size: var(--lens-text-xs);
+  &:empty { display: none; }
+  & > * { margin: 0; }
+  & .lens-agent-peek-subline + * { margin-block-start: .25rem; }
+  & .lens-peek-path { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+}
+.lens-peek-shell-head:has(.sl-peek-place) + .lens-peek-shell-body > :is(.lens-peek-row-cont, .lens-peek-note, .lens-peek-desc, .lens-peek-latest) { margin: 0; padding: .75rem .9375rem; border-block-start: 0; color: var(--lens-text-secondary); font-size: var(--lens-text-xs); }
+.lens-peek-shell.lens-file-peek .lens-peek-shell-body > .lens-peek-note { padding: .25rem .1875rem; }
+/* On the phone the picture reaches to both edges, and the keys leave room for the one that closes the sheet. */
+:root[data-lens-phone] .lens-phone-sheet .lens-peek-shell-head:has(.sl-peek-place) { padding-inline-end: 0; & .sl-peek-bar { padding-inline-end: 2.75rem; } }

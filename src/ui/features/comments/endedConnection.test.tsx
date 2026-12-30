@@ -57,7 +57,7 @@ it("keeps the discussion and the unsent text, says that the connection changed, 
   await tell();
   await waitFor(() => expect(document.body.textContent).toMatch(/connection to Nexus changed/i));
   expect(screen.getAllByText("Said before").length).toBeGreaterThan(0);
-  expect(document.body.textContent).toContain("Half a thought");
+  expect(screen.getByRole<HTMLTextAreaElement>("textbox", { name: /Comment on TH-1/ }).value).toBe("Half a thought");
 
   ended = null;
   await tell();

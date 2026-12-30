@@ -145,6 +145,7 @@ export interface LensProjectsRuntime {
   pageInventory: typeof ProjectDocs.readProjectPageInventory;
   enrollPages: typeof ProjectDocs.enrollProjectPages;
   pageState?: typeof ProjectDocs.readProjectPageState;
+  gitStatus?: typeof ProjectDocs.readProjectGitStatus;
   capturePendingPages?: typeof ProjectDocs.capturePendingProjectPages;
   finishPartialPage?: typeof ProjectDocs.finishPartialProjectPage;
   reviewTemplate: typeof ProjectDocs.reviewProjectPageTemplate;

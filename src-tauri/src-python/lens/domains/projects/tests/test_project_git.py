@@ -1650,3 +1650,416 @@ def test_linked_worktree_commits_with_loose_and_packed_refs_and_defers_unavailab
     finally:
         reftable_marker.rmdir()
     assert _git(linked_repo, "rev-parse", "HEAD").strip() == head_before
+
+
+def _make_aged_empty_lock(git_dir: Path, age_seconds: float = 600.0) -> Path:
+    lock_path = git_dir / "index.lock"
+    lock_path.write_bytes(b"")
+    old_ts = time.time() - age_seconds
+    os.utime(lock_path, (old_ts, old_ts))
+    return lock_path
+
+
+def test_stale_empty_index_lock_is_moved_aside_and_missed_saves_recovered_with_known_authors(tmp_path: Path, monkeypatch):
+    # Isolate recovery tests from unreadable ancestor /proc entries inside user-namespace sandboxes.
+    monkeypatch.setattr(project_git, "_is_file_open_by_any_process", lambda _p, _id: False)
+    monkeypatch.setattr(project_git, "_has_active_git_process_for_repo", lambda _p, _g: False)
+    home = tmp_path / "stale-lock-recovery"
+    (home / "docs").mkdir(parents=True)
+    (home / "docs" / "base.md").write_text("# Base\n", encoding="utf-8")
+    assert project_git.ensure_project_git_repo(home).status == "initialized"
+
+    # Keep a user-staged unrelated file untouched across recovery.
+    (home / "user-staged.txt").write_text("Keep staged\n", encoding="utf-8")
+    _git(home, "add", "user-staged.txt")
+
+    # Simulate missed saves while an orphaned 0-byte index.lock sat in .git.
+    (home / "docs" / "alpha.md").write_text("---\nauthor: Alice\n---\n# Alpha\n", encoding="utf-8")
+    (home / "docs" / "plain.md").write_text("# Plain\n", encoding="utf-8")
+    skill_dir = home / "skills" / "role-reviewer"
+    versions_dir = skill_dir / ".versions"
+    versions_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text("# Reviewer Skill\n", encoding="utf-8")
+    (versions_dir / "log.jsonl").write_text(
+        '{"seq":1,"id":"v1","time":1,"by":"Bob","size":17}\n',
+        encoding="utf-8",
+    )
+
+    lock_path = _make_aged_empty_lock(home / ".git", age_seconds=900.0)
+
+    status_before = project_git.get_project_git_status(home)
+    assert status_before.enabled is True
+    assert status_before.working is False
+    assert status_before.code == "index_locked"
+    assert status_before.reason and "leftover" in status_before.reason.lower()
+    assert status_before.action
+
+    result = project_git.ensure_project_git_repo(home)
+    assert result.recovered_lock is not None
+    assert not lock_path.exists()
+    assert (home / ".git" / result.recovered_lock).is_file()
+    assert set(result.committed_paths) == {
+        "docs/alpha.md",
+        "docs/plain.md",
+        "skills/role-reviewer/SKILL.md",
+    }
+
+    entries = _log_entries(home)
+    authors_by_file: dict[str, str] = {}
+    for oid, author, _subject in entries[1:]:
+        for path in _commit_files(home, oid):
+            if path in result.committed_paths and path not in authors_by_file:
+                authors_by_file[path] = author
+    assert authors_by_file == {
+        "docs/alpha.md": "Alice",
+        "skills/role-reviewer/SKILL.md": "Bob",
+        "docs/plain.md": project_git.LENS_AUTHOR_NAME,
+    }
+
+    staged = set(_git(home, "diff", "--cached", "--name-only").splitlines())
+    assert staged == {"user-staged.txt"}
+    status_after = project_git.get_project_git_status(home)
+    assert status_after.enabled is True
+    assert status_after.working is True
+    assert status_after.code == "ok"
+
+
+def test_fresh_or_open_or_git_process_index_lock_is_respected(tmp_path: Path, monkeypatch):
+    home = tmp_path / "held-lock"
+    (home / "docs").mkdir(parents=True)
+    (home / "docs" / "base.md").write_text("# Base\n", encoding="utf-8")
+    assert project_git.ensure_project_git_repo(home).status == "initialized"
+
+    # 1. Recent lock must never be moved aside.
+    lock_path = _make_aged_empty_lock(home / ".git", age_seconds=5.0)
+    res_fresh = project_git.ensure_project_git_repo(home)
+    assert res_fresh.status == "deferred_git_operation"
+    assert lock_path.exists()
+    assert list((home / ".git").glob("index.lock.stale-*")) == []
+
+    # 2. Aged lock held open by a live file descriptor must be respected.
+    old_ts = time.time() - 900.0
+    os.utime(lock_path, (old_ts, old_ts))
+    fd = os.open(lock_path, os.O_RDONLY)
+    try:
+        res_open = project_git.ensure_project_git_repo(home)
+        assert res_open.status == "deferred_git_operation"
+        assert lock_path.exists()
+        assert list((home / ".git").glob("index.lock.stale-*")) == []
+    finally:
+        os.close(fd)
+
+    # 3. Aged lock with a running git process (or unknown check) must be respected.
+    for fake_state in (True, None):
+        monkeypatch.setattr(project_git, "_has_active_git_process_for_repo", lambda _p, _g, s=fake_state: s)
+        res_proc = project_git.ensure_project_git_repo(home)
+        assert res_proc.status == "deferred_git_operation"
+        assert lock_path.exists()
+        assert list((home / ".git").glob("index.lock.stale-*")) == []
+
+    status = project_git.get_project_git_status(home)
+    assert status.working is False
+    assert status.code == "index_locked"
+    assert status.reason and status.action
+
+
+def test_stale_index_lock_cleared_on_queued_save(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(project_git, "_is_file_open_by_any_process", lambda _p, _id: False)
+    monkeypatch.setattr(project_git, "_has_active_git_process_for_repo", lambda _p, _g: False)
+    home = tmp_path / "stale-lock-queued"
+    (home / "docs").mkdir(parents=True)
+    (home / "docs" / "base.md").write_text("# Base\n", encoding="utf-8")
+    assert project_git.ensure_project_git_repo(home).status == "initialized"
+
+    (home / "docs" / "missed.md").write_text("---\nauthor: Carol\n---\n# Missed\n", encoding="utf-8")
+    lock_path = _make_aged_empty_lock(home / ".git", age_seconds=900.0)
+
+    (home / "docs" / "saved.md").write_text("# Saved\n", encoding="utf-8")
+    assert project_git.schedule_project_git_commit(
+        home,
+        {"docs/saved.md": b"# Saved\n"},
+        author="Dave",
+        debounce_seconds=0.0,
+    )
+    assert project_git.flush_project_git_commits(home, timeout=10.0)
+    assert not lock_path.exists()
+    assert list((home / ".git").glob("index.lock.stale-*"))
+    assert _git(home, "show", "HEAD:docs/saved.md") == "# Saved\n"
+    assert _git(home, "show", "HEAD:docs/missed.md") == "---\nauthor: Carol\n---\n# Missed\n"
+    authors = {author for _oid, author, _subj in _log_entries(home)}
+    assert "Carol" in authors
+    assert "Dave" in authors
+    assert project_git.get_project_git_status(home).working is True
+
+
+def test_unborn_repo_marked_initialized_gets_initial_snapshot_when_files_exist(tmp_path: Path):
+    empty_home = tmp_path / "empty-unborn"
+    empty_home.mkdir()
+    res_empty = project_git.ensure_project_git_repo(empty_home)
+    assert res_empty.status == "initialized"
+    assert res_empty.commit is None
+    assert project_git.get_project_git_status(empty_home).has_commits is False
+
+    # Even though lens.projectGitInitialized is already true, adding tracked files
+    # to an unborn repo causes the next ensure_project_git_repo call to create its first commit.
+    (empty_home / "docs").mkdir()
+    (empty_home / "docs" / "seeded.md").write_text("# Seeded\n", encoding="utf-8")
+    res_seeded = project_git.ensure_project_git_repo(empty_home)
+    assert res_seeded.commit is not None
+    assert res_seeded.committed_paths == ("docs/seeded.md",)
+    assert _git(empty_home, "show", "HEAD:docs/seeded.md") == "# Seeded\n"
+    assert project_git.get_project_git_status(empty_home).has_commits is True
+
+
+def test_history_disabled_skips_init_and_commits_and_reports_disabled_status():
+    ProjectsService()
+    created = _bridge("projects.create_project", {"name": "Toggle History Project"})
+    assert created["ok"], created
+    pid = created["result"]["id"]
+    home = _project_internal_workspace_dir(pid)
+
+    updated = _bridge(
+        "projects.update_project",
+        {"project_id": pid, "metadata": {"historyEnabled": False}},
+    )
+    assert updated["ok"], updated
+
+    status_off = _bridge("projects.project_git_status", {"project_id": pid})
+    assert status_off["ok"], status_off
+    assert status_off["result"]["enabled"] is False
+    assert status_off["result"]["working"] is True
+    assert status_off["result"]["code"] == "disabled"
+
+    assert project_git.ensure_project_git_repo(home).status == "disabled"
+    (home / "docs").mkdir(exist_ok=True)
+    (home / "docs" / "ignored-while-off.md").write_text("# Off\n", encoding="utf-8")
+    assert project_git.schedule_project_git_commit(
+        home,
+        {"docs/ignored-while-off.md": b"# Off\n"},
+        author="Eve",
+        debounce_seconds=0.0,
+    ) is False
+    assert project_git.get_project_git_status(home).has_commits is False
+
+    re_enabled = _bridge(
+        "projects.update_project",
+        {"project_id": pid, "metadata": {"historyEnabled": True}},
+    )
+    assert re_enabled["ok"], re_enabled
+    status_on = _bridge("projects.project_git_status", {"project_id": pid})
+    assert status_on["ok"], status_on
+    assert status_on["result"]["enabled"] is True
+    assert status_on["result"]["working"] is True
+    assert status_on["result"]["code"] == "ok"
+
+    assert project_git.schedule_project_git_commit(
+        home,
+        {"docs/ignored-while-off.md": b"# Off\n"},
+        author="Eve",
+        debounce_seconds=0.0,
+    ) is True
+    assert project_git.flush_project_git_commits(home, timeout=10.0)
+    assert _git(home, "show", "HEAD:docs/ignored-while-off.md") == "# Off\n"
+
+
+def test_release_active_index_locks_only_unlinks_matching_identity(tmp_path: Path):
+    lock_own = tmp_path / "own.lock"
+    lock_own.write_bytes(b"")
+    st_own = os.lstat(lock_own)
+    project_git._register_active_index_lock(lock_own, (st_own.st_dev, st_own.st_ino))
+
+    lock_other = tmp_path / "other.lock"
+    lock_other.write_bytes(b"")
+    st_other = os.lstat(lock_other)
+    # Register a bogus inode for lock_other so cleanup must leave the file alone.
+    project_git._register_active_index_lock(lock_other, (st_other.st_dev, st_other.st_ino + 999999))
+
+    project_git._release_active_index_locks()
+    assert not lock_own.exists()
+    assert lock_other.exists()
+
+
+def test_unreadable_same_user_proc_fd_fails_closed_and_keeps_live_lock(tmp_path: Path, monkeypatch):
+    home = tmp_path / "unreadable-proc-fd"
+    (home / "docs").mkdir(parents=True)
+    (home / "docs" / "base.md").write_text("# Base\n", encoding="utf-8")
+    assert project_git.ensure_project_git_repo(home).status == "initialized"
+
+    lock_path = _make_aged_empty_lock(home / ".git", age_seconds=900.0)
+    my_pid = str(os.getpid())
+    real_listdir = os.listdir
+
+    def fake_listdir(path):
+        text = os.fspath(path)
+        if text == f"/proc/{my_pid}/fd":
+            raise PermissionError("simulated unreadable same-user fd directory")
+        return real_listdir(path)
+
+    # First verify self/fd check itself fails closed.
+    monkeypatch.setattr(project_git.os, "listdir", fake_listdir)
+    res_self = project_git.ensure_project_git_repo(home)
+    assert res_self.status == "deferred_git_operation"
+    assert lock_path.exists()
+    assert list((home / ".git").glob("index.lock.stale-*")) == []
+
+    # Now simulate a DIFFERENT same-user PID whose /proc/<pid>/fd raises PermissionError.
+    other_pid = "999999"
+    real_scandir = os.scandir
+    real_stat = os.stat
+    my_uid = os.getuid()
+
+    class _FakeEntry:
+        def __init__(self, name: str):
+            self.name = name
+
+    def fake_scandir(path):
+        if os.fspath(path) == "/proc":
+            return [_FakeEntry(other_pid)]
+        return real_scandir(path)
+
+    def fake_stat(path, *args, **kwargs):
+        if os.fspath(path) == f"/proc/{other_pid}":
+            return type("Stat", (), {"st_uid": my_uid})()
+        return real_stat(path, *args, **kwargs)
+
+    def fake_listdir_other(path):
+        if os.fspath(path) == f"/proc/{other_pid}/fd":
+            raise PermissionError("simulated unreadable same-user holder")
+        return real_listdir(path)
+
+    monkeypatch.setattr(project_git.os, "scandir", fake_scandir)
+    monkeypatch.setattr(project_git.os, "stat", fake_stat)
+    monkeypatch.setattr(project_git.os, "listdir", fake_listdir_other)
+    res_other = project_git.ensure_project_git_repo(home)
+    assert res_other.status == "deferred_git_operation"
+    assert lock_path.exists()
+    assert list((home / ".git").glob("index.lock.stale-*")) == []
+
+
+def test_competing_recoverers_never_delete_new_writers_lock_at_handoff(tmp_path: Path, monkeypatch):
+    import threading
+
+    monkeypatch.setattr(project_git, "_is_file_open_by_any_process", lambda _p, _id: False)
+    monkeypatch.setattr(project_git, "_has_active_git_process_for_repo", lambda _p, _g: False)
+    home = tmp_path / "competing-recoverers"
+    (home / "docs").mkdir(parents=True)
+    (home / "docs" / "base.md").write_text("# Base\n", encoding="utf-8")
+    assert project_git.ensure_project_git_repo(home).status == "initialized"
+
+    git_dir = home / ".git"
+    lock_path = _make_aged_empty_lock(git_dir, age_seconds=900.0)
+    stale_id = (os.lstat(lock_path).st_dev, os.lstat(lock_path).st_ino)
+
+    first_in_mutex = threading.Event()
+    second_tried = threading.Event()
+    new_writer_ready = threading.Event()
+    real_move = project_git._move_aside_stale_lock
+
+    def slow_move(target_git_dir: Path, lock_id: tuple[int, int]) -> str | None:
+        first_in_mutex.set()
+        assert second_tried.wait(timeout=5.0)
+        return real_move(target_git_dir, lock_id)
+
+    monkeypatch.setattr(project_git, "_move_aside_stale_lock", slow_move)
+
+    results: dict[str, tuple[bool, str | None]] = {}
+
+    def recover_one():
+        cleared, backup, _ = project_git._maybe_recover_stale_index_lock(home, git_dir)
+        results["one"] = (cleared, backup)
+
+    def recover_two():
+        assert first_in_mutex.wait(timeout=5.0)
+        # Try to recover while recoverer one holds the mutex -> must defer.
+        cleared, backup, _ = project_git._maybe_recover_stale_index_lock(home, git_dir)
+        results["two_during"] = (cleared, backup)
+        second_tried.set()
+        # Wait until recoverer one finishes and a new git writer acquires a fresh lock.
+        assert new_writer_ready.wait(timeout=5.0)
+        cleared_after, backup_after, _ = project_git._maybe_recover_stale_index_lock(home, git_dir)
+        results["two_after"] = (cleared_after, backup_after)
+
+    t1 = threading.Thread(target=recover_one)
+    t2 = threading.Thread(target=recover_two)
+    t1.start()
+    t2.start()
+    t1.join(timeout=5.0)
+
+    # New writer acquires a fresh index.lock immediately after recoverer one finishes.
+    assert results["one"][0] is True
+    assert results["two_during"] == (False, None)
+    assert not lock_path.exists()
+    lock_path.write_bytes(b"live-writer-lock")
+    new_writer_id = (os.lstat(lock_path).st_dev, os.lstat(lock_path).st_ino)
+    assert new_writer_id != stale_id
+    new_writer_ready.set()
+    t2.join(timeout=5.0)
+
+    assert results["two_after"] == (False, None)
+    assert lock_path.exists()
+    assert (os.lstat(lock_path).st_dev, os.lstat(lock_path).st_ino) == new_writer_id
+    assert lock_path.read_bytes() == b"live-writer-lock"
+
+
+def test_recovery_mutex_released_by_os_after_process_kill_and_restart(tmp_path: Path, monkeypatch):
+    import sys
+
+    monkeypatch.setattr(project_git, "_is_file_open_by_any_process", lambda _p, _id: False)
+    monkeypatch.setattr(project_git, "_has_active_git_process_for_repo", lambda _p, _g: False)
+    home = tmp_path / "kill-recovery"
+    (home / "docs").mkdir(parents=True)
+    (home / "docs" / "base.md").write_text("# Base\n", encoding="utf-8")
+    assert project_git.ensure_project_git_repo(home).status == "initialized"
+
+    git_dir = home / ".git"
+    lock_path = _make_aged_empty_lock(git_dir, age_seconds=900.0)
+    (home / "docs" / "missed.md").write_text("---\nauthor: reviewer\n---\n# Missed\n", encoding="utf-8")
+
+    # Spawn a subprocess that acquires the OS-held recovery mutex and waits until killed.
+    pythonpath = str(Path(project_git.__file__).resolve().parents[3])
+    env = {**os.environ, "PYTHONPATH": pythonpath}
+    holder = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import sys, time; from pathlib import Path; "
+                "from lens.domains.projects import project_git; "
+                "cm = project_git._index_lock_recovery_mutex(Path(sys.argv[1])); "
+                "acquired = cm.__enter__(); "
+                "print('ACQUIRED' if acquired else 'BUSY', flush=True); "
+                "time.sleep(60)"
+            ),
+            str(git_dir),
+        ],
+        env=env,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert holder.stdout is not None
+        assert holder.stdout.readline().strip() == "ACQUIRED"
+
+        # While the subprocess is alive holding the mutex, recovery must defer.
+        during = project_git.ensure_project_git_repo(home)
+        assert during.status == "deferred_git_operation"
+        assert lock_path.exists()
+
+        # Hard-kill the holder (no Python finally block runs).
+        holder.kill()
+        holder.wait(timeout=5.0)
+    finally:
+        if holder.poll() is None:
+            holder.kill()
+            holder.wait(timeout=5.0)
+
+    # Even though `.lens-index-recovery.lock` still exists on disk, the OS released
+    # the lock on process exit so the restarted recoverer succeeds immediately.
+    assert (git_dir / ".lens-index-recovery.lock").exists()
+    after = project_git.ensure_project_git_repo(home)
+    assert after.recovered_lock is not None
+    assert not lock_path.exists()
+    assert (git_dir / after.recovered_lock).is_file()
+    assert after.committed_paths == ("docs/missed.md",)
+    assert _git(home, "show", "HEAD:docs/missed.md") == "---\nauthor: reviewer\n---\n# Missed\n"
+    assert _log_entries(home)[-1][1] == "reviewer"

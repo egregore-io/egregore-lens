@@ -354,8 +354,9 @@ describe("TH-693 · answering one entry", () => {
   const answered = {
     author: { kind: "agent", id: "a_reviewer", label: "reviewer" }, delivery: [],
   } as const;
-  it("shows and sends to the author and the mentioned agent, without the owner", () => {
-    expect(resolveCommentRecipients(host, "@Designer please", answered).recipients.map(r => r.target)).toEqual([reviewer, designer]);
+  it("replaces the author when a reply starts with a mention, without the owner", () => {
+    expect(resolveCommentRecipients(host, "@Designer please", answered).recipients.map(r => r.target)).toEqual([designer]);
+    expect(resolveCommentRecipients(host, "please @Designer", answered).recipients.map(r => r.target)).toEqual([reviewer, designer]);
   });
   it("reaches the original author by stable ID after a rename", () => {
     const renamed = { ...reviewer, label: "New" };
@@ -367,10 +368,14 @@ describe("TH-693 · answering one entry", () => {
     expect(result.recipients).toEqual([]);
     expect(result.unreachable[0]?.name).toBe("reviewer");
   });
-  it("answers a local entry using its stored recipient identities", () => {
-    expect(resolveCommentRecipients(host, "@Designer", {
+  it("answers a local entry using its stored recipient identities unless overridden by a leading mention", () => {
+    expect(resolveCommentRecipients(host, "please @Designer", {
       author: { kind: "user", label: "You" },
       delivery: [{ recipient: reviewer.recipient, recipientLabel: "Old", targetId: "a_reviewer" }],
     }).recipients.map(r => r.target)).toEqual([reviewer, designer]);
+    expect(resolveCommentRecipients(host, "@Designer", {
+      author: { kind: "user", label: "You" },
+      delivery: [{ recipient: reviewer.recipient, recipientLabel: "Old", targetId: "a_reviewer" }],
+    }).recipients.map(r => r.target)).toEqual([designer]);
   });
 });

@@ -1,7 +1,8 @@
 import type { ReactNode } from "react";
 import { CodeBlock, LiveExample } from "./LiveExample";
 import { Table, TokenReference, TokenSamples } from "./TokenTables";
-import { MEASURES, THEME_TOKENS } from "./tokenFacts";
+import { ownAppPages } from "./ownAppPages";
+import { THEME_TOKENS } from "./tokenFacts";
 
 export type GuidePage = Readonly<{
   id: string; name: string; lead: ReactNode;
@@ -13,205 +14,122 @@ export type GuidePage = Readonly<{
 export type OpenPage = (id: string) => void;
 
 const Note = ({ children }: { children: ReactNode }) => <p className="kb-note">{children}</p>;
-const mixed = (from: string, share: number, into = "text-primary") =>
-  `color-mix(in srgb, var(--lens-${from}) ${share}%, ${into === "transparent" ? into : `var(--lens-${into})`})`;
-const lines = (tokens: readonly (readonly [string, string])[]) => tokens.map(([name, value]) => `  --lens-${name}: ${value};`).join("\n");
+const json = (value: object) => JSON.stringify(value, null, 2);
 
-const THREE = [["bg-primary", "#0b1a1f"], ["text-primary", "#eaf6f4"], ["accent", "#4fb0c6"]] as const; // lens-style-allow: a theme somebody may copy.
-const THREE_PALE = [["bg-primary", "#f3f8f8"], ["text-primary", "#10262c"], ["accent", "#1b6f84"]] as const; // lens-style-allow: a theme somebody may copy.
-const GROUNDS = ([["bg-secondary", 97], ["bg-tertiary", 94], ["bg-hover", 90], ["surface-inset", 98], ["surface-raised", 91], ["surface-selected", 83],
-  ["surface-panel", 97], ["surface-panel-alt", 94], ["surface-control", 97], ["surface-control-hover", 90], ["surface-subtle", 97], ["surface-muted", 90],
-  ["surface-hover-strong", 83]] as const).map(([name, share]) => [name, mixed("bg-primary", share)] as const);
-const TEXTS_AND_LINES = [["text-secondary", mixed("text-primary", 90, "bg-primary")], ["text-muted", mixed("text-primary", 62, "bg-primary")],
-  ["text-faint", mixed("text-primary", 45, "transparent")], ["bg-active", mixed("text-primary", 7, "transparent")],
-  ["border-subtle", mixed("text-primary", 6, "transparent")], ["border-default", mixed("text-primary", 11, "transparent")],
-  ["border-strong", mixed("text-primary", 20, "transparent")], ["border-focus", mixed("accent", 60, "transparent")],
-  ["accent-hover", mixed("accent", 82)], ["accent-faint", mixed("accent", 14, "transparent")], ["text-on-accent", "var(--lens-bg-primary)"]] as const;
-export const COMPLETE_THEME = `:root {
-  /* yours */
-${lines(THREE)}
-
-  /* the grounds, mixed from them */
-${lines(GROUNDS)}
-
-  /* texts, lines and the accent */
-${lines(TEXTS_AND_LINES)}
-}
-
-:root[data-theme="light"] {
-${lines(THREE_PALE)}
-}
-`;
-
-const SHAPE = `:root {
-  --lens-radius-lg: 3px;
-  --lens-radius-xl: 4px;
-  --lens-radius-md: 2px;
-  --lens-radius-row: 2px;
-  --lens-radius-sm: 1px;
-  --lens-radius-menu: 4px;
-  --lens-border-default: rgb(255 255 255 / 0.22);
-}
-`;
-const TYPE = `:root {
-  --lens-font-ui: Georgia, serif;
-  --lens-font-code: "Courier New", monospace;
-  --lens-font-ui-size: 19px;
-}
-`;
-const MOTION = `:root {
-  --lens-duration-fast: 160ms;
-  --lens-duration-standard: 420ms;
-  --lens-easing-standard: cubic-bezier(0.3, 1.4, 0.5, 1);
-}
-`;
-const MATTE = `:root {
-  --lens-surface-raised: #1d2b30;
-  --lens-shadow-popover: 0 20px 50px #000c;
-}
-
-:root[data-surface="matte"] {
-  --lens-surface-raised: #16201f;
-  --lens-shadow-popover: none;
-}
-`;
-const PRESETS = `{
-  "presets": [
-    {
-      "kind": "theme",
-      "id": "harbour-card",
-      "name": "Harbour",
-      "desc": "Deep water, pale light.",
-      "swatches": ["#0b1a1f", "#4fb0c6", "#eaf6f4"],
-      "theme_id": "harbour"
-    },
-    {
-      "kind": "appearance",
-      "id": "warm-accent",
-      "name": "Warm accent",
-      "swatches": ["#000000", "#e8a15c"],
-      "settings": { "accent": "#e8a15c" }
-    }
-  ]
-}
-`;
-const OWN_FONT = `@font-face {
-  font-family: "Harbour Sans";
-  src: url("data:font/woff2;base64,…") format("woff2");
-}
-
-:root {
-  --lens-font-ui: "Harbour Sans", system-ui, sans-serif;
-}
-`;
+const DARK = { ground: "#0b1a1f", ink: "#eaf6f4", accent: "#4fb0c6" }; // lens-style-allow: a theme somebody may copy.
+const LIGHT = { ground: "#f3f8f8", ink: "#10262c", accent: "#1b6f84" }; // lens-style-allow: a theme somebody may copy.
+export const FIRST_THEME = { name: "Harbour", dark: { whole: DARK } };
+export const BOTH_SIDES = { name: "Harbour", dark: { whole: DARK }, light: { whole: LIGHT } };
+const RAISED = { name: "Harbour", dark: { whole: DARK, basic: { "surface-raised": "#1d3a42", "text-secondary": "#c4dcd9" } } }; // lens-style-allow: a theme somebody may copy.
+const SHAPE = { name: "Harbour", basic: { "radius-sm": "1px", "radius-md": "2px", "radius-row": "2px", "radius-lg": "3px", "radius-xl": "4px", "radius-menu": "4px", "border-default": "rgb(255 255 255 / 0.22)" } };
+const TYPE = { name: "Harbour", basic: { "font-ui": "Georgia, serif", "font-code": "'Courier New', monospace" } };
+const MOTION = { name: "Harbour", basic: { "duration-fast": "160ms", "duration-standard": "420ms", "easing-standard": "cubic-bezier(0.3, 1.4, 0.5, 1)" } };
+const MATTE = { name: "Harbour", dark: { basic: { "surface-raised": "#1d2b30", "shadow-popover": "0 20px 50px #000c" } }, matte: { basic: { "surface-raised": "#16201f", "shadow-popover": "none" } } }; // lens-style-allow: a theme somebody may copy.
+const PARTS = { name: "Harbour", components: { card: { ground: "surface-raised", edge: "transparent" }, rail: { row: { chosen: { ground: "accent-faint" } } } } };
+const PALETTE = { name: "Bubblegum", dark: { whole: { ground: "#1a0a14", ink: "#ffeaf6", accent: "#ff4fb4" } }, light: { whole: { ground: "#fff2f9", ink: "#3a0d28", accent: "#c4127f" } } }; // lens-style-allow: a palette somebody may copy.
+/** Everything a file on these pages says, for the test that every name in it exists. */
+export const EXAMPLES = [FIRST_THEME, BOTH_SIDES, RAISED, SHAPE, TYPE, MOTION, MATTE, PARTS, PALETTE];
 
 export const themePages = (open: OpenPage): readonly GuidePage[] => {
-  const colours = <button type="button" className="kb-link" onClick={() => open("colours-and-light")}>Colours and light</button>;
+  const go = (page: string, name: string) => <button type="button" className="kb-link" onClick={() => open(page)}>{name}</button>;
+  const colours = go("colours-and-light", "Colours and light");
   return [
     { id: "create-a-theme", name: "Create a theme",
-      lead: "A theme changes how Lens looks: its colours, corners, type and motion. It is a folder with two text files. Lens reads them as they are, so there is nothing to build and nothing to install.",
+      lead: "A theme is a folder with one file in it: theme.json. It says how Lens looks, from three colours to a single key. You write it, save it, and Lens wears it. There is nothing to compile and nothing to install.",
       parts: [
+        { id: "today", title: null, body: <Note>Lens is being built to this chapter step by step. Working today: <code>theme.json</code>, palettes, and files of your own for the pictures, the board and the small card of a ticket. Themes with a <code>theme.css</code> go on working.</Note> },
         { id: "folder", title: "Make the folder", body: <>
-          <p>Give your theme a folder of its own inside the themes folder of Lens. The quickest way there: open <b>Settings, Appearance</b>, press <b>More</b> and then <b>My folder</b>. The folder <code>themes</code> is inside.</p>
+          <p>Open <b>Settings, Appearance</b>, press <b>More</b> and then <b>My folder</b>. In the folder <code>themes</code> make one for your theme.</p>
           <Table head={["System", "Themes folder"]} rows={[["Linux, macOS", <code>~/.config/egregore-lens/themes/</code>], ["Windows", <code>{"%USERPROFILE%\\.config\\egregore-lens\\themes\\"}</code>]]} />
-          <CodeBlock name="What it looks like">{"themes/\n  harbour/\n    manifest.json\n    theme.css"}</CodeBlock>
-          <p>A folder name starts with a letter or a digit. After that, letters, digits, spaces, dots, dashes and underscores work, up to 128 characters.</p>
+          <CodeBlock name="What it looks like">{"themes/\n  harbour/\n    theme.json"}</CodeBlock>
+          <p>It can also be a link to a folder somewhere else, for example in Git.</p>
         </> },
-        { id: "manifest", title: "Declare it in the manifest", body: <>
-          <p><code>manifest.json</code> says what the theme is called.</p>
-          <CodeBlock name="manifest.json">{'{\n  "name": "Harbour",\n  "version": "1.0.0",\n  "author": "Your name"\n}\n'}</CodeBlock>
-          <Table head={["Field", "What it does", "Without it"]} rows={[
-            [<code>name</code>, "The name shown in Settings.", "The name of the folder"],
-            [<code>version</code>, "Shown under the name.", "Nothing is shown"],
-            [<code>author</code>, "Who made it. Lens reads it, but does not show it yet.", "Nothing"],
-            [<code>minLensVersion</code>, "The oldest Lens it was made for. Lens reads it, but does not check it yet.", "Nothing"],
+        { id: "three", title: "Three colours are a theme", body: <>
+          <p>The ground, the ink and the accent. Lens mixes everything else from them: panels, menus, quiet text, lines. Change one and see.</p>
+          <LiveExample id="first" theme={FIRST_THEME} note="A small piece of Lens, wearing the file beside it." />
+        </> },
+        { id: "more", title: "What else can stand in it", body: <>
+          <Table head={["Field", "What it is for"]} rows={[
+            [<code>name</code>, "The name in Settings"],
+            [<code>buildsOn</code>, "Another theme to start from. What you leave out comes from it, and in the end from Lens"],
+            [<><code>dark</code>, <code>light</code></>, <>The two sides. See {colours}</>],
+            [<><code>whole</code>, <code>basic</code>, <code>components</code></>, <>Values, from the broad to the fine. See {go("single-parts", "Single parts")}</>],
+            [<code>matte</code>, "What is different on the Matte surface"],
+            [<><code>brand</code>, <code>words</code>, <code>icons</code>, <code>views</code></>, <>Your own name, and what you draw yourself. See {go("make-lens-your-own", "Make Lens your own")}</>],
           ]} />
-          <Note>The manifest can be missing or broken. The theme still works, and carries the name of its folder.</Note>
+          <p>If a name is wrong, Lens says so and offers the right one. The rest of the file still holds.</p>
         </> },
-        { id: "style-sheet", title: "Write the style sheet", body: <>
-          <p><code>theme.css</code> gives values to <b>tokens</b>. A token is a name Lens uses instead of a colour or a size. Start with three: the ground, the text and the accent. Change them here and see what happens.</p>
-          <LiveExample id="first" css={`:root {\n${lines(THREE)}\n}\n`} note="A small piece of Lens, wearing the file beside it." />
-          <p>You will notice that the message, the menu and the box stay grey. Many steps of the ground have values of their own. {colours} shows how to take them along with a few lines.</p>
-        </> },
-        { id: "choose", title: "Choose it in Lens", body: <ol>
-          <li>Go to <b>Settings, Appearance</b>, press <b>More</b> and then <b>Look again</b>.</li>
-          <li>Choose yours under <b>Other themes and looks</b>.</li>
-          <li>Changed a line? Press <b>Look again</b>, or run <b>Reload themes</b> from the command palette.</li>
-        </ol> },
+        { id: "choose", title: "Choose it in Lens", body: <p>Go to <b>Settings, Appearance</b> and choose your theme. From then on, every time you save the file, Lens changes at once.</p> },
       ] },
-    { id: "colours-and-light", name: "Colours and light", lead: "Colours go from the broad to the fine. You set a few, and mix the others from them.", parts: [
-      { id: "three", title: "The three at the top", body: <>
-        <TokenSamples names={THREE.map(([name]) => name)} counted />
-        <p>The numbers show what follows by itself. Text carries much of Lens along, the ground only little: its steps, such as panels, menus and hovered rows, are set one by one.</p>
+    { id: "layers", name: "The four layers", lead: "How Lens looks is made of four things. Each can be combined with every other.", parts: [
+      { id: "four", title: null, body: <Table head={["Layer", "What it decides", "For example"]} rows={[
+        [<b>Theme</b>, "Shapes, type, pictures, and what it draws itself", "Deco, Starlight"], [<b>Light or dark</b>, "Which side of the theme", "Obsidian, Alabaster"],
+        [<b>Palette</b>, "The colours", "Default, Bubblegum"], [<b>Surface</b>, "How light falls on it", "Glass, Matte"],
+      ]} /> },
+      { id: "palette", title: "Palettes", body: <>
+        <p>Every theme brings colours of its own. They are its palette called Default. A palette on its own is a single file with colours and nothing else, and fits every theme:</p>
+        <CodeBlock name="palettes/bubblegum.json">{json(PALETTE)}</CodeBlock>
       </> },
-      { id: "complete", title: "A complete colour theme", body: <>
-        <p>This file sets every ground, text and line. It names only three colours. The other {GROUNDS.length + TEXTS_AND_LINES.length} are mixed from them, so light needs just the same three again.</p>
-        <LiveExample id="complete" wide css={COMPLETE_THEME} note="On the left of each line stands the colour that comes of it. Switch to Light: the same lines give other colours." />
+      { id: "person", title: "The person comes last", body: <p>An accent, a contrast or a font that somebody chose in Settings lies on top of all four. It changes just that, and the rest of your theme stays.</p> },
+    ] },
+    { id: "colours-and-light", name: "Colours and light", lead: "You set a few colours, and Lens mixes the others from them. Where you want another one, you say so.", parts: [
+      { id: "both", title: "Dark and light", body: <>
+        <p>They are two sides of one theme, each with its own three colours. If you write only one side, people are offered only that one.</p>
+        <LiveExample id="both" theme={BOTH_SIDES} note="Switch between Dark and Light." />
       </> },
-      { id: "dark-and-light", title: "Dark and light", body: <>
-        <Table head={["Selector", "When it holds"]} rows={[[<code>:root</code>, "Always. In light too, until you say otherwise."],
-          [<code>:root[data-theme="light"]</code>, "Only in light."], [<code>:root[data-surface="matte"]</code>, "Only on the Matte surface."]]} />
-        <Note>The most common mistake: a dark colour under <code>:root</code> and nothing for light. Then it is dark in light too. People choose dark or light themselves, so a theme should work in both.</Note>
+      { id: "basic", title: "The basic colours", body: <>
+        <p>Under <code>basic</code> you set one of the mixed colours yourself. The {go("token-reference", "Token reference")} has all their names.</p>
+        <LiveExample id="basic" theme={RAISED} note="The menu and the message are lighter now. Everything else is still mixed." />
       </> },
       { id: "states", title: "Colours that say something", body: <>
         <p>These four carry a meaning. You may change the shade, but keep green for good and red for failed.</p>
         <TokenSamples names={["good", "warning", "danger", "live"]} />
       </> },
       { id: "code", title: "Colours of code", body: <>
-        <p>The editor, the changes and the code in a chat use the same tokens.</p>
+        <p>The editor, the changes and the code in a chat use the same ones.</p>
         <TokenSamples names={["keyword", "string", "number", "function", "property", "type", "comment", "plain"].map(name => `syntax-${name}`)} />
       </> },
     ] },
-    { id: "shape-type-and-motion", name: "Shape, type and motion", lead: "A theme is more than its colours. Corners, lines, fonts, shadows and the speed of things have tokens too.", parts: [
+    { id: "shape-type-and-motion", name: "Shape, type and motion", lead: "A theme is more than its colours. Corners, lines, fonts, shadows and the speed of things have names too.", parts: [
       { id: "corners", title: "Corners and lines", body: <>
-        <p>Corners are named by what they belong to, from a chip to a panel. Change a number in the file: the example and every part below it follow.</p>
-        <LiveExample id="shape" css={SHAPE}><TokenSamples example="shape" names={["radius-sm", "radius-md", "radius-lg", "radius-row", "radius-menu", "radius-xl", "border-width"]} /></LiveExample>
+        <p>Corners are named by what they belong to, from a chip to a panel.</p>
+        <LiveExample id="shape" theme={SHAPE}><TokenSamples example="shape" names={["radius-sm", "radius-md", "radius-lg", "radius-row", "radius-menu", "radius-xl", "border-width"]} /></LiveExample>
       </> },
       { id: "type", title: "Type", body: <>
-        <p>Change a font or the size, and the samples below follow.</p>
-        <LiveExample id="type" css={TYPE}><TokenSamples example="type" names={["font-ui", "font-code", "font-ui-size"]} /></LiveExample>
-        <p>Name a font that is installed on the computer, and give others to fall back to. If somebody chose a font or a size in Settings, that choice wins.</p>
+        <LiveExample id="type" theme={TYPE}><TokenSamples example="type" names={["font-ui", "font-code"]} /></LiveExample>
+        <p>Name a font that is on the computer, and others to fall back to. Or put a font file into the folder of your theme. If somebody chose a font in Settings, that choice wins.</p>
       </> },
       { id: "motion", title: "Motion", body: <>
-        <p>Three durations and two curves. Lens uses them for menus, rows, dialogs and buttons.</p>
-        <LiveExample id="motion" css={MOTION} plays note="Press Play it, or choose another name on the left.">
+        <LiveExample id="motion" theme={MOTION} plays note="Press Play it, or choose another name on the left.">
           <p>Press a track. The left one moves as Lens does today, the right one as your file says.</p>
           <TokenSamples example="motion" names={["duration-fast", "duration-standard", "duration-slow", "easing-standard", "easing-emphasized"]} />
         </LiveExample>
-        <Note>Not every movement listens to these yet. Some have a fixed speed. And when somebody asks their computer for less motion, Lens keeps the durations at 1 ms. Do not set them again for that case.</Note>
+        <p>When somebody asks their computer for less motion, Lens keeps still, whatever a theme says.</p>
       </> },
       { id: "surface", title: "Glass and Matte", body: <>
-        <p>People choose between two surfaces. Glass has light edges and shadows, Matte lies flat. If your theme sets shadows, say what they are on Matte.</p>
-        <LiveExample id="matte" css={MATTE} surfaces />
+        <p>Glass has light edges and shadows, Matte lies flat. Every theme works with both. Under <code>matte</code> you say what should be different there.</p>
+        <LiveExample id="matte" theme={MATTE} surfaces />
       </> },
     ] },
-    { id: "beyond-tokens", name: "Beyond tokens", lead: "The file is a real style sheet. You can write your own rules, add fonts, and offer variations.", parts: [
-      { id: "rules", title: "Your own rules", body: <>
-        <p>Any CSS works. This one gives the message box the accent as its edge while somebody writes in it. Our own Deco has rules of this kind too.</p>
-        <CodeBlock name="theme.css">{".lens-composer-shell:focus-within {\n  border-color: var(--lens-accent);\n}\n"}</CodeBlock>
-        <Note>Reach for a token first. Tokens are made for themes. Class names are not, and can change with any version of Lens.</Note>
+    { id: "single-parts", name: "Single parts", lead: "Three colours reach all of Lens. If one thing should be different, you name just that thing.", parts: [
+      { id: "levels", title: "From the broad to the fine", body: <>
+        <Table head={["What you name", "What it reaches"]} rows={[
+          [<><code>whole</code>: ground, ink, accent</>, "All of Lens"], [<><code>basic</code>: a basic colour, a corner, a font</>, "Every place with that job"],
+          [<><code>components</code>: a card, the rail</>, "That component, everywhere"], ["A part of it", "The title of the card"], ["A state of it", "The chosen row"],
+        ]} />
+        <p>The finer one wins, wherever it stands in the file. There is no other rule. What you do not name follows the level above it.</p>
       </> },
-      { id: "wins", title: "What wins", body: <>
-        <p>Lens puts style sheets into layers. A higher layer always wins, however a rule is written, so you never need <code>!important</code>.</p>
-        <Table head={["Layer", "What is in it"]} rows={[["4  Snippets", "Single style sheets a person switched on"], ["3  Settings", "Only what the person changed: accent, colours, font, size"],
-          [<b>2  Your theme</b>, <b>theme.css</b>], ["1  Lens", "Everything we ship"]]} />
+      { id: "components", title: "Name a part", body: <>
+        <CodeBlock name="theme.json">{json(PARTS)}</CodeBlock>
+        <p>A value is a colour or the name of a basic one. Prefer the name: <code>surface-raised</code> goes on fitting when the ground changes. The {go("token-reference", "Token reference")} says for each part where it stands in the file.</p>
       </> },
-      { id: "files", title: "Fonts and pictures", body: <>
-        <p>Lens reads <code>theme.css</code> and nothing beside it. An address such as <code>url(font.woff2)</code> does not lead to your folder, and <code>@import</code> does nothing. Put the file into the style sheet itself:</p>
-        <CodeBlock name="theme.css">{OWN_FONT}</CodeBlock>
-        <p>The whole file may be up to 1 MB.</p>
+      { id: "snippets", title: "When a value is not enough", body: <>
+        <p>To draw a part of Lens differently, use a view: {go("make-lens-your-own", "Make Lens your own")}.</p>
+        <p>For a small change that should work with every theme there are snippets: one <code>.css</code> file in the folder <code>snippets</code>, beside <code>themes</code>. A snippet can reach everything and can also break the look, and class names change with any version of Lens.</p>
       </> },
-      { id: "snippets", title: "Snippets", body: <p>A small change that should work with every theme is a snippet: one <code>.css</code> file in the folder <code>snippets</code>, beside <code>themes</code>. Each has its own switch in <b>Settings, Appearance</b>, <b>More</b>, under <b>Styles from your folder</b>.</p> },
-      { id: "presets", title: "Presets", body: <>
-        <p><code>presets.json</code> in the themes folder gives a theme a description and three swatches, or offers a variation without any CSS.</p>
-        <CodeBlock name="presets.json">{PRESETS}</CodeBlock>
-      </> },
-      { id: "limits", title: "What a theme cannot change", body: <ul>
-        <li>Where things stand on a screen.</li><li>The shapes of the drawings. Their colours have tokens.</li>
-        <li>{MEASURES} fixed sizes of the layout.</li><li>The words, the icons and the sounds.</li>
-      </ul> },
     ] },
-    { id: "token-reference", name: "Token reference", wide: true, lead: `All ${THEME_TOKENS.length} tokens a theme can set, with the values Lens starts from.`,
+    ...ownAppPages(open),
+    { id: "token-reference", name: "Token reference", wide: true, lead: `All ${THEME_TOKENS.length} values a theme can set, where they stand in theme.json, and what Lens starts from.`,
       parts: [{ id: "all", title: null, body: <TokenReference /> }] },
     { id: "check-and-share", name: "Check and share", lead: "What to look at before others use your theme, and what to do when something is wrong.", parts: [
       { id: "check", title: "Before you share it", body: <ul className="kb-checks">
@@ -220,15 +138,15 @@ export const themePages = (open: OpenPage): readonly GuidePage[] => {
         <li>Open a chat, a project, the Action Board, Settings and a dialog.</li>
       </ul> },
       { id: "share", title: "Share it", body: <>
-        <p>Send the folder, for example as a zip file. The other person puts it into their themes folder and presses <b>Look again</b>. There is no gallery yet.</p>
-        <p>Count up <code>version</code> when you change something, so people can tell which one they have.</p>
+        <p>Send the folder, for example as a zip file. The other person puts it into their themes folder and chooses it in Settings. There is no gallery yet.</p>
+        <p>If your theme draws parts of Lens itself, Lens asks the other person once before it uses it.</p>
       </> },
       { id: "trouble", title: "When something is wrong", body: <Table head={["What you see", "What to do"]} rows={[
-        ["The theme is not in the list", <>The file must be called <code>theme.css</code> and lie directly in the theme’s own folder. Then press Look again.</>],
-        ["It has the name of the folder", "The manifest is missing, or has a mistake in it. Often it is a comma after the last line."],
-        ["One colour does not change", "The name is not a token, or the person set that colour in Settings. Settings wins."],
-        ["Everything after one line is lost", "A bracket was not closed."],
-        ["Light looks dark", <>Give light its own values. See {colours}.</>],
+        ["The theme is not in the list", <>The file must be called <code>theme.json</code> and lie directly in the theme’s own folder.</>],
+        ["Settings says a name is unknown", "The name is misspelled. Lens offers the nearest one."],
+        ["Nothing changes when you save", "The file is not complete, often because of a comma. Lens keeps the last look that worked, and Settings says where."],
+        ["One colour does not change", "Something finer in the file sets it, or the person chose it in Settings. Settings wins."],
+        ["Only dark is offered", <>Give light its own three colours. See {colours}.</>],
         ["One of our themes looks different", <>Your folder has the same name as ours, for instance <code>obsidian-deco</code>. Then yours takes its place. Rename it.</>],
         ["You want everything back", "Choose Obsidian Void, the look Lens has without a theme. Your files stay where they are."],
       ]} /> },

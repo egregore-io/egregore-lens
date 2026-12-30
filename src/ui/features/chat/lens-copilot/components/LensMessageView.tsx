@@ -57,12 +57,14 @@ import {
 import { surfaceUserActionError } from "@/stores/userActions";
 import {
   ChatReadingPeers,
+  ChatReadingScope,
   carryReadingPosition,
   forgetReadingPosition,
   holdsRow,
   moveReadingPosition,
   rowsBefore,
   messagePlace,
+  readingKey,
   readingPosition,
   rememberReadingPosition,
   turnAnchor,
@@ -234,7 +236,7 @@ export function LensMessageView({
   const contentRef = useRef<HTMLDivElement | null>(null);
 
   const peers = useContext(ChatReadingPeers);
-  const positionKey = JSON.stringify([viewModel.surfaceId, viewModel.sessionId, viewModel.chatId]);
+  const positionKey = useContext(ChatReadingScope) ?? readingKey(viewModel);
   const [detached, setDetached] = useState(false);
   const [restoring, setRestoring] = useState(false);
   const readThroughRef = useRef<ReadThrough | undefined>(undefined);
@@ -1388,10 +1390,19 @@ export function LensMessageView({
         scrollEl.clientHeight <= 0) return false;
     let saved = readingPosition(positionKey);
     if (!saved) return false;
-    if (saved.version !== version && saved.message) {
+    // In another width the lines above the message wrap differently,
+    // even within a single turn. Keep its offset in this viewport.
+    if (saved.message && (saved.version !== version ||
+        (saved.width && saved.width !== scrollEl.clientWidth))) {
       const found = messagePlace(scrollEl, saved.message.id);
       if (!found) return false;
-      saved = carryReadingPosition(positionKey, saved, found.turn, found.place, version);
+      const carried = saved.width !== scrollEl.clientWidth
+        ? { ...saved, width: scrollEl.clientWidth, message: {
+            ...saved.message,
+            offset: Math.max(-found.place.height + 1, Math.min(saved.message.offset, (scrollEl.clientHeight - topInsetRef.current) / 2)),
+          } }
+        : saved;
+      saved = carryReadingPosition(positionKey, carried, found.turn, found.place, version);
     }
     const rowId = saved.rowId;
     const row = Array.from(scrollEl.querySelectorAll<HTMLElement>("[data-reading-row]"))
@@ -1445,7 +1456,7 @@ export function LensMessageView({
     const elsewhere = saved && saved.version !== version ? saved.message : undefined;
     const index = !saved ? -1 : turns.findIndex(turn => elsewhere ? holdsRow(turn, elsewhere.id) : turnAnchor(turn) === saved.rowId);
     const pages = viewModel.pagination;
-    if (index < 0 && saved && underStill && pages?.hasBefore && !pages.loadBeforeError && pagesBack.current < MAX_PAGES_BACK) {
+    if (index < 0 && saved && (underStill || peers) && pages?.hasBefore && !pages.loadBeforeError && pagesBack.current < MAX_PAGES_BACK) {
       // One sees the place in the still. The page that holds it is fetched before the rows are seen.
       if (pages.loadingBefore || paginationRequestRef.current) return;
       pagesBack.current += 1;
@@ -1469,7 +1480,7 @@ export function LensMessageView({
       virtualizerRef.current.scrollToIndex(index - visibleStartIndex, { align: "start" });
     }
   }, [restoring, scrollEl, deferredRowsAligned, hasRows, restorePosition, positionKey,
-      turns, threadKey, visibleStartIndex, virtualize, virtualItemKeySignature, version, placeSought, underStill, viewModel.pagination]);
+      turns, threadKey, visibleStartIndex, virtualize, virtualItemKeySignature, version, placeSought, underStill, peers, viewModel.pagination]);
 
   /** Puts the message somebody reads back to where it stood, whatever came in around it. */
   const holdMessage = useCallback((): boolean => {
@@ -2160,6 +2171,7 @@ export function LensMessageView({
         ref={setScrollEl}
         className="lens-copilot__messages"
         data-lens-copilot-messages
+        data-chat-reading-anchor={peers ? "true" : undefined}
         data-transcript-deferred={deferredRowsAligned ? undefined : "true"}
         data-transcript-detached={detached ? "true" : undefined}
         data-transcript-restoring={restoring ? "true" : undefined}

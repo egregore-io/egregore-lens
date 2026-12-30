@@ -99,6 +99,7 @@ import { PeekBase, PeekBody, PeekFrame, PeekHead, PeekShell, revealInPeek } from
 import { Picture } from "@/ui/theme-views/Picture";
 import { namedParts, ThemeView } from "@/ui/theme-views/ThemeView";
 import { AgentPeekCard } from "./AgentPeekCard";
+import { PeekPlace, type PeekParts } from "./PeekPlace";
 import { ChannelPeekCard } from "./ChannelPeekCard";
 import { useCancelPeekAction, usePeekKeepOpen, type PeekActions, type PeekTarget } from "./ReferencePeek";
 
@@ -656,6 +657,12 @@ function PhoneTicket({ alias, task, ...props }: CardProps & { alias: string; tas
 
 const TICKET_PARTS = namedParts("Scene", "Mark", "CopyRef", "Tools", "StageLabel", "Owner", "Priority", "Description", "LatestUpdate", "Closing", "Comments", "Actions");
 const TICKET_COMPONENTS = { ...TICKET_PARTS, PeekHead, PeekBody, PeekFoot: PeekBase };
+export type TicketPeekOffer = typeof TICKET_COMPONENTS;
+export type TicketPeekView = Readonly<{
+  ticket: Readonly<{ id: string; ref: string; title: string; /** As in a picture of a stage. */ stage: string; stageLabel: string; priority: string | null; project: string | null; due: string | null }>;
+  expanded: boolean;
+  open(): void;
+}>;
 
 function TicketBody({ alias, task, ...props }: CardProps & { alias: string; task: PersistedActionItem }) {
   const scope = task.egregoreProjectId ?? "";
@@ -935,7 +942,7 @@ function DecisionBody({ decision, ...props }: CardProps & { decision: ActionDeci
       projectId: decision.project_id, title: decision.title }}
       alias={decision.ref} renderFooter={toggle => <Foot {...props} hideExpand controls={<><DecisionReopen decision={decision} />{toggle}<CopyPeekRef value={decision.ref} /></>} />}
       layout={(panel, footer) => <DecisionRows decision={decision} interactive tools={<PeekHeaderTools {...props} />}
-        frame={(head, rest) => <PeekShell head={head} foot={footer}>{rest}{panel}</PeekShell>} />} />
+        frame={(head, parts, rest) => <PeekPlace place="peek.decision" title={decision.title} parts={parts} head={head} foot={footer}>{rest}{panel}</PeekPlace>} />} />
   );
 }
 
@@ -949,7 +956,7 @@ function DecisionRows({ decision, interactive = false, frame, tools }: {
   decision: ActionDecision;
   interactive?: boolean;
   /** In a peek: the header row, then the context and options for the scrolling middle. */
-  frame?: (head: JSX.Element, rest: JSX.Element) => JSX.Element;
+  frame?: (head: JSX.Element, parts: PeekParts, rest: JSX.Element) => JSX.Element;
 }) {
   const projectName = useReferenceProjectName(interactive ? decision.project_id : null);
   const ownerDisplay = useTicketOwnerDisplay();
@@ -1011,24 +1018,31 @@ function DecisionRows({ decision, interactive = false, frame, tools }: {
     ? <div className="lens-peek-text" data-lines="3"><ReferenceText text={decision.context.trim()} projectId={decision.project_id} /></div>
     : null;
   if (frame) {
+    const parts: PeekParts = {
+      Mark: <DecisionMark state={state} />,
+      Label: <> Decision
+          <span className="lens-peek-scope">{decision.ref}</span></>,
+      Title: <div className="lens-peek-title lens-peek-title-clamp">{decision.title}</div>,
+      Facts: <div className="lens-peek-meta">
+        {headAsker.label && <PersonChip name={headAsker.label} projectId={decision.project_id} agent={headAsker.isAgent} />}
+        {projectName && <span>{projectName}</span>}
+        <span>{formatRelativeTime(decision.decided_at ?? decision.created_at)}</span>
+        {stateLabel}
+      </div>,
+      Tools: tools,
+    };
     const header = (
       <div className="lens-peek-v2-header">
         <PeekScene kind="decision" />
         <div className="lens-peek-v2-bar">
-          <DecisionMark state={state} /> Decision
-          <span className="lens-peek-scope">{decision.ref}</span>
-          {tools}
+          {parts.Mark}{parts.Label}
+          {parts.Tools}
         </div>
-        <div className="lens-peek-meta">
-          {headAsker.label && <PersonChip name={headAsker.label} projectId={decision.project_id} agent={headAsker.isAgent} />}
-          {projectName && <span>{projectName}</span>}
-          <span>{formatRelativeTime(decision.decided_at ?? decision.created_at)}</span>
-          {stateLabel}
-        </div>
-        <div className="lens-peek-title lens-peek-title-clamp">{decision.title}</div>
+        {parts.Facts}
+        {parts.Title}
       </div>
     );
-    return frame(header, <>{context && <div className="lens-peek-row-cont">{context}</div>}{body}</>);
+    return frame(header, parts, <>{context && <div className="lens-peek-row-cont">{context}</div>}{body}</>);
   }
   const head = (
       <div className="lens-peek-row">
@@ -1243,24 +1257,33 @@ function FilePeekCard({
   // Explicit expansion also admits files outside linked folders.
   const verifiedProject = !expanded && !currentReply?.expanded && (data?.type === "text" || data?.type === "image")
     ? projectId : null;
+  const parts: PeekParts = {
+    Mark: <FileMark type={type} />,
+    Label: <>
+      <span className="lens-file-peek-kind" data-testid="file-peek-meta">{language ?? "File"}</span>
+      {!phone && size ? <span className="lens-peek-scope">{size}</span> : null}
+    </>,
+    Title: <div className="lens-peek-title" title={name}>{name}{line ? <span>:{line}</span> : null}</div>,
+    Facts: <div className="lens-peek-path" title={path}><bdi>{folder}</bdi></div>,
+    Tools: <PeekHeaderTools {...props} />,
+  };
   return (
     <ProjectThemeScope projectId={verifiedProject} tab="nerve">
-      <PeekShell className="lens-file-peek" head={
+      <PeekPlace place="peek.file" title={name} parts={parts} className="lens-file-peek" nothing={data && currentReply?.expanded === expanded && nothingIn(data, expanded)} head={
         <div className="lens-peek-v2-header">
           <div className="lens-peek-v2-bar">
-            <FileMark type={type} />
-            <span className="lens-file-peek-kind" data-testid="file-peek-meta">{language ?? "File"}</span>
-            {!phone && size ? <span className="lens-peek-scope">{size}</span> : null}
-            <PeekHeaderTools {...props} />
+            {parts.Mark}
+            {parts.Label}
+            {parts.Tools}
           </div>
-          <div className="lens-peek-title" title={name}>{name}{line ? <span>:{line}</span> : null}</div>
-          <div className="lens-peek-path" title={path}><bdi>{folder}</bdi></div>
+          {parts.Title}
+          {parts.Facts}
         </div>
       } foot={<>{fileActions}{!phone && props.actions.conversation && <Foot {...props} hideExpand actions={{ ...props.actions, open: undefined }} />}</>}>
         {currentReply?.expanded !== expanded ? <Loading /> : data
           ? <FileBody data={data} path={path} line={line} />
           : <div className="lens-peek-note">Preview unavailable.</div>}
-      </PeekShell>
+      </PeekPlace>
     </ProjectThemeScope>
   );
 }
@@ -1304,6 +1327,16 @@ function UnavailableFile({ name, folder, line, state, note }: { name: string; fo
       <div className="lens-peek-note">{note}</div>
     </PeekShell>
   );
+}
+
+/** Why a file shows none of what is in it. */
+function nothingIn(data: FilePeek, expanded: boolean): string | null {
+  switch (data.type) {
+    case "folder": return "A folder. Open it to see what is in it.";
+    case "metadata": return expanded ? "What is in it cannot be shown here." : "Expand to see what is in it.";
+    case "image": return data.src ? null : "The picture cannot be shown here.";
+    case "text": return data.empty && !data.binary ? "The file is empty." : null;
+  }
 }
 
 function FileBody({ data, path, line }: { data: FilePeek; path: string; line?: number }) {

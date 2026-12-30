@@ -161,7 +161,7 @@ describe("core comments boundary", () => {
     const found = (pattern: RegExp) => surfaces.filter((file) => pattern.test(read(file))).sort();
     // These keep their comments in a store of their own, not with the discussions. They go when that moves.
     const ownStore = [
-      "plugins/lens.video/ui/VideoEditor.tsx",
+      "plugins/lens.video/ui/RightRail.tsx",
       "src/ui/extensions/project-wiki/ProjectDocumentView.tsx",
       "src/ui/extensions/projects-dashboard/ProjectCodingPanelsSurface.tsx",
     ];

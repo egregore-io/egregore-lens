@@ -9,7 +9,7 @@ import { DiscussionBox, DiscussionEntries, useDiscussionDraft } from "@/ui/featu
 import { ResolvedFold, ResolvedLine, useResolvedFold, type ResolvedFoldState } from "@/ui/features/comments/ResolvedFold";
 import { ResolveChoice, UnsentNote } from "@/ui/features/comments/UnsentComments";
 import { useNoteSend, type NoteSend } from "./useNoteSend";
-import { buildReviewMentionControl } from "@/ui/features/explorer/review/reviewMentions";
+import { buildReviewMentionControl, reviewStartsWithMention } from "@/ui/features/explorer/review/reviewMentions";
 import { useMockupRecipients } from "../useMockupOwner";
 import {
   ArrowDown,
@@ -531,7 +531,7 @@ function NoteCardView(props: NoteCardProps & { sender?: NoteSend }) {
             saveTitle="Save reply"
             saveHint="Save the reply. It goes out with Send."
             busy={busy}
-            mentions={withMentionOwner(props.mentions, n.path === props.livePath ? props.ownerLabel : null)}
+            mentions={withMentionOwner(props.mentions, n.path === props.livePath && !reviewStartsWithMention(draft.text, props.mentions) ? props.ownerLabel : null)}
             focused
             onSave={save}
             onCancel={() => props.onReply(null)}

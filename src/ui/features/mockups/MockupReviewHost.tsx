@@ -36,7 +36,6 @@ import type { MockupHeaderState, MockupHeaderVersionOption } from "./mockupHeade
 import { countChangedTextRuns, useSiblingMockupVersions } from "./mockupVersions";
 import { useMockupOwner } from "./useMockupOwner";
 import { sendBlocked } from "./sendBlocked";
-import { withOwnerLead } from "@/ui/features/comments/CommentMentions";
 import { useWholeScreenActive, useWholeScreenRightControls } from "@/ui/workbench/wholeScreen";
 
 // (C47 N1): review a mock-up with the file review's own store and layer. Notes, replies,
@@ -893,8 +892,7 @@ function MockupReviewVisit({
             rect: [anchor.x, anchor.y, anchor.width, anchor.height],
             key: anchor.key,
             quote: anchor.quote,
-            // the owner's @name leads the note unless the text already mentions them.
-            body: withOwnerLead(body, target),
+            body,
             project_id: project ?? undefined,
             ...wireAttachments(files),
           });
@@ -903,11 +901,9 @@ function MockupReviewVisit({
           return next.created_thread_id;
         }}
         onReply={async (id, body, files) => {
-          // slice 1: a reply is saved like a note and waits for Send.
           if (markFor(id).thread.state === "closed") await port.reopenThread(id);
           try {
-            // (C47 N1): the owner's @name leads a saved reply, as it leads a new note.
-            await saveComment(port, id, withOwnerLead(body, target), files);
+            await saveComment(port, id, body, files);
           } finally {
             await refresh();
           }

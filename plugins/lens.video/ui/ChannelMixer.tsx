@@ -1,3 +1,4 @@
+import { Input } from "@lens/plugin";
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { Headphones, Volume2, VolumeX, X } from "lucide-react";
 import { FPS } from "./cut";
@@ -676,7 +677,7 @@ export function ChannelMixer({
       <header className="lv-ch-head">
         <StampedChannelIcon name={layer.name} />
         {renaming && onRenameLayer ? (
-          <input
+          <Input bare
             type="text"
             className="lv-lab-input"
             aria-label={`Rename ${layer.name}`}

@@ -167,64 +167,70 @@ it("fires onEnd when a message sent behind a running turn finishes, and ignores 
   expect(answers.get("lane")?.id).toBe("msg-second");
 });
 
-it("fires onEnd on the following turn end when a behind-turn message stayed nativeQueued / queued_in_tui", () => {
-  const stream = new NexusSessionStreamStore();
-  stream.bindRuntimeSession("lane", "session");
-  const answers = new AwaitedAnswers();
-  const ended: Array<{ lane: string; outcome: string; messageId: string }> = [];
-  answers.onEnd((lane, outcome, messageId) => ended.push({ lane, outcome, messageId }));
-  stream.subscribe(() => answers.observe(stream));
+it.each(["native queue", "dispatch", "dispatch then native queue"])(
+  "waits for the following turn when the first ends during %s",
+  (handoff) => {
+    const stream = new NexusSessionStreamStore();
+    stream.bindRuntimeSession("lane", "session");
+    const answers = new AwaitedAnswers();
+    const ended: Array<{ lane: string; outcome: string; messageId: string }> = [];
+    answers.onEnd((lane, outcome, messageId) => ended.push({ lane, outcome, messageId }));
+    stream.subscribe(() => answers.observe(stream));
 
-  stream.apply({
-    session: "lane",
-    runtimeSessionId: "session",
-    op: "queue_snapshot",
-    observation: { sessionId: "session", state: "nativeOpen", owner: "boot", revision: 1, steerCapability: "none" },
-  });
-  answers.begin("lane", "msg-tui", stream.getSnapshot("lane").turnEndRevision, true);
+    stream.apply({
+      session: "lane",
+      runtimeSessionId: "session",
+      op: "queue_snapshot",
+      observation: { sessionId: "session", state: "nativeOpen", owner: "boot", revision: 1, steerCapability: "none" },
+    });
+    answers.begin("lane", "msg-tui", stream.getSnapshot("lane").turnEndRevision, true);
 
-  stream.apply({
-    session: "lane",
-    runtimeSessionId: "session",
-    op: "delivery_status",
-    delivery: { clientMessageId: "msg-tui", stage: "queued_in_tui", ts: Date.now() },
-  });
-  stream.apply({
-    session: "lane",
-    runtimeSessionId: "session",
-    op: "queue_snapshot",
-    observation: { sessionId: "session", state: "verifiedIdle", owner: "boot", revision: 2, steerCapability: "none" },
-    commands: [{
-      commandId: "cmd-tui",
-      clientMessageId: "msg-tui",
-      sessionId: "session",
-      text: "Queued in TUI",
-      state: "completed",
-      nativeQueued: true,
-      sequence: 1,
-      revision: 2,
-      createdAt: Date.now(),
-      correlationOwned: true,
-    }],
-  });
-  expect(ended).toEqual([]);
+    const command = {
+      commandId: "cmd-tui", clientMessageId: "msg-tui", sessionId: "session",
+      text: "Queued in TUI", sequence: 1, revision: 1, createdAt: Date.now(),
+      correlationOwned: true, state: "started" as const,
+    };
+    if (handoff !== "native queue") {
+      stream.apply({
+        session: "lane", runtimeSessionId: "session", op: "queue_transition", command,
+      });
+    }
+    if (handoff !== "dispatch") {
+      stream.apply({
+        session: "lane",
+        runtimeSessionId: "session",
+        op: "delivery_status",
+        delivery: { clientMessageId: "msg-tui", stage: "queued_in_tui", ts: Date.now() },
+      });
+    }
+    stream.apply({
+      session: "lane",
+      runtimeSessionId: "session",
+      op: "queue_snapshot",
+      observation: { sessionId: "session", state: "verifiedIdle", owner: "boot", revision: 2, steerCapability: "none" },
+      commands: handoff === "dispatch" ? [command] : [{
+        ...command, state: "completed", nativeQueued: true, revision: 2,
+      }],
+    });
+    expect(ended).toEqual([]);
 
-  // TUI drains the queued message into the next turn and finishes without another delivery_status event.
-  stream.apply({
-    session: "lane",
-    runtimeSessionId: "session",
-    op: "queue_snapshot",
-    observation: { sessionId: "session", state: "nativeOpen", owner: "boot", revision: 3, steerCapability: "none" },
-  });
-  stream.apply({
-    session: "lane",
-    runtimeSessionId: "session",
-    op: "queue_snapshot",
-    observation: { sessionId: "session", state: "verifiedIdle", owner: "boot", revision: 4, steerCapability: "none" },
-  });
-  expect(ended).toEqual([{ lane: "lane", outcome: "answered", messageId: "msg-tui" }]);
-  expect(answers.get("lane")).toBeUndefined();
-});
+    // TUI drains the queued message into the next turn and finishes without another delivery_status event.
+    stream.apply({
+      session: "lane",
+      runtimeSessionId: "session",
+      op: "queue_snapshot",
+      observation: { sessionId: "session", state: "nativeOpen", owner: "boot", revision: 3, steerCapability: "none" },
+    });
+    stream.apply({
+      session: "lane",
+      runtimeSessionId: "session",
+      op: "queue_snapshot",
+      observation: { sessionId: "session", state: "verifiedIdle", owner: "boot", revision: 4, steerCapability: "none" },
+    });
+    expect(ended).toEqual([{ lane: "lane", outcome: "answered", messageId: "msg-tui" }]);
+    expect(answers.get("lane")).toBeUndefined();
+  },
+);
 
 it("settles immediately by message id when delivery_status reports stage answered, even while behind a running turn", () => {
   const stream = new NexusSessionStreamStore();

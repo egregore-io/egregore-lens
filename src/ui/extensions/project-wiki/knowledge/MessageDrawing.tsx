@@ -1,3 +1,4 @@
+import { Input } from "@/ui/design/primitives";
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { ArrowUp, Pause, Play, Plus, SkipForward } from "lucide-react";
 import { HarnessIcon } from "@/ui/extensions/host";
@@ -112,7 +113,7 @@ export function MessageDrawing() {
       <Lines box={box} links={links} hop={hop} />
       <div className="kb-scene-window" data-node="lens" data-gone={isGone("lens") || undefined}><header><b>Lens</b><small>{program.name}</small></header>
         <div className="kb-scene-chat">{talk.mine && <p data-mine="">{talk.mine}<small>{talk.state}</small></p>}{talk.answer && <p>{talk.answer}</p>}</div>
-        <form onSubmit={event => { event.preventDefault(); const text = own.trim(); setOwn(""); start(0, [agent], text || null); }}><input aria-label="Send your own" placeholder={any ? "Write" : "Write something"} maxLength={34} value={talk.typed || own} onFocus={() => { if (run) { setRun(null); setTalk(old => ({ ...old, typed: "" })); } }} onChange={event => setOwn(event.target.value)} /><button type="submit" aria-label="Send"><ArrowUp size={16} /></button></form></div>
+        <form onSubmit={event => { event.preventDefault(); const text = own.trim(); setOwn(""); start(0, [agent], text || null); }}><Input bare aria-label="Send your own" placeholder={any ? "Write" : "Write something"} maxLength={34} value={talk.typed || own} onFocus={() => { if (run) { setRun(null); setTalk(old => ({ ...old, typed: "" })); } }} onChange={event => setOwn(event.target.value)} /><button type="submit" aria-label="Send"><ArrowUp size={16} /></button></form></div>
       {card("mainbox")}
       <div className="kb-draw-stack">{card("bridge")}{card("daemon")}{card("outside")}</div>
       <div className="kb-draw-agents" data-open={open.includes("agents") || undefined}><div className="kb-draw-way">{open.includes("agents") && <p>How Nexus reaches {program.name}</p>}{inside(GROUPS.agents)}</div><div className="kb-scene-agents">{AGENT_PROGRAMS.map(entry => <button key={entry.id} type="button" data-node={entry.id} aria-pressed={entry.id === agent} title={entry.name} aria-label={entry.name} data-lit={lit === entry.id || undefined} data-gone={isGone("program") || undefined} onClick={() => start(way, [entry.id])}><HarnessIcon harness={entry.id} size={22} /></button>)}<button type="button" className="kb-draw-more" aria-expanded={open.includes("agents")} aria-label="How Nexus reaches them" title="How Nexus reaches them" onClick={() => toggle("agents")}><Plus size={18} /></button></div></div>

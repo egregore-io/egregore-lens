@@ -636,7 +636,7 @@ describe("file comment panel", () => {
     const replyBox = await screen.findByRole("textbox", { name: `Comment on ${existing.ref}` });
     fireEvent.change(replyBox, { target: { value: "fdaf" } });
     fireEvent.click(screen.getByRole("button", { name: "Save comment" }));
-    await waitFor(() => expect(screen.getByText("fdaf")).toBeTruthy());
+    await within(await screen.findByRole("listitem", { name: `Comment ${existing.ref}#2` })).findByText("fdaf");
 
     // The draft owner pill and its inline pickers are retired: no "Draft · …" pill, no "Pick owner" on the draft
     expect(screen.queryByRole("button", { name: /Draft · /i })).toBeNull();
@@ -706,7 +706,7 @@ describe("file comment panel", () => {
     const newBox = await screen.findByRole("textbox", { name: "Start a comment thread" });
     fireEvent.change(newBox, { target: { value: "New code line draft" } });
     fireEvent.click(screen.getByRole("button", { name: "Save comment" }));
-    await waitFor(() => expect(screen.getByText("New code line draft")).toBeTruthy());
+    await within(await screen.findByRole("listitem", { name: `Comment TH-2#1` })).findByText("New code line draft");
 
     // Also verify Save in both new & reply composers works cleanly on a non-project Markdown file
     const MD_PATH = "/home/user/Downloads/temp/notes.md";
@@ -742,6 +742,6 @@ describe("file comment panel", () => {
     const mdReplyBox = await screen.findByRole("textbox", { name: `Comment on ${mdThread.ref}` });
     fireEvent.change(mdReplyBox, { target: { value: "Markdown reply draft" } });
     fireEvent.click(screen.getByRole("button", { name: "Save comment" }));
-    await waitFor(() => expect(screen.getByText("Markdown reply draft")).toBeTruthy());
+    await within(await screen.findByRole("listitem", { name: `Comment ${mdThread.ref}#2` })).findByText("Markdown reply draft");
   });
 });

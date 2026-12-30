@@ -84,6 +84,7 @@ import {
   type HarnessSummaryFact,
 } from "./agentsPageModel";
 import { AgentAccountSwitch } from "./AgentAccountSwitch";
+import { AgentsPlace, type AgentsParts } from "./AgentsPlace";
 import { formatRunningAccount } from "./chatHeaderCardModel";
 import { AccountSignInDialog, type SignInTarget } from "./components/AccountSignIn";
 import { useAgentAutoApprove } from "./components/AgentAutoApprove";
@@ -103,6 +104,8 @@ import { CompanionContent } from "@/ui/workbench/RailCompanion";
 import { RailLine, RailLines } from "@/plugin/railLines";
 import { useAgentsParts, type AgentsPart } from "./agentsParts";
 import "./agentsPageDeco.css";
+
+const PLACE_IN_LINE: Readonly<Record<AgentRosterRowFact["stateGroup"], number>> = { waiting: 0, working: 1, quiet: 2, offline: 3 };
 
 const WIDE_HARNESS_POS: Readonly<
   Record<string, readonly [readonly [number, number], readonly [number, number], number]>
@@ -2314,6 +2317,254 @@ export function AgentsPageDeco({ ui }: { ui: NexusUi }) {
     );
   };
 
+  const pageParts: AgentsParts = {
+    Subtitle: <p className="nx-ag-subtitle">
+      {offline ? (
+        <span>Showing saved agents.</span>
+      ) : rosterError && rows.length === 0 ? (
+        <span>Could not read agents.</span>
+      ) : (
+        <>
+          <span>
+            {summary.counts.working} working
+            {summary.counts.waiting > 0 ? ", " : ""}
+            {summary.counts.waiting > 0 ? (
+              <button
+                type="button"
+                className="nx-ag-wait-btn"
+                onClick={() => {
+                  vm.setQuery("");
+                  vm.setSelectedHarness(null);
+                  vm.setSelectedMachine(null);
+                  vm.setViewMode("list");
+                }}
+              >
+                {summary.counts.waiting}{" "}
+                {summary.counts.waiting === 1 ? "waits for you" : "wait for you"}
+              </button>
+            ) : null}
+          </span>
+          {summary.ramOverview.available && summary.ramOverview.totalLabel ? (
+            <button
+              type="button"
+              className="nx-ag-pill-btn"
+              data-testid="nexus-agents-ram-btn"
+              onClick={() => {
+                vm.setActiveHarnessSheet(null);
+                vm.setRamSheetOpen(true);
+              }}
+            >
+              {summary.ramOverview.totalLabel} RAM
+            </button>
+          ) : null}
+          {effectiveViewMode === "places" && overflowComputers.length > 0 ? (
+            <Popover open={moreComputersOpen} onOpenChange={setMoreComputersOpen}>
+              <PopoverTrigger asChild>
+                <button type="button" className="nx-ag-pill-btn">
+                  {overflowComputers.length} more{" "}
+                  {overflowComputers.length === 1 ? "computer" : "computers"}
+                  <ChevronDown aria-hidden="true" />
+                </button>
+              </PopoverTrigger>
+              <PopoverContent className="nx-ag-popover" align="start" sideOffset={6}>
+                {overflowComputers.map((comp) => (
+                  <button
+                    key={comp.machine}
+                    type="button"
+                    className="nx-ag-popover-item"
+                    onClick={() => {
+                      setMoreComputersOpen(false);
+                      vm.showAllForMachine(comp.machine);
+                    }}
+                  >
+                    <span>{comp.machine}</span>
+                    <b>{comp.totalCount}</b>
+                  </button>
+                ))}
+              </PopoverContent>
+            </Popover>
+          ) : null}
+        </>
+      )}
+    </p>,
+    Views: <div className="nx-ag-vw" role="group" aria-label="View">
+      <button
+        type="button"
+        aria-label="Places"
+        title="Places"
+        aria-pressed={effectiveViewMode === "places"}
+        onClick={() => {
+          vm.setQuery("");
+          vm.setSelectedHarness(null);
+          vm.setSelectedMachine(null);
+          vm.setViewMode("places");
+        }}
+      >
+        <Compass aria-hidden="true" />
+        Places
+      </button>
+      <button
+        type="button"
+        aria-label="List"
+        title="List"
+        aria-pressed={effectiveViewMode === "list"}
+        onClick={() => vm.setViewMode("list")}
+      >
+        <List aria-hidden="true" />
+        List
+      </button>
+    </div>,
+    Find: <label className="nx-ag-find">
+      <Search aria-hidden="true" />
+      <input
+        type="text"
+        value={query}
+        placeholder="Find an agent"
+        aria-label="Find an agent"
+        onChange={(e) => vm.setQuery(e.currentTarget.value)}
+        onKeyDown={handleSearchKeyDown}
+      />
+    </label>,
+    New: <button
+      type="button"
+      className="nx-ag-btn is-key"
+      disabled={offline}
+      onClick={() => openNewAgentFromAgentsPage(ui)}
+    >
+      <Plus aria-hidden="true" />
+      New agent
+    </button>,
+    // Why there is nobody to show.
+    Nobody: rows.length === 0 && loading ? (
+      <PageComing shape="cards" label="Loading agents…" />
+    ) : rows.length === 0 ? (
+      <div className="nx-ag-empty-pane">
+        <div>
+          <h2>
+            {rosterError
+              ? "Could not read the agent list"
+              : offline
+                ? "Nexus is offline"
+                : "No agents yet"}
+          </h2>
+          <p>
+            {rosterError
+              ? rosterError
+              : offline
+                ? "Reconnect to see your agents."
+                : "Start an agent on this computer to see it here."}
+          </p>
+          {rosterError ? (
+            <button
+              type="button"
+              className="nx-ag-btn"
+              onClick={() => void refreshAgentsPage(ui)}
+            >
+              Try again
+            </button>
+          ) : null}
+        </div>
+      </div>) : null,
+    List: <>
+      <div className="nx-ag-pf" role="group" aria-label="Program">
+        {selectedMachine ? (
+          <button
+            type="button"
+            className="is-machine-chip"
+            aria-label={`Only ${selectedMachine}, press to remove`}
+            onClick={() => vm.setSelectedMachine(null)}
+          >
+            <Monitor aria-hidden="true" />
+            <span>{selectedMachine}</span>
+            <X aria-hidden="true" />
+          </button>
+        ) : null}
+        <button
+          type="button"
+          aria-pressed={!selectedHarness}
+          onClick={() => vm.setSelectedHarness(null)}
+        >
+          <span>All</span>
+          <b>{machineFilteredRows.length}</b>
+        </button>
+        {summary.usedHarnesses.map((item) => {
+          const count = machineFilteredRows.filter(
+            (r) => r.harness === item.harness,
+          ).length;
+          return (
+            <button
+              key={item.harness}
+              type="button"
+              aria-pressed={selectedHarness === item.harness}
+              onClick={() => vm.setSelectedHarness(item.harness)}
+            >
+              <HarnessMark harness={item.harness} size={15} decorative />
+              <span>{item.name}</span>
+              <b>{count}</b>
+            </button>
+          );
+        })}
+      </div>
+
+      <div className="nx-ag-tb" data-testid="nexus-agents-list">
+        {part ? (
+          part.rows.length ? <>
+            <h3>{part.label}<span>{part.rows.length}</span></h3>
+            {part.rows.map(renderListRow)}
+          </> : <p className="nx-ag-none">{part.empty}</p>
+        ) : summary.searchResults ? (
+          summary.searchResults.length > 0 ? (
+            <>
+              <h3>{summary.searchResults.length} found</h3>
+              {summary.searchResults.map(renderListRow)}
+            </>
+          ) : (
+            <p className="nx-ag-none">
+              Nobody found. Search looks at names, roles, programs, projects and what each is
+              doing.
+            </p>
+          )
+        ) : summary.listGroups.length > 0 ? (
+          summary.listGroups.map((group) => (
+            <div key={group.group}>
+              <h3>
+                {group.label}
+                <span>{group.totalCount}</span>
+              </h3>
+              {group.visibleRows.map(renderListRow)}
+              {group.foldedCount > 0 ? (
+                <button
+                  type="button"
+                  className="nx-ag-more-btn"
+                  onClick={() => vm.expandGroup(group.group)}
+                >
+                  Show all {group.totalCount}
+                </button>
+              ) : null}
+            </div>
+          ))
+        ) : (
+          <p className="nx-ag-none">No agent runs on this program yet.</p>
+        )}
+      </div>
+    </>,
+  };
+  const shown = (row: AgentRosterRowFact) => ({
+    key: row.key, name: row.name, seed: row.avatarSeed, state: row.stateGroup, status: row.statusLabel, open: () => vm.setActiveAgentKey(row.key),
+    says: row.compacting ? "Compacting" : !offline && row.signInRequired ? "Signed out" : !offline && row.unreachable ? "Not responding" : row.currentWork ?? row.statusLabel,
+  });
+  const computers = summary.computers.slice(0, 3).map((place) => {
+    const cluster = place.isLocal && expandedProject ? place.clusters.find((one) => one.id === expandedProject) ?? null : null;
+    const agents = cluster
+      ? rows.filter((row) => cluster.agentKeys.includes(row.key)).sort((a, b) => PLACE_IN_LINE[a.stateGroup] - PLACE_IN_LINE[b.stateGroup]).slice(0, 18)
+      : place.shownFaces;
+    return {
+      name: place.machine, here: place.isLocal, count: place.totalCount, agents: agents.map(shown),
+      showAll: () => vm.showAllForMachine(place.machine),
+      projects: place.clusters.map(({ id, label, count, workingCount, waitingCount }) => ({ id, name: label, count, working: workingCount, waiting: waitingCount, open: () => vm.setExpandedProject(id) })),
+      project: cluster && { name: cluster.label, count: cluster.count, back: () => vm.setExpandedProject(null) },
+    };
+  });
   return (
     <div
       ref={pageRef}
@@ -2335,160 +2586,19 @@ export function AgentsPageDeco({ ui }: { ui: NexusUi }) {
       ) : null}
 
       <PageMotion page={effectiveViewMode} />
-      <header className="nx-ag-hd">
-        <h1>Agents</h1>
-        <p className="nx-ag-subtitle">
-          {offline ? (
-            <span>Showing saved agents.</span>
-          ) : rosterError && rows.length === 0 ? (
-            <span>Could not read agents.</span>
-          ) : (
-            <>
-              <span>
-                {summary.counts.working} working
-                {summary.counts.waiting > 0 ? ", " : ""}
-                {summary.counts.waiting > 0 ? (
-                  <button
-                    type="button"
-                    className="nx-ag-wait-btn"
-                    onClick={() => {
-                      vm.setQuery("");
-                      vm.setSelectedHarness(null);
-                      vm.setSelectedMachine(null);
-                      vm.setViewMode("list");
-                    }}
-                  >
-                    {summary.counts.waiting}{" "}
-                    {summary.counts.waiting === 1 ? "waits for you" : "wait for you"}
-                  </button>
-                ) : null}
-              </span>
-              {summary.ramOverview.available && summary.ramOverview.totalLabel ? (
-                <button
-                  type="button"
-                  className="nx-ag-pill-btn"
-                  data-testid="nexus-agents-ram-btn"
-                  onClick={() => {
-                    vm.setActiveHarnessSheet(null);
-                    vm.setRamSheetOpen(true);
-                  }}
-                >
-                  {summary.ramOverview.totalLabel} RAM
-                </button>
-              ) : null}
-              {effectiveViewMode === "places" && overflowComputers.length > 0 ? (
-                <Popover open={moreComputersOpen} onOpenChange={setMoreComputersOpen}>
-                  <PopoverTrigger asChild>
-                    <button type="button" className="nx-ag-pill-btn">
-                      {overflowComputers.length} more{" "}
-                      {overflowComputers.length === 1 ? "computer" : "computers"}
-                      <ChevronDown aria-hidden="true" />
-                    </button>
-                  </PopoverTrigger>
-                  <PopoverContent className="nx-ag-popover" align="start" sideOffset={6}>
-                    {overflowComputers.map((comp) => (
-                      <button
-                        key={comp.machine}
-                        type="button"
-                        className="nx-ag-popover-item"
-                        onClick={() => {
-                          setMoreComputersOpen(false);
-                          vm.showAllForMachine(comp.machine);
-                        }}
-                      >
-                        <span>{comp.machine}</span>
-                        <b>{comp.totalCount}</b>
-                      </button>
-                    ))}
-                  </PopoverContent>
-                </Popover>
-              ) : null}
-            </>
-          )}
-        </p>
+      <AgentsPlace parts={pageParts} given={{
+        places: effectiveViewMode === "places", computers, nobody: rows.length === 0,
+        programs: summary.usedHarnesses.map(({ harness, name, agentCount }) => ({ id: harness, name, count: agentCount, open: () => vm.setActiveHarnessSheet(harness) })),
+      }}>
+        <header className="nx-ag-hd">
+          <h1>Agents</h1>
+          {pageParts.Subtitle}
+          {pageParts.Views}
+          {pageParts.Find}
+          {pageParts.New}
+        </header>
 
-        <div className="nx-ag-vw" role="group" aria-label="View">
-          <button
-            type="button"
-            aria-label="Places"
-            title="Places"
-            aria-pressed={effectiveViewMode === "places"}
-            onClick={() => {
-              vm.setQuery("");
-              vm.setSelectedHarness(null);
-              vm.setSelectedMachine(null);
-              vm.setViewMode("places");
-            }}
-          >
-            <Compass aria-hidden="true" />
-            Places
-          </button>
-          <button
-            type="button"
-            aria-label="List"
-            title="List"
-            aria-pressed={effectiveViewMode === "list"}
-            onClick={() => vm.setViewMode("list")}
-          >
-            <List aria-hidden="true" />
-            List
-          </button>
-        </div>
-
-        <label className="nx-ag-find">
-          <Search aria-hidden="true" />
-          <input
-            type="text"
-            value={query}
-            placeholder="Find an agent"
-            aria-label="Find an agent"
-            onChange={(e) => vm.setQuery(e.currentTarget.value)}
-            onKeyDown={handleSearchKeyDown}
-          />
-        </label>
-
-        <button
-          type="button"
-          className="nx-ag-btn is-key"
-          disabled={offline}
-          onClick={() => openNewAgentFromAgentsPage(ui)}
-        >
-          <Plus aria-hidden="true" />
-          New agent
-        </button>
-      </header>
-
-      {rows.length === 0 && loading ? (
-        <PageComing shape="cards" label="Loading agents…" />
-      ) : rows.length === 0 ? (
-        <div className="nx-ag-empty-pane">
-          <div>
-            <h2>
-              {rosterError
-                ? "Could not read the agent list"
-                : offline
-                  ? "Nexus is offline"
-                  : "No agents yet"}
-            </h2>
-            <p>
-              {rosterError
-                ? rosterError
-                : offline
-                  ? "Reconnect to see your agents."
-                  : "Start an agent on this computer to see it here."}
-            </p>
-            {rosterError ? (
-              <button
-                type="button"
-                className="nx-ag-btn"
-                onClick={() => void refreshAgentsPage(ui)}
-              >
-                Try again
-              </button>
-            ) : null}
-          </div>
-        </div>
-      ) : effectiveViewMode === "places" ? (
+      {pageParts.Nobody ?? (effectiveViewMode === "places" ? (
         <PlacesCanvasView
           pageRef={pageRef}
           computers={summary.computers}
@@ -2500,91 +2610,8 @@ export function AgentsPageDeco({ ui }: { ui: NexusUi }) {
           onExpandProject={vm.setExpandedProject}
           onShowAllForMachine={vm.showAllForMachine}
         />
-      ) : (
-        <>
-          <div className="nx-ag-pf" role="group" aria-label="Program">
-            {selectedMachine ? (
-              <button
-                type="button"
-                className="is-machine-chip"
-                aria-label={`Only ${selectedMachine}, press to remove`}
-                onClick={() => vm.setSelectedMachine(null)}
-              >
-                <Monitor aria-hidden="true" />
-                <span>{selectedMachine}</span>
-                <X aria-hidden="true" />
-              </button>
-            ) : null}
-            <button
-              type="button"
-              aria-pressed={!selectedHarness}
-              onClick={() => vm.setSelectedHarness(null)}
-            >
-              <span>All</span>
-              <b>{machineFilteredRows.length}</b>
-            </button>
-            {summary.usedHarnesses.map((item) => {
-              const count = machineFilteredRows.filter(
-                (r) => r.harness === item.harness,
-              ).length;
-              return (
-                <button
-                  key={item.harness}
-                  type="button"
-                  aria-pressed={selectedHarness === item.harness}
-                  onClick={() => vm.setSelectedHarness(item.harness)}
-                >
-                  <HarnessMark harness={item.harness} size={15} decorative />
-                  <span>{item.name}</span>
-                  <b>{count}</b>
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="nx-ag-tb" data-testid="nexus-agents-list">
-            {part ? (
-              part.rows.length ? <>
-                <h3>{part.label}<span>{part.rows.length}</span></h3>
-                {part.rows.map(renderListRow)}
-              </> : <p className="nx-ag-none">{part.empty}</p>
-            ) : summary.searchResults ? (
-              summary.searchResults.length > 0 ? (
-                <>
-                  <h3>{summary.searchResults.length} found</h3>
-                  {summary.searchResults.map(renderListRow)}
-                </>
-              ) : (
-                <p className="nx-ag-none">
-                  Nobody found. Search looks at names, roles, programs, projects and what each is
-                  doing.
-                </p>
-              )
-            ) : summary.listGroups.length > 0 ? (
-              summary.listGroups.map((group) => (
-                <div key={group.group}>
-                  <h3>
-                    {group.label}
-                    <span>{group.totalCount}</span>
-                  </h3>
-                  {group.visibleRows.map(renderListRow)}
-                  {group.foldedCount > 0 ? (
-                    <button
-                      type="button"
-                      className="nx-ag-more-btn"
-                      onClick={() => vm.expandGroup(group.group)}
-                    >
-                      Show all {group.totalCount}
-                    </button>
-                  ) : null}
-                </div>
-              ))
-            ) : (
-              <p className="nx-ag-none">No agent runs on this program yet.</p>
-            )}
-          </div>
-        </>
-      )}
+        ) : pageParts.List)}
+      </AgentsPlace>
 
       {activeAgentRow ? (
         <AgentDetailSheet

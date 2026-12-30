@@ -275,6 +275,10 @@ function NavigationConsumer() {
 }
 
 describe("useNavigation", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+  });
+
   afterEach(() => {
     vi.restoreAllMocks();
   });

@@ -279,10 +279,11 @@ describe("the ticket panel", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Reply to reviewer" }));
     const field = await screen.findByRole("textbox", { name: "Comment on TH-1" });
     fireEvent.change(field, { target: { value: "@Designer please" } });
-    expect(screen.getByText("to @reviewer and @Designer")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Send to reviewer and Designer" }));
+    // Leading @mention replaces the replied-to author.
+    expect(screen.getByText("to @Designer")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Send to Designer" }));
     await waitFor(() => expect(addressEntry).toHaveBeenCalledOnce());
-    expect(addressEntry.mock.calls[0][1].map(item => item.label)).toEqual(["reviewer", "Designer"]);
+    expect(addressEntry.mock.calls[0][1].map(item => item.label)).toEqual(["Designer"]);
     expect(store.rows("comment_entries").at(-1)).toMatchObject({ body: "@Designer please", address: "TH-1:001:001" });
   });
 
@@ -305,22 +306,22 @@ describe("the ticket panel", () => {
     fireEvent.click(within(panel()).getByRole("button", { name: "Do not answer one message" }));
     expect(within(panel()).queryByText("Answering Peer")).toBeNull();
     await reply("From an agent", "To the agent");
-    // That was for one comment. The next stands by itself again.
+    // The explicit selection clears. The next reply defaults to the last agent.
     expect(within(panel()).queryByText(/^Answering/)).toBeNull();
     fireEvent.click(within(panel()).getByRole("button", { name: /^Show \d+ earlier comments?$/ }));
     await reply("Question one", "To the first");
-    write(await box("Comment on TH-1"), "By itself");
-    await shown("By itself");
+    write(await box("Comment on TH-1"), "Implicit reply");
+    await shown("Implicit reply");
 
     expect(store.rows("comment_entries").map(({ body, address }) => [body, address])).toEqual([
       ["Question one", "TH-1:001"], ["Question two", "TH-1:002"], ["From an agent", "TH-1:003"],
-      ["To the agent", "TH-1:003:001"], ["To the first", "TH-1:001:001"], ["By itself", "TH-1:004"],
+      ["To the agent", "TH-1:003:001"], ["To the first", "TH-1:001:001"], ["Implicit reply", "TH-1:003:002"],
     ]);
-    const texts = ["Question one", "To the first", "Question two", "From an agent", "To the agent", "By itself"];
+    const texts = ["Question one", "To the first", "Question two", "From an agent", "To the agent", "Implicit reply"];
     expect([...panel().querySelectorAll("li[data-entry-id]")].map(node => texts.find(text => node.textContent!.includes(text)))).toEqual(texts);
     expect(row("To the agent").textContent).toContain("answers Peer");
     expect(row("To the first").textContent).toContain("answers you");
-    expect(row("By itself").textContent).not.toContain("answers");
+    expect(row("Implicit reply").textContent).toContain("answers Peer");
     expect(panel().outerHTML).not.toMatch(/TH-1:0|TH-1#/);
     expect(row("To the agent").getAttribute("aria-label")).toMatch(/^Comment by you, .*\d/);
     expect(row("From an agent").getAttribute("aria-label")).toMatch(/^Comment by Peer, .*\d/);

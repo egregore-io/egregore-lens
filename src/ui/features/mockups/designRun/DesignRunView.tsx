@@ -94,7 +94,6 @@ import type { MockupEditSpec } from "../MobileMockupFrame";
 import { useRunNotes, type RunNote } from "./designRunNotes";
 import { WaitingNotes } from "./WaitingNotes";
 import { LeaderOverlay, measureLink, NotesDock, type DockLayout } from "./DockedNotes";
-import { withOwnerLead } from "@/ui/features/comments/CommentMentions";
 import type { MockupHeaderState } from "../mockupHeader";
 import { BoardPreviewRenderer, previewKey, rememberPageHeight, useBoardPreview } from "./boardPreviews";
 import {
@@ -1192,9 +1191,7 @@ export function DesignRunView(props: DesignRunViewProps) {
     }
     try {
       if (note.resolved) await commentsPort.reopenThread(note.threadId);
-      // the file owner's @name leads a saved reply (the live board knows its owner).
-      const owner = note.path === liveBoardPath && host?.ownerLabel ? { label: host.ownerLabel } : null;
-      await saveComment(commentsPort, note.threadId, withOwnerLead(body, owner), files);
+      await saveComment(commentsPort, note.threadId, body, files);
       await refreshNotes();
     } catch (error) {
       notify(error instanceof Error ? error.message : "Could not save the reply.");

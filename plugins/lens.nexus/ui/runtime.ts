@@ -6942,7 +6942,7 @@ export class NexusUi {
     };
   }
 
-  private buildConversationOpenSpec(
+  buildConversationOpenSpec(
     mode: ConversationMode,
     target: string,
     options?: {

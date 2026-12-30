@@ -1,35 +1,12 @@
 import * as react from "react";
 import * as runtime from "react/jsx-runtime";
-import { createContext, createElement, useContext, type ComponentType, type ReactNode } from "react";
+import { lens, type View } from "./lens";
 import { fileOf } from "./themeFiles";
-
-/** A component that a view can use by name. What it takes is its own matter. */
-export type ViewPart = (props: never) => ReactNode;
-export type View = ComponentType<Record<string, unknown>>;
-/** The components that a place offers to its view and to the view's own parts, as `import { Row } from "lens"`. */
-export const ViewComponents = createContext<Readonly<Record<string, ViewPart>>>({});
 
 /** Reads another file of the same theme; null when there is none of that name. */
 export type ReadPart = (path: string) => Promise<string | null>;
 type Exports = Record<string, unknown>;
 
-/** Each name of `lens` as one component that looks up what the place around it offers. */
-const fromLens = new Map<string, ComponentType<Record<string, unknown>>>();
-const lens = new Proxy({} as Exports, {
-  get(_, name) {
-    if (typeof name !== "string" || !/^[A-Z]/.test(name)) return undefined;
-    const known = fromLens.get(name);
-    if (known) return known;
-    const Part = (props: Record<string, unknown>) => {
-      const Found = useContext(ViewComponents)[name];
-      if (!Found) throw new Error(`Lens has no part called ${name} here.`);
-      return createElement(Found as ComponentType<Record<string, unknown>>, props);
-    };
-    Part.displayName = name;
-    fromLens.set(name, Part);
-    return Part;
-  },
-});
 const GIVEN: readonly (readonly [string, unknown])[] = [["lens", lens], ["react", react], ["react/jsx-runtime", runtime]];
 
 /** The names a file can have when it is imported as `./boat`. */

@@ -25,7 +25,7 @@
     & .board-stage[data-open] .board-stage-head { position: relative; isolation: isolate; overflow: hidden; align-items: flex-end; block-size: 6.75rem; margin-block-end: .5rem; padding: .375rem; border-radius: var(--lens-radius-xl); }
     & .board-stage-head > .lens-picture { position: absolute; inset: 0; z-index: -1; }
     & .board-stage-head > .lens-picture::after { content: ""; position: absolute; inset: 0; background: var(--lens-picture-foot); }
-    & .board-stage[data-open] .board-stage-head :is(.board-stage-name, .board-stage-name > span, .board-stage-name > svg:last-child, .lens-board-quick-add-btn, .lens-board-column-menu) { color: var(--lens-picture-ink); }
+    & .board-stage-head :is(.board-stage-name, .board-stage-name > span, .board-stage-name > svg:last-child, .lens-board-quick-add-btn, .lens-board-column-menu) { color: var(--lens-picture-ink); }
     & .board-stage:not([data-open]) .board-stage-head { overflow: hidden; border-radius: inherit; isolation: isolate; & > .lens-picture { opacity: .6; } }
   }
   /* The list: the place stands where the ribbon falls otherwise. */

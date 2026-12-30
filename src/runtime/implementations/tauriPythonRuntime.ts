@@ -157,6 +157,7 @@ export function createTauriPythonRuntime(): LensRuntimeContract {
       pageInventory: projectDocs.readProjectPageInventory,
       enrollPages: projectDocs.enrollProjectPages,
       pageState: projectDocs.readProjectPageState,
+      gitStatus: projectDocs.readProjectGitStatus,
       capturePendingPages: projectDocs.capturePendingProjectPages,
       finishPartialPage: projectDocs.finishPartialProjectPage,
       reviewTemplate: projectDocs.reviewProjectPageTemplate,

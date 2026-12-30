@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { BookOpen, Check, Clapperboard, Film, Music, Pause, Play, Plus, X } from "lucide-react";
-import { WholeScreenLeftTab } from "@lens/plugin";
+import { Textarea, WholeScreenLeftTab } from "@lens/plugin";
 import sampleSource from "../assets/context.webm?inline";
 import { Artwork, scenes as sampleScenes } from "./Artwork";
 import type { Cut } from "./composition";
@@ -587,7 +587,7 @@ export function LeftRail({
               <p className="lv-hint">Visual direction for this film. Agents work towards it.</p>
               <div className="lv-direction-card">
                 <h4>Direction</h4>
-                <textarea
+                <Textarea bare
                   className="lv-write"
                   rows={4}
                   aria-label="Direction"
@@ -612,7 +612,7 @@ export function LeftRail({
           project && onChangeProject ? (
             <div className="lv-plan-panel">
               <h4>The story</h4>
-              <textarea
+              <Textarea bare
                 className="lv-write"
                 rows={3}
                 aria-label="Brief"
@@ -637,7 +637,7 @@ export function LeftRail({
                           </b>
                           <small>{stamp(end - start)}</small>
                         </header>
-                        <textarea
+                        <Textarea bare
                           className="lv-write lv-plan-desc"
                           rows={2}
                           aria-label={sceneLabel}

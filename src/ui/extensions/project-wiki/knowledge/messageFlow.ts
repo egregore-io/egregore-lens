@@ -153,17 +153,13 @@ const serve = nexus({ id: "serve", place: "daemon", fn: "live_stream::serve", fi
     let is_gap = matches!(delivery, SubscriberDelivery::Gap { .. });
     write_with_timeout(&mut writer, &delivery.to_wire_json()).await?;`, carries: () => piece(seen) });
 const append = lens({ id: "append", place: "bridge", fn: "LiveBridge.ingest_core_frame", file: `${RUST}live_stream.rs`,
-  does: "Passes the incoming frame to self.wal.append_turn_frame, which writes it to that turn's .wal file, drops duplicate piece numbers, and attaches walKey and walOffset.",
-  why: "Writing to disk before forwarding ensures output in progress survives closing or restarting Lens.",
-  code: `match self.wal.append_turn_frame(
+  does: "Folds the incoming frame into the bounded in-memory running turn state via self.wal.apply_frame and attaches walKey.",
+  why: "Keeping only the live turn's current text, tool calls, and questions in memory avoids disk WAL churn while keeping reconnecting views up to date until PACT records the turn.",
+  code: `if let AppendOutcome::Appended { wal_key } = self.wal.apply_frame(
 …
-    Ok(AppendOutcome::Appended { wal_key, offset }) => {
-        if let Some(obj) = frame.as_object_mut() {
-            obj.insert("walKey".into(), json!(wal_key));
-            obj.insert("walOffset".into(), json!(offset));
-        }
-…
-    Ok(AppendOutcome::Duplicate) => {}`, carries: () => piece(stored) });
+    if let Some(obj) = frame.as_object_mut() {
+        obj.insert("walKey".into(), json!(wal_key));
+    }`, carries: () => piece(stored) });
 const fan = lens({ id: "fan", place: "bridge", fn: "ClientQueue.pop_next", file: `${RUST}socket_server.rs`,
   does: "Dequeues waiting live.* frames strictly ahead of normal RPC replies and 256 KiB history chunks.",
   why: "Active replies keep streaming smoothly even while a long chat history is downloading in the background.",
@@ -198,11 +194,14 @@ const recorded = nexus({ id: "recorded", place: "daemon", fn: "CoreEventHub.publ
   does: "Emits live.turn_recorded once the finished turn has been saved permanently.",
   why: "Clients know the permanent PACT record is complete and safe to read on future loads.",
   carries: () => ({ event: "live.turn_recorded", sessionId: SESSION, turnId: "t-3", complete: true }) });
-const unlink = lens({ id: "unlink", place: "bridge", fn: "LiveWal.complete_and_unlink", file: `${RUST}live_wal.rs`, end: "good",
-  does: "Records in completed-turns.log that the turn is finished, using a synced temporary file that is renamed into place, and only then deletes the .wal file.",
-  why: "The record is what keeps a finished turn closed. Without it, a late frame that arrives after a crash or restart could open the turn again.",
-  code: `/// Atomically persist completion tombstones for a batch of completed turns in a single
-/// \`temp + sync_data + rename + dir sync\` write BEFORE unlinking their \`.wal\` files.`, carries: () => ({ "completed-turns.log": "t-3" }) });
+const unlink = lens({ id: "unlink", place: "bridge", fn: "LiveWal.remove_turn", file: `${RUST}live_wal.rs`, end: "good",
+  does: "Removes the turn's in-memory entry once PACT confirms the finished turn is recorded.",
+  why: "No live-wal files are kept on disk; once a turn is permanently recorded in PACT, the running state is dropped cleanly from memory.",
+  code: `pub fn remove_turn(&self, session_id: &str, helper_id: Option<&str>, turn_id: &str) -> bool {
+    let key = Self::turn_key(session_id, helper_id, turn_id);
+    let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+    st.turns.remove(&key).is_some()
+}`, carries: () => ({ "live_wal": "removed t-3" }) });
 const BACK = [emit, publish, serve, append, fan, offset, broadcast, hub, table, recorded, unlink];
 
 const status = lens({ id: "status", place: "window", fn: "BridgeCommandsClient.commandStatus", file: `${UI}bridgeCommands.ts`, end: "good",

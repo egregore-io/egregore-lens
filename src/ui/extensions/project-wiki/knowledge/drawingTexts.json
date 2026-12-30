@@ -51,7 +51,7 @@
   "bridge": {
    "name": "Lens bridge",
    "note": "Helper plugin next to Nexus",
-   "says": "Desktop windows can reload or restart while an agent is still writing an answer, and their requests must stay in order without trusting a middleman with your signing key. This small Rust plugin sits next to the Nexus daemon, keeps one queue per agent, writes live answer pieces to disk before forwarding them, and manages lens.db. It holds no signing key and passes signed commands to Nexus unchanged.",
+   "says": "Desktop windows can reload or restart while an agent is still writing an answer, and their requests must stay in order without trusting a middleman with your signing key. This small Rust plugin sits next to the Nexus daemon, keeps one queue per agent, keeps the pieces of an unfinished answer in RAM, and manages lens.db. It holds no signing key and passes signed commands to Nexus unchanged.",
    "file": null
   },
   "sock": {
@@ -73,15 +73,15 @@
    "file": "plugins/nexus-lens/src/socket_server.rs"
   },
   "wal": {
-   "name": "Turn log",
-   "note": "Saves live pieces on disk",
-   "says": "While an agent is still replying, its newest words are not in the finished history yet, so closing or restarting Lens could lose them. This log appends each incoming piece to a small file for that open turn and ignores duplicate piece numbers before Lens sees it (live_wal.rs). It deletes the turn file only after recording that the turn is complete in completed-turns.log.",
+   "name": "Running answer",
+   "note": "Keeps live pieces in RAM",
+   "says": "While an agent is replying, its newest words are not in the finished history yet. The bridge folds each incoming piece into the state of that open turn, in memory, and ignores a piece it already has (live_wal.rs). It removes the turn once PACT has recorded it. No file is written. After a restart of the bridge, the beginning of an open turn is missing until PACT has the turn.",
    "file": "plugins/nexus-lens/src/live_wal.rs"
   },
   "live": {
    "name": "Event stream",
    "note": "Receives live daemon events",
-   "says": "Asking Nexus repeatedly whether an agent has written new words would waste work and add delay. Instead, this reader keeps a long lived subscription open to the Nexus daemon socket and reconnects if the daemon restarts (ingest_core_frame). As each new piece arrives, it hands it to the turn log to save on disk and then wakes waiting Lens windows.",
+   "says": "Asking Nexus repeatedly whether an agent has written new words would waste work and add delay. Instead, this reader keeps a long lived subscription open to the Nexus daemon socket and reconnects if the daemon restarts (ingest_core_frame). As each new piece arrives, it adds it to the running answer and then wakes waiting Lens windows.",
    "file": "plugins/nexus-lens/src/live_stream.rs"
   },
   "db": {
@@ -308,12 +308,12 @@
     },
     {
      "id": "live",
-     "says": "receives the pushed piece over its open subscription to the daemon and passes it straight to the turn log.",
+     "says": "receives the pushed piece over its open subscription to the daemon and adds it to the running answer.",
      "carries": "live piece"
     },
     {
      "id": "wal",
-     "says": "drops duplicates and writes the piece to this turn's file on disk before forwarding, so restarting Lens loses nothing.",
+     "says": "drops duplicates and keeps the piece in RAM until the answer is finished, so restarting Lens loses nothing.",
      "carries": "live piece"
     },
     {
@@ -323,7 +323,7 @@
     },
     {
      "id": "line",
-     "says": "records how far it read in this turn's file, so a reconnect picks up right after this piece.",
+     "says": "remembers how far it has read and gives the piece on to the main process.",
      "carries": "live piece"
     },
     {
@@ -629,24 +629,6 @@
    }
   ]
  },
- "closed": {
-  "mainbox": [
-   "checks that the window may ask and signs the command before sending it out.",
-   "tracks where reading stopped and shares each new live piece with every open window."
-  ],
-  "bridge": [
-   "puts the signed command in this agent's queue and passes it to Nexus unchanged.",
-   "saves the live piece to disk first, then sends it ahead of normal replies."
-  ],
-  "daemon": [
-   "checks your signature, skips duplicates, saves the message in its database, and routes it to the agent.",
-   "numbers each live piece, pushes it to listeners, and saves the finished turn in PACT."
-  ],
-  "outside": [
-   "routes the encrypted connection through the relay and checks who sent it at the Gateway.",
-   "encrypts each live piece at the Gateway and passes it back unread through the relay."
-  ]
- },
  "without": {
   "the Gateway": {
    "stops": "Remote devices cannot reach this computer without the Gateway, so phone access, linked computers, and the web console stop working.",
@@ -661,7 +643,7 @@
   "the bridge": {
    "stops": "Lens cannot load chat history, stream live replies, or send new chat messages, because those run over the bridge socket. A message you try to send is refused with a clear error instead of disappearing. Shared comments also pause because the bridge plugin stores them in lens.db.",
    "stays": "Running agents keep working and Nexus keeps recording their output, because agents are owned by the daemon and not by the bridge.",
-   "also": "Lens reconnects automatically, first after 250 ms and then at growing intervals of up to 60 s. Once back, it sends the last position it read for each open turn and receives only the missing pieces."
+   "also": "Lens reconnects automatically, first after 250 ms and then at growing intervals of up to 60 s. Once back, it receives each open turn as far as it has come."
   },
   "Nexus": {
    "stops": "All agents, live chats, history reading, remote access, and shared comments stop because Nexus owns the agents, their records, and the bridge plugin.",

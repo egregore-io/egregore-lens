@@ -9,7 +9,7 @@ import { FIGURES } from "./figures";
 import { AGENT_PROGRAMS } from "./agentPrograms";
 import { stopsOf } from "./AgentWays";
 import { ENGRAVED } from "./InsideCamera";
-import { drawingAsText, LINKS, PARTS, WAYS, WITHOUT } from "./drawingStory";
+import { drawingAsText, PARTS, WITHOUT } from "./drawingStory";
 import { TOGETHER } from "./lensArchitecture";
 import { flowAsText } from "./messageFlow";
 import { colouredCode } from "./colouredCode";
@@ -200,32 +200,9 @@ describe("the way into the camera", () => {
   });
 });
 
-describe("the drawing of a message on its way", () => {
-  const open = () => render(<Opened at="knowledge-base/inside-lens/overview/overview" />);
-  const known = (id: string) => id === "program" || id in PARTS;
-  it("names only parts it explains, on every way and for every agent program", () => {
-    for (const { id } of AGENT_PROGRAMS) for (const way of WAYS) expect(way.steps(id).map(step => step[0]).filter(part => !known(part))).toEqual([]);
-    expect(LINKS.flatMap(link => [link.from, link.to]).filter(part => !known(part))).toEqual([]);
-  });
-  it("ends every message in the PACT history", () => {
-    for (const at of [0, 3]) expect(WAYS[at].steps("claude").map(step => step[0])).toContain("pact");
-  });
-  it("opens a part where it stands and explains what is inside", () => {
-    const { container } = open();
-    const head = container.querySelector<HTMLElement>('.kb-draw-card[data-of="bridge"] > button')!;
-    fireEvent.click(head);
-    expect(head.getAttribute("aria-expanded")).toBe("true");
-    fireEvent.click(container.querySelector('[data-node="wal"]')!);
-    expect(screen.getByText(PARTS.wal.says)).toBeTruthy();
-  });
-  it("says what stops without a part, and what goes on", () => {
-    const { container } = open();
-    fireEvent.click(screen.getByRole("button", { name: "the Gateway" }));
-    expect(container.querySelector(".kb-draw-says")!.textContent).toContain(WITHOUT["the Gateway"].stops);
-    expect(container.querySelector('[data-node="daemon"]')!.hasAttribute("data-gone")).toBe(false);
-  });
+describe("the way of a message in words", () => {
   it("says that chats still take the other way only while the bridge is switched off for them", () => {
-    const today = () => screen.queryByText(/chats in Lens still go through the Gateway/);
+    const open = () => render(<Opened at="knowledge-base/inside-lens/transport/follow-a-message" />), today = () => screen.queryByText(/chats in Lens still go through the Gateway/);
     setBridgeFeatureEnabled("history", true);
     setBridgeFeatureEnabled("send", true);
     open();
@@ -261,23 +238,6 @@ describe("what Lens can do because Nexus carries it", () => {
 });
 
 describe("the agents at the far end", () => {
-  it("can be picked, and one can send something of one's own", async () => {
-    vi.useFakeTimers();
-    const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
-    const { container } = render(<Opened at="knowledge-base/inside-lens/overview/overview" />);
-    window.matchMedia = (() => ({ matches: true, addEventListener() {}, removeEventListener() {} })) as never;
-    fireEvent.click(screen.getByRole("button", { name: "Codex" }));
-    await pass(400);
-    expect(container.querySelector(".kb-scene-turn header")!.textContent).toContain("Codex");
-    fireEvent.change(screen.getByLabelText("Send your own"), { target: { value: "Good morning" } });
-    fireEvent.click(screen.getByRole("button", { name: "Send" }));
-    await pass(60_000);
-    expect(container.querySelector(".kb-scene-chat")!.textContent).toContain("Good morning");
-    expect(container.querySelector(".kb-scene-terminal")!.textContent).toContain("Good morning");
-    cleanup();
-    vi.useRealTimers();
-    window.matchMedia = (() => ({ matches: false, addEventListener() {}, removeEventListener() {} })) as never;
-  });
   it("have an adapter only where the program does not speak ACP itself", () => {
     const names = (id: string, mode: "headless" | "terminal") => stopsOf(AGENT_PROGRAMS.find(program => program.id === id)!, mode)?.stops.map(stop => stop.name) ?? null;
     expect(names("claude", "headless")).toEqual(["Nexus", "ACP engine", "Adapter", "Claude Code"]);

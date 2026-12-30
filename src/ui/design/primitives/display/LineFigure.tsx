@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useRef, type MutableRefObject } from "react";
 import { useMovingBackgrounds } from "@/lib/lensTheme";
 import { moveLines, sheetOf } from "./lineMotion";
 
@@ -19,13 +19,17 @@ export type LineSheet = Readonly<{
  *
  * It is painted anew when `draw` is another function, so keep that one for as long as it draws the same.
  */
-export function LineFigure({ draw, label, className, warning, follows }: {
+export function LineFigure({ draw, label, className, warning, follows, still, handle }: {
   draw(sheet: LineSheet): void;
   label?: string;
   className?: string;
   warning?: boolean;
   /** It draws where other things on the page stand, so it is painted after every change around it. */
   follows?: boolean;
+  /** Nothing in it moves by itself: it is painted only when something changes. */
+  still?: boolean;
+  /** Takes the function that paints it anew in the next frame, for whoever moves what it draws. */
+  handle?: MutableRefObject<(() => void) | null>;
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const latest = useRef(draw);
@@ -33,7 +37,7 @@ export function LineFigure({ draw, label, className, warning, follows }: {
   /** Read in the next picture, when the page has its styles anyway: asked in between, it would be laid out for that alone. */
   const ink = useRef<string | null>(null);
   const redraw = useRef<(() => void) | null>(null);
-  const moving = useMovingBackgrounds();
+  const moving = useMovingBackgrounds() && !still;
   useLayoutEffect(() => {
     const sheet = canvas.current;
     if (!sheet || typeof CanvasRenderingContext2D === "undefined") return;
@@ -48,6 +52,7 @@ export function LineFigure({ draw, label, className, warning, follows }: {
       latest.current({ ctx, width, height, time, ink: ink.current, canvas: sheet });
     }, { moving });
     redraw.current = run.redraw;
+    if (handle) handle.current = run.redraw;
     const theme = new MutationObserver(() => {
       ink.current = null;
       run.redraw();
@@ -61,8 +66,9 @@ export function LineFigure({ draw, label, className, warning, follows }: {
       theme.disconnect();
       document.removeEventListener("scroll", scrolled, { capture: true });
       redraw.current = null;
+      if (handle) handle.current = null;
     };
-  }, [moving]);
+  }, [moving, handle]);
   // Something else to draw, or another colour. Not at every render: a window with agents at work has many a second.
   useLayoutEffect(() => {
     ink.current = null;

@@ -169,7 +169,7 @@ const fan = lens({ id: "fan", place: "bridge", fn: "ClientQueue.pop_next", file:
 if let Some(entry) = st.responses.pop_front() {`, carries: () => piece(stored) });
 const offset = lens({ id: "offset", place: "main", fn: "recordWalOffset", file: HOST,
   does: "Records the highest walOffset byte position received for each open walKey.",
-  why: "After a temporary disconnect, Lens sends those offsets so the bridge replays only frames that arrived after them.",
+  why: "After a disconnect, Lens sends these positions along. The bridge answers with every open turn as far as it has come.",
   code: `const prev = walOffsets.get(walKey) ?? 0;
 if (walOffset > prev) walOffsets.set(walKey, walOffset);`, carries: () => piece(stored) });
 const broadcast = lens({ id: "broadcast", place: "main", fn: "createBridgeLiveHost.broadcast", file: MAIN,
@@ -248,11 +248,11 @@ export const FLOWS: readonly Flow[] = [
   frames: [...entry.frames],
 });`, carries: () => ({ type: "subscribed", snapshot: { data: { openTurns: [{ sessionId: SESSION, turnId: "t-3", ended: false, frames: ["1", "2", "3", "4", "5"] }] } } }) }), { ...table, end: "good" }] },
     { id: "restart", name: "Restart Lens", says: "You close Lens completely while an agent is mid-reply and reopen it.", steps: [...before(BACK, "fan"), lens({ id: "subscribe", place: "main", fn: "runSession", file: HOST,
-      does: "Lens sends live.subscribe without any offsets, because it has not read anything yet. LiveBridge.subscribe_client then replays every saved frame of the open turns and continues with the live ones.", why: "If only the connection had dropped, Lens would send the offsets it remembers and receive just the frames after them.",
+      does: "Lens sends live.subscribe without any offsets, because it has not read anything yet. LiveBridge.subscribe_client then sends every open turn as far as it has come and continues with the live frames.", why: "The bridge kept the open turns in memory while Lens was closed. If the bridge itself restarts, the beginning is missing until Nexus has saved the answer.",
       code: `const fromOffsets: Record<string, number> = {};
 for (const [k, v] of walOffsets.entries()) fromOffsets[k] = v;`, carries: () => ({ method: "live.subscribe", params: {} }) }),
       lens({ id: "replay", place: "bridge", fn: "LiveBridge.subscribe_client", file: `${RUST}live_stream.rs`,
-        does: "Fixes a cutoff number, replays every saved .wal frame of the open turns up to it, and continues with live frames from the next number.", why: "The agent kept working while Lens was closed. The shared cutoff makes sure that no piece is missing and none arrives twice.",
+        does: "Fixes a cutoff number, sends the state of every open turn up to it, and continues with live frames from the next number.", why: "The agent kept working while Lens was closed. The shared cutoff makes sure that no piece is missing and none arrives twice.",
         carries: () => ({ subscribed: true, cutoffSeq: 640, replay: [{ walKey: `${SESSION}:t-3`, frames: ["1", "2", "3", "4", "5"], nextOffset: 1184 }] }) }), { ...table, end: "good" }] },
   ] },
 ];

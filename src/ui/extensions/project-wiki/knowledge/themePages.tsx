@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { ComponentType, ReactNode } from "react";
 import { CodeBlock, LiveExample } from "./LiveExample";
 import { Table, TokenReference, TokenSamples } from "./TokenTables";
 import { MEASURES, THEME_TOKENS } from "./tokenFacts";
@@ -7,6 +7,7 @@ export type GuidePage = Readonly<{
   id: string; name: string; lead: ReactNode;
   /** Without the list of its parts at the side. */ wide?: boolean;
   /** Fills the whole space, with nothing beside it. */ whole?: boolean;
+  /** Stands around the article and can put something beside it. */ frame?: ComponentType<{ children: ReactNode; onPage(id: string): void }>;
   parts: readonly Readonly<{ id: string; title: string | null; body: ReactNode }>[];
 }>;
 /** Opens another page of the same chapter from within a text. */

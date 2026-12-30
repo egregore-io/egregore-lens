@@ -4,20 +4,15 @@ import { Architecture } from "./Architecture";
 import { TOGETHER } from "./lensArchitecture";
 import { ChatsToday } from "./ChatsToday";
 import { CodeBlock } from "./LiveExample";
-import { MessageDrawing } from "./MessageDrawing";
+import { OverviewFrame } from "./overview/OverviewFrame";
+import { WRITE_UP } from "./overview/story";
+import { OVERVIEW_PARTS } from "./overview/WriteUp";
 import { Table } from "./TokenTables";
 import type { GuidePage } from "./themePages";
 
 /** How Lens works inside, for somebody who wants to change it. */
 export const DEVELOPER_PAGES: readonly GuidePage[] = [
-  { id: "overview", name: "Overview", whole: true, lead: null, parts: [
-    { id: "drawing", title: null, body: <MessageDrawing /> },
-    { id: "says", title: null, body: <div className="kb-columns">
-      <div><h3>Lens runs on Nexus</h3><p>A window can be closed, reloaded or updated at any time, while an agent may work for hours. The interface and the agents therefore run in separate programs. Nexus starts the agents, delivers every message and stores the conversations. Lens is named after the part of a camera you look through: it shows you what the agents in Nexus are doing and lets you steer them.</p><p>Because the agents live inside Nexus, they keep working when you close Lens. When you open it again, it reconnects and catches up on everything that happened in the meantime.</p></div>
-      <div><h3>What happens above</h3><p>A window in Lens cannot open sockets or hold signing keys, so every message you write passes to the main process, which signs it to prove that it came from you. The Lens bridge, a plugin that runs beside the Nexus daemon, places it in the queue of that agent and forwards it unchanged. The daemon checks the signature, saves the message in its database before confirming it, and wakes the agent.</p><p>While the agent writes, each piece travels back through the same parts. The bridge saves it to a file on disk before it reaches your screen.</p><ChatsToday /></div>
-      <div><h3>Any agent, one way</h3><p>Claude Code, Codex, Antigravity, OpenCode, Hermes and Pi each speak a different protocol or run in a different way. Nexus hides those differences behind one contract and runs them either without a terminal or inside a terminal that it manages.</p><p>In Lens, every conversation therefore behaves the same, whichever program runs behind it. Pick any agent above or send it a message. The next page explains how Nexus talks to each of them.</p></div>
-    </div> },
-  ] },
+  { id: "overview", name: WRITE_UP.title, whole: true, lead: WRITE_UP.lead, frame: OverviewFrame, parts: OVERVIEW_PARTS },
   { id: "agents", name: "The agents underneath", wide: true, lead: "Claude Code, Codex, Antigravity, OpenCode, Hermes and Pi were built independently and do not share one way of being controlled. Nexus gives all of them the same interface by running them either without a terminal or inside a terminal that it manages.", parts: [
     { id: "ways", title: null, body: <AgentWays /> },
     { id: "headless", title: "Headless", body: <><p>When you do not need the agent’s own terminal, Nexus starts the program in the background and talks to it over standard input and output in <b>ACP, the Agent Client Protocol</b>. One request starts a turn, updates carry the output as it arrives, and a stop reason marks the end.</p>
@@ -36,7 +31,7 @@ export const DEVELOPER_PAGES: readonly GuidePage[] = [
     </> },
     { id: "three-ways", title: "Three ways to Nexus, and why not one", body: <>
       <Table head={["Path", "Used for", "Why it is separate"]} rows={[
-        ["Lens bridge", "Chats: the list of agents, history, sending messages and live answers", "A live answer has to survive closing and reopening Lens. The bridge writes each piece to a file until Nexus has recorded the finished turn, so this buffer does not have to be part of Nexus itself."],
+        ["Lens bridge", "Chats: the list of agents, history, sending messages and live answers", "A live answer has to survive closing and reopening Lens. The bridge keeps each piece in RAM until Nexus has recorded the finished turn, so this buffer does not have to be part of Nexus itself. If the bridge itself restarts, the beginning is missing until Nexus has saved the answer."],
         ["Direct daemon socket", "Delivering comments, and registering the key that signs your commands", "The proof that a command comes from you must not depend on a program in between, so Lens registers its public key with the daemon itself. Comments also go there directly, because Lens needs to know at once whether they were accepted."],
         ["Gateway", "Phones and linked computers", "It is the only part that can be reached from the network, so checking and encrypting remote connections happens in one place. A device reaches it directly or through a relay, which passes the encrypted data on and cannot read it."],
       ]} />
@@ -61,7 +56,7 @@ export const DEVELOPER_PAGES: readonly GuidePage[] = [
       ["Python host", <code>src-tauri/src-python/lens</code>],
       ["Bridge client and signing", <><code>src/host/bridgeLive.ts</code> <small>Allowed commands: <code>electron/bridgeLiveHost.cjs</code></small></>],
       ["Direct daemon socket", <><code>src/host/nexusSocket.ts</code> <small>Used for comments by <code>src/host/nexusMessages.ts</code></small></>],
-      ["Lens bridge", <><code>plugins/nexus-lens</code> <small>Rust. Live stream: <code>src/live_stream.rs</code>, turn log: <code>src/live_wal.rs</code>, <code>lens.db</code>: <code>src/database.rs</code></small></>],
+      ["Lens bridge", <><code>plugins/nexus-lens</code> <small>Rust. Live stream: <code>src/live_stream.rs</code>, running answer: <code>src/live_wal.rs</code>, <code>lens.db</code>: <code>src/database.rs</code></small></>],
       ["Finding or starting Nexus", <code>electron/nexusSupervisor.cjs</code>],
       ["Lens on the phone", <code>electron/mobileServer.cjs</code>],
       ["Relays", <><code>gateway/src/server/peer/relay.ts</code> <small>In Nexus, for linked computers. For phones: <code>gateway/src/server/remote/tunnelRelay.ts</code></small></>],
@@ -86,7 +81,7 @@ export const DEVELOPER_PAGES: readonly GuidePage[] = [
       <li><b>Give it a lane.</b> A command without an entry in <code>extract_command_lane</code> goes into the lane <code>_global</code> and waits behind every other command there.</li>
       <li><b>Use the same callId when you try again.</b> Nexus treats a new one as a new message and may run it twice.</li>
       <li><b>Keep the canonical JSON identical on both sides.</b> <code>canonicalJson</code> in Lens and <code>canonical_json</code> in Nexus have to produce the same bytes. Otherwise Nexus rejects valid signatures.</li>
-      <li><b>Write to disk before you inform Lens.</b> A piece that is shown before the bridge has written it is lost when Lens restarts.</li>
+      <li><b>Add a piece to the running answer before you inform Lens.</b> A piece that is shown before the bridge keeps it is missing when Lens restarts.</li>
     </ul> },
   ] },
 ];

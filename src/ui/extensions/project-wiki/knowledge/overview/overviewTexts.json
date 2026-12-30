@@ -1,0 +1,807 @@
+{
+ "title": "Overview",
+ "lead": "Lens is the window to your agents, and Nexus is the program that runs them. This page shows how the two fit together and what happens between your message and the answer.",
+ "sections": [
+  {
+   "id": "two",
+   "show": {},
+   "title": "Why there are two programs",
+   "body": [
+    "A window gets closed, reloaded or updated at any time, while an agent may work for hours. If both were one program, every restart would end the agent’s work.",
+    "So Lens and Nexus are separate. {Nexus|hub} starts the agents, delivers every message and keeps what was said. {Lens|lens} is what you look through: it shows what the agents are doing and lets you steer them. It is named after the part of a camera you look through.",
+    "Close Lens, and your agents go on working. Open it again, and it catches up on everything that happened."
+   ]
+  },
+  {
+   "id": "four",
+   "show": {
+    "part": "main"
+   },
+   "title": "What lies between you and an agent",
+   "body": [
+    "Your message passes through four processes, and each has a job of its own."
+   ],
+   "list": [
+    [
+     "main",
+     "Main process",
+     "main",
+     "The part of Lens behind the windows. It holds the line to the bridge, keeps your signing key and signs every message so Nexus knows it came from you."
+    ],
+    [
+     "bridge",
+     "Lens bridge",
+     "sock",
+     "A small helper beside Nexus. It keeps your messages in order, keeps each piece of an unfinished answer and passes it to Lens."
+    ],
+    [
+     "nexus",
+     "Nexus",
+     "check",
+     "It runs your agents. It checks each signature, stores the message and only then says that it arrived."
+    ],
+    [
+     "agent",
+     "The agent",
+     "program",
+     "Claude Code, Codex or another program. It does the work and does not have to know where the message came from."
+    ]
+   ]
+  },
+  {
+   "id": "down",
+   "show": {
+    "part": "key"
+   },
+   "title": "Your message on its way down",
+   "steps": [
+    [
+     "list",
+     "The window asks, and the {IPC allowlist|list} looks whether it may ask for that at all."
+    ],
+    [
+     "key",
+     "The {request signer|key} puts your signature under it."
+    ],
+    [
+     "lanes",
+     "The bridge puts it into the {line for this agent|lanes}, behind the messages you sent before."
+    ],
+    [
+     "check",
+     "Nexus {checks the signature|check} and whether the message was {here before|once}."
+    ],
+    [
+     "store",
+     "It is {written to disk|store}. Only then does your chat say that it arrived."
+    ],
+    [
+     "mux",
+     "The {turn router|route} knows how this agent is reached and hands it over."
+    ]
+   ]
+  },
+  {
+   "id": "up",
+   "show": {
+    "part": "hub",
+    "back": true
+   },
+   "title": "The answer on its way back",
+   "body": [
+    "The agent writes, and each piece goes out as it arrives. Nexus gives each one {a number|hub:b}, so that a missing piece is noticed.",
+    "The bridge {keeps every piece|wal:b} until the answer is finished. That is why you can close Lens in the middle and lose nothing. Then Nexus saves the answer in the {PACT history|pact:b}, and the bridge lets go of its copy. Your phone and other computers read that same record."
+   ]
+  },
+  {
+   "id": "wrong",
+   "show": {
+    "fail": "changed"
+   },
+   "title": "When something goes wrong",
+   "body": [
+    "A line can break, and a message can come twice. Nexus and the bridge expect that. Play a case to see where it is caught and what you see in your chat:"
+   ],
+   "plays": [
+    [
+     "changed",
+     "Somebody changes a word on the way"
+    ],
+    [
+     "lost",
+     "The line breaks right after sending"
+    ],
+    [
+     "twice",
+     "The same message comes twice"
+    ],
+    [
+     "offline",
+     "The bridge is not there"
+    ]
+   ]
+  },
+  {
+   "id": "any",
+   "show": {
+    "part": "program"
+   },
+   "title": "Any agent, one way",
+   "body": [
+    "Claude Code, Codex, Antigravity, OpenCode, Hermes and Pi each work in their own way. Nexus hides the differences, so in Lens every chat behaves the same. Choose one, and see what changes on the way to it:"
+   ],
+   "agents": true,
+   "after": "Some are reached through their terminal, others through a direct line. {How the answer is read|reader:b} differs as well."
+  }
+ ],
+ "next": [
+  {
+   "page": "agents",
+   "name": "The agents underneath",
+   "note": "How Nexus talks to each of them"
+  },
+  {
+   "page": "follow-a-message",
+   "name": "Follow a message",
+   "note": "The same way again, function by function"
+  },
+  {
+   "page": "architecture",
+   "name": "Architecture",
+   "note": "Why it is divided like this, and which rules follow"
+  }
+ ],
+ "parts": {
+  "lens": {
+   "name": "Lens",
+   "is": "The app you are looking at.",
+   "does": "You write to your agents here and read what they answer.",
+   "why": "Every message starts here and gets its own number. With that number Lens can ask later: did this one arrive?"
+  },
+  "window": {
+   "name": "Window",
+   "is": "The part of Lens you can see.",
+   "does": "It shows chats, projects and files.",
+   "why": "It is shut off from files, connections and keys. If something goes wrong in what it shows, it still cannot touch your computer."
+  },
+  "list": {
+   "name": "IPC allowlist",
+   "is": "A guest list. It holds every request the window is allowed to make.",
+   "does": "Each request from the window is looked up here first. If it is on the list it goes on, if not it is refused at once.",
+   "why": "The window shows text from many places. Should something bad ever get in there, it can still only ask for what is on this list, and it can never claim to be you."
+  },
+  "main": {
+   "name": "Main process",
+   "is": "The part of Lens that runs behind the windows.",
+   "does": "It opens the windows, holds the one connection to the Lens bridge and keeps your signing key.",
+   "why": "Windows get closed and reloaded all the time. What must not be interrupted, or must stay secret, lives here."
+  },
+  "key": {
+   "name": "Request signer",
+   "is": "Your signature under every command.",
+   "does": "It turns the command into a fingerprint and signs it with a key that exists only while Lens is running.",
+   "why": "Your agents run on the same computer and could send commands too. The signature is how Nexus knows this one came from you and nobody changed it."
+  },
+  "host": {
+   "name": "TypeScript host",
+   "is": "The workshop inside Lens, without a screen.",
+   "does": "It searches files, saves settings and sends comments.",
+   "why": "This work needs the disk and Nexus, and the window may use neither."
+  },
+  "python": {
+   "name": "Python host",
+   "is": "The older workshop, in Python.",
+   "does": "It still looks after projects, tickets and some settings.",
+   "why": "It is being replaced piece by piece by the TypeScript host. Until that is done, both run."
+  },
+  "line": {
+   "name": "Bridge socket",
+   "is": "The open line from Lens to the bridge.",
+   "does": "Requests go out and answers come in on it, both at once.",
+   "why": "Everything on such a line runs together into one stream. So each message says its length first, and the other side knows where it ends."
+  },
+  "bridge": {
+   "name": "Lens bridge",
+   "is": "A small helper that runs beside Nexus.",
+   "does": "It takes commands from Lens to Nexus and brings the live answers back.",
+   "why": "Lens can close in the middle of an answer. The bridge stays and keeps what was written in the meantime."
+  },
+  "sock": {
+   "name": "Socket server",
+   "is": "The front desk of the bridge.",
+   "does": "All Lens windows come in here, and all answers leave from here.",
+   "why": "A long old chat must not hold up an answer that is being written. So live words always go first."
+  },
+  "lanes": {
+   "name": "Command lanes",
+   "is": "A waiting line for each agent.",
+   "does": "Your messages to one agent go through one after the other.",
+   "why": "They arrive in the order you wrote them, and a slow agent never holds up the others."
+  },
+  "pass": {
+   "name": "Forwarder",
+   "is": "A messenger who does not open the letter.",
+   "does": "It hands the signed command to Nexus exactly as it came.",
+   "why": "If it changed even one letter, your signature would no longer fit. So nobody has to trust it."
+  },
+  "wal": {
+   "name": "Running answer",
+   "is": "The answer that is being written right now, as far as it has come.",
+   "does": "The bridge keeps every piece in RAM until the answer is finished.",
+   "why": "If you close Lens in the middle, nothing is lost. If the bridge itself restarts, the beginning is missing until Nexus has saved the answer."
+  },
+  "live": {
+   "name": "Event stream",
+   "is": "The ear of the bridge.",
+   "does": "It listens to Nexus and hears every new piece at once.",
+   "why": "Asking again and again would be slow and a waste. So Nexus tells it."
+  },
+  "db": {
+   "name": "lens.db",
+   "is": "The filing cabinet of Lens.",
+   "does": "Comments and some settings are kept here.",
+   "why": "Nexus should not have to know what a comment is. So Lens keeps its own things in its own place."
+  },
+  "daemon": {
+   "name": "Nexus daemon",
+   "is": "The program that runs your agents.",
+   "does": "It starts them, delivers messages and stores what was said.",
+   "why": "It never closes with a window. That is why your agents go on working when you close Lens."
+  },
+  "check": {
+   "name": "Proof check",
+   "is": "The check at the door.",
+   "does": "It works out the fingerprint again and compares it with your signature.",
+   "why": "A command that was changed, is older than a minute or whose signature was copied and reused is turned away. An agent cannot pretend to be you."
+  },
+  "once": {
+   "name": "Replay guard",
+   "is": "The one who remembers recent message numbers.",
+   "does": "It checks whether this message was already accepted.",
+   "why": "If the connection breaks, Lens sends the same message again with a fresh signature. You get the first answer back, and the work is not done twice."
+  },
+  "store": {
+   "name": "Command store",
+   "is": "The safe for accepted messages.",
+   "does": "Your message is written to disk, and only then Lens hears that it arrived.",
+   "why": "If the computer goes off a moment later, the message is still there. \"Arrived\" means stored, not answered."
+  },
+  "route": {
+   "name": "Turn router",
+   "is": "The one who knows how to reach each agent.",
+   "does": "It looks how this agent runs and picks the right way to it.",
+   "why": "Codex, Claude Code and the others are reached in different ways. Nobody else has to know that."
+  },
+  "hub": {
+   "name": "Event hub",
+   "is": "The loudspeaker of Nexus.",
+   "does": "Each new piece of an answer gets a number and goes to everyone who listens.",
+   "why": "With the numbers, a listener notices at once when a piece is missing."
+  },
+  "pact": {
+   "name": "PACT history",
+   "is": "The archive of all finished conversations.",
+   "does": "A finished answer is stored here for good.",
+   "why": "Your phone, Lens and other computers all read the same record. There is only one truth."
+  },
+  "plugins": {
+   "name": "Plugins",
+   "is": "Helpers that can be added to Nexus.",
+   "does": "Accounts, the model proxy and others run this way.",
+   "why": "They change often. The core stays small, and a broken plugin cannot stop it."
+  },
+  "jobs": {
+   "name": "Scheduled jobs",
+   "is": "The alarm clock of Nexus.",
+   "does": "It wakes an agent when a reminder is due.",
+   "why": "It sleeps until exactly then, in place of looking at the clock all the time."
+  },
+  "acp": {
+   "name": "ACP engine",
+   "is": "The way to an agent without a terminal.",
+   "does": "It starts the program in the background and talks to it in a fixed language, ACP.",
+   "why": "One language for all of them, so a new agent program needs little work."
+  },
+  "adapter": {
+   "name": "ACP adapter",
+   "is": "An interpreter.",
+   "does": "It translates for Claude Code and Codex, which do not speak ACP themselves.",
+   "why": "With it, the rest of Nexus can treat them like all others."
+  },
+  "program": {
+   "name": "The agent",
+   "is": "The program that does the work.",
+   "does": "It reads your message, works on your files and writes the answer.",
+   "why": "It does not have to know whether you wrote from your desk, your phone or another computer."
+  },
+  "mux": {
+   "name": "Mux terminal",
+   "is": "A holder that keeps the agent's terminal open.",
+   "does": "Your message is pasted into it as one block, just as if you had typed it.",
+   "why": "Nexus can restart, and the terminal stays open with everything in it."
+  },
+  "server": {
+   "name": "App server",
+   "is": "The direct line into Codex.",
+   "does": "Messages go in as clear requests, not as typed text.",
+   "why": "Typing into a screen can go wrong. Here Codex says itself when it starts and when it is done."
+  },
+  "reader": {
+   "name": "Output reader",
+   "is": "The one who reads along.",
+   "does": "It picks up the answer where the program writes it down.",
+   "why": "A screen full of colours and moving lines is hard to read. The program's own notes are exact."
+  },
+  "gateway": {
+   "name": "Gateway",
+   "is": "The only door to the outside.",
+   "does": "Phones and other computers come in here and have to show who they are.",
+   "why": "With a single door, there is a single place to guard. On this computer you do not need it."
+  },
+  "relay": {
+   "name": "Relay",
+   "is": "A meeting point on the internet.",
+   "does": "Your phone and your computer both connect to it, and it joins the two.",
+   "why": "At home, a router usually stands in between. The relay passes on only encrypted data and cannot read it."
+  },
+  "phone": {
+   "name": "Phone client",
+   "is": "Lens on your phone.",
+   "does": "The same chats and agents, away from your desk.",
+   "why": "It shows what runs on your computer. The agents themselves stay there."
+  },
+  "far": {
+   "name": "Linked computer",
+   "is": "Another computer with Nexus.",
+   "does": "Agents over there can write to agents here.",
+   "why": "You link the two yourself first. Nobody else gets in."
+  }
+ },
+ "flow": {
+  "main": {
+   "in": [
+    "From the window",
+    {
+     "part": "list",
+     "text": "Is it on the list?",
+     "yes": "yes",
+     "no": {
+      "out": "no",
+      "to": "Refused",
+      "note": "Nothing leaves Lens.",
+      "kind": "bad",
+      "fail": "unlisted"
+     }
+    },
+    {
+     "part": "main",
+     "text": "Take away any proof of identity the window sent along"
+    },
+    {
+     "part": "key",
+     "text": "Sign it with your key"
+    },
+    {
+     "part": "line",
+     "text": "Is the bridge connected?",
+     "yes": "yes",
+     "no": {
+      "out": "no",
+      "to": "Not sent",
+      "note": "You can safely send it again.",
+      "kind": "bad",
+      "fail": "offline"
+     }
+    },
+    {
+     "part": "line",
+     "text": "Say how long it is, then send it"
+    },
+    "To the Lens bridge"
+   ],
+   "back": [
+    "From the Lens bridge",
+    {
+     "part": "line",
+     "text": "Remember how far it has read"
+    },
+    {
+     "part": "main",
+     "text": "Is a window open?",
+     "yes": "yes",
+     "no": {
+      "out": "no",
+      "to": "Kept",
+      "note": "Latest state is kept until a window opens.",
+      "kind": "ok"
+     }
+    },
+    {
+     "part": "main",
+     "text": "Give it to every window"
+    },
+    "To your chat"
+   ]
+  },
+  "bridge": {
+   "in": [
+    "From Lens",
+    {
+     "part": "sock",
+     "text": "A command, or only a question?",
+     "yes": "a command",
+     "no": {
+      "out": "a question",
+      "to": "Answered at once",
+      "note": "Questions do not wait in line.",
+      "kind": "ok"
+     }
+    },
+    {
+     "part": "lanes",
+     "text": "Wait in line for this agent"
+    },
+    {
+     "part": "pass",
+     "text": "Hand it on unopened"
+    },
+    {
+     "part": "pass",
+     "text": "Did Nexus confirm it?",
+     "yes": "yes",
+     "no": {
+      "out": "the line broke",
+      "to": "Not known",
+      "note": "Lens asks later: did it arrive?",
+      "kind": "bad",
+      "fail": "lost"
+     }
+    },
+    "To Nexus"
+   ],
+   "back": [
+    "From Nexus",
+    {
+     "part": "live",
+     "text": "Hear the new piece"
+    },
+    {
+     "part": "wal",
+     "text": "Was this piece here before?",
+     "yes": "no",
+     "no": {
+      "out": "yes",
+      "to": "Dropped",
+      "note": "You never see a piece twice.",
+      "kind": "ok"
+     }
+    },
+    {
+     "part": "wal",
+     "text": "Add it to the answer so far"
+    },
+    {
+     "part": "sock",
+     "text": "Send it on, ahead of everything else"
+    },
+    {
+     "part": "wal",
+     "text": "Is the answer finished?",
+     "yes": "yes",
+     "no": {
+      "out": "no",
+      "to": "Next piece",
+      "note": "It goes round again.",
+      "kind": "ok"
+     }
+    },
+    {
+     "part": "wal",
+     "text": "Nexus has saved it: let go of the copy"
+    },
+    "To Lens"
+   ]
+  },
+  "nexus": {
+   "in": [
+    "From the bridge",
+    {
+     "part": "check",
+     "text": "Is it an agent that asks?",
+     "yes": "no",
+     "no": {
+      "out": "yes",
+      "to": "Refused",
+      "note": "An agent cannot pretend to be you.",
+      "kind": "bad",
+      "fail": "agent"
+     }
+    },
+    {
+     "part": "check",
+     "text": "Does your signature fit?",
+     "yes": "yes",
+     "no": {
+      "out": "no",
+      "to": "Refused",
+      "note": "Somebody changed it on the way.",
+      "kind": "bad",
+      "fail": "changed"
+     }
+    },
+    {
+     "part": "check",
+     "text": "Is the signature fresh?",
+     "yes": "yes",
+     "no": {
+      "out": "no",
+      "to": "Refused",
+      "note": "Older than a minute, or that signature was already used.",
+      "kind": "bad",
+      "fail": "old"
+     }
+    },
+    {
+     "part": "once",
+     "text": "Was this message here before?",
+     "yes": "no",
+     "no": {
+      "out": "yes",
+      "to": "The first answer",
+      "note": "The work is not done twice.",
+      "kind": "ok",
+      "fail": "twice"
+     }
+    },
+    {
+     "part": "store",
+     "text": "Write it to disk"
+    },
+    {
+     "part": "store",
+     "text": "Tell Lens: it arrived"
+    },
+    {
+     "part": "route",
+     "text": "Does this agent have a terminal?",
+     "yes": "yes",
+     "no": {
+      "out": "no",
+      "to": "ACP engine",
+      "note": "It gets the message in the background.",
+      "kind": "ok"
+     }
+    },
+    "To the agent"
+   ],
+   "back": [
+    "From the agent",
+    {
+     "part": "hub",
+     "text": "Give the piece a number"
+    },
+    {
+     "part": "hub",
+     "text": "Is a listener too slow?",
+     "yes": "no",
+     "no": {
+      "out": "yes",
+      "to": "Told about the gap",
+      "note": "Gets a gap notice and fresh state; stuck lines close after 2 seconds.",
+      "kind": "ok"
+     }
+    },
+    {
+     "part": "hub",
+     "text": "Tell everyone who listens"
+    },
+    {
+     "part": "pact",
+     "text": "Is the answer finished?",
+     "yes": "yes",
+     "no": {
+      "out": "no",
+      "to": "Next piece",
+      "note": "It goes round again.",
+      "kind": "ok"
+     }
+    },
+    {
+     "part": "pact",
+     "text": "Store it for good"
+    },
+    "To the bridge"
+   ]
+  },
+  "agent": {
+   "in": [
+    "From Nexus",
+    {
+     "part": "mux",
+     "text": "Is it Codex?",
+     "yes": "no",
+     "no": {
+      "out": "yes",
+      "to": "App server",
+      "note": "It gets a clear request, nothing is typed.",
+      "kind": "ok"
+     }
+    },
+    {
+     "part": "mux",
+     "text": "Paste it into the terminal as one block"
+    },
+    {
+     "part": "program",
+     "text": "Read it, think, do the work"
+    },
+    "Its answer"
+   ],
+   "back": [
+    "Its answer",
+    {
+     "part": "reader",
+     "text": "Does it write its own notes?",
+     "yes": "yes",
+     "no": {
+      "out": "no",
+      "to": "Read the screen",
+      "note": "Pi and other plain terminal programs are read this way.",
+      "kind": "ok"
+     }
+    },
+    {
+     "part": "reader",
+     "text": "Pick up the new lines"
+    },
+    {
+     "part": "reader",
+     "text": "Bring them into one common form"
+    },
+    "To Nexus"
+   ]
+  },
+  "outside": {
+   "in": [
+    "From outside",
+    {
+     "part": "relay",
+     "text": "Join the two ends without reading a word"
+    },
+    {
+     "part": "gateway",
+     "text": "Is this device known?",
+     "yes": "yes",
+     "no": {
+      "out": "no",
+      "to": "Turned away",
+      "note": "You link a device yourself first.",
+      "kind": "bad"
+     }
+    },
+    {
+     "part": "gateway",
+     "text": "Open it and pass it on"
+    },
+    "Into this computer"
+   ],
+   "back": [
+    "From this computer",
+    {
+     "part": "gateway",
+     "text": "Encrypt it for this device"
+    },
+    {
+     "part": "relay",
+     "text": "Pass it on, still closed"
+    },
+    "To the device"
+   ]
+  }
+ },
+ "faults": {
+  "unlisted": {
+   "name": "It is not on the list",
+   "at": "list",
+   "word": "refused",
+   "says": "The window asked for something that is not on the list. It is refused at once, and nothing leaves Lens.",
+   "you": "Refused. Lens does not know this request.",
+   "ends": "stops in Lens"
+  },
+  "offline": {
+   "name": "The bridge is not there",
+   "at": "line",
+   "word": "not sent",
+   "says": "Lens sees that the line is down before it writes a single letter. So it knows for sure that nothing arrived.",
+   "you": "Not sent. You can send it again.",
+   "ends": "stops in Lens"
+  },
+  "lost": {
+   "name": "The line breaks after sending",
+   "at": "pass",
+   "word": "not known",
+   "says": "The message is gone, but no answer came. Lens does not guess. When the line is back, it asks Nexus about this one number.",
+   "you": "It had arrived. Nothing was sent twice.",
+   "good": true,
+   "ends": "Lens asks again"
+  },
+  "agent": {
+   "name": "An agent pretends to be you",
+   "at": "check",
+   "word": "refused",
+   "says": "Nexus sees that the request comes from a program it runs itself. Agents may do a lot, but not speak in your name.",
+   "you": "You see nothing of it. Your chat stays yours.",
+   "ends": "stops in Nexus"
+  },
+  "changed": {
+   "name": "Somebody changes a word",
+   "at": "check",
+   "word": "refused",
+   "says": "Nexus works out the fingerprint again. One changed letter, and it no longer fits your signature.",
+   "you": "Refused. The message was changed on the way.",
+   "ends": "stops in Nexus"
+  },
+  "old": {
+   "name": "An old command comes again",
+   "at": "check",
+   "word": "refused",
+   "says": "Every signature holds for a minute and only once. Somebody who copied it can do nothing with it.",
+   "you": "Refused. This command has expired.",
+   "ends": "stops in Nexus"
+  },
+  "twice": {
+   "name": "The same message comes twice",
+   "at": "once",
+   "word": "known already",
+   "says": "Nexus knows this number. It gives back the first answer, and the agent does the work only once.",
+   "you": "Arrived. The agent got it once.",
+   "good": true,
+   "ends": "done only once"
+  }
+ },
+ "stories": [
+  "From your chat to the agent and back",
+  "Lens reads what was stored",
+  "Your words go straight to the agent",
+  "From the sofa, over the internet",
+  "An agent somewhere else needs help"
+ ],
+ "talk": {
+  "claude": [
+   "Is the build green?",
+   "Running npm test",
+   "284 passed",
+   "Yes. All 284 tests passed."
+  ],
+  "codex": [
+   "Why is it slow?",
+   "Reading the profile",
+   "one loop, 1.2 s",
+   "One loop reads every file twice."
+  ],
+  "agy": [
+   "Check it on Windows.",
+   "Opening the page",
+   "3 pictures taken",
+   "Looks right in all three sizes."
+  ],
+  "opencode": [
+   "Rename the button.",
+   "Editing 2 files",
+   "saved",
+   "Done. It says Send now."
+  ],
+  "hermes": [
+   "What changed today?",
+   "Reading 14 commits",
+   "2 of them large",
+   "Mostly the new search."
+  ],
+  "pi": [
+   "Tidy this function.",
+   "Editing 1 file",
+   "saved",
+   "Shorter by twelve lines."
+  ]
+ }
+}

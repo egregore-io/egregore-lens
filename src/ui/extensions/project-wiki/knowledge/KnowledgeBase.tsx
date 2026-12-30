@@ -11,6 +11,7 @@ import { NerveHalves } from "./NerveHalves";
 import { ProductMark } from "./marks";
 import { STARTING_LOOK } from "./tokenFacts";
 import { DEVELOPER_PAGES } from "./developerPages";
+import { CodeProject } from "./overview/codeFolders";
 import { themePages, type GuidePage } from "./themePages";
 import "./knowledge.css";
 
@@ -130,20 +131,23 @@ function Page({ pages, page, onPage }: { pages: readonly GuidePage[]; page: Guid
   const headings = () => [...scroller.current?.querySelectorAll<HTMLElement>("article h3") ?? []];
   const beside = (index: number, word: string): ReactNode => pages[index]
     ? <button type="button" onClick={() => onPage(pages[index].id)}><small>{word}</small>{pages[index].name}</button> : <span />;
+  const article = (
+    <article>
+      <h2 ref={title} tabIndex={-1}>{page.name}</h2>
+      {page.lead && <p className="kb-lead">{page.lead}</p>}
+      {page.parts.map(entry => <section key={`${page.id}/${entry.id}`} data-part={entry.id}>{entry.title && <h3>{entry.title}</h3>}{entry.body}</section>)}
+      {!page.frame && <footer>{beside(at - 1, "Before")}{beside(at + 1, "Next")}</footer>}
+    </article>
+  );
   return (
-    <div className="kb-page" ref={scroller} data-wide={page.wide || undefined} data-whole={page.whole || undefined} onScroll={({ currentTarget: box }) => {
+    <div className="kb-page" ref={scroller} data-wide={page.wide || undefined} data-whole={page.whole || undefined} data-framed={page.frame ? "" : undefined} onScroll={({ currentTarget: box }) => {
       const line = box.getBoundingClientRect().top + 140, ended = box.scrollTop + box.clientHeight > box.scrollHeight - 8;
       const next = ended ? page.parts.length - 1 : Math.max(0, headings().findLastIndex(heading => heading.getBoundingClientRect().top <= line));
       if (next !== part) setPart(next);
     }}>
       {!page.whole && <nav aria-label="Pages of this chapter">{pages.map(entry => (
         <button key={entry.id} type="button" aria-current={entry === page ? "page" : undefined} onClick={() => onPage(entry.id)}>{entry.name}</button>))}</nav>}
-      <article>
-        <h2 ref={title} tabIndex={-1}>{page.name}</h2>
-        {page.lead && <p className="kb-lead">{page.lead}</p>}
-        {page.parts.map(entry => <section key={`${page.id}/${entry.id}`}>{entry.title && <h3>{entry.title}</h3>}{entry.body}</section>)}
-        <footer>{beside(at - 1, "Before")}{beside(at + 1, "Next")}</footer>
-      </article>
+      {page.frame ? <page.frame onPage={onPage}>{article}</page.frame> : article}
       {!page.wide && !page.whole && <nav className="kb-contents" aria-label="On this page"><b>On this page</b>{page.parts.map((entry, index) => (
         <button key={entry.id} type="button" aria-current={index === part || undefined} onClick={() => {
           const box = scroller.current, heading = headings()[index];
@@ -173,7 +177,7 @@ function Finder({ guides, onFound }: { guides: readonly Guide[]; onFound(guide: 
 }
 
 /** The guides of one project, as one half of its Nerve Center. `place` is its address there. With one guide there is no hand to choose from. */
-export function KnowledgeBase({ guides, place, onPlace, onRecords }: { guides: readonly Guide[]; place: string; onPlace(place: string): void; onRecords(): void }) {
+export function KnowledgeBase({ guides, place, projectId = null, onPlace, onRecords }: { guides: readonly Guide[]; place: string; projectId?: string | null; onPlace(place: string): void; onRecords(): void }) {
   const { guide: named, chapter: at, page: pageId } = knowledgePlace(place, guides);
   const hand = useMemo(() => guides.filter(entry => !entry.within), [guides]);
   const alone = hand.length === 1;
@@ -208,7 +212,7 @@ export function KnowledgeBase({ guides, place, onPlace, onRecords }: { guides: r
             <ArrowLeft aria-hidden="true" size={16} />{page && here ? `${guide.name}, ${here.name}` : guide.within ? inHand?.name : "All guides"}</button>}
           {!page && <span>{guide.mark && <ProductMark of={guide.mark} kind="small" />}{guide.name}</span>}
         </div>}
-        {page ? <Page pages={pages} page={page} onPage={id => { if (guide && here) openPage(guide, guide.chapters.find(entry => entry.questions.some(question => question.page === id) && guide.id !== "lens") ?? here, id); }} />
+        {page ? <CodeProject.Provider value={projectId}><Page pages={pages} page={page} onPage={id => { if (guide && here) openPage(guide, guide.chapters.find(entry => entry.questions.some(question => question.page === id) && guide.id !== "lens") ?? here, id); }} /></CodeProject.Provider>
           : guide ? <Way key={guide.id} guide={guide} at={at} onAt={next => onPlace(knowledgeSection(guide.id, guide.chapters[next].id))} onOpen={(entry, { page: id, guide: book }) => { if (book) onPlace(knowledgeSection(book)); else if (id) openPage(guide, entry, id); }} />
           : <Hand guides={hand} card={Math.min(card, hand.length - 1)} onCard={setCard} onGuide={entry => onPlace(knowledgeSection(entry.id))} onPage={openPage} />}
       </div>

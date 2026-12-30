@@ -52,6 +52,7 @@ struct CachedReadHandle {
     handle: PactFileReadHandle,
     fingerprint: FileFingerprint,
     last_used: Instant,
+    receipt_ts_by_rev: HashMap<u64, Option<u64>>,
 }
 
 /// Bounded per-thread LRU cache of read-only `PactFileReadHandle`s.
@@ -105,7 +106,7 @@ impl ReadHandleCache {
         self.lru.push_back(key.clone());
     }
 
-    fn acquire(&mut self, path: &Path, branch_id: &str) -> Result<&PactFileReadHandle> {
+    fn acquire_entry(&mut self, path: &Path, branch_id: &str) -> Result<&mut CachedReadHandle> {
         let now = Instant::now();
         self.prune_expired(now);
         let fp = file_fingerprint(path)?;
@@ -132,6 +133,7 @@ impl ReadHandleCache {
                     handle,
                     fingerprint: fp,
                     last_used: now,
+                    receipt_ts_by_rev: HashMap::new(),
                 },
             );
         } else if let Some(entry) = self.entries.get_mut(&key) {
@@ -139,9 +141,12 @@ impl ReadHandleCache {
         }
         self.touch_lru(&key);
         self.entries
-            .get(&key)
-            .map(|e| &e.handle)
+            .get_mut(&key)
             .ok_or_else(|| RecorderError::new("corrupt_evidence"))
+    }
+
+    fn acquire(&mut self, path: &Path, branch_id: &str) -> Result<&PactFileReadHandle> {
+        self.acquire_entry(path, branch_id).map(|e| &e.handle)
     }
 }
 
@@ -528,7 +533,12 @@ pub fn read_history_cached(
     };
 
     let res = (|| -> Result<Value> {
-        let handle = cache.acquire(&spec.path, &spec.branch_id)?;
+        let entry = cache.acquire_entry(&spec.path, &spec.branch_id)?;
+        let handle = &entry.handle;
+        let receipt_ts_by_rev = &mut entry.receipt_ts_by_rev;
+        if receipt_ts_by_rev.len() > 512 {
+            receipt_ts_by_rev.clear();
+        }
         let info = handle
             .info()
             .map_err(|_| RecorderError::new("corrupt_evidence"))?;
@@ -580,11 +590,10 @@ pub fn read_history_cached(
             )
             .map_err(|_| RecorderError::new("corrupt_evidence"))?;
 
-        let mut receipt_ts_by_rev: HashMap<u64, Option<u64>> = HashMap::new();
         let mut wire_rows = Vec::with_capacity(page.rows.len());
         for row in &page.rows {
             let recorded_at_ns =
-                lookup_revision_recorded_at_ns(handle, row.revision, &mut receipt_ts_by_rev);
+                lookup_revision_recorded_at_ns(handle, row.revision, receipt_ts_by_rev);
             let complete = complete_entry(
                 handle,
                 row,

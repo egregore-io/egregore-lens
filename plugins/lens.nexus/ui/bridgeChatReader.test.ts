@@ -2367,5 +2367,118 @@ describe("headless bridge chat reader", () => {
       data: { pieceKind: "text", turnId: "t_xreg", pieceSeq: 3, payload: { text: "C" } },
     });
     expect(readerCrossRegress.rows().map((r) => r.body)).toEqual(["ABC"]);
+
+    // 14. Advancing coverage across representations: AB through 2 -> ABC through 1 + pieceSeqs:[2,3]
+    //     must be accepted (union [1,3] contains [1,2]).
+    const readerCrossAdvance = new BridgeChatReader("a_agg", "s_agg");
+    readerCrossAdvance.ingestReplay([
+      {
+        walKey: "k_xadv1",
+        frames: [
+          {
+            event: "live.piece",
+            bootId: "boot-1",
+            liveSeq: 140,
+            agentId: "a_agg",
+            sessionId: "s_agg",
+            data: {
+              pieceKind: "text",
+              turnId: "t_xadv",
+              aggregate: true,
+              coveredThroughPieceSeq: 2,
+              payload: { text: "AB" },
+            },
+          },
+        ],
+      },
+      {
+        walKey: "k_xadv2",
+        frames: [
+          {
+            event: "live.piece",
+            bootId: "boot-1",
+            liveSeq: 141,
+            agentId: "a_agg",
+            sessionId: "s_agg",
+            data: {
+              pieceKind: "text",
+              turnId: "t_xadv",
+              aggregate: true,
+              coveredThroughPieceSeq: 1,
+              pieceSeqs: [2, 3],
+              payload: { text: "ABC" },
+            },
+          },
+        ],
+      },
+    ]);
+    expect(readerCrossAdvance.rows().map((r) => r.body)).toEqual(["ABC"]);
+
+    // 15. Large union (>256) advancing vs regressing across ranges + singleton pieceSeqs.
+    const readerLargeUnion = new BridgeChatReader("a_agg", "s_agg");
+    readerLargeUnion.ingestReplay([
+      {
+        walKey: "k_lu1",
+        frames: [
+          {
+            event: "live.piece",
+            bootId: "boot-1",
+            liveSeq: 150,
+            agentId: "a_agg",
+            sessionId: "s_agg",
+            data: {
+              pieceKind: "text",
+              turnId: "t_lu",
+              aggregate: true,
+              coveredThroughPieceSeq: 257,
+              payload: { text: "OLD" },
+            },
+          },
+        ],
+      },
+      {
+        walKey: "k_lu2",
+        frames: [
+          {
+            event: "live.piece",
+            bootId: "boot-1",
+            liveSeq: 149,
+            agentId: "a_agg",
+            sessionId: "s_agg",
+            data: {
+              pieceKind: "text",
+              turnId: "t_lu",
+              aggregate: true,
+              coveredPieceRanges: [[1, 130], [132, 258]],
+              payload: { text: "MISSING131" },
+            },
+          },
+        ],
+      },
+    ]);
+    expect(readerLargeUnion.rows().map((r) => r.body)).toEqual(["OLD"]);
+    readerLargeUnion.ingestReplay([
+      {
+        walKey: "k_lu3",
+        frames: [
+          {
+            event: "live.piece",
+            bootId: "boot-1",
+            liveSeq: 151,
+            agentId: "a_agg",
+            sessionId: "s_agg",
+            data: {
+              pieceKind: "text",
+              turnId: "t_lu",
+              aggregate: true,
+              coveredPieceRanges: [[1, 130], [132, 258]],
+              pieceSeqs: [131],
+              payload: { text: "NEW" },
+            },
+          },
+        ],
+      },
+    ]);
+    expect(readerLargeUnion.rows().map((r) => r.body)).toEqual(["NEW"]);
   });
 });

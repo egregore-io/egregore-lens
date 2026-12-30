@@ -316,6 +316,50 @@ export function addCoveredInteger(ranges: IntRange[], value: number): void {
   ranges.splice(lo, 0, [value, value]);
 }
 
+/** Normalize a prefix `1..=prefix`, singleton IDs, and ranges into sorted merged disjoint intervals. */
+function normalizeIntRanges(
+  prefix: number,
+  seqs: Iterable<number>,
+  ranges: ReadonlyArray<IntRange>,
+): IntRange[] {
+  const all: IntRange[] = [];
+  if (prefix > 0) all.push([1, prefix]);
+  for (const s of seqs) {
+    if (s > 0) all.push([s, s]);
+  }
+  for (const [s, e] of ranges) {
+    if (s > 0 && e >= s) all.push([s, e]);
+  }
+  if (all.length <= 1) return all;
+  all.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const merged: IntRange[] = [[all[0]![0], all[0]![1]]];
+  for (let i = 1; i < all.length; i += 1) {
+    const [s, e] = all[i]!;
+    const last = merged[merged.length - 1]!;
+    if (s <= last[1] + 1) {
+      if (e > last[1]) last[1] = e;
+    } else {
+      merged.push([s, e]);
+    }
+  }
+  return merged;
+}
+
+/** Return true iff sorted merged `superset` covers every integer in sorted merged `subset`. */
+function rangesContainAll(
+  superset: ReadonlyArray<IntRange>,
+  subset: ReadonlyArray<IntRange>,
+): boolean {
+  let j = 0;
+  for (const [ss, se] of subset) {
+    while (j < superset.length && superset[j]![1] < ss) j += 1;
+    if (j >= superset.length || superset[j]![0] > ss || superset[j]![1] < se) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /** Check whether integer `value` is covered by a sorted disjoint interval array. */
 export function hasCoveredInteger(ranges: readonly IntRange[], value: number): boolean {
   if (!Number.isInteger(value) || value < 0) return false;
@@ -2471,52 +2515,27 @@ export class BridgeTurnTable {
           }
         }
       }
-      const hasCoverageBounds =
-        aggCoveredThrough !== null || aggPieceSeqs.length > 0 || aggCoveredRanges.length > 0;
-      const aggPieceSeqSet = aggPieceSeqs.length > 0 ? new Set(aggPieceSeqs) : null;
-      const isSeqCoveredByIncoming = (seq: number): boolean =>
-        (aggCoveredThrough !== null && seq <= aggCoveredThrough) ||
-        (aggPieceSeqSet !== null && aggPieceSeqSet.has(seq)) ||
-        aggCoveredRanges.some(([s, e]) => seq >= s && seq <= e);
-
+      const incomingUnion = normalizeIntRanges(
+        aggCoveredThrough ?? 0,
+        aggPieceSeqs,
+        aggCoveredRanges,
+      );
+      const hasCoverageBounds = incomingUnion.length > 0;
       const existingAgg = turn.aggregateByKind.get(piece.pieceKind);
-      const prevCovered = turn.aggregateCoveredThrough.get(piece.pieceKind) ?? 0;
-      const prevSeqs = turn.aggregateCoveredSeqs.get(piece.pieceKind);
-      const prevRanges = turn.aggregateCoveredRanges;
       // Reject regressing aggregate snapshots across all coverage representations
-      // (prefix, explicit pieceSeqs, and disjoint ranges) before retiring any pieces.
+      // by comparing normalized interval unions before retiring pieces or mutating state.
       if (existingAgg) {
-        const regressesPrefix =
-          prevCovered > 0 &&
-          (aggCoveredThrough !== null
-            ? aggCoveredThrough < prevCovered
-            : prevCovered > 256
-              ? !aggCoveredRanges.some(([rs, re]) => rs <= 1 && re >= prevCovered)
-              : (() => {
-                  for (let seq = 1; seq <= prevCovered; seq += 1) {
-                    if (!isSeqCoveredByIncoming(seq)) return true;
-                  }
-                  return false;
-                })());
-        const regressesSeqs =
-          prevSeqs !== undefined &&
-          [...prevSeqs].some((seq) => !isSeqCoveredByIncoming(seq));
-        const regressesRanges =
-          prevRanges.length > 0 &&
-          prevRanges.some(([s, e]) => {
-            if (aggCoveredThrough !== null && e <= aggCoveredThrough) return false;
-            if (e - s <= 256) {
-              for (let seq = s; seq <= e; seq += 1) {
-                if (!isSeqCoveredByIncoming(seq)) return true;
-              }
-              return false;
-            }
-            return !aggCoveredRanges.some(([rs, re]) => rs <= s && re >= e);
-          });
-        if (regressesPrefix || regressesSeqs || regressesRanges) {
+        const prevUnion = normalizeIntRanges(
+          turn.aggregateCoveredThrough.get(piece.pieceKind) ?? 0,
+          turn.aggregateCoveredSeqs.get(piece.pieceKind) ?? [],
+          turn.aggregateCoveredRanges,
+        );
+        if (prevUnion.length > 0 && !rangesContainAll(incomingUnion, prevUnion)) {
           return false;
         }
       }
+      const isSeqCoveredByIncoming = (seq: number): boolean =>
+        hasCoveredInteger(incomingUnion, seq);
 
       for (const [seq, existing] of turn.pieces.entries()) {
         if (

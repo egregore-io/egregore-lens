@@ -417,20 +417,20 @@ it("shows the real discussion via CommentThreads with recipients and delivers re
       entryAlias: "TH-1#2",
       recipients: [{
         snapshotId: "snap-1",
-        recipient: { projectId: "p", kind: "nexus-agent", source: "http://127.0.0.1:4100", targetId: "a_ray" },
-        label: "ray",
+        recipient: { projectId: "p", kind: "nexus-agent", source: "http://127.0.0.1:4100", targetId: "a_triage" },
+        label: "triage",
         deliveryState: null,
-        message: "[lens] @ray Three",
+        message: "[lens] Three",
       }],
     });
     view(needs([{ ...ticket, status: "in_review", assignee: { type: "user", id: "a_ray" } }], [thread]));
     fireEvent.click(screen.getByRole("button", { name: "Lens, Layouts" }));
     discuss();
     expect(await screen.findByText("How many columns?")).toBeTruthy();
-    //: the reply goes to the task's owner, its assignee ray, whose chip LEADS the
-    // field while writing; the asking agent (manager) is no default (no recipient picker).
+    // The reply defaults to the agent who wrote last in the thread (triage), not the task's owner (ray).
     const field = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Comment on TH-1" });
     expect(screen.queryByRole("button", { name: /^Change recipient/ })).toBeNull();
+    expect(field.placeholder).toBe("Reply to triage");
     fireEvent.click(screen.getByRole("button", { name: "Open" }));
     expect(nav.openReferenceOverlay).toHaveBeenCalledWith({
       kind: "ticket", alias: "T-1", threadRef: "th", from: screen.getByRole("button", { name: "Open" }),
@@ -441,16 +441,14 @@ it("shows the real discussion via CommentThreads with recipients and delivers re
     expect(nav.openTaskTabReplacing).toHaveBeenCalledWith("T-1", null, "th");
     fireEvent.change(screen.getByRole("textbox", { name: "Comment on TH-1" }), { target: { value: "Three" } });
     await waitFor(() => expect([...field.closest(".lens-comments-mention-field")!
-      .querySelectorAll(".lens-comments-mention-ink .lens-comments-mention-chip")]
-      .map((chip) => [chip.getAttribute("data-mention"), chip.getAttribute("data-owner")])).toEqual([["ray", "true"]]));
-    expect(screen.queryByRole("button", { name: "Send to triage" })).toBeNull();
-    fireEvent.click(plainSend(screen.getByRole("button", { name: "Send to ray" }), "ray"));
+      .querySelectorAll(".lens-comments-mention-ink .lens-comments-mention-chip")].length).toBe(0));
+    expect(screen.queryByRole("button", { name: "Send to ray" })).toBeNull();
+    fireEvent.click(plainSend(screen.getByRole("button", { name: "Send to triage" }), "triage"));
     await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
-    // The owner leads the saved text, so the comment itself says who it goes to.
-    expect(comments.appendComment).toHaveBeenCalledWith("th", "@ray Three");
+    expect(comments.appendComment).toHaveBeenCalledWith("th", "Three");
     expect(send).toHaveBeenCalledWith(expect.objectContaining({
-      link: expect.objectContaining({ target_id: "a_ray" }),
-      message: "[lens] @ray Three",
+      link: expect.objectContaining({ target_id: "a_triage" }),
+      message: "[lens] Three",
     }));
     expect(comments.recordReceipt).toHaveBeenCalledWith("snap-1", {
       state: "accepted_by_bus",

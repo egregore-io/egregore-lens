@@ -279,5 +279,5 @@ it.each([["first comment", false], ["reply", true]])("sends a %s once to the own
   view.rerender(<Reader path={other} exact />);
   await drawn(3500);
   expect(send.mock.calls.map(([{ agentId }]) => agentId)).toEqual(["agent"]);
-  expect(nexus.rows("comment_entries").map(({ body }) => body)).toContain("@Agent And now?");
+  expect(nexus.rows("comment_entries").map(({ body }) => body)).toContain(reply ? "And now?" : "@Agent And now?");
 }, 30_000);

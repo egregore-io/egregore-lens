@@ -1980,5 +1980,91 @@ describe("headless bridge chat reader", () => {
       "Missing piece 3 of this turn.",
       "D",
     ]);
+
+    // 5. Cross-kind contiguous turn-wide coverage past 64 pieces (thinking 1, text 2..=66)
+    //    must NOT falsely report Missing piece 66 when live piece 67 arrives.
+    const readerWide = new BridgeChatReader("a_agg", "s_agg");
+    readerWide.ingestReplay([
+      {
+        walKey: "k_wide",
+        frames: [
+          {
+            event: "live.piece",
+            bootId: "boot-1",
+            liveSeq: 70,
+            agentId: "a_agg",
+            sessionId: "s_agg",
+            data: {
+              pieceKind: "thinking",
+              turnId: "t_wide",
+              aggregate: true,
+              coveredThroughPieceSeq: 66,
+              payload: { text: "T" },
+            },
+          },
+          {
+            event: "live.piece",
+            bootId: "boot-1",
+            liveSeq: 71,
+            agentId: "a_agg",
+            sessionId: "s_agg",
+            data: {
+              pieceKind: "text",
+              turnId: "t_wide",
+              aggregate: true,
+              coveredThroughPieceSeq: 66,
+              payload: { text: "X" },
+            },
+          },
+        ],
+      },
+    ]);
+    readerWide.ingest({
+      event: "live.piece",
+      bootId: "boot-1",
+      liveSeq: 72,
+      agentId: "a_agg",
+      sessionId: "s_agg",
+      data: { pieceKind: "text", turnId: "t_wide", pieceSeq: 67, payload: { text: "Y" } },
+    });
+    expect(readerWide.rows().map((r) => r.body)).toEqual(["T", "XY"]);
+
+    // 6. Disjoint coveredPieceRanges suppresses covered gap while preserving real hole.
+    const readerRanges = new BridgeChatReader("a_agg", "s_agg");
+    readerRanges.ingestReplay([
+      {
+        walKey: "k_rng",
+        frames: [
+          {
+            event: "live.piece",
+            bootId: "boot-1",
+            liveSeq: 80,
+            agentId: "a_agg",
+            sessionId: "s_agg",
+            data: {
+              pieceKind: "text",
+              turnId: "t_rng",
+              aggregate: true,
+              coveredThroughPieceSeq: 1,
+              coveredPieceRanges: [[2, 2]],
+              payload: { text: "A" },
+            },
+          },
+        ],
+      },
+    ]);
+    readerRanges.ingest({
+      event: "live.piece",
+      bootId: "boot-1",
+      liveSeq: 81,
+      agentId: "a_agg",
+      sessionId: "s_agg",
+      data: { pieceKind: "text", turnId: "t_rng", pieceSeq: 4, payload: { text: "D" } },
+    });
+    expect(readerRanges.rows().map((r) => r.body)).toEqual([
+      "A",
+      "Missing piece 3 of this turn.",
+      "D",
+    ]);
   });
 });

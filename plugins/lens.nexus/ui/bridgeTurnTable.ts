@@ -271,6 +271,7 @@ type InternalTurn = {
   pieces: Map<number, StoredPiece>;
   aggregateByKind: Map<string, StoredPiece>;
   aggregateCoveredThrough: Map<string, number>;
+  aggregateCoveredRanges: IntRange[];
   unsequenced: Map<string, StoredPiece>;
   toolsByCallId: Map<string, StoredPiece>;
   coveredAuxiliarySeqs: Set<number>;
@@ -1201,6 +1202,7 @@ export class BridgeTurnTable {
         pieces: new Map(),
         aggregateByKind: new Map(),
         aggregateCoveredThrough: new Map(),
+        aggregateCoveredRanges: [],
         unsequenced: new Map(),
         toolsByCallId: new Map(),
         coveredAuxiliarySeqs: new Set(),
@@ -2439,6 +2441,21 @@ export class BridgeTurnTable {
           if (s !== null) turn.coveredAuxiliarySeqs.add(s);
         }
       }
+      if (Array.isArray(inner.coveredPieceRanges)) {
+        const nextRanges: IntRange[] = [];
+        for (const pair of inner.coveredPieceRanges) {
+          if (Array.isArray(pair) && pair.length === 2) {
+            const start = asPositiveInt(pair[0]);
+            const end = asPositiveInt(pair[1]);
+            if (start !== null && end !== null && end >= start) {
+              if (!nextRanges.some(([s, e]) => s === start && e === end)) {
+                nextRanges.push([start, end]);
+              }
+            }
+          }
+        }
+        turn.aggregateCoveredRanges = nextRanges;
+      }
       return true;
     }
 
@@ -2723,6 +2740,7 @@ export class BridgeTurnTable {
             if (isAuthoritativeComplete) {
               turn.aggregateByKind.delete(partPiece.pieceKind);
               turn.aggregateCoveredThrough.delete(partPiece.pieceKind);
+              if (turn.aggregateByKind.size === 0) turn.aggregateCoveredRanges = [];
             }
             if (this.upsertSequencedPiece(turn, partPiece)) changed = true;
           }
@@ -2831,6 +2849,7 @@ export class BridgeTurnTable {
           if (isAuthoritativeComplete) {
             turn.aggregateByKind.delete(piece.pieceKind);
             turn.aggregateCoveredThrough.delete(piece.pieceKind);
+            if (turn.aggregateByKind.size === 0) turn.aggregateCoveredRanges = [];
           }
           if (this.upsertSequencedPiece(turn, piece)) changed = true;
         } else {
@@ -3046,7 +3065,13 @@ export class BridgeTurnTable {
             turnFailed: piece.turnFailed,
             systemLine: piece.systemLine,
           });
-        } else if (coveredSeqs.has(seq) || seq <= maxAggCovered) {
+        } else if (
+          coveredSeqs.has(seq) ||
+          seq <= maxAggCovered ||
+          (!turn.saved &&
+            turn.aggregateByKind.size > 0 &&
+            turn.aggregateCoveredRanges.some(([s, e]) => seq >= s && seq <= e))
+        ) {
           // Covered either by `turnEndPieceSeq`, a multi-seq complete block, or bridge-reported aggregate coverage.
           flushMissing();
         } else {

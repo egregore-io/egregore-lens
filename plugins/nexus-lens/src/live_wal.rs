@@ -16,7 +16,7 @@
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -25,7 +25,7 @@ pub const MAX_TURN_BYTES: usize = 1024 * 1024;
 pub const MAX_OPEN_TURNS: usize = 256;
 const MAX_MAP_ITEMS: usize = 128;
 const MAX_TEXT_KINDS: usize = 32;
-const MAX_EXTRA_PIECE_SEQS: usize = 64;
+const MAX_COVERAGE_RANGES: usize = 64;
 const MIN_SHRINK_CAP: usize = 4096;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -104,14 +104,84 @@ pub struct TurnSnapshot {
     pub frames: Vec<Value>,
 }
 
+/// Sorted, disjoint, non-adjacent inclusive ranges of turn-wide 1-based `pieceSeq`s.
+#[derive(Debug, Clone, Default)]
+struct SeqCoverage {
+    ranges: Vec<(u64, u64)>,
+}
+
+impl SeqCoverage {
+    fn contains(&self, seq: u64) -> bool {
+        self.ranges.iter().any(|&(s, e)| seq >= s && seq <= e)
+    }
+
+    fn contiguous_prefix(&self) -> u64 {
+        match self.ranges.first() {
+            Some(&(1, end)) => end,
+            _ => 0,
+        }
+    }
+
+    fn insert(&mut self, seq: u64) -> bool {
+        if seq == 0 || self.contains(seq) {
+            return false;
+        }
+        let mut merged_start = seq;
+        let mut merged_end = seq;
+        let mut left = self.ranges.len();
+        let mut right = 0;
+        let mut any = false;
+        for (i, &(s, e)) in self.ranges.iter().enumerate() {
+            if seq.saturating_add(1) >= s && e.saturating_add(1) >= seq {
+                merged_start = merged_start.min(s);
+                merged_end = merged_end.max(e);
+                left = left.min(i);
+                right = i + 1;
+                any = true;
+            }
+        }
+        if any {
+            self.ranges
+                .splice(left..right, std::iter::once((merged_start, merged_end)));
+            return true;
+        }
+        if self.ranges.len() >= MAX_COVERAGE_RANGES {
+            return false;
+        }
+        let pos = self.ranges.partition_point(|&(s, _)| s < seq);
+        self.ranges.insert(pos, (seq, seq));
+        true
+    }
+
+    fn insert_prefix(&mut self, seq: u64) -> bool {
+        if self.insert(seq) {
+            return true;
+        }
+        if seq == 0 || self.contains(seq) {
+            return false;
+        }
+        // Only non-text pieces can occupy disjoint ranges above the contiguous prefix.
+        // Evicting the farthest disjoint range keeps prefix coverage exact and duplicate-free
+        // without exceeding MAX_COVERAGE_RANGES.
+        if self.ranges.len() >= MAX_COVERAGE_RANGES
+            && self.ranges.last().is_some_and(|&(s, _)| seq < s)
+        {
+            self.ranges.pop();
+            return self.insert(seq);
+        }
+        false
+    }
+}
+
 #[derive(Debug, Clone)]
 struct TextSlot {
     text: String,
     live_seq: Option<u64>,
     step: Option<u64>,
     occurred_at: Option<i64>,
-    covered_through_piece_seq: u64,
-    extra_piece_seqs: BTreeSet<u64>,
+    /// Out-of-order text pieces waiting for a missing turn-wide `pieceSeq` gap below them.
+    /// Empty for in-order turns; flushed into `text` in strict ascending `pieceSeq` order.
+    pending_ooo: BTreeMap<u64, (String, Option<u64>, Option<u64>, Option<i64>)>,
 }
 
 impl TextSlot {
@@ -121,25 +191,24 @@ impl TextSlot {
             live_seq: None,
             step: None,
             occurred_at: None,
-            covered_through_piece_seq: 0,
-            extra_piece_seqs: BTreeSet::new(),
+            pending_ooo: BTreeMap::new(),
         }
     }
 
-    fn record_piece_seq(&mut self, seq: u64) {
-        if seq == 0 || seq <= self.covered_through_piece_seq {
-            return;
+    fn update_meta(
+        &mut self,
+        live_seq: Option<u64>,
+        step: Option<u64>,
+        occurred_at: Option<i64>,
+    ) {
+        if let Some(seq) = live_seq {
+            self.live_seq = Some(self.live_seq.map_or(seq, |cur| cur.max(seq)));
         }
-        if seq == self.covered_through_piece_seq.saturating_add(1) {
-            self.covered_through_piece_seq = seq;
-            while self
-                .extra_piece_seqs
-                .remove(&self.covered_through_piece_seq.saturating_add(1))
-            {
-                self.covered_through_piece_seq = self.covered_through_piece_seq.saturating_add(1);
-            }
-        } else if self.extra_piece_seqs.len() < MAX_EXTRA_PIECE_SEQS {
-            self.extra_piece_seqs.insert(seq);
+        if step.is_some() {
+            self.step = step;
+        }
+        if occurred_at.is_some() {
+            self.occurred_at = occurred_at;
         }
     }
 }
@@ -149,6 +218,8 @@ struct RunningTurn {
     text_by_kind: BTreeMap<String, TextSlot>,
     tool_calls: BTreeMap<String, Value>,
     questions: BTreeMap<String, Value>,
+    /// Turn-wide `pieceSeq` coverage across all piece kinds.
+    coverage: SeqCoverage,
     truncated: bool,
     ended: bool,
     touched_seq: u64,
@@ -161,6 +232,7 @@ impl RunningTurn {
             text_by_kind: BTreeMap::new(),
             tool_calls: BTreeMap::new(),
             questions: BTreeMap::new(),
+            coverage: SeqCoverage::default(),
             truncated: false,
             ended: false,
             touched_seq,
@@ -171,6 +243,9 @@ impl RunningTurn {
         let mut total = 0usize;
         for (k, v) in &self.text_by_kind {
             total = total.saturating_add(k.len()).saturating_add(v.text.len());
+            for (t, _, _, _) in v.pending_ooo.values() {
+                total = total.saturating_add(t.len());
+            }
         }
         for (k, v) in &self.tool_calls {
             total = total.saturating_add(k.len()).saturating_add(json_size_hint(v));
@@ -179,6 +254,31 @@ impl RunningTurn {
             total = total.saturating_add(k.len()).saturating_add(json_size_hint(v));
         }
         total
+    }
+
+    /// Flush any out-of-order text pieces across all kinds whose `pieceSeq` is now contiguous
+    /// with the turn-wide prefix, preserving strict ascending `pieceSeq` order.
+    fn drain_contiguous_pending(&mut self) {
+        loop {
+            let next = self.coverage.contiguous_prefix().saturating_add(1);
+            let mut matched_kind: Option<String> = None;
+            for (kind, slot) in &self.text_by_kind {
+                if slot.pending_ooo.contains_key(&next) {
+                    matched_kind = Some(kind.clone());
+                    break;
+                }
+            }
+            let Some(kind) = matched_kind else {
+                break;
+            };
+            if let Some(slot) = self.text_by_kind.get_mut(&kind)
+                && let Some((txt, lseq, step, ts)) = slot.pending_ooo.remove(&next)
+            {
+                slot.text.push_str(&txt);
+                slot.update_meta(lseq, step, ts);
+                self.coverage.insert_prefix(next);
+            }
+        }
     }
 
     fn trim_to_budget(&mut self) {
@@ -218,7 +318,7 @@ impl RunningTurn {
                         cut += 1;
                     }
                     slot.text.drain(..cut);
-                    if slot.text.is_empty() {
+                    if slot.text.is_empty() && slot.pending_ooo.is_empty() {
                         remove_key = true;
                     } else if slot.text.capacity() > slot.text.len().saturating_mul(2).max(MIN_SHRINK_CAP) {
                         slot.text.shrink_to(slot.text.len().max(MIN_SHRINK_CAP));
@@ -227,6 +327,27 @@ impl RunningTurn {
                 }
                 if remove_key {
                     self.text_by_kind.remove(&kind);
+                }
+                continue;
+            }
+            if let Some(ooo_kind) = self
+                .text_by_kind
+                .iter()
+                .find(|(_, s)| !s.pending_ooo.is_empty())
+                .map(|(k, _)| k.clone())
+            {
+                let mut remove_key = false;
+                if let Some(slot) = self.text_by_kind.get_mut(&ooo_kind) {
+                    if let Some(oldest_seq) = slot.pending_ooo.keys().next().copied() {
+                        slot.pending_ooo.remove(&oldest_seq);
+                        self.truncated = true;
+                    }
+                    if slot.text.is_empty() && slot.pending_ooo.is_empty() {
+                        remove_key = true;
+                    }
+                }
+                if remove_key {
+                    self.text_by_kind.remove(&ooo_kind);
                 }
                 continue;
             }
@@ -266,12 +387,17 @@ impl RunningTurn {
                     .or_else(|| frame["data"]["id"].as_str())
                     .unwrap_or("default")
                     .to_string();
+                let pseq = frame["data"]["pieceSeq"].as_u64().filter(|&v| v > 0);
                 self.questions.insert(qid, frame.clone());
                 while self.questions.len() > MAX_MAP_ITEMS {
                     if let Some(k) = self.questions.keys().next().cloned() {
                         self.questions.remove(&k);
                         self.truncated = true;
                     }
+                }
+                if let Some(s) = pseq {
+                    self.coverage.insert(s);
+                    self.drain_contiguous_pending();
                 }
             }
             "live.settled" => {
@@ -280,6 +406,10 @@ impl RunningTurn {
                     .or_else(|| frame["data"]["id"].as_str())
                 {
                     self.questions.remove(qid);
+                }
+                if let Some(s) = frame["data"]["pieceSeq"].as_u64().filter(|&v| v > 0) {
+                    self.coverage.insert(s);
+                    self.drain_contiguous_pending();
                 }
             }
             _ => {
@@ -294,6 +424,7 @@ impl RunningTurn {
                     .or_else(|| payload["tool_call_id"].as_str())
                     .or_else(|| payload["callId"].as_str())
                     .or_else(|| frame["data"]["toolCallId"].as_str());
+                let pseq = frame["data"]["pieceSeq"].as_u64().filter(|&v| v > 0);
                 if let Some(id) = tool_id.filter(|s| !s.is_empty()) {
                     let slot = format!("{id}:{kind}");
                     self.tool_calls.insert(slot, frame.clone());
@@ -303,28 +434,51 @@ impl RunningTurn {
                             self.truncated = true;
                         }
                     }
+                    if let Some(s) = pseq {
+                        self.coverage.insert(s);
+                        self.drain_contiguous_pending();
+                    }
                 } else if let Some(text) = payload["text"]
                     .as_str()
                     .or_else(|| payload["delta"].as_str())
                     .or_else(|| payload["content"].as_str())
                 {
                     if !text.is_empty() {
-                        let slot = self
-                            .text_by_kind
-                            .entry(kind.to_string())
-                            .or_insert_with(TextSlot::new);
-                        slot.text.push_str(text);
-                        if let Some(seq) = frame_seq {
-                            slot.live_seq = Some(slot.live_seq.map_or(seq, |cur| cur.max(seq)));
-                        }
-                        if let Some(pseq) = frame["data"]["pieceSeq"].as_u64() {
-                            slot.record_piece_seq(pseq);
-                        }
-                        if frame_step.is_some() {
-                            slot.step = frame_step;
-                        }
-                        if frame_ts.is_some() {
-                            slot.occurred_at = frame_ts;
+                        if let Some(s) = pseq {
+                            // Drop duplicate pieceSeq before appending text.
+                            if self.coverage.contains(s)
+                                || self
+                                    .text_by_kind
+                                    .values()
+                                    .any(|slot| slot.pending_ooo.contains_key(&s))
+                            {
+                                return;
+                            }
+                            let next_expected = self.coverage.contiguous_prefix().saturating_add(1);
+                            let slot = self
+                                .text_by_kind
+                                .entry(kind.to_string())
+                                .or_insert_with(TextSlot::new);
+                            if s == next_expected {
+                                slot.text.push_str(text);
+                                slot.update_meta(frame_seq, frame_step, frame_ts);
+                                self.coverage.insert_prefix(s);
+                                self.drain_contiguous_pending();
+                            } else if slot.pending_ooo.len() < MAX_MAP_ITEMS {
+                                slot.pending_ooo.insert(
+                                    s,
+                                    (text.to_string(), frame_seq, frame_step, frame_ts),
+                                );
+                            } else {
+                                self.truncated = true;
+                            }
+                        } else {
+                            let slot = self
+                                .text_by_kind
+                                .entry(kind.to_string())
+                                .or_insert_with(TextSlot::new);
+                            slot.text.push_str(text);
+                            slot.update_meta(frame_seq, frame_step, frame_ts);
                         }
                     }
                 } else {
@@ -335,6 +489,10 @@ impl RunningTurn {
                             self.truncated = true;
                         }
                     }
+                    if let Some(s) = pseq {
+                        self.coverage.insert(s);
+                        self.drain_contiguous_pending();
+                    }
                 }
             }
         }
@@ -343,53 +501,81 @@ impl RunningTurn {
 
     fn to_snapshot(&self) -> TurnSnapshot {
         let mut frames = Vec::new();
+        let covered_prefix = self.coverage.contiguous_prefix();
+        let extra_ranges: Vec<[u64; 2]> = self
+            .coverage
+            .ranges
+            .iter()
+            .filter(|&&(s, _)| !(s == 1 && covered_prefix > 0))
+            .map(|&(s, e)| [s, e])
+            .collect();
         for (kind, slot) in &self.text_by_kind {
-            if slot.text.is_empty() && !self.truncated {
-                continue;
-            }
-            let mut frame = json!({
-                "event": "live.piece",
-                "sessionId": self.meta.session_id,
-                "agentId": self.meta.agent_id,
-                "helperId": self.meta.helper_id,
-                "bootId": self.meta.boot_id,
-                "liveSeq": slot.live_seq,
-                "step": slot.step,
-                "occurredAt": slot.occurred_at,
-                "walKey": self.meta.wal_key,
-                "data": {
-                    "pieceKind": kind,
-                    "turnId": self.meta.turn_id,
-                    "aggregate": true,
-                    "truncated": self.truncated,
-                    "payload": { "text": slot.text },
+            if !slot.text.is_empty() || self.truncated {
+                let mut frame = json!({
+                    "event": "live.piece",
+                    "sessionId": self.meta.session_id,
+                    "agentId": self.meta.agent_id,
+                    "helperId": self.meta.helper_id,
+                    "bootId": self.meta.boot_id,
+                    "liveSeq": slot.live_seq,
+                    "step": slot.step,
+                    "occurredAt": slot.occurred_at,
+                    "walKey": self.meta.wal_key,
+                    "data": {
+                        "pieceKind": kind,
+                        "turnId": self.meta.turn_id,
+                        "aggregate": true,
+                        "truncated": self.truncated,
+                        "payload": { "text": slot.text },
+                    }
+                });
+                if !self.truncated
+                    && let Some(obj) = frame["data"].as_object_mut()
+                {
+                    obj.remove("truncated");
                 }
-            });
-            if !self.truncated
-                && let Some(obj) = frame["data"].as_object_mut()
-            {
-                obj.remove("truncated");
+                if self.ended
+                    && let Some(obj) = frame["data"].as_object_mut()
+                {
+                    obj.insert("ended".into(), json!(true));
+                }
+                if covered_prefix > 0
+                    && let Some(obj) = frame["data"].as_object_mut()
+                {
+                    obj.insert("coveredThroughPieceSeq".into(), json!(covered_prefix));
+                }
+                if !extra_ranges.is_empty()
+                    && let Some(obj) = frame["data"].as_object_mut()
+                {
+                    obj.insert("coveredPieceRanges".into(), json!(extra_ranges));
+                }
+                frames.push(frame);
             }
-            if self.ended
-                && let Some(obj) = frame["data"].as_object_mut()
-            {
-                obj.insert("ended".into(), json!(true));
+            for (&pseq, (txt, lseq, step, ts)) in &slot.pending_ooo {
+                let mut pf = json!({
+                    "event": "live.piece",
+                    "sessionId": self.meta.session_id,
+                    "agentId": self.meta.agent_id,
+                    "helperId": self.meta.helper_id,
+                    "bootId": self.meta.boot_id,
+                    "liveSeq": lseq,
+                    "step": step,
+                    "occurredAt": ts,
+                    "walKey": self.meta.wal_key,
+                    "data": {
+                        "pieceKind": kind,
+                        "turnId": self.meta.turn_id,
+                        "pieceSeq": pseq,
+                        "payload": { "text": txt },
+                    }
+                });
+                if self.ended
+                    && let Some(obj) = pf["data"].as_object_mut()
+                {
+                    obj.insert("ended".into(), json!(true));
+                }
+                frames.push(pf);
             }
-            if slot.covered_through_piece_seq > 0
-                && let Some(obj) = frame["data"].as_object_mut()
-            {
-                obj.insert(
-                    "coveredThroughPieceSeq".into(),
-                    json!(slot.covered_through_piece_seq),
-                );
-            }
-            if !slot.extra_piece_seqs.is_empty()
-                && let Some(obj) = frame["data"].as_object_mut()
-            {
-                let seqs: Vec<u64> = slot.extra_piece_seqs.iter().copied().collect();
-                obj.insert("pieceSeqs".into(), json!(seqs));
-            }
-            frames.push(frame);
         }
         for frame in self.tool_calls.values() {
             frames.push(frame.clone());
@@ -613,7 +799,7 @@ impl LiveWal {
             rebuilt.apply_frame(f);
         }
         rebuilt.truncated |= snapshot_truncated;
-        rebuilt.ended = snapshot_ended;
+        rebuilt.ended |= snapshot_ended;
         st.turns.insert(key.clone(), rebuilt);
         st.evict_excess();
         key
@@ -881,51 +1067,114 @@ mod tests {
     }
 
     #[test]
-    fn aggregate_tracks_exact_piece_seq_coverage_without_hiding_gaps() {
+    fn turn_wide_coverage_ranges_handle_cross_kind_cap_out_of_order_and_duplicates() {
         let home = tempdir().unwrap();
         let wal = LiveWal::open(home.path());
 
-        // Contiguous 1, 2 -> coveredThroughPieceSeq=2, no extra pieceSeqs.
+        // 1. Cross-kind contiguous run past old 64-entry cap: thinking 1, then text 2..=66.
         wal.apply_frame(
-            "s_c1",
+            "s_cw",
             None,
-            Some("a_c"),
-            "t_c1",
+            Some("a_cw"),
+            "t_cw",
             Some("boot_1"),
-            &json!({"event": "live.piece", "liveSeq": 1, "data": {"pieceKind": "text", "turnId": "t_c1", "pieceSeq": 1, "payload": {"text": "A"}}}),
+            &json!({"event": "live.piece", "liveSeq": 1, "data": {"pieceKind": "thinking", "turnId": "t_cw", "pieceSeq": 1, "payload": {"text": "T"}}}),
         );
-        wal.apply_frame(
-            "s_c1",
-            None,
-            Some("a_c"),
-            "t_c1",
-            Some("boot_1"),
-            &json!({"event": "live.piece", "liveSeq": 2, "data": {"pieceKind": "text", "turnId": "t_c1", "pieceSeq": 2, "payload": {"text": "B"}}}),
-        );
-        // Gapped 1, 3 -> coveredThroughPieceSeq=1, pieceSeqs=[3].
-        wal.apply_frame(
-            "s_c2",
-            None,
-            Some("a_c"),
-            "t_c2",
-            Some("boot_1"),
-            &json!({"event": "live.piece", "liveSeq": 3, "data": {"pieceKind": "text", "turnId": "t_c2", "pieceSeq": 1, "payload": {"text": "A"}}}),
-        );
-        wal.apply_frame(
-            "s_c2",
-            None,
-            Some("a_c"),
-            "t_c2",
-            Some("boot_1"),
-            &json!({"event": "live.piece", "liveSeq": 4, "data": {"pieceKind": "text", "turnId": "t_c2", "pieceSeq": 3, "payload": {"text": "C"}}}),
-        );
+        for s in 2..=66_u64 {
+            wal.apply_frame(
+                "s_cw",
+                None,
+                Some("a_cw"),
+                "t_cw",
+                Some("boot_1"),
+                &json!({"event": "live.piece", "liveSeq": s, "data": {"pieceKind": "text", "turnId": "t_cw", "pieceSeq": s, "payload": {"text": "x"}}}),
+            );
+        }
+        let snap_cw = wal.snapshot_all();
+        let cw = snap_cw.iter().find(|t| t.turn_id.as_deref() == Some("t_cw")).unwrap();
+        let cw_text = cw.frames.iter().find(|f| f["data"]["pieceKind"] == "text").unwrap();
+        assert_eq!(cw_text["data"]["coveredThroughPieceSeq"], 66);
+        assert!(cw_text["data"].get("coveredPieceRanges").is_none());
+        assert_eq!(cw_text["data"]["payload"]["text"].as_str().unwrap().len(), 65);
 
-        let snap = wal.snapshot_all();
-        let c1 = snap.iter().find(|t| t.turn_id.as_deref() == Some("t_c1")).unwrap();
-        let c2 = snap.iter().find(|t| t.turn_id.as_deref() == Some("t_c2")).unwrap();
-        assert_eq!(c1.frames[0]["data"]["coveredThroughPieceSeq"], 2);
-        assert!(c1.frames[0]["data"].get("pieceSeqs").is_none());
-        assert_eq!(c2.frames[0]["data"]["coveredThroughPieceSeq"], 1);
-        assert_eq!(c2.frames[0]["data"]["pieceSeqs"], json!([3]));
+        // 2. Out-of-order 1, 3, 2 and duplicates -> "ABC" (never "ACB"), coveredThroughPieceSeq=3.
+        wal.apply_frame(
+            "s_ooo",
+            None,
+            Some("a_cw"),
+            "t_ooo",
+            Some("boot_1"),
+            &json!({"event": "live.piece", "liveSeq": 10, "data": {"pieceKind": "text", "turnId": "t_ooo", "pieceSeq": 1, "payload": {"text": "A"}}}),
+        );
+        wal.apply_frame(
+            "s_ooo",
+            None,
+            Some("a_cw"),
+            "t_ooo",
+            Some("boot_1"),
+            &json!({"event": "live.piece", "liveSeq": 11, "data": {"pieceKind": "text", "turnId": "t_ooo", "pieceSeq": 1, "payload": {"text": "A"}}}),
+        );
+        wal.apply_frame(
+            "s_ooo",
+            None,
+            Some("a_cw"),
+            "t_ooo",
+            Some("boot_1"),
+            &json!({"event": "live.piece", "liveSeq": 12, "data": {"pieceKind": "text", "turnId": "t_ooo", "pieceSeq": 3, "payload": {"text": "C"}}}),
+        );
+        wal.apply_frame(
+            "s_ooo",
+            None,
+            Some("a_cw"),
+            "t_ooo",
+            Some("boot_1"),
+            &json!({"event": "live.piece", "liveSeq": 13, "data": {"pieceKind": "text", "turnId": "t_ooo", "pieceSeq": 3, "payload": {"text": "C"}}}),
+        );
+        // Before 2 arrives: aggregate covers only 1 ("A"), pending frame keeps pieceSeq 3 ("C").
+        let mid_snap = wal.snapshot_all();
+        let ooo_mid = mid_snap.iter().find(|t| t.turn_id.as_deref() == Some("t_ooo")).unwrap();
+        let mid_agg = ooo_mid.frames.iter().find(|f| f["data"]["aggregate"] == true).unwrap();
+        let mid_pending = ooo_mid.frames.iter().find(|f| f["data"]["pieceSeq"] == 3).unwrap();
+        assert_eq!(mid_agg["data"]["payload"]["text"], "A");
+        assert_eq!(mid_agg["data"]["coveredThroughPieceSeq"], 1);
+        assert_eq!(mid_pending["data"]["payload"]["text"], "C");
+
+        // Arrival of 2 flushes 2 and 3 in strict ascending order -> "ABC", coveredThrough=3.
+        wal.apply_frame(
+            "s_ooo",
+            None,
+            Some("a_cw"),
+            "t_ooo",
+            Some("boot_1"),
+            &json!({"event": "live.piece", "liveSeq": 14, "data": {"pieceKind": "text", "turnId": "t_ooo", "pieceSeq": 2, "payload": {"text": "B"}}}),
+        );
+        wal.apply_frame(
+            "s_ooo",
+            None,
+            Some("a_cw"),
+            "t_ooo",
+            Some("boot_1"),
+            &json!({"event": "live.piece", "liveSeq": 15, "data": {"pieceKind": "text", "turnId": "t_ooo", "pieceSeq": 2, "payload": {"text": "B"}}}),
+        );
+        let end_snap = wal.snapshot_all();
+        let ooo_end = end_snap.iter().find(|t| t.turn_id.as_deref() == Some("t_ooo")).unwrap();
+        assert_eq!(ooo_end.frames.len(), 1);
+        assert_eq!(ooo_end.frames[0]["data"]["payload"]["text"], "ABC");
+        assert_eq!(ooo_end.frames[0]["data"]["coveredThroughPieceSeq"], 3);
+
+        // 3. SeqCoverage cap boundaries: 64 disjoint ranges accepted, 65th unmergeable rejected.
+        let mut cov = SeqCoverage::default();
+        for i in 0..MAX_COVERAGE_RANGES as u64 {
+            assert!(cov.insert(i * 2 + 1), "range {i} must fit");
+        }
+        assert_eq!(cov.ranges.len(), MAX_COVERAGE_RANGES);
+        assert!(
+            !cov.insert((MAX_COVERAGE_RANGES as u64) * 2 + 1),
+            "65th disjoint range must be rejected rather than overflowing"
+        );
+        // Merging across an existing bridge still succeeds at the cap.
+        assert!(cov.insert(2), "bridging two existing ranges must succeed at cap");
+        assert_eq!(cov.ranges.len(), MAX_COVERAGE_RANGES - 1);
+        assert_eq!(cov.contiguous_prefix(), 3);
     }
 }

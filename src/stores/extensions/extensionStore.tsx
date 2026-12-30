@@ -194,6 +194,16 @@ export function buildExtensionSurfaceOpenInputs(
 
   const companionInputs = match.extension.surfaces
     .filter((surface) => surface.companionOf === args.surfaceId)
+    // Opening the Action Board leaves the right rail alone; its detail editor
+    // opens only when requested (detail=1 or clicking a ticket).
+    .filter(
+      (surface) =>
+        !(
+          args.extensionId === "lens.action-board" &&
+          args.surfaceId === "action-board" &&
+          surface.id === "action-board-detail"
+        ),
+    )
     .filter((surface) => shouldOpenAsTiledSurface(surface.preferredChrome))
     .map((surface) =>
       buildExtensionSurfaceOpenInput({

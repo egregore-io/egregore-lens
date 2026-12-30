@@ -281,7 +281,7 @@ describe("Action Board rail ticket open regression", () => {
         { wrapper: FullProviderWrapper },
       );
 
-      // 1. Initial Action Board open (mounts main + companion detail), then first-mount closes right.
+      // 1. Initial Action Board open leaves the right rail closed and never auto-opens action-board-detail.
       act(() => {
         result.current.navigation.to({
           kind: "extension-surface",
@@ -291,10 +291,12 @@ describe("Action Board rail ticket open regression", () => {
           title: "Action Board",
         });
       });
-      act(() => {
-        result.current.layout.closeRegion("right");
-      });
       expect(result.current.layout.state.regions.right.mode).toBe("closed");
+      expect(
+        Object.values(result.current.layout.state.surfaces).some(
+          (surface) => surface.extensionSurfaceId === "action-board-detail",
+        ),
+      ).toBe(false);
 
       // 2. Switching a rail filter/view updates params on the already-mounted board without re-opening action-board-detail.
       act(() => {
@@ -380,7 +382,7 @@ describe("Action Board rail ticket open regression", () => {
         { wrapper: FullProviderWrapper },
       );
 
-      // Open Action Board with action-board-detail actively OPEN in the right rail.
+      // Open Action Board, then simulate a legacy exclusive action-board-detail actively OPEN in the right rail.
       act(() => {
         result.current.navigation.to({
           kind: "extension-surface",
@@ -388,6 +390,17 @@ describe("Action Board rail ticket open regression", () => {
           extensionSurfaceId: "action-board",
           params: {},
           title: "Action Board",
+        });
+        result.current.layout.openSurface({
+          kind: "extension",
+          surfaceId: "legacy-action-board-detail",
+          extensionId: "lens.action-board",
+          extensionSurfaceId: "action-board-detail",
+          regionAffinity: "right",
+          regionClaim: "exclusive",
+          companionOf: { extensionId: "lens.action-board", extensionSurfaceId: "action-board" },
+          exit: { kind: "close-surface", surfaceId: "legacy-action-board-detail" },
+          title: "Action",
         });
       });
       expect(result.current.layout.state.regions.right.mode).toBe("open");
@@ -434,7 +447,7 @@ describe("Action Board rail ticket open regression", () => {
         { wrapper: FullProviderWrapper },
       );
 
-      // Open Action Board (mounts action-board-detail in right), then seed right.previousTree
+      // Open Action Board with a legacy exclusive action-board-detail in right, then seed right.previousTree
       // with both action-board-detail and a sibling Files tab (parked.length === 2).
       act(() => {
         result.current.navigation.to({
@@ -443,6 +456,17 @@ describe("Action Board rail ticket open regression", () => {
           extensionSurfaceId: "action-board",
           params: {},
           title: "Action Board",
+        });
+        result.current.layout.openSurface({
+          kind: "extension",
+          surfaceId: "legacy-parked-action-board-detail",
+          extensionId: "lens.action-board",
+          extensionSurfaceId: "action-board-detail",
+          regionAffinity: "right",
+          regionClaim: "exclusive",
+          companionOf: { extensionId: "lens.action-board", extensionSurfaceId: "action-board" },
+          exit: { kind: "close-surface", surfaceId: "legacy-parked-action-board-detail" },
+          title: "Action",
         });
       });
       act(() => {
@@ -561,6 +585,157 @@ describe("Action Board rail ticket open regression", () => {
       ).toBe(true);
     } finally {
       await codingExt.dispose();
+      await extension.dispose();
+    }
+  });
+
+  it("keeps right rail and bottom drawer intact across Action Board, app page, and chat, and opens shared detail beside tabs", async () => {
+    const extension = registerBundledExtension(
+      {
+        id: "lens.action-board",
+        name: "Action Board",
+        description: "Action Board keep-rail regression fixture",
+        status: "installed",
+        Icon: () => null,
+      },
+      (host) => {
+        host.surfaces.register({
+          id: "action-board",
+          label: "Action Board",
+          description: "Board",
+          preferredChrome: "main",
+          preferredSlot: "main",
+          headerInset: "offset",
+          restorableParams: ["filter", "project", "view"],
+          Render: () => null,
+        });
+        host.surfaces.register({
+          id: "action-board-detail",
+          label: "Action",
+          description: "Shared detail editor",
+          listed: false,
+          preferredChrome: "inspector",
+          preferredSlot: "right",
+          regionClaim: "shared",
+          companionOf: "action-board",
+          Render: () => null,
+        });
+      },
+      { source: "manifest" },
+    );
+    try {
+      const { result } = renderHook(
+        () => ({ layout: useLayoutPort(), navigation: useNavigation() }),
+        { wrapper: FullProviderWrapper },
+      );
+
+      let rightChatId = "";
+      let rightFilesId = "";
+      let bottomTerminalId = "";
+      let mainChatId = "";
+      act(() => {
+        mainChatId = result.current.layout.openSurface({
+          kind: "chat",
+          regionAffinity: "main",
+          placement: "tab",
+          title: "Main Chat",
+          params: { sessionId: "main-session" },
+        });
+        rightChatId = result.current.layout.openSurface({
+          kind: "chat",
+          regionAffinity: "right",
+          placement: "tab",
+          title: "Right Chat",
+          params: { sessionId: "right-session" },
+        });
+        rightFilesId = result.current.layout.openSurface({
+          kind: "files",
+          regionAffinity: "right",
+          placement: "tab",
+          title: "Files",
+        });
+        bottomTerminalId = result.current.layout.openSurface({
+          kind: "terminal",
+          regionAffinity: "bottom",
+          placement: "tab",
+          title: "Terminal",
+        });
+        result.current.layout.resizeRegion("right", 0.37);
+        result.current.layout.resizeRegion("bottom", 0.28);
+        result.current.layout.focusSurface(rightFilesId);
+      });
+
+      const assertUnchanged = () => {
+        const { right, bottom } = result.current.layout.state.regions;
+        expect(right.mode).toBe("open");
+        expect(surfaceIdsInTree(right.tree)).toEqual([rightChatId, rightFilesId]);
+        expect(right.activeSurfaceId).toBe(rightFilesId);
+        expect(right.size).toBe(0.37);
+        expect(bottom.mode).toBe("open");
+        expect(surfaceIdsInTree(bottom.tree)).toEqual([bottomTerminalId]);
+        expect(bottom.size).toBe(0.28);
+      };
+
+      assertUnchanged();
+
+      // Open Action Board in main: right rail & bottom drawer stay untouched with no detail auto-open.
+      act(() => {
+        result.current.navigation.to({
+          kind: "extension-surface",
+          extensionId: "lens.action-board",
+          extensionSurfaceId: "action-board",
+          params: { filter: "all" },
+          title: "Action Board",
+        });
+      });
+      assertUnchanged();
+      expect(
+        Object.values(result.current.layout.state.surfaces).some(
+          (surface) => surface.extensionSurfaceId === "action-board-detail",
+        ),
+      ).toBe(false);
+
+      // Navigate to an app page: right rail & bottom drawer stay untouched.
+      act(() => {
+        result.current.navigation.to({ kind: "app-page", page: "agents" });
+      });
+      assertUnchanged();
+
+      // Return to chat in main: right rail & bottom drawer stay untouched.
+      act(() => {
+        result.current.layout.focusSurface(mainChatId);
+      });
+      assertUnchanged();
+
+      // Re-open Action Board and explicitly open shared detail: added next to existing tabs.
+      act(() => {
+        result.current.navigation.to({
+          kind: "extension-surface",
+          extensionId: "lens.action-board",
+          extensionSurfaceId: "action-board",
+          params: {},
+          title: "Action Board",
+        });
+        result.current.layout.openSurface({
+          kind: "extension",
+          extensionId: "lens.action-board",
+          extensionSurfaceId: "action-board-detail",
+          regionAffinity: "right",
+          regionClaim: "shared",
+          companionOf: { extensionId: "lens.action-board", extensionSurfaceId: "action-board" },
+          title: "Action",
+        });
+      });
+      const rightAfterDetail = result.current.layout.state.regions.right;
+      expect(rightAfterDetail.mode).toBe("open");
+      const detailIds = surfaceIdsInTree(rightAfterDetail.tree);
+      expect(detailIds).toHaveLength(3);
+      expect(detailIds.slice(0, 2)).toEqual([rightChatId, rightFilesId]);
+      expect(result.current.layout.state.surfaces[detailIds[2]!]?.extensionSurfaceId).toBe(
+        "action-board-detail",
+      );
+      expect(rightAfterDetail.size).toBe(0.37);
+    } finally {
       await extension.dispose();
     }
   });

@@ -354,7 +354,9 @@ describe("Conversation model choice with bridge switches off", () => {
     disposers.push(() => reach.dispose(), registerNexusDraftCarrier(ui));
     const Conversation = makeConversation(ui);
     const params = { mode: "dm", target: "worker", ...AUTHORITY, gatewayUrl: GATEWAY, node };
-    const tab = { id: "pane", kind: "extension", title: "Chat", params } as SurfaceInstance;
+    const tab: SurfaceInstance = {
+      id: "pane", kind: "extension", title: "Chat", params, closePolicy: "close-leaf", regionAffinity: "main",
+    };
     const views = (corner: boolean) => <>
       <SurfaceFrameContext.Provider value={{ key: tab.id, placement: "main", underAppHeader: false }}>
         <Conversation params={params} active updateParams={() => {}} />

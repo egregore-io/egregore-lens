@@ -349,7 +349,10 @@ export function SessionWedgeCheckBand({
 }) {
   const sessionId = sessionAuthority?.sessionId ?? laneMember?.sessionId ?? null;
   const agentId = sessionAuthority?.agentId ?? laneMember?.agentId ?? null;
-  const gatewayUrl = sessionAuthority?.gatewayUrl ?? null;
+  const gatewayUrl =
+    sessionAuthority?.gatewayUrl ??
+    ui.store?.getSnapshot?.().status?.gatewayUrl ??
+    null;
   const isLocalSession = Boolean(
     sessionId &&
       !laneMember?.remote &&

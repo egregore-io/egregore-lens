@@ -1100,6 +1100,10 @@ export class BridgeHistoryController {
     }
   }
 
+  isStarted(): boolean {
+    return this.unsubscribe !== null;
+  }
+
   isActive(): boolean {
     return (
       this.unsubscribe !== null &&
@@ -1107,6 +1111,14 @@ export class BridgeHistoryController {
       this.hub.isAvailable() &&
       this.hub.hasCapability("history")
     );
+  }
+
+  hasOpenSession(
+    agentId: string | null | undefined,
+    sessionId: string | null | undefined,
+  ): boolean {
+    if (!agentId || !sessionId) return false;
+    return this.sessions.has(historyKey(agentId.trim(), sessionId.trim()));
   }
 
   openSessionCount(): number {

@@ -216,6 +216,8 @@ export function usePhonePeekGesture({ peek, go, menu, enabled = true, wrapTrigge
       const from = event.currentTarget;
       if (event.button !== 0 || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey || !owns(from, event.target)) return;
       cancelHold();
+      // A key, a screen reader and a program press without a finger: no hold or pull before it was theirs.
+      if (event.detail === 0) consumed.current = false;
       const double = open && tap.current?.from === from && performance.now() <= tap.current.until;
       cancelTap();
       if (double && !consumed.current) dismiss();

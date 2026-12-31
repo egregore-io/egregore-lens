@@ -34,7 +34,7 @@ it("opens files on one phone tap while suppressing activation after a hold", () 
   expect(go).toHaveBeenCalledOnce();
   expect(screen.queryByRole("dialog")).toBeNull();
   fireEvent.contextMenu(chip);
-  fireEvent.click(chip);
+  fireEvent.click(chip, { detail: 1 });
   expect(menu).toHaveBeenCalledOnce();
   expect(go).toHaveBeenCalledOnce();
 });

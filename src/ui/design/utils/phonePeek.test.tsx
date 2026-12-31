@@ -22,10 +22,11 @@ it.each([
   ["the hold of the system, before ours", (row: Element) => fireEvent.contextMenu(row)],
 ])("presses nothing in the menu that opened under the finger when it is lifted: %s", (_by, hold) => {
   const stop = vi.fn();
+  const preview = vi.fn();
   const beside = vi.fn();
   function Row() {
     const [menu, setMenu] = useState(false);
-    const { gesture } = usePhonePeekGesture({ open: false, dismiss() {}, peek() {}, menu: () => setMenu(true) });
+    const { gesture } = usePhonePeekGesture({ open: false, dismiss() {}, peek: preview, menu: () => setMenu(true) });
     return <>
       <div {...gesture}>Agent</div>
       {/* One entry presses on the click, as a button, the other as soon as a finger is lifted over it, as a menu. */}
@@ -49,6 +50,10 @@ it.each([
   touch(entry, "pointerup", 1);
   fireEvent.click(button, { detail: 1 });
   expect(stop).not.toHaveBeenCalled();
+  // Keyboard activation after the guard has swallowed the release.
+  act(() => { vi.advanceTimersByTime(100); });
+  fireEvent.click(row, { detail: 0 });
+  expect(preview).toHaveBeenCalledOnce();
 
   touch(button, "pointerdown", 1);
   touch(button, "pointerup", 1);

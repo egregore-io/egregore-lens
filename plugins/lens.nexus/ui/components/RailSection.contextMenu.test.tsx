@@ -114,13 +114,13 @@ describe("Nexus agent context actions", () => {
       customSnapshot.sourceEpoch = customSnapshot.rosterEpoch = 4;
       act(() => vi.advanceTimersByTime(800));
       fireEvent.pointerUp(row);
-      fireEvent.click(row);
+      fireEvent.click(row, { detail: 1 });
       expect(openAgentSession).not.toHaveBeenCalled();
       customSnapshot.sourceEpoch = customSnapshot.rosterEpoch = 3;
       fireEvent.pointerDown(row, { button: 0 });
       act(() => vi.advanceTimersByTime(800));
       fireEvent.pointerUp(row);
-      fireEvent.click(row);
+      fireEvent.click(row, { detail: 1 });
       expect(openAgentSession).toHaveBeenCalledExactlyOnceWith("drafter", scope);
       const lane = render(<Lane epoch={2} />);
       lane.rerender(<Lane epoch={3} node="remote" />);
@@ -130,7 +130,7 @@ describe("Nexus agent context actions", () => {
       expect(open).toHaveBeenCalledTimes(1);
       fireEvent.pointerDown(row, { button: 0 });
       fireEvent.pointerUp(row);
-      fireEvent.click(row);
+      fireEvent.click(row, { detail: 1 });
       expect(openAgentSession).toHaveBeenCalledTimes(2);
       expect(open).toHaveBeenCalledTimes(1);
       vi.useRealTimers();

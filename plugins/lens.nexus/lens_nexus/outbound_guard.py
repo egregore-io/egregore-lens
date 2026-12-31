@@ -227,6 +227,7 @@ def build_httpx_request(
     url: str,
     *,
     headers: Mapping[str, Any] | None = None,
+    params: Mapping[str, Any] | None = None,
     json: Any = None,
     extensions: Mapping[str, Any] | None = None,
     proof: OperatorProof | None = None,
@@ -256,6 +257,7 @@ def build_httpx_request(
         method,
         url,
         headers=rendered_headers,
+        params=params,
         json=json,
         extensions=ext or None,
     )

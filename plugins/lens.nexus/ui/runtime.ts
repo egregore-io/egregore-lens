@@ -8020,7 +8020,16 @@ export class NexusUi {
         return Promise.reject(new Error(detail));
       }
     }
-    if (this.isLocalBridgeOnlyHistoryLane(bridgeAgentId, bridgeSessionId, exact ?? authority, bridgeMember)) {
+    if (
+      this.isLocalBridgeOnlyHistoryLane(bridgeAgentId, bridgeSessionId, exact ?? authority, bridgeMember) &&
+      // A local bridge-only lane may settle without Gateway verification only
+      // when the bridge history layer actually retains it (an open chat pane or
+      // a deferred reconnect lane). An unretained direct bootstrap has neither:
+      // resolving here would leave the conversation blank with no error, so it
+      // must fall through to verification and reject.
+      (this.bridgeHistory.hasOpenSession(bridgeAgentId, bridgeSessionId) ||
+        this.deferredBridgeHistoryLanes.has(key))
+    ) {
       return Promise.resolve();
     }
     if (exact && !this.laneSourceCurrent(exact)) {
@@ -11495,9 +11504,26 @@ export class NexusUi {
     sourceNoticeKey: string | null;
     pactSourceUnavailable: boolean;
   }> | null {
-    if (!this.bridgeHistory.isActive()) return null;
+    if (!this.bridgeHistory.isActive()) {
+      // A chat pane that still holds the session open keeps its last state across
+      // a transient disconnect, so a prior history error stays visible until a
+      // real reconnect read clears it. Sessions with no viewer hide with the bridge.
+      if (!this.bridgeHistory.hasOpenSession(agentId, sessionId)) return null;
+    }
     const state = this.bridgeHistory.sessionState(agentId, sessionId);
     return state;
+  }
+
+  bridgeSessionHistoryRetryable(
+    agentId: string | null | undefined,
+    sessionId: string | null | undefined,
+  ): boolean {
+    return Boolean(
+      agentId &&
+      sessionId &&
+      this.bridgeHistory.isActive() &&
+      this.bridgeHistory.hasOpenSession(agentId, sessionId),
+    );
   }
 
   retryBridgeSessionHistory(

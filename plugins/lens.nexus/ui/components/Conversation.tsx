@@ -6932,7 +6932,11 @@ function makeLiveConversation(ui: NexusUi) {
                               </span>
                             </div>
                           );
-                        case "load-error":
+                        case "load-error": {
+                          const retryUnavailable =
+                            Boolean(bridgeHistoryState?.error) &&
+                            typeof ui.bridgeSessionHistoryRetryable === "function" &&
+                            !ui.bridgeSessionHistoryRetryable(bridgeAgentId, bridgeSessionId);
                           return (
                             <div
                               key={banner.id}
@@ -6952,6 +6956,8 @@ function makeLiveConversation(ui: NexusUi) {
                                 {mode === "session" ? (
                                   <button
                                     type="button"
+                                    disabled={retryUnavailable}
+                                    title={retryUnavailable ? "Reconnect to try again" : undefined}
                                     onClick={() => {
                                       clearDismissedCategory(bannerLaneKey, "load-error");
                                       if (bridgeHistoryState?.error && typeof ui.retryBridgeSessionHistory === "function") {
@@ -6961,7 +6967,11 @@ function makeLiveConversation(ui: NexusUi) {
                                       }
                                     }}
                                   >
-                                    {bridgeHistoryState?.error ? "Try again" : "Retry history"}
+                                    {bridgeHistoryState?.error
+                                      ? retryUnavailable
+                                        ? "Reconnect to try again"
+                                        : "Try again"
+                                      : "Retry history"}
                                   </button>
                                 ) : null}
                                 {historySilenceSignature !== null ? (
@@ -6977,6 +6987,7 @@ function makeLiveConversation(ui: NexusUi) {
                               </span>
                             </div>
                           );
+                        }
                         case "queue-authority":
                           return (
                             <div

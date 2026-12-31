@@ -1680,8 +1680,10 @@ def test_stale_empty_index_lock_is_moved_aside_and_missed_saves_recovered_with_k
     versions_dir = skill_dir / ".versions"
     versions_dir.mkdir(parents=True)
     (skill_dir / "SKILL.md").write_text("# Reviewer Skill\n", encoding="utf-8")
+    # The version log schema (ProjectSkillFileVersion) records the timestamp as "at"
+    # (role_skills writes model_dump()); an earlier draft of this fixture used "time".
     (versions_dir / "log.jsonl").write_text(
-        '{"seq":1,"id":"v1","time":1,"by":"Bob","size":17}\n',
+        '{"seq":1,"id":"v1","at":1,"by":"Bob","size":17}\n',
         encoding="utf-8",
     )
 
@@ -1706,7 +1708,7 @@ def test_stale_empty_index_lock_is_moved_aside_and_missed_saves_recovered_with_k
 
     entries = _log_entries(home)
     authors_by_file: dict[str, str] = {}
-    for oid, author, _subject in entries[1:]:
+    for oid, author, _committer_email, _subject in entries[1:]:
         for path in _commit_files(home, oid):
             if path in result.committed_paths and path not in authors_by_file:
                 authors_by_file[path] = author
@@ -1786,7 +1788,7 @@ def test_stale_index_lock_cleared_on_queued_save(tmp_path: Path, monkeypatch):
     assert list((home / ".git").glob("index.lock.stale-*"))
     assert _git(home, "show", "HEAD:docs/saved.md") == "# Saved\n"
     assert _git(home, "show", "HEAD:docs/missed.md") == "---\nauthor: Carol\n---\n# Missed\n"
-    authors = {author for _oid, author, _subj in _log_entries(home)}
+    authors = {author for _oid, author, _committer_email, _subj in _log_entries(home)}
     assert "Carol" in authors
     assert "Dave" in authors
     assert project_git.get_project_git_status(home).working is True

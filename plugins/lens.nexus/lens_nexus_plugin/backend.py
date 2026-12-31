@@ -43,6 +43,7 @@ from lens_nexus.outbound_guard import (
     OperatorAddressChangedError,
     OperatorGatewayUnavailableError,
     authorization_header,
+    build_httpx_request,
     classify_operator_proof,
     is_proof_valid_for,
     open_httpx_client,
@@ -1469,7 +1470,12 @@ class _LinkAdminTransport:
             if not _is_owner_path(path):
                 raise PluginCommandError("Unsupported desktop owner request", kind="user")
             origin = self._gateway.rstrip("/")
-            request = httpx.Request(method, origin + path, params=params or None, json=json_body)
+            # Built through the outbound guard's constructor: this Request is never
+            # dispatched by httpx — its raw path and body are signed and sent over
+            # the local daemon IPC owner channel below (loopback Gateway only).
+            request = build_httpx_request(
+                method, origin + path, params=params or None, json=json_body
+            )
             self._verify_outgoing_request(request, path, httpx.Headers())
             try:
                 status, content = await _daemon_ipc.gateway_owner_request(

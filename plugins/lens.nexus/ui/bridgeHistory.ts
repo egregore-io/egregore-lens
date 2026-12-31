@@ -1303,7 +1303,7 @@ export class BridgeHistoryController {
     }
     cancelRetry(session.headRetry);
     if (!session.pactSourceUnavailable) {
-      return this.loadFirstPage(session, { preserveOlderPages: true });
+      return this.loadFirstPage(session, { preserveOlderPages: true, explicit: true });
     }
     session.error = null;
     session.olderError = null;
@@ -1317,7 +1317,7 @@ export class BridgeHistoryController {
     this.rejectedSessions.delete(historyKey(session.agentId, session.sessionId));
     this.hub.openSessionReader(session.agentId, session.sessionId);
     session.status = "idle";
-    return this.loadFirstPage(session, { preserveOlderPages: session.loadedOlderPages });
+    return this.loadFirstPage(session, { preserveOlderPages: session.loadedOlderPages, explicit: true });
   }
 
   async retryEarlier(agentId: string, sessionId: string): Promise<void> {
@@ -1796,7 +1796,12 @@ export class BridgeHistoryController {
 
   private loadFirstPage(
     session: OpenHistorySession,
-    options: { preserveOlderPages: boolean; turnRecordedId?: string | null } = {
+    options: {
+      preserveOlderPages: boolean;
+      turnRecordedId?: string | null;
+      /** A user-initiated Retry: surface its first non-timeout failure instead of one quiet auto-retry. */
+      explicit?: boolean;
+    } = {
       preserveOlderPages: false,
     },
   ): Promise<void> {
@@ -2066,7 +2071,7 @@ export class BridgeHistoryController {
         }
         const detail = error instanceof Error && error.message ? error.message : String(error);
         current.status = current.turns.length > 0 ? "ready" : "error";
-        if (isReadTimeout(error) || current.headRetry.attempts === 0) {
+        if (isReadTimeout(error) || (!options.explicit && current.headRetry.attempts === 0)) {
           if (!current.turns.length) current.status = "loading";
           current.error = current.headRetry.attempts ? SLOW_HISTORY : null;
           scheduleRetry(current.headRetry, () => {

@@ -1238,9 +1238,12 @@ describe("Conversation model choice with bridge switches off", () => {
     // 1. Fresh inactive bridge -> subscribed WITH history -> loads actual history rows, zero Gateway calls.
     //    Also proves prior history errors stay intact across reconnect deferral until a read succeeds.
     let failHistoryRead = false;
+    let startupHistoryReads = 0;
+    let startupReplyText = "Loaded from local bridge history";
     const startup = await makeScenario({
       initialStatus: { available: false, reason: "connecting" },
       historyResponse: async () => {
+        startupHistoryReads += 1;
         if (failHistoryRead) throw new Error("bridge history temporary timeout");
         return {
           sessionId: AUTHORITY.sessionId,
@@ -1298,7 +1301,7 @@ describe("Conversation model choice with bridge switches off", () => {
                       callId: null,
                       finished: true,
                       truncated: false,
-                      text: "Loaded from local bridge history",
+                      text: startupReplyText,
                       createdAt: 1700000002000,
                     },
                   ],
@@ -1377,8 +1380,29 @@ describe("Conversation model choice with bridge switches off", () => {
     });
     expect(startupView.container.textContent).toContain("bridge history temporary timeout");
 
-    // Reconnect succeeds -> error clears only after the real read finishes.
+    // While disconnected the retained error keeps its retry disabled with reconnect feedback.
+    const retryWhileDown = () =>
+      Array.from(startupView.container.querySelectorAll("button")).find(
+        (button) =>
+          button.textContent === "Try again" ||
+          button.textContent === "Reconnect to try again",
+      ) as HTMLButtonElement | undefined;
+    const downButton = retryWhileDown();
+    expect(downButton).toBeDefined();
+    expect(downButton!.disabled).toBe(true);
+    expect(downButton!.textContent).toBe("Reconnect to try again");
+    const readsBeforeClick = startupHistoryReads;
+    fireEvent.click(downButton!);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(startupHistoryReads).toBe(readsBeforeClick);
+    expect(startupView.container.textContent).toContain("bridge history temporary timeout");
+
+    // Reconnect succeeds -> a real read returns distinct new text and settles ready.
     failHistoryRead = false;
+    startupReplyText = "Loaded after reconnect";
+    const readsBeforeReconnect = startupHistoryReads;
     startup.emit({
       type: "status",
       status: {
@@ -1394,8 +1418,16 @@ describe("Conversation model choice with bridge switches off", () => {
       replay: [],
     });
     await waitFor(() => {
+      expect(startupHistoryReads).toBeGreaterThan(readsBeforeReconnect);
+      expect(startupView.container.textContent).toContain("Loaded after reconnect");
       expect(startupView.container.textContent).not.toContain("bridge history temporary timeout");
     });
+    await waitFor(() => {
+      const state = startup.ui.bridgeSessionHistoryState(AUTHORITY.agentId, AUTHORITY.sessionId);
+      expect(state?.status).toBe("ready");
+      expect(state?.error).toBeNull();
+    });
+    expect(retryWhileDown()).toBeUndefined();
     expect(startup.gatewayCalls).toEqual([]);
     startupView.unmount();
 

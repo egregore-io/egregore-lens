@@ -91,7 +91,6 @@ def _is_non_agent_recipient(recipient_id: str) -> bool:
 # Good to know, nothing to do: these never start a turn. They go along with another notice, or
 # reach an agent while it is in a turn anyway.
 QUIET_RULES = frozenset({"closed_by_person", "reopened_by_person"})
-_IDEM_UNSAFE_RE = re.compile(r"[^A-Za-z0-9._:-]+")
 _DELIVERY_FAILURE_BACKOFF_LOCK = threading.Lock()
 _DELIVERY_FAILURE_BACKOFF: dict[tuple[str, str], tuple[int, int]] = {}
 # Maps (db_key, recipient_id) -> seen_absent_from_roster. A missing recipient stays
@@ -106,11 +105,6 @@ _MISSING_RECIPIENT_RE = re.compile(
 
 def _is_missing_recipient_error(exc: Exception) -> bool:
     return bool(_MISSING_RECIPIENT_RE.search(str(exc or "")))
-
-
-def _sanitize_idem_segment(value: str) -> str:
-    cleaned = _IDEM_UNSAFE_RE.sub("_", str(value or "").strip()).strip("_")
-    return cleaned or "unknown"
 
 
 def _db_identity(conn: Any) -> str:
@@ -906,7 +900,7 @@ def _write_overflow_attachment(
     unread_rows: list[tuple[Any, ...]],
     *,
     overflow_dir: Path | None = None,
-    now_ms: int,
+    digest: str,
 ) -> str:
     base = overflow_dir or (Path(tempfile.gettempdir()) / "egregore-lens-inbox-overflow")
     base.mkdir(parents=True, exist_ok=True)
@@ -915,15 +909,18 @@ def _write_overflow_attachment(
     except OSError:
         pass
     safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in recipient_id)[:48] or "agent"
-    path = base / f"inbox-{safe}-{now_ms}.md"
+    path = base / f"inbox-{safe}-{digest}.md"
     lines = [f"# Inbox Digest for {recipient_id} ({len(unread_rows)} unread messages)\n"]
     for _id, _sender, topic, body, _created in unread_rows:
         lines.append(f"## {topic}\n\n{body}\n")
-    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    # Never truncate the attachment a recipient may already be reading.
+    fd, temporary = tempfile.mkstemp(dir=base)
     try:
-        os.write(fd, "\n".join(lines).encode("utf-8"))
+        with os.fdopen(fd, "w", encoding="utf-8") as out:
+            out.write("\n".join(lines))
+        os.replace(temporary, path)
     finally:
-        os.close(fd)
+        Path(temporary).unlink(missing_ok=True)
     return str(path)
 
 
@@ -971,7 +968,7 @@ def evaluate_inbox_digests(
                 SELECT id, sender_id, topic, body, created_at_ms, notified_at_ms, rule
                 FROM board_inbox_messages
                 WHERE recipient_id = ? AND read_at_ms IS NULL
-                ORDER BY topic ASC, created_at_ms ASC
+                ORDER BY topic ASC, created_at_ms ASC, id ASC
                 """,
                 (recipient_id,),
             ).fetchall()
@@ -1115,14 +1112,18 @@ def evaluate_inbox_digests(
         return f"{t}: {b}"
 
     succeeded: list[tuple[str, int, str, str | None, str, list[str]]] = []
-    bucket = ts_ms // interval_ms
     for recipient_id, reason, notify_rows in planned_sends:
+        # A retry may run in another window or after the agent changes activity.
+        sent_ids = sorted(str(row[0]) for row in notify_rows)
+        identity = json.dumps([recipient_id, sent_ids], separators=(",", ":")).encode("utf-8")
+        digest = hashlib.sha256(identity).hexdigest()
+        idem_key = "lens-inbox-digest:" + digest
         topics_summary = "; ".join(_fmt_item(r[2], r[3]) for r in notify_rows)
         notice = f"You have {len(notify_rows)} unread message(s) in your inbox: {topics_summary}"
         overflow_path: str | None = None
         if len(notice) > overflow_max_chars:
             overflow_path = _write_overflow_attachment(
-                recipient_id, notify_rows, overflow_dir=overflow_dir, now_ms=ts_ms
+                recipient_id, notify_rows, overflow_dir=overflow_dir, digest=digest
             )
             topic_list = ", ".join(dict.fromkeys(_clean_topic(str(r[2])) for r in notify_rows if _clean_topic(str(r[2]))))
             notice = (
@@ -1130,8 +1131,6 @@ def evaluate_inbox_digests(
                 f"(topics: {topic_list}). Full digest spilled to overflow attachment: {overflow_path}"
             )
 
-        safe_recipient = _sanitize_idem_segment(recipient_id)
-        idem_key = f"lens-inbox-digest:{safe_recipient}:{len(notify_rows)}:{reason}:{bucket}"
         try:
             msg_id = sender(recipient_id, notice, priority="normal", idempotency_key=idem_key)
         except Exception as exc:  # noqa: BLE001 — isolate per-recipient failure so earlier deliveries commit
@@ -1174,7 +1173,6 @@ def evaluate_inbox_digests(
         with _DELIVERY_FAILURE_BACKOFF_LOCK:
             _DELIVERY_FAILURE_BACKOFF.pop((db_key, recipient_id), None)
             _PAUSED_MISSING_RECIPIENTS.pop((db_key, recipient_id), None)
-        sent_ids = [str(r[0]) for r in notify_rows]
         succeeded.append((recipient_id, len(notify_rows), reason, overflow_path, msg_id, sent_ids))
 
     if not succeeded:

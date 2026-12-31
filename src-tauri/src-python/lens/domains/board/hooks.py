@@ -1681,6 +1681,9 @@ def _check_and_remind(
 
     window_bucket = now_ms // max(effective_repeat_ms, 1)
     idem_key = f"lens-board-reminder:{item_id}:{recipient_id}:{situation}:{window_bucket}"
+    if reset_before_ms is not None:
+        # Re-entering blocked starts a new reminder even in the same daily window.
+        idem_key += f":{reset_before_ms}"
     try:
         sender(recipient_id, body, priority="normal", idempotency_key=idem_key)
     except Exception as exc:  # noqa: BLE001 — isolate per-recipient failure so earlier reminders commit

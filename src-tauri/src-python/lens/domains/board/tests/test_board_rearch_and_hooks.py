@@ -1603,7 +1603,8 @@ def test_blocked_reminder_fires_once_then_pauses_daily_and_owner_note_acknowledg
 
     idle_pa = {"pa": {"fresh": True, "turnActive": False, "backgroundTasks": 0, "liveSubagents": 0}}
     busy_pa = {"pa": {"fresh": True, "turnActive": True, "backgroundTasks": 0, "liveSubagents": 0}}
-    t0 = int(time.time() * 1000) + 60_000
+    # Keep the repeat and re-block in the same UTC day.
+    t0 = (int(time.time()) // 86_400 + 1) * 86_400_000
 
     # 1. Start idle clock at t0, fire ONE reminder at t0 + 11m.
     board_hooks.evaluate_reminders(runtime_facts=idle_pa, sender=fake_send, now_ms=t0)
@@ -1642,6 +1643,8 @@ def test_blocked_reminder_fires_once_then_pauses_daily_and_owner_note_acknowledg
     board_hooks.evaluate_reminders(runtime_facts=idle_pa, sender=fake_send, now_ms=t0 + 45 * 3_600_000)
     assert len(sent) == 1 and sent[0]["to"] == "pa"
 
+    repeat_key = sent[0]["key"]
+
     # 4. Status changes out of blocked and back into blocked -> resets reminder clock cleanly!
     sent.clear()
     reblk_ms = t0 + 46 * 3_600_000 + 10_000
@@ -1662,6 +1665,57 @@ def test_blocked_reminder_fires_once_then_pauses_daily_and_owner_note_acknowledg
     board_hooks.evaluate_reminders(runtime_facts=idle_pa, sender=fake_send, now_ms=t_fresh)
     board_hooks.evaluate_reminders(runtime_facts=idle_pa, sender=fake_send, now_ms=t_fresh + 660_000)
     assert len(sent) == 1 and sent[0]["to"] == "pa"
+    assert sent[0]["key"] != repeat_key
+
+
+@pytest.mark.parametrize("overflow", [False, True])
+def test_assignment_digests_distinguish_messages_and_retry_after_lost_ack(tmp_path: Path, monkeypatch, overflow):
+    from lens.domains.board import inbox, store
+    from lens.stores import scaffold_cache as sc
+
+    monkeypatch.setattr(sc, "UI_CACHE_DB_PATH", tmp_path / "ui-cache.sqlite3")
+    facts = {"builder": {"fresh": True, "turnActive": False}}
+    deliveries: dict[str, str] = {}
+    attempts: list[str] = []
+
+    def send(recipient, body, *, priority, idempotency_key):
+        attempts.append(idempotency_key)
+        assert deliveries.setdefault(idempotency_key, body) == body
+        if len(attempts) == 2:
+            raise TimeoutError("accepted but acknowledgement lost")
+        return idempotency_key
+
+    def tick(stamp):
+        return inbox.evaluate_inbox_digests(
+            runtime_facts=facts, sender=send, now_ms=stamp,
+            overflow_max_chars=1 if overflow else 4096, overflow_dir=tmp_path,
+        )
+
+    start = int(time.time() // 900) * 900_000 + 780_000
+    for offset, title in enumerate(("Repair search", "Repair alerts")):
+        item = store.create_item(title=title, item_type="ticket", status="in_progress", owner="builder")
+        stamp = start + offset * 60_000
+        conn = sc._connect_ui_cache_db()
+        try:
+            inbox.enqueue_inbox_message_conn(
+                conn, recipient_id="builder", sender_id="triager", priority="normal",
+                topic=f"Assigned: {title}", body=title, item_id=item["id"], rule="assigned", now_ms=stamp,
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        tick(stamp + 1000)
+
+    # Still in backoff at 40s. After 61s the retry falls in the next window.
+    assert tick(start + 101_000) == []
+    assert len(attempts) == 2
+    assert len(tick(start + 122_000)) == 1
+    assert tick(start + 123_000) == []
+    assert len(attempts) == 3
+    assert attempts[0] != attempts[1] == attempts[2]
+    assert len(deliveries) == 2
+    assert "Repair search" in deliveries[attempts[0]]
+    assert "Repair alerts" in deliveries[attempts[1]]
 
 
 def test_inbox_digest_only_notifies_new_unread_items_not_every_15m(tmp_path: Path):

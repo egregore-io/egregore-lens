@@ -225,7 +225,6 @@ export {
   useWholeScreenRightHosted,
 } from "@/ui/workbench/wholeScreen";
 export type {
-  DockedWholeScreenChat,
   WholeScreenLeftTabSpec,
   WholeScreenRightState,
   WholeScreenRightTabSpec,

@@ -19,7 +19,6 @@ import { ConversationReplies } from "./ConversationReplies";
 // no message markup here. Session rows are pushed; thread/DM history follows
 // the gateway read projection.
 import {
-  createContext,
   type ReactNode,
   startTransition,
   useDeferredValue,
@@ -34,7 +33,7 @@ import {
 } from "react";
 import { Clock, RotateCcw, Send, TriangleAlert, X } from "lucide-react";
 import { humanErrorMessage } from "@/lib/humanErrors";
-import type { DockedChatContext } from "@/stores/workbench/agentReach";
+import { LookedAtContext } from "@/stores/workbench/agentReach";
 import { phoneCacheActive } from "@/lib/phoneCache";
 import { useLiveTextPreview } from "../liveTextPreview";
 import { HistoryGaps } from "../recordingEvidence";
@@ -830,11 +829,8 @@ function FirstTranscriptRows() {
   return null;
 }
 
-/** Optional "what the person is looking at" context when Conversation is docked beside a whole-screen window. */
-export const DockedChatLookedAtContext = createContext<DockedChatContext | null>(null);
-
 function isAccessFrame(key: string) {
-  return key.startsWith("corner-chat:") || key.startsWith("docked-chat:");
+  return key.startsWith("corner-chat:");
 }
 
 export function makeConversation(ui: NexusUi) {
@@ -1472,7 +1468,7 @@ function makeLiveConversation(ui: NexusUi) {
   return function NexusConversation({ params, active, close, chatBinding, updateParams, snapshot, draft, traceChat }: SurfaceRenderProps & { traceChat: boolean; snapshot: NexusSnapshot; draft: HeldDraft }) {
     const frameUnderAppHeader = useSurfaceFrameUnderAppHeader();
     const needsAppHeaderInset = frameUnderAppHeader ?? true;
-    const lookedAtContext = useContext(DockedChatLookedAtContext);
+    const lookedAtContext = useContext(LookedAtContext);
     const [dismissedLookedAt, setDismissedLookedAt] = useState<string | null>(null);
     const activeLookedAt =
       params.mode === "session" && lookedAtContext && dismissedLookedAt !== lookedAtContext.link

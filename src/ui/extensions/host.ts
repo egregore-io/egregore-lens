@@ -473,7 +473,6 @@ export {
   useWholeScreenLeftHosted,
   useWholeScreenRightControls,
   useWholeScreenRightHosted,
-  type DockedWholeScreenChat,
   type WholeScreenLeftTabSpec,
   type WholeScreenRightTabSpec,
 } from "@/ui/workbench/wholeScreen";

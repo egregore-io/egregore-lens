@@ -9,6 +9,7 @@ import { acquireRuntimeWatch, retireIdleRuntimeWatchesForTests } from "../runtim
 import type { RuntimeSnapshotState } from "../runtimeSnapshotState";
 import type { PluginContext } from "../plugin-api";
 import { NexusUi } from "../runtime";
+import { LookedAtContext } from "@/stores/workbench/agentReach";
 import { createAgentReach } from "../agentReach";
 import { SurfaceFrameContext } from "@/ui/workbench/frame/surfaceHeader";
 import { composerDraftRegistry, type ComposerDraft } from "@/ui/features/chat/composer/ComposerDraft";
@@ -263,15 +264,14 @@ afterEach(() => {
 });
 
 describe("Conversation model choice with bridge switches off", () => {
-  it("shares one editor when the pane and whole-screen rail mount together and hands over unsent words once", async () => {
+  it("shares one editor when the pane and the corner mount together and hands over unsent words once", async () => {
     const { ui } = createHarness();
     await ui.store.refresh();
     const reach = createAgentReach(ui);
     disposers.push(() => reach.dispose());
     const Conversation = makeConversation(ui);
     const sourceEpoch = ui.store.getSnapshot().sourceEpoch ?? 0;
-    const onVisible = vi.fn();
-    const dock = { onVisible, agentKey: AUTHORITY.agentId, gatewayUrl: GATEWAY, sourceEpoch, active: true, lookedAt: null };
+    const dock = { agentKey: AUTHORITY.agentId, gatewayUrl: GATEWAY, sourceEpoch, active: true, lookedAt: null };
     const views = (rail = dock) => <>
       <SurfaceFrameContext.Provider value={{ key: "pane", placement: "main", underAppHeader: false }}>
         <Conversation params={{ mode: "session", target: "worker", ...AUTHORITY }} active updateParams={() => {}} />
@@ -281,19 +281,10 @@ describe("Conversation model choice with bridge switches off", () => {
     const { container, rerender } = render(views());
     const inputs = () => Array.from(container.querySelectorAll<HTMLTextAreaElement>(".lens-composer-input"));
     await waitFor(() => expect(inputs()).toHaveLength(2));
-    expect(onVisible).toHaveBeenLastCalledWith(AUTHORITY.agentId);
-    rerender(views({ ...dock, active: false }));
-    expect(onVisible).toHaveBeenLastCalledWith(null);
-    rerender(views());
     fireEvent.change(inputs()[1]!, { target: { value: "Existing" } });
     expect(inputs()[0]!.value).toBe("Existing");
-    const agent = { key: AUTHORITY.agentId, seat: AUTHORITY.sessionId, agentId: AUTHORITY.agentId,
-      name: "worker", seed: "worker", working: false, offline: false, state: "Idle", gatewayUrl: GATEWAY, sourceEpoch };
-    expect(reach.canDockChat?.(agent)).toBe(true);
-    expect(reach.canDockChat?.({ ...agent, seat: "replaced" })).toBe(false);
     rerender(views({ ...dock, sourceEpoch: sourceEpoch + 1 }));
     expect(inputs()).toHaveLength(1);
-    expect(onVisible).toHaveBeenLastCalledWith(null);
     fireEvent.change(inputs()[0]!, { target: { value: "Still here" } });
     rerender(views());
     expect(inputs()[1]!.value).toBe("Still here");
@@ -315,13 +306,13 @@ describe("Conversation model choice with bridge switches off", () => {
     const sourceEpoch = ui.store.getSnapshot().sourceEpoch ?? 0;
     const key = AUTHORITY.agentId + (node ? "@" + node : "");
     const dock = { agentKey: key, seat: AUTHORITY.sessionId, gatewayUrl: GATEWAY, sourceEpoch, active: true, lookedAt: null };
-    const views = (corner: boolean) => <>
+    const views = () => <>
       <SurfaceFrameContext.Provider value={{ key: "pane", placement: "main", underAppHeader: false }}>
         <Conversation params={{ mode: node ? "dm" : "session", target: "worker", ...AUTHORITY, gatewayUrl: GATEWAY, node }} active updateParams={() => {}} />
       </SurfaceFrameContext.Provider>
-      {reach.renderDockedChat?.({ ...dock, corner })}
+      {reach.renderDockedChat?.(dock)}
     </>;
-    const { container, rerender } = render(views(true));
+    const { container, rerender } = render(views());
     const inputs = () => Array.from(container.querySelectorAll<HTMLTextAreaElement>(".lens-composer-input"));
     await waitFor(() => expect(inputs()).toHaveLength(2));
     const registry = composerDraftRegistry<{ draft: { store: ComposerDraft } }, unknown>(ui);
@@ -330,7 +321,7 @@ describe("Conversation model choice with bridge switches off", () => {
     fireEvent.change(inputs()[1]!, { target: { value: "Unsent" } });
     window.dispatchEvent(new Event("pagehide"));
     expect(Object.values(sessionStorage)).toContain("Unsent");
-    rerender(views(false));
+    rerender(views());
     expect(inputs().map(input => input.value)).toEqual(["Unsent", "Unsent"]);
     expect(editor.getSnapshot().attachments.map(file => file.id)).toEqual(["file"]);
     act(() => editor.removeAttachment("file"));
@@ -363,7 +354,7 @@ describe("Conversation model choice with bridge switches off", () => {
       </SurfaceFrameContext.Provider>
       {corner && reach.renderDockedChat?.({
         agentKey: AUTHORITY.agentId + "@" + node, seat: AUTHORITY.sessionId, gatewayUrl: GATEWAY,
-        sourceEpoch: ui.store.getSnapshot().sourceEpoch ?? 0, active: true, lookedAt: null, corner,
+        sourceEpoch: ui.store.getSnapshot().sourceEpoch ?? 0, active: true, lookedAt: null,
       })}
     </>;
     const view = render(views(true));
@@ -391,9 +382,11 @@ describe("Conversation model choice with bridge switches off", () => {
       lookedAt: { words: "this file", title: "Plan", link: "lens://files/plan" },
     };
     const show = (place: "corner" | "rail" | "center") => <div key={place}>
-      {place === "center" ? <SurfaceFrameContext.Provider value={{ key: "pane", placement: "main", underAppHeader: false }}>
-        <Conversation params={{ mode: "session", target: "worker", ...AUTHORITY, gatewayUrl: GATEWAY }} active updateParams={() => {}} />
-      </SurfaceFrameContext.Provider> : reach.renderDockedChat?.({ ...dock, corner: place === "corner" })}
+      {place === "corner" ? reach.renderDockedChat?.(dock) : <LookedAtContext.Provider value={place === "rail" ? dock.lookedAt : null}>
+        <SurfaceFrameContext.Provider value={{ key: "pane", placement: place === "rail" ? "rail" : "main", underAppHeader: false }}>
+          <Conversation params={{ mode: "session", target: "worker", ...AUTHORITY, gatewayUrl: GATEWAY }} active updateParams={() => {}} />
+        </SurfaceFrameContext.Provider>
+      </LookedAtContext.Provider>}
     </div>;
     const view = render(show("corner"));
     const input = () => view.container.querySelector<HTMLTextAreaElement>(".lens-composer-input")!;

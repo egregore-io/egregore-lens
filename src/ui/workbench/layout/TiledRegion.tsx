@@ -204,8 +204,9 @@ function TiledLeafView({
         ? stashedRightActiveId
         : activeSurfaceId && tabSurfaceIds.includes(activeSurfaceId)
           ? activeSurfaceId
-          : tabSurfaceIds[0] ?? node.surfaceId;
-  const surface = surfaceForDisplay(port.state.surfaces[visibleSurfaceId]);
+          // All its tabs stand beside the large window: nothing is left to draw here.
+          : tabSurfaceIds[0] ?? (rawTabSurfaceIds.length ? null : node.surfaceId);
+  const surface = visibleSurfaceId ? surfaceForDisplay(port.state.surfaces[visibleSurfaceId]) : undefined;
 
   const limits = useMemo(() => defaultWarmTabLimits(phone), [phone]);
   const surfacesRef = useRef(port.state.surfaces);
@@ -265,7 +266,7 @@ function TiledLeafView({
   /** What was drawn last for the page that is seen. */
   const stood = useRef<{ id: string; page: ReactNode } | null>(null);
   const placement = placementForRegion(renderContext.regionId, isRoot);
-  const isMaximized = surface !== null && port.state.maximized?.surfaceId === surface.id;
+  const isMaximized = !!surface && port.state.maximized?.surfaceId === surface.id;
   const wholeScreenExpanded =
     isMaximized &&
     slotsStore != null &&

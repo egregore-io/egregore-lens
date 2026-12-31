@@ -1,7 +1,7 @@
 // The agents one can write to from anywhere in Lens. The plugin that knows
 // them registers here; Lens itself knows no agent program.
 import type { ReactNode } from "react";
-import { useSyncExternalStore } from "react";
+import { createContext, useSyncExternalStore } from "react";
 import type { LucideIcon } from "lucide-react";
 
 export type ReachableAgent = Readonly<{
@@ -34,7 +34,7 @@ export type AgentNotice = Readonly<{
 }>;
 
 
-/** What the person is looking at alongside a docked chat. */
+/** What the person is looking at alongside a chat. */
 export type DockedChatContext = Readonly<{
   icon?: LucideIcon;
   words: string;
@@ -42,14 +42,16 @@ export type DockedChatContext = Readonly<{
   link: string;
 }>;
 
+/** Given to the chats that stand beside a window: what that window shows. */
+export const LookedAtContext = createContext<DockedChatContext | null>(null);
+
+/** The chat in the corner. */
 export type DockedChatProps = Readonly<{
   agentKey: string;
   seat?: string;
-  corner?: boolean;
   gatewayUrl: string | null;
   sourceEpoch: number;
   active: boolean;
-  onVisible?(key: string | null): void;
   lookedAt: DockedChatContext | null;
 }>;
 
@@ -61,9 +63,8 @@ export type AgentReach = Readonly<{
   useAgents(wanted: boolean): Readonly<{ agents: readonly ReachableAgent[]; recent: readonly string[] }>;
   /** False: this agent, or this Gateway, is not known here. */
   openChat(key: string, gatewayUrl?: string | null): boolean;
-  /** Move the session, leaving the draft with its conversation. */
+  /** The one way to dock a chat: the layout decides which right rail it goes to. The draft stays with its conversation. */
   dockChat(key: string): boolean;
-  canDockChat?(agent: ReachableAgent): boolean;
   renderDockedChat?(props: DockedChatProps): ReactNode;
   notices: Readonly<{
     getSnapshot(): readonly AgentNotice[];

@@ -1,6 +1,7 @@
 import type { LayoutPort } from "@/ports/layout/LayoutPort";
 import { setPreviewPlacement } from "@/stores/workbench/explorer/previewPlacement";
 import { notifySurfaceOpenRequested, notifySurfaceRevealed } from "@/stores/workbench/layout/surfaceReveal";
+import { docksIntoWholeScreen } from "@/stores/workbench/layout/wholeScreenRail";
 import { getActiveViewSlotLocks } from "@/stores/workbench/layout/viewSlotLocks";
 import { requestNarrowRightRailHide } from "@/stores/workbench/layout/narrowRightRail";
 import { isPhoneWorkbench, setPhoneFilesDrawer } from "@/stores/workbench/layout/phoneFilesDrawer";
@@ -13,7 +14,7 @@ import {
   type FilesSeat,
   type WorkspaceFilesMode,
 } from "@/ui/features/files/filesSurface";
-import { findSurfaceRegion, regionHasExclusiveOccupant } from "@/ui/workbench/protocol";
+import { findSurfaceRegion, isBesideWholeScreen, regionHasExclusiveOccupant } from "@/ui/workbench/protocol";
 import type { SurfaceOpenInput } from "@/ui/workbench/protocol";
 
 export function workspaceFilesSeatUnavailable(
@@ -91,6 +92,8 @@ export function openWorkspaceFilesPane(
     return;
   }
 
+  // Docked, or chosen in a new tab of the whole screen: it stays in that rail.
+  const beside = (target === "right" && docksIntoWholeScreen(state)) || (!!pickerId && isBesideWholeScreen(state, pickerId));
   const openInput: SurfaceOpenInput = {
     kind: FILES_SURFACE_ID,
     title: FILES_SURFACE_TITLE,
@@ -100,7 +103,7 @@ export function openWorkspaceFilesPane(
     ...modeInput,
   };
   if (!pane) {
-    if (state.maximized && state.maximized.surfaceId !== pickerId) layout.restoreMaximizedSurface();
+    if (state.maximized && state.maximized.surfaceId !== pickerId && !beside) layout.restoreMaximizedSurface();
     // A view can lock the rail closed. Keep the chat as a live tab for Back.
     if (phoneOpen && target === "main") return layout.openTab?.(openInput, { target: "main", asTab: true }) || undefined;
     const id = pickerId ? layout.convertSurface(pickerId, openInput) : layout.openSurface(openInput);
@@ -117,10 +120,13 @@ export function openWorkspaceFilesPane(
     if (mode) layout.updateSurfaceParams(id, { filesMode: mode }, { title: workspaceFilesTitle(mode) });
     return id;
   }
-  if (state.maximized && state.maximized.surfaceId !== id) layout.restoreMaximizedSurface();
+  if (state.maximized && state.maximized.surfaceId !== id && !beside) layout.restoreMaximizedSurface();
   if (pane.overlayId) {
     if (target) layout.dockFloatingSurface(pane.overlayId, target);
     else layout.focusFloatingSurface(pane.overlayId);
+  } else if (beside) {
+    // Docked, not only chosen: it comes into the rail of the whole screen, also from the right.
+    layout.snapSurface(id, "right");
   } else if (pane.seat !== destination) {
     layout.moveSurface(id, destination);
   } else {

@@ -131,7 +131,7 @@ export class TabMotion extends Component<Props> {
   private leaves(strip: HTMLElement, piece: HTMLElement, left: number, box: DOMRect): HTMLElement {
     const picture = piece.cloneNode(true) as HTMLElement;
     for (const element of [picture, ...picture.querySelectorAll("*")]) {
-      for (const name of ["id", "title", "data-drag-tab", "data-surface-tab", "data-pane-tab-id", "data-frame-shortcut-owner", "data-whole-screen-docked-chat", "data-whole-screen-own-tab"]) element.removeAttribute(name);
+      for (const name of ["id", "title", "data-drag-tab", "data-surface-tab", "data-pane-tab-id", "data-frame-shortcut-owner", "data-whole-screen-own-tab"]) element.removeAttribute(name);
     }
     picture.dataset.leaves = "";
     picture.setAttribute("aria-hidden", "true");

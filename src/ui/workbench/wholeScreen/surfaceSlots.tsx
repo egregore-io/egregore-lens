@@ -32,19 +32,9 @@ export type WholeScreenRightTabSpec = Readonly<{
   order?: number;
 }>;
 
-export type DockedWholeScreenChat = Readonly<{
-  id: string;
-  title: string;
-  avatar?: ReactNode;
-  content: ReactNode;
-  onUndock?: () => void;
-  onClose?: () => void;
-}>;
-
 export type WholeScreenRightState = Readonly<{
   open: boolean;
   activeTabId: string | null;
-  dockedChat: DockedWholeScreenChat | null;
 }>;
 
 /** Prefix for selecting a real docked right-rail surface in whole-screen mode. */
@@ -62,7 +52,6 @@ export function parseWholeScreenRightSurfaceTabId(tabId: string | null): string 
 
 export type WholeScreenRightSelection =
   | { kind: "own"; tabId: string }
-  | { kind: "chat" }
   | { kind: "surface"; surfaceId: string }
   | { kind: "none" };
 
@@ -76,13 +65,9 @@ export function resolveWholeScreenRightSelection(
   dockedSurfaceIds: readonly string[],
   dockedInspectorId: string | null = null,
 ): WholeScreenRightSelection {
-  const hasChat = Boolean(state.dockedChat);
   const dockedSet = new Set(dockedSurfaceIds);
   if (dockedInspectorId) dockedSet.add(dockedInspectorId);
 
-  if (state.activeTabId === "@chat" && hasChat) {
-    return { kind: "chat" };
-  }
   const activeSurface = parseWholeScreenRightSurfaceTabId(state.activeTabId);
   if (activeSurface && dockedSet.has(activeSurface)) {
     return { kind: "surface", surfaceId: activeSurface };
@@ -92,9 +77,6 @@ export function resolveWholeScreenRightSelection(
   }
   if (ownTabs.length > 0) {
     return { kind: "own", tabId: ownTabs[0]!.id };
-  }
-  if (hasChat) {
-    return { kind: "chat" };
   }
   if (dockedSurfaceIds.length > 0) {
     return { kind: "surface", surfaceId: dockedSurfaceIds[0]! };
@@ -125,7 +107,6 @@ const EMPTY_RIGHT_TABS: readonly WholeScreenRightTabSpec[] = [];
 const DEFAULT_RIGHT_STATE: WholeScreenRightState = {
   open: false,
   activeTabId: null,
-  dockedChat: null,
 };
 
 type LeftEntry = { spec: WholeScreenLeftTabSpec; seq: number };
@@ -198,8 +179,7 @@ function createWholeScreenSlotsStore() {
     const next = updater(prev);
     if (
       next.open === prev.open &&
-      next.activeTabId === prev.activeTabId &&
-      next.dockedChat === prev.dockedChat
+      next.activeTabId === prev.activeTabId
     ) {
       return;
     }
@@ -353,7 +333,6 @@ function createWholeScreenSlotsStore() {
         rightStateByOwner.set(owner, {
           open: true,
           activeTabId: spec.id,
-          dockedChat: null,
         });
       }
       publish();
@@ -372,13 +351,10 @@ function createWholeScreenSlotsStore() {
       updateRightState(owner, (prev) => {
         const tabs = rightSnapshots.get(owner) ?? EMPTY_RIGHT_TABS;
         if (prev.open) return { ...prev, open: false };
-        const fallback = tabs[0]?.id ?? (prev.dockedChat ? "@chat" : null);
+        const fallback = tabs[0]?.id ?? null;
         const validActive =
-          prev.activeTabId === "@chat"
-            ? Boolean(prev.dockedChat)
-            : parseWholeScreenRightSurfaceTabId(prev.activeTabId) !== null
-              ? true
-              : tabs.some((t) => t.id === prev.activeTabId);
+          parseWholeScreenRightSurfaceTabId(prev.activeTabId) !== null ||
+          tabs.some((t) => t.id === prev.activeTabId);
         return {
           ...prev,
           open: true,
@@ -413,57 +389,6 @@ function createWholeScreenSlotsStore() {
       updateRightState(owner, (prev) => ({ ...prev, open: false }));
     },
 
-    dockChat(owner: string, chat: DockedWholeScreenChat) {
-      updateRightState(owner, () => ({
-        open: true,
-        activeTabId: "@chat",
-        dockedChat: chat,
-      }));
-    },
-
-    clearDockedChat(owner: string) {
-      updateRightState(owner, (prev) => {
-        if (!prev.dockedChat) return prev;
-        const tabs = rightSnapshots.get(owner) ?? EMPTY_RIGHT_TABS;
-        const nextActive = prev.activeTabId === "@chat" ? (tabs[0]?.id ?? null) : prev.activeTabId;
-        const nextOpen = tabs.length > 0 ? prev.open : false;
-        return { open: nextOpen, activeTabId: nextActive, dockedChat: null };
-      });
-    },
-
-    /**
-     * Return a docked chat back to where it came from (small chat in the corner
-     * or its own mounted pane) so unsent text and scroll position are never lost.
-     */
-    returnDockedChat(owner: string) {
-      const prev = rightStateByOwner.get(owner);
-      const docked = prev?.dockedChat ?? null;
-      if (!docked) return;
-      updateRightState(owner, (cur) => {
-        if (!cur.dockedChat) return cur;
-        const tabs = rightSnapshots.get(owner) ?? EMPTY_RIGHT_TABS;
-        const nextActive = cur.activeTabId === "@chat" ? (tabs[0]?.id ?? null) : cur.activeTabId;
-        const nextOpen = tabs.length > 0 ? cur.open : false;
-        return { open: nextOpen, activeTabId: nextActive, dockedChat: null };
-      });
-      docked.onUndock?.();
-    },
-
-    returnAllDockedChats() {
-      const returning: Array<() => void> = [];
-      let changed = false;
-      for (const [owner, prev] of rightStateByOwner.entries()) {
-        if (!prev.dockedChat) continue;
-        if (prev.dockedChat.onUndock) returning.push(prev.dockedChat.onUndock);
-        const tabs = rightSnapshots.get(owner) ?? EMPTY_RIGHT_TABS;
-        const nextActive = prev.activeTabId === "@chat" ? (tabs[0]?.id ?? null) : prev.activeTabId;
-        const nextOpen = tabs.length > 0 ? prev.open : false;
-        rightStateByOwner.set(owner, { open: nextOpen, activeTabId: nextActive, dockedChat: null });
-        changed = true;
-      }
-      if (changed) publish();
-      for (const restore of returning) restore();
-    },
   };
 }
 
@@ -640,14 +565,14 @@ export function useWholeScreenRightControls() {
 
   return useMemo(
     () => ({
-      available: Boolean(store && surfaceId && (tabs.length > 0 || state.dockedChat)),
+      available: Boolean(store && surfaceId && tabs.length > 0),
       open: state.open,
       activeTabId: effectiveActiveTabId,
       toggle,
       openTab,
       close,
     }),
-    [store, surfaceId, tabs.length, state.dockedChat, state.open, effectiveActiveTabId, toggle, openTab, close],
+    [store, surfaceId, tabs.length, state.open, effectiveActiveTabId, toggle, openTab, close],
   );
 }
 

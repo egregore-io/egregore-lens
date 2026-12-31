@@ -29,7 +29,7 @@
   overflow: auto;
 }
 
-.lens-ws-right-slot[data-whole-screen-right-tab="@chat"],
+.lens-ws-right-slot[data-whole-screen-right-tab^="chat:"],
 .lens-ws-right-slot[data-whole-screen-right-surface] {
   overflow: hidden;
 }

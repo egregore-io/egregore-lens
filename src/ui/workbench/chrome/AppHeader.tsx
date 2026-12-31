@@ -72,7 +72,6 @@ import {
   useSurfaceRightState,
   useSurfaceRightTabs,
   useWholeScreenSlotsStore,
-  type DockedWholeScreenChat,
   type WholeScreenRightTabSpec,
 } from "@/ui/workbench/wholeScreen";
 
@@ -223,7 +222,6 @@ export function AppHeader() {
       }
       if (
         wholeScreenOwnRightTabs.length > 0 ||
-        wholeScreenRightState.dockedChat != null ||
         wholeScreenDockedSurfaces.length > 0
       ) {
         slotsStore.toggleRightDrawer(wholeScreenOwnerId);
@@ -567,10 +565,6 @@ export function AppHeader() {
                 : null
             }
             onSelectOwnTab={(tabId) => slotsStore.openRightTab(wholeScreenOwnerId, tabId)}
-            dockedChat={wholeScreenRightState.dockedChat}
-            dockedChatActive={wholeScreenSelection?.kind === "chat"}
-            onSelectDockedChat={() => slotsStore.openRightTab(wholeScreenOwnerId, "@chat")}
-            onCloseDockedChat={() => slotsStore.returnDockedChat(wholeScreenOwnerId)}
             onAddPane={() => {
               const createdId = layout.openSurface({
                 ...newPanePickerOpenInput(maximizedSurface ?? mainSurface),
@@ -823,10 +817,6 @@ function HeaderEditorTabs({
   ownTabs = [],
   activeOwnTabId = null,
   onSelectOwnTab,
-  dockedChat = null,
-  dockedChatActive = false,
-  onSelectDockedChat,
-  onCloseDockedChat,
 }: {
   /** The rail's surfaces, for each tab's right-click menu (the frame's ⋯ rows). */
   surfaces?: readonly SurfaceInstance[];
@@ -849,37 +839,28 @@ function HeaderEditorTabs({
   ownTabs?: readonly WholeScreenRightTabSpec[];
   activeOwnTabId?: string | null;
   onSelectOwnTab?: (tabId: string) => void;
-  /** Corner small chat docked into the regular right rail during whole-screen. */
-  dockedChat?: DockedWholeScreenChat | null;
-  dockedChatActive?: boolean;
-  onSelectDockedChat?: () => void;
-  onCloseDockedChat?: () => void;
 }) {
   // The active tab is always in view: a tab opened past the strip's edge
   // (a ticket opened from the board) is scrolled to, never hidden.
   const strip = useRef<HTMLDivElement>(null);
   const hasOwnTabs = ownTabs.length > 0;
   const hasDockedItems =
-    Boolean(dockedChat) || panes.length > 0 || sessionAvailable || sessionActive;
+    panes.length > 0 || sessionAvailable || sessionActive;
   useEffect(() => {
     strip.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
       ?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-  }, [activeId, activeOwnTabId, dockedChatActive, sessionActive, panes.length, ownTabs.length]);
+  }, [activeId, activeOwnTabId, sessionActive, panes.length, ownTabs.length]);
   return (
     <div
       className="u-row u-flex-1 u-min-w-0 u-h-full u-items-center u-gap-1"
       role={exclusive ? undefined : "tablist"}
       {...paneTabStripShortcuts(
-        dockedChatActive ? "@chat" : sessionActive ? sessionSurfaceId : activeOwnTabId ? null : activeId,
+        sessionActive ? sessionSurfaceId : activeOwnTabId ? null : activeId,
         (id) => {
-          if (id === "@chat") {
-            onCloseDockedChat?.();
-            return;
-          }
           if (port) runSurfaceFrameAction(port, "close", id);
         },
         (id, step) => {
-          if (id !== "@chat" && port) stepTab(port, id, step);
+          if (port) stepTab(port, id, step);
         },
       )}
     >
@@ -943,21 +924,6 @@ function HeaderEditorTabs({
               </span>
             </Button>
           ) : null}
-          {dockedChat ? (
-            <PaneTabButton
-              {...paneTabShortcutTarget("@chat")}
-              label={dockedChat.title}
-              isActive={dockedChatActive}
-              exclusive={exclusive}
-              leading={dockedChat.avatar}
-              closable
-              closeLabel={`Return ${dockedChat.title} to corner`}
-              closeTitle="Return chat to corner"
-              data-whole-screen-docked-chat=""
-              onSelect={() => onSelectDockedChat?.()}
-              onClose={() => onCloseDockedChat?.()}
-            />
-          ) : null}
           {panes.map((pane) => {
             const surface = surfaces.find(
               (candidate) => candidate.id === (pane.surfaceId ?? pane.id),
@@ -970,14 +936,14 @@ function HeaderEditorTabs({
                 surface={surface}
                 port={port}
                 exclusive={exclusive}
-                isActive={!sessionActive && !activeOwnTabId && !dockedChatActive && pane.id === activeId}
+                isActive={!sessionActive && !activeOwnTabId && pane.id === activeId}
                 onClose={onClosePane}
                 onSelect={onSelect}
               />
             );
           })}
           <TabMotion within={strip} along={drawTabsAlong} after=".lens-header-add-pane"
-            stamp={[...ownTabs.map((tab) => tab.id), sessionAvailable || sessionActive ? "@session" : "", dockedChat ? "@chat" : "", ...panes.map((pane) => pane.id)].join("\n")} />
+            stamp={[...ownTabs.map((tab) => tab.id), sessionAvailable || sessionActive ? "@session" : "", ...panes.map((pane) => pane.id)].join("\n")} />
         </div>
       </SurfaceTabStripMenu>
       {exclusive ? null : (

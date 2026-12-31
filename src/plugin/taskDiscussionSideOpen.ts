@@ -5,10 +5,11 @@ import type { LayoutPort } from "@/ports/layout/LayoutPort";
 import { useLayoutPort, useLayoutPortOptional } from "@/stores/workbench/layout";
 import { isSlotStateAllowed } from "@/stores/workbench/layout/viewSlotLocks";
 import { isPhoneWorkbench } from "@/stores/workbench/layout/phoneFilesDrawer";
+import { docksIntoWholeScreen } from "@/stores/workbench/layout/wholeScreenRail";
 import type { SurfaceOpenInput } from "@/ui/workbench/protocol";
 import { buildExtensionSurfaceOpenInputs } from "@/stores/extensions/extensionStore";
 import { registerChatPaneBindingResolver } from "@/ui/workbench/protocol/chatPaneBinding";
-import { findLeaf, findSurfaceRegion, surfaceIdsInTree } from "@/ui/workbench/protocol/layoutReducer";
+import { findLeaf, findSurfaceRegion, isBesideWholeScreen, surfaceIdsInTree } from "@/ui/workbench/protocol/layoutReducer";
 import { regionHasExclusiveOccupant } from "@/ui/workbench/protocol/surfaceCardinality";
 
 /** C40 discussions have a durable message address but no runtime session. */
@@ -115,7 +116,7 @@ export function openTaskTab(layout: LayoutPort, taskRef: string, target?: "rail"
     return;
   }
   if (input && layout.openTab && !regionHasExclusiveOccupant(layout.state, "main")) {
-    if (layout.state.maximized) layout.restoreMaximizedSurface();
+    if (layout.state.maximized && !(target && docksIntoWholeScreen(layout.state))) layout.restoreMaximizedSurface();
     if (target) {
       releaseActionBoardDetailFromRightRail(layout, input.surfaceId);
       layout.openTab(input, { target });
@@ -157,7 +158,7 @@ export function openTaskDiscussionSide(
   const floating = state.floating.find(overlay => overlay.ref.surfaceId === id);
   if (floating) {
     if (options.rail) {
-      if (state.maximized) layout.restoreMaximizedSurface();
+      if (state.maximized && !docksIntoWholeScreen(state)) layout.restoreMaximizedSurface();
       layout.dockFloatingSurface(floating.id, "right");
     } else layout.focusFloatingSurface(floating.id);
     return;
@@ -179,12 +180,15 @@ export function openTaskDiscussionSide(
   // Keep the canonical id independent of the tab's placement. A maximized
   // chat covers all tiled regions, so reveal the task in the floating layer.
   if (!existing) layout.openSurface({ ...input, regionAffinity: destination });
-  if (options.rail && state.maximized) layout.restoreMaximizedSurface();
-  else if (state.maximized?.surfaceId === origin) {
+  if (options.rail) {
+    if (state.maximized && !docksIntoWholeScreen(state)) layout.restoreMaximizedSurface();
+  } else if (state.maximized?.surfaceId === origin) {
     layout.floatSurface(id);
     return;
   }
-  if (region) {
+  if (region && options.rail && docksIntoWholeScreen(state)) {
+    layout.snapSurface(id, "right");
+  } else if (region) {
     const originLeaf = originRegion === region.id ? findLeaf(region.tree, origin) : null;
     if (options.rail) {
       // Already somewhere else (the main region, below the rail): back to the rail.
@@ -223,7 +227,7 @@ export function openTaskTabReplacing(layout: LayoutPort, taskRef: string, replac
   const floating = old ? state.floating.some((overlay) => overlay.ref.surfaceId === old.id) : false;
   const region = old ? state.regions[old.regionAffinity] : undefined;
   if (!old || floating || old.chatBinding?.resolverId !== TASK_DISCUSSION_RESOLVER_ID || !region ||
-      (region.id !== "right" && region.id !== "main") || state.maximized || state.surfaces[input.surfaceId]) {
+      (region.id !== "right" && region.id !== "main") || (state.maximized && !isBesideWholeScreen(state, old.id)) || state.surfaces[input.surfaceId]) {
     openTaskTab(layout, refs.taskRef, "rail");
     return input.surfaceId;
   }

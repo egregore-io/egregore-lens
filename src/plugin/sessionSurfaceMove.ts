@@ -2,6 +2,7 @@
 // session in main or in the right rail.
 import type { LayoutPort } from "@/ports/layout/LayoutPort";
 import { notifySurfaceOpenRequested, notifySurfaceRevealed } from "@/stores/workbench/layout/surfaceReveal";
+import { docksIntoWholeScreen } from "@/stores/workbench/layout/wholeScreenRail";
 import { getActiveViewSlotLocks } from "@/stores/workbench/layout/viewSlotLocks";
 import {
   chatPaneBindingEquals,
@@ -10,6 +11,7 @@ import {
 import {
   findSurfaceRegion,
   surfaceIdsInTree,
+  isBesideWholeScreen,
 } from "@/ui/workbench/protocol/layoutReducer";
 import {
   cardinalOccupant,
@@ -39,7 +41,7 @@ type SessionMoveLayout = Pick<
   | "restoreMaximizedSurface"
   | "dockFloatingSurface"
 > &
-  Partial<Pick<LayoutPort, "focusFloatingSurface">>;
+  Partial<Pick<LayoutPort, "focusFloatingSurface" | "snapSurface">>;
 
 const NEXUS_EXTENSION_ID = "lens.nexus";
 const NEXUS_HOME_SURFACE_ID = "nexus";
@@ -212,6 +214,12 @@ function trimmedNonEmpty(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
+/** The computer an agent runs on; this one goes by no name or by "local". */
+function computerOf(params: Readonly<Record<string, unknown>>): string {
+  const node = trimmedNonEmpty(params.node).toLowerCase();
+  return node === "local" ? "" : node;
+}
+
 function sameExactSessionParams(
   params: Readonly<Record<string, unknown>> | undefined,
   target: Readonly<Record<string, unknown>>,
@@ -226,7 +234,8 @@ function sameExactSessionParams(
   return (
     trimmedNonEmpty(params.gatewayUrl) === targetGateway &&
     trimmedNonEmpty(params.agentId) === targetAgentId &&
-    trimmedNonEmpty(params.sessionId) === targetSessionId
+    trimmedNonEmpty(params.sessionId) === targetSessionId &&
+    computerOf(params) === computerOf(target)
   );
 }
 
@@ -435,6 +444,8 @@ function moveLocatedSurfaceToRegion(args: {
       layout.restoreRegion(primary.regionId);
     }
     layout.moveSurface(primary.surface.id, targetRegion);
+  } else if (targetRegion === "right" && layout.snapSurface && docksIntoWholeScreen(readState())) {
+    layout.snapSurface(primary.surface.id, "right");
   } else {
     if (
       targetRegion !== "main" &&
@@ -449,7 +460,8 @@ function moveLocatedSurfaceToRegion(args: {
   }
   if (
     initialState.maximized &&
-    initialState.maximized.surfaceId !== primary.surface.id
+    initialState.maximized.surfaceId !== primary.surface.id &&
+    !isBesideWholeScreen(readState(), primary.surface.id)
   ) {
     layout.restoreMaximizedSurface();
   }
@@ -652,7 +664,7 @@ export function openOrMoveBoundChatSurface(args: {
   if (!openedId || findSurfaceRegion(readState(), openedId) !== "right") {
     return "refused";
   }
-  if (initialState.maximized) {
+  if (initialState.maximized && !isBesideWholeScreen(readState(), openedId)) {
     layout.restoreMaximizedSurface();
   }
   for (const extra of openInputs.slice(1)) {

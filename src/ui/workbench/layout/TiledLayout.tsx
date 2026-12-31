@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { LayoutPort } from "@/ports";
-import { surfaceIdsInTree, wholeScreenRightSizeKey } from "@/ui/workbench/protocol";
+import { isBesideWholeScreen, surfaceIdsInTree, wholeScreenRightSizeKey } from "@/ui/workbench/protocol";
 import {
   canTakeWholeScreen,
   parseWholeScreenRightSurfaceTabId,
@@ -28,6 +28,7 @@ import { useQuietLayout } from "@/lib/lensTheme";
 import { bindRailEscapeDismissal } from "@/ui/workbench/overlays/escapeCoordinator";
 import { workbenchShortcutOwner } from "@/ui/workbench/overlays/workbenchShortcutOwner";
 import { NARROW_RIGHT_RAIL_HIDE_REQUESTED, setNarrowRightRailStashed } from "@/stores/workbench/layout/narrowRightRail";
+import { setWholeScreenRailOwner } from "@/stores/workbench/layout/wholeScreenRail";
 import { closePhoneFilesDrawer, setPhoneFilesDrawer, usePhoneFilesDrawer } from "@/stores/workbench/layout/phoneFilesDrawer";
 import { PhoneFilesGrip } from "./PhoneFilesGrip";
 import { PhoneDrawerContext } from "./PhoneDrawerContext";
@@ -59,6 +60,7 @@ import {
   subscribeLayoutResizeActive,
   subscribeMovementActive,
 } from "@/ui/workbench/routing/panelDragSignals";
+import { BesideSurface } from "@/ui/workbench/surfaces/lookedAt";
 import { applyLastSideWidthToElement, publishRegionWidths } from "./regionWidthVars";
 
 // Publish only DOM-derived live measurements. Contract builders consume these
@@ -393,11 +395,9 @@ export function TiledLayout({
     const resolvedTabId =
       wholeScreenRightSelection.kind === "own"
         ? wholeScreenRightSelection.tabId
-        : wholeScreenRightSelection.kind === "chat"
-          ? "@chat"
-          : wholeScreenRightSelection.kind === "surface"
-            ? wholeScreenRightSurfaceTabId(wholeScreenRightSelection.surfaceId)
-            : null;
+        : wholeScreenRightSelection.kind === "surface"
+          ? wholeScreenRightSurfaceTabId(wholeScreenRightSelection.surfaceId)
+          : null;
     if (wholeScreenRightState.activeTabId !== resolvedTabId) {
       slotsStore.reconcileRightActiveTab(wholeScreenOwnerId, resolvedTabId);
     }
@@ -409,6 +409,21 @@ export function TiledLayout({
     wholeScreenRightSelection,
     wholeScreenRightState.activeTabId,
   ]);
+  useLayoutEffect(() => {
+    setWholeScreenRailOwner(wholeScreenOwnerId);
+    return () => setWholeScreenRailOwner(null);
+  }, [wholeScreenOwnerId]);
+  // What is docked during a whole screen is shown at once, also when its rail was closed.
+  useLayoutEffect(() => {
+    if (!slotsStore || !wholeScreenOwnerId) return;
+    const onOpenRequested = (event: Event) => {
+      const id = (event as CustomEvent<SurfaceOpenRequest>).detail?.surfaceId;
+      const state = port.getState ? port.getState() : port.state;
+      if (id && isBesideWholeScreen(state, id)) slotsStore.openRightSurface(wholeScreenOwnerId, id);
+    };
+    window.addEventListener(WORKBENCH_SURFACE_OPEN_REQUESTED, onOpenRequested);
+    return () => window.removeEventListener(WORKBENCH_SURFACE_OPEN_REQUESTED, onOpenRequested);
+  }, [port, slotsStore, wholeScreenOwnerId]);
   const wholeScreenRightSize = useMemo(() => {
     if (!wholeScreenOwnerId || !maximizedSurface) return right.size;
     const saved = right.kindSizes?.[wholeScreenRightSizeKey(maximizedSurface)];
@@ -772,7 +787,6 @@ export function TiledLayout({
                       wholeScreenRightOpen,
                       wholeScreenRightState.activeTabId,
                       wholeScreenOwnRightTabs.length,
-                      Boolean(wholeScreenRightState.dockedChat),
                       wholeScreenDockedIds.join(","),
                     ]
                   : port.state
@@ -936,19 +950,7 @@ export function TiledLayout({
                       }
                     />
                   ))}
-                  {wholeScreenRightState.dockedChat ? (
-                    <div
-                      className="lens-ws-right-slot"
-                      data-whole-screen-right-tab="@chat"
-                      hidden={wholeScreenRightSelection.kind !== "chat" || undefined}
-                      aria-hidden={wholeScreenRightSelection.kind !== "chat" || undefined}
-                      ref={(node) => {
-                        if (node) node.inert = wholeScreenRightSelection.kind !== "chat";
-                      }}
-                    >
-                      {wholeScreenRightState.dockedChat.content}
-                    </div>
-                  ) : null}
+                  <BesideSurface surface={maximizedSurface ?? null}>
                   {wholeScreenDockedSurfaces.map((dockedSurface) => {
                     const shown =
                       wholeScreenRightSelection.kind === "surface" &&
@@ -991,6 +993,7 @@ export function TiledLayout({
                       </div>
                     );
                   })}
+                  </BesideSurface>
                 </div>
               </div>
             </>

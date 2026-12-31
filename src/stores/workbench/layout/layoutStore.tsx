@@ -1,4 +1,5 @@
 import { notifySurfaceOpenRequested, notifySurfaceRevealed } from "./surfaceReveal";
+import { docksIntoWholeScreen } from "./wholeScreenRail";
 import { isAssetReload } from "@/lib/chunkRecovery";
 import {
   createContext,
@@ -25,12 +26,14 @@ import {
   convertSurface as convertSurfaceOp,
   collapseRegion as collapseRegionOp,
   createDefaultLayout,
+  changeBesideWholeScreen,
   dockFloatingSurface as dockFloatingSurfaceOp,
   enforceCompanionSurfaces,
   floatSurface as floatSurfaceOp,
   focusFloatingSurface as focusFloatingSurfaceOp,
   focusLeftRailPane as focusLeftRailPaneOp,
   focusSurface as focusSurfaceOp,
+  isBesideWholeScreen,
   healLeftRailPanes,
   maximizeSurface as maximizeSurfaceOp,
   moveFloatingOverlay as moveFloatingOverlayOp,
@@ -328,6 +331,31 @@ const layoutIds: IdFactory = (prefix) => {
 };
 let layoutIdCounter = 0;
 
+/** The one place that decides where the right is: in the rail of the window that has the whole
+ * screen, when it has one, else in the normal arrangement. */
+function change(
+  before: WorkbenchLayoutState,
+  run: (state: WorkbenchLayoutState) => WorkbenchLayoutState,
+): WorkbenchLayoutState {
+  return docksIntoWholeScreen(before) ? changeBesideWholeScreen(before, run) : run(before);
+}
+
+/** The normal rail opens behind a window that has the whole screen and a rail of its own. */
+function openBehind(
+  before: WorkbenchLayoutState,
+  regionId: OptionalRegionId,
+  run: (state: WorkbenchLayoutState) => WorkbenchLayoutState,
+): WorkbenchLayoutState {
+  return regionId === "right" && docksIntoWholeScreen(before)
+    ? { ...run({ ...before, maximized: null }), maximized: before.maximized }
+    : run(before);
+}
+
+/** The rail of the whole screen opens on what was put there. */
+function showBesideWholeScreen(state: WorkbenchLayoutState): void {
+  if (isBesideWholeScreen(state, state.activeSurfaceId)) notifySurfaceOpenRequested({ surfaceId: state.activeSurfaceId });
+}
+
 const LayoutPortContext = createContext<LayoutPort | null>(null);
 
 function hydrateInitialLayout(windowId: string = MAIN_WINDOW_ID): WorkbenchLayoutState {
@@ -612,12 +640,17 @@ export function LayoutStoreProvider({
   const focusSurface = useCallback(
     (surfaceId: string) => {
       const before = stateRef.current;
-      const focused = focusSurfaceOp(before, surfaceId);
+      // A window that is large in the right rail itself hands its size to the tab chosen there.
+      const focused = before.maximized?.regionId === "right" || isBesideWholeScreen(before, surfaceId)
+        ? focusSurfaceOp(before, surfaceId)
+        : change(before, (state) => focusSurfaceOp(state, surfaceId));
       if (focused === before) {
+        showBesideWholeScreen(before);
         noteDeliberateMainTabTarget(surfaceId);
         return;
       }
       const next = commitSync(focused);
+      showBesideWholeScreen(next);
       dispatchMainSurfaceFocused(before, next, surfaceId);
       noteDeliberateMainTabTarget(surfaceId);
     },
@@ -639,13 +672,17 @@ export function LayoutStoreProvider({
         `openSurface kind=${input.kind} region=${input.regionAffinity ?? "auto"}`,
       );
       const before = stateRef.current;
-      const result = openSurfaceOp(before, input, layoutIds);
-      const next = commitSync(result.state);
-      dispatchMainSurfaceFocused(before, next, result.surfaceId);
+      let surfaceId = "";
+      const next = commitSync(change(before, (state) => {
+        const result = openSurfaceOp(state, input, layoutIds);
+        surfaceId = result.surfaceId;
+        return result.state;
+      }));
+      dispatchMainSurfaceFocused(before, next, surfaceId);
       // An explicit open is a reveal intent even when the surface is already
       // the selected one (the narrow form brings a stepped-aside rail back).
-      notifySurfaceOpenRequested({ surfaceId: result.surfaceId });
-      return result.surfaceId;
+      notifySurfaceOpenRequested({ surfaceId });
+      return surfaceId;
     },
     [commitSync],
   );
@@ -719,8 +756,15 @@ export function LayoutStoreProvider({
       uiDebug("layout", `openTab kind=${input.kind} target=${options?.target ?? "default"}${options?.asTab ? " as-tab" : ""}`);
       if (jumpToOtherWindow(input)) return "";
       const before = stateRef.current;
-      const result = openTabOp(before, input, layoutIds, options);
-      const next = commitSync(result.state);
+      let result!: ReturnType<typeof openTabOp>;
+      const next = commitSync(change(before, (state) => {
+        result = openTabOp(state, input, layoutIds, options);
+        // Asked for the rail of the whole screen, a tab that is open behind it comes there.
+        return options.target === "rail" && docksIntoWholeScreen(before) && result.surfaceId !== before.maximized?.surfaceId &&
+          findSurfaceRegion(result.state, result.surfaceId) === "main"
+          ? moveSurfaceOp(result.state, result.surfaceId, "right", layoutIds)
+          : result.state;
+      }));
       if (result.surfaceId) {
         noteDeliberateMainTabTarget(result.surfaceId);
         dispatchMainSurfaceFocused(before, next, result.surfaceId, { allowNewSurface: true });
@@ -980,8 +1024,9 @@ export function LayoutStoreProvider({
         return;
       }
       const next = commitWithFilesRelocation(before, surfaceId, () =>
-        moveSurfaceOp(before, surfaceId, targetRegion, layoutIds, targetSurfaceId),
+        change(before, (state) => moveSurfaceOp(state, surfaceId, targetRegion, layoutIds, targetSurfaceId)),
       );
+      showBesideWholeScreen(next);
       const nextMainActive = next.regions.main.activeSurfaceId;
       if (nextMainActive) {
         dispatchMainSurfaceFocused(before, next, nextMainActive, {
@@ -1013,7 +1058,7 @@ export function LayoutStoreProvider({
   const openRegion = useCallback(
     (regionId: OptionalRegionId) => {
       uiDebug("layout", `openRegion ${regionId}`);
-      commit((prev) => openRegionOp(prev, regionId, layoutIds));
+      commit((prev) => openBehind(prev, regionId, (state) => openRegionOp(state, regionId, layoutIds)));
       notifySurfaceOpenRequested({ regionId });
     },
     [commit],
@@ -1193,7 +1238,7 @@ export function LayoutStoreProvider({
   const restoreRegion = useCallback(
     (regionId: OptionalRegionId) => {
       uiDebug("layout", `restoreRegion ${regionId}`);
-      commit((prev) => restoreRegionOp(prev, regionId, layoutIds));
+      commit((prev) => openBehind(prev, regionId, (state) => restoreRegionOp(state, regionId, layoutIds)));
       notifySurfaceOpenRequested({ regionId });
     },
     [commit],
@@ -1268,8 +1313,9 @@ export function LayoutStoreProvider({
       }
       const overlay = before.floating.find((o) => o.id === overlayId);
       const next = commitWithFilesRelocation(before, overlay?.ref.surfaceId, () =>
-        dockFloatingSurfaceOp(before, overlayId, targetRegion, layoutIds),
+        change(before, (state) => dockFloatingSurfaceOp(state, overlayId, targetRegion, layoutIds)),
       );
+      showBesideWholeScreen(next);
       const nextMainActive = next.regions.main.activeSurfaceId;
       if (nextMainActive) {
         dispatchMainSurfaceFocused(before, next, nextMainActive, {
@@ -1291,8 +1337,9 @@ export function LayoutStoreProvider({
         return;
       }
       const next = commitWithFilesRelocation(before, surfaceId, () =>
-        snapSurfaceOp(before, surfaceId, target, layoutIds),
+        change(before, (state) => snapSurfaceOp(state, surfaceId, target, layoutIds)),
       );
+      showBesideWholeScreen(next);
       const nextMainActive = next.regions.main.activeSurfaceId;
       if (nextMainActive) {
         dispatchMainSurfaceFocused(before, next, nextMainActive, {

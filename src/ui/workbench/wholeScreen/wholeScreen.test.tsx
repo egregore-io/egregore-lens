@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { openWorkspaceFilesPane } from "@/ui/workbench/routing/openWorkspaceFilesPane";
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import * as pluginPublic from "@lens/plugin";
 import { LayoutGrid, ListTree } from "lucide-react";
@@ -8,8 +9,11 @@ import { createTestRuntime, LensRuntimeProvider } from "@/runtime";
 import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
 import { SettingsProvider } from "@/stores/workbench/appChrome";
 import { SessionStoreProvider } from "@/stores/session/sessions";
+import { openOrMoveBoundChatSurface } from "@/plugin/sessionSurfaceMove";
+import { openTaskTab, registerTaskDiscussionResolver } from "@/plugin/taskDiscussionSideOpen";
 import { LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
 import {
+  LookedAtContext,
   registerAgentReach,
   type AgentNotice,
   type AgentReach,
@@ -108,6 +112,8 @@ beforeEach(() => {
     Element.prototype.animate = (() => {
       const anim = {
         onfinish: null as null | (() => void),
+        pause() {},
+        play() {},
         oncancel: null as null | (() => void),
         cancel() {
           this.oncancel?.();
@@ -363,6 +369,10 @@ describe("layout restore on leave, close, and pop-out", () => {
   });
 });
 
+function ChatBody({ name }: { name: string }) {
+  return <textarea aria-label={`Message ${name}`} data-looked-at={useContext(LookedAtContext)?.title} />;
+}
+
 describe("whole-screen slots, left rail multi-tab, right drawer, docked chat, and Escape", () => {
   function mountWorkbench(options?: {
     twoLeftTabs?: boolean;
@@ -478,6 +488,8 @@ describe("whole-screen slots, left rail multi-tab, right drawer, docked chat, an
                   <div data-testid="stashed-prior-right">Prior Right File Body</div>
                 ) : surface.kind === "picker" ? (
                   <div data-testid="docked-picker-body">New pane picker</div>
+                ) : surface.presentation === "chat" ? (
+                  <ChatBody name={surface.title} />
                 ) : (
                   <div data-testid={`surface-body-${surface.id}`}>{surface.title}</div>
                 );
@@ -559,7 +571,7 @@ describe("whole-screen slots, left rail multi-tab, right drawer, docked chat, an
     expect(screen.getByRole("button", { name: "Mock-ups" })).toBeTruthy();
   });
 
-  it("hosts own right tabs in the regular right rail alongside docked chat and + tabs, and returns docked chat on leave", async () => {
+  it("hosts own right tabs in the regular right rail alongside + tabs, and gives the normal rail back on leave", async () => {
     const wb = mountWorkbench();
     act(() => wb.layout().maximizeSurface(wb.surfaceId));
     // The list of the left rail has come in with the large window.
@@ -578,36 +590,12 @@ describe("whole-screen slots, left rail multi-tab, right drawer, docked chat, an
     expect(document.querySelector(".lens-ws-right-tab-sep")).toBeNull();
     expect(wb.mountCount()).toBe(1);
 
-    const onUndock = vi.fn();
-    let draftText = "unsent draft line";
-    act(() => {
-      wb.slots().dockChat(wb.surfaceId, {
-        id: "agent-peer",
-        title: "peer",
-        content: (
-          <textarea
-            aria-label="Docked chat composer"
-            defaultValue={draftText}
-            onChange={(e) => {
-              draftText = e.target.value;
-            }}
-          />
-        ),
-        onUndock,
-      });
-    });
-
-    // Hairline divider appears between own tabs and docked chat.
-    expect(document.querySelector(".lens-ws-right-tab-sep")).not.toBeNull();
-    const composer = screen.getByLabelText("Docked chat composer") as HTMLTextAreaElement;
-    expect(composer.value).toBe("unsent draft line");
-    fireEvent.change(composer, { target: { value: "still typing before Esc" } });
-    expect(draftText).toBe("still typing before Esc");
-
     // + opens a real docked pane alongside own tabs without leaving whole-screen.
     fireEvent.click(screen.getByTestId("header-add-pane"));
     expect(wb.layout().state.maximized?.surfaceId).toBe(wb.surfaceId);
     expect(screen.getByTestId("docked-picker-body")).toBeTruthy();
+    // A hairline stands between its own tabs and what was docked.
+    expect(document.querySelector(".lens-ws-right-tab-sep")).not.toBeNull();
 
     // Hide/Show uses the single regular side-panel toggle.
     fireEvent.click(screen.getByTitle("Hide side panel"));
@@ -615,13 +603,13 @@ describe("whole-screen slots, left rail multi-tab, right drawer, docked chat, an
     fireEvent.click(screen.getByTitle("Show side panel"));
     expect(document.querySelector('[data-whole-screen-side="true"]')).not.toBeNull();
 
-    act(() => wb.slots().returnAllDockedChats());
     await act(async () => {
       await Promise.resolve();
     });
-    expect(onUndock).toHaveBeenCalledTimes(1);
-    expect(draftText).toBe("still typing before Esc");
     expect(isMovementActive()).toBe(false);
+    act(() => wb.layout().restoreMaximizedSurface());
+    expect(wb.layout().state.maximized).toBeNull();
+    expect(document.querySelector('[data-whole-screen-side="true"]')).toBeNull();
   });
 
   it("starts right rail shut for a surface without own tabs, opens picker on Show side panel, and restores prior right rail on Esc", () => {
@@ -665,6 +653,101 @@ describe("whole-screen slots, left rail multi-tab, right drawer, docked chat, an
     expect(sideEl?.style.flex).toContain("42%");
   });
 
+  it.each([
+    ["a ticket from its card", (layout: ReturnType<typeof useLayoutPort>) => openTaskTab(layout, "T-1", "rail")],
+    ["a ticket that is open behind it", (layout: ReturnType<typeof useLayoutPort>) => openTaskTab(layout, "T-2", "rail")],
+    ["a page", (layout: ReturnType<typeof useLayoutPort>) => {
+      layout.openSurface({ kind: "browser", title: "Page", regionAffinity: "right", placement: "tab" });
+    }],
+    ["a floating window", (layout: ReturnType<typeof useLayoutPort>) => {
+      layout.openFloatingSurface({ kind: "browser", title: "Floats" });
+      layout.dockFloatingSurface(layout.getState!().floating[0]!.id, "right");
+    }],
+  ])("docks %s into the right rail of the whole screen, which stays", (_name, dock) => {
+    registerTaskDiscussionResolver();
+    registerBundledExtension(
+      { id: "lens.action-board", name: "Action Board", description: "Tickets", status: "installed", Icon: LayoutGrid },
+      (host) => {
+        host.surfaces.register({
+          id: "action-board-task",
+          label: "Ticket",
+          description: "Ticket",
+          listed: false,
+          preferredChrome: "inspector",
+          preferredSlot: "right",
+          regionClaim: "shared",
+          restorableParams: ["taskRef", "threadRef"],
+          Render: () => null,
+        });
+      },
+      { source: "manifest" },
+    );
+    const wb = mountWorkbench({ noRightTabs: true, surfaceKind: "files", surfaceRegion: "main", preOpenRightFile: true });
+    act(() => openTaskTab(wb.layout(), "T-2"));
+    act(() => wb.layout().maximizeSurface(wb.surfaceId));
+    const mounts = wb.mountCount();
+    act(() => dock(wb.layout()));
+
+    const { maximized, activeSurfaceId } = wb.layout().state;
+    expect(maximized?.surfaceId).toBe(wb.surfaceId);
+    expect(activeSurfaceId).not.toBe(wb.surfaceId);
+    const side = document.querySelector<HTMLElement>('[data-whole-screen-side="true"]')!;
+    expect(within(side).getByTestId(`surface-body-${activeSurfaceId}`)).toBeTruthy();
+    expect(wb.mountCount()).toBe(mounts);
+
+    act(() => wb.layout().closeSurface(activeSurfaceId));
+    expect(wb.layout().state.maximized?.surfaceId).toBe(wb.surfaceId);
+    act(() => wb.layout().restoreMaximizedSurface());
+    expect(wb.layout().state.regions.right.activeSurfaceId).toBe(wb.preOpenedRightId);
+  });
+
+  it.each(["right", "main"] as const)("docks Files that stand in the normal right rail beside a window that is large in %s", (surfaceRegion) => {
+    const wb = mountWorkbench({ surfaceKind: "mockups", surfaceRegion, preOpenRightFile: true });
+    act(() => wb.layout().maximizeSurface(wb.surfaceId));
+    act(() => { openWorkspaceFilesPane(wb.layout(), { target: "right" }); });
+    expect(wb.layout().state.maximized?.surfaceId).toBe(wb.surfaceId);
+    const side = document.querySelector<HTMLElement>('[data-whole-screen-side="true"]')!;
+    expect(within(side).getByTestId("stashed-prior-right")).toBeTruthy();
+  });
+
+  it("holds several chats from the corner, each with its own draft, and tells a new session of an agent from the old one", () => {
+    const wb = mountWorkbench({ noRightTabs: true, surfaceKind: "files", surfaceRegion: "main" });
+    act(() => wb.layout().maximizeSurface(wb.surfaceId));
+    const dock = (name: string, sessionId = `s_${name}`) => act(() => {
+      const chat = {
+        extensionId: "lens.nexus",
+        params: { mode: "session", target: name, agentId: `a_${name}`, sessionId },
+        chatBinding: { resolverId: "test.chat", target: { agentId: `a_${name}`, sessionId } },
+        title: name,
+      };
+      const moved = openOrMoveBoundChatSurface({ layout: wb.layout(), targetRegion: "right", openInputs: [], ...chat });
+      if (moved === "not-found") wb.layout().openSurface({
+        ...chat, kind: "extension", extensionSurfaceId: "nexus-conversation", presentation: "chat", regionAffinity: "right", placement: "tab",
+      });
+    });
+    const drafts = () => screen.getAllByRole("textbox", { name: /^Message /, hidden: true }) as HTMLTextAreaElement[];
+    const shown = () => drafts().filter((draft) => !draft.closest("[hidden]")).map((draft) => draft.value);
+    for (const name of ["Ada", "Ben", "Cleo"]) {
+      dock(name);
+      fireEvent.change(drafts().at(-1)!, { target: { value: `for ${name}` } });
+    }
+    expect(wb.layout().state.maximized?.surfaceId).toBe(wb.surfaceId);
+    expect(shown()).toEqual(["for Cleo"]);
+    // A chat knows what stands beside it.
+    expect(drafts().map((draft) => draft.dataset.lookedAt)).toEqual(["Files", "Files", "Files"]);
+    dock("Ada");
+    expect(shown()).toEqual(["for Ada"]);
+    expect(drafts()).toHaveLength(3);
+
+    dock("Ada", "s_new");
+    expect(drafts()).toHaveLength(4);
+    expect(shown()).toEqual([""]);
+
+    act(() => wb.layout().closeSurface(Object.values(wb.layout().state.surfaces).find(({ title }) => title === "Ben")!.id));
+    expect(wb.layout().state.maximized?.surfaceId).toBe(wb.surfaceId);
+    expect(drafts().map((draft) => draft.value)).toEqual(["for Ada", "for Cleo", ""]);
+  });
+
   it("yields Escape to search boxes, editors, and dialogs, and leaves whole-screen only when pane owns it", () => {
     const wb = mountWorkbench();
     act(() => wb.layout().maximizeSurface(wb.surfaceId));
@@ -682,45 +765,30 @@ describe("whole-screen slots, left rail multi-tab, right drawer, docked chat, an
     expect(wb.layout().state.maximized).toBeNull();
   });
 
-  it("renders whole-screen own tabs, docked corner chat, and regular panes through the shared tab button and offsets the right body like a regular right rail", () => {
+  it("renders whole-screen own tabs and docked panes through the shared tab button and offsets the right body like a regular right rail", () => {
     const wb = mountWorkbench();
     act(() => wb.layout().maximizeSurface(wb.surfaceId));
 
-    let undocked = 0;
-    act(() => {
-      wb.slots().dockChat(wb.surfaceId, {
-        id: "peer-1",
-        title: "Peer",
-        avatar: <svg className="lens-pane-tab-avatar u-shrink-0" data-testid="docked-avatar" />,
-        content: <div data-testid="docked-chat-body">Docked reply</div>,
-        onUndock: () => {
-          undocked += 1;
-        },
-      });
-    });
-
-    // Add a regular docked pane beside the own tabs and docked chat.
+    // Dock a pane beside its own tabs.
     fireEvent.click(screen.getByTestId("header-add-pane"));
 
     const sideStrip = document.querySelector<HTMLElement>(".lens-header-side-tabs");
     expect(sideStrip).not.toBeNull();
 
     const ownTab = sideStrip!.querySelector<HTMLElement>('[data-whole-screen-own-tab="notes"]');
-    const chatTab = sideStrip!.querySelector<HTMLElement>("[data-whole-screen-docked-chat]");
+    const paneTab = () => within(sideStrip!).getByRole("tab", { name: /New pane/ });
     expect(ownTab?.tagName).toBe("BUTTON");
-    expect(chatTab?.tagName).toBe("BUTTON");
+    expect(paneTab().tagName).toBe("BUTTON");
     expect(ownTab?.classList.contains("lens-button")).toBe(true);
-    expect(chatTab?.classList.contains("lens-button")).toBe(true);
+    expect(paneTab().classList.contains("lens-button")).toBe(true);
     expect(ownTab?.getAttribute("role")).toBe("tab");
-    expect(chatTab?.getAttribute("role")).toBe("tab");
+    expect(paneTab().getAttribute("role")).toBe("tab");
     expect(ownTab?.querySelector(".lens-header-pane-tab-label")).not.toBeNull();
-    expect(chatTab?.querySelector(".lens-header-pane-tab-label")).not.toBeNull();
-    expect(chatTab?.querySelector('[data-testid="docked-avatar"]')).not.toBeNull();
+    expect(paneTab().querySelector(".lens-header-pane-tab-label")).not.toBeNull();
 
-    // Own tabs cannot be closed; docked chat close returns it to the corner.
+    // Own tabs cannot be closed.
     expect(ownTab?.querySelector(".lens-tab-close")).toBeNull();
-    const undockBtn = within(chatTab!).getByRole("button", { name: "Return Peer to corner" });
-    expect(undockBtn.classList.contains("lens-tab-close")).toBe(true);
+    expect(paneTab().querySelector(".lens-tab-close")).not.toBeNull();
 
     // Whole-screen right body uses the same header-offset contract as regular right RegionFrame.
     const wsRightBody = document.querySelector<HTMLElement>(".lens-ws-right-body");
@@ -728,52 +796,15 @@ describe("whole-screen slots, left rail multi-tab, right drawer, docked chat, an
     expect(wsRightBody?.classList.contains("lens-region-header-offset")).toBe(true);
     expect(wsRightBody?.style.getPropertyValue("--lens-contract-header-inset-block-start")).not.toBe("");
 
-    // Clicking the docked chat tab activates it; keyboard Delete or Ctrl+W returns it to the corner,
-    // while unclosable own tabs ignore Delete/Ctrl+W.
+    // Delete and Ctrl+W close what was docked and leave its own tabs.
     fireEvent.click(ownTab!);
     fireEvent.keyDown(ownTab!, { key: "Delete" });
     fireEvent.keyDown(ownTab!, { key: "w", ctrlKey: true });
-    expect(undocked).toBe(0);
-    expect(sideStrip!.querySelector("[data-whole-screen-docked-chat]")).not.toBeNull();
-
-    fireEvent.click(chatTab!);
-    expect(chatTab?.getAttribute("aria-selected")).toBe("true");
-    fireEvent.keyDown(chatTab!, { key: "Delete" });
-    expect(undocked).toBe(1);
-    expect(sideStrip!.querySelector("[data-whole-screen-docked-chat]")).toBeNull();
-
-    // Re-dock and verify both Ctrl+W and pointer click on Return to corner undock it.
-    act(() => {
-      wb.slots().dockChat(wb.surfaceId, {
-        id: "peer-1",
-        title: "Peer",
-        avatar: <svg className="lens-pane-tab-avatar u-shrink-0" data-testid="docked-avatar" />,
-        content: <div data-testid="docked-chat-body">Docked reply</div>,
-        onUndock: () => {
-          undocked += 1;
-        },
-      });
-    });
-    const redockedTab = sideStrip!.querySelector<HTMLElement>("[data-whole-screen-docked-chat]")!;
-    fireEvent.keyDown(redockedTab, { key: "w", ctrlKey: true });
-    expect(undocked).toBe(2);
-    expect(sideStrip!.querySelector("[data-whole-screen-docked-chat]")).toBeNull();
-
-    act(() => {
-      wb.slots().dockChat(wb.surfaceId, {
-        id: "peer-1",
-        title: "Peer",
-        avatar: <svg className="lens-pane-tab-avatar u-shrink-0" data-testid="docked-avatar" />,
-        content: <div data-testid="docked-chat-body">Docked reply</div>,
-        onUndock: () => {
-          undocked += 1;
-        },
-      });
-    });
-    const thirdTab = sideStrip!.querySelector<HTMLElement>("[data-whole-screen-docked-chat]")!;
-    fireEvent.click(within(thirdTab).getByRole("button", { name: "Return Peer to corner" }));
-    expect(undocked).toBe(3);
-    expect(sideStrip!.querySelector("[data-whole-screen-docked-chat]")).toBeNull();
+    expect(ownTab!.isConnected).toBe(true);
+    fireEvent.click(paneTab());
+    fireEvent.keyDown(paneTab(), { key: "Delete" });
+    expect(screen.queryByTestId("docked-picker-body")).toBeNull();
+    expect(wb.layout().state.maximized?.surfaceId).toBe(wb.surfaceId);
   });
 });
 
@@ -1298,8 +1329,8 @@ describe("folded left rail and whole-screen tab title", () => {
   });
 });
 
-describe("docked conversation visibility and context", () => {
-  it("shows the current page alongside the conversation and marks it hidden while reading Notes", async () => {
+describe("the corner beside a whole screen", () => {
+  it("shows the page it stands on, and docks its chat as everywhere", async () => {
     const ids = createIdFactory();
     const talk = openSurface(
       createDefaultLayout(ids),
@@ -1326,6 +1357,7 @@ describe("docked conversation visibility and context", () => {
     const noticeListeners = new Set<() => void>();
     const notices: AgentNotice[] = [];
 
+    const dockChat = vi.fn(() => true);
     const reach: AgentReach = {
       useAgents: () => {
         const agent: ReachableAgent = {
@@ -1341,11 +1373,10 @@ describe("docked conversation visibility and context", () => {
         return { agents: [agent], recent: ["a_scout"] };
       },
       openChat: () => true,
-      dockChat: () => true,
+      dockChat,
       renderDockedChat: (props) => (
         <div
           data-testid="docked-real-conversation"
-          data-frame={props.corner ? "corner" : "rail"}
           data-agent-key={props.agentKey}
           data-session-id={seat}
           data-active={String(props.active)}
@@ -1367,75 +1398,6 @@ describe("docked conversation visibility and context", () => {
     };
     const stopReach = registerAgentReach(reach);
 
-    function TestRightRailHost({ owner }: { owner: string }) {
-      const store = useWholeScreenSlotsStore()!;
-      const tabs = useSurfaceRightTabs(owner);
-      const state = useSurfaceRightState(owner);
-      const selection = resolveWholeScreenRightSelection(tabs, state, [], null);
-      if (!state.open || selection.kind === "none") return null;
-      return (
-        <div data-whole-screen-side="true">
-          <div role="tablist">
-            {tabs.map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                aria-selected={selection.kind === "own" && selection.tabId === tab.id}
-                onClick={() => store.openRightTab(owner, tab.id)}
-              >
-                {tab.label}
-              </button>
-            ))}
-            {state.dockedChat ? (
-              <button
-                type="button"
-                role="tab"
-                aria-selected={selection.kind === "chat"}
-                onClick={() => store.openRightTab(owner, "@chat")}
-              >
-                {state.dockedChat.title}
-              </button>
-            ) : null}
-          </div>
-          {tabs.map((tab) => (
-            <WholeScreenRightTarget
-              key={tab.id}
-              owner={owner}
-              tabId={tab.id}
-              shown={selection.kind === "own" && selection.tabId === tab.id}
-            />
-          ))}
-          {state.dockedChat ? (
-            <div hidden={selection.kind !== "chat" || undefined}>
-              {state.dockedChat.content}
-            </div>
-          ) : null}
-        </div>
-      );
-    }
-
-    function DockHarness() {
-      return (
-        <>
-          <WholeScreenOwnerContext.Provider
-            value={{
-              surfaceId: mockups.surfaceId,
-              wholeScreen: true,
-              ownsLeftRail: true,
-              ownsRightDrawer: true,
-            }}
-          >
-            <WholeScreenRightTab id="notes" label="Notes">
-              <div>Notes body</div>
-            </WholeScreenRightTab>
-          </WholeScreenOwnerContext.Provider>
-          <TestRightRailHost owner={mockups.surfaceId} />
-          <EaseOfAccess popout requests={[]} />
-        </>
-      );
-    }
-
     const runtime = createTestRuntime();
     try {
       render(
@@ -1443,7 +1405,7 @@ describe("docked conversation visibility and context", () => {
           <WorkbenchEngineProvider>
             <LayoutStoreProvider ephemeral initialLayout={expanded}>
               <WholeScreenSlotsProvider>
-                <DockHarness />
+                <EaseOfAccess popout requests={[]} />
               </WholeScreenSlotsProvider>
             </LayoutStoreProvider>
           </WorkbenchEngineProvider>
@@ -1456,25 +1418,12 @@ describe("docked conversation visibility and context", () => {
       fireEvent.click(cornerBtn);
       fireEvent.click(screen.getByRole("menuitem", { name: /scout/i }));
       const corner = screen.getByTestId("docked-real-conversation");
-      expect(corner.dataset.frame).toBe("corner");
       expect(corner.dataset.agentKey).toBe("a_scout");
       expect(corner.dataset.lookedAt).toBeTruthy();
       fireEvent.click(screen.getByRole("button", { name: "Dock to right rail" }));
 
-      const docked = screen.getByTestId("docked-real-conversation");
-      expect(docked.dataset.frame).toBe("rail");
-      expect(docked.dataset.lookedAt).toBe(corner.dataset.lookedAt);
-      expect(docked.dataset.agentKey).toBe("a_scout");
-      expect(docked.dataset.sessionId).toBe("seat-1");
-      expect(docked.dataset.active).toBe("true");
-      expect(docked.dataset.lookedAt).toBeTruthy();
-
-      // Switch to Notes tab and back: active flag follows tab visibility.
-      fireEvent.click(screen.getByRole("tab", { name: "Notes" }));
-      expect(screen.getByTestId("docked-real-conversation").dataset.active).toBe("false");
-
-      fireEvent.click(screen.getByRole("tab", { name: /scout/i }));
-      expect(screen.getByTestId("docked-real-conversation").dataset.active).toBe("true");
+      expect(dockChat).toHaveBeenCalledExactlyOnceWith("a_scout");
+      expect(screen.queryByTestId("docked-real-conversation")).toBeNull();
     } finally {
       stopReach();
     }

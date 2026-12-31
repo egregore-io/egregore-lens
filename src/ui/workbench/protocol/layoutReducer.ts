@@ -3005,6 +3005,35 @@ function uncoverSide(state: WorkbenchLayoutState, regionId: RegionId): Workbench
     ? clearMaximizedState(state) : state;
 }
 
+/** Whether the tab stands in the right rail of the window that has the whole screen. */
+export function isBesideWholeScreen(state: WorkbenchLayoutState, surfaceId: string): boolean {
+  return isWholeScreenDockedRightSurface(state, surfaceId);
+}
+
+/**
+ * Do a change of the layout while a window has the whole screen and a right
+ * rail of its own. What the change shows on the right becomes a tab of that
+ * rail, and the window stays large. A change that shows something elsewhere
+ * runs as it always does.
+ */
+export function changeBesideWholeScreen(
+  state: WorkbenchLayoutState,
+  change: (state: WorkbenchLayoutState) => WorkbenchLayoutState,
+): WorkbenchLayoutState {
+  const large = state.maximized;
+  if (!large) return change(state);
+  const next = change({ ...state, maximized: null });
+  const shown = next.activeSurfaceId;
+  if (
+    shown === large.surfaceId ||
+    findSurfaceRegion(next, shown) !== "right" ||
+    findSurfaceRegion(next, large.surfaceId) !== large.regionId
+  ) {
+    return change(state);
+  }
+  return withWholeScreenDockedRightSurface({ ...next, maximized: large }, shown);
+}
+
 export function restoreMaximizedSurface(
   state: WorkbenchLayoutState,
 ): WorkbenchLayoutState {

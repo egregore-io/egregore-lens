@@ -39,8 +39,8 @@ const openChat = vi.fn((_key: string) => true);
 const dockChat = vi.fn<AgentReach["dockChat"]>(() => true);
 const reach: AgentReach = {
   useAgents: () => ({ agents: EVERYBODY, recent: ["a_mason", "a_tiler", "a_glazier"] }),
-  renderDockedChat: ({ agentKey, corner, active, lookedAt }) => (
-    <div role="log" aria-label={agentKey} data-frame={corner ? "corner" : "rail"} data-active={active}>
+  renderDockedChat: ({ agentKey, active, lookedAt }) => (
+    <div role="log" aria-label={agentKey} data-active={active}>
       {lookedAt?.link}
     </div>
   ),
@@ -269,7 +269,6 @@ describe("a few words to an agent", () => {
   it("opens the selected conversation beside the current page and folds back to the button", async () => {
     fireEvent.click(within(await fan()).getByRole("menuitem", { name: /mason/ }));
     const conversation = screen.getByRole("log", { name: "a_mason" });
-    expect(conversation.dataset.frame).toBe("corner");
     expect(conversation.dataset.active).toBe("true");
     expect(conversation.textContent).toBe("/work/garden-wall.html");
     fireEvent.click(screen.getByRole("button", { name: "Hide the chat" }));

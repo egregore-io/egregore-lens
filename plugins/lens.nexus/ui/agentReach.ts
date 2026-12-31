@@ -1,11 +1,11 @@
 // What Lens needs to let the person write to an agent from anywhere: who
 // there is, who was written to last, the live chat with one of them, and the
 // answers that came while its chat was not in sight.
-import { createElement, useLayoutEffect, useMemo, useSyncExternalStore } from "react";
-import type { AgentNotice, AgentReach, DockedChatProps, ReachableAgent } from "@/stores/workbench/agentReach";
+import { createElement, useMemo, useSyncExternalStore } from "react";
+import { LookedAtContext, type AgentNotice, type AgentReach, type DockedChatProps, type ReachableAgent } from "@/stores/workbench/agentReach";
 import { SurfaceFrameContext } from "@/ui/workbench/frame/surfaceHeader";
 import { resolveAgentActivity } from "./agentActivity";
-import { DockedChatLookedAtContext, makeConversation } from "./components/Conversation";
+import { makeConversation } from "./components/Conversation";
 import { switcherOrder } from "./components/PhoneAgentSwitcher";
 import { useNexusSnapshot } from "./hooks";
 import { isLivePresence, isRemoteMember, isSignInRequiredPresence, isUnreachablePresence, remoteNodeOf, SIGN_IN_REQUIRED_LABEL, type NexusMember } from "./model";
@@ -75,25 +75,19 @@ export function createAgentReach(ui: NexusUi): AgentReach & { dispose(): void } 
     });
   }
 
-  function DockedChat({ agentKey, seat, corner, gatewayUrl, sourceEpoch, active, lookedAt, onVisible }: DockedChatProps) {
+  function DockedChat({ agentKey, seat, gatewayUrl, sourceEpoch, active, lookedAt }: DockedChatProps) {
     const snapshot = useNexusSnapshot(ui.store);
     const frame = useMemo(() => ({
-      key: `${corner ? "corner" : "docked"}-chat:${agentKey}`, placement: "rail" as const, underAppHeader: false,
-    }), [agentKey, corner]);
+      key: `corner-chat:${agentKey}`, placement: "rail" as const, underAppHeader: false,
+    }), [agentKey]);
     const resolved = resolveDock(snapshot, agentKey, gatewayUrl, sourceEpoch);
     const current = seat && resolved?.authority.sessionId !== seat ? null : resolved;
-    const visible = active && !!current;
-    useLayoutEffect(() => {
-      if (!visible || !onVisible) return;
-      onVisible(agentKey);
-      return () => onVisible(null);
-    }, [agentKey, visible, onVisible]);
     if (!current) return createElement("div", { role: "status", className: "nx-banner" }, "Chat unavailable. Reopen it from the current list of agents.");
     const { name, authority } = current;
     const mode = authority.node && !ui.isOwnerRemoteNode(authority.node) ? "dm" : "session";
     const { params, chatBinding } = ui.buildConversationOpenSpec(mode, name, { authority });
     return createElement(SurfaceFrameContext.Provider, { value: frame },
-      createElement(DockedChatLookedAtContext.Provider, { value: lookedAt },
+      createElement(LookedAtContext.Provider, { value: lookedAt },
         createElement(Conversation, {
           key: authority.sessionId,
           params, chatBinding,
@@ -187,10 +181,6 @@ export function createAgentReach(ui: NexusUi): AgentReach & { dispose(): void } 
       return openRosterAgent(ui, member, {
         gatewayUrl: gatewayOf(snapshot), sourceEpoch: snapshot.sourceEpoch ?? 0, offline: Boolean(snapshot.gatewayOffline),
       }, "rail");
-    },
-    canDockChat(agent) {
-      const current = resolveDock(ui.store.getSnapshot(), agent.key, agent.gatewayUrl ?? null, agent.sourceEpoch ?? 0);
-      return !!current && current.authority.sessionId === agent.seat && current.authority.agentId === agent.agentId;
     },
     renderDockedChat(props) {
       return createElement(DockedChat, props);

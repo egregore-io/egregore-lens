@@ -2,6 +2,7 @@ import { useCallback, useMemo, useSyncExternalStore } from "react";
 import type { WorkspaceFileReadResult } from "@/lib/types";
 import type { LayoutPort } from "@/ports";
 import { useLayoutPortOptional } from "@/stores/workbench/layout/layoutStore";
+import { docksIntoWholeScreen } from "@/stores/workbench/layout/wholeScreenRail";
 import {
   activateSurfaceInTree,
   closeLeaf,
@@ -895,9 +896,14 @@ export function applyPreviewPlacementToLayout(
     return "floating";
   }
 
+  // Under a window that has the whole screen the normal right rail is not seen.
+  const beside = docksIntoWholeScreen(port.state) && port.state.maximized?.surfaceId !== filesSurfaceId;
+
   if (mode === "pinned") {
     if (overlay) {
       port.dockFloatingSurface(overlay.id, "right");
+    } else if (beside) {
+      port.snapSurface(filesSurfaceId, "right");
     } else {
       const regionId = findSurfaceRegion(port.state, filesSurfaceId);
       if (regionId !== "right") {
@@ -937,7 +943,8 @@ export function applyPreviewPlacementToLayout(
   }
 
   if (desiredSide === "right") {
-    if (!isFilesDockedRight(port.state, filesSurfaceId)) {
+    if (beside) port.snapSurface(filesSurfaceId, "right");
+    else if (!isFilesDockedRight(port.state, filesSurfaceId)) {
       const currentRegion = findSurfaceRegion(port.state, filesSurfaceId);
       if (currentRegion === "right") {
         port.openRegion("right");

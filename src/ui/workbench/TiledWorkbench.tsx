@@ -2,7 +2,6 @@ import { MainRailOwner, RailCompanions } from "./RailCompanion";
 import {
   WholeScreenOwnerContext,
   WholeScreenSlotsProvider,
-  useWholeScreenSlotsStore,
   useWholeScreenSurface,
 } from "./wholeScreen";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -348,7 +347,6 @@ export const TiledWorkbench = memo(function TiledWorkbench() {
 
 /**
  * Captures the left rail's fold mode on entering whole-screen and restores it
- * — plus returns any docked chat to its origin without losing unsent text —
  * whenever whole-screen exits (Esc, Restore, Close, or Pop-out).
  */
 function WholeScreenLifecycleBridge({
@@ -358,7 +356,6 @@ function WholeScreenLifecycleBridge({
   wholeScreenOwnerId: string | null;
   railMode: "spine" | "expanded";
 }) {
-  const store = useWholeScreenSlotsStore();
   const prevOwnerRef = useRef<string | null>(null);
   const savedRailModeRef = useRef<"spine" | "expanded" | null>(null);
   const railModeRef = useRef(railMode);
@@ -370,14 +367,13 @@ function WholeScreenLifecycleBridge({
     if (!prev && wholeScreenOwnerId) {
       savedRailModeRef.current = railModeRef.current;
     } else if (prev && !wholeScreenOwnerId) {
-      store?.returnAllDockedChats();
       const saved = savedRailModeRef.current;
       savedRailModeRef.current = null;
       if (saved && saved !== railModeRef.current) {
         setRailShellMode(saved);
       }
     }
-  }, [wholeScreenOwnerId, store]);
+  }, [wholeScreenOwnerId]);
 
   return null;
 }

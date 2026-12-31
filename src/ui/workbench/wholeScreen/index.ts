@@ -34,7 +34,6 @@ export {
   useWholeScreenRightHosted,
   useWholeScreenSlotsStore,
   wholeScreenRightSurfaceTabId,
-  type DockedWholeScreenChat,
   type WholeScreenLeftReveal,
   type WholeScreenLeftTabSpec,
   type WholeScreenOwnerValue,

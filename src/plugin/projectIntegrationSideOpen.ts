@@ -12,6 +12,7 @@ import type { ProjectIntegrationSideOpenAck } from "@/ports";
 import type { LayoutPort } from "@/ports/layout/LayoutPort";
 import { buildExtensionSurfaceOpenInputs } from "@/stores/extensions/extensionStore";
 import { notifySurfaceRevealed } from "@/stores/workbench/layout/surfaceReveal";
+import { docksIntoWholeScreen } from "@/stores/workbench/layout/wholeScreenRail";
 import {
   chatPaneBindingEquals,
   isChatPaneBinding,
@@ -216,7 +217,7 @@ export function openDeclaredSideSurface(
     } else {
       const region = tiledPlacement(state, id);
       if (!region || region === "left") return refused("could not reveal the existing pane");
-      if (state.maximized && state.maximized.surfaceId !== id) layout.restoreMaximizedSurface();
+      if (state.maximized && state.maximized.surfaceId !== id && !(region === "right" && docksIntoWholeScreen(state))) layout.restoreMaximizedSurface();
       if (region === "right") {
         // Preserve the regular right-tab refresh of title, params and binding
         // reference. The tab de-dupe still uses the exact binding.

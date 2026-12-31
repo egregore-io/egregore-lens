@@ -13,6 +13,7 @@ import {
   useLayoutPort,
   useWorkbenchViewSlotLocks,
 } from "@/stores/workbench/layout";
+import { docksIntoWholeScreen } from "@/stores/workbench/layout/wholeScreenRail";
 import { useRailShell } from "@/stores/workbench/railShell";
 import { buildTitlebarContract } from "@/ui/workbench/contracts";
 import { TitleBar } from "./TitleBar";
@@ -151,6 +152,8 @@ function dockSurfaceInputToRegionForLayout(
 ): boolean {
   const readState = () => (layout.getState ? layout.getState() : layout.state);
   const initialState = readState();
+  // The large window that has to go first; one with a right rail of its own takes the tab there.
+  const covering = targetRegion === "right" && docksIntoWholeScreen(initialState) ? null : initialState.maximized;
   if (
     targetRegion !== "main" &&
     getActiveViewSlotLocks()[targetRegion]?.mode === "locked-closed"
@@ -205,8 +208,8 @@ function dockSurfaceInputToRegionForLayout(
         return false;
       }
       if (
-        initialState.maximized &&
-        initialState.maximized.surfaceId !== match.surface.id
+        covering &&
+        covering.surfaceId !== match.surface.id
       ) {
         layout.restoreMaximizedSurface();
       }
@@ -234,8 +237,8 @@ function dockSurfaceInputToRegionForLayout(
         return false;
       }
       if (
-        initialState.maximized &&
-        initialState.maximized.surfaceId !== match.surface.id
+        covering &&
+        covering.surfaceId !== match.surface.id
       ) {
         layout.restoreMaximizedSurface();
       }
@@ -243,8 +246,8 @@ function dockSurfaceInputToRegionForLayout(
       return findSurfaceRegion(readState(), match.surface.id) === targetRegion;
     }
     if (
-      initialState.maximized &&
-      initialState.maximized.surfaceId !== match.surface.id
+      covering &&
+      covering.surfaceId !== match.surface.id
     ) {
       layout.restoreMaximizedSurface();
     }
@@ -258,7 +261,7 @@ function dockSurfaceInputToRegionForLayout(
   ) {
     return false;
   }
-  if (initialState.maximized) {
+  if (covering) {
     layout.restoreMaximizedSurface();
   }
   const openedId = layout.openSurface(primaryInput);

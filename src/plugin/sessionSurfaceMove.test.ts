@@ -278,6 +278,40 @@ describe("openOrMoveBoundChatSurface", () => {
     expect(allSurfaceIdsForSpecialist(layout.state)).toEqual([sideChatInput.surfaceId]);
   });
 
+  it.each([
+    { open: "west", wanted: "east", handled: "not-found" },
+    { open: undefined, wanted: "east", handled: "not-found" },
+    { open: "east", wanted: undefined, handled: "not-found" },
+    { open: "east", wanted: "east", handled: "moved" },
+    { open: "local", wanted: undefined, handled: "moved" },
+  ])("takes an open chat on computer $open for one wanted on $wanted: $handled", ({ open, wanted, handled }) => {
+    const layout = makeLayoutHarness();
+    const on = (node: string | undefined) => (node ? { node } : {});
+    const params = { ...sideChatInput.params, ...on(wanted) };
+    const chatBinding = { ...binding, target: { ...binding.target, ...on(wanted) } };
+    const standing = layout.openSurface({
+      kind: "extension",
+      extensionId: "lens.nexus",
+      extensionSurfaceId: "nexus-conversation",
+      surfaceId: "extension:lens.nexus:nexus-conversation:main",
+      title: "ace",
+      placement: "tab",
+      regionAffinity: "main",
+      navProvenance: markNavDriven("to"),
+      params: { ...binding.target, ...on(open) },
+    });
+    expect(openOrMoveBoundChatSurface({
+      layout,
+      extensionId: "lens.nexus",
+      targetRegion: "right",
+      params,
+      chatBinding,
+      title: "ace",
+      openInputs: [{ ...sideChatInput, params, chatBinding }],
+    })).toBe(handled);
+    expect(!!layout.state.surfaces[standing]).toBe(handled === "not-found");
+  });
+
   it("docks a floating session into main or right without creating duplicates", () => {
     const layout = makeLayoutHarness();
     const sideId = layout.openSurface(sideChatInput);

@@ -214,6 +214,12 @@ function trimmedNonEmpty(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
+/** The computer an agent runs on; this one goes by no name or by "local". */
+function computerOf(params: Readonly<Record<string, unknown>>): string {
+  const node = trimmedNonEmpty(params.node).toLowerCase();
+  return node === "local" ? "" : node;
+}
+
 function sameExactSessionParams(
   params: Readonly<Record<string, unknown>> | undefined,
   target: Readonly<Record<string, unknown>>,
@@ -228,7 +234,8 @@ function sameExactSessionParams(
   return (
     trimmedNonEmpty(params.gatewayUrl) === targetGateway &&
     trimmedNonEmpty(params.agentId) === targetAgentId &&
-    trimmedNonEmpty(params.sessionId) === targetSessionId
+    trimmedNonEmpty(params.sessionId) === targetSessionId &&
+    computerOf(params) === computerOf(target)
   );
 }
 

@@ -787,6 +787,15 @@ export class BridgeTurnTable {
     return [...out];
   }
 
+  snapshotGapIds(): string[] {
+    // A recording receipt alone cannot fill missing text in the renderer.
+    const ids: string[] = [];
+    for (const turn of this.turns.values()) {
+      if (turn.snapshotTruncated) ids.push(turn.turnId);
+    }
+    return ids;
+  }
+
   hasOutstandingWalGap(): boolean {
     return (
       this.pendingWalTurnOverflow ||
@@ -3349,7 +3358,7 @@ export class BridgeTurnTable {
     const existing = this.turns.get(turnId);
     if (!isTruncated && !existing && !info.ended) return false;
     const turn = existing ?? this.getOrCreateTurn(turnId, info.startedAt ?? 0, null);
-    if (turn.saved) return false;
+    if (turn.saved && !turn.snapshotTruncated) return false;
     let changed = !existing;
     if (info.ended && !turn.ended) {
       turn.ended = true;
@@ -3406,7 +3415,7 @@ export class BridgeTurnTable {
         turn.snapshotTruncatedReason = info.truncatedReason;
         changed = true;
       }
-      this.recordOutstandingPieceGap(turnId, null);
+
     }
     return changed;
   }
@@ -3611,36 +3620,6 @@ export class BridgeTurnTable {
           markdownSettled: true,
           systemLine: true,
           turnFailed: true,
-        });
-      }
-
-      if (!turn.saved && turn.snapshotTruncated) {
-        const omittedLabel =
-          turn.snapshotFramesOmitted > 0
-            ? `${turn.snapshotFramesOmitted} omitted frame${turn.snapshotFramesOmitted === 1 ? "" : "s"}`
-            : "truncated snapshot";
-        turnRows.push({
-          key: `bridge:turn:${turn.turnId}:truncated`,
-          rowSource: "live",
-          ...(turn.lastStep !== null
-            ? { order: { kind: "step", step: turn.lastStep, liveSeq: Number.MAX_SAFE_INTEGER } }
-            : {}),
-          channel: null,
-          author: authorName,
-          authorKind: "system",
-          sessionId: this.sessionId || null,
-          bridgeAgentId: this.agentId || null,
-          bridgeHelperId: null,
-          bridgeTurnId: turn.turnId,
-          bridgeTurnComplete: false,
-          bridgeUnsaved: true,
-          bridgeFinished: false,
-          mine: false,
-          when: turn.finalizedAt || turn.startedAt,
-          body: `Incomplete live history (${omittedLabel}) — waiting for saved history.`,
-          markdownSettled: true,
-          systemLine: true,
-          turnFailed: false,
         });
       }
 

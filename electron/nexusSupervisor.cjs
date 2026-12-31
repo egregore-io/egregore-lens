@@ -785,7 +785,8 @@ function createNexusSupervisor(options = {}) {
   const probeHttpFn = options.probeHttp || probeGatewayHttpHealth;
   const probeDaemonVersionFn = options.probeDaemonVersion || probeDaemonVersion;
   const resolveRuntimeFn = options.resolveRuntime || resolveBundledNexusRuntime;
-  const stopExternalPidFn = options.stopExternalPid || null;
+  const connectOlder = options.olderDaemonConnection || ((home, boot, pid) =>
+    require("./sharedDiscussionsHost.bundle.cjs").olderDaemonConnection(home, boot, pid));
   const injectedWindowsService = options.windowsServiceController || null;
   const queryWorkingAgentsFn =
     typeof options.queryWorkingAgents === "function" ? options.queryWorkingAgents : null;
@@ -863,6 +864,8 @@ function createNexusSupervisor(options = {}) {
   let daemonStderrTail = "";
   let gatewayStderrTail = "";
   let olderDaemon = null;
+  let olderBoot = null;
+  let switchingDaemon = false;
   let incompatibleStore = null;
   let lastHealth = null;
   let daemonBootId = null;
@@ -926,11 +929,13 @@ function createNexusSupervisor(options = {}) {
       binaryPath: serviceRuntimeInfo?.binaryPath || resolvedRuntime?.binaryPath || null,
       lensVersion: manifest?.lensVersion || lock?.lensVersion || null,
       nexusVersion:
-        serviceRuntimeInfo?.activeVersion ||
-        serviceRuntimeInfo?.version ||
-        manifest?.nexusVersion ||
-        lock?.nexusVersion ||
-        null,
+        state === "older_daemon"
+          ? (olderDaemon?.detectedVersion ?? null)
+          : (serviceRuntimeInfo?.activeVersion ||
+            serviceRuntimeInfo?.version ||
+            manifest?.nexusVersion ||
+            lock?.nexusVersion ||
+            null),
       expectedNexusVersion: lock?.nexusVersion || null,
       pid: ownership === "supervised" ? (child?.pid ?? null) : adoptedPid,
       daemonBootId,
@@ -1644,6 +1649,91 @@ function createNexusSupervisor(options = {}) {
     return statusSnapshot();
   }
 
+  function isOlderOrUnversionedLegacy(existing, versionInfo, expectedVersion) {
+    const isProvenOlder = Boolean(
+      versionInfo?.version && expectedVersion && isVersionOlder(versionInfo.version, expectedVersion),
+    );
+    const hasNoGateway = !gatewayRecord() && (!existing.http || existing.http.skipped || !existing.http.ok);
+    const isUnversionedLegacy = !versionInfo?.version && hasNoGateway;
+    return isProvenOlder || isUnversionedLegacy;
+  }
+
+  // Older releases put the PID in the singleton files, not in the endpoint.
+  function olderProcessId() {
+    try {
+      const pid = Number(fs.readFileSync(path.join(nexusHome, "daemon.pid"), "utf8").trim());
+      const lock = Number(fs.readFileSync(path.join(nexusHome, "daemon.lock"), "utf8").trim());
+      return Number.isSafeInteger(pid) && pid > 1 && pid === lock ? pid : null;
+    } catch { return null; }
+  }
+
+  async function useBundledNexus(confirm) {
+    const target = olderDaemon;
+    const boot = olderBoot;
+    const gen = generation;
+    const current = () => !disabled && !stopping && gen === generation &&
+      state === "older_daemon" && olderDaemon === target && ownership === "none" &&
+      resolvedRuntime?.ok && !adoptOnly && !windowsService && !child && !gatewayChild;
+    if (switchingDaemon || !target?.pid || !boot || !current()) return "unverified";
+    switchingDaemon = true;
+    let failure = "unverified";
+    try {
+      const { pid, socketPath, detectedVersion, expectedVersion } = target;
+      const pinned = () => {
+        if (!current() || olderProcessId() !== pid || detectExternalSystemdInstall({ env, nexusHome }).detected) return false;
+        const endpoint = readJsonFileSync(path.join(nexusHome, "daemon-ipc-endpoint.json"));
+        return endpoint?.daemonBootId === boot && endpoint.path === socketPath &&
+          (endpoint.pid == null || endpoint.pid === pid);
+      };
+      if (!pinned() || socketPath !== path.join(nexusHome, "daemon-ipc.sock")) return failure;
+      const connection = await connectOlder(nexusHome, boot, pid);
+      const roster = async () => {
+        const probe = await runHealthProbe();
+        const version = await probeDaemonVersionFn(nexusHome, healthTimeoutMs);
+        if (!pinned() || !probe.ipc?.ok || probe.ipc.daemonBootId !== boot ||
+            probe.ipc.socketPath !== socketPath || (version?.pid != null && version.pid !== pid) ||
+            (version?.version || null) !== detectedVersion ||
+            !isOlderOrUnversionedLegacy(probe, version, expectedVersion)) return null;
+        const members = await connection.members(pinned);
+        if (!Array.isArray(members)) return null;
+        const sessions = [];
+        for (const member of members) {
+          if (!member || typeof member.sessionId !== "string" || !member.sessionId ||
+              typeof member.presence !== "string" || !member.presence ||
+              !["local", "external", "trusted"].includes(member.locality)) return null;
+          if (member.locality === "local" && member.presence !== "offline") sessions.push(member.sessionId);
+        }
+        return sessions.sort();
+      };
+      const before = await roster();
+      if (!before || !pinned()) return failure;
+      if (await confirm(before.length) !== true) return "cancelled";
+      if (!pinned() || JSON.stringify(before) !== JSON.stringify(await roster()) || !pinned()) return "changed";
+      failure = "stop_failed";
+      await connection.stop(pinned);
+      // An acknowledgement starts shutdown. Wait for the process and its
+      // singleton to go away before allowing normal startup in the same home.
+      const until = Date.now() + defaultStopTimeoutMs;
+      while (current() && Date.now() < until) {
+        let gone = false;
+        try { process.kill(pid, 0); } catch (err) { gone = err.code === "ESRCH"; }
+        if (gone && !fs.existsSync(path.join(nexusHome, "daemon.pid")) &&
+            !fs.existsSync(path.join(nexusHome, "daemon.lock")) &&
+            !fs.existsSync(path.join(nexusHome, "daemon-ipc-endpoint.json"))) {
+          failure = "start_failed";
+          const started = await restart({ reason: "confirmed_older_replacement" });
+          return started.ownership === "supervised" && started.state === "healthy" ? "started" : failure;
+        }
+        await new Promise(resolve => setTimeout(resolve, startupPollMs));
+      }
+      return failure;
+    } catch {
+      return failure;
+    } finally {
+      switchingDaemon = false;
+    }
+  }
+
   function enterOlderDaemon(gen, existing, versionInfo, reason) {
     ownership = "none";
     consecutiveFailures = 0;
@@ -1655,10 +1745,11 @@ function createNexusSupervisor(options = {}) {
       || resolvedRuntime?.manifest?.nexusVersion
       || null;
     const detectedVersion = versionInfo?.version || null;
-    const detectedPid = existing?.ipc?.pid ?? versionInfo?.pid ?? null;
+    olderBoot = existing?.ipc?.daemonBootId ?? null;
+    const detectedPid = existing?.ipc?.pid ?? versionInfo?.pid ?? olderProcessId();
     const summary = detectedVersion
-      ? `An older Nexus (${detectedVersion}) is running.`
-      : "An older Nexus is running.";
+      ? `An older Nexus (${detectedVersion}) is running. Update it, or let Lens use its own.`
+      : "An older Nexus is running. Update it, or let Lens use its own.";
     olderDaemon = {
       pid: detectedPid,
       detectedVersion,
@@ -1716,11 +1807,7 @@ function createNexusSupervisor(options = {}) {
         if (resolvedRuntime?.ok && !matchesBundledDaemon(existing.ipc)) {
           const versionInfo = await probeDaemonVersionFn(nexusHome, healthTimeoutMs);
           if (stopping || gen !== generation) return statusSnapshot();
-          const isProvenOlder = Boolean(
-            versionInfo?.version && expectedVersion && isVersionOlder(versionInfo.version, expectedVersion),
-          );
-          const isUnversionedLegacy = !versionInfo?.version && !existing.ok && !gatewayRecord();
-          if (isProvenOlder || isUnversionedLegacy) {
+          if (isOlderOrUnversionedLegacy(existing, versionInfo, expectedVersion)) {
             return enterOlderDaemon(gen, existing, versionInfo, reason);
           }
         }
@@ -1916,11 +2003,7 @@ function createNexusSupervisor(options = {}) {
           || null;
         const versionInfo = await probeDaemonVersionFn(nexusHome, healthTimeoutMs);
         if (stopping || gen !== generation) return { handled: true, result: statusSnapshot() };
-        const isProvenOlder = Boolean(
-          versionInfo?.version && expectedVersion && isVersionOlder(versionInfo.version, expectedVersion),
-        );
-        const isUnversionedLegacy = !versionInfo?.version && !existing.ok && !gatewayRecord();
-        if (isProvenOlder || isUnversionedLegacy) {
+        if (isOlderOrUnversionedLegacy(existing, versionInfo, expectedVersion)) {
           return { handled: true, result: enterOlderDaemon(gen, existing, versionInfo, reason) };
         }
       }
@@ -2381,6 +2464,7 @@ function createNexusSupervisor(options = {}) {
 
   return {
     start,
+    useBundledNexus,
     restart,
     stop,
     stopService,

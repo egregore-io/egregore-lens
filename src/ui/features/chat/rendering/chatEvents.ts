@@ -15,6 +15,8 @@ export type ChatEvent = {
   says?: string;
   state?: "running" | "stopped" | "failed";
   tookMs?: number;
+  /** Show received text literally with no actions. */
+  plain?: boolean;
   /** Markdown that opens under the line. */
   text?: string;
   /** It is short and is what one reads: open from the start. */

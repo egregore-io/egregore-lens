@@ -44,7 +44,7 @@ const PAGES: Readonly<Record<string, PageWords>> = {
       "surface-finish": { label: "Surface" },
       density: { label: "Spacing", in: "typography" },
       "chat-detail": { label: "How much of an agent’s work a chat shows", in: "typography" },
-      "chat-senders": { label: "Faces beside a chat", in: "typography" },
+      "chat-senders": { label: "Show where messages from agents came in", in: "typography" },
       "translucent-sidebar": { label: "See-through sidebar", in: "colors" },
       contrast: { in: "colors" },
       "opening-animation": { label: "Opening", in: "movement" },

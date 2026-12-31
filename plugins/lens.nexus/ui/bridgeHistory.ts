@@ -863,6 +863,7 @@ type OpenHistorySession = {
   olderErrorReason: BridgeHistoryOlderErrorReason | null;
   walError: string | null;
   incompleteReplay: boolean;
+  recoveryPages: number;
   loadingOlder: boolean;
   olderLoadSeq: number;
   recoveryListeners?: Map<string, () => void>;
@@ -1227,6 +1228,7 @@ export class BridgeHistoryController {
         olderError: null,
         olderErrorReason: null,
         incompleteReplay: false,
+        recoveryPages: 0,
         walError: formatWalErrorsNotice(this.lastSubscribeWalErrors, cleanSession),
         loadingOlder: false,
         olderLoadSeq: 0,
@@ -1325,7 +1327,7 @@ export class BridgeHistoryController {
   async loadEarlier(
     agentId: string,
     sessionId: string,
-    options?: { retry?: boolean },
+    options?: { retry?: boolean; recovery?: boolean },
   ): Promise<void> {
     if (!this.isActive()) return;
     const key = historyKey(agentId.trim(), sessionId.trim());
@@ -1356,7 +1358,7 @@ export class BridgeHistoryController {
       let fetchedOlderTurns: BridgeHistoryTurn[] = [];
       let addedCount = 0;
       let lastParsed: ReturnType<typeof parseBridgeSessionHistory> = null;
-      const maxDuplicateSkips = 25;
+      const maxDuplicateSkips = options?.recovery ? 1 : 25;
       let skippedPages = 0;
 
       while (cursor && hasMore) {
@@ -1524,8 +1526,26 @@ export class BridgeHistoryController {
   // A missing page can recover independently of disk and subscription errors.
   private updateReplayCoverage(session: OpenHistorySession, needsReplay = false): void {
     session.incompleteReplay = needsReplay ||
-      this.hub.hasOutstandingWalGap(session.agentId, session.sessionId) ||
-      this.omittedCount(session) > 0;
+      this.hub.hasOutstandingWalGap(session.agentId, session.sessionId);
+    if (!this.omittedCount(session)) session.recoveryPages = 0;
+  }
+
+  // Follow a short split turn without walking the entire archive for an
+  // unsaved turn. Repeated head refreshes share the same recovery budget.
+  private async recoverSnapshotPages(session: OpenHistorySession): Promise<void> {
+    const generation = session.generation;
+    const key = historyKey(session.agentId, session.sessionId);
+    while (this.isActive() && this.sessions.get(key) === session && session.generation === generation &&
+           session.status === "ready" && !session.inFlightLoad && !session.loadingOlder &&
+           !session.error && !session.olderError && !session.olderRetry.attempts &&
+           session.hasMore && session.nextBefore && session.recoveryPages < 3 &&
+           session.turns.length + DEFAULT_BRIDGE_HISTORY_LIMIT <= BRIDGE_TURN_TABLE_LARGE_LIMIT &&
+           this.omittedCount(session)) {
+      const before = session.nextBefore;
+      session.recoveryPages++;
+      await this.loadEarlier(session.agentId, session.sessionId, { recovery: true });
+      if (session.nextBefore === before) break;
+    }
   }
 
   private omittedCount(session: OpenHistorySession): number {
@@ -1705,31 +1725,26 @@ export class BridgeHistoryController {
     const savedRows = authoritativeSource ? this.savedRowsFor(session, names) : [];
     const liveRows = this.hub.liveRowsForOpenSession(session.agentId, session.sessionId, names);
     const joined = joinHistoryWithBridgeRows(savedRows, liveRows);
-    const omitted = this.omittedCount(session);
-    if (omitted > 0) {
-      const alreadyHasTruncRow = joined.some((r) => r.key.endsWith(":truncated"));
-      if (!alreadyHasTruncRow) {
-        const omittedLabel = `${omitted} omitted open turn${omitted === 1 ? "" : "s"}`;
-        joined.push({
-          key: `bridge:snapshot:open-turns-truncated:${session.sessionId}`,
-          rowSource: "live",
-          channel: null,
-          author: names.author,
-          authorKind: "system",
-          sessionId: session.sessionId,
-          bridgeAgentId: session.agentId,
-          bridgeHelperId: null,
-          bridgeTurnComplete: false,
-          bridgeUnsaved: true,
-          bridgeFinished: false,
-          mine: false,
-          when: Date.now(),
-          body: `Incomplete live history (${omittedLabel}) — waiting for saved history.`,
-          markdownSettled: true,
-          systemLine: true,
-          turnFailed: false,
-        });
-      }
+    if (this.omittedCount(session)) {
+      joined.push({
+        key: `bridge:snapshot:open-turns-truncated:${session.sessionId}`,
+        rowSource: "live",
+        channel: null,
+        author: names.author,
+        authorKind: "system",
+        sessionId: session.sessionId,
+        bridgeAgentId: session.agentId,
+        bridgeHelperId: null,
+        bridgeTurnComplete: false,
+        bridgeUnsaved: false,
+        bridgeFinished: false,
+        mine: false,
+        when: Date.now(),
+        body: "Loading the rest of this chat…",
+        markdownSettled: true,
+        systemLine: true,
+        turnFailed: false,
+      });
     }
     return joined;
   }
@@ -2070,6 +2085,8 @@ export class BridgeHistoryController {
           if (current.pendingHeadRefresh && current.generation === capturedGen && this.isActive()) {
             current.pendingHeadRefresh = false;
             void this.loadFirstPage(current, { preserveOlderPages: true });
+          } else if (current.generation === capturedGen && !current.headRetry.attempts) {
+            void this.recoverSnapshotPages(current);
           }
         }
       }
@@ -2151,6 +2168,9 @@ export class BridgeHistoryController {
       for (const session of this.sessions.values()) {
         this.rememberSnapshotInputs(session);
         this.updateReplayCoverage(session);
+        if (this.omittedCount(session) && !session.headRetry.attempts && !session.pactSourceUnavailable) {
+          void this.loadFirstPage(session, { preserveOlderPages: true });
+        }
       }
       return;
     }

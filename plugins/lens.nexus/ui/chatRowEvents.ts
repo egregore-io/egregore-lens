@@ -60,6 +60,15 @@ export const describeHarnessNotice: DescribeChatEvent = ({ content }) => {
 const JOB_KINDS: Record<string, ChatEventKind> = { agent: "message", watcher: "watcher", reminder: "reminder", routine: "routine", notice: "notice" };
 
 export const describeSystemNotice: DescribeChatEvent = ({ content, metadata }) => {
+  if (typeof metadata?.incomingSender === "string") {
+    const sender = metadata.incomingSender;
+    const count = Number(metadata.incomingCount);
+    return [{
+      kind: sender ? "message" : "notice",
+      name: sender ? `${sender} wrote${count > 1 ? ` ${count} messages` : ""}` : "Notice",
+      says: content.trim().split("\n", 1)[0], text: content, plain: true,
+    }];
+  }
   if (content === SETUP_STEP) return [{ kind: "notice", name: content, own: true }];
   const notice = parseInjectedSystemNotice(content);
   if (!notice) {

@@ -451,6 +451,7 @@ declare global {
       firstPrograms?(): Promise<Record<string, boolean | null> | null>;
       getNexusStatus?(): Promise<LensNexusSupervisorStatus>;
       checkNexusHealth?(): Promise<LensNexusSupervisorStatus>;
+      useBundledNexus?(): Promise<"started" | "cancelled" | "changed" | "unverified" | "stop_failed" | "start_failed">;
       restartNexus?(reason?: string): Promise<LensNexusSupervisorStatus>;
       quitApp?(): Promise<boolean>;
       restartApp?(): Promise<boolean>;

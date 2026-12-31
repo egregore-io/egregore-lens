@@ -78,7 +78,7 @@ describe("Sleek", () => {
     const forget = eventRows();
     try {
       expect(drawn([me("q"), say("answer"), came("task", { starts: true }), did("a"), say("more")])).toEqual(["q", "answer", "task", "[a]", "more"]);
-      expect(drawn([me("q"), did("a"), came("report", { kind: "message", starts: true }), did("b"), say("answer")])).toEqual(["q", "[a]", "report", "[b]", "answer"]);
+      expect(drawn([me("q"), did("a"), came("report", { kind: "message", starts: true }), did("b"), say("answer")])).toEqual(["q", "[a report b]", "answer"]);
     } finally {
       forget();
     }
@@ -138,27 +138,27 @@ describe("Sleek", () => {
 });
 
 describe("Detailed", () => {
-  it("keeps the turns as they are and adds what came of the work", () => {
+  it("keeps the answer separate from the work and adds its result", () => {
     const turns = chatRowsToRenderableTurns({ bootError: null, inFlight: false, ready: true, rows: told([me("q"), say("first"), did("a"), say("answer")]) });
     const arranged = createArranger()(turns, { folded: false, inFlight: false });
-    expect(shape(arranged)).toEqual(["q", "first a", "answer"]);
-    expect(arranged.map((turn) => turn.kind === "turn" && Boolean(turn.made))).toEqual([false, false, true]);
-    expect(arranged.map((turn) => turn.kind === "turn" && Boolean(turn.between))).toEqual([false, true, false]);
-    expect(arranged[0]).toBe(turns[0]);
+    expect(shape(arranged)).toEqual(["q", "first", "[a]", "answer"]);
+    expect(arranged.map((turn) => turn.kind === "turn" && Boolean(turn.made))).toEqual([false, false, false, true]);
+    expect(arranged.map((turn) => turn.kind === "turn" && Boolean(turn.between))).toEqual([false, true, false, false]);
+    expect(arranged[0]).toMatchObject({ items: turns[0]!.kind === "turn" ? turns[0]!.items : [] });
   });
   it("marks a failure that the turn ends on", () => {
     const turns = (rows: ChatStreamRow[]) => createArranger()(chatRowsToRenderableTurns({ bootError: null, inFlight: false, ready: true, rows: told(rows) }), { folded: false, inFlight: false })
       .map((turn) => turn.kind === "turn" && turn.failed?.id);
-    expect(turns([me("q"), say("first"), did("a", "error")])).toEqual([undefined, "a"]);
-    expect(turns([me("q"), did("a", "error"), say("answer")])).toEqual([undefined, undefined]);
+    expect(turns([me("q"), say("first"), did("a", "error")])).toEqual([undefined, undefined, "a"]);
+    expect(turns([me("q"), did("a", "error"), say("answer")])).toEqual([undefined, undefined, undefined]);
   });
-  it("shows that the agent goes on, also under a step that runs", () => {
+  it("keeps a single live fold while a step runs", () => {
     const course = (status: ToolCallChip["status"]) => {
       const turns = chatRowsToRenderableTurns({ bootError: null, inFlight: true, ready: true, rows: [me("q"), say("first"), did("a", status)] });
       return shape(createArranger()(turns, { folded: false, inFlight: true }));
     };
-    expect(course("running")).toEqual(["q", "first a …"]);
-    expect(course("done")).toEqual(["q", "first a …"]);
+    expect(course("running")).toEqual(["q", "first", "[a] live"]);
+    expect(course("done")).toEqual(["q", "first", "[a …] live"]);
   });
 });
 

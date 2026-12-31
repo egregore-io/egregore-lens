@@ -625,6 +625,29 @@ function createBridgeLiveHost({ load, nexusHome, windows, previousDismissals, on
           : 0;
     if (seq > latestCutoffSeq) latestCutoffSeq = seq;
 
+    // Nexus also delivers recording receipts as pieces. Even incomplete receipts
+    // are bookkeeping, never content for an open turn.
+    const inner = asObj(data.data) || data;
+    if (eventName === "live.turn_recorded" ||
+        (eventName === "live.piece" && inner.pieceKind === "turn_recorded")) {
+      const scope = extractReceiptScope(data);
+      recentRecordedTurns.push(scope ? {
+        ...inner,
+        sessionId: scope.sessionId,
+        helperId: scope.helperId,
+        turnId: scope.turnId,
+        agentId: data.agentId ?? inner.agentId,
+      } : inner);
+      if (recentRecordedTurns.length > MAX_RECORDED_TURNS) {
+        recentRecordedTurns.shift();
+      }
+      if (scope && isCompleteTurnReceipt(data)) {
+        rememberCompletedTurnScope(scope);
+        evictTurnByScope(scope);
+      }
+      return;
+    }
+
     if (eventName === "live.piece") {
       ingestOpenTurnFrame(data, undefined);
       return;
@@ -636,20 +659,6 @@ function createBridgeLiveHost({ load, nexusHome, windows, previousDismissals, on
         ? { ...data, data: { ...snapData } }
         : { ...data };
       ingestSnapshotOpenTurns(data);
-      return;
-    }
-
-    if (eventName === "live.turn_recorded") {
-      const inner = asObj(data.data) || data;
-      const scope = extractReceiptScope(data);
-      recentRecordedTurns.push(inner);
-      if (recentRecordedTurns.length > MAX_RECORDED_TURNS) {
-        recentRecordedTurns.shift();
-      }
-      if (scope && isCompleteTurnReceipt(data)) {
-        rememberCompletedTurnScope(scope);
-        evictTurnByScope(scope);
-      }
       return;
     }
 

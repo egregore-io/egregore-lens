@@ -31,10 +31,14 @@ function tells(item: CodexTurnItem, what: "turnEnded" | "startsTurn"): boolean {
   return row?.kind === "message" ? row.metadata?.[what] === true : row?.kind === "tool_call_group" && row[what] === true;
 }
 
-/** A person's message begins an exchange. So does whatever follows the end of a turn, what
- * came by itself after an answer, and a message from somebody else. */
+/** A transport turn can end while the same work continues. Keep its
+ * incoming events in order until the person or an answer interrupts it. */
 function begins(item: CodexTurnItem, before: readonly CodexTurnItem[]): boolean {
   const act = itemAct(item);
+  if (act === "did" || act === "thought" || act === "event" || act === "silent") {
+    const prior = before.findLast(one => !["silent", "event"].includes(itemAct(one)));
+    if (prior && ["did", "thought"].includes(itemAct(prior))) return false;
+  }
   if (act === "typed" || tells(item, "startsTurn")) return true;
   if (act !== "silent" && before.some((one) => tells(one, "turnEnded"))) return true;
   const first = act === "event" ? itemEvents(item)![0]! : null;
@@ -144,23 +148,16 @@ function arrangeExchange({ items, turns }: Exchange, folded: boolean, running: b
   // The failure is the result, where nothing was said after it.
   const last = calls.at(-1);
   const failed = !running && last?.status === "error" && acts.lastIndexOf("said") < acts.lastIndexOf("did") ? last : undefined;
-  if (!folded) {
+  // Detailed keeps stand-alone reasoning visible. Runs with commands share
+  // the same boundaries in both designs, with different controls inside.
+  if (!folded && !calls.length) {
     const says = (turn: CodexTurn) => turn.kind === "turn" && turn.items.some((item) => itemAct(item) === "said");
     const at = turns.findLastIndex(says);
     const work = turns.findLastIndex((turn) => turn.kind === "turn" && turn.items.some((item) => ["did", "thought"].includes(itemAct(item))));
-    const end = turns.at(-1);
-    // The dots stand under a running step too, so they do not come and go between two steps.
-    const waits = running && end?.kind === "turn" && end.items.at(-1)?.kind === "tool-call-group";
-    const shown: readonly CodexTurn[] = waits
-      ? [...turns.slice(0, -1), { ...end, items: [...end.items, { key: "thinking", kind: "thinking" }] }]
-      : turns;
-    return joinEvents(shown.map((turn, index) => {
+    return joinEvents(turns.map((turn, index) => {
       if (turn.kind !== "turn") return turn;
-      if (failed && turn.items.some((item) => item.kind === "tool-call-group" && item.item.calls.includes(failed))) {
-        return { ...turn, failed, ...(index === at ? { made } : { between: says(turn) }) };
-      }
       if (!says(turn)) return turn;
-      if (index === at && (index > work || !running)) return made ? { ...turn, made, making: running } : turn;
+      if (index === at && (index > work || !running)) return turn;
       return index <= work ? { ...turn, between: true } : turn;
     }));
   }

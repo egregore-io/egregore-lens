@@ -68,3 +68,29 @@ it("leaves words between two steps of one turn standing too", () => {
   expect(standing(rows, "sleek")).toEqual(["question", "way", "answer"]);
   expect(standing(rows, "detailed")).toEqual(["question", "way", "answer"]);
 });
+
+it("keeps incoming messages and background completions inside one run until the person writes", () => {
+  const envelope = (i: number) => `<nexus from="reviewer" kind="agent" scope="dm" id="m_${i}">Update ${i}</nexus>`;
+  for (const form of ["sleek", "detailed"] as const) for (const live of [true, false]) {
+    const rows = [mine("prompt", "Check it")];
+    for (let i = 0; i < 10; i++) {
+      rows.push({ ...ran(`command-${i}`), ...(live ? { liveTurnEnded: true } : { recordedTurnEnded: true }) });
+      if (i === 1) rows.push(mine("in-first", envelope(0)), mine("in-second", envelope(1)));
+      if (i === 2 || i === 3) rows.push(mine(`in-${i}`, envelope(i)));
+      if (i === 6) rows.push(mine("wake", "Check progress", { isMeta: true, wakeupSource: "scheduled" }));
+      if (i === 4 || i === 7) rows.push(mine(`task-${i}`, taskNotification(String(i), "Background command finished", "completed")));
+    }
+    const course = turns(rows, form, live);
+    const work = course.flatMap(turn => turn.kind === "turn" && turn.work ? [turn.items] : []);
+    expect(work).toHaveLength(1);
+    expect(work[0]!.flatMap(item => item.kind === "tool-call-group" ? item.item.calls : [])).toHaveLength(10);
+    expect(work[0]!.flatMap(item => item.kind === "message" ? [item.item.metadata?.incomingSender] : []))
+      .toEqual(["reviewer", "reviewer", "reviewer", undefined, undefined, undefined]);
+    const first = work[0]!.find(item => item.kind === "message");
+    expect(first?.item).toMatchObject({ role: "system", content: "Update 0\n\nUpdate 1", metadata: { incomingCount: 2 } });
+    rows.splice(11, 0, mine("person", envelope(4), { clientMessageId: "lens:nexus:operator:input" }));
+    const interrupted = turns(rows, form, live);
+    expect(interrupted.flatMap(turn => turn.kind === "turn" ? [turn.work ? "work" : turn.items[0]!.key] : []))
+      .toEqual(["prompt", "work", "person", "work"]);
+  }
+});

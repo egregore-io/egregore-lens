@@ -819,6 +819,48 @@ describe("bridgeLiveHost IPC request allowlist", () => {
       ["turn_B"],
     );
 
+    // Nexus sends recording receipts on the same channel as streaming pieces.
+    let seq = 15;
+    const piece = (sessionId, turnId, pieceKind, fields, helperId = null) => {
+      emitFromClient({
+        type: "event", event: "live.piece",
+        data: {
+          event: "live.piece", sessionId, agentId: "a_" + sessionId.slice(2), helperId,
+          liveSeq: ++seq, bridgeSeq: seq, data: { pieceKind, turnId, ...fields },
+        },
+      });
+    };
+    const receipt = {
+      complete: true, dropped: false, missingPieces: [], expectedPieces: 3,
+      recordedPieces: 3, payload: { recorded: true, complete: true },
+    };
+    // More than the cache limit over time, with only a few concurrent turns.
+    for (let turn = 0; turn < 30; turn++) {
+      for (let chat = 1; chat <= 10; chat++) {
+        const session = "s_" + chat;
+        const id = "saved_" + turn + "_" + chat;
+        piece(session, id, "text", { pieceSeq: 1, payload: { text: "running" } });
+        piece(session, id, "user_input", { pieceSeq: 2, payload: { text: "more" } });
+        piece(session, id, "turn_end", { pieceSeq: 3 });
+        piece(session, id, "turn_recorded", receipt);
+      }
+    }
+    piece("s_10", "saved_29_10", "text", { pieceSeq: 1 });
+    piece("s_1", "turn_B", "turn_recorded", receipt, "helper");
+    piece("s_1", "turn_B", "turn_recorded", { ...receipt, missingPieces: [2] });
+    piece("s_1", "unknown", "turn_recorded", { complete: false });
+    const late = makeWin();
+    ipcMain.send(SUBSCRIBE_CHANNEL, late.event);
+    const snapshot = late.received.find((m) => m.type === "subscribed").snapshot.data;
+    assert.ok(!snapshot.openTurnsTruncated);
+    assert.deepEqual(snapshot.omittedTurns || [], []);
+    assert.deepEqual(snapshot.openTurns.map(t => [t.sessionId, t.turnId, t.frames.length]), [
+      ["s_1", "turn_B", 1],
+    ]);
+    assert.ok(snapshot.recordedTurns.some(r =>
+      r.sessionId === "s_1" && r.helperId === "helper" && r.turnId === "turn_B"
+    ));
+
     host.stop();
   });
 

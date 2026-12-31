@@ -219,3 +219,28 @@ export async function askNexus(endpoint: Endpoint, call: NexusCall, name?: strin
   if ("error" in answer || !("result" in answer)) throw malformed();
   return { result: answer.result };
 }
+
+/** The pre-enrollment daemon only implements the original boot-scoped
+ * protocol. Keep this handoff separate from ordinary signed requests.
+ * No arbitrary method, caller, endpoint or frame comes from the renderer. */
+export async function olderDaemonConnection(home: string, boot: string, pid: number) {
+  const endpoint = await nexusEndpoint(home);
+  if (!boot || endpoint.daemonBootId !== boot || !Number.isSafeInteger(pid) || pid <= 1 ||
+      endpoint.path !== join(home, "daemon-ipc.sock")) throw unreached();
+  const query = async (call: NexusCall, active: () => boolean) => {
+    const { requestId, frame } = encodeRequest(endpoint, call);
+    const answer = await exchange(endpoint.path, frame, 3000, active);
+    if (!object(answer) || answer.version !== 1 || answer.requestId !== requestId ||
+        "error" in answer || !object(answer.result)) throw malformed();
+    return answer.result;
+  };
+  return {
+    async members(active: () => boolean) {
+      return (await query({ mode: "query", method: "members", params: { includeOffline: false, includeDead: false } }, active)).members;
+    },
+    async stop(active: () => boolean) {
+      const reply = await query({ mode: "query", method: "local.daemon.shutdown", params: { processId: pid } }, active);
+      if (reply.accepted !== true) throw unavailable();
+    },
+  };
+}

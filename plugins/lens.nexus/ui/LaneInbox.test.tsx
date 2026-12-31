@@ -3,7 +3,7 @@
 // the quiet state, the hover peek, the panel (open, close, focus), its two
 // tabs, an item shown whole with Reply and Open, held and failed deliveries,
 // the narrow form, and a trace opening the inbox on its items.
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useEffect, useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LaneInbox, useLaneInboxState } from "./LaneInboxPanel";
@@ -494,6 +494,23 @@ describe("the quiet mark beside the conversation", () => {
     for (let n = 0; n < 20; n += 1) fireEvent.scroll(chat);
     expect(asked).not.toHaveBeenCalled();
     expect(looked).not.toHaveBeenCalled();
+  });
+
+  it("toggles the marks of an open chat without closing its inbox", async () => {
+    render(<Harness landings={landings}><Row /></Harness>);
+    const root = document.documentElement;
+    expect(screen.getByTestId("nexus-inbox-mark")).toBeTruthy();
+    try {
+      root.dataset.chatSenders = "false";
+      await waitFor(() => expect(screen.queryByTestId("nexus-inbox-mark")).toBeNull());
+      fireEvent.click(tab());
+      expect(screen.getByRole("list")).toBeTruthy();
+      root.dataset.chatSenders = "true";
+      await screen.findByTestId("nexus-inbox-mark");
+      expect(screen.getByRole("list")).toBeTruthy();
+    } finally {
+      delete root.dataset.chatSenders;
+    }
   });
 
   it("switched off in Appearance it does nothing at all, and the inbox stays", () => {

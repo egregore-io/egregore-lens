@@ -141,7 +141,7 @@ const nativeSettingsContributions: readonly SettingsContribution[] = [
       row("Surface finish", "layout", ["matte", "glass"]),
       row("Density", "layout", ["compact", "comfortable"]),
       row("Chat in Obsidian Deco", "layout", ["sleek", "detailed", "tool calls", "chat"], "chat-detail"),
-      row("Show who sent messages beside the chat", "layout", ["senders", "faces"], "chat-senders"),
+      row("Show where messages from agents came in", "layout", ["senders", "faces", "agents", "markers", "chat"], "chat-senders"),
       row("Translucent sidebar", "layout", ["transparency"]),
       row("Contrast", "layout"),
       row("Sound when Lens opens", "layout", ["opening", "startup", "mute", "audio"]),

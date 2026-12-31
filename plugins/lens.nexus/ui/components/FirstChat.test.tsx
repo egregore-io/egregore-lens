@@ -967,6 +967,8 @@ it("immediately shows crash-loop reason with Copy details, read-only older-Nexus
         details: "PID: 4242",
       },
     });
+    const useBundledNexus = vi.fn().mockResolvedValue("stop_failed");
+    window.lensElectron = { ...window.lensElectron!, useBundledNexus };
     const olderView = render(<FirstChat ui={olderFix.ui} landing />);
     expect(screen.getByRole("alert").textContent).toContain("An older Nexus is running");
     expect(screen.getByRole("alert").textContent).toContain("PID 4242");
@@ -974,6 +976,10 @@ it("immediately shows crash-loop reason with Copy details, read-only older-Nexus
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(restartNexus).toHaveBeenCalledTimes(2);
     expect(restartNexus).toHaveBeenLastCalledWith("user-retry");
+    expect(useBundledNexus).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Use Lens' Nexus" })); });
+    expect(useBundledNexus).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(/could not confirm/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Copy details" }));
     expect(writeText).toHaveBeenCalledWith(expect.stringContaining("PID: 4242"));
     fireEvent.click(screen.getByRole("button", { name: "Quit" }));

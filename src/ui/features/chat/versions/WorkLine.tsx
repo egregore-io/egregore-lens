@@ -23,9 +23,11 @@ function callsOf(items: readonly CodexTurnItem[]): ToolCallChip[] {
 
 const eventsOf = (item: CodexTurnItem): readonly ChatEvent[] => (item.kind === "thinking" ? [] : chatEventsOf(item.item) ?? []);
 
+const counted = (event: ChatEvent) => ["task", "command", "helper"].includes(event.kind);
+
 /** The step the agent is at. */
 function stepNow(items: readonly CodexTurnItem[]): ToolCallChip | undefined {
-  const last = items.at(-1);
+  const last = items.findLast(item => !eventsOf(item).length);
   return last?.kind === "tool-call-group"
     ? last.item.calls.findLast((one) => one.status === "running") ?? last.item.calls.at(-1) : undefined;
 }
@@ -57,7 +59,7 @@ export const WorkLine = memo(function WorkLine({ turn, open, onOpenChange, onIns
   const { failed } = turn;
   const { id, live, startedAt, endedAt } = turn.work!;
   const calls = callsOf(items);
-  const events = items.flatMap(eventsOf);
+  const events = items.flatMap(eventsOf).filter(counted);
   const bad = failures(calls, events);
   const did = [summarize(calls, true), tellEvents(events)].filter(Boolean).join(", ");
   const step = live ? stepNow(items) : undefined;
@@ -94,10 +96,10 @@ function Reason({ chip }: { chip: ToolCallChip }) {
   return <pre className="lens-chat-output-text" data-failed="">{outputOf(chip).trimEnd().split("\n").slice(-8).join("\n")}</pre>;
 }
 
-function WorkItem({ item, onInspect }: { item: CodexTurnItem; onInspect(session: string): void }) {
+function WorkItem({ item, onInspect, drawCall }: { item: CodexTurnItem; onInspect(session: string): void; drawCall?: (chip: ToolCallChip) => React.ReactNode }) {
   const events = eventsOf(item);
   if (events.length && item.kind !== "thinking") return <>{events.map((event, index) => <EventStep key={index} event={event} rowId={item.item.id} onInspect={onInspect} />)}</>;
-  if (item.kind === "tool-call-group") return <>{item.item.calls.map((call) => <Step key={call.id} chip={call} />)}</>;
+  if (item.kind === "tool-call-group") return <>{item.item.calls.map((call) => drawCall ? drawCall(call) : <Step key={call.id} chip={call} />)}</>;
   if (item.kind !== "message") return null;
   const row = item.item;
   if (row.renderKind === "provider_reasoning" || row.renderKind === "provider_reasoning_opaque") {
@@ -107,8 +109,11 @@ function WorkItem({ item, onInspect }: { item: CodexTurnItem; onInspect(session:
 }
 
 /** Steps that followed each other, in Detailed. */
-export const ToolLine = memo(function ToolLine({ group, failed, open, openCalls, rawCalls, allOpen, onOpenChange, onToggleAll, onCallOpenChange, onCallRawChange }: {
+export const ToolLine = memo(function ToolLine({ group, items, onInspect, elapsed, failed, open, openCalls, rawCalls, allOpen, onOpenChange, onToggleAll, onCallOpenChange, onCallRawChange }: {
   group: ToolGroupItem;
+  items?: readonly CodexTurnItem[];
+  onInspect(session: string): void;
+  elapsed?: number;
   failed?: ToolCallChip;
   open: boolean;
   /** The open ones of its own calls, so a call opened elsewhere draws nothing here. */
@@ -122,7 +127,9 @@ export const ToolLine = memo(function ToolLine({ group, failed, open, openCalls,
 }) {
   const steps = useRef<HTMLOListElement>(null);
   const { calls } = group;
-  const bad = failures(calls);
+  const events = items?.flatMap(eventsOf).filter(counted) ?? [];
+  const bad = failures(calls, events);
+  const summary = [summarize(calls), tellEvents(events)].filter(Boolean).join(", ");
   const running = calls.some((call) => call.status === "running");
   const stopped = calls.some((call) => call.status === "stopped");
   const unknown = calls.some((call) => call.status === "unknown");
@@ -131,13 +138,15 @@ export const ToolLine = memo(function ToolLine({ group, failed, open, openCalls,
   const Icon = bad ? CircleAlert : unknown ? CircleHelp : CircleCheck;
   const opened = new Set(openCalls.split("\n"));
   const raw = new Set(rawCalls.split("\n"));
+  const drawCall = (call: ToolCallChip) => <OpenStep key={call.id} chip={call} open={opened.has(call.id)} raw={raw.has(call.id)} onOpenChange={onCallOpenChange} onRawChange={onCallRawChange} />;
   return (
-    <div className="lens-chat-tools" data-failed={bad ? "" : undefined}>
+    <div className="lens-chat-tools" data-chat-row-ids={items?.flatMap(item => item.kind === "message" ? [item.item.id] : []).join(" ") || undefined} data-failed={bad ? "" : undefined}>
       <button type="button" className="lens-chat-work-line" data-chat-fold="" aria-expanded={open} onClick={() => onOpenChange(group.id, !open)}>
         <Swaps name={running ? "runs" : "ended"} way="drawn">{running ? <i className="lens-chat-pulse" aria-hidden /> : <Icon aria-hidden className="lens-chat-tools-icon" />}</Swaps>
-        {running ? <Light className="lens-chat-work-words">{summarize(calls)}</Light> : <span className="lens-chat-work-words">{summarize(calls)}</span>}
+        {running ? <Light className="lens-chat-work-words">{summary}</Light> : <span className="lens-chat-work-words">{summary}</span>}
         <span className="lens-chat-tools-names">{names}</span>
         {bad ? <em data-failed="">{bad}</em> : stopped ? <em>stopped</em> : unknown ? <em>result unavailable</em> : lines ? <em><Lines lines={lines} /></em> : null}
+        {elapsed && elapsed >= 1000 ? <em>{lasted(elapsed)}</em> : null}
         <ChevronRight aria-hidden className="lens-chat-chevron" />
       </button>
       {onToggleAll && calls.some((call) => !call.words) ? (
@@ -145,7 +154,7 @@ export const ToolLine = memo(function ToolLine({ group, failed, open, openCalls,
       ) : null}
       <DisclosureBody open={open}>
         <ol ref={steps} className="lens-chat-steps" aria-label={plural(calls.length, "step")}>
-          {calls.map((call) => <OpenStep key={call.id} chip={call} open={opened.has(call.id)} raw={raw.has(call.id)} onOpenChange={onCallOpenChange} onRawChange={onCallRawChange} />)}
+          {items ? items.map(item => <WorkItem key={item.key} item={item} onInspect={onInspect} drawCall={drawCall} />) : calls.map(drawCall)}
         </ol>
         <Rises within={steps} open={open} />
       </DisclosureBody>

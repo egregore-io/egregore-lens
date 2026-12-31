@@ -42,6 +42,7 @@ import { NEXUS_SIGNAL_KIND } from "./signalTile";
 import { NEXUS_HARNESS_NOTICE_KIND } from "./harnessNotice";
 import {
   classifyMarkedSystemRow,
+  hasRecordedOperatorOrigin,
   NEXUS_SYSTEM_NOTICE_KIND,
   parseInjectedSystemNotice,
 } from "./injectedSystemNotice";
@@ -843,11 +844,9 @@ export function buildNexusChatContract(options: {
       kind: "message", renderKind: NEXUS_HISTORY_GAP_KIND, metadata: { source: "nexus-history-gap", side },
     });
   };
-  // An agent's session lane: what Nexus delivered to the agent lives in the
-  // lane inbox and leaves nothing in the conversation (Operator,
-  // no pill, icon or line). Where it arrived is kept as a
-  // landing: the drawn row that follows it (else the one before), so the
-  // inbox can show the place in the conversation.
+  // Keep the inbox as the delivery record. While work is under way also
+  // project its arrivals as system events, never as operator bubbles.
+  let working = false;
   // For each source row: whether it was a delivery and how many rows were
   // drawn before it (worked into landings after the loop).
   const marks: Array<{ key: string; delivery: boolean; before: number }> = [];
@@ -871,9 +870,29 @@ export function buildNexusChatContract(options: {
     marks.push({ key: row.key, delivery: delivery !== null, before: rows.length });
     if (delivery) {
       const message = toChatMessage(row, options.mode, options.target);
-      // The transcript keeps the turn as it came; it is not drawn.
+      // Preserve the original once, even when a batch has several senders.
       messages.push(message);
-      for (const [at, line] of delivery.items.flatMap((item) => ticketNoticeLines(item.from, item.body)).entries()) {
+      if (working && delivery.items.length) {
+        beforeVisibleRow(row);
+        openGroup = null;
+        for (const [index, item] of delivery.items.entries()) {
+          const sender = item.kind === "agent" && item.category !== "notification" ? item.from : "";
+          const previous = rows.at(-1);
+          if (sender && previous?.kind === "message" && previous.metadata?.incomingSender === sender) {
+            marks[marks.length - 1]!.before = rows.length - 1;
+            rows[rows.length - 1] = {
+              ...previous, content: previous.content + "\n\n" + item.body,
+              metadata: { ...previous.metadata, incomingCount: Number(previous.metadata.incomingCount) + 1 },
+            };
+          } else {
+            rows.push({
+              id: `${row.key}:incoming:${index}`, kind: "message", role: "system",
+              renderKind: NEXUS_SYSTEM_NOTICE_KIND, timestamp: row.when, content: item.body,
+              metadata: { incomingSender: sender, incomingCount: 1 },
+            });
+          }
+        }
+      } else for (const [at, line] of delivery.items.flatMap((item) => ticketNoticeLines(item.from, item.body)).entries()) {
         beforeVisibleRow(row);
         openGroup = null;
         rows.push({ ...toChatMessage({ ...row, key: `${row.key}:ticket:${at}`, body: line, systemLine: true }, options.mode, options.target), kind: "message" as const });
@@ -881,6 +900,7 @@ export function buildNexusChatContract(options: {
       // What the person typed after a paste stays theirs, in the conversation.
       const typed = delivery.typed;
       if (typed) {
+        working = false;
         beforeVisibleRow(row);
         openGroup = null;
         const harnessNotice = parseHarnessNotice(typed);
@@ -927,8 +947,12 @@ export function buildNexusChatContract(options: {
       continue;
     }
     beforeVisibleRow(row);
-    const ticketNotice = options.mode === "session" && row.mine ? ticketNoticeSentAsPerson(row.body) : null;
+    if ((row.tool && !row.evidence) || row.channel === "reasoning") working = true;
+    else if (!row.mine || row.evidence || row.channel || options.interactive?.rowRoles.has(row.key)) working = false;
+    const operatorInput = options.mode === "session" && row.mine && hasRecordedOperatorOrigin(row);
+    const ticketNotice = options.mode === "session" && row.mine && !operatorInput ? ticketNoticeSentAsPerson(row.body) : null;
     if (ticketNotice) {
+      working = false;
       openGroup = null;
       const line = toChatMessage({ ...row, body: ticketNotice.line, systemLine: true }, options.mode, options.target);
       messages.push(line);
@@ -1065,6 +1089,7 @@ export function buildNexusChatContract(options: {
         }
       : row;
     const discussion =
+      !operatorInput &&
       !effectiveRow.evidence &&
       effectiveRow.channel !== "reasoning" &&
       effectiveRow.channel !== "compaction" &&
@@ -1128,7 +1153,7 @@ export function buildNexusChatContract(options: {
       markedSystemNotice ??
       (options.mode === "session" &&
       effectiveRow.mine &&
-      !hasOperatorClientMessageId(effectiveRow.clientMessageId) &&
+      !operatorInput && !hasOperatorClientMessageId(effectiveRow.clientMessageId) &&
       !effectiveRow.evidence &&
       !effectiveRow.channel &&
       !parseHarnessNotice(effectiveRow.body)
@@ -1145,7 +1170,7 @@ export function buildNexusChatContract(options: {
               ? "provider_reasoning"
               : options.mode === "thread" || options.mode === "dm"
                 ? NEXUS_CHANNEL_MESSAGE_KIND
-                : effectiveRow.mine && parseHarnessNotice(effectiveRow.body)
+                : effectiveRow.mine && !operatorInput && parseHarnessNotice(effectiveRow.body)
                   ? NEXUS_HARNESS_NOTICE_KIND
                   : systemNotice
                     ? NEXUS_SYSTEM_NOTICE_KIND
@@ -1174,6 +1199,7 @@ export function buildNexusChatContract(options: {
             ...(options.readOnly ? { readOnly: true } : {}),
           }
         : undefined;
+    if (effectiveRow.mine && !systemNotice && renderKind !== NEXUS_HARNESS_NOTICE_KIND) working = false;
     rows.push({
       ...message,
       ...(systemNotice ? { role: "system" as const } : {}),
@@ -1182,7 +1208,7 @@ export function buildNexusChatContract(options: {
       ...(rowMetadata ? { metadata: rowMetadata } : {}),
     });
   }
-  // A delivery is not drawn here, but what follows it is not the turn before it.
+  // Preserve transport boundaries for the transcript. The chat groups work across them.
   for (const mark of marks) {
     const next = mark.delivery ? rows[mark.before] : undefined;
     if (!next) continue;

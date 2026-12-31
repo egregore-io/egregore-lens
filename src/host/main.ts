@@ -118,7 +118,7 @@ export async function localNeedsYouHost({
   return createNeedsYouService(store);
 }
 /** The host with this computer's own Nexus. */
-export { registerDesktop, askNexus, nexusEndpoint, sdkDesktopProof } from "./nexusSocket";
+export { registerDesktop, askNexus, nexusEndpoint, sdkDesktopProof, olderDaemonConnection } from "./nexusSocket";
 export const localDiscussionsHost = ({ nexusHome, ...parts }:
   Omit<Parts, "gateway" | "onGatewayChange" | "storage" | "person" | "messages"> & { nexusHome: string }) =>
   sharedDiscussionsHost({ ...parts, person: () => discussionAuthor(nexusHome), messages: nexusMessages(nexusHome),

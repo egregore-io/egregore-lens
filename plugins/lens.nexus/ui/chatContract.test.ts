@@ -1383,8 +1383,12 @@ describe("buildNexusChatContract (session-lane suite)", () => {
 
       expect(contract.core.transcript.rows.map((r) => r.kind)).toEqual([
         "tool_call_group",
+        "message",
         "tool_call_group",
       ]);
+      expect(contract.core.transcript.rows[1]).toMatchObject({
+        role: "system", content: "fyi 1", metadata: { incomingSender: "coordinator" },
+      });
       const callIds = contract.core.transcript.rows.flatMap((r) =>
         r.kind === "tool_call_group" ? r.calls.map((c) => c.toolCallId) : [],
       );

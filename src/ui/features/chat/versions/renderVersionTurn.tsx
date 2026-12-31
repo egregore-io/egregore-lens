@@ -50,7 +50,9 @@ export function renderVersionTurn({ version, ...options }: Options): ReactNode {
     renderKind, message, drawText: drawTaggedText,
     below: turn.kind === "turn" && !turn.work ? below(turn) : undefined,
     tools: (group) => (
-      <ToolLine key={group.id} group={group} failed={turn.kind === "turn" && turn.failed && group.calls.includes(turn.failed) ? turn.failed : undefined} open={toolLayout.openGroups.has(group.id)}
+      <ToolLine key={group.id} group={group} onInspect={options.onInspectAuxiliary}
+        items={turn.kind === "turn" && turn.work ? turn.items : undefined}
+        elapsed={turn.kind === "turn" && turn.work?.startedAt && turn.work.endedAt ? turn.work.endedAt - turn.work.startedAt : undefined} failed={turn.kind === "turn" && turn.failed && group.calls.includes(turn.failed) ? turn.failed : undefined} open={toolLayout.openGroups.has(group.id)}
         openCalls={among(toolLayout.openCalls, group.calls)} rawCalls={among(toolLayout.rawCalls, group.calls)}
         allOpen={options.isToolGroupFullyOpen?.(group) ?? false}
         onOpenChange={options.onToolGroupOpenChange} onToggleAll={options.onToggleAllToolGroups}
@@ -58,10 +60,12 @@ export function renderVersionTurn({ version, ...options }: Options): ReactNode {
     ),
   };
   if (turn.kind === "turn" && turn.work) {
+    const calls = version === "detailed" ? turn.items.flatMap(item => item.kind === "tool-call-group" ? item.item.calls : []) : [];
     return (
       <div className="lens-chat-version" data-chat-version={version}>
+        {calls.length ? parts.tools({ id: turn.work.id, kind: "tool_call_group", calls }) :
         <WorkLine turn={turn} open={toolLayout.openGroups.has(turn.work.id)} onOpenChange={options.onToolGroupOpenChange}
-          onInspect={options.onInspectAuxiliary} />
+          onInspect={options.onInspectAuxiliary} />}
         {below(turn)}
       </div>
     );

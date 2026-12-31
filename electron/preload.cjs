@@ -507,6 +507,9 @@ contextBridge.exposeInMainWorld("lensElectron", {
   checkNexusHealth() {
     return ipcRenderer.invoke("lens:nexus-health");
   },
+  useBundledNexus() {
+    return ipcRenderer.invoke("lens:nexus-use-bundled");
+  },
   restartNexus(reason) {
     return ipcRenderer.invoke("lens:nexus-restart", reason ? { reason } : {});
   },

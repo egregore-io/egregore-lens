@@ -23,6 +23,7 @@ import {
   parseTaskDiscussion,
   type DiscussionMessage,
 } from "./messageThread";
+import { hasRecordedOperatorOrigin } from "./injectedSystemNotice";
 import { parseHarnessNotice } from "./harnessNoticeParser";
 import { noticeHeadline, summarizeStructuredNotice } from "./jobNotice";
 
@@ -183,6 +184,7 @@ export function sessionDelivery(
 ): SessionDelivery | null {
   if (
     mode !== "session" ||
+    hasRecordedOperatorOrigin(row) ||
     !row.mine ||
     row.tool ||
     row.evidence ||

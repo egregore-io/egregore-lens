@@ -330,6 +330,7 @@ test("supervisor: adopts already-healthy external daemon and never kills it on s
         daemonBootId: "boot_external_1",
         pid: 424242,
       }),
+      probeDaemonVersion: async () => ({ version: repoVersionLock.nexusVersion, pid: 424242 }),
       spawn: () => {
         spawned += 1;
         throw new Error("must not spawn when adopting");
@@ -824,6 +825,7 @@ test("supervisor real-daemon adoption: adopts real Rust nexus daemon via real da
         },
         versionLock: repoVersionLock,
       }),
+      probeDaemonVersion: async () => ({ version: repoVersionLock.nexusVersion, pid: manifest.pid ?? null }),
       spawn: () => {
         spawned += 1;
         throw new Error("CRITICAL: must never spawn a second daemon on an active nexusHome");
@@ -1460,6 +1462,60 @@ test("supervisor: stale or foreign gateway.json on an old Nexus store never coun
   assert.equal(statuses.length, 0);
 });
 
+test("switching requires the same older daemon, running roster and explicit confirmation", async t => {
+  const home = await fsp.mkdtemp(path.join(os.tmpdir(), "lens-switch-"));
+  t.after(() => fsp.rm(home, { recursive: true, force: true }));
+  const socketPath = path.join(home, "daemon-ipc.sock");
+  const pid = 99999999;
+  const files = ["daemon.pid", "daemon.lock", "daemon-ipc-endpoint.json"];
+  const record = boot => fs.writeFileSync(path.join(home, files[2]), JSON.stringify({ path: socketPath, daemonBootId: boot }));
+  for (const file of files.slice(0, 2)) fs.writeFileSync(path.join(home, file), String(pid));
+  record("old");
+  fs.writeFileSync(path.join(home, "history"), "kept");
+  let running = true, spawned = 0, attempts = 0, refused = true;
+  const roster = [
+    { sessionId: "busy", presence: "busy", locality: "local" },
+    { sessionId: "ready", presence: "online", locality: "local" },
+    { sessionId: "remote", presence: "online", locality: "external" },
+    { sessionId: "away", presence: "offline", locality: "local" },
+  ];
+  const sup = createNexusSupervisor({
+    nexusHome: home, env: { PATH: "/usr/bin:/bin" }, writeStderr: null, startupPollMs: 5, startupTimeoutMs: 500,
+    resolveRuntime: () => ({ ok: true, binaryPath: process.execPath, bundleDir: home, versionLock: { nexusVersion: "1.0.0" } }),
+    ensureBundledPlugins: async () => {},
+    probeIpc: async () => running ? { ok: true, socketPath, daemonBootId: "old" }
+      : spawned ? { ok: true, socketPath, daemonBootId: "new", pid: 7001 } : { ok: false, reason: "endpoint_missing" },
+    probeHttp: async () => ({ ok: true, skipped: true }),
+    probeDaemonVersion: async () => ({ version: null, pid: null }),
+    olderDaemonConnection: async () => ({
+      members: async () => roster,
+      stop: async () => {
+        attempts++;
+        if (refused) throw new Error("refused");
+        running = false;
+        for (const file of files) fs.unlinkSync(path.join(home, file));
+      },
+    }),
+    spawn: () => { spawned++; return makeFakeChild(7001); },
+  });
+  t.after(() => sup.stop());
+  assert.equal((await sup.start()).state, "older_daemon");
+  let seen;
+  assert.equal(await sup.useBundledNexus(count => { seen = count; return false; }), "cancelled");
+  assert.equal(seen, 2);
+  assert.equal(await sup.useBundledNexus(() => { roster[0].sessionId = "other"; return true; }), "changed");
+  assert.equal(await sup.useBundledNexus(() => { record("replacement"); return true; }), "changed");
+  assert.equal(attempts, 0);
+  record("old");
+  assert.equal(await sup.useBundledNexus(() => true), "stop_failed");
+  assert.equal(spawned, 0);
+  refused = false;
+  assert.equal(await sup.useBundledNexus(() => true), "started");
+  assert.equal(attempts, 2);
+  assert.equal(spawned, 1);
+  assert.equal(fs.readFileSync(path.join(home, "history"), "utf8"), "kept");
+});
+
 test("supervisor: older daemon answering on IPC surfaces older_daemon read-only and restart rechecks version and ownership", async t => {
   const root = await fsp.mkdtemp(path.join(os.tmpdir(), "lens-older-daemon-"));
   t.after(() => fsp.rm(root, { recursive: true, force: true }));
@@ -1508,11 +1564,81 @@ test("supervisor: older daemon answering on IPC surfaces older_daemon read-only 
 
   const initial = await sup.start();
   assert.equal(initial.state, "older_daemon");
+  assert.equal(initial.nexusVersion, "0.1.8");
   assert.equal(initial.olderDaemon.detectedVersion, "0.1.8");
   assert.equal(initial.olderDaemon.expectedVersion, "0.3.6");
   assert.equal(initial.olderDaemon.pid, 4242);
+  assert.match(initial.lastError, /An older Nexus \(0\.1\.8\) is running\. Update it, or let Lens use its own\./);
   assert.equal(bundledSpawned, false);
   assert.deepEqual(stoppedPids, [], "Lens must never kill a foreign process");
+
+  // Unversioned older daemon answering IPC with no gateway.json (probeHttp skipped) must still enter older_daemon.
+  const legacySup = createNexusSupervisor({
+    nexusHome,
+    env: { PATH: "/usr/bin:/bin" },
+    adoptOnly: false,
+    writeStderr: null,
+    startupPollMs: 5,
+    startupTimeoutMs: 500,
+    healthIntervalMs: 60_000,
+    resolveRuntime: () => ({
+      ok: true,
+      bundleDir,
+      binaryPath: process.execPath,
+      versionLock: { nexusVersion: "0.3.10", lensVersion: "0.1.21" },
+      manifest: { nexusVersion: "0.3.10", lensVersion: "0.1.21" },
+    }),
+    ensureBundledPlugins: async () => {},
+    probeIpc: async () => ({ ok: true, daemonBootId: "legacy-030", pid: 4976, socketPath: "/tmp/legacy.sock" }),
+    probeHttp: async () => ({ ok: true, skipped: true }),
+    probeDaemonVersion: async () => ({ version: null, pid: 4976 }),
+    spawn: () => {
+      bundledSpawned = true;
+      return makeFakeChild(7009);
+    },
+  });
+  t.after(() => legacySup.stop());
+  const legacySnap = await legacySup.start();
+  assert.equal(legacySnap.state, "older_daemon");
+  assert.equal(legacySnap.nexusVersion, null);
+  assert.equal(legacySnap.olderDaemon.detectedVersion, null);
+  assert.equal(legacySnap.olderDaemon.expectedVersion, "0.3.10");
+  assert.equal(legacySnap.olderDaemon.pid, 4976);
+  assert.match(legacySnap.lastError, /An older Nexus is running\. Update it, or let Lens use its own\./);
+  assert.equal(bundledSpawned, false);
+
+  // Late IPC response on the second probe (first misses) must still go through the same legacy check.
+  let lateProbes = 0;
+  const lateLegacySup = createNexusSupervisor({
+    nexusHome,
+    env: { PATH: "/usr/bin:/bin" },
+    adoptOnly: false,
+    writeStderr: null,
+    startupPollMs: 5,
+    startupTimeoutMs: 500,
+    healthIntervalMs: 60_000,
+    resolveRuntime: () => ({
+      ok: true,
+      bundleDir,
+      binaryPath: process.execPath,
+      versionLock: { nexusVersion: "0.3.10", lensVersion: "0.1.21" },
+      manifest: { nexusVersion: "0.3.10", lensVersion: "0.1.21" },
+    }),
+    ensureBundledPlugins: async () => {},
+    probeIpc: async () => ++lateProbes === 1 ? { ok: false } : ({ ok: true, daemonBootId: "legacy-030", pid: 4976, socketPath: "/tmp/legacy.sock" }),
+    probeHttp: async () => ({ ok: true, skipped: true }),
+    probeDaemonVersion: async () => ({ version: null, pid: 4976 }),
+    spawn: () => {
+      bundledSpawned = true;
+      return makeFakeChild(7010);
+    },
+  });
+  t.after(() => lateLegacySup.stop());
+  const lateSnap = await lateLegacySup.start();
+  assert.equal(lateSnap.state, "older_daemon");
+  assert.equal(lateSnap.nexusVersion, null);
+  assert.equal(lateSnap.olderDaemon.pid, 4976);
+  assert.equal(bundledSpawned, false);
 
   // Retrying while the older daemon is still running rechecks version and stays older_daemon without spawning.
   const stillOlder = await sup.restart({ reason: "user-retry" });

@@ -2223,6 +2223,21 @@ ipcMain.handle("lens:nexus-health", async (event) => {
   return nexusSupervisor.checkHealth();
 });
 
+ipcMain.handle("lens:nexus-use-bundled", async event => {
+  assertWorkbenchMainFrame(event, "switch Nexus");
+  const parent = BrowserWindow.fromWebContents(event.sender);
+  if (!parent || parent.isDestroyed()) return "cancelled";
+  return nexusSupervisor.useBundledNexus(async count => {
+    if (parent.isDestroyed()) return false;
+    const { response } = await dialog.showMessageBox(parent, {
+      type: "warning", buttons: ["Cancel", "Use Lens' Nexus"], defaultId: 0, cancelId: 0,
+      message: "Switch to the Nexus included with Lens?",
+      detail: `${count} ${count === 1 ? "agent is" : "agents are"} running on this computer. Switching stops the older Nexus and may interrupt work. Lens will use the same data folder and keep your agents and chats.`,
+    });
+    return response === 1 && !parent.isDestroyed() && event.senderFrame === event.sender.mainFrame;
+  });
+});
+
 ipcMain.handle("lens:nexus-restart", async (event, input) => {
   assertWorkbenchMainFrame(event, "restart supervised Nexus");
   const reason =

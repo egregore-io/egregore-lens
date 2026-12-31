@@ -2920,7 +2920,10 @@ export class BridgeLiveHub {
   }
 
   omittedTurnIds(agentId: string, sessionId: string): ReadonlySet<string> | undefined {
-    return this.omittedTurns.get(sessionKey(agentId, sessionId));
+    const key = sessionKey(agentId, sessionId);
+    const omitted = this.omittedTurns.get(key);
+    const partial = this.readers.get(key)?.turnTable.snapshotGapIds();
+    return partial?.length ? new Set([...(omitted ?? []), ...partial]) : omitted;
   }
 
   reconcilePendingWal(

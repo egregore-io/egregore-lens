@@ -36,8 +36,8 @@ export function TextPanel({ look }: { look: Look }) {
           onChange={(chatDetail) => updateAppearance({ chatDetail })} />
       </div>
     ) : null}
-    <SettingLine label="Faces beside a chat" rowId="chat-senders">
-      <Switch label="Faces beside a chat" value={appearance.chatSenders} testid="appearance-chat-senders" onChange={(chatSenders) => updateAppearance({ chatSenders })} />
+    <SettingLine label="Show where messages from agents came in" rowId="chat-senders" hint="Shows the sender’s face at the edge of the chat. Messages stay in the inbox when this is off.">
+      <Switch label="Show where messages from agents came in" value={appearance.chatSenders} testid="appearance-chat-senders" onChange={(chatSenders) => updateAppearance({ chatSenders })} />
     </SettingLine>
     <div className="lens-look-ask" data-settings-row="density">
       <p>Spacing</p>

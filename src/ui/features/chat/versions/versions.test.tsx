@@ -157,10 +157,10 @@ describe("Detailed", () => {
   it("tells the course as it happened, and each step opens to what came back", async () => {
     render(view(WORK));
     await screen.findByText("I look first.");
-    await screen.findByText("It must come from the rail.");
     const lines = screen.getAllByRole("button", { expanded: false }).filter((button) => "chatFold" in button.dataset);
-    expect(lines.map((one) => one.querySelector(".lens-chat-work-words")!.textContent)).toEqual(["Read 1 file, changed 1 file", "Ran 1 command"]);
-    fireEvent.click(lines[1]!);
+    expect(lines.map((one) => one.querySelector(".lens-chat-work-words")!.textContent)).toEqual(["Read 1 file, changed 1 file, ran 1 command"]);
+    fireEvent.click(lines[0]!);
+    await screen.findByText("It must come from the rail.");
     fireEvent.click(screen.getByRole("button", { name: /npm test/ }));
     expect(document.querySelector(".lens-chat-output-text")!.textContent).toBe("81 passed\nall good");
     fireEvent.click(screen.getByRole("button", { name: "Raw" }));
@@ -170,7 +170,7 @@ describe("Detailed", () => {
     render(view(WORK));
     fireEvent.click(screen.getAllByRole("button", { name: "Expand all" })[0]!);
     const outputs = [...document.querySelectorAll(".lens-chat-output-text")].map((one) => one.textContent);
-    expect(outputs).toEqual(["a\nb\nc", "- y\n+ z\n+ w\n"]);
+    expect(outputs).toEqual(["a\nb\nc", "- y\n+ z\n+ w\n", "81 passed\nall good"]);
     fireEvent.click(screen.getByRole("button", { name: "Collapse all" }));
     expect(document.querySelector(".lens-chat-output-text")).toBeNull();
   });

@@ -255,6 +255,12 @@ export function SystemNoticeTurn({
   metadata,
   timestamp,
 }: SpecialChatRowRendererProps) {
+  if (typeof metadata?.incomingSender === "string") {
+    return <details className="nx-signal-turn">
+      <summary>{metadata.incomingSender ? `${metadata.incomingSender} wrote` : "Notice"}</summary>
+      <div style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{content}</div>
+    </details>;
+  }
   if (content === SETUP_STEP) return <p className="nx-setup-step">{content}</p>;
   const notice =
     parseInjectedSystemNotice(content) ??

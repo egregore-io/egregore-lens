@@ -56,6 +56,7 @@ function Goes({ event, onInspect }: { event: ChatEvent; onInspect(session: strin
 
 function More({ event }: { event: ChatEvent }) {
   const [raw, setRaw] = useState(false);
+  if (event.plain) return <pre className="lens-chat-output-text">{event.text}</pre>;
   return (
     <div className="lens-chat-event-more">
       {raw ? <pre className="lens-chat-raw">{event.source}</pre> : <>

@@ -28,6 +28,12 @@ export type RowOriginMarks = {
 const HUMAN_TURN_ORIGINS = new Set(["prompt", "user", "human", "operator", "typed"]);
 const REMINDER_ORIGIN_RE = /(?:schedule|scheduled|cron|remind|reminder|loop|timer|wakeup)/i;
 
+export function hasRecordedOperatorOrigin(row: RowOriginMarks & { clientMessageId?: string | null }): boolean {
+  if (hasNonOperatorOriginMarks(row) || row.clientMessageId?.startsWith("bus:")) return false;
+  return row.clientMessageId?.startsWith("lens:nexus:") === true ||
+    HUMAN_TURN_ORIGINS.has(row.turnOrigin?.trim().toLowerCase() ?? "");
+}
+
 export function hasNonOperatorOriginMarks(marks?: RowOriginMarks | null): boolean {
   if (!marks) return false;
   if (marks.isMeta === true) return true;

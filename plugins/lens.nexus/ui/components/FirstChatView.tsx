@@ -130,6 +130,25 @@ export function FirstChatView({
   onName, onKind, onText, onSend, onAdvanced, settingsChanged, onRefresh, onAttach, opening = null, chat,
 }: FirstChatProps) {
   const [draft, setDraft] = useState<string | null>(null);
+  const [switching, setSwitching] = useState(false);
+  const [switchError, setSwitchError] = useState("");
+  const useBundled = window.lensElectron?.useBundledNexus;
+  const switchNexus = async () => {
+    if (!useBundled || switching) return;
+    setSwitching(true);
+    setSwitchError("");
+    try {
+      const result = await useBundled();
+      if (result === "changed") setSwitchError("Nexus or its running agents changed. Check again before switching.");
+      if (result === "unverified") setSwitchError("Lens could not verify the older Nexus and its running agents. Nothing was stopped.");
+      if (result === "stop_failed") setSwitchError("Lens could not confirm that the older Nexus stopped. Check it and try again.");
+      if (result === "start_failed") setSwitchError("The older Nexus stopped, but Lens could not start its own. Try again.");
+    } catch {
+      setSwitchError("Lens could not confirm the switch. Check Nexus and try again.");
+    } finally {
+      setSwitching(false);
+    }
+  };
   const [copiedDetails, setCopiedDetails] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
   // The views of a theme come a moment after the page: then its message box is a new one.
@@ -321,12 +340,16 @@ export function FirstChatView({
           {olderDaemon.detectedVersion ? ` (${olderDaemon.detectedVersion})` : ""}
           {olderDaemon.pid ? `, PID ${olderDaemon.pid}` : ""}
           {olderDaemon.expectedVersion ? `. Lens needs ${olderDaemon.expectedVersion}.` : "."}
-          {" "}Stop that process and try again, or quit Lens.
+          {" "}{useBundled ? "Update it, or let Lens use its own." : "Stop that process and try again, or quit Lens."}
         </p>
+        {switchError && <p role="status">{switchError}</p>}
         <div role="group" aria-label="Older Nexus options" className="nx-first-signin-actions">
-          <button type="button" className="nx-first-signin-primary" onClick={onRefresh}>
+          <button type="button" className="nx-first-signin-primary" disabled={switching} onClick={onRefresh}>
             <RefreshCw size={14} />{retryLabel ?? "Try again"}
           </button>
+          {useBundled && <button type="button" className="nx-first-login" disabled={switching} onClick={switchNexus}>
+            {switching ? "Checking Nexus…" : "Use Lens' Nexus"}
+          </button>}
           {copyDetails && <button type="button" className="nx-first-login" onClick={() => {
             void navigator.clipboard?.writeText?.(copyDetails).then(() => {
               setCopiedDetails(true);

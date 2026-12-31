@@ -261,6 +261,9 @@ function sameCachedRow(a: NexusConversationRow, b: NexusConversationRow): boolea
     a.authorKind !== b.authorKind ||
     a.sessionId !== b.sessionId ||
     a.mine !== b.mine ||
+    a.turnOrigin !== b.turnOrigin ||
+    a.wakeupSource !== b.wakeupSource ||
+    a.isMeta !== b.isMeta ||
     a.body !== b.body ||
     a.when !== b.when ||
     (a.summary ?? null) !== (b.summary ?? null) ||
@@ -394,6 +397,8 @@ export function sanitizeRowForLocalCache(row: NexusConversationRow): NexusConver
   if (!row || typeof row !== "object") return null;
   if (row.deliveryStatus || row.outgoingStatus || row.evidence) return null;
   if (typeof row.key !== "string" || !row.key.trim()) return null;
+  if (row.key.startsWith("bridge:snapshot:open-turns-truncated:") ||
+      (row.key.startsWith("bridge:turn:") && row.key.endsWith(":truncated"))) return null;
   if (typeof row.author !== "string" || typeof row.body !== "string") return null;
   const boundedBody =
     row.body.length > LOCAL_CHAT_CACHE_MAX_BODY_CHARS
@@ -412,6 +417,9 @@ export function sanitizeRowForLocalCache(row: NexusConversationRow): NexusConver
     when: Number.isFinite(row.when) ? row.when : 0,
     ...(typeof row.summary === "string" ? { summary: row.summary } : {}),
     ...(typeof row.messageId === "string" && row.messageId.trim() ? { messageId: row.messageId.trim() } : {}),
+    ...(row.turnOrigin ? { turnOrigin: row.turnOrigin } : {}),
+    ...(row.wakeupSource ? { wakeupSource: row.wakeupSource } : {}),
+    ...(row.isMeta ? { isMeta: true } : {}),
     ...(typeof row.clientMessageId === "string" && row.clientMessageId.trim()
       ? { clientMessageId: row.clientMessageId.trim() }
       : {}),

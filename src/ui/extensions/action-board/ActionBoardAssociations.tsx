@@ -300,7 +300,8 @@ function AssociationVisit({
     return () => { requestedThumbs.current = new Set(); };
   }, [item.id]);
 
-  useEffect(() => () => clearLanding(), []);
+  const landingOwner = useRef({}).current;
+  useEffect(() => () => clearLanding(landingOwner), [landingOwner]);
 
   // Auto-dismiss inline Undo rows after UNDO_TIMEOUT_MS (cleared on unmount / switch / manual action).
   useEffect(() => {
@@ -591,13 +592,13 @@ function AssociationVisit({
     if (!hasDraggedFilePath(event.dataTransfer)) return;
     event.preventDefault();
     event.dataTransfer.dropEffect = "link";
-    landsAt(event.currentTarget);
+    landsAt(event.currentTarget, landingOwner);
     setDropActive(true);
   };
 
   const handleDragLeave = (event: DragEvent<HTMLElement>) => {
     if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-      landsAt(null);
+      landsAt(null, landingOwner);
       setDropActive(false);
     }
   };

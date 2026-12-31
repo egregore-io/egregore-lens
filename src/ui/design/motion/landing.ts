@@ -67,9 +67,12 @@ export class Landing {
   }
 }
 
+/** Which surface is showing the landing now (through its leave grace period too). */
+type LandingOwner = object;
 /** One thing at a time is dragged over the page: from one place that would take it to the next there is one area. */
 const landing = new Landing();
 let over: { place: Element; at: string } | null = null;
+let owner: LandingOwner | undefined;
 let left: ReturnType<typeof setTimeout> | undefined;
 const ENDS = ["drop", "dragend"];
 const onDragEnd = () => {
@@ -77,27 +80,35 @@ const onDragEnd = () => {
   landsAt(null);
 };
 
-/** Stops any pending landing and removes its area: call it when the surface showing it goes away. */
-export function clearLanding() {
+/** Stops any pending landing and removes its area: call it when the surface showing it goes away. Other surfaces' landing is left alone. */
+export function clearLanding(of?: LandingOwner) {
+  if (of !== undefined && owner !== of) return;
   clearTimeout(left);
   left = undefined;
   over = null;
+  owner = undefined;
   for (const end of ENDS) window.removeEventListener(end, onDragEnd, { capture: true });
   landing.remove();
 }
 
-export function landsAt(place: Element | null) {
+export function landsAt(place: Element | null, of?: LandingOwner) {
+  if (!place && of !== undefined && owner !== undefined && owner !== of) return;
   clearTimeout(left);
   if (!place) {
     // Leaving one place comes just before entering the next.
-    left = setTimeout(() => { over = null; landing.show(null); }, 40);
+    owner = of ?? owner;
+    left = setTimeout(() => { over = null; owner = undefined; landing.show(null); }, 40);
     return;
   }
   const box = place.getBoundingClientRect();
   const at = [box.left, box.top, box.width, box.height].map(Math.round).join();
-  if (over?.place === place && over.at === at) return;
+  if (over?.place === place && over.at === at) {
+    owner = of ?? owner;
+    return;
+  }
   if (!over) for (const end of ENDS) window.addEventListener(end, onDragEnd, { once: true, capture: true });
   over = { place, at };
+  owner = of ?? owner;
   const look = getComputedStyle(place);
   landing.show(box, Math.min(parseFloat(look.borderTopLeftRadius) || 0, box.width / 2, box.height / 2),
     { "--lands-ground": look.getPropertyValue("--lands-ground"), "--lands-edge": look.getPropertyValue("--lands-edge") });

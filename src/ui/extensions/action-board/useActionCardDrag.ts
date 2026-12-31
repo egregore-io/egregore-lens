@@ -28,17 +28,18 @@ export function useActionCardDrag(
   onMoveRef.current = onMove;
   const draggedRef = useRef(dragged);
   draggedRef.current = dragged;
+  const landingOwner = useRef({}).current;
 
   useEffect(() => {
     if (!lands) return;
-    return () => clearLanding();
-  }, [lands]);
+    return () => clearLanding(landingOwner);
+  }, [lands, landingOwner]);
 
   const clear = useCallback(() => {
-    if (lands) landsAt(null);
+    if (lands) landsAt(null, landingOwner);
     setDragged(null);
     setTarget(null);
-  }, [lands]);
+  }, [lands, landingOwner]);
 
   const handleCardDragStart = useCallback((id: string, event: DragEvent<HTMLElement>) => {
     if (event.target !== event.currentTarget) return;
@@ -68,14 +69,14 @@ export function useActionCardDrag(
     onDragEnter(event: DragEvent<HTMLElement>) {
       if (!draggedRef.current) return;
       event.preventDefault();
-      if (lands) landsAt(event.currentTarget);
+      if (lands) landsAt(event.currentTarget, landingOwner);
       setTarget((current) => (current === status ? current : status));
     },
     onDragOver(event: DragEvent<HTMLElement>) {
       if (!draggedRef.current) return;
       event.preventDefault();
       event.dataTransfer.dropEffect = "move";
-      if (lands) landsAt(event.currentTarget);
+      if (lands) landsAt(event.currentTarget, landingOwner);
       setTarget((current) => (current === status ? current : status));
     },
     onDragLeave(event: DragEvent<HTMLElement>) {
@@ -87,7 +88,7 @@ export function useActionCardDrag(
       // column again and the drop never came).
       const box = event.currentTarget.getBoundingClientRect();
       if (event.clientX >= box.left && event.clientX < box.right && event.clientY >= box.top && event.clientY < box.bottom) return;
-      if (lands) landsAt(null);
+      if (lands) landsAt(null, landingOwner);
       setTarget((current) => current === status ? null : current);
     },
     onDrop(event: DragEvent<HTMLElement>) {
@@ -101,7 +102,7 @@ export function useActionCardDrag(
       }
       clear();
     },
-  }), [clear, lands, target]);
+  }), [clear, lands, landingOwner, target]);
 
   return { cardProps, columnProps, landed, draggedId, handleCardDragStart, clear };
 }

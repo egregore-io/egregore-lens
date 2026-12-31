@@ -731,7 +731,8 @@ export function ComposerInput({
     }
   }, [activeCommandId]);
 
-  useEffect(() => () => clearLanding(), []);
+  const landingOwner = useRef({}).current;
+  useEffect(() => () => clearLanding(landingOwner), [landingOwner]);
 
   useEffect(() => {
     if (useIsolatedDraft) return;
@@ -1343,9 +1344,9 @@ export function ComposerInput({
       onDragOver={(event) => {
         handleDragOver(event);
         // Taken: the whole box is where it lands.
-        if (event.defaultPrevented) landsAt(event.currentTarget.closest(".lens-composer-frame, .lens-composer-shell") ?? event.currentTarget);
+        if (event.defaultPrevented) landsAt(event.currentTarget.closest(".lens-composer-frame, .lens-composer-shell") ?? event.currentTarget, landingOwner);
       }}
-      onDragLeave={() => landsAt(null)}
+      onDragLeave={() => landsAt(null, landingOwner)}
       onDrop={handleDrop}
       onKeyDown={(event) => { if (!mentions.handleKeyDown(event)) onKey(event); }}
       onPaste={handlePaste}

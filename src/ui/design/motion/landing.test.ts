@@ -65,3 +65,22 @@ it("clearing one surface keeps another's landing and its own leave grace period,
   expect(vi.getTimerCount()).toBe(0);
   vi.useRealTimers();
 });
+
+it("expiry detaches both listeners so a later unmount and unrelated drop leave no timers", () => {
+  vi.useFakeTimers();
+  const owner = {};
+  const one = document.createElement("div");
+  one.getBoundingClientRect = () => new DOMRect(10, 20, 100, 50);
+  landsAt(one, owner);
+  landsAt(null, owner);
+  expect(vi.getTimerCount()).toBe(1);
+  vi.advanceTimersByTime(40);
+  expect(vi.getTimerCount()).toBe(0);
+  expect(document.querySelector(".lens-lands")).toBeNull();
+  clearLanding(owner);
+  window.dispatchEvent(new Event("drop"));
+  window.dispatchEvent(new Event("dragend"));
+  expect(vi.getTimerCount()).toBe(0);
+  expect(document.querySelector(".lens-lands")).toBeNull();
+  vi.useRealTimers();
+});

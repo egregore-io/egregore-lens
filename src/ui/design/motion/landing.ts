@@ -75,8 +75,11 @@ let over: { place: Element; at: string } | null = null;
 let owner: LandingOwner | undefined;
 let left: ReturnType<typeof setTimeout> | undefined;
 const ENDS = ["drop", "dragend"];
-const onDragEnd = () => {
+function detachEnds() {
   for (const end of ENDS) window.removeEventListener(end, onDragEnd, { capture: true });
+}
+const onDragEnd = () => {
+  detachEnds();
   landsAt(null);
 };
 
@@ -87,7 +90,7 @@ export function clearLanding(of?: LandingOwner) {
   left = undefined;
   over = null;
   owner = undefined;
-  for (const end of ENDS) window.removeEventListener(end, onDragEnd, { capture: true });
+  detachEnds();
   landing.remove();
 }
 
@@ -97,7 +100,13 @@ export function landsAt(place: Element | null, of?: LandingOwner) {
   if (!place) {
     // Leaving one place comes just before entering the next.
     owner = of ?? owner;
-    left = setTimeout(() => { over = null; owner = undefined; landing.show(null); }, 40);
+    left = setTimeout(() => {
+      left = undefined;
+      over = null;
+      owner = undefined;
+      detachEnds();
+      landing.show(null);
+    }, 40);
     return;
   }
   const box = place.getBoundingClientRect();

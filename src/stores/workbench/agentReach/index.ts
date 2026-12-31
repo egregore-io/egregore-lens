@@ -3,8 +3,6 @@
 import type { ReactNode } from "react";
 import { useSyncExternalStore } from "react";
 import type { LucideIcon } from "lucide-react";
-import type { ComposerDraft } from "@/ui/features/chat/composer/ComposerDraft";
-import type { AgentPeekSession } from "@/ui/features/references/references";
 
 export type ReachableAgent = Readonly<{
   /** The same agent across its restarts. */
@@ -35,8 +33,6 @@ export type AgentNotice = Readonly<{
   at: number;
 }>;
 
-export type ReturnUnsent = (text: string, files: ComposerDraft) => void;
-export type UnsentWords = Readonly<{ text: string; files: ComposerDraft; clear(): void }>;
 
 /** What the person is looking at alongside a docked chat. */
 export type DockedChatContext = Readonly<{
@@ -48,6 +44,8 @@ export type DockedChatContext = Readonly<{
 
 export type DockedChatProps = Readonly<{
   agentKey: string;
+  seat?: string;
+  corner?: boolean;
   gatewayUrl: string | null;
   sourceEpoch: number;
   active: boolean;
@@ -61,18 +59,11 @@ export type AgentReach = Readonly<{
    * last; it may be read from the agents' program only while it is `wanted`.
    */
   useAgents(wanted: boolean): Readonly<{ agents: readonly ReachableAgent[]; recent: readonly string[] }>;
-  /** The live chat with one agent: its messages and a way to send. */
-  openSession(key: string): AgentPeekSession | null;
   /** False: this agent, or this Gateway, is not known here. */
   openChat(key: string, gatewayUrl?: string | null): boolean;
-  /**
-   * The chat in the right rail, beside what is looked at. What was not sent yet goes
-   * into its message box and is cleared here; for an agent of somebody else it stays.
-   */
-  dockChat(key: string, unsent: UnsentWords): boolean;
-  /** Render the real chat component docked beside a whole-screen window. */
-  prepareDockedChat?(agent: ReachableAgent, unsent: UnsentWords): boolean;
-  renderCornerDraft?(agent: ReachableAgent, render: (draft: ComposerDraft, restore: ReturnUnsent) => ReactNode): ReactNode;
+  /** Move the session, leaving the draft with its conversation. */
+  dockChat(key: string): boolean;
+  canDockChat?(agent: ReachableAgent): boolean;
   renderDockedChat?(props: DockedChatProps): ReactNode;
   notices: Readonly<{
     getSnapshot(): readonly AgentNotice[];

@@ -29,7 +29,7 @@ import {
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from "react";
-import { ChevronDown, ChevronLeft, ChevronRight, Funnel, Mail, MoreHorizontal, Pin, PinOff, Plus, Search, Tag, Users, X } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronRight, Funnel, Mail, MoreHorizontal, Pin, PinOff, Plus, RefreshCw, Search, Tag, Users, X } from "lucide-react";
 import { useWorkspaceSectionCount, useWorkspaceSectionSearch } from "@/plugin/workspaceSectionDoor";
 import { useWorkspaceArrangement, WorkspaceGroup } from "@/plugin/workspaceArrangement";
 import { useSteadyOrder, workingSessions } from "../railOrder";
@@ -1353,6 +1353,12 @@ export function makeRailSection(ui: NexusUi) {
           </div>
         : members.length ? null : <div className="nx-rail-empty">Your agents will be here. New session makes the first one.</div>;
       return <>
+        {strip && awaitingRoster && snapshot.errors.members ? (
+          <button type="button" className="lens-lr-key" aria-label="Could not read agents. Try again"
+            title="Could not read agents. Try again" onClick={() => void ui.store.refresh()}>
+            <RefreshCw aria-hidden />
+          </button>
+        ) : null}
         {shows("pinned") && (kept.length > 0 || !words) && (
           <WorkspaceGroup id="pinned" title="Pinned" total={kept.length} shown={keptShown.length} word="pinned">
             {keptShown.map((member) => renderMember(member))}

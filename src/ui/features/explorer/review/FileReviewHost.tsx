@@ -40,7 +40,6 @@ import { ReviewCopyNotice } from "./ReviewCopyNotice";
 import { ReviewLayer } from "./ReviewLayer";
 import { ReviewPages } from "./ReviewPages";
 import type { ReviewLayerProps, ReviewNote } from "./reviewTypes";
-import { withOwnerLead } from "@/ui/features/comments/CommentMentions";
 
 interface HostProps {
   path: string;
@@ -399,8 +398,7 @@ function FileReviewVisit({
             rect: [anchor.x, anchor.y, anchor.width, anchor.height],
             key: anchor.key,
             quote: anchor.quote,
-            // the owner's @name leads an HTML note unless the text already mentions them.
-            body: kind === "html" ? withOwnerLead(body, ownerTarget) : body,
+            body,
             project_id: project ?? undefined,
             ...wireAttachments(files),
           });
@@ -415,9 +413,7 @@ function FileReviewVisit({
           if (existing.thread.state === "closed")
             await port.reopenThread(id);
           try {
-            // slice 1: a reply is saved like a note and waits for Send. (C40):
-            // the owner's @name (the chip its composer shows) leads it, as it leads a new note.
-            await saveComment(port, id, kind === "html" ? withOwnerLead(body, ownerTarget) : body, files);
+            await saveComment(port, id, body, files);
           } finally {
             await refresh();
           }

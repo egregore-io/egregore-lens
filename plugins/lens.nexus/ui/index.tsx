@@ -190,12 +190,17 @@ const plugin: LensPlugin = {
       reach.dispose();
     };
     unsubscribeAgentsRailCount?.();
+    let lastCountReport = "";
     const publishAgentsCount = () => {
       const snap = ui.store.getSnapshot();
       const awaiting = snap.loading && snap.members.length === 0 && !snap.gatewayOffline;
-      reportWorkspaceAgentsCount(
-        awaiting ? null : agentMembers(snap.members, snap.runtimes).length,
-      );
+      const count = awaiting ? null : agentMembers(snap.members, snap.runtimes).length;
+      const report = `members=${snap.members.length} agents=${count} connected=${!!snap.status?.connected} error=${!!snap.errors.members}`;
+      if (lastCountReport !== report) {
+        lastCountReport = report;
+        console.info("[lens.nexus] workspace " + report);
+      }
+      reportWorkspaceAgentsCount(count);
     };
     publishAgentsCount();
     unsubscribeAgentsRailCount = ui.store.subscribe(publishAgentsCount);

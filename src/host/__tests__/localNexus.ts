@@ -18,7 +18,7 @@ export type Message = {
   messageId: string; kind: "dm"; fromName: string; fromAgentId: string | null; toName: string | null; toAgentId: string | null;
   body: string; createdAt: number; metadataJson: string; provenanceJson: string; summary: null; key?: string; answers?: string[];
 };
-type Frame = { requestId: string; token: string; caller?: LensRow; call: { mode: string; method?: string; kind?: string; idempotencyKey?: string; params: any } };
+type Frame = { operatorProof?: { action: string }; requestId: string; token: string; caller?: LensRow; call: { mode: string; method?: string; kind?: string; idempotencyKey?: string; params: any } };
 type Command = { request: string; result?: LensRow; error?: { code: number; message: string } };
 
 /** A message as the hook message.accepted tells it. */
@@ -135,7 +135,7 @@ export async function localNexus({ tellsAnswers = true, plugin = true, keeps = t
     if (token !== "endpoint-" + state.boot) throw { code: -32001, message: "stale endpoint" };
     const method = call.method ?? call.kind!;
     calls.push({ method, ...(method === "plugin.mcp.call_tool" ? { tool: call.params.tool, table: call.params.arguments.table, operation: call.params.arguments.operation } : {}) });
-    if (method === "local.operator.token") return { token: "operator-token" };
+
     if (method === "plugin.mcp.call_tool") {
       if (!state.plugin) throw { code: -32003, message: "plugin tool not found" };
       if (!state.keeps && call.params.arguments.table === "incoming_messages") return { result: { refused: "unknown table", kind: "invalid_params" } };
@@ -175,6 +175,14 @@ export async function localNexus({ tellsAnswers = true, plugin = true, keeps = t
       bytes = Buffer.concat([bytes, chunk as Buffer]);
       if (bytes.length < 4 || bytes.length < 4 + bytes.readUInt32BE(0)) return;
       const request: Frame = JSON.parse(bytes.subarray(4).toString("utf8"));
+      if (request.call.method === "local.operator.proof.register") {
+        const daemonBootId = "boot-" + state.boot;
+        return void socket.end(frame({ version: 1, requestId: request.requestId, result: {
+          daemonBootId, attestation: { daemonBootId, pubkey: request.call.params.pubkey, pid: process.pid,
+            issuedAtMs: Date.now(), expiresAtMs: Date.now() + 600_000, sig: "fixture" },
+        } }));
+      }
+      if (request.operatorProof?.action !== "daemon.ipc") return void socket.destroy();
       if (request.call.method === "events.subscribe") {
         hearing.add(socket);
         socket.on("close", () => hearing.delete(socket));

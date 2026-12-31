@@ -1,22 +1,22 @@
-"""Local Nexus daemon socket client. Every call is made as the Lens program."""
+"""Local Nexus daemon socket client. The desktop child signs its own operator calls."""
 from __future__ import annotations
 
 import asyncio
-import base64
+import concurrent.futures
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-import hashlib
 import json
 import logging
 import os
 from pathlib import Path
-import secrets
 import struct
 import threading
 import time
 from typing import Any
 import uuid
 
+from lens import desktop_proof
+from lens.desktop_proof import is_desktop_backend as _desktop_backend, sign_target as _sign_target
 from lens.program_identity import (
     LocalPolicyProbe, LEGACY_LOCAL_OPERATOR_CALLER, local_operator_caller,
 )
@@ -112,6 +112,21 @@ def _is_verified_legacy_method_not_found(err: object, *, method: str) -> bool:
     )
 
 
+async def _sign_desktop_call(endpoint: DaemonIpcEndpoint, request: dict, timeout: float) -> None:
+    if not _desktop_backend():
+        return
+    caller = request.get("caller")
+    if caller is not None and caller.get("kind") != "human":
+        return
+    call = request["call"]
+    if call.get("method") in ("local.operator.proof.register", "local.system.mint", "local.system.gatewayToken"):
+        return
+    key, att = await _ensure_live_command_key(endpoint, timeout=timeout)
+    target = {k: v for k, v in call.items()
+              if not (k == "idempotencyKey" and v is None or k == "retryFailed" and v is False)}
+    request["operatorProof"] = _sign_target(key, att, "daemon.ipc", target)
+
+
 async def query_local_policy(
     nexus_home: Path | None = None,
     *,
@@ -137,6 +152,8 @@ async def query_local_policy(
             "params": {},
         },
     }
+
+    await _sign_desktop_call(endpoint, request_payload, timeout)
 
     async def _round_trip() -> dict:
         frame = _encode_ipc_frame(request_payload)
@@ -196,6 +213,8 @@ async def _resolve_daemon_caller(
     endpoint: DaemonIpcEndpoint,
     nexus_home: Path | None,
 ) -> dict[str, Any]:
+    if _desktop_backend():
+        return dict(LEGACY_LOCAL_OPERATOR_CALLER)
     home = resolve_nexus_home(nexus_home)
     home_key = str(home)
     cache_key = (home_key, endpoint.daemon_boot_id)
@@ -468,6 +487,8 @@ async def _call_daemon(
         "call": call,
     }
 
+    await _sign_desktop_call(endpoint, request_payload, timeout)
+
     async def _round_trip() -> Any:
         frame = _encode_ipc_frame(request_payload)
         if _is_windows_pipe_path(endpoint.path) or not hasattr(asyncio, "open_unix_connection"):
@@ -593,6 +614,8 @@ async def fetch_operator_token(
     timeout: float = DEFAULT_IPC_TIMEOUT_S,
 ) -> DaemonOperatorToken:
     """Fetch (or return boot-cached) local operator bootstrap token from daemon IPC."""
+    if _desktop_backend():
+        raise DaemonIpcUnavailable("Desktop Gateway access requires program authentication")
     home = resolve_nexus_home(nexus_home)
     cache_key = str(home)
     try:
@@ -663,6 +686,9 @@ async def system_call(
         )
 
     if verb == "list":
+        if _desktop_backend():
+            params = params or {}
+            return await request()
         try:
             program = await program_authority.daemon_caller(nexus_home)
         except ProgramUnavailable as error:
@@ -879,6 +905,8 @@ async def send_daemon_ipc_command(
     written = False
     dispatched_thread = False
 
+    await _sign_desktop_call(endpoint, request_payload, timeout)
+
     async def _round_trip() -> dict:
         nonlocal written, dispatched_thread
         frame = _encode_ipc_frame(request_payload)
@@ -979,17 +1007,43 @@ async def send_daemon_ipc_command(
 async def query_agent_show(
     agent_id: str,
     *,
+    by_name: bool = False,
     nexus_home: Path | None = None,
     timeout: float = DEFAULT_IPC_TIMEOUT_S,
 ) -> dict:
     """Query `agent.show` directly from the local Nexus daemon IPC."""
     clean_id = _validate_agent_selector(agent_id)
     return await _call_daemon(
-        {"mode": "query", "method": "agent.show", "params": {"agentId": clean_id}},
+        {"mode": "query", "method": "agent.show", "params": {"name" if by_name else "agentId": clean_id}},
         label="agent.show",
         nexus_home=nexus_home,
         timeout=timeout,
     )
+
+
+async def authorize_terminal_client(session_id: str, home: Path) -> None:
+    """Perform the two operator calls of pty-attach in the enrolled process."""
+    endpoint = read_daemon_ipc_endpoint(home)
+
+    def current():
+        if read_daemon_ipc_endpoint(home) != endpoint:
+            raise DaemonIpcUnavailable("Local Nexus changed during terminal attach")
+
+    descriptor = await _call_daemon(
+        {"mode": "query", "method": "local.terminal.describe", "params": {"target": session_id}},
+        label="local.terminal.describe", nexus_home=home, timeout=DEFAULT_IPC_TIMEOUT_S,
+        before_write=current,
+    )
+    if descriptor != {"sessionId": session_id, "backend": "mux",
+                      "argv": ["nexus", "terminal-client", session_id], "livenessArgv": None}:
+        raise DaemonIpcUnavailable("Local terminal descriptor does not match the session")
+    receipt = await send_daemon_ipc_command(
+        endpoint, kind="identity.attach", params={"sessionId": session_id},
+        idempotency_key=str(uuid.uuid4()), nexus_home=home, before_write=current,
+    )
+    current()
+    if receipt.get("sessionId") != session_id:
+        raise DaemonIpcUnavailable("Local terminal attach did not confirm the session")
 
 
 async def query_agent_metadata(
@@ -1074,11 +1128,7 @@ _RETRYABLE_ATTESTATION_CODES = frozenset({"wrong_boot", "proof_expired", "untrus
 def clear_live_command_key_cache() -> None:
     """Drop cached per-boot local-operator Ed25519 key attestations."""
     _LIVE_COMMAND_KEYS.clear()
-
-
-def _canonical_target_digest(value: Any) -> str:
-    canonical = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    desktop_proof.clear()
 
 
 def _is_explicit_ipc_refusal(code: object) -> bool:
@@ -1099,6 +1149,8 @@ async def _raw_ipc_round_trip(
 ) -> dict[str, Any]:
     written = False
     dispatched_thread = False
+
+    await _sign_desktop_call(endpoint, request_payload, timeout)
 
     async def _round_trip() -> dict[str, Any]:
         nonlocal written, dispatched_thread
@@ -1156,7 +1208,41 @@ async def _raw_ipc_round_trip(
         raise DaemonIpcUnavailable("Local Nexus daemon IPC connection failed") from None
 
 
+_ENROLL_LOCK = threading.Lock()
+_ENROLLING: dict[tuple[int, str, str], concurrent.futures.Future] = {}
+
+
 async def _ensure_live_command_key(
+    endpoint: DaemonIpcEndpoint, *, timeout: float, force_refresh: bool = False,
+) -> tuple[Any, dict[str, Any]]:
+    if _desktop_backend():
+        try:
+            return await asyncio.to_thread(desktop_proof.enroll, endpoint, timeout, force_refresh)
+        except desktop_proof.EnrollmentError:
+            raise DaemonIpcUnavailable("Desktop enrollment unavailable") from None
+    # Multiple event loops can start calls concurrently.
+    scope = (os.getpid(), endpoint.path, endpoint.daemon_boot_id)
+    with _ENROLL_LOCK:
+        pending = _ENROLLING.get(scope)
+        leader = pending is None
+        if pending is None:
+            pending = concurrent.futures.Future()
+            _ENROLLING[scope] = pending
+    if not leader:
+        return await asyncio.shield(asyncio.wrap_future(pending))
+    try:
+        result = await _register_live_command_key(endpoint, timeout=timeout, force_refresh=force_refresh)
+        pending.set_result(result)
+        return result
+    except BaseException as error:
+        pending.set_exception(error)
+        raise
+    finally:
+        with _ENROLL_LOCK:
+            _ENROLLING.pop(scope, None)
+
+
+async def _register_live_command_key(
     endpoint: DaemonIpcEndpoint,
     *,
     timeout: float,
@@ -1175,16 +1261,9 @@ async def _ensure_live_command_key(
             _LIVE_COMMAND_KEYS.pop(cache_key, None)
 
     try:
-        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-        from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+        private_key, pub_b64 = desktop_proof.new_key()
     except ImportError:
-        raise DaemonIpcUnavailable(
-            "Local operator proof signing is unavailable in this environment"
-        ) from None
-
-    private_key = Ed25519PrivateKey.generate()
-    pub_raw = private_key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
-    pub_b64 = base64.b64encode(pub_raw).decode("ascii")
+        raise DaemonIpcUnavailable("Local operator proof signing is unavailable in this environment") from None
     request_id = str(uuid.uuid4())
     response = await _raw_ipc_round_trip(
         endpoint,
@@ -1234,25 +1313,8 @@ def _sign_live_command_proof(
     method: str,
     params: dict[str, Any],
 ) -> dict[str, Any]:
-    boot_id = str(attestation["daemonBootId"])
-    target_digest = _canonical_target_digest(
-        {"callId": call_id, "method": method, "params": params}
-    )
-    nonce = secrets.token_hex(16)
-    issued_at_ms = int(time.time() * 1000)
-    signing_bytes = (
-        f"nexus-operator-proof-v1\n{boot_id}\nlive.command\n{target_digest}\n{nonce}\n{issued_at_ms}"
-    ).encode("utf-8")
-    sig_b64 = base64.b64encode(private_key.sign(signing_bytes)).decode("ascii")
-    return {
-        "daemonBootId": boot_id,
-        "action": "live.command",
-        "targetDigest": target_digest,
-        "nonce": nonce,
-        "issuedAtMs": issued_at_ms,
-        "attestation": attestation,
-        "sig": sig_b64,
-    }
+    return _sign_target(private_key, attestation, "live.command",
+                        {"callId": call_id, "method": method, "params": params})
 
 
 async def send_live_operator_command(

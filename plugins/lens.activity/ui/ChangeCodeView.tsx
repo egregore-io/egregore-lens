@@ -1,9 +1,10 @@
 import { PageComing } from "@/ui/design/patterns/layout";
-import { Fragment, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { Fragment, useEffect, useMemo, useRef, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { Check, ChevronDown, MessageSquare } from "lucide-react";
 import type { ChangeDetail, DiffHunk, DiffLine, FileDiff } from "./changesStore";
 import { MakerFaces, makerNames } from "./changesParts";
 import type { PlacedChangeFileComments, PlacedCodeThread } from "./changeCodeAnchors";
+import { useLineRange } from "./lineRange";
 
 export type CodeSort = "order" | "file";
 export type DiffLayout = "unified" | "split";
@@ -158,44 +159,26 @@ export function FileDiffContent({
     () => (layout === "split" ? buildSplitRows(hunks) : []),
     [hunks, layout],
   );
-  const [dragRange, setDragRange] = useState<{ start: number; end: number } | null>(null);
-  const dragRef = useRef<{ start: number; end: number } | null>(null);
-
-  useEffect(() => {
-    if (!dragRange) return;
-    const handleUp = () => {
-      const current = dragRef.current;
-      dragRef.current = null;
-      setDragRange(null);
-      if (current && onStartLineComment) {
-        onStartLineComment(
-          file,
-          Math.min(current.start, current.end),
-          Math.max(current.start, current.end),
-        );
-      }
-    };
-    window.addEventListener("pointerup", handleUp);
-    window.addEventListener("pointercancel", handleUp);
-    return () => {
-      window.removeEventListener("pointerup", handleUp);
-      window.removeEventListener("pointercancel", handleUp);
-    };
-  }, [dragRange, file, onStartLineComment]);
+  const held = selectedRange?.relPath === file.path
+    ? { start: selectedRange.startLine, end: selectedRange.endLine }
+    : null;
+  const { range: dragRange, begin: beginRange } = useLineRange(
+    held,
+    onStartLineComment ? (start, end) => onStartLineComment(file, start, end) : undefined,
+  );
+  const picking = {
+    onPointerDown: beginRange,
+    // Else the browser marks the code as text at the same time.
+    onMouseDown: (event: ReactMouseEvent<HTMLElement>) => {
+      if ((event.target as Element).closest("[data-pick]")) event.preventDefault();
+    },
+  };
 
   const isCut = Boolean(file.truncated || hunks.some((h) => h.truncated));
 
   const isLineSelected = (lineNum: number | null): boolean => {
-    if (lineNum == null) return false;
-    if (dragRange) {
-      const lo = Math.min(dragRange.start, dragRange.end);
-      const hi = Math.max(dragRange.start, dragRange.end);
-      return lineNum >= lo && lineNum <= hi;
-    }
-    if (selectedRange && selectedRange.relPath === file.path) {
-      return lineNum >= selectedRange.startLine && lineNum <= selectedRange.endLine;
-    }
-    return false;
+    const marked = dragRange ?? held;
+    return lineNum != null && marked !== null && lineNum >= marked.start && lineNum <= marked.end;
   };
 
   if (file.binary) {
@@ -237,7 +220,7 @@ export function FileDiffContent({
   if (layout === "split") {
     return (
       <>
-        <div className="chg-code chg-code-split" data-diff-layout="split">
+        <div className="chg-code chg-code-split" data-diff-layout="split" {...picking}>
           <div className="chg-sp">
             {splitRows.map((row, rowIdx) => {
               if (row.kind === "skip") {
@@ -255,6 +238,8 @@ export function FileDiffContent({
                   );
                 }
                 const { indentCh, leadChars, body } = splitIndent(left.text);
+                // An unchanged line is the same line on both sides.
+                const leftPick = canComment && onStartLineComment && left.kind === "context" ? left.newLine : null;
                 const leftThreads =
                   left.kind === "del" && left.oldLine != null
                     ? comments?.byRemovedLine.get(left.oldLine) ?? []
@@ -264,7 +249,12 @@ export function FileDiffContent({
                     className={`chg-ln chg-sp-cell${left.kind === "del" ? " is-del" : " is-old"}`}
                     data-split-side="old"
                   >
-                    <i>{left.oldLine ?? ""}</i>
+                    <i
+                      className={leftPick != null ? "is-pick" : undefined}
+                      data-pick={leftPick ?? undefined}
+                    >
+                      {left.oldLine ?? ""}
+                    </i>
                     <span
                       className="chg-ln-code"
                       style={{ "--indent-ch": `${indentCh}ch` } as CSSProperties}
@@ -301,27 +291,10 @@ export function FileDiffContent({
                     className={`chg-ln chg-sp-cell${kindClass}${selected ? " is-sel" : ""}`}
                     data-split-side="new"
                     data-line-number={commentableNewLine ?? undefined}
-                    onPointerEnter={() => {
-                      if (dragRef.current && commentableNewLine != null) {
-                        const updated = { ...dragRef.current, end: commentableNewLine };
-                        dragRef.current = updated;
-                        setDragRange(updated);
-                      }
-                    }}
                   >
                     <i
                       className={commentableNewLine != null ? "is-pick" : undefined}
-                      onPointerDown={
-                        commentableNewLine != null
-                          ? (event) => {
-                              if (event.button !== 0) return;
-                              event.preventDefault();
-                              const next = { start: commentableNewLine, end: commentableNewLine };
-                              dragRef.current = next;
-                              setDragRange(next);
-                            }
-                          : undefined
-                      }
+                      data-pick={commentableNewLine ?? undefined}
                     >
                       {right.newLine ?? ""}
                     </i>
@@ -337,7 +310,11 @@ export function FileDiffContent({
                         className="chg-ln-add"
                         aria-label={`Comment on line ${commentableNewLine} of ${file.name}`}
                         title={`Comment on line ${commentableNewLine}`}
-                        onClick={() => onStartLineComment!(file, commentableNewLine, commentableNewLine)}
+                        data-pick={commentableNewLine}
+                        // A pointer marks lines from here as from the number. This is the key press.
+                        onClick={(event) => {
+                          if (event.detail === 0) onStartLineComment!(file, commentableNewLine, commentableNewLine);
+                        }}
                       >
                         +
                       </button>
@@ -365,7 +342,7 @@ export function FileDiffContent({
 
   return (
     <>
-      <div className="chg-code" data-diff-layout="unified">
+      <div className="chg-code" data-diff-layout="unified" {...picking}>
         <div className="chg-cw">
           {hunks.map((hunk, hunkIdx) => (
             <Fragment key={`${hunk.oldStart}-${hunk.newStart}-${hunkIdx}`}>
@@ -416,27 +393,10 @@ export function FileDiffContent({
                     <div
                       className={`chg-ln${kindClass}${selected ? " is-sel" : ""}`}
                       data-line-number={commentableNewLine ?? undefined}
-                      onPointerEnter={() => {
-                        if (dragRef.current && commentableNewLine != null) {
-                          const updated = { ...dragRef.current, end: commentableNewLine };
-                          dragRef.current = updated;
-                          setDragRange(updated);
-                        }
-                      }}
                     >
                       <i
                         className={commentableNewLine != null ? "is-pick" : undefined}
-                        onPointerDown={
-                          commentableNewLine != null
-                            ? (event) => {
-                                if (event.button !== 0) return;
-                                event.preventDefault();
-                                const next = { start: commentableNewLine, end: commentableNewLine };
-                                dragRef.current = next;
-                                setDragRange(next);
-                              }
-                            : undefined
-                        }
+                        data-pick={commentableNewLine ?? undefined}
                       >
                         {num ?? ""}
                       </i>
@@ -453,7 +413,11 @@ export function FileDiffContent({
                           className="chg-ln-add"
                           aria-label={`Comment on line ${commentableNewLine} of ${file.name}`}
                           title={`Comment on line ${commentableNewLine}`}
-                          onClick={() => onStartLineComment!(file, commentableNewLine, commentableNewLine)}
+                          data-pick={commentableNewLine}
+                          // A pointer marks lines from here as from the number. This is the key press.
+                          onClick={(event) => {
+                            if (event.detail === 0) onStartLineComment!(file, commentableNewLine, commentableNewLine);
+                          }}
                         >
                           +
                         </button>

@@ -33,7 +33,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
-from lens import program_identity
+from lens import desktop_proof, program_identity
 
 logger = logging.getLogger("lens.bus.nexus")
 
@@ -480,7 +480,11 @@ class NexusDaemonIpcTransport:
             if refused_at is not None and (ep != refused_at or owner is not None):
                 raise _refused_identity("refused")
             mode = "register_unauthorized" if refused_at else owner
-            if mode in (None, "program"):
+            if desktop_proof.is_desktop_backend():
+                if mode not in (None, "desktop"):
+                    raise _refused_identity("refused")
+                mode = "desktop"
+            elif mode in (None, "program"):
                 try:
                     caller_obj = program_identity.ipc_auth(self._nexus_home)
                     mode = "program"
@@ -488,20 +492,29 @@ class NexusDaemonIpcTransport:
                     if owner or attempt or exc.reason != "sdk_missing":
                         raise _refused_identity(exc.reason) from None
                     mode = exc.reason
-            if mode != "program":
+            if mode not in ("program", "desktop"):
                 caller_obj = self._local_caller(ep, mode)
             req_id = str(uuid.uuid4())
             frame_obj = {
                 "version": 1,
                 "requestId": req_id,
                 "token": ep.token,
-                "caller": caller_obj,
                 "call": {
                     "mode": "query",
                     "method": f"bus.{op}",
                     "params": params,
                 },
             }
+            if mode == "desktop":
+                try:
+                    key, att = desktop_proof.enroll(ep, self._timeout_s)
+                except desktop_proof.EnrollmentError:
+                    raise _refused_identity("refused") from None
+                if self._get_endpoint(refresh=True) != ep:
+                    raise NexusTransportUnavailable("Nexus changed during desktop enrollment")
+                frame_obj["operatorProof"] = desktop_proof.sign_target(key, att, "daemon.ipc", frame_obj["call"])
+            else:
+                frame_obj["caller"] = caller_obj
             encoded = json.dumps(frame_obj, separators=(",", ":")).encode("utf-8")
             if len(encoded) > MAX_IPC_FRAME_BYTES:
                 raise NexusTransportError(f"bus.{op} frame exceeds IPC limit")
@@ -523,7 +536,7 @@ class NexusDaemonIpcTransport:
                     raise _refused_identity("refused")
                 last_err = NexusTransportUnavailable("mismatched Nexus daemon IPC response")
                 continue
-            if attribution and response.get("version") != 1:
+            if (attribution or mode == "desktop") and response.get("version") != 1:
                 raise _refused_identity("invalid_response")
             error = response.get("error")
             if error is not None:

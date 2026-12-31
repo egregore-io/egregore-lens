@@ -14,7 +14,7 @@ import "./projectsRoomList.css";
 export const WORK = { blocked: "blocked", review: "in review", progress: "in progress" } as const;
 export const workKinds = Object.keys(WORK) as (keyof typeof WORK)[];
 
-function workLine(row: ProjectsHomeCardRow, now: number) {
+export function workLine(row: ProjectsHomeCardRow, now: number) {
   const open = workKinds.flatMap(kind => row[kind] ? [`${row[kind]} ${WORK[kind]}`] : []);
   if (open.length) return open.slice(0, 2).join(", ");
   if (row.todo) return `${row.todo} to do`;

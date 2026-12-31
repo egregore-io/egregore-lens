@@ -21,6 +21,8 @@ import {
   useExplorerFileOpenRequest,
 } from "@/stores/workbench/explorer/explorerOpenRequests";
 import { FileViewer } from "../FileViewer";
+// Load the lazy viewer before the first mounted test starts waiting for its pins.
+import "../PdfFileViewer";
 import type { RequestedFileThreadFocus, StandaloneFileAgent } from "../useFileReaderComments";
 import { sha256Hex } from "./pdfSha256";
 import { LaneInbox, useLaneInboxState } from "../../../../../plugins/lens.nexus/ui/LaneInboxPanel";
@@ -730,7 +732,7 @@ describe("Unified PDF Editor mounted suite", () => {
 
     it("a waiting note goes to its owner then to the agent it mentions, one send each with its text; the owner once; nothing captured or attached", async () => {
       const h = await createUnifiedHarness({ projectId: null });
-      // As Save stores them: the owner's lead mention, then what was typed.
+      // Both notes explicitly mention the owner and another agent.
       await h.reviewApi.note({ page: 1, rect: [0.2, 0.2, 0.3, 0.08], body: "@triage ask @bot to tighten this" });
       await h.reviewApi.note({ page: 1, rect: [0.2, 0.6, 0.3, 0.08], body: "@bot and @triage, check the date" });
       const coordinator = agent("triage");
@@ -1268,8 +1270,7 @@ describe("Unified PDF Editor mounted suite", () => {
     expect(h.reviewApi.note.mock.calls[0][0]).not.toHaveProperty("project_id");
   });
 
-  // (Sender S3): C40 / C47 N1: a saved reply keeps the owner-leading text, as a new note does.
-  it("a PDF reply saved under the file owner is led by the owner's @name, Save only", async () => {
+  it("PDF notes and replies preserve the authored text until Send", async () => {
     const h = await createUnifiedHarness({ projectId: null });
     const owner: CommentDeliveryTarget = {
       linkId: "standalone-owner",
@@ -1295,14 +1296,13 @@ describe("Unified PDF Editor mounted suite", () => {
     fireEvent.click(within(draftCard).getByRole("button", { name: "Save" }));
     await screen.findByRole("textbox", { name: "Reply" });
     const threadCard = screen.getByRole("dialog", { name: "Note 1" });
-    // The new note is led by the owner (the shared rule); its reply must be too.
-    expect(h.reviewApi.note).toHaveBeenCalledWith(expect.objectContaining({ body: "@Observer Check the cap" }));
+    expect(h.reviewApi.note).toHaveBeenCalledWith(expect.objectContaining({ body: "Check the cap" }));
     mocks.port.appendComment.mockClear();
     const reply = await within(threadCard).findByRole("textbox", { name: "Reply" });
     fireEvent.change(reply, { target: { value: "tighten this" } });
     fireEvent.keyDown(reply, { key: "Enter", ctrlKey: true });
     await waitFor(() => expect(mocks.port.appendComment).toHaveBeenCalledTimes(1));
-    expect(mocks.port.appendComment.mock.calls[0]!.slice(1)).toEqual(["@Observer tighten this"]);
+    expect(mocks.port.appendComment.mock.calls[0]!.slice(1)).toEqual(["tighten this"]);
     expect(mocks.port.addressEntry).not.toHaveBeenCalled();
     expect(ownerSend).not.toHaveBeenCalled();
   });
@@ -1310,7 +1310,7 @@ describe("Unified PDF Editor mounted suite", () => {
   // a note saved under an old project on a now-standalone PDF has no stored
   // route of its own any more: like every note on the file it goes to the file's owner (exact id)
   // plus whom it mentions, through the file's current delivery. The ask bar goes to the owner.
-  it("a historical project note on a standalone PDF goes to the file owner plus whom it mentions; the ask bar goes to the owner", async () => {
+  it("a historical project note on a standalone PDF goes to the owner and a reply starting with a mention goes only to that agent; the ask bar goes to the owner", async () => {
     const h = await createUnifiedHarness({ projectId: null, activeProjectId: "different-project" });
     const ownerDirect = { providerId: "lens.nexus", gatewayUrl: "https://nexus.test", agentId: "peer-owner", node: null };
     const owner: CommentDeliveryTarget = {
@@ -1339,18 +1339,18 @@ describe("Unified PDF Editor mounted suite", () => {
     fireEvent.click(within(pin).getByRole("button", { name: "Save reply" }));
     await waitFor(() => expect(islandSend().disabled).toBe(false));
     fireEvent.click(islandSend());
-    await waitFor(() => expect(ownerSend).toHaveBeenCalledTimes(3));
-    // The note that was never sent goes along with its reply. Saved owner-led (withOwnerLead); the owner is reached by its id, the mention by name.
-    expect(mocks.port.appendComment).toHaveBeenCalledWith("th-1", "@Box @Original agent reply to the original agent");
-    expect(ownerSend.mock.calls.map(([to]) => to.label)).toEqual(["Box", "Box", "Original agent"]);
+    await waitFor(() => expect(ownerSend).toHaveBeenCalledTimes(2));
+    // The note that was never sent goes along with its reply.
+    expect(mocks.port.appendComment).toHaveBeenCalledWith("th-1", "@Original agent reply to the original agent");
+    expect(ownerSend.mock.calls.map(([to]) => to.label)).toEqual(["Box", "Original agent"]);
     expect(legacySend).not.toHaveBeenCalled();
     expect(mocks.projectDeliveryFor).not.toHaveBeenCalledWith("different-project");
 
     const editor = screen.getByRole("textbox", { name: "Ask AI about this PDF" });
     fireEvent.change(editor, { target: { value: "New document edit" } });
     fireEvent.submit(editor.closest("form")!);
-    await waitFor(() => expect(ownerSend).toHaveBeenCalledTimes(4));
-    expect(ownerSend.mock.calls[3]![0]).toEqual(owner);
+    await waitFor(() => expect(ownerSend).toHaveBeenCalledTimes(3));
+    expect(ownerSend.mock.calls[2]![0]).toEqual(owner);
     expect(h.reviewApi.note.mock.calls.at(-1)?.[0]).not.toHaveProperty("project_id");
     expect(await screen.findByRole("button", { name: "Comment thread 2" })).toBeTruthy();
     expect(selectOwner).not.toHaveBeenCalled();
@@ -2297,11 +2297,14 @@ describe("Unified PDF Editor mounted suite", () => {
     fireEvent.click(screen.getByRole("button", { name: "Accept @triage suggestion" }));
     await screen.findByDisplayValue("Accepted beyond undo cap");
 
+    // Resolve the toolbar button once per mount, avoiding a full accessibility scan for every page.
+    const fillUndoStack = async () => {
+      const insert = screen.getByRole("button", { name: "Insert blank page" });
+      for (let i = 0; i < 52; i += 1) fireEvent.click(insert);
+      await screen.findByText("Pages · 53");
+    };
     // Push >50 additional manual edits so SUG-50-PLUS falls off the bounded 50-entry undo stack
-    for (let i = 0; i < 52; i += 1) {
-      fireEvent.click(screen.getByRole("button", { name: "Insert blank page" }));
-    }
-    await screen.findByText("Pages · 53");
+    await fillUndoStack();
     expect(h.reviewApi.suggestionSetStatus).not.toHaveBeenCalled();
 
     // Discard & close leaves SQLite completely untouched (suggestion stays pending)
@@ -2318,10 +2321,7 @@ describe("Unified PDF Editor mounted suite", () => {
     await screen.findByText("Pages · 1");
     fireEvent.click(screen.getByRole("button", { name: "Accept @triage suggestion" }));
     await screen.findByDisplayValue("Accepted beyond undo cap");
-    for (let i = 0; i < 52; i += 1) {
-      fireEvent.click(screen.getByRole("button", { name: "Insert blank page" }));
-    }
-    await screen.findByText("Pages · 53");
+    await fillUndoStack();
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => {
       expect(h.saveBinaryFileEdit).toHaveBeenCalledTimes(1);

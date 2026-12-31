@@ -141,16 +141,36 @@ export function threadRecipients<T>(text: string, options: {
   const { leading, names } = parseMentions(text, ownerLabel ? [...known, ownerLabel] : known);
   const reply = options.reply;
   const includeOwner = (!reply && (options.ownerPolicy === "required" || !leading)) || names.some(name => nameOf(name) === ownerName);
-  const primary = reply?.author === "self" ? reply.recipients : reply?.author != null ? [reply.author] : [];
+  const primary = reply && !leading
+    ? (reply.author === "self" ? reply.recipients : reply.author != null ? [reply.author] : [])
+    : [];
+  const ownerFirst = includeOwner && (!reply || !leading);
   const selected = new Map<string, T>();
-  for (const target of [...primary, ...(includeOwner && owner !== null ? [owner] : [])]) {
+  for (const target of [...primary, ...(ownerFirst && owner !== null ? [owner] : [])]) {
     const key = identity(target);
     const current = live.find(item => identity(item) === key);
     if (current) selected.set(key, current);
   }
-  const { targets, errors } = resolveNames(names, live, label, identity, {
-    skip: name => name === ownerName,
-    taken: new Set(selected.keys()),
-  });
-  return { targets: [...selected.values(), ...targets], errors, includeOwner };
+  const ordered: T[] = [...selected.values()];
+  const taken = new Set(selected.keys());
+  const errors: { name: string; reason: string }[] = [];
+  for (const name of names) {
+    if (nameOf(name) === ownerName) {
+      // Always preserve the reserved owner identity — never match a live namesake.
+      if (!ownerFirst && includeOwner && owner !== null) {
+        const key = identity(owner);
+        const current = live.find(item => identity(item) === key);
+        if (current && !taken.has(key)) {
+          ordered.push(current);
+          taken.add(key);
+        }
+      }
+      continue;
+    }
+    const resolved = resolveNames([name], live, label, identity, { taken });
+    ordered.push(...resolved.targets);
+    for (const target of resolved.targets) taken.add(identity(target));
+    errors.push(...resolved.errors);
+  }
+  return { targets: ordered, errors, includeOwner };
 }

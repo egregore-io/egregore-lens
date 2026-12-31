@@ -5,11 +5,14 @@ import type { LensChatViewModel } from "../adapters/chatContractAdapter";
 // Only mounted projections of one editor share reading gestures. A peer
 // restores the saved message anchor at its own width, never a pixel scrollTop.
 export type ReadingPeers = Set<(origin: HTMLElement) => void>;
+// Exact remote recipients can share a display name across different nodes.
+export const ChatReadingScope = createContext<string | null>(null);
 export const ChatReadingPeers = createContext<ReadingPeers | null>(null);
 
 export type ReadThrough = Pick<LensChatViewModel["messages"][number], "id" | "timestamp">;
 export type ReadingPosition = {
   rowId: string;
+  width?: number;
   offset: number;
   readThrough?: ReadThrough;
   /** The version of the chat it was read in. Another one arranges the rows in its own way. */
@@ -22,6 +25,16 @@ export type ReadingPosition = {
 // transcript text, DOM nodes or session state survive a pane being closed.
 const positions = new Map<string, ReadingPosition>();
 const MAX_POSITIONS = 64;
+
+export function readingKey(chat: Pick<LensChatViewModel, "surfaceId" | "sessionId" | "chatId">) {
+  return JSON.stringify([chat.surfaceId, chat.sessionId, chat.chatId]);
+}
+
+export function storeReadingPosition(key: string, position: ReadingPosition) {
+  positions.delete(key);
+  if (positions.size >= MAX_POSITIONS) positions.delete(positions.keys().next().value!);
+  positions.set(key, position);
+}
 
 export function readingPosition(key: string) {
   return positions.get(key);
@@ -111,9 +124,7 @@ export function rememberReadingPosition(
   for (const row of rows) {
     const rect = row.getBoundingClientRect();
     if (rect.height <= 0 || rect.bottom <= top || !row.dataset.readingRow) continue;
-    positions.delete(key);
-    if (positions.size >= MAX_POSITIONS) positions.delete(positions.keys().next().value!);
-    positions.set(key, { rowId: row.dataset.readingRow, offset: rect.top - top, readThrough, version, message: version ? messageInSight(scroller, top) : undefined });
+    storeReadingPosition(key, { width: scroller.clientWidth, rowId: row.dataset.readingRow, offset: rect.top - top, readThrough, version, message: version ? messageInSight(scroller, top) : undefined });
     return;
   }
 }

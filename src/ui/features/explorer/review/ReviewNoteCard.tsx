@@ -14,6 +14,7 @@ import { useRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
 import type { CommentMentionControl } from "@/ui/features/comments/CommentMentions";
 import { DiscussionBox, DiscussionEntries, useDiscussionDraft } from "@/ui/features/comments/Discussion";
 import { ResolveChoice, UnsentNote } from "@/ui/features/comments/UnsentComments";
+import { reviewStartsWithMention } from "./reviewMentions";
 import { ReviewCardDragContext } from "./reviewCardDragContext";
 import { ReviewButton } from "./ReviewControls";
 import { ReviewScreenshotToggle } from "./ReviewScreenshotToggle";
@@ -204,7 +205,7 @@ export function ReviewNoteCard({
       saveTitle={note ? "Save reply" : "Save"}
       saveHint={mentionHint}
       busy={busy}
-      mentions={mentions}
+      mentions={mentions?.owner && reviewStartsWithMention(body, mentions) ? { ...mentions, owner: null } : mentions}
       focused={!minimized && !focusThread}
       lead={screenshotToggle}
       onSave={save}

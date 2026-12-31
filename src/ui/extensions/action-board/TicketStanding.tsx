@@ -2,7 +2,7 @@ import { agentFaceSeed } from "@/lib/ticketOwnerDisplay";
 import { useMemo, useRef, useState, type ReactNode } from "react";
 import { Check, ChevronDown, ChevronUp, Search, X } from "lucide-react";
 import {
-  Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger, Identicon, OperatorFace,
+  Input, Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger, Identicon, OperatorFace,
 } from "@/ui/design/primitives";
 import { useOperatorProfile } from "@/ui/extensions/host";
 import { PRIORITY_LABEL, statusLabel, type ActionItem, type ActionPriority, type ActionStatus } from "./actionBoardModel";
@@ -280,7 +280,7 @@ export function TicketOwnerMenu({ item, name, owner, onOther, jiraDoor }: {
           {showSearch && (
             <div className="lens-owner-menu-search" onKeyDown={(e) => e.stopPropagation()}>
               <Search aria-hidden="true" size={13} className="lens-owner-menu-search-icon" />
-              <input
+              <Input bare
                 ref={searchRef}
                 type="search"
                 aria-label="Search owner"

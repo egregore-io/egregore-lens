@@ -60,6 +60,18 @@ def live_boot():
     boot = _boot_id()
     if not boot:
         return None
+    # The standalone companion has no desktop identity or Lens host package.
+    try:
+        from lens import desktop_proof
+    except ImportError:
+        desktop_proof = None
+    if desktop_proof and desktop_proof.is_desktop_backend():
+        home = Path(os.environ.get("NEXUS_HOME") or Path.home() / ".nexus")
+        try:
+            desktop_proof.read_desktop_status(home, "whoami", 2, boot=boot)
+        except ValueError:
+            return None
+        return boot if boot == _boot_id() else None
     try:
         cli = resolve_nexus_executable()
         check = subprocess.run([cli, "--json", "whoami"], stdin=subprocess.DEVNULL,

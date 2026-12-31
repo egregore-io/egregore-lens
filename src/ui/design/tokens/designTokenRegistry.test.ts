@@ -242,7 +242,6 @@ describe("design token registry", () => {
 
   it("makes the style audit consume the registry instead of parallel lists", () => {
     const script = readRepoFile("scripts/check-ui-styles.mjs");
-    const workflow = readRepoFile(".github/workflows/test.yaml");
     const packageJson = JSON.parse(readRepoFile("package.json")) as {
       scripts: Record<string, string>;
     };
@@ -251,7 +250,7 @@ describe("design token registry", () => {
     expect(script).not.toContain("const auditedRoots = [");
     expect(script).not.toContain("const legacySemanticAliases = [");
     expect(packageJson.scripts["test:ci"]).toContain("npm run check:ui-styles");
-    expect(workflow).toContain("npm run test:ci");
+    expect(packageJson.scripts["check:ui-styles"]).toContain("scripts/check-ui-styles.mjs");
     expect(DESIGN_TOKEN_REGISTRY_DATA.literalStyleAllowNote).toBe(
       "lens-style-allow",
     );

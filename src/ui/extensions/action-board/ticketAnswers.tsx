@@ -81,6 +81,6 @@ export function useTicketAnswers(items: readonly ActionItem[], onNotice: (text: 
   const done = useCallback((id: string, notice: string | null) => { drop(id); if (notice) onNotice(notice); }, [drop, onNotice]);
   const runs = [...answers.values()].map(state =>
     <AnswerRun key={`${state.answer}:${state.item.id}`} state={state} items={current} report={patch} done={done} />);
-  const on = useMemo(() => ({ say, send, drop }), [say, send, drop]);
+  const on = useMemo(() => ({ say, send, drop, edit: (id: string, note: string) => patch(id, { note }) }), [say, send, drop, patch]);
   return { answers, on, runs };
 }

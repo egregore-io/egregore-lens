@@ -94,7 +94,6 @@ const ALLOWED_LEGACY_FILES = new Set([
   "src/ui/extensions/projects-dashboard/ProjectThemes.tsx",
   "src/ui/extensions/projects-dashboard/ProjectsHome.tsx",
   "src/ui/extensions/projects-dashboard/ProjectsRoomList.tsx",
-  "src/ui/extensions/projects-dashboard/access/SmallChat.tsx",
   "src/ui/extensions/projects-dashboard/roles/LooseBundlePanel.tsx",
   "src/ui/extensions/projects-dashboard/roles/RoleJobs.tsx",
   "src/ui/extensions/projects-dashboard/roles/RoleParts.tsx",

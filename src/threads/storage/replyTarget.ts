@@ -1,8 +1,9 @@
+import { nexusAddress } from "../../lib/nexusIdentity";
 import type { CommentThread } from "../../runtime/types/comments";
 import type { ProjectRuntimeLink } from "../../runtime/types/projects";
 import { LensStoreError, type LensFilter, type LensReadRequest, type LensStoreTransport } from "./transport";
 
-type Sender = { providerId: string; integrationId: string; kind: string; source: string; senderId: string; address?: string; outbound: ReadonlySet<string> | null };
+type Sender = { providerId: string; integrationId: string; kind: string; source: string; localGateway?: string | null; senderId: string; address?: string; outbound: ReadonlySet<string> | null };
 type Link = Pick<ProjectRuntimeLink, "id" | "project_id" | "kind" | "source" | "target_id" | "provider_id" | "integration_id">;
 type Target = { label: string; entryId: string; snapshotId: string };
 type Match = Target & { number: number; linked: boolean };
@@ -35,10 +36,14 @@ export async function replyTarget(
 ): Promise<Target | null> {
   const { senderId, kind, source, providerId, integrationId, outbound } = sender;
   if (!(outbound === null ? text(sender.address) || scope === "local_discussion" : outbound.size) || ![thread.id, senderId, kind, source, providerId, integrationId].every(text)) return null;
+  // A local discussion may predate signed IPC. Only include the exact alias
+  // established for this visit, never every loopback URL.
+  const alias = source === "bridge://local" ? nexusAddress(source, sender.localGateway) : source;
+  const sources = alias === source ? [source] : [source, alias];
   // An identical link can be removed and re-added. Its current identity and
   // owner stamps matter, not the historical row id on the frozen snapshot.
   const matching = links.filter(link => text(thread.project_id) && link.project_id === thread.project_id
-    && link.kind === kind && link.source === source && link.target_id === senderId);
+    && link.kind === kind && text(link.source) && sources.includes(link.source) && link.target_id === senderId);
   const [link] = matching;
   const canLink = matching.length === 1 && text(link.id) && (
     (link.provider_id === null && link.integration_id === null)
@@ -68,11 +73,11 @@ export async function replyTarget(
       before = row.number;
     }
     let linked: Match | undefined;
-    for await (const snapshots of pages("comment_entry_recipients", [among("entry_id", [...numbers.keys()]), eq("source", source)],
+    for await (const snapshots of pages("comment_entry_recipients", [among("entry_id", [...numbers.keys()]), among("source", sources)],
       ["id", "entry_id", "project_id", "kind", "source", "target_id", "agent_id", "label"], [{ col: "id" }])) {
       const eligible = new Map<string, Match>();
       for (const row of snapshots) {
-        check(text(row.id) && text(row.entry_id) && numbers.has(row.entry_id) && row.source === source);
+        check(text(row.id) && text(row.entry_id) && numbers.has(row.entry_id) && text(row.source) && sources.includes(row.source));
         const viaLink = canLink && row.project_id === thread.project_id && row.kind === kind
           && row.target_id === senderId && (row.agent_id === null || row.agent_id === senderId);
         const direct = row.project_id === "" && row.agent_id === senderId

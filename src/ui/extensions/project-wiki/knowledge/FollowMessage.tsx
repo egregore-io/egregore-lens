@@ -1,3 +1,4 @@
+import { Input } from "@/ui/design/primitives";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import { Pause, Play, SkipBack, SkipForward } from "lucide-react";
 import { Choice } from "./Choice";
@@ -80,7 +81,7 @@ export function FollowMessage() {
     <div className="kb-flow" onKeyDown={keys} data-end={step.end}>
       <div className="kb-flow-head">
         <Choice label="Direction" value={flowId} options={FLOWS.map(entry => [entry.id, entry.name] as const)} onChange={next => begin(next, null)} />
-        {flowId === "out" && <label>Your message<input value={text} maxLength={60} onChange={event => setText(event.target.value)} /></label>}
+        {flowId === "out" && <label>Your message<Input bare value={text} maxLength={60} onChange={event => setText(event.target.value)} /></label>}
         <button type="button" onClick={() => { void navigator.clipboard?.writeText(flowAsText()).then(() => setCopied(true), () => {}); }}>{copied ? "Copied" : "Copy this page for an LLM"}</button>
       </div>
       <div className="kb-flow-stage" ref={stage}>

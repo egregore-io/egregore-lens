@@ -24,7 +24,7 @@ import { Hills } from "./Hills";
 import { mattersOf, NeedsPlate, type Needs } from "./Needs";
 import { ageOf, Card, Counts, Line, Lines, Quiet, StageSign, usePersonName, type Count, type Part, type Stage } from "./parts";
 import type { OverviewThread } from "./threads";
-import { RoomMotion } from "./RoomMotion";
+import { OverviewPlace, Room, type OverviewParts } from "./OverviewPlace";
 import { useCardMotion } from "./useCardMotion";
 import { useProjectChanges, type ProjectChanges } from "./useProjectChanges";
 import "./overviewDial.css";
@@ -167,29 +167,24 @@ export function OverviewDial(props: OverviewDialProps) {
     needs: [`${needs.count}${needs.unknown ? "+" : ""}`, needs.count === 1 ? "thing needs you" : "things need you"],
   };
   const shared = { now, turn, nameOf };
-  return <div ref={root} className="overview-dial" data-waits={needs.count > 0 ? "" : undefined}>
-    <TicketOwnerNamesSource projectIds={[projectId]} />
-    <section className="od-hero">
-      <Picture kind="project" index={props.cover} />
-      <div className="od-headline">
-        <h1>{unavailable ? "Board unavailable" : n ? <>{n}{partial && "+"} {many(n, "ticket")}<br />{review ? "in review" : active ? "in progress" : "open"}</>
+  const parts: OverviewParts = {
+    Headline: <>
+      <h1>{unavailable ? "Board unavailable" : n ? <>{n}{partial && "+"} {many(n, "ticket")}<br />{review ? "in review" : active ? "in progress" : "open"}</>
           : partial ? "Waiting for updates" : "No open tickets"}</h1>
-        {lead && !unavailable && <p title={lead.title}>{lead.title}</p>}
-        <div className="od-keys">
-          {(onQueue || lead) && <button type="button" data-main="" onClick={onQueue ?? (() => onOpen(lead.id))}>View queue <ArrowRight aria-hidden="true" /></button>}
-          {onStatistics && <button type="button" onClick={onStatistics}>Statistics</button>}
-        </div>
-      </div>
-      <Dial root={root} now={now} hours={hours} waiting={needs.count} away={away} agents={agents} words={words} opened={shown} open={go}
+      {lead && !unavailable && <p title={lead.title}>{lead.title}</p>}
+    </>,
+    Keys: <div className="od-keys">
+        {(onQueue || lead) && <button type="button" data-main="" onClick={onQueue ?? (() => onOpen(lead.id))}>View queue <ArrowRight aria-hidden="true" /></button>}
+        {onStatistics && <button type="button" onClick={onStatistics}>Statistics</button>}
+      </div>,
+    Dial: <Dial root={root} now={now} hours={hours} waiting={needs.count} away={away} agents={agents} words={words} opened={shown} open={go}
         tickets={STAGES.map(([stage]) => ({ key: stage, stage, count: unavailable ? 0 : work[stage].length }))}
-        pages={pages.sections.map(section => ({ key: section.id, count: section.docs!.length, tone: collectionTones[section.id] }))} />
-    </section>
-    <div ref={room} className="od-room" data-open={shown ?? undefined} data-waits={waits ? "" : undefined}>
-      {waits && <NeedsPlate needs={needs} open={shown === "needs"} turn={() => turn("needs")} putAway={put} />}
-      <TicketsCard {...props} {...shared} open={shown === "tickets"} work={work} />
-      <ChangesCard {...props} {...shared} open={shown === "changes"} changes={changes} days={days} count={changesToday} />
-      <AgentsCard {...props} {...shared} open={shown === "agents"} working={working} known={agentsKnown} changes={changes.rows} />
-      <Card part="pages" count={pageCount ?? "—"} words={many(pageCount ?? 0, "page")} open={shown === "pages"} turn={turn}
+        pages={pages.sections.map(section => ({ key: section.id, count: section.docs!.length, tone: collectionTones[section.id] }))} />,
+    Needs: waits && <NeedsPlate needs={needs} open={shown === "needs"} turn={() => turn("needs")} putAway={put} />,
+    Tickets: <TicketsCard {...props} {...shared} open={shown === "tickets"} work={work} />,
+    Changes: <ChangesCard {...props} {...shared} open={shown === "changes"} changes={changes} days={days} count={changesToday} />,
+    Agents: <AgentsCard {...props} {...shared} open={shown === "agents"} working={working} known={agentsKnown} changes={changes.rows} />,
+    Pages: <Card part="pages" count={pageCount ?? "—"} words={many(pageCount ?? 0, "page")} open={shown === "pages"} turn={turn}
         link={props.onSection && { label: "Nerve Center", go: () => props.onSection!(null) }}>
         <Counts items={pages.sections.slice(0, shown === "pages" ? undefined : 3).map((section): Count => ({
           key: section.id, count: section.docs!.length, word: section.label.toLowerCase(), go: props.onSection && (() => props.onSection!(section.id)),
@@ -206,10 +201,36 @@ export function OverviewDial(props: OverviewDialProps) {
           })} />
           {shown === "pages" && <div className="od-more">{props.folders}</div>}
         </Opened>
-      </Card>
-      <ThreadsCard {...props} {...shared} open={shown === "threads"} />
-      <RoomMotion within={room} waits={waits} open={shown !== null} />
-    </div>
+      </Card>,
+    Threads: <ThreadsCard {...props} {...shared} open={shown === "threads"} />,
+  };
+  const later = props.tickets.filter(ticket => ticket.status === "backlog" && !ticket.blocked).length;
+  const stages = [["backlog", "Later", later], ["todo", "To do", work.ahead - later], ["in_progress", "In progress", active], ["in_review", "In review", review], ["blocked", "Blocked", work.blocked.length]] as const;
+  return <div ref={root} className="overview-dial" data-waits={needs.count > 0 ? "" : undefined}>
+    <TicketOwnerNamesSource projectIds={[projectId]} />
+    <OverviewPlace parts={parts} room={{ within: room, waits, opened: shown }} given={{
+      cover: props.cover, leader: lead && !unavailable ? nameOf(lead.assignee?.id) : null, board: onQueue, opened: shown, open: go,
+      done: props.total === null ? null : props.closed.length, total: props.total, onTheWay: work.onTheWay.length,
+      stages: unavailable ? [] : stages.map(([name, label, count]) => ({ name, label, count })),
+      away: away ? { words: `${needs.count} ${needs.count === 1 ? "thing needs you" : "things need you"}`, back: () => go("needs") } : null,
+    }}>
+      <section className="od-hero">
+        <Picture kind="project" index={props.cover} />
+        <div className="od-headline">
+          {parts.Headline}
+          {parts.Keys}
+        </div>
+        {parts.Dial}
+      </section>
+      <Room>
+        {parts.Needs}
+        {parts.Tickets}
+        {parts.Changes}
+        {parts.Agents}
+        {parts.Pages}
+        {parts.Threads}
+      </Room>
+    </OverviewPlace>
   </div>;
 }
 

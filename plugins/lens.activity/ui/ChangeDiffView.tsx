@@ -73,11 +73,24 @@ export type ChangeDiffViewProps = Readonly<{
 
 /** So far above and below what is seen the diffs are read ahead. */
 const READ_AHEAD_PX = 900;
+/** The name of a file stays at the top, this high at most. */
+const STUCK_NAME_PX = 48;
 /** The height a file will roughly take, so that the page hardly moves when its diff comes in. */
 const roughHeight = ({ additions, deletions, binary }: ChangeFileMeta) =>
   binary ? 60 : Math.min(2400, 60 + ((additions ?? 0) + (deletions ?? 0)) * 22);
 
 const DIFF_RAIL_HEADER: SurfaceHeaderDeclaration = { preferredRailShare: 0.5 };
+
+type NotesAt = "right" | "below";
+const NOTES_AT_KEY = "lens.changes.notesAt";
+/** The comments stand beside the diff where there is room, unless the person moved them below. */
+function readNotesAt(): NotesAt {
+  try {
+    return window.localStorage.getItem(NOTES_AT_KEY) === "below" ? "below" : "right";
+  } catch {
+    return "right";
+  }
+}
 
 function fileBaseName(path: string): string {
   return path.split("/").at(-1) || path;
@@ -105,6 +118,7 @@ export function ChangeDiffView({
   const [commentsOpen, setCommentsOpen] = useState(false);
   const [commentFocus, setCommentFocus] = useState<ChangeCommentFocus | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [notesAt, setNotesAt] = useState(readNotesAt);
 
   useSurfaceHeader(standalone ? null : DIFF_RAIL_HEADER);
 
@@ -318,7 +332,7 @@ export function ChangeDiffView({
     const body = bodyRef.current;
     if (!body || heldRef.current) return;
     const boxes = [...body.querySelectorAll<HTMLElement>("[data-diff-file]")];
-    const top = body.getBoundingClientRect().top + 48;
+    const top = body.getBoundingClientRect().top + STUCK_NAME_PX;
     const atEnd = body.scrollTop > 0 && body.scrollTop + body.clientHeight >= body.scrollHeight - 2;
     const current = atEnd ? boxes.at(-1) : boxes.filter((el) => el.getBoundingClientRect().top <= top).at(-1) ?? boxes[0];
     if (current?.dataset.diffFile) setActivePath(current.dataset.diffFile);
@@ -386,6 +400,47 @@ export function ChangeDiffView({
     };
   }, [commentsOpen, commentFocus]);
 
+  // The marked line stays where it is on the screen while the comments take their room.
+  const markedRef = useRef<{ row: HTMLElement; top: number } | null>(null);
+  const holdLine = useCallback((path: string, line: number) => {
+    const box = [...(bodyRef.current?.querySelectorAll<HTMLElement>("[data-diff-file]") ?? [])].find((el) => el.dataset.diffFile === path);
+    const row = box?.querySelector<HTMLElement>(`[data-line-number="${line}"]`);
+    markedRef.current = row ? { row, top: row.getBoundingClientRect().top } : null;
+  }, []);
+  useLayoutEffect(() => {
+    const body = bodyRef.current;
+    const marked = markedRef.current;
+    markedRef.current = null;
+    if (!body || !marked) return;
+    body.scrollTop += marked.row.getBoundingClientRect().top - marked.top;
+    const under = marked.row.getBoundingClientRect().bottom - body.getBoundingClientRect().bottom;
+    if (under > 0) body.scrollTop += under + 24;
+  }, [commentsOpen, notesAt]);
+  /** Without a line that was just marked, the first one that is seen keeps its place. */
+  const holdView = useCallback(() => {
+    const body = bodyRef.current;
+    if (!body) return;
+    const from = body.getBoundingClientRect().top + STUCK_NAME_PX;
+    const row = [...body.querySelectorAll<HTMLElement>("[data-line-number]")].find((el) => el.getBoundingClientRect().top >= from);
+    markedRef.current = row ? { row, top: row.getBoundingClientRect().top } : null;
+  }, []);
+  const closeComments = useCallback(() => {
+    holdView();
+    setCommentsOpen(false);
+    setCommentFocus(null);
+  }, [holdView]);
+  const moveNotes = useCallback(() => {
+    const to: NotesAt = notesAt === "right" ? "below" : "right";
+    if (commentFocus?.kind === "new") holdLine(commentFocus.relPath, commentFocus.placement.endLine);
+    else holdView();
+    setNotesAt(to);
+    try {
+      window.localStorage.setItem(NOTES_AT_KEY, to);
+    } catch {
+      // It then holds for this view alone.
+    }
+  }, [notesAt, commentFocus, holdLine, holdView]);
+
   const handleStartLineComment = useCallback(
     (file: FileDiff, startLine: number, endLine: number) => {
       if (!detail?.repoPath) return;
@@ -409,9 +464,10 @@ export function ChangeDiffView({
         refusal,
         token: {},
       });
+      if (!commentsOpen) holdLine(file.path, endLine);
       setCommentsOpen(true);
     },
-    [detail?.repoPath, detail?.headOid, detail?.branch],
+    [detail?.repoPath, detail?.headOid, detail?.branch, commentsOpen, holdLine],
   );
 
   const handleSelectThread = useCallback((item: PlacedCodeThread) => {
@@ -594,10 +650,9 @@ export function ChangeDiffView({
             }
             title="Comments"
             onClick={() => {
-              setCommentsOpen((was) => {
-                if (was) setCommentFocus(null);
-                return !was;
-              });
+              if (commentsOpen) return closeComments();
+              holdView();
+              setCommentsOpen(true);
             }}
           >
             <MessageSquare className="chg-ico" aria-hidden="true" />
@@ -633,82 +688,84 @@ export function ChangeDiffView({
         ) : null}
       </div>
 
-      <div
-        className="chg-dfb"
-        ref={bodyRef}
-        onScroll={handleScroll}
-        onWheel={letGo}
-        onTouchMove={letGo}
-        onPointerDown={letGo}
-        onKeyDown={letGo}
-      >
-        {shownFiles.map((meta) => {
-          const loaded = filesByPath.get(meta.path);
-          const error = read.key === readKey ? read.errors.get(meta.path) : undefined;
-          return (
-            <div key={meta.path} data-diff-file={meta.path} style={loaded || error ? undefined : { minHeight: roughHeight(meta) }}>
-              {loaded ? (
-                <FileDiffBox
-                  file={loaded}
-                  boxId={meta.path}
-                  folded={viewedPaths.has(meta.path) && unfolded !== meta.path}
-                  onToggleFold={toggleViewed}
-                  layout={layoutMode}
-                  additions={meta.additions}
-                  deletions={meta.deletions}
-                  comments={codeComments.byRelPath.get(meta.path) ?? null}
-                  selectedRange={selectedRange}
-                  canComment={canCommentCode}
-                  onStartLineComment={handleStartLineComment}
-                  onSelectThread={handleSelectThread}
-                />
-              ) : (
-                <section className="chg-fb" data-file-path={meta.path}>
-                  <header>
-                    <b title={meta.path}>{meta.name}</b>
-                    {meta.directory ? <span className="chg-fb-dir" title={meta.path}><bdi>{meta.directory}</bdi></span> : null}
-                  </header>
-                  {error ? (
-                    <div className="chg-fb-empty" role="alert">
-                      <span>{error}</span>{" "}
-                      <button type="button" className="chg-btn chg-btn-sm" onClick={() => readFile(meta)}>
-                        Try again
-                      </button>
-                    </div>
-                  ) : meta.path === activePath ? (
-                    <div className="chg-fb-empty"><PageComing shape="code" label="Reading diff…" /></div>
-                  ) : null}
-                </section>
-              )}
-            </div>
-          );
-        })}
-        {!shownFiles.length ? (
-          <div className="chg-fb-empty">Select a changed file to inspect its diff.</div>
-        ) : null}
-        {detail?.filesTruncated ? <p className="chg-fb-empty">Not all changed files are shown.</p> : null}
-      </div>
+      <div className="chg-dfm">
+        <div className="chg-dfm-in" data-notes={notesAt}>
+          <div
+            className="chg-dfb"
+            ref={bodyRef}
+            onScroll={handleScroll}
+            onWheel={letGo}
+            onTouchMove={letGo}
+            onPointerDown={letGo}
+            onKeyDown={letGo}
+          >
+            {shownFiles.map((meta) => {
+              const loaded = filesByPath.get(meta.path);
+              const error = read.key === readKey ? read.errors.get(meta.path) : undefined;
+              return (
+                <div key={meta.path} data-diff-file={meta.path} style={loaded || error ? undefined : { minHeight: roughHeight(meta) }}>
+                  {loaded ? (
+                    <FileDiffBox
+                      file={loaded}
+                      boxId={meta.path}
+                      folded={viewedPaths.has(meta.path) && unfolded !== meta.path}
+                      onToggleFold={toggleViewed}
+                      layout={layoutMode}
+                      additions={meta.additions}
+                      deletions={meta.deletions}
+                      comments={codeComments.byRelPath.get(meta.path) ?? null}
+                      selectedRange={selectedRange}
+                      canComment={canCommentCode}
+                      onStartLineComment={handleStartLineComment}
+                      onSelectThread={handleSelectThread}
+                    />
+                  ) : (
+                    <section className="chg-fb" data-file-path={meta.path}>
+                      <header>
+                        <b title={meta.path}>{meta.name}</b>
+                        {meta.directory ? <span className="chg-fb-dir" title={meta.path}><bdi>{meta.directory}</bdi></span> : null}
+                      </header>
+                      {error ? (
+                        <div className="chg-fb-empty" role="alert">
+                          <span>{error}</span>{" "}
+                          <button type="button" className="chg-btn chg-btn-sm" onClick={() => readFile(meta)}>
+                            Try again
+                          </button>
+                        </div>
+                      ) : meta.path === activePath ? (
+                        <div className="chg-fb-empty"><PageComing shape="code" label="Reading diff…" /></div>
+                      ) : null}
+                    </section>
+                  )}
+                </div>
+              );
+            })}
+            {!shownFiles.length ? (
+              <div className="chg-fb-empty">Select a changed file to inspect its diff.</div>
+            ) : null}
+            {detail?.filesTruncated ? <p className="chg-fb-empty">Not all changed files are shown.</p> : null}
+          </div>
 
-      {commentsOpen && commentsPort ? (
-        <div className="chg-df-panel">
-          <ChangeCommentsPanel
-            projectId={projectId}
-            commentsPort={commentsPort}
-            delivery={commentDelivery}
-            changeThreads={codeComments.changeThreads}
-            otherThreads={codeComments.otherThreads}
-            focus={commentFocus}
-            error={codeComments.error}
-            onSelectThread={handleSelectThread}
-            onClearFocus={() => setCommentFocus(null)}
-            onClose={() => {
-              setCommentsOpen(false);
-              setCommentFocus(null);
-            }}
-            onThreadStarted={handleThreadStarted}
-          />
+          {commentsOpen && commentsPort ? (
+            <div className="chg-df-panel">
+              <ChangeCommentsPanel
+                projectId={projectId}
+                commentsPort={commentsPort}
+                delivery={commentDelivery}
+                changeThreads={codeComments.changeThreads}
+                otherThreads={codeComments.otherThreads}
+                focus={commentFocus}
+                error={codeComments.error}
+                onSelectThread={handleSelectThread}
+                onClearFocus={() => setCommentFocus(null)}
+                onClose={closeComments}
+                onThreadStarted={handleThreadStarted}
+                dock={{ at: notesAt, onMove: moveNotes }}
+              />
+            </div>
+          ) : null}
         </div>
-      ) : null}
+      </div>
 
       <footer className="chg-dff">
         <button

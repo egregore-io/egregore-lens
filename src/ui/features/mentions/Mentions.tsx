@@ -94,7 +94,7 @@ export function useMentionsControl(): CommentMentionControl | null {
 }
 
 /** The owner chip's hover text in a review box. */
-export const MENTION_OWNER_FILE = "This file's owner: every note goes to them. Type @ to send it to someone else as well.";
+export const MENTION_OWNER_FILE = "Start with @ to choose another recipient. Mention someone later to include them too.";
 /** The owner chip's hover text in a comment thread. */
 export const MENTION_OWNER_THREAD = "The owner receives this comment. Start a new comment with @ to choose other recipients.";
 

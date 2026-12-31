@@ -168,6 +168,7 @@ from lens.schemas import (
     ProjectPageCapturePendingResult,
     ProjectPageFinishPartialArgs,
     ProjectPageStateResult,
+    ProjectGitStatusResult,
     ProjectPageCreateArgs,
     ProjectPageCreateResult,
     ProjectPageMarkReadArgs,
@@ -394,6 +395,12 @@ class ProjectsService(CommandService):
         """wire: projects.project_page_state"""
         from lens.domains.projects.page_history import project_page_state
         return await asyncio.to_thread(project_page_state, body)
+
+    @register_command
+    async def project_git_status(self, body: ProjectPageInventoryArgs, app_handle: "AppHandle") -> ProjectGitStatusResult:
+        """wire: projects.project_git_status"""
+        from lens.domains.projects.page_history import project_git_status
+        return await asyncio.to_thread(project_git_status, body)
 
     @register_command
     async def project_page_capture_pending(

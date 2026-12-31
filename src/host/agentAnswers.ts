@@ -25,6 +25,7 @@ export type SettledNotice = {
 export type AnswerParts = {
   store: LensStoreTransport;
   source: string;
+  localGateway?: string | null;
   messages: Pick<Messages, "after">;
   person(): Promise<{ id: string }>;
   live(): unknown;
@@ -67,7 +68,7 @@ export function agentAnswers(parts: AnswerParts) {
 
   async function file(message: Incoming, person: string) {
     if (message.fromAgentId === person || (message.toAgentId !== null && message.toAgentId !== person)) return;
-    await fileReply(store, { source: parts.source, resolve: parts.resolve, warn,
+    await fileReply(store, { source: parts.source, localGateway: parts.localGateway, resolve: parts.resolve, warn,
       async assertCurrent() { if (!live()) throw new LensStoreError("conflict", "Lens source changed"); },
       replyPlacement(event) { if (event.reason !== null) unplaced.add(event.messageId); if (live()) parts.placement(event); } }, message).catch(error => {
       if (live()) parts.placement({ messageId: message.messageId, discussion: "", reason: "write_failed" });

@@ -577,7 +577,8 @@ async function loadNexusObjects() {
 const nexusWindows = require("./nexusPort.cjs").nexusWindows(async () => {
   const { Nexus } = await import("@egregore/nexus-sdk");
   await loadNexusObjects();
-  return Nexus.connect({ nexusHome: nexusSupervisor.getStatus().nexusHome });
+  const nexusHome = nexusSupervisor.getStatus().nexusHome;
+  return Nexus.connect({ nexusHome, desktopProof: loadDiscussionsHost().sdkDesktopProof(nexusHome) });
 }, () => objectMethods);
 const readActiveNexusSource = () =>
   bridge.shuttingDown || signalQuitRequested
@@ -2322,6 +2323,10 @@ function startLens() {
   // Settle where comments, core projects, and core settings live BEFORE starting Python
   // (`bridge.start()`) so Python sees fresh projection files when enabled and none when off/offline.
   const pending = [
+    // The daemon verifies the Python child against its registered Electron parent.
+    // Stay usable offline. Every later local request also requires enrollment.
+    loadDiscussionsHost().registerDesktop(nexusSupervisor.getStatus().nexusHome)
+      .catch(() => undefined),
     discussions.start(),
     coreSwitches.projects ? sharedProjects.start() : null,
     coreSwitches.settingsAndLook ? coreSettings.start() : null,

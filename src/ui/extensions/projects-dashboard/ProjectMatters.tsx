@@ -22,7 +22,7 @@ export const countMatters = ({ rows, requests, alerts = [] }: Matters) => rows.l
  * The first one is open, the others are lines, so that all of them are seen.
  * Opening one closes no other: somebody may be writing in it.
  */
-export function ProjectMatters({ rows, receipts = [], requests, alerts = [], inProject = false, nameOf, side, now }: Matters & {
+export function ProjectMatters({ rows, receipts = [], requests, alerts = [], inProject = false, nameOf, side, now, few = false }: Matters & {
   receipts?: readonly NeedReceipt[];
   /** On a project's own page its name is not said again. */
   inProject?: boolean;
@@ -30,8 +30,10 @@ export function ProjectMatters({ rows, receipts = [], requests, alerts = [], inP
   /** Opens one of them at the side. */
   side(key: string): void;
   now: number;
+  /** Three at first, then all of them. */
+  few?: boolean;
 }) {
-  const [shown, setShown] = useState(PAGE);
+  const [shown, setShown] = useState(few ? 3 : PAGE);
   const [turned, setTurned] = useState<Readonly<Record<string, boolean>>>({});
   const receiptOf = new Map(receipts.map(receipt => [receipt.row.key, receipt]));
   const here = new Map(rows.map(row => [row.key, row]));
@@ -52,8 +54,8 @@ export function ProjectMatters({ rows, receipts = [], requests, alerts = [], inP
   ];
   return <NeedDiscussions rows={needs}><div className="needs-you-cards">
     {all.slice(0, shown)}
-    {all.length > shown && <Button variant="ghost" size="sm" className="project-matters-more" onClick={() => setShown(shown + PAGE)}>
-      Show {Math.min(PAGE, all.length - shown)} more
+    {all.length > shown && <Button variant="ghost" size="sm" className="project-matters-more" onClick={() => setShown(few ? Infinity : shown + PAGE)}>
+      {few ? `Show all ${all.length}` : `Show ${Math.min(PAGE, all.length - shown)} more`}
     </Button>}
   </div></NeedDiscussions>;
 }

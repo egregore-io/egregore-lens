@@ -2,7 +2,7 @@ import { useEffect, useState, type CSSProperties } from "react";
 import { Plus } from "lucide-react";
 import type { ThemeMode, SurfaceFinish } from "@/lib/appearance";
 import { SHIPPED_VIEWS } from "@/themes/views";
-import type { View } from "@/ui/theme-views/compileView";
+import type { View } from "@/ui/theme-views/lens";
 import { RowButton } from "@/ui/design/patterns/settingRows";
 import { LookFigure } from "./LookFigure";
 import { LINEUP, MODES, shortName, SURFACES, type Look } from "./look";

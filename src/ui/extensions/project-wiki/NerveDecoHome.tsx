@@ -14,6 +14,7 @@ import {
 } from "./projectWikiModel";
 import { checklistProgress } from "./projectDocumentModel";
 import { NerveDecoArt } from "./NerveDecoArt";
+import { PagesPlace, type PagesParts } from "./PagesPlace";
 import { SearchPassage, type Selection as PassageSelection } from "./SearchPassage";
 import { useNerveSearch } from "./useNerveSearch";
 import "./nerveDeco.css";
@@ -350,87 +351,330 @@ export function NerveDecoHome({
 
   const visibleWriters = allWritersShown ? writers : writers.slice(0, DEFAULT_VISIBLE_WRITERS);
 
-  return (
-    <div className="lens-nerve-home nerve-deco-home">
-      <header className="nerve-deco-head">
-        <h1 className="lens-project-wiki-title">Nerve Center</h1>
-        {halves}
-        <label className="nerve-deco-find">
-          <Search aria-hidden="true" className="lens-nerve-button-icon" />
-          <input
-            aria-label="Search pages"
-            type="search"
-            value={query}
-            placeholder="Search pages, tickets and authors"
-            onChange={(event) => {
-              setQuery(event.target.value);
-              setVisibleCount(INITIAL_HOME_ROWS);
-            }}
-          />
-          {query ? (
-            <button
-              type="button"
-              className="nerve-deco-find-clear"
-              aria-label="Clear search"
-              onClick={() => setQuery("")}
-            >
-              <X aria-hidden="true" className="lens-nerve-button-icon" />
-            </button>
-          ) : null}
-        </label>
-        <div className="nerve-deco-head-acts">
-          {onOpenTemplates ? (
-            <button
-              type="button"
-              className="nerve-deco-btn"
-              aria-label="Sections and templates"
-              onClick={onOpenTemplates}
-            >
-              <BookOpen aria-hidden="true" className="lens-nerve-button-icon" />
-              Templates
-            </button>
-          ) : null}
+  const parts: PagesParts = {
+    Head: <header className="nerve-deco-head">
+      <h1 className="lens-project-wiki-title">Nerve Center</h1>
+      {halves}
+      <label className="nerve-deco-find">
+        <Search aria-hidden="true" className="lens-nerve-button-icon" />
+        <input
+          aria-label="Search pages"
+          type="search"
+          value={query}
+          placeholder="Search pages, tickets and authors"
+          onChange={(event) => {
+            setQuery(event.target.value);
+            setVisibleCount(INITIAL_HOME_ROWS);
+          }}
+        />
+        {query ? (
           <button
             type="button"
-            className="nerve-deco-btn is-primary"
-            onClick={onCreate}
+            className="nerve-deco-find-clear"
+            aria-label="Clear search"
+            onClick={() => setQuery("")}
           >
+            <X aria-hidden="true" className="lens-nerve-button-icon" />
+          </button>
+        ) : null}
+      </label>
+      <div className="nerve-deco-head-acts">
+        {onOpenTemplates ? (
+          <button
+            type="button"
+            className="nerve-deco-btn"
+            aria-label="Sections and templates"
+            onClick={onOpenTemplates}
+          >
+            <BookOpen aria-hidden="true" className="lens-nerve-button-icon" />
+            Templates
+          </button>
+        ) : null}
+        <button
+          type="button"
+          className="nerve-deco-btn is-primary"
+          onClick={onCreate}
+        >
+          <Plus aria-hidden="true" className="lens-nerve-button-icon" />
+          Create a page
+        </button>
+      </div>
+    </header>,
+    Ranking: searching && <div className="nerve-deco-ranking" role="group" aria-label="Search ranking">
+      <button
+        type="button"
+        className="nerve-deco-pill"
+        aria-pressed={ranking === "bm25"}
+        onClick={() => setRanking("bm25")}
+      >
+        Keywords
+      </button>
+      <button
+        type="button"
+        className="nerve-deco-pill"
+        aria-pressed={ranking === "hybrid"}
+        onClick={() => setRanking("hybrid")}
+      >
+        Keywords and meaning
+      </button>
+      {search.ranking === "bm25_fallback" && (
+        <small role="status">Local semantic search unavailable. Showing keyword matches.</small>
+      )}
+      {ranking === "hybrid" && search.ranking === "bm25" && (
+        <small>Exact reference search</small>
+      )}
+    </div>,
+    Passage: passage?.projectId === projectId && <SearchPassage selection={passage} close={() => selectPassage(undefined)} />,
+    NoPages: heroDoc ? null : !loaded && index.failed ? (
+      <div className="nerve-deco-hero-in">
+        <span className="nerve-deco-hero-kicker">Pages unavailable</span>
+        <p className="nerve-deco-hero-lead">Could not read this project's pages.</p>
+        {onRefresh ? (
+          <div className="nerve-deco-hero-acts">
+            <button type="button" className="nerve-deco-btn" onClick={onRefresh}>
+              <RefreshCw aria-hidden="true" className="lens-nerve-button-icon" />
+              Try again
+            </button>
+          </div>
+        ) : null}
+      </div>
+    ) : !loaded ? (
+      <LoadingPlaceholder label="Loading pages..." />
+    ) : (
+      <div className="nerve-deco-hero-in">
+        <span className="nerve-deco-hero-kicker">Nerve Center</span>
+        <button
+          type="button"
+          className="nerve-deco-hero-title"
+          onClick={onCreate}
+        >
+          Create your first page
+        </button>
+        <div className="nerve-deco-hero-acts">
+          <button type="button" className="nerve-deco-btn is-primary" onClick={onCreate}>
             <Plus aria-hidden="true" className="lens-nerve-button-icon" />
             Create a page
           </button>
         </div>
-      </header>
-
-      {searching && (
-        <div className="nerve-deco-ranking" role="group" aria-label="Search ranking">
+      </div>
+    ),
+    Writers: writers.length > 0 && <section className="nerve-deco-card nerve-deco-who" aria-label="Who writes here">
+      <b>Contributors</b>
+      {visibleWriters.map((name) => {
+        const count = writerCounts.get(name.toLowerCase()) ?? 0;
+        const selected = authorFilter.toLowerCase() === name.toLowerCase();
+        return (
+          <button
+            key={name}
+            type="button"
+            aria-pressed={selected}
+            onClick={() => {
+              setAuthorFilter(selected ? "" : name);
+              setVisibleCount(INITIAL_HOME_ROWS);
+            }}
+          >
+            <span className="nerve-deco-face" aria-hidden="true">
+              <Identicon seed={name} className="nerve-deco-identicon" />
+            </span>
+            <span>{name}</span>
+            {count > 0 ? <small>{count}</small> : null}
+          </button>
+        );
+      })}
+      {writers.length > DEFAULT_VISIBLE_WRITERS ? (
+        <button
+          type="button"
+          aria-expanded={allWritersShown}
+          onClick={() => setAllWritersShown((value) => !value)}
+        >
+          {allWritersShown ? "Show fewer" : `+${writers.length - DEFAULT_VISIBLE_WRITERS}`}
+        </button>
+      ) : null}
+    </section>,
+    All: <section className="nerve-deco-all" aria-label="Pages">
+      <div className="nerve-deco-all-bar">
+        <h2>All pages</h2>
+        <div className="nerve-deco-pills" role="group" aria-label="Filter pages by section">
           <button
             type="button"
             className="nerve-deco-pill"
-            aria-pressed={ranking === "bm25"}
-            onClick={() => setRanking("bm25")}
+            aria-pressed={sectionFilter === "all"}
+            onClick={() => {
+              setSectionFilter("all");
+              setVisibleCount(INITIAL_HOME_ROWS);
+            }}
           >
-            Keywords
+            All <small>{loaded ? countForSection("all") : ""}</small>
           </button>
-          <button
-            type="button"
-            className="nerve-deco-pill"
-            aria-pressed={ranking === "hybrid"}
-            onClick={() => setRanking("hybrid")}
-          >
-            Keywords and meaning
-          </button>
-          {search.ranking === "bm25_fallback" && (
-            <small role="status">Local semantic search unavailable. Showing keyword matches.</small>
-          )}
-          {ranking === "hybrid" && search.ranking === "bm25" && (
-            <small>Exact reference search</small>
-          )}
+          {pillSections.map((sec) => (
+            <button
+              key={sec.id}
+              type="button"
+              className="nerve-deco-pill"
+              aria-pressed={sectionFilter === sec.id}
+              onClick={() => {
+                setSectionFilter(sec.id);
+                setVisibleCount(INITIAL_HOME_ROWS);
+              }}
+            >
+              {sec.label} <small>{loaded ? countForSection(sec.id) : ""}</small>
+            </button>
+          ))}
         </div>
-      )}
+        <div className="nerve-deco-all-tools">
+          {onNewReport ? (
+            <Button size="sm" variant="ghost" onClick={onNewReport}>
+              24-hour report
+            </Button>
+          ) : null}
+          <Button size="sm" variant="ghost" onClick={onNewBrief}>
+            <Plus aria-hidden="true" className="lens-nerve-button-icon" />
+            New brief
+          </Button>
+          {tools}
+        </div>
+      </div>
 
-      {passage?.projectId === projectId && (
-        <SearchPassage selection={passage} close={() => selectPassage(undefined)} />
+      {searching && search.truncated ? (
+        <p className="lens-nerve-quiet">More pages may match. Add a word to narrow the search.</p>
+      ) : null}
+
+      {!loaded && index.failed ? (
+        <div className="lens-nerve-empty nerve-deco-card" role="alert">
+          <b>Could not read this project's pages.</b>
+          {onRefresh ? (
+            <Button size="sm" variant="outline" onClick={onRefresh}>
+              <RefreshCw aria-hidden="true" className="lens-nerve-button-icon" />
+              Try again
+            </Button>
+          ) : null}
+        </div>
+      ) : !loaded ? (
+        <PageComing label="Loading pages..." />
+      ) : searching && search.status === "loading" ? (
+        <LoadingPlaceholder className="lens-nerve-empty" label="Searching..." />
+      ) : shownRows.length > 0 ? (
+        <>
+          <ul
+            className="nerve-deco-list"
+            aria-label={sectionFilter === "all" ? "All pages" : `${sectionLabel(sectionFilter)} pages`}
+          >
+            {shownRows.map(({ doc, hit }) => {
+              const secId = nerveSectionOfDoc(doc);
+              const author = bylineOf(doc);
+              const ticket = ticketOf(doc);
+              const unread = isUnread(doc);
+              const open = () => onOpenDocument(docRefOf(doc));
+              return (
+                <li key={hit?.passage?.block_id ?? doc.path}>
+                  <button
+                    type="button"
+                    className="nerve-deco-row"
+                    onClick={(event) => {
+                      if (hit?.passage) selectPassage({ projectId, hit, from: event.currentTarget, open });
+                      else open();
+                    }}
+                  >
+                    <span className="nerve-deco-row-art" data-section={secId} aria-hidden="true">
+                      <NerveDecoArt section={secId} className="nerve-deco-row-svg" />
+                    </span>
+                    <span className="nerve-deco-row-main">
+                      <b>{doc.title}</b>
+                      {hit?.match === "body" ? (
+                        <span className="lens-nerve-row-snippet">{hit.snippet}</span>
+                      ) : null}
+                      <small>
+                        {rowSubtitle(doc, sections)}
+                        {doc.added != null && doc.removed != null ? (
+                          <span className="lens-nerve-changes"> · +{doc.added} −{doc.removed}</span>
+                        ) : null}
+                      </small>
+                    </span>
+                    <span className="nerve-deco-row-author">
+                      {author ? (
+                        <>
+                          <span className="nerve-deco-face" aria-hidden="true">
+                            <Identicon seed={author} className="nerve-deco-identicon" />
+                          </span>
+                          <span>{author}</span>
+                        </>
+                      ) : null}
+                    </span>
+                    <span className="nerve-deco-row-ticket">{ticket}</span>
+                    <time className="nerve-deco-row-date">{shortDate(doc.updated_at)}</time>
+                    <span
+                      className={`nerve-unread-dot${unread ? " is-on" : ""}`}
+                      title={unread ? "New to you" : undefined}
+                      aria-label={unread ? "New to you" : undefined}
+                    />
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+          {remainingRows > 0 ? (
+            <button
+              type="button"
+              className="nerve-deco-more"
+              onClick={() => setVisibleCount((count) => count + PAGE_STEP_ROWS)}
+            >
+              Show {Math.min(PAGE_STEP_ROWS, remainingRows)} more of {listed.length}
+            </button>
+          ) : null}
+        </>
+      ) : (
+        <p className="nerve-still-empty">
+          {searching
+            ? `No pages match “${query.trim()}”. `
+            : allDocs.length
+              ? "No page found. "
+              : "No pages yet. "}
+          {searching || sectionFilter !== "all" || authorFilter ? (
+            <button
+              type="button"
+              onClick={() => {
+                setQuery("");
+                setSectionFilter("all");
+                setAuthorFilter("");
+              }}
+            >
+              Clear the search
+            </button>
+          ) : (
+            <button type="button" onClick={onCreate}>
+              Create a page
+            </button>
+          )}
+        </p>
       )}
+    </section>,
+  };
+  const openDoc = (doc: ProjectDocSummary) => () => onOpenDocument(docRefOf(doc));
+  return (
+    <PagesPlace parts={parts} given={{
+      searching, loaded, create: onCreate,
+      hero: heroDoc ? {
+        section: nerveSectionOfDoc(heroDoc), title: heroDoc.title, lead: heroDoc.lead ?? "", about: `${isUnread(heroDoc) ? "New" : "Last changed"}: ${pageSummaryMeta(heroDoc, sections, bylineOf(heroDoc))}`,
+        read: openDoc(heroDoc), next: spotlightDocs.length > 1 ? () => setHeroIndex((current) => (current + 1) % spotlightDocs.length) : null,
+      } : null,
+      also: [
+        ...commentAnswers.map((answer) => {
+          const who = resolveAuthor(answer.author) ?? answer.author;
+          return { key: answer.threadId, section: null, who, title: `${who} answered your comment`, about: answer.doc.title, open: openDoc(answer.doc) };
+        }),
+        ...alsoDocs.map((doc) => ({ key: doc.path, section: nerveSectionOfDoc(doc), who: null, title: doc.title, about: pageSummaryMeta(doc, sections, bylineOf(doc)), open: openDoc(doc) })),
+      ],
+      kinds: documentSections.map((sec) => {
+        const pages = docsBySection.get(sec.id) ?? [];
+        return { id: sec.id, name: sec.label, count: pages.length, news: Boolean(readPages && pages.some(isUnread)), open: () => onOpenSection(sec.id) };
+      }),
+    }}>
+    <div className="lens-nerve-home nerve-deco-home">
+      {parts.Head}
+
+      {parts.Ranking}
+
+      {parts.Passage}
 
       {!searching && (
         <>
@@ -495,38 +739,8 @@ export function NerveDecoHome({
                     </span>
                   ) : null}
                 </>
-              ) : !loaded && index.failed ? (
-                <div className="nerve-deco-hero-in">
-                  <span className="nerve-deco-hero-kicker">Pages unavailable</span>
-                  <p className="nerve-deco-hero-lead">Could not read this project's pages.</p>
-                  {onRefresh ? (
-                    <div className="nerve-deco-hero-acts">
-                      <button type="button" className="nerve-deco-btn" onClick={onRefresh}>
-                        <RefreshCw aria-hidden="true" className="lens-nerve-button-icon" />
-                        Try again
-                      </button>
-                    </div>
-                  ) : null}
-                </div>
-              ) : !loaded ? (
-                <LoadingPlaceholder label="Loading pages..." />
               ) : (
-                <div className="nerve-deco-hero-in">
-                  <span className="nerve-deco-hero-kicker">Nerve Center</span>
-                  <button
-                    type="button"
-                    className="nerve-deco-hero-title"
-                    onClick={onCreate}
-                  >
-                    Create your first page
-                  </button>
-                  <div className="nerve-deco-hero-acts">
-                    <button type="button" className="nerve-deco-btn is-primary" onClick={onCreate}>
-                      <Plus aria-hidden="true" className="lens-nerve-button-icon" />
-                      Create a page
-                    </button>
-                  </div>
-                </div>
+                parts.NoPages
               )}
             </section>
 
@@ -665,201 +879,12 @@ export function NerveDecoHome({
             </p>
           ) : null}
 
-          {writers.length > 0 ? (
-            <section className="nerve-deco-card nerve-deco-who" aria-label="Who writes here">
-              <b>Contributors</b>
-              {visibleWriters.map((name) => {
-                const count = writerCounts.get(name.toLowerCase()) ?? 0;
-                const selected = authorFilter.toLowerCase() === name.toLowerCase();
-                return (
-                  <button
-                    key={name}
-                    type="button"
-                    aria-pressed={selected}
-                    onClick={() => {
-                      setAuthorFilter(selected ? "" : name);
-                      setVisibleCount(INITIAL_HOME_ROWS);
-                    }}
-                  >
-                    <span className="nerve-deco-face" aria-hidden="true">
-                      <Identicon seed={name} className="nerve-deco-identicon" />
-                    </span>
-                    <span>{name}</span>
-                    {count > 0 ? <small>{count}</small> : null}
-                  </button>
-                );
-              })}
-              {writers.length > DEFAULT_VISIBLE_WRITERS ? (
-                <button
-                  type="button"
-                  aria-expanded={allWritersShown}
-                  onClick={() => setAllWritersShown((value) => !value)}
-                >
-                  {allWritersShown ? "Show fewer" : `+${writers.length - DEFAULT_VISIBLE_WRITERS}`}
-                </button>
-              ) : null}
-            </section>
-          ) : null}
+          {parts.Writers}
         </>
       )}
 
-      <section className="nerve-deco-all" aria-label="Pages">
-        <div className="nerve-deco-all-bar">
-          <h2>All pages</h2>
-          <div className="nerve-deco-pills" role="group" aria-label="Filter pages by section">
-            <button
-              type="button"
-              className="nerve-deco-pill"
-              aria-pressed={sectionFilter === "all"}
-              onClick={() => {
-                setSectionFilter("all");
-                setVisibleCount(INITIAL_HOME_ROWS);
-              }}
-            >
-              All <small>{loaded ? countForSection("all") : ""}</small>
-            </button>
-            {pillSections.map((sec) => (
-              <button
-                key={sec.id}
-                type="button"
-                className="nerve-deco-pill"
-                aria-pressed={sectionFilter === sec.id}
-                onClick={() => {
-                  setSectionFilter(sec.id);
-                  setVisibleCount(INITIAL_HOME_ROWS);
-                }}
-              >
-                {sec.label} <small>{loaded ? countForSection(sec.id) : ""}</small>
-              </button>
-            ))}
-          </div>
-          <div className="nerve-deco-all-tools">
-            {onNewReport ? (
-              <Button size="sm" variant="ghost" onClick={onNewReport}>
-                24-hour report
-              </Button>
-            ) : null}
-            <Button size="sm" variant="ghost" onClick={onNewBrief}>
-              <Plus aria-hidden="true" className="lens-nerve-button-icon" />
-              New brief
-            </Button>
-            {tools}
-          </div>
-        </div>
-
-        {searching && search.truncated ? (
-          <p className="lens-nerve-quiet">More pages may match. Add a word to narrow the search.</p>
-        ) : null}
-
-        {!loaded && index.failed ? (
-          <div className="lens-nerve-empty nerve-deco-card" role="alert">
-            <b>Could not read this project's pages.</b>
-            {onRefresh ? (
-              <Button size="sm" variant="outline" onClick={onRefresh}>
-                <RefreshCw aria-hidden="true" className="lens-nerve-button-icon" />
-                Try again
-              </Button>
-            ) : null}
-          </div>
-        ) : !loaded ? (
-          <PageComing label="Loading pages..." />
-        ) : searching && search.status === "loading" ? (
-          <LoadingPlaceholder className="lens-nerve-empty" label="Searching..." />
-        ) : shownRows.length > 0 ? (
-          <>
-            <ul
-              className="nerve-deco-list"
-              aria-label={sectionFilter === "all" ? "All pages" : `${sectionLabel(sectionFilter)} pages`}
-            >
-              {shownRows.map(({ doc, hit }) => {
-                const secId = nerveSectionOfDoc(doc);
-                const author = bylineOf(doc);
-                const ticket = ticketOf(doc);
-                const unread = isUnread(doc);
-                const open = () => onOpenDocument(docRefOf(doc));
-                return (
-                  <li key={hit?.passage?.block_id ?? doc.path}>
-                    <button
-                      type="button"
-                      className="nerve-deco-row"
-                      onClick={(event) => {
-                        if (hit?.passage) selectPassage({ projectId, hit, from: event.currentTarget, open });
-                        else open();
-                      }}
-                    >
-                      <span className="nerve-deco-row-art" data-section={secId} aria-hidden="true">
-                        <NerveDecoArt section={secId} className="nerve-deco-row-svg" />
-                      </span>
-                      <span className="nerve-deco-row-main">
-                        <b>{doc.title}</b>
-                        {hit?.match === "body" ? (
-                          <span className="lens-nerve-row-snippet">{hit.snippet}</span>
-                        ) : null}
-                        <small>
-                          {rowSubtitle(doc, sections)}
-                          {doc.added != null && doc.removed != null ? (
-                            <span className="lens-nerve-changes"> · +{doc.added} −{doc.removed}</span>
-                          ) : null}
-                        </small>
-                      </span>
-                      <span className="nerve-deco-row-author">
-                        {author ? (
-                          <>
-                            <span className="nerve-deco-face" aria-hidden="true">
-                              <Identicon seed={author} className="nerve-deco-identicon" />
-                            </span>
-                            <span>{author}</span>
-                          </>
-                        ) : null}
-                      </span>
-                      <span className="nerve-deco-row-ticket">{ticket}</span>
-                      <time className="nerve-deco-row-date">{shortDate(doc.updated_at)}</time>
-                      <span
-                        className={`nerve-unread-dot${unread ? " is-on" : ""}`}
-                        title={unread ? "New to you" : undefined}
-                        aria-label={unread ? "New to you" : undefined}
-                      />
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-            {remainingRows > 0 ? (
-              <button
-                type="button"
-                className="nerve-deco-more"
-                onClick={() => setVisibleCount((count) => count + PAGE_STEP_ROWS)}
-              >
-                Show {Math.min(PAGE_STEP_ROWS, remainingRows)} more of {listed.length}
-              </button>
-            ) : null}
-          </>
-        ) : (
-          <p className="nerve-still-empty">
-            {searching
-              ? `No pages match “${query.trim()}”. `
-              : allDocs.length
-                ? "No page found. "
-                : "No pages yet. "}
-            {searching || sectionFilter !== "all" || authorFilter ? (
-              <button
-                type="button"
-                onClick={() => {
-                  setQuery("");
-                  setSectionFilter("all");
-                  setAuthorFilter("");
-                }}
-              >
-                Clear the search
-              </button>
-            ) : (
-              <button type="button" onClick={onCreate}>
-                Create a page
-              </button>
-            )}
-          </p>
-        )}
-      </section>
+      {parts.All}
     </div>
+    </PagesPlace>
   );
 }

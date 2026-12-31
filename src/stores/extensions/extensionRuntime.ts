@@ -208,6 +208,11 @@ export const readProjectPageState: NonNullable<ProjectsRuntime["pageState"]> = (
   if (!fn) return Promise.reject(new Error("Page history state is not available in this runtime."));
   return fn(...args);
 };
+export const readProjectGitStatus: NonNullable<ProjectsRuntime["gitStatus"]> = (...args) => {
+  const fn = getLensRuntime().projects.gitStatus;
+  if (!fn) return Promise.reject(new Error("Project history status is not available in this runtime."));
+  return fn(...args);
+};
 export const capturePendingProjectPages: NonNullable<ProjectsRuntime["capturePendingPages"]> = (...args) => {
   const fn = getLensRuntime().projects.capturePendingPages;
   if (!fn) return Promise.reject(new Error("Retrying pending page history is not available in this runtime."));

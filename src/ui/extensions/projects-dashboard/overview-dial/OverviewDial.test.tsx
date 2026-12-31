@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { LENS_ACTION_ITEMS_REFRESH_EVENT } from "@/lib/protocol";
 import type { PersistedActionItem } from "@/ui/extensions/host";
+import { wearShipped } from "@/ui/theme-views/wearForTests";
 import type { OverviewFleet } from "../OverviewRightColumn";
 import { seatsOf, strokesOf } from "./Dial";
 import { OverviewDial, type OverviewDialProps } from "./OverviewDial";
@@ -52,7 +53,7 @@ beforeEach(() => {
   mocks.list.mockReset().mockImplementation(async ({ kind }: { kind?: string }) => ({ items: rows.filter(row => !kind || row.kind === kind), has_more: false, next_cursor: null, actors: [], kinds: [] }));
   mocks.docs.mockReset().mockImplementation(async (id: string, kind: string) => ({ project_id: id, kind, docs: [{ slug: `${kind}-1`, title: `A ${kind} page`, kind, project_id: id, path: `/${kind}`, updated_at: now - 60_000, metadata: {} }] }));
 });
-afterEach(() => { cleanup(); vi.useRealTimers(); });
+afterEach(async () => { cleanup(); await wearShipped(null); vi.useRealTimers(); });
 
 it("says how the project stands: headline, dial and a card for each part, with one number for one thing", async () => {
   const { props } = page();
@@ -209,4 +210,39 @@ it("lists the discussions with the open ones first, and no stored id", () => {
   )!;
   expect(list.map(row => [row.title, row.by, row.open])).toEqual([["Which way?", "You", true], ["Ticket 1", "Scout", false]]);
   expect(overviewThreads(null, [], [])).toBeNull();
+});
+
+it("leaves the page to a theme that draws it, where every part still opens, leads on and comes back", async () => {
+  await wearShipped("obsidian-starlight");
+  const { props } = page({ needs: needs(archive("one", "Keep Harbor?")) });
+  expect(document.querySelector(".od-hero, .od-dial")).toBeNull();
+  expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("1 ticketin review");
+  fireEvent.click(screen.getByRole("button", { name: /^In review ?1$/ }));
+  fireEvent.click(screen.getByRole("button", { name: "View queue" }));
+  expect(props.onQueue).toHaveBeenCalledTimes(2);
+  fireEvent.click(screen.getByRole("button", { name: "1 of 6 tickets done, 3 on the way" }));
+  expect(card("tickets").hasAttribute("data-open")).toBe(true);
+  expect(within(card("tickets")).getByText("Tracks here")).toBeTruthy();
+  fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+  for (const part of ["changes", "agents", "pages", "threads"]) {
+    fireEvent.click(card(part).querySelector("[data-turn]")!);
+    expect(card(part).hasAttribute("data-open")).toBe(true);
+    fireEvent.click(within(card(part)).getByRole("button", { name: "Back to the overview" }));
+  }
+  fireEvent.click(screen.getByRole("button", { name: "Put away for now" }));
+  expect(card("needs")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "1 thing needs you" }));
+  expect(card("needs").hasAttribute("data-open")).toBe(true);
+});
+
+it("stays the same size in a theme's own page with 900 tickets, 60 agents and 25 things that wait", async () => {
+  await wearShipped("obsidian-starlight");
+  const many = Array.from({ length: 900 }, (_, n) => ticket(`${n}`, ["in_review", "in_progress", "todo", "backlog", "done"][n % 5]!));
+  page({ tickets: many, current: many.filter(({ status }) => status.startsWith("in_")), closed: many.filter(({ status }) => status === "done"), total: 900,
+    fleet: fleet(...Array.from({ length: 60 }, (_, n) => member(`Agent ${n}`, n % 2 ? "working" : "idle"))), needs: needs(...Array.from({ length: 25 }, (_, n) => archive(`k${n}`, `Thing ${n}`))) });
+  const top = document.querySelector(".sl-overview-top")!;
+  expect([...top.querySelectorAll(".sl-overview-stages b")].map((count) => count.textContent)).toEqual(["180", "180", "180", "180"]);
+  expect(screen.getByRole("button", { name: "180 of 900 tickets done, 360 on the way" })).toBeTruthy();
+  expect(within(card("needs")).getByText("1 of 25")).toBeTruthy();
+  expect(document.querySelectorAll(".sl-overview button").length).toBeLessThan(120);
 });

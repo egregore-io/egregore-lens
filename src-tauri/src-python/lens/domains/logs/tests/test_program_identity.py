@@ -55,6 +55,15 @@ def program(tmp_path, monkeypatch):
     return prog
 
 
+def test_desktop_checks_login_on_both_program_exchanges(program, monkeypatch):
+    from lens import desktop_proof
+
+    monkeypatch.setattr(desktop_proof, "is_desktop_backend", lambda: True)
+    api.gateway_token(ORIGIN)
+    assert api._connect.call_args.kwargs["status_reader"] is desktop_proof.read_login_status
+    assert program.gateway_token_sync.call_args.kwargs["status_reader"] is desktop_proof.read_login_status
+
+
 def test_verified_identity_and_denial_rotation(program):
     assert api.program_info().agent_id == "a_lens"
     assert api.ipc_auth()["clientKey"] == "key"

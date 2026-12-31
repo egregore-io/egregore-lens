@@ -302,7 +302,7 @@ describe("cursor_reset catch-up, transient hydrate recovery, reveal refresh, out
     expect(beforeEcho.at(-1)?.clientMessageId).toBe("cm-sent-1");
     expect(beforeEcho.at(-1)?.body).toBe("My sent message");
 
-    // 2. Once canonical echo arrives inside replayed rows: keeps the echo's exact position.
+    // A bare echo with a later arrival timestamp belongs after the replay.
     const withEcho: NexusConversationRow[] = [
       ...replayed.slice(0, 18),
       {
@@ -317,6 +317,12 @@ describe("cursor_reset catch-up, transient hydrate recovery, reveal refresh, out
       },
       ...replayed.slice(18),
     ];
+    const bare = outgoing.project(lane, withEcho, "Supervisor");
+    expect(bare.at(-1)?.clientMessageId).toBe("cm-sent-1");
+    expect(bare).toHaveLength(replayed.length + 1);
+
+    // A canonical position from the stream outranks the reconnect timestamps.
+    withEcho[18]!.order = { kind: "arrival", tsMs: 9500, beforeAnchor: replayed[18]!.key, placeByOrder: true };
     const projectedWithEcho = outgoing.project(lane, withEcho, "Supervisor");
     expect(projectedWithEcho[18]?.clientMessageId).toBe("cm-sent-1");
     expect(projectedWithEcho.filter((r) => r.clientMessageId === "cm-sent-1")).toHaveLength(1);

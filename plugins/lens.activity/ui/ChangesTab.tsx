@@ -38,6 +38,12 @@ import { BranchesTile, StageRings } from "./StageRings";
 
 type ScopeView = "gates" | "merge" | "all";
 
+function withMergeCheck(change: ChangeSummary, text: string): string {
+  return !change.merged && change.branch && change.mergeCheckStatus === "pending"
+    ? `${text} · checking if merged`
+    : text;
+}
+
 function rowSubtitle(change: ChangeSummary): { text: string; stopped: boolean } {
   if (change.notNeeded) {
     return {
@@ -57,7 +63,7 @@ function rowSubtitle(change: ChangeSummary): { text: string; stopped: boolean } 
     return { text: change.gate.reason || "Stopped", stopped: true };
   }
   if (change.gate?.reason) {
-    return { text: change.gate.reason, stopped: false };
+    return { text: withMergeCheck(change, change.gate.reason), stopped: false };
   }
   if (change.gate?.gateId === "done" && change.endedAt) {
     return { text: `since ${formatChangeTime(change.endedAt)}`, stopped: false };
@@ -67,9 +73,7 @@ function rowSubtitle(change: ChangeSummary): { text: string; stopped: boolean } 
   }
   if (!change.merged && change.branch) {
     return {
-      text: change.mergeCheckStatus === "pending"
-        ? `Branch ${change.branch} · checking if merged`
-        : `Branch ${change.branch}`,
+      text: withMergeCheck(change, `Branch ${change.branch}`),
       stopped: false,
     };
   }
@@ -91,19 +95,11 @@ function historySubtitle(change: ChangeSummary): string {
   } else if (change.gate?.stopped) {
     parts.push(change.gate.reason || `Stopped by ${change.gate.stoppedBy ?? "reviewer"}`);
   } else if (change.gate?.gateName && !change.historical) {
-    parts.push(change.gate.reason || change.gate.gateName);
+    parts.push(withMergeCheck(change, change.gate.reason || change.gate.gateName));
   } else if (change.inProgress && change.branch) {
-    parts.push(
-      change.mergeCheckStatus === "pending"
-        ? `in progress · ${change.branch} · checking if merged`
-        : `in progress · ${change.branch}`,
-    );
+    parts.push(withMergeCheck(change, `in progress · ${change.branch}`));
   } else if (!change.merged && change.branch) {
-    parts.push(
-      change.mergeCheckStatus === "pending"
-        ? `branch ${change.branch} · checking if merged`
-        : `branch ${change.branch}`,
-    );
+    parts.push(withMergeCheck(change, `branch ${change.branch}`));
   } else if (!change.explained) {
     parts.push("not explained yet");
   }

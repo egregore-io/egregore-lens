@@ -204,7 +204,18 @@ def test_dm_agent_bridge_local_accepted_refused_uncertain_and_remote_guard(monke
 
 
 @pytest.mark.skipif(not hasattr(asyncio, "start_unix_server"), reason="Unix sockets required")
-def test_send_daemon_ipc_command_roundtrip_unix_socket(tmp_path: Path):
+@pytest.mark.parametrize("gateway", [False, True])
+def test_send_daemon_ipc_command_roundtrip_unix_socket(tmp_path: Path, monkeypatch, gateway):
+    import base64
+    import hashlib
+    import os
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+    monkeypatch.setattr(daemon_ipc, "_desktop_backend", lambda: True)
+    if gateway:
+        (tmp_path / "gateway.json").write_text('{"url":"http://127.0.0.1:47000"}')
+    with pytest.raises(daemon_ipc.DaemonIpcUnavailable, match="program authentication"):
+        _run(daemon_ipc.fetch_operator_token(nexus_home=tmp_path))
     daemon_ipc.clear_live_command_key_cache()
     sock_path = tmp_path / "daemon-ipc.sock"
     manifest = tmp_path / "daemon-ipc-endpoint.json"
@@ -241,7 +252,7 @@ def test_send_daemon_ipc_command_roundtrip_unix_socket(tmp_path: Path):
                         "attestation": {
                             "daemonBootId": "boot_1",
                             "pubkey": pubkey,
-                            "pid": 1234,
+                            "pid": os.getpid(),
                             "issuedAtMs": 1_000,
                             "expiresAtMs": 9_999_999_999_999,
                             "sig": "daemon-attestation-sig",
@@ -284,6 +295,16 @@ def test_send_daemon_ipc_command_roundtrip_unix_socket(tmp_path: Path):
     assert seen[0]["call"]["method"] == "local.operator.proof.register"
     assert "caller" not in seen[0]
     live_params = _verify_signed_live_command(seen[1], registered_pub[0], "boot_1")
+    assert "operatorProof" not in seen[0]
+    outer = seen[1]["operatorProof"]
+    assert outer["action"] == "daemon.ipc"
+    assert outer["nonce"] != live_params["operatorProof"]["nonce"]
+    target = json.dumps(seen[1]["call"], sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    assert outer["targetDigest"] == hashlib.sha256(target.encode()).hexdigest()
+    signed = "\n".join(["nexus-operator-proof-v1", "boot_1", "daemon.ipc", outer["targetDigest"],
+                        outer["nonce"], str(outer["issuedAtMs"])])
+    pub = Ed25519PublicKey.from_public_bytes(base64.b64decode(registered_pub[0]))
+    pub.verify(base64.b64decode(outer["sig"]), signed.encode())
     assert live_params["callId"] == "idem_99"
     assert live_params["method"] == "message.dm"
     assert live_params["params"] == {

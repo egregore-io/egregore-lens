@@ -21,12 +21,13 @@ test("first launch checks every default, retries incomplete setup and respects l
   }
   assert.equal(boot().env.NEXUS_BUNDLED_PLUGINS_DIR, path.join(runtimeDir, "plugins"));
   assert.equal(boot().env.NEXUS_BUNDLED_PLUGINS_REFRESH_ONLY, undefined);
-  await assert.rejects(ensureBundledPlugins(boot(), async () => ({ stdout: "[]" })), /pact-recorder/);
+  await assert.rejects(ensureBundledPlugins(boot(), async () => []), /pact-recorder/);
   let reads = 0;
-  await ensureBundledPlugins(boot(), async (_, args) => {
+  await ensureBundledPlugins(boot(), async (home, call) => {
     reads++;
-    assert.deepEqual(args, ["plugins", "list", "--json"]);
-    return { stdout: JSON.stringify(ids.map(id => ({ id, state: id === "proxy" ? "disabled" : "enabled" }))) };
+    assert.equal(home, tmp);
+    assert.deepEqual(call, { mode: "query", method: "plugin.list", params: {} });
+    return ids.map(id => ({ record: { id, state: id === "proxy" ? "disabled" : "enabled" } }));
   });
   assert.equal(reads, 1);
   assert.equal(boot().env.NEXUS_BUNDLED_PLUGINS_DIR, path.join(runtimeDir, "plugins"));

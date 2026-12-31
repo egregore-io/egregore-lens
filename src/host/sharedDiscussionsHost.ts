@@ -82,10 +82,10 @@ export type Parts = {
   platform?: NodeJS.Platform;
   replyPlacement?: (event: ReplyPlacement) => void;
   /**
-   * The Gateway and the local operator's token (or `bridge://local` with a null token when no Gateway is configured), read anew each time.
+   * The current source. Local IPC uses no bearer and can have a loopback alias for delivery.
    * Null when Nexus answers but gives this person no access any more. It throws when nobody answers for a moment.
    */
-  gateway(): Promise<{ url: string; token: string | null; daemonBootId?: string } | null>;
+  gateway(): Promise<{ url: string; token: string | null; daemonBootId?: string; localGateway?: string } | null>;
   /** Tells when the Gateway or the access may have changed, so that nobody waits for the next look. */
   onGatewayChange?(listener: () => void): () => void;
   /** The registration of the Action Board, which owns the discussions on tickets. */
@@ -217,7 +217,7 @@ export function sharedDiscussionsHost(parts: Parts) {
   type Connection = { now: DiscussionVisit; right: Access; feed: Promise<void> };
   let latest: Access | null = null;
   /** The right to use the store: for one Gateway (or local bridge) and one login. It ends once, also for what is under way, and never returns. */
-  function access(source: string, token: string | null, daemonBootId?: string) {
+  function access(source: string, token: string | null, daemonBootId?: string, alias?: string) {
     const id = ++visits;
     const ended = new AbortController();
     const live = () => (ended.signal.aborted ? null : id);
@@ -229,7 +229,7 @@ export function sharedDiscussionsHost(parts: Parts) {
     /** Another Gateway, another login or none: over. When nobody answers for a moment it stays. Only these two errors leave it. */
     async function check() {
       const found = await parts.gateway().catch(() => undefined);
-      if (live() && found !== undefined && (!found || sourceOf(found.url) !== source || found.token !== token || found.daemonBootId !== daemonBootId)) end();
+      if (live() && found !== undefined && (!found || sourceOf(found.url) !== source || found.token !== token || found.daemonBootId !== daemonBootId || found.localGateway !== alias)) end();
       if (!live()) throw changed();
       if (found === undefined) throw silent();
     }
@@ -431,10 +431,12 @@ export function sharedDiscussionsHost(parts: Parts) {
   async function connect(): Promise<Connection> {
     const found = await parts.gateway();
     if (!running || !found) throw changed();
-    const right = latest = access(sourceOf(found.url), found.token, found.daemonBootId);
+    const right = latest = access(sourceOf(found.url), found.token, found.daemonBootId, found.localGateway);
     const { source, live } = right;
     if (!found.daemonBootId || local?.boot !== found.daemonBootId) local = null;
-    if (found.daemonBootId && found.token) local = { boot: found.daemonBootId, url: source };
+    if (found.daemonBootId && (found.localGateway || found.token)) {
+      local = { boot: found.daemonBootId, url: sourceOf(found.localGateway ?? source) };
+    }
     let storage: ReturnType<typeof storeFeed>;
     try {
       storage = storeFeed(await parts.storage(right), live, right.signal);
@@ -491,7 +493,7 @@ export function sharedDiscussionsHost(parts: Parts) {
   function hear({ now, right }: Connection) {
     void delivery.resume(now.store).catch(() => { if (right.live()) warn("threads.delivery.resume_failed"); });
     void agentAnswers({
-      store: now.store, source: now.source, messages: parts.messages, person: personNow, live: right.live, signal: right.signal,
+      store: now.store, source: now.source, localGateway: now.localGateway, messages: parts.messages, person: personNow, live: right.live, signal: right.signal,
       resolve: now.resolve, warn,
       placement(event) { placement(event); parts.replyPlacement?.(event); },
       deliverySettled(notice) { return delivery.settled(now.store, notice); },

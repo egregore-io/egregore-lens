@@ -1,0 +1,30 @@
+/* Without a layer, as the look of the page itself (firstChat.css): what lies in a layer could not reach over it. */
+.sl-view.sl-start {
+  isolation: isolate; display: flex; flex-direction: column; flex: 1 0 auto; min-block-size: 100%; --gutter: clamp(1.75rem, 5.8cqi, 6rem);
+  & > .lens-picture { z-index: -1; position: absolute; inset: 0; block-size: 100%; }
+  /* The words reach over the hills. */
+  & > .lens-picture::after { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, color-mix(in srgb, var(--sl-veil) 58%, transparent), transparent 56%); }
+  & > .nx-first-talk {
+    display: flex; flex-direction: column; inline-size: min(41.25rem, calc(100% - 2 * var(--gutter))); margin-block: clamp(1rem, 5cqb, 4rem) 2rem;
+    & > h1 { margin-block-end: 1.75rem; color: var(--ink); font-size: clamp(2.25rem, 5cqi, 4.25rem); font-weight: 560; letter-spacing: -.055em; line-height: 1; text-wrap: balance; }
+  }
+  & .nx-first-login { align-self: flex-start; }
+  & .nx-first-well { min-block-size: 3.625rem; border-radius: calc(var(--lens-radius-xl) * 2.4); padding-inline: .875rem .625rem; background: color-mix(in srgb, var(--lens-surface-inset) 90%, transparent); & button.nx-first-send { inline-size: 2.5rem; block-size: 2.5rem; } & textarea { font-size: 1.03125rem; } & button.nx-first-send:enabled { background: var(--lens-key-face); color: var(--lens-key-ink); } }
+
+  & .nx-first-roles {
+    inline-size: auto; margin: 0; padding: .875rem 0 0;
+    & .nx-first-role-grid { display: flex; flex-wrap: wrap; gap: .5rem; }
+    & .nx-first-role-grid button { min-block-size: 2.25rem; padding: 0 1rem; border-radius: var(--lens-radius-full); background: var(--lens-key-rest-face); box-shadow: var(--lens-rim, inset 0 0 0 1px var(--lens-border-default)); color: var(--lens-key-rest-ink); }
+    & .nx-first-role-grid button[aria-pressed="true"] { background: var(--lens-key-face); color: var(--lens-key-ink); & span { box-shadow: none; } }
+    & .nx-first-role-project { color: var(--lens-text-secondary); }
+  }
+  &[data-ready] .nx-first-greeting { margin: .5rem 0 0; color: var(--lens-text-secondary); font-size: var(--lens-text-sm); }
+  &:not([data-ready]) .nx-first-greeting { order: -1; color: var(--lens-text-primary); font-size: clamp(1.5rem, 3.4cqi, 2.5rem); font-weight: 560; letter-spacing: -.035em; line-height: 1.15; }
+}
+@container (width <= 520px) {
+  .sl-view.sl-start {
+    & .nx-first-roles { display: block; }
+    & > .nx-first-talk { margin-block: 1rem; &::after { content: none; } }
+    & > .lens-picture::after { background: color-mix(in srgb, var(--sl-veil) 46%, transparent); }
+  }
+}

@@ -17,6 +17,7 @@ type Found = Awaited<ReturnType<ReturnType<typeof discussionLookup>>> & {
 type Visit = {
   store: LensStoreTransport;
   source: string;
+  localGateway?: string | null;
   ticket?(id: string): Promise<Found["owner"]>;
   /** The agent's name as Nexus knows it. */
   name(agentId: string): Promise<string>;
@@ -186,7 +187,7 @@ export function threadCli(visit: Visit) {
         }
         const parent = entry?.address;
         const target = await replyTarget(snapshot, subject, thread, {
-          providerId: "lens.nexus", integrationId: "nexus", source: visit.source,
+          providerId: "lens.nexus", integrationId: "nexus", source: visit.source, localGateway: visit.localGateway,
           kind: "nexus-agent", senderId: agentId, address: parent, outbound: null,
         }, await visit.links(owner.projectId), parent ? "message" : "local_discussion");
         // The door proved who asks. An agent that was never sent anything here may answer as well.

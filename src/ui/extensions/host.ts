@@ -839,6 +839,7 @@ export {
   readProjectPageInventory,
   enrollProjectPages,
   readProjectPageState,
+  readProjectGitStatus,
   capturePendingProjectPages,
   finishPartialProjectPage,
   reviewProjectPageTemplate,

@@ -8,7 +8,6 @@ import {
   reviewMentionCandidates,
   REVIEW_MENTION_HINT,
   reviewSendRoutes,
-  typedReviewText,
 } from "./reviewMentions";
 import { kitDelivery, rosterAgent } from "./reviewSendTestKit";
 import { reviewNoteSentTo, reviewSentToAll } from "./reviewMentions";
@@ -194,9 +193,8 @@ describe("standalone review mentions over the live roster", () => {
   });
 });
 
-//: each note or reply goes ONLY to the agents it @mentions plus the owner (first).
 // The thread's earlier mentions never route a later comment; with no owner, only its mentions.
-describe("reviewSendRoutes: the island's chips, the owner plus whom each note mentions", () => {
+describe("reviewSendRoutes: the island previews each note’s recipients", () => {
   const integrator = rosterAgent("a_observer", "Observer");
   const builder = rosterAgent("a_navigator", "navigator");
   const ray = rosterAgent("a_ray", "ray");
@@ -226,11 +224,12 @@ describe("reviewSendRoutes: the island's chips, the owner plus whom each note me
     });
   });
 
-  it("typedReviewText drops only the owner's lead mention that Save added", () => {
-    expect(typedReviewText("@Observer tighten this", "Observer")).toBe("tighten this");
-    expect(typedReviewText("@observer tighten this", "Observer")).toBe("tighten this");
-    expect(typedReviewText("tighten @Observer", "Observer")).toBe("tighten @Observer");
-    expect(typedReviewText("@Observer tighten this", null)).toBe("@Observer tighten this");
+  it("previews only the leading recipient and adds later mentions to the owner", () => {
+    const items = ["@navigator tighten this", "ask @navigator", "plain", "@Observer check"].map((text, i) =>
+      ({ id: String(i), body: text }));
+    expect(routesOf(items, integrator)).toEqual({
+      routes: [["navigator", ["0", "1"]], ["Observer", ["1", "2", "3"]]], unrouted: [],
+    });
   });
 });
 

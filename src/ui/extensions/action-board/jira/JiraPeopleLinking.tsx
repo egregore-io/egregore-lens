@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Search } from "lucide-react";
 import { ConfirmDialog } from "@/ui/design/patterns";
 import { RowButton, RowGroup, SettingLine, useSettingsLook } from "@/ui/design/patterns/settingRows";
-import { Identicon, OperatorFace } from "@/ui/design/primitives";
+import { Input, Identicon, OperatorFace } from "@/ui/design/primitives";
 import { useOperatorProfile } from "@/ui/extensions/host";
 import type { JiraAssignableUser, ProjectPersonEntry } from "@/runtime/types/projects";
 import {
@@ -101,7 +101,7 @@ function JiraUserPicker({
     <div className="lens-jira-user-picker" role="region" aria-label={`Choose Jira user for ${personLabel}`}>
       <div className="lens-jira-user-picker-search">
         <Search aria-hidden="true" className="lens-jira-user-picker-icon" />
-        <input
+        <Input bare
           ref={searchRef}
           type="search"
           className="lens-jira-input"

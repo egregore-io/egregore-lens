@@ -1,5 +1,6 @@
 // One request of the person at this computer per connection to the local Nexus. It uses the same length-prefixed JSON on
 // Unix sockets and on Windows byte-mode named pipes. The endpoint's token stays in here: it is never logged nor in an error.
+import { createOperatorSigner, type SignedOperatorProof, type OperatorKeyAttestation } from "./operatorProof";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { connect } from "node:net";
@@ -46,13 +47,13 @@ export async function nexusEndpoint(home: string): Promise<Endpoint> {
 }
 
 /** One request, ready to be written. `name`: what the person is called there; Nexus proves who it is by itself. */
-export function requestFrame({ token }: Endpoint, call: NexusCall, name = "operator") {
+function encodeRequest({ token }: Endpoint, call: NexusCall, name = "operator", operatorProof?: SignedOperatorProof) {
   const requestId = randomUUID();
   const body = Buffer.from(JSON.stringify({
     version: 1, token, requestId,
     caller: { name, project: "default", sessionId: "local-operator", runtimeId: "local-operator",
       kind: "human", locality: "local", tier: "admin" },
-    call,
+    call, operatorProof,
   }));
   if (body.length > MAX_FRAME) throw new LensStoreError("invalid_params", "Storage request exceeds the IPC frame limit");
   const header = Buffer.alloc(4);
@@ -60,9 +61,46 @@ export function requestFrame({ token }: Endpoint, call: NexusCall, name = "opera
   return { requestId, frame: Buffer.concat([header, body]) };
 }
 
-function exchange(path: string, frame: Buffer): Promise<unknown> {
+export const desktopSigner = createOperatorSigner();
+
+export async function enrollDesktop(endpoint: Endpoint) {
+  if (!endpoint.daemonBootId) throw unreached();
+  return desktopSigner.enroll(JSON.stringify([endpoint.path, endpoint.daemonBootId]), async pubkey => {
+    const { requestId, frame } = encodeRequest(endpoint, {
+      mode: "query", method: "local.operator.proof.register", params: { pubkey },
+    });
+    const answer = await exchange(endpoint.path, frame);
+    if (!object(answer) || answer.version !== 1 || answer.requestId !== requestId || answer.error ||
+        !object(answer.result) || answer.result.daemonBootId !== endpoint.daemonBootId ||
+        !object(answer.result.attestation)) return null;
+    return { daemonBootId: endpoint.daemonBootId, attestation: answer.result.attestation as OperatorKeyAttestation };
+  }).catch(() => { throw unreached(); });
+}
+
+export async function registerDesktop(home: string): Promise<void> {
+  await enrollDesktop(await nexusEndpoint(home));
+}
+
+/** Main process only. The SDK retains its endpoint, authorization and cancellation checks. */
+export function sdkDesktopProof(home: string) {
+  return async (action: string, target: unknown, daemonBootId: string) => {
+    if (!["daemon.ipc", "live.command", "live.command.status"].includes(action)) throw unreached();
+    const endpoint = await nexusEndpoint(home);
+    if (endpoint.daemonBootId !== daemonBootId) throw unreached();
+    const att = await enrollDesktop(endpoint);
+    return desktopSigner.proof(att, action, target);
+  };
+}
+
+export async function requestFrame(endpoint: Endpoint, call: NexusCall, name = "operator") {
+  const snapshot = JSON.parse(JSON.stringify(call)) as NexusCall;
+  const att = await enrollDesktop(endpoint);
+  return encodeRequest(endpoint, snapshot, name, desktopSigner.proof(att, "daemon.ipc", snapshot));
+}
+
+function exchange(path: string, frame: Buffer, timeoutMs = WAIT_MS, active?: () => boolean): Promise<unknown> {
   return new Promise((resolve, reject) => {
-    const deadlineAt = Date.now() + WAIT_MS;
+    const deadlineAt = Date.now() + timeoutMs;
     let settled = false;
     let written = false;
     let socket: ReturnType<typeof connect> | null = null;
@@ -70,7 +108,7 @@ function exchange(path: string, frame: Buffer): Promise<unknown> {
     let retryDelay = 25;
     let attempt = 0;
 
-    const deadline = setTimeout(() => fail(new LensStoreError("timeout", "Local storage timed out")), WAIT_MS);
+    const deadline = setTimeout(() => fail(new LensStoreError("timeout", "Local storage timed out")), timeoutMs);
 
     function cleanup() {
       clearTimeout(deadline);
@@ -125,6 +163,7 @@ function exchange(path: string, frame: Buffer): Promise<unknown> {
       currentSocket.once("close", onClose);
       currentSocket.once("connect", () => {
         if (settled || currentAttempt !== attempt) return;
+        if (active && !active()) return fail(unreached());
         written = true;
         currentSocket.write(frame);
       });
@@ -160,12 +199,23 @@ function exchange(path: string, frame: Buffer): Promise<unknown> {
 }
 
 /** The answer of Nexus, or its refusal. */
-export async function askNexus(endpoint: Endpoint, call: NexusCall, name?: string):
-  Promise<{ result: unknown; error?: undefined } | { error: { code: number; message: string }; result?: undefined }> {
-  const { requestId, frame } = requestFrame(endpoint, call, name);
-  const answer = await exchange(endpoint.path, frame);
+export async function askNexus(endpoint: Endpoint, call: NexusCall, name?: string, timeoutMs?: number, active?: () => boolean):
+  Promise<{ result: unknown; error?: undefined } | { error: { code: number; message: string; data?: unknown }; result?: undefined }> {
+  // Enrollment may be shared with longer-lived requests. Stop waiting for this
+  // caller without cancelling their registration or ever sending a late call.
+  const budget = timeoutMs ?? WAIT_MS;
+  const end = performance.now() + budget;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(unreached()), budget);
+  });
+  const { requestId, frame } = await Promise.race([requestFrame(endpoint, call, name), deadline])
+    .finally(() => clearTimeout(timer));
+  const remaining = end - performance.now();
+  if (remaining <= 0) throw unreached();
+  const answer = await exchange(endpoint.path, frame, remaining, () => performance.now() < end && (!active || active()));
   if (!object(answer) || answer.version !== 1 || answer.requestId !== requestId) throw malformed();
-  if (object(answer.error)) return { error: { code: Number(answer.error.code), message: String(answer.error.message ?? "") } };
+  if (object(answer.error)) return { error: { code: Number(answer.error.code), message: String(answer.error.message ?? ""), data: answer.error.data } };
   if ("error" in answer || !("result" in answer)) throw malformed();
   return { result: answer.result };
 }

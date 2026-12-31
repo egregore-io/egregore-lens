@@ -2,17 +2,13 @@
 // Implements the bridge handshake (`hello` + operator proof), capability gating
 // (`live_wal` + `liveStatus === "connected"`), `live.subscribe` with per-WAL offsets,
 // base64 piece reassembly, and bounded reconnect backoff.
-import {
-  createHash,
-  generateKeyPairSync,
-  randomUUID,
-  sign as cryptoSign,
-  type KeyObject,
-} from "node:crypto";
+import { randomUUID } from "node:crypto";
+import { createOperatorSigner, type Register, type SignedOperatorProof } from "./operatorProof";
+export { canonicalJson, canonicalTargetDigest, type OperatorKeyAttestation, type SignedOperatorProof } from "./operatorProof";
 import { readFile } from "node:fs/promises";
 import { connect, type Socket } from "node:net";
 import { isAbsolute, join } from "node:path";
-import { askNexus, nexusEndpoint, object } from "./nexusSocket";
+import { askNexus, desktopSigner, enrollDesktop, nexusEndpoint, object, type NexusCall } from "./nexusSocket";
 
 const MAX_FRAME = 16 * 1024 * 1024;
 const AGAIN_MS = [250, 1000, 5000, 15_000, 60_000];
@@ -47,50 +43,7 @@ const OPERATOR_PROOF_METHODS = new Set([
   "live.command",
   "live.command.status",
   "session.compact",
-  "terminal.attach",
 ]);
-const ATTESTATION_REFRESH_MARGIN_MS = 60_000;
-
-export type OperatorKeyAttestation = {
-  daemonBootId: string;
-  pubkey: string;
-  pid: number;
-  issuedAtMs: number;
-  expiresAtMs: number;
-  sig: string;
-};
-
-export type SignedOperatorProof = {
-  daemonBootId: string;
-  action: string;
-  targetDigest: string;
-  nonce: string;
-  issuedAtMs: number;
-  attestation: OperatorKeyAttestation;
-  sig: string;
-};
-
-export function canonicalJson(value: unknown): string {
-  if (value === null || value === undefined) return "null";
-  if (typeof value === "boolean" || typeof value === "number") return JSON.stringify(value);
-  if (typeof value === "string") return JSON.stringify(value);
-  if (Array.isArray(value)) {
-    return `[${value.map((item) => canonicalJson(item)).join(",")}]`;
-  }
-  if (typeof value === "object") {
-    const obj = value as Record<string, unknown>;
-    const keys = Object.keys(obj)
-      .filter((k) => obj[k] !== undefined)
-      .sort();
-    return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(obj[k])}`).join(",")}}`;
-  }
-  return "null";
-}
-
-export function canonicalTargetDigest(target: unknown): string {
-  return createHash("sha256").update(canonicalJson(target), "utf8").digest("hex");
-}
-
 export type BridgeEndpoint = {
   version: number;
   transport: string;
@@ -145,12 +98,7 @@ export type BridgeLiveOptions = {
   nexusHome: string;
   /** Optional override for reading the bridge endpoint (used in tests). */
   readBridgeEndpoint?: () => Promise<BridgeEndpoint | null>;
-  /** Optional override for fetching the in-memory operator proof (used in tests). */
-  fetchOperatorToken?: () => Promise<string | null>;
-  /** Optional override for registering the per-boot Ed25519 operator pubkey (used in tests). */
-  registerOperatorPubkey?: (
-    pubkeyBase64: string,
-  ) => Promise<{ daemonBootId: string; attestation: OperatorKeyAttestation } | null>;
+  registerOperatorPubkey?: Register;
   /** Optional reconnect schedule override (used in tests). */
   retryScheduleMs?: readonly number[];
   onEvent: (event: BridgeLiveEvent) => void;
@@ -192,80 +140,21 @@ export async function readLocalBridgeEndpoint(nexusHome: string): Promise<Bridge
   }
 }
 
-export async function fetchLocalOperatorToken(nexusHome: string): Promise<string | null> {
-  try {
-    const endpoint = await nexusEndpoint(nexusHome);
-    const answer = await askNexus(endpoint, {
-      mode: "query",
-      method: "local.operator.token",
-      params: {},
-    });
-    if ("error" in answer && answer.error) return null;
-    const result = answer.result;
-    if (typeof result === "string" && result.trim()) return result.trim();
-    if (object(result) && typeof result.token === "string" && result.token.trim()) {
-      return result.token.trim();
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
-
-export async function registerLocalOperatorPubkey(
-  nexusHome: string,
-  pubkeyBase64: string,
-): Promise<{ daemonBootId: string; attestation: OperatorKeyAttestation } | null> {
-  try {
-    const endpoint = await nexusEndpoint(nexusHome);
-    const answer = await askNexus(endpoint, {
-      mode: "query",
-      method: "local.operator.proof.register",
-      params: { pubkey: pubkeyBase64 },
-    });
-    if ("error" in answer && answer.error) return null;
-    const result = answer.result;
-    if (!object(result) || !object(result.attestation)) return null;
-    const att = result.attestation;
-    const daemonBootId =
-      typeof result.daemonBootId === "string" && result.daemonBootId.trim()
-        ? result.daemonBootId.trim()
-        : typeof att.daemonBootId === "string"
-          ? att.daemonBootId.trim()
-          : "";
-    if (
-      !daemonBootId ||
-      typeof att.pubkey !== "string" ||
-      typeof att.pid !== "number" ||
-      typeof att.issuedAtMs !== "number" ||
-      typeof att.expiresAtMs !== "number" ||
-      typeof att.sig !== "string"
-    ) {
-      return null;
-    }
-    return {
-      daemonBootId,
-      attestation: {
-        daemonBootId: att.daemonBootId as string,
-        pubkey: att.pubkey,
-        pid: att.pid,
-        issuedAtMs: att.issuedAtMs,
-        expiresAtMs: att.expiresAtMs,
-        sig: att.sig,
-      },
-    };
-  } catch {
-    return null;
-  }
-}
-
 export function createBridgeLiveClient(options: BridgeLiveOptions) {
   const retrySchedule = options.retryScheduleMs ?? AGAIN_MS;
   const getEndpoint = options.readBridgeEndpoint ?? (() => readLocalBridgeEndpoint(options.nexusHome));
-  const getToken = options.fetchOperatorToken ?? (() => fetchLocalOperatorToken(options.nexusHome));
-  const registerPubkey =
-    options.registerOperatorPubkey ??
-    ((pubkey: string) => registerLocalOperatorPubkey(options.nexusHome, pubkey));
+  const signer = options.registerOperatorPubkey ? createOperatorSigner() : desktopSigner;
+  async function proof(action: string, target: unknown): Promise<SignedOperatorProof> {
+    try {
+      const att = options.registerOperatorPubkey
+        ? await signer.enroll(options.nexusHome, options.registerOperatorPubkey)
+        : await enrollDesktop(await nexusEndpoint(options.nexusHome));
+      if (action !== "bridge.connect" && lastBootId && att.daemonBootId !== lastBootId) throw new Error();
+      return signer.proof(att, action, target);
+    } catch {
+      throw new BridgeRequestError("Could not verify desktop identity", "not_sent");
+    }
+  }
 
   let socket: Socket | undefined;
   let liveSocket: Socket | undefined;
@@ -276,86 +165,16 @@ export function createBridgeLiveClient(options: BridgeLiveOptions) {
   const walOffsets = new Map<string, number>();
   const walKeySessions = new Map<string, string>();
 
-  let operatorKeyPair: { privateKey: KeyObject; pubkeyBase64: string } | null = null;
-  let cachedAttestation: { daemonBootId: string; attestation: OperatorKeyAttestation } | null = null;
-  let registerInFlight: Promise<{ daemonBootId: string; attestation: OperatorKeyAttestation } | null> | null =
-    null;
-
-  function ensureOperatorKeyPair(): { privateKey: KeyObject; pubkeyBase64: string } {
-    if (operatorKeyPair) return operatorKeyPair;
-    const pair = generateKeyPairSync("ed25519");
-    const spkiDer = pair.publicKey.export({ type: "spki", format: "der" });
-    const rawPubkey = Buffer.from(spkiDer).subarray(-32);
-    operatorKeyPair = {
-      privateKey: pair.privateKey,
-      pubkeyBase64: rawPubkey.toString("base64"),
-    };
-    return operatorKeyPair;
-  }
-
-  async function ensureOperatorAttestation(): Promise<{
-    daemonBootId: string;
-    attestation: OperatorKeyAttestation;
-    privateKey: KeyObject;
-  } | null> {
-    const keyPair = ensureOperatorKeyPair();
-    const nowMs = Date.now();
-    if (
-      cachedAttestation &&
-      (!lastBootId || cachedAttestation.daemonBootId === lastBootId) &&
-      cachedAttestation.attestation.expiresAtMs - ATTESTATION_REFRESH_MARGIN_MS > nowMs
-    ) {
-      return {
-        daemonBootId: cachedAttestation.daemonBootId,
-        attestation: cachedAttestation.attestation,
-        privateKey: keyPair.privateKey,
-      };
-    }
-    if (!registerInFlight) {
-      registerInFlight = registerPubkey(keyPair.pubkeyBase64)
-        .then((res) => {
-          if (res) cachedAttestation = res;
-          return res;
-        })
-        .catch(() => null)
-        .finally(() => {
-          registerInFlight = null;
-        });
-    }
-    const res = await registerInFlight;
-    if (!res) return null;
-    if (lastBootId && res.daemonBootId !== lastBootId) {
-      cachedAttestation = null;
-      return null;
-    }
-    return {
-      daemonBootId: res.daemonBootId,
-      attestation: res.attestation,
-      privateKey: keyPair.privateKey,
-    };
-  }
-
   async function signOperatorRequest(
     method: string,
     params: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
-    const att = await ensureOperatorAttestation();
-    if (!att) {
-      throw new BridgeRequestError(
-        "Could not verify operator proof with Nexus; the command was not sent",
-        "not_sent",
-      );
-    }
     const callId =
       typeof params.callId === "string" && params.callId.trim()
         ? params.callId.trim()
         : randomUUID();
-    // `session.compact` and `terminal.attach` are translated by nexus-lens into `live.command`
-    // (`chat.compact` / `terminal.endpoint`), so their operator proofs MUST sign
-    // action="live.command" over `{ callId, method, params }`.
     const isCompact = method === "session.compact";
-    const isTerminalAttach = method === "terminal.attach";
-    const proofAction = isCompact || isTerminalAttach ? "live.command" : method;
+    const proofAction = isCompact ? "live.command" : method;
     let compactInnerParams: Record<string, unknown> = {};
     if (isCompact) {
       if (object(params.params)) {
@@ -365,16 +184,6 @@ export function createBridgeLiveClient(options: BridgeLiveOptions) {
           if (k !== "callId" && k !== "operatorProof" && k !== "method" && v !== undefined) {
             compactInnerParams[k] = v;
           }
-        }
-      }
-    }
-    const terminalTarget: Record<string, unknown> = {};
-    if (isTerminalAttach) {
-      const source = object(params.target) ? params.target : params;
-      for (const key of ["sessionId", "agentId", "name"]) {
-        const val = source[key];
-        if (typeof val === "string" && val.trim()) {
-          terminalTarget[key] = val.trim();
         }
       }
     }
@@ -391,30 +200,8 @@ export function createBridgeLiveClient(options: BridgeLiveOptions) {
               method: "chat.compact",
               params: compactInnerParams,
             }
-          : isTerminalAttach
-            ? {
-                callId,
-                method: "terminal.endpoint",
-                params: terminalTarget,
-              }
-            : { callId };
-    const targetDigest = canonicalTargetDigest(signedTarget);
-    const nonce = randomUUID();
-    const issuedAtMs = Date.now();
-    const signingBytes = Buffer.from(
-      `nexus-operator-proof-v1\n${att.daemonBootId}\n${proofAction}\n${targetDigest}\n${nonce}\n${issuedAtMs}`,
-      "utf8",
-    );
-    const sig = cryptoSign(null, signingBytes, att.privateKey).toString("base64");
-    const operatorProof: SignedOperatorProof = {
-      daemonBootId: att.daemonBootId,
-      action: proofAction,
-      targetDigest,
-      nonce,
-      issuedAtMs,
-      attestation: att.attestation,
-      sig,
-    };
+          : { callId };
+    const operatorProof = await proof(proofAction, signedTarget);
     if (method === "live.command") {
       return {
         callId,
@@ -427,19 +214,6 @@ export function createBridgeLiveClient(options: BridgeLiveOptions) {
       return {
         callId,
         params: compactInnerParams,
-        operatorProof,
-      };
-    }
-    if (isTerminalAttach) {
-      return {
-        callId,
-        target: terminalTarget,
-        ...(typeof params.cols === "number" && Number.isInteger(params.cols) && params.cols > 0
-          ? { cols: params.cols }
-          : {}),
-        ...(typeof params.rows === "number" && Number.isInteger(params.rows) && params.rows > 0
-          ? { rows: params.rows }
-          : {}),
         operatorProof,
       };
     }
@@ -486,17 +260,24 @@ export function createBridgeLiveClient(options: BridgeLiveOptions) {
     }
   }
 
+  async function sendLocalFrame(target: Socket, req: PendingRequest) {
+    try {
+      const body = { method: req.method, params: req.params };
+      const operatorProof = await proof("bridge.connect", body);
+      if (!pendingRequests.has(req.id) || liveSocket !== target || stopped) return;
+      target.write(encodeFrame({ id: req.id, ...body, operatorProof }));
+    } catch (error) {
+      pendingRequests.delete(req.id);
+      clearTimeout(req.timer);
+      req.reject(error instanceof Error ? error : new Error(String(error)));
+    }
+  }
+
   function dispatchQueued(target: Socket) {
     while (queuedRequests.length > 0 && liveSocket === target && !stopped) {
       const req = queuedRequests.shift()!;
       pendingRequests.set(req.id, req);
-      try {
-        target.write(encodeFrame({ id: req.id, method: req.method, params: req.params }));
-      } catch (err) {
-        pendingRequests.delete(req.id);
-        clearTimeout(req.timer);
-        req.reject(err instanceof Error ? err : new Error(String(err)));
-      }
+      void sendLocalFrame(target, req);
     }
   }
 
@@ -536,14 +317,11 @@ export function createBridgeLiveClient(options: BridgeLiveOptions) {
       throw new Error("bridge_endpoint_missing");
     }
 
-    const token = await getToken();
+    const operatorProof = await proof("bridge.connect", { action: "bridge.connect" }).catch(error => {
+      emitStatus({ available: false, reason: "desktop_enrollment_failed" });
+      throw error;
+    });
     if (stopped) return;
-    if (!token) {
-      emitStatus({ available: false, reason: "operator_token_unavailable" });
-      clearQueued(new BridgeRequestError("operator_token_unavailable", "operator_token_unavailable"));
-      throw new Error("operator_token_unavailable");
-    }
-
     await new Promise<void>((resolve, reject) => {
       const own = (socket = connect({ path: endpoint.path }));
       let bytes = Buffer.alloc(0);
@@ -572,7 +350,17 @@ export function createBridgeLiveClient(options: BridgeLiveOptions) {
         if (err) reject(err);
         else resolve();
       };
-      const fail = (err: Error) => finish(err);
+      // Report only local categories. Refusal bodies can include private diagnostics.
+      const fail = (err: Error, reported = false) => {
+        if (!finished && !reported && !stopped) {
+          const reason = [
+            "bridge_hello_refused", "bridge_boot_changed", "bridge_handshake_timeout",
+            "bridge_socket_error", "bridge_socket_closed", "bridge_subscription_proof_failed",
+          ].includes(err.message) ? err.message : "bridge_protocol_error";
+          emitStatus({ available: false, reason });
+        }
+        finish(err);
+      };
 
       own.once("error", () => fail(new Error("bridge_socket_error")));
       own.once("close", () => (stopped ? finish() : fail(new Error("bridge_socket_closed"))));
@@ -582,10 +370,20 @@ export function createBridgeLiveClient(options: BridgeLiveOptions) {
           encodeFrame({
             type: "hello",
             version: 1,
-            auth: { kind: "operator", name: "operator", token },
+            auth: { kind: "operator", name: "operator", operatorProof },
           }),
         );
       });
+
+      function subscribe(params: Record<string, unknown>) {
+        const id = subscribeId;
+        const body = { method: "live.subscribe", params };
+        void proof("bridge.connect", body).then(signed => {
+          if (finished || stopped || subscribeId !== id) return;
+          if (signed.daemonBootId !== daemonBootId) return fail(new Error("bridge_boot_changed"));
+          own.write(encodeFrame({ id, ...body, operatorProof: signed }));
+        }).catch(() => fail(new Error("bridge_subscription_proof_failed")));
+      }
 
       function handleParsed(msg: Record<string, unknown>) {
         // Reassemble chunked responses (`piece: { index, total, more, encoding: "base64", data }`)
@@ -625,13 +423,15 @@ export function createBridgeLiveClient(options: BridgeLiveOptions) {
         if (phase === "hello") {
           if (msg.type !== "hello" || msg.version !== 1) {
             emitStatus({ available: false, reason: "unexpected_hello" });
-            return fail(new Error("unexpected_hello"));
+            return fail(new Error("unexpected_hello"), true);
           }
+          if (msg.error != null) return fail(new Error("bridge_hello_refused"));
           const capabilities = Array.isArray(msg.capabilities)
             ? msg.capabilities.filter((c): c is string => typeof c === "string")
             : [];
           const liveStatus = typeof msg.liveStatus === "string" ? msg.liveStatus : "disabled";
           daemonBootId = typeof msg.daemonBootId === "string" ? msg.daemonBootId : "";
+          if (daemonBootId !== operatorProof.daemonBootId) return fail(new Error("bridge_boot_changed"));
           const hasWal = capabilities.includes("live_wal");
 
           if (!hasWal || liveStatus !== "connected") {
@@ -642,7 +442,7 @@ export function createBridgeLiveClient(options: BridgeLiveOptions) {
                   ? "missing_live_wal"
                   : `live_${liveStatus}`;
             emitStatus({ available: false, reason, daemonBootId, liveStatus });
-            return fail(new Error(reason));
+            return fail(new Error(reason), true);
           }
 
           advertisedCapabilities = capabilities;
@@ -650,7 +450,6 @@ export function createBridgeLiveClient(options: BridgeLiveOptions) {
           if (lastBootId && daemonBootId && lastBootId !== daemonBootId) {
             walOffsets.clear();
             walKeySessions.clear();
-            cachedAttestation = null;
           }
           lastBootId = daemonBootId;
 
@@ -658,13 +457,7 @@ export function createBridgeLiveClient(options: BridgeLiveOptions) {
           subscribeId = randomUUID();
           const fromOffsets: Record<string, number> = {};
           for (const [k, v] of walOffsets.entries()) fromOffsets[k] = v;
-          own.write(
-            encodeFrame({
-              id: subscribeId,
-              method: "live.subscribe",
-              params: Object.keys(fromOffsets).length ? { fromOffsets } : {},
-            }),
-          );
+          subscribe(Object.keys(fromOffsets).length ? { fromOffsets } : {});
           return;
         }
 
@@ -672,12 +465,12 @@ export function createBridgeLiveClient(options: BridgeLiveOptions) {
           if (object(msg.error)) {
             const kind = typeof msg.error.kind === "string" ? msg.error.kind : "subscribe_failed";
             emitStatus({ available: false, reason: kind, daemonBootId });
-            return fail(new Error(kind));
+            return fail(new Error(kind), true);
           }
           const result = object(msg.result) ? msg.result : null;
           if (!result || result.subscribed !== true) {
             emitStatus({ available: false, reason: "invalid_subscribe_response", daemonBootId });
-            return fail(new Error("invalid_subscribe_response"));
+            return fail(new Error("invalid_subscribe_response"), true);
           }
 
           clearTimeout(handshakeTimer);
@@ -775,13 +568,7 @@ export function createBridgeLiveClient(options: BridgeLiveOptions) {
             // Re-subscribe from empty offsets so subscribers rebuild cleanly from snapshot + replay.
             phase = "subscribing";
             subscribeId = randomUUID();
-            own.write(
-              encodeFrame({
-                id: subscribeId,
-                method: "live.subscribe",
-                params: {},
-              }),
-            );
+            subscribe({});
             return;
           }
           recordWalOffset(msg.data);
@@ -807,6 +594,27 @@ export function createBridgeLiveClient(options: BridgeLiveOptions) {
         }
       });
     });
+  }
+
+  async function direct(call: NexusCall, timeoutMs: number, mutation: boolean) {
+    const boot = lastBootId;
+    const session = liveSocket;
+    const endpoint = await nexusEndpoint(options.nexusHome).catch(() => null);
+    if (!endpoint || (boot && boot !== endpoint.daemonBootId)) {
+      throw new BridgeRequestError("Nexus changed before sending", "not_sent");
+    }
+    const response = await askNexus(endpoint, call, undefined, timeoutMs,
+      () => !stopped && (!mutation || (session === liveSocket && !!session && !session.destroyed)))
+      .catch(error => {
+        const kind = error?.kind === "not_sent" ? "not_sent" : mutation ? "unknown" : "unavailable";
+        throw new BridgeRequestError("Local Nexus did not answer", kind);
+      });
+    if (response.error) {
+      const { message, code, data } = response.error;
+      const kind = object(data) && typeof data.code === "string" ? data.code : "nexus_error";
+      throw new BridgeRequestError(message, kind, code, data);
+    }
+    return response.result;
   }
 
   function scheduleNext() {
@@ -869,6 +677,24 @@ export function createBridgeLiveClient(options: BridgeLiveOptions) {
           "not_sent",
         );
       }
+      // Privileged calls must arrive from Electron itself so the daemon can verify its PID.
+      if (method === "core.query" || method === "core.command") {
+        const call: NexusCall = method === "core.query"
+          ? { mode: "query", method: String(params.method), params: params.params ?? {} }
+          : { mode: "command", kind: String(params.kind), params: params.params ?? {},
+              commandId: String(params.commandId ?? randomUUID()), idempotencyKey: String(params.idempotencyKey ?? randomUUID()) };
+        return direct(call, timeoutMs, isCommand);
+      }
+      if (needsOperatorProof) {
+        const compact = method === "session.compact";
+        return direct({
+          mode: "query", method: compact ? "live.command" : method,
+          params: compact ? {
+            callId: wireParams.callId, method: "chat.compact",
+            params: wireParams.params, operatorProof: wireParams.operatorProof,
+          } : wireParams,
+        }, timeoutMs, isCommand);
+      }
       return await new Promise<unknown>((resolve, reject) => {
         const id = randomUUID();
         const reqTimer = setTimeout(() => {
@@ -899,13 +725,7 @@ export function createBridgeLiveClient(options: BridgeLiveOptions) {
         };
         if (liveSocket && !liveSocket.destroyed) {
           pendingRequests.set(id, req);
-          try {
-            liveSocket.write(encodeFrame({ id, method, params: wireParams }));
-          } catch (err) {
-            pendingRequests.delete(id);
-            clearTimeout(reqTimer);
-            reject(err instanceof Error ? err : new Error(String(err)));
-          }
+          void sendLocalFrame(liveSocket, req);
           return;
         }
         queuedRequests.push(req);

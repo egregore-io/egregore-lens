@@ -22,6 +22,7 @@ import { JiraChip } from "./jira/JiraChip";
 import { TicketOwnerNamesSource } from "./ticketOwnerNames";
 import { TicketCardSeats } from "./ticketSeats";
 import { takesMove } from "./manualMove";
+import { CLOSED_STAGE, openStages, STAGE_ADD, useStagesThatFit } from "./stageRoom";
 import { StagesMotion } from "./StagesMotion";
 import { AnswerButtons, AnswerNote, type AnswerHandlers } from "./TicketLine";
 import { useTicketAnswers, type TicketAnswerState } from "./ticketAnswers";
@@ -32,8 +33,6 @@ import "./flowingBoard.css";
 
 /** Which stages stand closed, per board in this browser. */
 const CLOSED_STAGES_KEY = "lens.action-board.stages-closed.v1";
-/** Room for the button that adds a stage. */
-const TRAILING = "2.5rem";
 
 type CardProps = Pick<RowProps, "onOpen" | "onCloseTicket" | "onReopenTicket" | "onMoveToIdeas" | "signals" | "discussions" | "now"> & {
   item: ActionItem;
@@ -155,7 +154,20 @@ export function FlowingBoard({ items, allItems, scope = null, finished, projectN
     const kind = columnKind(columns.find(column => column.status === status) ?? { status, items: [] });
     return kind !== "active" && kind !== "review";
   });
-  const isOpen = (status: string) => !closed.isFolded(status) || [adding?.target, admin.renaming, admin.deleting, admin.rekinding?.id].includes(status);
+  const inWork = (status: string) => [adding?.target, admin.renaming, admin.deleting, admin.rekinding?.id].includes(status);
+  const isWanted = (status: string) => !closed.isFolded(status) || inWork(status);
+  // What the person opened last, so that it is not the one that gives way.
+  const [lately, setLately] = useState<readonly string[]>([]);
+  const fit = useStagesThatFit(grid, columns.length, editable);
+  const wanted = columns.filter(({ status }) => isWanted(status));
+  const needing = (tickets: readonly ActionItem[]) => tickets.filter(item => signals.needsYou(item)).length;
+  const kept = wanted.length > (fit ?? Infinity)
+    ? openStages(wanted.map(({ status, items: tickets }) => ({ status, held: inWork(status), needs: needing(tickets), tickets: tickets.length })), fit ?? 1, lately) : null;
+  const isOpen = (status: string) => kept ? kept.has(status) : isWanted(status);
+  const toggle = (status: string, wide: boolean) => {
+    setLately(last => [...(wide ? [] : [status]), ...last.filter(one => one !== status)]);
+    closed.toggleFold(status, wide);
+  };
   const latest = useRef({ onOpen, onMove });
   latest.current = { onOpen, onMove };
   const open = useCallback<RowProps["onOpen"]>((id, target, from) => latest.current.onOpen(id, target, from), []);
@@ -187,7 +199,7 @@ export function FlowingBoard({ items, allItems, scope = null, finished, projectN
     return { from: 0, parts };
   };
   const pictures = usePictures();
-  const opened = columns.filter(({ status }) => isOpen(status)).length;
+  const opened = wanted.length;
   return (
     <ProjectReferenceScope inActionBoard ticketTarget="rail" projectId={scope}>
       <TicketOwnerNamesSource projectIds={scope === null ? items.map(item => item.egregoreProjectId) : [scope]} />
@@ -195,19 +207,20 @@ export function FlowingBoard({ items, allItems, scope = null, finished, projectN
       {close.noticeBanner}
       {scope !== null && !editable ? <p className="lens-board-columns-error" role="status">This board’s own stages could not be read. The usual ones are shown and cannot be changed.</p> : null}
       <div ref={grid} className="board-flow" role="group" aria-label="Stages"
-        style={{ gridTemplateColumns: [...columns.map(({ status }) => isOpen(status) ? "minmax(16.375rem, 1fr)" : "3.625rem"), ...(editable ? [TRAILING] : [])].join(" ") }}>
+        style={{ gridTemplateColumns: [...columns.map(({ status }) => isOpen(status) ? "minmax(var(--board-stage-room, 16.375rem), 1fr)" : `${CLOSED_STAGE}rem`), ...(editable ? [`${STAGE_ADD}rem`] : [])].join(" ") }}>
         {pictures ? null : <Ribbon way="across" className="board-flow-ribbon" stages={columns.map(({ status }) => stageOf(status))} plan={plan} beside={stages} draws={drawRibbon} />}
         {columns.map(({ status, items: tickets, column, label }) => {
           const name = stageWords(column?.name ?? label ?? statusLabel(status)), wide = isOpen(status);
+          const needs = kept && !wide ? needing(tickets) : 0;
           const addable = editable && onQuickCreate && column?.kind === "not_started" && (status === "backlog" || status === "todo");
           return (
-            <section key={status} className="board-stage" data-stage={status} data-open={wide || undefined} aria-label={name}
+            <section key={status} className="board-stage" data-stage={status} data-open={wide || undefined} data-needs={needs || undefined} aria-label={name}
               {...(refuses(status, tickets) ? { "data-refuses": "" } : drag.columnProps(status))}>
               <header className="board-stage-head">
                 <Picture kind="stage" name={stageOf(status)} />
                 {column && admin.renaming === column.id ? <ColumnRename column={column} admin={board.admin} state={admin} /> : (
                   <button type="button" className="board-stage-name" aria-expanded={wide} disabled={wide && opened === 1}
-                    title={wide ? opened === 1 ? "One stage stays open" : `Close ${name}` : `Open ${name}`} onClick={() => closed.toggleFold(status, wide)}>
+                    title={wide ? opened === 1 ? "One stage stays open" : `Close ${name}` : `Open ${name}${needs ? `, ${needs} need you` : ""}`} onClick={() => toggle(status, wide)}>
                     <StatusRing status={status} scope={scope ?? ""} /><b><Rolls>{tickets.length}</Rolls></b><span>{name}</span><ChevronDown aria-hidden="true" />
                   </button>
                 )}
@@ -233,7 +246,7 @@ export function FlowingBoard({ items, allItems, scope = null, finished, projectN
           );
         })}
         {editable ? <div className="board-stage-add"><AddColumn admin={board.admin} state={admin} /></div> : null}
-        <StagesMotion ref={moving} within={grid} ribbon={drawRibbon} stamp={columns.map(({ status }) => `${status}:${isOpen(status)}`).join()} />
+        <StagesMotion ref={moving} within={grid} ribbon={drawRibbon} stamp={fit === null ? "" : columns.map(({ status }) => `${status}:${isOpen(status)}`).join()} />
       </div>
       {close.dialog}
       {answers.runs}

@@ -6,11 +6,12 @@ import {
   type CommentMentionControl,
   type MentionCandidate,
 } from "@/ui/features/comments/CommentMentions";
-import { allTargetsOf, resolveCommentRecipients } from "@/ui/features/comments/sendComment";
+import { startsWithMention } from "@/threads/recipients";
+import { resolveCommentRecipients } from "@/ui/features/comments/sendComment";
 import type { ReviewEntry, ReviewSendRoute, ReviewSentTo } from "./reviewTypes";
 import type { CommentEntry } from "@/runtime/types/comments";
 
-// Save never sends; the page's Send sends each note to its owner and mentions.
+// Save never sends. The page resolves the recipients again on Send.
 export const REVIEW_MENTION_HINT = "Mention @agent to route this note; Send sends all waiting notes";
 
 export function reviewMentionCandidates(
@@ -108,27 +109,12 @@ export function resolveReviewMentionTarget(
   return resolveReviewMentionTargets(body, targets)[0] ?? null;
 }
 
-/**
- * The text a person typed in a saved review note: the stored body without the owner's lead
- * mention that Save adds (`withOwnerLead`), so the owner is reached only by its exact id,
- * never by name. `ownerLabel` is the owner's name as Save wrote it.
- */
-export function typedReviewText(body: string, ownerLabel: string | null | undefined): string {
-  const label = ownerLabel?.trim();
-  if (!label) return body;
-  const lead = `@${label} `;
-  return body.toLowerCase().startsWith(lead.toLowerCase()) ? body.slice(lead.length) : body;
-}
-
-/** The owner's display name in `delivery` (by its link, live or not), for `typedReviewText`. */
-export function reviewOwnerLabel(delivery: CommentDelivery | null | undefined): string | null {
-  if (!delivery?.ownerLinkId) return null;
-  return allTargetsOf(delivery).find((target) => target.linkId === delivery.ownerLinkId)?.label ?? null;
+export function reviewStartsWithMention(body: string, mentions: CommentMentionControl | null | undefined) {
+  return startsWithMention(body, mentions?.candidates.map(({ label }) => label));
 }
 
 /**
- * The Send island's chips: who each waiting note goes to with the delivery shown NOW (the
- * owner, then the agents the note mentions). Display only: Send resolves again at the click.
+ * The Send island's chips: who each waiting note goes to with the delivery shown NOW. Display only: Send resolves again at the click.
  * A note with no owner and no mention is `unrouted`.
  */
 export function reviewSendRoutes<T>(
@@ -140,9 +126,8 @@ export function reviewSendRoutes<T>(
   const warnings = new Set<string>();
   const routes: ReviewSendRoute[] = [];
   const unrouted: T[] = [];
-  const owner = reviewOwnerLabel(delivery);
   for (const item of items) {
-    const { recipients, unreachable } = resolveCommentRecipients(delivery, typedReviewText(textOf(item), owner), undefined, "required");
+    const { recipients, unreachable } = resolveCommentRecipients(delivery, textOf(item));
     for (const item of unreachable) if (item.peerSkipped) warnings.add(item.reason);
     if (!recipients.length && !unreachable.length) {
       unrouted.push(item);

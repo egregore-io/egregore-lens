@@ -10,7 +10,7 @@ import {
   X,
 } from "lucide-react";
 import type { ReviewMark } from "@/runtime/types/reviews";
-import { Identicon } from "@/ui/design/primitives";
+import { Input, Identicon } from "@/ui/design/primitives";
 import type { PdfAnnotation, PdfPageItem } from "./pdfDocumentModel";
 import { resolveMarkDisplayIndex } from "./pdfPageIdentity";
 import {
@@ -248,7 +248,7 @@ export function PdfWholeScreenSlots({
           <div className="pdf-ws-find">
             <label className="lens-lr-find">
               <Search aria-hidden="true" />
-              <input
+              <Input bare
                 ref={findInputRef}
                 type="search"
                 value={findQuery}

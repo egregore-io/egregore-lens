@@ -276,7 +276,7 @@ export function sharedDiscussions(host: DiscussionHost, former: FormerComments):
     const { expect_file_id: id, expect_file_target: seenTarget, expect_file_renames: seenRenames, expect_project_id: project, ...settings } = structuredClone(options ?? {});
     const shown = { id, target: seenTarget, project, renames: seenRenames };
     const opening = asked.kind === "file"
-      ? files.opening(() => files.find(path), shown)
+      ? files.opening(() => files.find(path), asked.revision ? { target: seenTarget, project } : shown, undefined, asked.revision !== undefined)
       : files.opening(((subject) => () => files.range(subject))({ path, projectId: asked.projectId, fileId: asked.fileId }), shown,
         structuredClone({ range: asked.range, quote: asked.quote }));
     const open = openOn(asked.kind, opening);

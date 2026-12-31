@@ -1196,9 +1196,17 @@ test("queryDaemonWorkingAgents reads real framed agents.roster IPC and excludes 
       const len = buf.readUInt32BE(0);
       if (buf.length < 4 + len) return;
       const req = JSON.parse(buf.subarray(4, 4 + len).toString("utf8"));
-      assert.equal(req.call.method, "agents.roster");
+      const registering = req.call.method === "local.operator.proof.register";
+      if (!registering) {
+        assert.equal(req.operatorProof.action, "daemon.ipc");
+        assert.ok(["agents.roster", "agent.doctor"].includes(req.call.method));
+      }
       assert.equal(req.token, "tok-roster-test");
-      const payload = Buffer.from(JSON.stringify(nextReply));
+      const response = registering ? { result: { daemonBootId: "boot", attestation: {
+        daemonBootId: "boot", pid: process.pid, pubkey: req.call.params.pubkey,
+        issuedAtMs: Date.now(), expiresAtMs: Date.now() + 600_000, sig: "fixture",
+      } } } : req.call.method === "agent.doctor" ? { result: { daemonVersion: "1.2.3" } } : nextReply;
+      const payload = Buffer.from(JSON.stringify({ version: 1, requestId: req.requestId, ...response }));
       const head = Buffer.alloc(4);
       head.writeUInt32BE(payload.length);
       conn.end(Buffer.concat([head, payload]));
@@ -1208,10 +1216,12 @@ test("queryDaemonWorkingAgents reads real framed agents.roster IPC and excludes 
   await new Promise((resolve) => server.listen(sockPath, resolve));
   fs.writeFileSync(
     path.join(nexusHome, "daemon-ipc-endpoint.json"),
-    JSON.stringify({ version: 1, path: sockPath, token: "tok-roster-test", pid: process.pid }),
+    JSON.stringify({ version: 1, path: sockPath, token: "tok-roster-test", daemonBootId: "boot", pid: process.pid }),
   );
 
   try {
+    const { probeDaemonVersion } = require("./nexusSupervisor.cjs");
+    assert.equal((await probeDaemonVersion(nexusHome, 1000)).version, "1.2.3");
     const res = await queryDaemonWorkingAgents(nexusHome, 1000);
     assert.equal(res.ok, true);
     assert.equal(res.workingAgents.length, 1);

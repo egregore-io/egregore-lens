@@ -24,8 +24,13 @@ process.on("SIGTERM", () => end("signal"));
 const socket = path.join(home, "ipc-" + process.pid);
 net.createServer(s => { let got = Buffer.alloc(0); s.on("error", () => {}); s.on("data", chunk => { got = Buffer.concat([got, chunk]);
   if (got.length < 4 || got.length < 4 + got.readUInt32BE(0)) return;
-  const { token, call } = JSON.parse(got.subarray(4)); const accepted = token === "made-up" && call.method === "local.daemon.shutdown" && call.params.processId === process.pid;
-  const body = Buffer.from(JSON.stringify({ result: { accepted } })), head = Buffer.alloc(4); head.writeUInt32BE(body.length); s.end(Buffer.concat([head, body]));
+  const { token, call, requestId, operatorProof } = JSON.parse(got.subarray(4));
+  const accepted = operatorProof?.action === "daemon.ipc" && token === "made-up" && call.method === "local.daemon.shutdown" && call.params.processId === process.pid;
+  const daemonBootId = "boot_" + process.pid;
+  const result = call.method === "local.operator.proof.register" ? { daemonBootId, attestation: {
+    daemonBootId, pubkey: call.params.pubkey, pid: process.ppid, issuedAtMs: Date.now(),
+    expiresAtMs: Date.now() + 600000, sig: "fixture" } } : { accepted };
+  const body = Buffer.from(JSON.stringify({ version: 1, requestId, result })), head = Buffer.alloc(4); head.writeUInt32BE(body.length); s.end(Buffer.concat([head, body]));
   if (accepted) end("asked"); }); }).listen(socket, () => {
   fs.writeFileSync(path.join(home, "daemon-ipc-endpoint.json"), JSON.stringify({ path: socket, pid: process.pid, token: "made-up", daemonBootId: "boot_" + process.pid }));
   note("started"); });

@@ -1118,7 +1118,10 @@ export class SessionOutgoingRows {
       local.status === "sending" ||
       (!isSettled(local.status) && Boolean(suppressedClientIds?.has(local.clientMessageId)));
     const buildPost = (local: Submission, canonicalEcho?: NexusConversationRow): NexusConversationRow => {
+      // Replacing a numbered echo with a transcript index makes a saved
+      // prompt sort as legacy history, ahead of every numbered answer.
       const order: NexusRowOrder =
+        (canonicalEcho?.order?.kind === "step" ? canonicalEcho.order : undefined) ??
         local.orderKey ??
         (canonicalEcho
           ? canonicalEcho.order ?? {

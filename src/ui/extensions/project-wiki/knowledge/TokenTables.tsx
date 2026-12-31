@@ -1,5 +1,7 @@
+import { Input } from "@/ui/design/primitives";
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { Token } from "@/ui/design/tokens/tokenRegistry";
+import { placeInFile } from "@/ui/theme-file/themeFile";
 import { useExampleCss, Wear } from "./LiveExample";
 import { THEME_TOKENS, hexOf, movedBy, tokenOf } from "./tokenFacts";
 
@@ -58,7 +60,7 @@ function SampleRow({ name, example, counted }: { name: string; example?: string;
   const sample = <Sample name={name} gone={gone} onGo={() => setGone(!gone)} />;
   return (
     <tr>
-      <td><code>--lens-{name}</code><small>{tokenOf(`--lens-${name}`)?.for}</small></td>
+      <td><code>{name}</code><small>{tokenOf(`--lens-${name}`)?.for}</small></td>
       <td><div className="kb-pair" ref={pair}>
         <Wear className="kb-sample">{sample}</Wear>
         {example ? <Wear wears={example} className="kb-sample">{sample}</Wear> : <Wear look={{ mode: "light", surface: "glass" }} className="kb-sample">{sample}</Wear>}
@@ -118,7 +120,7 @@ export function TokenReference() {
   const shown = useMemo(() => {
     const words = find.toLowerCase().split(/\s+/).filter(Boolean);
     return THEME_TOKENS.filter(token => (words.length || group ? !group || groupOf(token) === group : isBasic(token))
-      && words.every(word => `${token.name} ${token.for} ${groupOf(token)}`.toLowerCase().includes(word)));
+      && words.every(word => `${placeInFile(token)} ${token.name} ${token.for} ${groupOf(token)}`.toLowerCase().includes(word)));
   }, [find, group]);
   const values = useMemo(() => {
     if (!ready) return null;
@@ -131,7 +133,7 @@ export function TokenReference() {
   return (
     <>
       <div className="kb-find-tokens">
-        <input type="search" aria-label="Search the tokens" placeholder="dialog, radius, duration" value={find}
+        <Input bare type="search" aria-label="Search the tokens" placeholder="dialog, radius, duration" value={find}
           onChange={event => { setFind(event.target.value); if (event.target.value) setGroup(""); }} />
         <select aria-label="Part of Lens" value={group} onChange={event => { setGroup(event.target.value); setFind(""); }}>
           <option value="">Basic tokens</option>
@@ -142,8 +144,8 @@ export function TokenReference() {
       <p className="kb-quiet" role="status">{shown.length} {shown.length === 1 ? "token" : "tokens"}{!find && !group ? ", the basic ones" : ""}</p>
       <div hidden ref={dark}><Wear><i /></Wear></div>
       <div hidden ref={light}><Wear look={{ mode: "light", surface: "glass" }}><i /></Wear></div>
-      {values && shown.length > 0 && <Table className="kb-reference" head={["Token", "Dark", "Light"]} rows={shown.map((token, at) => [
-        <><code>{token.name}</code><small>{token.for}</small></>,
+      {values && shown.length > 0 && <Table className="kb-reference" head={["In theme.json", "Dark", "Light"]} rows={shown.map((token, at) => [
+        <><code>{placeInFile(token)}</code><small>{token.for}</small></>,
         <ValueCell token={token} value={values.dark[at]} mode="dark" />, <ValueCell token={token} value={values.light[at]} mode="light" />,
       ])} />}
     </>

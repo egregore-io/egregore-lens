@@ -113,6 +113,12 @@ _slots = BoundedSemaphore(4)
 _rotation = Lock()
 
 
+def _status_options():
+    from lens import desktop_proof
+
+    return {"status_reader": desktop_proof.read_login_status} if desktop_proof.is_desktop_backend() else {}
+
+
 def _connect(**kwargs):
     from egregore.nexus.program import connect_program_sync
 
@@ -242,7 +248,8 @@ def _run(
 
     def call():
         prog = _connect(
-            name="lens", child=child, nexus_home=home, project="default", force_refresh=fresh
+            name="lens", child=child, nexus_home=home, project="default", force_refresh=fresh,
+            **_status_options(),
         )
         _validated(
             prog,
@@ -382,7 +389,7 @@ def gateway_token(
 
     def exchange(p):
         def read(refresh):
-            tok = p.gateway_token_sync(origin=origin, force_refresh=refresh)
+            tok = p.gateway_token_sync(origin=origin, force_refresh=refresh, **_status_options())
             tok_changed = getattr(tok, "content_changed", False)
             if tok_changed is True:
                 try:

@@ -1,3 +1,4 @@
+import { Input } from "@lens/plugin";
 import { useEffect, useRef, useState, type DragEvent, type KeyboardEvent, type PointerEvent } from "react";
 import { Eye, EyeOff, Plus, Volume2, VolumeX, X } from "lucide-react";
 import sampleSource from "../assets/context.webm?inline";
@@ -544,7 +545,7 @@ export function TimelinePane({
         }}
       >
         {isRenaming ? (
-          <input
+          <Input bare
             type="text"
             className="lv-lab-input"
             aria-label={`Rename ${layer.name}`}

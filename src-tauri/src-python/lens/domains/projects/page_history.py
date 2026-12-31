@@ -21,7 +21,7 @@ from lens.schemas.projects import (
     ProjectDocSummary, ProjectPageCaptureOutcome, ProjectPageCapturePendingResult, ProjectPageDiffArgs,
     ProjectPageDiffResult, ProjectPageEnrollArgs, ProjectPageEnrollResult, ProjectPageFinishPartialArgs,
     ProjectPageHistoryArgs, ProjectPageHistoryResult, ProjectPageInventoryArgs,
-    ProjectPageInventoryResult, ProjectPageStateResult,
+    ProjectPageInventoryResult, ProjectPageStateResult, ProjectGitStatusResult,
 )
 
 _log = logging.getLogger(__name__)
@@ -55,6 +55,14 @@ def project_page_state(body: ProjectPageInventoryArgs) -> ProjectPageStateResult
     home = _home(body.project_id)
     state = nh.repository_state(home, runner=nh.GitRunner(home))
     return ProjectPageStateResult.model_validate(state, from_attributes=True)
+
+
+def project_git_status(body: ProjectPageInventoryArgs) -> ProjectGitStatusResult:
+    home = _home(body.project_id)
+    from lens.domains.projects import project_git
+
+    status = project_git.get_project_git_status(home)
+    return ProjectGitStatusResult.model_validate(status, from_attributes=True)
 
 
 def project_page_capture_pending(body: ProjectPageInventoryArgs) -> ProjectPageCapturePendingResult:

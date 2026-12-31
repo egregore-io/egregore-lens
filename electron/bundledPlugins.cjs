@@ -2,10 +2,14 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { execFile } = require("node:child_process");
-const { promisify } = require("node:util");
 
-const run = promisify(execFile);
+async function readPlugins(home, call) {
+  const { askNexus, nexusEndpoint } = require("./sharedDiscussionsHost.bundle.cjs");
+  const { result, error } = await askNexus(await nexusEndpoint(home), call);
+  if (error || !Array.isArray(result?.plugins)) throw new Error("Nexus plugin list unavailable");
+  return result.plugins;
+}
+
 const marker = home => path.join(home, ".lens-default-plugins-installed");
 
 // Nexus registers and enables missing entries from its plugins directory
@@ -24,7 +28,7 @@ function bundledPluginEnv({ runtimeDir, nexusHome, env }) {
   };
 }
 
-async function ensureBundledPlugins({ env, resourcesPath }, execute = run) {
+async function ensureBundledPlugins({ env, resourcesPath }, query = readPlugins) {
   const root = env.NEXUS_RUNTIME_DIR || path.join(resourcesPath, "nexus");
   if (env.NEXUS_BUNDLED_PLUGINS_AUTO_REGISTER === "0" ||
       env.NEXUS_BUNDLED_PLUGINS_REFRESH_ONLY === "1" ||
@@ -33,10 +37,9 @@ async function ensureBundledPlugins({ env, resourcesPath }, execute = run) {
   if (!fs.existsSync(file)) return;
   const { defaultPlugins } = JSON.parse(await fs.promises.readFile(file, "utf8"));
   if (!defaultPlugins?.length) return;
-  const { stdout } = await execute(path.join(root, "bin", process.platform === "win32" ? "nexus.exe" : "nexus"),
-    ["plugins", "list", "--json"], { env, timeout: 10000, windowsHide: true });
+  const plugins = await query(env.NEXUS_HOME, { mode: "query", method: "plugin.list", params: {} });
   // Existing disabled entries are an operator choice. Never enable them here.
-  const registered = new Set(JSON.parse(stdout).map(row => row.id));
+  const registered = new Set(plugins.map(row => row.record.id));
   const missing = defaultPlugins.filter(id => !registered.has(id));
   if (missing.length) throw new Error(`Nexus did not register bundled plugins: ${missing.join(", ")}`);
   await fs.promises.writeFile(marker(env.NEXUS_HOME), "installed\n", { mode: 0o600 });

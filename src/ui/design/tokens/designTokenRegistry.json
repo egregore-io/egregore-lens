@@ -7862,6 +7862,54 @@
       "consumerScope": "app-wide"
     },
     {
+      "name": "--lens-access-line",
+      "kind": "border",
+      "source": "foundation",
+      "foundationFiles": [
+        "src/ui/design/foundations/elevation.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [],
+      "consumerScope": "app-wide"
+    },
+    {
+      "name": "--lens-access-strength",
+      "kind": "elevation",
+      "source": "foundation",
+      "foundationFiles": [
+        "src/ui/design/foundations/elevation.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [],
+      "consumerScope": "app-wide"
+    },
+    {
+      "name": "--lens-access-faint",
+      "kind": "elevation",
+      "source": "foundation",
+      "foundationFiles": [
+        "src/ui/design/foundations/elevation.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [],
+      "consumerScope": "app-wide"
+    },
+    {
+      "name": "--lens-access-shadow",
+      "kind": "elevation",
+      "source": "foundation",
+      "foundationFiles": [
+        "src/ui/design/foundations/elevation.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [],
+      "consumerScope": "app-wide"
+    },
+    {
       "name": "--lens-brief-bubble-shadow",
       "kind": "elevation",
       "source": "foundation",
@@ -8361,6 +8409,18 @@
       "source": "foundation",
       "foundationFiles": [
         "src/ui/features/chat/chatWatermarkPlacement.ts"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [],
+      "consumerScope": "app-wide"
+    },
+    {
+      "name": "--lens-view-list",
+      "kind": "space",
+      "source": "foundation",
+      "foundationFiles": [
+        "src/ui/theme-views/viewParts.css"
       ],
       "appearanceKeys": [],
       "runtimeWriter": false,

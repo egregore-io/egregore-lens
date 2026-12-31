@@ -29,7 +29,7 @@ import {
 } from "@/ports/comments/CommentsPort";
 import { logRendererEvent } from "@/lib/rendererLog";
 import { ticketOwnerDisplay } from "@/lib/ticketOwnerDisplay";
-import { mentionedNames, threadRecipients, type OwnerPolicy } from "@/threads/recipients";
+import { mentionedNames, startsWithMention, threadRecipients, type OwnerPolicy } from "@/threads/recipients";
 export { mentionedNames, resolveMentionTargets, notLiveAgent, notOneLiveAgent } from "@/threads/recipients";
 
 /** A target is a live agent when its provider reports it present (online or offline). */
@@ -117,10 +117,19 @@ export function resolveCommentRecipients(
   }
   const live = all.filter(isLiveTarget);
   const ownerTarget = delivery.ownerLinkId ? all.find((target) => target.linkId === delivery.ownerLinkId) ?? null : null;
+  const ownerLabel = delivery.ownerId ? delivery.ownerLabel : null;
+  const known = all.map(t => t.label);
+  const leading = startsWithMention(text, ownerLabel ? [...known, ownerLabel] : known);
   const resolved = threadRecipients<CommentDeliveryTarget>(text, {
-    ownerPolicy, owner: ownerTarget, ownerLabel: delivery.ownerId ? delivery.ownerLabel : null,
-    live, known: all.map(t => t.label), label: t => t.label, identity: agentKey,
-    reply: answered === undefined ? undefined : replyTargets(answered, live, out),
+    ownerPolicy, owner: ownerTarget, ownerLabel,
+    live, known, label: t => t.label, identity: agentKey,
+    // Leading @mentions replace the reply target completely (even on required-owner
+    // decisions), and must not warn about an offline agent the user explicitly replaced.
+    reply: answered === undefined
+      ? undefined
+      : leading
+        ? { author: null, recipients: [] }
+        : replyTargets(answered, live, out),
   });
   for (const target of resolved.targets) {
     include(target, ownerTarget && agentKey(target) === agentKey(ownerTarget) ? "owner" : "mention");

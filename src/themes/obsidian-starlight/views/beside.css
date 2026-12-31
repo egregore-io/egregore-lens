@@ -1,0 +1,40 @@
+/* Without a layer, as the look of the brief itself (agentBriefRail.css): what lies in a layer could not reach over it. */
+.nx-brief-rail:has(> .sl-beside) { display: block; }
+.sl-view.sl-beside {
+  display: flex; flex-direction: column; gap: .625rem; block-size: 100%; box-sizing: border-box; padding: .875rem; overflow: auto; scrollbar-width: thin; container: sl-beside / inline-size;
+  & > * { flex: none; }
+
+  & > header {
+    position: relative; isolation: isolate; display: flex; flex-direction: column; justify-content: space-between; min-block-size: 11.5rem; overflow: hidden; border-radius: var(--lens-radius-xl); box-shadow: 0 0 0 1px var(--lens-border-default); color: var(--lens-picture-ink);
+    & > .lens-picture { z-index: -2; }
+    & > div:last-child { display: flex; align-items: flex-end; gap: .75rem; margin-block-start: auto; padding: 2.5rem .9375rem .8125rem; background: var(--sl-name-ground); & > div:last-child { min-inline-size: 0; } }
+    & small, & .nx-brief-status { color: inherit; }
+    & small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    & .nx-brief-name { color: inherit; font-size: 1.5rem; & svg { color: inherit; } }
+    & .nx-brief-back { color: inherit; }
+  }
+  & > .nx-brief-actions { padding: 0; }
+
+  & .sl-beside-plate {
+    min-inline-size: 0; padding: .875rem 1rem; border-radius: var(--lens-radius-xl); background: var(--sl-plate); box-shadow: var(--sl-rim);
+    & > h3 { display: flex; justify-content: space-between; align-items: baseline; margin-block-end: .375rem; color: var(--lens-text-primary); font-size: var(--lens-text-base); font-weight: 560; letter-spacing: -.02em; & > span { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } & small { flex: none; color: var(--lens-text-muted); font-size: var(--lens-text-note); font-weight: 400; } }
+    & .nx-brief-headline { padding-block-start: 0; font-size: var(--lens-text-base); }
+    & .nx-brief-group-title { margin-block: .375rem .125rem; }
+  }
+  &[data-stale] .nx-brief-main > :not(.nx-brief-headline) { opacity: .65; }
+  & .sl-beside-part { flex: 1 0 auto; display: flex; padding-block-end: 0; & > .nx-brief-subview { flex: 1; min-inline-size: 0; margin: 0; padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; } & .nx-brief-list { overflow: visible; } }
+
+  /* Every section has its key, and all of them are always in sight. */
+  & > nav {
+    position: sticky; inset-block-end: -.875rem; z-index: 2; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 2px; margin: auto -.875rem -.875rem; padding: .375rem max(.5rem, var(--sl-corner)) .5rem .5rem; background: var(--lens-plate-center); box-shadow: 0 -1px 0 var(--lens-border-subtle);
+    & > button {
+      position: relative; display: grid; justify-items: center; gap: .125rem; min-inline-size: 0; padding: .3125rem 0 .25rem; border: 0; border-radius: var(--lens-radius-lg); background: none; color: var(--lens-text-muted); font: inherit; font-size: var(--lens-text-micro); line-height: 1.2; cursor: pointer;
+      & > svg { inline-size: 1.0625rem; block-size: 1.0625rem; }
+      & > span { max-inline-size: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      & > small { position: absolute; inset: .125rem auto auto calc(50% + .5625rem); color: var(--lens-text-primary); font-size: inherit; font-variant-numeric: tabular-nums; }
+      &:hover { background: var(--lens-bg-hover); color: var(--lens-text-primary); }
+      &[aria-pressed="true"] { background: var(--lens-surface-selected); color: var(--lens-text-primary); }
+      &[data-attention] > svg { color: var(--lens-warning); }
+    }
+  }
+}

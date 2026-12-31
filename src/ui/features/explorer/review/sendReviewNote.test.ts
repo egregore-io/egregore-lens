@@ -5,8 +5,7 @@ import type { CommentEntry } from "@/runtime/types/comments";
 import { reviewSendReportLines, sendWaitingReviewNotes, type WaitingReviewNote } from "./sendReviewNote";
 import { addressingPort, kitDelivery, nexusSend, rosterAgent } from "./reviewSendTestKit";
 
-// the review Send is a parser. Each waiting note goes to its owner plus the
-// agents its own text mentions, resolved at Send, one ordinary Nexus send each; no Retry.
+// Resolve each waiting note independently at Send. A leading mention replaces the owner.
 
 const owner = rosterAgent("triage-id", "triage");
 const worker = rosterAgent("bot-id", "bot");
@@ -93,13 +92,13 @@ it("an owner stored by id with no target at all is unreachable; it is never foun
   ]);
 });
 
-it("sends every note to whom the delivery named at the press, also when its agent is gone by then", async () => {
+it("a leading mention replaces the owner even if the named agent becomes unavailable", async () => {
   const nexus = nexusSend({ bot: "This agent is no longer available on the connected Gateway." });
   const delivery = kitDelivery([], { rosterTargets: [owner, worker], owner, send: nexus.send });
   const report = await run({ bodies: { t1: "@bot note", t2: "@bot another" }, delivery }).result;
-  expect(nexus.send.mock.calls.map(([target]) => target.direct?.agentId)).toEqual(["triage-id", "bot-id", "triage-id", "bot-id"]);
+  expect(nexus.send.mock.calls.map(([target]) => target.direct?.agentId)).toEqual(["bot-id", "bot-id"]);
   expect(reviewSendReportLines(report)).toEqual({
-    sent: "Sent to @triage", problems: ["Not sent to @bot: This agent is no longer available on the connected Gateway."],
+    sent: null, problems: ["Not sent to @bot: This agent is no longer available on the connected Gateway.", "None of the 2 comments was sent. They are still here."],
   });
 });
 

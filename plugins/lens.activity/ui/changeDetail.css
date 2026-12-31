@@ -1272,9 +1272,11 @@
 }
 
 .chg-ln {
+  --chg-number: 3.375rem;
+  --chg-marked: color-mix(in srgb, var(--lens-text-primary) 14%, transparent);
   position: relative;
   display: grid;
-  grid-template-columns: 3.375rem 1.125rem minmax(0, 1fr) auto;
+  grid-template-columns: var(--chg-number) 1.125rem minmax(0, 1fr) auto;
   color: var(--lens-syntax-plain);
   padding-right: var(--lens-space-3);
 
@@ -1300,10 +1302,6 @@
   }
   & s { text-decoration: none; }
 
-  &.is-sel {
-    background: var(--lens-surface-selected);
-    box-shadow: inset 2px 0 0 var(--lens-text-primary);
-  }
   &:hover .chg-ln-add,
   & .chg-ln-add:focus-visible {
     opacity: 1;
@@ -1318,6 +1316,14 @@
     background: color-mix(in srgb, var(--lens-diff-removed) 11%, transparent);
   }
   &.is-del u { color: var(--lens-diff-removed); }
+
+  /* After the grounds above and over them: an added line that is marked stays an added line. */
+  &.is-sel {
+    background-image: linear-gradient(var(--chg-marked), var(--chg-marked));
+    box-shadow: inset 2px 0 0 var(--lens-text-primary);
+
+    & i { color: var(--lens-text-primary); }
+  }
 
   /* Quiet moved lines */
   &.is-mv {
@@ -1369,7 +1375,8 @@
 /* Code line comment controls, file header notes, verdict bar, and Comments side panel */
 .chg-ln-add {
   position: absolute;
-  left: 0.1875rem;
+  /* Between the number and the code, so that the number can be read. */
+  left: calc(var(--chg-number) - 0.5625rem);
   top: 0.0625rem;
   width: 1.25rem;
   height: 1.25rem;
@@ -2087,7 +2094,8 @@
     overflow-x: auto;
   }
   & .chg-ln {
-    grid-template-columns: 2.875rem 1rem minmax(0, 1fr) auto;
+    --chg-number: 2.875rem;
+    grid-template-columns: var(--chg-number) 1rem minmax(0, 1fr) auto;
   }
 }
 
@@ -2099,11 +2107,16 @@
   padding: 0.375rem 0;
 
   & .chg-ln.chg-sp-cell {
-    grid-template-columns: 2.625rem minmax(0, 1fr) auto;
+    /* No column for a sign here: the + has its room between the number and the code. */
+    --chg-number: 3.25rem;
+    grid-template-columns: var(--chg-number) minmax(0, 1fr) auto;
     padding-right: var(--lens-space-2);
 
     & i {
-      padding-right: 0.625rem;
+      padding-right: 1.3125rem;
+    }
+    & .chg-ln-add {
+      left: calc(var(--chg-number) - 1.28125rem);
     }
     & > span.chg-ln-code {
       overflow-wrap: break-word;
@@ -2127,7 +2140,34 @@
   }
 }
 
-/* Comments stacked below the diff so both code and comment stay visible together */
+/* The diff and its comments: beside each other where there is room, else below */
+.chg-dfm {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  container: diff-and-comments / inline-size;
+}
+.chg-dfm-in {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+.chg-dfm .chg-panel-close { flex: none; }
+.chg-dfm .chg-panel-dock { display: none; margin-left: auto; }
+@container diff-and-comments (min-width: 52rem) {
+  .chg-dfm .chg-panel-dock { display: inline-grid; }
+  .chg-dfm-in[data-notes="right"] {
+    flex-direction: row;
+
+    & > .chg-df-panel {
+      flex: 0 0 clamp(17rem, 34%, 25rem);
+      min-height: 0;
+      border-top: 0;
+      border-left: 1px solid var(--lens-border-strong);
+    }
+  }
+}
 .chg-df-panel {
   flex: 0 0 44%;
   min-height: 11rem;
@@ -2246,7 +2286,8 @@
 
 @media (max-width: 600px) {
   .chg-dfb .chg-ln {
-    grid-template-columns: 2.25rem 0.8125rem minmax(0, 1fr) auto;
+    --chg-number: 2.25rem;
+    grid-template-columns: var(--chg-number) 0.8125rem minmax(0, 1fr) auto;
   }
   .chg-dfb .chg-ln i {
     padding-right: 0.4375rem;

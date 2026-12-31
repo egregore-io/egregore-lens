@@ -10,6 +10,7 @@ import socket
 import struct
 import subprocess
 
+from lens import desktop_proof
 from lens.trace_context import resolve_nexus_home
 
 caller = ContextVar("ticket_caller", default=None)
@@ -75,20 +76,27 @@ def identify(pid, service):
                     ):
                         return "done-check", "service"
         else:
-            result = subprocess.run(
-                [_running_nexus(), "agents", "doctor", "--json"],
-                check=False,
-                timeout=5,
-                capture_output=True,
-                stdin=subprocess.DEVNULL,
-            )
-            # Doctor also exits 1 with a complete report if another agent is unhealthy.
-            if result.returncode not in (0, 1):
-                raise ValueError("Nexus diagnostic unavailable")
+            if desktop_proof.is_desktop_backend():
+                home = resolve_nexus_home()
+                if home is None:
+                    raise ValueError("Missing Nexus home")
+                report = desktop_proof.read_desktop_status(home, "agent.doctor", 5)
+            else:
+                result = subprocess.run(
+                    [_running_nexus(), "agents", "doctor", "--json"],
+                    check=False,
+                    timeout=5,
+                    capture_output=True,
+                    stdin=subprocess.DEVNULL,
+                )
+                # Doctor also exits 1 with a complete report if another agent is unhealthy.
+                if result.returncode not in (0, 1):
+                    raise ValueError("Nexus diagnostic unavailable")
+                report = json.loads(result.stdout)
             after = dict(_ancestors(pid))
             matches = {
                 row["agentId"]
-                for row in json.loads(result.stdout)["agents"]
+                for row in report["agents"]
                 if row.get("registryActive") is True
                 and row.get("observedPidAlive") is True
                 and row.get("registryOsPid") in before

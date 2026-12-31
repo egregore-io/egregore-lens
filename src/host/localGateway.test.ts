@@ -5,7 +5,7 @@ import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { localDiscussionsSource, localGateway, onLocalGatewayChange } from "./localGateway";
+import { localDiscussionsSource, onLocalGatewayChange } from "./localGateway";
 
 let home: string;
 let daemon: Server | null = null;
@@ -27,23 +27,12 @@ async function nexus(answer: object, url = "http://127.0.0.1:47000/") {
   }));
   await new Promise<void>(resolve => { daemon!.listen(socket, resolve); });
   writeFileSync(path.join(home, "gateway.json"), JSON.stringify({ url }));
-  writeFileSync(path.join(home, "daemon-ipc-endpoint.json"), JSON.stringify({ path: socket, token: "made-up-endpoint-token" }));
+  writeFileSync(path.join(home, "daemon-ipc-endpoint.json"), JSON.stringify({ path: socket, token: "made-up-endpoint-token", daemonBootId: "boot-local" }));
 }
 
-it("hands out the Gateway and the token", async () => {
-  await nexus({ result: { token: "made-up-operator-token" } });
-  expect(await localGateway(home)()).toEqual({ url: "http://127.0.0.1:47000/", token: "made-up-operator-token" });
-});
-
-it("tells a refusal from a Nexus that does not answer", async () => {
-  await expect(localGateway(home)()).rejects.toThrow("The local Nexus did not answer");
-  await nexus({ error: { code: -32015, message: "local.operator.token requires local operator authority" } });
-  expect(await localGateway(home)()).toBeNull();
-});
-
-it("never hands the token to a Gateway on another computer", async () => {
-  await nexus({ result: { token: "made-up-operator-token" } }, "http://example.org:47000/");
-  await expect(localGateway(home)()).rejects.toThrow(/^The local Nexus did not answer$/);
+it("requires a daemon endpoint even when discovery exists", async () => {
+  writeFileSync(path.join(home, "gateway.json"), JSON.stringify({ url: "http://localhost/" }));
+  await expect(localDiscussionsSource(home)()).rejects.toThrow("The local Nexus did not answer");
 });
 
 it("tells when Nexus writes one of its files, until nobody asks any more", async () => {
@@ -72,15 +61,14 @@ it("localDiscussionsSource falls back to bridge://local only when gateway.json i
   await expect(localDiscussionsSource(home)()).rejects.toThrow(/^The local Nexus did not answer$/);
 });
 
-it("localDiscussionsSource never downgrades a refused token or remote gateway.json", async () => {
-  await nexus({ error: { code: -32015, message: "local.operator.token requires local operator authority" } });
-  expect(await localDiscussionsSource(home)()).toBeNull();
-
+it("uses a loopback Gateway only as a local alias without requesting a bearer", async () => {
+  await nexus({ error: { code: -32015 } });
+  const connected = vi.fn();
+  daemon!.on("connection", connected);
+  expect(await localDiscussionsSource(home)()).toEqual({
+    url: "bridge://local", token: null, daemonBootId: "boot-local", localGateway: "http://127.0.0.1:47000/",
+  });
   writeFileSync(path.join(home, "gateway.json"), JSON.stringify({ url: "http://example.org:47000/" }));
   await expect(localDiscussionsSource(home)()).rejects.toThrow(/^The local Nexus did not answer$/);
-});
-
-it("localDiscussionsSource returns the Gateway and token when gateway.json is present and local", async () => {
-  await nexus({ result: { token: "made-up-operator-token" } });
-  expect(await localDiscussionsSource(home)()).toEqual({ url: "http://127.0.0.1:47000/", token: "made-up-operator-token" });
+  expect(connected).not.toHaveBeenCalled();
 });

@@ -1476,3 +1476,95 @@ describe("bridgeAgents", () => {
     }
   });
 });
+
+it("fences roster rows by the live snapshot and caches the viewer by IPC boot", async () => {
+  const mock = createMockTransport({ onRequest: async () => ({ name: "person", project: "default", nodeId: "local" }) });
+  const hub = new BridgeLiveHub(mock.transport);
+  const store = makeStore(vi.fn());
+  let bootId = "stale";
+  const controller = new BridgeAgentsController(hub,
+    async () => ({ livePosition: { bootId, liveSeq: 1 }, agents: [makeAgent()] }),
+    update => store.applyBridgeRoster(update), error => store.applyBridgeRosterError(error));
+  try {
+    controller.start();
+    hub.start();
+    mock.emitRef.current?.({ type: "status", status: { available: true, daemonBootId: "ipc", capabilities: ["agents"] } });
+    mock.emitRef.current?.({ type: "subscribed", daemonBootId: "ipc", snapshot: { bootId: "live" }, replay: [] });
+    await vi.waitFor(() => expect(store.getSnapshot().errors.members).toBeTruthy());
+    expect(store.getSnapshot().members).toHaveLength(0);
+    bootId = "live";
+    await controller.refresh();
+    expect(store.getSnapshot().members).toHaveLength(1);
+    expect(isRosterCurrentForAuthority(store.getSnapshot())).toBe(true);
+    mock.requestSpy.mockClear();
+    await controller.refresh();
+    expect(mock.requestSpy).not.toHaveBeenCalled();
+  } finally {
+    controller.stop();
+    hub.stop();
+    store.dispose();
+  }
+});
+
+it("reads the roster on the new grant before prompting and starting after local Gateway discovery or a port change", async () => {
+  const mock = createMockTransport({
+    capabilities: ["agents", "send", "operator_proof", "agent_lifecycle"],
+    onRequest: async () => ({ name: "person", project: "default", nodeId: "local" }),
+  });
+  const previous = window.lensElectron;
+  const saved = localStorage.getItem(LOCAL_NODE_ADDRESS_STORAGE_KEY);
+  localStorage.removeItem(LOCAL_NODE_ADDRESS_STORAGE_KEY);
+  Object.defineProperty(window, "lensElectron", { configurable: true, value: { bridgeLive: mock.transport } });
+  let address: string | null = null;
+  const ctx = makeCtx(vi.fn(async (verb: string) => verb === "status"
+    ? { configured: true, connected: true, recordingMode: "bridge", nodeId: "local", localGatewayUrl: address }
+    : {}));
+  const sent: string[] = [];
+  let grant = 0;
+  let rosterGrant = -1;
+  Object.assign(ctx, { nexus: {
+    retire: () => { grant++; },
+    connect: async () => {
+      const current = grant;
+      return { daemonBootId: "boot", nodeId: "local", signal: new AbortController().signal, current: () => grant === current,
+        transport: { write: async (bytes: Uint8Array) => {
+          const { method, params } = JSON.parse(new TextDecoder().decode(bytes));
+          const encode = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
+          if (method === "agents.roster") {
+            rosterGrant = current;
+            return encode({ daemonBootId: "boot", livePosition: { bootId: "boot", liveSeq: 1 }, agents: [makeAgent()] });
+          }
+          if (method !== "live.command" || rosterGrant !== current) throw { state: "not_reached" };
+          sent.push(params.method);
+          return encode({ ok: true, status: "done", callId: params.callId, result: { sessionId: "s_worker" } });
+        } } };
+    },
+  } });
+  const ui = new NexusUi(ctx);
+  try {
+    await vi.waitFor(() => expect(mock.emitRef.current).toBeTruthy());
+    mock.connect("boot");
+    await vi.waitFor(() => expect(ui.store.getSnapshot().status?.gatewayUrl).toBe(LOCAL_BRIDGE_AUTHORITY));
+    for (const url of ["http://127.0.0.1:4100", "http://127.0.0.1:4200"]) {
+      const old = grant;
+      address = url;
+      await ui.store.refresh();
+      expect(ui.store.getSnapshot().status?.gatewayUrl).toBe(url);
+      expect(grant).toBeGreaterThan(old);
+      await vi.waitFor(() => expect(rosterGrant).toBe(grant));
+      const prompt = await ui.bridgeCommands.promptChat({ name: "worker", agentId: "a_worker",
+        expectedSessionId: "s_worker", text: "hello", clientMessageId: "prompt-" + grant });
+      const start = await ui.bridgeCommands.spawnAgent({ kind: "claude", callId: "start-" + grant });
+      expect([prompt.status, start.status]).toEqual(["done", "done"]);
+      address = null;
+      await ui.store.refresh();
+      expect(ui.store.getSnapshot().status?.localGatewayUrl).toBeNull();
+    }
+    expect(sent).toEqual(["chat.prompt", "agent.spawn", "chat.prompt", "agent.spawn"]);
+  } finally {
+    ui.dispose();
+    Object.defineProperty(window, "lensElectron", { configurable: true, value: previous });
+    if (saved === null) localStorage.removeItem(LOCAL_NODE_ADDRESS_STORAGE_KEY);
+    else localStorage.setItem(LOCAL_NODE_ADDRESS_STORAGE_KEY, saved);
+  }
+});

@@ -129,7 +129,8 @@ describe("linked session pane on its captured Gateway", () => {
         <Conversation params={LINKED} active updateParams={() => {}} />
       </Profiler>,
     );
-    await screen.findByText(`live from ${A}`);
+    // Markdown renders the URL as a separate link. Wait for the whole row.
+    await waitFor(() => expect(container.querySelector(`[data-chat-row-id="live-${A}"]`)).toBeTruthy());
     const show = (preview: unknown) => act(() =>
       emit("session-stream", { ...lane, op: "text_preview", preview }));
     show({ id: "part-1", offset: 0, delta: "Early **reply**" });

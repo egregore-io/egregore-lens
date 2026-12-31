@@ -32,7 +32,7 @@ async function createFakeNexusSource(baseDir, { version = repoVersionLock.nexusV
     path.join(srcDir, "gateway", "package.json"),
     JSON.stringify({ name: "nexus-gateway", version }, null, 2),
   );
-  const sourceCommit = "deadbeef1234";
+  const sourceCommit = "deadbeef".repeat(5);
   await fsp.writeFile(path.join(srcDir, "SOURCE-COMMIT"), `${sourceCommit}\n`);
   await fsp.writeFile(path.join(srcDir, "NEXUS-VERSION"), `${version}\n`);
   for (const binary of repoVersionLock.requiredBinaries.slice(1)) {
@@ -488,6 +488,9 @@ test("supervisor e2e: real spawned bundled Nexus daemon over AF_UNIX + HTTP heal
     const httpPort = probeServer.address().port;
     await new Promise((resolve) => probeServer.close(resolve));
 
+    // The extensionless fake executable uses require even when TMPDIR is
+    // under Lens's ES module package.
+    await fsp.writeFile(path.join(tmp, "package.json"), JSON.stringify({ type: "commonjs" }));
     const nodeBin = process.execPath;
     const mockDaemonScript = `#!${nodeBin}
 const fs = require("node:fs");

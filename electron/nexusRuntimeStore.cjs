@@ -1,9 +1,7 @@
 "use strict";
 
 const { execFile: defaultExecFile, spawn: defaultSpawn } = require("node:child_process");
-const crypto = require("node:crypto");
 const fs = require("node:fs");
-const net = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
 
@@ -810,7 +808,7 @@ function parseWorkingAgentsFromRoster(parsed) {
   return { ok: true, unknown: false, workingAgents, reason: null };
 }
 
-function queryDaemonWorkingAgents(nexusHome, timeoutMs = DEFAULT_SERVICE_HEALTH_TIMEOUT_MS, fsMod = fs) {
+async function queryDaemonWorkingAgents(nexusHome, timeoutMs = DEFAULT_SERVICE_HEALTH_TIMEOUT_MS, fsMod = fs) {
   let info = null;
   try {
     info = JSON.parse(fsMod.readFileSync(path.join(nexusHome, "daemon-ipc-endpoint.json"), "utf8"));
@@ -835,69 +833,14 @@ function queryDaemonWorkingAgents(nexusHome, timeoutMs = DEFAULT_SERVICE_HEALTH_
     return Promise.resolve({ ok: false, unknown: true, workingAgents: [], reason: "endpoint_invalid" });
   }
 
-  const body = Buffer.from(
-    JSON.stringify({
-      version: 1,
-      requestId: crypto.randomUUID(),
-      token: info.token,
-      caller: {
-        name: "operator",
-        project: "default",
-        sessionId: "local-operator",
-        runtimeId: "local-operator",
-        kind: "human",
-        tier: "admin",
-      },
-      call: { mode: "query", method: "agents.roster", params: {} },
-    }),
-  );
-  const head = Buffer.alloc(4);
-  head.writeUInt32BE(body.length);
-
-  return new Promise((resolve) => {
-    let settled = false;
-    const finish = (result) => {
-      if (settled) return;
-      settled = true;
-      if (timer) clearTimeout(timer);
-      try {
-        socket.destroy();
-      } catch {
-        // ignore
-      }
-      resolve(result);
-    };
-    const socket = net.createConnection({ path: rawPath });
-    let answer = Buffer.alloc(0);
-    const timer = setTimeout(
-      () => finish({ ok: false, unknown: true, workingAgents: [], reason: "ipc_timeout" }),
-      timeoutMs,
-    );
-    if (typeof timer.unref === "function") timer.unref();
-    socket.once("error", (err) =>
-      finish({ ok: false, unknown: true, workingAgents: [], reason: err?.code || "ipc_error" }),
-    );
-    socket.once("close", () =>
-      finish({ ok: false, unknown: true, workingAgents: [], reason: "ipc_closed" }),
-    );
-    socket.once("connect", () => socket.write(Buffer.concat([head, body])));
-    socket.on("data", (chunk) => {
-      answer = Buffer.concat([answer, chunk]);
-      if (answer.length < 4) return;
-      const frameLen = answer.readUInt32BE(0);
-      if (frameLen > 4 * 1024 * 1024) {
-        finish({ ok: false, unknown: true, workingAgents: [], reason: "frame_too_large" });
-        return;
-      }
-      if (answer.length < 4 + frameLen) return;
-      try {
-        const parsed = JSON.parse(answer.subarray(4, 4 + frameLen).toString("utf8"));
-        finish(parseWorkingAgentsFromRoster(parsed));
-      } catch {
-        finish({ ok: false, unknown: true, workingAgents: [], reason: "invalid_json" });
-      }
-    });
-  });
+  try {
+    const { askNexus } = require("./sharedDiscussionsHost.bundle.cjs");
+    const reply = await askNexus({ ...info, path: rawPath },
+      { mode: "query", method: "agents.roster", params: {} }, undefined, timeoutMs);
+    return parseWorkingAgentsFromRoster(reply);
+  } catch {
+    return { ok: false, unknown: true, workingAgents: [], reason: "ipc_error" };
+  }
 }
 
 function currentWindowsUserId(env = process.env) {

@@ -911,7 +911,7 @@ describe("PdfFileViewer + FileViewer binary edit integration", () => {
                 value={{
                   surfaceId: "pdf-pane",
                   wholeScreen: true,
-                  ownsLeftRail: true,
+                  ownsLeftRail: false,
                   ownsRightDrawer: true,
                 }}
               >
@@ -1227,7 +1227,7 @@ describe("PdfFileViewer + FileViewer binary edit integration", () => {
               value={{
                 surfaceId: "pdf-deferred",
                 wholeScreen: true,
-                ownsLeftRail: true,
+                ownsLeftRail: false,
                 ownsRightDrawer: true,
               }}
             >
@@ -1479,7 +1479,7 @@ describe("PdfFileViewer + FileViewer binary edit integration", () => {
               value={{
                 surfaceId: "pdf-revert-resave",
                 wholeScreen: true,
-                ownsLeftRail: true,
+                ownsLeftRail: false,
                 ownsRightDrawer: true,
               }}
             >

@@ -26,6 +26,7 @@ import type { McpGrantEffectiveResponse } from "./mcpGrantsApi";
 import type { NexusMember, NexusRuntime } from "./model";
 import type { AccountView } from "./nexusManagerApi";
 import type { NexusUi } from "./runtime";
+import { wearShipped } from "@/ui/theme-views/wearForTests";
 import { NexusSessionStreamStore } from "./sessionStreamStore";
 import type { NexusSnapshot } from "./store";
 
@@ -293,8 +294,9 @@ beforeEach(() => {
   window.localStorage.clear();
 });
 
-afterEach(() => {
+afterEach(async () => {
   cleanup();
+  await wearShipped(null);
   for (const ui of cleanupUis) {
     setAgentGrantsStoreForTest(ui, null);
     setAgentAccountStoreForTest(ui, null);
@@ -550,4 +552,24 @@ describe("AgentBriefRail in Obsidian Deco", () => {
     expect(screen.queryByText(/from others/i)).toBeNull();
     expect(screen.getAllByText("Unknown").length).toBeGreaterThanOrEqual(1);
   });
+});
+
+it("leaves what stands beside a chat to a theme that draws it, with a key for every section", async () => {
+  await wearShipped("obsidian-starlight");
+  const { ui, openConversation } = makeUi();
+  cleanupUis.add(ui);
+  render(<AgentBrief ui={ui} name="Harbor" authority={{ agentId: "agent-harbor", sessionId: "sess-harbor", gatewayUrl: "http://local-test" }} />);
+  const brief = within(screen.getByTestId("nexus-agent-brief"));
+  expect(brief.queryByText("64%")).toBeTruthy();
+  expect(within(brief.getByRole("region", { name: "Now" })).getByText("Wiring the right rail brief")).toBeTruthy();
+  expect(within(brief.getByRole("region", { name: "Beside Harbor" })).getByText("Atlas")).toBeTruthy();
+  fireEvent.click(brief.getByRole("button", { name: "Message" }));
+  expect(openConversation).toHaveBeenCalled();
+  const keys = within(brief.getByRole("navigation", { name: "Parts of the brief" }));
+  expect(keys.getAllByRole("button")).toHaveLength(12);
+  fireEvent.click(keys.getByRole("button", { name: /^Session/ }));
+  expect(brief.getByRole("heading", { name: "This session" })).toBeTruthy();
+  expect(brief.queryByRole("region", { name: "Now" })).toBeNull();
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(brief.getByRole("region", { name: "Now" })).toBeTruthy();
 });

@@ -841,14 +841,14 @@ it("shows a quiet checking-if-merged status while a branch merge check is pendin
   });
 
   render(<ChangesTab store={harness.store} projectId="proj-1" />);
-  await screen.findByText(/Branch feat\/check-status · checking if merged/);
+  await screen.findByText(/Nobody has reviewed it yet · checking if merged/);
 
   pending = false;
   harness.emit({ kind: "repo_refresh", projectId: "proj-1", repo: "/tmp/repo" });
   await waitFor(() => {
     expect(screen.queryByText(/checking if merged/)).toBeNull();
   });
-  expect(screen.getByText("Branch feat/check-status")).toBeTruthy();
+  expect(screen.getByText("Nobody has reviewed it yet")).toBeTruthy();
 });
 
 it("lets the user pick a target branch, walk through by importance and tags, tick, leave one out, merge, undo, and view verified PM words", async () => {

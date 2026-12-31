@@ -2744,6 +2744,8 @@ it("mixed history preferSavedBody refuses reply proof when a reused producer ID 
     sourceSeq: 20,
   };
   const liveDiffOccSameBody = {
+    // An occurrence can change across reconnects. Distinct turns prove reuse.
+    turnId: "new-turn",
     id: "occ-mixed-live-2",
     occurrenceId: "occ-mixed-live-2",
     messageId: "prod-mixed-occ",
@@ -2758,7 +2760,7 @@ it("mixed history preferSavedBody refuses reply proof when a reused producer ID 
     savedHookEvent(2, { kind: "turn_end", data: { reason: "completed" } }, 11),
     savedHookEvent(
       3,
-      { kind: "text", data: { itemId: "prod-mixed-occ", occurrenceId: "occ-mixed-saved-old", text: "1. Shared\n2. List" } },
+      { kind: "text", data: { itemId: "prod-mixed-occ", turnId: "old-turn", occurrenceId: "occ-mixed-saved-old", text: "1. Shared\n2. List" } },
       12,
     ),
     savedHookEvent(4, { kind: "turn_end", data: { reason: "completed" } }, 13),
@@ -3310,7 +3312,8 @@ it.each([
   ["ambiguous live producer", {}, 3],
   ["missing time", { when: 0 }, 2],
   ["whitespace body", { text: " " }, 2],
-  ["conflicting occurrence", { occurrenceId: "other" }, 2],
+  ["same unique reply after occurrence rotation", { occurrenceId: "other" }, 1],
+  ["conflicting occurrence and turn", { occurrenceId: "other", turnId: "other-turn" }, 2],
   ["different body", { text: "Reconnect reply " }, 2],
   ["still streaming", { settled: false }, 2],
   ["different producer", { messageId: "other" }, 2],

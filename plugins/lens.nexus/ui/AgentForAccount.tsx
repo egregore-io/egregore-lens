@@ -1,3 +1,4 @@
+import { Input } from "@lens/plugin";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Search } from "lucide-react";
 import { humanAgentName } from "@/lib/humanLabels";
@@ -73,7 +74,7 @@ export function AgentForAccount({ agents, providerLabel, snapshot, choose, close
         <>
           <label className="nx-pm-choose-find">
             <Search size={14} aria-hidden="true" />
-            <input
+            <Input bare
               autoFocus
               role="combobox"
               aria-expanded="true"

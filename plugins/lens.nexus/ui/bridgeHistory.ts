@@ -1302,7 +1302,13 @@ export class BridgeHistoryController {
     if (session.error === null && session.olderError !== null) {
       return this.retryEarlier(agentId, sessionId);
     }
-    if (session.inFlightLoad) return session.inFlightLoad;
+    if (session.inFlightLoad) {
+      // The pending read may predate the saved pieces that prompted Retry.
+      // Its finally block starts one follow-up for all waiting callers.
+      session.pendingHeadRefresh = true;
+      await session.inFlightLoad;
+      return session.inFlightLoad ?? undefined;
+    }
     cancelRetry(session.headRetry);
     if (!session.pactSourceUnavailable) {
       return this.loadFirstPage(session, { preserveOlderPages: true });

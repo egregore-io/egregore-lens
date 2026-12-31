@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 pub const SINGLE_PROTOCOL: &str = "nexus.processing/v1";
 pub const BATCH_PROTOCOL: &str = "nexus.processing.batch/v1";
 pub const GAP_PROTOCOL: &str = "nexus.recording.gap/v1";
+pub const READ_AUTH_PROTOCOL: &str = "nexus.recording.read_auth/v1";
 pub const DEFAULT_MAX_OPEN_LANES: usize = 24;
 
 struct LanePool {
@@ -411,6 +412,9 @@ pub fn run_hook_runner(
         generation.to_string(),
         max_open_lanes,
     );
+    // Keep the persistent read server closed until the parent daemon privately delivers an
+    // off-disk HMAC read-grant secret over the inherited stdin pipe (`READ_AUTH_PROTOCOL`).
+    let mut read_server: Option<crate::read_server::ReadServerGuard> = None;
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut reader = BufReader::new(stdin.lock());
@@ -431,6 +435,7 @@ pub fn run_hook_runner(
         };
         let proto = req_obj.get("protocol").and_then(Value::as_str).unwrap_or("");
         let response = match proto {
+            READ_AUTH_PROTOCOL => handle_read_auth_init(root, generation, req_obj, &mut read_server),
             BATCH_PROTOCOL => pool.handle_batch(req_obj),
             GAP_PROTOCOL => pool.handle_gap(req_obj),
             _ => pool.handle_single(req_obj),
@@ -443,6 +448,71 @@ pub fn run_hook_runner(
             return 1;
         }
     }
+}
+
+fn handle_read_auth_init(
+    root: &Path,
+    generation: &str,
+    req: &Map<String, Value>,
+    read_server: &mut Option<crate::read_server::ReadServerGuard>,
+) -> Value {
+    let mut resp = Map::new();
+    resp.insert(
+        "protocol".to_string(),
+        Value::String(READ_AUTH_PROTOCOL.to_string()),
+    );
+    if let Some(req_id) = req.get("requestId").and_then(Value::as_str) {
+        resp.insert("requestId".to_string(), Value::String(req_id.to_string()));
+    }
+    resp.insert(
+        "generation".to_string(),
+        Value::String(generation.to_string()),
+    );
+    if read_server.is_some() {
+        resp.insert(
+            "error".to_string(),
+            json!({ "code": "already_initialized" }),
+        );
+        return Value::Object(resp);
+    }
+    let parsed = (|| -> Result<[u8; 32]> {
+        validate_token(
+            req.get("requestId")
+                .ok_or_else(|| RecorderError::new("invalid_request"))?,
+        )?;
+        let req_gen = validate_token(
+            req.get("generation")
+                .ok_or_else(|| RecorderError::new("invalid_request"))?,
+        )?;
+        require(req_gen == generation, "identity_mismatch")?;
+        let secret_hex = req
+            .get("secretHex")
+            .and_then(Value::as_str)
+            .ok_or_else(|| RecorderError::new("invalid_request"))?;
+        require(secret_hex.len() == 64, "invalid_request")?;
+        let bytes = hex::decode(secret_hex).map_err(|_| RecorderError::new("invalid_request"))?;
+        let secret: [u8; 32] = bytes
+            .try_into()
+            .map_err(|_| RecorderError::new("invalid_request"))?;
+        Ok(secret)
+    })();
+    match parsed {
+        Ok(secret) => match crate::read_server::ReadServerGuard::start_with_secret(
+            root, generation, secret,
+        ) {
+            Some(guard) => {
+                *read_server = Some(guard);
+                resp.insert("result".to_string(), json!({ "ok": true }));
+            }
+            None => {
+                resp.insert("error".to_string(), json!({ "code": "read_server_failed" }));
+            }
+        },
+        Err(err) => {
+            resp.insert("error".to_string(), json!({ "code": err.code }));
+        }
+    }
+    Value::Object(resp)
 }
 
 #[cfg(test)]

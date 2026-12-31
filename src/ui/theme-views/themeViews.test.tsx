@@ -9,6 +9,7 @@ import { ThemeViewsRow } from "@/ui/features/app-pages/settings/ThemeViewsRow";
 import asLensDrawsIt from "./as-lens-draws-it/peek-ticket.tsx?raw";
 import { ProjectLandscape } from "@/ui/design/ProjectLandscape";
 import { Picture } from "./Picture";
+import { VIEW_PARTS } from "./viewParts";
 import { loadThemeViews, useThemeViews, wearTheme } from "./themeViews";
 
 const task = {
@@ -197,4 +198,16 @@ it("draws a picture again once its file is repaired, without the place being mad
   await wear(theme({ picture: at }, { [at]: "export default ({ index }) => <i>{index}</i>" }));
   await waitFor(() => expect(room.container.querySelector("[data-picture] > i")?.textContent).toBe("2"));
   expect(room.container.querySelector("svg.pc-scene")).toBeNull();
+});
+
+it("keeps an active filter available when its match leaves a shrinking list", () => {
+  const entries = Array.from({ length: 9 }, (_, i) => `Agent ${i}`);
+  const list = (of: string[]) => <VIEW_PARTS.Few of={of} find={name => name}>{name => <span key={name}>{name}</span>}</VIEW_PARTS.Few>;
+  const view = render(list(entries));
+  fireEvent.click(screen.getByRole("button", { name: "Show all 9" }));
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "Agent 8" } });
+  expect(screen.queryAllByText(/^Agent /)).toHaveLength(1);
+  view.rerender(list(entries.slice(0, 8)));
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "" } });
+  expect(screen.getAllByText(/^Agent /)).toHaveLength(8);
 });

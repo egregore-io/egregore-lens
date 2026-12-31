@@ -13,6 +13,7 @@ import {
 import { ChevronDown, Compass, Folder, GitMerge, KanbanSquare, Network, Plus, Upload, X } from "lucide-react";
 import { fileNameOf } from "@/files/paths";
 import type { Project, ProjectAssetData, ProjectAssetSlot, ProjectDetail, ProjectRuntimeLink } from "@/runtime/types/projects";
+import type { ProjectGitStatus } from "@/runtime/implementations/projectDocs";
 import {
   clearProjectAsset,
   currentActionItemsVisit,
@@ -20,13 +21,14 @@ import {
   listJiraProjectLinks,
   openSettingsLink,
   readProjectAsset,
+  readProjectGitStatus,
   readTeamRoles,
   saveProjectAsset,
   updateProject,
 } from "@/ui/extensions/host";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "@/ui/design/primitives";
 import { ProjectWidgetManagerContext } from "@/ui/design/primitives/projectWidgetSlots";
-import { OneOf, RowButton, RowGroup, SettingLine, TextField } from "@/ui/design/patterns/settingRows";
+import { OneOf, OnOff, RowButton, RowGroup, SettingLine, TextField } from "@/ui/design/patterns/settingRows";
 import { useThemeScopeProps } from "@/ui/design/ThemeScope";
 import { COVERS, ProjectLandscape, coverIndex } from "@/ui/design/ProjectLandscape";
 import { DecoProjectCover } from "@/ui/design/DecoProjectCover";
@@ -216,6 +218,7 @@ export function ProjectSettings({
   const [teamMemberTab, setTeamMemberTab] = useState<"role" | "access" | "work" | undefined>(undefined);
   const [activeRoleCount, setActiveRoleCount] = useState<number | null>(null);
   const [jiraProjectLabel, setJiraProjectLabel] = useState<string | null>(null);
+  const [gitStatus, setGitStatus] = useState<ProjectGitStatus | null>(null);
 
   // Inline folder linking state
   const [linkingFolder, setLinkingFolder] = useState(false);
@@ -276,6 +279,31 @@ export function ProjectSettings({
     setIcon(project.icon ?? "");
   }, [project]);
 
+  const historyEnabled = project.metadata?.historyEnabled !== false;
+
+  const refreshGitStatus = useCallback(
+    (targetId: string) => {
+      if (typeof readProjectGitStatus !== "function") return;
+      void Promise.resolve()
+        .then(() => readProjectGitStatus(targetId))
+        .then((status) => {
+          if (mountedRef.current && projectIdRef.current === targetId) {
+            setGitStatus(status);
+          }
+        })
+        .catch(() => {
+          if (mountedRef.current && projectIdRef.current === targetId) {
+            setGitStatus(null);
+          }
+        });
+    },
+    [],
+  );
+
+  useEffect(() => {
+    setGitStatus(null);
+    refreshGitStatus(project.id);
+  }, [project.id, historyEnabled, refreshGitStatus]);
   const coverRef = readCustomAssetRef(project.metadata, "customCover");
   const iconRef = readCustomAssetRef(project.metadata, "customIcon");
 
@@ -639,6 +667,19 @@ export function ProjectSettings({
       const nextProfile = { ...buildProfile(latest), quietDays: clamped };
       return { metadata: { ...(latest.metadata ?? {}), buildProfile: nextProfile } };
     });
+  };
+
+  const commitHistoryEnabled = (nextEnabled: boolean) => {
+    const targetId = projectIdRef.current;
+    void patchProject(
+      (latest) => ({
+        metadata: { ...(latest.metadata ?? {}), historyEnabled: nextEnabled },
+      }),
+      undefined,
+      {
+        onCommitted: () => refreshGitStatus(targetId),
+      },
+    );
   };
 
   const runArchiveToggle = () => {
@@ -1130,6 +1171,36 @@ export function ProjectSettings({
                                 <ChevronDown aria-hidden="true" />
                               </RowButton>
                             </SettingLine>
+                          ) : null}
+                        </RowGroup>
+
+                        <RowGroup title="History">
+                          <SettingLine
+                            label="History"
+                            hint={
+                              historyEnabled
+                                ? "Saves are recorded automatically in this project's folder."
+                                : "Off. New saves are not recorded; existing history stays in place."
+                            }
+                          >
+                            <OnOff
+                              label="History"
+                              value={historyEnabled}
+                              disabled={busy}
+                              onChange={commitHistoryEnabled}
+                            />
+                          </SettingLine>
+                          {historyEnabled && gitStatus && !gitStatus.working ? (
+                            <SettingLine
+                              label="History isn't saving"
+                              hint={
+                                gitStatus.action
+                                  ? `${gitStatus.reason ?? "Could not record saves."} ${gitStatus.action}`
+                                  : (gitStatus.reason ?? "Could not record saves.")
+                              }
+                              role="alert"
+                              data-tone="bad"
+                            />
                           ) : null}
                         </RowGroup>
 

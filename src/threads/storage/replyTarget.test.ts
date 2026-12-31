@@ -44,6 +44,18 @@ function fixture(count = 2) {
 }
 
 describe("accepted send for a gateway reply", () => {
+  it("matches an old local send only through its discovered Gateway address", async () => {
+    const { tables, read } = fixture();
+    const localGateway = "http://127.0.0.1:47000";
+    tables.comment_entry_recipients = [{ ...linked, source: localGateway }];
+    const from = { ...sender, source: "bridge://local", localGateway };
+    const lookup = (address: string | null) => replyTarget({ read }, "scope", thread,
+      { ...from, localGateway: address }, [{ ...link, source: from.source }]);
+    expect(await lookup(localGateway)).toEqual(linkedResult);
+    expect(await lookup(null)).toBeNull();
+    expect(await lookup("http://127.0.0.1:47001")).toBeNull();
+  });
+
   it("prefers the newest accepted linked entry across pages over a newer direct send and a later failed attempt", async () => {
     const { tables, target } = fixture(520);
     tables.comment_entry_recipients.push({ ...direct, entry_id: "e520" }, { ...linked, id: "s3", entry_id: "e3", label: "Third" });

@@ -31,7 +31,7 @@ function world({ refuse = () => false as boolean, fails = (() => undefined) as (
   const file = path.join(folder, "work", "notes.md");
   writeFileSync(file, "# Notes\n\nCheck the totals\n");
   const nexus = guardedStore(["threads.sql", "reviews.sql"].map(name => readFileSync(path.resolve(__dirname, "../../storage/sqlite", name), "utf8")).join("\n") + INCOMING_SCHEMA);
-  const state = { daemonBootId: "first", authorId: human, board: "todo", gateway: GATEWAY as string | null, token: TOKEN as string | null, silent: false,
+  const state = { localGateway: undefined as string | undefined, daemonBootId: "first", authorId: human, board: "todo", gateway: GATEWAY as string | null, token: TOKEN as string | null, silent: false,
     look: null as (() => Promise<never>) | null, lookAfter: 0 };
   const asked = { slow: null as Promise<void> | null, signals: [] as AbortSignal[], taken: null as ((route: string) => void) | null };
   const gatewayListeners = new Set<() => void>();
@@ -130,7 +130,7 @@ function world({ refuse = () => false as boolean, fails = (() => undefined) as (
       async gateway() {
         if (state.silent) throw new Error("Nobody answers");
         if (state.look && state.lookAfter-- <= 0) return state.look();
-        return state.gateway === null ? null : { url: state.gateway, token: state.token, daemonBootId: state.daemonBootId };
+        return state.gateway === null ? null : { url: state.gateway, localGateway: state.localGateway, token: state.token, daemonBootId: state.daemonBootId };
       },
       onGatewayChange(listener) { gatewayListeners.add(listener); return () => { gatewayListeners.delete(listener); }; } });
     host.start();
@@ -807,6 +807,19 @@ it("keeps discussions live on bridge://local without a Gateway token and reconne
   expect(remoteRes?.state).toBe("unknown");
   expect(reads).toEqual([]);
 
+  state.localGateway = GATEWAY;
+  tell();
+  await vi.waitFor(() => expect(host.visit()?.localGateway).toBe(GATEWAY), { timeout: 6000 });
+  expect(host.visit()?.source).toBe("bridge://local");
+  const aliased = await host.comments.append(thread.id, { kind: "ask", body: "Existing recipient" });
+  const sent = await host.comments.deliver!(aliased.id, {
+    recipients: [{ agent_id: "local_agent", label: "Local Agent",
+      recipient: { project_id: "", kind: "direct-agent:lens.nexus", source: GATEWAY,
+        target_id: JSON.stringify(["local_agent", null]) } }],
+  });
+  expect(sent.recipients[0]?.state).toBe("sent");
+  expect(reads).toEqual([]);
+  state.localGateway = undefined;
   state.gateway = GATEWAY;
   state.token = TOKEN;
   tell();

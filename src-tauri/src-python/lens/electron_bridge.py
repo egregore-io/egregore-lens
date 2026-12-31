@@ -206,6 +206,7 @@ _EXPLICIT_READ_COMMANDS = frozenset({
     "projects.command_scope",
     "projects.discover_project_setup",
     "projects.project_git_changes",
+    "projects.project_git_status",
     "projects.project_mockups_path",
     "projects.project_page_reads",
     "projects.project_page_state",

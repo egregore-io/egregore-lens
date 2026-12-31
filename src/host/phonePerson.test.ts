@@ -1,12 +1,15 @@
 // @vitest-environment node
+import { unlinkSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { closeDesks, desk } from "./__tests__/desk";
 import { PERSON } from "./__tests__/localNexus";
 
 afterEach(closeDesks);
 
-it("lets the person's phone read and write on a fresh Nexus, in the person's name by ID", async () => {
-  const { start, connected, onTicket } = await desk();
+it.each([true, false])("lets the person's phone read and write on a fresh Nexus, in the person's name by ID, Gateway present %s", async present => {
+  const { nexus, start, connected, onTicket } = await desk();
+  if (!present) unlinkSync(join(nexus.home, "gateway.json"));
   const host = start();
   await connected(host);
   expect(await host.ownerId()).toBe(PERSON);

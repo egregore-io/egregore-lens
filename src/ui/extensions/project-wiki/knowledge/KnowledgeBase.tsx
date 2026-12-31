@@ -1,3 +1,4 @@
+import { Input } from "@/ui/design/primitives";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { ArrowLeft, Search } from "lucide-react";
 import { ClothBackdrop } from "@/ui/design/patterns/layout/ClothBackdrop";
@@ -163,7 +164,7 @@ function Finder({ guides, onFound }: { guides: readonly Guide[]; onFound(guide: 
     .sort((a, b) => Number(Boolean(b.question.page)) - Number(Boolean(a.question.page))).slice(0, 7) : [];
   return (
     <div className="kb-finder" onKeyDown={event => { if (event.key === "Escape") setText(""); }}>
-      <label><Search aria-hidden="true" size={16} /><input type="search" aria-label="Search the guides" placeholder="How can we help?" value={text} onChange={event => setText(event.target.value)} /></label>
+      <label><Search aria-hidden="true" size={16} /><Input bare type="search" aria-label="Search the guides" placeholder="How can we help?" value={text} onChange={event => setText(event.target.value)} /></label>
       {words.length > 0 && <div>{found.map(({ guide, chapter, question }) => (
         <button key={`${guide.id}/${chapter.id}/${question.label}`} type="button" onClick={() => { setText(""); if (question.guide) onFound(guides.find(entry => entry.id === question.guide) ?? guide, undefined); else onFound(guide, chapter, question.page); }}>
           {question.label}<small>{guide.name}, {chapter.means ?? chapter.name}{question.page || question.guide ? "" : ", not written yet"}</small></button>))}

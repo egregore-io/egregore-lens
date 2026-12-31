@@ -7,6 +7,7 @@ import { ProjectsNeedsBadge } from "./ProjectsNeedsBadge";
 import { ProjectsRoomFigures } from "./ProjectsRoomList";
 import { useProjectsHomeRail } from "./projectsHomeCounts";
 import { ProjectsHome, type ProjectReturn } from "./ProjectsHome";
+import { wearShipped } from "@/ui/theme-views/wearForTests";
 
 const mocks = vi.hoisted(() => ({
   overlay: vi.fn(),
@@ -47,7 +48,7 @@ const page = (more: Partial<Parameters<typeof ProjectsHome>[0]> = {}) => <Projec
 const home = (more: Parameters<typeof page>[0] = {}) => <>{rail}{page(more)}</>;
 
 beforeEach(() => { document.documentElement.dataset.lensLayout = "quiet"; });
-afterEach(() => { cleanup(); delete document.documentElement.dataset.lensLayout; localStorage.clear(); vi.clearAllMocks(); });
+afterEach(async () => { cleanup(); await wearShipped(null); delete document.documentElement.dataset.lensLayout; localStorage.clear(); vi.clearAllMocks(); });
 const list = () => within(screen.getByRole("navigation", { name: "Projects" }));
 const entry = (name: RegExp) => list().getByRole("button", { name });
 
@@ -169,4 +170,58 @@ it("without the rail's list its title opens the same list, and the folded rail h
   expect(figures.getByRole("button", { name: /^Lantern/ }).getAttribute("aria-current")).toBe("page");
   fireEvent.click(figures.getByRole("button", { name: /^Today/ }));
   expect(screen.getByRole("button", { name: "Today", expanded: false })).toBeTruthy();
+});
+
+it("leaves both pages to a theme that draws them, and everything still works there", async () => {
+  await wearShipped("obsidian-starlight");
+  render(page({ projects: [...projects, project("p4", "Mill"), project("p5", "Bridge"), project("p6", "Tower")] }));
+  expect(document.querySelector(".projects-today, .projects-room-picture")).toBeNull();
+  expect(screen.getByRole("heading", { level: 1, name: "Nothing needs you" })).toBeTruthy();
+  const covers = () => screen.getAllByRole("button", { name: /No open tickets|1 blocked/ });
+  expect(covers()).toHaveLength(3);
+  fireEvent.click(screen.getByRole("button", { name: "Show all 5" }));
+  expect(covers()).toHaveLength(5);
+  fireEvent.click(covers().find(cover => /^Harbor/.test(cover.textContent!))!);
+  const shown = within(screen.getByRole("region", { name: "Harbor" }));
+  expect(shown.getByText("Boats.")).toBeTruthy();
+  expect(shown.getByRole("button", { name: /Ticket 2/ }).textContent).toContain("Blocked");
+  fireEvent.click(shown.getByRole("button", { name: "Pin Harbor" }));
+  expect(shown.getByRole("button", { name: "Pin Harbor", pressed: true })).toBeTruthy();
+  fireEvent.click(shown.getByRole("button", { name: /Go to project/ }));
+  expect(open).toHaveBeenCalledWith("p1", expect.anything());
+  fireEvent.click(within(shown.getByRole("heading", { level: 1 })).getByRole("button", { name: "Harbor" }));
+  fireEvent.click(within(await screen.findByRole("dialog", { name: "Choose a project" })).getByRole("button", { name: /^Lantern/ }));
+  fireEvent.click(within(screen.getByRole("region", { name: "Lantern" })).getByRole("button", { name: "Today" }));
+  expect(screen.getByRole("heading", { level: 1, name: "Nothing needs you" })).toBeTruthy();
+});
+
+it("counts what needs the person the same in a theme's own page, and draws it itself when the theme goes", async () => {
+  const alert = { key: "a", kind: "unreachable", title: "", agent: { name: "Miller", harnessLabel: "" }, sinceMs: 1 } as const, alerts = [alert];
+  const stop = registerAgentHealthSource({ getSnapshot: () => alerts, subscribe: () => () => {} });
+  try {
+    await wearShipped("obsidian-starlight");
+    render(page());
+    expect(screen.getByRole("heading", { level: 1, name: "One thing needs you" })).toBeTruthy();
+    expect(within(screen.getByRole("region", { name: "Needs you" })).getByText("Miller does not take messages")).toBeTruthy();
+    await wearShipped(null);
+    expect(document.querySelector(".projects-today")).not.toBeNull();
+  } finally { stop(); }
+});
+
+it("shows three of many projects in a theme's own page, then all of them in a list of its own with a search", async () => {
+  const long = "A harbour with a very long name beside the old sea";
+  await wearShipped("obsidian-starlight");
+  render(page({ projects: Array.from({ length: 40 }, (_, n) => project(`n${n}`, n === 39 ? long : `Project ${n}`)) }));
+  const covers = () => document.querySelectorAll(".sl-covers > button");
+  expect(covers()).toHaveLength(3);
+  // They are read a few at a time.
+  fireEvent.click(await screen.findByRole("button", { name: "Show all 40" }));
+  expect(covers()).toHaveLength(40);
+  fireEvent.change(screen.getByRole("searchbox", { name: "Find among 40" }), { target: { value: "old sea" } });
+  expect(covers()).toHaveLength(1);
+  expect(covers()[0].getAttribute("title")).toBe(long);
+  fireEvent.change(screen.getByRole("searchbox", { name: "Find among 40" }), { target: { value: "nowhere" } });
+  expect(screen.getByText("Nothing fits “nowhere”.")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Show fewer" }));
+  expect(covers()).toHaveLength(3);
 });

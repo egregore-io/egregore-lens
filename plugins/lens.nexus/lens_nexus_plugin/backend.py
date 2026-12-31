@@ -117,6 +117,7 @@ def _lease_reader(reader: Any, observers: Any = None):
         if callable(reap):
             reap()
 
+from lens import desktop_proof
 from lens.plugin import BackendHost, PluginCommandError
 from lens_nexus import Nexus, NexusAuth
 from lens_nexus.send_timing import SendTiming, current_send, logger as send_logger
@@ -15053,6 +15054,9 @@ class NexusBackend:
     def _check_terminal_origin(self, body: NexusTerminalAttachArgs, home: str) -> None:
         if str(_nexus_home().resolve()) != home:
             raise PluginCommandError("terminal local Nexus home changed during lookup", kind="user")
+        # The local bridge names this home directly, even before Gateway discovery.
+        if body.expected_gateway_url == _LOCAL_BRIDGE:
+            return
         if body.expected_gateway_url is not None:
             local = _gateway_discovery()
             # A Gateway PID/health is not daemon terminal liveness. Retain a
@@ -15066,7 +15070,10 @@ class NexusBackend:
         selector = body.agent_id or (body.name.strip() if body.name else None)
         assert selector is not None  # complete exact tuple or validated legacy name
         try:
-            result = await read_local_terminal_agent(selector)
+            if desktop_proof.is_desktop_backend():
+                result = await _daemon_ipc.query_agent_show(selector, by_name=not body.agent_id)
+            else:
+                result = await read_local_terminal_agent(selector)
             agent = result.get("agent")
             rows = result.get("runtimes")
             if not isinstance(agent, dict) or not isinstance(rows, list) or agent.get("disabled") is True:
@@ -15083,6 +15090,8 @@ class NexusBackend:
             return NexusMember(name=agent.get("name") or selector, agentId=agent_id,
                 sessionId=runtime["runtimeId"], agent=runtime.get("harness"),
                 presence=runtime.get("presence", "unknown"), role=agent.get("role"), currentWork=None)
+        except _daemon_ipc.DaemonIpcUnavailable as error:
+            raise PluginCommandError(str(error), kind="unavailable") from None
         except (LocalTerminalAgentError, NexusCliError) as error:
             raise PluginCommandError(str(error), kind="not_found") from error
         except (OSError, ValueError, KeyError, TimeoutError, RecursionError) as error:
@@ -15551,6 +15560,17 @@ class NexusBackend:
         except NexusCliError as error:
             raise PluginCommandError(str(error), kind="user") from error
         if command is not None:
+            if desktop_proof.is_desktop_backend():
+                if not member.session_id or command[1:] != ["pty-attach", member.session_id]:
+                    raise PluginCommandError("Expected a session-bound terminal", kind="user")
+                try:
+                    await _daemon_ipc.authorize_terminal_client(member.session_id, Path(home))
+                except (_daemon_ipc.DaemonIpcUnavailable, _daemon_ipc.DaemonIpcCommandRefused,
+                        _daemon_ipc.DaemonIpcCommandUncertain):
+                    raise PluginCommandError("Nexus could not confirm terminal attach", kind="unavailable") from None
+                self._check_terminal_origin(body, home)
+                # Never execute argv supplied by a descriptor.
+                command = [command[0], "terminal-client", member.session_id]
             spawn_kwargs = (
                 {"cols": body.cols, "rows": body.rows}
                 if body.cols is not None and body.rows is not None

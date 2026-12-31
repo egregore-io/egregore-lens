@@ -432,38 +432,15 @@ function resolveBundledNexusRuntime({ rootDir, env = process.env, verifyChecksum
 }
 
 /** Windows has no SIGTERM: a signal ends the daemon at once. So it is asked over its own local connection. */
-function askDaemonToStop(nexusHome, pid) {
+async function askDaemonToStop(nexusHome, pid) {
   const info = readJsonFileSync(path.join(nexusHome, "daemon-ipc-endpoint.json"));
   if (!info || info.pid !== pid || typeof info.path !== "string" || !isValidIpcEndpointPath(info.path)) {
     return Promise.reject(new Error("No connection to this daemon"));
   }
-  const body = Buffer.from(JSON.stringify({
-    version: 1, requestId: crypto.randomUUID(), token: info.token,
-    caller: { name: "operator", project: "default", sessionId: "local-operator", runtimeId: "local-operator", kind: "human", tier: "admin" },
-    call: { mode: "query", method: "local.daemon.shutdown", params: { processId: pid } },
-  }));
-  const head = Buffer.alloc(4);
-  head.writeUInt32BE(body.length);
-  return new Promise((resolve, reject) => {
-    const socket = net.createConnection({ path: info.path });
-    let answer = Buffer.alloc(0);
-    const fail = () => { socket.destroy(); reject(new Error("The daemon did not take the request")); };
-    socket.setTimeout(2_000, fail);
-    socket.once("error", fail);
-    socket.once("close", fail);
-    socket.once("connect", () => socket.write(Buffer.concat([head, body])));
-    socket.on("data", chunk => {
-      answer = Buffer.concat([answer, chunk]);
-      if (answer.length < 4 || answer.length < 4 + answer.readUInt32BE(0)) return;
-      try {
-        if (JSON.parse(answer.subarray(4, 4 + answer.readUInt32BE(0))).result?.accepted !== true) return fail();
-      } catch {
-        return fail();
-      }
-      resolve();
-      socket.destroy();
-    });
-  });
+  const { askNexus } = require("./sharedDiscussionsHost.bundle.cjs");
+  const { result } = await askNexus(info,
+    { mode: "query", method: "local.daemon.shutdown", params: { processId: pid } }, undefined, 2_000);
+  if (result?.accepted !== true) throw new Error("The daemon did not take the request");
 }
 
 /**
@@ -596,7 +573,7 @@ function probeDaemonIpcEndpoint(nexusHome, timeoutMs = DEFAULT_HEALTH_TIMEOUT_MS
 /**
  * Probe the running daemon's version over its local IPC endpoint (falling back to legacy `instance.json`).
  */
-function probeDaemonVersion(nexusHome, timeoutMs = DEFAULT_HEALTH_TIMEOUT_MS) {
+async function probeDaemonVersion(nexusHome, timeoutMs = DEFAULT_HEALTH_TIMEOUT_MS) {
   const instance = readJsonFileSync(path.join(nexusHome, "instance.json"));
   const instanceVersion =
     typeof instance?.version === "string" && instance.version.trim()
@@ -618,55 +595,16 @@ function probeDaemonVersion(nexusHome, timeoutMs = DEFAULT_HEALTH_TIMEOUT_MS) {
     return Promise.resolve({ version: instanceVersion, pid: endpointPid });
   }
 
-  const body = Buffer.from(JSON.stringify({
-    version: 1,
-    requestId: crypto.randomUUID(),
-    token: info.token,
-    caller: { name: "operator", project: "default", sessionId: "local-operator", runtimeId: "local-operator", kind: "human", tier: "admin" },
-    call: { mode: "query", method: "agents.doctor", params: {} },
-  }));
-  const head = Buffer.alloc(4);
-  head.writeUInt32BE(body.length);
-
-  return new Promise((resolve) => {
-    let settled = false;
-    const finish = (result) => {
-      if (settled) return;
-      settled = true;
-      if (timer) clearTimeout(timer);
-      try { socket.destroy(); } catch { /* ignore */ }
-      resolve(result);
-    };
-    const socket = net.createConnection({ path: rawPath });
-    let answer = Buffer.alloc(0);
-    const timer = setTimeout(() => finish({ version: instanceVersion, pid: endpointPid }), timeoutMs);
-    if (typeof timer.unref === "function") timer.unref();
-    socket.once("error", () => finish({ version: instanceVersion, pid: endpointPid }));
-    socket.once("close", () => finish({ version: instanceVersion, pid: endpointPid }));
-    socket.once("connect", () => socket.write(Buffer.concat([head, body])));
-    socket.on("data", (chunk) => {
-      answer = Buffer.concat([answer, chunk]);
-      if (answer.length < 4) return;
-      const frameLen = answer.readUInt32BE(0);
-      if (frameLen > 256 * 1024) {
-        finish({ version: instanceVersion, pid: endpointPid });
-        return;
-      }
-      if (answer.length < 4 + frameLen) return;
-      try {
-        const parsed = JSON.parse(answer.subarray(4, 4 + frameLen).toString("utf8"));
-        const detected =
-          typeof parsed?.result?.daemonVersion === "string" && parsed.result.daemonVersion.trim()
-            ? parsed.result.daemonVersion.trim()
-            : typeof parsed?.result?.daemon_version === "string" && parsed.result.daemon_version.trim()
-              ? parsed.result.daemon_version.trim()
-              : instanceVersion;
-        finish({ version: detected, pid: endpointPid });
-      } catch {
-        finish({ version: instanceVersion, pid: endpointPid });
-      }
-    });
-  });
+  try {
+    const { askNexus } = require("./sharedDiscussionsHost.bundle.cjs");
+    const { result } = await askNexus({ ...info, path: rawPath },
+      { mode: "query", method: "agent.doctor", params: {} }, undefined, timeoutMs);
+    const version = result?.daemonVersion ?? result?.daemon_version;
+    if (typeof version === "string" && version.trim()) return { version: version.trim(), pid: endpointPid };
+  } catch {
+    // Older daemons may only provide the instance file.
+  }
+  return { version: instanceVersion, pid: endpointPid };
 }
 
 /**

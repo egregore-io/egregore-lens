@@ -2874,7 +2874,18 @@ export class NexusUi {
         status?.connected === true &&
         previousSourceGeneration !== "" &&
         nextSourceGeneration !== previousSourceGeneration;
-      if (epochChanged || sourceGenerationChanged || previewRetired) this.ctx.nexus?.retire();
+      if (epochChanged || sourceGenerationChanged || previewRetired) {
+        this.ctx.nexus?.retire();
+        // Publishing a newly discovered local address can revoke the grant that just
+        // read the roster. Electron needs its own verified rows on the replacement
+        // grant for both prompts and launches. Wait for the source change to commit.
+        queueMicrotask(() => {
+          if (!this.disposed && this.store.getSnapshot().sourceEpoch === sourceEpoch &&
+              this.bridgeAgents.isActive() && this.localAgentTarget()) {
+            void this.bridgeAgents.refresh();
+          }
+        });
+      }
       // a new source epoch under the SAME positively proven viewer identity on the same
       // Gateway (only the backend's credential generation or authorization bits rotated) keeps
       // rows; request and write fences still retire below. Unknown or different identity clears.
@@ -3722,6 +3733,10 @@ export class NexusUi {
             }
             return;
           }
+          const frameTurnId =
+            (typeof inner?.turnId === "string" && inner.turnId.trim()) ||
+            (typeof frame.turnId === "string" && frame.turnId.trim()) ||
+            null;
           if (pieceKind === "user_input") {
             const cid =
               typeof payload.clientMessageId === "string" && payload.clientMessageId.trim()
@@ -3741,6 +3756,10 @@ export class NexusUi {
                 if (boundSid !== sid) continue;
                 const member = this.memberForAgent(ref.target, ref.authority);
                 const agentId = ref.authority?.agentId ?? member?.agentId;
+                if (frameTurnId) {
+                  this.awaitedAnswers.bindBridgeInput(laneKey, cid, frameTurnId);
+                  this.answersElsewhere.bindBridgeInput(laneKey, cid, frameTurnId);
+                }
                 this.sessionStream.apply({
                   session: ref.target,
                   laneKey,
@@ -3776,10 +3795,6 @@ export class NexusUi {
             pieceKind === "toolCall";
           const isTurnStart = pieceKind === "turn_start" || isAssistantOrToolPiece;
           if (!isTurnEnd && !isTurnStart && !isTurnRecorded) return;
-          const frameTurnId =
-            (typeof inner?.turnId === "string" && inner.turnId.trim()) ||
-            (typeof frame.turnId === "string" && frame.turnId.trim()) ||
-            null;
           const receiptComplete =
             frame.dropped === true || inner?.dropped === true || payload?.dropped === true
               ? false
@@ -3857,6 +3872,10 @@ export class NexusUi {
                   turnEndObserved: true,
                   forceClearIdle: true,
                 });
+              }
+              if (frameTurnId) {
+                this.awaitedAnswers.endBridgeTurn(laneKey, frameTurnId);
+                this.answersElsewhere.endBridgeTurn(laneKey, frameTurnId);
               }
               const hasNonTerminalQueue = [...snap.queueCommands.values()].some(
                 (cmd) => cmd.state === "saving" || cmd.state === "queued" || cmd.state === "claimed" || cmd.state === "started",
@@ -6942,7 +6961,7 @@ export class NexusUi {
     };
   }
 
-  private buildConversationOpenSpec(
+  buildConversationOpenSpec(
     mode: ConversationMode,
     target: string,
     options?: {

@@ -106,6 +106,50 @@ def test_exact_terminal_uses_session_only_even_for_same_name_and_refuses_stale_t
             NexusTerminalAttachArgs(name="integrator", **{k: v for k, v in args.items() if k != key})
 
 
+@pytest.mark.parametrize("discovered", [False, True])
+def test_terminal_bridge_uses_local_home_and_http_requires_discovery(monkeypatch, tmp_path, discovered):
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setenv("NEXUS_HOME", str(tmp_path))
+    local = "http://127.0.0.1:4100"
+    if discovered:
+        (tmp_path / "gateway.json").write_text(json.dumps({"url": local, "pid": os.getpid()}))
+    backend = NexusBackend(_Host())
+    lookup = AsyncMock(return_value={
+        "agent": {"agentId": "a_local", "name": "worker"},
+        "runtimes": [{"agentId": "a_local", "runtimeId": "s_local", "active": True, "harness": "codex"}],
+    })
+    spawn = AsyncMock(return_value=_FakeAttach())
+    monkeypatch.setattr(backend_module, "read_local_terminal_agent", lookup)
+    monkeypatch.setattr(backend_module.SubprocessTerminalAttach, "spawn", spawn)
+
+    def attach(origin):
+        args = NexusTerminalAttachArgs(expectedGatewayUrl=origin, agentId="a_local", sessionId="s_local")
+        _run(backend.terminal_attach(args, _AppHandle()))
+
+    attach("bridge://local")
+    lookup.assert_awaited_once_with("a_local")
+    assert spawn.await_args.args[0] == ["/opt/nexus/bin/nexus", "pty-attach", "s_local"]
+    if discovered:
+        attach(local)
+    else:
+        with pytest.raises(PluginCommandError, match="terminal Gateway"):
+            attach(local)
+    for other in ("http://127.0.0.1:4101", "bridge://other"):
+        with pytest.raises(PluginCommandError, match="terminal Gateway"):
+            attach(other)
+    assert spawn.await_count == (2 if discovered else 1)
+
+    def move_home(_selector):
+        monkeypatch.setenv("NEXUS_HOME", str(tmp_path / "replacement"))
+        return lookup.return_value
+
+    lookup.side_effect = move_home
+    with pytest.raises(PluginCommandError, match="home changed"):
+        attach("bridge://local")
+    assert spawn.await_count == (2 if discovered else 1)
+
+
 def test_where_no_local_terminal_opens_the_window_is_told_and_a_request_is_refused_plainly(monkeypatch):
     from unittest.mock import AsyncMock
 
@@ -547,4 +591,65 @@ def test_terminal_retains_local_source_proof_when_gateway_removes_discovery(monk
     monkeypatch.setenv("NEXUS_HOME", str(tmp_path / "another-home"))
     with pytest.raises(PluginCommandError, match="local Nexus home"):
         _run(backend.terminal_attach(args, _AppHandle()))
+    assert spawn.await_count == 1
+
+
+def test_desktop_terminal_signs_lookup_and_attach_before_running_pinned_viewer(monkeypatch, tmp_path):
+    from unittest.mock import AsyncMock
+    from lens import desktop_proof
+    from lens_nexus_plugin import daemon_ipc
+
+    monkeypatch.setenv("NEXUS_HOME", str(tmp_path))
+    monkeypatch.setattr(desktop_proof, "is_desktop_backend", lambda: True)
+    monkeypatch.setattr(daemon_ipc, "_desktop_backend", lambda: True)
+    key, _ = desktop_proof.new_key()
+    monkeypatch.setattr(daemon_ipc, "_ensure_live_command_key",
+                        AsyncMock(return_value=(key, {"daemonBootId": "boot"})))
+    (tmp_path / "daemon-ipc-endpoint.json").write_text(json.dumps({
+        "version": 1, "path": "/tmp/test.sock", "token": "fixture", "daemonBootId": "boot",
+    }))
+    descriptor = {"sessionId": "s_local", "backend": "mux",
+                  "argv": ["nexus", "terminal-client", "s_local"], "livenessArgv": None}
+    receipt = {"sessionId": "s_local"}
+    replies = {
+        "agent.show": {"agent": {"agentId": "a_local", "name": "worker"}, "runtimes": [
+            {"agentId": "a_local", "runtimeId": "s_local", "active": True, "harness": "codex"}]},
+        "local.terminal.describe": descriptor,
+        "identity.attach": receipt,
+    }
+    calls, nonces = [], set()
+
+    async def connect(_path):
+        reader = asyncio.StreamReader()
+
+        def write(frame):
+            request = json.loads(frame[4:])
+            call, proof = request["call"], request["operatorProof"]
+            assert proof["action"] == "daemon.ipc"
+            assert proof["targetDigest"] == desktop_proof.canonical_target_digest(call)
+            assert proof["nonce"] not in nonces
+            nonces.add(proof["nonce"])
+            method = call.get("method") or call["kind"]
+            calls.append((call["mode"], method, call["params"]))
+            reader.feed_data(daemon_ipc._encode_ipc_frame({
+                "version": 1, "requestId": request["requestId"], "result": replies[method],
+            }))
+
+        return reader, SimpleNamespace(write=write, drain=AsyncMock(), close=lambda: None, wait_closed=AsyncMock())
+
+    monkeypatch.setattr(asyncio, "open_unix_connection", connect, raising=False)
+    spawn = AsyncMock(return_value=_FakeAttach())
+    monkeypatch.setattr(backend_module.SubprocessTerminalAttach, "spawn", spawn)
+    backend = NexusBackend(_Host())
+    args = NexusTerminalAttachArgs(expectedGatewayUrl="bridge://local", agentId="a_local", sessionId="s_local")
+    _run(backend.terminal_attach(args, _AppHandle()))
+    assert calls == [("query", "agent.show", {"agentId": "a_local"}),
+                     ("query", "local.terminal.describe", {"target": "s_local"}),
+                     ("command", "identity.attach", {"sessionId": "s_local"})]
+    assert spawn.await_args.args[0] == ["/opt/nexus/bin/nexus", "terminal-client", "s_local"]
+    for response in (receipt, descriptor):
+        response["sessionId"] = "s_other"
+        with pytest.raises(PluginCommandError, match="confirm terminal"):
+            _run(backend.terminal_attach(args, _AppHandle()))
+        response["sessionId"] = "s_local"
     assert spawn.await_count == 1

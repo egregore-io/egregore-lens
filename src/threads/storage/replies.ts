@@ -22,6 +22,7 @@ export type Reply = {
 type Host = {
   replyPlacement?(event: ReplyPlacement): void;
   source: string;
+  localGateway?: string | null;
   warn(event: "threads.reply.sender_unknown" | "threads.reply.receipt_unmatched"): void;
   assertCurrent(): Promise<void>;
   resolve(discussion: string | { threadId: string }): Promise<Destination | null>;
@@ -155,7 +156,7 @@ export async function fileReply(store: Store, host: Host, message: Reply): Promi
         if (question.rows[0]?.address !== reply.address) return report("receipt_unmatched");
       }
       const target = await replyTarget({ read }, subject, { id: threadId, project_id: owner.projectId },
-        { providerId: provider, integrationId: "nexus", source: host.source, kind: "nexus-agent",
+        { providerId: provider, integrationId: "nexus", source: host.source, localGateway: host.localGateway, kind: "nexus-agent",
           senderId: fromAgentId, address: reply.address, outbound: parent ? new Set([parent]) : null },
         owner.links, parent || reply.address ? "message" : "local_discussion");
       // Nexus proves who sent it. Without a send to answer it needs an open discussion that was

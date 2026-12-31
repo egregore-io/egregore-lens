@@ -5,7 +5,6 @@ import type { ReviewFile } from "@/runtime/types/reviews";
 import { resolveCommentRecipients, sendComments, type CommentAddressing } from "@/ui/features/comments/sendComment";
 import { isOnItsWay } from "@/threads/unsent";
 import type { ReviewSnapshotItem } from "./sendReviewSnapshot";
-import { reviewOwnerLabel, typedReviewText } from "./reviewMentions";
 import type { ReviewSendReport } from "./reviewTypes";
 
 /** One comment to send: the note it is on, and which of the note's comments. Without `entryId` the note's newest. */
@@ -19,8 +18,8 @@ export const emptyReviewSendReport = (): ReviewSendReport => ({ sent: [], failed
  * comment, in order:
  *   1. `entryFor` picks the note's saved entry (`review_send_entry`, which records the version);
  *   2. its recipients come from `delivery`, the host's at the click (while this runs the page can
- *      come to show another file with another owner): the owner by its exact id, then each agent the note's own
- *      text @mentions (`resolveCommentRecipients`);
+ *      come to show another file with another owner): a leading mention replaces the default owner,
+ *      later mentions add recipients (`resolveCommentRecipients`);
  *   3. `sendComments` hands them to Nexus: one message per recipient, with all of the comments that are for it.
  * The report says, per recipient, what Nexus answered. Nothing is retried. What did not go out stays saved and
  * waits, and the others go all the same.
@@ -64,7 +63,7 @@ export async function sendWaitingReviewNotes({
       notice(`Note ${note.number} was not sent: agent delivery is unavailable.`);
       continue;
     }
-    const addressing = resolveCommentRecipients(delivery, typedReviewText(entry.body, reviewOwnerLabel(delivery)), undefined, "required");
+    const addressing = resolveCommentRecipients(delivery, entry.body);
     if (!addressing.recipients.length && !addressing.unreachable.length) {
       notice(`Note ${note.number} has no owner and mentions no agent, so it was not sent.`);
       keep(entry.id);

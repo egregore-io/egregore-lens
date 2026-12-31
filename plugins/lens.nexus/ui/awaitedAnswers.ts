@@ -39,6 +39,7 @@ type Awaited = {
   behindTurn: boolean;
   /** True once a turn was observed active after any earlier turn finished. */
   sawOwnTurn: boolean;
+  bridgeTurnId?: string;
   delivered: boolean;
   /** Nexus has it, queued or delivered. */
   taken?: boolean;
@@ -98,6 +99,24 @@ export class AwaitedAnswers {
     });
   }
 
+  // A terminal observer can own activity while its native state is unknown.
+  // In that case the stream never goes active, even for a numbered reply.
+  bindBridgeInput(lane: string, clientId: string, turnId: string) {
+    const sent = this.lanes.get(lane);
+    if (sent?.id === clientId && !sent.bridgeTurnId) this.set(lane, { ...sent, bridgeTurnId: turnId });
+  }
+
+  endBridgeTurn(lane: string, turnId: string) {
+    const sent = this.lanes.get(lane);
+    if (sent?.bridgeTurnId === turnId) this.finish(lane, sent.id, false);
+  }
+
+  private finish(lane: string, id: string, failed: boolean) {
+    this.ended.set(lane, id);
+    this.retire(lane);
+    for (const listener of this.enders) listener(lane, failed ? "failed" : "answered", id);
+  }
+
   noteBusy(lane: string) {
     const sent = this.lanes.get(lane);
     if (sent) this.set(lane, { ...sent, busyUntil: Date.now() });
@@ -117,9 +136,14 @@ export class AwaitedAnswers {
       const event = deliveryEvents.get(sent.id);
       const rawStage = typeof event?.stage === "string" ? event.stage.trim() : "";
       const answeredById = rawStage === "answered";
+      // Dispatch starts before the prompt reaches the harness. It keeps
+      // the wait alive but cannot attach a follow-up to the preceding turn.
+      const dispatching = state?.state === "started";
       const delivered = sent.delivered || answeredById || rawStage === "in_request" || rawStage === "recorded" ||
-        isNexusDeliveryConfirmed(event) || state?.state === "started" ||
+        isNexusDeliveryConfirmed(event) || (!sent.behindTurn && dispatching) ||
         (state?.state === "completed" && !state.nativeQueued);
+      const taken = sent.taken || delivered || dispatching ||
+        state?.state === "queued" || state?.state === "claimed" || undefined;
       const stillQueued = !delivered && (
         state?.state === "saving" ||
         state?.state === "queued" ||
@@ -146,17 +170,20 @@ export class AwaitedAnswers {
         turnFailure !== sent.priorTurnFailure;
       const failed = failedById || unkeyedLastTurnFailed || unkeyedTurnFailure;
       const ended = turnEndRevision > sent.endRevision;
-      const hasOwnTurnEnd = ended && !sent.behindTurn && !stillQueued && (sawOwnTurn || sent.endRevision > 0);
+      // A running turn can take this exact input before it ends. Queue
+      // removal alone is not proof, so retain delivery by ID across snapshots.
+      const hasOwnTurnEnd = ended && !stillQueued && (
+        sent.behindTurn ? delivered : sawOwnTurn || sent.endRevision > 0
+      );
       if (failed || answeredById || hasOwnTurnEnd) {
-        this.ended.set(lane, sent.id);
-        this.retire(lane);
-        for (const listener of this.enders) listener(lane, failed ? "failed" : "answered", sent.id);
+        this.finish(lane, sent.id, failed);
       }
       else if (ended) {
         this.set(lane, {
           ...sent,
           endRevision: turnEndRevision,
           behindTurn: false,
+          taken,
           sawOwnTurn,
           delivered,
           priorTurnFailure: turnFailure ?? sent.priorTurnFailure,
@@ -164,7 +191,6 @@ export class AwaitedAnswers {
         });
       }
       else {
-        const taken = sent.taken || delivered || state?.state === "queued" || state?.state === "claimed" || undefined;
         // An answer is work too, also from a program that reports no turn.
         const answered = !sent.behindTurn && delivered && !sent.busyUntil && [...rows.values()].some(row =>
           (row.role === "assistant" || row.role === "agent" || row.role === "tool") && typeof row.when === "number" && row.when >= sent.since);

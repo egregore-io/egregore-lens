@@ -5,9 +5,14 @@ import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
+import { Nexus } from "@egregore/nexus-sdk";
+import { canonicalTargetDigest } from "./operatorProof";
+import { askNexus, nexusEndpoint, sdkDesktopProof } from "./nexusSocket";
+import { savedNotices } from "./savedNotices";
 import { lensPluginIpc } from "./lensPluginIpc";
 
 let home: string;
+let registrationDelay: number;
 let daemon: Server;
 let requests: { requestId: string; call: { params: { tool: string } } }[];
 let respond: (requestId: string) => object | Buffer;
@@ -21,6 +26,7 @@ function endpoint(boot: string) {
 beforeEach(async () => {
   home = mkdtempSync(join(tmpdir(), "lens-bridge-"));
   requests = [];
+  registrationDelay = 0;
   respond = requestId => ({ requestId, version: 1, result: { result: { rows: ["é🌿"] } } });
   daemon = createServer(socket => {
     let received = Buffer.alloc(0);
@@ -28,13 +34,21 @@ beforeEach(async () => {
       received = Buffer.concat([received, chunk]);
       if (received.length < 4 || received.length < received.readUInt32BE(0) + 4) return;
       const req = JSON.parse(received.subarray(4).toString());
-      requests.push(req);
-      const answer = respond(req.requestId);
+      const registration = req.call.method === "local.operator.proof.register";
+      if (!registration) requests.push(req);
+      const answer = registration ? { requestId: req.requestId, version: 1, result: {
+        daemonBootId: "one", attestation: { daemonBootId: "one", pubkey: req.call.params.pubkey,
+          pid: process.pid, issuedAtMs: Date.now(), expiresAtMs: Date.now() + 600_000, sig: "stand-in" },
+      } } : respond(req.requestId);
       if (Buffer.isBuffer(answer)) return socket.end(answer);
       const body = Buffer.from(JSON.stringify(answer));
       const frame = Buffer.alloc(body.length + 4);
       frame.writeUInt32BE(body.length);
       body.copy(frame, 4);
+      if (registration && registrationDelay) {
+        setTimeout(() => socket.end(frame), registrationDelay);
+        return;
+      }
       socket.write(frame.subarray(0, 2));
       setImmediate(() => socket.end(frame.subarray(2)));
     });
@@ -58,6 +72,7 @@ it("uses one local operator query for each tool, counting UTF-8 bytes", async ()
     await expect(send(method, args)).resolves.toEqual({ rows: ["é🌿"] });
     expect(requests[requests.length - 1]).toEqual({
       version: 1, token: "stand-in-secret", requestId: expect.any(String),
+      operatorProof: expect.objectContaining({ action: "daemon.ipc" }),
       caller: { name: "operator", project: "default", sessionId: "local-operator",
         runtimeId: "local-operator", kind: "human", locality: "local", tier: "admin" },
       call: { mode: "query", method: "plugin.mcp.call_tool", params: { tool: "lens__" + method, arguments: args } },
@@ -104,4 +119,44 @@ it("refuses an answer crossing a restart and sends no more writes on that bindin
 it("distinguishes a missing or disabled plugin from an offline daemon", async () => {
   respond = requestId => ({ requestId, version: 1, error: { code: -32003, message: "missing tool" } });
   await expect(lensPluginIpc(home)("tables", {})).rejects.toMatchObject({ kind: "plugin_required" });
+});
+
+it.each([false, true])("signs the saved notice subscription with Gateway present %s", async present => {
+  if (present) writeFileSync(join(home, "gateway.json"), JSON.stringify({ url: "http://localhost:47000" }));
+  const received = new Promise<void>(resolve => {
+    const stop = savedNotices(home)(() => { stop(); resolve(); });
+  });
+  await received;
+  expect(requests).toMatchObject([{
+    call: { mode: "query", method: "events.subscribe", params: { events: ["data.saved"] } },
+    operatorProof: { action: "daemon.ipc", daemonBootId: "one" },
+  }]);
+});
+
+it("expires a short roster probe during cold enrollment without sending it later", async () => {
+  registrationDelay = 200;
+  const endpoint = await nexusEndpoint(home);
+  const short = askNexus(endpoint, { mode: "query", method: "agents.roster", params: {} }, undefined, 40);
+  const longer = lensPluginIpc(home)("read", {});
+  await expect(short).rejects.toMatchObject({ kind: "not_sent" });
+  await expect(longer).resolves.toEqual({ rows: ["é🌿"] });
+  expect(requests).toMatchObject([{ call: { method: "plugin.mcp.call_tool" } }]);
+});
+
+it("signs trusted roster and authorized job reads on the desktop SDK without a login probe", async () => {
+  const sdk = await Nexus.connect({ nexusHome: home, desktopProof: sdkDesktopProof(home) });
+  for (const method of ["agents.roster", "local.system.list"]) {
+    const call = { mode: "query", method, params: {} };
+    await sdk.transport.write(Buffer.from(JSON.stringify(call)), method === "agents.roster"
+      ? {} : { operator: true, authorize: () => true });
+    expect(requests.at(-1)).toMatchObject({
+      call, operatorProof: { action: "daemon.ipc", targetDigest: canonicalTargetDigest(call) },
+    });
+  }
+  expect(requests).toHaveLength(2);
+  endpoint("two");
+  await expect(sdk.transport.write(Buffer.from(JSON.stringify({
+    mode: "query", method: "agents.roster", params: {},
+  })))).rejects.toMatchObject({ state: "not_reached" });
+  expect(requests).toHaveLength(2);
 });

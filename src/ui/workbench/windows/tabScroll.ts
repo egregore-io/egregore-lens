@@ -30,7 +30,9 @@ export function mainScroller(root: HTMLElement): HTMLElement | null {
 export function readTabScroll(surfaceId: string): TabScroll | undefined {
   const root = tabElement(surfaceId);
   const scroller = root ? mainScroller(root) : null;
-  if (!scroller) return undefined;
+  // Session chats carry an exact message anchor across windows. A later
+  // pixel restore would overwrite it when the receiving window is narrower.
+  if (!scroller || scroller.hasAttribute("data-chat-reading-anchor")) return undefined;
   const atBottom = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 4;
   return { top: Math.round(scroller.scrollTop), atBottom };
 }

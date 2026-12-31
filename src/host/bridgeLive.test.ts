@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { createPublicKey, verify as cryptoVerify } from "node:crypto";
 import { createServer, type Server, type Socket } from "node:net";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -75,7 +75,77 @@ afterEach(async () => {
   }
 });
 
+async function startDaemon(home: string, daemonBootId: string, calls: Record<string, unknown>[] = [],
+    options: { refuseFirst?: boolean; timeout?: boolean } = {}) {
+  let registrations = 0;
+  const daemon = await startMockBridge((socket, msg) => {
+    const call = msg.call as Record<string, unknown>;
+    const params = call.params as Record<string, unknown>;
+    const envelope = { version: 1, requestId: msg.requestId };
+    if (call.method === "local.operator.proof.register") {
+      registrations++;
+      expect(msg.operatorProof).toBeUndefined();
+      if (options.refuseFirst && registrations === 1) {
+        socket.end(frame({ ...envelope, error: { code: -32015 } }));
+        return;
+      }
+      socket.end(frame({ ...envelope, result: { daemonBootId, attestation: {
+        daemonBootId, pubkey: params.pubkey, pid: process.pid, issuedAtMs: Date.now(),
+        expiresAtMs: Date.now() + 600_000, sig: "fake-daemon-sig",
+      } } }));
+      return;
+    }
+    const outer = msg.operatorProof as SignedOperatorProof;
+    expect(outer.action).toBe("daemon.ipc");
+    expect(outer.targetDigest).toBe(canonicalTargetDigest(call));
+    expect(verifyProofSignature(outer)).toBe(true);
+    expect(outer.nonce).not.toBe((params.operatorProof as SignedOperatorProof)?.nonce);
+    calls.push(call);
+    if (!options.timeout) socket.end(frame({ ...envelope, result: { ok: true, callId: params.callId, status: "checking" } }));
+  });
+  cleanups.push(daemon.close);
+  writeFileSync(join(home, "daemon-ipc-endpoint.json"), JSON.stringify({
+    path: daemon.sockPath, daemonBootId, token: "stand-in", version: 1,
+  }));
+  return () => registrations;
+}
+
 describe("createBridgeLiveClient", () => {
+  it("reports a refused hello without a boot ID or private details and reconnects", async () => {
+    const events: BridgeLiveEvent[] = [];
+    let attempts = 0;
+    const server = await startMockBridge((socket, msg) => {
+      if (msg.type === "hello" && ++attempts === 1) {
+        socket.end(frame({ type: "hello", version: 1, error: { kind: "private", message: "sensitive" } }));
+      } else if (msg.type === "hello") {
+        socket.write(frame({ type: "hello", version: 1, daemonBootId: "boot", liveStatus: "connected", capabilities: ["live_wal"] }));
+      } else if (msg.method === "live.subscribe") {
+        socket.write(frame({ id: msg.id, result: { subscribed: true, cutoffSeq: 0, replay: [] } }));
+      }
+    });
+    cleanups.push(server.close);
+    await startDaemon(server.dir, "boot");
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("no reconnect")), 3000);
+      const client = createBridgeLiveClient({
+        nexusHome: server.dir, retryScheduleMs: [20],
+        readBridgeEndpoint: async () => ({ version: 1, transport: "unix", path: server.sockPath }),
+        onEvent(event) {
+          events.push(event);
+          if (event.type === "status" && event.status.available) {
+            clearTimeout(timer);
+            resolve();
+          }
+        },
+      });
+      cleanups.push(async () => client.stop());
+      client.start();
+    });
+    expect(events[0]).toEqual({ type: "status", status: { available: false, reason: "bridge_hello_refused" } });
+    expect(JSON.stringify(events)).not.toContain("sensitive");
+    expect(attempts).toBe(2);
+  });
+
   it("completes hello + live.subscribe, reassembles piece frames, and tracks WAL offsets", async () => {
     const receivedRequests: Record<string, unknown>[] = [];
     const server = await startMockBridge((socket, msg) => {
@@ -158,12 +228,12 @@ describe("createBridgeLiveClient", () => {
       }
     });
     cleanups.push(server.close);
+    await startDaemon(server.dir, "boot-live");
 
     const events: BridgeLiveEvent[] = [];
     const client = createBridgeLiveClient({
       nexusHome: server.dir,
       readBridgeEndpoint: async () => ({ version: 1, transport: "unix", path: server.sockPath }),
-      fetchOperatorToken: async () => "nx_op_test_secret",
       retryScheduleMs: [50],
       onEvent: (event) => events.push(event),
     });
@@ -184,8 +254,14 @@ describe("createBridgeLiveClient", () => {
     expect(receivedRequests[0]).toMatchObject({
       type: "hello",
       version: 1,
-      auth: { kind: "operator", token: "nx_op_test_secret" },
+      auth: { kind: "operator", operatorProof: { action: "bridge.connect" } },
     });
+    const hello = receivedRequests[0]!.auth as { operatorProof: SignedOperatorProof };
+    expect(hello).not.toHaveProperty("token");
+    expect(verifyProofSignature(hello.operatorProof)).toBe(true);
+    const { method, params, operatorProof } = receivedRequests[1]!;
+    expect((operatorProof as SignedOperatorProof).targetDigest).toBe(canonicalTargetDigest({ method, params }));
+    expect(verifyProofSignature(operatorProof as SignedOperatorProof)).toBe(true);
     const sub = events.find((e) => e.type === "subscribed");
     expect(sub).toMatchObject({
       type: "subscribed",
@@ -218,12 +294,12 @@ describe("createBridgeLiveClient", () => {
       }
     });
     cleanups.push(server.close);
+    await startDaemon(server.dir, "boot-old");
 
     const events: BridgeLiveEvent[] = [];
     const client = createBridgeLiveClient({
       nexusHome: server.dir,
       readBridgeEndpoint: async () => ({ version: 1, transport: "unix", path: server.sockPath }),
-      fetchOperatorToken: async () => "nx_op_test_secret",
       retryScheduleMs: [5000],
       onEvent: (event) => events.push(event),
     });
@@ -356,12 +432,12 @@ describe("createBridgeLiveClient", () => {
       }
     });
     cleanups.push(server.close);
+    await startDaemon(server.dir, "boot-gap");
 
     const events: BridgeLiveEvent[] = [];
     const client = createBridgeLiveClient({
       nexusHome: server.dir,
       readBridgeEndpoint: async () => ({ version: 1, transport: "unix", path: server.sockPath }),
-      fetchOperatorToken: async () => "nx_op_test_secret",
       retryScheduleMs: [50],
       onEvent: (event) => events.push(event),
     });
@@ -402,12 +478,12 @@ describe("createBridgeLiveClient", () => {
       }
     });
     cleanups.push(server.close);
+    await startDaemon(server.dir, "boot-no-wal");
 
     const events: BridgeLiveEvent[] = [];
     const client = createBridgeLiveClient({
       nexusHome: server.dir,
       readBridgeEndpoint: async () => ({ version: 1, transport: "unix", path: server.sockPath }),
-      fetchOperatorToken: async () => "nx_op_test_secret",
       retryScheduleMs: [5000],
       onEvent: (event) => events.push(event),
     });
@@ -436,7 +512,7 @@ describe("createBridgeLiveClient", () => {
     });
   });
 
-  it("multiplexes core.query requests over the live socket including full-envelope chunked pieces and errors", async () => {
+  it("multiplexes session.facts requests over the live socket including full-envelope chunked pieces and errors", async () => {
     const server = await startMockBridge((socket, msg) => {
       if (msg.type === "hello") {
         socket.write(
@@ -460,7 +536,7 @@ describe("createBridgeLiveClient", () => {
         );
         return;
       }
-      if (msg.method === "core.query") {
+      if (msg.method === "session.facts") {
         const params = msg.params as Record<string, unknown>;
         if (params.method === "agents.roster") {
           const fullResponse = Buffer.from(
@@ -527,11 +603,11 @@ describe("createBridgeLiveClient", () => {
       }
     });
     cleanups.push(server.close);
+    await startDaemon(server.dir, "boot-rpc");
 
     const client = createBridgeLiveClient({
       nexusHome: server.dir,
       readBridgeEndpoint: async () => ({ version: 1, transport: "unix", path: server.sockPath }),
-      fetchOperatorToken: async () => "nx_op_test_secret",
       retryScheduleMs: [50],
       onEvent: () => {},
     });
@@ -539,7 +615,7 @@ describe("createBridgeLiveClient", () => {
 
     client.start();
     // Request issued immediately (while connecting/subscribing) queues until live.subscribe completes.
-    const roster = await client.request("core.query", { method: "agents.roster", params: {} });
+    const roster = await client.request("session.facts", { method: "agents.roster", params: {} });
     expect(roster).toEqual({
       livePosition: { bootId: "boot-rpc", liveSeq: 7 },
       agents: [
@@ -554,7 +630,7 @@ describe("createBridgeLiveClient", () => {
     });
 
     await expect(
-      client.request("core.query", { method: "missing.query", params: {} }),
+      client.request("session.facts", { method: "missing.query", params: {} }),
     ).rejects.toMatchObject({
       message: "Unknown query method",
       kind: "not_found",
@@ -562,7 +638,7 @@ describe("createBridgeLiveClient", () => {
   });
 
   it("refuses to queue commands while disconnected and reports command timeout as unknown without retrying", async () => {
-    let commandCalls = 0;
+    const commandCalls: Record<string, unknown>[] = [];
     const server = await startMockBridge((socket, msg) => {
       if (msg.type === "hello") {
         socket.write(
@@ -587,28 +663,17 @@ describe("createBridgeLiveClient", () => {
         return;
       }
       if (msg.method === "live.command") {
-        commandCalls += 1;
+        throw new Error("command forwarded by bridge");
         // Intentionally never reply to test timeout semantics.
       }
     });
     cleanups.push(server.close);
+    await startDaemon(server.dir, "boot-cmd", commandCalls, { timeout: true });
 
     const events: BridgeLiveEvent[] = [];
     const client = createBridgeLiveClient({
       nexusHome: server.dir,
       readBridgeEndpoint: async () => ({ version: 1, transport: "unix", path: server.sockPath }),
-      fetchOperatorToken: async () => "nx_op_test_secret",
-      registerOperatorPubkey: async (pubkey) => ({
-        daemonBootId: "boot-cmd",
-        attestation: {
-          daemonBootId: "boot-cmd",
-          pubkey,
-          pid: process.pid,
-          issuedAtMs: Date.now(),
-          expiresAtMs: Date.now() + 600_000,
-          sig: "fake-daemon-sig",
-        },
-      }),
       retryScheduleMs: [50],
       onEvent: (event) => events.push(event),
     });
@@ -618,7 +683,7 @@ describe("createBridgeLiveClient", () => {
     await expect(
       client.request("live.command", { callId: "c_offline", method: "chat.send", params: {} }),
     ).rejects.toMatchObject({ kind: "not_sent" });
-    expect(commandCalls).toBe(0);
+    expect(commandCalls).toHaveLength(0);
 
     // Connect and wait for subscribed.
     client.start();
@@ -638,10 +703,10 @@ describe("createBridgeLiveClient", () => {
       client.request("live.command", { callId: "c_timeout", method: "chat.send", params: {} }, { timeoutMs: 80 }),
     ).rejects.toMatchObject({ kind: "unknown" });
     await new Promise((r) => setTimeout(r, 120));
-    expect(commandCalls).toBe(1);
+    expect(commandCalls).toHaveLength(1);
   });
 
-  it("signs live.command and live.command.status with an ephemeral per-boot Ed25519 operatorProof and refuses as not_sent if registration fails", async () => {
+  it("signs live.command and live.command.status with an ephemeral per-boot Ed25519 operatorProof after recovering from a refused registration", async () => {
     const receivedFrames: Array<Record<string, unknown>> = [];
     const server = await startMockBridge((socket, msg) => {
       if (msg.type === "hello") {
@@ -665,12 +730,7 @@ describe("createBridgeLiveClient", () => {
         );
         return;
       }
-      if (
-        msg.method === "live.command" ||
-        msg.method === "live.command.status" ||
-        msg.method === "session.compact" ||
-        msg.method === "terminal.attach"
-      ) {
+      if (msg.method === "terminal.attach") {
         receivedFrames.push(msg);
         socket.write(
           frame({
@@ -681,29 +741,13 @@ describe("createBridgeLiveClient", () => {
       }
     });
     cleanups.push(server.close);
+    const registerCalls = await startDaemon(server.dir, "boot-proof", receivedFrames, { refuseFirst: true });
 
-    let registerCalls = 0;
-    let failRegister = true;
+
     const events: BridgeLiveEvent[] = [];
     const client = createBridgeLiveClient({
       nexusHome: server.dir,
       readBridgeEndpoint: async () => ({ version: 1, transport: "unix", path: server.sockPath }),
-      fetchOperatorToken: async () => "nx_op_test_secret",
-      registerOperatorPubkey: async (pubkey) => {
-        registerCalls += 1;
-        if (failRegister) return null;
-        return {
-          daemonBootId: "boot-proof",
-          attestation: {
-            daemonBootId: "boot-proof",
-            pubkey,
-            pid: process.pid,
-            issuedAtMs: Date.now(),
-            expiresAtMs: Date.now() + 600_000,
-            sig: "daemon-att-sig",
-          },
-        };
-      },
       retryScheduleMs: [50],
       onEvent: (event) => events.push(event),
     });
@@ -721,18 +765,9 @@ describe("createBridgeLiveClient", () => {
       }, 15);
     });
 
-    // Registration failure aborts before writing anything to the socket -> kind: "not_sent".
-    await expect(
-      client.request("live.command", {
-        callId: "cm_no_att",
-        method: "chat.send",
-        params: { agentId: "a_1", text: "hi" },
-      }),
-    ).rejects.toMatchObject({ kind: "not_sent" });
+    expect(events[0]).toEqual({ type: "status", status: { available: false, reason: "desktop_enrollment_failed" } });
+    // A refused registration was retried before hello, without sending a command.
     expect(receivedFrames).toHaveLength(0);
-
-    // Enable registration and verify both live.command and live.command.status carry valid Ed25519 proofs.
-    failRegister = false;
     const sendRes = await client.request("live.command", {
       callId: "cm_signed_1",
       method: "chat.send",
@@ -744,7 +779,7 @@ describe("createBridgeLiveClient", () => {
     expect(statusRes).toMatchObject({ ok: true, callId: "cm_signed_1" });
 
     // Attestation was cached after succeeding once.
-    expect(registerCalls).toBe(2);
+    expect(registerCalls()).toBe(2);
     expect(receivedFrames).toHaveLength(2);
 
     const cmdParams = receivedFrames[0]!.params as Record<string, unknown>;
@@ -787,8 +822,6 @@ describe("createBridgeLiveClient", () => {
     );
     expect(verifyProofSignature(compactProof)).toBe(true);
 
-    // terminal.attach signs action="live.command" over `{ callId, method: "terminal.endpoint", params: target }`
-    // while keeping cols/rows outside the signed identity target.
     await client.request("terminal.attach", {
       callId: "term_signed_1",
       sessionId: "s_1",
@@ -800,17 +833,12 @@ describe("createBridgeLiveClient", () => {
     const termParams = receivedFrames[3]!.params as Record<string, unknown>;
     expect(termParams.cols).toBe(120);
     expect(termParams.rows).toBe(40);
-    expect(termParams.target).toEqual({ sessionId: "s_1", agentId: "a_1" });
-    const termProof = termParams.operatorProof as SignedOperatorProof;
-    expect(termProof.action).toBe("live.command");
-    expect(termProof.targetDigest).toBe(
-      canonicalTargetDigest({
-        callId: "term_signed_1",
-        method: "terminal.endpoint",
-        params: { sessionId: "s_1", agentId: "a_1" },
-      }),
-    );
+    const termProof = receivedFrames[3]!.operatorProof as SignedOperatorProof;
+    expect(termProof.action).toBe("bridge.connect");
+    expect(termProof.targetDigest).toBe(canonicalTargetDigest({ method: "terminal.attach", params: termParams }));
     expect(verifyProofSignature(termProof)).toBe(true);
+    await client.request("core.query", { method: "agents.roster", params: {} });
+    expect(receivedFrames[4]).toEqual({ mode: "query", method: "agents.roster", params: {} });
   });
 
   it("resets opaque 24-hex WAL keys by tracked sessionId (and unknown keys safely) and forwards subscribe walErrors", async () => {
@@ -887,12 +915,12 @@ describe("createBridgeLiveClient", () => {
       }
     });
     cleanups.push(server.close);
+    await startDaemon(server.dir, "boot-hex-wal");
 
     const events: BridgeLiveEvent[] = [];
     const client = createBridgeLiveClient({
       nexusHome: server.dir,
       readBridgeEndpoint: async () => ({ version: 1, transport: "unix", path: server.sockPath }),
-      fetchOperatorToken: async () => "nx_op_test_secret",
       retryScheduleMs: [5000],
       onEvent: (event) => events.push(event),
     });

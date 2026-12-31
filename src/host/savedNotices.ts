@@ -19,7 +19,8 @@ export function savedNotices(home: string): Subscribe {
     async function listen() {
       const endpoint = await nexusEndpoint(home);
       if (left) return;
-      const { requestId, frame } = requestFrame(endpoint, { mode: "query", method: "events.subscribe", params: { events: ["data.saved"] } });
+      const { requestId, frame } = await requestFrame(endpoint, { mode: "query", method: "events.subscribe", params: { events: ["data.saved"] } });
+      if (left) return;
       await new Promise<void>((resolve, reject) => {
         const own = socket = connect({ path: endpoint.path });
         let bytes = Buffer.alloc(0);

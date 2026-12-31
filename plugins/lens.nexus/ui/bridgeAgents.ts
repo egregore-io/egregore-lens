@@ -921,6 +921,14 @@ export class BridgeAgentsController {
     }
   }
 
+  private lastRosterStage = "";
+
+  private reportRoster(stage: string): void {
+    if (this.lastRosterStage === stage) return;
+    this.lastRosterStage = stage;
+    console.info("[lens.nexus] roster " + stage);
+  }
+
   private async fetchRosterOnce(): Promise<void> {
     const generation = this.generation;
     const connectionBoot = this.hub.daemonBootId();
@@ -932,31 +940,46 @@ export class BridgeAgentsController {
       const currentBootId = this.hub.daemonBootId() || this.bootId;
       const needsWhoami = !this.viewer || (currentBootId && this.viewerBootId !== currentBootId);
       const [rawRoster, rawWhoami] = await Promise.all([
-        this.listAgents(),
+        this.listAgents().catch(error => {
+          if (current()) this.reportRoster("sdk_failed");
+          throw error;
+        }),
         needsWhoami
-          ? this.hub.request("core.query", { method: "whoami", params: {} })
+          ? this.hub.request("core.query", { method: "whoami", params: {} }).catch(error => {
+              if (current()) this.reportRoster("whoami_failed");
+              throw error;
+            })
           : Promise.resolve(null),
       ]);
-      if (!current()) return;
+      if (!current()) {
+        this.reportRoster("source_changed");
+        return;
+      }
 
       const parsedRoster = parseBridgeAgentsRoster(rawRoster);
       if (!parsedRoster) {
+        this.reportRoster("invalid_roster");
         this.onFleetError("Could not read the agent list from Nexus.");
         return;
       }
 
       const resolvedBootId = parsedRoster.livePosition.bootId || this.hub.daemonBootId() || "";
-      if (this.bootId && resolvedBootId !== this.bootId) return;
+      if (this.bootId && resolvedBootId !== this.bootId) {
+        this.reportRoster("live_position_mismatch");
+        this.onFleetError("The agent list belongs to a different live session. Try again.");
+        return;
+      }
       if (needsWhoami) {
         const parsedViewer = parseBridgeWhoami(rawWhoami);
         if (!parsedViewer) {
+          this.reportRoster("invalid_whoami");
           this.viewer = null;
           this.viewerBootId = "";
           this.onFleetError("Could not confirm your identity on Nexus.");
           return;
         }
         this.viewer = parsedViewer;
-        this.viewerBootId = resolvedBootId;
+        this.viewerBootId = connectionBoot || resolvedBootId;
       }
 
       this.bootId = resolvedBootId;
@@ -991,6 +1014,7 @@ export class BridgeAgentsController {
       }
 
       this.emitUpdate();
+      this.reportRoster(`published rows=${this.agents.length} node=${!!this.viewer?.nodeId}`);
     } catch (error) {
       if (!current()) return;
       const detail = error instanceof Error && error.message ? error.message : String(error);

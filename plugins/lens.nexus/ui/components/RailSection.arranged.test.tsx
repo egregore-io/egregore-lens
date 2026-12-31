@@ -19,11 +19,11 @@ const Group = ({ id, title, total = 0, shown = 0, actions, children }: Workspace
 );
 const arrangement = (more: Partial<WorkspaceArrangement> = {}): WorkspaceArrangement => ({ query: "", folded: false, shows: () => true, room: (_id, total, first) => (total <= first + 1 ? total : first), Group, ...more });
 
-function draw(section: "agents" | "channels", more?: Partial<WorkspaceArrangement>) {
+function draw(section: "agents" | "channels", more?: Partial<WorkspaceArrangement>, state = snapshot) {
   const set = vi.fn();
   const marks = new Map([["a_cleo", 2], ["quiet room", 5]]);
   const ui = {
-    store: { getSnapshot: () => snapshot, subscribe: () => () => {}, refresh: vi.fn() },
+    store: { getSnapshot: () => state, subscribe: () => () => {}, refresh: vi.fn() },
     ctx: { storage: { get: (key: string, fallback: unknown) => (key === "rail-pinned-agents" ? ["a_dora", "a_ada"] : fallback), set }, fail: vi.fn(), nav: { openSurface: vi.fn() } },
     unread: { subscribe: () => () => {}, getVersion: () => 0, track: vi.fn(() => () => {}), mark: (_gateway: string, of: { agentId?: string; name?: string }) => { const count = marks.get(of.agentId ?? of.name ?? ""); return count ? { kind: "count", count } : null; } },
     onArchiveChange: () => () => {}, archivedThreadNames: () => new Set<string>(), openConversation: vi.fn(), openAgentSession: vi.fn(),
@@ -84,4 +84,10 @@ it("shows channels with what is unread, or how many are in it", () => {
   fireEvent.click(document.querySelector(".nx-chan-row")!);
   expect(screen.getByRole("button", { name: "New channel" })).toBeTruthy();
   expect(ui.openConversation).toBeDefined();
+});
+
+it("offers a retry when the folded workspace cannot read agents", () => {
+  const { ui } = draw("agents", { folded: true }, { ...snapshot, members: [], errors: { members: "failed" } });
+  fireEvent.click(screen.getByRole("button", { name: /could not read agents/i }));
+  expect(ui.store.refresh).toHaveBeenCalledOnce();
 });

@@ -65,14 +65,40 @@
     & > [aria-checked="true"] .lens-look-swatch { box-shadow: 0 0 0 2px var(--lens-stage-base), 0 0 0 4px var(--lens-accent); }
   }
 
+  .lens-look-scenes { flex: none; & > button { min-height: 1.75rem; padding-block: 0; padding-inline: 0.625rem; } }
+  .lens-look-scene {
+    min-height: 0;
+    pointer-events: none;
+    user-select: none;
+    & > div { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); height: 100%; }
+  }
+  /* A whole window, made small. It is laid out as wide as a real one. */
+  .lens-look-small {
+    position: relative;
+    margin: 0 0.4375rem 0.4375rem;
+    overflow: hidden;
+    border-radius: var(--lens-plate-radius);
+    & > .lens-app-shell { position: absolute; inset: 0 auto auto 0; width: 100%; height: 100%; transform-origin: 0 0; }
+    & .lens-shell-titlebar { flex: none; height: 1.5rem; }
+    & .lens-tiled-root { flex: 1; display: flex; min-height: 0; --lens-plate-gap: 0.4375rem; }
+    & .lens-tiled-rail { flex: none; width: 13.5rem; margin-inline-end: var(--lens-plate-gap); }
+    & .lens-tiled-content { flex: 1; display: grid; min-width: 0; }
+    & .lens-tiled-content-row { display: flex; gap: var(--lens-plate-gap); min-width: 0; min-height: 0; }
+    & .lens-tiled-main { flex: 1; min-width: 0; }
+    & .lens-tiled-side { flex: none; width: 21.5rem; }
+    & :is(.lens-tiled-rail, .lens-tiled-main, .lens-tiled-side) > :not(.lens-look-peek) { flex: 1; min-width: 0; min-height: 0; }
+    & .lens-look-plate[data-part] { height: 100%; box-sizing: border-box; border-radius: 0; background: none; box-shadow: none; }
+    & :is(.nx-brief-rail, .lens-projects-dashboard-home) { height: 100%; }
+    & .lens-look-peek { display: none; }
+  }
+  .lens-look-preview[data-large] .lens-look-peek { position: absolute; inset: 2.5rem 2.5rem auto auto; z-index: 1; display: block; }
+
   .lens-look-mini {
     display: grid;
     grid-template-columns: 8.625rem minmax(0, 1fr) 12.5rem;
     gap: 0.4375rem;
     min-height: 0;
     padding: 0 0.4375rem 0.4375rem;
-    pointer-events: none;
-    user-select: none;
     color: var(--lens-text-secondary);
     & svg { flex: none; }
   }
@@ -97,7 +123,7 @@
     &[data-part="chat"] { display: flex; flex-direction: column; justify-content: flex-end; gap: 1rem; padding: 1.125rem clamp(0.875rem, 4cqi, 3.75rem) 1rem; }
     &[data-part="side"] > p { padding: 0.625rem 0.8125rem; border-block-start: 1px solid var(--lens-border-subtle); color: var(--lens-text-primary); font-size: 0.8625rem; }
   }
-  .lens-look-mini[data-density="compact"] [data-part="rail"] > span { height: 2rem; }
+  .lens-look-scene[data-density="compact"] [data-part="rail"] > span { height: 2rem; }
   .lens-look-talk {
     display: grid;
     gap: 0.8em;
@@ -112,7 +138,7 @@
     & code { font-family: var(--lens-font-code); font-size: var(--lens-font-code-size); color: var(--lens-md-code); }
     & pre { margin: 0; padding: 0.625rem 0.8125rem; border-radius: 0.625rem; background: var(--lens-surface-inset); color: var(--lens-text-secondary); font: 400 var(--lens-font-code-size)/1.5 var(--lens-font-code); white-space: pre-wrap; } /* lens-style-allow: the corner of code */
   }
-  .lens-look-mini[data-senders="false"] .lens-look-talk > div { grid-template-columns: minmax(0, 1fr); & > svg { display: none; } }
+  .lens-look-scene[data-senders="false"] .lens-look-talk > div { grid-template-columns: minmax(0, 1fr); & > svg { display: none; } }
   .lens-look-write { display: flex; align-items: center; flex: none; box-sizing: border-box; width: 100%; max-width: 47.5rem; height: 2.875rem; margin: 0 auto; padding: 0 1.125rem; border-radius: var(--lens-radius-pill); background: var(--lens-surface-inset); box-shadow: var(--set-well); color: var(--lens-text-muted); }
   .lens-look-cover {
     position: relative;
@@ -130,8 +156,8 @@
   }
   @container look-preview (max-width: 40rem) {
     .lens-look-mini { grid-template-columns: 3.375rem minmax(0, 1fr); }
-    .lens-look-mini > [data-part="side"], .lens-look-plate[data-part="rail"] b { display: none; }
-    .lens-look-plate[data-part="rail"] > span { justify-content: center; padding: 0; }
+    .lens-look-mini > [data-part="side"], .lens-look-mini > [data-part="rail"] b { display: none; }
+    .lens-look-mini > [data-part="rail"] > span { justify-content: center; padding: 0; }
     .lens-look-choices .lens-look-bar > button { padding-inline: 0.5rem; }
   }
   @media (max-width: 1240px) { .lens-look-preview[data-state="open"] > .lens-look-choices { display: flex; } }

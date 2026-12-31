@@ -74,7 +74,14 @@ def run_quietly(argv, *, input=None, env=None):
 
 
 def change_source(record, op, runner=run_quietly):
-    cli = bus_context(record)["nexus_cli"]
+    from lens import desktop_proof
+
+    context = bus_context(record)
+    if desktop_proof.is_desktop_backend():
+        return desktop_proof.change_loop_source(
+            Path(context["nexus_home"]), record["id"], record["source"], op,
+        )
+    cli = context["nexus_cli"]
     argv = [cli, "source", op, record["source"]]
     if runner is run_quietly:
         result = runner(argv, env=loop_environment(record))

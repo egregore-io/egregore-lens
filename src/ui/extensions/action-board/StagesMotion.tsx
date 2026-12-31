@@ -5,7 +5,7 @@ import { canMove, COMES_MS, GOES } from "@/ui/design/motion/movement";
 
 type Props = {
   within: RefObject<HTMLElement | null>;
-  /** The stages in their order, and which of them are open. */
+  /** The stages in their order, and which of them are open. Empty while the board has not been measured: it comes to rest without a movement. */
   stamp: string;
   /** Draws the ribbon again. It is asked for every picture while the stages move, and not after. */
   ribbon: RefObject<(() => void) | null>;
@@ -45,7 +45,7 @@ export class StagesMotion extends Component<Props> {
 
   getSnapshotBeforeUpdate(was: Props): Before | null {
     const board = this.props.within.current;
-    if (was.stamp === this.props.stamp || !canMove(board)) return null;
+    if (!was.stamp || was.stamp === this.props.stamp || !canMove(board)) return null;
     return new Map(stagesIn(board).map((stage) => {
       const cards = cardsOf(stage);
       return [stage, { box: stage.getBoundingClientRect(), cards, at: cards?.getBoundingClientRect() ?? null, scrolled: cards ? keepScrolled(cards) : () => {} }];

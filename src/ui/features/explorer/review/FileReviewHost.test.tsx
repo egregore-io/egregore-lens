@@ -602,7 +602,7 @@ it("with no file owner, a note that mentions nobody is not sent to the project m
   expect(fixture.port.addressEntry).not.toHaveBeenCalled();
 });
 
-it("an HTML reply saved under a file owner is led by the owner's @name; one that already names them keeps its place", async () => {
+it("HTML replies keep only authored mentions", async () => {
   const path = "/owned.html";
   const note1 = namedMark("mark-1", "entry-1", null, 1, "@triage Initial local note");
   const coordinator = htmlOwner("a_triage", "triage");
@@ -627,7 +627,7 @@ it("an HTML reply saved under a file owner is led by the owner's @name; one that
   fireEvent.keyDown(replyInput, { key: "Enter", ctrlKey: true });
   await waitFor(() => expect(fixture.port.appendComment).toHaveBeenCalledTimes(2));
   expect(fixture.port.appendComment.mock.calls).toEqual([
-    ["mark-1", "@triage tighten this"],
+    ["mark-1", "tighten this"],
     ["mark-1", "thanks @triage"],
   ]);
   expect(capture).not.toHaveBeenCalled();
@@ -635,7 +635,7 @@ it("an HTML reply saved under a file owner is led by the owner's @name; one that
   expect(delivery.send).not.toHaveBeenCalled();
 });
 
-it("a project HTML file's notes go to its file owner plus the mentions, and its reply is owner-led", async () => {
+it("a project HTML note with a leading mention previews only that agent and saves the reply as written", async () => {
   const path = "/project-owned.html";
   const architect: CommentDeliveryTarget = { ...fixture.target, linkId: "link-tech", label: "tech", recipient: { ...fixture.target.recipient, targetId: "a_tech" } };
   const worker: CommentDeliveryTarget = { ...fixture.target, linkId: "link-bot", label: "bot", recipient: { ...fixture.target.recipient, targetId: "a_bot" } };
@@ -651,12 +651,11 @@ it("a project HTML file's notes go to its file owner plus the mentions, and its 
       {...({ projectFileOwner: { path, target: architect } } as Record<string, unknown>)} />,
   );
   await setHtmlViewport(container, "mark-1");
-  // The waiting note is routed to the owner first, then reviewer.
-  expect(within(await sendIsland()).getByRole("button", { name: /^Send 1 to tech, bot/ })).toBeTruthy();
+  expect(within(await sendIsland()).getByRole("button", { name: /^Send 1 to bot$/ })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: /align here/ }));
   const card = await screen.findByRole("dialog", { name: "Note 1" });
   const reply = within(card).getByRole("textbox", { name: "Reply" });
   fireEvent.change(reply, { target: { value: "tighten this" } });
   fireEvent.keyDown(reply, { key: "Enter", ctrlKey: true });
-  await waitFor(() => expect(fixture.port.appendComment).toHaveBeenCalledWith("mark-1", "@tech tighten this"));
+  await waitFor(() => expect(fixture.port.appendComment).toHaveBeenCalledWith("mark-1", "tighten this"));
 });

@@ -1,7 +1,7 @@
-// Where a Nexus delivery arrived. A delivery draws no row in an
-// agent's conversation; the contract build records the drawn message row it
-// arrived at, for the inbox's quiet gutter mark and its "show in
-// conversation".
+// Where a Nexus delivery arrived. Outside continuous work a delivery draws no
+// row in an agent's conversation; within work it is projected as an incoming
+// row. The contract build records the drawn message row it arrived at, for
+// the inbox's quiet gutter mark and its "show in conversation".
 import { describe, expect, it } from "vitest";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
 import { buildNexusChatContract, type NexusConversationRow } from "./chatContract";
@@ -50,8 +50,10 @@ describe("where a delivery arrived", () => {
     expect(found.get("d2")).toBe("b");
   });
 
-  it("at the end of the lane, lands on the last message row before it", () => {
-    expect(landings([said("a"), tool("t1"), row("d1", dm("m_1"))]).found.get("d1")).toBe("a");
+  it("at the end of the lane within work, lands on the incoming row it draws there", () => {
+    const { found, drawn } = landings([said("a"), tool("t1"), row("d1", dm("m_1"))]);
+    expect(drawn).toContain("d1:incoming:0");
+    expect(found.get("d1")).toBe("d1:incoming:0");
   });
 
   it("with the person's own text after it, lands on that text", () => {

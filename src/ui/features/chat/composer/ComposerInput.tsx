@@ -1,5 +1,5 @@
 import { withLookedAt } from "@/lib/lookedAt";
-import { landsAt } from "@/ui/design/motion/landing";
+import { clearLanding, landsAt } from "@/ui/design/motion/landing";
 import { Swaps } from "@/ui/design/motion/Swaps";
 import type { ComposerDraft, QueuedSend } from "./ComposerDraft";
 import { EffortSlider } from "@/ui/design/primitives/controls/EffortSlider";
@@ -730,6 +730,8 @@ export function ComposerInput({
       document.getElementById(activeCommandId)?.scrollIntoView?.({ block: "nearest" });
     }
   }, [activeCommandId]);
+
+  useEffect(() => () => clearLanding(), []);
 
   useEffect(() => {
     if (useIsolatedDraft) return;

@@ -1,6 +1,6 @@
-import { useCallback, useRef, useState, type DragEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type DragEvent } from "react";
 import type { ActionItem, ActionStatus } from "./actionBoardModel";
-import { landsAt } from "@/ui/design/motion/landing";
+import { clearLanding, landsAt } from "@/ui/design/motion/landing";
 import { captureBoardIntent, itemScope, type BoardIntent } from "./actionBoardColumns";
 
 /**
@@ -28,6 +28,11 @@ export function useActionCardDrag(
   onMoveRef.current = onMove;
   const draggedRef = useRef(dragged);
   draggedRef.current = dragged;
+
+  useEffect(() => {
+    if (!lands) return;
+    return () => clearLanding();
+  }, [lands]);
 
   const clear = useCallback(() => {
     if (lands) landsAt(null);

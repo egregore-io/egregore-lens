@@ -71,6 +71,20 @@ export class Landing {
 const landing = new Landing();
 let over: { place: Element; at: string } | null = null;
 let left: ReturnType<typeof setTimeout> | undefined;
+const ENDS = ["drop", "dragend"];
+const onDragEnd = () => {
+  for (const end of ENDS) window.removeEventListener(end, onDragEnd, { capture: true });
+  landsAt(null);
+};
+
+/** Stops any pending landing and removes its area: call it when the surface showing it goes away. */
+export function clearLanding() {
+  clearTimeout(left);
+  left = undefined;
+  over = null;
+  for (const end of ENDS) window.removeEventListener(end, onDragEnd, { capture: true });
+  landing.remove();
+}
 
 export function landsAt(place: Element | null) {
   clearTimeout(left);
@@ -82,7 +96,7 @@ export function landsAt(place: Element | null) {
   const box = place.getBoundingClientRect();
   const at = [box.left, box.top, box.width, box.height].map(Math.round).join();
   if (over?.place === place && over.at === at) return;
-  if (!over) for (const end of ["drop", "dragend"]) window.addEventListener(end, () => landsAt(null), { once: true, capture: true });
+  if (!over) for (const end of ENDS) window.addEventListener(end, onDragEnd, { once: true, capture: true });
   over = { place, at };
   const look = getComputedStyle(place);
   landing.show(box, Math.min(parseFloat(look.borderTopLeftRadius) || 0, box.width / 2, box.height / 2),

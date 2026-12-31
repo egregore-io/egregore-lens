@@ -87,6 +87,7 @@ export function EditorContextMenu({
   const captureRef = useRef<Capture | null>(null);
   // Where focus should go once the menu has closed, and the capture it is for.
   const closing = useRef<{ focus: "find" | "editor"; taken: Capture; windowLeft: boolean } | null>(null);
+  const blurWatch = useRef<{ onBlur: () => void; timer: ReturnType<typeof setTimeout> } | null>(null);
   const mounted = useRef(true);
   const editableRef = useRef(editable);
   editableRef.current = editable;
@@ -94,6 +95,12 @@ export function EditorContextMenu({
     mounted.current = true;
     return () => {
       mounted.current = false;
+      const watch = blurWatch.current;
+      if (watch) {
+        blurWatch.current = null;
+        clearTimeout(watch.timer);
+        window.removeEventListener("blur", watch.onBlur);
+      }
     };
   }, []);
 
@@ -155,8 +162,17 @@ export function EditorContextMenu({
     const onBlur = () => {
       plan.windowLeft = true;
     };
+    const previous = blurWatch.current;
+    if (previous) {
+      clearTimeout(previous.timer);
+      window.removeEventListener("blur", previous.onBlur);
+    }
     window.addEventListener("blur", onBlur, { once: true });
-    setTimeout(() => window.removeEventListener("blur", onBlur), 1000);
+    const timer = setTimeout(() => {
+      if (blurWatch.current?.onBlur === onBlur) blurWatch.current = null;
+      window.removeEventListener("blur", onBlur);
+    }, 1000);
+    blurWatch.current = { onBlur, timer };
     closing.current = plan;
   };
 

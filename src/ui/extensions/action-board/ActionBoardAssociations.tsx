@@ -1,4 +1,4 @@
-import { landsAt } from "@/ui/design/motion/landing";
+import { clearLanding, landsAt } from "@/ui/design/motion/landing";
 import "./ActionBoardAssociations.css";
 import {
   useCallback,
@@ -299,6 +299,8 @@ function AssociationVisit({
     setShowAllLinks(false);
     return () => { requestedThumbs.current = new Set(); };
   }, [item.id]);
+
+  useEffect(() => () => clearLanding(), []);
 
   // Auto-dismiss inline Undo rows after UNDO_TIMEOUT_MS (cleared on unmount / switch / manual action).
   useEffect(() => {

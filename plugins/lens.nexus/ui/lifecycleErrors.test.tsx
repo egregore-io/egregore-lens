@@ -52,6 +52,15 @@ describe("plain-language agent lifecycle and account switch errors", () => {
       expectedRetry: "Start again",
     },
     {
+      label: "resume with no saved login for the assigned account",
+      action: "resume",
+      agentName: "Scout",
+      error: "[-32602] invalid request: fail-closed plugin 'accounts' on 'session.credentials': not found: account 'acc_example' has no harness credential store file and no sealed API key",
+      expectedSummary: /Could not resume Scout\. The agent's account is signed out/,
+      expectedNextStep: /Sign in to its account in Accounts/,
+      expectedRetry: "Start again",
+    },
+    {
       label: "no Nexus permission / operator lifecycle authority",
       action: "restart",
       agentName: "Scout",

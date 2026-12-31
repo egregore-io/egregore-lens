@@ -182,6 +182,10 @@ function classifyCause(
 
   // 3. Agent's provider account is signed out / expired (distinct from Nexus sign-in).
   if (
+    reasonLower === "sign_in_required" ||
+    /\bauth_reason=sign_in_required\b/.test(lower) ||
+    // Replace this exact diagnostic with the Nexus missing-credential code once available.
+    /fail-closed plugin 'accounts' on 'session\.credentials': not found: account '[^'\r\n]+' has no harness credential store file and no sealed api key\b/.test(lower) ||
     /harness\.auth|auth_reason=expired|needs_setup|key has expired|account.*signed out|provider.*login|acp.*authentication required|session\/new failed.*auth|codex.*login|claude.*login|antigravity.*key|api[_ ]?key.*(?:expired|invalid|missing)/i.test(
       lower,
     ) ||

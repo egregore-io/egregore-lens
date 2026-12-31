@@ -1,5 +1,5 @@
 import { withLookedAt } from "@/lib/lookedAt";
-import { landsAt } from "@/ui/design/motion/landing";
+import { clearLanding, landsAt } from "@/ui/design/motion/landing";
 import { Swaps } from "@/ui/design/motion/Swaps";
 import type { ComposerDraft, QueuedSend } from "./ComposerDraft";
 import { EffortSlider } from "@/ui/design/primitives/controls/EffortSlider";
@@ -731,6 +731,9 @@ export function ComposerInput({
     }
   }, [activeCommandId]);
 
+  const landingOwner = useRef({}).current;
+  useEffect(() => () => clearLanding(landingOwner), [landingOwner]);
+
   useEffect(() => {
     if (useIsolatedDraft) return;
     if (draftRef.current !== draft) draftRevisionRef.current += 1;
@@ -1341,9 +1344,9 @@ export function ComposerInput({
       onDragOver={(event) => {
         handleDragOver(event);
         // Taken: the whole box is where it lands.
-        if (event.defaultPrevented) landsAt(event.currentTarget.closest(".lens-composer-frame, .lens-composer-shell") ?? event.currentTarget);
+        if (event.defaultPrevented) landsAt(event.currentTarget.closest(".lens-composer-frame, .lens-composer-shell") ?? event.currentTarget, landingOwner);
       }}
-      onDragLeave={() => landsAt(null)}
+      onDragLeave={() => landsAt(null, landingOwner)}
       onDrop={handleDrop}
       onKeyDown={(event) => { if (!mentions.handleKeyDown(event)) onKey(event); }}
       onPaste={handlePaste}

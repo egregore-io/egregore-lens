@@ -13,6 +13,7 @@ import { StrictMode, useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ThemeScope } from "@/ui/design/ThemeScope";
 import * as phoneBoard from "@/ui/extensions/action-board/usePhoneBoard";
+import { subscribeActionItemsRefresh } from "@/lib/actionItemsRefresh";
 import { LENS_ACTION_ITEMS_REFRESH_EVENT } from "@/lib/protocol";
 import { useGlobalAguiBridge } from "@/stores/session/sessions/runtime/useGlobalAguiBridge";
 import { EMPTY_DRAFT } from "@/ui/extensions/action-board/actionBoardModel";
@@ -363,6 +364,38 @@ describe("Action Board in a project tab", () => {
     expect(openSurface).toHaveBeenCalledWith("lens.action-board", "action-board-new",
       expect.objectContaining({ projectId: "p1", project: "Project One" }));
     expect(backend.state.calls.some(call => call.command === "board.item_create")).toBe(false);
+  });
+
+  it("resyncs the board if a sibling view throws during refresh", async () => {
+    const error = new Error("view refresh failed");
+    const reported: unknown[] = [];
+    const capture = (event: ErrorEvent) => {
+      if (event.error === error) {
+        reported.push(event.error);
+        event.preventDefault();
+      }
+    };
+    window.addEventListener("error", capture);
+    const unsubscribe = subscribeActionItemsRefresh(() => { throw error; });
+    try {
+      render(<Bridge><GlobalBoard /><Tab /></Bridge>);
+      await flush();
+      const resync = async () => {
+        const before = backend.state.listCalls;
+        act(() => { window.dispatchEvent(new CustomEvent(LENS_ACTION_ITEMS_REFRESH_EVENT, { detail: { resync: true } })); });
+        await flush();
+        return backend.state.listCalls - before;
+      };
+      const withSibling = await resync();
+      expect(reported).toEqual([error]);
+      unsubscribe();
+      const withoutSibling = await resync();
+      expect(withoutSibling).toBeGreaterThan(0);
+      expect(withSibling).toBeGreaterThan(0);
+    } finally {
+      unsubscribe();
+      window.removeEventListener("error", capture);
+    }
   });
 
   it("shares the store's one window listener with the global board", async () => {

@@ -45,7 +45,7 @@ import type {
 } from "@/ports";
 import { TASK_DISCUSSION_RESOLVER_ID, taskDiscussionRefs } from "@/ports/extensions/taskDiscussionTarget";
 import { humanErrorMessage } from "@/lib/humanErrors";
-import { LENS_ACTION_ITEMS_REFRESH_EVENT } from "@/lib/protocol";
+import { subscribeActionItemsRefresh } from "@/lib/actionItemsRefresh";
 import {
   TaskDiscussionSummaries,
   useRuntimeCommentsPort,
@@ -1837,8 +1837,7 @@ function WholeItemDetail({
       if ((event as CustomEvent<{ sharedDiscussions?: boolean } | null>).detail?.sharedDiscussions !== true) return;
       setDeleteState((state) => state.phase === "confirm-threads" && !state.busy ? { phase: "idle", error: null } : state);
     };
-    window.addEventListener(LENS_ACTION_ITEMS_REFRESH_EVENT, changed);
-    return () => window.removeEventListener(LENS_ACTION_ITEMS_REFRESH_EVENT, changed);
+    return subscribeActionItemsRefresh(changed);
   }, []);
 
   // The confirmation carries the intent of the delete it answers, never the

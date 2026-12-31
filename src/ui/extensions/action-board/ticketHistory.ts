@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { LENS_ACTION_ITEMS_REFRESH_EVENT } from "@/lib/protocol";
+import { subscribeActionItemsRefresh } from "@/lib/actionItemsRefresh";
 import { useLensRuntimeOptional } from "@/runtime";
 import { boardEventMayAffectItem } from "./actionBoardStore";
 import type { BoardLink, BoardEvent, BoardReviewRound, BoardActivityEvent } from "@/runtime/types/projects";
@@ -139,7 +139,7 @@ function useBoardRows<Row, Field extends string>(
     nextPage.current = () => void load(true);
     refresh();
     if (liveKey) document.addEventListener("visibilitychange", visibility);
-    window.addEventListener(LENS_ACTION_ITEMS_REFRESH_EVENT, changed);
+    const unsubscribeRefresh = subscribeActionItemsRefresh(changed);
     window.addEventListener("focus", back);
     return () => {
       stopped = true;
@@ -147,7 +147,7 @@ function useBoardRows<Row, Field extends string>(
       requestRefresh.current = null;
       nextPage.current = null;
       if (liveKey) document.removeEventListener("visibilitychange", visibility);
-      window.removeEventListener(LENS_ACTION_ITEMS_REFRESH_EVENT, changed);
+      unsubscribeRefresh();
       window.removeEventListener("focus", back);
     };
   }, [itemId, read, field, label, liveKey, cacheOwner]);

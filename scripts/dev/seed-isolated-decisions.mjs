@@ -46,6 +46,11 @@ export function scratchDataHome(raw, { temp = tmpdir(), env = process.env } = {}
   const real = realpathSync(raw);
   if (!statSync(real).isDirectory()) throw new Refusal(`--data-home ${raw} is not a directory`);
   const tempRoot = realpathSync(temp);
+  const rawHome = homedir();
+  const userHome = rawHome && existsSync(rawHome) ? realpathSync(rawHome) : resolve(rawHome);
+  if (real === userHome) {
+    throw new Refusal(`--data-home must be inside the system temp dir ${tempRoot}, not the home directory ${real}`);
+  }
   if (!inside(real, tempRoot)) {
     throw new Refusal(`--data-home must be inside the system temp dir ${tempRoot}, got ${real}`);
   }

@@ -74,6 +74,45 @@ type Gesture = Pick<HTMLAttributes<HTMLElement>,
   "onClickCapture" | "onContextMenuCapture" | "onPointerDownCapture" | "onPointerMoveCapture" | "onPointerUpCapture" | "onPointerCancelCapture">;
 export type SheetGesture = Pick<Gesture, "onClickCapture" | "onPointerDownCapture" | "onPointerCancelCapture">;
 
+/**
+ * What a hold opens lies under the finger already. Lifting that finger must not press what is there: a menu takes the
+ * lift itself, a button the click after it. Everything else goes on, a key and another finger too.
+ */
+function keepsTheLift(finger: number): void {
+  let lifted = false;
+  let after: ReturnType<typeof setTimeout>;
+  const over = () => {
+    clearTimeout(after);
+    window.removeEventListener("pointerup", lift, true);
+    window.removeEventListener("pointercancel", cancel, true);
+    window.removeEventListener("pointerdown", next, true);
+    window.removeEventListener("click", click, true);
+  };
+  const lift = (event: PointerEvent) => {
+    if (event.pointerId !== finger || lifted) return;
+    lifted = true;
+    event.stopPropagation();
+    // The click comes right after the finger, or not at all.
+    after = setTimeout(over, 80);
+  };
+  const cancel = (event: PointerEvent) => { if (event.pointerId === finger) over(); };
+  // The same finger comes down again: its lift was lost, outside the window for example.
+  const next = (event: PointerEvent) => { if (lifted || event.pointerId === finger) over(); };
+  const click = (event: MouseEvent) => {
+    // A key, a screen reader and a program press without a finger.
+    if (!lifted || event.detail === 0) return;
+    const by = (event as Partial<PointerEvent>).pointerId;
+    if (by !== undefined && by > 0 && by !== finger) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    over();
+  };
+  window.addEventListener("pointerup", lift, true);
+  window.addEventListener("pointercancel", cancel, true);
+  window.addEventListener("pointerdown", next, true);
+  window.addEventListener("click", click, true);
+}
+
 /** One tap previews, two open the target, holding opens the existing menu.
  * Keep native scrolling, modified links and nested row controls independent. */
 export function usePhonePeekGesture({ peek, go, menu, enabled = true, wrapTrigger, open, dismiss, warm, direct }: Options): {
@@ -84,6 +123,12 @@ export function usePhonePeekGesture({ peek, go, menu, enabled = true, wrapTrigge
   const hold = useRef<ReturnType<typeof setTimeout>>();
   const start = useRef<{ x: number; y: number }>();
   const consumed = useRef(false);
+  /** The finger that is down now. */
+  const finger = useRef<number>();
+  function guardLift() {
+    if (finger.current !== undefined) keepsTheLift(finger.current);
+    finger.current = undefined;
+  }
   function cancelHold() {
     clearTimeout(hold.current);
     start.current = undefined;
@@ -134,9 +179,11 @@ export function usePhonePeekGesture({ peek, go, menu, enabled = true, wrapTrigge
       consumed.current = false;
       const { currentTarget: from, clientX, clientY, target } = event;
       start.current = { x: clientX, y: clientY };
+      finger.current = event.pointerId;
       hold.current = setTimeout(() => {
         if (!from.isConnected || !(target instanceof Element) || !from.contains(target)) return;
         cancelTap();
+        guardLift();
         if (menu) { consumed.current = true; holdFeedback(); menu(from); }
         else target.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX, clientY, button: 2 }));
       }, LONG_PRESS);
@@ -147,13 +194,15 @@ export function usePhonePeekGesture({ peek, go, menu, enabled = true, wrapTrigge
         consumed.current = true;
       }
     },
-    onPointerUpCapture: cancelHold,
-    onPointerCancelCapture() { cancelHold(); consumed.current = true; },
+    onPointerUpCapture() { cancelHold(); finger.current = undefined; },
+    onPointerCancelCapture() { cancelHold(); finger.current = undefined; consumed.current = true; },
     onContextMenuCapture(event) {
       if (!owns(event.currentTarget, event.target)) return;
       cancelTap();
       cancelHold();
       if (RESTORE_PHONE_MENU in event.nativeEvent) { consumed.current = false; return; }
+      // The system's own hold may come before ours.
+      guardLift();
       const alreadyHandled = consumed.current;
       if (!alreadyHandled) holdFeedback();
       consumed.current = true;

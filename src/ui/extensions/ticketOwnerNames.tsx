@@ -2,7 +2,7 @@
 // from each project's linked targets and project people so both Action Board and
 // Projects surfaces resolve opaque agent and person ids cleanly.
 import { useEffect } from "react";
-import { LENS_ACTION_ITEMS_REFRESH_EVENT } from "@/lib/protocol";
+import { subscribeActionItemsRefresh } from "@/lib/actionItemsRefresh";
 import { currentActionItemsDoor, useProjectLinkedTargets } from "@/ui/extensions/host";
 import { publishProjectPeopleNames, publishTicketOwnerNames, useTicketOwnerDisplay } from "@/lib/ticketOwnerNamesCache";
 import { linkedTicketOwners, type TicketOwnerChoice } from "@/lib/ticketOwnerDisplay";
@@ -48,10 +48,10 @@ function ProjectOwnerNames({ projectId }: { projectId: string }) {
       const detail = (event as CustomEvent).detail as Record<string, unknown> | null | undefined;
       if (!detail || detail.kind === "jira" || detail.jira === true) loadPeople();
     };
-    window.addEventListener(LENS_ACTION_ITEMS_REFRESH_EVENT, onRefresh);
+    const unsubscribe = subscribeActionItemsRefresh(onRefresh);
     return () => {
       live = false;
-      window.removeEventListener(LENS_ACTION_ITEMS_REFRESH_EVENT, onRefresh);
+      unsubscribe();
     };
   }, [projectId]);
 

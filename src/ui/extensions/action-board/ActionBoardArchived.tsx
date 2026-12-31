@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Archive, ArrowUpRight, Pause, Play, RotateCcw, Sparkles } from "lucide-react";
-import { LENS_ACTION_ITEMS_REFRESH_EVENT } from "@/lib/protocol";
+import { subscribeActionItemsRefresh } from "@/lib/actionItemsRefresh";
 import { Button, Input } from "@/ui/design/primitives";
 import {
   getActionDedupeSweepSchedule,
@@ -78,8 +78,7 @@ export function ActionBoardArchived({
     const onRefresh = () => {
       void load();
     };
-    window.addEventListener(LENS_ACTION_ITEMS_REFRESH_EVENT, onRefresh);
-    return () => window.removeEventListener(LENS_ACTION_ITEMS_REFRESH_EVENT, onRefresh);
+    return subscribeActionItemsRefresh(onRefresh);
   }, [load]);
 
   const handleRestore = async (item: ActionItem) => {

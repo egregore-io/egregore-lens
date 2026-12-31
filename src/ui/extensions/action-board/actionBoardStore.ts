@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { LENS_ACTION_ITEMS_REFRESH_EVENT } from "@/lib/protocol";
+import { subscribeActionItemsRefresh } from "@/lib/actionItemsRefresh";
 import { getBoardLaneEventMeta } from "@/runtime/lanes/boardLane";
 import { reportRendererFailure } from "@/lib/rendererLog";
 import type {
@@ -147,8 +148,8 @@ export function useAssignedActionItems(): { items: ActionItem[]; pending: boolea
       void assignedAsking.then(show);
     };
     ask();
-    window.addEventListener(LENS_ACTION_ITEMS_REFRESH_EVENT, ask);
-    return () => { mounted = false; window.removeEventListener(LENS_ACTION_ITEMS_REFRESH_EVENT, ask); };
+    const unsubscribe = subscribeActionItemsRefresh(ask);
+    return () => { mounted = false; unsubscribe(); };
   }, []);
   return state;
 }
@@ -1287,23 +1288,21 @@ function onBackendActionItemsChanged(event?: Event) {
   }
 }
 
+let releaseBackendChange: (() => void) | null = null;
+
 function retainBackendChangeListener() {
-  if (typeof window === "undefined" || typeof window.addEventListener !== "function") {
-    return;
-  }
   backendChangeSubscribers += 1;
   if (backendChangeSubscribers === 1) {
-    window.addEventListener(LENS_ACTION_ITEMS_REFRESH_EVENT, onBackendActionItemsChanged);
+    releaseBackendChange = subscribeActionItemsRefresh(onBackendActionItemsChanged);
   }
 }
 
 function releaseBackendChangeListener() {
-  if (typeof window === "undefined" || typeof window.removeEventListener !== "function") {
-    return;
-  }
   backendChangeSubscribers = Math.max(0, backendChangeSubscribers - 1);
-  if (backendChangeSubscribers === 0) {
-    window.removeEventListener(LENS_ACTION_ITEMS_REFRESH_EVENT, onBackendActionItemsChanged);
+  if (backendChangeSubscribers === 0 && releaseBackendChange) {
+    const release = releaseBackendChange;
+    releaseBackendChange = null;
+    release();
   }
 }
 
@@ -2656,13 +2655,13 @@ export function useActionItemAssociations(itemId: string | null): ActionItemAsso
         void refresh(true);
       }
     };
-    window.addEventListener(LENS_ACTION_ITEMS_REFRESH_EVENT, onChanged);
+    const unsubscribeRefresh = subscribeActionItemsRefresh(onChanged);
     window.addEventListener("focus", onFocus);
     if (typeof document !== "undefined") {
       document.addEventListener("visibilitychange", onVisibility);
     }
     return () => {
-      window.removeEventListener(LENS_ACTION_ITEMS_REFRESH_EVENT, onChanged);
+      unsubscribeRefresh();
       window.removeEventListener("focus", onFocus);
       if (typeof document !== "undefined") {
         document.removeEventListener("visibilitychange", onVisibility);
@@ -2847,8 +2846,8 @@ export function useActionItemUpdates(itemId: string | null): ActionItemUpdatesSt
       }
     };
 
+    const unsubscribeRefresh = subscribeActionItemsRefresh(onRefresh);
     if (typeof window !== "undefined") {
-      window.addEventListener(LENS_ACTION_ITEMS_REFRESH_EVENT, onRefresh);
       window.addEventListener("focus", onRefresh);
     }
     if (typeof document !== "undefined") {
@@ -2857,8 +2856,8 @@ export function useActionItemUpdates(itemId: string | null): ActionItemUpdatesSt
 
     return () => {
       generationRef.current += 1;
+      unsubscribeRefresh();
       if (typeof window !== "undefined") {
-        window.removeEventListener(LENS_ACTION_ITEMS_REFRESH_EVENT, onRefresh);
         window.removeEventListener("focus", onRefresh);
       }
       if (typeof document !== "undefined") {
